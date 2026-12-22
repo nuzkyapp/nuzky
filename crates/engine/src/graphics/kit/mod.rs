@@ -5,7 +5,9 @@
 //! one value of it by sending that value alone.
 
 mod actor;
+mod collage;
 mod kinds;
+mod ledger;
 mod look;
 mod nodes;
 mod poster;
@@ -269,7 +271,7 @@ pub fn make(
     });
     let built = matches!(spec.kind, Kind::Number | Kind::Compare | Kind::Title | Kind::List | Kind::Scene);
     let mut scene = if look == Look::Studio && built {
-        kinds::set(&spec, &style, &colors, &times, project.canvas.safe_area().is_some())?
+        kinds::set(&spec, &style, &colors, &times)?
     } else {
         kinds::scene(&spec, &style, &colors, &times, (canvas, shot))?
     };

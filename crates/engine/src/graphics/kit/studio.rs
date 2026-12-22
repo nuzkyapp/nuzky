@@ -14,6 +14,8 @@ use crate::graphics::icons;
 /// How far the wall stands back, and the front of what is mounted on it.
 const WALL: f32 = -1.7;
 const PLATE: f32 = -1.0;
+/// How far down who speaks stands on a vertical picture.
+const DOWN: f32 = 4.4;
 
 /// What the set shows at one place.
 struct Prop<'a> {
@@ -37,14 +39,22 @@ impl Drawn<'_> {
         let c = self.colors;
         let left = spec.side.unwrap_or_default() == Side::Left;
         // Beside who speaks on a wide picture, over and around them on a vertical one.
-        let (bx, by, bw) = if vertical { (0.0, 5.75, 8.7) } else { (if left { -4.25 } else { 4.25 }, 3.2, 7.9) };
+        let (bx, by, bw) = if vertical { (0.0, 6.5, 8.9) } else { (if left { -4.25 } else { 4.25 }, 3.2, 7.9) };
         let mut objects = self.wall(w, h, begin);
+        // Who speaks, lit by the lamps: lower on a vertical picture, so the words have room over their head.
+        let come = format!("inOut({begin:.2}, 0.8)");
+        let (down, scale) = if vertical {
+            (format!("-{DOWN}*{come}"), "1".to_owned())
+        } else {
+            (format!("-0.4*{come}"), format!("1-0.08*{come}"))
+        };
+        objects.push(json!({"type": "person", "light": 0.55, "position": [0, down, 0.2], "scale": scale}));
         let mut lit = vec![format!("{:.2}", begin + 0.55)];
         match spec.kind {
             Kind::Number => {
                 let value = spec.value.ok_or("a number needs \"value\"")?;
                 let digits = format!("{:.*}", spec.decimals.unwrap_or(0) as usize, value.abs()).len() as f32 + 0.3;
-                let size = (bw * 0.92 / (digits * 0.62)).min(if vertical { 2.3 } else { 3.0 });
+                let size = (bw * 0.92 / (digits * 0.8)).min(if vertical { 2.3 } else { 3.0 });
                 let y = if vertical { by - 0.4 } else { -0.3 };
                 objects.extend(self.plank(bx, y, bw, size * 1.12, begin + 0.25));
                 let at = &self.times.at;
@@ -82,7 +92,7 @@ impl Drawn<'_> {
                     ));
                 }
                 if let Some(icon) = &spec.icon {
-                    let (x, iy) = if vertical { (3.3, 1.2) } else { (bx + bw * 0.24, y - size * 0.56 - 2.0) };
+                    let (x, iy) = if vertical { (3.2, 1.4) } else { (bx + bw * 0.26, y - size * 0.56 - 1.75) };
                     let prop = Prop {
                         icon,
                         with: spec.with.as_deref(),
@@ -90,7 +100,7 @@ impl Drawn<'_> {
                         at: format!("{:.2}", begin + 0.7),
                         x,
                         y: iy,
-                        size: 2.5,
+                        size: 3.0,
                         no: false,
                     };
                     objects.extend(self.prop(&prop, 0));
@@ -144,50 +154,39 @@ impl Drawn<'_> {
             }
         }
         Ok(json!({
-            "background": c.edge, "front": "person",
+            "background": c.edge,
             "opacity": format!("out({begin:.2}, 0.45) * (1 - in(end-0.45, 0.45))"),
             "camera": {"position": [format!("0.5*sin(t*0.35) + {:.2}*(1-inOut({begin:.2}, 1.6))", if left { -2.4 } else { 2.4 }), format!("0.25*sin(t*0.27+1) + 0.9*(1-inOut({begin:.2}, 1.6))"), format!("18.66 - 0.05*t + 2.5*(1-out({begin:.2}, 1.3))")]},
-            "env": {"top": c.sun, "side": c.ground, "bottom": c.floor, "footage": 0.2, "intensity": format!("0.32 + 0.2*out({}, 0.25)", lit[lit.len() - 1])},
+            "env": {"top": c.sun, "side": c.ground, "bottom": c.floor, "footage": 0.2, "intensity": format!("0.42 + 0.2*out({}, 0.25)", lit[lit.len() - 1])},
             "lights": self.lamps(w, h, vertical, &lit[lit.len() - 1]),
             "objects": objects
         }))
     }
 
-    /// Blocks laid in courses, no two of quite the same shade or depth, with bolts, vents and a switch among them.
+    /// Blocks of uneven width laid in courses, no two of quite the same shade or depth, with bolts, vents and a switch
+    /// among them.
     fn wall(&self, w: f32, h: f32, begin: f64) -> Vec<Value> {
         let c = self.colors;
-        let (bw, bh) = (2.5f32, 1.24f32);
-        let columns = (w / bw).ceil() as usize + 3;
-        let rows = (h / bh).ceil() as usize + 2;
-        let count = columns * rows;
-        let column = format!("mod(i, {columns})");
-        let row = format!("floor(i/{columns})");
-        let x = format!("({column} - {:.2} + 0.5*mod({row}, 2))*{bw}", (columns as f32) / 2.0);
-        let y = format!("({row} - {:.2})*{bh}", (rows as f32 - 1.0) / 2.0);
-        let come = format!("5*(1-out({begin:.2} + 0.5*rnd(i, 1), 0.7))");
+        let (rows, columns) = ((h / 1.45).round() as usize + 1, (w / 3.1).round() as usize + 1);
+        let tiles = json!({"tiles": [w + 3.5, h + 2.5], "rows": rows, "columns": columns, "gap": 0.1, "uneven": 0.6});
+        let come = format!("5*(1-out({begin:.2} + 0.5*rnd(1), 0.7))");
+        let late = format!("out({:.2} + 0.3*rnd(6), 0.3)", begin + 0.85);
+        let front = WALL + 0.02;
+        let bolt = |sx: f32, sy: f32| {
+            json!({"type": "sphere", "points": tiles, "if": "rnd(4) < 0.34", "radius": 0.06, "scale": late, "color": "#C9A45C", "metalness": 0.95, "roughness": 0.28,
+                "position": [format!("px + {sx}*(pw/2-0.17)"), format!("py + {sy}*(ph/2-0.17)"), front]})
+        };
         let mut out = vec![
-            json!({"type": "box", "size": [w + 8.0, h + 6.0, 0.2], "position": [0, 0, WALL - 0.75], "color": c.floor, "roughness": 0.9}),
-            json!({"type": "box", "count": count, "size": [bw - 0.09, bh - 0.09, 0.7], "radius": 0.09, "bevel": 0.07, "vary": 0.6,
-                "position": [x, y, format!("{WALL} - 0.35 + 0.16*rnd(i, 2) - {come}")], "color": c.ground, "roughness": 0.5, "clearcoat": 0.35, "grain": 0.25}),
+            json!({"type": "box", "size": [w + 8.0, h + 6.0, 0.2], "position": [0, 0, WALL - 0.95], "color": c.floor, "roughness": 0.9}),
+            json!({"type": "box", "points": tiles, "size": ["pw", "ph", 0.8], "radius": 0.1, "bevel": 0.08, "vary": 0.75, "color": c.ground, "roughness": 0.48, "clearcoat": 0.35, "grain": 0.2,
+                "position": ["px", "py", format!("{WALL} - 0.4 + 0.12*rnd(2) - {come}")]}),
         ];
-        // Four bolts on some of the blocks, vents on others.
-        let spots: Vec<(f32, f32)> = (0..9)
-            .map(|i| {
-                let (column, row) = ((chance(i, 61) * columns as f32).floor(), (chance(i, 62) * rows as f32).floor());
-                ((column - columns as f32 / 2.0 + 0.5 * (row % 2.0)) * bw, (row - (rows as f32 - 1.0) / 2.0) * bh)
-            })
-            .collect();
-        let late = format!("out({:.2}, 0.3)", begin + 0.95);
-        for (i, (x, y)) in spots.into_iter().enumerate() {
-            let at = json!([x, y, WALL + 0.12]);
-            out.push(match i % 3 {
-                0 => json!({"type": "group", "position": at, "scale": late, "children": [{"type": "box", "count": 5, "size": [0.9, 0.055, 0.05], "position": [0.35, "(i-2)*0.15", 0], "color": c.floor, "roughness": 0.8}]}),
-                1 => json!({"type": "group", "position": at, "scale": late, "children": [{"type": "sphere", "count": 4, "radius": 0.055, "position": [format!("(mod(i,2)*2-1)*{:.2}", bw * 0.42), format!("(floor(i/2)*2-1)*{:.2}", bh * 0.34), 0], "color": "#C9A45C", "metalness": 0.9, "roughness": 0.3}]}),
-                _ => json!({"type": "group", "position": at, "scale": late, "children": [
-                    {"type": "box", "size": [0.34, 0.5, 0.07], "radius": 0.05, "color": c.sun, "roughness": 0.4},
-                    {"type": "box", "size": [0.11, 0.2, 0.1], "position": [0, 0, 0.06], "rotation": ["-16", 0, 0], "color": "#F4EFE6", "roughness": 0.3}]}),
-            });
-        }
+        out.extend([bolt(-1.0, -1.0), bolt(1.0, -1.0), bolt(-1.0, 1.0), bolt(1.0, 1.0)]);
+        out.push(json!({"type": "group", "points": tiles, "if": "rnd(4) > 0.74", "position": ["px + pw*0.18", "py", front], "scale": late,
+            "children": [{"type": "box", "count": 5, "size": [0.95, 0.06, 0.06], "position": [0, "(i-2)*0.17", 0], "color": c.floor, "roughness": 0.8}]}));
+        out.push(json!({"type": "group", "points": tiles, "if": "rnd(4) > 0.5 && rnd(4) < 0.56", "position": ["px - pw*0.2", "py", front], "scale": late, "children": [
+            {"type": "box", "size": [0.36, 0.54, 0.08], "radius": 0.05, "color": c.sun, "roughness": 0.4},
+            {"type": "box", "size": [0.12, 0.22, 0.12], "position": [0, 0, 0.07], "rotation": [-16, 0, 0], "color": "#F4EFE6", "roughness": 0.3}]}));
         out
     }
 
@@ -198,7 +197,7 @@ impl Drawn<'_> {
         json!([
             {"type": "directional", "position": [-6, 8, 9], "color": "#FFF1DC", "intensity": format!("0.75 - 0.25*out({on}, 0.25)"), "soft": 2.2},
             {"type": "spot", "position": [x, top + 1.2, 5.0], "target": [x * 0.4, if vertical { 1.5 } else { -0.5 }, WALL], "angle": if vertical { 44 } else { 58 }, "color": "#FFE0AE",
-                "intensity": format!("3.4*spring({on}, 0.4)"), "haze": 0.75, "soft": 0.5},
+                "intensity": format!("2.0*spring({on}, 0.4)"), "haze": 0.3, "soft": 0.5},
             {"type": "directional", "position": [9, -2, 3], "color": c.second, "intensity": 0.5, "soft": 3}
         ])
     }
@@ -275,14 +274,10 @@ impl Drawn<'_> {
                     let row = (i / 2) as f32;
                     let side = if i % 2 == 0 { -1.0 } else { 1.0 };
                     let size = if worded { 2.0 } else { 2.35 };
-                    (
-                        side * 3.55,
-                        if titled { 3.2 } else { 4.6 } - row * (size + if worded { 1.15 } else { 0.35 }),
-                        size,
-                    )
+                    (side * 3.7, if titled { 2.9 } else { 4.6 } - row * (size + if worded { 1.15 } else { 0.35 }), size)
                 } else if worded {
-                    let high = ((below - floor) / n as f32).min(2.3);
-                    let size = high * 0.86;
+                    let high = ((below - floor) / n as f32).min(2.5);
+                    let size = high * 0.92;
                     (bx - bw / 2.0 + size / 2.0, below - high * (i as f32 + 0.5), size)
                 } else {
                     let columns = if n > 4 { 3 } else { 2 };
@@ -312,7 +307,7 @@ impl Drawn<'_> {
     /// A plate that springs out of the wall on its word, with the thing on it and what happens to it.
     fn prop(&self, p: &Prop, i: usize) -> Vec<Value> {
         let c = self.colors;
-        let plate = [&c.second, &c.accent, &c.sun, &c.ground_light][i % 4];
+        let plate = [&c.second, &c.accent, &c.far, &c.sun][i % 4];
         let at = &p.at;
         let s = p.size;
         let mut inside = vec![
@@ -321,8 +316,8 @@ impl Drawn<'_> {
         ];
         let mut thing = vec![self.solid(
             p.icon,
-            s * 0.66,
-            if std::ptr::eq(plate, &c.accent) { &c.second } else { &c.accent },
+            s * 0.74,
+            if std::ptr::eq(plate, &c.far) { &c.accent } else { "#FFF3DF" },
             i,
             (p.x, p.y),
         )];

@@ -77,7 +77,7 @@ pub fn needed(project: &Project) -> Vec<(Asset, BTreeSet<i64>)> {
         .iter()
         .filter(|t| !t.hidden)
         .flat_map(|t| &t.clips)
-        .filter(|c| crate::graphics::behind_person(c))
+        .filter(|c| crate::graphics::behind_person(c) || crate::graphics::holds_person(c))
         .map(|c| (c.start_us, c.end_us()))
         .collect();
     let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK);

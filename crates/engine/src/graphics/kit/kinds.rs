@@ -14,8 +14,8 @@ const EDGE_S: f64 = 0.06;
 pub const EDGE: f32 = 14.0;
 /// How far down who speaks stands on a vertical set, so there is room over their head, and how high the counter in
 /// front of them is.
-const SET_DOWN: f32 = 330.0;
-const COUNTER: f32 = 250.0;
+const SET_DOWN: f32 = 380.0;
+const COUNTER: f32 = 270.0;
 /// When the first words come in, once the ground has mostly arrived.
 const TITLE_S: f64 = 0.4;
 
@@ -241,22 +241,23 @@ pub fn scene(
     Ok(scene)
 }
 
-/// The scene of a set in three dimensions, for a `vertical` picture or a wide one.
-pub fn set(spec: &Spec, style: &Style, colors: &Palette, times: &Times, vertical: bool) -> Result<Value, String> {
+/// The scene of a set in three dimensions, for a wide picture and for a vertical one.
+pub fn set(spec: &Spec, style: &Style, colors: &Palette, times: &Times) -> Result<Value, String> {
     let kind = Drawn { spec, shot: None, style, pen: Pen { style, colors }, colors, times };
-    let three = kind.studio(vertical)?;
+    let (wide, tall) = (kind.studio(false)?, kind.studio(true)?);
     let name = spec.title.as_deref().or(spec.items.first().map(|i| i.text.as_str())).unwrap_or("Graphic");
     let name: String = name.replace('*', "").chars().take(48).collect();
     let left = spec.side.unwrap_or_default() == Side::Left;
-    let push = if vertical {
-        json!({"y": travel_push(SET_DOWN, 0.0, times.wait)})
-    } else {
-        json!({"x": travel_push(if left { 400.0 } else { -400.0 }, 0.0, times.wait)})
-    };
-    Ok(
-        json!({"name": name, "api": 2, "theme": {"accent": colors.accent, "ink": colors.ink, "text": colors.ink, "separator": " "},
-        "artboard": {"anchor": "center"}, "three": three, "push": push}),
-    )
+    let texts = ["title", "title2", "title3", "value", "note"].map(str::to_owned).into_iter();
+    let texts = texts.chain((1..=spec.items.len()).flat_map(|i| [format!("item{i}"), format!("value{i}")]));
+    let inputs: serde_json::Map<String, Value> =
+        texts.filter(|id| holds(&json!({"children": wide["objects"]}), id)).map(|id| (id.clone(), json!(id))).collect();
+    let nothing = json!({"type": "box", "w": 1, "h": 1, "fill": "transparent"});
+    Ok(json!({"name": name, "api": 2, "inputs": inputs,
+        "theme": {"accent": colors.accent, "ink": colors.ink, "text": colors.ink, "separator": " "},
+        "artboard": {"anchor": "center", "area": "canvas"}, "three": wide, "front": nothing,
+        "push": {"x": travel_push(if left { 400.0 } else { -400.0 }, 0.0, times.wait)},
+        "portrait": {"artboard": {"anchor": "center", "area": "canvas"}, "three": tall, "front": counter(colors, times.wait), "push": {}}}))
 }
 
 fn holds(node: &Value, id: &str) -> bool {
@@ -278,6 +279,14 @@ impl Drawn<'_> {
         if self.style.world
             && let Some(own) = self.poster(room)
         {
+            return own;
+        }
+        let own = match self.style.ground {
+            Ground::Sheet => self.collage(room),
+            Ground::Field if !self.style.world => self.ledger(room),
+            _ => None,
+        };
+        if let Some(own) = own {
             return own;
         }
         match self.spec.kind {

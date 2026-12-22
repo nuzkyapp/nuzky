@@ -15,8 +15,16 @@ impl Drawn<'_> {
         let spec = self.spec;
         match spec.kind {
             Kind::List if !spec.items.is_empty() => Some(Ok(self.lines(room))),
-            Kind::Scene if spec.size != Some(Size::Set) && spec.items.iter().all(|i| !i.text.is_empty()) && !spec.items.is_empty() => Some(Ok(self.lines(room))),
-            Kind::Compare if spec.items.len() >= 2 && spec.items.iter().all(|i| i.value.is_some_and(|v| v >= 0.0)) => Some(Ok(self.lines(room))),
+            Kind::Scene
+                if spec.size != Some(Size::Set)
+                    && spec.items.iter().all(|i| !i.text.is_empty())
+                    && !spec.items.is_empty() =>
+            {
+                Some(Ok(self.lines(room)))
+            }
+            Kind::Compare if spec.items.len() >= 2 && spec.items.iter().all(|i| i.value.is_some_and(|v| v >= 0.0)) => {
+                Some(Ok(self.lines(room)))
+            }
             Kind::Number if spec.value.is_some() => Some(Ok(self.figure(room))),
             _ => None,
         }
@@ -68,53 +76,66 @@ impl Drawn<'_> {
             keys.push(json!({"at": later(at, 0.2), "value": high * i as f32, "ease": "swift"}));
         }
         if !valued {
+            let first = later(&self.times.items[0], -0.25);
+            let grow = json!({"preset": "grow", "from": "left", "at": first, "dur": 0.6, "ease": "swift"});
+            let tint = json!({"type": "box", "w": iw + 48.0, "h": high - 10.0, "fill": format!("{}38", self.colors.accent), "enter": grow});
+            let bar = json!({"type": "box", "w": 12, "h": high - 10.0, "fill": self.colors.accent, "enter": {"preset": "grow", "from": "top", "at": first, "dur": 0.4}});
             out.push(with(
-                group(iw + 48.0, high - 10.0, vec![json!({"type": "box", "w": iw + 48.0, "h": high - 10.0, "radius": 6, "fill": self.colors.accent, "enter": {"preset": "grow", "from": "left", "at": later(&self.times.items[0], -0.25), "dur": 0.6, "ease": "swift"}})]),
+                group(iw + 48.0, high - 10.0, vec![tint, bar]),
                 json!({"x": left - 24.0, "y": keys_from(keys, top + 5.0)}),
             ));
         }
         for (i, item) in items.iter().enumerate() {
             let at = &self.times.items[i];
             let y = top + high * i as f32;
-            out.push(with(self.hair(iw, &format!("{:.2}", self.times.wait + 0.45 + i as f64 * 0.09)), json!({"x": left, "y": y})));
+            out.push(with(
+                self.hair(iw, &format!("{:.2}", self.times.wait + 0.45 + i as f64 * 0.09)),
+                json!({"x": left, "y": y}),
+            ));
             let next = self.times.items.get(i + 1);
             let size = (high * 0.36).clamp(42.0, 68.0);
             let mut x = left;
             if let Some(icon) = &item.icon {
                 let s = high * 0.52;
-                // On the block its line is the accent's ink, before and after the ground's.
-                let drawn = |color: &str| json!({"type": "icon", "name": icon, "w": s, "color": color, "fill": "transparent"});
-                out.push(with(drawn(&self.colors.ink), json!({"x": x, "y": y + (high - s) / 2.0, "enter": {"preset": "wipe", "at": at, "dur": 0.5}})));
+                let drawn =
+                    |color: &str| json!({"type": "icon", "name": icon, "w": s, "color": color, "fill": "transparent"});
+                out.push(with(
+                    drawn(&self.colors.ink),
+                    json!({"x": x, "y": y + (high - s) / 2.0, "enter": {"preset": "wipe", "at": at, "dur": 0.5}}),
+                ));
                 x += s + 26.0;
             }
-            let ink = if valued { &self.colors.ink } else { &self.colors.accent_ink };
+            let ink = &self.colors.ink;
             let room_left = left + iw - x - if valued { 0.0 } else { 70.0 };
-            let words = |color: &str, id: &str, lines: usize| with_color(self.pen.words(id, &item.text, self.style.display, size, lines, at), color);
+            let words = |color: &str, id: &str, lines: usize| {
+                with_color(self.pen.words(id, &item.text, self.style.display, size, lines, at), color)
+            };
             let id = format!("item{}", i + 1);
             if valued {
                 let value = item.value.unwrap_or(0.0);
                 let unit = spec.unit.as_deref().map_or(String::new(), |u| format!(" {u}"));
-                out.push(with(stack(0.0, vec![with(words(ink, &id, 1), json!({}))]), json!({"x": x, "y": y + high * 0.2, "w": room_left})));
-                let number = with(self.pen.number(&format!("value{}", i + 1), value, spec.decimals.unwrap_or(0), size * 1.25, at), json!({"suffix": unit}));
-                out.push(with(stack(0.0, vec![number]), json!({"x": left, "y": y + high * 0.17, "w": iw, "align": "end"})));
+                out.push(with(
+                    stack(0.0, vec![with(words(ink, &id, 1), json!({}))]),
+                    json!({"x": x, "y": y + high * 0.2, "w": room_left}),
+                ));
+                let number = with(
+                    self.pen.number(&format!("value{}", i + 1), value, spec.decimals.unwrap_or(0), size * 1.25, at),
+                    json!({"suffix": unit}),
+                );
+                out.push(with(
+                    stack(0.0, vec![number]),
+                    json!({"x": left, "y": y + high * 0.17, "w": iw, "align": "end"}),
+                ));
                 let track = iw * (value / best) as f32;
                 out.push(json!({"type": "box", "w": iw, "h": HAIR, "fill": self.colors.faint, "x": left, "y": y + high * 0.76}));
                 out.push(json!({"type": "box", "w": track, "h": 16, "fill": if value >= best - 1e-9 { &self.colors.accent } else { &self.colors.ink }, "x": left, "y": y + high * 0.76 - 7.0,
                     "enter": {"preset": "grow", "from": "left", "at": at, "dur": 1.1, "ease": "swift"}}));
             } else {
-                // Set in the block's ink while it is said, in the ground's once the talk has moved on.
-                let mut said = with(words(ink, &id, 2), json!({"place": "left"}));
-                let mut parts = Vec::new();
-                if let Some(next) = next {
-                    said = with(group(room_left, high, vec![said]), json!({"opacity": [{"at": 0, "value": 1}, {"at": later(next, -0.12), "value": 1, "ease": "hold"}, {"at": later(next, 0.05), "value": 0, "ease": "linear"}]}));
-                    let rest = with(words(&self.colors.ink, &format!("{id}b"), 2), json!({"place": "left", "enter": {"preset": "fade", "at": later(next, -0.12), "dur": 0.2}}));
-                    parts.push(rest);
-                }
-                parts.push(said);
-                out.push(with(group(room_left, high, parts), json!({"x": x, "y": y})));
+                let said = with(words(ink, &id, 2), json!({"place": "left"}));
+                out.push(with(group(room_left, high, vec![said]), json!({"x": x, "y": y})));
                 let settled = later(next.map_or(at.as_str(), |n| n.as_str()), if next.is_some() { -0.05 } else { 0.8 });
                 let mark = if item.no { "M4 4 L36 36 M36 4 L4 36" } else { "M2 22 L15 35 L38 6" };
-                out.push(json!({"type": "path", "d": mark, "stroke": if next.is_some() { &self.colors.ink } else { ink }, "strokeWidth": 6, "x": left + iw - 48.0, "y": y + high / 2.0 - 20.0,
+                out.push(json!({"type": "path", "d": mark, "stroke": self.colors.accent, "strokeWidth": 6, "x": left + iw - 48.0, "y": y + high / 2.0 - 20.0,
                     "enter": {"preset": "draw", "at": settled, "dur": 0.4}}));
             }
         }
@@ -134,7 +155,14 @@ impl Drawn<'_> {
         let at = &self.times.at;
         let mut out = self.margins(room);
         if let Some(title) = spec.title.as_deref() {
-            let words = self.pen.words("title", title, self.style.display, if room.wide { 58.0 } else { 72.0 }, 2, &self.soon(0.35));
+            let words = self.pen.words(
+                "title",
+                title,
+                self.style.display,
+                if room.wide { 58.0 } else { 72.0 },
+                2,
+                &self.soon(0.35),
+            );
             out.push(with(stack(0.0, vec![words]), json!({"x": left, "y": room.pad[0], "w": iw})));
         }
         let y = if room.wide { room.h * 0.46 } else { room.h * 0.56 };
@@ -144,16 +172,39 @@ impl Drawn<'_> {
                 "enter": {"preset": "wipe", "at": self.soon(0.6), "dur": 0.7}}));
         }
         // A rule with its divisions, and a pointer that runs along it as the digits turn.
-        let ticks: String = (0..=40).map(|k| format!("M{:.1} 0 V{} ", iw * k as f32 / 40.0, if k % 10 == 0 { 30 } else if k % 5 == 0 { 20 } else { 12 })).collect();
+        let ticks: String = (0..=40)
+            .map(|k| {
+                format!(
+                    "M{:.1} 0 V{} ",
+                    iw * k as f32 / 40.0,
+                    if k % 10 == 0 {
+                        30
+                    } else if k % 5 == 0 {
+                        20
+                    } else {
+                        12
+                    }
+                )
+            })
+            .collect();
         out.push(with(self.hair(iw, &self.soon(0.5)), json!({"x": left, "y": y})));
         out.push(json!({"type": "path", "d": ticks, "stroke": self.colors.ink, "strokeWidth": HAIR, "x": left, "y": y, "enter": {"preset": "wipe", "at": self.soon(0.6), "dur": 0.9, "ease": "swift"}}));
         out.push(json!({"type": "path", "d": "M0 0 L22 -34 H-22 Z", "fill": self.colors.accent, "y": y - 6.0,
             "x": [{"at": self.soon(0.6), "value": left, "ease": "hold"}, {"at": at, "value": left, "ease": "hold"}, {"at": later(at, 1.15), "value": left + iw * 0.78, "ease": "outQuint"}],
             "enter": {"preset": "fade", "at": self.soon(0.8)}}));
-        out.push(with(stack(0.0, vec![self.pen.number("value", value, decimals, size, at)]), json!({"x": left, "y": y + 66.0})));
+        out.push(with(
+            stack(0.0, vec![self.pen.number("value", value, decimals, size, at)]),
+            json!({"x": left, "y": y + 66.0}),
+        ));
         let mut under = Vec::new();
-        under.extend(spec.unit.as_deref().map(|u| with_color(self.pen.words("unit", u, self.style.display, 60.0, 1, at), &self.colors.accent)));
-        under.extend(spec.note.as_deref().map(|n| self.pen.words("note", n, self.style.text, 42.0, 2, &later(at, 0.25))));
+        under.extend(
+            spec.unit
+                .as_deref()
+                .map(|u| with_color(self.pen.words("unit", u, self.style.display, 60.0, 1, at), &self.colors.accent)),
+        );
+        under.extend(
+            spec.note.as_deref().map(|n| self.pen.words("note", n, self.style.text, 42.0, 2, &later(at, 0.25))),
+        );
         out.push(json!({"type": "row", "gap": 18, "align": "end", "children": under, "x": left, "y": y + 66.0 + size * 0.76 + 34.0}));
         out
     }
@@ -161,5 +212,12 @@ impl Drawn<'_> {
 
 /// `keys` moved by `by`.
 fn keys_from(keys: Vec<Value>, by: f32) -> Value {
-    json!(keys.into_iter().map(|mut key| { key["value"] = json!(key["value"].as_f64().unwrap_or(0.0) as f32 + by); key }).collect::<Vec<_>>())
+    json!(
+        keys.into_iter()
+            .map(|mut key| {
+                key["value"] = json!(key["value"].as_f64().unwrap_or(0.0) as f32 + by);
+                key
+            })
+            .collect::<Vec<_>>()
+    )
 }

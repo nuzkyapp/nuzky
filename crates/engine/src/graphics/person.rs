@@ -81,6 +81,9 @@ pub fn nodes(spec: &NodeSpec, w: f32, seed: usize) -> Value {
         if let Some(block) = &spec.block {
             node["block"] = block.clone();
         }
+        if let Some(rim) = spec.rim {
+            node["rim"] = json!(rim);
+        }
         if let Some(print) = &spec.print {
             node["print"] = print.clone();
         }

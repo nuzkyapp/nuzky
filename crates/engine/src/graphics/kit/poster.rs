@@ -261,6 +261,7 @@ impl Drawn<'_> {
             .unwrap_or(1);
         let size = ((each - 28.0) / (longest as f32 * self.style.display.digit + 0.35)).clamp(40.0, 120.0);
         let best = items.iter().filter_map(|i| i.value).fold(0.0f64, f64::max);
+        let mut names = Vec::new();
         let mut out = world.back();
         for (i, item) in items.iter().enumerate() {
             let at = &self.times.items[i];
@@ -299,12 +300,13 @@ impl Drawn<'_> {
                 self.pen.words(&format!("item{}", i + 1), &item.text, self.style.display, letters, 1, at),
                 &self.colors.floor_ink,
             );
-            out.push(with(
+            names.push(with(
                 stack(0.0, vec![with(words, json!({"textAlign": "center"}))]),
                 json!({"x": x, "w": each, "align": "center", "y": base + room.h * 0.045}),
             ));
         }
         out.extend(world.front());
+        out.extend(names);
         if from > w * 0.3 {
             let width = from - room.pad[3] - 40.0;
             let text = self.spec.title.as_deref().unwrap_or("");

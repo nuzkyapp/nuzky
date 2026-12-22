@@ -16,7 +16,8 @@ After the cut, so nothing planned sits on words that go, and after the captions,
 |---|---|---|
 | The hook, the first 3 s | The claim as a big title, behind the speaker when the frame has room above them, or the strongest proof at once, in a tighter framing | titles, motion-graphics, punch-in |
 | Proof the viewer can see: a tweet, a headline, a chart, the product, the screen | It, while it is talked about and not after: over the whole frame when it has to be read, in a window when the speaker's face matters, cropped to the part that is meant | broll, frame-screen, motion-graphics |
-| An idea, a feeling, a situation, a metaphor | It as a picture: who, what, and what happens between them | motion-graphics |
+| The idea the video turns on, once or twice a video | The speaker in a set built for it, where something changes on the word | motion-graphics |
+| An idea, a feeling, a situation, a metaphor | It as a scene: who, what, and what happens between them | motion-graphics |
 | A number, a price, a comparison | The number, large, as it is said; two things side by side | motion-graphics |
 | A person or a source quoted | The quote and whose it is | motion-graphics |
 | A list ("three reasons") | Its items, each on the word that names it | motion-graphics |

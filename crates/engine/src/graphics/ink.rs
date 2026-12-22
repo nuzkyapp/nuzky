@@ -61,6 +61,20 @@ pub fn draw_block(path: &Path, stroke: f32, b: &Block, world: Transform, op: f32
     }
 }
 
+/// A pale edge `width` u around `path` and its stroke, with a soft line of shadow under it.
+pub fn draw_rim(path: &Path, width: f32, stroke: f32, world: Transform, op: f32, target: &mut Pixmap) {
+    for (color, by, down) in
+        [([0.0, 0.0, 0.0, 0.10], 5.0, 7.0), ([0.0, 0.0, 0.0, 0.16], 2.0, 4.0), ([1.0, 0.99, 0.965, 1.0], 0.0, 0.0)]
+    {
+        let mut paint = Paint { anti_alias: true, ..Default::default() };
+        paint.set_color(rgba(color, op));
+        let stroke = Stroke { width: stroke + 2.0 * width + by, line_join: LineJoin::Round, ..Default::default() };
+        let at = world.pre_translate(down * 0.5, down);
+        target.stroke_path(path, &paint, &stroke, at, None);
+        target.fill_path(path, &paint, FillRule::Winding, at, None);
+    }
+}
+
 fn rgba(c: [f32; 4], op: f32) -> Color {
     Color::from_rgba(c[0], c[1], c[2], (c[3] * op).clamp(0.0, 1.0)).unwrap_or(Color::TRANSPARENT)
 }

@@ -168,7 +168,7 @@ pub fn settle_cues(project: &Project, clip: &mut Clip) {
 }
 
 /// The scene with the user's values in it.
-fn spec(parts: Parts) -> Result<(scene::SceneSpec, scene::SpanMoves), String> {
+fn spec(parts: Parts, vertical: bool) -> Result<(scene::SceneSpec, scene::SpanMoves), String> {
     let mut spec: scene::SceneSpec = serde_json::from_value(parts.scene.clone()).map_err(|e| format!("scene: {e}"))?;
     if spec.api.unwrap_or(API) > API {
         return Err(format!("the graphic needs a newer Nuzky (scene format {})", spec.api.unwrap_or(API)));
@@ -179,9 +179,17 @@ fn spec(parts: Parts) -> Result<(scene::SceneSpec, scene::SpanMoves), String> {
         }
         spec.root = serde_json::json!({"type": "group"});
     }
-    let mut moves = scene::apply_values(&mut spec.root, &spec.inputs, parts.values, true)?;
+    if vertical
+        && let (Some(Value::Object(three)), Some(own)) =
+            (&mut spec.three, spec.portrait.as_mut().and_then(|p| p.three.take()))
+    {
+        three.extend(own);
+    }
+    let left = spec.three.as_mut().map(|three| scene::apply_to_three(three, &spec.inputs, parts.values)).transpose()?;
+    let values = left.as_ref().unwrap_or(parts.values);
+    let mut moves = scene::apply_values(&mut spec.root, &spec.inputs, values, true)?;
     if let Some(root) = spec.portrait.as_mut().and_then(|p| p.root.as_mut()) {
-        moves.extend(scene::apply_values(root, &spec.inputs, parts.values, false)?);
+        moves.extend(scene::apply_values(root, &spec.inputs, values, false)?);
     }
     Ok((spec, moves))
 }
@@ -209,10 +217,13 @@ fn laid_in(
     if let Some(laid) = state.layouts.get(&key) {
         return (key, laid.clone());
     }
-    let made = spec(parts).and_then(|(spec, moves)| {
+    let made = spec(parts, project.canvas.height > project.canvas.width).and_then(|(spec, moves)| {
         let duration = parts.scene_us as f64 / 1e6;
         let laid = layout::lay_out_scene(&mut state.fonts, &spec, &moves, &project.canvas, cues, duration, &images)?;
-        let built = spec.three.as_ref().map(|t| three::build(t, &spec.theme, cues, duration, &mut state.fonts));
+        let built = spec
+            .three
+            .as_ref()
+            .map(|t| three::build(t, &spec.theme, cues, duration, canvas_size(project), &mut state.fonts));
         Ok((laid, built.transpose()?))
     });
     if state.layouts.len() >= MAX_LAYOUTS {
@@ -303,10 +314,26 @@ pub fn has_three(clip: &Clip) -> bool {
     Parts::of(clip).is_some_and(|parts| parts.scene.get("three").is_some_and(|t| !t.is_null()))
 }
 
+fn canvas_size(project: &Project) -> [f32; 2] {
+    [project.canvas.width.max(1) as f32, project.canvas.height.max(1) as f32]
+}
+
 /// Whether the person in the main footage stands in front of the graphic, or of its 3D part.
 pub fn behind_person(clip: &Clip) -> bool {
     let front = |scene: &Value| scene.pointer("/three/front").and_then(Value::as_str) == Some("person");
     behind(clip) || matches!(&clip.content, ClipContent::Graphic { scene, .. } if front(scene))
+}
+
+/// Whether the graphic's 3D part has the person in the main footage standing in it.
+pub fn holds_person(clip: &Clip) -> bool {
+    fn any(objects: Option<&Value>) -> bool {
+        objects
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|o| o.get("type").and_then(Value::as_str) == Some("person") || any(o.get("children")))
+    }
+    matches!(&clip.content, ClipContent::Graphic { scene, .. } if any(scene.pointer("/three/objects")))
 }
 
 /// The graphic's 3D part at timeline time `t_us` with its flat picture over it; `None` for a graphic without one.
@@ -522,13 +549,13 @@ pub fn check(project: &Project, parts: Parts, duration_us: i64) -> Result<(), St
         return Err("the clip shows a part of its scene".into());
     }
     let cues = parts.cues.iter().map(|c| (c.name.clone(), c.at_us as f64 / 1e6)).collect();
-    let (spec, moves) = spec(parts)?;
+    let (spec, moves) = spec(parts, project.canvas.height > project.canvas.width)?;
     let images = image::sizes(project, parts.scene);
     let mut state = state();
     let duration = parts.scene_us as f64 / 1e6;
     layout::lay_out_scene(&mut state.fonts, &spec, &moves, &project.canvas, &cues, duration, &images)?;
     if let Some(three) = &spec.three {
-        three::build(three, &spec.theme, &cues, duration, &mut state.fonts)?;
+        three::build(three, &spec.theme, &cues, duration, canvas_size(project), &mut state.fonts)?;
     }
     if images.len() > image::MAX_PICTURES {
         return Err(format!("a scene shows at most {} pictures", image::MAX_PICTURES));

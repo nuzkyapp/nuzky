@@ -115,7 +115,7 @@ impl Pen<'_> {
             lower.split([' ', '-']).next() == Some("person") && !lower.contains("simple") && !lower.contains("arms");
         tidy(
             json!({"type": if person { "person" } else { "icon" }, "name": name, "w": size, "color": self.colors.ink, "fill": fill,
-            "print": self.style.dots.then_some("dots"),
+            "print": self.style.dots.then_some("dots"), "rim": (self.style.ground == Ground::Sheet).then_some((size * 0.035).clamp(4.0, 14.0)),
             "block": (depth > 0.0).then(|| json!({"depth": depth, "color": self.colors.side}))}),
         )
     }

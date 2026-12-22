@@ -19,6 +19,8 @@ pub struct Vars {
     pub parent: f64,
     /// The instance's point of `points`.
     pub point: [f64; 3],
+    /// The width and height of its tile.
+    pub tile: [f64; 2],
     /// Where on a surface, 0..1.
     pub u: f64,
     pub v: f64,
@@ -27,7 +29,7 @@ pub struct Vars {
     pub copy: f64,
 }
 
-const NAMES: [&str; 12] = ["t", "end", "i", "n", "I", "px", "py", "pz", "u", "v", "pi", "tau"];
+const NAMES: [&str; 14] = ["t", "end", "i", "n", "I", "px", "py", "pz", "pw", "ph", "u", "v", "pi", "tau"];
 const EASES: [(&str, &str); 9] = [
     ("linear", "linear"),
     ("in", "in"),
@@ -141,6 +143,8 @@ impl Expr {
                         "px" => vars.point[0],
                         "py" => vars.point[1],
                         "pz" => vars.point[2],
+                        "pw" => vars.tile[0],
+                        "ph" => vars.tile[1],
                         "u" => vars.u,
                         "v" => vars.v,
                         "pi" => std::f64::consts::PI,
@@ -515,6 +519,10 @@ impl Num {
             Num::Keys(track) => track.at(vars.t) as f32,
             Num::Expr(expr) => expr.eval(vars) as f32,
         }
+    }
+
+    pub fn constant(&self) -> bool {
+        matches!(self, Num::Const(_))
     }
 
     pub fn timed(&self) -> bool {

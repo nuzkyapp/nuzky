@@ -112,6 +112,8 @@ pub struct ShapeData {
     /// The area an icon's outline encloses, in its own colour, under the outline.
     pub under: Option<(BezPath, [f32; 4])>,
     pub block: Option<Block>,
+    /// A pale edge that wide around it, as a cut-out has.
+    pub rim: f32,
     /// What the fill, or an icon's area, is printed with, and its dots laid out over it.
     pub print: Option<Print>,
     pub dots: Option<BezPath>,
@@ -193,6 +195,7 @@ impl ShapeData {
             fade: None,
             under: None,
             block: None,
+            rim: 0.0,
             print: None,
             dots: None,
         }
@@ -641,7 +644,7 @@ fn build(
         let (w, _) = dim(&spec.w, &ctx.numbers).map_err(|e| format!("{path}: {e}"))?;
         let w = w.or(forced_w).unwrap_or(240.0);
         let mut whole = v.clone();
-        for key in ["name", "color", "fill", "block", "print"] {
+        for key in ["name", "color", "fill", "block", "print", "rim"] {
             whole.as_object_mut().map(|fields| fields.remove(key));
         }
         whole["type"] = Value::from("group");
@@ -971,7 +974,8 @@ fn build(
             let shape = ShapeData::new(scaled(icon.outline)?, Some(line), None, None, true);
             let block = block_of(&spec.block, area, theme).map_err(err)?;
             let print = print_of(&spec.print, area, theme).map_err(err)?.filter(|_| under.is_some());
-            content = Content::Shape(ShapeData { under, block, ..shape }.printed(print));
+            let rim = spec.rim.unwrap_or(0.0).clamp(0.0, 60.0);
+            content = Content::Shape(ShapeData { under, block, rim, ..shape }.printed(print));
         }
         "image" => {
             let id = spec
@@ -1062,7 +1066,8 @@ fn build(
                 let own = fill.unwrap_or([0.0; 4]);
                 let block = block_of(&spec.block, own, theme).map_err(err)?;
                 let print = print_of(&spec.print, own, theme).map_err(err)?.filter(|_| fill.is_some());
-                let shape = ShapeData { blend, block, ..ShapeData::new(p, fill, stroke, dash, round_cap) };
+                let rim = spec.rim.unwrap_or(0.0).clamp(0.0, 60.0);
+                let shape = ShapeData { blend, block, rim, ..ShapeData::new(p, fill, stroke, dash, round_cap) };
                 content = Content::Shape(shape.printed(print));
             }
         }

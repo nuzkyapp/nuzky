@@ -738,6 +738,8 @@ pub struct Layer {
     pub vector: Option<Vector>,
     /// A 3D scene drawn in place of `image`, which is then not read, over what the frame shows below the layer.
     pub three: Option<Arc<crate::graphics::three::Frame>>,
+    /// The person of the main footage, who stands in that scene.
+    pub person: Option<Box<Layer>>,
 }
 
 impl Layer {
@@ -1671,6 +1673,7 @@ impl Gpu {
         layer: &Layer,
         frame: &crate::graphics::three::Frame,
         below: Option<&wgpu::Texture>,
+        person: Option<&wgpu::Texture>,
         w: u32,
         h: u32,
         slot: usize,
@@ -1686,6 +1689,7 @@ impl Gpu {
             queue: &self.queue,
             below,
             hlg: self.hdr,
+            person,
             place: Place { corner: share(corner), right: share(along(right)), down: share(along(down)) },
             size: (side(along(right)), side(along(down))),
             slot,
@@ -1930,7 +1934,36 @@ impl Gpu {
                 bind_groups.push(self.bind(&plain, textures.each_ref(), w, h, true));
                 for (layer, drawn) in scenes.iter().zip(&mut drawn) {
                     let Some(frame) = &layer.three else { continue };
-                    *drawn = Some(self.draw_three(&mut encoder, layer, frame, Some(&below), w, h, three_slots)?);
+                    let person = match &layer.person {
+                        Some(person) => {
+                            let target = self.adjusted_target(adjusted_index, w, h);
+                            adjusted_index += 1;
+                            let textures = self.layer_textures(
+                                person,
+                                None,
+                                &mut used,
+                                &mut encoder,
+                                &mut effect_slots,
+                                &mut key_slots,
+                            )?;
+                            let group = self.bind(person, textures.each_ref(), w, h, false);
+                            let view = target.create_view(&Default::default());
+                            self.draw_pass(&mut encoder, &view, [0.0; 4], &[group], false);
+                            target
+                        }
+                        // Without an outline the whole picture stands there, so the speaker is never gone.
+                        None => below.clone(),
+                    };
+                    *drawn = Some(self.draw_three(
+                        &mut encoder,
+                        layer,
+                        frame,
+                        Some(&below),
+                        Some(&person),
+                        w,
+                        h,
+                        three_slots,
+                    )?);
                     three_slots += 1;
                 }
             }
@@ -2190,6 +2223,7 @@ mod tests {
             effects: Vec::new(),
             color: Default::default(),
             vector: None,
+            person: None,
             three: None,
         };
         let draws = [Draw::Transition([layer.clone(), layer])];
@@ -2230,6 +2264,7 @@ mod tests {
             effects: Vec::new(),
             color: Default::default(),
             vector: None,
+            person: None,
             three: None,
         };
         for adjust in [false, true] {
@@ -2276,6 +2311,7 @@ mod tests {
             effects: Vec::new(),
             color: Default::default(),
             vector: None,
+            person: None,
             three: None,
         };
         let without = gpu.render(2, 2, [0.0, 0.0, 0.0, 1.0], &[Draw::Layer(layer.clone())]).unwrap();
@@ -2317,6 +2353,7 @@ mod tests {
                 effects: Vec::new(),
                 color: Default::default(),
                 vector: None,
+                person: None,
                 three: None,
             };
             assert_eq!(gpu.render(1, 1, [0.0; 4], &[Draw::Layer(layer)]).unwrap(), [80, 100, 120, 255]);
@@ -2365,6 +2402,7 @@ mod tests {
             effects: Vec::new(),
             color: Default::default(),
             vector: None,
+            person: None,
             three: None,
         };
         assert_eq!(gpu.render(2, 2, [0.0; 4], &[Draw::Layer(layer.clone())]).unwrap(), pixels);

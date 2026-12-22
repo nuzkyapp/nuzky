@@ -245,6 +245,8 @@ pub struct NodeSpec {
     pub block: Option<Value>,
     /// What a fill is printed with (`PrintSpec`).
     pub print: Option<Value>,
+    /// A paper edge around a picture, in u.
+    pub rim: Option<f32>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -323,6 +325,9 @@ pub struct Portrait {
     pub push: Option<PushSpec>,
     #[serde(default)]
     pub front: Option<Value>,
+    /// Keys of `three` a vertical canvas replaces, such as its camera.
+    #[serde(default)]
+    pub three: Option<serde_json::Map<String, Value>>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -378,6 +383,11 @@ fn find_node<'a>(v: &'a Value, id: &str) -> Option<&'a Value> {
 /// Whether `scene` has an input `name` that takes `value`: a number for a number node, a text for a text node.
 pub fn takes(scene: &Value, name: &str, value: &GraphicValue) -> bool {
     let Some(id) = scene.get("inputs").and_then(|i| i.get(name)).and_then(Value::as_str) else { return false };
+    if let Some(objects) = scene.pointer("/three/objects")
+        && let Some(object) = find_object_mut(&mut objects.clone(), id)
+    {
+        return object.get("value").is_some() == matches!(value, GraphicValue::Number(_));
+    }
     let roots = [scene.get("root"), scene.get("portrait").and_then(|p| p.get("root"))];
     roots.into_iter().flatten().filter_map(|root| find_node(root, id)).any(|node| {
         matches!(
@@ -414,6 +424,38 @@ pub fn images(scene: &Value) -> std::collections::BTreeSet<String> {
     }
     maps(scene.get("three").and_then(|t| t.get("objects")).unwrap_or(&Value::Null), &mut out);
     out
+}
+
+fn find_object_mut<'a>(objects: &'a mut Value, id: &str) -> Option<&'a mut Value> {
+    objects.as_array_mut()?.iter_mut().find_map(|o| {
+        if o.get("id").and_then(Value::as_str) == Some(id) {
+            return Some(o);
+        }
+        find_object_mut(o.get_mut("children")?, id)
+    })
+}
+
+/// Puts the user's values into the 3D part's texts and numbers, and gives back the values its flat part takes.
+pub fn apply_to_three(
+    three: &mut Value,
+    inputs: &BTreeMap<String, String>,
+    values: &BTreeMap<String, GraphicValue>,
+) -> Result<BTreeMap<String, GraphicValue>, String> {
+    let mut left = BTreeMap::new();
+    for (name, value) in values {
+        let object = inputs.get(name).and_then(|id| find_object_mut(three.get_mut("objects")?, id));
+        let Some(object) = object else {
+            left.insert(name.clone(), value.clone());
+            continue;
+        };
+        let number = object.get("value").is_some();
+        match value {
+            GraphicValue::Text(text) if !number => object["text"] = Value::String(text.clone()),
+            GraphicValue::Number(n) if number => object["value"] = (*n).into(),
+            _ => return Err(format!("input \"{name}\" needs a {}", if number { "number" } else { "text" })),
+        }
+    }
+    Ok(left)
 }
 
 fn find_node_mut<'a>(v: &'a mut Value, id: &str) -> Option<&'a mut Value> {

@@ -144,7 +144,9 @@ fn finish(in: Whole) -> @location(0) vec4<f32> {
     out = vec4<f32>(out.rgb + glow * (1.0 - out.rgb), out.a + much * (1.0 - out.a));
     // A trace of noise keeps soft gradients from showing steps in 8 bits.
     let n = fract(52.9829189 * fract(dot(in.clip.xy, vec2<f32>(0.06711056, 0.00583715)))) - 0.5;
-    out = vec4<f32>(max(out.rgb + n / 255.0 * step(0.002, out.a), vec3<f32>(0.0)), out.a) * shown;
+    // And a little moving grain, as footage has, so the scene does not look cleaner than what it stands in.
+    let g = fract(sin(dot(floor(in.clip.xy) + fract(post.step.x) * 311.0, vec2<f32>(12.9898, 78.233))) * 43758.5453) - 0.5;
+    out = vec4<f32>(max(out.rgb + (n / 255.0 + g * 0.014) * out.a, vec3<f32>(0.0)), out.a) * shown;
     if post.overlay.z > 0.0 {
         let q = (in.uv - post.overlay.xy) / post.overlay.zw;
         if all(q >= vec2<f32>(0.0)) && all(q <= vec2<f32>(1.0)) {

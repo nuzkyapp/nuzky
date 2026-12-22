@@ -138,7 +138,7 @@ fn margin(n: &LNode) -> f32 {
     match &n.content {
         Content::Text { tl, shadow, .. } => tl.size * 0.6 + reach(shadow),
         Content::Number(num) => num.style.size * 0.6 + reach(&num.shadow),
-        Content::Shape(s) => s.stroke.map_or(0.0, |(_, w)| w / 2.0) + s.block.map_or(0.0, |b| b.depth) + 2.0,
+        Content::Shape(s) => s.stroke.map_or(0.0, |(_, w)| w / 2.0) + s.block.map_or(0.0, |b| b.depth) + s.rim + 2.0,
         Content::Container { bg, .. } => {
             bg.as_ref().map_or(0.0, |b| b.stroke.map_or(0.0, |(_, w)| w / 2.0) + b.block.map_or(0.0, |b| b.depth)) + 2.0
         }
@@ -289,6 +289,11 @@ fn draw_shape(sd: &ShapeData, trim: (f32, f32), world: Transform, op: f32, targe
         {
             let stroke = sd.stroke.map_or(0.0, |(_, w)| w);
             ink::draw_block(&whole, stroke, b, world, op, target);
+        }
+        if sd.rim > 0.0
+            && let Some(whole) = ink::path_of(&ink::joined(&sd.path, sd.under.as_ref().map(|(path, _)| path)))
+        {
+            ink::draw_rim(&whole, sd.rim, sd.stroke.map_or(0.0, |(_, w)| w), world, op, target);
         }
         if let Some((path, color)) = &under {
             target.fill_path(path, &paint(*color, op), FillRule::Winding, world, None);

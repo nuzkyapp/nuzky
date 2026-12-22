@@ -132,50 +132,25 @@ pub fn area(c: &[P2]) -> f32 {
         / 2.0
 }
 
-fn inside(c: &[P2], p: P2) -> bool {
-    let mut odd = false;
-    for i in 0..c.len() {
-        let (a, b) = (c[i], c[(i + 1) % c.len()]);
-        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
-            odd = !odd;
-        }
-    }
-    odd
-}
-
-/// Each solid outline, anticlockwise, with the holes in it, clockwise. In a font an outline turning against the
-/// outermost one is a hole, so parts drawn over each other stay solid; elsewhere every second outline inside
-/// another is one.
-pub fn shapes(contours: Vec<Contour>, font: bool) -> Vec<Vec<Contour>> {
-    let areas: Vec<f32> = contours.iter().map(|c| area(c)).collect();
-    let largest = areas.iter().copied().fold(0.0f32, |m, a| if a.abs() > m.abs() { a } else { m });
-    let holds = |outer: usize, inner: usize| {
-        outer != inner && areas[outer].abs() > areas[inner].abs() && inside(&contours[outer], contours[inner][0])
-    };
-    let all = 0..contours.len();
-    let hole: Vec<bool> = all
-        .clone()
-        .map(|i| if font { areas[i] * largest < 0.0 } else { all.clone().filter(|&o| holds(o, i)).count() % 2 == 1 })
-        .collect();
-    let mut out: Vec<(usize, Vec<Contour>)> = Vec::new();
-    let turned = |i: usize, left: bool| {
-        let mut c = contours[i].clone();
-        if (areas[i] > 0.0) != left {
-            c.reverse();
-        }
-        c
-    };
-    for i in all.clone().filter(|&i| !hole[i]) {
-        out.push((i, vec![turned(i, true)]));
-    }
-    for i in all.clone().filter(|&i| hole[i]) {
-        let owner =
-            out.iter_mut().filter(|(o, _)| holds(*o, i)).min_by(|a, b| areas[a.0].abs().total_cmp(&areas[b.0].abs()));
-        if let Some((_, shape)) = owner {
-            shape.push(turned(i, false));
-        }
-    }
-    out.into_iter().map(|(_, shape)| shape).collect()
+/// Each solid outline, anticlockwise, with the holes in it, clockwise. Outlines over each other become one and one
+/// that crosses itself comes apart at the crossing, as a font's strokes do.
+pub fn shapes(contours: Vec<Contour>) -> Vec<Vec<Contour>> {
+    use i_overlay::{core::fill_rule::FillRule, float::simplify::SimplifyShape};
+    contours
+        .simplify_shape(FillRule::NonZero)
+        .into_iter()
+        .filter_map(|shape| {
+            let mut rings = shape.into_iter().enumerate().filter_map(|(k, c)| {
+                let mut c = cleaned(c)?;
+                if (area(&c) > 0.0) != (k == 0) {
+                    c.reverse();
+                }
+                Some((k, c))
+            });
+            let outer = rings.next().filter(|(k, _)| *k == 0)?.1;
+            Some(std::iter::once(outer).chain(rings.map(|(_, c)| c)).collect())
+        })
+        .collect()
 }
 
 fn triangulate(rings: &[Vec<P2>]) -> Vec<u32> {
@@ -585,6 +560,26 @@ pub fn tube(points: &[P3], radius: f32, closed: bool) -> Mesh {
     Mesh::new(vertices, indices)
 }
 
+/// A wall `size` wide and high about 0 in `rows` of about `columns` pieces, `gap` apart, no two rows alike: the middle
+/// of each piece, and its width and height.
+pub fn tiles(size: P2, rows: usize, columns: usize, gap: f32, uneven: f32) -> Vec<(P3, P2)> {
+    let rnd = |a: usize, b: usize| super::expr::hash(a as f64, b as f64, 17.0) as f32;
+    let high = ((size[1] - gap * (rows as f32 - 1.0)) / rows as f32).max(0.01);
+    let mut out = Vec::new();
+    for row in 0..rows {
+        let count = (columns as f32 + (rnd(row, 999) - 0.5) * 2.0 * uneven).round().max(1.0) as usize;
+        let shares: Vec<f32> = (0..count).map(|k| 1.0 + (rnd(row, k) - 0.5) * 1.5 * uneven).collect();
+        let room = (size[0] - gap * (count as f32 - 1.0)).max(0.01) / shares.iter().sum::<f32>();
+        let mut x = -size[0] / 2.0;
+        for share in shares {
+            let wide = share * room;
+            out.push(([x + wide / 2.0, size[1] / 2.0 - high / 2.0 - row as f32 * (high + gap), 0.0], [wide, high]));
+            x += wide + gap;
+        }
+    }
+    out
+}
+
 /// `count` points spread evenly over the inside of `shapes`, the same every time.
 pub fn scatter(shapes: &[Vec<Contour>], count: usize) -> Vec<P3> {
     let mut triangles: Vec<[P2; 3]> = Vec::new();
@@ -639,11 +634,35 @@ mod tests {
         let square = |x: f32, y: f32, r: f32| vec![[x - r, y - r], [x + r, y - r], [x + r, y + r], [x - r, y + r]];
         let mut hole = square(0.0, 0.0, 0.5);
         hole.reverse();
-        let found = shapes(vec![square(0.0, 0.0, 1.0), hole, square(0.0, 3.0, 0.3)], true);
-        assert_eq!(found.iter().map(Vec::len).collect::<Vec<_>>(), [2, 1]);
-        let nested = shapes(vec![square(0.0, 0.0, 1.0), square(0.0, 0.0, 0.5), square(0.0, 0.0, 0.2)], false);
-        assert_eq!(nested.iter().map(Vec::len).sum::<usize>(), 3);
-        assert_eq!(nested.len(), 2);
+        let found = shapes(vec![square(0.0, 0.0, 1.0), hole, square(0.0, 3.0, 0.3)]);
+        let mut rings: Vec<usize> = found.iter().map(Vec::len).collect();
+        rings.sort_unstable();
+        assert_eq!(rings, [1, 2]);
+        // The V of Montserrat: its strokes cross below the notch.
+        let v = vec![
+            [277., 0.],
+            [-19., 700.],
+            [235., 700.],
+            [476., 109.],
+            [325., 109.],
+            [573., 700.],
+            [805., 700.],
+            [509., 0.],
+        ];
+        let made = extrude(&shapes(vec![v]), 100.0, 0.0, 0);
+        let covers = |p: P2| {
+            made.indices.as_chunks::<3>().0.iter().any(|t| {
+                let at = t.map(|i| made.vertices[i as usize]);
+                let side = |a: P2, b: P2| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+                let [a, b, c] = at.map(|v| [v.pos[0], v.pos[1]]);
+                let s = [side(a, b), side(b, c), side(c, a)];
+                at.iter().all(|v| v.part == FACE) && (s.iter().all(|v| *v > 0.0) || s.iter().all(|v| *v < 0.0))
+            })
+        };
+        assert!(
+            covers([100.0, 600.0]) && covers([390.0, 50.0]) && !covers([400.0, 600.0]),
+            "the notch of the V is filled"
+        );
         let points = scatter(&found, 500);
         assert!(
             points.iter().all(|p| p[1] > 2.6 || p[0].abs() > 0.49 || p[1].abs() > 0.49),
