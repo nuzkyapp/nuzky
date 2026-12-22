@@ -156,35 +156,43 @@ pub fn metadata(assets: &[&Asset]) -> Value {
     json!({"assets": rows})
 }
 
-/// The quietest stretch of the speech as heard, `within_us` either side of `time_us`, and a frame time in its middle.
-pub fn quiet_point(project: &Project, cache: &Path, time_us: i64, within_us: i64) -> Result<Value> {
-    const BLOCK: i64 = 240;
+/// Samples in each block of `speech_levels`: 5 ms.
+const LEVEL_BLOCK: i64 = 240;
+pub const LEVEL_BLOCK_US: i64 = 5_000;
+
+/// How loud the speech is as heard from `start` to `end` of the timeline, in dBFS: the 20 ms of sound around each 5 ms.
+pub fn speech_levels(project: &Project, cache: &Path, start: i64, end: i64) -> Result<Vec<f64>> {
     const SMOOTH: usize = 4;
-    let duration = project.duration_us();
-    ensure!((0..duration).contains(&time_us), "INVALID_RANGE: time_us must be inside the timeline, 0..{duration}");
-    let (start, end) = ((time_us - within_us).max(0), (time_us + within_us).min(duration));
     let mut speech = project.clone();
     for (track, original) in speech.tracks.iter_mut().zip(&project.tracks) {
         track.clips.retain(|clip| is_heard(project, original, clip));
     }
     let first = us_to_samples(start);
     let frames = us_to_samples(end) - first;
-    ensure!(frames >= BLOCK * SMOOTH as i64, "INVALID_RANGE: look at least 20 ms around time_us");
+    ensure!(frames >= LEVEL_BLOCK * SMOOTH as i64, "INVALID_RANGE: look at least 20 ms around time_us");
     let mut mix = vec![0f32; frames as usize * CHANNELS];
     Mixer::new(cache.to_path_buf()).mix(&speech, first, &mut mix);
     let power: Vec<f64> = mix
-        .as_chunks::<{ BLOCK as usize * CHANNELS }>()
+        .as_chunks::<{ LEVEL_BLOCK as usize * CHANNELS }>()
         .0
         .iter()
         .map(|block| block.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / block.len() as f64)
         .collect();
-    // 20 ms of sound around each 5 ms block.
-    let level: Vec<f64> = (0..power.len())
+    Ok((0..power.len())
         .map(|i| {
             let window = &power[i.saturating_sub(SMOOTH / 2)..(i + SMOOTH / 2).min(power.len())];
             (10.0 * (window.iter().sum::<f64>() / window.len() as f64).max(1e-12).log10()).max(-120.0)
         })
-        .collect();
+        .collect())
+}
+
+/// The quietest stretch of the speech as heard, `within_us` either side of `time_us`, and a frame time in its middle.
+pub fn quiet_point(project: &Project, cache: &Path, time_us: i64, within_us: i64) -> Result<Value> {
+    const BLOCK: i64 = LEVEL_BLOCK;
+    let duration = project.duration_us();
+    ensure!((0..duration).contains(&time_us), "INVALID_RANGE: time_us must be inside the timeline, 0..{duration}");
+    let (start, end) = ((time_us - within_us).max(0), (time_us + within_us).min(duration));
+    let level = speech_levels(project, cache, start, end)?;
     let block_us = |i: usize| start + nuzky_engine::audio::samples_to_us(i as i64 * BLOCK);
     let quietest = level.iter().copied().fold(f64::INFINITY, f64::min);
     // Runs of blocks within 3 dB of the quietest: the longest, then the one nearest the time asked for.
