@@ -69,4 +69,3 @@ def smooth_playback(r):
             {'refreshes per frame': {g: gaps.count(g) for g in sorted(set(gaps))}, 'missed refreshes': len(missed),
              'uneven at ms': uneven, 'needed': needed})
     r.shot('played')
-

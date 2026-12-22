@@ -22,7 +22,6 @@ PATHS = {SMALL_PATH: MODELS / SMALL,
          CS_TIMING_PATH: MODELS / CS_TIMING,
          EN_TIMING_PATH: MODELS / EN_TIMING}
 FREE_MB = 100
-STOP = 'Stop downloading the speech model'
 STEP = """const d = document.querySelector('[aria-labelledby=setup-title]');
 if (!d) return null;
 const panel = d.querySelector('[role=tabpanel]'), f = document.activeElement;

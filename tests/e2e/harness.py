@@ -259,7 +259,7 @@ class Run:
                 path = Path(env[variable])
                 if path.suffix:
                     continue
-                if path.parent == STAND_INS.parent and path.name in ('fake_agent', 'fake_codex', 'fake_agy', 'fake_opencode'):
+                if path.parent == STAND_INS.parent and path.name in ('fake_agent', 'fake_codex'):
                     path = windows_stand_in(self.work / 'stand-ins' / path.name, path.name)
                 elif path.is_file():
                     # A flow's copy of the stand-in, which it may take away.

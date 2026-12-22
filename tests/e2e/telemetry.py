@@ -3,7 +3,7 @@ unticked. With Problems and usage ticked, Nuzky sends its own server the compute
 without the names of the project and its files or the folders, and the report of a crash; AI conversations adds the
 panel's messages and answers; Settings › Privacy turns each off and deletes what was sent. Between the app and the real
 account server (account/, in its end-to-end mode) a proxy records what arrives."""
-import json, re, shutil, subprocess, threading, time, urllib.error, urllib.request, uuid
+import json, shutil, subprocess, threading, time, urllib.error, urllib.request, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 

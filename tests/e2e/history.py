@@ -1,13 +1,17 @@
 """Versions: three AI runs and an edit by hand are listed in the top bar, Restore brings back the project as the
 first run left it, Undo takes that back, and after a restart every version is still there."""
-import json, time
+import json, subprocess, time
 
-from e2e.agent import agent_project
-from e2e.harness import Bridge, Session, close_window, leave_editor, flow, wait
+from e2e.harness import CLI, FIXTURES, Bridge, Session, close_window, leave_editor, flow, wait
 from e2e.home import resize
 
 BUTTON = "document.querySelector('header button[aria-label^=\"Versions\"]')"
 ROWS = "[...document.querySelectorAll('[role=menu][aria-label=Versions] [role=menuitemradio]')]"
+
+
+def agent_project(r):
+    project = r.work / 'data/nuzky/projects/agent.nuzky'
+    subprocess.run([str(CLI), 'new', str(project), str(FIXTURES / 'talk.mp4')], env=r.env, check=True, capture_output=True)
 
 
 def menu(r):
