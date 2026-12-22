@@ -5,6 +5,7 @@ import { Platform, Share } from 'react-native';
 import { create } from 'zustand';
 
 import { FIND_REELS, candidateOf, leftOut, runsInto, whyNoReels } from '../../src/lib/reelRules';
+import { count as counted } from '../../src/lib/transcript';
 import type { MadeReel, ReelCandidate, ReelStatus } from '../../src/lib/types';
 import { share } from '../modules/nuzky-engine';
 import { request, stop } from './ai';
@@ -33,6 +34,7 @@ import {
   type Step,
 } from './engine';
 import { keep } from './importMedia';
+import { say } from './Messages';
 import { onScreen } from './phone';
 import { useSettings } from './settings';
 import { speechArgs, speechMessage } from './speech';
@@ -362,8 +364,8 @@ export function useMadeReels(): Reel[] {
 }
 
 /**
- * Exports the reels as one job, which goes on outside Nuzky, then puts them in Photos, or shares each when saving to
- * Photos is off. The ones finished before a stop or a failure are kept too.
+ * Exports the reels as one job, which goes on outside Nuzky, then puts them in Photos and says so, or shares each when
+ * saving to Photos is off. The ones finished before a stop or a failure are kept too.
  */
 export async function exportReels(reels: { path: string; title: string }[]): Promise<string | null> {
   const toAlbum = useSettings.getState().saveToAlbum;
@@ -377,6 +379,7 @@ export async function exportReels(reels: { path: string; title: string }[]): Pro
     resolution: useSettings.getState().exportResolution,
   });
   const job = await waitJob(id);
+  const finished = outs.filter((out) => fileAt(out).exists).length;
   const credits: string[] = [];
   for (const out of outs) {
     const file = fileAt(out);
@@ -394,6 +397,10 @@ export async function exportReels(reels: { path: string; title: string }[]): Pro
     await onScreen();
     if (Platform.OS === 'android') await share(file.contentUri, 'video/mp4');
     else await Share.share({ url: file.uri });
+  }
+  if (toAlbum && finished > 0) {
+    const which = finished < reels.length ? `${finished} of ${counted(reels.length, 'reel')} ` : finished > 1 ? `${finished} reels ` : '';
+    onScreen().then(() => say(`Saved ${which}to ${gallery}.`));
   }
   if (credits.length > 0) offerCredits(credits);
   if (!job.error || job.cancelled) return null;
