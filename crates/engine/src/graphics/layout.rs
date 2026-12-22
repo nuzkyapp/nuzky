@@ -56,7 +56,7 @@ const MAX_TEXT_CHARS: usize = 2000;
 const MAX_PATH_BYTES: usize = 32 << 10;
 const MAX_KEYS: usize = 64;
 const MAX_STROKE: f32 = 100.0;
-const MAX_SIDE: f32 = 4000.0;
+const MAX_SIDE: f32 = 12_000.0;
 /// Rows stop sharing their width again once a scene has laid out this many nodes.
 const MAX_BUILDS: usize = 4 * MAX_NODES;
 /// Times a scene is laid out again so the texts of a list share one size.

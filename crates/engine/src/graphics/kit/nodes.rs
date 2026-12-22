@@ -141,10 +141,15 @@ pub fn group(w: f32, h: f32, children: Vec<Value>) -> Value {
 
 /// The time `by` seconds after `at`, as a scene writes it.
 pub fn later(at: &str, by: f64) -> String {
-    match at.parse::<f64>() {
-        Ok(at) => format!("{:.2}", at + by),
-        Err(_) => format!("{at}{}{:.2}", if by < 0.0 { "-" } else { "+" }, by.abs()),
+    if let Ok(at) = at.parse::<f64>() {
+        return format!("{:.2}", at + by);
     }
+    let (name, own) = match at.find(['+', '-']) {
+        Some(i) => (&at[..i], at[i..].parse().unwrap_or(0.0)),
+        None => (at, 0.0),
+    };
+    let by: f64 = own + by;
+    format!("{name}{}{:.2}", if by < 0.0 { "-" } else { "+" }, by.abs())
 }
 
 /// Keyframes that bring a node from `off` u away to its place as `at` comes, and take it on past it when `next` does.
