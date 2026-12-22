@@ -1600,6 +1600,19 @@ impl Project {
         Ok(())
     }
 
+    /// The scene `asked` gives the graphic `clip`: a scene as it is, a kit made into one with its cues, and, over a graphic
+    /// made from a kit, some of a kit's fields as a change of it.
+    fn remade(&self, clip: &Clip, asked: serde_json::Value) -> Result<(serde_json::Value, Option<Vec<Cue>>)> {
+        use crate::graphics::kit;
+        let whole = kit::is_kit(&asked);
+        let kit = if whole || asked.get("root").is_some() { None } else { kit::patched(self, clip, &asked) };
+        let Some(kit) = kit.or(whole.then(|| asked.clone())) else { return Ok((asked, None)) };
+        let offset = crate::graphics::Parts::of(clip).map_or(0, |parts| parts.offset_us);
+        let made = kit::make(self, clip.start_us - offset, Some(clip.duration_us), kit, Some(&clip.id))
+            .map_err(|why| anyhow!("GRAPHIC_BROKEN: {why}"))?;
+        Ok((made.scene, Some(made.cues)))
+    }
+
     /// Ties a graphic's cues to the words they name and checks the graphic.
     fn settle_graphic(&self, clip: &mut Clip) -> Result<()> {
         crate::graphics::settle_cues(self, clip);
@@ -2003,6 +2016,13 @@ impl Project {
             }
             EditCmd::AddGraphic { start_us, duration_us, scene, values, cues, transform } => {
                 let start = start_us.max(0);
+                let (scene, cues, duration_us) = if crate::graphics::kit::is_kit(&scene) {
+                    let made = crate::graphics::kit::make(self, start, duration_us, scene, None)
+                        .map_err(|why| anyhow!("GRAPHIC_BROKEN: {why}"))?;
+                    (made.scene, Some(made.cues), Some(made.duration_us))
+                } else {
+                    (scene, cues, duration_us)
+                };
                 let duration = duration_us.unwrap_or(GRAPHIC_DURATION_US).max(min);
                 let content = ClipContent::Graphic {
                     scene,
@@ -2021,6 +2041,10 @@ impl Project {
             EditCmd::UpdateGraphic { clip_id, scene, values, cues } => {
                 let (ti, ci) = self.find_clip(&clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
                 let mut clip = self.tracks[ti].clips[ci].clone();
+                let (scene, cues) = match scene.map(|scene| self.remade(&clip, scene)).transpose()? {
+                    Some((scene, made)) => (Some(scene), made.or(cues)),
+                    None => (None, cues),
+                };
                 let ClipContent::Graphic { scene: was, values: kept, cues: tied, .. } = &mut clip.content else {
                     bail!("Only a graphic has a scene");
                 };

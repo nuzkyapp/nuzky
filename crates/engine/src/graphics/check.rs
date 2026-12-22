@@ -8,10 +8,10 @@ use serde::Serialize;
 use serde_json::Value;
 use tiny_skia::Transform;
 
-use super::anim::Track;
+use super::anim::{Steps, Track};
 use super::depth::{self, Warp};
 use super::draw::{fitted, intersect, local, map_rect, own_box, wipe_rect};
-use super::layout::{Content, LNode, Laid, ShapeData};
+use super::layout::{Content, LNode, Laid, NumberContent, ShapeData};
 use super::{Parts, cue_times, grow, laid_in, state};
 use crate::model::{Clip, Project};
 use crate::text::TextRenderer;
@@ -292,6 +292,21 @@ impl Graphic<'_> {
 /// The transform from a node's container to canvas u, the tilts after it and how blurred the container is.
 type Parent = (Transform, Option<Warp>, f32);
 
+/// Whether a text's lines or a number's turning digits have all come to rest at `t`, and how much of the first shows.
+fn masked(n: &LNode, t: f64) -> (bool, f32) {
+    match (&n.content, &n.motion.lines, &n.motion.roll) {
+        (Content::Text { tl, .. }, Some(lines), _) => {
+            (lines.rests(tl.baselines.len(), t), (1.0 - lines.line(0, t).abs()).max(0.0))
+        }
+        (Content::Number(num), _, Some(roll)) => (t >= roll.end(digits(num)), if t > roll.start { 1.0 } else { 0.0 }),
+        _ => (true, 1.0),
+    }
+}
+
+fn digits(num: &NumberContent) -> usize {
+    num.fmt.format(num.base).chars().filter(char::is_ascii_digit).count()
+}
+
 fn walk(
     n: &LNode,
     t: f64,
@@ -319,7 +334,7 @@ fn walk(
     }
     let (words_done, first_word) = match (&n.motion.words, &n.content) {
         (Some(w), Content::Text { tl, .. }) => (t >= w.end(tl.words.len()), w.word(0, t).1),
-        _ => (true, 1.0),
+        _ => masked(n, t),
     };
     if let Some(slot) = out.get_mut(n.index) {
         *slot = Some(Seen { world, warp, opacity: opacity * first_word, region, words_done, size, blur });
@@ -408,6 +423,13 @@ fn moves(n: &LNode) -> Vec<(f64, f64)> {
     }
     if let (Some(w), Content::Text { tl, .. }) = (&n.motion.words, &n.content) {
         spans.push((w.start, w.end(tl.words.len())));
+    }
+    if let (Some(lines), Content::Text { tl, .. }) = (&n.motion.lines, &n.content) {
+        let whole = |s: &Steps| (s.start, s.end(tl.baselines.len()));
+        spans.extend([&lines.enter, &lines.exit].into_iter().flatten().map(whole));
+    }
+    if let (Some(roll), Content::Number(num)) = (&n.motion.roll, &n.content) {
+        spans.push((roll.start, roll.end(digits(num))));
     }
     spans.sort_by(|a, b| a.0.total_cmp(&b.0));
     spans
@@ -846,6 +868,8 @@ impl Graphic<'_> {
         {
             quick.push((w.start, w.dur, vec!["words"]));
         }
+        let steps = n.motion.lines.iter().flat_map(|l| [&l.enter, &l.exit]).flatten().chain(&n.motion.roll);
+        quick.extend(steps.filter(|s| s.dur < MIN_MOVE_S - 1e-6).map(|s| (s.start, s.dur, vec!["lines"])));
         for (at, dur, what) in quick {
             found(
                 "fast_move",
@@ -1021,8 +1045,20 @@ fn with_graphic<T>(project: &Project, clip: &Clip, f: impl FnOnce(&Graphic) -> T
 }
 
 /// Findings of the graphic `clip`, at its keyframes and every 250 ms of its scene, at most 64 moments.
+/// What an agent can put right in a graphic it asked for by its kind: its words, its times and what it covers. How it
+/// moves and stands is the design's.
+const OF_A_KIT: [&str; 5] = ["text_small", "text_cut", "reading_time", "overlap", "covers_captions"];
+
 pub fn findings(project: &Project, clip: &Clip) -> Vec<Finding> {
-    with_graphic(project, clip, |g| g.findings()).unwrap_or_default()
+    let found = with_graphic(project, clip, |g| g.findings()).unwrap_or_default();
+    of_its_kind(clip, found)
+}
+
+fn of_its_kind(clip: &Clip, mut found: Vec<Finding>) -> Vec<Finding> {
+    if Parts::of(clip).is_some_and(|parts| parts.scene.get("kit").is_some()) {
+        found.retain(|f| OF_A_KIT.contains(&f.kind));
+    }
+    found
 }
 
 /// Up to `count` timeline times across the part of the graphic its clip shows: its first and last frames, and the
@@ -1112,7 +1148,7 @@ pub fn inspect(project: &Project, clip: &Clip, times_us: &[i64]) -> Option<Inspe
     with_graphic(project, clip, |g| {
         let times: Vec<f64> = times_us.iter().map(|t| (t - g.scene_start_us) as f64 / 1e6).collect();
         Inspection {
-            findings: g.findings(),
+            findings: of_its_kind(clip, g.findings()),
             motion: g.motion(&times),
             texts: g.texts(),
             without_texts: hide_texts(parts.scene, g.laid),

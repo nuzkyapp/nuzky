@@ -30,7 +30,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::{
-    activity, chapters, cuts, inputs, media, params::*, phone, reels, transcript, translate, vision_models, waveform,
+    activity, chapters, cuts, graphic_answers, inputs, media, params::*, phone, reels, transcript, translate,
+    vision_models, waveform,
 };
 
 const PREVIEW_CHARS: usize = 400;
@@ -277,6 +278,7 @@ impl Backend {
                 let args: State = parse(arguments)?;
                 let unfiltered = args.range.is_none() && args.clip_ids.is_none();
                 let mut value = state_value(state, args)?;
+                graphic_answers::as_asked(&mut value["tracks"], &state.project);
                 if unfiltered {
                     share_text_defaults(&mut value);
                     compact_clips(&mut value);
@@ -318,6 +320,7 @@ impl Backend {
                     a.edits,
                     Expect { revision: a.expected_revision, speech_layout_key: a.expected_speech_layout_key },
                 )?)?;
+                graphic_answers::without_scenes(&mut result["clips"]);
                 if result["clips"].to_string().len() > MAX_CLIPS_CHARS
                     && let Some(clips) = result.as_object_mut().and_then(|r| r.remove("clips"))
                 {
@@ -603,9 +606,13 @@ impl Backend {
                     "contrast": measured.map(|m| round(m.0)), "lowest": measured.map(|m| round(m.1))})
             })
             .collect();
-        let info = json!({"revision": state.stamp.revision, "session_epoch": state.stamp.session_epoch,
+        let mut info = json!({"revision": state.stamp.revision, "session_epoch": state.stamp.session_epoch,
             "labels": "seconds.microseconds", "times_us": times, "clip_id": clip_id,
-            "findings": seen.findings, "contrast": contrast, "motion": seen.motion});
+            "findings": seen.findings, "contrast": contrast});
+        // How a designed graphic moves is Nuzky's; only a scene an agent wrote has numbers to tune.
+        if graphics::kit::told(&project, clip).is_none() {
+            info["motion"] = json!(seen.motion);
+        }
         Ok(CallToolResult::success(vec![
             ContentBlock::text(info.to_string()),
             ContentBlock::image(BASE64_STANDARD.encode(bytes), "image/png"),

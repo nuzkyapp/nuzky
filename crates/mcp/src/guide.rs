@@ -103,10 +103,8 @@ pub(crate) const SKILLS: &[Skill] = &[
     skill!("color-match", "clips from different cameras that should look alike"),
     skill!("frame-screen", "a screen recording too small to read"),
     skill!("sponsor-segue", "a sponsor segment recorded apart"),
-    skill!(
-        "motion-graphics",
-        "a lower third, a counting number, a list, a chart, a quote, a word underlined as it is said, an end card or another animated graphic"
-    ),
+    skill!("motion-graphics", "an idea as a picture, a number, a comparison, a list, a quote, a title, a screenshot"),
+    skill!("graphic-scenes", "a graphic motion-graphics has no kind for, drawn node by node"),
     skill!("visual-plan", "a richer or more dynamic edit: what the viewer sees through the whole video"),
 ];
 

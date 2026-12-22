@@ -231,6 +231,10 @@ fn placement(
             }
             enlarged = headroom(project, clip, asset);
             transform.scale *= enlarged;
+            let aside = crate::graphics::pushed(project, clip, t_us);
+            transform.scale *= aside[2];
+            transform.x = transform.x * aside[2] + aside[0] / canvas.width.max(1) as f32;
+            transform.y = (transform.y - 0.5) * aside[2] + 0.5 + aside[1] / canvas.height.max(1) as f32;
             (fitted(project, asset), None)
         }
         ClipContent::Text { text, style, words, .. } => {
@@ -842,6 +846,15 @@ impl Renderer {
                     )));
                 }
                 draws.push(Draw::Layer(layer));
+                if crate::graphics::behind(first.clip) {
+                    let person = self.person_at(project, t_us, k, wait, playing, stop)?;
+                    draws.extend(person.map(Draw::Layer));
+                    if let Some(front) = crate::graphics::front(first.clip) {
+                        let visible = VisibleClip { clip: &front, transition: None };
+                        let layer = self.layer_for(project, visible, t_us, k, wait, playing, stop)?;
+                        draws.extend(layer.map(Draw::Layer));
+                    }
+                }
             }
         }
         // The decoders of this frame stay in use however long another of its layers took to decode.
@@ -908,6 +921,36 @@ impl Renderer {
         if !stale.is_empty() {
             std::thread::Builder::new().name("video-decode-end".into()).spawn(move || drop(stale)).ok();
         }
+    }
+
+    /// Who is on the main track at `t_us` without what is behind them, for a graphic they stand in front of; `None`
+    /// while their outline is not made, when the renderer may draw without it.
+    fn person_at(
+        &mut self,
+        project: &Project,
+        t_us: i64,
+        k: f32,
+        wait: Wait,
+        playing: bool,
+        stop: &AtomicBool,
+    ) -> Result<Option<Layer>> {
+        let main = project.tracks.iter().find(|track| track.id == crate::edit::MAIN_TRACK);
+        let shown = main.into_iter().flat_map(|track| visible_clips(track, t_us));
+        let Some(visible) = shown.max_by(|a, b| {
+            let part =
+                |v: &VisibleClip| v.transition.map_or(1.0, |t| if t.incoming { t.progress } else { 1.0 - t.progress });
+            part(a).total_cmp(&part(b))
+        }) else {
+            return Ok(None);
+        };
+        let mut clip = visible.clip.clone();
+        let ClipContent::Media { background, chroma_key, .. } = &mut clip.content else { return Ok(None) };
+        if Key::of(chroma_key).is_none() {
+            *background = Background::Color { color: "#00000000".into() };
+        }
+        let visible = VisibleClip { clip: &clip, transition: None };
+        let layer = self.layer_for(project, visible, t_us, k, wait, playing, stop)?;
+        Ok(layer.filter(|layer| layer.matte.is_some() || layer.key.is_some()))
     }
 
     /// The blurred copy of `layer` behind it, of the part of it `rect` its own crop leaves. An entry or exit that uncovers

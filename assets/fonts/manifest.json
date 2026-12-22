@@ -5,6 +5,21 @@
     "weight": "400"
   },
   {
+    "family": "Archivo",
+    "file": "archivo/Archivo[wght].ttf",
+    "weight": "400 900"
+  },
+  {
+    "family": "Archivo Condensed",
+    "file": "archivo/ArchivoCondensed[wght].ttf",
+    "weight": "400 900"
+  },
+  {
+    "family": "Archivo Expanded",
+    "file": "archivo/ArchivoExpanded[wght].ttf",
+    "weight": "400 900"
+  },
+  {
     "family": "Bebas Neue",
     "file": "bebasneue/BebasNeue-Regular.ttf",
     "weight": "400"
@@ -23,6 +38,11 @@
     "family": "Montserrat",
     "file": "montserrat/Montserrat[wght].ttf",
     "weight": "100 900"
+  },
+  {
+    "family": "Newsreader Display",
+    "file": "newsreader/NewsreaderDisplay[wght].ttf",
+    "weight": "300 800"
   },
   {
     "family": "Oswald",

@@ -128,6 +128,37 @@ pub struct StyledSpan {
     pub weight: Option<u16>,
 }
 
+/// The side of a thick shape or text: how deep in u, in its own colour's shade, or in `color`.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum BlockSpec {
+    Depth(f32),
+    Full(BlockFull),
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct BlockFull {
+    pub depth: f32,
+    pub color: Option<String>,
+}
+
+/// What a fill is printed with: `dots` or `grain`, or dots in a colour of their own.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum PrintSpec {
+    Name(String),
+    Full(PrintFull),
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct PrintFull {
+    pub kind: String,
+    pub color: Option<String>,
+    pub step: Option<f32>,
+}
+
 /// A node's shadow: `true` for the theme's, or its colour, blur and offset in u.
 #[derive(Deserialize, Clone, Debug)]
 #[serde(untagged)]
@@ -172,6 +203,7 @@ pub struct NodeSpec {
     pub w: Option<Dim>,
     pub h: Option<Dim>,
     pub fill: Option<String>,
+    pub fade: Option<String>,
     pub stroke: Option<String>,
     pub stroke_width: Option<f32>,
     pub dash: Option<[f32; 2]>,
@@ -208,6 +240,11 @@ pub struct NodeSpec {
     pub asset_id: Option<String>,
     pub crop: Option<[f32; 4]>,
     pub blend: Option<String>,
+    pub name: Option<String>,
+    /// The side of a thick shape or text (`BlockSpec`).
+    pub block: Option<Value>,
+    /// What a fill is printed with (`PrintSpec`).
+    pub print: Option<Value>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -244,12 +281,28 @@ impl Default for Theme {
 #[serde(deny_unknown_fields)]
 pub struct ArtboardSpec {
     pub anchor: String,
+    /// What it is placed in: `safe`, the title-safe area, or `canvas`, the whole picture to its edges.
+    #[serde(default)]
+    pub area: Option<String>,
     #[serde(default)]
     pub w: Option<f32>,
     #[serde(default)]
     pub h: Option<f32>,
     #[serde(default)]
     pub offset: Option<[f32; 2]>,
+}
+
+/// How far the video under a graphic moves while the graphic takes a part of the picture for itself, in u.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct PushSpec {
+    #[serde(default)]
+    pub x: Option<AnimSpec>,
+    #[serde(default)]
+    pub y: Option<AnimSpec>,
+    /// How large it is drawn, about the middle of the picture's bottom edge.
+    #[serde(default)]
+    pub scale: Option<AnimSpec>,
 }
 
 /// What a scene changes on vertical canvases.
@@ -260,6 +313,10 @@ pub struct Portrait {
     pub artboard: Option<ArtboardSpec>,
     #[serde(default)]
     pub root: Option<Value>,
+    #[serde(default)]
+    pub push: Option<PushSpec>,
+    #[serde(default)]
+    pub front: Option<Value>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -269,6 +326,15 @@ pub struct SceneSpec {
     pub name: String,
     #[serde(default)]
     pub api: Option<u32>,
+    /// What a designed graphic was made from (`kit`); only an agent reads it.
+    #[serde(default)]
+    pub kit: Option<Value>,
+    /// Whether who speaks on the main track stands in front of the graphic, cut out of their picture.
+    #[serde(default)]
+    pub behind: bool,
+    /// With `behind`, a root of its own drawn in front of who speaks, placed on the same artboard.
+    #[serde(default)]
+    pub front: Option<Value>,
     #[serde(default)]
     pub theme: Theme,
     /// Input name to the id of the text or number node it changes.
@@ -277,6 +343,9 @@ pub struct SceneSpec {
     pub artboard: ArtboardSpec,
     #[serde(default)]
     pub portrait: Option<Portrait>,
+    /// Moves the video on the tracks below; a scene with a `portrait` layout says there how it moves on vertical canvases.
+    #[serde(default)]
+    pub push: Option<PushSpec>,
     pub root: Value,
 }
 

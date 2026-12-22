@@ -7,7 +7,7 @@ export function graphicName(scene: unknown) {
   return typeof name === "string" && name.trim() ? name : "Graphic";
 }
 
-const ENGINE_SCENE_API = 1;
+const ENGINE_SCENE_API = 2;
 
 export type GraphicInput = { name: string; kind: "text"; value: string } | { name: string; kind: "number"; value: number; decimals: number };
 

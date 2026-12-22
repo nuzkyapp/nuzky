@@ -7,16 +7,17 @@ use std::sync::Arc;
 
 use kurbo::{BezPath, PathEl};
 use tiny_skia::{
-    BlendMode, Color, FillRule, FilterQuality, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, Pattern, Pixmap,
-    PixmapPaint, Point, Rect, Shader, SpreadMode, Stroke, StrokeDash, Transform,
+    BlendMode, Color, FillRule, FilterQuality, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, Path,
+    PathBuilder, Pattern, Pixmap, PixmapPaint, Point, Rect, Shader, SpreadMode, Stroke, StrokeDash, Transform,
 };
 
-use crate::graphics::anim::Dir;
+use crate::graphics::anim::{Dir, Steps};
 use crate::graphics::depth;
 use crate::graphics::grow::{self, Shift};
 use crate::graphics::image::Picture;
-use crate::graphics::layout::{Blend, Content, ImageContent, LNode, Laid, ShapeData, rounded_rect};
-use crate::graphics::text::{Fonts, Run, Shadow, TextLayout, TextRaster, lay_out, raster};
+use crate::graphics::ink;
+use crate::graphics::layout::{Blend, Content, ImageContent, LNode, Laid, NumberContent, ShapeData, rounded_rect};
+use crate::graphics::text::{Fonts, Run, Shadow, TextLayout, TextRaster, Tiles, lay_out, raster};
 
 /// Room around the artboard that moves, shadows and overshoot may reach, in u.
 pub const MARGIN: f32 = 48.0;
@@ -130,15 +131,17 @@ pub(super) fn wipe_rect((w, h): (f32, f32), p: f32, d: Dir) -> [f32; 4] {
 }
 
 fn reach(shadow: &Option<Shadow>) -> f32 {
-    shadow.map_or(0.0, |s| s.dy + s.blur * 1.5)
+    shadow.map_or(0.0, |s| s.reach())
 }
 
 fn margin(n: &LNode) -> f32 {
     match &n.content {
         Content::Text { tl, shadow, .. } => tl.size * 0.6 + reach(shadow),
         Content::Number(num) => num.style.size * 0.6 + reach(&num.shadow),
-        Content::Shape(s) => s.stroke.map_or(0.0, |(_, w)| w / 2.0) + 2.0,
-        Content::Container { bg, .. } => bg.as_ref().and_then(|b| b.stroke).map_or(0.0, |(_, w)| w / 2.0) + 2.0,
+        Content::Shape(s) => s.stroke.map_or(0.0, |(_, w)| w / 2.0) + s.block.map_or(0.0, |b| b.depth) + 2.0,
+        Content::Container { bg, .. } => {
+            bg.as_ref().map_or(0.0, |b| b.stroke.map_or(0.0, |(_, w)| w / 2.0) + b.block.map_or(0.0, |b| b.depth)) + 2.0
+        }
         Content::Pending(_) => 0.0,
         Content::Image(img) => img.stroke.map_or(0.0, |(_, w)| w / 2.0) + 2.0,
     }
@@ -251,12 +254,54 @@ fn paint(c: [f32; 4], op: f32) -> Paint<'static> {
     p
 }
 
+/// `c` thinning out to nothing towards `side` along a smooth curve, so its end shows no edge.
+fn faded(c: [f32; 4], op: f32, b: Rect, side: Dir) -> Option<Shader<'static>> {
+    const STOPS: u8 = 12;
+    let stops = (0..=STOPS)
+        .map(|i| {
+            let p = i as f32 / STOPS as f32;
+            let left = 1.0 - p * p * (3.0 - 2.0 * p);
+            let color = Color::from_rgba(c[0], c[1], c[2], (c[3] * op * left).clamp(0.0, 1.0));
+            GradientStop::new(p, color.unwrap_or(Color::TRANSPARENT))
+        })
+        .collect();
+    let (from, to) = match side {
+        Dir::Left => ((b.right(), 0.0), (b.left(), 0.0)),
+        Dir::Right => ((b.left(), 0.0), (b.right(), 0.0)),
+        Dir::Top => ((0.0, b.bottom()), (0.0, b.top())),
+        Dir::Bottom => ((0.0, b.top()), (0.0, b.bottom())),
+    };
+    LinearGradient::new(from.into(), to.into(), stops, SpreadMode::Pad, Transform::identity())
+}
+
 fn draw_shape(sd: &ShapeData, trim: (f32, f32), world: Transform, op: f32, target: &mut Pixmap) {
     let paint = |c: [f32; 4], op: f32| Paint { blend_mode: blend_mode(sd.blend), ..paint(c, op) };
     if let Some(fill) = sd.fill
         && let Some(p) = to_path(&sd.path)
     {
-        target.fill_path(&p, &paint(fill, op), FillRule::Winding, world, None);
+        let mut inked = paint(fill, op);
+        if let Some(shader) = sd.fade.and_then(|side| faded(fill, op, p.bounds(), side)) {
+            inked.shader = shader;
+        }
+        let under = sd.under.as_ref().and_then(|(path, color)| Some((ink::path_of(path)?, *color)));
+        if let Some(b) = &sd.block
+            && let Some(whole) = ink::path_of(&ink::joined(&sd.path, sd.under.as_ref().map(|(path, _)| path)))
+        {
+            let stroke = sd.stroke.map_or(0.0, |(_, w)| w);
+            ink::draw_block(&whole, stroke, b, world, op, target);
+        }
+        if let Some((path, color)) = &under {
+            target.fill_path(path, &paint(*color, op), FillRule::Winding, world, None);
+        }
+        let printed = under.as_ref().map(|(path, _)| path);
+        let dots = sd.dots.as_ref().and_then(ink::path_of);
+        if let (Some(print), Some(path)) = (&sd.print, printed) {
+            ink::draw_print(path, print, dots.as_ref(), world, op, target);
+        }
+        target.fill_path(&p, &inked, FillRule::Winding, world, None);
+        if let (Some(print), None) = (&sd.print, printed) {
+            ink::draw_print(&p, print, dots.as_ref(), world, op, target);
+        }
     }
     if let Some((c, w)) = sd.stroke {
         let full = trim.0 <= 0.0001 && trim.1 >= 0.9999;
@@ -559,6 +604,10 @@ impl Painter<'_> {
                     }
                 };
                 let dx = (num.reserved - tl.w) * num.align;
+                if let Some(roll) = n.motion.roll.as_ref().filter(|r| t < r.end(rolling(&s))) {
+                    self.draw_rolling(n, num, &tl, roll, t, world.pre_translate(dx, 0.0), op, target);
+                    return;
+                }
                 self.draw_text(n, &tl, num.shadow, t, world.pre_translate(dx, 0.0), op, target, s);
             }
             Content::Shape(sd) => draw_shape(sd, n.motion.trim(t), world, op, target),
@@ -594,11 +643,16 @@ impl Painter<'_> {
         let factor = if ratio <= 1.0001 { 1.0 } else { 2f32.powf(ratio.log2().ceil()).min(8.0) };
         let rs = self.px * factor;
         let words = n.motion.words.clone();
+        let tiles = match (&words, &n.motion.lines) {
+            (Some(_), _) => Tiles::Words,
+            (None, Some(_)) => Tiles::Lines,
+            (None, None) => Tiles::Whole,
+        };
         let key = (self.key, n.index, rs.to_bits(), content);
         let r = match self.cache.rasters.get(&key) {
             Some(r) => r.clone(),
             None => {
-                let r = Arc::new(raster(self.fonts, tl, rs, shadow, words.is_some()));
+                let r = Arc::new(raster(self.fonts, tl, rs, shadow, tiles));
                 let bytes = r.pix.data().len() + r.tiles.iter().map(|(_, _, p)| p.data().len()).sum::<usize>();
                 if self.cache.bytes + bytes > MAX_TEXT_CACHE_BYTES {
                     self.cache.rasters.clear();
@@ -610,6 +664,13 @@ impl Painter<'_> {
             }
         };
         let inv = 1.0 / rs;
+        if let Some(lines) = n.motion.lines.as_ref().filter(|l| tiles == Tiles::Lines && !l.rests(r.tiles.len(), t)) {
+            for (i, (tx, ty, tile)) in r.tiles.iter().enumerate() {
+                let at = world.pre_scale(inv, inv).pre_translate(*tx as f32 - r.ox, *ty as f32 - r.oy);
+                through_window(target, tile, lines.line(i, t), at, op);
+            }
+            return;
+        }
         match words.filter(|w| t < w.end(tl.words.len())) {
             Some(wr) => {
                 for (i, (tx, ty, tile)) in r.tiles.iter().enumerate() {
@@ -626,6 +687,96 @@ impl Painter<'_> {
             }
             None => blit(target, &r.pix, world.pre_scale(inv, inv).pre_translate(-r.ox, -r.oy), op),
         }
+    }
+
+    /// A number whose digits turn into place: each digit's wheel shows through a window as high as the line, and what
+    /// is not a digit rises in with the first of them.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_rolling(
+        &mut self,
+        n: &LNode,
+        num: &NumberContent,
+        tl: &TextLayout,
+        roll: &Steps,
+        t: f64,
+        world: Transform,
+        op: f32,
+        target: &mut Pixmap,
+    ) {
+        let rs = self.px * (depth::scale_of(world) / self.px).max(1.0).log2().ceil().exp2().min(8.0);
+        let inv = 1.0 / rs;
+        let text: String = tl.runs.iter().map(|r| r.text.as_str()).collect();
+        let shown = ((t - roll.start) / (roll.dur * 0.3)).clamp(0.0, 1.0) as f32;
+        if shown <= 0.0 {
+            return;
+        }
+        let mut digit = 0;
+        for g in &tl.glyphs {
+            let Some(c) = text[g.glyph.start..].chars().next().filter(|c| !c.is_whitespace()) else { continue };
+            let x = g.glyph.x + g.dx;
+            let put = |painter: &mut Self, c: char, below: f32, target: &mut Pixmap| {
+                let r = painter.character(n, num, c, rs);
+                let Some((tx, ty, tile)) = r.tiles.first() else { return };
+                let at =
+                    world.pre_translate(x, 0.0).pre_scale(inv, inv).pre_translate(*tx as f32 - r.ox, *ty as f32 - r.oy);
+                through_window(target, tile, below, at, op * shown);
+            };
+            match c.to_digit(10) {
+                Some(d) => {
+                    let (top, next) = wheel(d, roll.left(digit, t));
+                    put(self, char::from_digit(top, 10).unwrap_or(c), -next, target);
+                    if next > 0.0 {
+                        put(self, char::from_digit((top + 1) % 10, 10).unwrap_or(c), 1.0 - next, target);
+                    }
+                    digit += 1;
+                }
+                None => put(self, c, roll.left(0, t) as f32, target),
+            }
+        }
+    }
+
+    /// One character of a number in its look, cut to its line.
+    fn character(&mut self, n: &LNode, num: &NumberContent, c: char, rs: f32) -> Arc<TextRaster> {
+        let key = (self.key, n.index, rs.to_bits(), format!("wheel {c}"));
+        if let Some(r) = self.cache.rasters.get(&key) {
+            return r.clone();
+        }
+        let run = [Run { text: c.to_string(), color: num.color, weight: num.weight }];
+        let tl = lay_out(self.fonts, &run, &num.style, 1e6, None);
+        let r =
+            Arc::new(raster(self.fonts, &tl, rs, num.shadow.map(|s| Shadow { color: [0.0; 4], ..s }), Tiles::Digits));
+        self.cache.bytes += r.pix.data().len() + r.tiles.iter().map(|(_, _, p)| p.data().len()).sum::<usize>();
+        self.cache.rasters.insert(key, r.clone());
+        r
+    }
+}
+
+/// How many digits of `s` turn.
+fn rolling(s: &str) -> usize {
+    s.chars().filter(char::is_ascii_digit).count()
+}
+
+/// The digit a counter's wheel ending on `digit` shows at the top of its window, `left` of its turns still to go, and
+/// how far the next one has come in.
+fn wheel(digit: u32, left: f64) -> (u32, f32) {
+    const TURNS: f64 = 10.0;
+    let at = digit as f64 + 20.0 - left * TURNS;
+    ((at.floor() as u32) % 10, at.fract() as f32)
+}
+
+/// Draws the part of `tile` that shows in the window it fills at rest, moved by `below` of its height.
+fn through_window(target: &mut Pixmap, tile: &Pixmap, below: f32, at: Transform, op: f32) {
+    let h = tile.height() as i32;
+    let dy = (below * h as f32).round() as i32;
+    if dy.abs() >= h {
+        return;
+    }
+    if dy == 0 {
+        return blit(target, tile, at, op);
+    }
+    let shown = tiny_skia::IntRect::from_xywh(0, (-dy).max(0), tile.width(), (h - dy.abs()) as u32);
+    if let Some(part) = shown.and_then(|rect| tile.clone_rect(rect)) {
+        blit(target, &part, at.pre_translate(0.0, dy.max(0) as f32), op);
     }
 }
 
@@ -666,7 +817,18 @@ fn shown(n: &LNode, t: f64, h: &mut impl Hasher) {
     let (ts, te) = n.motion.trim(t);
     (quantize(ts), quantize(te)).hash(h);
     if let Content::Number(num) = &n.content {
-        num.fmt.format(n.motion.value(t, num.base)).hash(h);
+        let s = num.fmt.format(n.motion.value(t, num.base));
+        if let Some(roll) = n.motion.roll.as_ref().filter(|r| t < r.end(rolling(&s))) {
+            for i in 0..rolling(&s) {
+                quantize(roll.left(i, t) as f32 * 64.0).hash(h);
+            }
+        }
+        s.hash(h);
+    }
+    if let (Some(lines), Content::Text { tl, .. }) = (&n.motion.lines, &n.content) {
+        for i in 0..tl.baselines.len() {
+            quantize(lines.line(i, t)).hash(h);
+        }
     }
     if let (Some(w), Content::Text { tl, .. }) = (&n.motion.words, &n.content) {
         for i in 0..tl.words.len() {

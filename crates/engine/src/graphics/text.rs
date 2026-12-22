@@ -9,6 +9,8 @@ use cosmic_text::{
 };
 use tiny_skia::{IntSize, Pixmap};
 
+use super::ink::Block;
+
 pub struct Fonts {
     pub fs: FontSystem,
     pub swash: SwashCache,
@@ -317,6 +319,15 @@ pub struct Shadow {
     pub dy: f32,
     pub blur: f32,
     pub color: [f32; 4],
+    /// The side of thick letters, drawn over the shadow.
+    pub block: Option<Block>,
+}
+
+impl Shadow {
+    /// How far past the letters it reaches, in u.
+    pub fn reach(&self) -> f32 {
+        (self.dy.abs() + self.blur * 1.5).max(self.block.map_or(0.0, |b| b.depth))
+    }
 }
 
 pub struct TextRaster {
@@ -324,6 +335,16 @@ pub struct TextRaster {
     pub ox: f32,
     pub oy: f32,
     pub tiles: Vec<(i32, i32, Pixmap)>,
+}
+
+/// What a text's picture is cut into so its parts can move on their own.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Tiles {
+    Whole,
+    Words,
+    Lines,
+    /// One line, cut close above and below its capitals.
+    Digits,
 }
 
 /// The largest side of a text's picture in pixels, so text scaled up far cannot ask for gigabytes.
@@ -372,10 +393,10 @@ fn box_blur(mask: &mut [f32], w: usize, h: usize, r: usize) {
     }
 }
 
-/// Draws a layout at `scale` px per u into a premultiplied picture. With `tiles`, it also cuts the picture into one
-/// piece per word so the words can move on their own.
-pub fn raster(fonts: &mut Fonts, tl: &TextLayout, scale: f32, shadow: Option<Shadow>, tiles: bool) -> TextRaster {
-    let reach = shadow.map_or(0.0, |s| s.dy.abs() + s.blur * 1.5);
+/// Draws a layout at `scale` px per u into a premultiplied picture. It also cuts the picture into `tiles`, so the
+/// words or lines can move on their own.
+pub fn raster(fonts: &mut Fonts, tl: &TextLayout, scale: f32, shadow: Option<Shadow>, tiles: Tiles) -> TextRaster {
+    let reach = shadow.map_or(0.0, |s| s.reach());
     let pad = ((tl.size * 0.6 + reach) * scale).ceil();
     let w = ((tl.w * scale + 2.0 * pad).ceil() as usize).clamp(1, MAX_RASTER_SIDE);
     let h = ((tl.h * scale + 2.0 * pad).ceil() as usize).clamp(1, MAX_RASTER_SIDE);
@@ -436,7 +457,7 @@ pub fn raster(fonts: &mut Fonts, tl: &TextLayout, scale: f32, shadow: Option<Sha
         }
         out[i * 4 + 3] = a + out[i * 4 + 3] * (1.0 - a);
     };
-    if let Some(s) = shadow {
+    if let Some(s) = shadow.filter(|s| s.color[3] > 0.0) {
         let mut m = vec![0f32; w * h];
         let dy = (s.dy * scale).round() as i64;
         for c in cov.iter().filter(|c| !c.is_empty()) {
@@ -455,6 +476,11 @@ pub fn raster(fonts: &mut Fonts, tl: &TextLayout, scale: f32, shadow: Option<Sha
         box_blur(&mut m, w, h, ((s.blur * scale) / 1.7).round() as usize);
         for (i, v) in m.iter().enumerate() {
             over(i, s.color, v.min(1.0));
+        }
+    }
+    if let Some(b) = shadow.and_then(|s| s.block) {
+        for (i, v) in block_side(&cov, w, h, b.depth * scale).into_iter().enumerate() {
+            over(i, b.color, v as f32 / 255.0);
         }
     }
     for (si, c) in cov.iter().enumerate() {
@@ -480,10 +506,68 @@ pub fn raster(fonts: &mut Fonts, tl: &TextLayout, scale: f32, shadow: Option<Sha
     let pix =
         Pixmap::from_vec(data, IntSize::from_wh(w as u32, h as u32).expect("non-zero size")).expect("sized to fit");
     let mut tr = TextRaster { pix, ox: pad, oy: pad, tiles: Vec::new() };
-    if tiles {
-        tr.tiles = word_tiles(tl, &tr, scale, w as i32, h as i32);
+    match tiles {
+        Tiles::Whole => {}
+        Tiles::Words => tr.tiles = word_tiles(tl, &tr, scale, w as i32, h as i32),
+        Tiles::Lines => tr.tiles = line_tiles(tl, &tr, scale, w, h as i32),
+        Tiles::Digits => {
+            let room = tl.cap * DIGIT_ROOM;
+            let y0 = (((pad - room * scale).round()).max(0.0) as usize).min(h);
+            let under = shadow.and_then(|s| s.block).map_or(0.0, |b| Block::lean(b.depth).1);
+            let y1 = ((pad + (tl.cap + room + under) * scale).round() as usize).clamp(y0, h);
+            let window = tiny_skia::IntRect::from_xywh(0, y0 as i32, w as u32, (y1 - y0) as u32);
+            tr.tiles.extend(window.and_then(|r| tr.pix.clone_rect(r)).map(|tile| (0, y0 as i32, tile)));
+        }
     }
     tr
+}
+
+/// The letters' coverage smeared from their place to the far end of a block `depth` pixels deep.
+fn block_side(cov: &[Vec<u8>], w: usize, h: usize, depth: f32) -> Vec<u8> {
+    let mut out = vec![0u8; w * h];
+    for c in cov.iter().filter(|c| !c.is_empty()) {
+        for (o, v) in out.iter_mut().zip(c) {
+            *o = (*o).max(*v);
+        }
+    }
+    let letters = out.clone();
+    let mut last = (0, 0);
+    for i in 1..=depth.ceil().max(1.0) as usize {
+        let (x, y) = Block::lean(depth.min(i as f32));
+        let (dx, dy) = (x.round() as usize, y.round() as usize);
+        if (dx, dy) == last {
+            continue;
+        }
+        last = (dx, dy);
+        for row in dy..h {
+            let (to, from) = (row * w, (row - dy) * w);
+            for (o, v) in out[to + dx.min(w)..to + w].iter_mut().zip(&letters[from..from + w]) {
+                *o = (*o).max(*v);
+            }
+        }
+    }
+    out
+}
+
+/// Room above and below a turning digit in its window, in heights of the digit.
+const DIGIT_ROOM: f32 = 0.09;
+/// How far below a baseline a line's own edge is, in its size: under the descenders.
+const LINE_EDGE: f32 = 0.26;
+
+/// Each line from its accents to just under its descenders, the window it comes in through.
+fn line_tiles(tl: &TextLayout, tr: &TextRaster, s: f32, w: usize, h: i32) -> Vec<(i32, i32, Pixmap)> {
+    tl.baselines
+        .iter()
+        .enumerate()
+        .map(|(i, baseline)| {
+            let under = |b: f32| (tr.oy + (b + tl.size * LINE_EDGE) * s).round() as i32;
+            let top = i.checked_sub(1).map_or(0, |j| under(tl.baselines[j]).min(under(*baseline)));
+            let (y0, y1) = (top.clamp(0, h), under(*baseline).clamp(0, h));
+            tiny_skia::IntRect::from_xywh(0, y0, w as u32, (y1 - y0).max(0) as u32)
+                .and_then(|rect| tr.pix.clone_rect(rect))
+                .map_or_else(|| (0, 0, Pixmap::new(1, 1).expect("one pixel")), |tile| (0, y0, tile))
+        })
+        .collect()
 }
 
 fn word_tiles(tl: &TextLayout, tr: &TextRaster, s: f32, w: i32, h: i32) -> Vec<(i32, i32, Pixmap)> {

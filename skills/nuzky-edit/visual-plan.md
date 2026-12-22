@@ -16,8 +16,9 @@ After the cut, so nothing planned sits on words that go, and after the captions,
 |---|---|---|
 | The hook, the first 3 s | The claim as a big title, behind the speaker when the frame has room above them, or the strongest proof at once, in a tighter framing | titles, motion-graphics, punch-in |
 | Proof the viewer can see: a tweet, a headline, a chart, the product, the screen | It, while it is talked about and not after: over the whole frame when it has to be read, in a window when the speaker's face matters, cropped to the part that is meant | broll, frame-screen, motion-graphics |
-| A number, a price, a comparison | The number, large, counting as it is said; two things side by side | motion-graphics |
-| A person or a source quoted | Their name, or the quote | motion-graphics |
+| An idea, a feeling, a situation, a metaphor | It as a picture: who, what, and what happens between them | motion-graphics |
+| A number, a price, a comparison | The number, large, as it is said; two things side by side | motion-graphics |
+| A person or a source quoted | The quote and whose it is | motion-graphics |
 | A list ("three reasons") | Its items, each on the word that names it | motion-graphics |
 | A key claim or a punchline | A punch-in for the thought, its key word marked in the captions | punch-in, cut |
 | Pointing at something on screen | A box, a circle or an arrow there | shapes |
@@ -31,7 +32,7 @@ Where a picture or a video the user gave you fits what is said, use it before an
 - In a short vertical video something changes every 3 to 6 s, in a long one every 6 to 12 s: a cut, a new framing, something that comes in or leaves. Not evenly: dense where the video argues, with proof and numbers, calm where it explains.
 - One new thing at a time. Captions and one graphic are what a viewer can follow; while a picture has to be read, hold the framing still, and give it the time its words need (motion-graphics has the measure).
 - The hook and the payoff get the strongest moments; the middle must not outdo them.
-- One family for the whole video: one accent colour and one font, from the creator's style or their captions, two or three kinds of entrance, one or two transitions, one look for every picture shown. Ten different ideas read as a pack of templates.
+- One family for the whole video: one set of colours and one font, from what the user asked for, their style, the footage or the subject, two or three kinds of entrance, one or two transitions, one look for every picture shown. Ten different ideas read as a pack of templates.
 - A sound belongs to what moves: a whoosh under something that flies in, a pop or a click under something that appears, well under the voice and not on every one (music). The same few sounds through the video.
 
 ### Where things go

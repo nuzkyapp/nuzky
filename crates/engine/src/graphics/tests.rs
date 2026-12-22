@@ -271,9 +271,9 @@ fn a_cue_keeps_the_occurrence_it_was_tied_to_and_a_fixed_cue_moves_with_a_cut() 
     assert_eq!(cue_times(&p, clip(&p, &id))["fixed"], 2.5, "a cue tied to no speech moves with the footage");
 }
 
-/// The scenes of the guide's examples, in order.
+/// The scenes agents wrote by the guide before graphics had kinds, in order.
 fn guide_examples() -> Vec<Value> {
-    include_str!("../../../../skills/nuzky-edit/motion-graphics.md")
+    include_str!("test_scenes.md")
         .replace("\r\n", "\n")
         .split("```json\n")
         .skip(1)

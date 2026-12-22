@@ -66,10 +66,14 @@ macro_rules! embed_fonts {
 }
 const FONT_DATA: &[(&str, &[u8])] = embed_fonts![
     "anton/Anton-Regular.ttf",
+    "archivo/Archivo[wght].ttf",
+    "archivo/ArchivoCondensed[wght].ttf",
+    "archivo/ArchivoExpanded[wght].ttf",
     "bebasneue/BebasNeue-Regular.ttf",
     "inter/Inter[opsz,wght].ttf",
     "lexend/Lexend[wght].ttf",
     "montserrat/Montserrat[wght].ttf",
+    "newsreader/NewsreaderDisplay[wght].ttf",
     "oswald/Oswald[wght].ttf",
     "poppins/Poppins-Regular.ttf",
     "poppins/Poppins-Bold.ttf",

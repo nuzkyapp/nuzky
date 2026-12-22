@@ -10,6 +10,7 @@ mod cuts;
 pub mod editors;
 mod fonts;
 pub mod glossary;
+mod graphic_answers;
 mod guide;
 pub mod import;
 mod inputs;

@@ -85,7 +85,14 @@ pub fn covered_faces(
     let mut picture = without_backgrounds(project);
     picture.tracks.retain(|t| t.kind != TrackKind::Text);
     for track in &mut picture.tracks {
-        track.clips.retain(|c| !layers.iter().any(|l| l.clip.id == c.id));
+        // One that moves the video aside stays without what it draws, so the face is found where the video then is.
+        track.clips.retain_mut(|c| {
+            let covers = layers.iter().any(|l| l.clip.id == c.id);
+            match &mut c.content {
+                ClipContent::Graphic { scene, .. } if covers => graphics::only_push(scene),
+                _ => !covers,
+            }
+        });
     }
     let total: i64 = layers.iter().map(|l| l.clip.duration_us).sum();
     let every = LOOK_EVERY_US.max(total / MAX_LOOKS as i64);

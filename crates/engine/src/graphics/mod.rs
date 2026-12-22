@@ -14,8 +14,12 @@ pub mod check;
 mod depth;
 mod draw;
 mod grow;
+mod icons;
 mod image;
+mod ink;
+pub mod kit;
 mod layout;
+mod person;
 pub mod scene;
 mod text;
 
@@ -30,7 +34,7 @@ use crate::model::{Clip, ClipContent, Cue, GraphicValue, Project};
 use crate::retime::Retime;
 
 /// The scene format this Nuzky draws; a scene with a higher `api` draws nothing and says so.
-pub const API: u32 = 1;
+pub const API: u32 = 2;
 /// The largest scene, as JSON.
 pub const MAX_SCENE_BYTES: usize = 64 << 10;
 pub const MAX_CUES: usize = 32;
@@ -280,6 +284,60 @@ pub fn frame(project: &Project, clip: &Clip) -> Option<Frame> {
         size: ((a[2] - a[0] + 2.0 * laid.margin) * u, (a[3] - a[1] + 2.0 * laid.margin) * u),
         margin: laid.margin * u,
     })
+}
+
+/// Whether who speaks stands in front of the graphic `clip`, cut out of the main track's picture.
+pub fn behind(clip: &Clip) -> bool {
+    matches!(&clip.content, ClipContent::Graphic { scene, .. } if scene.get("behind").and_then(Value::as_bool) == Some(true))
+}
+
+/// The part of the graphic `clip` that stands in front of who speaks, as a graphic of its own.
+pub fn front(clip: &Clip) -> Option<Clip> {
+    let mut front = clip.clone();
+    let ClipContent::Graphic { scene, values, .. } = &mut front.content else { return None };
+    let root = scene.get_mut("front").map(Value::take).filter(|root| !root.is_null())?;
+    let scene = scene.as_object_mut()?;
+    scene.retain(|key, _| matches!(key.as_str(), "api" | "theme" | "artboard" | "portrait"));
+    if let Some(portrait) = scene.get_mut("portrait") {
+        let own = portrait.get_mut("front").map(Value::take).unwrap_or_else(|| root.clone());
+        *portrait = serde_json::json!({"artboard": portrait["artboard"].take(), "root": own});
+    }
+    scene.insert("root".into(), root);
+    values.clear();
+    front.id = format!("{}~front", clip.id);
+    Some(front)
+}
+
+/// How far the graphics shown at `t_us` above `clip` move it aside, in canvas pixels, and how large they draw it: a panel that takes a part of the
+/// picture pushes the video, so who speaks stays in the middle of what is left.
+pub fn pushed(project: &Project, clip: &Clip, t_us: i64) -> [f32; 3] {
+    let moves = |c: &Clip| matches!(&c.content, ClipContent::Graphic { scene, .. } if scene.get("push").is_some());
+    let mut above = project.tracks.iter().skip_while(|track| !track.clips.iter().any(|c| c.id == clip.id)).skip(1);
+    let mut out = [0.0, 0.0, 1.0];
+    for graphic in above.by_ref().filter(|t| !t.hidden).flat_map(|t| &t.clips).filter(|c| c.contains(t_us) && moves(c))
+    {
+        let Some(parts) = Parts::of(graphic) else { continue };
+        let cues = cue_times(project, graphic);
+        let (_, laid) = laid_in(&mut state(), project, parts, &cues);
+        let Ok(laid) = laid.as_ref() else { continue };
+        let Some(push) = &laid.push else { continue };
+        let t = scene_time(graphic, parts.offset_us, t_us);
+        out[0] += push[0].at(t) as f32 * laid.u_px;
+        out[1] += push[1].at(t) as f32 * laid.u_px;
+        out[2] *= (push[2].at(t) as f32).clamp(0.05, 10.0);
+    }
+    out
+}
+
+/// Takes out of `scene` everything it draws and leaves how it moves the video; false when it does not move it.
+pub fn only_push(scene: &mut Value) -> bool {
+    let nothing = || serde_json::json!({"type": "box", "w": 1, "h": 1, "fill": "transparent"});
+    let moves = scene.get("push").is_some();
+    scene["root"] = nothing();
+    if let Some(root) = scene.get_mut("portrait").and_then(|p| p.get_mut("root")) {
+        *root = nothing();
+    }
+    moves
 }
 
 /// The graphic's picture at timeline time `t_us`, `scale` picture pixels per canvas pixel, in straight alpha; frames

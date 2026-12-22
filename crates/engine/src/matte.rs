@@ -72,14 +72,47 @@ fn looked_at(cache_dir: &Path, key: &str) -> bool {
 /// Each file a drawn clip with a background shows, with the chunks of it that clips show. Hidden tracks
 /// are left out, as the preview and export leave them out.
 pub fn needed(project: &Project) -> Vec<(Asset, BTreeSet<i64>)> {
-    shown_chunks(
+    let mut files = shown_chunks(
         project,
         // A chroma key cuts the subject out itself.
         |content, _| {
             matches!(content, ClipContent::Media { background, chroma_key, .. }
                 if !background.is_none() && Key::of(chroma_key).is_none())
         },
-    )
+    );
+    for (asset, chunks) in in_front(project) {
+        match files.iter_mut().find(|(a, _)| a.path == asset.path) {
+            Some((_, set)) => set.extend(chunks),
+            None => files.push((asset, chunks)),
+        }
+    }
+    files
+}
+
+/// The files whose person stands in front of a graphic (`crate::graphics::behind`), with the chunks that show then.
+fn in_front(project: &Project) -> Vec<(Asset, BTreeSet<i64>)> {
+    let graphics = project.tracks.iter().filter(|t| !t.hidden).flat_map(|t| &t.clips);
+    let main = || project.tracks.iter().filter(|t| t.id == crate::edit::MAIN_TRACK).flat_map(|t| &t.clips);
+    let mut out = Vec::new();
+    for graphic in graphics.filter(|clip| crate::graphics::behind(clip)) {
+        for clip in main().filter(|c| c.start_us < graphic.end_us() && graphic.start_us < c.end_us()) {
+            let ClipContent::Media { asset_id, chroma_key, .. } = &clip.content else { continue };
+            let Some(asset) = project.asset(asset_id).filter(|a| a.kind != AssetKind::Audio) else { continue };
+            if !Key::of(chroma_key).is_none() {
+                continue;
+            }
+            let chunks = if asset.kind == AssetKind::Image {
+                BTreeSet::from([0])
+            } else {
+                let last = (asset.duration_us - 1).max(0);
+                let at = |t: i64| source_time(clip, t).clamp(0, last);
+                let (a, b) = (at(clip.start_us.max(graphic.start_us)), at(clip.end_us().min(graphic.end_us())));
+                (chunk_of(a.min(b))..=chunk_of(a.max(b))).collect()
+            };
+            out.push((asset.clone(), chunks));
+        }
+    }
+    out
 }
 
 /// Each file the drawn clips that `wants` show, with the chunks of it that they show.
@@ -452,6 +485,13 @@ pub fn without_backgrounds(project: &Project) -> Project {
         if let ClipContent::Media { background, eye_contact, .. } = &mut clip.content {
             *background = crate::model::Background::None;
             *eye_contact = false;
+        }
+        // Without the person in front of it, a graphic would hide them.
+        if crate::graphics::behind(clip)
+            && let ClipContent::Graphic { scene, .. } = &mut clip.content
+        {
+            crate::graphics::only_push(scene);
+            scene["behind"] = false.into();
         }
     }
     plain
