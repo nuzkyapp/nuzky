@@ -12,14 +12,14 @@ use crate::Range;
 /// Shorter stretches of the same picture are pauses between two changes rather than a still part.
 pub const STILL_US: i64 = 2_000_000;
 const LOOK_EVERY_US: i64 = 200_000;
-/// Long side of the compared pictures: a line of small text on a whole screen still marks dozens of pixels.
-const LOOK_SIDE: u32 = 480;
+/// Long side of the compared pictures: two letters of small text on a 5K screen still show as letters.
+const LOOK_SIDE: u32 = 960;
 /// How far a colour channel must move to count, above what a codec changes in a picture that stays.
 const CHANNEL_STEP: u8 = 24;
 /// Scattered pixels a codec may change by more than that.
 const NOISE_PIXELS: usize = 6;
 /// The largest text cursor in the compared pictures, that of a terminal window of 80 columns recorded alone.
-const CURSOR: (usize, usize) = (8, 16);
+const CURSOR: (usize, usize) = (14, 32);
 
 /// Where the picture of a video stays the same for at least `STILL_US`, in the video's own time. Every look is compared
 /// with the first of its stretch, so slow progress ends a stretch too, and a line of text that shows for a moment
@@ -89,7 +89,7 @@ impl Stretches {
 }
 
 /// Whether two pictures `width` pixels wide differ by nothing, or only where a text cursor blinks: one small box, taller
-/// than wide, which even a word of a few letters is not.
+/// than wide and filled. Letters leave gaps in theirs, also a short word with the cursor moved to the line below it.
 fn same_picture(a: &[u8], b: &[u8], width: usize) -> bool {
     let (mut changed, mut left, mut right, mut top, mut bottom) = (0, usize::MAX, 0, usize::MAX, 0);
     for (i, (a, b)) in a.chunks_exact(4).zip(b.chunks_exact(4)).enumerate() {
@@ -103,7 +103,7 @@ fn same_picture(a: &[u8], b: &[u8], width: usize) -> bool {
         return true;
     }
     let (w, h) = (right - left + 1, bottom - top + 1);
-    w <= CURSOR.0 && h <= CURSOR.1 && h > w
+    w <= CURSOR.0 && h <= CURSOR.1 && h > w && changed * 5 >= w * h * 4
 }
 
 #[cfg(test)]
@@ -111,19 +111,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_word_shown_for_a_moment_splits_a_still_screen_and_a_text_cursor_does_not() {
+    fn two_letters_shown_for_a_moment_split_a_still_screen_and_a_text_cursor_does_not() {
         let dir = std::env::temp_dir().join(format!("nuzky-still-{}", nuzky_engine::edit::new_id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("screen.mov");
-        // A dark whole screen with a text cursor that blinks, five letters of small text from 6 s to 7 s, and a bar that
-        // grows every second from 12 s. Like a screen recorder it writes no frames while the picture stays the same.
+        // A dark whole screen with a text cursor that blinks, two letters of small text with the cursor below them from
+        // 6 s to 7 s, and a bar that grows every second from 12 s. Like a screen recorder it writes no frames while the picture stays the same.
         let box_at = |x: i32, y: i32, w: i32, h: i32, when: String| {
             format!(",drawbox=x={x}:y={y}:w={w}:h={h}:color=0xd0d0d0:t=fill:enable='{when}'")
         };
         let mut picture = "color=0x1c2230:s=3456x2234:r=10:d=16".to_owned();
-        picture += &box_at(40, 1800, 14, 34, "lt(mod(t,1),0.5)".into());
-        for letter in 0..5 {
-            picture += &box_at(40 + letter * 14, 1700, 8, 18, "between(t,6,7)".into());
+        picture += &box_at(40, 1700, 14, 34, "lt(mod(t,1),0.5)*not(between(t,6,7))".into());
+        for (x, y, w, h) in
+            [(40, 1708, 4, 18), (48, 1708, 4, 18), (56, 1708, 4, 18), (64, 1708, 4, 18), (40, 1738, 14, 34)]
+        {
+            picture += &box_at(x, y, w, h, "between(t,6,7)".into());
         }
         for second in 12..16 {
             picture += &box_at(40 + (second - 12) * 300, 1400, 300, 24, format!("gte(t,{second})"));
