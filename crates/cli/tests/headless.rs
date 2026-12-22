@@ -15,6 +15,16 @@ struct Client {
     dir: PathBuf,
     seq: u64,
 }
+/// Words of get_transcript by name; an agent reads them as [i, start_us, end_us, text], and p when it is low.
+fn with_named_words(tool: &str, mut result: Value) -> Value {
+    if tool == "get_transcript" {
+        for word in result.get_mut("words").and_then(Value::as_array_mut).into_iter().flatten() {
+            *word = json!({"i": word[0], "start_us": word[1], "end_us": word[2], "text": word[3], "p": word[4]});
+        }
+    }
+    result
+}
+
 impl Client {
     fn start(root: &std::path::Path) -> Self {
         let dir = root.join(format!("tmp-test/headless-{}", new_id()));
@@ -97,7 +107,7 @@ impl Client {
         let result = self.rpc("tools/call", json!({"name":tool,"arguments":args}));
         assert!(result.get("error").is_none(), "{result}");
         assert_ne!(result["result"]["isError"], true, "{result}");
-        result["result"]["structuredContent"].clone()
+        with_named_words(tool, result["result"]["structuredContent"].clone())
     }
     fn wait_job(&mut self, job: Value) -> Value {
         let deadline = Instant::now() + Duration::from_secs(600);

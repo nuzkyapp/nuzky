@@ -265,7 +265,7 @@ fn paste(canvas: &mut frame::Video, tile: &frame::Video, x: i32, y: i32) {
 
 /// The file at `path` as it is now: its size, modification time and a hash of the path, so a changed or
 /// replaced file, or another file under the same name in a copied project, gets other caches.
-pub(crate) fn file_key(path: &str) -> String {
+pub fn file_key(path: &str) -> String {
     let revision = match std::fs::metadata(path) {
         Ok(metadata) => {
             let modified = metadata
