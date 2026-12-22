@@ -84,6 +84,7 @@ pub fn watch_webview(app: &AppHandle) {
             if kind.0 == 0 && code == ENDED_WITH_THE_SESSION {
                 log::info!("Windows ended WebView2 with the session");
                 quit();
+                crate::webview_recovery::browser_ended_with_the_session(&app);
                 return Ok(());
             }
             let process = match kind.0 {

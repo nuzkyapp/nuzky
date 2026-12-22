@@ -34,6 +34,19 @@ pub fn page_ended(app: &AppHandle) {
     });
 }
 
+/// The person may cancel the shutdown that ended the browser, as when an export runs, and Nuzky then goes on.
+pub fn browser_ended_with_the_session(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            if !crate::session_end::ending() {
+                return browser_ended(&app);
+            }
+        }
+    });
+}
+
 pub fn browser_ended(app: &AppHandle) {
     without_page(app);
     let app = app.clone();
