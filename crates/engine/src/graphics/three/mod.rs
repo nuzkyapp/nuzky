@@ -1151,19 +1151,18 @@ struct Gather<'a> {
     high: P3,
 }
 
+impl<'a> Gather<'a> {
+    fn new(fonts: &'a mut Fonts) -> Self {
+        Gather { fonts, batches: BTreeMap::new(), total: 0, marks: Vec::new(), low: [f32::MAX; 3], high: [f32::MIN; 3] }
+    }
+}
+
 impl Built {
     /// The scene `t` seconds in.
     pub fn frame(&self, fonts: &mut Fonts, t: f64) -> Frame {
         let opens = Vars { t, end: self.end, n: 1.0, ..Default::default() };
         let closes = Vars { t: t + SHUTTER, ..opens };
-        let mut g = Gather {
-            fonts,
-            batches: BTreeMap::new(),
-            total: 0,
-            marks: Vec::new(),
-            low: [f32::MAX; 3],
-            high: [f32::MIN; 3],
-        };
+        let mut g = Gather::new(fonts);
         for object in &self.objects {
             object.gather([&IDENTITY, &IDENTITY], [opens, closes], &mut g);
         }
@@ -1438,12 +1437,79 @@ fn facing(m: &M34, to: P3) -> M34 {
     std::array::from_fn(|r| [right[r] * size[0], up[r] * size[1], ahead[r] * size[2], at[r]])
 }
 
+/// How long the scene shows only its backdrop before anything else comes in, for one that hides the footage: the
+/// objects that fill the view, such as a wall of tiles or a curtain, are its backdrop.
+fn bare_start(built: &Built, fonts: &mut Fonts, aspect: f32) -> Option<f64> {
+    const STEP: f64 = 0.04;
+    const BACKDROP: f32 = 0.6;
+    const BARE: f32 = 0.06;
+    const CAME: f32 = 0.07;
+    let shares = |t: f64, fonts: &mut Fonts| -> Option<Vec<f32>> {
+        let place = draw::projection(&built.frame(fonts, t), aspect);
+        let vars = Vars { t, end: built.end, n: 1.0, ..Default::default() };
+        let share = |object: &Object| {
+            let mut g = Gather::new(fonts);
+            object.gather([&IDENTITY, &IDENTITY], [vars, vars], &mut g);
+            if g.marks.iter().any(|m| m.person) {
+                return None;
+            }
+            let bodies = g.batches.values().flat_map(|(mesh, list)| list.iter().map(move |i| (mesh, i)));
+            // Parts of one thing lie over each other, so it covers no more than the box around them all.
+            let (mut sum, mut all) = (0.0, NOWHERE);
+            for r in bodies.filter_map(|(mesh, i)| shown_box(mesh.bounds, i, &place)) {
+                sum += share_of(r);
+                all = [all[0].min(r[0]), all[1].min(r[1]), all[2].max(r[2]), all[3].max(r[3])];
+            }
+            Some(share_of(all).min(sum))
+        };
+        built.objects.iter().map(share).collect()
+    };
+    let times: Vec<f64> = (0..75).map(|k| (k as f64 + 0.5) * STEP).take_while(|&t| t < built.end).collect();
+    let seen = times.iter().map(|&t| shares(t, fonts)).collect::<Option<Vec<_>>>()?;
+    let backdrop: Vec<bool> =
+        (0..built.objects.len()).map(|k| seen.iter().any(|shares| shares[k] >= BACKDROP)).collect();
+    if built.background.is_none() && !backdrop.contains(&true) {
+        return None;
+    }
+    let content =
+        |shares: &Vec<f32>| shares.iter().zip(&backdrop).filter(|(_, back)| !**back).map(|(s, _)| s).sum::<f32>();
+    if content(seen.first()?) >= BARE {
+        return None;
+    }
+    let came = seen.iter().position(|shares| content(shares) >= CAME)?;
+    Some(times[came]).filter(|&bare| bare > super::check::MAX_EMPTY_S)
+}
+
+const NOWHERE: [f32; 4] = [1.0, 1.0, 0.0, 0.0];
+
+fn share_of(r: [f32; 4]) -> f32 {
+    (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0)
+}
+
+/// The box around a body on the view, as shares of it: left, top, right, bottom.
+fn shown_box([low, high]: [P3; 2], body: &Instance, place: &impl Fn(P3) -> Option<[f32; 2]>) -> Option<[f32; 4]> {
+    let mut r = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for corner in 0..8 {
+        let at: P3 = std::array::from_fn(|c| {
+            let far = corner >> c & 1 == 1;
+            let pull = if body.pull[3] > 0.5 { body.pull[c] } else { 0.0 };
+            if far { high[c] + pull } else { low[c] - pull }
+        });
+        let [x, y] = place(apply(&body.opens, at))?;
+        r = [r[0].min(x), r[1].min(y), r[2].max(x), r[3].max(y)];
+    }
+    let r = r.map(|v| v.clamp(0.0, 1.0));
+    (share_of(r) > 0.0).then_some(r)
+}
+
 /// What is wrong with how the scene shows its words and the person, at scene seconds: the kind, whose it is, when and
-/// what. `captions` gives the captions' boxes on the frame at a time, as shares of it.
+/// what. `captions` gives the captions' boxes on the frame at a time, as shares of it; `flat` says whether the scene has
+/// a flat part, which may fill it meanwhile.
 pub fn findings(
     built: &Built,
     fonts: &mut Fonts,
     canvas: [f32; 2],
+    flat: bool,
     captions: impl Fn(f64) -> Vec<[f32; 4]>,
 ) -> Vec<(&'static str, String, f64, String)> {
     const STEP: f64 = 0.25;
@@ -1467,6 +1533,13 @@ pub fn findings(
             out.push((kind, name.chars().take(40).collect(), (at * 100.0).round() / 100.0, why));
         }
     };
+    if !flat && let Some(bare) = bare_start(built, fonts, canvas[0] * wide / (canvas[1] * high)) {
+        let why = format!(
+            "only its backdrop shows for {bare:.1} s before anything comes in; have something large in it from its first \
+             frame, or start the graphic later"
+        );
+        found("empty_plate", "scene", 0.0, why);
+    }
     let count = ((built.end / STEP) as usize).clamp(1, 60);
     for k in 0..count {
         let t = (k as f64 + 0.5) * built.end / count as f64;
@@ -1555,6 +1628,28 @@ mod tests {
         let mark = &frame.marks[0];
         let (lo, hi) = mark.corners.iter().fold((f32::MAX, f32::MIN), |(lo, hi), c| (lo.min(c[0]), hi.max(c[0])));
         assert!((hi - lo - 8.0).abs() < 0.4, "{lo} to {hi}");
+    }
+
+    #[test]
+    fn a_backdrop_without_anything_in_it_is_told_and_a_scene_that_is_full_from_the_start_is_not() {
+        let curtain = json!({"type": "cylinder", "count": 26, "radius": 0.46, "height": 28,
+            "position": ["-8.6+i*0.69", 0, "-3.4+0.25*mod(i,2)"]});
+        let title =
+            |from: &str| json!({"type": "text", "text": "SPOTLIGHT", "width": 8, "scale": format!("out({from}, 0.1)")});
+        let bare = |objects: serde_json::Value| {
+            let scene = built(json!({"background": "#1C0F18", "objects": objects})).unwrap();
+            let found = findings(&scene, &mut Fonts::bundled(), [1080.0, 1920.0], false, |_| Vec::new());
+            found.into_iter().any(|(kind, ..)| kind == "empty_plate")
+        };
+        assert!(bare(json!([curtain, title("0.3")])));
+        assert!(!bare(json!([curtain, title("0")])));
+        let lamp = json!({"type": "group", "position": [-4, 7, 1], "children": [
+            {"type": "cylinder", "radius": 0.6, "count": 9}, {"type": "sphere", "radius": 0.6, "count": 9}]});
+        assert!(bare(json!([curtain, lamp, title("0.3")])));
+        let crowd =
+            json!({"type": "capsule", "count": 19, "height": 1.5, "position": ["rnd(1)*8-4", "rnd(2)*10-5", 0]});
+        assert!(!bare(json!([curtain, crowd, title("2")])));
+        assert!(!bare(json!([curtain, {"type": "person"}, title("2")])));
     }
 
     #[test]
@@ -1661,7 +1756,7 @@ mod tests {
             {"type": "text", "text": "fits", "size": 1.5},
             {"type": "person", "scale": 0.7}]}))
         .unwrap();
-        let found = findings(&scene, &mut Fonts::bundled(), [1080.0, 1920.0], |_| Vec::new());
+        let found = findings(&scene, &mut Fonts::bundled(), [1080.0, 1920.0], false, |_| Vec::new());
         let kinds: Vec<(&str, &str)> = found.iter().map(|(kind, name, ..)| (*kind, name.as_str())).collect();
         assert_eq!(kinds, [("outside_view", "title"), ("person_cut", "person")]);
     }
