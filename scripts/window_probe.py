@@ -49,8 +49,9 @@ check('a second start ends by itself', wait(lambda: second.poll() is not None, 1
 check('one Nuzky runs', nuzkys() == [first.pid], nuzkys())
 check('its window is back', not u.IsIconic(h)); check('and in front', u.GetForegroundWindow() == h)
 check('WM_QUERYENDSESSION without work lets Windows go on', u.SendMessageW(h, 0x11, 0, 0) == 1)
-u.ShowWindow(h, 9); u.SetWindowPos(h, 0, 0, 0, 500, 300, 0x4); time.sleep(2); u.GetWindowRect(h, ctypes.byref(r))
-check('the window goes down to about 800 x 500', 780 <= r.right - r.left <= 840 and 500 <= r.bottom - r.top <= 560, (r.right - r.left, r.bottom - r.top)); shot('1b-small')
+class MinMax(ctypes.Structure): _fields_ = [(n, wintypes.POINT) for n in ('reserved', 'maxsize', 'maxpos', 'min', 'max')]
+m = MinMax(); u.SendMessageW(h, 0x24, 0, ctypes.byref(m)); check('the smallest window is about 800 x 500', 800 <= m.min.x <= 840 and 500 <= m.min.y <= 560, (m.min.x, m.min.y))
+u.ShowWindow(h, 9); u.SetWindowPos(h, 0, 0, 0, m.min.x, m.min.y, 0x4); time.sleep(3); shot('1b-small'); u.ShowWindow(h, 3); time.sleep(2); shot('1c-maximised')
 old = webview('renderer')
 for p in old: subprocess.run(['taskkill', '/F', '/PID', str(p)], capture_output=True)
 check('the page loads again', wait(lambda: 'loads again' in log() and webview('renderer') and webview('renderer') != old, 20), f'{old} -> {webview("renderer")}')
