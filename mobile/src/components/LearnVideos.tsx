@@ -7,7 +7,7 @@ import type { StylePairResult } from '../../../src/lib/types';
 import { showActionSheet } from '../ActionSheet';
 import { message, stopWork, useEngine } from '../engine';
 import { pickVideo, stopCopying, useCopying } from '../picked';
-import { MAX_PAIRS, addPair, choose, clearPairs, learn, learningRuns, openStyle, removePair, useStyle, type Pair } from '../style';
+import { MAX_PAIRS, addPair, choose, clearPairs, learn, learningRuns, removePair, reviewSuggestions, useStyle, type Pair } from '../style';
 import { color, font, gallery } from '../theme';
 import { Button, Group } from '../ui';
 import { ImportProgress, ProgressRow } from './ProgressRow';
@@ -96,7 +96,7 @@ export function LearnVideos() {
           <ProgressRow label="Learning" part={job?.progress ?? 0} onCancel={() => job && stopWork(job)} />
         ) : done ? (
           <>
-            <Button label="Review" onPress={openStyle} />
+            <Button label="Review" onPress={reviewSuggestions} />
             <Button kind="raised" label="Learn from more" onPress={clearPairs} />
           </>
         ) : (

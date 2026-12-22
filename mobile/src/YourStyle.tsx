@@ -17,7 +17,7 @@ import {
   ZoomIn,
   type LucideIcon,
 } from 'lucide-react-native';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -47,17 +47,27 @@ export function YourStyle({ bottom, onTalk }: { bottom: number; onTalk?: () => v
   const router = useRouter();
   const view = useStyle((s) => s.view);
   const error = useStyle((s) => s.error);
+  const reviews = useStyle((s) => s.reviews);
+  const shown = useRef(reviews);
+  const list = useRef<ComponentRef<typeof ScrollView>>(null);
 
   useFocusEffect(
     useCallback(() => {
       loadStyle();
     }, []),
   );
+  useFocusEffect(
+    useCallback(() => {
+      if (shown.current === reviews) return;
+      shown.current = reviews;
+      list.current?.scrollTo({ y: 0, animated: false });
+    }, [reviews]),
+  );
 
   const empty = !!view && view.text === null && view.suggestions.length === 0;
   return (
     <SafeAreaView edges={['top']} style={styles.screen}>
-      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: bottom }]}>
+      <ScrollView ref={list} contentContainerStyle={[styles.content, { paddingBottom: bottom }]}>
         <View style={styles.header}>
           <View style={styles.titleRow}>
             <ScreenTitle large>Your style</ScreenTitle>

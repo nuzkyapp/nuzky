@@ -32,6 +32,8 @@ type StyleState = {
   tab: LearnTab;
   pairs: Pair[];
   learning: Learning | null;
+  /** Counts the presses of Review, each of which shows Your style from its top, where the suggestions are. */
+  reviews: number;
 };
 
 export const MAX_PAIRS = 3;
@@ -44,6 +46,7 @@ export const useStyle = create<StyleState>(() => ({
   tab: 'videos',
   pairs: [NO_PAIR],
   learning: null,
+  reviews: 0,
 }));
 
 const set = useStyle.setState;
@@ -62,7 +65,7 @@ export async function loadStyle() {
     const before = get().view;
     set({ view, error: null });
     const learned = learnedNews(before, view);
-    if (learned) say(learned, { label: 'Review', run: openStyle });
+    if (learned) say(learned, { label: 'Review', run: reviewSuggestions });
     const changed = aiNews(before, view);
     if (before && changed) say(changed, undoTo(before.version));
   } catch (e) {
@@ -100,6 +103,12 @@ export async function changeStyle(action: StyleAction, said: Said = null): Promi
   } finally {
     set({ busy: false });
   }
+}
+
+/** Shows the suggestions, whatever screen is open. */
+export function reviewSuggestions() {
+  set((s) => ({ reviews: s.reviews + 1 }));
+  openStyle();
 }
 
 /** Shows Your style, whatever screen is open. */
@@ -189,7 +198,7 @@ function ended(job: Job) {
   const learned = learning?.results.filter((r) => r && !r.error).length ?? 0;
   loadStyle().then(() => {
     const found = plural(get().view?.suggestions.length ?? 0, 'suggestion');
-    say(`Learned from ${plural(learned, 'video')}: ${found}`, { label: 'Review', run: openStyle });
+    say(`Learned from ${plural(learned, 'video')}: ${found}`, { label: 'Review', run: reviewSuggestions });
   });
 }
 
