@@ -156,8 +156,13 @@ function Picks({ project, cover }: { project: Project; cover: Thumbnail }) {
   if (picks.length === 0) return <Button kind="raised" height={44} Icon={ScanFace} label="Pick for me" onPress={pickFrames} />;
   const half = 1e6 / project.canvas.fps / 2;
   const chosen = cover.image ? undefined : picks.find((c) => Math.abs(c.timeUs - cover.timeUs) < half);
-  const noFace = picks.every((c) => !c.face) ? NO_FACE : null;
-  const said = chosen ? candidateReason(chosen, cover.format) : kept ? 'Kept the frame you chose. The best one is first.' : noFace;
+  const noFace = picks.every((c) => !c.face);
+  const said =
+    kept && !chosen
+      ? 'Kept the frame you chose. The best one is first.'
+      : noFace
+        ? NO_FACE
+        : chosen && candidateReason(chosen, cover.format);
   return (
     <View style={styles.found}>
       <View style={styles.picks}>
