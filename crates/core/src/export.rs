@@ -72,7 +72,7 @@ pub fn check_destination(out: &Path, replace_existing: bool) -> Result<(), Strin
         let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         return Err(format!("DESTINATION_EXISTS: {name} already exists"));
     }
-    nuzky_engine::export::check_writable(out).map_err(|error| format!("{error:#}"))
+    nuzky_engine::export::check_writable(out, replace_existing).map_err(|error| format!("{error:#}"))
 }
 
 /// The project's captions as `.srt` files beside `base`, named as `subtitles::files` names them.
