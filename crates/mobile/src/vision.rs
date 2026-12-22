@@ -29,7 +29,7 @@ pub fn models() -> Value {
     };
     json!({
         "all": sizes(models::ALL), "reframe": sizes(models::REFRAME), "frames": sizes(models::FRAMES),
-        "mask": sizes(models::MASK), "background": sizes(models::BACKGROUND), "eyes": sizes(models::EYES),
+        "mask": sizes(models::MASK), "background": sizes(models::BACKGROUND), "person": sizes(models::PERSON), "eyes": sizes(models::EYES),
     })
 }
 
@@ -41,7 +41,7 @@ pub fn get(set: &[Model], cancel: &AtomicBool, report: Report) -> Result<()> {
         .map_err(|error| download_failed(error, "face models"))
 }
 
-/// Downloads the models of `name` (`all`, `background` or `eyes`) that are missing, each checked against its pinned
+/// Downloads the models of `name` (`all`, `background`, `person` or `eyes`) that are missing, each checked against its pinned
 /// SHA-256, continuing where a download stopped. What the open project's clips waited for them to find starts then.
 pub fn download(name: &str) -> Result<Value> {
     let set = nuzky_core::vision::set(Some(name));

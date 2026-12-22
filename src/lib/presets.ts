@@ -150,7 +150,7 @@ export function isLook(preset: CaptionPreset, style: TextStyle, animIn: Animatio
 /** Which words of a caption the key word colour marks. */
 export const KEYWORD_PICKS: { id: KeywordPick | "off"; label: string; title: string }[] = [
   { id: "off", label: "Manual", title: "Only the words you mark" },
-  { id: "emphasis", label: "Emphasis", title: "Numbers and words said louder than the rest" },
+  { id: "emphasis", label: "Auto", title: "Numbers, and names where they are first said" },
   { id: "first", label: "First", title: "The first word of every caption" },
   { id: "last", label: "Last", title: "The last word of every caption" },
   { id: "longest", label: "Longest", title: "The longest word of every caption" },

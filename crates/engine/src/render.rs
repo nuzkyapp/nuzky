@@ -101,6 +101,13 @@ pub struct Renderer {
     proxies: Option<PathBuf>,
     /// The person mattes of clips with a background (`crate::matte`), and what to draw while one is not made.
     mattes: Option<(Mattes, Pending)>,
+    /// The person drawn now stands in a 3D scene and brings what they hold.
+    holding: bool,
+    /// The step of `THREE_PLAYING` this GPU keeps up with, and whether this frame has such a scene.
+    three_level: usize,
+    three_live: bool,
+    /// Scenes this GPU cannot play even at their simplest: they rest while playing and are whole in a still or an export.
+    three_rest: HashSet<u64>,
     /// Each frame's copy blurred behind its person, by frame, matte and radius, kept while the frame is drawn.
     behind: HashMap<(usize, usize, usize), (Image, Image, Image)>,
     /// The measured eyes of clips with eye contact (`crate::eyes`), read beside the mattes.
@@ -136,6 +143,16 @@ pub struct Renderer {
 
 type LutStamp = (u64, Option<std::time::SystemTime>);
 
+/// How a playing 3D scene is drawn, simplest first: the pictures averaged into one, the share of the view's sides it is
+/// drawn at and the side of its shadow maps. A paused frame and an export always take `THREE_STILL`.
+const THREE_PLAYING: [(u32, f32, u32); 5] =
+    [(2, 0.5, 1024), (2, 0.75, 1024), (2, 1.0, 1024), (4, 1.0, 1024), (8, 1.0, 2048)];
+const THREE_STILL: (u32, f32, u32) = (32, 1.0, 2048);
+/// What stands for a file among a frame's effects when it is a 3D scene.
+const THREE: &str = "three";
+/// A 3D frame that takes longer while playing is drawn more simply next time, and one well under it in more detail.
+const THREE_SLOW: Duration = Duration::from_millis(24);
+const THREE_QUICK: Duration = Duration::from_millis(9);
 /// How long a frame without effects may take on the GPU before the device counts as stuck.
 const FRAME_LIMIT: Duration = Duration::from_secs(60);
 /// The least a frame drawn again without effects may take, on a new device that uploads its textures anew.
@@ -526,6 +543,10 @@ impl Renderer {
             solids: [[0, 0, 0, 0], [0, 0, 0, 255], [255; 4]].map(|c| Image::new(1, 1, Arc::new(c.to_vec()))),
             proxies: None,
             mattes: None,
+            holding: false,
+            three_level: 3,
+            three_live: false,
+            three_rest: HashSet::new(),
             behind: HashMap::new(),
             eyes: None,
             eye_fixed: HashMap::new(),
@@ -669,11 +690,24 @@ impl Renderer {
         stop: &AtomicBool,
     ) -> Result<Vec<u8>> {
         let effects = !self.frame_effects.is_empty();
-        let limit = if effects { self.gpu_timeout } else { FRAME_LIMIT };
+        // A whole 3D frame of an export may take a phone seconds and is no sign of a shader that never ends.
+        let whole_three = !self.three_live && draws.iter().any(holds_three);
+        let limit = if effects && !whole_three { self.gpu_timeout } else { FRAME_LIMIT };
         self.gpu.compare = self.compare.map_or(0.0, |split| split * w as f32);
+        let started = Instant::now();
         let error = match self.gpu.render_within(w, h, background, draws, Some(limit), stop) {
             Err(error) if error.downcast_ref::<GpuFault>().is_some() => error,
-            done => return done,
+            done => {
+                if self.three_live {
+                    let took = started.elapsed();
+                    if took > THREE_SLOW {
+                        self.three_level = self.three_level.saturating_sub(1);
+                    } else if took < THREE_QUICK {
+                        self.three_level = (self.three_level + 1).min(THREE_PLAYING.len() - 1);
+                    }
+                }
+                return done;
+            }
         };
         if matches!(error.downcast_ref(), Some(GpuFault::Stopped)) {
             self.stale_gpu = true;
@@ -684,18 +718,55 @@ impl Renderer {
             return Err(error);
         }
         log::error!("Drawing a frame failed on the GPU: {error:#}");
+        let spare = self.gpu_timeout.max(RETRY_LIMIT);
+        if self.three_live {
+            // Too slow to play is not broken: only this renderer plays without the scene.
+            if self.three_level == 0 {
+                self.three_rest.extend(self.frame_effects.iter().filter(|(.., file)| file == THREE).map(|e| e.0));
+            }
+            self.three_level = 0;
+            self.frame_effects.retain(|(.., file)| file != THREE);
+            each_layer(draws, &mut |layer| layer.three = None);
+            let without = self.retry(w, h, background, draws, spare, stop);
+            let failed = without.as_ref().is_err_and(|error| error.downcast_ref::<GpuFault>().is_some());
+            if !failed || self.frame_effects.is_empty() {
+                return without;
+            }
+        } else if whole_three && matches!(error.downcast_ref(), Some(GpuFault::Lost(_))) {
+            // A driver that restarted took the device from whatever was drawing.
+            let again = self.gpu.render_within(w, h, background, draws, Some(limit), stop);
+            match again.as_ref().err().and_then(|error| error.downcast_ref()) {
+                None => return again,
+                Some(GpuFault::Stopped) => {
+                    self.stale_gpu = true;
+                    return again;
+                }
+                Some(_) => {}
+            }
+            self.renew_gpu()?;
+        }
         for (key, name, file) in std::mem::take(&mut self.frame_effects) {
             plugin_effects::mark_broken(key, &format!("{file}: {error}"));
             self.skip(name);
         }
-        for draw in draws.iter_mut() {
-            match draw {
-                Draw::Layer(layer) | Draw::Adjustment(layer) => layer.effects.clear(),
-                Draw::Transition(pair) => pair.iter_mut().for_each(|layer| layer.effects.clear()),
-            }
-        }
-        // A GPU still stuck must not hold the preview or the export either.
-        let retried = self.gpu.render_within(w, h, background, draws, Some(self.gpu_timeout.max(RETRY_LIMIT)), stop);
+        each_layer(draws, &mut |layer| {
+            layer.effects.clear();
+            layer.three = None;
+        });
+        self.retry(w, h, background, draws, spare, stop)
+    }
+
+    /// The frame without what failed; a GPU still stuck must not hold the preview or the export either.
+    fn retry(
+        &mut self,
+        w: u32,
+        h: u32,
+        background: [f32; 4],
+        draws: &[Draw],
+        limit: Duration,
+        stop: &AtomicBool,
+    ) -> Result<Vec<u8>> {
+        let retried = self.gpu.render_within(w, h, background, draws, Some(limit), stop);
         if retried.as_ref().is_err_and(|error| error.downcast_ref::<GpuFault>().is_some()) {
             self.renew_gpu()?;
         }
@@ -707,6 +778,7 @@ impl Renderer {
         let mut fresh = Gpu::with_range(self.gpu.is_hdr())?;
         fresh.hung_frames = self.gpu.hung_frames;
         fresh.compare = self.gpu.compare;
+        fresh.effect_shaders = std::mem::take(&mut self.gpu.effect_shaders);
         let old = std::mem::replace(&mut self.gpu, fresh);
         // A device stuck on a shader may block while it is dropped; the frame does not wait for it.
         std::thread::Builder::new().name("gpu-end".into()).spawn(move || drop(old)).ok();
@@ -777,6 +849,7 @@ impl Renderer {
         self.needed.clear();
         self.skipped.clear();
         self.frame_effects.clear();
+        self.three_live = false;
         for track in &project.tracks {
             let visible = visible_clips(track, t_us).map(|v| v.clip);
             self.needed.extend(
@@ -841,7 +914,18 @@ impl Renderer {
                         &mut blur_used,
                     )));
                 }
+                let held = crate::graphics::holds_person(first.clip);
+                let mut person = if layer.three.is_some() && (held || crate::graphics::behind_person(first.clip)) {
+                    self.person_in_front(project, held, t_us, k, wait, playing, stop)?
+                } else {
+                    None
+                };
+                let mut layer = layer;
+                if held {
+                    layer.person = person.take().map(Box::new);
+                }
                 draws.push(Draw::Layer(layer));
+                draws.extend(person.map(Draw::Layer));
             }
         }
         // The decoders of this frame stay in use however long another of its layers took to decode.
@@ -970,6 +1054,8 @@ impl Renderer {
             effects: Vec::new(),
             color: layer.color.clone(),
             vector: None,
+            person: None,
+            three: None,
         }
     }
 
@@ -1048,6 +1134,37 @@ impl Renderer {
         Some(layer)
     }
 
+    /// The person of the main footage cut out of it, to draw again over a 3D scene they stand in front of; `None`
+    /// during a transition, where nobody was found, and while their outline is not made, when the renderer may.
+    #[allow(clippy::too_many_arguments)]
+    fn person_in_front(
+        &mut self,
+        project: &Project,
+        held: bool,
+        t_us: i64,
+        k: f32,
+        wait: Wait,
+        playing: bool,
+        stop: &AtomicBool,
+    ) -> Result<Option<Layer>> {
+        // What only looks at the timeline, such as the search for covered faces, reads no outlines and waits for none.
+        if self.mattes.is_none() {
+            return Ok(None);
+        }
+        let Some(main) = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK) else { return Ok(None) };
+        let Some(shown) = visible_clips(main, t_us).next().filter(|v| v.transition.is_none()) else { return Ok(None) };
+        let mut clip = shown.clip.clone();
+        let ClipContent::Media { background, chroma_key, .. } = &mut clip.content else { return Ok(None) };
+        if Key::of(chroma_key).is_none() {
+            *background = Background::Color { color: "#00000000".into() };
+        }
+        self.holding = held;
+        let layer =
+            self.layer_for(project, VisibleClip { clip: &clip, transition: None }, t_us, k, wait, playing, stop);
+        self.holding = false;
+        Ok(layer?.filter(|layer| layer.matte.is_some() || layer.key.is_some()))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn layer_for(
         &mut self,
@@ -1061,12 +1178,13 @@ impl Renderer {
     ) -> Result<Option<Layer>> {
         let clip = visible.clip;
         let Some(place) = placement(project, visible, t_us, k, &mut self.text) else { return Ok(None) };
-        let corners = placement_quad(project, &place, k);
+        let mut corners = placement_quad(project, &place, k);
         let Placement { pose: Pose { transform, blur, .. }, size, text } = place;
         let mut matte = None;
         let mut effects = Vec::new();
         let mut color = ClipColor::default();
         let mut vector = None;
+        let mut three = None;
         let mut key = None;
         let (image, (rotation, mirror), adjust, transfer) = match &clip.content {
             ClipContent::Media { asset_id, adjust, background, eye_contact, log, lut, chroma_key, .. } => {
@@ -1138,11 +1256,47 @@ impl Renderer {
                 let Some(text) = text else { return Ok(None) };
                 (text, (0, false), Adjust::default(), Transfer::Sdr)
             }
-            ClipContent::Graphic { .. } => {
+            ClipContent::Graphic { scene, .. } => {
                 let wanted = 2.0_f32.powf((k * transform.scale).clamp(1.0 / 64.0, MAX_TEXT_SCALE).log2().ceil());
                 let fits = (self.gpu.max_texture_dimension() - 1) as f32 / size.0.max(size.1).max(1.0);
-                let Some(image) = crate::graphics::picture(project, clip, t_us, wanted.min(fits)) else {
-                    return Ok(None);
+                let scale = wanted.min(fits);
+                let image = if crate::graphics::has_three(clip) {
+                    let live = playing && !matches!(wait, Wait::Exact);
+                    let (samples, detail, shadow_side) =
+                        if live { THREE_PLAYING[self.three_level] } else { THREE_STILL };
+                    self.three_live = live;
+                    let Some(mut frame) = crate::graphics::three_at(project, clip, t_us, scale, samples) else {
+                        return Ok(None);
+                    };
+                    (frame.detail, frame.shadow_side) = (detail, shadow_side);
+                    let name = format!("the 3D part of {}", crate::graphics::name(scene));
+                    let key = plugin_effects::seed(&format!("{name}{scene}")) as u64;
+                    let rests = live && self.three_rest.contains(&key);
+                    let ready = match plugin_effects::broken(key) {
+                        Some(why) => Err(why),
+                        None if rests => Err(String::new()),
+                        None => self.gpu.prepare_three(&frame),
+                    };
+                    match ready {
+                        Ok(()) => {
+                            self.frame_effects.push((key, name, THREE.into()));
+                            three = Some(Arc::new(frame));
+                            self.solids[0].clone()
+                        }
+                        Err(why) => {
+                            if !why.is_empty() {
+                                plugin_effects::mark_broken(key, &why);
+                                self.skip(name);
+                            }
+                            // The flat part still says what the graphic is about.
+                            let Some((image, [x, y, w, h])) = frame.overlay else { return Ok(None) };
+                            corners = sub_quad(&corners, [x, y, x + w, y + h]);
+                            image
+                        }
+                    }
+                } else {
+                    let Some(image) = crate::graphics::picture(project, clip, t_us, scale) else { return Ok(None) };
+                    image
                 };
                 (image, (0, false), Adjust::default(), Transfer::Sdr)
             }
@@ -1176,6 +1330,8 @@ impl Renderer {
             effects,
             color,
             vector,
+            person: None,
+            three,
             key,
         };
         // Under the picture, a shadow would darken the track below wherever the key took the screen out.
@@ -1266,6 +1422,10 @@ impl Renderer {
                 asset.name,
                 frame.t_us as f64 / 1e6
             );
+        };
+        let alpha = match &mut self.mattes {
+            Some((mattes, _)) if self.holding => mattes.with_held(&asset.path, frame.t_us, &alpha),
+            _ => alpha,
         };
         let fill = match background {
             Background::Blur { strength } => {
@@ -1374,6 +1534,170 @@ pub(crate) fn decode_picture(asset: &Asset, max_side: u32) -> Result<Image> {
     };
     let (data, width, height) = orient(&frame.data, frame.width, frame.height, asset);
     Ok(Image::new(width, height, Arc::new(data)))
+}
+
+/// Words of a 3D scene that lie on the speaker's head or right against it.
+#[derive(Debug, serde::Serialize)]
+pub struct OnHead {
+    pub clip_id: String,
+    pub node: String,
+    pub time_us: i64,
+    pub message: String,
+}
+
+/// Words of the 3D scenes shown at `times` that touch the speaker's head, each once, as far as the outlines in
+/// `cache_dir` tell where the head is.
+pub fn on_heads(project: &Project, cache_dir: &Path, times: &[i64]) -> Vec<OnHead> {
+    let (mut mattes, mut text) = (Mattes::new(cache_dir.to_path_buf()), TextRenderer::new());
+    let mut out: Vec<OnHead> = Vec::new();
+    let canvas = [project.canvas.width as f32, project.canvas.height as f32];
+    for &t_us in times {
+        let shown = project.tracks.iter().filter(|t| !t.hidden).flat_map(|t| &t.clips);
+        let scenes: Vec<&Clip> = shown.filter(|c| c.contains(t_us) && crate::graphics::has_three(c)).collect();
+        if scenes.is_empty() {
+            continue;
+        }
+        let Some(head) = head_at(project, &mut mattes, &mut text, t_us) else { continue };
+        for clip in scenes {
+            let words = |t_us: i64| words_and_person(project, clip, t_us);
+            let (Some(now), Some(soon)) = (words(t_us), words(t_us + 100_000)) else { continue };
+            let head = match now.person {
+                Some(at) => at(head),
+                None if crate::graphics::holds_person(clip) => continue,
+                None if now.panel.is_some_and(|panel| hides(panel, head)) => continue,
+                None => head,
+            };
+            for (node, r) in now.words {
+                let still = soon
+                    .words
+                    .iter()
+                    .any(|(name, s)| *name == node && r.iter().zip(s).all(|(a, b)| (a - b).abs() < 0.01));
+                let near = ((r[3] - r[1]) * 0.35).clamp(0.008, 0.03);
+                let across = r[2].min(head[2]) - r[0].max(head[0]);
+                let into = r[3] + near - head[1];
+                if !still || across < 0.1 * (head[2] - head[0]) || into <= 0.0 || r[1] > head[3] {
+                    continue;
+                }
+                if out.iter().any(|o| o.clip_id == clip.id && o.node == node) {
+                    continue;
+                }
+                let units = into * canvas[1] / canvas[0].min(canvas[1]) * 10.0;
+                out.push(OnHead {
+                    clip_id: clip.id.clone(),
+                    node,
+                    time_us: t_us,
+                    message: format!(
+                        "touches the speaker's head: move it and what it stands on up by {units:.1}, or make the \
+                         speaker smaller"
+                    ),
+                });
+            }
+        }
+    }
+    out
+}
+
+type OnFrame = [f32; 4];
+
+/// Whether `panel` covers all of `head` that is on the frame.
+fn hides(panel: OnFrame, head: OnFrame) -> bool {
+    let head = head.map(|v| v.clamp(0.0, 1.0));
+    panel[0] <= head[0] && panel[1] <= head[1] && panel[2] >= head[2] && panel[3] >= head[3]
+}
+
+/// Where a scene shows its words and the speaker, as shares of the frame.
+struct OnScene<P> {
+    words: Vec<(String, OnFrame)>,
+    /// Where the scene shows a box of the footage's frame when the speaker stands in it.
+    person: Option<P>,
+    /// The part of the frame whose footage the scene's own background hides.
+    panel: Option<OnFrame>,
+}
+
+fn words_and_person(project: &Project, clip: &Clip, t_us: i64) -> Option<OnScene<impl Fn(OnFrame) -> OnFrame + use<>>> {
+    let frame = crate::graphics::three_at(project, clip, t_us, 0.05, 1)?;
+    let [left, top, wide, high] = frame.view;
+    let aspect = project.canvas.width as f32 * wide / (project.canvas.height as f32 * high);
+    let place = crate::graphics::three::draw::projection(&frame, aspect);
+    let on_frame = move |p: [f32; 3]| place(p).map(|[x, y]| [left + x * wide, top + y * high]);
+    let around = |points: &[[f32; 3]]| {
+        points.iter().map(|&p| on_frame(p)).try_fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |r, p| {
+            let [x, y] = p?;
+            Some([r[0].min(x), r[1].min(y), r[2].max(x), r[3].max(y)])
+        })
+    };
+    let words = frame.marks.iter().filter(|m| !m.person && m.opacity > 0.5 && !m.corners.is_empty());
+    let words = words.filter_map(|m| Some((m.name.clone(), around(&m.corners)?)));
+    let words = words.collect();
+    let person = frame.marks.iter().find(|m| m.person).and_then(|m| {
+        let c: Vec<[f32; 2]> = m.corners.iter().map(|&c| on_frame(c)).collect::<Option<_>>()?;
+        let [low, right, _, up]: [[f32; 2]; 4] = c.try_into().ok()?;
+        Some(move |r: OnFrame| {
+            let at = |x: f32, y: f32| [0, 1].map(|k| low[k] + (right[k] - low[k]) * x + (up[k] - low[k]) * (1.0 - y));
+            let ([l, t], [r, b]) = (at(r[0], r[1]), at(r[2], r[3]));
+            [l.min(r), t.min(b), l.max(r), t.max(b)]
+        })
+    });
+    let soft = |at_edge: bool, side: f32| if at_edge { 0.0 } else { frame.feather * side };
+    let covers = frame.background[3] * frame.opacity > 0.95 && !crate::graphics::behind_person(clip);
+    let panel = covers.then(|| {
+        let (right, bottom) = (left + wide, top + high);
+        [
+            left + soft(left <= 0.001, wide),
+            top + soft(top <= 0.001, high),
+            right - soft(right >= 0.999, wide),
+            bottom - soft(bottom >= 0.999, high),
+        ]
+    });
+    Some(OnScene { words, person, panel })
+}
+
+/// The top of the head of the person in the main footage at `t_us`, as shares of the frame.
+fn head_at(project: &Project, mattes: &mut Mattes, text: &mut TextRenderer, t_us: i64) -> Option<OnFrame> {
+    const DEEP: f32 = 0.11;
+    let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK)?;
+    let visible = visible_clips(main, t_us).next().filter(|v| v.transition.is_none())?;
+    let clip = visible.clip;
+    let ClipContent::Media { asset_id, .. } = &clip.content else { return None };
+    let asset = project.asset(asset_id)?;
+    let source_t = if asset.kind == AssetKind::Image { 0 } else { source_time(clip, t_us).min(asset.duration_us - 1) };
+    let matte = mattes.alpha(&asset.path, source_t, source_t)?;
+    let ((w, h), pixels) = crate::matte::upright_pixels((matte.width, matte.height), asset);
+    let place = placement(project, visible, t_us, 1.0, text)?;
+    let [cl, ct, cr, cb] = Crop::visible(place.pose.transform.crop);
+    let row = |y: u32| {
+        let of = &pixels[(y * w) as usize..((y + 1) * w) as usize];
+        let is = |&i: &usize| matte.data[i * 4 + 3] > 127;
+        Some((of.iter().position(is)?, of.iter().rposition(is)?))
+    };
+    let top = ((ct * h as f32) as u32..h).find(|&y| row(y).is_some_and(|(a, b)| b - a >= (w / 100).max(2) as usize))?;
+    let deep = (top + (h as f32 * DEEP) as u32).min(h - 1);
+    let (a, b) = (top..=deep).filter_map(row).reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))?;
+    let quad = placement_quad(project, &place, 1.0);
+    let at = |x: f32, y: f32| {
+        // The quad holds the whole picture; the crop only hides what is beyond it.
+        let (u, v) = ((x / w as f32).clamp(cl, cr), (y / h as f32).clamp(ct, cb));
+        let k = |c: usize| quad[0][c] + (quad[1][c] - quad[0][c]) * u + (quad[3][c] - quad[0][c]) * v;
+        [k(0) / project.canvas.width as f32, k(1) / project.canvas.height as f32]
+    };
+    let ([l, t], [r, b]) = (at(a as f32, top as f32), at(b as f32 + 1.0, deep as f32 + 1.0));
+    Some([l.min(r), t.min(b), l.max(r), t.max(b)])
+}
+
+fn each_layer(draws: &mut [Draw], change: &mut dyn FnMut(&mut Layer)) {
+    for draw in draws {
+        match draw {
+            Draw::Layer(layer) | Draw::Adjustment(layer) => change(layer),
+            Draw::Transition(pair) => pair.iter_mut().for_each(&mut *change),
+        }
+    }
+}
+
+fn holds_three(draw: &Draw) -> bool {
+    match draw {
+        Draw::Layer(layer) | Draw::Adjustment(layer) => layer.three.is_some(),
+        Draw::Transition(pair) => pair.iter().any(|layer| layer.three.is_some()),
+    }
 }
 
 /// How much a zoom transition enlarges the clip, at most twice; 1 for the other kinds.
@@ -1532,6 +1856,8 @@ pub(crate) fn solid(image: &Image, w: u32, h: u32) -> Layer {
         effects: Vec::new(),
         color: Default::default(),
         vector: None,
+        person: None,
+        three: None,
     }
 }
 
@@ -1846,6 +2172,7 @@ mod tests {
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
             max_lines: None,
+            even_lines: false,
         };
         for (id, start) in [("out", 0), ("in", 1_000_000)] {
             let mut clip = Clip::new(
@@ -1926,6 +2253,7 @@ mod tests {
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
             max_lines: None,
+            even_lines: false,
         };
         let mut text = TextRenderer::new();
         // One line hits the glyph limit at 2160p, two lines the bitmap pixel limit.
@@ -2033,6 +2361,7 @@ mod tests {
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
             max_lines: None,
+            even_lines: false,
         };
         // The longest reel caption, 15 characters, is wider than the safe area at 95 px and wraps.
         let segment =
@@ -2084,6 +2413,7 @@ mod tests {
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
             max_lines: None,
+            even_lines: false,
         };
         // Rasterised at 2x and drawn at 1.3x, so every glyph edge is filtered down.
         let transform = Transform { scale: 1.3, rotation: 7.0, ..Transform::default() };
@@ -2121,6 +2451,7 @@ mod tests {
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
             max_lines: None,
+            even_lines: false,
         };
         let image = text.render("Ahoj světe", &style, 1.0, 972.0).image;
         let clip = Clip::new(
@@ -2194,6 +2525,7 @@ mod tests {
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
             max_lines: None,
+            even_lines: false,
         };
         let word = |text: &str, start: i64, end: i64| CaptionWord {
             text: text.into(),
@@ -2379,6 +2711,38 @@ mod tests {
                 assert_eq!(karaoke_pixels(&frame).0.is_empty(), !same.contains(&text), "{text:?} at {t}");
             }
         }
+    }
+
+    /// A panel with its own background hides the head of the footage under it; a clear scene does not.
+    #[test]
+    fn a_scene_hides_the_head_only_where_its_own_background_covers_it() {
+        let panel = |three: serde_json::Value| {
+            let mut project = Project::new("Panel");
+            let scene = serde_json::json!({"three": three});
+            let add = EditCmd::AddGraphic {
+                start_us: 0,
+                duration_us: Some(2_000_000),
+                scene,
+                values: None,
+                cues: None,
+                transform: None,
+            };
+            project.apply(add).unwrap();
+            let clip = project.tracks.iter().flat_map(|t| &t.clips).next().unwrap();
+            words_and_person(&project, clip, 1_000_000).unwrap().panel
+        };
+        let view = [0.0, 0.0, 1.0, 0.5];
+        let word = serde_json::json!([{"type": "text", "text": "Word"}]);
+        let top = panel(serde_json::json!({"view": view, "background": "#101418", "objects": word})).unwrap();
+        assert!(hides(top, [0.4, 0.2, 0.6, 0.3]) && hides(top, [0.4, -0.1, 0.6, 0.1]), "{top:?}");
+        assert!(!hides(top, [0.4, 0.45, 0.6, 0.55]), "{top:?}");
+        let clear = serde_json::json!({"view": view, "objects": word});
+        assert!(panel(clear).is_none());
+        let thin =
+            serde_json::json!({"view": view, "background": "#101418", "backgroundOpacity": 0.5, "objects": word});
+        assert!(panel(thin).is_none());
+        let behind = serde_json::json!({"view": view, "background": "#101418", "front": "person", "objects": word});
+        assert!(panel(behind).is_none(), "the speaker stands in front of it");
     }
 
     #[test]
