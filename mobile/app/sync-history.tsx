@@ -29,6 +29,8 @@ import { Button, GlassButton, NavBar, Segmented } from '../src/ui';
 
 const TABS = HISTORY_TABS.map(({ id, label }) => ({ value: id, label }));
 
+const HERE = 'This phone';
+
 const load = () =>
   Promise.all(SYNCED_KINDS.map(async (kind) => (await result<SyncRevision[]>('syncHistory', { kind })).map((rev) => ({ kind, rev }))));
 
@@ -83,7 +85,7 @@ export default function SyncHistory() {
 
   const entries = useMemo(() => {
     const [style = [], captions = []] = signedIn ? (synced ?? []) : [];
-    return newestFirst([withKept(style, view?.versions ?? [], 'This phone'), captions]);
+    return newestFirst([withKept(style, view?.versions ?? [], HERE), captions]);
   }, [signedIn, synced, view]);
   const shown = useMemo(() => entries.filter((e) => tab === 'all' || e.kind === tab), [entries, tab]);
   const current = useMemo(() => {
@@ -97,7 +99,7 @@ export default function SyncHistory() {
     const { rev, kind, version } = item;
     const day = dayLabel(rev.atMs);
     const now = current.has(entryKey(item));
-    const from = `${rev.computer}${rev.mine ? ', this phone' : ''} · ${clockLabel(rev.atMs, hourCycle())}${now ? ' · now' : ''}`;
+    const from = `${rev.mine ? HERE : rev.computer} · ${clockLabel(rev.atMs, hourCycle())}${now ? ' · now' : ''}`;
     return (
       <>
         {(index === 0 || day !== dayLabel(shown[index - 1].rev.atMs)) && (
