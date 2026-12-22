@@ -1,6 +1,6 @@
 import { useEvent } from 'expo';
 import { File } from 'expo-file-system';
-import { Asset, requestPermissionsAsync } from 'expo-media-library/next';
+import { Asset, getPermissionsAsync, requestPermissionsAsync } from 'expo-media-library/next';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import {
   AudioLines,
@@ -38,6 +38,7 @@ import { BrandIcon } from '../components/BrandIcons';
 import { copyCredits } from '../credits';
 import { message, runJob, useEngine } from '../engine';
 import { freeName, saveToFolder } from '../files';
+import { say } from '../Messages';
 import { useSettings } from '../settings';
 import { color, font, gallery, time } from '../theme';
 import { useChapterList } from '../transcript';
@@ -86,7 +87,6 @@ type Props = {
 
 const BRAND = { tiktok: '#000000', instagram: '#d62976', youtube: '#ff0033' };
 const DOT = '  ·  ';
-const NOTE_MS = 3000;
 
 export const exportFacts = (width: number, height: number, durationUs: number, fps: number, codec: string, bytes: number) =>
   [`${width} × ${height}`, time(durationUs), `${fps} fps`, codec, fileSize(bytes, 1)].join(DOT);
@@ -177,12 +177,6 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
   const [adding, setAdding] = useState<{ tab: Tab; error?: string } | null>(
     result.photoError ? { tab: 'video', error: result.photoError } : null,
   );
-  const [note, setNote] = useState<{ tab: Tab; text: string; failed: boolean } | null>(null);
-  useEffect(() => {
-    if (!note || note.failed) return;
-    const timer = setTimeout(() => setNote(null), NOTE_MS);
-    return () => clearTimeout(timer);
-  }, [note]);
   const [box, setBox] = useState<{ width: number; height: number } | null>(null);
   useBack(() => {
     onBack();
@@ -216,6 +210,9 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
     if (adding && !adding.error) return;
     setAdding({ tab });
     try {
+      // The system does not ask again once it was refused; only Settings can change that.
+      const { granted, canAskAgain } = await getPermissionsAsync(true);
+      if (!granted && !canAskAgain) await Linking.openSettings();
       const photo = await addToPhotos(path);
       setMade((m) => ({ ...m, [tab]: { ...m[tab], photo } }));
       setAdding(null);
@@ -227,11 +224,12 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
   const toFiles = async (file: Made) => {
     if (picking.current) return;
     picking.current = true;
-    setNote(null);
     try {
-      if (await saveToFiles(file)) setNote({ tab, text: 'Saved to Files', failed: false });
+      if (!(await saveToFiles(file))) return;
+      say('Saved to Files.');
+      setAdding((now) => (now?.error ? null : now));
     } catch (e) {
-      setNote({ tab, text: message(e), failed: true });
+      useEngine.setState({ error: message(e) });
     } finally {
       picking.current = false;
     }
@@ -268,8 +266,6 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
   );
 
   const failedAdding = adding?.tab === tab ? adding.error : undefined;
-  const shownNote = note?.tab === tab ? note : null;
-  const line = failedAdding ?? shownNote?.text ?? done?.meta ?? '';
   const saved = (
     <View style={styles.saved}>
       {sound ? null : done?.photo ? (
@@ -290,8 +286,8 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
           )}
         </Pressable>
       )}
-      <Text numberOfLines={2} style={[styles.facts, (!!failedAdding || shownNote?.failed) && styles.factsError]}>
-        {line}
+      <Text numberOfLines={2} style={[styles.facts, !!failedAdding && styles.factsError]}>
+        {failedAdding ?? done?.meta ?? ''}
       </Text>
     </View>
   );
