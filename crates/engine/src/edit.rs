@@ -66,6 +66,8 @@ pub fn caption_layout(canvas: &Canvas) -> &'static CaptionLayout {
 }
 
 const WIDE_MIN_RATIO: f32 = 1.3;
+/// How low another shape of the frame puts captions at most, so two lines of them stay in it.
+const LOWEST_CAPTION_Y: f32 = 0.42;
 
 /// Where captions drawn `scale` times as large wrap so they stay inside the safe area of a vertical video; None on any
 /// other, whose texts wrap at 90 % of its width.
@@ -3839,24 +3841,35 @@ impl Project {
         Ok(())
     }
 
-    /// A wide or square video turned vertical takes the captions its layout put low in the frame up with it, as Reels and
-    /// TikTok cover them there. Captions moved to the upper half or resized stay. What transcript cuts keep comes back
-    /// where the rest went. Returns the languages of the translations it took along.
+    /// A video whose shape has another caption layout takes the captions the old one placed over to it: up from under
+    /// what Reels and TikTok cover when it turns vertical, and back low in the frame after. Captions moved to the upper
+    /// half, resized, or in a vertical video given another width stay. What transcript cuts keep comes back where the
+    /// rest went. Returns the languages of the translations it took along.
     fn lay_captions_out(&mut self, before: &Canvas) -> Vec<String> {
         let mut translations = Vec::new();
-        if before.safe_area().is_some() || self.canvas.safe_area().is_none() {
+        let (was, now) = (caption_layout(before), caption_layout(&self.canvas));
+        if std::ptr::eq(was, now) {
             return translations;
         }
-        let (was, now) = (caption_layout(before), caption_layout(&self.canvas));
+        let resized = self.canvas.unit() / before.unit();
+        let old_width = safe_caption_width(before, was.scale).map(|width| width * resized);
         let width = safe_caption_width(&self.canvas, now.scale);
         let kept = self.speech_cuts.iter_mut().flat_map(|c| &mut c.tracks).map(|t| &mut t.track);
         for track in self.tracks.iter_mut().chain(kept).filter(|t| t.is_captions()) {
             for clip in track.clips.iter_mut().filter(|c| c.keyframes.is_empty()) {
                 let ClipContent::Text { style, transform, .. } = &mut clip.content else { continue };
-                if transform.y > 0.0 && (transform.scale - was.scale).abs() < 1e-3 {
-                    transform.y += now.y - was.y;
+                let usual_width = match (style.max_width, old_width) {
+                    (Some(width), Some(old)) => (width - old).abs() <= old * 0.01,
+                    (width, old) => width.is_none() && old.is_none(),
+                };
+                let placed = transform.y > 0.0 && (transform.scale - was.scale).abs() < 1e-3;
+                if placed && (usual_width || old_width.is_none()) {
+                    let lowest = LOWEST_CAPTION_Y.max(transform.y);
+                    transform.y = (transform.y + now.y - was.y).min(lowest);
                     transform.scale = now.scale;
-                    style.max_width = width;
+                    if usual_width || width.is_some() {
+                        style.max_width = width;
+                    }
                     translations.extend(track.translation.clone().filter(|t| !translations.contains(t)));
                 }
             }
@@ -7130,7 +7143,7 @@ mod tests {
             for scale in [None, Some(1.0)] {
                 for to in SHAPES {
                     let mut p = made(from, scale, None);
-                    let start = texts(&p, false).2.y;
+                    let (speech_start, start) = (texts(&p, true), texts(&p, false));
                     reshape(&mut p, to);
                     let half = |(text, style, transform): &(String, TextStyle, Transform)| {
                         let usual = p
@@ -7144,9 +7157,11 @@ mod tests {
                     let (speech, translated) = (texts(&p, true), texts(&p, false));
                     let apart = (speech.2.y - translated.2.y).abs() * p.canvas.height as f32;
                     assert!(apart >= half(&speech) + half(&translated), "{from:?} to {to:?} at {scale:?}: {apart}");
-                    if caption_layout(&made(from, None, None).canvas).y == CAPTION_LAYOUTS.vertical.y {
-                        reshape(&mut p, from);
-                        assert!((texts(&p, false).2.y - start).abs() < 1e-3, "{from:?} to {to:?} and back");
+                    reshape(&mut p, from);
+                    for (speech, was) in [(true, speech_start), (false, start)] {
+                        let (_, style, now) = texts(&p, speech);
+                        let same = (now.y - was.2.y).abs() < 1e-3 && now.scale == was.2.scale;
+                        assert!(same && style == was.1, "{from:?} to {to:?} and back at {scale:?}, speech {speech}");
                     }
                 }
             }
