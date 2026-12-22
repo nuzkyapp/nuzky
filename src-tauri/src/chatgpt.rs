@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 
 use nuzky_chatgpt::{ChatGpt, Status};
 use tauri::AppHandle;
-use tauri_plugin_opener::OpenerExt;
 
 use crate::{CmdResult, err};
 
@@ -38,7 +37,7 @@ pub(crate) fn open_browser(app: &AppHandle, url: &str) -> anyhow::Result<()> {
         std::process::Command::new(browser).arg(url).spawn()?;
         return Ok(());
     }
-    Ok(app.opener().open_url(url, None::<&str>)?)
+    crate::updates::open_outside(app, url)
 }
 
 /// The account; with `renew`, its tokens renewed when they are about to expire.

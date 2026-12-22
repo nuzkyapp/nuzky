@@ -969,3 +969,15 @@ fn a_shadow_is_a_switch_on_text_and_needs_a_fill_to_take_its_own_look() {
     let far = refused(json!({"type": "box", "w": 10, "h": 10, "shadow": {"blur": 500}}));
     assert!(far.contains("blur is from 0 to 200"), "{far}");
 }
+
+#[test]
+fn a_set_replaces_or_removes_a_whole_named_object() {
+    let mut scene = json!({"three": {"objects": [{"type": "group", "children": [
+        {"type": "sphere", "id": "sun", "radius": 1}, {"type": "box", "id": "crate"},
+    ]}]}});
+    super::scene::set(&mut scene, "#sun", json!({"type": "sphere", "radius": 3})).unwrap();
+    super::scene::set(&mut scene, "#crate", Value::Null).unwrap();
+    assert_eq!(scene["three"]["objects"][0]["children"], json!([{"type": "sphere", "id": "sun", "radius": 3}]));
+    assert!(super::scene::set(&mut scene, "#crate", Value::Null).is_err());
+    assert!(super::scene::set(&mut scene, "#sun", json!(4)).is_err());
+}

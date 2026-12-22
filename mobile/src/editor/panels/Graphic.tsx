@@ -2,12 +2,16 @@ import { Type } from 'lucide-react-native';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { GRAPHIC_LOOKS, LARGEST_INPUT, graphicDesign, graphicInputs, graphicName, inputLabel, readInput, type GraphicDesign, type GraphicInput } from '../../../../src/lib/graphics';
+import { GRAPHIC_LOOKS, LARGEST_INPUT, graphicDesign, graphicInputs, graphicName, holdsPerson, inputLabel, readInput, type GraphicDesign, type GraphicInput } from '../../../../src/lib/graphics';
 import type { EditCmd, GraphicValue } from '../../../../src/lib/types';
-import { edit, message, sessionEpoch, useEngine } from '../../engine';
+import { edit, latestJob, message, sessionEpoch, useEngine } from '../../engine';
+import { getVision, refreshVision, useModels } from '../../models';
+import { useOnline } from '../../settings';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
-import { ChipRow, ColorRow, KeyboardRoom } from '../parts';
+import { megabytes } from '../../ui';
+import { fail } from '../controls';
+import { ChipRow, ColorRow, KeyboardRoom, Note } from '../parts';
 import { endEdits, showEdits } from '../previewEdits';
 import { GRAPHIC_EDIT, useLock, type Item } from '../state';
 import type { ItemTool } from '../tools';
@@ -17,6 +21,7 @@ import { COLORS } from './TextStyle';
 const inputsOf = ({ content }: Clip) => (content.type === 'graphic' ? graphicInputs(content) : []);
 
 const designed = ({ content }: Clip) => content.type === 'graphic' && graphicDesign(content) !== null;
+const personIn = ({ content }: Clip) => content.type === 'graphic' && holdsPerson(content.scene);
 
 const shownAs = (input: GraphicInput) => (input.kind === 'text' ? input.value : input.value.toFixed(input.decimals));
 
@@ -28,6 +33,28 @@ function typedValue(input: GraphicInput, typed: string): GraphicValue | null {
   return Number.isFinite(number) ? Math.max(-LARGEST_INPUT, Math.min(LARGEST_INPUT, number)) : null;
 }
 
+/** What the person standing in the graphic's 3D scene still needs before they show as they will be exported. */
+function PersonNeeds() {
+  const { cellular } = useOnline();
+  const missing = useModels((s) => s.vision?.person.missing ?? 0);
+  const getting = useEngine(latestJob('vision-models'));
+  const downloading = !!getting && !getting.done;
+  useEffect(() => {
+    if (!downloading) refreshVision().catch(() => {});
+  }, [downloading]);
+  if (downloading) return <Note text={`${getting.phase ?? 'Downloading'} · ${Math.round((getting.progress ?? 0) * 100)} %`} />;
+  if (!missing) return null;
+  return (
+    <Note
+      text={`Showing and exporting it needs the person models (${megabytes(missing)}).`}
+      action="Download"
+      onAction={() => {
+        getVision('person', cellular).catch(fail);
+      }}
+    />
+  );
+}
+
 /** What the user can change in a motion graphic: its words and numbers in the order it shows them, then its look. */
 function GraphicPanel({ item: { clip } }: { project: Project; item: Item }) {
   const { content } = clip;
@@ -36,6 +63,8 @@ function GraphicPanel({ item: { clip } }: { project: Project; item: Item }) {
   return (
     <View>
       <ToolPanel title={graphicName(content.scene)}>
+        {personIn(clip) && <PersonNeeds />}
+        {inputsOf(clip).length === 0 && !design && <Text style={styles.none}>This graphic has no words or numbers to change.</Text>}
         <ScrollView keyboardShouldPersistTaps="handled" style={styles.fields} contentContainerStyle={styles.rows}>
           {inputsOf(clip).map((input) => (
             <Field key={`${clip.id}:${input.name}`} clipId={clip.id} input={input} />
@@ -122,7 +151,7 @@ function Field({ clipId, input }: { clipId: string; input: GraphicInput }) {
 }
 
 export const GRAPHIC_TOOLS: ItemTool[] = [
-  { id: GRAPHIC_EDIT, label: 'Edit', Icon: Type, kinds: ['overlay'], when: ({ clip }) => inputsOf(clip).length > 0 || designed(clip), Panel: GraphicPanel },
+  { id: GRAPHIC_EDIT, label: 'Edit', Icon: Type, kinds: ['overlay'], when: ({ clip }) => inputsOf(clip).length > 0 || designed(clip) || personIn(clip), Panel: GraphicPanel },
 ];
 
 const styles = StyleSheet.create({
@@ -144,4 +173,5 @@ const styles = StyleSheet.create({
     fontSize: 15,
   },
   off: { opacity: 0.4 },
+  none: { color: color.muted, fontFamily: font.regular, fontSize: 14 },
 });

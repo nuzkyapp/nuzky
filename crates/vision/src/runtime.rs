@@ -22,6 +22,35 @@ const LIBRARY: &str = "onnxruntime.dll";
 
 static LOADED: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
+/// Whether a phone has the memory the subject model takes at once, 1.25 GB on an iPhone, with some to spare: the system
+/// ends an app that asks for more than is left. Always on a computer, which swaps.
+pub fn room_for_the_subject_model() -> bool {
+    const NEEDED: u64 = 1_500_000_000;
+    free_memory().is_none_or(|free| free >= NEEDED)
+}
+
+/// What the app may still take before the system ends it, where the system says.
+#[cfg(target_os = "ios")]
+fn free_memory() -> Option<u64> {
+    unsafe extern "C" {
+        safe fn os_proc_available_memory() -> usize;
+    }
+    // A simulator has no limit and answers 0.
+    Some(os_proc_available_memory() as u64).filter(|&free| free > 0)
+}
+
+#[cfg(target_os = "android")]
+fn free_memory() -> Option<u64> {
+    let memory = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let free = memory.lines().find_map(|line| line.strip_prefix("MemAvailable:"))?;
+    Some(free.trim().trim_end_matches("kB").trim().parse::<u64>().ok()? * 1024)
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn free_memory() -> Option<u64> {
+    None
+}
+
 /// Loads ONNX Runtime once; every later call answers from that first attempt. Fails with
 /// `VISION_UNAVAILABLE` saying why, so nothing downloads models that could not run.
 pub fn require() -> Result<()> {

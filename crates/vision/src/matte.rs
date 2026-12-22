@@ -61,16 +61,21 @@ pub fn prepare_file(
             Ok(())
         })?;
     }
-    // Without the subject model, which only covers need, the person comes without what they hold.
-    let able = models::require(models::MASK, models_dir).is_ok();
+    let able = models::require(models::MASK, models_dir).is_ok() && crate::runtime::room_for_the_subject_model();
     for (k, &look) in held.iter().enumerate() {
         check_cancel(cancel)?;
         let mut subject = |rgba: &[u8], size| {
             if !able {
                 return Ok(None);
             }
-            crate::mask::subject_alpha(rgba, size, models_dir, cache_dir, cancel, &mut |_| {})
-                .map(|(alpha, _)| Some(alpha))
+            match crate::mask::subject_alpha(rgba, size, models_dir, cache_dir, cancel, &mut |_| {}) {
+                Ok((alpha, _)) => Ok(Some(alpha)),
+                Err(error) => {
+                    check_cancel(cancel)?;
+                    log::error!("Finding what the person holds failed: {error:#}");
+                    Ok(None)
+                }
+            }
         };
         matte::prepare_held(cache_dir, asset, look, &mut subject)?;
         progress(share + (1.0 - share) * (k + 1) as f32 / held.len() as f32);

@@ -35,6 +35,7 @@ const USAGE: &str = "Usage:
       youtube_4k: YouTube, 3840x2160 at project or given fps (max 60), sound levelled to -14 LUFS (16:9 only)
       instagram_feed: Instagram feed, 1080x1350 at 30 fps, sound levelled to -14 LUFS (4:5 only)
       square: Square post, 1080x1080 at 30 fps, sound levelled to -14 LUFS (1:1 only)
+      a preset leaves the sound under -14 LUFS where more would bring quiet music up to loud speech
       frame, bench, render, mask and thumbnail first find the person behind whom clip backgrounds go,
       downloading the person model when it is missing
   nuzky chroma-key <project.json> <clip id> [auto|#rrggbb|off] [--strength <0-1>] [--softness <0-1>] [--spill <0-1>]
@@ -283,6 +284,11 @@ fn prepare_mattes(project: &Project) -> Result<()> {
     }
     if !missing.is_empty() {
         install_models(nuzky_vision::models::BACKGROUND)?;
+    }
+    if nuzky_engine::matte::held_unseen(&cache_dir(), project)
+        && let Err(error) = install_models(nuzky_vision::models::MASK)
+    {
+        eprintln!("The person in the 3D scene is drawn without what they hold: {error:#}");
     }
     if !eyes.is_empty() {
         install_models(nuzky_vision::models::EYES)?;

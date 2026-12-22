@@ -3,6 +3,7 @@
 //! motion, swarms and surfaces without a project ever holding code that runs. A frame is worked out here on the CPU
 //! (`Built::frame`) and drawn by the compositor's own device (`draw`), over the footage the scene mirrors and bends.
 
+pub mod crown;
 pub mod draw;
 pub mod expr;
 pub mod mesh;
@@ -31,6 +32,8 @@ pub const MAX_INSTANCES: usize = 20_000;
 pub const MAX_TRIANGLES: usize = 3_000_000;
 const MAX_OBJECTS: usize = 400;
 const MAX_COUNT: usize = 5_000;
+/// Copies looked at in one frame, those that show nothing and groups among them.
+const MAX_VISITS: usize = 200_000;
 const MAX_NESTING: usize = 8;
 /// How long the shutter stays open, in seconds: half a frame at 30 a second.
 const SHUTTER: f64 = 1.0 / 60.0;
@@ -406,6 +409,8 @@ pub struct Frame {
     pub overlay: Option<(crate::gpu::Image, [f32; 4])>,
     /// Each text and the person, by id or words, with the box around it in the scene.
     pub marks: Vec<Mark>,
+    /// Some of the scene is left out: it asked for more than a frame may hold.
+    pub over: bool,
     /// Pictures averaged for this frame.
     pub samples: u32,
     /// Pixels along a side of its shadow maps.
@@ -1124,11 +1129,10 @@ pub fn build(
     };
     for share in [0.0, 0.25, 0.5, 0.75, 1.0] {
         let frame = built.frame(m.fonts, duration * share);
-        let (many, heavy) = (frame.instances.len(), frame.triangles());
-        if many > MAX_INSTANCES || heavy > MAX_TRIANGLES {
+        if frame.over {
             return Err(format!(
-                "three.objects: {many} bodies of {heavy} triangles in one frame; at most {MAX_INSTANCES} and \
-                 {MAX_TRIANGLES}. Repeat fewer or simpler bodies."
+                "three.objects: too much for one frame, more than {MAX_INSTANCES} bodies, {MAX_TRIANGLES} triangles or \
+                 {MAX_VISITS} copies with those that show nothing. Repeat fewer or simpler bodies."
             ));
         }
     }
@@ -1153,6 +1157,32 @@ struct Gather<'a> {
     marks: Vec<Mark>,
     low: P3,
     high: P3,
+    visits: usize,
+    triangles: usize,
+    /// The scene asked for more than one frame may hold; the rest of it is left out.
+    over: bool,
+}
+
+impl<'a> Gather<'a> {
+    fn new(fonts: &'a mut Fonts) -> Self {
+        Gather {
+            fonts,
+            batches: BTreeMap::new(),
+            total: 0,
+            marks: Vec::new(),
+            low: [f32::MAX; 3],
+            high: [f32::MIN; 3],
+            visits: 0,
+            triangles: 0,
+            over: false,
+        }
+    }
+
+    /// Whether a body of so many triangles still fits the frame.
+    fn takes(&mut self, triangles: usize) -> bool {
+        self.over |= self.total >= MAX_INSTANCES || self.triangles + triangles > MAX_TRIANGLES;
+        !self.over
+    }
 }
 
 impl Built {
@@ -1160,14 +1190,7 @@ impl Built {
     pub fn frame(&self, fonts: &mut Fonts, t: f64) -> Frame {
         let opens = Vars { t, end: self.end, n: 1.0, ..Default::default() };
         let closes = Vars { t: t + SHUTTER, ..opens };
-        let mut g = Gather {
-            fonts,
-            batches: BTreeMap::new(),
-            total: 0,
-            marks: Vec::new(),
-            low: [f32::MAX; 3],
-            high: [f32::MIN; 3],
-        };
+        let mut g = Gather::new(fonts);
         for object in &self.objects {
             object.gather([&IDENTITY, &IDENTITY], [opens, closes], &mut g);
         }
@@ -1256,6 +1279,7 @@ impl Built {
             pictures: HashMap::new(),
             overlay: None,
             marks: g.marks,
+            over: g.over,
             samples: 16,
             shadow_side: 2048,
             detail: 1.0,
@@ -1266,7 +1290,9 @@ impl Built {
 impl Object {
     fn gather(&self, parents: [&M34; 2], vars: [Vars; 2], g: &mut Gather) {
         for i in 0..self.count {
-            if g.total > MAX_INSTANCES {
+            g.visits += 1;
+            g.over |= g.visits > MAX_VISITS;
+            if g.over {
                 return;
             }
             let point = self.points.as_ref().map(|p| p[i]);
@@ -1320,7 +1346,10 @@ impl Object {
                     self.put(corners, at, &inner[0], i, [pull[0], pull[1], pull[2], 1.0], g)
                 }
                 Kind::Surface { at: formula_at, cells } => {
-                    self.put(&Arc::new(formula(formula_at, *cells, &inner[0])), at, &inner[0], i, [0.0; 4], g)
+                    if g.takes(cells * cells * 2) {
+                        let mesh = Mesh { fleeting: true, ..formula(formula_at, *cells, &inner[0]) };
+                        self.put(&Arc::new(mesh), at, &inner[0], i, [0.0; 4], g)
+                    }
                 }
                 Kind::Text(text) => {
                     let letters = self.letters(text, &inner[0], g.fonts);
@@ -1381,9 +1410,11 @@ impl Object {
         if opacity <= 0.002
             || size(&at[0]).max(size(&at[1])) < 1e-4
             || at.iter().flatten().flatten().any(|v| !v.is_finite())
+            || !g.takes(mesh.indices.len() / 3)
         {
             return;
         }
+        g.triangles += mesh.indices.len() / 3;
         let shade = |[r, g, b, a]: [f32; 4]| {
             let own = |k: f64| (expr::hash(vars.copy, k, 91.0) - 0.5) as f32 * 2.0 * vars.vary as f32;
             let (light, warm) = (1.0 + own(1.0) * 0.6, own(2.0) * 0.3);
@@ -1443,12 +1474,81 @@ fn facing(m: &M34, to: P3) -> M34 {
     std::array::from_fn(|r| [right[r] * size[0], up[r] * size[1], ahead[r] * size[2], at[r]])
 }
 
+/// How long the scene shows only its backdrop before anything else comes in, for one that hides the footage: the
+/// objects that fill the view, such as a wall of tiles or a curtain, are its backdrop.
+fn bare_start(built: &Built, fonts: &mut Fonts, aspect: f32) -> Option<f64> {
+    const STEP: f64 = 0.04;
+    const BACKDROP: f32 = 0.6;
+    const BARE: f32 = 0.06;
+    const CAME: f32 = 0.07;
+    let shares = |t: f64, fonts: &mut Fonts| -> Option<Vec<f32>> {
+        let place = draw::projection(&built.frame(fonts, t), aspect);
+        let vars = Vars { t, end: built.end, n: 1.0, ..Default::default() };
+        let share = |object: &Object| {
+            let mut g = Gather::new(fonts);
+            object.gather([&IDENTITY, &IDENTITY], [vars, vars], &mut g);
+            if g.marks.iter().any(|m| m.person) {
+                return None;
+            }
+            let bodies = g.batches.values().flat_map(|(mesh, list)| list.iter().map(move |i| (mesh, i)));
+            // Parts of one thing lie over each other, so it covers no more than the box around them all.
+            let (mut sum, mut all) = (0.0, NOWHERE);
+            for r in bodies.filter_map(|(mesh, i)| shown_box(mesh.bounds, i, &place)) {
+                sum += share_of(r);
+                all = [all[0].min(r[0]), all[1].min(r[1]), all[2].max(r[2]), all[3].max(r[3])];
+            }
+            Some(share_of(all).min(sum))
+        };
+        built.objects.iter().map(share).collect()
+    };
+    let first = shares(STEP / 2.0, fonts)?;
+    let backdrop: Vec<bool> = first.iter().map(|&share| share >= BACKDROP).collect();
+    if built.background.is_none() && !backdrop.contains(&true) {
+        return None;
+    }
+    let content =
+        |shares: &[f32]| shares.iter().zip(&backdrop).filter(|(_, back)| !**back).map(|(s, _)| s).sum::<f32>();
+    if content(&first) >= BARE {
+        return None;
+    }
+    let mut times = (1..75).map(|k| (k as f64 + 0.5) * STEP).take_while(|&t| t < built.end);
+    let came = times.find_map(|t| match shares(t, fonts) {
+        Some(shares) => (content(&shares) >= CAME).then_some(Some(t)),
+        None => Some(None),
+    })?;
+    came.filter(|&bare| bare > super::check::MAX_EMPTY_S)
+}
+
+const NOWHERE: [f32; 4] = [1.0, 1.0, 0.0, 0.0];
+
+fn share_of(r: [f32; 4]) -> f32 {
+    (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0)
+}
+
+/// The box around a body on the view, as shares of it: left, top, right, bottom.
+fn shown_box([low, high]: [P3; 2], body: &Instance, place: &impl Fn(P3) -> Option<[f32; 2]>) -> Option<[f32; 4]> {
+    let mut r = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for corner in 0..8 {
+        let at: P3 = std::array::from_fn(|c| {
+            let far = corner >> c & 1 == 1;
+            let pull = if body.pull[3] > 0.5 { body.pull[c] } else { 0.0 };
+            if far { high[c] + pull } else { low[c] - pull }
+        });
+        let [x, y] = place(apply(&body.opens, at))?;
+        r = [r[0].min(x), r[1].min(y), r[2].max(x), r[3].max(y)];
+    }
+    let r = r.map(|v| v.clamp(0.0, 1.0));
+    (share_of(r) > 0.0).then_some(r)
+}
+
 /// What is wrong with how the scene shows its words and the person, at scene seconds: the kind, whose it is, when and
-/// what. `captions` gives the captions' boxes on the frame at a time, as shares of it.
+/// what. `captions` gives the captions' boxes on the frame at a time, as shares of it; `flat` says whether the scene has
+/// a flat part, which may fill it meanwhile.
 pub fn findings(
     built: &Built,
     fonts: &mut Fonts,
     canvas: [f32; 2],
+    flat: bool,
     captions: impl Fn(f64) -> Vec<[f32; 4]>,
 ) -> Vec<(&'static str, String, f64, String)> {
     const STEP: f64 = 0.25;
@@ -1472,6 +1572,13 @@ pub fn findings(
             out.push((kind, name.chars().take(40).collect(), (at * 100.0).round() / 100.0, why));
         }
     };
+    if !flat && let Some(bare) = bare_start(built, fonts, canvas[0] * wide / (canvas[1] * high)) {
+        let why = format!(
+            "only its backdrop shows for {bare:.1} s before anything comes in; have something large in it from its first \
+             frame, or start the graphic later"
+        );
+        found("empty_plate", "scene", 0.0, why);
+    }
     let count = ((built.end / STEP) as usize).clamp(1, 60);
     for k in 0..count {
         let t = (k as f64 + 0.5) * built.end / count as f64;
@@ -1561,6 +1668,39 @@ mod tests {
         let mark = &frame.marks[0];
         let (lo, hi) = mark.corners.iter().fold((f32::MAX, f32::MIN), |(lo, hi), c| (lo.min(c[0]), hi.max(c[0])));
         assert!((hi - lo - 8.0).abs() < 0.4, "{lo} to {hi}");
+    }
+
+    #[test]
+    fn a_backdrop_without_anything_in_it_is_told_and_a_scene_that_is_full_from_the_start_is_not() {
+        let curtain = json!({"type": "cylinder", "count": 26, "radius": 0.46, "height": 28,
+            "position": ["-8.6+i*0.69", 0, "-3.4+0.25*mod(i,2)"]});
+        let title =
+            |from: &str| json!({"type": "text", "text": "SPOTLIGHT", "width": 8, "scale": format!("out({from}, 0.1)")});
+        let bare = |objects: serde_json::Value| {
+            let scene = built(json!({"background": "#1C0F18", "objects": objects})).unwrap();
+            let found = findings(&scene, &mut Fonts::bundled(), [1080.0, 1920.0], false, |_| Vec::new());
+            found.into_iter().any(|(kind, ..)| kind == "empty_plate")
+        };
+        assert!(bare(json!([curtain, title("0.3")])));
+        assert!(!bare(json!([curtain, title("0")])));
+        let lamp = json!({"type": "group", "position": [-4, 7, 1], "children": [
+            {"type": "cylinder", "radius": 0.6, "count": 9}, {"type": "sphere", "radius": 0.6, "count": 9}]});
+        assert!(bare(json!([curtain, lamp, title("0.3")])));
+        let crowd =
+            json!({"type": "capsule", "count": 19, "height": 1.5, "position": ["rnd(1)*8-4", "rnd(2)*10-5", 0]});
+        assert!(!bare(json!([curtain, crowd, title("2")])));
+        assert!(!bare(json!([curtain, {"type": "person"}, title("2")])));
+    }
+
+    #[test]
+    fn a_scene_that_asks_for_too_much_is_refused_before_it_is_made() {
+        let group = |inner: serde_json::Value| json!({"type": "group", "count": 5000, "children": [inner]});
+        let empty = group(group(group(json!({"type": "group"}))));
+        assert!(built(json!({"objects": [empty]})).err().unwrap().contains("too much for one frame"));
+        let flags = json!({"type": "surface", "surface": ["u*4", "v*4", "sin(t+u*6)"], "cells": 200, "count": 5000});
+        assert!(built(json!({"objects": [flags]})).err().unwrap().contains("too much for one frame"));
+        let deep = format!("{}1{}", "max(i,1,2,3,4,5,6,".repeat(8), ")".repeat(8));
+        assert!(built(json!({"objects": [{"type": "sphere", "radius": deep}]})).err().unwrap().contains("at once"));
     }
 
     #[test]
@@ -1667,7 +1807,7 @@ mod tests {
             {"type": "text", "text": "fits", "size": 1.5},
             {"type": "person", "scale": 0.7}]}))
         .unwrap();
-        let found = findings(&scene, &mut Fonts::bundled(), [1080.0, 1920.0], |_| Vec::new());
+        let found = findings(&scene, &mut Fonts::bundled(), [1080.0, 1920.0], false, |_| Vec::new());
         let kinds: Vec<(&str, &str)> = found.iter().map(|(kind, name, ..)| (*kind, name.as_str())).collect();
         assert_eq!(kinds, [("outside_view", "title"), ("person_cut", "person")]);
     }

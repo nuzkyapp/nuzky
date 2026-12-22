@@ -29,6 +29,8 @@ pub struct Mesh {
     pub indices: Vec<u32>,
     /// The box around it: its low and high corners.
     pub bounds: [P3; 2],
+    /// Made for one frame, so nothing keeps it for the next.
+    pub fleeting: bool,
 }
 
 /// The most vertices one body may have.
@@ -45,7 +47,7 @@ impl Mesh {
         if vertices.is_empty() {
             bounds = [[0.0; 3]; 2];
         }
-        Mesh { id: NEXT.fetch_add(1, Ordering::Relaxed), vertices, indices, bounds }
+        Mesh { id: NEXT.fetch_add(1, Ordering::Relaxed), vertices, indices, bounds, fleeting: false }
     }
 
     pub fn bytes(&self) -> usize {

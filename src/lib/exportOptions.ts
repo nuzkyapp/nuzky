@@ -33,8 +33,8 @@ export const AUDIO_FORMATS = [
 export type AudioFormat = (typeof AUDIO_FORMATS)[number]["id"];
 export const LOUDNESS: { id: AudioLoudness; label: string; title?: string }[] = [
   { id: "project", label: "As in project" },
-  { id: "podcast", label: "Podcast −16", title: "Levelled to −16 LUFS, as podcast apps expect" },
-  { id: "social", label: "Social −14", title: "Levelled to −14 LUFS, where YouTube, Instagram and TikTok play" },
+  { id: "podcast", label: "Podcast −16", title: "Up to −16 LUFS, as podcast apps expect, with music as far under speech as in the project" },
+  { id: "social", label: "Social −14", title: "Up to −14 LUFS, where YouTube, Instagram and TikTok play, with music as far under speech as in the project" },
 ];
 /**
  * What each preset fixes, as `Delivery` in the engine's export.rs, which refuses anything else with it. `fps: null`
@@ -158,8 +158,8 @@ export function rememberOptions(canvas: Canvas, next: ExportRequest, patch: Part
   return { resolution, quality: next.quality, preset: next.preset ?? null, srt: next.srt, chapters: next.chapters, hdr: next.hdr };
 }
 
-/** What Export downloads before it renders, as the clips' backgrounds and eye contact need it. */
+/** What Export downloads before it renders, as the clips' backgrounds, a person in a 3D graphic and eye contact need it. */
 export function downloadNote({ background, eyes, sizeMb }: ExportModels) {
-  const what = background && eyes ? "the person and face models the backgrounds and eye contact need" : background ? "the person model the backgrounds need" : "the face models eye contact needs";
+  const what = background && eyes ? "the person and face models the video needs" : background ? "the person model the video needs" : "the face models eye contact needs";
   return `Export first downloads ${what} (${sizeMb} MB, once).`;
 }

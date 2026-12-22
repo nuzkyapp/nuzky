@@ -101,6 +101,11 @@ pub fn is_kit(scene: &Value) -> bool {
     scene.get("kind").is_some()
 }
 
+/// Whether the graphic `clip` was made from one.
+pub fn designed(clip: &Clip) -> bool {
+    Parts::of(clip).is_some_and(|parts| parts.scene.get("kit").is_some())
+}
+
 /// The name of the cue that ties item `i` to its word; the graphic's own word is `at`.
 fn cue_name(i: Option<usize>) -> String {
     i.map_or("at".to_owned(), |i| format!("at{i}"))

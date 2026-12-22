@@ -320,6 +320,8 @@ pub struct Mixer {
     /// Gains of Match loudness and Even out volume per block of a file, by the caches they were
     /// measured from, the share of the one without reverb and the settings.
     levels: HashMap<LevelKey, Arc<Vec<f32>>>,
+    /// Mixes only this track, by its place in the project, as it sounds in the whole mix, ducking included.
+    pub(crate) only: Option<usize>,
 }
 
 impl Mixer {
@@ -331,6 +333,7 @@ impl Mixer {
             speech: HashMap::new(),
             stretches: HashMap::new(),
             levels: HashMap::new(),
+            only: None,
         }
     }
 
@@ -398,8 +401,8 @@ impl Mixer {
         let frames = (out.len() / CHANNELS) as i64;
         let end = start + frames;
         let mut ducking: Option<Vec<f32>> = None;
-        for track in &project.tracks {
-            if track.muted || track.kind == TrackKind::Text {
+        for (place, track) in project.tracks.iter().enumerate() {
+            if track.muted || track.kind == TrackKind::Text || self.only.is_some_and(|only| only != place) {
                 continue;
             }
             for (index, clip) in track.clips.iter().enumerate() {

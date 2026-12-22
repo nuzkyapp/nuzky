@@ -135,7 +135,7 @@ fn an_hdr_frame_draws_the_scene_at_the_light_of_sdr_white() {
 }
 
 #[test]
-fn a_scene_the_gpu_cannot_draw_leaves_the_flat_part_and_says_so() {
+fn a_scene_too_slow_to_play_is_still_whole_in_a_still() {
     let scene = json!({"name": "Broken 3D", "three": {"objects": [{"type": "sphere", "radius": 4, "color": "#ff0000"}]},
         "artboard": {"anchor": "center"}, "root": {"type": "box", "w": 200, "h": 200, "fill": "#00ff00"}});
     let p = project("#000000", scene);
@@ -144,11 +144,9 @@ fn a_scene_the_gpu_cannot_draw_leaves_the_flat_part_and_says_so() {
     let both = renderer.render(&p, 500_000, 540, 960, Wait::Exact, false).unwrap();
     assert!(mean(&both, 540, (150, 480, 160, 490))[0] > 60.0);
     renderer.hang_gpu(1);
-    let out = renderer.render(&p, 500_000, 540, 960, Wait::Ready, true).unwrap();
-    assert_eq!(renderer.skipped_effects(), ["the 3D part of Broken 3D"]);
+    let played = renderer.render(&p, 500_000, 540, 960, Wait::Ready, true).unwrap();
+    assert_eq!(mean(&played, 540, (150, 480, 160, 490)), [0.0; 3], "the frame that hung plays without the 3D part");
     let after = renderer.render(&p, 500_000, 540, 960, Wait::Exact, false).unwrap();
-    assert_eq!(mean(&after, 540, (150, 480, 160, 490)), [0.0; 3], "the 3D part is left out");
-    let [r, g, _] = mean(&after, 540, (260, 410, 280, 430));
-    assert!(g > 200.0 && r < 60.0, "the flat part stays: {r} {g}");
-    drop(out);
+    assert!(mean(&after, 540, (150, 480, 160, 490))[0] > 60.0, "a paused frame and an export have it");
+    assert!(renderer.skipped_effects().is_empty());
 }

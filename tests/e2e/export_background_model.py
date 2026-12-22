@@ -14,7 +14,7 @@ URL = '/github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobi
 DIALOG = "return document.querySelector('[role=dialog]')?.innerText ?? ''"
 BUTTON = "[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent === arguments[0])"
 JOB = "const s = window.__nuzky.store.getState(); return s.exportJobId && s.jobs[s.exportJobId] || null"
-NOTE = 'Export first downloads the person model the backgrounds need (15 MB, once).'
+NOTE = 'Export first downloads the person model the video needs (15 MB, once).'
 
 
 def before(r):

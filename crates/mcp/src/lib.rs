@@ -459,6 +459,17 @@ fn catalog() -> Result<Vec<Tool>> {
     ])
 }
 
+/// How long Claude Code's picture of a scene waits for the person's outline.
+const OUTLINE_WITHIN: std::time::Duration = std::time::Duration::from_secs(240);
+
+/// The job a refused picture waits for, when it waits for the person's outline.
+fn outline_job(result: &CallToolResult) -> Option<String> {
+    let text = result.is_error?.then(|| serde_json::to_string(&result.content).ok())??;
+    let (_, after) = text.split_once("MATTE_NOT_READY")?;
+    let (_, job) = after.split_once("as job ")?;
+    Some(job.split(';').next()?.to_owned())
+}
+
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().enable_prompts().build())
@@ -494,7 +505,20 @@ impl ServerHandler for Server {
                 None => arguments.remove("agent"),
             };
         }
-        Ok(self.target.clone().call(request.name.to_string(), Value::Object(arguments)).await.into())
+        let name = request.name.to_string();
+        let mut result = self.target.clone().call(name.clone(), Value::Object(arguments.clone())).await;
+        // Claude Code lets a tool take minutes, and each time it asks again costs a request of the whole conversation, so
+        // the same outline is waited for here; other clients give a tool about a minute.
+        let patient = context.peer.peer_info().is_some_and(|info| info.client_info.name == "claude-code");
+        let started = std::time::Instant::now();
+        while patient && started.elapsed() < OUTLINE_WITHIN && !context.ct.is_cancelled() {
+            let Some(waited) = outline_job(&result) else { break };
+            result = self.target.clone().call(name.clone(), Value::Object(arguments.clone())).await;
+            if outline_job(&result).is_some_and(|job| job != waited) {
+                break;
+            }
+        }
+        Ok(result.into())
     }
 
     async fn list_resources(

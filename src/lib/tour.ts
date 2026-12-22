@@ -106,11 +106,11 @@ let keptDraft = "";
 /** Watch it edit stays a moment after the edit ends, so its card can be read to the end. */
 const WATCH_AFTER_MS = 1500;
 let leaveWatch = 0;
-/** The project as the AI's edit left it, while One Undo shows; Undo and Redo are told apart from other edits by it. */
+/** The run of the AI's edit, while One Undo shows; Undo and Redo of it are told apart from other edits by it. */
 let edited: string | null = null;
 
 /** The AI's turn changed the project, so its card has an Undo. */
-export const changed = (items: ChatItem[]) => items.some((i) => i.kind === "run" && !!i.snap);
+export const changed = (items: ChatItem[]) => items.some((i) => i.kind === "run" && i.changed);
 
 /** The song's clip, once it is on the timeline. */
 function songClip(project: Project) {
@@ -186,17 +186,12 @@ function pickFirstWord() {
 
 /**
  * One Undo follows the project: Undo on the run's card, Ctrl+Z or the timeline's Undo undo the edit, and Redo brings it
- * back, so the tour's card and the run's card both say which it is. Another edit leaves them as they are.
+ * back, so the tour's card says which it is, as the run's card does. Another edit leaves it as it is.
  */
 function followUndo(snap: Snapshot) {
-  const back = JSON.stringify(snap.project) === edited;
-  if (!back && !snap.canRedo) return;
-  useTour.setState({ undone: !back });
-  const { items } = useAgent.getState();
-  const index = items.findLastIndex((it) => it.kind === "run");
-  const run = items[index];
-  // With the edit back, the run's card offers Undo again, from the project as it is now.
-  if (run?.kind === "run" && !!run.undone === back) useAgent.setState({ items: items.map((it, i) => (i === index ? { ...run, undone: !back, ...(back && { snap }) } : it)) });
+  if (edited === null) return;
+  if (snap.redoRun === edited) useTour.setState({ undone: true });
+  else if (snap.undoRun === edited) useTour.setState({ undone: false });
 }
 
 /** Next on the card: the following step; One Undo is left out when the AI changed nothing. */
@@ -250,9 +245,8 @@ useAgent.subscribe((s, prev) => {
   const { step } = useTour.getState();
   if (step === "ask" && s.demo && s.status === "working" && prev.status === "idle") show("watch");
   if (step === "watch" && s.status === "idle" && prev.status !== "idle") {
-    // The run's card holds the project as the edit left it, also a stopped one; the editor's snapshot may still be on its way.
     const run = s.items.findLast((it) => it.kind === "run");
-    edited = run?.kind === "run" && run.snap ? JSON.stringify(run.snap.project) : null;
+    edited = run?.kind === "run" ? run.runId : null;
     const outcome = lastDemoOutcome();
     if (outcome === "stopped") useTour.setState({ stopped: true });
     // The request is back in the field, to send again.

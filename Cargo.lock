@@ -3983,6 +3983,7 @@ dependencies = [
  "imagesize",
  "libc",
  "log",
+ "nuzky-agent",
  "nuzky-analysis",
  "nuzky-engine",
  "nuzky-interchange",
@@ -4084,6 +4085,7 @@ version = "0.1.21-alpha"
 dependencies = [
  "anyhow",
  "dunce",
+ "log",
  "nuzky-engine",
  "ort",
  "png 0.18.1",

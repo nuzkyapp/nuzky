@@ -32,7 +32,7 @@ const READ_BASE_S: f64 = 0.4;
 const READ_CHARS_PER_S: f64 = 17.0;
 const MIN_READ_S: f64 = 1.0;
 /// A plate may show whole without its content this long, which bisection cannot tell from none.
-const MAX_EMPTY_S: f64 = 0.1;
+pub(super) const MAX_EMPTY_S: f64 = 0.1;
 /// A plate is largely empty while what has come in fills less than this share of the room its content takes, and may
 /// show so for `MAX_SPARSE_S` while its items come in one after another.
 const MIN_FILLED: f32 = 2.0 / 3.0;
@@ -1032,7 +1032,7 @@ pub fn findings(project: &Project, clip: &Clip) -> Vec<Finding> {
 const OF_A_KIT: [&str; 5] = ["text_small", "text_cut", "reading_time", "overlap", "covers_captions"];
 
 fn of_its_kind(clip: &Clip, mut found: Vec<Finding>) -> Vec<Finding> {
-    if Parts::of(clip).is_some_and(|parts| parts.scene.get("kit").is_some()) {
+    if super::kit::designed(clip) {
         // A page lies under the captions; what is said on it must not.
         let ground = |f: &Finding| f.kind == "covers_captions" && f.node.starts_with("root");
         found.retain(|f| OF_A_KIT.contains(&f.kind) && !ground(f));
@@ -1051,6 +1051,7 @@ fn three_findings(project: &Project, clip: &Clip) -> Vec<Finding> {
         .flat_map(|t| &t.clips)
         .map(|c| c.id.as_str())
         .collect();
+    let flat = parts.scene.get("root").is_some();
     let start = clip.start_us - parts.offset_us;
     // Laid out first: finding captions takes the same lock.
     let count = 60;
@@ -1068,7 +1069,7 @@ fn three_findings(project: &Project, clip: &Clip) -> Vec<Finding> {
     let (key, _) = laid_in(&mut state, project, parts, &cues);
     let Some(built) = state.threes.get(&key).cloned() else { return Vec::new() };
     let at = |t: f64| captions[((t * 1e6) as i64 / step.max(1)).clamp(0, count - 1) as usize].clone();
-    super::three::findings(&built, &mut state.fonts, canvas, at)
+    super::three::findings(&built, &mut state.fonts, canvas, flat, at)
         .into_iter()
         .map(|(kind, node, at, message)| Finding { kind, node, at, message })
         .collect()

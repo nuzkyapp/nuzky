@@ -1529,6 +1529,100 @@ ODD = """const p = [...document.querySelectorAll('aside[aria-label=AI] p')].find
 return p && {text: p.textContent, links: [...p.querySelectorAll('button')].map((b) => [b.textContent, b.title])};"""
 
 
+STEPS = "return window.__nuzky.agent.getState().items.flatMap((i) => i.kind === 'steps' ? i.steps.map((s) => [s.title, s.status]) : [])"
+
+
+@flow('ai_panel_two_runs', "All an agent does for one message is one card and one Undo, also when it takes two runs, and a "
+      'step is marked as failed only when the agent never made up for it', before=setup)
+def ai_panel_two_runs(r):
+    r.s.run('document.body.focus()')
+    r.key('j', ctrlKey=True)
+    wait(lambda: panel(r) and r.s.run('return window.__nuzky.agent.getState().agents'), 10)
+    r.check('the panel promises one Undo for a message', 'One Undo takes back all it did for a message, unless you edit in between.' in panel(r)['text'], panel(r)['text'])
+    before = r.state()['tracks']
+    send(r, 'Tighten it in two runs')
+    r.check('while the agent works, a step that did not work is not marked as failed',
+            wait(lambda: ['Editing', 'retrying'] in r.s.run(STEPS), 15) and "Didn't work yet" in panel(r)['text'], r.s.run(STEPS))
+    r.shot('retrying')
+    wait(lambda: idle(r), 30)
+    r.s.run("[...document.querySelectorAll('aside[aria-label=AI] button')].filter((b) => /^\\d+ steps?$/.test(b.textContent.trim())).forEach((b) => b.click())")
+    r.check('once it did the work after all, only the step it never managed is left as failed, and each has a plain title',
+            r.s.run(STEPS) == [['Finding retakes', 'failed'], ['Listening to the sound', 'done'], ['Editing', 'done'], ['Editing', 'done']], r.s.run(STEPS))
+    text = panel(r)['text']
+    r.check('one card, under the first run\'s name, lists what both runs changed',
+            agent(r)['kinds'].count('run') == 1 and 'Rough cut' in text and 'Cut out 1 passage, 2.0 s in total' in text and 'Added 1 caption' in text, text)
+    r.shot('two-runs')
+    after = r.state()['tracks']
+    r.s.run('document.activeElement?.blur()')
+    r.key('z', ctrlKey=True)
+    r.check('one Undo takes back both runs', wait(lambda: r.state()['tracks'] == before, 10), r.state()['tracks'])
+    r.shot('undone')
+    r.key('z', ctrlKey=True, shiftKey=True)
+    r.check('one Redo brings both back', wait(lambda: r.state()['tracks'] == after, 10), r.state()['tracks'])
+    r.check('no error toast', not r.errors(), r.errors())
+
+
+CARDS = """return [...document.querySelectorAll('aside[aria-label=AI] [data-run-card]')].map((card) => {
+    const undo = [...card.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Undo');
+    return {text: card.innerText, undo: undo ? (undo.disabled || undo.getAttribute('aria-disabled') === 'true' ? 'off' : 'on') : null};
+});"""
+
+
+@flow('ai_panel_taken_back', 'A run the agent takes back itself offers no Undo and says so, and the Undo of another card '
+      "takes back only that card's changes, never the user's own edit", before=setup)
+def ai_panel_taken_back(r):
+    tracks = lambda: r.state()['tracks']
+    cards = lambda: r.s.run(CARDS)
+    undo = lambda: r.s.run("[...document.querySelectorAll('aside[aria-label=AI] [data-run-card] button')].filter((b) => b.textContent.trim() === 'Undo').at(-1)?.click()")
+
+    def ask(text):
+        send(r, text)
+        wait(lambda: agent(r)['status'] == 'working', 10)
+        idle(r)
+        time.sleep(0.5)
+    r.s.run('document.body.focus()')
+    r.key('j', ctrlKey=True)
+    wait(lambda: panel(r) and r.s.run('return window.__nuzky.agent.getState().agents'), 10)
+    whole = tracks()
+    r.s.run("const s = window.__nuzky.store.getState(); s.edit({type: 'splitClip', clipId: s.snap.project.tracks.find((t) => t.id === 'main').clips[0].id, atUs: 4000000})")
+    wait(lambda: len(r.track()) == 2, 10)
+    mine = tracks()
+
+    ask('Try something and discard it')
+    r.check("a discarded run's card says that nothing changed and offers no Undo",
+            [c['undo'] for c in cards()] == [None] and 'Nothing in the project changed.' in cards()[0]['text'], cards())
+    r.shot('discarded')
+    undo()
+    time.sleep(0.5)
+    r.check("the user's own edit stays", tracks() == mine, tracks())
+
+    ask('Now keep one, discard one')
+    r.check('after a kept and a discarded run, only the card of the kept one offers Undo',
+            [c['undo'] for c in cards()] == [None, 'on', None], cards())
+    r.shot('kept-and-discarded')
+    undo()
+    r.check('which takes back the kept run and nothing else', wait(lambda: tracks() == mine, 10), tracks())
+    r.check('and its card says it was undone', wait(lambda: 'Undone: Add a caption' in cards()[1]['text'], 5) and cards()[1]['undo'] is None, cards())
+
+    ask('Add a caption and take it back')
+    r.check('a run the agent took back after keeping it reads as undone, without Undo',
+            'Undone: Add a caption' in cards()[-1]['text'] and cards()[-1]['undo'] is None and tracks() == mine, cards())
+
+    ask('Cut, fix, then take it back')
+    r.check('when it takes back only its last run, the card lists what stays',
+            'Cut out 1 passage' in cards()[-1]['text'] and 'caption' not in cards()[-1]['text'] and cards()[-1]['undo'] == 'on', cards())
+    r.shot('taken-back')
+    undo()
+    r.check('and its Undo takes back just that', wait(lambda: tracks() == mine, 10), tracks())
+    r.s.run('window.__nuzky.store.getState().redo()')
+    r.check('after Redo the card offers Undo again', wait(lambda: cards()[-1]['undo'] == 'on', 5), cards())
+    r.s.run('window.__nuzky.store.getState().undo()')
+    wait(lambda: tracks() == mine, 10)
+    r.s.run('window.__nuzky.store.getState().undo()')
+    r.check("the next Undo in the toolbar is the user's edit", wait(lambda: tracks() == whole, 10), tracks())
+    r.check('no error toast', not r.errors(), r.errors())
+
+
 @flow('ai_panel_links', "A file the agent links in its answer shows as the link's text, which shows the file in its folder, "
       'and a missing one says so', before=setup)
 def ai_panel_links(r):

@@ -277,9 +277,9 @@ pub enum EditCmd {
         transform: Option<Transform>,
     },
     /// Changes a graphic: `set` changes parts of its scene, by path from the scene (`three.lights[1].haze`) or from the
-    /// node or object with an id (`#lamp.position`); null takes a part out, `[+]` adds to a list. A new `scene` replaces it
-    /// all. Both keep the user's values of the inputs it still has, `values` sets inputs by name
-    /// (the others keep theirs), `cues` replaces its cues. Its place, length and transform change as for any clip.
+    /// node or object with an id (`#lamp.position`, or `#lamp` for all of it); null takes a part out, `[+]` adds to a
+    /// list. A new `scene` replaces it all. Both keep the user's values of the inputs it still has, `values` sets inputs
+    /// by name (the others keep theirs), `cues` replaces its cues. Its place, length and transform change as for any clip.
     /// In a run the answer lists its findings in `graphics`.
     #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
     UpdateGraphic {
@@ -4293,6 +4293,23 @@ impl Editor {
             self.revision += 1;
         }
         true
+    }
+
+    /// Makes the newest undo step, made with `key`, part of the one before it, made with `onto`, so one undo takes
+    /// both back. Gives the project between the two; None when they are not the newest two.
+    pub fn join_last(&mut self, onto: &str, key: &str) -> Option<Project> {
+        let [.., before, last] = self.undo.as_slice() else { return None };
+        if before.key.as_deref() != Some(onto) || last.key.as_deref() != Some(key) {
+            return None;
+        }
+        self.coalesce = None;
+        self.undo.pop().map(|step| step.project)
+    }
+
+    /// Takes apart what `join_last` joined: the changes since `between` are a step of their own again, made with `key`.
+    pub fn split_last(&mut self, between: Project, key: &str, label: &str) {
+        self.undo.push(Step { project: between, key: Some(key.into()), label: label.into() });
+        self.coalesce = None;
     }
 
     /// Names the newest undo step; the label stays with it through undo and redo.

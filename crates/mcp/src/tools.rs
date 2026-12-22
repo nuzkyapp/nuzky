@@ -314,6 +314,15 @@ impl Backend {
         Ok(arguments)
     }
 
+    /// All the runs the AI panel's agent makes for one message are one undo step; another client's run is one by itself.
+    fn begin_run(&self, label: String, agent: Option<String>) -> Result<nuzky_session::RunResult> {
+        if self.host.jobs.in_conversation(&self.client.id) {
+            self.host.session.begin_panel_run(label, agent, &self.client.id)
+        } else {
+            self.host.session.begin_run_as(label, agent)
+        }
+    }
+
     fn dispatch(&self, name: &str, arguments: Value, state: &SessionState) -> Result<Value> {
         match name {
             "get_state" => {
@@ -341,7 +350,7 @@ impl Backend {
             }
             "begin_run" => {
                 let a: Begin = parse(arguments)?;
-                Ok(serde_json::to_value(self.host.session.begin_run_as(a.label, a.agent)?)?)
+                Ok(serde_json::to_value(self.begin_run(a.label, a.agent)?)?)
             }
             "resolve_recovery" => {
                 let a: Recovery = parse(arguments)?;
@@ -605,6 +614,10 @@ impl Backend {
         self.await_mattes(&project, state)?;
         let bytes = media::contact_sheet(&project, &times, args.width, args.safe_area, &self.host.cache_dir)?;
         info["times_us"] = json!(times);
+        let on_head = nuzky_engine::render::on_heads(&project, &self.host.cache_dir, &times);
+        if !on_head.is_empty() {
+            info["on_head"] = json!(on_head);
+        }
         Ok(CallToolResult::success(vec![
             ContentBlock::text(info.to_string()),
             ContentBlock::image(BASE64_STANDARD.encode(bytes), "image/png"),
@@ -672,9 +685,10 @@ impl Backend {
             .collect();
         let mut info = json!({"revision": state.stamp.revision, "session_epoch": state.stamp.session_epoch,
             "labels": "seconds.microseconds", "times_us": times, "clip_id": clip_id,
-            "findings": seen.findings, "contrast": contrast});
-        // How a designed graphic moves is Nuzky's; only a scene an agent wrote has numbers to tune.
-        if graphics::kit::told(&project, clip).is_none() {
+            "findings": seen.findings, "contrast": contrast,
+            "on_head": nuzky_engine::render::on_heads(&project, &self.host.cache_dir, &times)});
+        // How a designed graphic moves is Nuzky's; only a scene an agent wrote is theirs to tune.
+        if !graphics::kit::designed(clip) {
             info["motion"] = json!(seen.motion);
         }
         Ok(CallToolResult::success(vec![
@@ -2416,7 +2430,7 @@ impl Backend {
             })?;
         }
         self.going()?;
-        let run = self.host.session.begin_run_as("Rough cut".into(), None)?.run_id;
+        let run = self.begin_run("Rough cut".into(), None)?.run_id;
         let made = self.rough_cut_in(&run, &args);
         let end = if made.is_ok() { nuzky_session::EndAction::Keep } else { nuzky_session::EndAction::Discard };
         let ended = self.host.session.end_run(&run, end);
@@ -3054,7 +3068,7 @@ impl Backend {
         ensure!((96..=full).contains(&width), "INVALID_ARGUMENTS: width must be 96..={full}");
         cover_media(&project, thumbnail)?;
         if thumbnail.image.is_none() {
-            self.require_mattes(&project, state)?;
+            self.await_mattes(&project, state)?;
         }
         let mut renderer = Renderer::new().context("Starting frame renderer")?;
         renderer.use_mattes(self.host.cache_dir.clone(), Pending::Fail);
@@ -3462,8 +3476,12 @@ fn name_scene(clip: &mut Value) {
 /// of zeros. A reel's hundred captions are then a third shorter, and a beat cut's hundred clips fit the result.
 fn compact_clips(value: &mut Value) {
     let says_nothing = |value: &Value| value.is_null() || value.as_array().is_some_and(Vec::is_empty);
-    let clips = value["tracks"].as_array_mut().into_iter().flatten().flat_map(|track| track["clips"].as_array_mut());
-    for clip in clips.flatten() {
+    let clips = value["tracks"].as_array_mut().into_iter().flatten().flat_map(|track| {
+        // Beside a shared one, a clip's own usual transform is what tells it apart.
+        let shared = track.get("shared_transform").is_some();
+        track["clips"].as_array_mut().into_iter().flatten().map(move |clip| (shared, clip))
+    });
+    for (shared, clip) in clips {
         name_scene(clip);
         let Some(clip) = clip.as_object_mut() else { continue };
         clip.retain(|_, value| !says_nothing(value));
@@ -3475,7 +3493,9 @@ fn compact_clips(value: &mut Value) {
                     "cleanVoice" => *value == json!(false),
                     "fadeInUs" | "fadeOutUs" => value.as_i64() == Some(0),
                     "speed" => value.as_f64() == Some(1.0),
-                    "transform" => *value == json!({"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}),
+                    "transform" => {
+                        !shared && *value == json!({"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0})
+                    }
                     _ => false,
                 };
                 !says_nothing(value) && !neutral && !usual
@@ -4186,6 +4206,37 @@ mod transcript_tests {
             json!([{"t_us": 4_750_000, "split_words": ["word4"], "kept_words": ["word4"]}])
         );
         drop(backend);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_panels_agent_leaves_one_undo_step_for_a_message_and_another_agent_one_per_run() {
+        let (dir, backend, project) = fixture();
+        let host = backend.host.clone();
+        let two_runs = |id: &str| {
+            let agent = Backend::shared(
+                host.clone(),
+                &dir.join("project.nuzky"),
+                Client { id: id.into(), access: Access::Write },
+            )
+            .unwrap();
+            for name in ["First", "Second"] {
+                let run = agent.call("begin_run", json!({"label": name})).unwrap().structured_content.unwrap();
+                let edit = json!({"run_id": run["run_id"], "request_id": name, "edits": [{"type": "renameProject", "name": format!("{id} {name}")}]});
+                agent.call("apply_edits", edit).unwrap();
+                agent.call("end_run", json!({"run_id": run["run_id"], "action": "keep"})).unwrap();
+            }
+        };
+        let name = || host.session.state().unwrap().project.name;
+        host.jobs.begin_conversation("chat");
+        two_runs("chat");
+        assert_eq!(name(), "chat Second");
+        host.session.undo().unwrap();
+        assert_eq!(name(), project.name);
+        two_runs("terminal");
+        host.session.undo().unwrap();
+        assert_eq!(name(), "terminal First");
+        drop((backend, host));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

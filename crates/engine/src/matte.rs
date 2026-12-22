@@ -11,9 +11,9 @@
 //! keeps the original's frame times, finds the same matte. Making them needs a person model, which this crate does
 //! not run: the caller passes one in (`nuzky_vision::matte`).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::{Context as _, Result, bail};
 
@@ -164,6 +164,31 @@ fn held_path(dir: &Path, key: &str, look: i64) -> PathBuf {
     dir.join("held").join(format!("{key}.{look}.{MATTE_VERSION}.bin"))
 }
 
+/// Looks this process could not take for want of the subject model or of memory for it: nothing waits for them, and they
+/// are taken again once it is there and before an export (`look_again`).
+static UNSEEN: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
+
+fn unseen() -> std::sync::MutexGuard<'static, HashSet<PathBuf>> {
+    UNSEEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Takes the looks that failed again; for when models were installed, and before an export.
+pub fn look_again() {
+    unseen().clear();
+}
+
+/// Whether a person of `project` stands in a 3D scene without what they hold, looked for or not.
+pub fn held_unseen(cache_dir: &Path, project: &Project) -> bool {
+    held(project).into_iter().any(|(asset, chunks)| {
+        let key = file_key(&asset.path);
+        looks(chunks).into_iter().any(|look| !held_path(cache_dir, &key, look).exists())
+    })
+}
+
+fn looks(chunks: BTreeSet<i64>) -> BTreeSet<i64> {
+    chunks.into_iter().map(|c| c * CHUNK_US / HELD_US).collect()
+}
+
 /// The chunks of each file in which the person stands in a 3D scene, which shows what they hold with them.
 fn held(project: &Project) -> Vec<(Asset, BTreeSet<i64>)> {
     let scenes = scenes_of(project, crate::graphics::holds_person);
@@ -190,8 +215,11 @@ pub fn missing(cache_dir: &Path, project: &Project) -> Vec<(Asset, BTreeSet<i64>
     }
     for (asset, chunks) in held(project) {
         let key = file_key(&asset.path);
-        let looks: BTreeSet<i64> = chunks.into_iter().map(|c| c * CHUNK_US / HELD_US).collect();
-        let left = looks.into_iter().filter(|&look| !held_path(cache_dir, &key, look).exists()).map(held_part);
+        let left = looks(chunks).into_iter().filter(|&look| {
+            let path = held_path(cache_dir, &key, look);
+            !path.exists() && !unseen().contains(&path)
+        });
+        let left = left.map(held_part);
         if let Some((_, parts)) = files.iter_mut().find(|(a, _)| a.path == asset.path) {
             parts.extend(left);
         }
@@ -237,18 +265,20 @@ pub fn prepare_held(cache_dir: &Path, asset: &Asset, look: i64, subject: &mut Su
         let small = decoder.convert(&frame, t, size.0, size.1)?;
         let pixels = small.data.as_chunks::<4>().0;
         let picture: Vec<u8> = shown.iter().flat_map(|&i| pixels[i]).collect();
-        if let Some(all) = subject(&picture, upright)? {
-            let own: Vec<u8> = shown.iter().map(|&i| person.data[i * 4 + 3]).collect();
-            let kept = solid_beside(&all, &own, upright);
-            let mut alpha = vec![0; shown.len()];
-            for (&i, &a) in shown.iter().zip(&kept) {
-                alpha[i] = a;
-            }
-            let mut encoder = png::Encoder::new(&mut found, size.0, size.1);
-            encoder.set_color(png::ColorType::Grayscale);
-            encoder.set_compression(png::Compression::Fast);
-            encoder.write_header()?.write_image_data(&alpha).context("Encoding what a person holds")?;
+        let Some(all) = subject(&picture, upright)? else {
+            unseen().insert(path);
+            return Ok(());
+        };
+        let own: Vec<u8> = shown.iter().map(|&i| person.data[i * 4 + 3]).collect();
+        let kept = solid_beside(&all, &own, upright);
+        let mut alpha = vec![0; shown.len()];
+        for (&i, &a) in shown.iter().zip(&kept) {
+            alpha[i] = a;
         }
+        let mut encoder = png::Encoder::new(&mut found, size.0, size.1);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.set_compression(png::Compression::Fast);
+        encoder.write_header()?.write_image_data(&alpha).context("Encoding what a person holds")?;
     }
     let dir = path.parent().unwrap_or(cache_dir);
     std::fs::create_dir_all(dir).context("CACHE_UNAVAILABLE: writing what a person holds")?;

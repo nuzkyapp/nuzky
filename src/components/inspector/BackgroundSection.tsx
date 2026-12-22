@@ -27,7 +27,6 @@ const NAMES: Record<Kind, string> = { none: "None", blur: "Blur", color: "Color"
 export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold?: boolean }) {
   const lock = useLockReason();
   const project = useEditor((s) => s.snap!.project);
-  const toast = useEditor((s) => s.toast);
   const ids = clips.map((c) => c.id);
   const backgrounds = clips.map(backgroundOf);
   const first = backgrounds[0] ?? NONE;
@@ -66,7 +65,6 @@ export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold
     else if (images.length > 0) set({ type: "image", assetId: images[images.length - 1].id });
     else void importImage();
   };
-  const download = () => api.startVisionModels(false, "background").catch((e) => toast({ kind: "error", text: errorText(e) }));
 
   const picture = first.type === "image" ? project.assets.find((a) => a.id === first.assetId) : undefined;
   const samePicture = backgrounds.every((b) => b.type === "image" && first.type === "image" && b.assetId === first.assetId);
@@ -175,23 +173,7 @@ export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold
           {unavailable}
         </p>
       )}
-      {on && !unavailable && models && !models.downloaded && (
-        <div role="status" className="flex items-center justify-between gap-2 text-[12px] text-muted">
-          {models.downloading !== null ? (
-            <div className="flex flex-1 flex-col gap-1.5">
-              <span className="tabular">Downloading the person model{models.downloading > 0 && ` · ${Math.round(models.downloading * 100)}%`}</span>
-              <ProgressBar value={models.downloading} label="Downloading the person model" />
-            </div>
-          ) : (
-            <>
-              <span>Showing and exporting it needs the person model ({models.sizeMb} MB)</span>
-              <Button className="h-7 px-2.5 text-[12px]" onClick={download}>
-                Download
-              </Button>
-            </>
-          )}
-        </div>
-      )}
+      {on && !unavailable && models && !models.downloaded && <GetPersonModel models={models} what="the person model" set="background" />}
       {job?.progress != null && (
         <div className="flex flex-col gap-1.5" role="status">
           <span className="tabular text-[12px] text-muted">Finding the person{job.progress > 0 && ` · ${Math.round(job.progress * 100)}%`}</span>
@@ -240,8 +222,36 @@ function usePerson(paths: string[], wanted: boolean) {
   return { waiting: wanted && paths.some((p) => missing.includes(p)), nobody: wanted && paths.some((p) => empty.includes(p) && !missing.includes(p)) };
 }
 
-/** Whether the person model can run and is installed, and how far its download is; checked again after one and after an export. */
-function usePersonModel() {
+/** What finding the person still has to download, with Download, or how far that is. */
+export function GetPersonModel({ models, what, set }: { models: NonNullable<ReturnType<typeof usePersonModel>>; what: string; set: "background" | "person" }) {
+  const toast = useEditor((s) => s.toast);
+  const download = () => api.startVisionModels(false, set).catch((e) => toast({ kind: "error", text: errorText(e) }));
+  return (
+    <div role="status" className="flex items-center justify-between gap-2 text-[12px] text-muted">
+      {models.downloading !== null ? (
+        <div className="flex flex-1 flex-col gap-1.5">
+          <span className="tabular">
+            Downloading {what}
+            {models.downloading > 0 && ` · ${Math.round(models.downloading * 100)}%`}
+          </span>
+          <ProgressBar value={models.downloading} label={`Downloading ${what}`} />
+        </div>
+      ) : (
+        <>
+          <span>
+            Showing and exporting it needs {what} ({models.sizeMb} MB)
+          </span>
+          <Button className="h-7 px-2.5 text-[12px]" onClick={download}>
+            Download
+          </Button>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Whether the models of `set` can run and are installed, and how far their download is; checked again after one and after an export. */
+export function usePersonModel(set: "background" | "person" = "background") {
   const [status, setStatus] = useState<{ sizeMb: number; downloaded: boolean; unavailable: string | null } | null>(null);
   const downloading = useEditor((s) => {
     const job = Object.values(s.jobs).find((j) => j.id.startsWith("vision-models:") && j.status === "running");
@@ -253,12 +263,12 @@ function usePersonModel() {
     if (busy) return;
     let current = true;
     api
-      .visionModels("background")
+      .visionModels(set)
       .then((s) => current && setStatus(s))
       .catch(() => current && setStatus(null));
     return () => {
       current = false;
     };
-  }, [busy, exported]);
+  }, [busy, exported, set]);
   return status && { ...status, downloading };
 }

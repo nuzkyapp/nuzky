@@ -171,18 +171,20 @@ pub struct BiRefNet(Session);
 pub const BIREFNET_SIDE: usize = 1024;
 
 impl BiRefNet {
-    /// Without ONNX Runtime's memory arena and preplanned buffers its peak stays near 1.8 GB
-    /// instead of 2.1 GB, for about a tenth more time; it runs inside the app.
+    /// Without ONNX Runtime's memory arena and preplanned buffers, and with its hungriest steps taken in parts
+    /// (`lean`), it needs about 1.25 GB at once instead of 2.1 GB; it runs inside the app.
     pub fn load(dir: &Path) -> Result<Self> {
         crate::runtime::require()?;
         let path = crate::models::BIREFNET.path(dir);
+        let file = std::fs::read(&path).with_context(|| format!("Loading {}", path.display()))?;
+        let model = crate::lean::lean(&file, BIREFNET_SIDE).unwrap_or(file);
         let session = Session::builder()
             .map_err(ort_error)?
             .with_memory_pattern(false)
             .map_err(ort_error)?
             .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])
             .map_err(ort_error)?
-            .commit_from_file(&path)
+            .commit_from_memory(&model)
             .map_err(ort_error)
             .with_context(|| format!("Loading {}", path.display()))?;
         Ok(Self(session))
@@ -514,6 +516,22 @@ mod tests {
         assert_eq!(info.color_type, png::ColorType::Rgb);
         let rgba = rgb.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
         Frame { width: info.width, height: info.height, rgba }
+    }
+
+    #[test]
+    #[ignore = "Requires tmp-test/face-open.png and the models; run with scripts/isolated.sh"]
+    fn the_subject_model_finds_the_same_in_less_memory() {
+        let dir = PathBuf::from(std::env::var_os("XDG_DATA_HOME").expect("run with scripts/isolated.sh"))
+            .join("nuzky/models");
+        let file = std::fs::read(crate::models::BIREFNET.path(&dir)).unwrap();
+        assert!(crate::lean::lean(&file, BIREFNET_SIDE).is_some());
+        crate::runtime::require().unwrap();
+        let (frame, cancel) = (still("face-open.png"), AtomicBool::new(false));
+        let as_it_comes = Session::builder().unwrap().commit_from_memory(&file).unwrap();
+        let expected = BiRefNet(as_it_comes).segment(&frame, &cancel).unwrap();
+        let found = BiRefNet::load(&dir).unwrap().segment(&frame, &cancel).unwrap();
+        let apart = expected.iter().zip(&found).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(apart < 0.002, "{apart}");
     }
 
     /// The face models on two stills, without the renderer, so it also runs under an emulated CPU
