@@ -1,11 +1,11 @@
 //! Offscreen wgpu compositor shared by preview and export.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, anyhow, bail};
 use wgpu::util::DeviceExt;
 
 use crate::color::{LogConversion, Lut3d};
@@ -1042,6 +1042,73 @@ fn lut_texture(device: &wgpu::Device, queue: &wgpu::Queue, lut: &Lut3d) -> wgpu:
     )
 }
 
+/// Logs `line` the first time only, as every preview, export and thumbnail opens the GPU again.
+fn log_once(level: log::Level, line: String) {
+    static LOGGED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+    if LOGGED.lock().unwrap().insert(line.clone()) {
+        log::log!(level, "{line}");
+    }
+}
+
+/// The backends `WGPU_BACKEND` names, or `every` one when it names none this system has, such as `dx11`.
+fn backends(named: Option<&str>, every: wgpu::Backends) -> wgpu::Backends {
+    let Some(named) = named else { return every };
+    let known = wgpu::Backends::from_comma_list(named) & wgpu::Instance::enabled_backend_features();
+    if known.is_empty() {
+        log_once(
+            log::Level::Warn,
+            format!("WGPU_BACKEND={named} names no graphics backend of this system, so it is ignored"),
+        );
+        return every;
+    }
+    known
+}
+
+/// wgpu's own order for `PowerPreference::HighPerformance`, whose first adapter `request_adapter` returns; adapters
+/// of one kind stay in the order wgpu lists them.
+fn preference(kind: wgpu::DeviceType) -> u8 {
+    match kind {
+        wgpu::DeviceType::DiscreteGpu => 1,
+        wgpu::DeviceType::IntegratedGpu => 2,
+        wgpu::DeviceType::Other => 3,
+        wgpu::DeviceType::VirtualGpu => 4,
+        wgpu::DeviceType::Cpu => 5,
+    }
+}
+
+fn gpu_name(info: &wgpu::AdapterInfo) -> String {
+    format!("{} ({})", info.name, info.backend)
+}
+
+/// How many of the first adapters act as if their device did not open, in a debug build, to see the others used.
+fn refused_adapters() -> usize {
+    let asked = || std::env::var("NUZKY_TEST_REFUSE_GPUS").ok()?.parse().ok();
+    if cfg!(debug_assertions) { asked().unwrap_or(0) } else { 0 }
+}
+
+/// Opens the first of `adapters`, each with its name, that `open` can.
+fn open_first<A, T>(adapters: impl Iterator<Item = (String, A)>, open: impl Fn(A) -> Result<T>) -> Result<T> {
+    let mut failed = false;
+    for (index, (name, adapter)) in adapters.enumerate() {
+        let opened =
+            if index < refused_adapters() { Err(anyhow!("NUZKY_TEST_REFUSE_GPUS refuses it")) } else { open(adapter) };
+        match opened {
+            Ok(opened) => {
+                if failed {
+                    log_once(log::Level::Warn, format!("Drawing on the GPU {name} instead"));
+                }
+                return Ok(opened);
+            }
+            Err(e) => log_once(log::Level::Warn, format!("The GPU {name} did not open: {e:#}")),
+        }
+        failed = true;
+    }
+    if !failed {
+        log_once(log::Level::Warn, "No GPU adapter found".into());
+    }
+    bail!("Nuzky cannot draw with any graphics driver on this computer. Update the graphics driver, then try again.")
+}
+
 impl Gpu {
     pub fn new() -> Result<Self> {
         Self::with_range(false)
@@ -1050,28 +1117,32 @@ impl Gpu {
     /// `hdr` draws frames as HLG BT.2020 and `render` returns them as 16-bit RGBA (`Texels::Rgba16Float` read back
     /// as unsigned 16-bit integers), for an HDR export.
     pub fn with_range(hdr: bool) -> Result<Self> {
-        let frame_format = if hdr { Texels::Rgba16Float } else { Texels::Rgba8 }.format();
         // Debug builds name every GPU object by default. Vulkan loaders before 1.4.345 look the device
         // up for each name without the lock that guards another renderer's new instance freeing unused
         // drivers, so preview and export starting together crashed. WGPU_DEBUG=1 still names them.
         let mut options = wgpu::InstanceDescriptor::new_without_display_handle();
         options.flags.remove(wgpu::InstanceFlags::DEBUG);
-        let instance = wgpu::Instance::new(options.with_env());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            ..Default::default()
-        }))
-        .context("No GPU adapter found")?;
+        let every = options.backends;
+        let mut options = options.with_env();
+        options.backends = backends(std::env::var("WGPU_BACKEND").ok().as_deref(), every);
+        let instance = wgpu::Instance::new(options);
+        let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+        adapters.sort_by_key(|adapter| preference(adapter.get_info().device_type));
+        open_first(adapters.iter().map(|adapter| (gpu_name(&adapter.get_info()), adapter)), |adapter| {
+            Self::open(adapter, hdr)
+        })
+    }
+
+    /// The renderer on `adapter`; fails when its driver opens no device or refuses what every frame needs.
+    fn open(adapter: &wgpu::Adapter, hdr: bool) -> Result<Self> {
+        let frame_format = if hdr { Texels::Rgba16Float } else { Texels::Rgba8 }.format();
         let info = adapter.get_info();
-        let adapter_name = format!("{} ({})", info.name, info.backend);
+        let adapter_name = gpu_name(&info);
         // Before the device opens, where a driver can crash, so the log of a Nuzky that ended there names it.
-        static NAMED: AtomicBool = AtomicBool::new(false);
-        if !NAMED.swap(true, Ordering::Relaxed) {
-            let driver: Vec<&str> =
-                [info.driver.trim(), info.driver_info.trim()].into_iter().filter(|s| !s.is_empty()).collect();
-            let driver = if driver.is_empty() { String::new() } else { format!(", driver {}", driver.join(" ")) };
-            log::info!("Opening the GPU {adapter_name}{driver}");
-        }
+        let driver: Vec<&str> =
+            [info.driver.trim(), info.driver_info.trim()].into_iter().filter(|s| !s.is_empty()).collect();
+        let driver = if driver.is_empty() { String::new() } else { format!(", driver {}", driver.join(" ")) };
+        log_once(log::Level::Info, format!("Opening the GPU {adapter_name}{driver}"));
         let (device, queue) = pollster::block_on(
             // The default limits, lowered to what the GPU has where it has less, as the iOS Simulator's Metal does.
             adapter.request_device(&wgpu::DeviceDescriptor {
@@ -1200,6 +1271,10 @@ impl Gpu {
         );
         let blank_curve = curve_texture(&device, &queue, &[0.0; 2]);
         let blank_lut = lut_texture(&device, &queue, &Lut3d { size: 2, data: vec![[0.0; 3]; 8] });
+        let refused = std::mem::take(&mut *errors.lock().unwrap());
+        if let Some(why) = lost.lock().unwrap().clone().or_else(|| refused.into_iter().next()) {
+            bail!("The GPU cannot draw frames: {why}");
+        }
         Ok(Self {
             device,
             queue,
@@ -1291,7 +1366,7 @@ impl Gpu {
             || image.width.max(image.height) > max
             || image.data.len() < image.width as usize * image.height as usize * image.texels.bytes()
         {
-            anyhow::bail!("Cannot draw a {}×{} layer (GPU limit {max} px)", image.width, image.height);
+            bail!("Cannot draw a {}×{} layer (GPU limit {max} px)", image.width, image.height);
         }
         let size = wgpu::Extent3d { width: image.width, height: image.height, depth_or_array_layers: 1 };
         let tex = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -1755,7 +1830,7 @@ impl Gpu {
     ) -> Result<Vec<u8>> {
         let max = self.max_texture_dimension();
         if w > max || h > max {
-            anyhow::bail!("This resolution is larger than your GPU supports (max {max} px)");
+            bail!("This resolution is larger than your GPU supports (max {max} px)");
         }
         let background = Self::output_color(background, self.hdr);
         let mut used = Vec::new();
@@ -1985,6 +2060,63 @@ fn shrink_step(from: u32, shown: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_next_adapter_draws_when_one_does_not_open() {
+        let adapters = || ["Vulkan", "DirectX", "software"].into_iter().map(|name| (name.to_owned(), name));
+        let tried = Mutex::new(Vec::new());
+        let open = |working: &'static [&'static str]| {
+            tried.lock().unwrap().clear();
+            open_first(adapters(), |name| {
+                tried.lock().unwrap().push(name);
+                if working.contains(&name) { Ok(name) } else { bail!("no device") }
+            })
+        };
+        assert_eq!(open(&["Vulkan", "DirectX", "software"]).unwrap(), "Vulkan");
+        assert_eq!(*tried.lock().unwrap(), ["Vulkan"], "a working adapter costs no other");
+        assert_eq!(open(&["DirectX", "software"]).unwrap(), "DirectX");
+        assert_eq!(open(&["software"]).unwrap(), "software");
+        let error = open(&[]).unwrap_err();
+        assert_eq!(*tried.lock().unwrap(), ["Vulkan", "DirectX", "software"]);
+        assert!(format!("{error:#}").contains("Update the graphics driver"), "{error:#}");
+    }
+
+    #[test]
+    fn a_backend_name_wgpu_does_not_know_is_ignored() {
+        let every = wgpu::Backends::all();
+        for unknown in ["dx11", "", "noop"] {
+            assert_eq!(backends(Some(unknown), every), every, "{unknown:?}");
+        }
+        assert_eq!(backends(None, every), every);
+        let here = if cfg!(target_os = "macos") {
+            ("Metal", wgpu::Backends::METAL)
+        } else {
+            ("dx11,vk", wgpu::Backends::VULKAN)
+        };
+        assert_eq!(backends(Some(here.0), every), here.1);
+    }
+
+    /// Every adapter of this computer draws the same frame, SDR and HDR, and the first is the one wgpu would choose.
+    #[test]
+    fn adapters_draw_alike_in_the_order_wgpu_prefers() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+        let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+        adapters.sort_by_key(|adapter| preference(adapter.get_info().device_type));
+        let chosen = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        }))
+        .unwrap();
+        assert_eq!(adapters[0].get_info(), chosen.get_info());
+        for (adapter, hdr) in adapters.iter().flat_map(|adapter| [(adapter, false), (adapter, true)]) {
+            let name = gpu_name(&adapter.get_info());
+            let mut gpu = Gpu::open(adapter, hdr).unwrap_or_else(|e| panic!("{name}, HDR {hdr}: {e:#}"));
+            let frame = gpu.render(2, 2, [1.0, 1.0, 1.0, 1.0], &[]).unwrap();
+            println!("{name}, HDR {hdr}: {frame:?}");
+            assert_eq!(frame.len(), if hdr { 32 } else { 16 }, "{name}");
+            assert!(hdr || frame.iter().all(|byte| *byte == 255), "{name}: {frame:?}");
+        }
+    }
 
     #[test]
     fn transition_resources_reuse_and_resize() {
