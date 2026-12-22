@@ -286,7 +286,7 @@ pub enum EditCmd {
         clip_id: String,
         #[cfg_attr(feature = "ts", ts(optional = nullable, type = "unknown"))]
         scene: Option<serde_json::Value>,
-        #[cfg_attr(feature = "ts", ts(type = "{ [key in string]: unknown } | null"))]
+        #[cfg_attr(feature = "ts", ts(optional = nullable, type = "{ [key in string]: unknown }"))]
         set: Option<std::collections::BTreeMap<String, serde_json::Value>>,
         values: Option<std::collections::BTreeMap<String, GraphicValue>>,
         cues: Option<Vec<Cue>>,
