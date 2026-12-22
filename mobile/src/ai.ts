@@ -667,8 +667,8 @@ const giveBack = (s: AiState, unanswered: Message[]) => ({
 });
 
 /**
- * Sends a request and waits until the AI has answered it; resolves to its last words or its error, empty when it said
- * nothing, and null when it was stopped or never sent.
+ * Sends a request and waits until the AI has answered it; resolves to its last words, as its own, or its error, empty when
+ * it said nothing, and null when it was stopped or never sent.
  */
 export async function request(text: string, title?: string): Promise<string | null> {
   if (!(await send({ text, title }))) return null;
@@ -684,7 +684,9 @@ export async function request(text: string, title?: string): Promise<string | nu
     .getState()
     .items.findLast((it) => it.kind === 'stopped' || it.kind === 'error' || it.kind === 'agent' || it.kind === 'user');
   if (said?.kind === 'stopped') return null;
-  return said?.kind === 'error' ? said.message : said?.kind === 'agent' ? said.text.trim() : '';
+  if (said?.kind === 'error') return said.message;
+  const words = said?.kind === 'agent' && said.text.trim();
+  return words ? `${providerName(useSettings.getState().aiModel)} says: ${words}` : '';
 }
 
 /** The AI works through a project's tools, so talking about the style opens the newest project behind the page. */
