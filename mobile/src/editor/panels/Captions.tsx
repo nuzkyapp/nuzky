@@ -13,7 +13,7 @@ import { SpeechProgress, WaitingForModel } from '../../components/SpeechRun';
 import { edit, latestJob, message, result, useEngine } from '../../engine';
 import { SPEECH_CHOICES, choiceLabel, chooseLanguage } from '../../models';
 import { useOnline, useSettings } from '../../settings';
-import { askAgain, openModels, speechMessage, startSpeech, useWaitingSpeech, type CaptionRequest } from '../../speech';
+import { askAgain, openModels, speechMessage, startSpeech, useSpeechFailure, useWaitingSpeech, type CaptionRequest } from '../../speech';
 import { color, font } from '../../theme';
 import type { Clip, Project, Track } from '../../types';
 import { Button } from '../../ui';
@@ -127,6 +127,7 @@ function useRecognised() {
 export function CaptionsTool({ project }: { project: Project }) {
   const translation = useCaptionUi((s) => s.translation);
   const captionsJob = useEngine(latestJob('captions'));
+  const failure = useSpeechFailure('captions');
   const download = useSpeechDownload();
   const waiting = useWaitingSpeech((s) => s.request?.captions ?? null);
   const track = editedCaptions(project, translation);
@@ -146,7 +147,7 @@ export function CaptionsTool({ project }: { project: Project }) {
   const work = (
     <>
       {running && <SpeechProgress job={running} />}
-      {captionsJob?.error && !captionsJob.cancelled && !running && <Text style={styles.error}>{speechMessage(captionsJob.error)}</Text>}
+      {failure && !running && <Text style={styles.error}>{failure}</Text>}
     </>
   );
   return track ? (

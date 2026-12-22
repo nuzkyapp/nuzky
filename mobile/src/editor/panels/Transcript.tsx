@@ -43,14 +43,14 @@ import type { TranscriptCutView, UnavailableKind, UnavailableTranscript } from '
 import { prompt, showActionSheet } from '../../ActionSheet';
 import { useSpeechDownload } from '../../components/SpeechDownload';
 import { SpeechProgress, WaitingForModel } from '../../components/SpeechRun';
-import { call, result, edit, latestJob, message, seek, sessionEpoch, useEngine } from '../../engine';
+import { call, result, edit, message, seek, sessionEpoch, useEngine } from '../../engine';
 import { fileName, saveToFolder } from '../../files';
 import { say } from '../../Messages';
 import { choiceLabel, chooseLanguage } from '../../models';
 import { loadNames, saveName, useNames } from '../../names';
 import { chooseOpen } from '../../reels';
 import { setSettings, useSettings } from '../../settings';
-import { askAgain, openModels, speechMessage, startSpeech, useWaitingSpeech } from '../../speech';
+import { askAgain, openModels, speechMessage, startSpeech, useSpeechFailure, useWaitingSpeech } from '../../speech';
 import { color, font, time } from '../../theme';
 import {
   chooseTake,
@@ -250,7 +250,7 @@ function WordsTab({
   stale: boolean;
 }) {
   const running = useEngine(speechJob);
-  const last = useEngine(latestJob('transcribe'));
+  const failure = useSpeechFailure('transcribe');
   const download = useSpeechDownload();
   const waiting = useWaitingSpeech((s) => !!s.request && !s.request.captions);
   if (download.running && waiting) return <WaitingForModel what="Transcribing starts" onChange={() => openModels('Transcript')} />;
@@ -259,7 +259,7 @@ function WordsTab({
   const recognition = running ? (
     <SpeechProgress job={running} />
   ) : (
-    !!last?.error && !last.cancelled && <Note text={speechMessage(last.error)} />
+    failure && <Note text={failure} />
   );
   if (view.words.length === 0 && view.cuts.length === 0)
     return (

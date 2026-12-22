@@ -148,7 +148,10 @@ export async function startEngine() {
       const job = latestJob('signIn')(useEngine.getState());
       if (job && !job.done) call('cancel', { id: job.id }).catch(() => {});
     } else if (kind === 'job') {
-      set((s) => ({ jobs: { ...s.jobs, [value.id]: { ...s.jobs[value.id], ...value } } }));
+      set((s) => {
+        const ended = value.done ? { revision: s.snapshot?.revision } : null;
+        return { jobs: { ...s.jobs, [value.id]: { ...s.jobs[value.id], ...value, ...ended } } };
+      });
       if (value.done) {
         const { jobs, projects } = useEngine.getState();
         const failed = endText(jobs[value.id]);

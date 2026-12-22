@@ -23,6 +23,8 @@ export type Job = {
   cancelled?: boolean;
   result?: any;
   seconds?: number;
+  /** The open project's revision when it ended. */
+  revision?: number;
   /** Work the user may leave the phone to, which goes on outside the screen that started it. */
   lasting?: boolean;
   /** What it does, for the user, and for lasting work the project it is on. */

@@ -6,7 +6,7 @@ import { create } from 'zustand';
 import { languageName } from '../../src/lib/transcript';
 import { useEditor } from './editor/state';
 import type { CaptionPreset } from './editor/styles';
-import { message, runJob, sessionEpoch, useEngine } from './engine';
+import { latestJob, message, runJob, sessionEpoch, useEngine } from './engine';
 import { say } from './Messages';
 import { choiceLabel, downloadSpeech, refreshModels, useModels } from './models';
 import { onCellular, useSettings } from './settings';
@@ -28,6 +28,13 @@ const onPhone = (text: string) => text.replace('Relink it to', 'Find it to');
 
 /** What the engine says about recognition that ended, for this phone. */
 export const speechMessage = (error: unknown) => onPhone(message(error));
+
+/** Why the last recognition of the `kind` failed, until the project changes, as it may not fail any more. */
+export function useSpeechFailure(kind: 'captions' | 'transcribe') {
+  const job = useEngine(latestJob(kind));
+  const revision = useEngine((s) => s.snapshot?.revision);
+  return job?.error && !job.cancelled && job.revision === revision ? speechMessage(job.error) : null;
+}
 
 /** How the settings recognise speech. Over mobile data the word timing model is used only when it is here already. */
 export async function speechArgs() {
