@@ -21,9 +21,14 @@ pub fn normalized(name: &str) -> String {
 }
 
 fn name_available(name: &str, styles: &[CaptionPreset]) -> Result<()> {
+    ensure!(caption_preset(name).is_none(), "NAME_TAKEN: a caption style named {name:?} already exists");
+    free_among(name, styles)
+}
+
+fn free_among(name: &str, styles: &[CaptionPreset]) -> Result<()> {
     ensure!((1..=40).contains(&name.chars().count()), "INVALID_ARGUMENTS: a style name needs 1 to 40 characters");
     ensure!(
-        caption_preset(name).is_none() && !styles.iter().any(|style| normalized(&style.name) == normalized(name)),
+        !styles.iter().any(|style| normalized(&style.name) == normalized(name)),
         "NAME_TAKEN: a caption style named {name:?} already exists"
     );
     Ok(())
@@ -147,10 +152,11 @@ pub fn delete(name: &str) -> Result<Vec<CaptionPreset>> {
     write(styles)
 }
 
-/// Whether `style` may join `styles` as it is: a free name of 1 to 40 characters and valid looks.
+/// Whether `style`, saved here or on another computer, may join `styles` as it is: valid looks and a name of 1 to 40
+/// characters none of them has. A built-in style may have it, one added since the user saved theirs.
 pub fn check(style: &CaptionPreset, styles: &[CaptionPreset]) -> Result<()> {
     ensure!(style.name.trim() == style.name, "INVALID_ARGUMENTS: a style name has no spaces around it");
-    name_available(&style.name, styles)?;
+    free_among(&style.name, styles)?;
     validate(style)
 }
 

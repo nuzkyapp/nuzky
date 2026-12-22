@@ -2433,12 +2433,14 @@ impl Backend {
             Value::Null
         };
         let project = self.media_project(&self.host.session.state()?.project);
+        let cuts = self.split_cuts(&project)?;
+        self.going()?;
         Ok(json!({
             "cut": {"duration_us": cut["duration_us"], "removed_us": cut["removed_us"], "preview_text": cut["preview_text"],
                     "from_style": cut["from_style"], "style_warnings": cut["style_warnings"]},
             "reframe": reframed,
             "captions": captions,
-            "cuts": self.split_cuts(&project)?,
+            "cuts": cuts,
         }))
     }
 
@@ -2477,6 +2479,7 @@ impl Backend {
         let (mut edit, from) =
             caption_plan(&args, &state.project, &media, (&self.host.transcripts, &self.host.cache_dir), &|| false)?;
         let moved = transcript::keep_clear(&mut edit, &media, args.transform.is_some(), &self.closed);
+        self.going()?;
         let texts = transcript::caption_texts(&edit);
         let warnings = crate::fonts::warnings(crate::fonts::edit_families(&edit));
         let named = untitled_name(&state.project, args.project_name.as_deref())?;

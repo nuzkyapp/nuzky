@@ -1987,7 +1987,7 @@ pub fn caption_edit_in(
     let min_caption_us = project.frame_duration_us().ceil() as i64;
     let keyed: HashSet<(&str, i64)> =
         words.iter().zip(keys).filter(|(_, key)| **key).map(|(w, _)| (w.clip_id.as_str(), w.start_us)).collect();
-    let place = placed(place, project);
+    let place = placed(place, project, scope);
     let layout = caption_layout(&project.canvas);
     let max_width =
         crate::caption_choices::wrap_width(&look.style, &project.canvas, place.scale.unwrap_or(layout.scale));
@@ -2087,10 +2087,14 @@ pub fn caption_edit_in(
     Ok((edit, count))
 }
 
-/// `place` with what it leaves out from the captions of the speech there, when they were moved off their layout.
-fn placed(place: TransformPatch, project: &Project) -> TransformPatch {
-    let track = project.tracks.iter().find(|t| t.is_speech_captions());
-    let Some(was) = track.and_then(placement).filter(|was| !crate::caption_choices::unmoved(was, &project.canvas))
+/// `place` with what it leaves out from the captions of the speech there, when they were moved off their layout or some
+/// of them stay beside the ones made for `scope`, so all of them share one place.
+fn placed(place: TransformPatch, project: &Project, scope: Option<&[TimeRange]>) -> TransformPatch {
+    let Some(track) = project.tracks.iter().find(|t| t.is_speech_captions()) else { return place };
+    let some_stay = scope.is_some_and(|ranges| {
+        track.clips.iter().any(|c| !ranges.iter().any(|r| r.start_us <= c.start_us && c.start_us < r.end_us))
+    });
+    let Some(was) = placement(track).filter(|was| some_stay || !crate::caption_choices::unmoved(was, &project.canvas))
     else {
         return place;
     };

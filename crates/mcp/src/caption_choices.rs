@@ -12,7 +12,7 @@ use crate::params::{Captions, default_look};
 use crate::style::Defaults;
 
 /// Fewer captions than this do not tell how many words each may hold.
-const TELLING: usize = 8;
+const TELLING: usize = 4;
 /// Captions of up to this many words were asked for; longer ones are what a layout makes.
 const SHORT_WORDS: usize = 3;
 
@@ -42,12 +42,26 @@ fn kept_look(project: &Project) -> Option<CaptionPreset> {
     Some(CaptionPreset { name: String::new(), style, anim_in, anim_out })
 }
 
-/// How many words the captions of the project were made to hold, when that is fewer than a layout gives.
+/// How many words the captions of the project were made to hold, when that is fewer than a layout gives. A few typed
+/// longer by hand do not count, and a number written in groups counts as the one word it is kept as.
 fn kept_limits(project: &Project) -> Option<(usize, usize)> {
-    let most = |size: fn(&str) -> usize| captions(project).map(|(_, text, _)| size(text)).max();
-    let words = most(|text| text.split_whitespace().count())?;
-    let chars = most(|text| text.chars().count())?;
-    (captions(project).count() >= TELLING && words <= SHORT_WORDS).then_some((words, chars))
+    let most = |size: fn(&str) -> usize| {
+        let mut sizes: Vec<usize> = captions(project).map(|(_, text, _)| size(text)).collect();
+        sizes.sort_unstable();
+        (sizes.len() >= TELLING).then(|| sizes[(sizes.len() * 9).div_ceil(10) - 1])
+    };
+    let (words, chars) = (most(words_in)?, most(|text| text.chars().count())?);
+    (words <= SHORT_WORDS).then_some((words, chars))
+}
+
+fn words_in(text: &str) -> usize {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let digits = |word: &str| word.trim_end_matches(|c: char| !c.is_ascii_digit()).bytes().all(|b| b.is_ascii_digit());
+    let grouped = |pair: &&[&str]| {
+        let group = pair[1].trim_end_matches(|c: char| !c.is_ascii_digit());
+        digits(pair[0]) && !pair[0].is_empty() && group.len() == 3 && digits(pair[1])
+    };
+    words.len() - words.windows(2).filter(grouped).count()
 }
 
 /// How much each new caption of `project` holds, with the limits asked for or those its captions have.
@@ -208,6 +222,19 @@ mod tests {
         assert_eq!(again.grouping.max_words, 2);
         let more = choices(&captioned(project(1080, 1920), &chosen, 2), json!({"max_words": 4}));
         assert_eq!((more.grouping.max_words, more.look.style.max_lines), (4, Some(1)), "only the words change");
+    }
+
+    #[test]
+    fn a_number_in_groups_or_a_caption_typed_longer_does_not_change_how_many_words_are_kept() {
+        assert_eq!([words_in("13 000"), words_in("2 000 000."), words_in("za 450 korun")], [1, 1, 3]);
+        let tall = project(1080, 1920);
+        let one = choices(&tall, json!({"max_words": 1}));
+        let mut made = captioned(tall, &one, 1);
+        let track = made.tracks.iter_mut().find(|t| t.is_speech_captions()).unwrap();
+        if let ClipContent::Text { text, .. } = &mut track.clips[3].content {
+            *text = "čtyři slova psaná ručně".into();
+        }
+        assert_eq!(choices(&made, json!({})).grouping.max_words, 1);
     }
 
     #[test]

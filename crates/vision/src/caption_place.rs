@@ -134,7 +134,14 @@ pub fn inside(project: &Project, edit: &EditCmd) -> Result<Option<[f32; 2]>> {
     let mut captioned = project.clone();
     captioned.apply(edit.clone())?;
     let safe = project.canvas.title_safe();
-    let mut clips: Vec<_> = captioned.tracks.iter().filter(|t| t.is_speech_captions()).flat_map(|t| &t.clips).collect();
+    let made = |start_us: i64| match edit {
+        EditCmd::ReplaceCaptions { ranges: Some(ranges), .. } => {
+            ranges.iter().any(|r| r.start_us <= start_us && start_us < r.end_us)
+        }
+        _ => true,
+    };
+    let speech = captioned.tracks.iter().filter(|t| t.is_speech_captions()).flat_map(|t| &t.clips);
+    let mut clips: Vec<_> = speech.filter(|c| made(c.start_us)).collect();
     let Some(ClipContent::Text { transform, style, .. }) = clips.first().map(|c| &c.content) else { return Ok(None) };
     let (transform, shadow) = (*transform, shadow_room(style, transform.scale));
     clips.sort_by_key(|c| match &c.content {
@@ -177,9 +184,9 @@ fn within([x, y, w, h]: Rect, room: f32) -> Rect {
 /// Captions measured to find how far all of them reach.
 const LONGEST: usize = 40;
 
-/// Whether layer `id` is a title, a sticker or a graphic rather than the picture or another caption.
+/// Whether layer `id` is a title, a graphic or a translation rather than the picture or another caption of the speech.
 fn overlays(project: &Project, id: &str) -> bool {
-    project.tracks.iter().filter(|t| !t.is_captions()).any(|track| {
+    project.tracks.iter().filter(|t| !t.is_speech_captions()).any(|track| {
         track.clips.iter().any(|clip| {
             clip.id == id
                 && matches!(
