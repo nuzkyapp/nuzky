@@ -1,10 +1,12 @@
 ## Motion graphics
 
-Graphics that belong to this video and no other. You write each as a **scene**, plain JSON that Nuzky lays out, animates and draws over the footage, the same in the preview and the export. First decide what this video needs:
+You write each graphic as a **scene**, plain JSON that Nuzky lays out, animates and draws over the footage. First decide what this video needs:
 
 - **It explains or tells something to the camera**, an idea, a number, a story: one 3D scene that shows it carries the video. One place, the speaker in it or in the footage below it, and a thing that stands for the claim, which arrives, grows, turns or breaks on its words and is there again, changed, when the thought comes back; not a card for each sentence. A number is things to count or compare, to scale, with its figure on them.
-- **The footage itself shows the main thing**, hands at work, a product, a place, a screen: keep what they do in view, nothing over it, and add the picture it cannot give: what the hand hides, the inside, the path, the amount, built in 3D from the footage's own materials and light and doing on its word what the hand does. On 9:16 wide footage takes the lower 58 % and that picture the room above (the steps under Examples); elsewhere it stands in a calm corner. One set for all steps, with one cue and one change to the thing in it for each: the state the step ends in, never the hand's every move, nor a card with a number. When the user asked for neither graphics nor steps, show it only at the two or three moments the footage does not explain.
-- **The user, their style or a brand wants it calm or plain**, or it is only a name, a source or an end card: a flat graphic, below. A calm talk on a few ideas, or a wish for colour fields: read colour-fields.
+- **A how-to done on camera** gets readable numbered steps only, with graphics-3d left closed, unless the user or their style asks for graphics or to show how it works; marking the steps is not that. A large figure and two to four words, `size` 40 or more on 9:16, in the footage's colours, in one place off the hands, each on its word, never before.
+- **The footage itself shows the main thing**, a product, a place, a screen, hands at work (in a how-to only when the above is asked for): keep what they do in view, nothing over it, and add the picture it cannot give: what the hand hides, the inside, the path, the amount, built in 3D from the footage's own materials and light and doing on its word what the hand does. On 9:16 wide footage takes the lower 58 % and that picture the room above (the steps under Examples), else a calm corner. One set for all steps, with one cue and one change to the thing in it for each: the state the step ends in, never the hand's every move, nor a card with a number. When nobody asked for graphics, show it only at the two or three moments the footage does not explain.
+- **Someone calmly explains a few ideas or presents or reviews a product, as for a company site**, no how-to, and their style names no other look: read colour-fields instead. Anything else gets it only when the user or their style asks for colour fields.
+- **Otherwise the user, their style or a brand wants it calm or plain**, or it is only a name, a source or an end card: a flat graphic, below.
 
 A 3D scene is an `addGraphic` with `three` in place of `root`; read graphics-3d before you write one.
 
@@ -14,15 +16,15 @@ A 3D scene is an `addGraphic` with `three` in place of `root`; read graphics-3d 
 2. `inspect_frames` where it goes, on the video's canvas: where faces, hands and what a screen recording shows are, and how bright the background is.
    For a screenshot as evidence, find with `inspect_image` where in it the sentence they read out sits.
 3. Inside a run, `apply_edits` `{"type":"addGraphic","startUs":…,"durationUs":…,"scene":{…},"cues":[{"name":"price","timeUs":<start_us of the word>}]}`. The result names the new clip in `select` and lists its `findings` in `graphics` (below). A scene Nuzky cannot draw is refused with `GRAPHIC_BROKEN` and the node's path; fix it and send it again.
-4. `inspect_frames` with `clip_id` of the graphic, and `safe_area: true` on a vertical video: a contact sheet over its footage, or at your `times_us`, with findings, contrast and motion (below). Judge spacing, alignment, what it covers and whether its text reads. Stills hide easing, so read the motion numbers too. On a vertical video, also run `analyze(kind: "covered_faces")`, as the reframe topic says.
+4. `inspect_frames` with `clip_id` of the graphic, and `safe_area: true` on a vertical video: a contact sheet over its footage, or at your `times_us`, with findings, contrast and motion (below). Judge spacing, alignment, what it covers and whether its text reads. On a vertical video, also run `analyze(kind: "covered_faces")`, as the reframe topic says.
 5. Fix every finding, sending only what changes: `{"type":"updateGraphic","clipId":…,"set":{"theme.accent":"#C8553D"}}`, then inspect it again. `get_state` lists in `graphic_issues` a graphic that draws nothing, a text cut short because it does not fit and a cue whose word was cut.
 
 The user may later change its inputs, trim it, cut words under it or switch the video between 16:9 and 9:16; cues follow their words. Make it survive a name twice as long and a number with three more digits.
 
 ### Units, canvas, safe area
 
-- Sizes are in **u**: 1/1080 of the canvas's shorter side on 16:9 and square videos. On vertical videos a graphic is drawn 1.25 times larger, so it reads on a phone: a u there is 1.25/1080 of the width.
-- The graphic stays in the **safe area**. On 16:9 that is 5% in from every edge (x 96 to 1824 u, y 54 to 1026 u). On 9:16 it leaves room for the Reels and TikTok interface: x 48 to 720 u, y 200 to 1136 u, 672 u wide.
+- Sizes are in **u**: 1/1080 of the canvas's shorter side, on vertical videos 1.25 times that.
+- The graphic stays in the **safe area**: on 16:9 x 96 to 1824 u, y 54 to 1026 u; on 9:16, clear of the Reels and TikTok buttons, x 48 to 720 u, y 200 to 1136 u.
 - Gaps and paddings sit on an 8 u grid; text sizes come from roles.
 
 ### Scene
@@ -119,11 +121,11 @@ A property is a constant or keyframes: `"y": [{"at": 0, "value": 40}, {"at": 0.6
 ### What looks designed
 
 - One idea per graphic: one big thing, one small thing, at most three roles.
-- One accent colour, for the one thing that matters: the number, the key word, the tick.
+- One accent colour, for the one thing that matters.
 - Calm is still designed: a drawing made for this moment, depth from a shadow or a tilt, a colour or a material of the footage, motion that follows what happens there. A measure or a name is a thin line drawn on its word from the thing to its label.
 - Draw things, with `path` or in a 3D scene; an emoji is a sign from a chat, not a drawing.
-- Choose the look from the creator's style and the footage, not from habit. Over sky, a wall, a desk or an empty corner, start without a plate; then read each text's `contrast` against its size (4.5, or 3 for title sizes and up) and add a darker colour, a shadow or a plate where it falls short. Ten graphics on the same dark plate read as a template.
-- Plan for longer inputs: give `maxLines: 1` only to a name that must stay on one line. Others keep two or more lines, so a longer value wraps. Text beside a face gets an artboard `w` that ends before the face.
+- Choose the look from the creator's style and the footage, not from habit. Over sky, a wall, a desk or an empty corner, start without a plate; then read each text's `contrast` against its size (4.5, or 3 for title sizes and up) and add a darker colour, a shadow or a plate where it falls short.
+- Give `maxLines: 1` only to a name. Text beside a face gets an artboard `w` that ends before the face.
 - Plan for the other orientation: a graphic beside a face on 16:9 lands on it on 9:16. Give it a `portrait` artboard, and root when it needs another layout, with the same ids for its inputs.
 - Centre titles and labels on centred captions, the first one above all: on 9:16 `top`, `center` and `bottom` then need `"offset": [48, …]` and at most 576 u of width (`off_centre`). Inside it, align everything to one edge or the centre; let a plate's padding come from its text.
 - Never over a head, or what the viewer is meant to see. A lower third goes bottom left, or bottom right when the person is on the left.
@@ -144,12 +146,12 @@ A property is a constant or keyframes: `"y": [{"at": 0, "value": 40}, {"at": 0.6
 | `fast_move` | under 150 ms: a move of 8 u or more (5° turning, 10 % scaling), a fade, wipe or draw over half its range, or a word coming in |
 | `speed_jump` | a move that starts or stops faster than 120 u/s (60° a second turning, 50 % a second scaling) while it shows: a linear move, or an `in` ease that stops in view |
 | `reading_time` | text shown whole for less than 0.4 s plus a second for every 17 characters, at least a second |
-| `empty_plate` | a plate, or any container with a fill, shown whole for more than 0.1 s before anything inside it shows, or a 3D scene that shows only its backdrop for so long |
-| `largely_empty` | a plate, or any container with a fill, shown whole for more than a second while what has come in fills less than two thirds of the room its content takes; `"grow": true` sizes it to what has come in. |
+| `empty_plate` | a plate, a filled container or a 3D scene's backdrop shown for more than 0.1 s before anything in it |
+| `largely_empty` | a plate or filled container where what has come in fills under two thirds of its content's room for over a second; `"grow": true` sizes it to that |
 | `overlap` | two texts over each other |
 | `covers_captions` | a text or plate over the captions |
 | `off_centre` | a centred graphic a little beside the captions' middle; the message says by how much |
-| `past_edge` | a text or number past the edge of its row, stack, plate or group, or of a container with a fill, stroke or `clip` around it; not what moves through a clipped window |
+| `past_edge` | a text or number past the edge of its container, or of a filled, stroked or clipped one around it; not what moves through a clipped window |
 | `text_blurred` | a text blurred by 1 u or more while it stands still and shows |
 
 `inspect_frames` with `clip_id` adds:
@@ -181,7 +183,7 @@ A number that counts on the word that says it, with what it counts under it:
 
 with `"cues": [{"name": "twelve", "timeUs": <start_us of "twelve">}]` in addGraphic.
 
-Three steps above hands at work on a vertical video, in one scene: a cut through what the hands do, one cue and one change a step. The footage under it, its keyframes cleared, has `transform` `y` 0.21 and a `scale` that fills the lower 58 % and cuts only edges nobody needs. Keep words in the safe area; no finding checks it in 3D.
+When graphics are asked for: three steps above hands at work on a vertical video, in one scene: a cut through what the hands do, one cue and one change a step. The footage under it, its keyframes cleared, has `transform` `y` 0.21 and a `scale` that fills the lower 58 % and cuts only edges nobody needs. Keep words in the safe area; no finding checks it in 3D.
 
 ```json
 {"name":"Steps","inputs":{"step 1":"s1","step 2":"s2","step 3":"s3"},"three":{"view":[0,0,1,0.42],"background":"#E0A07A","floor":{"at":-2.4,"color":"#7C6A4E","roughness":0.8},

@@ -12,13 +12,16 @@ After the cut, so nothing planned sits on words that go, and after the captions,
 
 ### What each moment gets
 
+In a how-to done on camera no row means a 3D scene, and graphics-3d stays closed, unless the user or their style asks for graphics or to show how it works. In a calm explanation, product talk or review whose style names no other look, colour-fields takes the place of every scene below.
+
 | The moment | What the viewer sees | Topic |
 |---|---|---|
 | The hook, the first 3 s | The shot of what the claim is about, whenever the footage has one, the voice under it, its few words beside the thing; else the scene, already moving. A talking head with a card is the weakest start | broll, graphics-3d, motion-graphics |
 | Proof the viewer can see: a tweet, a headline, a chart, the product, the screen | It, while it is talked about and not after: over the whole frame when it has to be read, in a window when the speaker's face matters, cropped to the part that is meant | broll, frame-screen, motion-graphics |
 | The idea, the number or the story the video explains | One scene that shows it and develops through the video: the speaker in a set built for it, a thing that changes on the word | motion-graphics, graphics-3d |
 | A number, a price, a comparison | That scene again: things to count or compare in it, on the word | graphics-3d, motion-graphics |
-| Hands at work, a product or a place that shows it already | The footage, uncovered, and beside it what it cannot show: the inside, the path, the amount, step by step | motion-graphics, graphics-3d |
+| The steps of a how-to | Each numbered, large, on its word | motion-graphics |
+| Footage of a product, a place or hands at work that shows it already | The footage, uncovered, and beside it what it cannot show: the inside, the path, the amount, step by step | motion-graphics, graphics-3d |
 | A person or a source quoted | Their name, or the quote | motion-graphics |
 | A list ("three reasons") | Its items, each on the word that names it | motion-graphics |
 | A key claim or a punchline | A punch-in for the thought, its key word marked in the captions | punch-in, cut |

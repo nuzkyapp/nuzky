@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 use anyhow::Result;
 use nuzky_engine::{Project, matte, model::Asset};
@@ -52,6 +53,28 @@ impl Drop for Glancing {
     }
 }
 
+/// The frame of a file, by its path and source time, that one picture finds the person in while others that show it too,
+/// such as those of several agents, wait for it.
+struct Claim((String, i64));
+
+impl Claim {
+    fn take(asset: &Asset, at_us: i64) -> Option<Self> {
+        let frame = (asset.path.clone(), at_us);
+        Self::taken().insert(frame.clone()).then(|| Self(frame))
+    }
+
+    fn taken() -> MutexGuard<'static, BTreeSet<(String, i64)>> {
+        static TAKEN: Mutex<BTreeSet<(String, i64)>> = Mutex::new(BTreeSet::new());
+        TAKEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        Self::taken().remove(&self.0);
+    }
+}
+
 /// Leaves the processor to the pictures someone waits for.
 fn give_way(cancel: &AtomicBool) -> Result<()> {
     while GLANCES.load(Ordering::SeqCst) > 0 {
@@ -84,13 +107,34 @@ pub fn prepare_at(
         done += by;
         progress(done as f32 / all as f32);
     };
-    let mut model = Matting::load(models_dir)?;
+    let mut frames: Vec<(&Asset, i64)> = Vec::new();
     for file in &files {
         let looks = file.looks.iter().map(|&look| matte::held_at_us(&file.asset, look));
-        for at in file.at_us.iter().copied().chain(looks) {
-            let mut segment = |rgba: &[u8], size, first| model.alpha(rgba, size, first, cancel);
-            matte::glance(cache_dir, &file.asset, at, &mut segment, &mut || check_cancel(cancel))?;
+        frames.extend(file.at_us.iter().copied().chain(looks).map(|at| (&file.asset, at)));
+    }
+    let mut model = None;
+    let mut segment = |rgba: &[u8], size, first| {
+        let model = match &mut model {
+            Some(model) => model,
+            None => model.insert(Matting::load(models_dir)?),
+        };
+        model.alpha(rgba, size, first, cancel)
+    };
+    while !frames.is_empty() {
+        let mut others = Vec::new();
+        for (asset, at) in frames {
+            check_cancel(cancel)?;
+            let Some(_claim) = Claim::take(asset, at) else {
+                others.push((asset, at));
+                continue;
+            };
+            // One that another picture made meanwhile is there already.
+            matte::glance(cache_dir, asset, at, &mut segment, &mut || check_cancel(cancel))?;
             step(1);
+        }
+        frames = others;
+        if !frames.is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
     }
     drop(model);

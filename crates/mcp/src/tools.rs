@@ -425,7 +425,12 @@ impl Backend {
             "get_state" => {
                 let args: State = parse(arguments)?;
                 let unfiltered = args.range.is_none() && args.clip_ids.is_none();
+                let named = args.clip_ids.is_some();
                 let mut value = state_value(state, args)?;
+                if !named {
+                    let tracks = value["tracks"].as_array_mut().into_iter().flatten();
+                    tracks.flat_map(|track| track["clips"].as_array_mut().into_iter().flatten()).for_each(outline_3d);
+                }
                 if unfiltered {
                     share_text_defaults(&mut value);
                     compact_clips(&mut value);
@@ -461,7 +466,13 @@ impl Backend {
                 let sent = self.fixed(arguments)?;
                 // Kept until the batch is applied, whatever refuses it.
                 *self.rejected.lock().unwrap() = Some(sent["edits"].clone());
+                let short = sent["edits"].to_string().contains("scene_omitted");
                 let mut a: Apply = parse(sent)?;
+                ensure!(
+                    !short || !has_key(&serde_json::to_value(&a.edits)?, "scene_omitted"),
+                    "INVALID_ARGUMENTS: a graphic's scene here is the short form get_state gives, not the scene. Read the \
+                     clip with get_state(clip_ids) and send that, or change parts of it with updateGraphic.set"
+                );
                 ensure!(a.fix.is_none(), "INVALID_ARGUMENTS: fix maps paths to values");
                 check_new_assets(&a.edits)?;
                 let sent = serde_json::to_value(&a.edits)?;
@@ -3848,27 +3859,28 @@ impl Backend {
         // Asking the user for the model takes as long as they do; `lay_out_round_speakers` then does this later.
         let models = nuzky_vision::models::missing(nuzky_vision::models::BACKGROUND, &nuzky_analysis::models_dir());
         if !missing().is_empty() && models.is_empty() && nuzky_vision::runtime::require().is_ok() {
-            if let Some(job) = self.host.jobs.running_id("matte") {
+            if let Some(job) = self.host.jobs.running_id(MATTE) {
                 self.host.jobs.wait_for(&self.client.id, &job, MATTES_WITHIN, &self.closed).ok();
             }
             let (refused, dir, whole) = (self.vision_refused.clone(), cache.clone(), project.clone());
             let started =
-                self.host.start_job(&self.client.id, Some(run_id), "matte", state.stamp, move |cancel, progress| {
+                self.host.start_job(&self.client.id, Some(run_id), MATTE, state.stamp, move |cancel, progress| {
                     vision_models::prepare_mattes(&whole, &dir, &refused, &cancel, &progress)?;
                     Ok(json!({"prepared": true}))
                 });
             let until = std::time::Instant::now() + HEADS_WITHIN;
             let closed = || self.closed.load(Ordering::Acquire);
-            nuzky_session::turns::let_go(closed, || {
+            let look = || {
                 while started.is_ok()
-                    && self.host.jobs.running_id("matte").is_some()
+                    && self.host.jobs.running_id(MATTE).is_some()
                     && !missing().is_empty()
                     && !closed()
                     && std::time::Instant::now() < until
                 {
                     std::thread::sleep(std::time::Duration::from_millis(200));
                 }
-            });
+            };
+            nuzky_session::turns::let_go(closed, look, |()| true);
         }
         for (k, range) in wanted {
             let EditCmd::AddGraphic { scene, .. } = &mut edits[k] else { continue };
@@ -4090,7 +4102,9 @@ pub(crate) fn state_value(state: &SessionState, args: State) -> Result<Value> {
 /// A graphic's clip without its scene, which its writer knows and which may be longer than the rest of the state: its
 /// name, its inputs and how to read the whole.
 fn name_scene(clip: &mut Value) {
-    let Some(scene) = clip.pointer_mut("/content/scene") else { return };
+    let Some(scene) = clip.pointer_mut("/content/scene").filter(|scene| scene["scene_omitted"].is_null()) else {
+        return;
+    };
     let mut short = json!({"scene_omitted": "read it with get_state(clip_ids)"});
     for key in ["name", "inputs"] {
         if let Some(value) = scene.get(key) {
@@ -4098,6 +4112,61 @@ fn name_scene(clip: &mut Value) {
         }
     }
     *scene = short;
+}
+
+/// `name_scene` of a graphic with a 3D part, whose objects are most of a state, with each of them as
+/// `updateGraphic.set` finds it: `#lamp` by its id, else `[4]` by its place in `three.objects`, what it is, its colour
+/// and text, and the ids inside a group. An agent that did not write the scene then need not read it to change a part.
+fn outline_3d(clip: &mut Value) {
+    let Some(scene) = clip.pointer("/content/scene").filter(|scene| scene["three"].is_object()) else { return };
+    let mut listed = Vec::new();
+    for (at, object) in scene["three"]["objects"].as_array().into_iter().flatten().enumerate() {
+        let mut said = match object["id"].as_str() {
+            Some(id) => format!("#{id}"),
+            None => format!("[{at}]"),
+        };
+        for key in ["type", "color", "text"] {
+            if let Some(what) = object[key].as_str() {
+                said.push(' ');
+                said.extend(what.chars().take(30));
+            }
+        }
+        let mut inside = Vec::new();
+        object["children"].as_array().into_iter().flatten().for_each(|child| ids_in(child, &mut inside));
+        listed.push(if inside.is_empty() { said } else { format!("{said} ({})", inside.join(", ")) });
+    }
+    let mut flat = Vec::new();
+    [&scene["root"], &scene["portrait"]].into_iter().for_each(|part| ids_in(part, &mut flat));
+    let whole = format!("set \"#id.color\" changes a part; to rebuild it, read get_state(clip_ids: [{}])", clip["id"]);
+    name_scene(clip);
+    let short = &mut clip["content"]["scene"];
+    short["scene_omitted"] = json!(whole);
+    short["object_count"] = json!(listed.len());
+    short["three.objects"] = json!(listed);
+    if !flat.is_empty() {
+        short["ids"] = json!(flat);
+    }
+}
+
+fn has_key(value: &Value, key: &str) -> bool {
+    match value {
+        Value::Object(map) => map.contains_key(key) || map.values().any(|value| has_key(value, key)),
+        Value::Array(list) => list.iter().any(|value| has_key(value, key)),
+        _ => false,
+    }
+}
+
+fn ids_in(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            if let (Some(id), true) = (map.get("id").and_then(Value::as_str), map.contains_key("type")) {
+                out.push(format!("#{id}"));
+            }
+            map.values().for_each(|value| ids_in(value, out));
+        }
+        Value::Array(list) => list.iter().for_each(|value| ids_in(value, out)),
+        _ => {}
+    }
 }
 
 /// Clips of the unfiltered state leave out what says nothing: a field that is null, an empty list and an Adjust
@@ -4545,9 +4614,30 @@ mod tests {
         let set = json!([{"type":"updateGraphic","clipId":clip,"set":{"#small.radius":0.4}}]);
         apply(json!({"request_id":"c","edits":set})).unwrap();
         let state = |arguments: Value| backend.call("get_state", arguments).unwrap().structured_content.unwrap();
-        assert!(!state(json!({})).to_string().contains("objects"), "the state names a scene without its objects");
-        let whole = state(json!({"clip_ids":[clip]})).to_string();
-        assert!(whole.contains("\"radius\":0.4") && whole.contains("#ff0000"), "{whole}");
+        let shown = |state: &Value| -> Value {
+            let mut clips = state["tracks"].as_array().unwrap().iter().flat_map(|t| t["clips"].as_array().unwrap());
+            clips.find(|c| c["id"] == *clip).unwrap().clone()
+        };
+        for asked in [json!({}), json!({"range":[0, 1_000_000]})] {
+            let state = state(asked);
+            let scene = &shown(&state)["content"]["scene"];
+            assert_eq!(scene["three.objects"], json!(["[0] sphere #ff0000", "#small sphere"]), "{scene}");
+            assert_eq!((&scene["name"], &scene["object_count"]), (&json!("Balls"), &json!(2)));
+            assert!(scene["scene_omitted"].as_str().unwrap().contains(clip), "it says how to read the whole: {scene}");
+            assert!(!state.to_string().contains("radius"), "no object comes with what it is made of");
+        }
+        let mut copy = shown(&state(json!({"range":[0, 1_000_000]})));
+        copy["id"] = json!("copy");
+        let paste = json!([{"type":"pasteClips","atUs":0,
+            "clips":[{"clip":copy,"trackId":"x","trackKind":"video","keepInPlace":false}]}]);
+        let refused = format!("{:#}", apply(json!({"request_id":"p","edits":paste})).unwrap_err());
+        assert!(refused.contains("get_state(clip_ids)"), "a scene cut short is never pasted as one: {refused}");
+        let set = json!([{"type":"updateGraphic","clipId":clip,"set":{"three.objects[0].color":"#00ff00"}}]);
+        apply(json!({"request_id":"e","edits":set})).unwrap();
+        for asked in [json!({"clip_ids":[clip]}), json!({"clip_ids":[clip],"range":[0, 1_000_000]})] {
+            let whole = state(asked).to_string();
+            assert!(whole.contains("\"radius\":0.4") && whole.contains("#00ff00"), "{whole}");
+        }
         drop(backend);
         std::fs::remove_dir_all(dir).unwrap();
     }
