@@ -42,10 +42,7 @@ fn busy() -> Value {
 
 fn frame(p: &Project, t_us: i64, (w, h): (u32, u32), wait: Wait, playing: bool) -> Vec<u8> {
     let mut renderer = Renderer::new().unwrap();
-    // The first frames of playback settle how much the GPU keeps up with.
-    for _ in 0..if playing { 4 } else { 0 } {
-        renderer.render(p, t_us, w, h, wait, playing).unwrap();
-    }
+    // The first frame of playback is as detailed on every computer; the next ones follow how fast it draws.
     let out = renderer.render(p, t_us, w, h, wait, playing).unwrap();
     assert!(renderer.skipped_effects().is_empty(), "{:?}", renderer.skipped_effects());
     out
