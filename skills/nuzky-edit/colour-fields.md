@@ -16,7 +16,7 @@ One graphic carries the whole explanation: its fields stand from the first point
 
 - `colors`: `[dark, main, accent, light]` as #RRGGBB, the last optional, one set for the video: the brand's, else from this footage: the darkest clothes, the largest saturated colour, the one bright detail.
 - `font`: Literata (a serif), Inter, Montserrat, Poppins, Lexend, Roboto, Oswald, Anton or Bebas Neue: the brand's, else by the voice.
-- `beats`: the first says what is there, **each later one only what changes** and `at`, the cue it lands on. What it leaves out stays, null removes a key, `"clear": true` clears words, cells and drawings first.
+- `beats`, 1 to 16: the first says what is there, **each later one only what changes** and `at`, the cue it lands on. What it leaves out stays, null removes a key, `"clear": true` clears words, cells and drawings first.
 
 | key of a beat | |
 |---|---|
@@ -31,7 +31,7 @@ One graphic carries the whole explanation: its fields stand from the first point
 
 `draw` is a list of parts in a box of 0 to 100: 3 to 10 large flat shapes, no outlines. Each has one of `d` (an SVG path), `rect` [x,y,w,h,radius], `circle` [x,y,r], `text`, `value` or `parts` (a group), and `tone` 1 (lightest against the field), 2, 3, `accent` or `field`, `stroke` for a line, `x y turn scale scaleX scaleY pivot`, `count`, `inside` (the `id` of the part that masks it). `x y` move a part; a text has its middle there. A path with the same commands flows into its new shape. Any number may be an expression of `t` (seconds), `i` of `n` (which copy), `rnd(1)` and cues: `"90*out(open,0.6)"`. Ready drawings: `calendar cart clock coin cup document eye head heart house key phone`; one may stand among your parts: `["head",{…}]`.
 
-Nuzky frames the footage for its field and follows the head: no `reframe`, zooms or keyframes. Fields may show what the frame cut off; `crop` keeps it out. Look once, a time per beat on one sheet (`inspect_frames` with `times_us`), fix all in one `updateGraphic` `set` (`{"fields.beats[1].title":"…"}`), and stop.
+Nuzky frames the footage for its field and follows the head: no `reframe`, zooms or keyframes. Fields may show what the frame cut off; the clip's own `crop` keeps it out. Look once, a time per beat on one sheet (`inspect_frames` with `times_us`), fix all in one `updateGraphic` `set` (`{"fields.beats[1].title":"…"}`), and stop.
 
 ### Example
 
