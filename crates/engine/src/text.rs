@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use cosmic_text::{
     Align, Attrs, AttrsList, Buffer, CacheKey, Color, Fallback, Family, FeatureTag, FontFeatures, FontSystem, LineIter,
@@ -34,6 +34,18 @@ const MAX_TEXT_LINES: f32 = 1000.0;
 
 fn finite_clamp(value: f32, min: f32, max: f32) -> f32 {
     if value.is_finite() { value.clamp(min, max) } else { min }
+}
+
+/// The renderer text is measured with outside a frame, loaded once on the first text or font asked about.
+pub static MEASURE: LazyLock<Mutex<TextRenderer>> = LazyLock::new(|| Mutex::new(TextRenderer::new()));
+/// Heights are measured on a drawing this small, to within 4 px.
+const MEASURE_SCALE: f32 = 0.25;
+
+/// How tall `text` draws in `style`, wrapped at `max_width`, in canvas pixels at scale 1.
+pub fn text_height(text: &str, style: &TextStyle, max_width: f32) -> f32 {
+    let mut renderer = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let drawn = renderer.render(text, style, MEASURE_SCALE, max_width * MEASURE_SCALE);
+    drawn.image.height as f32 / drawn.scale
 }
 
 /// Rasterised text and the output pixels per canvas pixel it was drawn at. Large text is drawn at

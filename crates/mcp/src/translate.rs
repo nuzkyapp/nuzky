@@ -5,7 +5,7 @@
 use anyhow::{Context, Result, ensure};
 use nuzky_analysis::{CaptionGrouping, Language, Word, group_words};
 use nuzky_engine::Project;
-use nuzky_engine::edit::{CaptionPreset, CaptionSegment, EditCmd, TransformPatch, caption_layout};
+use nuzky_engine::edit::{CaptionPreset, CaptionSegment, EditCmd, TransformPatch, translation_y};
 use nuzky_engine::model::{Canvas, Clip, ClipContent, TextStyle, Track, language_name};
 use sha2::{Digest, Sha256};
 
@@ -133,18 +133,8 @@ pub fn translated_segments(
     segments
 }
 
-/// How far a translation may reach under the title safe area, as a share of the height, before it goes over the speech
-/// captions instead: the area leaves more room than the apps' buttons take.
-const MAY_REACH: f32 = 0.03;
-
-/// As `fonts::text_height`, without the room a shadow takes around the text.
-fn lines_height(text: &str, style: &TextStyle, max_width: f32) -> f32 {
-    crate::fonts::text_height(text, &TextStyle { shadow: None, ..style.clone() }, max_width)
-}
-
 /// The look of new translated captions: the speech captions' own at 70 % of their size, without a highlight or
-/// key words, which need the spoken words, and their place: under the speech captions, by as much as the lowest of
-/// them and the tallest translation draw, or above them where that would leave the title safe area.
+/// key words, which need the spoken words, and their place beside the speech captions.
 pub fn translated_look(
     source: &Track,
     segments: &[CaptionSegment],
@@ -155,45 +145,21 @@ pub fn translated_look(
         Some(ClipContent::Text { style, .. }) => style.clone(),
         _ => crate::params::default_look().style,
     };
-    let wrap = |style: &TextStyle| {
-        style.max_width.unwrap_or_else(|| {
-            canvas.safe_area().map_or(canvas.width as f32 * 0.9, |area| area.centered_width(canvas.width as f32))
-        })
-    };
-    let height = canvas.height.max(1) as f32;
     let place = crate::transcript::placement(source).unwrap_or_default();
     let (x, scale) = (place.x.unwrap_or(0.0), place.scale.unwrap_or(1.0));
-    let spans = source.clips.iter().filter(|c| c.keyframes.is_empty()).filter_map(|c| match &c.content {
-        ClipContent::Text { text, style, transform, .. } => {
-            let middle = (0.5 + transform.y) * height;
-            let half = lines_height(text, style, wrap(style)) * transform.scale / 2.0;
-            Some((middle - half, middle + half))
-        }
-        ClipContent::Media { .. }
-        | ClipContent::Adjustment { .. }
-        | ClipContent::Shape { .. }
-        | ClipContent::Graphic { .. } => None,
-    });
-    let middle = (0.5 + place.y.unwrap_or_else(|| caption_layout(canvas).y)) * height;
-    let (speech_top, speech_bottom) =
-        spans.fold((middle, middle), |(top, bottom), (from, to)| (top.min(from), bottom.max(to)));
     style.font_size *= TRANSLATION_SIZE;
     style.stroke_width *= TRANSLATION_SIZE;
     style.highlight = None;
     style.keywords = None;
-    let tallest = segments.iter().map(|s| lines_height(&s.text, &style, wrap(&style)) * scale).fold(0.0, f32::max);
-    let gap = 0.2 * style.font_size * scale;
-    let under = speech_bottom + gap + tallest / 2.0;
-    let fits = under + tallest / 2.0 <= canvas.title_safe().bottom + MAY_REACH * height;
-    let centre = if fits { under } else { speech_top - gap - tallest / 2.0 };
+    let texts: Vec<_> = segments.iter().map(|s| (s.text.as_str(), &style, scale)).collect();
+    let y = translation_y(source, &texts, canvas);
     let preset = CaptionPreset {
         name: String::new(),
         style,
         anim_in: first.and_then(|c| c.anim_in),
         anim_out: first.and_then(|c| c.anim_out),
     };
-    let transform =
-        TransformPatch { x: Some(x), y: Some(centre / height - 0.5), scale: Some(scale), ..TransformPatch::default() };
+    let transform = TransformPatch { x: Some(x), y: Some(y), scale: Some(scale), ..TransformPatch::default() };
     (preset, transform)
 }
 
