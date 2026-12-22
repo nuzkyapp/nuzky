@@ -66,6 +66,8 @@ export const api = {
   seek: (tUs: number) => invoke<void>("seek", { tUs: Math.round(tUs) }),
   setPreviewBox: (width: number, height: number) => invoke<void>("set_preview_box", { width, height }),
   setPreviewCompare: (split: number | null) => invoke<void>("set_preview_compare", { split }),
+  /** The clip the preview shows with its screen while its colour is picked. */
+  setPreviewUnkeyed: (clipId: string | null) => invoke<void>("set_preview_unkeyed", { clipId }),
   setPreviewMuted: (muted: boolean) => invoke<void>("set_preview_muted", { muted }),
   openPreviewWindow: () => invoke<void>("open_preview_window"),
   closePreviewWindow: () => invoke<void>("close_preview_window"),
@@ -226,6 +228,11 @@ export const api = {
   /** Why the project cannot export in HDR, as a sentence; null when it can. */
   exportHdrUnavailable: () => invoke<string | null>("export_hdr_unavailable"),
   filmstrip: (assetId: string) => invoke<Filmstrip | null>("filmstrip", { assetId }),
+  /** The colour of the green or blue screen of each clip; null where none is found. */
+  findScreens: (clipIds: string[], epoch: Epoch) => invoke<(string | null)[]>("find_screens", { clipIds, expectedEpoch: epoch }),
+  /** The clip's colour as recorded at a point of its whole upright picture, 0..1 each way. */
+  pickScreenColor: (clipId: string, tUs: number, at: [number, number], epoch: Epoch) =>
+    invoke<string>("pick_screen_color", { clipId, tUs: Math.round(tUs), at, expectedEpoch: epoch }),
   layerBounds: (tUs: number) => invoke<LayerBounds[]>("layer_bounds", { tUs: Math.round(tUs) }),
   /** What a recap of an AI run, or with null of everything cut since the import, would count and how long it is. */
   recapInfo: (runId: string | null, epoch: Epoch) => invoke<RecapInfo>("recap_info", { runId, expectedEpoch: epoch }),

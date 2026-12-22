@@ -419,9 +419,10 @@ fn recording(before: &Project) -> Project {
     let mut recording = before.clone();
     recording.tracks.retain(|track| track.id == MAIN_TRACK);
     for clip in recording.tracks.iter_mut().flat_map(|track| &mut track.clips) {
-        if let ClipContent::Media { background, eye_contact, .. } = &mut clip.content {
+        if let ClipContent::Media { background, eye_contact, chroma_key, .. } = &mut clip.content {
             *background = Background::None;
             *eye_contact = false;
+            *chroma_key = Default::default();
         }
     }
     recording
@@ -497,6 +498,7 @@ fn layer(image: Image, [x, y, w, h]: [f32; 4]) -> Layer {
         mask: None,
         shape_mask: None,
         matte: None,
+        key: None,
         effects: Vec::new(),
         color: Default::default(),
         vector: None,
@@ -1054,6 +1056,7 @@ impl Sound {
                 mono: Default::default(),
                 background: Background::None,
                 eye_contact: false,
+                chroma_key: Default::default(),
                 log: Default::default(),
                 lut: Default::default(),
                 reverse: false,

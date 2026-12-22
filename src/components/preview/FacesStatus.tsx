@@ -2,6 +2,7 @@ import { useRef } from "react";
 import { Loader2 } from "lucide-react";
 import { api } from "../../lib/api";
 import { current, moveAll, show, useFaces } from "../../lib/faces";
+import { useKey } from "../../lib/chromaKey";
 import { useFollow } from "../../lib/follow";
 import { useReframe } from "../../lib/reframe";
 import { AI_EDITING, undoAction, useAiLocked, useEditor } from "../../lib/store";
@@ -26,7 +27,8 @@ export function FacesStatus() {
   const reframeJob = useReframe((s) => s.job);
   const reframeDone = useReframe((s) => s.done);
   const followChip = useFollow((s) => !!s.picking || !!s.job || (!!s.done && !!undoAction(s.done.snap).valid?.()));
-  const reframing = !!reframeJob || (!!reframeDone && !!undoAction(reframeDone.snap).valid?.()) || followChip;
+  const pickingScreen = useKey((s) => !!s.picking);
+  const reframing = pickingScreen || !!reframeJob || (!!reframeDone && !!undoAction(reframeDone.snap).valid?.()) || followChip;
   const ref = useRef<HTMLDivElement>(null);
   // Keyboard focus goes back to the button that started the check, not to the page, when the chip's button goes.
   const leave = () => {

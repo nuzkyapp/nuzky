@@ -17,6 +17,7 @@ pub mod gpu;
 pub mod graphics;
 mod hevc;
 pub mod join;
+pub mod key;
 pub mod layout;
 pub mod level;
 pub mod loudness;
