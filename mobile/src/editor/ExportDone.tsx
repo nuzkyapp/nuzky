@@ -1,6 +1,7 @@
 import { useEvent } from 'expo';
 import { Directory, File } from 'expo-file-system';
 import { Asset, getPermissionsAsync, requestPermissionsAsync } from 'expo-media-library/next';
+import { router } from 'expo-router';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import {
   AudioLines,
@@ -203,6 +204,12 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
     }
   };
 
+  const editCover = () => {
+    setTab('video');
+    setMade(({ video }) => ({ video }));
+    router.push('/cover');
+  };
+
   const addPhoto = async (path: string) => {
     if (adding && !adding.error) return;
     setAdding({ tab });
@@ -260,7 +267,12 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
       )}
       {card && done && !still && <Player key={done.path} path={done.path} durationUs={done.durationUs} size={card} sound={sound} />}
       {current?.state === 'making' && <ActivityIndicator color={color.fg} />}
-      {current?.state === 'failed' && <Text style={styles.failed}>{current.error}</Text>}
+      {current?.state === 'failed' && (
+        <>
+          <Text style={styles.failed}>{current.error}</Text>
+          <Button kind="raised" height={44} label="Edit the cover" onPress={editCover} />
+        </>
+      )}
     </View>
   );
 
@@ -305,7 +317,9 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
         <View style={styles.targets}>
           {target('tiktok', 'TikTok', BRAND.tiktok, <BrandIcon name="tiktok" />, (f) => post('tiktok', f).catch(() => {}))}
           {target('instagram', 'Instagram', BRAND.instagram, <BrandIcon name="instagram" />, (f) => post('instagram', f).catch(() => {}))}
-          {target('shorts', 'YouTube Shorts', BRAND.youtube, <BrandIcon name="youtubeShorts" />, (f) => post('shorts', f).catch(() => {}))}
+          {tab === 'video' &&
+            !still &&
+            target('shorts', 'YouTube Shorts', BRAND.youtube, <BrandIcon name="youtubeShorts" />, (f) => post('shorts', f).catch(() => {}))}
           {target('files', 'Save to Files', color.raised, <Folder size={28} color="#fff" strokeWidth={1.75} />, toFiles)}
         </View>
       )}
@@ -465,7 +479,7 @@ const styles = StyleSheet.create({
   tabs: { paddingHorizontal: 16, paddingBottom: 8 },
   row: { flex: 1, flexDirection: 'row' },
   side: { width: 390, flexGrow: 0 },
-  hero: { flex: 1, paddingTop: 4, alignItems: 'center', justifyContent: 'center' },
+  hero: { flex: 1, paddingTop: 4, gap: 16, alignItems: 'center', justifyContent: 'center' },
   card: { borderRadius: 26, backgroundColor: color.raised, boxShadow: '0px 16px 40px #00000099' },
   cardInside: { ...StyleSheet.absoluteFill, borderRadius: 26, overflow: 'hidden' },
   cardRim: { ...StyleSheet.absoluteFill, borderRadius: 26, borderWidth: 1, borderColor: '#ffffff1a' },
