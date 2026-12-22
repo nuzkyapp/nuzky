@@ -154,8 +154,10 @@ pub struct Said {
     pub held: Option<(String, [f32; 4])>,
 }
 
-/// Lines of writing smaller than this are print on things, which the model mostly makes up.
+/// Lines of writing smaller than this in a video are print on things, which the model mostly makes up; a picture somebody
+/// adds is often a page of them.
 const LEAST_LINE: [f32; 2] = [0.04, 0.025];
+const LEAST_LINE_OF_A_PICTURE: [f32; 2] = [0.04, 0.01];
 
 /// How far apart the looks at a file are.
 pub fn every(asset: &Asset) -> i64 {
@@ -290,7 +292,8 @@ impl Teller {
         let look = florence.look(&frame, cancel)?;
         let about = florence.tell(&look, cancel)?;
         let mut texts = florence.texts(&look, cancel)?;
-        texts.retain(|(_, [_, _, w, h])| *w >= LEAST_LINE[0] && *h >= LEAST_LINE[1]);
+        let least = if asset.kind == AssetKind::Image { LEAST_LINE_OF_A_PICTURE } else { LEAST_LINE };
+        texts.retain(|(_, [_, _, w, h])| *w >= least[0] && *h >= least[1]);
         let held = held(florence, &look, &about, cancel)?;
         let said = BTreeMap::from([(t, Said { about, texts, held })]);
         rest(started);

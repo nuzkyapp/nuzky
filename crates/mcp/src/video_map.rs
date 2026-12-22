@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use nuzky_engine::{
     Project,
-    model::{Asset, AssetKind, Clip, ClipContent, TrackKind},
+    model::{Asset, AssetKind, Canvas, Clip, ClipContent, TrackKind},
     render::layer_bounds,
     retime::Retime,
     speech::TimelineWord,
@@ -841,6 +841,58 @@ fn around(places: impl Iterator<Item = [f32; 4]>) -> Option<[f32; 4]> {
     Some([x0, y0, x1 - x0, y1 - y0])
 }
 
+/// The least height of a line of writing that reads on a phone, as a share of the canvas's short side: 36 px of 1080.
+const READS_ON_A_PHONE: f32 = 1.0 / 30.0;
+
+/// How a picture's writing shows whole and readable over the canvas, as values for the clip's transform, and what to
+/// show of it when all of it at once is too small.
+fn writing_placed(canvas: &Canvas, asset: &Asset, texts: &[(String, [f32; 4])]) -> Option<String> {
+    let mut lines: Vec<&(String, [f32; 4])> = texts.iter().collect();
+    lines.sort_by(|a, b| a.1[1].total_cmp(&b.1[1]));
+    let [w, h] = nuzky_engine::layout::fitted(canvas, asset);
+    let (cw, ch) = (canvas.width as f32, canvas.height as f32);
+    let safe = canvas.title_safe();
+    // Beside the buttons of Reels, which stand lower, writing may take the width of the canvas.
+    let (left, right) = (cw * 0.04, cw * 0.96);
+    let place = |lines: &[&(String, [f32; 4])]| {
+        let [x, y, tw, th] = around(lines.iter().map(|(_, at)| *at))?;
+        let scale = ((right - left) / (tw * w)).min((safe.bottom - safe.top) / (th * h)).min(8.0);
+        let mut heights: Vec<f32> = lines.iter().map(|(_, at)| at[3] * h * scale).collect();
+        let height = median(&mut heights, f32::total_cmp)?;
+        let dx = (left + right) / 2.0 / cw - 0.5 - (x + tw / 2.0 - 0.5) * w * scale / cw;
+        let dy = (safe.top + safe.bottom) / 2.0 / ch - 0.5 - (y + th / 2.0 - 0.5) * h * scale / ch;
+        // Rounded first, so none is written as -0.00.
+        let [dx, dy] = [dx, dy].map(|v| (v * 100.0).round() / 100.0 + 0.0);
+        Some((height, format!("scale {scale:.2}, x {dx:.2}, y {dy:.2}")))
+    };
+    let least = cw.min(ch) * READS_ON_A_PHONE;
+    let (height, transform) = place(&lines)?;
+    if height >= least {
+        return Some(format!("all its writing shows {height:.0} px high at {transform}"));
+    }
+    let largest = (0..lines.len()).max_by(|&a, &b| lines[a].1[3].total_cmp(&lines[b].1[3]))?;
+    let (mut from, mut to) = (largest, largest);
+    let (mut height_of_part, mut part) = place(&lines[from..=to])?;
+    loop {
+        let wider = [(from.checked_sub(1), Some(to)), (Some(from), Some(to + 1).filter(|t| *t < lines.len()))]
+            .into_iter()
+            .filter_map(|(a, b)| Some((a?, b?)))
+            .filter_map(|(a, b)| Some((a, b, place(&lines[a..=b])?)))
+            .filter(|(.., (height, _))| *height >= least)
+            .max_by(|a, b| a.2.0.total_cmp(&b.2.0));
+        let Some((a, b, (height, transform))) = wider else { break };
+        (from, to, height_of_part, part) = (a, b, height, transform);
+    }
+    if height_of_part < least {
+        return Some(format!("its writing is too small for a phone: {height:.0} px at most"));
+    }
+    let said = lines[from..=to].iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>().join(" ");
+    Some(format!(
+        "all its writing at once is {height:.0} px high, too small for a phone; \"{}\" shows {height_of_part:.0} px high at {part}",
+        gist(&said, 60)
+    ))
+}
+
 /// What somebody in this view holds, and where on the canvas.
 fn holds(project: &Project, samples: &[&Sample], said: &Said) -> Option<String> {
     let (thing, [x, y, w, h]) = said.held.as_ref()?;
@@ -1153,7 +1205,7 @@ pub(crate) fn text(
         lines.extend(timeline_lines(project, derived, cache, &known, &samples, whole));
     }
     if range.is_none() {
-        lines.extend(unused(project).map(|asset| unused_line(asset, &known)));
+        lines.extend(unused(project).map(|asset| unused_line(&project.canvas, asset, &known)));
     }
     let mut length = 0;
     let all = lines.len();
@@ -1260,6 +1312,8 @@ fn timeline_lines(
         if let Some(said) = said(row.setups[0]) {
             parts.extend(reads(&said.texts, &[], &mut read));
             parts.extend(cut_off(project, &of, known, &told));
+            let picture = of.first().and_then(|s| s.picture()).filter(|l| l.asset.kind == AssetKind::Image);
+            parts.extend(picture.and_then(|l| writing_placed(&project.canvas, l.asset, &said.texts)));
             parts.extend(holds(project, &of, said));
             parts.push(gist(&said.about, 80));
         }
@@ -1317,7 +1371,7 @@ fn timeline_lines(
     out
 }
 
-fn unused_line(asset: &Asset, known: &Known) -> String {
+fn unused_line(canvas: &Canvas, asset: &Asset, known: &Known) -> String {
     let mut read = BTreeSet::new();
     let looks: Vec<&Look> = unused_times(asset).iter().filter_map(|&t| known.look(&asset.id, t)).collect();
     let length = match asset.kind {
@@ -1341,6 +1395,9 @@ fn unused_line(asset: &Asset, known: &Known) -> String {
             parts.push(format!("writing over {},{},{},{} of it", share(x), share(y), share(w), share(h)));
         }
         parts.extend(reads(&said.texts, &[], &mut read));
+        if asset.kind == AssetKind::Image {
+            parts.extend(writing_placed(canvas, asset, &said.texts));
+        }
         parts.push(gist(&said.about, 80));
     }
     format!("unused {} ({}): {}", asset.name, asset.id, parts.join("; "))
@@ -1504,6 +1561,27 @@ mod tests {
         assert_eq!(new_in("A man is sitting behind a black table.", before, 90), None);
         let now = "A man is sitting behind a table. There are blue gloves on his hands.";
         assert_eq!(new_in(now, before, 90).as_deref(), Some("There are blue gloves on his hands"));
+    }
+
+    #[test]
+    fn a_pictures_writing_is_placed_whole_or_its_largest_part() {
+        let canvas = Canvas { width: 1080, height: 1920, ..Project::new("map").canvas };
+        let mut tweet = footage("tweet", 0);
+        (tweet.width, tweet.height) = (1200, 675);
+        let line = |text: &str, at| (text.to_owned(), at);
+        // Whole, 80 % of the picture's width fills 92 % of the canvas's.
+        let large =
+            [line("Gloves saved my hands", [0.1, 0.3, 0.8, 0.09]), line("Best purchase", [0.1, 0.5, 0.5, 0.09])];
+        assert_eq!(
+            writing_placed(&canvas, &tweet, &large).as_deref(),
+            Some("all its writing shows 63 px high at scale 1.15, x 0.00, y -0.05")
+        );
+        let mut article = footage("article", 0);
+        (article.width, article.height) = (1000, 1400);
+        let mut page = vec![line("Gloves reviewed", [0.05, 0.1, 0.6, 0.06])];
+        page.extend((0..20).map(|i| line("small print", [0.05, 0.3 + 0.03 * i as f32, 0.9, 0.012])));
+        let placed = writing_placed(&canvas, &article, &page).unwrap();
+        assert!(placed.contains("too small for a phone; \"Gloves reviewed\" shows"), "{placed}");
     }
 
     #[test]
