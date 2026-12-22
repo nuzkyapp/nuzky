@@ -408,13 +408,16 @@ fn across_fragments(sentences: &[Sentence], mut groups: Vec<Vec<usize>>, words: 
                 && (p + 1..s).all(|k| fragment(&sentences[k], whole))
         });
         let Some(first) = first else { continue };
-        // Groups that lie in between, or reach into it, become this one.
+        // Groups that lie in between, or reach into it, become this one. A short aside between their attempts belongs
+        // to none of them, and still does not.
         let (inside, apart): (Vec<_>, Vec<_>) =
             groups.into_iter().partition(|g| g.iter().any(|m| (first..=s).contains(m)));
         groups = apart;
-        let from = inside.iter().flatten().copied().min().map_or(first, |m| m.min(first));
-        let to = inside.iter().flatten().copied().max().map_or(s, |m| m.max(s));
-        groups.push((from..=to).filter(|&k| !sentences[k].words.is_empty()).collect());
+        let mut members: Vec<usize> = inside.into_iter().flatten().chain(first..=s).collect();
+        members.sort_unstable();
+        members.dedup();
+        members.retain(|&k| !sentences[k].words.is_empty());
+        groups.push(members);
         s = first;
     }
     groups
@@ -424,10 +427,12 @@ fn across_fragments(sentences: &[Sentence], mut groups: Vec<Vec<usize>>, words: 
 /// or negation differs.
 fn fragment(part: &Sentence, whole: &Sentence) -> bool {
     let (part, whole) = (part.tokens(), whole.tokens());
-    (0..whole.len()).any(|from| {
-        let found = prefix_match(&part, &whole[from..]);
-        found.matched >= 1 && found.meaning.is_empty() && found.edits <= part.len().div_ceil(3).min(part.len() - 1)
-    })
+    // Only a hesitation sound.
+    part.is_empty()
+        || (0..whole.len()).any(|from| {
+            let found = prefix_match(&part, &whole[from..]);
+            found.matched >= 1 && found.meaning.is_empty() && found.edits <= part.len().div_ceil(3).min(part.len() - 1)
+        })
 }
 
 /// The fillers a cut can take without a piece of a word that stays: at least CLEAN_CUT_GAP_US of silence, a frame or
@@ -1479,6 +1484,20 @@ mod tests {
         ]);
         assert_eq!(found.groups.iter().map(|g| (g.sentences.len(), g.keep)).collect::<Vec<_>>(), [(4, 3), (6, 5)]);
         assert_eq!(found.suggested_delete, [[0, 16], [27, 53]], "{found:#?}");
+    }
+
+    /// "Moment." is said only once, so it stays when the attempts on both sides of it join a later one.
+    #[test]
+    fn an_aside_between_joined_attempts_stays() {
+        let found = one(&[
+            ("Kamera musí stát pevně.", 900_000),
+            ("Moment.", 900_000),
+            ("Kamera musí stát pevně na.", 900_000),
+            ("stát na stativu.", 900_000),
+            ("Kamera musí stát pevně na stativu celou dobu.", 900_000),
+        ]);
+        assert!(!found.groups.is_empty(), "{found:#?}");
+        assert!(!found.suggested_delete.iter().any(|&[a, b]| (a..=b).contains(&4)), "{found:#?}");
     }
 
     #[test]

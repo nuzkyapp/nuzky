@@ -114,8 +114,9 @@ fn planned(join: &Join, new: &[i64]) -> Look {
 }
 
 /// Where a punch-in hides the jumps among `joins`: at each jump the framing changes between the clips' own and one
-/// closer up, and stays until the next. A cut that shows nothing keeps the framing, unless it has been closer
-/// up for `LONGEST_PUNCH_US`, and another shot starts in its own. Each stretch is its start, its end and where the speaker's face is.
+/// closer up, and stays until the next. A cut that shows nothing keeps the framing, unless it has been closer up for
+/// `LONGEST_PUNCH_US`, and another shot starts in its own. Each stretch is its start, its end and where the speaker's
+/// face is.
 fn punched(project: &Project, joins: &[Join], new: &[i64]) -> Vec<(i64, i64, [f32; 2])> {
     let end = project.tracks.iter().find(|t| t.id == MAIN_TRACK).and_then(|t| t.clips.last()).map_or(0, Clip::end_us);
     let looks: Vec<(&Join, Look)> = joins.iter().map(|j| (j, planned(j, new))).collect();
@@ -259,9 +260,9 @@ fn quiet_level(levels: &[f64]) -> f64 {
     (loud_level(levels) - QUIET_DB).max(levels.iter().copied().fold(f64::INFINITY, f64::min) + ROOM_DB)
 }
 
-/// `ranges` with each edge that lies in sound moved to the nearest quiet moment beside it, or else the quietest: word times end before a drawn
-/// out word does and start after a breath. An edge only moves into what the cut takes, so nothing more goes, and never reaches one of `words`,
-/// a hesitation of `gone` or the join of two clips.
+/// `ranges` with each edge that lies in sound moved to the nearest quiet moment beside it, or else the quietest: word
+/// times end before a drawn out word does and start after a breath. An edge only moves into what the cut takes, so
+/// nothing more goes, and never reaches one of `words`, a hesitation of `gone` or the join of two clips.
 pub fn settled(
     project: &Project,
     words: &[TimelineWord],

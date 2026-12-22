@@ -136,8 +136,8 @@ pub(crate) fn false_starts(words: &[TimelineWord]) -> Vec<FalseStart> {
     found
 }
 
-/// Whether the words from `start` run without a full stop into the same opening at `again`: all of them said again but a
-/// last "is", or a new start that recognition wrote with a capital letter in the middle of a sentence ("…videos to
+/// Whether the words from `start` run without a full stop into the same opening at `again`: all of them said again but
+/// a last "is", or a new start that recognition wrote with a capital letter in the middle of a sentence ("…videos to
 /// YouTube The whole reason…").
 fn begun_again(words: &[TimelineWord], said: &[(usize, String)], start: usize, again: usize) -> bool {
     let word = |k: usize| &words[said[k].0];
