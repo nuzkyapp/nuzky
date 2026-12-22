@@ -92,7 +92,7 @@ impl Stretches {
 /// than wide and filled. Letters leave gaps in theirs, also a short word with the cursor moved to the line below it.
 fn same_picture(a: &[u8], b: &[u8], width: usize) -> bool {
     let (mut changed, mut left, mut right, mut top, mut bottom) = (0, usize::MAX, 0, usize::MAX, 0);
-    for (i, (a, b)) in a.chunks_exact(4).zip(b.chunks_exact(4)).enumerate() {
+    for (i, (a, b)) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).enumerate() {
         if a[..3].iter().zip(&b[..3]).any(|(a, b)| a.abs_diff(*b) > CHANNEL_STEP) {
             let (x, y) = (i % width, i / width);
             changed += 1;
