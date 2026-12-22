@@ -26,7 +26,7 @@ use nuzky_session::ProjectSession;
 use nuzky_session::transcripts::{Record, TranscriptStore};
 use serde::{Deserialize, Serialize};
 
-use crate::transcript::{Stage, best_model, models, recognise};
+use crate::transcript::{Stage, Timing, best_model, models, recognise};
 
 /// Versions kept.
 const MAX_VERSIONS: usize = 100;
@@ -564,6 +564,14 @@ impl Store {
         self.show(&versions)
     }
 
+    /// EDIT.md as version `index` has it, none for a version without a style.
+    pub fn version_text(&self, index: u64) -> Result<Option<String>> {
+        let _lock = self.lock()?;
+        let versions = self.synced()?;
+        let version = versions.into_iter().find(|v| v.index == index);
+        Ok(version.with_context(|| format!("UNKNOWN_VERSION: version {index} is not kept"))?.text)
+    }
+
     /// Keeps what was learned from one video. Suggestions are worked out only when the style is
     /// shown, so learning in the background stays cheap.
     pub fn keep_evidence(&self, mut evidence: Evidence) -> Result<()> {
@@ -742,8 +750,13 @@ impl Store {
                     Some(a) => accepted.insert(title.clone(), a.clone()),
                     None => accepted.remove(&title),
                 };
-                frozen.insert(title.clone(), Frozen::Reverted);
-                format!("Reverted {title}")
+                // A rule that is new in the style had nothing before it, so it goes.
+                let (reason, done) = match then.get(heading) {
+                    Some(_) => (Frozen::Reverted, "Reverted"),
+                    None => (Frozen::Removed, "Removed"),
+                };
+                frozen.insert(title.clone(), reason);
+                format!("{done} {title}")
             }
             StyleAction::LearnAgain { title } => {
                 ensure!(frozen.remove(&title).is_some(), "UNKNOWN_RULE: learning does not leave {title} alone");
@@ -948,6 +961,12 @@ impl Store {
     }
 
     /// Evidence in the order it was learned.
+    /// The names of the videos the style was learned from, which its lessons keep.
+    pub fn taught_by(&self) -> Vec<String> {
+        let evidence = self.evidence().unwrap_or_default();
+        evidence.into_iter().flat_map(|e| [e.title, e.recording, e.cut]).collect()
+    }
+
     fn evidence(&self) -> Result<Vec<Evidence>> {
         let dir = self.evidence_dir();
         let entries = match fs::read_dir(&dir) {
@@ -1377,24 +1396,40 @@ pub struct Video {
     pub record: Record,
 }
 
+/// How a video whose words are not stored is recognised: with which speech model, and where the word timing model comes
+/// from.
+#[derive(Clone, Debug)]
+pub struct Hearing {
+    pub model: String,
+    pub timing: Timing,
+}
+
+/// The best installed model, or the one the app offers, and the word timing model downloaded on first use.
+impl Default for Hearing {
+    fn default() -> Self {
+        Self { model: best_model().into(), timing: Timing::Download }
+    }
+}
+
 /// Reads a video and its words the way `nuzky style` always has: stored words when they are in
-/// `language` (any for "auto"), else recognised with the best installed model.
+/// `language` (any for "auto"), else recognised as `hearing` says.
 pub fn video(
     path: &Path,
     language: &str,
+    hearing: &Hearing,
     store: &TranscriptStore,
     cache: &Path,
     cancel: &AtomicBool,
     stage: impl FnMut(Stage),
 ) -> Result<Video> {
     let asset = nuzky_engine::media::probe(path, stable_id(path)?)
-        .with_context(|| format!("Cannot read {}", path.display()))?;
-    ensure!(nuzky_engine::audio::has_audio(&asset), "{} has no sound", path.display());
+        .with_context(|| format!("Cannot read {}", file_name(path)))?;
+    ensure!(nuzky_engine::audio::has_audio(&asset), "{} has no sound", file_name(path));
     // Nuzky hears speech in videos only; a sound file on the timeline is music.
     ensure!(
         asset.kind == AssetKind::Video,
         "{} has no picture: style learns from and scores video recordings",
-        path.display()
+        file_name(path)
     );
     // A language asked for explicitly corrects a recognition stored in another one.
     if let Some(record) = store.get(&asset)?
@@ -1402,18 +1437,19 @@ pub fn video(
     {
         return Ok(Video { asset, record });
     }
-    let model = best_model();
-    let record = recognise(store, &asset, cache, model, &models(model)?, language, cancel, stage)?;
+    let Hearing { model, timing } = hearing;
+    let record = recognise(store, &asset, cache, model, &models(model)?, language, *timing, cancel, stage)?;
     Ok(Video { asset, record })
 }
 
-/// Measures the finished video at `path` for a template, all on this computer: its words with the best installed
-/// speech model when it has sound (`stage` as `video` reports it), then its picture (`progress`, 0 to 1) and sound.
+/// Measures the finished video at `path` for a template, all on this computer: its words as `hearing` says when it has
+/// sound (`stage` as `video` reports it), then its picture (`progress`, 0 to 1) and sound.
 /// `name` is what the template is called, the file's name without it. Its words and sound are worked on in a folder
 /// of their own in `cache`, which goes when measuring ends however it ends, so nothing of the video stays.
 pub fn measure(
     path: &Path,
     name: Option<&str>,
+    hearing: &Hearing,
     cache: &Path,
     cancel: &AtomicBool,
     stage: impl FnMut(Stage),
@@ -1426,7 +1462,7 @@ pub fn measure(
     let measured = (|| {
         let words = if nuzky_engine::audio::has_audio(&asset) {
             let store = TranscriptStore::at(scratch.join("transcripts"))?;
-            video(path, "auto", &store, &scratch, cancel, stage)?.record.words
+            video(path, "auto", hearing, &store, &scratch, cancel, stage)?.record.words
         } else {
             Vec::new()
         };
@@ -2313,7 +2349,7 @@ mod tests {
 
         let view = store.act(StyleAction::Revert { title: "Pauses".into() }).unwrap();
         assert!(!file(&dir).unwrap().contains("## Pauses"), "before it was accepted, the style had no Pauses");
-        assert!(view.not_learned.iter().any(|n| n.title == "Pauses" && n.reason == Frozen::Reverted));
+        assert!(view.not_learned.iter().any(|n| n.title == "Pauses" && n.reason == Frozen::Removed));
 
         // A write that stopped after its version is finished by the next change...
         let after = file(&dir).unwrap();
@@ -2321,7 +2357,7 @@ mod tests {
         fs::write(dir.join("style/writing"), view.version.to_string()).unwrap();
         let view = store.view().unwrap();
         assert_eq!(file(&dir).unwrap(), after);
-        assert!(!dir.join("style/writing").exists() && view.versions[0].label == "Reverted Pauses");
+        assert!(!dir.join("style/writing").exists() && view.versions[0].label == "Removed Pauses");
         // ...while the same text put back by hand is the creator's change.
         fs::write(dir.join("EDIT.md"), &learned).unwrap();
         let view = store.view().unwrap();

@@ -2,7 +2,7 @@ import { useRef } from "react";
 import { AlertCircle, Check, ScanFace, Sparkles } from "lucide-react";
 import { coverAiBlocked, makeCoverWithAi, useAgent } from "../../lib/agent";
 import { api } from "../../lib/api";
-import { candidateReason, chooseFrame, downloadModels, pick, useCandidates, useCover } from "../../lib/cover";
+import { NO_FACE, candidateReason, chooseFrame, downloadModels, pick, useCandidates, useCover } from "../../lib/cover";
 import { useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
 import type { CoverCandidate, ThumbnailFormat } from "../../lib/types";
@@ -157,7 +157,7 @@ function Frames({ format, made }: { format: ThumbnailFormat; made: boolean }) {
       )}
       {candidates.length > 0 && (
         <>
-          {candidates.every((c) => !c.face) && <p className="text-[12px] text-muted">No face found in this video. These are the sharpest, best-lit frames.</p>}
+          {candidates.every((c) => !c.face) && <p className="text-[12px] text-muted">{NO_FACE}</p>}
           {kept === format && <p className="text-[12px] text-muted">Kept the frame you chose. The best one is first.</p>}
           <div ref={grid} role="listbox" aria-label="Frames for the cover" className="grid grid-cols-[repeat(auto-fill,minmax(96px,1fr))] gap-x-2 gap-y-3" onKeyDown={onKey}>
             {candidates.map((c, i) => {

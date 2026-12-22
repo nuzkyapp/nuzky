@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { TEXT_GROUPS, canvasUnit, scaleStyle } from "../../lib/presets";
 import { addSticker, loadCatalog, loadThumbs, thumbKey, useStickers, type TextTab as Tab } from "../../lib/stickers";
 import { api } from "../../lib/api";
-import { SHAPES, aShape } from "../../lib/shapes";
+import { SHAPES, SHAPE_COLOR, aShape } from "../../lib/shapes";
 import { addShape, aiLocked, endPreview, enqueue, previewHandlers, showPastEntry, useEditor } from "../../lib/store";
 import type { EditCmd, Project, ShapeKind, Snapshot, StickerItem, TextPreset } from "../../lib/types";
 import { AnimatedSwatch, TabBar, TabPanel, TextSwatch, gridKeys, lockedProps, useLockReason } from "../ui";
@@ -147,9 +147,6 @@ function ShapeDrawing({ kind }: { kind: ShapeKind }) {
     </svg>
   );
 }
-
-/** The engine's `SHAPE_COLOR`, which a new shape is drawn in. */
-const SHAPE_COLOR = "#ff453a";
 
 function Shapes() {
   const lock = useLockReason();

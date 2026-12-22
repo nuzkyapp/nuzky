@@ -6,7 +6,7 @@ changes."""
 import json, os, subprocess, time
 from pathlib import Path
 
-from e2e.harness import CLI, FIXTURES, LINUX, MACOS, Bridge, changed_share, close_window, deny, flow, link_models, wait, webdriver
+from e2e.harness import CLI, FIXTURES, LINUX, MACOS, TRASH, Bridge, changed_share, close_window, deny, flow, link_models, wait, webdriver
 
 DAY = 86_400
 CARDS = """return [...document.querySelectorAll('[role=listbox][aria-label=Projects] [role=option][data-path]')].map((c) => ({
@@ -101,7 +101,10 @@ def seed(r):
     link_models(r, ('ggml-small.bin', 'ggml-silero-v5.1.2.bin', *VISION))
     make(r, 'talk.nuzky', 'Talk to camera', [FIXTURES / 'talk.mp4'], 2)
     croatia = make(r, 'croatia.nuzky', 'Croatia day 2', [FIXTURES / 'wide-head.mp4'], 3)
-    reel = make(r, 'reel.nuzky', 'Morning reel', [FIXTURES / 'portrait.mp4'], 40)
+    person_with_sound = r.work / 'selfie.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', str(FIXTURES / 'close-head.mp4'), '-i', str(FIXTURES / 'portrait.mp4'),
+                    '-map', '0:v', '-map', '1:a', '-c', 'copy', str(person_with_sound)], check=True)
+    reel = make(r, 'reel.nuzky', 'Morning reel', [person_with_sound], 40)
     # The reel, on a 16:9 canvas, has a 9:16 cover made from a generated image. The landscape interview, on a 16:9
     # canvas too, has only a 9:16 cover, on a solid colour, which cuts the person out of its frame and so waits for
     # their mask; its clip blurs what is behind the person, who is not found in its frames yet either.
@@ -221,7 +224,7 @@ def home(r):
     upright = lambda p: abs(p['image'] - 9 / 16) < 0.02 and abs(p['frame'] - 9 / 16) < 0.02
     wide = lambda p: abs(p['image'] - 16 / 9) < 0.02 and abs(p['frame'] - 16 / 9) < 0.02
     reel = card(r, 'Morning reel')['path']
-    # The test pattern has a magenta bar too, so the frame is told apart by its many colours and less magenta.
+    # The frame is told apart from the magenta cover by its many colours and less magenta.
     is_frame = lambda: r.s.run(POSTER_COLOURS, reel) > 40 and (p := r.s.run(PICTURE, reel, MAGENTA)) and p['share'] < 0.5 and p
     frame = wait(is_frame, 40)
     r.check('a cover whose logo file is gone leaves the card its frame, kept like any poster', frame and wide(frame)
@@ -377,9 +380,9 @@ def home(r):
     first_move = time.time()
     r.check('Delete moves the copy to the Trash, the toast says the videos stay and offers Undo',
             wait(lambda: not card(r, 'Croatia day two copy'), 5)
-            and any('Moved “Croatia day two copy” to the Trash. Your videos stay where they are.' == t for t in toast_texts(r)), toast_texts(r))
+            and any(f'Moved “Croatia day two copy” to the {TRASH}. Your videos stay where they are.' == t for t in toast_texts(r)), toast_texts(r))
     r.shot('trash-toast')
-    r.s.run("[...document.querySelectorAll('[data-toast]')].find((t) => t.textContent.includes('to the Trash')).querySelector('button').click()")
+    r.s.run("[...document.querySelectorAll('[data-toast]')].find((t) => t.textContent.includes(arguments[0])).querySelector('button').click()", f'to the {TRASH}')
     r.check('Undo brings it back', wait(lambda: card(r, 'Croatia day two copy'), 5))
     # Moved again 8 s later: the first move's timer must not take this one. The check 33 s after the first move
     # falls 3 s after that timer and 5 s before the second one.
@@ -414,15 +417,15 @@ def home(r):
     wait(lambda: r.s.run("return !!document.querySelector('[role=menu]')"), 3)
     time.sleep(0.3)
     r.shot('open-project-menu')
-    click(r, 'Move to Trash', '[role=menu]')
+    click(r, f'Move to {TRASH}', '[role=menu]')
     opened = lambda: r.s.run('return window.__nuzky.store.getState().snap?.path')
     r.check('the open project goes to the Trash too: another one opens behind the home screen, which stays',
             wait(lambda: not card(r, 'Talk to camera') and opened() not in (None, open_card), 10)
-            and any('Moved “Talk to camera” to the Trash.' in t for t in toast_texts(r)) and view(r)['view'] == 'home'
+            and any(f'Moved “Talk to camera” to the {TRASH}.' in t for t in toast_texts(r)) and view(r)['view'] == 'home'
             and os.path.exists(open_card), (opened(), toast_texts(r), view(r)))
     r.check('the project open now says so on its card', wait(lambda: any(c['path'] == opened() and 'Open now' in c['meta'] for c in cards(r)), 5), cards(r))
     r.shot('trash-open-project')
-    r.s.run("[...document.querySelectorAll('[data-toast]')].find((t) => t.textContent.includes('“Talk to camera” to the Trash')).querySelector('button').click()")
+    r.s.run("[...document.querySelectorAll('[data-toast]')].find((t) => t.textContent.includes(arguments[0])).querySelector('button').click()", f'“Talk to camera” to the {TRASH}')
     r.check('Undo brings it back', wait(lambda: card(r, 'Talk to camera'), 5))
     # Nuzky opened it on start and it was closed unchanged, so it keeps the day it last changed instead of moving to Today.
     talk_card = card(r, 'Talk to camera') or {}
@@ -472,7 +475,7 @@ def home(r):
     v = wait(lambda: view(r)['view'] == 'editor' and view(r), 5)
     r.check('a found sentence opens its project there, with the transcript', v and v['name'] == 'Talk to camera' and v['timeUs'] > 1_000_000
             and v['tab'] == 'transcript', v)
-    unexpected = [e for e in r.errors() if 'so it was not moved to the Trash' not in e]
+    unexpected = [e for e in r.errors() if f'so it was not moved to the {TRASH}' not in e]
     r.check('no other error toast', not unexpected, unexpected)
 
     # A cover made just before going home: the list shown at once has the project as it was, before its save lands.

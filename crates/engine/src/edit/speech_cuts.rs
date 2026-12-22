@@ -9,7 +9,7 @@ use anyhow::{Result, bail, ensure};
 
 use super::{EditOutcome, SpeechCutRange, TimeRange, heard_sides, new_id, set_words, shift_words, stays_in_place};
 use crate::model::{
-    CaptionWord, Clip, ClipContent, CutEdge, CutKind, CutTrack, MAX_SPEECH_CUTS, Project, SpeechCut, Track,
+    CaptionWord, Clip, ClipContent, CutEdge, CutKind, CutTrack, MAX_SPEECH_CUTS, Project, SpeechCut, Track, word_ranges,
 };
 use crate::retime::Retime;
 
@@ -409,8 +409,7 @@ fn slice(clip: &Clip, range: TimeRange, origin: i64) -> Option<Clip> {
 
 /// A generated caption, or a stretch of one without words: its text is its words.
 fn generated(clip: &Clip) -> bool {
-    matches!(&clip.content, ClipContent::Text { text, words, .. }
-        if words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ") == *text)
+    matches!(&clip.content, ClipContent::Text { text, words, .. } if word_ranges(text, words).is_some())
 }
 
 /// `b` plays on from `a` in the same file, at the same steady speed.
@@ -500,15 +499,15 @@ fn joinable(a: &Clip, b: &Clip) -> bool {
 fn join(a: &mut Clip, b: Clip) {
     let offset = a.duration_us;
     if generated(a) && generated(&b) {
-        let ClipContent::Text { words: later, .. } = b.content else { unreachable!() };
-        if let ClipContent::Text { words, .. } = &a.content {
-            let moved = later.into_iter().map(|w| CaptionWord {
+        let ClipContent::Text { text: rest, words: later, .. } = b.content else { unreachable!() };
+        if let ClipContent::Text { text, words, .. } = &mut a.content {
+            words.extend(later.into_iter().map(|w| CaptionWord {
                 start_us: w.start_us + offset,
                 end_us: w.end_us + offset,
                 ..w
-            });
-            let all = words.iter().cloned().chain(moved).collect();
-            set_words(a, all);
+            }));
+            let parts = [text.trim_matches([' ', '\n']), rest.trim_matches([' ', '\n'])];
+            *text = parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
         }
     } else if let (ClipContent::Media { fade_out_us, .. }, ClipContent::Media { fade_out_us: last, .. }) =
         (&mut a.content, &b.content)

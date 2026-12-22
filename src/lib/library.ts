@@ -4,8 +4,10 @@ import { open as pickFiles } from "@tauri-apps/plugin-dialog";
 import { api, errorText, plainError } from "./api";
 import { runAutomatically } from "./plugins";
 import { allClips, blobUrl, stopAiRun, switchProject, useEditor } from "./store";
+import { daysAgo } from "./time";
 import type { Collection, Library, LibraryProject, Project, Said, Snapshot } from "./types";
 import { MEDIA_EXTENSIONS, VIDEO_EXTENSIONS, toastImport } from "../components/panel/assets";
+import { TRASH } from "./system";
 
 type Sort = "opened" | "name";
 const SORT_KEY = "nuzky.homeSort";
@@ -198,35 +200,16 @@ export function matches(p: LibraryProject, query: string, collections: Collectio
   return words.every((w) => name.includes(w));
 }
 
-const DAY = 86_400_000;
-const startOfDay = (ms: number) => new Date(new Date(ms).setHours(0, 0, 0, 0)).getTime();
 const MONTH = new Intl.DateTimeFormat("en", { month: "long" });
 const MONTH_YEAR = new Intl.DateTimeFormat("en", { month: "long", year: "numeric" });
-const WEEKDAY = new Intl.DateTimeFormat("en", { weekday: "long" });
-const SHORT = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" });
-const SHORT_YEAR = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", year: "numeric" });
 
 /** The group a project falls in when sorted by when it was last opened or changed, as Finder groups files. */
 export function periodOf(ms: number, now = Date.now()): string {
-  const days = Math.round((startOfDay(now) - startOfDay(ms)) / DAY);
+  const days = daysAgo(ms, now);
   if (days <= 0) return "Today";
   if (days < 7) return "Previous 7 days";
   if (days < 30) return "Previous 30 days";
   return new Date(ms).getFullYear() === new Date(now).getFullYear() ? MONTH.format(ms) : MONTH_YEAR.format(ms);
-}
-
-/** When a project was last opened or changed: "12 min ago", "Yesterday", "Monday", "Sep 28". */
-export function whenLabel(ms: number, now = Date.now()): string {
-  const days = Math.round((startOfDay(now) - startOfDay(ms)) / DAY);
-  if (days <= 0) {
-    const minutes = Math.floor((now - ms) / 60_000);
-    if (minutes < 1) return "Just now";
-    if (minutes < 60) return `${minutes} min ago`;
-    return `${Math.floor(minutes / 60)} h ago`;
-  }
-  if (days === 1) return "Yesterday";
-  if (days < 7) return WEEKDAY.format(ms);
-  return new Date(ms).getFullYear() === new Date(now).getFullYear() ? SHORT.format(ms) : SHORT_YEAR.format(ms);
 }
 
 /** Why a project cannot be opened here, for its card and its tooltip. */
@@ -422,7 +405,7 @@ export async function duplicateProject(p: LibraryProject) {
 /** Why these projects cannot go to the Trash now. */
 export function trashBlocked(paths: string[]): string | null {
   const { snap, aiRun } = useEditor.getState();
-  return aiRun && paths.includes(snap?.path ?? "") ? "The AI is editing this project. Stop it first, then move it to the Trash." : null;
+  return aiRun && paths.includes(snap?.path ?? "") ? `The AI is editing this project. Stop it first, then move it to the ${TRASH}.` : null;
 }
 
 /** The open project is about to go: the most recent other one that opens takes its place, or a new empty one. */
@@ -448,7 +431,7 @@ export async function trashProjects(paths: string[]) {
   const reason = trashBlocked(paths);
   if (reason) return toast({ kind: "info", text: reason });
   const text =
-    paths.length === 1 ? `Moved “${projectName(paths[0])}” to the Trash. Your videos stay where they are.` : `Moved ${paths.length} projects to the Trash. Your videos stay where they are.`;
+    paths.length === 1 ? `Moved “${projectName(paths[0])}” to the ${TRASH}. Your videos stay where they are.` : `Moved ${paths.length} projects to the ${TRASH}. Your videos stay where they are.`;
   try {
     if (paths.includes(useEditor.getState().snap?.path ?? "")) await leaveOpen(paths);
     await api.trashProjects(paths);

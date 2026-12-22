@@ -3,16 +3,14 @@ import { useShallow } from "zustand/react/shallow";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AlertTriangle, Film, Link2, MinusCircle } from "lucide-react";
 import { api, plainError } from "../../lib/api";
-import { formatLength } from "../../lib/time";
 import { useEditor } from "../../lib/store";
 import { useStyle } from "../../lib/style";
+import { addingText, leftOut, measuredText, type TemplateMode } from "../../lib/styleText";
 import {
-  type TemplateMode,
   addToStyle,
   answerRights,
   chooseAnother,
   installYtdlp,
-  leftOut,
   measure,
   previewStyle,
   toggleRule,
@@ -23,9 +21,6 @@ import { AiLock, Button, Checkbox, ProgressBar } from "../ui";
 import { Rights } from "../YoutubeDialog";
 
 const VIDEO_EXTENSIONS = ["mp4", "mov", "m4v", "mkv", "webm", "avi", "mts"];
-
-/** "Zoom and Captions", "Pauses, Zoom and Captions". */
-const listed = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
 
 function Footer({ children, note }: { children: React.ReactNode; note?: string }) {
   return (
@@ -161,8 +156,6 @@ function Measured({ mode }: { mode: TemplateMode }) {
   const current = useEditor((s) => s.snap?.project.template?.name ?? null);
   const kept = view.rules.filter((r) => !leaveOut.includes(r.title)).length;
   const none = kept === 0 ? "Turn on at least one thing" : undefined;
-  const shape = view.rules.find((r) => r.title === "Format and length")?.summary.split(",")[0];
-  const length = view.measuredUs < view.durationUs ? `first ${formatLength(view.measuredUs)} of ${formatLength(view.durationUs)} measured` : formatLength(view.durationUs);
   const note = added ? "Added to your style." : mode === "project" && current && current !== view.name ? `Replaces ${current} as this project's template.` : undefined;
   return (
     <>
@@ -171,7 +164,7 @@ function Measured({ mode }: { mode: TemplateMode }) {
         <span className="min-w-0 truncate text-[13px] font-semibold text-fg" title={view.name}>
           {view.name}
         </span>
-        <span className="tabular shrink-0 text-[12px] text-muted">{[shape, length].filter(Boolean).join(" · ")}</span>
+        <span className="tabular shrink-0 text-[12px] text-muted">{measuredText(view)}</span>
         <span className="flex-1" />
         <Button className="h-7 shrink-0 px-2.5 text-[12px]" onClick={chooseAnother}>
           Choose another…
@@ -228,13 +221,9 @@ function Preview() {
   const preview = useTemplate((s) => s.preview)!;
   const view = useTemplate((s) => s.view)!;
   const busy = useTemplate((s) => s.busy);
-  const kept = view.rules.map((r) => r.title).filter((t) => !preview.leaveOut.includes(t));
-  const named = (titles: string[]) => listed(titles.map((t) => t.toLowerCase()));
-  const added = kept.filter((t) => !preview.replaces.includes(t));
-  const changes = [added.length > 0 && `Adds ${named(added)}`, preview.replaces.length > 0 && `replaces your ${named(preview.replaces)}`].filter(Boolean).join("; ");
   return (
     <>
-      <p className="mb-3 shrink-0 text-[13px] text-fg">{changes.charAt(0).toUpperCase() + changes.slice(1)}.</p>
+      <p className="mb-3 shrink-0 text-[13px] text-fg">{addingText(view, preview)}</p>
       <section aria-label="EDIT.md as it would be" className="flex min-h-[160px] flex-1 flex-col gap-1.5">
         <span className="text-[12px] text-muted">EDIT.md, the style the AI will follow</span>
         <pre

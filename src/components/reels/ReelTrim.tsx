@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerE
 import { AlertTriangle } from "lucide-react";
 import { REEL_LIMIT_US, candidateOf, setBounds, toggleReelPlay, useReels } from "../../lib/reels";
 import { aiLocked, useEditor } from "../../lib/store";
-import { paragraphs, tokenAt, type Token } from "../../lib/speech";
+import { paragraphs, tokenAt, type Token } from "../../lib/transcript";
 import { US, formatDuration, formatTime } from "../../lib/time";
 import type { Project, TranscriptWord } from "../../lib/types";
 import { useLockReason } from "../ui";

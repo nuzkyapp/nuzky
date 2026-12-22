@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { api, errorText, plainError } from "../lib/api";
 import { usePreview } from "../lib/preview";
-import { languageName, useSpeech } from "../lib/speech";
+import { useSpeech } from "../lib/speech";
+import { languageName } from "../lib/transcript";
 import { useEditor } from "../lib/store";
 import type { ModelKind, ModelQuestion } from "../lib/types";
 import { Button, trapTab } from "./ui";

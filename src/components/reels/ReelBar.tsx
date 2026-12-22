@@ -1,5 +1,6 @@
 import { Pause, Play, SkipBack, SkipForward } from "lucide-react";
 import { candidateOf, closeReels, playEnding, toggleReelPlay, useReels } from "../../lib/reels";
+import { keptByCrop } from "../../lib/reelRules";
 import { useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
 import { Button, IconButton } from "../ui";
@@ -53,13 +54,10 @@ export function ReelBar() {
  * dimmed as the safe zone dims. `picture` is its width over height.
  */
 export function CropGuide({ width, height, picture }: { width: number; height: number; picture: number }) {
-  const canvas = width / height;
-  const [pw, ph] = picture >= canvas ? [1, canvas / picture] : [picture / canvas, 1];
-  const kw = Math.min(pw, (ph * 9) / 16 / canvas);
-  const kh = Math.min(ph, (pw * canvas * 16) / 9);
-  if (kw > pw - 0.001 && kh > ph - 0.001) return null;
+  const kept = keptByCrop(width / height, picture);
+  if (!kept) return null;
   const pct = (v: number) => `${v * 100}%`;
-  const [left, top] = [(1 - kw) / 2, (1 - kh) / 2];
+  const { left, top } = kept;
   const band = "pointer-events-none absolute bg-black/45";
   return (
     <>
@@ -67,7 +65,7 @@ export function CropGuide({ width, height, picture }: { width: number; height: n
       <div className={`${band} inset-x-0 bottom-0`} style={{ height: pct(top) }} />
       <div className={`${band} left-0`} style={{ top: pct(top), bottom: pct(top), width: pct(left) }} />
       <div className={`${band} right-0`} style={{ top: pct(top), bottom: pct(top), width: pct(left) }} />
-      <div className="pointer-events-none absolute border border-dashed border-fg/50" style={{ left: pct(left), top: pct(top), width: pct(kw), height: pct(kh) }} />
+      <div className="pointer-events-none absolute border border-dashed border-fg/50" style={{ left: pct(left), top: pct(top), width: pct(kept.width), height: pct(kept.height) }} />
     </>
   );
 }

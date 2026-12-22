@@ -156,6 +156,7 @@ pub fn start(version: String, computer: impl Fn() -> Computer + Send + 'static) 
         .name("telemetry".into())
         .spawn(move || {
             let began = Instant::now();
+            forget_lessons();
             let known = || with(|s| s.booted).unwrap_or(true) && diagnostics::graphics_known();
             while !known() && began.elapsed() < first.min(START_WAIT) {
                 std::thread::sleep(Duration::from_millis(100));
@@ -168,6 +169,7 @@ pub fn start(version: String, computer: impl Fn() -> Computer + Send + 'static) 
             });
             std::thread::sleep(first.saturating_sub(began.elapsed()));
             loop {
+                crate::rest::wait();
                 send_round(&computer());
                 std::thread::sleep(every);
             }
@@ -175,7 +177,8 @@ pub fn start(version: String, computer: impl Fn() -> Computer + Send + 'static) 
         .ok();
 }
 
-/// Quitting queues what waits; it goes with the next start.
+/// Quitting, and a phone's app left for another, queues what waits, as the system may end Nuzky then; it goes with the
+/// next round or the next start.
 pub fn quit() {
     with(|s| s.queue(None));
 }
@@ -420,15 +423,29 @@ pub fn forget_names(project: &Project) {
     remember(names_of(project));
 }
 
+/// The names of the videos the style was learned from, which the AI reads with it, kept out of the same.
+fn forget_lessons() {
+    let names = nuzky_mcp::style::Store::default().taught_by();
+    remember(names.iter().flat_map(|name| file_names(Path::new(name))).collect());
+}
+
+/// The name of a video that is in no project, such as one the style is learned from, kept out of the same.
+pub fn forget_file(path: &Path) {
+    remember(file_names(path).collect());
+}
+
 fn names_of(project: &Project) -> Vec<String> {
     let mut names = vec![project.name.clone()];
+    names.extend(project.template.iter().flat_map(|template| file_names(Path::new(&template.name))));
     for asset in &project.assets {
-        let path = Path::new(&asset.path);
         names.push(asset.name.clone());
-        names.extend(path.file_name().map(|name| name.to_string_lossy().into_owned()));
-        names.extend(path.file_stem().map(|stem| stem.to_string_lossy().into_owned()));
+        names.extend(file_names(Path::new(&asset.path)));
     }
     names
+}
+
+fn file_names(path: &Path) -> impl Iterator<Item = String> {
+    [path.file_name(), path.file_stem()].into_iter().flatten().map(|name| name.to_string_lossy().into_owned())
 }
 
 /// Longest first, so a file's whole name goes before a shorter name inside it.

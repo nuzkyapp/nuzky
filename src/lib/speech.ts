@@ -6,35 +6,14 @@ import { copyText } from "./clipboard";
 import { askExportPath } from "./exportFolder";
 import { aiLocked, currentEpoch, enqueue, undoAction, useEditor, whenIdle } from "./store";
 import { CAPTION_STYLES } from "./presets";
-import { MAX_NAMES, MAX_NAME_CHARS, isSaved, loadNames, nameOf, rememberName, useNames } from "./names";
+import { loadNames, rememberName, useNames } from "./names";
+import { DEFAULT_CUT_LEVEL, PAUSE_SPEEDS, SPEECH_LANGUAGES, SPEECH_MODEL_IDS, nameToSave, recommendSpeechModel, sameView } from "./transcript";
 import { formatDuration } from "./time";
-import type { Animation, Asset, CutKind, CutLevelSource, Project, SpeechSetup, TakeChosen, TextStyle, TranscriptCut, TranscriptCutView, TranscriptView, WordsCorrected } from "./types";
+import type { CaptionLook } from "./textStyle";
+import type { CutLevelSource, SpeechSetup, TakeChosen, TranscriptCut, TranscriptView, WordsCorrected } from "./types";
 
 /** Characters per caption when captions show 1–3 words, like reels. */
 export const SHORT_CAPTION_CHARS = 15;
-/** Longest corrected word, as the engine's MAX_CORRECTION_CHARS. */
-export const MAX_WORD_CHARS = 100;
-/** A gap this long between two words starts a new paragraph in the transcript. */
-const PARAGRAPH_GAP_US = 1_000_000;
-/** A paragraph this many words long ends at its next sentence end, so a long take still reads in blocks, each with its time. */
-const PARAGRAPH_WORDS = 35;
-
-/** Languages offered for recognition, as Whisper codes. */
-export const SPEECH_LANGUAGES: [string, string][] = [
-  ["auto", "Detect automatically"],
-  ["cs", "Czech"],
-  ["sk", "Slovak"],
-  ["en", "English"],
-  ["de", "German"],
-  ["pl", "Polish"],
-  ["es", "Spanish"],
-  ["fr", "French"],
-  ["it", "Italian"],
-  ["uk", "Ukrainian"],
-];
-
-/** "English" for "en"; the code itself for a language Nuzky does not name. */
-export const languageName = (code: string) => SPEECH_LANGUAGES.find(([c]) => c === code)?.[1] ?? code;
 
 const LANGUAGE_KEY = "nuzky.speechLanguage";
 
@@ -55,35 +34,6 @@ export function setSpeechLanguage(language: string) {
 }
 
 const MODEL_KEY = "nuzky.speechModel";
-/** The Whisper models the app downloads, as `MODELS` in src-tauri/src/jobs.rs, smallest first. */
-export const SPEECH_MODEL_IDS = ["base", "small", "large-v3-turbo-q5_0"];
-
-/**
- * Word error rate in % on FLEURS of base, small and large-v3-turbo. base and small: Radford et al., "Robust Speech
- * Recognition via Large-Scale Weak Supervision" (arXiv:2212.04356), Table 13. large-v3-turbo: the labels of the FLEURS
- * chart in OpenAI's announcement, github.com/openai/whisper/discussions/2363, measured with beam size 5 on the full
- * model; nobody publishes what the q5_0 file Nuzky downloads loses. The two sources evaluate a little differently.
- */
-export const SPEECH_WER: Record<string, [number, number, number]> = {
-  en: [8.9, 6.1, 4.4],
-  cs: [66.0, 37.6, 11.2],
-  sk: [60.6, 33.3, 9.7],
-  de: [17.9, 10.2, 5.8],
-  pl: [30.8, 14.7, 5.4],
-  es: [9.9, 5.6, 3.1],
-  fr: [28.5, 15.0, 5.8],
-  it: [17.9, 9.8, 3.2],
-  uk: [37.7, 19.3, 6.9],
-};
-
-/**
- * On the GPU the most accurate model is quick enough. On the processor a smaller one is several times quicker: Fast
- * where it already gets fewer than 1 word in 10 wrong, else Balanced.
- */
-export function recommendSpeechModel(language: string, gpu: boolean) {
-  if (gpu) return "large-v3-turbo-q5_0";
-  return (SPEECH_WER[language]?.[0] ?? 100) < 10 ? "base" : "small";
-}
 
 /** Whether a model was ever picked, in Get set up, Captions or Transcript. */
 export const speechModelPicked = () => SPEECH_MODEL_IDS.includes(localStorage.getItem(MODEL_KEY) ?? "");
@@ -134,9 +84,6 @@ interface SpeechState {
 
 const SHOW_CUTS_KEY = "nuzky.showCuts";
 const PAUSE_SPEED_KEY = "nuzky.pauseSpeed";
-/** How many times faster pauses can play instead of being cut. */
-export const PAUSE_SPEEDS = [2, 3, 4, 6];
-
 /** Cuts pauses (null) or speeds them up, for every project. */
 export function setPauseSpeed(speed: number | null) {
   localStorage.setItem(PAUSE_SPEED_KEY, speed === null ? "cut" : String(speed));
@@ -175,35 +122,6 @@ useEditor.subscribe((s, before) => {
 /** A word for the transcript to select, by its start on the timeline, once it shows it; the tour picks the first word. */
 export const useWordPick = create<{ startUs: number | null }>(() => ({ startUs: null }));
 
-/** The file may hold speech: a video with sound or the user's own sound file, as the engine's `speaks` decides. */
-export function speaks(asset: Asset): boolean {
-  const [folder, name] = asset.path.split(/[\\/]/).slice(-2);
-  const library = (folder === "sounds" && !!name?.startsWith("youtube-")) || folder === "plugin-files";
-  return asset.hasAudio && (asset.kind === "video" || (asset.kind === "audio" && !asset.credit && !library));
-}
-
-/** Why the timeline cannot be transcribed, or null. Same rule as the engine's `is_heard`. */
-export function speechBlocker(project: Project): string | null {
-  const heard = project.tracks.some(
-    (t) =>
-      !t.muted &&
-      t.clips.some((c) => {
-        const m = c.content;
-        if (m.type !== "media" || m.volume <= 0) return false;
-        const asset = project.assets.find((a) => a.id === m.assetId);
-        return !!asset && speaks(asset);
-      }),
-  );
-  return heard ? null : "Add a video with sound or a voice-over to the timeline first";
-}
-
-const sameView = (a: TranscriptView, b: TranscriptView) =>
-  a.key === b.key &&
-  a.level === b.level &&
-  a.pauseSpeed === b.pauseSpeed &&
-  JSON.stringify([a.pauses, a.sped, a.hesitations, a.untranscribed, a.unavailable, a.cuts, a.takes, a.roughCuts, a.roughPauses, a.roughCutUs]) ===
-    JSON.stringify([b.pauses, b.sped, b.hesitations, b.untranscribed, b.unavailable, b.cuts, b.takes, b.roughCuts, b.roughPauses, b.roughCutUs]);
-
 /** Moves of the slider so far and those still being saved: a step read before or during a move is older than it. */
 let moves = 0;
 let saving = 0;
@@ -231,10 +149,6 @@ export async function setCutLevel(level: number) {
     saving--;
   }
 }
-
-export const DEFAULT_CUT_LEVEL = 3;
-/** What each step of the slider is called, for the screen reader and its tooltip. */
-export const CUT_LEVEL_NAMES = ["Natural", "Relaxed", "Balanced", "Tight", "Aggressive"];
 
 // The Transcript tab and the inspector's project status ask at once; one request serves both. Only a request still
 // running is shared: a transcript can be written without an event (learning a style), so a later mount asks again.
@@ -275,9 +189,6 @@ export function useTranscriptView(): { view: TranscriptView | null; error: strin
   // Another project's transcript never shows, not even until the new one arrives.
   return state.epoch === epoch ? state : { view: null, error: null };
 }
-
-/** How captions look: their style with its font, and the entry and exit animation of every caption. */
-export type CaptionLook = { style: TextStyle; animIn: Animation | null; animOut: Animation | null };
 
 /** What each transcript or captions job was asked for and in which project, so Try again repeats that job there. */
 const asked = new Map<string, { captions: CaptionLook | null; refresh: boolean; clipIds: string[] | null; epoch: string | undefined }>();
@@ -374,31 +285,6 @@ export async function chooseTake(view: TranscriptView, group: number, take: numb
   return true;
 }
 
-/** What each kind of cut is called, one and several. */
-const CUT_NAMES: Record<CutKind, [string, string]> = {
-  retake: ["retake", "retakes"],
-  filler: ["filler word", "filler words"],
-  hesitation: ["hesitation", "hesitations"],
-  pause: ["pause", "pauses"],
-  manual: ["deleted passage", "deleted passages"],
-};
-
-/** The kinds in the order Restore lists them: what the AI judged first, the user's own deletions last. */
-export const CUT_KINDS: CutKind[] = ["retake", "filler", "hesitation", "pause", "manual"];
-
-/** "3 retakes", or "1 cut" for cuts of several kinds. */
-export function cutCount(n: number, kind: CutKind | null): string {
-  const [one, many] = kind ? CUT_NAMES[kind] : ["cut", "cuts"];
-  return `${n} ${n === 1 ? one : many}`;
-}
-
-/** What a cut took out, for its tooltip and the screen reader: "Retake: “Dneska vám ukážu”, 1.2 s". */
-export function cutLabel(cut: Pick<TranscriptCutView, "kind" | "words" | "durationUs">): string {
-  const name = CUT_NAMES[cut.kind][0];
-  const said = cut.words.length > 0 ? `: “${cut.words.join(" ")}”` : "";
-  return `Cut ${name}${said}, ${formatDuration(cut.durationUs)}`;
-}
-
 /** Brings back the cuts `ids` as one undo step and offers Undo; `what` names them. Resolves to whether they came back. */
 export async function restoreCuts(ids: string[], what: string): Promise<boolean> {
   if (ids.length === 0 || aiLocked()) return false;
@@ -421,14 +307,12 @@ export async function correctWord(key: string, i: number, text: string, shown: s
   const captions = n > 0 ? `, also in ${n === 1 ? "its caption" : `${n} captions`}` : "";
   if (useNames.getState().names === null) await loadNames();
   // Only a word the user chooses to keep is saved: a typo or a reworded sentence is not a name.
-  const name = nameOf(text);
-  const offer =
-    name !== nameOf(shown) && /[\p{L}\p{N}]/u.test(name) && [...name].length <= MAX_NAME_CHARS && !isSaved(name) && (useNames.getState().names?.length ?? 0) < MAX_NAMES;
+  const name = nameToSave(text, shown, useNames.getState().names ?? []);
   useEditor.getState().toast({
     kind: "info",
     text: `Corrected “${shown}” to “${text}”${captions}`,
     action: undoAction(out.done.snapshot),
-    secondary: offer ? { label: "Save as a name", run: () => void rememberName(name) } : undefined,
+    secondary: name ? { label: "Save as a name", run: () => void rememberName(name) } : undefined,
   });
   return true;
 }
@@ -465,142 +349,4 @@ export async function saveTranscript(timed: boolean) {
     const text = errorText(e);
     useEditor.getState().toast({ kind: "error", text: text.includes("OUTPUT_EXISTS") ? `${fileName(path)} already exists. Save again with another name.` : plainError(text) });
   }
-}
-
-/** Which take of which group of the view's takes a token is part of. */
-export type TakeRef = { g: number; k: number };
-
-export type Token =
-  /** `original` is what recognition wrote, when the word was corrected. */
-  | { kind: "word"; i: number; startUs: number; endUs: number; text: string; original?: string; take?: TakeRef }
-  /** The part of a pause that removing it cuts; `i` is its place in the view's pauses. */
-  | { kind: "pause"; i: number; startUs: number; endUs: number; gapUs: number }
-  /** Voice between words that recognition did not write; `i` is the word before it. */
-  | { kind: "hesitation"; i: number; startUs: number; endUs: number }
-  /** A pause that plays `speed` times faster instead of being cut; `i` is its place in the view's sped pauses. */
-  | { kind: "sped"; i: number; startUs: number; endUs: number; speed: number; wasUs: number }
-  /**
-   * What a cut took out, struck through where it lies now, taking no time on the timeline. A cut holding words of a take
-   * is split where the take starts and ends, so each piece carries the words it shows in `cut.words`.
-   */
-  | { kind: "cut"; i: number; startUs: number; endUs: number; cut: TranscriptCutView; take?: TakeRef };
-
-const TOKEN_NAMES: Record<Token["kind"], string> = { word: "word", pause: "pause", hesitation: "hesitation", sped: "sped-up pause", cut: "cut" };
-
-/** "3 words, 1 hesitation", or "1 pause, 1 hesitation"; pause chips count only without words, which take their gaps anyway. */
-export function tokenCounts(tokens: Token[]): string {
-  const count = (kind: Token["kind"]) => {
-    const n = tokens.filter((t) => t.kind === kind).length;
-    return n > 0 ? `${n} ${TOKEN_NAMES[kind]}${n === 1 ? "" : "s"}` : null;
-  };
-  const words = count("word");
-  return [words, words ? null : count("pause"), words ? null : count("sped"), count("hesitation")].filter((p) => p !== null).join(", ");
-}
-
-/** Words, pauses and hesitations in timeline order, with the cuts where they lie when `cuts`. */
-export function tokenize(view: TranscriptView, cuts = false): Token[] {
-  const wordTake = new Map<number, TakeRef>();
-  const cutTakes = new Map<string, { from: number; to: number; take: TakeRef }[]>();
-  view.takes.forEach((group, g) =>
-    group.takes.forEach((take, k) =>
-      take.parts.forEach((p) => {
-        // A restart inside a take is a group of its own; the takes of the whole sentence, which come first, keep its words.
-        if (p.type === "live") for (let i = p.from; i <= p.to; i++) wordTake.set(i, wordTake.get(i) ?? { g, k });
-        else {
-          const known = cutTakes.get(p.cutId) ?? [];
-          if (!known.some((o) => o.from <= p.to && p.from <= o.to)) cutTakes.set(p.cutId, [...known, { from: p.from, to: p.to, take: { g, k } }]);
-        }
-      }),
-    ),
-  );
-  const words = view.words.map((w): Token => ({ kind: "word", i: w.i, startUs: w.startUs, endUs: w.endUs, text: w.text, original: w.original, take: wordTake.get(w.i) }));
-  const pauses = view.pauses.map((p, i): Token => ({ kind: "pause", i, ...p }));
-  const hesitations = view.hesitations.map((h): Token => ({ kind: "hesitation", i: h.afterWord, startUs: h.startUs, endUs: h.endUs }));
-  const sped = view.sped.map((p, i): Token => ({ kind: "sped", i, ...p }));
-  const piece = (c: TranscriptCutView, i: number, from: number, to: number, take?: TakeRef): Token => ({ kind: "cut", i, startUs: c.atUs, endUs: c.atUs, cut: { ...c, words: c.words.slice(from, to + 1) }, take });
-  const struck = cuts
-    ? view.cuts.flatMap((c, i): Token[] => {
-        const parts = (cutTakes.get(c.id) ?? []).sort((a, b) => a.from - b.from);
-        if (parts.length === 0) return [{ kind: "cut", i, startUs: c.atUs, endUs: c.atUs, cut: c }];
-        const out: Token[] = [];
-        let at = 0;
-        for (const p of parts) {
-          if (p.from > at) out.push(piece(c, i, at, p.from - 1));
-          out.push(piece(c, i, p.from, p.to, p.take));
-          at = p.to + 1;
-        }
-        if (at < c.words.length) out.push(piece(c, i, at, c.words.length - 1));
-        return out;
-      })
-    : [];
-  // A cut comes before what starts where it lies, which played after it; the pieces of one cut keep their order.
-  return [...words, ...pauses, ...hesitations, ...sped, ...struck].sort((a, b) => a.startUs - b.startUs || Number(b.kind === "cut") - Number(a.kind === "cut"));
-}
-
-/** The cut tokens once each: the pieces of one cut are one cut to count and bring back. */
-export const distinctCuts = <T extends { cut: TranscriptCutView }>(tokens: T[]): T[] => tokens.filter((t, n) => tokens.findIndex((o) => o.cut.id === t.cut.id) === n);
-
-/**
- * Token index ranges [from, to) of paragraphs, split where speech pauses for a second or more, and after a sentence once a
- * paragraph has run PARAGRAPH_WORDS words.
- */
-const SENTENCE_END = /[.!?…]["”»)]*$/;
-
-/**
- * The first and last token of the sentence token `i` is in: from the word after the last sentence end to the next one,
- * within its paragraph and without the pause and hesitation chips at either end. A chip is a sentence of its own.
- */
-export function sentenceAt(tokens: Token[], i: number): [number, number] {
-  if (tokens[i].kind !== "word") return [i, i];
-  const [from, to] = paragraphs(tokens).find(([f, t]) => i >= f && i < t) ?? [0, tokens.length];
-  const ends = (k: number) => tokens[k].kind === "word" && SENTENCE_END.test(tokens[k].text);
-  let lo = i;
-  while (lo > from && !ends(lo - 1)) lo--;
-  let hi = i;
-  while (hi < to - 1 && !ends(hi)) hi++;
-  while (tokens[lo].kind !== "word") lo++;
-  while (tokens[hi].kind !== "word") hi--;
-  return [lo, hi];
-}
-
-export function paragraphs(tokens: Token[]): [number, number][] {
-  const out: [number, number][] = [];
-  let start = 0;
-  let words = 0;
-  let last: { endUs: number; text: string } | null = null;
-  tokens.forEach((t, i) => {
-    if (t.kind !== "word") return;
-    const pause = last !== null && t.startUs - last.endUs >= PARAGRAPH_GAP_US;
-    const sentence = last !== null && words >= PARAGRAPH_WORDS && SENTENCE_END.test(last.text);
-    if ((pause || sentence) && i > start) {
-      out.push([start, i]);
-      start = i;
-      words = 0;
-    }
-    words++;
-    last = { endUs: t.endUs, text: t.text };
-  });
-  if (start < tokens.length) out.push([start, tokens.length]);
-  return out;
-}
-
-/** Index of the token playing at `t`, or -1. A word stays current through a short gap after it. */
-export function tokenAt(tokens: Token[], t: number): number {
-  let lo = 0;
-  let hi = tokens.length - 1;
-  let found = -1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (tokens[mid].startUs <= t) {
-      found = mid;
-      lo = mid + 1;
-    } else hi = mid - 1;
-  }
-  // A cut takes no time, so what plays is around it.
-  while (found >= 0 && tokens[found].kind === "cut") found--;
-  if (found < 0) return -1;
-  let after = found + 1;
-  while (tokens[after]?.kind === "cut") after++;
-  const next = tokens[after];
-  return t < tokens[found].endUs || (tokens[found].kind === "word" && next?.kind === "word") ? found : -1;
 }

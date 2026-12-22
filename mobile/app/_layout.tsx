@@ -1,20 +1,47 @@
-import { JetBrainsMono_400Regular, JetBrainsMono_500Medium, JetBrainsMono_600SemiBold } from '@expo-google-fonts/jetbrains-mono';
-import {
-  Inter_400Regular,
-  Inter_500Medium,
-  Inter_600SemiBold,
-  Inter_700Bold,
-  Inter_800ExtraBold,
-  useFonts,
-} from '@expo-google-fonts/inter';
-import { Stack, type NativeStackNavigationOptions } from 'expo-router';
+import { Inter_400Regular } from '@expo-google-fonts/inter/400Regular';
+import { Inter_500Medium } from '@expo-google-fonts/inter/500Medium';
+import { Inter_600SemiBold } from '@expo-google-fonts/inter/600SemiBold';
+import { Inter_700Bold } from '@expo-google-fonts/inter/700Bold';
+import { Inter_800ExtraBold } from '@expo-google-fonts/inter/800ExtraBold';
+import { JetBrainsMono_400Regular } from '@expo-google-fonts/jetbrains-mono/400Regular';
+import { JetBrainsMono_500Medium } from '@expo-google-fonts/jetbrains-mono/500Medium';
+import { JetBrainsMono_600SemiBold } from '@expo-google-fonts/jetbrains-mono/600SemiBold';
+import { useFonts } from 'expo-font';
+import { DarkTheme, Stack, ThemeProvider, type ErrorBoundaryProps, type NativeStackNavigationOptions } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { AppState, Platform, Text, View } from 'react-native';
 
 import { ActionSheetHost } from '../src/ActionSheet';
+import { ColorPickerHost } from '../src/ColorPicker';
 import { call, message, startEngine, useEngine } from '../src/engine';
+import { ModelQuestionHost } from '../src/editor/ai/Questions';
+import { greet } from '../src/greet';
+import { MessageHost, screensOpen } from '../src/Messages';
+import { noteError, watchErrors } from '../src/telemetry';
 import { color, font, liquidGlass } from '../src/theme';
+import { Button } from '../src/ui';
+
+/** The colours of the navigation itself: its background shows behind the corners of a screen that moves. */
+const THEME = { ...DarkTheme, colors: { ...DarkTheme.colors, background: color.bg } };
+
+/** In place of a screen that broke. */
+export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
+  const saveFailed = useEngine((s) => s.saveFailed);
+  useEffect(() => noteError(error), [error]);
+  return (
+    <View style={{ flex: 1, backgroundColor: color.bg, justifyContent: 'center', gap: 16, padding: 32 }}>
+      <Text accessibilityRole="header" style={{ color: color.fg, fontFamily: font.bold, fontSize: 22 }}>
+        This screen stopped working
+      </Text>
+      <Text style={{ color: color.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 21 }}>
+        {saveFailed ? '' : 'Your projects are saved. '}
+        {message(error)}
+      </Text>
+      <Button label="Open it again" onPress={() => retry()} />
+    </View>
+  );
+}
 
 export default function Root() {
   const [fonts] = useFonts({
@@ -31,7 +58,10 @@ export default function Root() {
   const error = useEngine((s) => s.error);
 
   useEffect(() => {
-    startEngine().catch((e) => useEngine.setState({ error: message(e) }));
+    watchErrors();
+    startEngine()
+      .then(greet)
+      .catch((e) => useEngine.setState({ error: message(e) }));
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'background' && useEngine.getState().ready) call('flush').catch(() => {});
     });
@@ -46,21 +76,32 @@ export default function Root() {
     );
   }
   return (
-    <>
+    <ThemeProvider value={THEME}>
       <StatusBar style="light" />
-      <Stack screenOptions={{ headerShown: false, orientation: 'portrait', contentStyle: { backgroundColor: color.bg } }}>
+      <Stack
+        screenOptions={{ headerShown: false, orientation: 'portrait', contentStyle: { backgroundColor: color.bg } }}
+        screenListeners={{ state: ({ data }) => screensOpen(data.state.routes.length) }}>
         <Stack.Screen name="(tabs)" />
-        <Stack.Screen name="editor" options={{ gestureEnabled: false, orientation: 'all' }} />
+        <Stack.Screen name="editor" options={{ gestureEnabled: false, orientation: 'default' }} />
+        <Stack.Screen name="cover" options={{ gestureEnabled: false }} />
         <Stack.Screen name="new" options={{ presentation: 'fullScreenModal' }} />
         <Stack.Screen name="setup" options={{ gestureEnabled: false }} />
         <Stack.Screen name="add-media" options={sheet(0.72)} />
         <Stack.Screen name="sounds" options={sheet(SOUNDS_HEIGHT)} />
+        <Stack.Screen name="versions" options={sheet(0.72)} />
+        <Stack.Screen name="improve" options={sheet(0.92)} />
+        <Stack.Screen name="sound-sources" options={fitted} />
         <Stack.Screen name="reels-review" options={{ gestureEnabled: false }} />
         <Stack.Screen name="ai-picker" options={fitted} />
         <Stack.Screen name="claude-key" options={fitted} />
+        <Stack.Screen name="ai-consent" options={fitted} />
+        <Stack.Screen name="style-rule" options={fitted} />
       </Stack>
       <ActionSheetHost />
-    </>
+      <ColorPickerHost />
+      <ModelQuestionHost />
+      <MessageHost />
+    </ThemeProvider>
   );
 }
 

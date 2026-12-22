@@ -91,7 +91,7 @@ fn run(req: &ClaudeRequest, stop: &Arc<AtomicBool>, inbox: &Waiting, emit: &mut 
     {
         end = failure(
             ErrorCode::AgentFailed,
-            &format!("Nuzky couldn't finish Claude's edits. Use Stop and edit in the top bar.\n{error:#}"),
+            &format!("Nuzky couldn't finish Claude's edits. Press Stop to edit yourself.\n{error:#}"),
         );
     }
     let kept = if answered {
@@ -220,6 +220,20 @@ fn echoed(content: Vec<Value>) -> Vec<Value> {
         })
         .map(|(_, block)| block)
         .collect()
+}
+
+/// Takes Claude's reasoning out of a conversation. Anthropic signs each block for the system prompt and the messages it
+/// followed and can refuse a conversation where any of them changed since, as when a picture is left out of the saved
+/// copy or the guide carries another style; the words and the tool calls stay.
+pub fn forget_thinking(history: &mut [Value]) {
+    for message in history.iter_mut().filter(|message| message["role"] == "assistant") {
+        let Some(blocks) = message["content"].as_array_mut() else { continue };
+        blocks.retain(|block| !matches!(block["type"].as_str(), Some("thinking" | "redacted_thinking")));
+        // A message needs some content, and one gone from between two others would leave them out of order.
+        if blocks.is_empty() {
+            blocks.push(json!({"type": "text", "text": "(no words)"}));
+        }
+    }
 }
 
 /// What one request's thread reports.
@@ -643,6 +657,23 @@ mod tests {
         assert_eq!(addition(&catalog, &messages), None);
         messages.push(json!({"role": "user", "content": [{"type": "text", "text": "Go on"}]}));
         assert_eq!(addition(&catalog, &messages).unwrap()["content"][0]["tool"]["name"], "export_video");
+    }
+
+    #[test]
+    fn forgetting_the_thinking_keeps_every_message_and_call() {
+        let mut history = vec![
+            json!({"role": "user", "content": [{"type": "text", "text": "cut"}]}),
+            json!({"role": "assistant", "content": [
+                {"type": "thinking", "thinking": "", "signature": "a"},
+                {"type": "tool_use", "id": "t1", "name": "get_state", "input": {}},
+            ]}),
+            json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}),
+            json!({"role": "assistant", "content": [{"type": "redacted_thinking", "data": "b"}]}),
+        ];
+        forget_thinking(&mut history);
+        assert_eq!(history[1]["content"], json!([{"type": "tool_use", "id": "t1", "name": "get_state", "input": {}}]));
+        assert_eq!(history[3]["content"], json!([{"type": "text", "text": "(no words)"}]));
+        assert_eq!(history.len(), 4);
     }
 
     #[test]

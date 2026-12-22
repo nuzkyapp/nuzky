@@ -82,6 +82,11 @@ mod tests {
         assert_eq!(made[0].path, reel);
         let status = |host: &Host| host.session.state().unwrap().project.reel_candidates[0].status;
         assert_eq!(status(&host), ReelStatus::Made);
+        // What the user never changed is no cut of theirs, so the style must tell it from one.
+        let opened = nuzky_session::store::open(&reel, None).unwrap();
+        let (as_made, before) = opened.run_versions().unwrap().unwrap();
+        assert!(as_made == opened.state().unwrap().project && before.is_none());
+        drop(opened);
         host.session.undo().unwrap();
         assert_eq!(status(&host), ReelStatus::Proposed);
         assert!(reel.is_file());

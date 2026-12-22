@@ -107,6 +107,8 @@ fn busy(jobs: &HashMap<String, Arc<AtomicBool>>, id: &str) -> bool {
         match kind {
             "export" => running == "export",
             _ if RECOGNITION.contains(&kind) => RECOGNITION.contains(&running) && !stopping,
+            // The phone shows one sign-in page at a time, whoever's it is.
+            "signIn" => running == "signIn",
             "vision-models" | "scene-model" | "cover-pick" | "cover-mask" | "cover-export" | "reframe" | "follow"
             | "faces" | "reels" => running == kind && !stopping,
             // Each one decodes a whole video; the next file waits, so the preview keeps some of the machine.

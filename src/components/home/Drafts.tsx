@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { CopyPlus, Film, FolderOpen, FolderPlus, Loader2 } from "lucide-react";
 import { addDraftFolder, findDrafts, loadCover, openDraft, projectOf, useCapCut } from "../../lib/capcut";
-import { openProject, useLibrary, whenLabel } from "../../lib/library";
+import { openProject, useLibrary } from "../../lib/library";
+import { whenLabel } from "../../lib/time";
 import { formatLength } from "../../lib/time";
 import type { CapCutDraft, LibraryProject } from "../../lib/types";
 import { Button, FadeImg, IconButton, Menu, type MenuEntry } from "../ui";

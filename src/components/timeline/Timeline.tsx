@@ -17,6 +17,7 @@ import {
   isCaptionTrack,
   mainClips,
   projectDuration,
+  restackEdit,
   rotateSelection,
   splitAtPlayhead,
   splitBlocker,
@@ -27,7 +28,9 @@ import {
   useAiLocked,
   useEditor,
 } from "../../lib/store";
-import { US, formatDuration, formatTime } from "../../lib/time";
+import { blockFloor, blockLength, blockSpan, blockStart, mainInsertIndex, mainSlot, packs, snap } from "../../lib/moves";
+import { heardUs } from "../../lib/soundPlace";
+import { US, formatDuration, formatTime, tickStep } from "../../lib/time";
 import type { Clip, EditCmd, Project, Track } from "../../lib/types";
 import { candidateReason, thumbnailOf, useCandidates, useCover } from "../../lib/cover";
 import { describePeek } from "../../lib/peek";
@@ -44,9 +47,10 @@ import { chaptersBlocked, openChapters, useChapters } from "../../lib/chapters";
 import { HistoryButton, type Peek } from "./HistoryButton";
 import { OverlayButton } from "./OverlayButton";
 import { TrackHeader } from "./TrackHeader";
-import { SNAP_PX, blockFloor, blockLength, blockSpan, blockStart, dragFade, dragResult, isFade, keepSelection, mainInsertIndex, mainSlot, packs, snap, useTimelineGestures, type Drag } from "./useTimelineGestures";
+import { SNAP_PX, dragFade, dragResult, isFade, keepSelection, useTimelineGestures, type Drag } from "./useTimelineGestures";
 import { useKeyLabels } from "../../lib/keys";
 import { closeVoiceover, openVoiceover, useMicLevel, useVoiceover } from "../../lib/voiceover";
+import { MAC } from "../../lib/system";
 
 const HEADER_W = 152;
 const RULER_H = 28;
@@ -203,14 +207,10 @@ function nudge(clipId: string, dir: -1 | 1, second: boolean) {
 function restack(clipId: string, up: boolean, moving: () => void) {
   const selection = useEditor.getState().selection;
   const done = editClip(clipId, (c, track, project): EditCmd | null => {
-    if (track.kind === "audio" || track.id === MAIN_TRACK) return null;
-    const visual = project.tracks.filter((t) => t.kind !== "audio");
-    const past = visual[visual.findIndex((t) => t.id === track.id) + (up ? 1 : -1)];
-    if (!past || (!up && past.id === MAIN_TRACK)) return null;
-    moving();
-    const newTrack = up ? "above" : "below";
     const ids = selection.includes(c.id) ? track.clips.filter((o) => selection.includes(o.id)).map((o) => o.id) : [c.id];
-    return ids.length > 1 ? { type: "moveClips", clipIds: ids, offsetUs: 0, trackId: past.id, newTrack } : { type: "moveClip", clipId: c.id, trackId: past.id, startUs: c.startUs, newTrack };
+    const edit = restackEdit(project, track, ids, up);
+    if (edit) moving();
+    return edit;
   });
   if (selection.length > 1 && selection.includes(clipId)) keepSelection(done);
 }
@@ -228,11 +228,6 @@ function focusClipIn(box: HTMLDivElement | null, id: string, lanesTop: number) {
   else if (r.right > right) box.scrollLeft += Math.min(r.left - left - 24, r.right - right + 24);
   if (r.top < top) box.scrollTop -= top - r.top;
   else if (r.bottom > bottom) box.scrollTop += r.bottom - bottom;
-}
-
-function tickStep(zoom: number): number {
-  for (const s of [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600]) if (s * zoom >= 72) return s;
-  return 1200;
 }
 
 const VISIBLE_STEP = 400;
@@ -443,7 +438,8 @@ export function Timeline({ height }: { height: number }) {
       if (!found || c?.type !== "media" || c.speed === 0 || x < r.left + end || x > r.right - end) return null;
       const fits = found.track.kind === "video" ? media.kind !== "audio" : found.track.kind === "audio" && media.kind !== "image" && media.hasAudio !== false;
       // The engine's tolerance: one frame of the clip's source.
-      const short = media.kind !== "image" && media.durationUs !== undefined && media.durationUs + minUs * c.speed < found.clip.durationUs * c.speed;
+      const neededUs = found.track.kind === "audio" ? heardUs(project, found.clip) : found.clip.durationUs;
+      const short = media.kind !== "image" && media.durationUs !== undefined && media.durationUs + minUs * c.speed < neededUs * c.speed;
       return fits ? { clipId: found.clip.id, short } : null;
     },
     [project, peeking, minUs],
@@ -518,7 +514,13 @@ export function Timeline({ height }: { height: number }) {
     const el = scroller.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey && !e.metaKey) return;
+      if (!e.ctrlKey && !e.metaKey) {
+        const nothingBelow = el.scrollHeight <= el.clientHeight;
+        if (MAC || e.shiftKey || e.deltaX || !nothingBelow) return;
+        el.scrollLeft += e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? e.deltaY : e.deltaY * 40;
+        e.preventDefault();
+        return;
+      }
       e.preventDefault();
       const z = useEditor.getState().zoom;
       const px = e.clientX - el.getBoundingClientRect().left - HEADER_W;

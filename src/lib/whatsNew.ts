@@ -1,25 +1,12 @@
 import { create } from "zustand";
 import { usedBefore } from "./launch";
+import { compareVersions, isVersion, newVersions, parseNotes, type Notes } from "./notes";
+
+export type { Notes };
 
 /** What each released version brought, from its notes (`src/whats-new/<version>.md`); loaded only when What's new opens. */
 const FILES = import.meta.glob<string>("../whats-new/*.md", { query: "?raw", import: "default" });
 const LOADERS = new Map(Object.entries(FILES).map(([path, load]) => [path.slice(path.lastIndexOf("/") + 1, -".md".length), load]));
-
-/** -1, 0 or 1 as `a` is older than, the same as or newer than `b`: 0.1.9-alpha before 0.1.18-alpha, 0.2.0-alpha before 0.2.0. */
-function compareVersions(a: string, b: string): number {
-  const [coreA, preA] = a.split("-", 2);
-  const [coreB, preB] = b.split("-", 2);
-  const x = coreA.split(".").map(Number);
-  const y = coreB.split(".").map(Number);
-  for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    const d = (x[i] || 0) - (y[i] || 0);
-    if (d) return Math.sign(d);
-  }
-  if (preA === preB) return 0;
-  if (preA === undefined) return 1;
-  if (preB === undefined) return -1;
-  return preA < preB ? -1 : 1;
-}
 
 /** Every version with notes, newest first. */
 const VERSIONS = [...LOADERS.keys()].sort((a, b) => compareVersions(b, a));
@@ -27,25 +14,9 @@ const VERSIONS = [...LOADERS.keys()].sort((a, b) => compareVersions(b, a));
 /** Whether this version has notes to show. */
 export const hasNotes = (version: string) => LOADERS.has(version);
 
-export type Notes = { version: string; date: string | null; added: string[]; fixes: string[] };
-
-/** A notes file: a `date:` between `---` lines, then a list under `## What's new` and one under `## Fixes`. */
-function parse(version: string, text: string): Notes {
-  const notes: Notes = { version, date: null, added: [], fixes: [] };
-  let list: string[] | null = null;
-  for (const line of text.replace(/\r\n/g, "\n").split("\n")) {
-    const date = /^date:\s*(\d{4}-\d{2}-\d{2})\s*$/.exec(line);
-    if (date && !notes.date) notes.date = date[1];
-    else if (line.startsWith("## ")) list = line === "## What's new" ? notes.added : line === "## Fixes" ? notes.fixes : null;
-    else if (list && line.startsWith("- ")) list.push(line.slice(2).trim());
-    else if (list && list.length && line.trim()) list[list.length - 1] += ` ${line.trim()}`;
-  }
-  return notes;
-}
-
 /** The notes of every version, newest first. */
 export async function loadNotes(): Promise<Notes[]> {
-  return Promise.all(VERSIONS.map(async (version) => parse(version, await LOADERS.get(version)!())));
+  return Promise.all(VERSIONS.map(async (version) => parseNotes(version, await LOADERS.get(version)!())));
 }
 
 type WhatsNew = {
@@ -82,12 +53,9 @@ function versionThatLastChecked(): string | null {
   }
 }
 
-const isVersion = (v: unknown): v is string => typeof v === "string" && /^\d+(\.\d+)*(-[\w.]+)?$/.test(v);
-
 /** The versions with notes after `since`, up to this one, newest first; none while this version has no notes to open on. */
 export function unread(since: string | null, version: string): string[] {
-  if (!since || !hasNotes(version)) return [];
-  return VERSIONS.filter((v) => compareVersions(v, since) > 0 && compareVersions(v, version) <= 0);
+  return newVersions(VERSIONS, since, version);
 }
 
 /** The version this profile ran before: the one it kept, else the one that last checked for updates, else, for a profile used before, the release before this one. */

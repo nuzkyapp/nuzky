@@ -5,18 +5,6 @@ import { useEditor } from "./store";
 /** Names the user saved for speech recognition, oldest first; null until read. */
 export const useNames = create<{ names: string[] | null; error: string | null }>(() => ({ names: null, error: null }));
 
-/** Each must match the engine's glossary.rs. */
-export const MAX_NAMES = 40;
-export const MAX_NAME_CHARS = 40;
-
-const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-
-/** A corrected word as a name: without the sentence's punctuation around it, "Codex," → "Codex". */
-export const nameOf = (word: string) => word.trim().replace(/^[\s"'“”„‚‘’«»(\[]+|[\s"'“”„‚‘’«».,!?;:…)\]]+$/gu, "");
-
-/** True when `name` is saved already, cased as it is or not. */
-export const isSaved = (name: string) => (useNames.getState().names ?? []).some((n) => sameName(n, name));
-
 async function change(run: () => Promise<string[]>): Promise<boolean> {
   try {
     useNames.setState({ names: await run(), error: null });

@@ -4,6 +4,7 @@ import type { StorageUsage, StyleSettings, TelemetryStatus } from "./types";
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
 import type { ColorLook, LutInfo } from "./color";
 import type { AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, ExportModels, ExportRequest, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Sound, SoundKind, SoundPage, SoundSettings, StickerCatalog, StyleAction, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplatePreview, TemplateView, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomSuggestions, ZoomsApplied, VoiceoverState } from "./types";
+import { WINDOWS } from "./system";
 
 /**
  * The session a change was made for. Mutating commands carry it, so a change still in flight when
@@ -37,8 +38,8 @@ export const api = {
   listVersions: (limit: number) => invoke<ProjectVersion[]>("list_versions", { limit }),
   /** Restores a kept version as one undo step. */
   restoreVersion: (index: number, epoch: Epoch) => invoke<Snapshot>("restore_version", { index, expectedEpoch: epoch }),
-  /** Paths of files whose clips with a background still wait for the person to be found. */
-  mattesMissing: () => invoke<string[]>("mattes_missing"),
+  /** The files that wait for their person, and those no person was found in. */
+  mattesMissing: () => invoke<[string[], string[]]>("mattes_missing"),
   eyesMissing: () => invoke<string[]>("eyes_missing"),
   importMedia: (paths: string[], epoch: Epoch) =>
     invoke<{ snapshot: Snapshot; added: string[]; failed: { path: string; error: string }[]; silent: { path: string; error: string }[] }>("import_media", { paths, expectedEpoch: epoch }),
@@ -66,6 +67,8 @@ export const api = {
   seek: (tUs: number) => invoke<void>("seek", { tUs: Math.round(tUs) }),
   setPreviewBox: (width: number, height: number) => invoke<void>("set_preview_box", { width, height }),
   setPreviewCompare: (split: number | null) => invoke<void>("set_preview_compare", { split }),
+  /** The clip the preview shows with its screen while its colour is picked. */
+  setPreviewUnkeyed: (clipId: string | null) => invoke<void>("set_preview_unkeyed", { clipId }),
   setPreviewMuted: (muted: boolean) => invoke<void>("set_preview_muted", { muted }),
   openPreviewWindow: () => invoke<void>("open_preview_window"),
   closePreviewWindow: () => invoke<void>("close_preview_window"),
@@ -226,6 +229,11 @@ export const api = {
   /** Why the project cannot export in HDR, as a sentence; null when it can. */
   exportHdrUnavailable: () => invoke<string | null>("export_hdr_unavailable"),
   filmstrip: (assetId: string) => invoke<Filmstrip | null>("filmstrip", { assetId }),
+  /** The colour of the green or blue screen of each clip; null where none is found. */
+  findScreens: (clipIds: string[], epoch: Epoch) => invoke<(string | null)[]>("find_screens", { clipIds, expectedEpoch: epoch }),
+  /** The clip's colour as recorded at a point of its whole upright picture, 0..1 each way. */
+  pickScreenColor: (clipId: string, tUs: number, at: [number, number], epoch: Epoch) =>
+    invoke<string>("pick_screen_color", { clipId, tUs: Math.round(tUs), at, expectedEpoch: epoch }),
   layerBounds: (tUs: number) => invoke<LayerBounds[]>("layer_bounds", { tUs: Math.round(tUs) }),
   /** What a recap of an AI run, or with null of everything cut since the import, would count and how long it is. */
   recapInfo: (runId: string | null, epoch: Epoch) => invoke<RecapInfo>("recap_info", { runId, expectedEpoch: epoch }),
@@ -510,7 +518,7 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
   OUTPUT_EXISTS: "A file with that name appeared while exporting. Export again to replace it or choose another name.",
   DESTINATION_EXISTS: "A file with that name already exists.",
   DESTINATION_IN_USE: (detail) => `${detail} is open in another app. Close it there or export under another name.`,
-  NOT_WRITABLE: "Nuzky isn't allowed to save in that folder. Export to another folder.",
+  NOT_WRITABLE: `Nuzky isn't allowed to save in that folder. Export to another folder${WINDOWS ? ", or allow Nuzky in Windows Security › Ransomware protection" : ""}.`,
   HDR_UNAVAILABLE: (detail) => detail,
   UNKNOWN_VERSION: "That version is no longer kept. Open the list of versions again.",
   RUN_UNAVAILABLE: "The project as it was before or after this AI run is no longer kept, so its recap can't be made.",

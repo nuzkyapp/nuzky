@@ -2,7 +2,7 @@
 //! a token.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Result;
 use nuzky_account::{Account, Provider, Status};
@@ -10,10 +10,27 @@ use nuzky_account::{Account, Provider, Status};
 /// The sign-in waiting for the browser, so Cancel and a new attempt can end it.
 static WAITING: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 
+/// The phone's name, once `on_phone` said that Nuzky runs on one.
+static PHONE: OnceLock<String> = OnceLock::new();
+
+/// Nuzky runs on the phone called `name`, which the account's history shows beside what the phone changed.
+pub fn on_phone(name: &str) {
+    PHONE.set(name.to_owned()).ok();
+}
+
+pub(crate) fn phone() -> Option<&'static str> {
+    PHONE.get().map(String::as_str)
+}
+
 /// Debug builds can sign in to a test server on 127.0.0.1 (`NUZKY_ACCOUNT_ISSUER`) and keep the
 /// tokens in a file (`NUZKY_TEST_ACCOUNT_KEYCHAIN`), as the end-to-end flow does; release builds
 /// always use account.nuzky.app and the system keychain.
 pub fn account() -> Account {
+    let account = server_account();
+    if phone().is_some() { account.on_phone() } else { account }
+}
+
+fn server_account() -> Account {
     let dir = nuzky_session::store::data_dir();
     #[cfg(debug_assertions)]
     if let Ok(issuer) = std::env::var("NUZKY_ACCOUNT_ISSUER")

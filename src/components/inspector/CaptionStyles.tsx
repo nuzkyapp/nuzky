@@ -3,25 +3,12 @@ import { Check, Ellipsis, Plus } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { api, errorText, plainError } from "../../lib/api";
-import { CAPTION_STYLES, scaleStyle } from "../../lib/presets";
-import { captionLimits, useSpeech, type CaptionLook } from "../../lib/speech";
+import { captionLimits, useSpeech } from "../../lib/speech";
+import type { CaptionLook } from "../../lib/textStyle";
 import { previewHandlers, useEditor, type EditInput } from "../../lib/store";
 import type { CaptionPreset, Clip, EditCmd, Project } from "../../lib/types";
 import { frameIn, reducedMotion, useCanvasRatio, type TileSource } from "../../lib/tiles";
-import { TRANSLATION_SIZE } from "../panel/CaptionLanguages";
 import { Button, IconButton, Menu, PictureGrid, TilePicture, lockedProps, useLockReason } from "../ui";
-
-/** The built-in styles for a captions track: a translation has no spoken words, so none of the styles that light or colour them. */
-export const builtInStyles = (translation: boolean) => (translation ? CAPTION_STYLES.filter((s) => !s.style.highlight && !s.style.keywords) : CAPTION_STYLES);
-
-/**
- * `preset` as it goes on a captions track: a translation's stays smaller than the speech over it and has no highlight or
- * key words; a style of the user's own (`own`) keeps its size, saved as it was.
- */
-export function forTrack(preset: CaptionPreset, translation: boolean, own: boolean): CaptionPreset {
-  if (!translation) return preset;
-  return { ...preset, style: { ...(own ? preset.style : scaleStyle(preset.style, TRANSLATION_SIZE)), highlight: null, keywords: null } };
-}
 
 /** The playhead while paused; playing keeps the moment it started from, so tiles are not drawn again every frame. */
 export function usePausedPlayhead(): number {

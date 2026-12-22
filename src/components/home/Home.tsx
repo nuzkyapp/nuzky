@@ -64,6 +64,7 @@ import { useSetup, stepsLeft } from "../../lib/setup";
 import { trySample } from "../../lib/tour";
 import { useEditor } from "../../lib/store";
 import { formatLength } from "../../lib/time";
+import { quotedAfter } from "../../lib/transcript";
 import type { Collection, LibraryProject, Said } from "../../lib/types";
 import { AiRunBar, JobIndicator } from "../TopBar";
 import { ShareButton } from "../ShareDialog";
@@ -75,6 +76,7 @@ import { VersionRow } from "../Updates";
 import { FeedbackRow } from "../Feedback";
 import { useWindowButtons } from "../../lib/window";
 import { openSettings } from "../../lib/settings";
+import { TRASH } from "../../lib/system";
 
 type MenuState = { items: MenuEntry[]; at: { x: number; y: number; align?: "start" | "end"; above?: boolean }; label: string; keyboard: boolean; back: HTMLElement | null; /** The card it acts on. */ target?: string };
 
@@ -248,7 +250,7 @@ export function Home() {
       { label: "Show in folder", icon: <Folder size={15} />, run: () => void revealItemInDir(p.path), disabled: many ? "Show one project at a time." : null },
       "separator",
       {
-        label: many ? `Move ${sel.length} to Trash` : "Move to Trash",
+        label: many ? `Move ${sel.length} to ${TRASH}` : `Move to ${TRASH}`,
         icon: <Trash2 size={15} />,
         shortcut: "Delete",
         danger: true,
@@ -669,8 +671,7 @@ export function Quote({ hit }: { hit: Said["hits"][number] }) {
   return (
     <span className="block truncate text-[12px] text-muted">
       “{hit.before && "…"}
-      {hit.before} <mark className="rounded-[3px] bg-accent/25 px-0.5 text-fg">{hit.text}</mark> {hit.after}
-      {hit.after && "…"}”
+      {hit.before} <mark className="rounded-[3px] bg-accent/25 px-0.5 text-fg">{hit.text}</mark> {hit.after && quotedAfter(hit.after)}”
     </span>
   );
 }
@@ -772,11 +773,11 @@ function SelectionBar({ showMenu, newCollection }: { showMenu: (items: MenuEntry
         variant="ghost"
         pill
         disabled={editing}
-        disabledReason="The AI is editing the open project. Stop it first, then move it to the Trash."
+        disabledReason={`The AI is editing the open project. Stop it first, then move it to the ${TRASH}.`}
         onClick={() => void trashProjects(selection)}
         className="text-danger! hover:text-danger!"
       >
-        <Trash2 size={14} /> Move to Trash
+        <Trash2 size={14} /> Move to {TRASH}
       </Button>
       <span className="h-5 w-px bg-white/[.12]" />
       <IconButton round label="Clear selection (Esc)" onClick={() => useLibrary.setState({ selection: [] })}>
