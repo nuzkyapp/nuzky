@@ -194,14 +194,14 @@ type Written = {
   beside: string[];
 };
 
-/** Shows a finished file, with `photos` saved there first when the settings say so. */
-async function finish(file: Exported, project: Project, epoch: string, photos: boolean) {
-  const kept = photos ? await saveToPhotos(file.path) : {};
+/** Shows a finished file, saved to Photos first when the settings say so and it is no sound; a video with the project's cover. */
+async function finish(file: Exported, project: Project, epoch: string, kind: 'video' | 'sound' | 'recap') {
+  const kept = kind === 'sound' ? {} : await saveToPhotos(file.path);
   if (epoch !== sessionEpoch()) {
     if (kept.photo) say(`${project.name} is saved to ${gallery}.`);
     return;
   }
-  const extras = photos && !file.recap ? call<Pick<Exporting, 'cover'>>('exportExtras') : null;
+  const extras = kind === 'video' ? call<Pick<Exporting, 'cover'>>('exportExtras') : null;
   const cover = (await extras?.catch(() => null))?.cover ?? null;
   if (epoch === sessionEpoch()) set({ open: false, done: { ...file, ...kept }, cover });
 }
@@ -225,10 +225,10 @@ export const exportFile = (request: ExportRequest, sound: string | null) =>
       ? exportFacts(width, height, durationUs, fps, codec, bytes)
       : [sound?.toUpperCase(), time(durationUs), fileSize(bytes, 1)].join('  ·  ');
     await finish(
-      { path: made.path, without, beside, meta, aspect: codec ? width / height : SOUND_CARD, durationUs },
+      { path: made.path, without, beside, meta, aspect: codec ? width / height : SOUND_CARD, durationUs, whole: !request.range },
       project,
       epoch,
-      !sound,
+      sound ? 'sound' : 'video',
     );
   });
 
@@ -241,7 +241,7 @@ export const exportRecap = () =>
     if (!made) return;
     const { path, bytes, durationUs } = made;
     const meta = ['1080 × 1920', time(durationUs), fileSize(bytes, 1)].join('  ·  ');
-    await finish({ path, meta, aspect: 9 / 16, durationUs, recap: true }, project, epoch, true);
+    await finish({ path, meta, aspect: 9 / 16, durationUs }, project, epoch, 'recap');
   });
 
 type TimelineFiles = { texts: string[]; media: { path: string; name: string }[]; mediaDir: string };

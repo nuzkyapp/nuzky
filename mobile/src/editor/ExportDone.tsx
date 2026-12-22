@@ -66,8 +66,8 @@ export type Exported = Made & {
   without?: Without;
   /** Why it is not in Photos, where it was to be saved. */
   photoError?: string;
-  /** It is the recap of the cut, not the video. */
-  recap?: boolean;
+  /** It is the whole video, so the project's captions and chapters fit it. */
+  whole?: boolean;
 };
 
 type Tab = 'video' | 'cover';
@@ -322,7 +322,7 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
           <Button label="Copy credits" kind="raised" Icon={Copy} height={44} onPress={() => copyCredits(credits)} />
         </View>
       )}
-      {!sound && !result.recap && (captioned || chapters) && (
+      {!sound && result.whole && (captioned || chapters) && (
         <View style={styles.beside}>
           {captioned && (
             <Button
