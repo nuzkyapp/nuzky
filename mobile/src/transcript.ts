@@ -27,8 +27,12 @@ async function loadCutLevel() {
 
 export function setCutLevel(level: number) {
   moves++;
+  const { chosen } = useCutLevel.getState();
   useCutLevel.setState({ level, chosen: true });
-  call('setCutLevel', { level }).catch((e) => useEngine.setState({ error: message(e) }));
+  call('setCutLevel', { level }).catch((e) => {
+    useCutLevel.setState({ chosen });
+    useEngine.setState({ error: message(e) });
+  });
 }
 
 /** The transcript now, for a tool that needs its words or pauses once. */

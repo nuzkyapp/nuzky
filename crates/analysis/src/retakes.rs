@@ -444,11 +444,17 @@ fn fragment(part: &Sentence, whole: &Sentence) -> bool {
         || (0..whole.len()).any(|from| {
             let (mut at, mut left, mut misheard) = (from, more, part.len() > 3);
             part.iter().enumerate().all(|(k, word)| {
-                let broken_off = |w: &str| k + 1 == part.len() && word.chars().count() >= 2 && w.starts_with(word);
-                let found = (at..whole.len()).take(left + 1).find(|&j| alike(word, whole[j]) || broken_off(whole[j]));
+                let broken_off =
+                    |w: &str| k + 1 == part.len() && word.chars().count() >= 2 && !numeric(word) && w.starts_with(word);
+                let reach = if k == 0 { 1 } else { left + 1 };
+                let found = (at..whole.len()).take(reach).find(|&j| alike(word, whole[j]) || broken_off(whole[j]));
                 match found {
+                    // "stojí 5 tisíc" is no piece of "stojí jen 3 tisíce", nor "is good" of "is not good".
+                    Some(j) if whole[at..j].iter().any(|w| lone_meaning(w, 1).is_some()) => return false,
                     Some(j) => (at, left) = (j + 1, left - (j - at)),
-                    None if misheard && word.chars().count() <= 2 => misheard = false,
+                    None if misheard && word.chars().count() <= 2 && lone_meaning(word, 1).is_none() => {
+                        misheard = false
+                    }
                     None => return false,
                 }
                 true
@@ -1538,6 +1544,32 @@ mod tests {
             ("Dneska vám ukážu mikrofon a kameru Sony na cesty.", 900_000),
         ]);
         assert!(!found.suggested_delete.iter().any(|&[a, _]| a <= 6), "{found:#?}");
+    }
+
+    /// Recognition ends a sentence at a pause, so the pieces between two attempts can say the opposite of the last one.
+    #[test]
+    fn a_piece_with_another_number_or_without_the_negation_stays() {
+        for (first, middle, last) in [
+            (
+                "Tenhle mikrofon stojí jen",
+                "stojí jen 5 tisíc korun.",
+                "Tenhle mikrofon stojí jen 3 tisíc korun a hraje skvěle.",
+            ),
+            (
+                "This camera is",
+                "this camera is good for beginners.",
+                "This camera is not good for beginners but professionals love it.",
+            ),
+            (
+                "With this app you",
+                "you have no limit on length.",
+                "With this app you have a limit on length and it costs money.",
+            ),
+        ] {
+            let found = one(&[(first, 900_000), (middle, 900_000), (last, 900_000)]);
+            let (from, to) = (first.split(' ').count(), first.split(' ').count() + middle.split(' ').count() - 1);
+            assert!(!found.suggested_delete.iter().any(|&[a, b]| a <= to && from < b), "{middle}: {found:#?}");
+        }
     }
 
     #[test]
