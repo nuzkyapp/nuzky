@@ -1218,6 +1218,10 @@ impl Renderer {
         used.push(key);
         let kept = self.blurred.entry(key).or_insert_with(|| {
             let small = shrink_blur(&layer.image, GROUND_SIZE, soft, 1.0, outline, 2);
+            let small = match outline {
+                Some(outline) => without_speaker(&small, &layer.image, outline),
+                None => small,
+            };
             let (data, width, height) = orient(&small.data, small.width, small.height, asset);
             (layer.image.clone(), Image::new(width, height, Arc::new(data)))
         });
@@ -2080,6 +2084,42 @@ pub(crate) fn small_image(image: &Image, radius: usize) -> Image {
 /// the person in alpha.
 fn behind_person(image: &Image, matte: &Image, radius: usize) -> Image {
     shrink_blur(image, BEHIND_SIZE, radius, 1.0, Some(matte), BEHIND_SAMPLES)
+}
+
+/// `small`, a small copy of `image`, with the room carried on over the person of `matte`: from close by the inside of
+/// their outline is all their own colour, and their shape would show.
+fn without_speaker(small: &Image, image: &Image, matte: &Image) -> Image {
+    const ROOM_SIZE: f32 = 40.0;
+    const ROOM_RADIUS: usize = 6;
+    const PAST_SOFT_RIM: f32 = 4.0;
+    let room = shrink_blur(image, ROOM_SIZE, ROOM_RADIUS, 1.0, Some(matte), 4);
+    let solid: Vec<u8> = matte.data.as_chunks::<4>().0.iter().flat_map(|p| [p[3], p[3], p[3], 255]).collect();
+    let solid = Image::new(matte.width, matte.height, Arc::new(solid));
+    let outline = shrink_blur(&solid, small.width.max(small.height) as f32, 3, 1.0, None, 2);
+    let (w, h) = (small.width as usize, small.height as usize);
+    let at = |image: &Image, x: usize, y: usize, c: usize| {
+        let (iw, ih) = (image.width as usize, image.height as usize);
+        let place = |v: usize, from: usize, to: usize| {
+            ((v as f32 + 0.5) * to as f32 / from as f32 - 0.5).clamp(0.0, to as f32 - 1.0)
+        };
+        let (fx, fy) = (place(x, w, iw), place(y, h, ih));
+        let (x0, y0) = (fx as usize, fy as usize);
+        let (x1, y1) = ((x0 + 1).min(iw - 1), (y0 + 1).min(ih - 1));
+        let value = |x: usize, y: usize| image.data[(y * iw + x) * 4 + c] as f32;
+        let row = |y: usize| value(x0, y) + (value(x1, y) - value(x0, y)) * fx.fract();
+        row(y0) + (row(y1) - row(y0)) * fy.fract()
+    };
+    let mut data = small.data.to_vec();
+    for y in 0..h {
+        for x in 0..w {
+            let theirs = (at(&outline, x, y, 0) / 255.0 * PAST_SOFT_RIM).min(1.0);
+            for c in 0..3 {
+                let own = &mut data[(y * w + x) * 4 + c];
+                *own = (*own as f32 + (at(&room, x, y, c) - *own as f32) * theirs).round() as u8;
+            }
+        }
+    }
+    Image::new(small.width, small.height, Arc::new(data))
 }
 
 /// Shrinks the image to `size` pixels on its longer side, from up to `samples` × `samples` pixels of each block, and
