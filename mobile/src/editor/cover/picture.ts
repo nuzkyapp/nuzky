@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState } from 'react';
 
 import type { CoverView, Thumbnail, ThumbnailFormat } from '../../../../src/lib/types';
 import { message, result, runJob, sessionEpoch, useEngine } from '../../engine';
+import { say } from '../../Messages';
 import { getVision, refreshVision, useModels } from '../../models';
 import { onCellular } from '../../settings';
 import { useLock } from '../state';
@@ -78,6 +79,8 @@ export function useCutOut(drawn: Drawn | null, onCut: () => void) {
   const [tried, setTried] = useState<string[]>([]);
   const [working, setWorking] = useState(false);
   const busy = useRef(false);
+  /** Said once, as every frame of a video without people would say it again. */
+  const told = useRef(false);
   const missing = !!drawn?.maskMissing;
   const source = drawn?.source;
 
@@ -96,9 +99,17 @@ export function useCutOut(drawn: Drawn | null, onCut: () => void) {
     setFailed(null);
     try {
       if (!(await getVision('mask', await onCellular())) || epoch !== sessionEpoch()) return;
-      const { error, cancelled } = await runJob('coverMask', { timeUs, image, epoch });
+      const { error, cancelled, result: cut } = await runJob('coverMask', { timeUs, image, epoch });
       if (error && !cancelled) throw new Error(error);
-      if (!error) onCut();
+      if (error) return;
+      onCut();
+      if (cut.person || told.current) return;
+      told.current = true;
+      say(
+        cut.found
+          ? 'No face was found in this picture, so what stands out in it is cut out.'
+          : 'Nothing stands out in this picture, so nothing is cut out.',
+      );
     } catch (e) {
       setFailed({ source, why: message(e) });
     } finally {
