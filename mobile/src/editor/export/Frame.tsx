@@ -8,7 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { call, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
 import { useSettings } from '../../settings';
-import { FIXED_TEXT, color, font, gallery, time } from '../../theme';
+import { FIXED_TEXT, LARGE_TEXT, color, font, gallery, time } from '../../theme';
 import type { Job, Project } from '../../types';
 import { Button, GlassButton, Group, NavBar, Segmented } from '../../ui';
 import { PanelHead } from '../parts';
@@ -209,10 +209,12 @@ export function Stage({ project, facts, children }: { project: Project; facts: s
         {box && box.height > 0 && children(box)}
       </View>
       <View style={styles.meta}>
-        <Text numberOfLines={1} style={styles.name}>
+        <Text numberOfLines={1} maxFontSizeMultiplier={LARGE_TEXT} style={styles.name}>
           {project.name}
         </Text>
-        <Text style={styles.facts}>{facts}</Text>
+        <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.facts}>
+          {facts}
+        </Text>
       </View>
     </>
   );
@@ -220,7 +222,10 @@ export function Stage({ project, facts, children }: { project: Project; facts: s
 
 type Box = { width: number; height: number };
 
-/** The video's frame at `tUs`, as large as `box` lets it be, with its length `durationUs`. */
+/** The narrowest picture with room for the length of an hour of video. */
+const LENGTH_FITS = 90;
+
+/** The video's frame at `tUs`, as large as `box` lets it be, with its length `durationUs` where it has the room. */
 export function Picture({ project, box, tUs, durationUs }: { project: Project; box: Box; tUs: number; durationUs?: number }) {
   const uri = usePicture(project, tUs);
   const size = fit(project.canvas.width / project.canvas.height, Math.min(box.width - 32, 358), Math.min(box.height, 356));
@@ -228,9 +233,11 @@ export function Picture({ project, box, tUs, durationUs }: { project: Project; b
     <View style={[styles.card, size]}>
       <View style={styles.cardInside}>
         {uri && <Image source={{ uri }} contentFit="cover" cachePolicy="memory" style={StyleSheet.absoluteFill} />}
-        {durationUs !== undefined && (
+        {durationUs !== undefined && size.width >= LENGTH_FITS && (
           <Glass radius={10} tint="#00000066" shadow={false}>
-            <Text style={styles.duration}>{time(durationUs)}</Text>
+            <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.duration}>
+              {time(durationUs)}
+            </Text>
           </Glass>
         )}
       </View>
