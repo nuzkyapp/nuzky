@@ -7,6 +7,7 @@ mod boundaries;
 mod captions;
 mod clarity;
 mod emphasis;
+mod false_starts;
 mod fillers;
 mod ggml;
 mod restarts;
