@@ -2,6 +2,15 @@ const { mkdirSync, copyFileSync, rmSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { withAndroidManifest, withAndroidStyles, withAndroidColors, withDangerousMod, withMainApplication } = require('expo/config-plugins');
 
+/** The system's questions look as Nuzky's own dialog (`ActionSheetHost`): `panel`, 20 dp corners and `accent` buttons. */
+const DIALOG_BUTTON = 'DialogButton';
+const DIALOG = {
+  colorAccent: '#2997ff',
+  colorBackgroundFloating: '#18181b',
+  dialogCornerRadius: '20dp',
+  buttonBarButtonStyle: `@style/${DIALOG_BUTTON}`,
+};
+
 const NIGHT = 'AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_YES)';
 
 /**
@@ -27,8 +36,18 @@ module.exports = function android(config) {
   });
 
   config = withAndroidStyles(config, (mod) => {
-    const app = mod.modResults.resources.style.find((style) => style.$.name === 'AppTheme');
+    const { resources } = mod.modResults;
+    const app = resources.style.find((style) => style.$.name === 'AppTheme');
     app.$.parent = 'Theme.AppCompat.NoActionBar';
+    const items = (values) => Object.entries(values).map(([name, _]) => ({ $: { name }, _ }));
+    app.item = [...(app.item ?? []).filter(({ $ }) => !($.name in DIALOG)), ...items(DIALOG)];
+    resources.style = [
+      ...resources.style.filter((style) => style.$.name !== DIALOG_BUTTON),
+      {
+        $: { name: DIALOG_BUTTON, parent: 'Widget.AppCompat.Button.ButtonBar.AlertDialog' },
+        item: items({ 'android:textAllCaps': 'false', textAllCaps: 'false' }),
+      },
+    ];
     return mod;
   });
 
