@@ -23,7 +23,7 @@ import { COMMON_PROFILES, LOG_PROFILES, lookOf, lutEdit, lutOf, profileOf } from
 import { ADJUST_ROWS, DEFAULT_TRANSFORM, FILTERS, NO_ADJUST, NO_SHAPE, sameAdjust } from '../../../../src/lib/presets';
 import type { Adjust, EditCmd, LogProfile } from '../../../../src/lib/types';
 import { edit, isOpen, message, useEngine } from '../../engine';
-import { say } from '../../Messages';
+import { say, sayWhy } from '../../Messages';
 import { FIXED_TEXT, color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { changeClips, showChange, type Change } from '../clipActions';
@@ -332,7 +332,7 @@ function Luts({ project, items }: Props) {
   const chosen = same ? luts[0] : null;
   const lost = chosen && list && !list.some((l) => l.id === chosen.id) && missing.includes(chosen.name);
   const off = () => apply(() => ({ lut: { type: 'none' } }));
-  const add = () => (lock ? useEngine.setState({ error: lock }) : importLut(items.map((i) => i.clip.id)));
+  const add = () => (lock ? sayWhy(lock) : importLut(items.map((i) => i.clip.id)));
   const strength =
     (v: number) =>
     ({ lut }: Look): Patch =>

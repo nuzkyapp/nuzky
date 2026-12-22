@@ -38,6 +38,7 @@ import { creditsNeeded } from '../../src/lib/usage';
 import { showActionSheet } from '../src/ActionSheet';
 import { copyCredits } from '../src/credits';
 import { acceptLate, result, call, edit, message, startJob, useEngine, waitJob } from '../src/engine';
+import { sayWhy } from '../src/Messages';
 import { findLost, useFinding } from '../src/editor/missing';
 import { stopSound } from '../src/editor/panels/Sound';
 import { importAssets, pickFiles, removeAssets, removeLabel, selections, type Asset } from '../src/editor/panels/Media';
@@ -256,7 +257,7 @@ export default function Sounds() {
 
   /** Keeps sound files in the project, the first of them ready to add. */
   const importFiles = async () => {
-    if (lock) return useEngine.setState({ error: lock });
+    if (lock) return sayWhy(lock);
     setImporting(true);
     try {
       const picked = await pickFiles(['audio/*']);
@@ -275,8 +276,8 @@ export default function Sounds() {
   };
 
   const add = async (row: Row) => {
-    if (lock) return useEngine.setState({ error: lock });
-    if (adding) return useEngine.setState({ error: 'Another sound is being added. Stop it first.' });
+    if (lock) return sayWhy(lock);
+    if (adding) return sayWhy('Another sound is being added. Stop it first.');
     const neededUs = target?.content.type === 'media' ? heardUs(project, target) * target.content.speed : 0;
     if (row.durationUs > 0 && row.durationUs < neededUs - 1e5)
       return useEngine.setState({
@@ -314,7 +315,7 @@ export default function Sounds() {
 
   const more = ({ asset }: Row) => {
     if (!asset) return;
-    if (lock) return useEngine.setState({ error: lock });
+    if (lock) return sayWhy(lock);
     const options = [removeLabel(project, [asset]), 'Cancel'];
     showActionSheet({ title: asset.name, options, cancelButtonIndex: 1, destructiveButtonIndex: 0 }, (i) => {
       if (i !== 0) return;

@@ -28,7 +28,7 @@ import Svg, { Path } from 'react-native-svg';
 import { promptNumber } from '../ActionSheet';
 import { pickColor } from '../ColorPicker';
 import { toHex } from '../colors';
-import { useEngine } from '../engine';
+import { sayWhy } from '../Messages';
 import { Glass } from '../Glass';
 import { useKeyboardHeight } from '../phone';
 import { FIXED_TEXT, color, font, liquidGlass } from '../theme';
@@ -369,7 +369,7 @@ export function Action({
       accessibilityState={{ disabled: !!why || busy, busy, expanded }}
       disabled={busy && !why}
       hitSlop={{ top: 6, bottom: 6 }}
-      onPress={() => (why ? useEngine.setState({ error: why }) : onPress())}
+      onPress={() => (why ? sayWhy(why) : onPress())}
       style={[styles.action, main && styles.actionMain, !!why && styles.off]}>
       {!trailing && icon}
       <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.actionLabel}>

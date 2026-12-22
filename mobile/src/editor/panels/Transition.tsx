@@ -31,7 +31,7 @@ import { transitionScene } from '../../../../src/lib/tileScenes';
 import { applyToAllBlocker, cutsToMatch, onAllCuts, transitionName } from '../../../../src/lib/transitions';
 import type { TransitionKind } from '../../../../src/lib/types';
 import { edit, message, useEngine } from '../../engine';
-import { say } from '../../Messages';
+import { say, sayWhy } from '../../Messages';
 import { color, font, time } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { mainClips, useEditor, useLock } from '../state';
@@ -90,13 +90,14 @@ export function TransitionTool({ project }: { project: Project }) {
   if (i <= 0) return null;
   const clipId = clips[i].id;
   const run = (cmds: object[]) => {
-    if (lock) return useEngine.setState({ error: lock });
+    if (lock) return sayWhy(lock);
     edit(cmds).catch((e) => useEngine.setState({ error: message(e) }));
   };
   const choose = (kind: TransitionKind | null) => run([{ type: 'setTransition', clipId, transition: kind ? { kind, durationUs } : null }]);
   const blocker = applyToAllBlocker(project, clipId);
   const applyAll = () => {
-    if (lock ?? blocker) return useEngine.setState({ error: lock ?? blocker });
+    const why = lock ?? blocker;
+    if (why) return sayWhy(why);
     const { transition, cuts } = cutsToMatch(project, clipId);
     if (!transition) return;
     edit(cuts.map((c) => ({ type: 'setTransition', clipId: c.clipId, transition })))

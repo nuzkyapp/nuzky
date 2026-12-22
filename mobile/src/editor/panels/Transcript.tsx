@@ -45,7 +45,7 @@ import { useSpeechDownload } from '../../components/SpeechDownload';
 import { SpeechProgress, WaitingForModel } from '../../components/SpeechRun';
 import { call, result, edit, message, seek, sessionEpoch, useEngine } from '../../engine';
 import { fileName, saveToFolder } from '../../files';
-import { say } from '../../Messages';
+import { say, sayWhy } from '../../Messages';
 import { choiceLabel, chooseLanguage } from '../../models';
 import { loadNames, saveName, useNames } from '../../names';
 import { chooseOpen } from '../../reels';
@@ -209,10 +209,7 @@ function More({ project }: { project: Project }) {
     ['Share text', async () => Share.share({ message: await text(false) })],
     ['Save as text', () => save(false)],
     ['Save with times', () => save(true)],
-    [
-      'Transcribe again',
-      () => (running ? useEngine.setState({ error: 'Wait for speech recognition to finish.' }) : askAgain({}, 'Transcript')),
-    ],
+    ['Transcribe again', () => (running ? sayWhy('Wait for speech recognition to finish.') : askAgain({}, 'Transcript'))],
   ];
   const open = () =>
     showActionSheet(
@@ -409,7 +406,7 @@ function WordsEditor({
 
   /** Runs one edit at a time and says what it did, unless another project opened meanwhile. */
   const act = async (work: () => Promise<string>) => {
-    if (lock) return useEngine.setState({ error: lock });
+    if (lock) return sayWhy(lock);
     if (acting.current) return;
     acting.current = true;
     setBusy(true);
@@ -445,7 +442,7 @@ function WordsEditor({
       return `Removed ${tokenCounts(uncut)} (${formatDuration(done.removedUs)})`;
     });
   const restore = (cuts: TranscriptCutView[]) => {
-    if (stale) return useEngine.setState({ error: COUNTING });
+    if (stale) return sayWhy(COUNTING);
     const of = new Set(cuts.map((c) => c.kind));
     return act(async () => {
       await edit([{ type: 'restoreSpeechCuts', ids: cuts.map((c) => c.id) }]);
@@ -455,7 +452,7 @@ function WordsEditor({
   const correct = (i: number) => {
     const token = tokens[i];
     if (token?.kind !== 'word' || acting.current) return;
-    if (lock) return useEngine.setState({ error: lock });
+    if (lock) return sayWhy(lock);
     prompt(
       'Correct the word',
       'It changes in the captions that show it too.',

@@ -12,7 +12,7 @@ import {
   splitEdits,
 } from '../../../src/lib/project';
 import { edit, isOpen, message, undo, useEngine, seek, type Offer } from '../engine';
-import { say } from '../Messages';
+import { say, sayWhy } from '../Messages';
 import type { EditCmd, Project, Snapshot } from '../types';
 import { showEdits } from './previewEdits';
 import { clipKind, itemsOf, select, useEditor, type Item } from './state';
@@ -167,7 +167,7 @@ export const undoOffer = (done: Pick<Snapshot, 'revision' | 'sessionEpoch'>): Of
   run: () => {
     const now = useEngine.getState().snapshot;
     const newest = now?.sessionEpoch === done.sessionEpoch && now.revision === done.revision;
-    if (!newest || now.openRunLabel) return useEngine.setState({ error: 'The project changed since. Undo goes back step by step.' });
+    if (!newest || now.openRunLabel) return sayWhy('The project changed since. Undo goes back step by step.');
     undo().catch((e) => useEngine.setState({ error: message(e) }));
   },
 });

@@ -31,6 +31,7 @@ import { canSplitClip, onVideoTrack } from '../../../../src/lib/project';
 import { formatDuration } from '../../../../src/lib/time';
 import { askAi } from '../../ai';
 import { edit, message, seek, useEngine } from '../../engine';
+import { sayWhy } from '../../Messages';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
 import {
@@ -164,7 +165,7 @@ export function PickToolbar({ project, active }: { project: Project; active: str
   const press = async (tool: Tool) => {
     if (!tool.run) return active === tool.id ? openPanel(null) : openPicked(tool.id);
     const why = (!tool.always && lock) || tool.why;
-    if (why) return useEngine.setState({ error: why });
+    if (why) return sayWhy(why);
     try {
       await tool.run();
     } catch (e) {

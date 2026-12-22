@@ -4,7 +4,7 @@ import { create } from 'zustand';
 import { prompt, showActionSheet } from './ActionSheet';
 import { AI_EDITING, useAi } from './ai';
 import { call, closeProject, edit, loadProjects, message, openProject, result, useEngine } from './engine';
-import { say } from './Messages';
+import { say, sayWhy } from './Messages';
 import { useReels } from './reels';
 import type { Collection, DeletedCollection, HomeProject, Snapshot } from './types';
 import { projectWork } from './work';
@@ -118,7 +118,7 @@ export async function trashProjects(projects: HomeProject[]) {
   // Talking the style through and Reels keep a project open without showing it.
   const open = useEngine.getState().snapshot;
   const behind = open && projects.some((p) => p.path.split('/').pop() === open.path.split('/').pop());
-  if (behind && (open.openRunLabel || useAi.getState().turn)) return useEngine.setState({ error: AI_EDITING });
+  if (behind && (open.openRunLabel || useAi.getState().turn)) return sayWhy(AI_EDITING);
   try {
     if (behind) await closeProject();
     const { ids, failed } = await result<{ ids: string[]; failed: string[] }>('trashProjects', { paths });

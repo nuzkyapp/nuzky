@@ -16,6 +16,7 @@ import {
 import { findClip, resetEdits, transformEdit, type TransformPatch } from '../../../../src/lib/project';
 import type { Ease, Transform } from '../../../../src/lib/types';
 import { edit, seek, useEngine } from '../../engine';
+import { sayWhy } from '../../Messages';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { changeClips, rotateClips, type Change } from '../clipActions';
@@ -162,7 +163,7 @@ function KeyframesPanel({ project, item }: { project: Project; item: Item }) {
           accessibilityRole="button"
           accessibilityHint={why}
           accessibilityState={{ disabled: !!why }}
-          onPress={() => (why ? useEngine.setState({ error: why }) : toggleKeyframe(clip.id))}
+          onPress={() => (why ? sayWhy(why) : toggleKeyframe(clip.id))}
           style={[styles.toggle, at >= 0 && styles.toggleOn, !!why && styles.off]}>
           <Diamond size={16} color={at >= 0 ? color.accent : color.fg} fill={at >= 0 ? color.accent : 'none'} />
           <Text style={[styles.toggleLabel, at >= 0 && { color: color.accent }]}>{at >= 0 ? 'Remove keyframe' : 'Add keyframe'}</Text>

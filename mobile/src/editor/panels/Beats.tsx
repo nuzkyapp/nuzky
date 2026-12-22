@@ -5,6 +5,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { RHYTHMS, consequences, describe, madeText, plural, songName, tempo } from '../../../../src/lib/beatText';
 import type { BeatPlans, RhythmPlan } from '../../../../src/lib/types';
 import { call, useEngine } from '../../engine';
+import { sayWhy } from '../../Messages';
 import { color, font } from '../../theme';
 import type { Project } from '../../types';
 import { Button, Progress } from '../../ui';
@@ -130,7 +131,7 @@ export function BeatsPanel({ project, item }: { project: Project; item: Item }) 
                 accessibilityHint={lock ?? r.error ?? does}
                 accessibilityState={{ selected: on, disabled: !!lock || !!r.error || cutting }}
                 disabled={cutting}
-                onPress={() => (lock ? useEngine.setState({ error: lock }) : choose(r))}
+                onPress={() => (lock ? sayWhy(lock) : choose(r))}
                 style={[styles.rhythm, on && styles.rhythmOn, (!!lock || !!r.error || cutting) && styles.off]}>
                 <View style={styles.name}>
                   {current?.rhythm === r.rhythm && <Check size={12} color={color.accent} strokeWidth={3} />}

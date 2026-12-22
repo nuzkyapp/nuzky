@@ -33,6 +33,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View, type ScrollViewInstance 
 
 import { askAi } from '../ai';
 import { edit, message, useEngine } from '../engine';
+import { sayWhy } from '../Messages';
 import { FIXED_TEXT, color, font, liquidGlass } from '../theme';
 import type { Clip, Project } from '../types';
 import { AiTool } from './panels/Ai';
@@ -354,7 +355,7 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
   useEffect(reveal, [active]);
   const press = (tool: ItemTool, why: string | null) => {
     if (tool.Panel) return openPanel(active === tool.id ? null : tool.id);
-    if (why) return useEngine.setState({ error: why });
+    if (why) return sayWhy(why);
     tool.run?.(item, project).catch((e) => useEngine.setState({ error: message(e) }));
   };
   const button = (tool: ItemTool, size?: number) => (

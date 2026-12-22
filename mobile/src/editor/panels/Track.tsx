@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { restackEdit } from '../../../../src/lib/project';
 import { edit, message, useEngine } from '../../engine';
+import { sayWhy } from '../../Messages';
 import { color, font } from '../../theme';
 import type { Project, Track } from '../../types';
 import { Toggle } from '../../ui';
@@ -59,7 +60,7 @@ function Action({ Icon, label, why, onPress }: { Icon: LucideIcon; label: string
       accessibilityRole="button"
       accessibilityHint={why ?? undefined}
       accessibilityState={{ disabled: !!why }}
-      onPress={() => (why ? useEngine.setState({ error: why }) : onPress())}
+      onPress={() => (why ? sayWhy(why) : onPress())}
       style={[styles.action, why && styles.off]}>
       <Icon size={16} color={color.fg} />
       <Text numberOfLines={1} style={styles.actionLabel}>

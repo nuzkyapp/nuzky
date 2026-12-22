@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { result, edit, message, useEngine } from '../../engine';
+import { sayWhy } from '../../Messages';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { Progress, Toggle } from '../../ui';
@@ -40,11 +41,7 @@ export function SwitchRow({
       </Text>
       {warn && <TriangleAlert size={14} color={color.warn} />}
       {detail && <Text style={styles.detail}>{detail}</Text>}
-      <Toggle
-        label={detail ? `${label}, ${detail}` : label}
-        value={value}
-        onChange={(on) => (lock ? useEngine.setState({ error: lock }) : onChange(on))}
-      />
+      <Toggle label={detail ? `${label}, ${detail}` : label} value={value} onChange={(on) => (lock ? sayWhy(lock) : onChange(on))} />
     </View>
   );
 }

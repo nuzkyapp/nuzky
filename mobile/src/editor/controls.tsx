@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 
 import { message, useEngine } from '../engine';
+import { sayWhy } from '../Messages';
 import { FIXED_TEXT, color, font } from '../theme';
 import { Toggle } from '../ui';
 import { changeClips, showChange, type Change } from './clipActions';
@@ -106,7 +107,7 @@ export function HeadButton({
       accessibilityHint={off ?? undefined}
       accessibilityState={{ disabled: !!off }}
       hitSlop={7}
-      onPress={() => (off ? useEngine.setState({ error: off }) : onPress())}
+      onPress={() => (off ? sayWhy(off) : onPress())}
       style={[styles.head, Icon && styles.headIcon, !!off && styles.off]}>
       {Icon ? (
         <Icon size={16} color={color.accent} />
@@ -123,11 +124,7 @@ export function HeadButton({
 export function Dimmed({ why, children }: { why: string | null; children: ReactNode }) {
   if (!why) return children;
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityHint={why}
-      accessibilityState={{ disabled: true }}
-      onPress={() => useEngine.setState({ error: why })}>
+    <Pressable accessibilityRole="button" accessibilityHint={why} accessibilityState={{ disabled: true }} onPress={() => sayWhy(why)}>
       <View pointerEvents="none" style={styles.off}>
         {children}
       </View>
@@ -161,7 +158,7 @@ export function Tiles<T>({
             accessibilityLabel={tile.label}
             accessibilityHint={lock ?? undefined}
             accessibilityState={{ selected: on, disabled: !!lock }}
-            onPress={() => (lock ? useEngine.setState({ error: lock }) : onPick(tile.id))}
+            onPress={() => (lock ? sayWhy(lock) : onPick(tile.id))}
             style={[styles.tile, on && styles.tileOn, !!lock && styles.off]}>
             <View style={styles.drawing}>{tile.draw(on ? color.accent : color.fg)}</View>
             <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.tileLabel}>

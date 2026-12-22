@@ -8,7 +8,7 @@ import type { Asset } from '../../../src/lib/types';
 import { showActionSheet } from '../ActionSheet';
 import { acceptLate, message, result, useEngine } from '../engine';
 import { Import, together } from '../importMedia';
-import { say } from '../Messages';
+import { say, sayWhy } from '../Messages';
 import { gallery } from '../theme';
 import type { Snapshot } from '../types';
 import { undoOffer } from './clipActions';
@@ -65,7 +65,7 @@ export async function findLost(asset: Asset) {
   if (useFinding.getState().assetId) return;
   const { snapshot } = useEngine.getState();
   if (!snapshot) return;
-  if (snapshot.openRunLabel) return useEngine.setState({ error: AI_EDITING });
+  if (snapshot.openRunLabel) return sayWhy(AI_EDITING);
   useFinding.setState({ assetId: asset.id });
   const files = new Import();
   try {

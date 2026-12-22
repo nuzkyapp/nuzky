@@ -6,8 +6,7 @@ import { RAMP_PRESETS } from '../../../../src/lib/presets';
 import { samePoints } from '../../../../src/lib/ramp';
 import { speaks } from '../../../../src/lib/transcript';
 import type { EditCmd, SpeedPoint } from '../../../../src/lib/types';
-import { useEngine } from '../../engine';
-import { say } from '../../Messages';
+import { say, sayWhy } from '../../Messages';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { changeClips, showChange, type Change } from '../clipActions';
@@ -172,7 +171,7 @@ function SpeedDial({
       onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: (e) => {
         if (live.current.lock) {
-          useEngine.setState({ error: live.current.lock });
+          sayWhy(live.current.lock);
           return;
         }
         drag.current.active = true;
@@ -230,7 +229,7 @@ function SpeedDial({
   }
 
   const step = (dir: 1 | -1) => {
-    if (lock) return useEngine.setState({ error: lock });
+    if (lock) return sayWhy(lock);
     const next = dir > 0 ? STEPS.find((s) => s > value + 1e-6) : [...STEPS].reverse().find((s) => s < value - 1e-6);
     if (next !== undefined) onDone(next);
   };

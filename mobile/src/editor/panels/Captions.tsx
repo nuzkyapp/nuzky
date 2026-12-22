@@ -11,6 +11,7 @@ import { saveCaptions } from '../../captionFiles';
 import { useSpeechDownload } from '../../components/SpeechDownload';
 import { SpeechProgress, WaitingForModel } from '../../components/SpeechRun';
 import { edit, latestJob, message, result, useEngine } from '../../engine';
+import { sayWhy } from '../../Messages';
 import { SPEECH_CHOICES, choiceLabel, chooseLanguage } from '../../models';
 import { useOnline, useSettings } from '../../settings';
 import { askAgain, openModels, speechMessage, startSpeech, useSpeechFailure, useWaitingSpeech, type CaptionRequest } from '../../speech';
@@ -318,14 +319,14 @@ function Languages({ project, track, language }: { project: Project; track: Trac
   if (!speech) return null;
   const nameOf = (t: Track) => (t.translation ? languageName(t.translation) : language ? languageName(language) : 'Speech');
   const name = nameOf(track);
-  const translate = (run: () => void) => (aiWhy ? useEngine.setState({ error: aiWhy }) : run());
+  const translate = (run: () => void) => (aiWhy ? sayWhy(aiWhy) : run());
   const more = () => {
     const actions: [string, () => void][] = [
       ['Save as .srt', () => saveCaptions(project.name)],
       ...(track.translation
         ? [['Translate again with AI', () => translate(() => askToTranslate(track.translation!, name))] as [string, () => void]]
         : []),
-      [`Delete the ${name} captions`, () => (lock ? useEngine.setState({ error: lock }) : deleteCaptions(track, name))],
+      [`Delete the ${name} captions`, () => (lock ? sayWhy(lock) : deleteCaptions(track, name))],
     ];
     showActionSheet(
       {
@@ -338,7 +339,7 @@ function Languages({ project, track, language }: { project: Project; track: Trac
     );
   };
   const hide = () => {
-    if (lock) return useEngine.setState({ error: lock });
+    if (lock) return sayWhy(lock);
     edit([{ type: 'updateTrack', trackId: track.id, hidden: !track.hidden }]).catch(fail);
   };
   return (

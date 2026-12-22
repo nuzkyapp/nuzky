@@ -10,6 +10,7 @@ import { clipAssets } from '../../src/lib/usage';
 import { showActionSheet } from '../src/ActionSheet';
 import { ImportProgress } from '../src/components/ProgressRow';
 import { call, message, seek, useEngine } from '../src/engine';
+import { sayWhy } from '../src/Messages';
 import { findLost, lostKind, useFinding } from '../src/editor/missing';
 import { MediaPreview } from '../src/editor/panels/MediaPreview';
 import {
@@ -87,7 +88,7 @@ export default function AddMedia() {
   };
 
   const fromSource = (pick: () => Promise<Asset[]>) => {
-    if (lock) return useEngine.setState({ error: lock });
+    if (lock) return sayWhy(lock);
     return run(async () => {
       const assets = await pick();
       if (assets.length === 0) return;
@@ -116,7 +117,7 @@ export default function AddMedia() {
   };
   const toggle = (asset: Asset) => setChosen((all) => (all.includes(asset.id) ? all.filter((id) => id !== asset.id) : [...all, asset.id]));
   const remove = (assets: Asset[]) => {
-    if (lock) return useEngine.setState({ error: lock });
+    if (lock) return sayWhy(lock);
     return run(async () => {
       await removeAssets(project, assets);
       setChosen([]);

@@ -34,6 +34,7 @@ import {
 import { MIN_ZOOM, clipEdges, contentEnd, findClip } from '../../../src/lib/project';
 import { formatDuration, lastFrame, nearestFrame, tickStep } from '../../../src/lib/time';
 import { call, edit, holdPlayhead, message, sessionEpoch, useEngine } from '../engine';
+import { sayWhy } from '../Messages';
 import type { Clip, Project, Track } from '../types';
 import { FIXED_TEXT, color, font, timecode, type } from '../theme';
 import { editedCaptions, useCaptionUi } from './captions';
@@ -205,7 +206,7 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
   };
   const refused = () => {
     if (!useEngine.getState().snapshot?.openRunLabel) return false;
-    useEngine.setState({ error: AI_EDITING });
+    sayWhy(AI_EDITING);
     return true;
   };
 
@@ -790,7 +791,7 @@ function TrackFlag({ track, row }: { track: Track; row: Row }) {
           hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
           onPress={() =>
             lock
-              ? useEngine.setState({ error: lock })
+              ? sayWhy(lock)
               : edit([{ type: 'updateTrack', trackId: track.id, ...change }]).catch((e) => useEngine.setState({ error: message(e) }))
           }
           style={[styles.flag, lock && styles.dimmed]}>

@@ -7,8 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MAX_NAMES, SPEECH_MODEL_IDS, SPEECH_WER, languageName, recommendSpeechModel } from '../../src/lib/transcript';
 import { prompt } from '../src/ActionSheet';
 import { DownloadProgress, DownloadStopped, useSpeechDownload } from '../src/components/SpeechDownload';
-import { useEngine } from '../src/engine';
-import { say } from '../src/Messages';
+import { say, sayWhy } from '../src/Messages';
 import {
   SPEECH_CHOICES,
   choiceBytes,
@@ -88,7 +87,7 @@ export default function CaptionsModel() {
   };
   const askName = () =>
     (names?.length ?? 0) >= MAX_NAMES
-      ? useEngine.setState({ error: `Nuzky keeps up to ${MAX_NAMES} names. Delete one you no longer say first.` })
+      ? sayWhy(`Nuzky keeps up to ${MAX_NAMES} names. Delete one you no longer say first.`)
       : editName(null);
 
   return (
@@ -118,7 +117,7 @@ export default function CaptionsModel() {
                   accessibilityState={{ selected: on, disabled: running || !!lacks }}
                   accessibilityLabel={[choice.label, detail, facts].filter(Boolean).join(', ')}
                   disabled={running}
-                  onPress={() => (lacks ? useEngine.setState({ error: `${lacks}.` }) : chooseSpeech({ speechModel: choice.id }))}
+                  onPress={() => (lacks ? sayWhy(`${lacks}.`) : chooseSpeech({ speechModel: choice.id }))}
                   style={styles.pick}>
                   <View style={[styles.radio, on && styles.radioOn]}>{on && <Check size={12} color={color.accent} strokeWidth={3} />}</View>
                   <View style={styles.choiceText}>

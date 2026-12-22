@@ -4,7 +4,7 @@ import { songName } from '../../../src/lib/beatText';
 import { isRecordedVoiceover } from '../../../src/lib/soundPlace';
 import type { BeatCutDone, BeatPlans, Rhythm, SongBeats } from '../../../src/lib/types';
 import { acceptLate, result, call, message, useEngine, waitJob } from '../engine';
-import { say } from '../Messages';
+import { say, sayWhy } from '../Messages';
 import type { Clip, Project, Track } from '../types';
 import { AI_EDITING, selected, useEditor } from './state';
 
@@ -117,7 +117,7 @@ export async function cutToBeat(project: Project, clip: Clip, rhythm: Rhythm) {
   const { cutting, keepSound } = useBeats.getState();
   const snapshot = useEngine.getState().snapshot;
   if (cutting || !snapshot) return;
-  if (snapshot.openRunLabel) return useEngine.setState({ error: AI_EDITING });
+  if (snapshot.openRunLabel) return sayWhy(AI_EDITING);
   const song = songName(assetOf(project, clip)?.name ?? '');
   useBeats.setState({ cutting: true });
   try {

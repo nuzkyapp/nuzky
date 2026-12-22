@@ -2,11 +2,9 @@ import { ChevronLeft, ChevronRight, X, type LucideIcon } from 'lucide-react-nati
 import { Children, Fragment, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 
-import { useEngine } from './engine';
 import { Glass } from './Glass';
+import { sayWhy } from './Messages';
 import { FIXED_TEXT, LARGE_TEXT, color, font } from './theme';
-
-const tellWhy = (reason: string) => useEngine.setState({ error: reason });
 
 export function ScreenTitle({ children, large }: { children: string; large?: boolean }) {
   return (
@@ -89,7 +87,7 @@ export function GlassButton({
         accessibilityState={{ disabled: off }}
         disabled={disabled && !reason}
         hitSlop={size < 44 ? (44 - size) / 2 : undefined}
-        onPress={() => (reason ? tellWhy(reason) : onPress())}
+        onPress={() => (reason ? sayWhy(reason) : onPress())}
         style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
         <Icon size={iconSize} color={iconColor} />
       </Pressable>
@@ -307,7 +305,7 @@ export function Button({
       accessibilityHint={reason ?? undefined}
       accessibilityState={{ disabled: off }}
       disabled={disabled && !reason}
-      onPress={() => (reason ? tellWhy(reason) : onPress())}
+      onPress={() => (reason ? sayWhy(reason) : onPress())}
       style={({ pressed }) => [
         styles.button,
         { minHeight: height, borderRadius: height / 2 },

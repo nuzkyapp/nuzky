@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { COVERED_KIND } from '../../../../src/lib/covered';
 import { call, latestJob, message, useEngine } from '../../engine';
+import { sayWhy } from '../../Messages';
 import { Glass } from '../../Glass';
 import { FIXED_TEXT, color, font, liquidGlass, time } from '../../theme';
 import { Button } from '../../ui';
@@ -78,7 +79,7 @@ function BarButton({ label, why, onPress }: { label: string; why?: string | null
       accessibilityHint={why ?? undefined}
       accessibilityState={{ disabled: !!why }}
       hitSlop={{ top: 6, bottom: 6 }}
-      onPress={() => (why ? useEngine.setState({ error: why }) : onPress())}
+      onPress={() => (why ? sayWhy(why) : onPress())}
       style={[styles.button, !!why && styles.off]}>
       <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.buttonLabel}>
         {label}

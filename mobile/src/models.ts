@@ -4,6 +4,7 @@ import { create } from 'zustand';
 import { SPEECH_LANGUAGES } from '../../src/lib/transcript';
 import { showActionSheet } from './ActionSheet';
 import { call, message, runJob, startJob, useEngine, waitJob } from './engine';
+import { sayWhy } from './Messages';
 import { setSettings, useSettings } from './settings';
 import type { SpeechModels, VisionModels, VisionSet } from './types';
 import { megabytes } from './ui';
@@ -43,7 +44,7 @@ const downloading = () => {
 
 /** Lets the user choose the language spoken in the videos, which decides the word timing model. */
 export function chooseLanguage() {
-  if (downloading()) return useEngine.setState({ error: 'Wait until the captions model is downloaded, then change the language.' });
+  if (downloading()) return sayWhy('Wait until the captions model is downloaded, then change the language.');
   showActionSheet(
     {
       title: 'Spoken language',

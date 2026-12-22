@@ -9,7 +9,7 @@ import type { ProjectVersion } from '../../src/lib/types';
 import { useLock } from '../src/editor/state';
 import { hourCycle } from '../src/phone';
 import { acceptSnapshot, call, isOpen, message, useEngine } from '../src/engine';
-import { say } from '../src/Messages';
+import { say, sayWhy } from '../src/Messages';
 import { color, font } from '../src/theme';
 import type { Snapshot } from '../src/types';
 import { SheetHeader } from '../src/ui';
@@ -44,7 +44,7 @@ export default function Versions() {
 
   const restore = async (version: ProjectVersion) => {
     if (busy || version.current) return;
-    if (lock) return useEngine.setState({ error: lock });
+    if (lock) return sayWhy(lock);
     setBusy(true);
     try {
       const snapshot = await call<Snapshot>('restoreVersion', { index: version.index, epoch });

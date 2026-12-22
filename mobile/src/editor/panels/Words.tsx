@@ -19,6 +19,7 @@ import {
 } from '../../../../src/lib/transcript';
 import type { TakeGroup } from '../../../../src/lib/types';
 import { useEngine } from '../../engine';
+import { sayWhy } from '../../Messages';
 import { color, font, type } from '../../theme';
 
 type Paragraph = { from: number; to: number; blocks: Block[] };
@@ -291,7 +292,7 @@ function Takes({
         const issues = takeIssues(group.takes[row.k]);
         const note = best ? `Best · ${group.why}` : issues;
         const press = () => {
-          if (why) useEngine.setState({ error: why });
+          if (why) sayWhy(why);
           else if (row.k !== group.kept) onChoose(block.g, row.k);
         };
         return (

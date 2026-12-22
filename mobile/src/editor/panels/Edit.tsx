@@ -22,7 +22,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatDuration } from '../../../../src/lib/time';
 import { edit, message, seek, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
-import { say } from '../../Messages';
+import { say, sayWhy } from '../../Messages';
 import { useSettings } from '../../settings';
 import { LARGE_TEXT, color, font, liquidGlass } from '../../theme';
 import { readTranscript, removePauses } from '../../transcript';
@@ -129,7 +129,8 @@ export function EditTool({ project }: { project: Project }) {
   const run =
     (id: string, work: () => Promise<string | void>, blocked: string | null = null) =>
     async () => {
-      if (lock || blocked) return useEngine.setState({ error: lock || blocked });
+      const off = lock || blocked;
+      if (off) return sayWhy(off);
       setBusy(id);
       try {
         setSaid((await work()) || null);
@@ -165,7 +166,7 @@ export function EditTool({ project }: { project: Project }) {
             id: 'versions',
             label: 'Versions',
             Icon: History,
-            onPress: () => (lock ? useEngine.setState({ error: lock }) : router.push('/versions')),
+            onPress: () => (lock ? sayWhy(lock) : router.push('/versions')),
           },
         ]
       : [
@@ -309,7 +310,7 @@ export function SelectionBar({
           accessibilityHint={off ?? undefined}
           accessibilityState={{ disabled: !!off }}
           hitSlop={{ top: 2, bottom: 2 }}
-          onPress={() => (off ? useEngine.setState({ error: off }) : onAction())}
+          onPress={() => (off ? sayWhy(off) : onAction())}
           style={[styles.delete, off && styles.off]}>
           <Icon size={16} color={color.danger} />
           <Text style={styles.deleteLabel}>{action}</Text>

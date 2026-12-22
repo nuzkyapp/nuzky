@@ -5,6 +5,7 @@ import { ActivityIndicator, Animated, Easing, Pressable, StyleSheet, Text, View 
 
 import type { EditCmd, TileFrame } from '../../../src/lib/types';
 import { result, sessionEpoch, useEngine } from '../engine';
+import { sayWhy } from '../Messages';
 import { useReducedMotion } from '../phone';
 import { FIXED_TEXT, color, font } from '../theme';
 import type { Project } from '../types';
@@ -174,8 +175,8 @@ function Row({ label, project, tiles, frames, moving = frames }: Props) {
                 accessibilityState={{ selected: on, checked: several ? !!tile.checked : on, disabled: !!why, busy: tile.busy }}
                 accessibilityActions={hold && [{ name: 'activate' }, { name: 'longpress', label: hold.label }]}
                 onAccessibilityAction={(e) => (e.nativeEvent.actionName === 'longpress' ? hold?.run() : tile.onPress())}
-                onPress={() => (why ? useEngine.setState({ error: why }) : tile.onPress())}
-                onLongPress={hold && (() => (why ? useEngine.setState({ error: why }) : hold.run()))}
+                onPress={() => (why ? sayWhy(why) : tile.onPress())}
+                onLongPress={hold && (() => (why ? sayWhy(why) : hold.run()))}
                 onLayout={on ? reveal : undefined}
                 style={[styles.tile, { width: size.width }, !!why && styles.off]}>
                 <View style={[styles.picture, size, tile.adds && styles.adds]}>

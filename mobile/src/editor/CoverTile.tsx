@@ -8,6 +8,7 @@ import { create } from 'zustand';
 import { firstFormat, thumbnailOf } from '../../../src/lib/coverParts';
 import type { CoverView } from '../../../src/lib/types';
 import { result, useEngine } from '../engine';
+import { sayWhy } from '../Messages';
 import { FIXED_TEXT, color, font } from '../theme';
 import type { Project } from '../types';
 
@@ -64,7 +65,7 @@ export function CoverTile({
       accessibilityHint={why ?? undefined}
       accessibilityState={{ disabled: !!why }}
       hitSlop={{ top: 4, bottom: 4 }}
-      onPress={() => (why ? useEngine.setState({ error: why }) : router.push('/cover'))}
+      onPress={() => (why ? sayWhy(why) : router.push('/cover'))}
       style={[styles.tile, { width: size, height: size }, !!why && styles.dimmed, style]}>
       {picture ? (
         <>

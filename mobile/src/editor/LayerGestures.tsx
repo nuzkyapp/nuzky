@@ -11,6 +11,7 @@ import { findClip, transformEdit } from '../../../src/lib/project';
 import { isLine } from '../../../src/lib/shapes';
 import type { EditCmd, LayerBounds, Mask, Transform } from '../../../src/lib/types';
 import { call, edit, useEngine } from '../engine';
+import { sayWhy } from '../Messages';
 import { color } from '../theme';
 import type { Clip, Project } from '../types';
 import { captionAt, editedCaptions, useCaptionUi } from './captions';
@@ -223,7 +224,7 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
     const project = useEngine.getState().snapshot?.project;
     const found = project && findClip(project, clipId);
     if (now.current.lock) {
-      useEngine.setState({ error: now.current.lock });
+      sayWhy(now.current.lock);
       return null;
     }
     if (!found || !transformOf(found.clip)) return null;

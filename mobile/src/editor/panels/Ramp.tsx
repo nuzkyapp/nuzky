@@ -19,7 +19,7 @@ import {
   speedShare,
 } from '../../../../src/lib/ramp';
 import type { SpeedPoint } from '../../../../src/lib/types';
-import { useEngine } from '../../engine';
+import { sayWhy } from '../../Messages';
 import { FIXED_TEXT, color, font } from '../../theme';
 import { SideRow } from '../parts';
 
@@ -156,7 +156,7 @@ function PointButton({ Icon, label, why, onPress }: { Icon: LucideIcon; label: s
       accessibilityHint={why ?? undefined}
       accessibilityState={{ disabled: !!why }}
       hitSlop={{ top: 4, bottom: 4 }}
-      onPress={() => (why ? useEngine.setState({ error: why }) : onPress())}
+      onPress={() => (why ? sayWhy(why) : onPress())}
       style={[styles.button, why && styles.off]}>
       <Icon size={17} color={color.fg} />
     </Pressable>

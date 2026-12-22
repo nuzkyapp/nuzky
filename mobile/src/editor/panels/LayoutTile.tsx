@@ -1,6 +1,6 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { useEngine } from '../../engine';
+import { sayWhy } from '../../Messages';
 import { color, font } from '../../theme';
 import type { Project } from '../../types';
 
@@ -38,7 +38,7 @@ export function LayoutTile({
       accessibilityState={{ selected: on, disabled: !!why }}
       accessibilityActions={onLongPress ? [{ name: 'activate' }, { name: 'longpress', label: 'Rename or delete' }] : undefined}
       onAccessibilityAction={onLongPress && ((e) => (e.nativeEvent.actionName === 'longpress' ? onLongPress() : onPress()))}
-      onPress={() => (why ? useEngine.setState({ error: why }) : onPress())}
+      onPress={() => (why ? sayWhy(why) : onPress())}
       onLongPress={onLongPress}
       style={[styles.tile, fixed && styles.fixed, on && styles.tileOn, why && styles.off]}>
       <View style={[styles.frame, { width: cw * k, height: ch * k }]}>

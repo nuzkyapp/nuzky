@@ -57,6 +57,7 @@ import { VoiceoverGuard } from '../src/editor/panels/Voiceover';
 import { DOCK_TOOLS, ITEM_TOOLS, ItemToolbar } from '../src/editor/tools';
 import { closeVoiceover } from '../src/editor/voiceover';
 import { Preview, call, closeProject, message, redo, seek, undo, useEngine, resolveRecovery, type Step } from '../src/engine';
+import { sayWhy } from '../src/Messages';
 import { Glass } from '../src/Glass';
 import { nothingIn, renameOpen } from '../src/library';
 import { refreshModels } from '../src/models';
@@ -191,7 +192,7 @@ export default function Editor() {
     accessibilityLabel: `${project.name}, ${lock ? 'AI is editing' : meta}`,
     accessibilityHint: lock ?? 'Renames the project',
     accessibilityState: { disabled: !!lock },
-    onPress: () => (lock ? useEngine.setState({ error: lock }) : renameOpen(project.name)),
+    onPress: () => (lock ? sayWhy(lock) : renameOpen(project.name)),
   };
   const metaState = (
     <View style={styles.meta} accessible accessibilityLabel={meta}>
@@ -235,7 +236,7 @@ export default function Editor() {
       accessibilityLabel="Export"
       accessibilityHint={exportOff ?? undefined}
       accessibilityState={{ disabled: !!exportOff }}
-      onPress={() => (exportOff ? useEngine.setState({ error: exportOff }) : askExport())}
+      onPress={() => (exportOff ? sayWhy(exportOff) : askExport())}
       style={({ pressed }) => [styles.exportButton, sideways && styles.sideExport, exportOff ? styles.dimmed : pressed && styles.pressed]}>
       <View pointerEvents="none" style={[styles.exportEdge, sideways && styles.sideExportEdge]} />
       <ArrowUpFromLine size={sideways ? 14 : 17} color="#fff" />
@@ -245,7 +246,7 @@ export default function Editor() {
     </Pressable>
   );
   const step = (verb: string, what: () => Promise<Step | null>) => () => {
-    if (lock) return useEngine.setState({ error: lock });
+    if (lock) return sayWhy(lock);
     what()
       .then((done) => {
         if (!done) return;
@@ -289,7 +290,7 @@ export default function Editor() {
       accessibilityLabel={playing ? 'Pause' : 'Play'}
       accessibilityHint={empty ? NOTHING_YET : undefined}
       accessibilityState={{ disabled: empty }}
-      onPress={() => (empty ? useEngine.setState({ error: NOTHING_YET }) : togglePlay())}
+      onPress={() => (empty ? sayWhy(NOTHING_YET) : togglePlay())}
       style={[styles.play, { width: size, height: size, borderRadius: size / 2 }, empty && styles.dimmed]}>
       {playing ? (
         <Pause size={size * 0.42} color="#000" fill="#000" />
@@ -682,7 +683,7 @@ function Bottom({
                 accessibilityRole="button"
                 accessibilityState={{ disabled: off }}
                 accessibilityHint={off ? AI_EDITING : undefined}
-                onPress={() => (off ? useEngine.setState({ error: AI_EDITING }) : open ? open() : openPanel(id))}
+                onPress={() => (off ? sayWhy(AI_EDITING) : open ? open() : openPanel(id))}
                 style={[styles.tool, off && styles.locked]}>
                 <Icon size={22} color={color.fg} />
                 <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.toolLabel}>

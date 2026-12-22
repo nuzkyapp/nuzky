@@ -18,7 +18,7 @@ import {
 import { clipFacts } from '../../../../src/lib/project';
 import { prompt, showActionSheet } from '../../ActionSheet';
 import { edit, message, useEngine } from '../../engine';
-import { say } from '../../Messages';
+import { say, sayWhy } from '../../Messages';
 import { setSettings, useSettings } from '../../settings';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
@@ -66,7 +66,7 @@ export function MyLayouts({ project, clips }: { project: Project; clips: Clip[] 
           isPreferred: true,
           onPress: (typed?: string) => {
             const why = done((typed ?? '').trim());
-            if (why) useEngine.setState({ error: why });
+            if (why) sayWhy(why);
           },
         },
       ],
@@ -143,7 +143,7 @@ export function SwapButton({ why, onPress }: { why: string | null; onPress: () =
       accessibilityHint={off ?? undefined}
       accessibilityState={{ disabled: !!off }}
       hitSlop={7}
-      onPress={() => (off ? useEngine.setState({ error: off }) : onPress())}
+      onPress={() => (off ? sayWhy(off) : onPress())}
       style={[styles.swap, off && styles.off]}>
       <Text style={styles.swapLabel}>Swap</Text>
     </Pressable>

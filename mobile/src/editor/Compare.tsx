@@ -4,7 +4,8 @@ import { PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
 import { create } from 'zustand';
 
 import { isGraded } from '../../../src/lib/looks';
-import { call, useEngine } from '../engine';
+import { call } from '../engine';
+import { sayWhy } from '../Messages';
 import { FIXED_TEXT, color, font } from '../theme';
 import type { Project } from '../types';
 
@@ -134,7 +135,7 @@ export function CompareButton({ project }: { project: Project }) {
   const on = useCompare((s) => s.split !== null);
   const why = isGraded(project) ? null : 'Nothing to compare yet: no clip has a filter, a LUT or adjustments.';
   const press = () => {
-    if (why) return useEngine.setState({ error: why });
+    if (why) return sayWhy(why);
     useCompare.setState({ split: on ? null : 0.5 });
   };
   return (

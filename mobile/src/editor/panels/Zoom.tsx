@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { acceptSnapshot, call, edit, message, seek, useEngine } from '../../engine';
+import { sayWhy } from '../../Messages';
 import { color, font, time } from '../../theme';
 import { readTranscript } from '../../transcript';
 import type { Project, Snapshot } from '../../types';
@@ -48,7 +49,7 @@ export function ZoomTool({ project }: { project: Project }) {
   const [busy, setBusy] = useState<'punch' | 'suggest' | 'apply' | null>(null);
   const [said, setSaid] = useState<string | null>(null);
   const run = (id: NonNullable<typeof busy>, work: () => Promise<string | void>) => async () => {
-    if (lock && id !== 'suggest') return useEngine.setState({ error: lock });
+    if (lock && id !== 'suggest') return sayWhy(lock);
     setBusy(id);
     try {
       setSaid((await work()) || null);

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 
 import type { Mono } from '../../../../src/lib/types';
 import { result, edit, message, useEngine } from '../../engine';
+import { sayWhy } from '../../Messages';
 import type { Project } from '../../types';
 import { PanelTabs, SliderRow } from '../parts';
 import { useLock, type Item } from '../state';
@@ -93,12 +94,7 @@ export function VolumePanel({ item }: { project: Project; item: Item }) {
         onChange={(on) => run({ mono: on ? (onlyIn ?? 'both') : 'off' })}
       />
       {mono !== 'off' && (
-        <PanelTabs
-          label="Mono from"
-          tabs={MONO_FROM}
-          value={mono}
-          onChange={(from) => (lock ? useEngine.setState({ error: lock }) : run({ mono: from }))}
-        />
+        <PanelTabs label="Mono from" tabs={MONO_FROM} value={mono} onChange={(from) => (lock ? sayWhy(lock) : run({ mono: from }))} />
       )}
     </ToolPanel>
   );

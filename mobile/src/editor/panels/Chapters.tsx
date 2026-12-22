@@ -11,7 +11,7 @@ import { aiReady, loadStatus, useAi } from '../../ai';
 import { suggestChapters, useChapters } from '../../chapters';
 import { edit, message, seek, useEngine } from '../../engine';
 import { fileName, saveToFolder } from '../../files';
-import { say } from '../../Messages';
+import { say, sayWhy } from '../../Messages';
 import { useOnline } from '../../settings';
 import { color, font } from '../../theme';
 import { useChapterList } from '../../transcript';
@@ -56,7 +56,7 @@ export function ChaptersTab({ project }: { project: Project }) {
     if (saved) say('Saved the chapters');
   };
   const rename = (i: number) => {
-    if (lock) return useEngine.setState({ error: lock });
+    if (lock) return sayWhy(lock);
     prompt(
       `Chapter ${i + 1}`,
       undefined,

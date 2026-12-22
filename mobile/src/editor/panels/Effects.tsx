@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { BUILT_IN_EFFECTS, MAX_EFFECTS, newEffect, sameEffect, shownParam, withParam, type EffectParam } from '../../../../src/lib/effects';
 import type { Effect, EffectValue } from '../../../../src/lib/types';
 import { message, useEngine } from '../../engine';
+import { sayWhy } from '../../Messages';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { Toggle } from '../../ui';
@@ -115,7 +116,7 @@ function Effects({ project, item, dock }: { project: Project; item: Item; dock?:
               accessibilityHint={lock ?? undefined}
               accessibilityState={{ disabled: !!lock }}
               hitSlop={7}
-              onPress={() => (lock ? useEngine.setState({ error: lock }) : remove())}
+              onPress={() => (lock ? sayWhy(lock) : remove())}
               style={[styles.remove, lock && styles.off]}>
               <Text style={styles.removeLabel}>Remove</Text>
             </Pressable>

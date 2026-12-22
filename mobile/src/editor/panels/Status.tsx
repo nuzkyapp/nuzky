@@ -6,7 +6,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { COVER_FORMATS, thumbnailOf } from '../../../../src/lib/coverParts';
 import { captionsOf, counted, musicClipOf, soundsOf, speechStatus, transcribed, zoomedClips } from '../../../../src/lib/projectStatus';
 import { formatLength } from '../../../../src/lib/time';
-import { useEngine } from '../../engine';
+import { sayWhy } from '../../Messages';
 import { FIXED_TEXT, color, font } from '../../theme';
 import { useTranscript } from '../../transcript';
 import type { Project } from '../../types';
@@ -144,7 +144,7 @@ function Step({
           accessibilityHint={why ?? undefined}
           accessibilityState={{ disabled: !!why }}
           hitSlop={{ top: 5, bottom: 5 }}
-          onPress={() => (why ? useEngine.setState({ error: why }) : run())}
+          onPress={() => (why ? sayWhy(why) : run())}
           style={[styles.button, main && styles.main, !!why && styles.off]}>
           <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.label}>
             {label}

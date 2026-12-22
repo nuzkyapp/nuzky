@@ -20,6 +20,15 @@ export const say = (text: string, offer: Offer | null = null) => useEngine.setSt
 
 const forget = () => useEngine.setState({ info: null, offer: null, infoStays: false });
 
+/** Says why something cannot happen now, until the project changes, as it may be possible then. */
+export function sayWhy(why: string) {
+  say(why);
+  const stop = useEngine.subscribe(({ info, snapshot }, before) => {
+    if (info !== why) return stop();
+    if (snapshot !== before.snapshot && !snapshot?.openRunLabel) forget();
+  });
+}
+
 /** The app's messages, over every screen and sheet: they go by themselves unless they tell of a state that lasts. */
 export function MessageHost() {
   const insets = useSafeAreaInsets();
