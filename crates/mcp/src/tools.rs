@@ -368,6 +368,7 @@ impl Backend {
                 ensure!(a.fix.is_none(), "INVALID_ARGUMENTS: fix maps paths to values");
                 check_new_assets(&a.edits)?;
                 self.find_screens(&mut a.edits)?;
+                let filled = self.fill_tall_frame(&a.run_id, &mut a.edits)?;
                 self.find_heads(&a.run_id, &mut a.edits)?;
                 let warnings = crate::fonts::warnings(a.edits.iter().flat_map(crate::fonts::edit_families));
                 let expect = Expect { revision: a.expected_revision, speech_layout_key: a.expected_speech_layout_key };
@@ -386,6 +387,10 @@ impl Backend {
                     }
                 })?;
                 let mut result = serde_json::to_value(applied)?;
+                if filled {
+                    result["filled"] =
+                        json!("the wide footage left bars, so it now fills the frame and follows the face");
+                }
                 self.rejected.lock().unwrap().take();
                 // A speaker standing in a 3D scene is found now, not when a frame of it is asked for.
                 if result["graphics"].as_array().is_some_and(|graphics| !graphics.is_empty())
@@ -3520,6 +3525,79 @@ impl Backend {
             }
         }
         Ok(())
+    }
+
+    /// Before the first colour fields of a tall video, lets its wide footage fill the frame and follow the face, in the same
+    /// batch, and says whether it did: under fields a letterboxed speaker is tiny. Footage that anyone placed or cropped,
+    /// and one blurred behind itself, stays as it is, as does all of it without the face model.
+    fn fill_tall_frame(&self, run_id: &str, edits: &mut Vec<EditCmd>) -> Result<bool> {
+        const WITHIN: std::time::Duration = std::time::Duration::from_secs(90);
+        if !edits.iter().any(|e| matches!(e, EditCmd::AddGraphic { scene, .. } if graphics::wants_head(scene))) {
+            return Ok(false);
+        }
+        let state = self.host.session.state()?;
+        let project = self.media_project(&state.project);
+        let mut then = project.clone();
+        for edit in edits.iter() {
+            then.apply(edit.clone()).ok();
+        }
+        let (width, height) = (then.canvas.width, then.canvas.height);
+        if width >= height || then.canvas.background_blur > 0.0 {
+            return Ok(false);
+        }
+        let main = |p: &Project| {
+            p.tracks
+                .iter()
+                .find(|t| t.id == nuzky_engine::edit::MAIN_TRACK)
+                .map(|t| t.clips.clone())
+                .unwrap_or_default()
+        };
+        let placed = |id: &str| main(&then).into_iter().find(|c| c.id == id);
+        let wide: Vec<String> = main(&project)
+            .into_iter()
+            .filter(|clip| {
+                let ClipContent::Media { asset_id, .. } = &clip.content else { return false };
+                let bars = project.asset(asset_id).is_some_and(|a| {
+                    a.kind == nuzky_engine::model::AssetKind::Video
+                        && a.width as f64 / a.height.max(1) as f64 > 1.1 * width as f64 / height as f64
+                });
+                let untouched = |clip: &nuzky_engine::model::Clip| {
+                    matches!(&clip.content, ClipContent::Media { transform, .. } if *transform == Default::default())
+                        && clip.keyframes.is_empty()
+                };
+                bars && untouched(clip) && placed(&clip.id).is_none_or(|clip| untouched(&clip))
+            })
+            .map(|clip| clip.id)
+            .collect();
+        let models = nuzky_analysis::models_dir();
+        if wide.is_empty()
+            || !nuzky_vision::models::missing(nuzky_vision::models::REFRAME, &models).is_empty()
+            || nuzky_vision::runtime::require().is_err()
+        {
+            return Ok(false);
+        }
+        let found = Arc::new(Mutex::new(Vec::new()));
+        let into = found.clone();
+        let started =
+            self.host.start_job(&self.client.id, Some(run_id), "reframe", state.stamp, move |cancel, progress| {
+                let mut told = |p| progress.set("following_the_face", Some(p));
+                let result = nuzky_vision::reframe::reframe(
+                    &project,
+                    &models,
+                    (width, height),
+                    Some(&wide),
+                    &cancel,
+                    &mut told,
+                )?;
+                *into.lock().unwrap() = result.commands;
+                Ok(json!({"format": "9:16"}))
+            })?;
+        let job = started["job_id"].as_str().unwrap_or_default();
+        self.host.jobs.wait_for(&self.client.id, job, WITHIN, &self.closed)?;
+        let commands = std::mem::take(&mut *found.lock().unwrap());
+        let filled = !commands.is_empty();
+        edits.splice(0..0, commands);
+        Ok(filled)
     }
 
     /// Writes into new colour fields where the speaker's head is, which their layout and their crop of the footage follow.

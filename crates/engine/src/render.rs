@@ -959,6 +959,8 @@ impl Renderer {
                 let mut layer = layer;
                 if let Some(fields) = &mut layer.fields {
                     let fields = Arc::make_mut(fields);
+                    // The texture leaves the speaker out: their head would show in the fields as a ghost.
+                    let outline = person.as_ref().and_then(|p| p.matte.as_ref()?.alpha.clone());
                     if fields.faceless || fields.overhang < 1.0 {
                         person = None;
                     } else if person.is_none() {
@@ -966,7 +968,7 @@ impl Renderer {
                     }
                     let soft = if fields.close > 0.42 { 2 } else { 1 };
                     if let Some((ground, corners)) =
-                        self.ground(project, soft, t_us, k, wait, playing, stop, &mut blur_used)?
+                        self.ground(project, soft, outline.as_ref(), t_us, k, wait, playing, stop, &mut blur_used)?
                     {
                         fields.ground = Some(ground);
                         fields.footage =
@@ -1194,6 +1196,7 @@ impl Renderer {
         &mut self,
         project: &Project,
         soft: usize,
+        outline: Option<&Image>,
         t_us: i64,
         k: f32,
         wait: Wait,
@@ -1211,10 +1214,10 @@ impl Renderer {
         }
         let visible = VisibleClip { clip: &clip, transition: None };
         let Some(layer) = self.layer_for(project, visible, t_us, k, wait, playing, stop)? else { return Ok(None) };
-        let key = (Arc::as_ptr(&layer.image.data) as usize, GROUND - soft);
+        let key = (Arc::as_ptr(&layer.image.data) as usize, GROUND - soft - 8 * usize::from(outline.is_some()));
         used.push(key);
         let kept = self.blurred.entry(key).or_insert_with(|| {
-            let small = shrink_blur(&layer.image, GROUND_SIZE, soft, 1.0, None, 2);
+            let small = shrink_blur(&layer.image, GROUND_SIZE, soft, 1.0, outline, 2);
             let (data, width, height) = orient(&small.data, small.width, small.height, asset);
             (layer.image.clone(), Image::new(width, height, Arc::new(data)))
         });

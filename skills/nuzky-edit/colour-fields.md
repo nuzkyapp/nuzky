@@ -4,9 +4,9 @@ The calm look: the picture is a few large flat fields of colour and the video is
 
 ### One idea that changes
 
-First finish this sentence for the passage: "you see ___, then ___ happens to it". What happens has to be what is claimed: nine sheets become two, a gap closes. A row of icons that illustrate words is the failure to avoid.
+First finish this sentence for the passage: "you see ___, then ___ happens to it". What happens has to be what is claimed: nine sheets become two, a gap closes. Never a row of icons that illustrate words.
 
-Draw a thing the footage shows or everyone knows by its outline, whole and from its best known side: a hand, a fish, a bottle. Would a stranger name it without the title? If not (hair, a feeling, a technique), do not draw it: set the words or a true number large and give the footage, which shows it, more room (`video` 0.65).
+Draw a thing a stranger would name by its outline without the title, from its best known side: a hand, a fish, a bottle. A part without a shape of its own (hair, dough) is drawn on what it belongs to, and only what is talked about changes. What has none (a feeling, a technique) is not drawn: set the words or a true number large and give the footage more room (`video` 0.65).
 
 Two or three graphics of 6 to 15 s a minute, plain footage between them; let each run 2 s past its last word.
 
@@ -20,7 +20,7 @@ Two or three graphics of 6 to 15 s a minute, plain footage between them; let eac
 
 | key of a beat | |
 |---|---|
-| `title` | the thought, best in 2 to 7 words |
+| `title` | 2 to 4 words, what the picture does not say; a sentence only if the user asks for one |
 | `note` | a small line under it: a source, a unit |
 | `things` | drawings that act out the idea: `{"id","draw","count"}` |
 | `cells` | fields in a grid: `{"text","draw"}`, `{"value":62,"suffix":" %","text":"…"}`; `"of":100` fills its true share, several values of one unit get true lengths. For a list each has an `at` of its own |

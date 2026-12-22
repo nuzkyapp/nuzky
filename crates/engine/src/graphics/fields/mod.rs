@@ -1723,6 +1723,11 @@ impl Built {
             let [top] = self.mixed(&shares, |b| [if b.aim.is_some() { b.stage[1] } else { 0.0 }]);
             let rows = ((top * px).round().max(0.0) as usize).min(ink.h);
             over.data_mut()[..rows * ink.w * 4].fill(0);
+            // What comes from behind the video shows only once it is over its edge, bars under the video or not.
+            if h >= w {
+                let from = ((room * px).round().max(0.0) as usize).min(ink.h);
+                over.data_mut()[from * ink.w * 4..].fill(0);
+            }
         }
         // The light above the room, between the edges of the beam.
         let now = self.beats.iter().rposition(|b| b.start <= t).unwrap_or(0);
@@ -1888,6 +1893,8 @@ impl Built {
                     cell.at.filter(|at| at - LEAD_S > beat.start).map_or(beat.start + 0.12 + late, |at| at - LEAD_S);
                 let continued = before.map(|were| &were[n]);
                 let open = if continued.is_some() { moving(t, beat.start, MOVE_S) } else { moving(t, from, MOVE_S) };
+                // The last hundredths of the way take long, and a gap at the edge reads as a mistake.
+                let open = (open * 1.03).min(1.0);
                 let gone = leaves.map_or(0.0, |leaves| moving(t, leaves + late, MOVE_S));
                 // Handed over to the next beat's cell of the same words.
                 let handed = leaves.is_some_and(|leaves| {
