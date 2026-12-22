@@ -11,8 +11,8 @@ import { projectDuration } from '../state';
 /** The file the AI made that is open over the editor, as a finished export is. */
 export const useMade = create<{ open: Exported | null }>(() => ({ open: null }));
 
-/** A file's name as the user reads it, without the moment it was made in it. */
-export const madeName = (name: string) => name.replace(/ \d{13}(?=( cover| recap)?\.\w+$)/, '');
+/** A file's name as the user reads it, without the folder a recap has for itself. */
+export const madeName = (name: string) => name.split('/').pop()!;
 
 /** What fits under a file's name in the thread. */
 export function madeSize(file: AiFile): string {

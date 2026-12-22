@@ -1,4 +1,4 @@
-import { Directory, File, Paths } from 'expo-file-system';
+import { Directory, File } from 'expo-file-system';
 import { requestPermissionsAsync } from 'expo-media-library/next';
 import { Platform } from 'react-native';
 import { create } from 'zustand';
@@ -114,10 +114,11 @@ export function choose(patch: Partial<ExportRequest>) {
 /** `name` without what would end a file's address or start a code in it. */
 const plainAddress = (name: string) => name.replace(/[#?%]/g, ' ');
 
-/** Where a new export of the open project goes, by its name and the moment, which the user never sees. */
-function newFile(name: string, ending: string) {
-  new Directory(Paths.cache, 'nuzky', 'exports').create({ intermediates: true, idempotent: true });
-  return exportedPath(`${plainAddress(name)} ${Date.now()}${ending}`);
+/** A new folder for one export, so the file in it, which other apps get, is named after the project alone. */
+function newFolder() {
+  const path = exportedPath(String(Date.now()));
+  folderOf(path).create({ intermediates: true, idempotent: true });
+  return path;
 }
 
 /** Why an export failed: a sentence, with a file's name in place of its path. */
@@ -217,7 +218,7 @@ export const exportFile = (request: ExportRequest, sound: string | null) =>
       if (!(await allowModels(name, epoch))) return;
       await askPhotos();
     }
-    const path = newFile(name, `.${sound ?? 'mp4'}`);
+    const path = `${newFolder()}/${plainAddress(name)}.${sound ?? 'mp4'}`;
     const made = await run<Written>('export', { path, options: request }, epoch);
     if (!made) return;
     const { width, height, durationUs, fps, codec, bytes, without, beside } = made;
@@ -236,7 +237,7 @@ export const exportRecap = () =>
   alone(async (project, epoch) => {
     await askPhotos();
     const { recapEndCard: endCard } = useSettings.getState();
-    const args = { path: newFile(fileName(project.name), ' recap.mp4'), runId: get().run, endCard };
+    const args = { path: `${newFolder()}/${plainAddress(fileName(project.name))} recap.mp4`, runId: get().run, endCard };
     const made = await run<Pick<Written, 'path' | 'bytes' | 'durationUs'>>('exportRecap', args, epoch);
     if (!made) return;
     const { path, bytes, durationUs } = made;
@@ -260,7 +261,7 @@ export const saveTimeline = (format: TimelineFormat, bytes: number) =>
     const free = Platform.OS === 'android' && folder.uri.includes('primary%3A') ? freeSpace() : null;
     if (free !== null && free < bytes) throw new Error(`NO_SPACE: ${bytes} ${free}`);
     const name = fileName(project.name);
-    const dir = newFile(name, '');
+    const dir = newFolder();
     const made = await run<TimelineFiles>('exportTimeline', { name, format, dir }, epoch);
     if (!made) return;
     set({ job: null, copying: { done: 0, of: made.media.length } });
@@ -287,7 +288,7 @@ export const saveTimeline = (format: TimelineFormat, bytes: number) =>
 export const shareTimeline = (format: TimelineFormat) =>
   alone(async (project, epoch) => {
     const name = fileName(project.name);
-    const at = newFile(name, '');
+    const at = newFolder();
     // The other app names the file it gets after this one.
     const zip = `${at}/${plainAddress(name)}.zip`;
     const made = await run<TimelineFiles>('exportTimeline', { name, format, dir: `${at}/files`, zip }, epoch);
@@ -305,11 +306,9 @@ export function stopExport() {
 }
 
 /** Leaves the finished file, whose copy in Nuzky goes, back in the settings or in the editor. */
-export function leaveDone(files: string[], open: boolean) {
+export function leaveDone(open: boolean) {
   const { done } = get();
-  for (const path of [done?.path, ...(done?.beside ?? []), ...files]) {
-    const file = path ? fileOf(path) : null;
-    if (file?.exists) file.delete();
-  }
+  const folder = done && fileOf(done.path).parentDirectory;
+  if (folder?.exists) folder.delete();
   set({ done: null, open });
 }

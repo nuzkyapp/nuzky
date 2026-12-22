@@ -80,8 +80,8 @@ type Props = {
   cover: ThumbnailFormat | null;
   /** Where Back leads, when not to the export's settings. */
   back?: string;
-  onBack: (files: string[]) => void;
-  onKeepEditing: (files: string[]) => void;
+  onBack: () => void;
+  onKeepEditing: () => void;
 };
 
 const BRAND = { tiktok: '#000000', instagram: '#d62976', youtube: '#ff0033' };
@@ -184,9 +184,8 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
     return () => clearTimeout(timer);
   }, [note]);
   const [box, setBox] = useState<{ width: number; height: number } | null>(null);
-  const files = useRef<string[]>([]);
   useBack(() => {
-    onBack(files.current);
+    onBack();
     return true;
   });
   const picking = useRef(false);
@@ -205,7 +204,6 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
     try {
       const job = await runJob('exportCover', { format: cover, path: `${stem(result.path)} cover.jpg` });
       if (job.error) throw new Error(job.error);
-      files.current.push(job.result.path);
       const meta = [`${job.result.width} × ${job.result.height}`, fileSize(job.result.bytes, 1)].join(DOT);
       const aspect = job.result.width / job.result.height;
       setMade((m) => ({ ...m, [next]: { state: 'done', path: job.result.path, meta, aspect } }));
@@ -347,7 +345,7 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
           )}
         </View>
       )}
-      <Button label="Back to editing" kind="raised" Icon={Scissors} onPress={() => onKeepEditing(files.current)} />
+      <Button label="Back to editing" kind="raised" Icon={Scissors} onPress={onKeepEditing} />
     </View>
   );
 
@@ -356,7 +354,7 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
       accessibilityViewIsModal
       style={[StyleSheet.absoluteFill, styles.screen, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
       <NavBar
-        left={<GlassButton Icon={ChevronLeft} label={back} onPress={() => onBack(files.current)} />}
+        left={<GlassButton Icon={ChevronLeft} label={back} onPress={onBack} />}
         title={title}
         right={
           !sound && (

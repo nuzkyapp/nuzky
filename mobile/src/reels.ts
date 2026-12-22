@@ -28,6 +28,7 @@ import {
   useEngine,
   waitJob,
 } from './engine';
+import { fileName } from './files';
 import { keep } from './importMedia';
 import { onScreen } from './phone';
 import { useSettings } from './settings';
@@ -311,10 +312,13 @@ export function useMadeReels(): Reel[] {
 export async function exportReels(reels: { path: string; title: string }[]): Promise<string | null> {
   const toAlbum = useSettings.getState().saveToAlbum;
   if (toAlbum && !(await requestPermissionsAsync(true)).granted) return `Allow Nuzky to add to ${gallery} in Settings, then try again.`;
-  const dir = new Directory(Paths.cache, 'exports');
-  if (!dir.exists) dir.create({ intermediates: true });
   const now = Date.now();
-  const outs = reels.map((reel, i) => `${localPath(dir.uri)}/${reel.title.replace(/[/\\:#?%]/g, ' ')} ${now + i}.mp4`);
+  // Each in a folder of its own, as other apps get it by its file's name.
+  const outs = reels.map((reel, i) => {
+    const dir = new Directory(Paths.cache, 'exports', String(now + i));
+    dir.create({ intermediates: true });
+    return `${localPath(dir.uri)}/${fileName(reel.title).replace(/[#?%]/g, ' ')}.mp4`;
+  });
   const id = await startJob('exportReels', {
     reels: reels.map((reel, i) => ({ path: reel.path, out: outs[i] })),
     resolution: useSettings.getState().exportResolution,
@@ -331,7 +335,7 @@ export async function exportReels(reels: { path: string; title: string }[]): Pro
     }
     if (toAlbum) {
       await Asset.create(file.uri);
-      file.delete();
+      file.parentDirectory.delete();
       continue;
     }
     await onScreen();

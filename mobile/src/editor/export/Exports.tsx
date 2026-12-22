@@ -23,8 +23,8 @@ export function Exports({ project }: { project: Project }) {
           result={done}
           title={project.name}
           cover={cover}
-          onBack={(files) => leaveDone(files, true)}
-          onKeepEditing={(files) => leaveDone(files, false)}
+          onBack={() => leaveDone(true)}
+          onKeepEditing={() => leaveDone(false)}
         />
       )}
       {stopped && (

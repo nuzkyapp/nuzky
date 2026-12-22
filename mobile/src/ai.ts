@@ -881,8 +881,9 @@ export async function exportRecap(runId: string): Promise<AiFile | null> {
   if (useAi.getState().recap || !snapshot) return null;
   set({ recap: { runId, job: null } });
   try {
-    new Directory(Paths.cache, 'nuzky', 'exports').create({ intermediates: true, idempotent: true });
-    const name = `${fileName(snapshot.project.name).replace(/[#?%]/g, ' ')} ${Date.now()} recap.mp4`;
+    const folder = String(Date.now());
+    new Directory(Paths.cache, 'nuzky', 'exports', folder).create({ intermediates: true, idempotent: true });
+    const name = `${folder}/${fileName(snapshot.project.name).replace(/[#?%]/g, ' ')} recap.mp4`;
     const { recapEndCard: endCard } = useSettings.getState();
     const id = await startJob('exportRecap', { path: exportedPath(name), runId, endCard, epoch: snapshot.sessionEpoch });
     set({ recap: { runId, job: id } });
