@@ -1,0 +1,53 @@
+name: Windows speech card probe
+on:
+  push:
+    branches: [chore/windows-speech-card-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [clippy, test]
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - shell: bash
+        run: rustup update stable --no-self-update && rustup default stable
+      - shell: pwsh
+        run: ./scripts/setup-windows-deps.ps1
+      - if: matrix.part == 'clippy'
+        run: cargo clippy -p nuzky-analysis -p nuzky-core -p nuzky-cli --all-targets --locked -- -D warnings
+      - if: matrix.part == 'test'
+        run: cargo build -p nuzky-analysis --features gpu --bin nuzky-analyze --locked
+      - if: matrix.part == 'test'
+        run: cargo test -p nuzky-analysis --features gpu --lib --locked card -- --nocapture
+      - name: Recognise after a crash, a failed state and a failed recognition
+        if: matrix.part == 'test'
+        shell: pwsh
+        run: |
+          $env:NUZKY_DATA_DIR = Join-Path $env:RUNNER_TEMP 'nuzky-data'
+          $models = Join-Path $env:NUZKY_DATA_DIR 'models'
+          New-Item -ItemType Directory -Force $models | Out-Null
+          $model = Join-Path $models 'ggml-base.bin'
+          $vad = Join-Path $models 'ggml-silero-v5.1.2.bin'
+          Invoke-WebRequest https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin -OutFile $model
+          Invoke-WebRequest https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin -OutFile $vad
+          Add-Type -AssemblyName System.Speech
+          $speech = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $wav = Join-Path $env:RUNNER_TEMP 'speech.wav'
+          $speech.SetOutputToWaveFile($wav)
+          $speech.Speak('This is a short video about a laptop and the captions Nuzky makes from it.')
+          $speech.Dispose()
+          $marker = Join-Path $models '.speech-on-graphics-card'
+          foreach ($how in 'state', 'recognition', 'crash', 'crash') {
+            $env:NUZKY_TEST_SPEECH_CARD = $how
+            $out = target/debug/nuzky-analyze.exe $wav words --lang en --model $model --vad-model $vad 2>&1 | ForEach-Object { "$_" } | Select-String -Pattern 'graphics card|"text"'
+            Write-Host "== $how exit $LASTEXITCODE marker $(if (Test-Path $marker) { (Get-Content $marker) -join ',' } else { 'none' })"
+            $out | Select-Object -First 8 | ForEach-Object { Write-Host $_ }
+          }
+          exit 0
