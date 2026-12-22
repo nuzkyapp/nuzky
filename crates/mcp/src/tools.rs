@@ -2496,7 +2496,7 @@ impl Backend {
             let pauses = transcript::pause_ranges(
                 &project,
                 &derived,
-                transcript::PauseCut::every(pause),
+                transcript::PauseCut { rings_out: true, ..transcript::PauseCut::every(pause) },
                 [keep_before, keep_after],
             )?;
             if !pauses.is_empty() {

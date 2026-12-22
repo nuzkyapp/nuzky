@@ -1352,7 +1352,7 @@ pub struct CaptionWord {
     pub text: String,
     pub start_us: i64,
     pub end_us: i64,
-    /// A key word of the speech, a number or a word said with emphasis, found when the caption was made.
+    /// A key word of the speech, a number or a name, found when the caption was made.
     /// `style.keywords` with `KeywordPick::Emphasis` colours it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub key: bool,
@@ -1403,7 +1403,7 @@ pub fn key_words(text: &str, words: &[CaptionWord], pick: Option<KeywordPick>) -
     let said = || words.iter().enumerate().filter(|(_, w)| letters(w) > 0);
     let picked: Vec<usize> = match pick {
         None => Vec::new(),
-        Some(KeywordPick::Emphasis) => said().filter(|(_, w)| w.key).map(|(i, _)| i).collect(),
+        Some(KeywordPick::Emphasis) => words.iter().enumerate().filter(|(_, w)| w.key).map(|(i, _)| i).collect(),
         Some(KeywordPick::First) => said().next().map(|(i, _)| i).into_iter().collect(),
         Some(KeywordPick::Last) => said().next_back().map(|(i, _)| i).into_iter().collect(),
         // The first of the longest, so a tie always marks the same word.
@@ -1882,8 +1882,7 @@ fn emphasis() -> Option<KeywordPick> {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum KeywordPick {
-    /// Numbers and words said louder than the rest, as `analyze(kind: "emphasis")` scores speech; some
-    /// captions have none.
+    /// Numbers, and names where they are first said; some captions have none.
     #[default]
     Emphasis,
     /// The first word of every caption.
@@ -2274,6 +2273,8 @@ mod tests {
         let text = "– Stojí 450 korun!";
         let picked = |pick| key_words(text, &words, Some(pick)).into_iter().map(|r| &text[r]).collect::<Vec<_>>();
         assert_eq!(picked(KeywordPick::Emphasis), ["450"]);
+        let share = [word("20", true), word("%", true)];
+        assert_eq!(key_words("20 %", &share, Some(KeywordPick::Emphasis)).len(), 2, "a sign belongs to its number");
         // A dash is no word; the first longest wins a tie.
         assert_eq!(picked(KeywordPick::First), ["Stojí"]);
         assert_eq!(picked(KeywordPick::Last), ["korun!"]);

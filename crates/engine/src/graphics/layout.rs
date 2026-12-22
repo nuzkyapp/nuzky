@@ -1484,6 +1484,8 @@ pub struct Laid {
     pub portrait: bool,
     /// Room around the artboard that moves, shadows, blur and overshoot may reach, in u.
     pub margin: f32,
+    /// The artboard's anchor is in the middle of the safe area from side to side.
+    pub centred: bool,
 }
 
 /// Paths of the texts of the root `v` a reader takes for one list, each list sharing one size: texts of one kind,
@@ -1694,5 +1696,7 @@ pub fn lay_out_scene(
     let root = holder.children.pop().expect("the root went in");
     let portrait = portrait.is_some_and(|p| p.root.is_some());
     let margin = super::draw::MARGIN.max((depth::reach(&root) * fit).min(MAX_MARGIN).ceil());
-    Ok(Laid { root, artboard: [ax, ay, ax + aw, ay + ah], u_px: canvas.u_px(), fit, duration, portrait, margin })
+    let centred = fx == 0.5;
+    let artboard = [ax, ay, ax + aw, ay + ah];
+    Ok(Laid { root, artboard, u_px: canvas.u_px(), fit, duration, portrait, margin, centred })
 }

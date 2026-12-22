@@ -139,7 +139,7 @@ const WEAK_CZECH: &str = "třeba možná asi vlastně prostě určitě samozřej
 
 const DASHES: [&str; 3] = ["-", "–", "—"];
 
-fn core(text: &str) -> String {
+pub(crate) fn core(text: &str) -> String {
     text.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase().replace('’', "'")
 }
 
@@ -206,7 +206,7 @@ impl Language {
             }
             Self::Other => "",
         };
-        numbers.split(' ').any(|n| n == core(text))
+        numbers.split_whitespace().any(|n| n == core(text))
     }
 
     /// The ranges and choices of numbers in `texts` as inclusive runs of words, from the first number to the unit after
@@ -266,6 +266,12 @@ impl Language {
             i = end + 1 + usize::from(unit);
         }
         ranges
+    }
+
+    /// Whether `text` has a capital that inside a sentence only a name gets, in a language known not to give one to others.
+    pub(crate) fn is_capital(self, text: &str) -> bool {
+        let word = core(text);
+        self != Self::Other && starts_upper(text) && word != "i" && !word.starts_with("i'")
     }
 
     /// Whether `text` says too little to stand out in a caption, however loud: a small word or one that only fills or

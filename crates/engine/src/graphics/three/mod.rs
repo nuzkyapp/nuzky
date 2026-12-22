@@ -24,6 +24,8 @@ use spec::{CameraSpec, EnvSpec, LightSpec, MotionSpec, ObjectSpec, PlaneSpec, Po
 
 /// The shorter side of the view at depth 0 with the camera an agent gets when it sets none, in scene units.
 pub const VIEW: f32 = 10.0;
+/// Letters lower than this share of the frame's shorter side are too small to read on a phone.
+const MIN_LETTERS: f32 = 0.032;
 const FOV: f32 = 30.0;
 pub const MAX_LIGHTS: usize = 6;
 pub const MAX_BOXES: usize = 6;
@@ -1629,7 +1631,7 @@ pub fn findings(
             }
             let tall = (r[3] - r[1]) * high * canvas[1] / canvas[0].min(canvas[1]);
             // One scaled to nothing has not come in yet.
-            if (0.004..0.026).contains(&tall) {
+            if (0.004..MIN_LETTERS).contains(&tall) {
                 found("text_small", &mark.name, t, "too small to read on a phone".into());
             }
             let on_frame = [left + r[0] * wide, top + r[1] * high, left + r[2] * wide, top + r[3] * high];
