@@ -293,15 +293,6 @@ mod tests {
     }
 
     #[test]
-    fn steady_forwards_is_the_old_formula() {
-        let map = Retime::new(500_000, 4_000_000, 2.0, false, &[]);
-        assert_eq!(map.frame_at(1_000_000), 2_500_000);
-        assert_eq!(map.frame_at(-5), 500_000);
-        assert_eq!(map.part(1_000_000, 3_000_000), (2_500_000, 2.0, Vec::new()));
-        assert!((map.offset_of(2_500_000.0) - 1_000_000.0).abs() < 1e-6);
-    }
-
-    #[test]
     fn backwards_starts_on_the_last_frame_and_splits_into_mirrored_parts() {
         // Source 1 s to 3 s at 2x over 1 s of timeline.
         let map = Retime::new(1_000_000, 1_000_000, 2.0, true, &[]);

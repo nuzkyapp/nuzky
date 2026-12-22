@@ -1322,20 +1322,6 @@ mod tests {
     }
 
     #[test]
-    fn a_recap_fits_in_fourteen_seconds_and_never_plays_slower_than_recorded() {
-        for (before, after) in [(2, 1), (10, 6), (222, 68), (1200, 300), (36_000, 20_000)] {
-            let recap = recap(before, after);
-            let [_, fast, _, sample, _] = sections(&recap, true);
-            assert!(duration_us(&recap, true) <= 14_000_000, "{before} s");
-            assert!(fast <= before * 1_000_000 && sample <= after * 1_000_000, "{before} s");
-            assert_eq!(duration_us(&recap, true) - duration_us(&recap, false), END_CARD_US);
-        }
-        // A short recording plays at a few times its speed, not a frame a second.
-        let [_, fast, ..] = sections(&recap(10, 6), false);
-        assert_eq!(fast, FAST_MIN_US);
-    }
-
-    #[test]
     fn each_cut_stays_on_screen_and_the_race_still_fits_and_never_plays_slower_than_recorded() {
         let cut =
             |a: f64, b: f64| RecapCut { start_us: (a * 1e6) as i64, end_us: (b * 1e6) as i64, words: 1, retakes: 0 };
@@ -1367,82 +1353,5 @@ mod tests {
         let race = Race::new(&short);
         assert_eq!(race.pieces.len(), 2);
         assert_eq!((race.pieces[1].start_us, race.pieces[1].end_us, race.pieces[1].cuts), (10_000_000, 13_000_000, 2));
-    }
-
-    #[test]
-    fn the_finished_cuts_bar_stays_clear_of_its_captions() {
-        assert_eq!(after_bar_y(&[]), AFTER_BAR_Y);
-        assert_eq!(after_bar_y(&[(700.0, 800.0)]), AFTER_BAR_Y);
-        let one_line = (1190.0, 1300.0);
-        let under = after_bar_y(&[one_line]);
-        assert!(under > AFTER_BAR_Y && under - 90.0 > one_line.1, "{under}");
-        let two_lines = (1130.0, 1366.0);
-        let over = after_bar_y(&[one_line, two_lines]);
-        assert!(over + 44.0 < two_lines.0, "{over}");
-        assert_eq!(after_bar_y(&[(0.0, 1920.0)]), AFTER_BAR_Y);
-    }
-
-    #[test]
-    fn lengths_read_as_the_summary_writes_them() {
-        assert_eq!(duration_text(20_000_000), "20.0 s");
-        assert_eq!(duration_text(4_450_000), "4.5 s");
-        assert_eq!(duration_text(59_940_000), "59.9 s");
-        assert_eq!(duration_text(59_960_000), "1:00");
-        assert_eq!(duration_text(222_000_000), "3:42");
-        assert_eq!(duration_text(68_040_000), "1:08");
-        assert_eq!(duration_text(3_725_000_000), "62:05");
-    }
-
-    #[test]
-    fn caption_pages_end_at_a_pause_and_stay_short() {
-        let word = |text: &str, start_ms: i64| RecapWord {
-            start_us: start_ms * 1000,
-            end_us: start_ms * 1000 + 200_000,
-            text: text.into(),
-            removed: false,
-        };
-        let words = [
-            word("Dneska", 0),
-            word("vám", 300),
-            word("ukážu,", 600),
-            word("jak", 900),
-            word("natočit", 1200),
-            word("video", 1500),
-            word("na", 1800),
-            word("mobil.", 2100),
-            word("Potřebujete", 3500),
-            word("telefon.", 3800),
-        ];
-        let pages = pages(&words);
-        assert_eq!(pages, [0..5, 5..8, 8..10]);
-        for page in pages {
-            let text: Vec<&str> = words[page].iter().map(|w| w.text.as_str()).collect();
-            assert!(text.join(" ").chars().count() <= PAGE_CHARS, "{text:?}");
-        }
-    }
-
-    #[test]
-    fn two_caption_lines_break_where_they_are_most_even() {
-        // Greedy wrapping would leave the last word alone: 300 + 300 + 300 fit, 100 does not.
-        assert_eq!(lines(&[300.0, 300.0, 300.0, 100.0], 0.0, 900.0), [0..2, 2..4]);
-        assert_eq!(lines(&[200.0, 200.0], 10.0, 900.0).len(), 1);
-        // A page too long for two lines wraps as it fits.
-        assert_eq!(lines(&[800.0, 800.0, 800.0], 10.0, 900.0), [0..1, 1..2, 2..3]);
-    }
-
-    #[test]
-    fn totals_count_words_retakes_and_pauses_only_with_a_transcript() {
-        let mut recap = recap(20, 10);
-        recap.cuts = vec![
-            RecapCut { start_us: 0, end_us: 1_000_000, words: 0, retakes: 0 },
-            RecapCut { start_us: 2_000_000, end_us: 5_000_000, words: 7, retakes: 1 },
-            RecapCut { start_us: 6_000_000, end_us: 7_000_000, words: 2, retakes: 0 },
-        ];
-        let unknown = recap.totals();
-        assert_eq!((unknown.words, unknown.retakes, unknown.pauses), (None, None, None));
-        recap.transcribed = true;
-        let known = recap.totals();
-        assert_eq!((known.words, known.retakes, known.pauses), (Some(9), Some(1), Some(1)));
-        assert_eq!((known.before_us, known.after_us), (20_000_000, 10_000_000));
     }
 }

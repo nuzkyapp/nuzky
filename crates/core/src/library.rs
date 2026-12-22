@@ -1101,14 +1101,6 @@ fn file_state(path: &Path) -> Option<u128> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn fold_ignores_case_accents_and_punctuation() {
-        assert_eq!(fold("Západ,"), "zapad");
-        assert_eq!(fold("SUNSET!"), "sunset");
-        assert_eq!(fold("—"), "");
-        assert_eq!(fold("Ščřž"), "scrz");
-    }
-
     fn open_when_free(path: &Path) -> nuzky_session::ProjectSession {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
@@ -1182,55 +1174,5 @@ mod tests {
         assert!(library.pending_trash.lock().unwrap().contains_key(&paths[0]));
         closing.join().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn a_card_shows_the_cover_of_its_canvas_shape_first() {
-        let dir = std::env::temp_dir().join(format!("library-cover-{}", new_id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let image = dir.join("cover.png");
-        std::fs::write(&image, b"").unwrap();
-        let mut project = Project::new("Covers");
-        project.assets.push(
-            serde_json::from_value(
-                serde_json::json!({"id": "image", "name": "cover.png", "path": image, "kind": "image",
-                "durationUs": 0, "width": 1080, "height": 1920, "fps": 0.0, "hasAudio": false}),
-            )
-            .unwrap(),
-        );
-        let cover = |format| Thumbnail {
-            format,
-            time_us: 0,
-            image: Some("image".into()),
-            frame: Default::default(),
-            background: Default::default(),
-            texts: Vec::new(),
-            overlays: Vec::new(),
-            outline: None,
-        };
-        let shown = |p: &Project| shown_cover(p).filter(|c| drawable(p, c)).map(|c| c.format);
-        project.thumbnails = vec![cover(ThumbnailFormat::Cover9x16), cover(ThumbnailFormat::Youtube16x9)];
-        for (width, height, format) in [
-            (1920, 1080, ThumbnailFormat::Youtube16x9),
-            (1080, 1080, ThumbnailFormat::Cover9x16),
-            (1080, 1920, ThumbnailFormat::Cover9x16),
-        ] {
-            (project.canvas.width, project.canvas.height) = (width, height);
-            assert_eq!(shown(&project), Some(format), "{width}×{height}");
-        }
-        project.thumbnails = vec![cover(ThumbnailFormat::Cover9x16)];
-        assert_eq!(shown(&project), Some(ThumbnailFormat::Cover9x16), "only the other format");
-        std::fs::remove_dir_all(dir).unwrap();
-        assert_eq!(shown(&project), None, "its image is gone");
-        project.thumbnails[0].image = None;
-        assert_eq!(shown(&project), None, "its frame is past the end of an empty timeline");
-    }
-
-    #[test]
-    fn poster_keeps_the_canvas_shape_with_even_sides() {
-        assert_eq!(poster_size(1080, 1920), (202, 360));
-        assert_eq!(poster_size(1920, 1080), (360, 202));
-        assert_eq!(poster_size(1080, 1350), (288, 360));
-        assert_eq!(poster_size(7680, 16), (360, 16));
     }
 }

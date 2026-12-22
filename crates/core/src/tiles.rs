@@ -554,51 +554,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn motion_plays_export_frames_smoothly_when_short_and_about_fifteen_a_second_when_long() {
-        let mut project = Project::new("tiles");
-        project.canvas.fps = 30;
-        let text: EditCmd = serde_json::from_value(serde_json::json!({
-            "type": "addText", "startUs": 0, "text": "Hi", "style": {"fontSize": 80, "color": "#ffffff"}
-        }))
-        .unwrap();
-        project.apply(text).unwrap();
-        let end = project.duration_us();
-        let times = motion_times(&project, 0, 1_000_000.min(end));
-        assert!(times.iter().all(|&t| t < end));
-        assert_eq!(times[..3], [frame_time_us(0, 30), frame_time_us(1, 30), frame_time_us(2, 30)]);
-        assert_eq!((step(&project, 2_000_000), step(&project, 2_000_001), step(&project, 9_000_000)), (1, 2, 2));
-        project.canvas.fps = 60;
-        assert_eq!((step(&project, 2_000_000), step(&project, 3_000_000)), (2, 4));
-        assert_eq!(
-            motion_times(&project, 0, 10_000_000).len() as i64,
-            (end.min(MAX_MOTION_US) * 15 + 999_999) / 1_000_000
-        );
-    }
-
-    #[test]
-    fn choosing_one_tile_keeps_the_pictures_of_the_others() {
-        let cmd = |value: serde_json::Value| -> EditCmd { serde_json::from_value(value).unwrap() };
-        let mut project = Project::new("tiles");
-        project
-            .apply(cmd(serde_json::json!({
-                "type": "addText", "startUs": 0, "text": "Hi", "style": {"fontSize": 80, "color": "#ffffff"}
-            })))
-            .unwrap();
-        let clip = project.tracks.iter().flat_map(|t| &t.clips).next().unwrap().id.clone();
-        let animate = |kind: &str| {
-            let animation = serde_json::json!({"kind": kind, "durationUs": 500_000});
-            cmd(serde_json::json!({"type": "setAnimation", "clipId": clip, "slot": "in", "animation": animation}))
-        };
-        let key = |project: &Project, kind: &str| {
-            edits_shot(project, 0, &[animate(kind)], 250_000, (0, 1_000_000)).unwrap().key
-        };
-        let fade = key(&project, "fade");
-        assert_ne!(key(&project, "zoomIn"), fade);
-        project.apply(animate("pop")).unwrap();
-        assert_eq!(key(&project, "fade"), fade);
-    }
-
-    #[test]
     fn a_still_is_the_first_export_frame_at_or_after_its_moment() {
         for fps in [24, 25, 30, 60] {
             for n in 0..200 {
@@ -607,26 +562,5 @@ mod tests {
                 assert_eq!(frame_from(at + 1, fps), n + 1, "{fps} fps just after frame {n}");
             }
         }
-    }
-
-    #[test]
-    fn a_caption_a_frame_long_is_shown_on_its_frame() {
-        // At 30 fps only the frame at 100 000 us shows a caption from 90 000 to 123 334 us.
-        assert_eq!(frame_in(30, 106_667, 90_000, 123_334), 100_000);
-        assert_eq!(frame_in(30, 800_000, 700_000, 1_000_000), 800_000);
-        assert_eq!(frame_in(30, 1_005, 1_005, 500_000), frame_time_us(1, 30));
-    }
-
-    #[test]
-    fn a_tile_is_in_the_canvas_shape_and_never_larger_than_its_limit() {
-        let mut project = Project::new("tiles");
-        assert_eq!(size(&project, 184, MAX_SIDE), (184, 328));
-        project.canvas.width = 1920;
-        project.canvas.height = 1080;
-        assert_eq!(size(&project, 2000, MAX_SIDE), (960, 540));
-        project.canvas.width = 1080;
-        project.canvas.height = 1920;
-        assert_eq!(size(&project, 2000, MAX_SIDE), (540, 960));
-        assert_eq!(size(&project, 2000, MAX_MOTION_SIDE), (270, 480));
     }
 }

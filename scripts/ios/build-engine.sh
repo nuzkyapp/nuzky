@@ -15,7 +15,7 @@ for pair in aarch64-apple-ios:ios-arm64:ios-arm64 aarch64-apple-ios-sim:ios-arm6
     continue
   fi
   FFMPEG_DIR="$FFMPEG/$slice" ORT_IOS_XCFWK_LOCATION="$ORT" PKG_CONFIG_ALLOW_CROSS=1 IPHONEOS_DEPLOYMENT_TARGET=17.0 \
-    env -u SDKROOT cargo build --release --target "$target" -p nuzky-mobile
+    env -u SDKROOT cargo rustc --release --target "$target" -p nuzky-mobile --crate-type staticlib
   dir="target/$target/release/xcframework"
   mkdir -p "$dir"
   lipo -thin arm64 "$ORT/$ort_slice/onnxruntime.framework/onnxruntime" -output "$dir/libonnxruntime.a"

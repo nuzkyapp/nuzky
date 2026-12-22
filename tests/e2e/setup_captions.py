@@ -22,7 +22,6 @@ PATHS = {SMALL_PATH: MODELS / SMALL,
          CS_TIMING_PATH: MODELS / CS_TIMING,
          EN_TIMING_PATH: MODELS / EN_TIMING}
 FREE_MB = 100
-STOP = 'Stop downloading the speech model'
 STEP = """const d = document.querySelector('[aria-labelledby=setup-title]');
 if (!d) return null;
 const panel = d.querySelector('[role=tabpanel]'), f = document.activeElement;
@@ -144,7 +143,6 @@ def run(r):
     r.check(f'in Czech Download gets the word timing model too, {full} MB, and the line above it adds up to that size',
             d['buttons'] == [f'Download {full} MB', 'Skip'] and 'Czech has a word timing model, so cuts land between words.' in d['text']
             and f'Download gets the {label} model ({mb(file)} MB), the Czech word timing model ({mb(CS_TIMING)} MB), and the voice detector (1 MB).' in d['text'], d)
-    time.sleep(0.4)
     r.shot('captions-step')
     out = small_window(r, 'captions-step-1024')
     r.check('in a 1024 x 640 window the chosen model and the footer stay in the dialog', out == [], out)

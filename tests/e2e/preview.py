@@ -197,7 +197,6 @@ def preview(r):
         time_width = narrow['parts'][0][1] - narrow['parts'][0][0]
         r.check('in the smallest window the transport shows the current time and every control it keeps without overlap',
                 narrow['fits'] and time_width > 40, narrow)
-        time.sleep(0.3)
         r.shot('small-window')
         r.key('f')
         r.s.run("window.__nuzky.store.setState({aiRun: 'Cutting pauses'})")

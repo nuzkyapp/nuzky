@@ -4,7 +4,15 @@ Use current stable Rust (minimum 1.94, which `candle-core` needs for its NEON co
 
 ## Worktree dependency builds
 
-`scripts/seed-target.sh` seeds a new checkout's own `target/` from another worktree of this repository. Linux setup runs it automatically; on macOS run it after the exports below, and `scripts/check.sh` and `scripts/repro.py` also run it before building. Reuse requires the same toolchain, features and native build environment as the donor.
+Run `bash scripts/seed-target.sh` first in every new checkout. It clones the built dependencies of the most recently built worktree with the same build profiles, which takes seconds and almost no disk space, so the first build compiles only the Nuzky crates. On macOS it also writes `.cargo/config.toml` with the path of Homebrew's FFmpeg 8, because cargo compiles the FFmpeg bindings and everything above them again whenever `PKG_CONFIG_PATH` changes between two commands. `scripts/setup-linux-deps.sh`, `scripts/check.sh` and `scripts/repro.py` run it too. Reuse requires the same toolchain, features and native build environment as the donor.
+
+## Development build profile
+
+The dev profile in `Cargo.toml` is set for many checkouts on one computer:
+
+- There is no debug information. It made up most of every test executable and is written again on every rebuild. A panic still names its file and line; the frames of a backtrace name only functions. `CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test --workspace <name>` brings the lines back and compiles everything again, so give it a `CARGO_TARGET_DIR` of its own.
+- The engine, analysis, vision, session, interchange and preview crates are optimised because they work on frames and samples. The other Nuzky crates are not: their tests take the same time either way.
+- The listed macro and code generation crates only run while compiling, so optimising them costs more than it saves.
 
 ## Linux
 
@@ -116,7 +124,7 @@ The UI flows of `scripts/repro.py` and `scripts/fixtures.sh` also need these. Ar
 sudo pacman -S --needed gamescope python-xlib python-pillow python-numpy espeak-ng yt-dlp webkitgtk-6.0
 ```
 
-On Omarchy 4.5 with an AMD Radeon RX 6800 XT, the debug build and the `home`, `edit`, `export`, `orientation` and `first-run` flows passed, and with WebKitGTK 2.54 also `setup_captions`, `share`, `share-editor`, `names`, `toolbar` and `corrections`. Arch installs only the locales enabled in `/etc/locale.gen`, so `setup_captions`, which starts Nuzky in Czech, makes `cs_CZ.UTF-8` for its run with `localedef`. The ignored tests have not been run on Arch.
+On Omarchy 4.5 with an AMD Radeon RX 6800 XT, the debug build and the `home`, `edit`, `export` and `first-run` flows passed, and with WebKitGTK 2.54 also `setup_captions`, `share`, `toolbar` and `corrections`. Arch installs only the locales enabled in `/etc/locale.gen`, so `setup_captions`, which starts Nuzky in Czech, makes `cs_CZ.UTF-8` for its run with `localedef`. The ignored tests have not been run on Arch.
 
 Users install `nuzky-bin` from the AUR: `yay -S nuzky-bin`, or Install › AUR in Omarchy's menu. `packaging/aur/nuzky-bin/PKGBUILD` repackages the release's AppImage. Agents get `/opt/nuzky/usr/bin/nuzky-app` as the MCP command, which stays the same across updates.
 
@@ -128,15 +136,13 @@ Install Xcode command-line tools (`xcode-select --install`), Rust and Node, then
 
 ```sh
 brew install ffmpeg@8 ffmpeg-full pkg-config cmake flock
-export PKG_CONFIG_PATH="$(brew --prefix ffmpeg@8)/lib/pkgconfig"
-export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
 export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"
 bash scripts/seed-target.sh
 npm ci
 npm run tauri dev
 ```
 
-These exports match the environment `scripts/check.sh` and `scripts/repro.py` set. The engine tests draw frame numbers with FFmpeg's `drawtext`, which Homebrew's `ffmpeg` and `ffmpeg@8` lack, so the keg-only `ffmpeg-full` comes first on `PATH`. Keep them in the terminal for manual workspace builds and tests.
+The engine tests draw frame numbers with FFmpeg's `drawtext`, which Homebrew's `ffmpeg` and `ffmpeg@8` lack, so the keg-only `ffmpeg-full` comes first on `PATH`. Keep it in the terminal for manual tests.
 
 Use the [versioned Homebrew formula](https://formulae.brew.sh/formula/ffmpeg@8) so a future `brew ffmpeg` upgrade does not silently change the FFmpeg major version. CI installs plain `ffmpeg` from the Homebrew metadata of the `macos-15` runner image. Current Homebrew has no bottles for macOS 15, so updating Homebrew on that runner would build FFmpeg and its dependencies from source. GitHub retired the arm64 `macos-14` runner in November 2026.
 

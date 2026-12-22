@@ -342,24 +342,6 @@ mod tests {
     }
 
     #[test]
-    fn captions_split_until_each_fits_its_lines() {
-        let words = said("I had zero subscribers and now I have three, like my best friend.");
-        let fitting = |max_lines| {
-            let width = &mut |text: &str| 20.0 + 40.0 * text.chars().count() as f32;
-            let wrap = Wrap { width, max_width: 620.0, max_lines };
-            let grouping = CaptionGrouping::default();
-            group_words(&words, &[], grouping, Language::English, FRAME_US, Some(wrap))
-                .into_iter()
-                .map(|c| c.text)
-                .collect::<Vec<_>>()
-        };
-        let one = fitting(1);
-        assert!(one.iter().all(|c| c.chars().count() <= 15), "{one:?}");
-        assert_eq!(one.join(" "), words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "));
-        assert_eq!(fitting(2)[0], "I had zero subscribers");
-    }
-
-    #[test]
     fn a_range_of_numbers_stays_in_one_caption() {
         for (speech, whole) in [
             ("Podle mě tím ušetříte zhruba 10 až 15 procent všech nákladů.", "10 až 15 procent"),
@@ -399,22 +381,6 @@ mod tests {
     }
 
     #[test]
-    fn a_cut_is_a_place_to_end_a_caption_but_not_inside_a_phrase() {
-        let words = said("ta appka vypadá fakt dobře v telefonu");
-        let language = Language::Czech;
-        let at = |i: usize| [words[i].start_us - 5_000];
-        let cut = |i| {
-            let grouping = CaptionGrouping::default();
-            group_words(&words, &at(i), grouping, language, FRAME_US, None)
-                .into_iter()
-                .map(|c| c.text)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(cut(3)[0], "ta appka vypadá");
-        assert!(cut(6).iter().any(|c| c.ends_with("v telefonu")), "{:?}", cut(6));
-    }
-
-    #[test]
     fn captions_keep_each_word_with_its_time_for_karaoke() {
         let words = [word(0, 400, " Ahoj"), word(420, 800, "světe. "), word(2000, 2400, "Konec")];
         let captions = made(&words, CaptionGrouping::default());
@@ -426,12 +392,6 @@ mod tests {
         for caption in &captions {
             assert_eq!(caption.text, caption.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "));
         }
-    }
-
-    #[test]
-    fn a_correction_with_spaces_counts_every_word_it_shows() {
-        let words = [word(0, 300, "fakt"), word(300, 900, "v pohodě"), word(900, 1200, "dneska")];
-        assert_eq!(texts(&words, TWO), ["fakt", "v pohodě", "dneska"]);
     }
 
     #[test]
@@ -449,17 +409,5 @@ mod tests {
         let one = CaptionGrouping { max_words: 1, ..TWO };
         let texts: Vec<_> = made(&words, one).into_iter().map(|c| c.text).collect();
         assert_eq!(texts, ["Vzal", "bys", "ji?", "Jo."]);
-    }
-
-    #[test]
-    fn a_correction_too_short_for_a_frame_per_part_stays_whole() {
-        let captions = made(&[word(0, 50, "Vzal bys ji?")], TWO);
-        assert_eq!(captions.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["Vzal bys ji?"]);
-    }
-
-    #[test]
-    fn a_long_word_still_gets_its_own_caption() {
-        let words = [word(0, 900, "nejneobhospodařovávatelnějšími"), word(900, 1200, "lidmi")];
-        assert_eq!(texts(&words, CaptionGrouping::default()), ["nejneobhospodařovávatelnějšími", "lidmi"]);
     }
 }

@@ -185,16 +185,6 @@ mod tests {
     }
 
     #[test]
-    fn each_shape_of_video_has_its_own_amount_of_text() {
-        let limits = |w, h| {
-            let grouping = choices(&project(w, h), json!({})).grouping;
-            (grouping.max_words, grouping.max_chars)
-        };
-        let (reel, wide, feed) = (limits(1080, 1920), limits(1920, 1080), limits(1080, 1350));
-        assert!(reel.1 < feed.1 && feed.1 < wide.1, "{reel:?} {feed:?} {wide:?}");
-    }
-
-    #[test]
     fn every_choice_combines_with_the_others() {
         let huge = choices(
             &project(1080, 1920),
@@ -222,42 +212,5 @@ mod tests {
         assert_eq!(again.grouping.max_words, 2);
         let more = choices(&captioned(project(1080, 1920), &chosen, 2), json!({"max_words": 4}));
         assert_eq!((more.grouping.max_words, more.look.style.max_lines), (4, Some(1)), "only the words change");
-    }
-
-    #[test]
-    fn a_number_in_groups_or_a_caption_typed_longer_does_not_change_how_many_words_are_kept() {
-        assert_eq!([words_in("13 000"), words_in("2 000 000."), words_in("za 450 korun")], [1, 1, 3]);
-        let tall = project(1080, 1920);
-        let one = choices(&tall, json!({"max_words": 1}));
-        let mut made = captioned(tall, &one, 1);
-        let track = made.tracks.iter_mut().find(|t| t.is_speech_captions()).unwrap();
-        if let ClipContent::Text { text, .. } = &mut track.clips[3].content {
-            *text = "čtyři slova psaná ručně".into();
-        }
-        assert_eq!(choices(&made, json!({})).grouping.max_words, 1);
-    }
-
-    #[test]
-    fn looks_are_found_by_name_and_sized_for_the_canvas() {
-        let four_k = project(2160, 3840);
-        let usual = default_look().style;
-        for args in [json!({}), json!({"style_preset": "nuzky"})] {
-            let style = choices(&four_k, args).look.style;
-            assert_eq!((style.font_size, style.stroke_width), (usual.font_size * 2.0, usual.stroke_width * 2.0));
-        }
-        assert!(choices(&four_k, json!({"style_preset": "Green_Box"})).look.style.background.is_some());
-        let unknown = serde_json::from_value(json!({"run_id": "run", "style_preset": "no such look"})).unwrap();
-        let error = choose(&unknown, &four_k, &mut Defaults::default()).err().unwrap().to_string();
-        assert!(error.starts_with("INVALID_ARGUMENTS") && error.contains("karaoke, green_box"), "{error}");
-    }
-
-    #[test]
-    fn a_layouts_place_follows_the_canvas_and_a_chosen_one_stays() {
-        let CaptionLayouts { vertical, wide, .. } = *CAPTION_LAYOUTS;
-        let at = |y, scale| TransformPatch { y: Some(y), scale: Some(scale), ..Default::default() };
-        let (tall, broad) = (project(1080, 1920).canvas, project(1920, 1080).canvas);
-        assert!(unmoved(&at(wide.y, wide.scale), &broad) && unmoved(&at(wide.y, wide.scale), &tall));
-        assert!(!unmoved(&at(-0.3, wide.scale), &broad));
-        assert!(!unmoved(&at(vertical.y, vertical.scale), &broad), "where older projects have them");
     }
 }

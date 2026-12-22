@@ -63,11 +63,12 @@ for SLICE in ios-arm64 ios-arm64-simulator; do
   )
   mkdir -p "$PREFIX/licenses/ffmpeg"
   cp "$WORK/COPYING.LGPLv2.1" "$PREFIX/licenses/ffmpeg/"
+  grep -E 'ff_(.*videotoolbox|aac|flac|libmp3lame)_encoder|ff_libdav1d_decoder' "$WORK/libavcodec/codec_list.c"
+  rm -rf "$WORK"
   echo "$SLICE built in $(( $(date +%s) - START )) seconds"
 done
 
 for SLICE in ios-arm64 ios-arm64-simulator; do
   echo "=== $SLICE ==="
   xcrun lipo -info "$ROOT/$SLICE/lib/libavcodec.a"
-  grep -E 'ff_(.*videotoolbox|aac|flac|libmp3lame)_encoder|ff_libdav1d_decoder' "$ROOT/build/$SLICE/libavcodec/codec_list.c"
 done

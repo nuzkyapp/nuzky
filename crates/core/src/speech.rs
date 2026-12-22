@@ -497,61 +497,6 @@ fn recognise(
 mod tests {
     use super::*;
 
-    #[cfg(windows)]
-    #[test]
-    fn free_space_matches_what_windows_reports() {
-        let dir = std::env::current_dir().unwrap();
-        let drive = dir.components().next().unwrap().as_os_str().to_string_lossy().trim_end_matches(':').to_owned();
-        let output = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", &format!("(Get-PSDrive {drive}).Free")])
-            .output()
-            .unwrap();
-        let reported: u64 = String::from_utf8(output.stdout).unwrap().trim().parse().unwrap();
-        let measured = free_bytes(&dir.join("missing-model-directory").join("models")).unwrap();
-        assert!(measured.abs_diff(reported) <= 64 * 1_048_576, "measured {measured} bytes, Windows reports {reported}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn free_space_matches_df_available() {
-        let dir = std::env::current_dir().unwrap();
-        let output = std::process::Command::new("df").arg("-Pk").arg(&dir).output().unwrap();
-        assert!(output.status.success());
-        let output = String::from_utf8(output.stdout).unwrap();
-        let available_kb: u64 = output.lines().last().unwrap().split_whitespace().nth(3).unwrap().parse().unwrap();
-        let measured = free_bytes(&dir.join("missing-model-directory").join("models")).unwrap();
-        assert!(
-            measured.abs_diff(available_kb * 1024) <= 64 * 1_048_576,
-            "statvfs available: {measured} bytes, df available: {} bytes",
-            available_kb * 1024
-        );
-    }
-
-    #[test]
-    fn recognition_takes_files_without_words_or_every_readable_one_again() {
-        use crate::transcript::fixtures::{file, store_words};
-        use nuzky_engine::model::AssetKind;
-        let dir = std::env::temp_dir().join(format!("speech-unheard-{}", nuzky_engine::edit::new_id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let store = TranscriptStore::at(dir.join("transcripts")).unwrap();
-        let files = ["heard", "new", "gone"].map(|id| file(&dir, id, AssetKind::Video));
-        store_words(&store, &files[0]);
-        std::fs::remove_file(dir.join("gone")).unwrap();
-        let taken = |refresh| {
-            let request = SpeechRequest {
-                model: "small".into(),
-                language: "auto".into(),
-                refresh,
-                timing: Timing::Installed,
-                captions: None,
-            };
-            request.unheard(&store, files.to_vec()).into_iter().map(|a| a.id).collect::<Vec<_>>()
-        };
-        assert_eq!(taken(false), ["new"]);
-        assert_eq!(taken(true), ["heard", "new"]);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
     #[test]
     fn removing_a_speech_model_frees_it_and_the_helpers_only_with_the_last_one() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))

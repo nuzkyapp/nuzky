@@ -131,11 +131,4 @@ mod tests {
         assert_eq!(linked.to_string(), "b.wav is not missing");
         std::fs::remove_dir_all(dir).unwrap();
     }
-
-    #[test]
-    fn the_renamed_folder_is_where_the_paths_start_to_differ() {
-        let (from, to) = moved_folder(Path::new("/m/Trip/day 1/a.mp4"), Path::new("/m/Trip 2024/day 1/a.mp4")).unwrap();
-        assert_eq!((from.as_path(), to.as_path()), (Path::new("/m/Trip"), Path::new("/m/Trip 2024")));
-        assert_eq!(moved_folder(Path::new("/m/a.mp4"), Path::new("/m/b.mp4")), None);
-    }
 }

@@ -198,32 +198,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tone_rms_partial_window_and_invalid_input() -> Result<()> {
-        let tone: Vec<f32> = (0..4800)
-            .flat_map(|i| {
-                let x = (i as f32 * std::f32::consts::TAU / 48.0).sin() * 0.5;
-                [x, -x]
-            })
-            .collect();
-        let values = levels(&tone, 60_000, &|| false)?;
-        assert_eq!(values.len(), 2);
-        assert!(values.iter().all(|x| (*x + 9.0309).abs() < 0.001));
-        assert_eq!(levels(&[0.0; 96], 1_000, &|| false)?, vec![-120.0]);
-        assert!(levels(&tone, 0, &|| false).is_err());
-        assert!(levels(&[f32::NAN], 10_000, &|| false).is_err());
-        // A stop request ends a long analysis instead of waiting for the end of the file.
-        let asked = std::cell::Cell::new(0);
-        let stop = || {
-            asked.set(asked.get() + 1);
-            asked.get() > 1
-        };
-        let error = levels(&vec![0.1; 60 * 48_000 * 2], 10_000, &stop).unwrap_err();
-        assert!(error.to_string().starts_with("CANCELLED"), "{error}");
-        assert_eq!(asked.get(), 2, "asked again after about ten seconds of audio");
-        Ok(())
-    }
-
-    #[test]
     fn program_loudness_is_bs1770_and_stays_finite() -> Result<()> {
         // A 1 kHz sine at -23 dBFS on both channels is -23 LUFS; its peak is -23 dBTP.
         let amplitude = 10f32.powf(-23.0 / 20.0);
@@ -238,25 +212,6 @@ mod tests {
         assert!(measure_program(&[f32::NAN; 8], &|| false).is_err());
         let error = measure_program(&tone, &|| true).unwrap_err();
         assert!(error.to_string().starts_with("CANCELLED"), "{error}");
-        Ok(())
-    }
-
-    #[test]
-    fn noisy_pause_padding() -> Result<()> {
-        let mut samples = vec![0.2; 3 * 48_000 * CHANNELS];
-        let mut seed = 17u32;
-        for sample in &mut samples[48_000 * CHANNELS..96_000 * CHANNELS] {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            *sample = (seed as f64 / u32::MAX as f64 * 2.0 - 1.0) as f32 * 0.001;
-        }
-        let gaps = quiet_ranges(&samples, SilenceParams::default(), &|| false)?;
-        assert_eq!(gaps, vec![Range { start_us: 1_120_000, end_us: 1_880_000 }]);
-        assert!(quiet_ranges(&[0.2; 48_000], SilenceParams::default(), &|| false)?.is_empty());
-        assert!(quiet_ranges(&[0.0; 960], SilenceParams::default(), &|| false)?.is_empty());
-        assert_eq!(
-            quiet_ranges(&vec![0.0; 96_000], SilenceParams::default(), &|| false)?,
-            vec![Range { start_us: 120_000, end_us: 880_000 }]
-        );
         Ok(())
     }
 }

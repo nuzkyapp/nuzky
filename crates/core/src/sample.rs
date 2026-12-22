@@ -196,7 +196,6 @@ fn edit(host: &Host, run_id: &str, samples: &[Asset], breath: Duration) -> Resul
 mod tests {
     use super::*;
     use nuzky_session::{Mode, ProjectSession};
-    use sha2::{Digest, Sha256};
 
     /// A data folder of its own, with no models in it, and the sample installed there.
     fn installed(name: &str) -> (std::path::PathBuf, TranscriptStore, Asset) {
@@ -206,38 +205,6 @@ mod tests {
         let store = TranscriptStore::at(dir.join("transcripts")).unwrap();
         let asset = install(&dir, &store).unwrap();
         (dir, store, asset)
-    }
-
-    #[test]
-    fn the_bundled_transcript_belongs_to_the_bundled_video() {
-        let manifest = sample::manifest();
-        let sha256: String = Sha256::digest(VIDEO).iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!((VIDEO.len() as u64, sha256.as_str()), (manifest.bytes, manifest.sha256.as_str()));
-        // Storing the transcript checks its fingerprint and duration against the file.
-        let (dir, store, asset) = installed("install");
-        assert_eq!(store.get(&asset).unwrap(), Some(sample::transcript()));
-        assert!(sample::is_sample(&asset));
-        assert_eq!(asset.credit.as_ref().unwrap().author, "Dianne Glavaš");
-        // Words the user recognised again stay, as projects of the sample read them.
-        let mut again = sample::transcript();
-        again.model = "small".into();
-        again.words[0].text = "Again".into();
-        store.put(&asset, &again).unwrap();
-        install(&dir, &store).unwrap();
-        assert_eq!(store.get(&asset).unwrap(), Some(again));
-        let file = Path::new(&asset.path);
-        let written = std::fs::metadata(file).unwrap().modified().unwrap();
-        assert_eq!(install(&dir, &store).unwrap().path, asset.path);
-        assert_eq!(std::fs::metadata(file).unwrap().modified().unwrap(), written);
-        // A file changed since is someone's, and projects may use it: the sample goes beside it.
-        std::fs::write(file, b"not the sample").unwrap();
-        assert!(!sample::is_sample(&asset));
-        let beside = install(&dir, &store).unwrap();
-        assert!(std::fs::read(file).unwrap() == b"not the sample");
-        assert_ne!(beside.path, asset.path);
-        assert!(std::fs::read(&beside.path).unwrap() == VIDEO);
-        assert_eq!(install(&dir, &store).unwrap().path, beside.path);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

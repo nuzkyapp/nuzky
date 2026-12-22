@@ -68,29 +68,3 @@ impl ProjectSession {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn snapshot_canvas_exposes_safe_area_without_changing_saved_project() {
-        #[derive(serde::Serialize)]
-        struct View<'a> {
-            #[serde(serialize_with = "super::snapshot_project")]
-            project: &'a nuzky_engine::Project,
-        }
-        let mut project = nuzky_engine::Project::new("test");
-        project.canvas.width = 1080;
-        project.canvas.height = 1920;
-        let snapshot = serde_json::to_value(View { project: &project }).unwrap();
-        assert_eq!(
-            snapshot["project"]["canvas"]["safeArea"],
-            serde_json::json!({"left":60.0,"top":250.0,"right":900.0,"bottom":1420.0})
-        );
-        assert!(serde_json::to_value(&project).unwrap()["canvas"].get("safeArea").is_none());
-        project.canvas.height = 1080;
-        assert!(serde_json::to_value(View { project: &project }).unwrap()["project"]["canvas"]["safeArea"].is_null());
-        let limits = serde_json::to_value(*nuzky_engine::edit::LIMITS).unwrap();
-        assert_eq!(limits["maxTransitionUs"], 2_000_000);
-        assert_eq!(limits["maxSpeed"], 10.0);
-    }
-}

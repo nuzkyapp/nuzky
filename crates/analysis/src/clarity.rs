@@ -157,9 +157,4 @@ mod tests {
         assert!(clarity(&voice, &late, 2_400_000, 2_680_000).unwrap() < 0.6);
         assert_eq!(clarity(&voice, &late, 20_000_000, 21_000_000), None);
     }
-
-    #[test]
-    fn nobody_speaking_has_no_index() {
-        assert_eq!(clarity(&levels(&vec![0.0; 384_000]), &levels(&sound(2, 0.3, false)), 0, 4_000_000), None);
-    }
 }

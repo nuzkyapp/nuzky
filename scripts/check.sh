@@ -13,10 +13,9 @@ os=$(uname -s)
 # ffmpeg-full, whose drawtext the engine tests draw frame numbers with.
 if [ "$os" = Darwin ]; then
   export PKG_CONFIG_PATH="${PKG_CONFIG_PATH:-$(brew --prefix ffmpeg@8)/lib/pkgconfig}"
-  export SDKROOT="${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}"
   PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"
-  bash scripts/seed-target.sh || exit 1
 fi
+bash scripts/seed-target.sh || exit 1
 
 # One gate at a time per machine, whichever checkout it runs in: two at once take longer than one after the
 # other, fail on timing checks and collide on the UI flows' ports. A second gate waits here. The lock sits with
