@@ -111,17 +111,30 @@ pub struct PauseCut {
     pub keep_us: i64,
     pub min_cut_us: i64,
     pub sentence_us: i64,
+    /// Around `keep_us`, each pause keeps what its place in the sentence asks for (`pacing::keep_us`).
+    pub by_meaning: bool,
 }
 
 impl PauseCut {
     /// Every pause longer than `keep_us`, as the transcript tab shortens them.
     pub fn every(keep_us: i64) -> Self {
-        Self { keep_us, min_cut_us: 0, sentence_us: keep_us }
+        Self { keep_us, min_cut_us: 0, sentence_us: keep_us, by_meaning: false }
     }
 
     /// The pauses worth a jump cut, as agents and reels shorten them.
     pub fn worth_a_cut(keep_us: i64) -> Self {
-        Self { keep_us, min_cut_us: MIN_PAUSE_CUT_US, sentence_us: keep_us }
+        Self { min_cut_us: MIN_PAUSE_CUT_US, ..Self::every(keep_us) }
+    }
+
+    /// What stays of the pause after word `a`.
+    fn keep(&self, words: &[TimelineWord], a: usize) -> i64 {
+        if self.by_meaning {
+            crate::pacing::keep_us(words, a, self.keep_us)
+        } else if ends_sentence(&words[a].text) {
+            self.keep_us.max(self.sentence_us)
+        } else {
+            self.keep_us
+        }
     }
 }
 
@@ -1417,7 +1430,6 @@ fn deletion_ranges_with_padding(
     let after = keep_after.unwrap_or(margin_after);
     let pause = pause_cut.map(|p| p.keep_us);
     let min_cut = pause_cut.map_or(0, |p| p.min_cut_us);
-    let sentence_pause = pause_cut.map_or(0, |p| p.sentence_us);
     ensure!(delete.is_none() || keep.is_none(), "INVALID_SELECTION: use delete OR keep");
     ensure!(pause.is_none_or(|p| p >= 0), "INVALID_PAUSE: shorten_pauses_us must be nonnegative");
     let (Some(first_span), Some(last_span)) = (speech.first(), speech.last()) else {
@@ -1465,7 +1477,7 @@ fn deletion_ranges_with_padding(
             let after = after.min((gone_start - gap_start).max(0) / 2);
             let before = before.min((gap_end - gone_end).max(0) / 2);
             add(gap_start + after, gap_end - before);
-        } else if let Some(pause) = pause.map(|p| if ends_sentence(&words[a].text) { p.max(sentence_pause) } else { p })
+        } else if let Some(pause) = pause_cut.map(|p| p.keep(words, a))
             && gap_end - gap_start > pause
             && !sped_in(gap_start, gap_end)
         {

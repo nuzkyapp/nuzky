@@ -14,6 +14,8 @@ use std::collections::HashMap;
 use nuzky_engine::speech::TimelineWord;
 use serde::Serialize;
 
+use crate::false_starts::{FalseStart, false_starts};
+
 /// A pause this long ends a sentence, as in get_transcript.
 const SENTENCE_GAP_US: i64 = 600_000;
 /// A pause this long after "jakoby" or "prostě" sets it apart from the rest of the sentence.
@@ -309,6 +311,12 @@ pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> R
             pairs.push((sentences.len() - 1, s, reason));
         }
     }
+    let mut groups = across_fragments(&sentences[..said], groups, words);
+    groups.sort_by_key(|members| members[0]);
+    pairs.retain(|(a, b, _)| {
+        let whole = |k: usize| if k < said { k } else { sentences[..said].partition_point(|s| s.to < sentences[k].from) };
+        !groups.iter().any(|g| g.contains(&whole(*a)) && g.contains(&whole(*b)))
+    });
     let mut groups: Vec<RetakeGroup> = groups
         .iter()
         .map(|members| {
@@ -327,6 +335,22 @@ pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> R
         let (found, review) = restarts_within(sentence, words, &filler);
         groups.extend(found);
         reviews_within.extend(review);
+    }
+    // Clauses broken off after a few words, too short for the comparisons above.
+    for FalseStart { from, to } in false_starts(words) {
+        if groups.iter().flat_map(|g| &g.delete).any(|&[a, b]| a <= to && from <= b) {
+            continue;
+        }
+        let end = sentences[..said].iter().map(|s| s.to).find(|&end| end > to).unwrap_or(words.len() - 1);
+        groups.push(RetakeGroup {
+            sentences: vec![
+                Attempt::new(words, &filler, from, to, false),
+                Attempt::new(words, &filler, to + 1, end, true),
+            ],
+            keep: 1,
+            why: "only whole take".to_owned(),
+            delete: vec![[from, to]],
+        });
     }
     groups.sort_by_key(|g| g.sentences[0].from);
     let mut review: Vec<Review> = pairs
@@ -362,6 +386,47 @@ pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> R
         }
     }
     Retakes { groups, fillers, unfinished, review, suggested_delete }
+}
+
+/// How many sentences back an attempt at a sentence may lie, with only fragments of it between.
+const FRAGMENTS: usize = 6;
+
+/// The `groups` with attempts joined that lie further apart: "No a v pátek vyšla…" "vyšla astra…" "vyšla GPT-63
+/// Astra." "No a v pátek vyšla GPT-63 Astra a lidi…". Every sentence between the first attempt and the whole one must
+/// be a piece of the whole one, so nothing said only there goes.
+fn across_fragments(sentences: &[Sentence], mut groups: Vec<Vec<usize>>, words: &[TimelineWord]) -> Vec<Vec<usize>> {
+    let mut s = sentences.len();
+    while s > 1 {
+        s -= 1;
+        let whole = &sentences[s];
+        let first = (s.saturating_sub(FRAGMENTS)..s.saturating_sub(1)).find(|&p| {
+            let same_file = words[sentences[p].from].asset_id == words[whole.from].asset_id;
+            same_file
+                && sentences[p].words.len() < whole.words.len()
+                && matches!(relate(&sentences[p], whole, words, 3), Relation::Same)
+                && (p + 1..s).all(|k| fragment(&sentences[k], whole))
+        });
+        let Some(first) = first else { continue };
+        // Groups that lie in between, or reach into it, become this one.
+        let (inside, apart): (Vec<_>, Vec<_>) =
+            groups.into_iter().partition(|g| g.iter().any(|m| (first..=s).contains(m)));
+        groups = apart;
+        let from = inside.iter().flatten().copied().min().map_or(first, |m| m.min(first));
+        let to = inside.iter().flatten().copied().max().map_or(s, |m| m.max(s));
+        groups.push((from..=to).filter(|&k| !sentences[k].words.is_empty()).collect());
+        s = first;
+    }
+    groups
+}
+
+/// Every word of `part` is said in `whole`, in one run, give or take one in three misheard or left out, and no number
+/// or negation differs.
+fn fragment(part: &Sentence, whole: &Sentence) -> bool {
+    let (part, whole) = (part.tokens(), whole.tokens());
+    (0..whole.len()).any(|from| {
+        let found = prefix_match(&part, &whole[from..]);
+        found.matched >= 1 && found.meaning.is_empty() && found.edits <= part.len().div_ceil(3).min(part.len() - 1)
+    })
 }
 
 /// The fillers a cut can take without a piece of a word that stays: at least CLEAN_CUT_GAP_US of silence, a frame or
@@ -542,7 +607,7 @@ fn is_filler(words: &[TimelineWord], k: usize, last: usize) -> bool {
 }
 
 /// A hesitation sound, not a contraction that reads like one: "get 'em".
-fn sound(word: &TimelineWord) -> bool {
+pub(crate) fn sound(word: &TimelineWord) -> bool {
     SOUNDS.contains(&token(&word.text).as_str()) && !word.text.contains(['\'', '’'])
 }
 
@@ -748,6 +813,10 @@ fn alike(a: &str, b: &str) -> bool {
     }
     // "nikdy" and "někdy" are a letter apart and mean the opposite.
     if numeric(a) || numeric(b) || negated(a, b) || NEGATIONS.contains(&a) || NEGATIONS.contains(&b) {
+        return false;
+    }
+    // "GPT-62" and "GPT-63" are a letter apart too.
+    if !a.chars().filter(char::is_ascii_digit).eq(b.chars().filter(char::is_ascii_digit)) {
         return false;
     }
     let allowed = match a.chars().count().min(b.chars().count()) {
@@ -1390,5 +1459,34 @@ mod tests {
         assert_eq!(fillers, ["Ehm,", "ehm"]);
         // Restarted sentences are found as before.
         assert_eq!(found.groups.iter().map(|g| g.delete.clone()).collect::<Vec<_>>(), [vec![[5, 10]]]);
+    }
+
+    /// A sentence tried again and again, some of the tries only a piece of it.
+    #[test]
+    fn attempts_with_pieces_of_the_sentence_between_them_are_one_group() {
+        let found = one(&[
+            ("Když v listopadu vyšla GPT-62 Astra,", 2_500_000),
+            ("Když z listopadu vyšla GPT-62 Astra,", 2_200_000),
+            ("Když v listopadu vyšla GPT...", 1_600_000),
+            ("Když v listopadu vyšla nová GPT-62 Astra, byl to průser.", 3_600_000),
+            ("No a v pátek, ani ne o měsíc", 900_000),
+            ("No, a...", 500_000),
+            ("No a v pátek, ani ne o měsíc později, vyšla GBT63 a...", 1_100_000),
+            ("vyšla astra...", 650_000),
+            ("vyšla GPT-63 Astra.", 6_600_000),
+            ("No a v pátek, ani ne o měsíc později, vyšla GPT-63 Astra a lidi se můžou zbláznit.", 600_000),
+        ]);
+        assert_eq!(found.groups.iter().map(|g| (g.sentences.len(), g.keep)).collect::<Vec<_>>(), [(4, 3), (6, 5)]);
+        assert_eq!(found.suggested_delete, [[0, 16], [27, 53]], "{found:#?}");
+    }
+
+    #[test]
+    fn a_sentence_said_only_between_two_attempts_keeps_them_apart() {
+        let found = one(&[
+            ("Dneska vám ukážu mikrofon.", 900_000),
+            ("Kamera musí stát pevně na stativu.", 900_000),
+            ("Dneska vám ukážu mikrofon, který mám rád.", 900_000),
+        ]);
+        assert_eq!(found.suggested_delete, Vec::<[usize; 2]>::new(), "{found:#?}");
     }
 }

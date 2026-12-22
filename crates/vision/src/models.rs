@@ -139,6 +139,8 @@ pub const FRAMES: &[Model] = &[YUNET, FACE_MESH, BLENDSHAPES, SELFIE];
 pub const BACKGROUND: &[Model] = &[MATTING];
 /// What measuring the eyes for a clip's eye contact reads.
 pub const EYES: &[Model] = &[YUNET, FACE_MESH];
+/// What foreseeing how a cut looks reads.
+pub const FACES: &[Model] = &[YUNET, FACE_MESH, BLENDSHAPES];
 /// What following a face to reframe clips reads.
 pub const REFRAME: &[Model] = &[YUNET];
 /// What masking the subject reads.

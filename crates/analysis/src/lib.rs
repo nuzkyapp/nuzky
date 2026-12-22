@@ -6,6 +6,7 @@ mod beats;
 mod boundaries;
 mod captions;
 mod emphasis;
+mod false_starts;
 mod fillers;
 mod ggml;
 mod restarts;

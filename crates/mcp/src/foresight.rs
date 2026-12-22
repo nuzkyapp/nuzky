@@ -1,0 +1,339 @@
+//! How each cut of a plan will look and sound, before it is made: only the cuts with a problem, each in a line of text
+//! with what fixes it, and the punch-ins that hide the jumps of a speaker cut in one shot.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+
+use anyhow::Result;
+use nuzky_engine::{
+    Project,
+    edit::{EditCmd, MAIN_TRACK, TimeRange},
+    model::{Clip, ClipContent, Transform},
+    speech::{TimelineWord, Word},
+};
+use nuzky_vision::joins::Join;
+use serde_json::{Value, json};
+
+use crate::{inputs, waveform};
+
+/// How much closer a punch-in is: enough to read as another framing rather than a jump.
+pub const PUNCH: f64 = 1.15;
+/// A stretch between two changes of framing shorter than this would flicker.
+const SHORTEST_PUNCH_US: i64 = 900_000;
+/// After this long closer up, the next cut goes back to the clip's own framing, though it shows nothing itself.
+const LONGEST_PUNCH_US: i64 = 8_000_000;
+/// A cut is quiet when the sound right at it is this far under the speech around it, or within `ROOM_DB` of the
+/// quietest moment there, as a noisy room or street never gets quieter.
+const QUIET_DB: f64 = 20.0;
+const ROOM_DB: f64 = 6.0;
+
+/// With this share of the picture changed the camera or the place is another too, which reads as a new shot.
+const OTHER_PICTURE: f32 = 0.55;
+/// The head moved this far, in head sizes from eyes to mouth. A viewer sees less than this too, but a change of framing
+/// would show more than the jump it hides.
+const HEAD: f32 = 0.2;
+/// With this share the head may hold still, but the hands or the body jump.
+const MOVED: f32 = 0.2;
+
+/// What a cut does to the picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Look {
+    /// Nothing a viewer notices.
+    Smooth,
+    /// The same shot with the speaker elsewhere.
+    Jump,
+    /// Another picture.
+    Shot,
+}
+
+pub fn look(join: &Join) -> Look {
+    let grows = join.grows.map_or(0.0, |g| g.ln().abs());
+    if join.changed >= OTHER_PICTURE {
+        Look::Shot
+    } else if join.jump.is_some_and(|j| j >= HEAD)
+        || grows >= 0.12
+        || join.turn.is_some_and(|t| t >= 0.15)
+        || join.changed >= MOVED
+    {
+        Look::Jump
+    } else {
+        Look::Smooth
+    }
+}
+
+/// The cuts of the main track between two pieces of footage, where the picture can jump.
+pub fn picture_cuts(project: &Project) -> Vec<i64> {
+    let Some(main) = project.tracks.iter().find(|t| t.id == MAIN_TRACK) else { return Vec::new() };
+    main.clips
+        .windows(2)
+        .filter(|pair| pair[0].end_us() == pair[1].start_us && pair[1].transition_in.is_none())
+        .filter(|pair| footage(&pair[0]) && footage(&pair[1]) && !waveform::plays_on(&pair[0], &pair[1]))
+        .map(|pair| pair[1].start_us)
+        .collect()
+}
+
+fn footage(clip: &Clip) -> bool {
+    matches!(clip.content, ClipContent::Media { .. })
+}
+
+/// Where a punch-in hides the jumps among `joins`: at each jump the framing changes between the clips' own and one
+/// closer up, and stays until the next. A cut that shows nothing keeps the framing, unless it has been closer
+/// up for `LONGEST_PUNCH_US`, and another shot starts in its own. Each stretch is its start, its end and where the speaker's face is.
+fn punched(project: &Project, joins: &[Join]) -> Vec<(i64, i64, [f32; 2])> {
+    let end = project.tracks.iter().find(|t| t.id == MAIN_TRACK).and_then(|t| t.clips.last()).map_or(0, Clip::end_us);
+    let looks: Vec<(&Join, Look)> = joins.iter().map(|j| (j, look(j))).collect();
+    let mut close: Option<[f32; 2]> = None;
+    let mut since = 0;
+    let mut stretches: Vec<(i64, i64, [f32; 2])> = Vec::new();
+    for (i, (join, look)) in looks.iter().enumerate() {
+        let changes = looks[i + 1..].iter().find(|(_, l)| *l != Look::Smooth).map_or(end, |(j, _)| j.t_us);
+        let turned = match look {
+            Look::Shot => None,
+            Look::Smooth if join.t_us - since < LONGEST_PUNCH_US => close,
+            Look::Smooth => None,
+            Look::Jump if join.t_us - since < SHORTEST_PUNCH_US || changes - join.t_us < SHORTEST_PUNCH_US => close,
+            Look::Jump if close.is_some() => None,
+            Look::Jump => join.at,
+        };
+        if turned != close {
+            since = join.t_us;
+        }
+        close = turned;
+        if let Some(at) = close {
+            let next = looks.get(i + 1).map_or(end, |(j, _)| j.t_us);
+            match stretches.last_mut() {
+                Some(last) if last.1 == join.t_us && last.2 == at => last.1 = next,
+                _ => stretches.push((join.t_us, next, at)),
+            }
+        }
+    }
+    stretches
+}
+
+/// The edits that hide the jumps among `joins`, on whole clips and around the speaker's face.
+pub fn hide_jumps(project: &Project, joins: &[Join], scale: f64) -> Vec<EditCmd> {
+    let Some(main) = project.tracks.iter().find(|t| t.id == MAIN_TRACK) else { return Vec::new() };
+    let stretches = punched(project, joins);
+    let inside = |clip: &Clip| stretches.iter().find(|(a, b, _)| *a <= clip.start_us && clip.end_us() <= *b);
+    main.clips.iter().filter_map(|clip| Some((clip, inside(clip)?.2))).flat_map(|(clip, at)| closer(clip, at, scale)).collect()
+}
+
+/// What an agent reads about the cuts of a plan: how many there are and only those with a problem. `words` are the
+/// planned timeline's, which `hide_jumps` counts by; it offers those zooms at `punch`, or none for a style that never
+/// zooms.
+pub fn forecast(project: &Project, sound: Vec<(i64, Option<String>)>, joins: &[Join], words: &[TimelineWord], punch: Option<f64>) -> Value {
+    let running: Vec<String> = sound.iter().filter(|(_, what)| what.is_none()).map(|(t, _)| seconds(*t)).collect();
+    let mut problems: Vec<String> =
+        sound.into_iter().filter_map(|(t, what)| Some(format!("{} s {}", seconds(t), what?))).collect();
+    if !running.is_empty() {
+        problems.push(format!("sound runs through the cut at {} s; hear it", running.join(", ")));
+    }
+    let jumps: Vec<String> = joins.iter().filter(|j| look(j) == Look::Jump).map(|j| seconds(j.t_us)).collect();
+    let mut answer = json!({"count": picture_cuts(project).len()});
+    if !jumps.is_empty() {
+        problems.push(format!("the speaker jumps at {} s", jumps.join(", ")));
+        let zooms: Vec<Value> = punched(project, joins)
+            .into_iter()
+            .filter_map(|(start, end, _)| {
+                let punch = punch?;
+                let inside = |w: &TimelineWord| (start..end).contains(&((w.start_us + w.end_us) / 2));
+                let (from, to) = (words.iter().position(inside)?, words.iter().rposition(inside)?);
+                Some(json!({"from": from, "to": to, "scale": punch}))
+            })
+            .collect();
+        if !zooms.is_empty() {
+            answer["hide_jumps"] = json!(zooms);
+        }
+    }
+    if !problems.is_empty() {
+        answer["problems"] = json!(problems);
+    }
+    answer
+}
+
+fn seconds(t: i64) -> String {
+    format!("{:.2}", t as f64 / 1e6)
+}
+
+/// `clip` drawn `scale` times larger around the point `at` of the canvas, an offset from its centre as a transform's.
+fn closer(clip: &Clip, at: [f32; 2], scale: f64) -> Vec<EditCmd> {
+    let ClipContent::Media { transform, .. } = &clip.content else { return Vec::new() };
+    let zoomed = |t: &Transform| Transform {
+        x: at[0] + (t.x - at[0]) * scale as f32,
+        y: at[1] + (t.y - at[1]) * scale as f32,
+        scale: t.scale * scale as f32,
+        ..t.clone()
+    };
+    let update = json!({"type": "updateClip", "clipId": clip.id, "transform": zoomed(transform)});
+    let mut edits: Vec<EditCmd> = serde_json::from_value(update).into_iter().collect();
+    if !clip.keyframes.is_empty() {
+        let mut keyframes = clip.keyframes.clone();
+        for key in &mut keyframes {
+            key.transform = zoomed(&key.transform);
+        }
+        edits.push(EditCmd::SetKeyframes { clip_id: clip.id.clone(), keyframes });
+    }
+    edits
+}
+
+/// How far an edge of a cut moves to find quiet.
+const SETTLE_US: i64 = 250_000;
+/// What a cut must still take after its edges moved, to be worth making.
+const SHORTEST_CUT_US: i64 = 150_000;
+
+/// Whether the sound of every heard file is prepared, so its level can be read.
+fn sound_ready(project: &Project, cache: &Path) -> bool {
+    let heard = crate::transcript::heard_assets(project);
+    project
+        .assets
+        .iter()
+        .filter(|a| heard.contains(&a.id) && nuzky_engine::audio::has_audio(a))
+        .all(|a| nuzky_engine::audio::pcm_path(cache, a).exists())
+}
+
+/// The loudest level that is quiet beside `levels`.
+fn quiet_level(levels: &[f64]) -> f64 {
+    let mut sorted = levels.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let loud = sorted.get(sorted.len().saturating_sub(1) * 95 / 100).copied().unwrap_or(0.0);
+    (loud - QUIET_DB).max(sorted.first().copied().unwrap_or(0.0) + ROOM_DB)
+}
+
+/// `ranges` with each edge that lies in sound moved to the nearest quiet moment beside it: word times end before a drawn
+/// out word does and start after a breath. An edge stays between the words around it and never reaches one of `words`,
+/// a hesitation of `gone` or the join of two clips.
+pub fn settled(project: &Project, words: &[TimelineWord], gone: &[TimeRange], ranges: Vec<TimeRange>, cache: &Path) -> Vec<TimeRange> {
+    if !sound_ready(project, cache) {
+        return ranges;
+    }
+    let end = project.duration_us();
+    let joined = |t: i64| t <= 0 || t >= end || project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.start_us == t || c.end_us() == t);
+    let said: Vec<(i64, i64)> =
+        words.iter().map(|w| (w.start_us, w.end_us)).chain(gone.iter().map(|g| (g.start_us, g.end_us))).collect();
+    let quiet = |t: i64| {
+        if joined(t) {
+            return t;
+        }
+        let low = said.iter().map(|w| w.1).filter(|&e| e <= t).max().unwrap_or(0).max(t - SETTLE_US);
+        let high = said.iter().map(|w| w.0).filter(|&s| s >= t).min().unwrap_or(end).min(t + SETTLE_US);
+        let from = (t - 300_000).max(0);
+        let Ok(levels) = inputs::speech_levels(project, cache, from, (t + 300_000).min(end)) else { return t };
+        let limit = quiet_level(&levels);
+        let at = |i: usize| from + i as i64 * inputs::LEVEL_BLOCK_US;
+        let here = ((t - from) / inputs::LEVEL_BLOCK_US) as usize;
+        if levels.get(here).is_none_or(|l| *l <= limit) {
+            return t;
+        }
+        (0..levels.len())
+            .filter(|&i| levels[i] <= limit && (low..=high).contains(&at(i)))
+            .min_by_key(|&i| i.abs_diff(here))
+            .map_or(t, at)
+    };
+    ranges
+        .into_iter()
+        .map(|r| {
+            let moved = TimeRange { start_us: quiet(r.start_us), end_us: quiet(r.end_us) };
+            if moved.end_us - moved.start_us >= SHORTEST_CUT_US { moved } else { r }
+        })
+        .collect()
+}
+
+/// The cuts of `project` that take part of a word, with what fixes them, or have sound running through them.
+pub fn sound(project: &Project, sources: &HashMap<String, Vec<Word>>, words: &[TimelineWord], cache: &Path) -> Vec<(i64, Option<String>)> {
+    let listed = |v: &Value| {
+        v.as_array().into_iter().flatten().filter_map(|w| w.as_str()).map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(", ")
+    };
+    let ready = sound_ready(project, cache);
+    waveform::split_words(project, sources, words)
+        .into_iter()
+        .filter_map(|cut| {
+            let t = cut["t_us"].as_i64()?;
+            let (split, kept) = (listed(&cut["split_words"]), listed(&cut["kept_words"]));
+            if !split.is_empty() {
+                let fix = if kept.is_empty() { "trim it away".to_owned() } else { format!("keep {kept} whole") };
+                return Some((t, Some(format!("takes part of {split}; {fix}"))));
+            }
+            let (from, to) = ((t - 300_000).max(0), (t + 300_000).min(project.duration_us()));
+            let levels = ready.then(|| inputs::speech_levels(project, cache, from, to).ok()).flatten()?;
+            let here = (((t - from) / inputs::LEVEL_BLOCK_US) as usize).min(levels.len().checked_sub(1)?);
+            (levels[here] > quiet_level(&levels)).then_some((t, None))
+        })
+        .collect()
+}
+
+/// How the main track's cuts look, or none when the face models are not there: the sound is foreseen without them.
+pub fn picture(project: &Project, cancel: &AtomicBool) -> Result<Vec<Join>> {
+    let times = picture_cuts(project);
+    let models = nuzky_analysis::models_dir();
+    if times.is_empty() || nuzky_vision::models::require(nuzky_vision::models::FACES, &models).is_err() {
+        return Ok(Vec::new());
+    }
+    nuzky_vision::joins::joins(project, &times, &models, cancel, &mut |_| {})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nuzky_engine::speech::map_words;
+
+    fn join(t_us: i64, jump: f32, changed: f32) -> Join {
+        Join { t_us, at: Some([0.1, -0.1]), jump: Some(jump), grows: Some(1.0), turn: Some(0.0), changed, blink: [0.0; 2] }
+    }
+
+    /// The fixture's take cut at every second into clips that skip a little of it.
+    fn cut() -> (Project, Vec<TimelineWord>) {
+        let (mut project, sources) = crate::transcript::tests::fixture();
+        let ranges = (1..8).map(|k| json!({"startUs": k * 1_000_000, "endUs": k * 1_000_000 + 50_000})).collect::<Vec<_>>();
+        let edit = json!({"type": "rippleDeleteRanges", "ranges": ranges});
+        project.apply(serde_json::from_value(edit).unwrap()).unwrap();
+        let words = map_words(&project, &sources);
+        (project, words)
+    }
+
+    #[test]
+    fn a_jump_changes_the_framing_and_a_smooth_cut_or_another_shot_does_not() {
+        assert_eq!(look(&join(0, 0.05, 0.1)), Look::Smooth);
+        assert_eq!(look(&join(0, 0.5, 0.2)), Look::Jump);
+        assert_eq!(look(&join(0, 0.02, 0.3)), Look::Jump);
+        assert_eq!(look(&join(0, 0.5, 0.8)), Look::Shot);
+        let (project, words) = cut();
+        let times = picture_cuts(&project);
+        assert!(times.len() >= 5, "{times:?}");
+        let joins: Vec<Join> = times
+            .iter()
+            .zip([0.5, 0.05, 0.5, 0.5, 0.5])
+            .zip([0.2, 0.1, 0.2, 0.2, 0.9])
+            .map(|((t, jump), changed)| join(*t, jump, changed))
+            .collect();
+        // Closer from the first jump over the smooth cut to the second jump, wide, then closer up to the other shot.
+        let closer: Vec<(i64, i64)> = punched(&project, &joins).iter().map(|s| (s.0, s.1)).collect();
+        assert_eq!(closer, [(times[0], times[2]), (times[3], times[4])]);
+        let edits = hide_jumps(&project, &joins, PUNCH);
+        let mut hidden = project.clone();
+        for edit in edits {
+            hidden.apply(edit).unwrap();
+        }
+        let scales: Vec<f32> = hidden.tracks[0]
+            .clips
+            .iter()
+            .map(|c| match &c.content {
+                ClipContent::Media { transform, .. } => transform.scale,
+                _ => 0.0,
+            })
+            .collect();
+        assert_eq!(scales[..6], [1.0, 1.15, 1.15, 1.0, 1.15, 1.0]);
+        let answer = forecast(&project, vec![(1_000_000, None)], &joins, &words, Some(PUNCH));
+        assert_eq!(answer["hide_jumps"].as_array().unwrap().len(), 2, "{answer}");
+        assert_eq!(answer["problems"].as_array().unwrap().len(), 2, "{answer}");
+    }
+
+    #[test]
+    fn a_plan_without_a_problem_says_only_how_many_cuts_it_has() {
+        let (project, words) = cut();
+        let cuts = picture_cuts(&project).len();
+        assert_eq!(forecast(&project, vec![], &[join(1_000_000, 0.05, 0.1)], &words, None), json!({"count": cuts}));
+        let kept = forecast(&project, vec![], &[join(1_000_000, 0.5, 0.1)], &words, None);
+        assert!(kept["hide_jumps"].is_null() && kept["problems"].is_array(), "a style that never zooms: {kept}");
+    }
+}

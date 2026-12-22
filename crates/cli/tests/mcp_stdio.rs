@@ -2336,7 +2336,7 @@ fn a_rough_cut_cuts_captions_and_exports_in_one_call_and_one_undo_step() {
     let (before, after) =
         (cut["cut"]["duration_us"]["before"].as_i64().unwrap(), cut["cut"]["duration_us"]["after"].as_i64().unwrap());
     assert!(after < before - 400_000, "{cut}");
-    assert!(cut["cuts"].as_array().unwrap().iter().all(|c| c["split_words"] == json!([])), "{cut}");
+    assert!(!cut["cuts"]["problems"].to_string().contains("takes part of"), "{cut}");
     let state = c.call("get_state", json!({}));
     assert!(state["open_run"].is_null(), "{state}");
     let texts = c.call("get_transcript", json!({}))["sentences"][0]["text"].clone();
@@ -2408,11 +2408,6 @@ fn fillers_and_hesitations_reach_agents_over_stdio() {
     };
     store.put(&asset, &record).unwrap();
 
-    let waiting: Value = serde_json::from_str(&c.error("analyze", json!({"kind":"fillers"}))).unwrap();
-    let waiting = waiting["error"].as_str().unwrap();
-    assert!(waiting.starts_with("AUDIO_NOT_READY"), "{waiting}");
-    let job_id = waiting.split("as job ").nth(1).and_then(|rest| rest.split(';').next()).unwrap();
-    assert_eq!(wait_job(&mut c, &json!({"job_id":job_id}), Duration::from_secs(60), |_| false)["status"], "done");
     let found = c.call("analyze", json!({"kind":"fillers"}));
     assert_eq!(found["time_basis"], "timeline");
     assert_eq!(found["fillers"], json!([{"from":1,"to":1,"text":"ehm"}]), "{found}");
@@ -3538,17 +3533,7 @@ fn emphasis_suggests_and_apply_zooms_punches_in_as_one_undo_over_stdio() {
     };
     store.put(&asset, &record).unwrap();
 
-    // Words stored earlier, no sound prepared and no app to prepare it: a job does, then it answers.
-    let waiting: Value = serde_json::from_str(&c.error("analyze", json!({"kind":"emphasis"}))).unwrap();
-    let waiting = waiting["error"].as_str().unwrap();
-    assert!(waiting.starts_with("AUDIO_NOT_READY") && waiting.contains("talk.mp4"), "{waiting}");
-    let job_id = waiting.split("as job ").nth(1).and_then(|rest| rest.split(';').next()).unwrap().to_owned();
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while c.call("job", json!({"job_id":job_id,"action":"get"}))["status"] == "running" {
-        assert!(std::time::Instant::now() < deadline, "preparing the sound timed out");
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    assert_eq!(c.call("job", json!({"job_id":job_id,"action":"get"}))["status"], "done");
+    // Words stored earlier, no sound prepared and no app to prepare it: the call does.
     let found = c.call("analyze", json!({"kind":"emphasis"}));
     assert_eq!(found, c.call("analyze", json!({"kind":"emphasis"})), "the same words and sound gave another result");
     let key = c.call("get_transcript", json!({}))["transcript_key"].clone();
@@ -3904,12 +3889,6 @@ fn get_waveform_shows_what_a_cut_threw_away_over_stdio() {
     c.call("end_run", json!({"run_id":run,"action":"keep"}));
 
     let args = json!({"range_us":[500_000,2_000_000],"width":800});
-    let waiting: Value = serde_json::from_str(&c.error("get_waveform", args.clone())).unwrap();
-    let waiting = waiting["error"].as_str().unwrap();
-    assert!(waiting.starts_with("AUDIO_NOT_READY") && waiting.contains("talk.mp4"), "{waiting}");
-    let job_id = waiting.split("as job ").nth(1).and_then(|rest| rest.split(';').next()).unwrap();
-    let done = wait_job(&mut c, &json!({"job_id":job_id}), Duration::from_secs(60), |_| false);
-    assert_eq!(done["status"], "done", "{done}");
     let result = c.rpc("tools/call", json!({"name":"get_waveform","arguments":args}));
     assert_ne!(result["result"]["isError"], true, "{result}");
     let content = &result["result"]["content"];
@@ -6204,12 +6183,8 @@ fn cut_to_beats_recuts_the_main_track_on_frames_and_undoes_over_stdio() {
     };
     let (title, music) = (clip_on(&before, "text"), clip_on(&before, "audio"));
 
-    // Nothing prepared the song's sound yet: a job does, then the plan answers.
-    let waiting: Value = serde_json::from_str(&c.error("cut_to_beats", json!({"dry_run":true}))).unwrap();
-    let waiting = waiting["error"].as_str().unwrap();
-    assert!(waiting.starts_with("AUDIO_NOT_READY") && waiting.contains("song.wav"), "{waiting}");
-    let job_id = waiting.split("as job ").nth(1).and_then(|rest| rest.split(';').next()).unwrap();
-    assert_eq!(wait_job(&mut c, &json!({"job_id":job_id}), Duration::from_secs(60), |_| false)["status"], "done");
+    // Nothing prepared the song's sound yet: the call does.
+    c.call("cut_to_beats", json!({"dry_run":true}));
     let job = c.call("analyze", json!({"kind":"beats","asset_id":ids[2]}));
     let found = wait_job(&mut c, &job, Duration::from_secs(60), |_| false);
     let beats = &found["result"]["analysis"];
@@ -7023,14 +6998,9 @@ fn choose_take_keeps_another_take_over_stdio() {
     };
 
     let retakes = c.call("analyze", json!({"kind":"retakes"}));
-    let group = &retakes["takes"][0];
-    assert_eq!(
-        (&group["best"], &group["why"], &group["kept"]),
-        (&json!(1), &json!("only whole take"), &Value::Null),
-        "{retakes}"
-    );
-    assert_eq!(group["takes"][0]["words"], json!([[0, 2]]), "{retakes}");
-    assert_eq!(group["takes"][0]["complete"], false);
+    assert!(retakes["takes"].is_null(), "before any cut the groups are the takes: {retakes}");
+    assert_eq!(retakes["groups"][0]["keep"], 1, "{retakes}");
+    assert_eq!(retakes["groups"][0]["sentences"][0]["complete"], false);
     assert_eq!(retakes["groups"][0]["why"], "only whole take");
 
     let run = c.call("begin_run", json!({"label":"keep the short take"}))["run_id"].clone();
