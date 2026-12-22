@@ -48,11 +48,11 @@ export const SPEECH_WER: Record<string, [number, number, number]> = {
 };
 
 /**
- * On the GPU the most accurate model is quick enough. On the processor a smaller one is several times quicker: Fast
- * where it already gets fewer than 1 word in 10 wrong, else Balanced.
+ * On a graphics card with enough memory the most accurate model is quick enough. On the processor a smaller one is
+ * several times quicker: Fast where it already gets fewer than 1 word in 10 wrong, else Balanced.
  */
-export function recommendSpeechModel(language: string, gpu: boolean) {
-  if (gpu) return "large-v3-turbo-q5_0";
+export function recommendSpeechModel(language: string, { gpu, smallCard }: { gpu: boolean; smallCard: boolean }) {
+  if (gpu && !smallCard) return "large-v3-turbo-q5_0";
   return (SPEECH_WER[language]?.[0] ?? 100) < 10 ? "base" : "small";
 }
 

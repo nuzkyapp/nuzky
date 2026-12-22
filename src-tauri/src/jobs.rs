@@ -394,6 +394,18 @@ pub async fn speech_setup(language: String) -> SpeechSetup {
     nuzky_core::speech::speech_setup(&language)
 }
 
+/// Whether to say now that a crash moved recognition from the graphics card to the processor; true once a crash.
+#[tauri::command]
+pub async fn speech_card_notice() -> bool {
+    nuzky_analysis::tell_card_failed()
+}
+
+/// Recognises speech on the graphics card again after it crashed Nuzky.
+#[tauri::command]
+pub async fn use_speech_card() -> CmdResult<()> {
+    nuzky_analysis::use_card_again().map_err(err)
+}
+
 #[tauri::command]
 pub fn start_speech_setup(app: AppHandle, model: String, language: String) -> Result<String, String> {
     let speech_size = nuzky_core::speech::check_setup(&model, &language)?;
