@@ -13,8 +13,8 @@ import { Button, Group } from '../ui';
 import { ImportProgress, ProgressRow } from './ProgressRow';
 
 const SIDES: { side: keyof Pair; label: string }[] = [
-  { side: 'recording', label: 'Recording' },
-  { side: 'cut', label: 'Finished video' },
+  { side: 'recording', label: 'Before editing' },
+  { side: 'cut', label: 'After editing' },
 ];
 
 /** One to three recordings, each with the finished video cut from it, how learning from them goes and how each ended. */
@@ -63,7 +63,7 @@ export function LearnVideos() {
                 <Pressable
                   key={side}
                   accessibilityRole="button"
-                  accessibilityLabel={pair[side] ? `${label}, ${pair[side].name}` : `Choose the ${label.toLowerCase()}`}
+                  accessibilityLabel={pair[side] ? `${label}, ${pair[side].name}` : `${label}, choose a video`}
                   accessibilityState={{ disabled: fixed }}
                   disabled={fixed}
                   onPress={() => ask(at, side, label)}
@@ -86,7 +86,9 @@ export function LearnVideos() {
             )}
           </View>
         ))}
-        {!fixed && pairs.length < MAX_PAIRS && <Button kind="raised" height={44} Icon={Plus} label="Add another video" onPress={addPair} />}
+        {!fixed && pairs.length < MAX_PAIRS && pairs.every((p) => p.recording && p.cut) && (
+          <Button kind="raised" height={44} Icon={Plus} label="Add another pair" onPress={addPair} />
+        )}
       </ScrollView>
       <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
         {learning?.ended === 'failed' && !!learning.error && <Told Icon={TriangleAlert} tint={color.danger} text={learning.error} />}
@@ -103,7 +105,7 @@ export function LearnVideos() {
           <Button
             label="Learn"
             disabled={copying}
-            reason={pairs.every((p) => p.recording && p.cut) ? null : 'Choose a recording and the video you cut from it.'}
+            reason={pairs.every((p) => p.recording && p.cut) ? null : 'Choose a video before editing and the same one after it.'}
             onPress={learn}
           />
         )}

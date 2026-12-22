@@ -52,7 +52,7 @@ import {
 import { captionClips, hasSpeech } from '../captions';
 import { itemsOf, openPanel, select, useEditor, useLock, type Item } from '../state';
 import { showClips } from '../steps';
-import { filling } from '../tools';
+import { MoreTools, filling, useMoreTools } from '../tools';
 import { framed } from './Format';
 import { SeveralLayout, canSplit } from './Layouts';
 import { BackgroundPanel, EyeContactPanel } from './Background';
@@ -104,6 +104,7 @@ export function PickToolbar({ project, active }: { project: Project; active: str
   const view = useRef({ x: 0, tools: new Map<string, { x: number; width: number }>() });
   const [room, setRoom] = useState(0);
   const [labels, setLabels] = useState<Record<string, number>>({});
+  const more = useMoreTools();
   useEditor((s) => s.clipboard);
   const items = usePicked(project);
   const ids = items.map((i) => i.clip.id);
@@ -228,10 +229,14 @@ export function PickToolbar({ project, active }: { project: Project; active: str
             showsHorizontalScrollIndicator={false}
             scrollEventThrottle={64}
             onLayout={(e) => setRoom(e.nativeEvent.layout.width)}
-            onScroll={(e) => (view.current.x = e.nativeEvent.contentOffset.x)}
+            onScroll={(e) => {
+              view.current.x = e.nativeEvent.contentOffset.x;
+              more.onScroll(e);
+            }}
             style={styles.scroll}>
             {shown.map((tool, i) => button(tool, i < fill.count ? fill.extra : 0))}
           </ScrollView>
+          <MoreTools shown={fill.count > 0} on={more.on} />
           <View style={styles.divider} />
           {button(remove)}
         </>

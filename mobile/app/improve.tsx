@@ -40,7 +40,7 @@ export default function Improve() {
           need to see where it breaks on other phones and how people really use it.
         </Text>
         <Text style={styles.small}>Tomáš Mach, author of Nuzky</Text>
-        <Group>
+        <Group style={styles.choices}>
           <Row {...SHARED.problems} toggle={{ value: problems, onChange: setProblems }} />
           <Row {...SHARED.conversations} toggle={{ value: conversations, onChange: setConversations }} />
         </Group>
@@ -59,6 +59,8 @@ export default function Improve() {
 const styles = StyleSheet.create({
   sheet: { flex: 1, backgroundColor: color.panel },
   content: { paddingHorizontal: 20, paddingBottom: 16, gap: 14 },
+  // On a sheet the group's surface does not show, so its rows start where the text does.
+  choices: { marginHorizontal: -16 },
   text: { color: color.fg, fontFamily: font.regular, fontSize: 15, lineHeight: 21 },
   small: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   footer: { paddingTop: 12, paddingHorizontal: 20, paddingBottom: 16, gap: 10, borderTopWidth: 1, borderColor: color.hairline },

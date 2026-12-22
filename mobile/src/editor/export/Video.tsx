@@ -1,4 +1,4 @@
-import { ArrowUpFromLine, AudioLines, Images } from 'lucide-react-native';
+import { ArrowUpFromLine, AudioLines, Images, type LucideIcon } from 'lucide-react-native';
 import { useState, type ReactNode } from 'react';
 import { Text, View } from 'react-native';
 
@@ -324,7 +324,7 @@ export function SoundExport({ project, page, setPage }: PageProps) {
     <Frame
       stage={
         <Stage project={project} facts={time(length)}>
-          {(box) => <SoundCard size={Math.min(box.height, 160)} />}
+          {(box) => <IconCard size={Math.min(box.height, 160)} Icon={AudioLines} />}
         </Stage>
       }
       settings={
@@ -367,16 +367,16 @@ export function SoundExport({ project, page, setPage }: PageProps) {
   );
 }
 
-export function SoundCard({ size }: { size: number }) {
+export function IconCard({ size, Icon }: { size: number; Icon: LucideIcon }) {
   return (
-    <View style={[styles.card, soundCard, { width: size, height: size }]}>
-      <AudioLines size={size * 0.36} color={color.fg} strokeWidth={1.5} />
+    <View style={[styles.card, iconCard, { width: size, height: size }]}>
+      <Icon size={size * 0.36} color={color.fg} strokeWidth={1.5} />
       <View pointerEvents="none" style={styles.cardRim} />
     </View>
   );
 }
 
-const soundCard = { alignItems: 'center', justifyContent: 'center' } as const;
+const iconCard = { alignItems: 'center', justifyContent: 'center' } as const;
 const rowStyle = { paddingRight: 8 };
 /** Four resolutions and five frame rates beside their label on a narrow phone. */
 const segment = { minHeight: 38, paddingHorizontal: 8 };

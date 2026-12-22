@@ -81,7 +81,7 @@ export function YourStyle({ bottom, onTalk }: { bottom: number; onTalk?: () => v
               />
             )}
           </View>
-          <Text style={styles.intro}>The AI follows your rules every time it edits.</Text>
+          {!empty && <Text style={styles.intro}>The AI follows your rules every time it edits.</Text>}
         </View>
         {view ? (
           <>
@@ -91,10 +91,10 @@ export function YourStyle({ bottom, onTalk }: { bottom: number; onTalk?: () => v
             {view.suggestions.length > 0 && <Suggestions suggestions={view.suggestions} />}
             <Rules view={view} />
             {!empty && <Learn kind="raised" />}
-            {onTalk && <Button kind="raised" Icon={Sparkles} label="Talk it through with AI" onPress={onTalk} />}
             <NotLearned view={view} />
             <LearnedFrom view={view} />
             <Group>
+              {onTalk && <Row Icon={Sparkles} label="Talk it through with AI" onPress={onTalk} />}
               <Row Icon={FileText} label="Edit as text" onPress={() => router.push('/style-text')} />
             </Group>
           </>
@@ -154,7 +154,7 @@ function Empty() {
   return (
     <View style={styles.card}>
       <Text style={styles.change}>Nuzky learns how you edit</Text>
-      <Text style={styles.emptyText}>Export a video you cut, or show it videos you made before. Nothing leaves this phone.</Text>
+      <Text style={styles.emptyText}>Export a video you cut, or show it videos you made before. Your videos stay on this phone.</Text>
       <View style={styles.buttons}>
         <View style={styles.flex}>
           <Learn kind="prominent" />

@@ -43,7 +43,7 @@ const FIRST: [string, string][] = [
   ['Clean', 'Clean'],
 ];
 
-const HIGHLIGHTS = ['#ffffff', '#ffd60a', '#30d158', '#ff6482', '#64d2ff'];
+const HIGHLIGHTS = ['#ffffff', '#ffe14d', '#30d158', '#ff6482', '#64d2ff'];
 const KEY_COLORS = [KEYWORD_COLOR, '#ffffff', '#30d158', '#ff6482', '#64d2ff'];
 
 const PLACES = [

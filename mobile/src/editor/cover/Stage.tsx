@@ -194,6 +194,7 @@ export function CoverStage({
             </Text>
           </View>
         )}
+        <View style={styles.rim} />
       </View>
       {shown && <Frame corners={shown.corners.map(toScreen)} />}
       {live && <GuideLines guides={live.guides} size={[w, h]} k={k} ox={ox} oy={oy} />}
@@ -232,7 +233,8 @@ export function StatusChip({ text, action, onAction, failed }: { text: string; a
 
 const styles = StyleSheet.create({
   stage: { flex: 1, backgroundColor: color.stage, overflow: 'hidden' },
-  picture: { position: 'absolute', alignItems: 'center', justifyContent: 'center' },
+  picture: { position: 'absolute', alignItems: 'center', justifyContent: 'center', borderRadius: 10, overflow: 'hidden' },
+  rim: { ...StyleSheet.absoluteFill, borderRadius: 10, borderWidth: 1, borderColor: '#ffffff1a' },
   error: {
     ...StyleSheet.absoluteFill,
     alignItems: 'center',

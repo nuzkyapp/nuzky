@@ -6,6 +6,7 @@ import {
   ExternalLink,
   FileX,
   Folder,
+  Globe,
   Pause,
   Play,
   Plus,
@@ -132,7 +133,6 @@ export default function Sounds() {
   const searches = useRef(0);
   const asked = useRef('');
   const typing = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const field = useRef<TextInputInstance>(null);
   const freesound = useRef<boolean | null>(null);
   // What is imported and added in one visit is one undo step.
   const [step] = useState(() => `sounds:${++visits}`);
@@ -359,7 +359,6 @@ export default function Sounds() {
           <View style={styles.search}>
             <Search size={16} color={color.subtle} />
             <TextInput
-              ref={field}
               value={query}
               onChangeText={type}
               onSubmitEditing={() => search(query)}
@@ -450,7 +449,7 @@ export default function Sounds() {
             </View>
           ) : tab === 'music' && online && !typed ? (
             <View style={styles.footer}>
-              <Button Icon={Search} label="Search online" kind="raised" height={44} onPress={() => field.current?.focus()} />
+              <Button Icon={Globe} label="More songs online" kind="raised" height={44} onPress={() => chooseMood(MOODS[0])} />
             </View>
           ) : undefined
         }

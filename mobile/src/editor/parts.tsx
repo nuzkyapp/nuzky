@@ -165,7 +165,7 @@ export function PanelTabs<T extends string>({
             accessibilityState={{ selected: on }}
             hitSlop={{ top: 4, bottom: 4 }}
             onPress={() => onChange(tab.id)}
-            style={[styles.tab, on && styles.tabOn]}>
+            style={[styles.tab, tabs.length > 3 ? styles.tabNamed : styles.tabEven, on && styles.tabOn]}>
             <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.tabLabel, on && styles.tabLabelOn]}>
               {tab.label}
             </Text>
@@ -706,7 +706,6 @@ const styles = StyleSheet.create({
   check: { width: 30, height: 30, borderRadius: 15, backgroundColor: '#ffffff', alignItems: 'center', justifyContent: 'center' },
   tabs: { minHeight: 32, flexDirection: 'row', backgroundColor: '#ffffff0d', borderRadius: 9, padding: 2, gap: 2 },
   tab: {
-    flex: 1,
     paddingHorizontal: 3,
     borderRadius: 7,
     borderTopWidth: 1,
@@ -714,6 +713,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  /** Among many, each as wide as its name needs, so a long one stays whole. */
+  tabNamed: { flexGrow: 1, flexShrink: 1 },
+  tabEven: { flex: 1 },
   tabOn: { backgroundColor: '#ffffff26', borderColor: '#ffffff1a' },
   tabLabel: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
   tabLabelOn: { color: color.fg, fontFamily: font.semibold },

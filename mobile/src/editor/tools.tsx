@@ -3,6 +3,7 @@ import {
   Blend,
   Captions,
   ChevronLeft,
+  ChevronRight,
   ClipboardCopy,
   Copy,
   Gauge,
@@ -29,7 +30,16 @@ import {
   type LucideIcon,
 } from 'lucide-react-native';
 import { useEffect, useRef, useState, type ComponentType } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from 'react-native';
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  type ScrollViewInstance,
+} from 'react-native';
 
 import { askAi } from '../ai';
 import { edit, message, useEngine } from '../engine';
@@ -99,11 +109,11 @@ export type ItemTool = {
 export const DOCK_TOOLS: DockTool[] = [
   { id: 'ai', label: 'AI', Icon: WandSparkles, Panel: AiTool, always: true },
   { id: 'edit', label: 'Edit', Icon: Scissors, Panel: EditTool },
-  { id: 'project', label: 'Project', Icon: ListChecks, Panel: StatusTool, always: true },
-  { id: 'audio', label: 'Audio', Icon: Music2, open: () => router.push('/sounds') },
-  { id: VOICEOVER, label: 'Voiceover', Icon: Mic, Panel: VoiceoverTool },
-  { id: 'text', label: 'Text', Icon: Type, Panel: TextTool },
   { id: 'captions', label: 'Captions', Icon: Captions, Panel: CaptionsTool },
+  { id: 'text', label: 'Text', Icon: Type, Panel: TextTool },
+  { id: 'audio', label: 'Audio', Icon: Music2, open: () => router.push('/sounds') },
+  { id: 'project', label: 'Project', Icon: ListChecks, Panel: StatusTool, always: true },
+  { id: VOICEOVER, label: 'Voiceover', Icon: Mic, Panel: VoiceoverTool },
   { id: 'effects', label: 'Effects', Icon: Sparkles, Panel: EffectsTool },
   { id: 'overlay', label: 'Overlay', Icon: Layers, open: () => router.push({ pathname: '/add-media', params: { as: 'overlay' } }) },
   { id: 'adjust', label: 'Adjust', Icon: SlidersHorizontal, Panel: LookTool },
@@ -272,11 +282,11 @@ const ORDER = [
   'soundVolume',
   'speed',
   'soundSpeed',
+  'split',
   'volume',
   'layout',
   'frame',
   'transform',
-  'split',
   'ask',
   'crop',
   'replace',
@@ -323,6 +333,22 @@ export function filling(widths: (number | undefined)[], room: number) {
   return { count, extra: (room - sum) / count };
 }
 
+/** Whether a toolbar has more tools past its right end. */
+export function useMoreTools() {
+  const [on, setOn] = useState(true);
+  const onScroll = ({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }: NativeSyntheticEvent<NativeScrollEvent>) =>
+    setOn(contentOffset.x + layoutMeasurement.width < contentSize.width - 4);
+  return { on, onScroll };
+}
+
+/** The mark at the right end of a toolbar whose tools do not all fit, there while more of them follow. */
+export const MoreTools = ({ shown, on }: { shown: boolean; on: boolean }) =>
+  shown && (
+    <View pointerEvents="none" style={styles.more}>
+      {on && <ChevronRight size={14} color={color.muted} />}
+    </View>
+  );
+
 /** The selected item's tools, in place of the dock, with a chevron back to the dock and Delete at the end. */
 export function ItemToolbar({ item, project, active }: { item: Item; project: Project; active: string | null }) {
   const lock = useLock();
@@ -332,6 +358,7 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
   const view = useRef({ x: 0, width: 0, tools: new Map<string, { x: number; width: number }>() });
   const [room, setRoom] = useState(0);
   const [labels, setLabels] = useState<Record<string, number>>({});
+  const more = useMoreTools();
   const fits = ITEM_TOOLS.filter((tool) => tool.kinds.includes(item.kind) && (tool.when?.(item, project) ?? true));
   const tools = fits.filter((t) => t.id !== 'delete').sort((a, b) => rank(a) - rank(b));
   const remove = fits.find((t) => t.id === 'delete');
@@ -387,7 +414,10 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
           view.current.width = e.nativeEvent.layout.width;
           setRoom(e.nativeEvent.layout.width);
         }}
-        onScroll={(e) => (view.current.x = e.nativeEvent.contentOffset.x)}>
+        onScroll={(e) => {
+          view.current.x = e.nativeEvent.contentOffset.x;
+          more.onScroll(e);
+        }}>
         {tools.map((tool, i) => (
           <View
             key={tool.id}
@@ -399,6 +429,7 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
           </View>
         ))}
       </ScrollView>
+      <MoreTools shown={fill.count > 0} on={more.on} />
       {remove && (
         <>
           <View style={styles.divider} />
@@ -467,6 +498,7 @@ const styles = StyleSheet.create({
   back: { width: BACK, height: 50, alignItems: 'center', justifyContent: 'center' },
   divider: { width: 1, height: 28, backgroundColor: '#ffffff1f' },
   scroll: { flex: 1 },
+  more: { width: 14, alignItems: 'center' },
   tool: { height: 50, borderRadius: 22, paddingHorizontal: TOOL_PAD, alignItems: 'center', justifyContent: 'center' },
   toolContent: { alignItems: 'center', gap: 4 },
   toolOpen: { backgroundColor: '#2997ff24' },

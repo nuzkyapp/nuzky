@@ -145,18 +145,20 @@ export default function AiPicker() {
                 : undefined
           }
         />
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Model"
-          disabled={!choices.length}
-          onPress={openModels}
-          style={[styles.modelRow, !choices.length && styles.dim]}>
-          <Text style={styles.modelLabel}>Model</Text>
-          <View style={styles.modelValue}>
-            <Text style={styles.muted}>{modelName(models, model) ?? (ready && online ? 'Loading…' : '')}</Text>
-            <ChevronDown size={14} color={color.muted} />
-          </View>
-        </Pressable>
+        {(ready || choices.length > 0) && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Model"
+            disabled={!choices.length}
+            onPress={openModels}
+            style={[styles.modelRow, !choices.length && styles.dim]}>
+            <Text style={styles.modelLabel}>Model</Text>
+            <View style={styles.modelValue}>
+              <Text style={styles.muted}>{modelName(models, model) ?? (ready && online ? 'Loading…' : '')}</Text>
+              <ChevronDown size={14} color={color.muted} />
+            </View>
+          </Pressable>
+        )}
         {efforts.length > 0 && effort && (
           <View style={styles.effort}>
             <View style={styles.effortHead}>

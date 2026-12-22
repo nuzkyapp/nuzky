@@ -18,7 +18,7 @@ import { FIXED_TEXT, color, font, time } from '../../theme';
 import { useTranscript } from '../../transcript';
 import type { Project } from '../../types';
 import { PanelFrame, PanelHead } from '../parts';
-import { openPanel, openTranscript, projectDuration, select } from '../state';
+import { openPanel, openTranscript, projectDuration, select, useEditorWidth } from '../state';
 
 type Action = { label: string; name: string; main?: boolean; why?: string | null; run: () => void };
 
@@ -41,6 +41,8 @@ export function StatusTool({ project }: { project: Project }) {
   const speech = speechStatus(project, view, error);
   const covers = coversOf(project);
   const durationUs = projectDuration(project);
+  /** Beside the video with the phone held sideways a second button would leave a song's name no room. */
+  const narrow = useEditorWidth() < 340;
   return (
     <PanelFrame gap={6}>
       <PanelHead title="Project" detail={`${time(durationUs)} · ${project.canvas.fps} fps`} />
@@ -86,7 +88,7 @@ export function StatusTool({ project }: { project: Project }) {
         done={sounds.length > 0}
         detail={sounds.length === 1 ? sounds[0] : sounds.length ? counted(sounds.length, 'sound') : 'None'}
         actions={[
-          ...(music
+          ...(music && !narrow
             ? [
                 {
                   label: 'Cut to beat',
@@ -139,7 +141,7 @@ function Step({
       {done ? <Check size={18} color={color.ok} /> : <Icon size={18} color={color.muted} />}
       <View accessible accessibilityLabel={`${title}${done ? ', done' : ''}, ${detail}`} style={styles.words}>
         <Text style={styles.title}>{title}</Text>
-        <Text numberOfLines={2} style={styles.detail}>
+        <Text numberOfLines={1} ellipsizeMode="middle" style={styles.detail}>
           {detail}
         </Text>
       </View>

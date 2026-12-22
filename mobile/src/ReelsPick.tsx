@@ -331,10 +331,10 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
           </>
         ) : (
           <Button
-            label={!source ? 'Choose a video' : waiting > 0 ? 'Find again' : 'Find moments'}
+            label={waiting > 0 ? 'Find again' : 'Find moments'}
             disabled={busy || choosing || (!!source && (!online || !model))}
-            reason={isOpen && !busy && !choosing ? lock : null}
-            onPress={source ? find : choose}
+            reason={!source ? 'Choose a long video first.' : isOpen && !busy && !choosing ? lock : null}
+            onPress={find}
             style={busy ? styles.half : null}
           />
         )}

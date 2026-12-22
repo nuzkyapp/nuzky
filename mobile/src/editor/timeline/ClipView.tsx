@@ -427,6 +427,6 @@ const styles = StyleSheet.create({
   picture: { width: 22, height: 22, borderRadius: 4 },
   name: { flexShrink: 1, color: color.fg, fontFamily: font.medium, fontSize: 11 },
   soundName: { flexShrink: 1, color: '#ffffff', fontFamily: font.semibold, fontSize: 10 },
-  caption: { position: 'absolute', top: 0, bottom: 0, justifyContent: 'center', paddingHorizontal: 8 },
+  caption: { position: 'absolute', top: 0, bottom: 0, justifyContent: 'center', paddingHorizontal: 5 },
   words: { color: '#ffffff', fontFamily: font.medium, fontSize: 11 },
 });

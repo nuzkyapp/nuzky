@@ -1,4 +1,4 @@
-import { CircleCheck, CircleMinus, Folder, Share as ShareIcon, TriangleAlert } from 'lucide-react-native';
+import { CircleMinus, Folder, ListVideo, Share as ShareIcon, TriangleAlert } from 'lucide-react-native';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { NO_CLIPS, TIMELINE_FORMATS, leftOutLine } from '../../../../src/lib/timelineFormats';
@@ -11,7 +11,7 @@ import type { Project } from '../../types';
 import { Group, Row } from '../../ui';
 import { useAnswer } from '../exportQuality';
 import { Frame } from './Frame';
-import { SizeLine } from './Video';
+import { IconCard, SizeLine } from './Video';
 import { saveTimeline, shareTimeline, useExporting } from './exporting';
 import { fileSize } from './size';
 
@@ -43,7 +43,11 @@ export function TimelineExport({ project }: { project: Project }) {
     <Frame
       stage={
         <View style={styles.stage}>
-          {why && error ? <Text style={styles.why}>{why}</Text> : plan && <LeftOut lines={plan.leftOut} captions={captions.length > 0} />}
+          {why && error ? (
+            <Text style={styles.why}>{why}</Text>
+          ) : (
+            plan && <LeftOut lines={plan.leftOut} captions={captions.length > 0} editor={format.label} />
+          )}
         </View>
       }
       settings={
@@ -61,14 +65,12 @@ export function TimelineExport({ project }: { project: Project }) {
 }
 
 /** What to do again in the other editor: missing media first, with a warning. */
-function LeftOut({ lines, captions }: { lines: string[]; captions: boolean }) {
+function LeftOut({ lines, captions, editor }: { lines: string[]; captions: boolean; editor: string }) {
   if (lines.length === 0)
     return (
       <View accessible style={styles.all}>
-        <CircleCheck size={18} color={color.ok} />
-        <Text style={styles.allText}>
-          {captions ? 'Everything comes over, the captions without their look.' : 'Everything on the timeline comes over.'}
-        </Text>
+        <IconCard size={160} Icon={ListVideo} />
+        <Text style={styles.allText}>{`Everything moves to ${editor}.${captions ? ' Captions lose their style.' : ''}`}</Text>
       </View>
     );
   return (
@@ -94,8 +96,8 @@ function LeftOut({ lines, captions }: { lines: string[]; captions: boolean }) {
 const styles = StyleSheet.create({
   stage: { flex: 1, paddingHorizontal: 16, justifyContent: 'center', gap: 8 },
   why: { color: color.muted, fontFamily: font.regular, fontSize: 14, textAlign: 'center' },
-  all: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
-  allText: { flexShrink: 1, color: color.fg, fontFamily: font.medium, fontSize: 15 },
+  all: { alignItems: 'center', gap: 20 },
+  allText: { color: color.fg, fontFamily: font.medium, fontSize: 15, textAlign: 'center' },
   head: { color: color.muted, fontFamily: font.regular, fontSize: 13, paddingHorizontal: 4 },
   list: { flexGrow: 0, borderRadius: 20, backgroundColor: color.panel },
   lines: { paddingHorizontal: 16, paddingVertical: 4 },

@@ -49,7 +49,7 @@ export function LayoutTile({
               style={[
                 styles.cell,
                 { left: l * cw * k, top: t * ch * k, width: (r - l) * cw * k, height: (b - t) * ch * k },
-                i === 0 && styles.cellOn,
+                i === 0 && (on ? styles.cellOn : styles.cellFirst),
               ]}
             />
           ))
@@ -79,6 +79,7 @@ const styles = StyleSheet.create({
   off: { opacity: 0.35 },
   frame: { backgroundColor: color.well, borderRadius: 3, overflow: 'hidden' },
   cell: { position: 'absolute', backgroundColor: '#ffffff26', borderWidth: 1, borderColor: color.raised },
+  cellFirst: { backgroundColor: '#ffffff99' },
   cellOn: { backgroundColor: color.accent },
   label: { color: color.fg, fontFamily: font.medium, fontSize: 11 },
 });

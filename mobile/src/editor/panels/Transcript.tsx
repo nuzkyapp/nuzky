@@ -547,7 +547,7 @@ function WordsEditor({
         )}
         <Action
           label={CUT_LEVEL_NAMES[level - 1]}
-          detail={`pauses over ${formatDuration(view.tightness.pauseUs)}, ${speed ? `${speed}x` : 'cut'}`}
+          detail={tight ? `pauses over ${formatDuration(view.tightness.pauseUs)}, ${speed ? `${speed}x` : 'cut'}` : undefined}
           Icon={tight ? ChevronUp : ChevronDown}
           trailing
           expanded={tight}

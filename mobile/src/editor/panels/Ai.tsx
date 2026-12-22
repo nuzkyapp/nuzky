@@ -278,6 +278,7 @@ function Head({ about, listing, onList, narrow }: { about: AiAbout; listing: boo
   const router = useRouter();
   const { online } = useOnline();
   const demo = useAi((s) => s.demo);
+  const ready = useAi(aiReady);
   const working = useAi((s) => !!s.turn);
   const started = useAi((s) => s.items.length > 0);
   const kept = useAi((s) => s.chats?.length ?? 0);
@@ -297,6 +298,14 @@ function Head({ about, listing, onList, narrow }: { about: AiAbout; listing: boo
     return (
       <View style={[styles.head, narrow && styles.headNarrow]}>
         <Text style={styles.title}>Sample edit, no AI runs</Text>
+      </View>
+    );
+  if (!ready && !kept && !started)
+    return (
+      <View style={[styles.head, narrow && styles.headNarrow]}>
+        <Text accessibilityRole="header" style={styles.title}>
+          AI
+        </Text>
       </View>
     );
   return (

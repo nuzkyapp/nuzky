@@ -130,7 +130,6 @@ function TextHead() {
 function TextStyles({ project }: { project: Project }) {
   const presets = usePresets()?.texts ?? null;
   const samples = useSamples(presets && presets.map((p) => ['Aa', p.style]), 66);
-  const stickers = useStickers((s) => s.catalog)?.groups[0]?.items.slice(0, 6) ?? [];
   const [width, setWidth] = useState(0);
   const tile = width > 0 ? Math.floor((width - 3 * 8) / 4) : 0;
   return (
@@ -156,12 +155,6 @@ function TextStyles({ project }: { project: Project }) {
           </Pressable>
         ))}
       </ScrollView>
-      <View style={styles.peek}>
-        <Text style={styles.peekTitle}>Stickers</Text>
-        {stickers.map((item) => (
-          <StickerTile key={item.key} item={item} size={36} />
-        ))}
-      </View>
     </>
   );
 }
@@ -335,8 +328,8 @@ const TILE = 60;
 const styles = StyleSheet.create({
   body: { gap: 12 },
   off: { opacity: 0.4 },
-  // Two rows and the top of the third, which says that there are more.
-  presets: { maxHeight: 2 * (TILE + 6 + 14 + 8) + 24 },
+  // Two rows and most of the third, which says that there are more.
+  presets: { maxHeight: 2 * (TILE + 6 + 14 + 8) + 60 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   preset: { alignItems: 'center', gap: 6 },
   presetTile: {
@@ -350,8 +343,6 @@ const styles = StyleSheet.create({
   },
   presetName: { color: color.muted, fontFamily: font.medium, fontSize: 11, lineHeight: 14 },
   sample: { width: '100%', height: 30 },
-  peek: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  peekTitle: { flex: 1, color: color.fg, fontFamily: font.semibold, fontSize: 13 },
   sticker: { backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chips: { gap: 6 },
