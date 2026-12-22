@@ -350,6 +350,8 @@ struct Beat {
     /// Where the light field above the room shows, as the top of a beam does.
     beam: bool,
     base: Rgb,
+    /// The field under the things.
+    ground: Rgb,
     title: Option<(Words, [f32; 2])>,
     title_text: String,
     note: Option<(Words, [f32; 2])>,
@@ -650,6 +652,7 @@ impl Maker<'_> {
             room: -PAST,
             beam: false,
             base: self.palette.dark,
+            ground: self.palette.dark,
             title: None,
             title_text: String::new(),
             note: None,
@@ -697,7 +700,10 @@ impl Maker<'_> {
         let start = (at - LEAD_S).max(0.0);
         let mut beat = self.lay_out(spec, &cells, &times, path)?;
         (beat.start, beat.at) = (start, start + MOVE_S.min(at.max(MOVE_S) - start));
-        beat.cell_key = state.get("cells").map(Value::to_string).unwrap_or_default();
+        beat.cell_key = match state.get("cells") {
+            Some(cells) if !cells.is_null() => cells.to_string(),
+            _ => beat.cells.first().map(|c| format!("{:?} {:?}", c.rect, c.color)).unwrap_or_default(),
+        };
         beat.things = self.things(spec, path)?;
         // In a tall picture the fields grow downwards with each cell that comes.
         let mut later: Vec<f64> = times.iter().flatten().copied().filter(|t| t - LEAD_S > start + 0.05).collect();
@@ -747,7 +753,7 @@ impl Maker<'_> {
                 .named(name)
                 .ok_or_else(|| format!("{path}.color: dark, main, accent, light or #RRGGBB, not \"{name}\""))?,
         };
-        let mut beat = Beat { base, ..self.open(0.0) };
+        let mut beat = Beat { base, ground: base, ..self.open(0.0) };
         let title = spec.title.as_deref().map(str::trim).filter(|t| !t.is_empty());
         let note = spec.note.as_deref().map(str::trim).filter(|t| !t.is_empty());
         beat.title_text = title.unwrap_or_default().to_owned();
@@ -945,7 +951,7 @@ impl Maker<'_> {
             _ if tall => (rows as f32 * each).min(inner * 0.66).max((rows as f32 * least).min(inner * 0.75)),
             _ => (0.63 * high).min(rows as f32 * 0.32 * high),
         };
-        let things = if has_things && cells.is_empty() { 0.52 * inner } else { 0.0 };
+        let things = if has_things && cells.is_empty() { 0.58 * inner } else { 0.0 };
         let mut y = first;
         if let Some(title) = title {
             let note_room = if note.is_some() { 64.0 * u } else { 0.0 };
@@ -989,6 +995,22 @@ impl Maker<'_> {
         }
         if has_things {
             beat.stage = [left, if title.is_some() { y } else { top }, right, bottom];
+            if title.is_some() {
+                // The things get a field of their own under the words.
+                let p = &self.palette;
+                beat.ground = if beat.base == p.main || beat.base == p.accent { p.dark } else { p.main };
+                beat.cells = vec![Cell {
+                    rect: beat.stage,
+                    color: beat.ground,
+                    value: None,
+                    share: None,
+                    words: None,
+                    text: String::new(),
+                    draw: None,
+                    place: [0.0; 3],
+                    at: None,
+                }];
+            }
             return Ok(bottom);
         }
         Ok(y + 10.0 * u)
@@ -1084,17 +1106,26 @@ impl Maker<'_> {
             }
             if !text.is_empty() {
                 let drawn = cell.draw.is_some();
-                let sizes = if drawn {
+                let row = drawn && columns == 1;
+                let sizes = if row {
+                    [36.0 * u, 84.0 * u]
+                } else if drawn {
                     [30.0 * u, 44.0 * u]
                 } else if spec.value.is_some() {
                     [30.0 * u, 72.0 * u]
                 } else {
                     [34.0 * u, 112.0 * u]
                 };
-                let weight = if drawn { SMALL_WEIGHT } else { WEIGHT };
-                let room = if drawn { [room[0], (room[1] * 0.45).max(48.0 * u)] } else { room };
+                let weight = if drawn && !row { SMALL_WEIGHT } else { WEIGHT };
+                let room = if row {
+                    [room[0] - 0.8 * inside[1], room[1]]
+                } else if drawn {
+                    [room[0], (room[1] * 0.45).max(48.0 * u)]
+                } else {
+                    room
+                };
                 let words = self.words(&text, weight, room, sizes, if drawn { 2 } else { 3 });
-                let centred = !drawn && (spec.value.is_none() || inside[0] > 2.6 * inside[1]);
+                let centred = row || !drawn && (spec.value.is_none() || inside[0] > 2.6 * inside[1]);
                 if centred {
                     from[1] = rect[1] + (rect[3] - rect[1] - words.height()) / 2.0;
                 }
@@ -1121,7 +1152,7 @@ impl Maker<'_> {
             beat.cells.iter().filter(|c| c.value.is_none()).filter_map(|c| Some(c.words.as_ref()?.0.size)).collect();
         if let Some(least) = sizes.iter().copied().reduce(f32::min).filter(|least| sizes.iter().any(|s| s > least)) {
             for cell in beat.cells.iter_mut().filter(|c| c.value.is_none()) {
-                let drawn = cell.draw.is_some();
+                let drawn = cell.draw.is_some() && columns > 1;
                 let Some((words, from)) = &mut cell.words else { continue };
                 let room = [cell.rect[2] - 2.0 * from[0] + cell.rect[0], cell.rect[3] - cell.rect[1]];
                 let weight = if drawn { SMALL_WEIGHT } else { WEIGHT };
@@ -1196,6 +1227,7 @@ impl Beat {
             room: self.room,
             beam: self.beam,
             base: self.base,
+            ground: self.ground,
             title: self.title.clone(),
             title_text: self.title_text.clone(),
             note: self.note.clone(),
@@ -1436,7 +1468,14 @@ impl Built {
         }];
         let mut ink = Ink::new(self.canvas, px);
         let mut over = Pixmap::new(ink.w as u32, ink.h as u32)?;
-        self.things(fonts, &shares, t, px, base, &mut over);
+        let ground = self.mixed(&shares, |b| b.ground);
+        self.things(fonts, &shares, t, px, ground, &mut over);
+        // The words above keep their field to themselves.
+        if self.beats.iter().zip(&shares).all(|(b, s)| *s < 1e-3 || !b.beam) {
+            let [top] = self.mixed(&shares, |b| [if b.aim.is_some() { b.stage[1] } else { 0.0 }]);
+            let rows = ((top * px).round().max(0.0) as usize).min(ink.h);
+            over.data_mut()[..rows * ink.w * 4].fill(0);
+        }
         // The light above the room, between the edges of the beam.
         let now = self.beats.iter().rposition(|b| b.start <= t).unwrap_or(0);
         let (beat, before) = (&self.beats[now], &self.beats[now.saturating_sub(1)]);
@@ -1755,7 +1794,7 @@ impl Built {
             let lines = count.div_ceil(columns);
             let own = if i / columns + 1 == lines { count - (lines - 1) * columns } else { columns };
             let (across, down) = (wide / own as f32, high / lines as f32);
-            let size = (wide / columns as f32 * 0.86).min(down * if lines == 1 { 0.9 } else { 1.05 });
+            let size = (wide / columns as f32 * 0.9).min(down * if lines == 1 { 1.0 } else { 1.05 });
             [left + ((i % columns) as f32 + 0.5) * across, top + ((i / columns) as f32 + 0.5) * down, size]
         };
         if !beat.beam {

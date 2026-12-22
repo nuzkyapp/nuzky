@@ -387,10 +387,10 @@ impl Backend {
                 if result["graphics"].as_array().is_some_and(|graphics| !graphics.is_empty())
                     && let Ok(now) = self.host.session.state()
                     && self.require_mattes(&self.media_project(&now.project), &now).is_err()
-                    && let Some(job) = self.host.jobs.running_id("matte")
+                    && self.host.jobs.running_id("matte").is_some()
                 {
-                    result["preparing"] =
-                        json!({"job_id": job, "what": "the speaker's outline; inspect_frames waits for it"});
+                    // Without the job: an agent that waits for it spends a request on what inspect_frames does itself.
+                    result["preparing"] = json!("the speaker's outline; go on, inspect_frames waits for it");
                 }
                 result["clips"].as_array_mut().into_iter().flatten().for_each(name_scene);
                 if result["clips"].to_string().len() > MAX_CLIPS_CHARS
@@ -3310,54 +3310,59 @@ impl Backend {
     }
 
     /// Writes into new colour fields where the speaker's head is, which their layout and their crop of the footage follow.
-    /// Without the person model they keep a usual place for it.
+    /// Without the person model they keep a usual place for it. The outlines of the whole graphics are made by the same
+    /// job, those the heads are told from first, so nothing waits twice.
     fn find_heads(&self, run_id: &str, edits: &mut [EditCmd]) -> Result<()> {
-        const LOOKS: i64 = 3;
-        if !edits.iter().any(|e| matches!(e, EditCmd::AddGraphic { scene, .. } if graphics::wants_head(scene))) {
+        /// How long an answer waits for the heads.
+        const HEADS_WITHIN: std::time::Duration = std::time::Duration::from_secs(120);
+        let wants = |e: &EditCmd| matches!(e, EditCmd::AddGraphic { scene, .. } if graphics::wants_head(scene));
+        if !edits.iter().any(wants) {
             return Ok(());
         }
         let state = self.host.session.state()?;
         let mut project = self.media_project(&state.project);
-        let mut wanted: Vec<(usize, Vec<i64>, Project)> = Vec::new();
+        let mut wanted: Vec<(usize, [i64; 2])> = Vec::new();
         for (k, edit) in edits.iter().enumerate() {
-            match edit {
-                EditCmd::AddGraphic { start_us, duration_us, scene, .. } if graphics::wants_head(scene) => {
-                    let long = duration_us.unwrap_or(4_000_000);
-                    let looks = (0..LOOKS).map(|n| start_us + long * (2 * n + 1) / (2 * LOOKS)).collect();
-                    wanted.push((k, looks, project.clone()));
-                }
-                // One that cannot be applied fails the batch right after this.
-                edit => drop(project.apply(edit.clone())),
+            if let EditCmd::AddGraphic { start_us, duration_us, .. } = edit
+                && wants(edit)
+            {
+                let long = duration_us.unwrap_or(4_000_000);
+                wanted.push((k, [start_us + long * 3 / 10, start_us + long * 7 / 10]));
             }
+            // An edit that cannot be applied fails the batch right after this.
+            project.apply(edit.clone()).ok();
         }
         let cache = self.host.cache_dir.clone();
-        let mut files: Vec<(nuzky_engine::model::Asset, std::collections::BTreeSet<i64>)> = Vec::new();
-        for (asset, chunks) in wanted.iter().flat_map(|(_, looks, p)| nuzky_engine::matte::missing_at(&cache, p, looks)) {
-            match files.iter_mut().find(|(known, _)| known.path == asset.path) {
-                Some((_, all)) => all.extend(chunks),
-                None => files.push((asset, chunks)),
-            }
-        }
-        if !files.is_empty() && vision_models::check(nuzky_vision::models::BACKGROUND, &self.vision_refused).is_ok() {
+        let looks: Vec<i64> = wanted.iter().flat_map(|(_, looks)| *looks).collect();
+        let missing = || nuzky_engine::matte::missing_at(&cache, &project, &looks);
+        let first = missing();
+        if !first.is_empty() && vision_models::check(nuzky_vision::models::BACKGROUND, &self.vision_refused).is_ok() {
             if let Some(job) = self.host.jobs.running_id("matte") {
                 self.host.jobs.wait_for(&self.client.id, &job, MATTES_WITHIN, &self.closed).ok();
             }
-            let (refused, dir) = (self.vision_refused.clone(), cache.clone());
-            let started = self.host.start_job(&self.client.id, Some(run_id), "matte", state.stamp, move |cancel, progress| {
-                vision_models::ensure(nuzky_vision::models::BACKGROUND, &refused, &cancel, &progress)?;
-                for (asset, chunks) in &files {
-                    let models = nuzky_analysis::models_dir();
-                    let mut told = |part| progress.set("finding_the_person", Some(part));
-                    nuzky_vision::matte::prepare_file(asset, chunks, &dir, &models, &cancel, &mut told)?;
-                }
-                Ok(json!({"prepared": true}))
-            });
-            if let Ok(started) = started {
-                let job = started["job_id"].as_str().unwrap_or_default();
-                self.host.jobs.wait_for(&self.client.id, job, MATTES_WITHIN, &self.closed).ok();
+            let (refused, dir, whole) = (self.vision_refused.clone(), cache.clone(), project.clone());
+            let started =
+                self.host.start_job(&self.client.id, Some(run_id), "matte", state.stamp, move |cancel, progress| {
+                    vision_models::ensure(nuzky_vision::models::BACKGROUND, &refused, &cancel, &progress)?;
+                    for (asset, chunks) in &first {
+                        let mut told = |part| progress.set("finding_the_person", Some(part));
+                        let models = nuzky_analysis::models_dir();
+                        nuzky_vision::matte::prepare_file(asset, chunks, &dir, &models, &cancel, &mut told)?;
+                    }
+                    vision_models::prepare_mattes(&whole, &dir, &refused, &cancel, &progress)?;
+                    Ok(json!({"prepared": true}))
+                });
+            let until = std::time::Instant::now() + HEADS_WITHIN;
+            while started.is_ok()
+                && self.host.jobs.running_id("matte").is_some()
+                && !missing().is_empty()
+                && !self.closed.load(Ordering::Acquire)
+                && std::time::Instant::now() < until
+            {
+                std::thread::sleep(std::time::Duration::from_millis(200));
             }
         }
-        for (k, looks, project) in wanted {
+        for (k, looks) in wanted {
             let EditCmd::AddGraphic { scene, .. } = &mut edits[k] else { continue };
             if let Some(head) = nuzky_engine::render::head_over(&project, &cache, &looks) {
                 scene["fields"]["head"] = json!(head);
