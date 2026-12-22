@@ -505,7 +505,8 @@ async function move(a: Extract<Action, { kind: "move" }>, before: Project, after
 async function trim(a: Extract<Action, { kind: "trim" }>, before: Project, after: Project, view: View) {
   const from = at(a.trackId, a.fromUs);
   const now = findClip(after, a.clipId)?.clip;
-  if (!from || !now || !inView(view, from.x, from.y)) return release(before, after, 200, { widths: true });
+  // The first clip's start lies on the lanes' edge.
+  if (!from || !now || !visible(view, from.x - 1, from.y, 2)) return release(before, after, 200, { widths: true });
   aim(from, from);
   await glide({ x: from.x, y: from.y });
   glyph("resize");

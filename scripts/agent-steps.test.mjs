@@ -51,6 +51,11 @@ test('a look the agent went on without is skipped, an import that never worked h
   assert.deepEqual(rows(again), ['Importing media: done']);
 });
 
+test('a message sent while a step runs neither doubles the step nor keeps an earlier failure', () => {
+  const sent = play([['1', 'analyze', 'failed', { kind: 'fillers' }], ['2', 'analyze', 'running', { kind: 'retakes' }], ['item', { kind: 'user' }], ['2', 'analyze', 'done'], ['3', 'analyze', 'done', { kind: 'fillers' }]]);
+  assert.deepEqual(rows(settled(sent, 'done')), ['Finding retakes: done', 'Finding filler words: done']);
+});
+
 test('a call stays one step when its run ended meanwhile, and earlier messages keep theirs', () => {
   const cut = play([['1', 'rough_cut', 'running', {}], ['item', { kind: 'run' }], ['1', 'rough_cut', 'done']]);
   assert.deepEqual(rows(cut), ['Making the rough cut: done']);

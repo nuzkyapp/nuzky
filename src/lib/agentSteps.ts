@@ -244,8 +244,9 @@ export function withCall<T extends Item>(items: T[], call: ToolCall, stopping = 
   let step: Step = { id: call.id, title: stepTitle(call.name, call.input), status, detail };
   let known = false;
   const next = items.map((it, i): T | Steps => {
-    if (i < from || !isSteps(it)) return it;
-    const before = it.steps.find((s) => s.id === call.id);
+    if (!isSteps(it)) return it;
+    // A step still running stays where it is when the user sent another message meanwhile.
+    const before = it.steps.find((s) => s.id === call.id && (i >= from || s.status === "running"));
     if (!before) return it;
     known = true;
     // Updates may come without the input; what the first one said stays.
@@ -259,8 +260,9 @@ export function withCall<T extends Item>(items: T[], call: ToolCall, stopping = 
   }
   if (status !== "done") return next;
   return next.flatMap((it, i): (T | Steps)[] => {
-    if (i < from || !isSteps(it)) return [it];
-    const steps = it.steps.filter((s) => (s.status !== "retrying" && s.status !== "skipped") || !sameWork(s, step));
+    if (!isSteps(it)) return [it];
+    const madeUp = (s: Step) => (s.status === "retrying" || (s.status === "skipped" && i >= from)) && sameWork(s, step);
+    const steps = it.steps.filter((s) => !madeUp(s));
     return steps.length === it.steps.length ? [it] : steps.length ? [{ kind: "steps", steps }] : [];
   });
 }

@@ -1363,6 +1363,19 @@ fn measure(
     Ok(meter.finish_with_blocks())
 }
 
+/// Whether sounds of several tracks play in the timeline frames `samples`, such as speech and music. The levels within
+/// one recording are no balance anybody set, so the limiter may even them out.
+fn mixed(project: &Project, samples: &std::ops::Range<i64>) -> bool {
+    let heard = |clip: &Clip| {
+        let ClipContent::Media { asset_id, .. } = &clip.content else { return false };
+        let (start, end) = (crate::audio::us_to_samples(clip.start_us), crate::audio::us_to_samples(clip.end_us()));
+        start < samples.end && end > samples.start && project.asset(asset_id).is_some_and(has_audio)
+    };
+    let audible: std::collections::HashSet<&str> =
+        heard_clips(project).filter(|clip| heard(clip)).map(|clip| clip.id.as_str()).collect();
+    project.tracks.iter().filter(|track| track.clips.iter().any(|clip| audible.contains(clip.id.as_str()))).count() > 1
+}
+
 /// A gain tried for the mix, and how far under the target loudness and the balance's limit it left it.
 struct Pass {
     gain: f64,
@@ -1400,6 +1413,7 @@ fn plan_gain(
     // loudness still only grows with the gain, and so does the change of the balance, so the passes close in on the
     // most gain both have room for from both sides. The limiter holds nothing yet at the gain that takes the peaks to
     // its ceiling.
+    let mixed = mixed(project, &samples);
     let free = LIMITER_CEILING_DB - source.true_peak_db();
     let mut tried = vec![Pass { gain: free, loudness: target - lufs - free, balance: BALANCE_LU }];
     let mut best = gain;
@@ -1409,7 +1423,7 @@ fn plan_gain(
         let (result, held) =
             measure(samples.clone(), cancel, |_, out| leveled.fill(project, out), |f| report((at + f) / passes))?;
         let Some(got) = result.integrated else { break };
-        let balance = BALANCE_LU - balance_change(&blocks, &held, gain);
+        let balance = BALANCE_LU - if mixed { balance_change(&blocks, &held, gain) } else { 0.0 };
         log::info!(
             "Loudness pass {pass}: gain {gain:+.2} dB gives {got:.2} LUFS, {:.2} dBTP, balance {:.2} LU off",
             result.true_peak_db(),

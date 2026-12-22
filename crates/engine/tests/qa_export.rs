@@ -671,33 +671,24 @@ fn levelling_keeps_the_music_as_far_under_the_speech_as_in_the_project() {
         return;
     }
     let d = dir(&format!("balance-{}", nuzky_engine::edit::new_id()));
-    let mix = d.join("mix.wav");
     let voice = SPEECH.split("+4.5").next().unwrap();
-    ff(
-        &[
-            "-f",
-            "lavfi",
-            "-i",
-            &format!("aevalsrc={voice}|{voice}:s=48000:d=9"),
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=f=330:r=48000:d=21",
-            "-filter_complex",
-            "[0:a]volume=0.7,asoftclip=type=tanh,apad=whole_dur=21[s];[1:a]aformat=channel_layouts=stereo,volume=0.9[m];[s][m]amix=inputs=2:normalize=0[a]",
-            "-map",
-            "[a]",
-            "-c:a",
-            "pcm_f32le",
-        ],
-        &mix,
-    );
+    let speech = format!("aevalsrc={voice}|{voice}:s=48000:d=9");
+    let tone = "sine=f=330:r=48000:d=21,aformat=channel_layouts=stereo,volume=0.9";
     let mut p = Project::new("balance");
     (p.canvas.width, p.canvas.height) = (64, 64);
-    p.assets.push(probe(&mix, "mix".into()).unwrap());
-    let mut track = p.tracks[0].clone();
-    (track.id, track.kind, track.clips) = ("mix".into(), TrackKind::Audio, vec![clip("mix", "mix", 0, 21_000_000)]);
-    p.tracks = vec![track];
+    let empty = p.tracks[0].clone();
+    p.tracks.clear();
+    for (id, source, us) in [
+        ("speech", format!("{speech},volume=0.7,asoftclip=type=tanh"), 9_000_000),
+        ("music", tone.to_owned(), 21_000_000),
+    ] {
+        let file = d.join(format!("{id}.wav"));
+        ff(&["-f", "lavfi", "-i", &source, "-c:a", "pcm_f32le"], &file);
+        p.assets.push(probe(&file, id.into()).unwrap());
+        let mut track = empty.clone();
+        (track.id, track.kind, track.clips) = (id.into(), TrackKind::Audio, vec![clip(id, id, 0, us)]);
+        p.tracks.push(track);
+    }
     let apart = |sound: &[f32]| {
         let part = |from: usize, to: usize| {
             let mut meter = Meter::new();

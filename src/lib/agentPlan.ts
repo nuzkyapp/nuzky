@@ -191,7 +191,8 @@ export function plan(before: Project, after: Project): Plan | null {
     return found ? nameOf(before, found.clip) : "a clip";
   };
   const byTime = (list: Action[]) => list.sort((x, y) => start(x) - start(y));
-  if (cuts.length) {
+  // The ends of several clips cut off at once are pieces too, each shown; one alone is a trim.
+  if (cuts.length || trimmedOff.length > 1) {
     const merged = mergeCuts([...cuts, ...trimmedOff]);
     const whole = merged.every((c) => c.kind === "cut" && c.whole);
     const removed = [...was.values()].filter(({ clip }) => !now.has(clip.id));
