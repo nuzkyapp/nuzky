@@ -573,6 +573,28 @@ pub(crate) fn cut_off(below: f32, high: f32) -> bool {
     below < 0.012 * high
 }
 
+/// The edge of a picture `side` long for a place just past it.
+fn from_edge(at: f32, side: f32) -> f32 {
+    if (at + PAST).abs() < 0.01 {
+        0.0
+    } else if (at - side - PAST).abs() < 0.01 {
+        side
+    } else {
+        at
+    }
+}
+
+/// Just past the edge for a place on it, so no soft rim shows there.
+fn past_edge(at: f32, side: f32) -> f32 {
+    if at.abs() < 0.01 {
+        -PAST
+    } else if (at - side).abs() < 0.01 {
+        side + PAST
+    } else {
+        at
+    }
+}
+
 /// The one curve of edges, and the one of words and eyes that open.
 fn bezier(x1: f64, y1: f64, x2: f64, y2: f64, x: f64) -> f64 {
     if x <= 0.0 || x >= 1.0 {
@@ -672,11 +694,17 @@ fn states(beats: &[Value]) -> Vec<Value> {
             let joined: Vec<Value> = were.iter().chain(things).cloned().collect();
             beat["things"] = Value::Array(joined);
         }
+        // Cells need fields beside the video, so a beat that brings them ends the beam of the one before.
+        let brings_cells = beat["cells"].as_array().is_some_and(|cells| cells.iter().any(|cell| !gone(cell)));
+        let leaves_beam = brings_cells && beat.get("video").is_none() && state["video"] == "beam";
         if let Some(map) = beat.as_object_mut() {
             map.remove("clear");
         }
         if let Some(state) = state.as_object_mut() {
             state.remove("at");
+            if leaves_beam {
+                state.remove("video");
+            }
         }
         merge(&mut state, &beat);
         settle_gone(&mut state);
@@ -1731,6 +1759,22 @@ impl Built {
         out
     }
 
+    /// The corners of the video at `shares`. One that leaves the edge of the picture sets out from the edge itself, as the
+    /// footage does, not from past it.
+    fn video(&self, shares: &[f32]) -> Quad {
+        let corners = self.mixed::<8>(shares, |b| {
+            let corners: Quad = b.video.map(|corner| std::array::from_fn(|i| from_edge(corner[i], self.canvas[i])));
+            corners.as_flattened().try_into().expect("four corners")
+        });
+        std::array::from_fn(|k| std::array::from_fn(|i| past_edge(corners[k * 2 + i], self.canvas[i])))
+    }
+
+    /// Where the room for the video begins at `shares`, as `video` tells its corners.
+    fn room(&self, shares: &[f32]) -> f32 {
+        let [room] = self.mixed(shares, |b| [from_edge(b.room, self.canvas[1])]);
+        past_edge(room, self.canvas[1])
+    }
+
     /// How far the video moves, in canvas pixels, and how large it is drawn, for footage that covers `shown` of the
     /// canvas on its own.
     pub fn push(&self, t: f64, whole: Rect, shown: Rect, shot: Option<Option<[f32; 3]>>) -> [f32; 3] {
@@ -1822,9 +1866,7 @@ impl Built {
         if shares.iter().zip(&self.beats).all(|(s, b)| *s < 1e-4 || b.aim.is_none()) {
             return None;
         }
-        let corners = self.mixed::<8>(&shares, |b| b.video.as_flattened().try_into().expect("four corners"));
-        let video: Quad = std::array::from_fn(|k| [corners[k * 2], corners[k * 2 + 1]]);
-        let [room] = self.mixed(&shares, |b| [b.room]);
+        let (video, room) = (self.video(&shares), self.room(&shares));
         let [overhang] = self.mixed(&shares, |b| [b.aim.map_or(0.0, |aim| (b.room - aim.head[1]).max(0.0))]);
         let base = self.mixed(&shares, |b| b.base);
         let [w, h] = self.canvas;
@@ -2414,6 +2456,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cells_end_a_beam_unless_their_beat_asks_for_it() {
+        let after_beam = |beat: Value| states(&[json!({"video": "beam", "title": "a"}), beat]).pop().unwrap();
+        assert!(after_beam(json!({"at": 1, "cells": [{"text": "b"}]})).get("video").is_none());
+        assert_eq!(after_beam(json!({"at": 1, "title": "b"}))["video"], "beam");
+        assert_eq!(after_beam(json!({"at": 1, "video": 0.6, "cells": [{"text": "b"}]}))["video"], 0.6);
+        let asked = after_beam(json!({"at": 1, "video": "beam", "cells": [{"text": "b"}]}));
+        let refused = build(&story(json!([asked])), &BTreeMap::new(), 10.0, SHAPES[0], &mut Fonts::bundled());
+        assert!(refused.is_err_and(|why| why.contains("cells need fields beside the video")));
+    }
+
     /// The footage has to reach every edge of the video at each moment, or the frame under it shows.
     #[test]
     fn the_video_fills_its_field_while_it_moves() {
@@ -2427,10 +2480,9 @@ mod tests {
                     built.push(t, [0.0, 0.0, canvas[0], canvas[1]], [0.0, 0.0, canvas[0], canvas[1]], None);
                 let own = [x, y, x + canvas[0] * scale, y + canvas[1] * scale];
                 let shares = built.shares(t);
-                let video = built.mixed::<8>(&shares, |b| b.video.as_flattened().try_into().unwrap());
-                let [room] = built.mixed(&shares, |b| [b.room]);
-                let left = video[0].min(video[6]).max(0.0);
-                let right = video[2].max(video[4]).min(canvas[0]);
+                let ([top_left, top_right, foot_right, foot_left], room) = (built.video(&shares), built.room(&shares));
+                let left = top_left[0].min(foot_left[0]).max(0.0);
+                let right = top_right[0].max(foot_right[0]).min(canvas[0]);
                 assert!(own[0] <= left + 1.0 && own[2] >= right - 1.0, "{canvas:?} {t}: {own:?} {left} {right}");
                 assert!(own[1] <= room.max(0.0) + 1.0 && own[3] >= canvas[1] - 1.0, "{canvas:?} {t}: {own:?} {room}");
             }
