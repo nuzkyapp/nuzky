@@ -26,6 +26,7 @@ pub use discover::{AgentId, AgentInfo, SignIn, find, run, run_with_input, run_wi
 #[cfg(windows)]
 pub use discover::{kill_tree, no_window};
 pub use event::{AgentEvent, ErrorCode, ToolStatus};
+pub use opencode::models as opencode_models;
 pub use turn::{McpServer, Message, Turn, TurnRequest};
 #[cfg(target_os = "linux")]
 pub use user_env::in_appimage;

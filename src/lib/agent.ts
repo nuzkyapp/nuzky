@@ -549,7 +549,8 @@ async function start(text: string, context: PromptContext, team: TeamAsk | null 
     if (useAgent.getState().chat === chat) void saveChat(chat, useAgent.getState().items);
   } catch (e) {
     const text = errorText(e);
-    fail(text.startsWith("NOT_INSTALLED") ? "NOT_INSTALLED" : "AGENT_FAILED", plainError(text));
+    const code = (["NOT_INSTALLED", "SESSION_GONE"] as const).find((code) => text.startsWith(code));
+    fail(code ?? "AGENT_FAILED", plainError(text));
     void watchJobs();
   }
 }
