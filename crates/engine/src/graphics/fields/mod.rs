@@ -382,11 +382,8 @@ impl Head {
             values.get(values.len() / 2).copied()
         };
         let top = heads.iter().map(|h| h.top).reduce(f32::min)?;
-        let within = [
-            middle(|h| h.within[0])?,
-            heads.iter().map(|h| h.within[1]).reduce(f32::min)?,
-            middle(|h| h.within[2])?,
-        ];
+        let within =
+            [middle(|h| h.within[0])?, heads.iter().map(|h| h.within[1]).reduce(f32::min)?, middle(|h| h.within[2])?];
         Some(Head { x: middle(|h| h.x)?, top, height: middle(|h| h.height)?, least: middle(|h| h.least)?, within })
     }
 }
@@ -664,7 +661,8 @@ pub fn carry_values(was: &Value, now: &mut Value, values: &BTreeMap<String, Grap
     for (name, value) in values {
         let Some(replaced) = read(was, name) else { continue };
         let kind = name.split(' ').next();
-        let same = |other: &&String| other.split(' ').next() == kind && read(&before, other).as_ref() == Some(&replaced);
+        let same =
+            |other: &&String| other.split(' ').next() == kind && read(&before, other).as_ref() == Some(&replaced);
         let to = names.iter().find(|other| *other == name && same(other)).or_else(|| names.iter().find(same));
         if let Some(to) = to {
             apply_values(now, &BTreeMap::from([(to.clone(), value.clone())])).ok();
