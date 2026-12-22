@@ -30,6 +30,7 @@ export default function ReportAnswerScreen() {
 
   const send = async () => {
     if (sending) return;
+    if (!reason) return setError('Choose what is wrong with the answer first.');
     setSending(true);
     setError(null);
     try {
@@ -42,13 +43,16 @@ export default function ReportAnswerScreen() {
     }
   };
 
+  const choose = (label: string) => {
+    setReason(label);
+    setError(null);
+  };
+
   const why = !online
     ? 'Connect to the internet to send the report.'
-    : !reason
-      ? 'Choose what is wrong with the answer first.'
-      : !text.trim()
-        ? 'Leave the part of the answer you want to report.'
-        : null;
+    : !text.trim()
+      ? 'Leave the part of the answer you want to report.'
+      : null;
   return (
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={[styles.screen, { paddingTop: insets.top }]}>
       <NavBar left={<GlassButton Icon={ChevronLeft} label="Back" onPress={() => router.back()} />} title="Report this answer" />
@@ -60,7 +64,7 @@ export default function ReportAnswerScreen() {
               accessibilityRole="radio"
               accessibilityState={{ selected: reason === label }}
               hitSlop={4}
-              onPress={() => setReason(label)}
+              onPress={() => choose(label)}
               style={[styles.reason, reason === label && styles.reasonOn]}>
               <Text style={[styles.reasonLabel, reason === label && styles.reasonLabelOn]}>{label}</Text>
             </Pressable>
@@ -81,13 +85,13 @@ export default function ReportAnswerScreen() {
           Nuzky's author gets the text above, what is wrong with it, the AI's model{model ? ` (${model})` : ''}, Nuzky's version and your
           phone's model and system. The answer can quote your video, so cut what you don't want to send.
         </Text>
+      </ScrollView>
+      <View style={[styles.footer, { paddingBottom: typing ? 16 : Math.max(insets.bottom, 16) }]}>
         {error && (
           <Text accessibilityRole="alert" style={styles.error}>
             {error}
           </Text>
         )}
-      </ScrollView>
-      <View style={[styles.footer, { paddingBottom: typing ? 16 : Math.max(insets.bottom, 16) }]}>
         <Button label={sending ? 'Sending…' : 'Send report'} reason={why} disabled={sending} onPress={send} />
       </View>
     </KeyboardAvoidingView>
@@ -116,5 +120,5 @@ const styles = StyleSheet.create({
   },
   note: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   error: { color: color.danger, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
-  footer: { paddingTop: 12, paddingHorizontal: 20, borderTopWidth: 1, borderColor: color.hairline },
+  footer: { gap: 10, paddingTop: 12, paddingHorizontal: 20, borderTopWidth: 1, borderColor: color.hairline },
 });
