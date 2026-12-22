@@ -16,7 +16,7 @@ const LONG_PAUSE_US: i64 = 500_000;
 /// How pauses are cut at `pace`, and the silence kept before and after a word beside a cut.
 pub fn cut_at(pace: Pace) -> (PauseCut, [i64; 2]) {
     match pace {
-        Pace::Fast => (PauseCut { min_cut_us: 100_000, ..PauseCut::every(110_000) }, [40_000, 60_000]),
+        Pace::Fast => (PauseCut { min_cut_us: 100_000, rings_out: true, ..PauseCut::every(110_000) }, [40_000, 60_000]),
         Pace::Natural => (by_meaning(DEFAULT_PAUSE_US), [BEFORE_WORD_US, AFTER_WORD_US]),
         Pace::Calm => (by_meaning(700_000), [150_000, 250_000]),
     }
@@ -27,14 +27,14 @@ pub fn cut_at(pace: Pace) -> (PauseCut, [i64; 2]) {
 pub fn cut_at_level(CutLevel { level, tightness, .. }: CutLevel) -> (PauseCut, [i64; 2]) {
     let pauses = match level {
         ..=DEFAULT_CUT_LEVEL => by_meaning(tightness.pause_us),
-        _ => PauseCut { min_cut_us: 100_000, ..PauseCut::every(tightness.pause_us) },
+        _ => PauseCut { min_cut_us: 100_000, rings_out: true, ..PauseCut::every(tightness.pause_us) },
     };
     (pauses, tightness.margins())
 }
 
 /// Pauses kept by what they do, around `pause_us`.
 pub fn by_meaning(pause_us: i64) -> PauseCut {
-    PauseCut { by_meaning: true, ..PauseCut::worth_a_cut(pause_us) }
+    PauseCut { by_meaning: true, rings_out: true, ..PauseCut::worth_a_cut(pause_us) }
 }
 
 /// The pause length when neither the user nor the creator's style says one; `reel` when it becomes a vertical or square

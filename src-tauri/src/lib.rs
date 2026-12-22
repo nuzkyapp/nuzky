@@ -311,7 +311,7 @@ impl OpenSession {
                             "export" => "Exporting",
                             "activity" => "Scanning picture and sound",
                             "analysis" => "Analysing media",
-                            "segment" | "matte" => "Finding the person",
+                            "segment" | "matte" | "glance" => "Finding the person",
                             "reframe" => "Reframing",
                             "map" => "Looking at your videos",
                             "plugin" => "Running a plugin",
@@ -354,6 +354,7 @@ impl OpenSession {
                         app.emit("saved", store::SavedEvent { revision, error }).ok();
                     }
                     SessionEvent::RunSummary { changes, step: run_id, changed, .. } => {
+                        let count = nuzky_core::recap::Count::start(&run_id);
                         app.emit(
                             "run-summary",
                             serde_json::json!({ "runId": run_id, "changes": changes, "changed": changed, "cut": false }),
@@ -371,11 +372,10 @@ impl OpenSession {
                             if !Arc::ptr_eq(&host, &app.state::<AppState>().session.lock().unwrap().host) {
                                 return;
                             }
-                            app.emit(
-                                "run-summary",
-                                serde_json::json!({ "runId": run_id, "changes": changes, "changed": changed, "cut": cut }),
-                            )
-                            .ok();
+                            count.tell(|| {
+                                let summary = serde_json::json!({ "runId": run_id, "changes": changes, "changed": changed, "cut": cut });
+                                app.emit("run-summary", summary).ok();
+                            });
                         });
                     }
                     SessionEvent::Tool { name } => {
@@ -1898,7 +1898,8 @@ fn quit_question(kinds: &[String]) -> Option<&'static str> {
         Some("A screen recording is not in the project yet. Quitting deletes it.")
     } else if kinds.iter().any(|kind| kind == "voiceover") {
         Some("A voiceover is not in the project yet. Quitting deletes it.")
-    } else if kinds.iter().any(|kind| !matches!(kind.as_str(), "audio" | "proxy" | "matte" | "eyes" | "map")) {
+    } else if kinds.iter().any(|kind| !matches!(kind.as_str(), "audio" | "proxy" | "matte" | "glance" | "eyes" | "map"))
+    {
         Some("Speech recognition or analysis is still running. Quitting cancels it.")
     } else {
         None

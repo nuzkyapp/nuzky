@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::edit::{EditCmd, TimeRange};
+use crate::edit::{CaptionSegment, EditCmd, TimeRange};
 use crate::model::{Asset, AssetKind, Canvas, Keyframe, Transform};
 
 fn talk() -> Asset {
@@ -215,7 +215,7 @@ fn a_new_number_keeps_a_chart_in_proportion_and_an_edited_name_keeps_its_place()
     });
     let widths = |values: BTreeMap<String, GraphicValue>| {
         let parts = Parts { scene: &chart, values: &values, cues: &[], scene_us: 3_000_000, offset_us: 0 };
-        let (spec, moves) = spec(parts).unwrap();
+        let (spec, moves) = spec(parts, false).unwrap();
         let laid = layout::lay_out_scene(
             &mut state().fonts,
             &spec,
@@ -236,7 +236,8 @@ fn a_new_number_keeps_a_chart_in_proportion_and_an_edited_name_keeps_its_place()
     let at = frame(&p, clip(&p, &id)).unwrap();
     let values =
         BTreeMap::from([("name".into(), GraphicValue::Text("Dianne Glavaš and the whole creative team".into()))]);
-    p.apply(EditCmd::UpdateGraphic { clip_id: id.clone(), scene: None, values: Some(values), cues: None }).unwrap();
+    p.apply(EditCmd::UpdateGraphic { clip_id: id.clone(), scene: None, set: None, values: Some(values), cues: None })
+        .unwrap();
     let longer = frame(&p, clip(&p, &id)).unwrap();
     let left = |f: Frame| f.centre[0] - f.size.0 / 2.0;
     assert_eq!(left(longer), left(at), "a longer name widens the plate from where it is anchored");
@@ -278,7 +279,7 @@ fn guide_examples() -> Vec<Value> {
         .split("```json\n")
         .skip(1)
         .filter_map(|block| serde_json::from_str::<Value>(block.split("\n```").next()?).ok())
-        .filter(|scene| scene.get("root").is_some())
+        .filter(|scene| scene.get("root").is_some() || scene.get("three").is_some())
         .collect()
 }
 
@@ -296,21 +297,28 @@ fn the_guide_examples_and_a_lower_third_have_no_findings_and_mistakes_each_have_
     let mut p = project();
     p.apply(EditCmd::AddAssets { assets: vec![picture_asset("headline", (1200, 1100))] }).unwrap();
     let examples = guide_examples();
-    assert_eq!(examples.len(), 6);
-    let six = Cue { name: "six".into(), asset_id: String::new(), source_us: 0, at_us: 0, time_us: Some(7_000_000) };
+    assert_eq!(examples.len(), 4);
     let said = Cue { name: "said".into(), asset_id: String::new(), source_us: 0, at_us: 0, time_us: Some(8_000_000) };
-    let tip = Cue { name: "tip".into(), asset_id: String::new(), source_us: 0, at_us: 0, time_us: Some(7_000_000) };
     for (scene, cues) in [
         (examples[0].clone(), None),
         (examples[1].clone(), Some(vec![twelve(7_120_000)])),
-        (examples[2].clone(), Some(vec![six])),
-        (examples[3].clone(), None),
-        (examples[4].clone(), Some(vec![said])),
-        (examples[5].clone(), Some(vec![tip])),
+        (examples[3].clone(), Some(vec![said])),
     ] {
         let id = add(&mut p, scene, 6_500_000, 5_000_000, cues);
         assert_eq!(check::findings(&p, clip(&p, &id)), vec![]);
     }
+
+    let mut vertical = project();
+    (vertical.canvas.width, vertical.canvas.height) = (1080, 1920);
+    let steps = [("press", 7_500_000), ("drill", 9_000_000), ("drive", 10_500_000)].map(|(name, at)| Cue {
+        name: name.into(),
+        asset_id: String::new(),
+        source_us: 0,
+        at_us: 0,
+        time_us: Some(at),
+    });
+    let id = add(&mut vertical, examples[2].clone(), 6_500_000, 6_000_000, Some(steps.into()));
+    assert_eq!(check::findings(&vertical, clip(&vertical, &id)), vec![]);
 
     let mut cut = examples[0].clone();
     cut["artboard"]["w"] = 420.into();
@@ -380,6 +388,57 @@ fn findings_see_the_safe_area_of_a_vertical_video_and_a_pop_overshooting_its_edg
 }
 
 #[test]
+fn a_label_a_phone_cannot_show_readably_is_small_on_a_vertical_video_only() {
+    let label = |size: f32| json!({"artboard": {"anchor": "topLeft"}, "root": {"type": "text", "role": "label", "size": size, "text": "Tip"}});
+    let mut p = project();
+    let id = add(&mut p, label(24.0), 0, 3_000_000, None);
+    assert_eq!(kinds(&p, &id), Vec::<&str>::new());
+    (p.canvas.width, p.canvas.height) = (1080, 1920);
+    assert_eq!(kinds(&p, &id), ["text_small"]);
+    let id = add(&mut p, label(32.0), 4_000_000, 3_000_000, None);
+    assert_eq!(kinds(&p, &id), Vec::<&str>::new());
+}
+
+#[test]
+fn a_centred_graphic_a_little_beside_centred_captions_is_off_centre() {
+    let mut p = project();
+    (p.canvas.width, p.canvas.height) = (1080, 1920);
+    p.apply(EditCmd::AddCaptions {
+        segments: vec![CaptionSegment { start_us: 0, end_us: 9_000_000, text: "said here".into(), words: Vec::new() }],
+        style: serde_json::from_value(json!({"fontSize": 60, "color": "#ffffff"})).unwrap(),
+        anim_in: None,
+        anim_out: None,
+        transform: None,
+        translation: None,
+    })
+    .unwrap();
+    let title =
+        |artboard: Value| json!({"artboard": artboard, "root": {"type": "text", "role": "title", "text": "Title"}});
+    let id = add(&mut p, title(json!({"anchor": "top"})), 0, 3_000_000, None);
+    let found = check::findings(&p, clip(&p, &id));
+    assert_eq!(found.iter().map(|f| f.kind).collect::<Vec<_>>(), ["off_centre"], "{found:?}");
+    assert!(found[0].message.contains("add 48 "), "{}", found[0].message);
+    let moving = |enter: &str| {
+        let mut scene = title(json!({"anchor": "top", "offset": [48, 0]}));
+        scene["root"]["enter"] = enter.into();
+        scene["root"]["exit"] = enter.into();
+        scene
+    };
+    for fine in [
+        title(json!({"anchor": "top", "offset": [48, 0]})),
+        title(json!({"anchor": "topLeft"})),
+        title(json!({"anchor": "top", "w": 672})),
+        json!({"three": {"objects": [{"type": "sphere", "radius": 2}]}}),
+        moving("slide"),
+        moving("wipe"),
+    ] {
+        let id = add(&mut p, fine, 4_000_000, 3_000_000, None);
+        assert_eq!(kinds(&p, &id), Vec::<&str>::new());
+        p.apply(EditCmd::DeleteClips { clip_ids: vec![id] }).unwrap();
+    }
+}
+
+#[test]
 fn a_graphic_hides_its_texts_and_filled_plates_and_says_which_still_move() {
     let mut p = project();
     let card = json!({"artboard": {"anchor": "center"}, "root": {"type": "plate", "enter": {"preset": "rise", "dur": 0.6},
@@ -445,24 +504,32 @@ fn a_new_scene_keeps_the_values_it_still_takes() {
     let mut p = project();
     let id = add(&mut p, lower_third(), 1_000_000, 5_000_000, None);
     let renamed = BTreeMap::from([("name".to_owned(), GraphicValue::Text("Tomáš Mach".into()))]);
-    let rename = EditCmd::UpdateGraphic { clip_id: id.clone(), scene: None, values: Some(renamed.clone()), cues: None };
+    let rename = EditCmd::UpdateGraphic {
+        clip_id: id.clone(),
+        scene: None,
+        set: None,
+        values: Some(renamed.clone()),
+        cues: None,
+    };
     p.apply(rename).unwrap();
 
     let mut rebuilt = lower_third();
     rebuilt["root"]["enter"] = json!("fade");
-    p.apply(EditCmd::UpdateGraphic { clip_id: id.clone(), scene: Some(rebuilt), values: None, cues: None }).unwrap();
+    p.apply(EditCmd::UpdateGraphic { clip_id: id.clone(), scene: Some(rebuilt), set: None, values: None, cues: None })
+        .unwrap();
     assert_eq!(values_of(&p, &id), renamed, "a rebuilt scene keeps the name the user typed");
 
     let mut counter = lower_third();
     counter["root"]["children"] = json!([{"type": "number", "id": "name", "value": 12}]);
-    p.apply(EditCmd::UpdateGraphic { clip_id: id.clone(), scene: Some(counter), values: None, cues: None }).unwrap();
+    p.apply(EditCmd::UpdateGraphic { clip_id: id.clone(), scene: Some(counter), set: None, values: None, cues: None })
+        .unwrap();
     assert!(values_of(&p, &id).is_empty(), "a text cannot set the number that took its input's place");
 }
 
 fn laid(scene: &Value) -> layout::Laid {
     let values = BTreeMap::new();
     let parts = Parts { scene, values: &values, cues: &[], scene_us: 4_000_000, offset_us: 0 };
-    let (spec, moves) = spec(parts).unwrap();
+    let (spec, moves) = spec(parts, false).unwrap();
     layout::lay_out_scene(
         &mut state().fonts,
         &spec,
@@ -572,7 +639,7 @@ fn vertical() -> Project {
 fn laid_on(p: &Project, scene: &Value) -> layout::Laid {
     let values = BTreeMap::new();
     let parts = Parts { scene, values: &values, cues: &[], scene_us: 5_000_000, offset_us: 0 };
-    let (spec, moves) = spec(parts).unwrap();
+    let (spec, moves) = spec(parts, false).unwrap();
     layout::lay_out_scene(&mut state().fonts, &spec, &moves, &p.canvas, &BTreeMap::new(), 5.0, &Default::default())
         .unwrap()
 }
@@ -648,7 +715,10 @@ fn a_row_too_wide_for_the_safe_area_shares_its_width_and_cuts_its_names_instead_
     let id = add(&mut p, bar_chart(), 0, 5_000_000, None);
     let found = check::findings(&p, clip(&p, &id));
     let named: Vec<(&str, &str)> = found.iter().map(|f| (f.kind, f.node.as_str())).collect();
-    assert_eq!(named, [("text_cut", "n1"), ("text_cut", "n2"), ("text_cut", "n3")], "{found:?}");
+    let cut = ["n1", "n2", "n3"].map(|n| ("text_cut", n));
+    let small = ["n1", "n2", "n3", "title"].map(|n| ("text_small", n));
+    let expected: Vec<(&str, &str)> = cut.into_iter().chain(small).collect();
+    assert_eq!(named, expected, "{found:?}");
 }
 
 #[test]
@@ -767,7 +837,7 @@ fn every_bundled_font_draws_its_own_spaces_and_digits_at_every_weight() {
 fn laid_with_pictures(p: &Project, scene: &Value) -> layout::Laid {
     let values = BTreeMap::new();
     let parts = Parts { scene, values: &values, cues: &[], scene_us: 4_000_000, offset_us: 0 };
-    let (spec, moves) = spec(parts).unwrap();
+    let (spec, moves) = spec(parts, false).unwrap();
     let images = image::sizes(p, scene);
     layout::lay_out_scene(&mut state().fonts, &spec, &moves, &p.canvas, &BTreeMap::new(), 4.0, &images).unwrap()
 }
@@ -959,4 +1029,16 @@ fn a_shadow_is_a_switch_on_text_and_needs_a_fill_to_take_its_own_look() {
     assert!(path.contains("with a fill"), "{path}");
     let far = refused(json!({"type": "box", "w": 10, "h": 10, "shadow": {"blur": 500}}));
     assert!(far.contains("blur is from 0 to 200"), "{far}");
+}
+
+#[test]
+fn a_set_replaces_or_removes_a_whole_named_object() {
+    let mut scene = json!({"three": {"objects": [{"type": "group", "children": [
+        {"type": "sphere", "id": "sun", "radius": 1}, {"type": "box", "id": "crate"},
+    ]}]}});
+    super::scene::set(&mut scene, "#sun", json!({"type": "sphere", "radius": 3})).unwrap();
+    super::scene::set(&mut scene, "#crate", Value::Null).unwrap();
+    assert_eq!(scene["three"]["objects"][0]["children"], json!([{"type": "sphere", "id": "sun", "radius": 3}]));
+    assert!(super::scene::set(&mut scene, "#crate", Value::Null).is_err());
+    assert!(super::scene::set(&mut scene, "#sun", json!(4)).is_err());
 }

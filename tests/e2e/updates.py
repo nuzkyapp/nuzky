@@ -9,7 +9,8 @@ flow reloads the page where a release would restart."""
 import gzip, json, os, re, subprocess, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from e2e.harness import FIXTURES, ROOT, WINDOWS, Bridge, close_window, flow, press, wait, webdriver
+from e2e import diagnostics
+from e2e.harness import FIXTURES, MACOS, ROOT, WINDOWS, Bridge, close_window, flow, leave_editor, press, wait, webdriver
 
 # npm puts a .cmd beside the script on Windows, which runs no script by its first line.
 TAURI = str(ROOT / 'node_modules/.bin' / ('tauri.cmd' if WINDOWS else 'tauri'))
@@ -791,6 +792,48 @@ def install(r, server, version):
     r.check('only once', updated not in toasts(r) and r.s.run(VIEW) == 'home', (toasts(r), r.s.run(VIEW)))
     r.check('no other error on the way', not [t for t in toasts(r) if t['kind'] == 'error'], toasts(r))
     toast_layout(r)
+
+
+@flow('update_over_video_map', 'an update does not wait while Nuzky looks at the videos for an agent, and quitting stops that at once',
+      before=serve_releases)
+def update_over_video_map(r):
+    server, bridge = r.updates, None
+    looking = "return Object.values(window.__nuzky.store.getState().jobs).find((j) => j.label === 'Looking at your videos')?.status"
+    try:
+        r.import_media(FIXTURES / 'filmstrip-long.mp4')
+        r.add_clip('filmstrip-long.mp4')
+        server.serve('99.0.0', signature=r.signature, keys=RELEASE_KEYS + [UNBUNDLED_KEY])
+        server.pace = 0.05
+        r.s.call('window.__nuzky.checkForUpdates(true)')
+        r.s.run(TOAST_BUTTON, 'Update')
+        wait(lambda: (r.s.run(INSTALL) or {}).get('stage') == 'downloading', 3)
+        press('Escape')
+        wait(lambda: (r.s.run(INSTALL) or {}).get('stage') == 'ready', 30)
+
+        bridge = Bridge(r, r.saved_project())
+        bridge.call('get_state', {})
+        busy = wait(lambda: r.s.run(looking) == 'running', 10)
+        time.sleep(0.5)
+        button, waiting = r.s.run(EDITOR_BUTTON), r.s.run(WAITING)
+        r.check('while Nuzky looks at the videos for an agent, the top bar offers Restart to update',
+                busy and r.s.run(looking) == 'running' and button and button['label'] == 'Restart to update' and not button['disabled'] and not waiting,
+                (r.s.run(looking), button, waiting))
+        r.shot('restart-over-video-map')
+        r.s.run("document.querySelector('[data-update-button]')?.click()")
+        r.check('which installs the update and restarts while it still looks',
+                wait(lambda: r.note.exists(), 10) and (r.installed / 'installed').read_bytes() == server.package and r.s.run(looking) == 'running',
+                (r.s.run(INSTALL), r.s.run(looking), toasts(r)))
+
+        leave_editor(r)
+        close_window()
+        gone = wait(lambda: (r.app.poll() is not None) if MACOS else diagnostics.app_pid(r) is None, 10)
+        log = diagnostics.log_text(r)
+        r.check('Nuzky quits without asking, and stops looking first',
+                gone and 'Quitting before every cancelled job stopped' not in log, log[-600:])
+    finally:
+        if bridge:
+            bridge.close()
+        server.http.shutdown()
 
 
 def toast_layout(r):

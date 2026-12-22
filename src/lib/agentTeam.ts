@@ -118,8 +118,8 @@ export function memberLine(m: Member): string {
 export const MODE_NAMES: Record<TeamMode, string> = { split: "Split the work", looks: "Different looks" };
 export const MODE_LINES: Record<TeamMode, string> = { split: "One video, made together", looks: "A version from each, you pick one" };
 
-/** What a message costs against one agent, as docs/AI-ARCHITECTURE.md measured it: each look is nearly a whole edit, while parts of one video share it. */
-export const costOf = ({ agents, mode }: TeamAsk) => (mode === "looks" ? `about ${agents}×` : "up to twice");
+/** What a message costs against one agent, as docs/AI-ARCHITECTURE.md measured it: each look is a whole edit, and up to twice as much as one agent makes of a short message, while parts of one video share it. */
+export const costOf = ({ agents, mode }: TeamAsk) => (mode === "looks" ? `about ${agents} to ${2 * agents}×` : "about 1.5 to 2.5×");
 
 /** What went with the message, under it. */
 export const teamContext = ({ agents, mode }: TeamAsk) => `${agents} agents · ${MODE_NAMES[mode]}`;

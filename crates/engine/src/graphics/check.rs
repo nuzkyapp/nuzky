@@ -32,13 +32,18 @@ const READ_BASE_S: f64 = 0.4;
 const READ_CHARS_PER_S: f64 = 17.0;
 const MIN_READ_S: f64 = 1.0;
 /// A plate may show whole without its content this long, which bisection cannot tell from none.
-const MAX_EMPTY_S: f64 = 0.1;
+pub(super) const MAX_EMPTY_S: f64 = 0.1;
 /// A plate is largely empty while what has come in fills less than this share of the room its content takes, and may
 /// show so for `MAX_SPARSE_S` while its items come in one after another.
 const MIN_FILLED: f32 = 2.0 / 3.0;
 const MAX_SPARSE_S: f64 = 1.0;
 /// How far past an edge counts, in u.
 const SLACK: f32 = 1.0;
+/// The smallest text a phone shows readably on a vertical video, whatever the role allows elsewhere: 40 of 1080 pixels.
+const MIN_PHONE_U: f32 = 32.0;
+/// A centred graphic this close beside the captions' middle was meant to be over it: on a vertical video the middle of the
+/// safe area is 48 u left of the frame's.
+const MAX_NEAR_MISS_U: f32 = 60.0;
 /// Motion numbers look at a node this often, at most `MAX_SAMPLES` times over the scene or one move.
 const SAMPLES_PER_S: f64 = 240.0;
 const MAX_SAMPLES: f64 = 4800.0;
@@ -562,6 +567,9 @@ impl Graphic<'_> {
             moments.iter().map(|t| captions_at(self.project, &caption_ids, self.time_us(*t), laid.u_px)).collect()
         };
         past_edges(&laid.root, (0.0, 0.0), &mut Vec::new(), 0, &mut |n, message| found("past_edge", n, 0.0, message));
+        let vertical = self.project.canvas.safe_area().is_some();
+        let readable =
+            |n: &LNode| text_size(n).map(|(size, min)| (size, if vertical { min.max(MIN_PHONE_U) } else { min }));
         let past_safe = |n: &LNode| {
             let mut past: Option<(f64, f32, &str)> = None;
             for (i, t) in moments.iter().enumerate() {
@@ -595,7 +603,7 @@ impl Graphic<'_> {
                 let mut blurred: Option<(f64, f32)> = None;
                 for (i, t) in moments.iter().enumerate() {
                     let Some(s) = seen[i][n.index] else { continue };
-                    if let Some((size, min)) = text_size(n)
+                    if let Some((size, min)) = readable(n)
                         && small.is_none()
                         && s.opacity >= 0.9 * top
                     {
@@ -621,12 +629,12 @@ impl Graphic<'_> {
                         format!("reaches {by:.0} u past the {edge} edge of the safe area"),
                     );
                 }
-                if let (Some((at, drawn)), Some((_, min))) = (small, text_size(n)) {
+                if let (Some((at, drawn)), Some((_, min))) = (small, readable(n)) {
                     found(
                         "text_small",
                         n,
                         at,
-                        format!("drawn at {drawn:.0} u, under its role's minimum of {min:.0} u"),
+                        format!("drawn at {drawn:.0} u, under the {min:.0} u it needs to be read"),
                     );
                 }
                 if let Some((at, by)) = blurred {
@@ -768,6 +776,35 @@ impl Graphic<'_> {
                     covered.entry(n.index).or_insert(*t);
                 }
             }
+        }
+        let middle = |b: &[f32; 4]| (b[0] + b[2]) / 2.0;
+        // A move in or out or a wipe may pass the middle or only come near it, so both where it comes closest and where it is
+        // halfway through count.
+        let beside: Vec<(f64, f32, f32)> = moments
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                let root = seen[i][laid.root.index].filter(|s| s.opacity >= 0.5)?;
+                let caption = middle(captions[i].first()?);
+                Some((*t, caption - middle(&boxes(&laid.root, &root).0), caption))
+            })
+            .collect();
+        let near = beside.iter().any(|b| b.1.abs() <= SLACK);
+        let fills = laid.artboard[2] - laid.artboard[0] >= safe[2] - safe[0] - SLACK;
+        if let Some(&(at, by, caption)) = beside.get(beside.len() / 2)
+            && laid.centred
+            && all.iter().any(|n| draws(n))
+            && !near
+            && !fills
+            && by.abs() > SLACK
+            && by.abs() <= MAX_NEAR_MISS_U
+        {
+            let most = 2.0 * (safe[2] - caption).min(caption - safe[0]);
+            let message = format!(
+                "its middle is {by:.0} u beside the captions'; add {by:.0} to the artboard's x offset and keep it at most \
+                 {most:.0} u wide"
+            );
+            found("off_centre", &laid.root, at, message);
         }
         let by_index = |i: usize| all.iter().copied().find(|n| n.index == i);
         for ((a, b), at) in pairs {
@@ -1022,7 +1059,44 @@ fn with_graphic<T>(project: &Project, clip: &Clip, f: impl FnOnce(&Graphic) -> T
 
 /// Findings of the graphic `clip`, at its keyframes and every 250 ms of its scene, at most 64 moments.
 pub fn findings(project: &Project, clip: &Clip) -> Vec<Finding> {
-    with_graphic(project, clip, |g| g.findings()).unwrap_or_default()
+    let mut out = with_graphic(project, clip, |g| g.findings()).unwrap_or_default();
+    out.extend(three_findings(project, clip));
+    out
+}
+
+fn three_findings(project: &Project, clip: &Clip) -> Vec<Finding> {
+    let Some(parts) = Parts::of(clip).filter(|_| super::has_three(clip)) else { return Vec::new() };
+    let cues = cue_times(project, clip);
+    let canvas = super::canvas_size(project);
+    let ids: BTreeSet<&str> = project
+        .tracks
+        .iter()
+        .filter(|t| t.is_captions() && !t.hidden)
+        .flat_map(|t| &t.clips)
+        .map(|c| c.id.as_str())
+        .collect();
+    let flat = parts.scene.get("root").is_some();
+    let start = clip.start_us - parts.offset_us;
+    // Laid out first: finding captions takes the same lock.
+    let count = 60;
+    let step = parts.scene_us / count;
+    let captions: Vec<Vec<[f32; 4]>> = (0..count)
+        .map(|k| {
+            let found = captions_at(project, &ids, start + k * step + step / 2, 1.0);
+            found
+                .into_iter()
+                .map(|r| [r[0] / canvas[0], r[1] / canvas[1], r[2] / canvas[0], r[3] / canvas[1]])
+                .collect()
+        })
+        .collect();
+    let mut state = state();
+    let (key, _) = laid_in(&mut state, project, parts, &cues);
+    let Some(built) = state.threes.get(&key).cloned() else { return Vec::new() };
+    let at = |t: f64| captions[((t * 1e6) as i64 / step.max(1)).clamp(0, count - 1) as usize].clone();
+    super::three::findings(&built, &mut state.fonts, canvas, flat, at)
+        .into_iter()
+        .map(|(kind, node, at, message)| Finding { kind, node, at, message })
+        .collect()
 }
 
 /// Up to `count` timeline times across the part of the graphic its clip shows: its first and last frames, and the
@@ -1106,13 +1180,23 @@ pub fn solid_parts(project: &Project, clip: &Clip, t_us: i64) -> Vec<Solid> {
     .unwrap_or_default()
 }
 
+/// The part of the canvas the 3D scene of the graphic `clip` is drawn in, if it has one: left, top, width and height in
+/// canvas pixels.
+pub fn three_view(project: &Project, clip: &Clip) -> Option<[f32; 4]> {
+    let three = Parts::of(clip)?.scene.get("three").filter(|t| !t.is_null())?;
+    let share = |i: usize, whole: f32| three["view"][i].as_f64().map_or(whole, |v| v as f32);
+    let [w, h] = super::canvas_size(project);
+    Some([share(0, 0.0) * w, share(1, 0.0) * h, share(2, 1.0) * w, share(3, 1.0) * h])
+}
+
 /// Findings, motion numbers at `times_us` and the texts of the graphic `clip`, or `None` when it draws nothing.
 pub fn inspect(project: &Project, clip: &Clip, times_us: &[i64]) -> Option<Inspection> {
     let parts = Parts::of(clip)?;
+    let found = findings(project, clip);
     with_graphic(project, clip, |g| {
         let times: Vec<f64> = times_us.iter().map(|t| (t - g.scene_start_us) as f64 / 1e6).collect();
         Inspection {
-            findings: g.findings(),
+            findings: found.clone(),
             motion: g.motion(&times),
             texts: g.texts(),
             without_texts: hide_texts(parts.scene, g.laid),
