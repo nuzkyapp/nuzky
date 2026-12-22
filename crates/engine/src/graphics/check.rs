@@ -793,6 +793,7 @@ impl Graphic<'_> {
         let fills = laid.artboard[2] - laid.artboard[0] >= safe[2] - safe[0] - SLACK;
         if let Some(&(at, by, caption)) = beside.get(beside.len() / 2)
             && laid.centred
+            && all.iter().any(|n| draws(n))
             && !near
             && !fills
             && by.abs() > SLACK

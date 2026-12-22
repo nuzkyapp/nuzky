@@ -428,6 +428,7 @@ fn a_centred_graphic_a_little_beside_centred_captions_is_off_centre() {
         title(json!({"anchor": "top", "offset": [48, 0]})),
         title(json!({"anchor": "topLeft"})),
         title(json!({"anchor": "top", "w": 672})),
+        json!({"three": {"objects": [{"type": "sphere", "radius": 2}]}}),
         moving("slide"),
         moving("wipe"),
     ] {
