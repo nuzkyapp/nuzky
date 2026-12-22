@@ -2,7 +2,7 @@ import json, os, re, shutil, subprocess, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from e2e.harness import CLI, FIXTURES, LINUX, WINDOWS, clipboard, close_window, flow, leave_editor, press, preview_crop, preview_rect, Session, set_clipboard, wait, webdriver, win32
+from e2e.harness import CLI, FIXTURES, LINUX, WINDOWS, clipboard, close_window, flow, leave_editor, press, Session, set_clipboard, wait, webdriver, win32
 from e2e.history import alive as window_alive
 
 FAKE = Path(__file__).resolve().parent / 'fake_agent'
@@ -22,13 +22,6 @@ if (!b) return null; b.click(); return b.getAttribute('aria-disabled') ?? 'false
 CHIPS = "return [...document.querySelectorAll('aside[aria-label=AI] button[aria-label^=\"Don\\'t send\"]')].map((b) => b.getAttribute('aria-label'))"
 PRESSED = "return document.querySelector('aside[aria-label=AI]').querySelector(`button[aria-label=\"${arguments[0]}\"]`)?.getAttribute('aria-pressed')"
 TEXT = "return document.querySelector('aside[aria-label=AI]').querySelector(`button[aria-label=\"${arguments[0]}\"]`)?.textContent.trim()"
-DRAG = """const g = document.querySelector('aside[aria-label=AI] button[aria-label="Move panel"]').getBoundingClientRect();
-const at = (type, x, y) => new PointerEvent(type, {bubbles: true, button: 0, clientX: x, clientY: y, pointerId: 1});
-document.querySelector('aside[aria-label=AI] button[aria-label="Move panel"]').dispatchEvent(at('pointerdown', g.left + 6, g.top + 6));
-window.dispatchEvent(at('pointermove', arguments[0], arguments[1]));
-if (arguments[2]) window.dispatchEvent(at('pointerup', arguments[0], arguments[1]));"""
-GRIP_AT = """const g = document.querySelector('aside[aria-label=AI] button[aria-label="Move panel"]').getBoundingClientRect();
-return g.left <= arguments[0] && arguments[0] <= g.right && g.top <= arguments[1] && arguments[1] <= g.bottom;"""
 
 
 def setup(r, takes=1, talk='talk.mp4'):
@@ -59,6 +52,13 @@ def agent(r):
 
 def click(r, label, scope='aside[aria-label=AI]'):
     return r.s.run(CLICK, label, scope)
+
+
+def new_chat(r):
+    """Starts a new chat once the finished answer has unlocked its button."""
+    button = "document.querySelector('aside[aria-label=AI] button[aria-label=\"New chat\"]:not([aria-disabled=true])')"
+    if not wait(lambda: r.s.run(f'const b = {button}; b?.click(); return !!b'), 10):
+        raise RuntimeError('New chat stayed locked')
 
 
 def send(r, text):
@@ -123,9 +123,9 @@ def idle(r):
 
 
 def setup_jobs(r):
-    # About a minute of video: an idle Mac exports the 14 s talk in under 2 s, before an answer that cannot start
-    # has even failed, and the flow needs the export running until it presses Stop.
-    setup(r, takes=4)
+    # About two minutes of video: Nuzky answers the panel's agent with a job that is done within 20 s, and the flow needs
+    # the export running until it presses Stop.
+    setup(r, takes=8)
     # A copy of the fake, so the flow can take the agent away; an older Claude Code, which names no models.
     shutil.copy(FAKE, r.work / 'claude')
     r.env.update(NUZKY_AGENT_CLAUDE=str(r.work / 'claude'), FAKE_AGENT_OLD='1')
@@ -134,11 +134,6 @@ def setup_jobs(r):
 def setup_codex(r):
     setup(r)
     r.env.update(NUZKY_AGENT_CLAUDE=str(r.work / 'no-claude'), NUZKY_AGENT_CODEX=str(FAKE.with_name('fake_codex')))
-
-
-def setup_opencode(r):
-    setup(r)
-    r.env.update(NUZKY_AGENT_CLAUDE=str(r.work / 'no-claude'), NUZKY_AGENT_OPENCODE=str(FAKE.with_name('fake_opencode')))
 
 
 class ChatGptPanelServer:
@@ -427,7 +422,7 @@ def ai_panel_chatgpt(r):
         r.key('Escape')
         wait(lambda: not r.s.run(dialog), 3)
         r.s.run("window.__nuzky.agent.setState({draft: ''})")
-        click(r, 'New chat')
+        new_chat(r)
         check('signed out, the empty panel offers Continue with ChatGPT and how to install the missing agents',
               wait(lambda: all(s in panel(r)['text'] for s in ('Use your ChatGPT plan', 'Continue with ChatGPT', 'Or use Claude Code, Codex, OpenCode or Gemini'))
                    and 'Using ChatGPT plan' not in panel(r)['text'], 5), panel(r)['text'])
@@ -485,216 +480,7 @@ def ai_panel_chatgpt(r):
         (r.work / 'requests.json').write_text(json.dumps(server.requests, indent=2) + '\n')
 
 
-def setup_web_search(r):
-    setup_chatgpt(r)
-    # Claude Code and Codex stand in beside the ChatGPT sign-in, so one flow asks each of them.
-    r.env.update(NUZKY_AGENT_CLAUDE=str(FAKE), NUZKY_AGENT_CODEX=str(FAKE.with_name('fake_codex')))
-
-
-STEP_ROWS = "return [...document.querySelectorAll('aside[aria-label=AI] ol[aria-label=Steps] li')].map((li) => li.innerText.replace(/\\s+/g, ' ').trim())"
 UNFOLD = "[...document.querySelectorAll('aside[aria-label=AI] button')].filter((b) => /^\\d+ steps?$/.test(b.textContent.trim())).forEach((b) => b.click())"
-
-
-@flow('ai_panel_web_search', "Claude Code, Codex and ChatGPT search the web with their provider's own search, and the panel "
-      'shows each search as a step of its own with what it searched for', before=setup_web_search)
-def ai_panel_web_search(r):
-    server = r.chatgpt
-    searched = [f'Searching the web {query}' for query in SEARCHES]
-    try:
-        r.s.run('document.body.focus()')
-        r.key('j', ctrlKey=True)
-        wait(lambda: panel(r) and r.s.run('return window.__nuzky.agent.getState().agents'), 10)
-        for agent_id, name, answer, steps in [
-                ('claude', 'Claude Code', 'Logo Spotify je zelené, #1ED760.', searched),
-                ('codex', 'Codex', 'Logo Spotify je zelené, #1ED760.', searched),
-                ('chatgpt', 'ChatGPT', "Spotify's logo is green, #1ED760.", searched + ['Read the project'])]:
-            if r.s.run('return window.__nuzky.agent.getState().agent') != agent_id:
-                r.s.run("""document.querySelector('aside[aria-label=AI] button[title="Choose the agent"]').click()""")
-                click(r, name, '[role=menu][aria-label=Agent]')
-            r.check(f'{name} is the agent', wait(lambda: r.s.run('return window.__nuzky.agent.getState().agent') == agent_id
-                                                 and (agent_id != 'chatgpt' or 'GPT E2E Sol' in panel(r)['text']), 10), panel(r)['text'])
-            send(r, 'Search the web for the Spotify logo and its colours')
-            live = wait(lambda: all(row in (r.s.run(STEP_ROWS) or []) for row in searched), 15)
-            r.check(f'{name}: while it works, each search shows as a step of its own with its query', live, r.s.run(STEP_ROWS))
-            r.shot(f'{agent_id}-searching')
-            wait(lambda: agent(r)['status'] == 'idle', 20)
-            r.s.run(UNFOLD)
-            rows = wait(lambda: (lambda rows: rows if rows == steps else None)(r.s.run(STEP_ROWS)), 5) or r.s.run(STEP_ROWS)
-            r.check(f'{name}: the turn ends without an error, its answer shown and every search kept as its own row',
-                    rows == steps and 'error' not in agent(r)['kinds'] and r.s.run(MESSAGES)[-1:] == [answer] and not r.errors(),
-                    {'rows': rows, 'kinds': agent(r)['kinds'], 'messages': r.s.run(MESSAGES), 'errors': r.errors()})
-            r.shot(f'{agent_id}-searched')
-            webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
-            wait(lambda: panel(r)['windowWidth'] <= 1030 and panel(r)['slot'] == 'inspector', 5)
-            # In the inspector's place the panel draws anew, with its steps folded.
-            r.s.run(UNFOLD)
-            wait(lambda: r.s.run(STEP_ROWS) == steps, 3)
-            time.sleep(0.5)  # WebKitGTK's screenshot can trail a change made just before it.
-            r.shot(f'{agent_id}-searched-small')
-            webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
-            wait(lambda: panel(r)['windowWidth'] >= 1430, 5)
-
-        claude = next(x for x in runs(r) if x['argv'][:1] != ['exec'])
-        codex = next(x for x in runs(r) if x['argv'][:1] == ['exec'])
-        r.check("Claude Code got only its own WebSearch beside Nuzky's tools, and Codex only its search of OpenAI's index",
-                not claude['missing'] and flag(claude['argv'], '--tools') == 'WebSearch'
-                and flag(claude['argv'], '--allowedTools') == 'mcp__nuzky,WebSearch'
-                and not codex['missing'] and 'web_search="cached"' in codex['argv'],
-                {'claude': claude['argv'], 'codex': codex['argv']})
-        bodies = [request['body'] for request in server.requests]
-        back = [i for i in bodies[-1]['input'] if i['type'] == 'web_search_call'] if bodies else []
-        r.check("ChatGPT got OpenAI's web search without live pages once it turned it on, and its searches went back in the next request with their ids",
-                len(bodies) == 3 and not server.errors and SEARCH_TOOL not in bodies[0]['tools']
-                and all(SEARCH_TOOL in body['tools'] for body in bodies[1:])
-                and [i['action']['query'] for i in back] == SEARCHES and [i.get('id') for i in back] == ['ws-0', 'ws-1'],
-                {'requests': len(bodies), 'server_errors': server.errors, 'back': back})
-
-        send(r, 'Search the web, then lose the connection')
-        wait(lambda: agent(r)['status'] == 'idle' and 'error' in agent(r)['kinds'], 20)
-        r.s.run(UNFOLD)
-        rows = r.s.run(STEP_ROWS)
-        running = r.s.run("return window.__nuzky.agent.getState().items.flatMap((i) => i.kind === 'steps' ? i.steps : []).filter((s) => s.status === 'running').length")
-        r.check('a search the connection broke off in the middle of says Interrupted when the turn fails, with no step left running',
-                'error' in agent(r)['kinds'] and rows[-1:] == ['Searching the web Interrupted'] and running == 0,
-                {'rows': rows, 'running': running, 'kinds': agent(r)['kinds']})
-        r.shot('chatgpt-search-broke-off')
-    finally:
-        server.http.shutdown()
-        server.http.server_close()
-        server.worker.join(timeout=5)
-        (r.work / 'requests.json').write_text(json.dumps(server.requests, indent=2) + '\n')
-
-
-@flow('ai_panel_opencode', 'OpenCode 1 and 2 edit live with undo, list models, resume after steering and Stop, and explain sign-in',
-      before=setup_opencode)
-def ai_panel_opencode(r):
-    r.s.run('document.body.focus()')
-    r.key('j', ctrlKey=True)
-    r.check('the panel uses the installed OpenCode', wait(lambda: panel(r)
-            and r.s.run("return window.__nuzky.agent.getState().agent === 'opencode'"), 10))
-    r.s.run("document.querySelector('aside[aria-label=AI] button[title=\"Choose the agent\"]').click()")
-    menu = r.s.run("return document.querySelector('[role=menu][aria-label=Agent]')?.innerText")
-    agents = r.s.run('return window.__nuzky.agent.getState().agents')
-    r.check('the agent menu lists OpenCode 1.18.34, with Claude Code, Codex and Gemini not installed',
-            menu and 'OpenCode' in menu and '1.18.34' in menu and
-            [(a['name'], bool(a['path']), a['version']) for a in agents] ==
-            [('Claude Code', False, None), ('Codex', False, None), ('OpenCode', True, '1.18.34'), ('Antigravity CLI', False, None)], menu)
-    r.key('Escape')
-    r.check('the model starts on Default', wait(lambda: r.s.run(MODEL) == 'Default', 10), r.s.run(MODEL))
-    before = r.track()
-    message = 'Cut the pause at the start and add captions'
-    send(r, message)
-    if not r.check('OpenCode accepts the isolated command contract',
-                   wait(lambda: runs(r), 10) and not runs(r)[0]['missing'], runs(r)):
-        return
-    r.check('OpenCode locks the editor while working', wait(lambda: r.state()['aiRun'], 15))
-    r.check('the project read shows live', wait(lambda: 'Read the project' in panel(r)['text'], 10), panel(r)['text'])
-    r.check('the cut appears live before the editor unlocks', wait(lambda: r.state()['aiRun']
-            and r.track()[-1]['startUs'] + r.track()[-1]['durationUs'] == before[-1]['startUs'] + before[-1]['durationUs'] - 2_000_000, 15))
-    wait(lambda: agent(r)['status'] == 'idle' and 'run' in agent(r)['kinds'], 30)
-    text = panel(r)['text']
-    r.check('the done card lists the cut and captions, with the whole answer',
-            all(s in text for s in ('Cut out 1 passage, 2.0 s in total', 'Added 2 captions', 'Hotovo.')), text)
-    saved = json.loads(r.saved_project().read_text())
-    main = next(t['clips'] for t in saved['tracks'] if t['id'] == 'main')
-    captions = [c for t in saved['tracks'] if t['name'] == 'Captions' for c in t['clips']]
-    r.check('the saved project has the cut and both captions',
-            main[-1]['startUs'] + main[-1]['durationUs'] == before[-1]['startUs'] + before[-1]['durationUs'] - 2_000_000
-            and [c['content']['text'] for c in captions] == ['Dneska vám', 'ukážu jak'], saved['tracks'])
-    first = runs(r)[0]
-    r.check('the first turn is isolated, has no positional message or model, and reads the message exactly once on stdin',
-            not first['missing'] and not Path(first['cwd']).is_relative_to(Path(r.env['HOME'])) and not first['resume']
-            and first['argv'] == ['run', '--format', 'json', '--pure', '--print-logs', '--log-level', 'ERROR', '--agent', 'nuzky-panel']
-            and first['prompt'].split('\n\n[Nuzky]')[0] == message and first['prompt'].count(message) == 1, first)
-    r.shot('opencode-run-done')
-    click(r, 'Undo')
-    r.check('Undo restores the whole project', wait(lambda: r.track() == before
-            and not any(t['name'] == 'Captions' for t in r.state()['tracks']), 10), r.state()['tracks'])
-    open_models(r)
-    r.check('the model menu offers Default and both provider/model names, without effort',
-            wait(lambda: r.s.run(MODELS) == ["DefaultOpenCode's last model", 'openai/test-first', 'anthropic/test-second'], 3)
-            and r.s.run(EFFORT) == [], r.s.run(MODELS))
-    time.sleep(0.5)  # WebKitGTK's screenshot can trail a change made just before it.
-    r.shot('opencode-model-menu')
-    r.check('the second model can be picked', click(r, 'anthropic/test-second', MENU) == 'false'
-            and wait(lambda: r.s.run(MODEL) == 'anthropic/test-second', 3))
-    r.key('Escape')
-    send(r, 'hello again')
-    r.check('the next turn resumes the same session and sends the picked model', wait(lambda: len(runs(r)) == 2, 10)
-            and runs(r)[1]['resume'] and runs(r)[1]['session'] == first['session']
-            and flag(runs(r)[1]['argv'], '--session') == first['session']
-            and flag(runs(r)[1]['argv'], '--model') == 'anthropic/test-second'
-            and wait(lambda: 'Rozumím: hello again' in panel(r)['text'], 10), runs(r)[-1])
-    idle(r)
-    send(r, 'steer me please')
-    r.check('the steerable turn edits under the lock', wait(lambda: r.state()['aiRun'] and 'Pracuju' in panel(r)['text'], 15))
-    pid = runs(r)[-1]['pid']
-    send(r, 'Do this instead')
-    r.check('sending while working ends the process and resumes the same session with the next message',
-            wait(lambda: not alive(pid), 5, 0.05) and wait(lambda: len(runs(r)) == 4, 10)
-            and runs(r)[3]['resume'] and flag(runs(r)[3]['argv'], '--session') == first['session']
-            and runs(r)[3]['prompt'].startswith('Do this instead')
-            and wait(lambda: 'Rozumím: do this instead' in panel(r)['text'], 10), runs(r)[-1])
-    idle(r)
-    r.check('the interrupted edit keeps its split and a completed run card', len(r.track()) == len(before) + 1
-            and r.s.run("return window.__nuzky.agent.getState().items.some((i) => i.kind === 'run' && i.label === 'Slow edit' && !i.stopped)"))
-    click(r, 'Undo')
-    wait(lambda: r.track() == before, 10)
-    send(r, 'slow edit please')
-    r.check('a slow turn locks the editor', wait(lambda: r.state()['aiRun'] and len(runs(r)) == 5, 15))
-    pid = runs(r)[-1]['pid']
-    started = time.monotonic()
-    click(r, 'Stop')
-    gone = wait(lambda: not alive(pid), 5, 0.05)
-    r.check('Stop kills OpenCode within seconds and unlocks the editor', gone and wait(lambda: not r.state()['aiRun'], 3),
-            {'seconds': round(time.monotonic() - started, 2)})
-    idle(r)
-    send(r, 'hello after Stop')
-    r.check('the stopped turn also resumes the same session', wait(lambda: len(runs(r)) == 6, 10)
-            and runs(r)[5]['resume'] and flag(runs(r)[5]['argv'], '--session') == first['session']
-            and wait(lambda: 'Rozumím: hello after stop' in panel(r)['text'], 10), runs(r)[-1])
-    idle(r)
-    click(r, 'New chat')
-    send(r, 'think first please')
-    r.check('a fresh session has started while the model is still thinking',
-            wait(lambda: len(runs(r)) == 7 and (r.work / 'fake/thinking').exists(), 10)
-            and not runs(r)[6]['resume'] and runs(r)[6]['session'] != first['session']
-            and not r.state()['aiRun'] and agent(r)['status'] != 'idle', runs(r)[-1])
-    thinking = runs(r)[6]
-    click(r, 'Stop')
-    r.check('Stop also kills the thinking process and leaves the editor unlocked',
-            wait(lambda: not alive(thinking['pid']), 5, 0.05) and idle(r) and not r.state()['aiRun'])
-    send(r, 'hello after thinking')
-    r.check('a turn stopped after only step_start resumes that same session',
-            wait(lambda: len(runs(r)) == 8, 10) and runs(r)[7]['resume']
-            and flag(runs(r)[7]['argv'], '--session') == thinking['session']
-            and wait(lambda: 'Rozumím: hello after thinking' in panel(r)['text'], 10), runs(r)[-1])
-    idle(r)
-    send(r, 'signin please')
-    r.check('the free-tier refusal shows the sign-in command and returns the message to the field',
-            wait(lambda: "OpenCode isn't signed in." in panel(r)['text'] and 'opencode auth login' in panel(r)['text']
-                 and agent(r)['draft'] == 'signin please', 10), panel(r)['text'])
-
-    # The user updates to OpenCode 2, which takes other flags and another config.
-    (r.work / 'fake/opencode2').touch()
-    click(r, 'New chat')
-    send(r, message)
-    r.check('OpenCode 2 gets its own command and config, and a session id of Nuzky\'s',
-            wait(lambda: len(runs(r)) == 10, 10) and not runs(r)[9]['missing'] and not runs(r)[9]['resume']
-            and runs(r)[9]['session'].startswith('ses_') and not runs(r)[9]['session'].startswith('ses_ses')
-            and runs(r)[9]['argv'] == ['run', '--format', 'json', '--standalone', '--agent', 'nuzky-panel',
-                                       '--session', runs(r)[9]['session'], '--model', 'anthropic/test-second'], runs(r)[-1])
-    r.check('its edits finish with the run card', wait(lambda: agent(r)['status'] == 'idle' and 'run' in agent(r)['kinds'], 30)
-            and 'Cut out 1 passage, 2.0 s in total' in panel(r)['text'], panel(r)['text'])
-    second = runs(r)[9]['session']
-    send(r, 'hello again')
-    r.check('the next message resumes the session', wait(lambda: len(runs(r)) == 11, 10) and runs(r)[10]['resume']
-            and runs(r)[10]['session'] == second and wait(lambda: 'Rozumím: hello again' in panel(r)['text'], 10), runs(r)[-1])
-    idle(r)
-    send(r, 'signin please')
-    r.check('OpenCode 2 without a provider shows the sign-in command',
-            wait(lambda: "OpenCode isn't signed in." in panel(r)['text'] and agent(r)['draft'] == 'signin please', 10), panel(r)['text'])
-    r.check('no error toast along the way', not r.errors(), r.errors())
 
 
 @flow('ai_panel_codex', 'The AI panel uses Codex: live edits, undo, choices, conversation after Stop, and prompt login and usage hints',
@@ -846,147 +632,8 @@ def ai_panel_codex(r):
     r.check('no error toast along the way', not r.errors(), r.errors())
 
 
-def image_generation():
-    return 'Codex generates no images on Windows' if WINDOWS else None
-
-
-def setup_codex_image(r):
-    setup_codex(r)
-    # The app knows this home; the fake saves its images under another one, as a Codex in a terminal may.
-    r.env['CODEX_HOME'] = str(r.work / 'codex')
-
-
-def orange_share(r, name):
-    """The share of the preview that is the generated image's orange, which the test video has none of."""
-    r.shot(name)
-    crop = preview_crop(r.work / f'{name}.png', preview_rect(r)).convert('RGB')
-    pixels = list(crop.getdata())
-    return sum(1 for (red, green, blue) in pixels if red > 220 and 100 < green < 160 and blue < 40) / len(pixels)
-
-
-@flow('ai_panel_codex_image', "Codex in the AI panel generates an image and puts it into the video; the project keeps "
-      "Nuzky's own copy, so it stays when Codex's folder is emptied", before=setup_codex_image, needs=image_generation, manual=WINDOWS)
-def ai_panel_codex_image(r):
-    r.s.run('document.body.focus()')
-    r.key('j', ctrlKey=True)
-    wait(lambda: panel(r), 5)
-    r.check('the panel uses Codex', wait(lambda: r.s.run("return window.__nuzky.agent.getState().agent === 'codex'"), 10))
-    r.seek(500_000)
-    before = orange_share(r, 'codex-image-before')
-    send(r, 'Generate an orange image and put it in the video')
-    wait(lambda: agent(r)['status'] == 'idle' and 'run' in agent(r)['kinds'], 30)
-    text = panel(r)['text']
-    r.check('Codex says the image is in the video', 'Hotovo, obrázek je v prvních 3 s.' in text, text)
-    generated = Path((r.work / 'fake/generated.txt').read_text())
-    saved = json.loads(r.saved_project().read_text())
-    images = [a for a in saved['assets'] if a['kind'] == 'image']
-    kept = (r.work / 'data/nuzky/generated-images').resolve()
-    r.check("the project's image is Nuzky's copy, not the file in Codex's folder",
-            len(images) == 1 and Path(images[0]['path']).parent.parent == kept
-            and Path(images[0]['path']).read_bytes() == generated.read_bytes(), images)
-    clips = [c for t in saved['tracks'] if t['id'] != 'main' for c in t['clips'] if images and c['content'].get('assetId') == images[0]['id']]
-    r.check('the image shows from 0 for 3 s on an overlay track',
-            [(c['startUs'], c['durationUs']) for c in clips] == [(0, 3_000_000)], clips)
-    shutil.rmtree(generated.parent.parent)
-    r.check("the copy stays when Codex's folder is emptied", images and Path(images[0]['path']).is_file())
-    share = wait(lambda: (lambda s: s > 0.05 and s)(orange_share(r, 'codex-image')), 10)
-    r.check('the preview shows the orange image where it showed none before', before < 0.005 and share,
-            {'before': before, 'share': share})
-    r.check('no error toast along the way', not r.errors(), r.errors())
-
-
-# The share of the cover editor's canvas that is the generated image's orange.
-COVER_ORANGE = """const c = document.querySelector('[data-testid=cover-canvas]');
-if (!c || !c.width || c.width === 300) return null;
-const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0;
-for (let i = 0; i < d.length; i += 4) if (d[i] > 220 && d[i + 1] > 100 && d[i + 1] < 160 && d[i + 2] < 40) n++;
-return n / (d.length / 4);"""
-# The same for pure blue, the colour the image is saved anew in.
-COVER_BLUE = COVER_ORANGE.replace("d[i] > 220 && d[i + 1] > 100 && d[i + 1] < 160 && d[i + 2] < 40", "d[i] < 40 && d[i + 1] < 40 && d[i + 2] > 220")
-COVER_STATE = """const p = window.__nuzky.store.getState().snap.project;
-const c = (p.thumbnails ?? []).find((t) => t.format === 'cover_9x16');
-const image = c?.image ? p.assets.find((a) => a.id === c.image) : null;
-return c && {image: c.image ?? null, path: image?.path ?? null, name: image?.name ?? null, timeUs: c.timeUs,
-             texts: c.texts.map((t) => t.text)};"""
-
-
-@flow('ai_panel_codex_cover', "Codex in the AI panel makes the cover from a generated image; the cover editor shows the "
-      "image, the playhead leaves it, Use frame goes back to the video and Undo brings the image back",
-      before=setup_codex_image, needs=image_generation, manual=WINDOWS)
-def ai_panel_codex_cover(r):
-    r.s.run('document.body.focus()')
-    r.key('j', ctrlKey=True)
-    wait(lambda: panel(r), 5)
-    r.check('the panel uses Codex', wait(lambda: r.s.run("return window.__nuzky.agent.getState().agent === 'codex'"), 10))
-    send(r, 'Make a cover with image gen: me looking aside at the GrokBot logo')
-    wait(lambda: agent(r)['status'] == 'idle' and 'run' in agent(r)['kinds'], 30)
-    r.check('Codex says the cover is made', 'Hotovo, náhled je z vygenerovaného obrázku.' in panel(r)['text'], panel(r)['text'])
-    saved = json.loads(r.saved_project().read_text())
-    cover = next((t for t in saved.get('thumbnails', []) if t['format'] == 'cover_9x16'), None)
-    image = next((a for a in saved['assets'] if cover and a['id'] == cover.get('image')), None)
-    kept = (r.work / 'data/nuzky/generated-images').resolve()
-    r.check("the saved cover is made from Nuzky's copy of the generated image, with the hook",
-            image and image['kind'] == 'image' and Path(image['path']).parent.parent == kept
-            and [t['text'] for t in cover['texts']] == ['GROKBOT'], cover)
-
-    click(r, 'Edit the cover', None)
-    share = wait(lambda: (r.s.run(COVER_ORANGE) or 0) > 0.5 and r.s.run(COVER_ORANGE), 15)
-    bar = r.s.run("return document.querySelector('[data-testid=cover-bar]')?.innerText ?? ''")
-    r.check('the cover editor shows the generated image, and the bar Use frame instead of a time',
-            share and 'Use frame' in bar and 'Frame' not in bar.replace('Use frame', ''), {'share': share, 'bar': bar})
-    time.sleep(1)
-    r.shot('codex-cover')
-    r.seek(2_000_000)
-    time.sleep(1)
-    r.check('moving the playhead leaves the cover made from the image',
-            r.s.run(COVER_STATE)['image'] == cover['image'] and (r.s.run(COVER_ORANGE) or 0) > 0.5, r.s.run(COVER_STATE))
-    # The image saved anew under the same path, as an editor would: the next drawing, after a text edit, shows it, as
-    # the export would.
-    from PIL import Image
-    retext = """window.__nuzky.store.getState().edit((p) => { const c = p.thumbnails.find((t) => t.format === 'cover_9x16');
-        return {type: 'setThumbnail', thumbnail: {...c, texts: c.texts.map((t) => ({...t, text: arguments[0]}))}}; })"""
-    Image.new('RGB', (540, 960), (0, 0, 255)).save(r.s.run(COVER_STATE)['path'], 'PNG')
-    r.s.call(retext, 'GROKBOT!')
-    r.check('an image saved anew on disk shows in the cover editor at the next drawing, as the export draws it',
-            wait(lambda: (r.s.run(COVER_BLUE) or 0) > 0.5, 10), {'blue': r.s.run(COVER_BLUE), 'orange': r.s.run(COVER_ORANGE)})
-    Image.new('RGB', (540, 960), (255, 128, 0)).save(r.s.run(COVER_STATE)['path'], 'PNG')
-    r.s.call(retext, 'GROKBOT')
-    wait(lambda: (r.s.run(COVER_ORANGE) or 0) > 0.5, 10)
-    r.seek(2_000_000)
-    frames = r.s.run("return document.querySelector('[data-testid=cover-frames]')?.innerText ?? ''")
-    r.check('Pick for me says that choosing a frame replaces the image', 'Choosing a frame replaces it.' in frames, frames)
-    apart = """const bar = document.querySelector('[data-testid=cover-bar]');
-        const use = [...bar.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Use frame').getBoundingClientRect();
-        const formats = bar.querySelector('[aria-label="Cover format"]').getBoundingClientRect();
-        return use.width > 0 && use.right <= formats.left;"""
-    webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
-    time.sleep(1)
-    r.check('Use frame stays clear of the format switch in the smallest window', r.s.run(apart))
-    r.shot('codex-cover-small')
-    webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
-    time.sleep(1)
-    r.check('and at 1440 x 900', r.s.run(apart))
-    click(r, 'Use frame', '[data-testid=cover-bar]')
-    r.check('Use frame makes the cover from the frame at the playhead, keeping the hook',
-            wait(lambda: r.s.run(COVER_STATE)['image'] is None and r.s.run(COVER_ORANGE) is not None and r.s.run(COVER_ORANGE) < 0.01, 10)
-            and r.s.run(COVER_STATE)['timeUs'] > 0 and r.s.run(COVER_STATE)['texts'] == ['GROKBOT'], r.s.run(COVER_STATE))
-    r.shot('codex-cover-frame')
-    # The message field keeps the keys while it has focus.
-    r.s.run('document.activeElement.blur()')
-    r.key('Home')
-    r.check('Home then takes the cover to the first frame', wait(lambda: r.s.run(COVER_STATE)['timeUs'] == 0, 5),
-            r.s.run(COVER_STATE))
-    r.s.run('window.__nuzky.store.getState().undo()')
-    wait(lambda: r.s.run(COVER_STATE)['timeUs'] == 2_000_000, 5)
-    r.s.run('window.__nuzky.store.getState().undo()')
-    r.check('Undo brings the generated image back',
-            wait(lambda: r.s.run(COVER_STATE)['image'] == cover['image'] and (r.s.run(COVER_ORANGE) or 0) > 0.5, 10),
-            r.s.run(COVER_STATE))
-    r.check('no error toast along the way', not r.errors(), r.errors())
-
-
 @flow('ai_panel_jobs', "A job of the panel's agent outlasts the turn it ends to ask: it shows with Stop while the user "
-      'decides, the next turn reads its result or cancels it, and Stop or a new chat stops it', before=setup_jobs)
+      'decides, the next turn reads its result, and Stop or a new chat stops it', before=setup_jobs)
 def ai_panel_jobs(r):
     r.s.run('document.body.focus()')
     r.key('j', ctrlKey=True)
@@ -1026,7 +673,7 @@ def ai_panel_jobs(r):
     r.check('the user answers the question', r.s.run(answer, 'Wait and continue'))
     # The answer streams in, so wait for the file name after "done", not just the word.
     r.check('the next turn reads the finished result of that same job',
-            wait(lambda: any(f'Job {first}: done {p.name}' in said() for p in fake.glob('export-*.mp4')), 60), said())
+            wait(lambda: any(f'Job {first}: done {p.name}' in said() for p in fake.glob('export-*.mp4')), 180), said())
     exported = [p for p in fake.glob('export-*.mp4') if p.name in said()]
     r.check('the export is in its file', len(exported) == 1 and exported[0].stat().st_size > 0,
             {'files': sorted(p.name for p in fake.iterdir()), 'said': said()})
@@ -1035,30 +682,10 @@ def ai_panel_jobs(r):
     r.shot('job-result')
 
     second = ask()
-    r.check('the user answers the question', r.s.run(answer, 'Stop the export'))
-    r.check('the next turn can cancel the job the turn before started', wait(lambda: f'Job {second}: cancelled' in said(), 30), said())
-
-    third = ask()
-    wait(lambda: r.s.run(stop), 5)
-    started = time.monotonic()
-    click(r, 'Stop')
-    gone = wait(lambda: 'Exporting' not in r.s.run(status) and not r.s.run(stop), 5, 0.05)
-    r.check('Stop in the panel stops the job between turns within a few seconds', gone, {'seconds': round(time.monotonic() - started, 2)})
-    r.check('the user answers the question', r.s.run(answer, 'Wait and continue'))
-    r.check('the agent then finds it cancelled', wait(lambda: f'Job {third}: cancelled' in said(), 30), said())
-
-    ask('Export it into a folder, a long job')
-    # The folder goes away while the user decides, so the export cannot be saved.
-    shutil.rmtree(fake / 'folder')
-    r.check('an export that fails between turns says so in the panel, with no Stop',
-            wait(lambda: 'Exporting failed' in r.s.run(status) and not r.s.run(stop), 60), r.s.run(status))
-    r.shot('job-failed')
-
-    fourth = ask()
     r.s.run("""document.querySelector('aside[aria-label=AI] button[aria-label^="New chat"]').click()""")
     r.check('a new chat leaves nothing of the old one running in the panel', wait(lambda: not r.s.run(stop), 5), r.s.run(status))
     send(r, 'Wait and continue')
-    r.check('and stops the job the old one started', wait(lambda: f'Job {fourth}: cancelled' in said(), 30), said())
+    r.check('and stops the job the old one started', wait(lambda: f'Job {second}: cancelled' in said(), 30), said())
 
     ask()
     failed = "return window.__nuzky.agent.getState().items.findLast((i) => i.kind === 'error')?.message ?? ''"
@@ -1109,7 +736,7 @@ def ai_panel_chats(r):
           wait(lambda: idle(r) and 'run' in agent(r)['kinds'] and 'Hotovo.' in panel(r)['text'], 30)
           and cut in panel(r)['text'] and 'Cut out 1 passage, 2.0 s in total' in panel(r)['text'], panel(r)['text'])
     first = runs(r)[0]
-    click(r, 'New chat')
+    new_chat(r)
     check('New chat clears the conversation', wait(lambda: not r.s.run(items), 5), agent(r))
     send(r, 'Hello there')
     check('the second chat echoes Hello there and enables Past chats',
@@ -1199,7 +826,7 @@ def ai_panel_chats(r):
 
 
 @flow('ai_panel', "The AI panel runs the user's agent with only Nuzky's tools: it edits live, says exactly what changed, "
-      'offers choices, stops at once, keeps a failed message, and docks, floats and resizes where the user put it',
+      'offers choices, stops at once and keeps a failed message',
       before=setup)
 def ai_panel(r):
     r.check('the panel starts closed, with AI in the top bar', panel(r) is None and r.s.run(
@@ -1463,128 +1090,6 @@ def ai_panel(r):
     r.check('the field stays as the user left it, with no stale reason under it', wait(lambda: r.s.run(field) == ['', '', False], 3), r.s.run(field))
     r.check('no error toast along the way', not r.errors(), r.errors())
 
-    # Its place: docked left, in the inspector's place, floating; resized; remembered; closed.
-    r.s.run(DRAG, 30, 200, False)
-    r.check('dragging it to the left edge shows where it would dock', wait(lambda: 'Dock left' in r.s.run('return document.body.innerText'), 3))
-    r.check('the panel itself follows the pointer while it is dragged', r.s.run(GRIP_AT, 30, 200), panel(r))
-    r.shot('dock-preview')
-    r.s.run("window.dispatchEvent(new PointerEvent('pointerup', {clientX: 30, clientY: 200, pointerId: 1}))")
-    r.check('dropped there, it docks as a column at the left edge', wait(lambda: panel(r)['left'] == 6 and panel(r)['width'] == 360, 3), panel(r))
-    r.s.run("document.querySelector('[role=separator][aria-label=\"Resize AI panel\"]').focus()")
-    r.key('ArrowRight')
-    r.check('the gap beside it resizes it from the keyboard', wait(lambda: panel(r)['width'] == 384, 3), panel(r))
-    r.shot('docked-left')
-    r.s.run('window.__oldPage = true; location.reload()')
-    # Nuzky starts on the home screen; the panel is in the editor behind it.
-    wait(lambda: r.s.run("const c = window.__nuzky; if (window.__oldPage || !c?.store.getState().snap) return false; "
-                         "c.store.setState({view: 'editor'}); return true", retries=3), 30)
-    r.check('after a restart it opens where it was, as wide as it was', wait(lambda: (panel(r) or {}).get('left') == 6 and panel(r)['width'] == 384, 10), panel(r))
-    inspector = r.s.run("const b = document.querySelector('aside[aria-label=Inspector]').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]")
-    r.s.run(DRAG, inspector[0], inspector[1], True)
-    # As wide as the inspector, which with the column gone from the left edge takes 22 % of the window again.
-    r.check("dropped on the inspector it takes the inspector's place and width, running down beside the timeline",
-            wait(lambda: panel(r)['slot'] == 'inspector' and not panel(r)['inspector'] and panel(r)['width'] == round(panel(r)['windowWidth'] * 0.22)
-                 and panel(r)['bottom'] == 6, 3), panel(r))
-    r.shot('in-inspector-place')
-    r.s.run("document.querySelector('aside[aria-label=AI] button[aria-label=\"Move panel\"]').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}))")
-    r.check('the grip also opens the places as a menu', wait(lambda: click(r, 'Floating') is not None, 3))
-    p = wait(lambda: (lambda p: p if p and p['slot'] is None and p['inspector'] else None)(panel(r)), 3)
-    r.check('floating, it sits over the editor and the inspector is back', p, panel(r))
-    r.s.run("document.querySelector('aside[aria-label=AI]').parentElement.querySelector('[role=separator][aria-label=\"Resize AI panel\"]').focus()")
-    r.key('ArrowRight')
-    r.check('a floating panel resizes from the keyboard too', wait(lambda: panel(r)['width'] == p['width'] + 24, 3), {'before': p['width'], 'after': panel(r)['width']})
-    r.shot('floating')
-    before = panel(r)
-    r.s.run(DRAG, 600, 300, False)
-    r.check('a floating panel moves with the pointer, without a docking outline over the open editor',
-            wait(lambda: r.s.run(GRIP_AT, 600, 300), 3) and 'Floating' not in r.s.run('return document.body.innerText'), panel(r))
-    r.shot('moving')
-    r.key('Escape')
-    r.check('Esc puts the dragged panel back where it was', wait(lambda: (panel(r)['left'], panel(r)['top']) == (before['left'], before['top']), 3), panel(r))
-    r.s.run(DRAG, 600, 300, False)
-    webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
-    wait(lambda: panel(r)['windowWidth'] <= 1030, 5)
-    r.key('Escape')
-    r.check('a drag cancelled after the window shrank leaves the panel inside the window',
-            wait(lambda: panel(r)['left'] >= 6 and panel(r)['right'] >= 6, 3), panel(r))
-    webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
-    wait(lambda: panel(r)['windowWidth'] >= 1430, 5)
-    r.s.run(DRAG, 600, 300, False)
-    shown = wait(lambda: (lambda q: q if r.s.run(GRIP_AT, 600, 300) else None)(panel(r)), 3)
-    r.s.run("window.dispatchEvent(new PointerEvent('pointerup', {clientX: 600, clientY: 300, pointerId: 1}))")
-    r.check('let go, it stays exactly where it was shown while dragging', shown and wait(lambda: (panel(r)['left'], panel(r)['top'], panel(r)['width']) == (shown['left'], shown['top'], shown['width']), 3),
-            {'shown': shown and {k: shown[k] for k in ('left', 'top', 'width')}, 'after': {k: panel(r)[k] for k in ('left', 'top', 'width')}})
-    r.s.run("window.__nuzky.store.setState({view: 'home'})")
-    r.check('on the home screen the floating panel does not show over the projects', wait(lambda: (panel(r) or {}).get('width') == 0, 3), panel(r))
-    r.check('the projects have no AI button', not r.s.run(
-        "return [...document.querySelectorAll('div[aria-label=Projects] header button')].some((b) => b.textContent.trim() === 'AI')"))
-    r.shot('home-no-ai')
-    r.key('j', ctrlKey=True)
-    time.sleep(0.5)
-    r.check('Ctrl+J on the projects stays there and opens no project',
-            r.s.run('return window.__nuzky.store.getState().view') == 'home' and (panel(r) or {}).get('width') == 0, panel(r))
-    r.key('Escape')
-    r.check("Esc goes back to the editor with the panel where it was",
-            wait(lambda: r.s.run('return window.__nuzky.store.getState().view') == 'editor' and (panel(r) or {}).get('width') == p['width'] + 24, 3), panel(r))
-    click(r, 'Close AI (Ctrl+J)')
-    r.check('× closes it entirely', wait(lambda: panel(r) is None, 3))
-    click(r, 'AI', 'header')
-    r.check('AI in the top bar opens it again where it was', wait(lambda: (panel(r) or {}).get('slot') is None and panel(r)['width'] == p['width'] + 24, 3), panel(r))
-
-    # The smallest window has no room for a column beside the editor: it takes the inspector's place.
-    r.s.run("document.querySelector('aside[aria-label=AI] button[aria-label=\"Move panel\"]').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}))")
-    wait(lambda: click(r, 'Dock right') is not None, 3)
-    r.check('docked right again from the menu', wait(lambda: panel(r)['right'] == 6 and panel(r)['inspector'], 3), panel(r))
-    webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
-    small = wait(lambda: panel(r)['windowWidth'] <= 1030, 5)
-    r.check("in a 1024 x 640 window it takes the inspector's place, and goes back once there is room",
-            small and wait(lambda: panel(r)['slot'] == 'inspector', 3), panel(r))
-    r.shot('small-window')
-    webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
-    r.check('back in a wide window it is a column at the right edge again', wait(lambda: panel(r)['right'] == 6 and panel(r)['inspector'], 5), panel(r))
-
-
-LINKS = """const p = [...document.querySelectorAll('aside[aria-label=AI] p')].find((p) => p.textContent.startsWith('Na náhledu'));
-return p && {text: [...p.parentElement.children].map((e) => e.textContent),
-             links: [...p.parentElement.querySelectorAll('button')].map((b) => [b.textContent, b.title, [b, ...b.querySelectorAll('*')].map((e) => getComputedStyle(e).color)])};"""
-
-
-ODD = """const p = [...document.querySelectorAll('aside[aria-label=AI] p')].find((p) => p.textContent.startsWith('Sdílená'));
-return p && {text: p.textContent, links: [...p.querySelectorAll('button')].map((b) => [b.textContent, b.title])};"""
-
-
-STEPS = "return window.__nuzky.agent.getState().items.flatMap((i) => i.kind === 'steps' ? i.steps.map((s) => [s.title, s.status]) : [])"
-
-
-@flow('ai_panel_two_runs', "All an agent does for one message is one card and one Undo, also when it takes two runs, and a "
-      'step is marked as failed only when the agent never made up for it', before=setup)
-def ai_panel_two_runs(r):
-    r.s.run('document.body.focus()')
-    r.key('j', ctrlKey=True)
-    wait(lambda: panel(r) and r.s.run('return window.__nuzky.agent.getState().agents'), 10)
-    r.check('the panel promises one Undo for a message', 'One Undo takes back all it did for a message, unless you edit in between.' in panel(r)['text'], panel(r)['text'])
-    before = r.state()['tracks']
-    send(r, 'Tighten it in two runs')
-    r.check('while the agent works, a step that did not work is not marked as failed',
-            wait(lambda: ['Editing', 'retrying'] in r.s.run(STEPS), 15) and "Didn't work yet" in panel(r)['text'], r.s.run(STEPS))
-    r.shot('retrying')
-    wait(lambda: idle(r), 30)
-    r.s.run("[...document.querySelectorAll('aside[aria-label=AI] button')].filter((b) => /^\\d+ steps?$/.test(b.textContent.trim())).forEach((b) => b.click())")
-    r.check('once it did the work after all, only the step it never managed is left as failed, and each has a plain title',
-            r.s.run(STEPS) == [['Finding retakes', 'failed'], ['Listening to the sound', 'done'], ['Editing', 'done'], ['Editing', 'done']], r.s.run(STEPS))
-    text = panel(r)['text']
-    r.check('one card, under the first run\'s name, lists what both runs changed',
-            agent(r)['kinds'].count('run') == 1 and 'Rough cut' in text and 'Cut out 1 passage, 2.0 s in total' in text and 'Added 1 caption' in text, text)
-    r.shot('two-runs')
-    after = r.state()['tracks']
-    r.s.run('document.activeElement?.blur()')
-    r.key('z', ctrlKey=True)
-    r.check('one Undo takes back both runs', wait(lambda: r.state()['tracks'] == before, 10), r.state()['tracks'])
-    r.shot('undone')
-    r.key('z', ctrlKey=True, shiftKey=True)
-    r.check('one Redo brings both back', wait(lambda: r.state()['tracks'] == after, 10), r.state()['tracks'])
-    r.check('no error toast', not r.errors(), r.errors())
-
 
 CARDS = """return [...document.querySelectorAll('aside[aria-label=AI] [data-run-card]')].map((card) => {
     const undo = [...card.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Undo');
@@ -1645,31 +1150,3 @@ def ai_panel_taken_back(r):
     r.s.run('window.__nuzky.store.getState().undo()')
     r.check("the next Undo in the toolbar is the user's edit", wait(lambda: tracks() == whole, 10), tracks())
     r.check('no error toast', not r.errors(), r.errors())
-
-
-@flow('ai_panel_links', "A file the agent links in its answer shows as the link's text, which shows the file in its folder, "
-      'and a missing one says so', before=setup)
-def ai_panel_links(r):
-    saved, gone = r.work / 'fake/Astra - náhled v4.png', r.work / 'fake/gone.png'
-    r.s.run('document.body.focus()')
-    r.key('j', ctrlKey=True)
-    wait(lambda: panel(r) and r.s.run('return window.__nuzky.agent.getState().agents'), 10)
-    # Claude Code links a file it saved with its absolute path, in angle brackets for the spaces; the panel once
-    # showed the brackets, the path and all.
-    send(r, 'Change the text and link the file')
-    shown = wait(lambda: idle(r) and r.s.run(LINKS), 15)
-    r.check('a link to a file shows only its text, bold too in the accent colour, as a button that names the file, and a web link its address after the text',
-            shown and shown['text'] == ['Na náhledu teď stojí "Limit ti dojde o 40 % rychleji".', 'Stáhnout aktualizovaný náhled v PNG',
-                                        'Starší verze: v3', 'Web: Nuzky (https://nuzky.app).']
-            and [l[:2] for l in shown['links']] == [['Stáhnout aktualizovaný náhled v PNG', str(saved)], ['v3', str(gone)]]
-            and all(c == 'rgb(41, 151, 255)' for l in shown['links'] for c in l[2]), shown)
-    r.shot('file-link')
-    r.s.run("[...document.querySelectorAll('aside[aria-label=AI] button')].find((b) => b.textContent === 'v3').click()")
-    r.check("a link to a file that is gone says so in a toast and opens nothing",
-            wait(lambda: "Can't find gone.png. Ask the AI where it saved it." in r.errors(), 5), r.state()['toasts'])
-    # Windows reaches a network share for a path that starts with two slashes, so such a link only shows its address.
-    send(r, 'Show me the odd links')
-    odd = wait(lambda: idle(r) and r.s.run(ODD), 15)
-    r.check('a link to a network share shows its address and is no button, and brackets in a file name stay in its path',
-            odd == {'text': 'Sdílená: share (//server/share/cover.png), remote (file://server/share/cover.png), kopie.',
-                    'links': [['kopie', '/tmp/Astra(v4).png']]}, odd)

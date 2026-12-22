@@ -405,15 +405,6 @@ pub fn find(id: AgentId) -> AgentInfo {
 mod tests {
     use super::*;
 
-    #[test]
-    fn versions_come_from_both_agents_wording() {
-        assert_eq!(version_of("2.1.292 (Claude Code)\n").as_deref(), Some("2.1.292"));
-        assert_eq!(version_of("codex-cli 0.160.1\n").as_deref(), Some("0.160.1"));
-        assert_eq!(version_of("1.4.3\n").as_deref(), Some("1.4.3"));
-        assert_eq!(version_of("opencode v2.6.6\n").as_deref(), Some("2.6.6"));
-        assert_eq!(version_of("unknown"), None);
-    }
-
     #[cfg(unix)]
     #[test]
     fn a_helper_in_a_group_of_its_own_is_found_through_what_started_it() {

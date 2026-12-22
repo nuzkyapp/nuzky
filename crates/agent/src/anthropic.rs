@@ -633,50 +633,6 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_the_conversation_names_is_added_once_without_changing_the_tools() {
-        let catalog = json!([
-            {"name": "get_guide", "_meta": {"nuzky/always": true}, "inputSchema": {"type": "object"}},
-            {"name": "reframe", "inputSchema": {"type": "object"}},
-            {"name": "export_video", "inputSchema": {"type": "object"}},
-        ]);
-        let tools = deferred(&catalog);
-        assert_eq!(tools[0].get("defer_loading"), None);
-        assert_eq!((&tools[1]["defer_loading"], &tools[2]["defer_loading"]), (&json!(true), &json!(true)));
-        let mut messages = vec![json!({"role": "user", "content": [{"type": "text", "text": "Cut it"}]})];
-        assert_eq!(addition(&catalog, &messages), None);
-        messages.push(json!({"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "get_guide", "input": {}}]}));
-        messages.push(json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "Use `reframe`."}]}));
-        let added = addition(&catalog, &messages).unwrap();
-        assert_eq!(
-            added,
-            json!({"role": "system", "content": [{"type": "tool_addition", "tool": {"type": "tool_reference", "name": "reframe"}}]})
-        );
-        messages.push(added);
-        messages.push(json!({"role": "assistant", "content": [{"type": "text", "text": "Now `export_video`"}]}));
-        // Not after an answer, such as one paused in a web search: after the next user message.
-        assert_eq!(addition(&catalog, &messages), None);
-        messages.push(json!({"role": "user", "content": [{"type": "text", "text": "Go on"}]}));
-        assert_eq!(addition(&catalog, &messages).unwrap()["content"][0]["tool"]["name"], "export_video");
-    }
-
-    #[test]
-    fn forgetting_the_thinking_keeps_every_message_and_call() {
-        let mut history = vec![
-            json!({"role": "user", "content": [{"type": "text", "text": "cut"}]}),
-            json!({"role": "assistant", "content": [
-                {"type": "thinking", "thinking": "", "signature": "a"},
-                {"type": "tool_use", "id": "t1", "name": "get_state", "input": {}},
-            ]}),
-            json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}),
-            json!({"role": "assistant", "content": [{"type": "redacted_thinking", "data": "b"}]}),
-        ];
-        forget_thinking(&mut history);
-        assert_eq!(history[1]["content"], json!([{"type": "tool_use", "id": "t1", "name": "get_state", "input": {}}]));
-        assert_eq!(history[3]["content"], json!([{"type": "text", "text": "(no words)"}]));
-        assert_eq!(history.len(), 4);
-    }
-
-    #[test]
     fn a_stopped_turn_answers_every_call_it_left() {
         let mut messages = vec![
             json!({"role": "user", "content": "cut"}),

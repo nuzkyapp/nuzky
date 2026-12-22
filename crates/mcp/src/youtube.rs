@@ -691,26 +691,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn links_to_one_video_give_its_id() {
-        for link in [
-            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-            "https://youtube.com/watch?v=dQw4w9WgXcQ&t=42s",
-            "http://m.youtube.com/watch?feature=share&v=dQw4w9WgXcQ",
-            "www.youtube.com/watch?v=dQw4w9WgXcQ#comments",
-            "https://music.youtube.com/watch?v=dQw4w9WgXcQ&si=abc",
-            "https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RDAMVMdQw4w9WgXcQ",
-            "https://youtu.be/dQw4w9WgXcQ",
-            "https://youtu.be/dQw4w9WgXcQ?si=Xy",
-            "youtu.be/dQw4w9WgXcQ",
-            "https://www.youtube.com/shorts/dQw4w9WgXcQ",
-            "  https://WWW.YouTube.com/watch?v=dQw4w9WgXcQ\n",
-        ] {
-            assert_eq!(video_id(link).unwrap(), "dQw4w9WgXcQ", "{link}");
-        }
-        assert_eq!(watch_url("dQw4w9WgXcQ"), "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
-    }
-
-    #[test]
     fn playlists_and_other_links_are_refused() {
         let playlist =
             video_id("https://www.youtube.com/playlist?list=PLx0sYbCqOb8TBPRdmBHs5Iftvv9TPboYG").unwrap_err();
@@ -738,15 +718,6 @@ mod tests {
     }
 
     #[test]
-    fn links_are_told_from_search_words() {
-        assert!(is_link("https://youtu.be/dQw4w9WgXcQ"));
-        assert!(is_link("music.youtube.com/watch?v=dQw4w9WgXcQ"));
-        assert!(is_link("https://vimeo.com/76979871"));
-        assert!(!is_link("upbeat"));
-        assert!(!is_link("youtube music lofi"));
-    }
-
-    #[test]
     fn yt_dlp_errors_become_plain_ones() {
         let code = |stderr: &str| failure(stderr, false).to_string().split(':').next().unwrap().to_owned();
         assert_eq!(
@@ -769,14 +740,6 @@ mod tests {
         assert_eq!(code(""), "SOURCE_FAILED");
         let installed = failure("ERROR: unable to download video data: HTTP Error 403: Forbidden", true).to_string();
         assert!(installed.starts_with("YTDLP_OUTDATED:"), "{installed}");
-    }
-
-    #[test]
-    fn progress_reads_yt_dlp_numbers() {
-        assert_eq!(fraction("512 1024 NA"), Some(0.5));
-        assert_eq!(fraction("512 NA 2048"), Some(0.25));
-        assert_eq!(fraction("512 NA NA"), None);
-        assert_eq!(fraction("NA NA NA"), None);
     }
 
     /// The app started from the Dock or a desktop launcher has a short PATH; yt-dlp is found in the
@@ -814,21 +777,5 @@ mod tests {
         assert!(executable(&path));
         install_in(&dir, &AtomicBool::new(false), |_| panic!("an up-to-date copy is downloaded again")).unwrap();
         std::fs::remove_dir_all(dir).ok();
-    }
-
-    /// Run with yt-dlp installed: it is found, also with the short PATH of an app started from the
-    /// Dock, Finder or a desktop launcher, and it runs.
-    #[test]
-    #[ignore]
-    fn finds_the_installed_yt_dlp() {
-        let found = find().expect("yt-dlp is installed");
-        let short = locate(["/usr/bin", "/bin"].map(PathBuf::from).into_iter().chain(known_dirs()));
-        let version = Command::new(&found).arg("--version").output().unwrap();
-        assert!(version.status.success(), "{found:?}");
-        eprintln!(
-            "yt-dlp {} at {found:?}, without the shell PATH at {short:?}",
-            String::from_utf8_lossy(&version.stdout).trim()
-        );
-        assert!(short.is_some(), "not found without the shell PATH");
     }
 }

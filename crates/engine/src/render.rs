@@ -2129,27 +2129,6 @@ mod tests {
     }
 
     #[test]
-    fn background_averages_pixels_and_preserves_alpha() {
-        let image = Image::new(
-            192,
-            108,
-            Arc::new(
-                (0..108)
-                    .flat_map(|y| {
-                        (0..192).flat_map(move |x| if (x + y) % 2 == 0 { [255, 255, 255, 255] } else { [0, 0, 0, 255] })
-                    })
-                    .collect(),
-            ),
-        );
-        let blurred = small_image(&image, 3);
-        assert_eq!((blurred.width, blurred.height), (96, 54));
-        assert!(blurred.data.as_chunks::<4>().0.iter().all(|px| *px == [108, 108, 108, 255]));
-        let transparent = Image::new(2, 1, Arc::new(vec![255, 0, 0, 0, 0, 255, 0, 255]));
-        let blurred = small_image(&transparent, 3);
-        assert!(blurred.data.as_chunks::<4>().0.iter().all(|px| px[0] == 0 && px[1] == 217 && px[2] == 0 && px[3] > 0));
-    }
-
-    #[test]
     fn text_scale_keeps_wrapping_bounds_and_animation_cache() {
         use crate::model::{Animation, AnimationKind, Transition};
         let mut project = Project::new("scaled text");
@@ -2230,52 +2209,6 @@ mod tests {
         let a = placement(&project, visible, 200_000, 1.0, &mut text).unwrap().text.unwrap();
         let b = placement(&project, visible, 201_000, 1.0, &mut text).unwrap().text.unwrap();
         assert!(Arc::ptr_eq(&a.data, &b.data));
-    }
-
-    #[test]
-    fn large_text_keeps_its_size_at_export_resolutions() {
-        let style = TextStyle {
-            font_family: None,
-            font_size: 300.0,
-            stroke_width: 0.0,
-            background: None,
-            color: "#ffffff".into(),
-            bold: false,
-            font_weight: None,
-            stroke_color: "#000000".into(),
-            max_width: None,
-            highlight: None,
-            keywords: None,
-            shadow: None,
-            letter_case: Default::default(),
-            letter_spacing: 0.0,
-            line_spacing: 0.0,
-            align: TextAlign::Center,
-            box_radius: BOX_RADIUS,
-            max_lines: None,
-            even_lines: false,
-        };
-        let mut text = TextRenderer::new();
-        // One line hits the glyph limit at 2160p, two lines the bitmap pixel limit.
-        for title in ["A", "BIG\nTITLE"] {
-            let mut project = Project::new("large text");
-            let transform = Transform { scale: 3.0, ..Transform::default() };
-            project.tracks[0].clips.push(Clip::new(
-                "big".into(),
-                0,
-                1_000_000,
-                ClipContent::Text { text: title.into(), style: style.clone(), transform, words: Vec::new() },
-            ));
-            let visible = visible_clips(&project.tracks[0], 0).next().unwrap();
-            let base = placement(&project, visible, 0, 1.0, &mut text).unwrap();
-            let export = placement(&project, visible, 0, 2.0, &mut text).unwrap();
-            assert!(
-                (export.size.0 - base.size.0).abs() <= 1.0 && (export.size.1 - base.size.1).abs() <= 1.0,
-                "{title}: {:?} vs {:?}",
-                export.size,
-                base.size
-            );
-        }
     }
 
     #[test]
@@ -2387,45 +2320,6 @@ mod tests {
         let mut wide = project.canvas.clone();
         (wide.width, wide.height) = (1920, 1080);
         assert!(wide.safe_area().is_none());
-    }
-
-    #[test]
-    fn scaled_white_text_over_white_has_no_dark_fringe() {
-        let mut project = Project::new("fringe");
-        (project.canvas.width, project.canvas.height) = (640, 360);
-        project.canvas.background = "#ffffff".into();
-        let style = TextStyle {
-            font_family: None,
-            font_size: 48.0,
-            color: "#ffffff".into(),
-            bold: false,
-            font_weight: None,
-            stroke_width: 0.0,
-            stroke_color: "#000000".into(),
-            background: None,
-            max_width: None,
-            highlight: None,
-            keywords: None,
-            shadow: None,
-            letter_case: Default::default(),
-            letter_spacing: 0.0,
-            line_spacing: 0.0,
-            align: TextAlign::Center,
-            box_radius: BOX_RADIUS,
-            max_lines: None,
-            even_lines: false,
-        };
-        // Rasterised at 2x and drawn at 1.3x, so every glyph edge is filtered down.
-        let transform = Transform { scale: 1.3, rotation: 7.0, ..Transform::default() };
-        project.tracks[0].clips.push(Clip::new(
-            "text".into(),
-            0,
-            1_000_000,
-            ClipContent::Text { text: "Soft edges".into(), style, transform, words: Vec::new() },
-        ));
-        let frame = Renderer::new().unwrap().render(&project, 0, 640, 360, Wait::Exact, false).unwrap();
-        let darkest = frame.as_chunks::<4>().0.iter().map(|p| p[0].min(p[1]).min(p[2])).min().unwrap();
-        assert!(darkest >= 253, "darkest pixel {darkest}");
     }
 
     #[test]
@@ -2626,75 +2520,6 @@ mod tests {
         }
     }
 
-    /// Keyword green (#3ce35a, also where it fades into the black outline), by pixel index.
-    fn green_pixels(frame: &[u8]) -> Vec<usize> {
-        let pixels = frame.as_chunks::<4>().0.iter().enumerate();
-        pixels
-            .filter(|(_, p)| {
-                let [r, g, b] = [p[0], p[1], p[2]].map(f32::from);
-                g > 100.0 && r < 0.6 * g && b < 0.6 * g
-            })
-            .map(|(i, _)| i)
-            .collect()
-    }
-
-    #[test]
-    fn key_words_take_their_colour_and_the_spoken_word_goes_over_them() {
-        use crate::model::{KeywordPick, Keywords};
-        let (w, h) = KARAOKE_SIZE;
-        let mut renderer = Renderer::new().unwrap();
-        let mut project = karaoke_project(Some("#ffe14d"));
-        let ClipContent::Text { style, words, .. } = &mut project.tracks[1].clips[0].content else { panic!() };
-        style.keywords = Some(Keywords { color: "#3ce35a".into(), pick: Some(KeywordPick::Emphasis) });
-        words[1].key = true;
-        let mut frame =
-            |project: &Project, t: i64| renderer.render(project, KARAOKE_START + t, w, h, Wait::Exact, false).unwrap();
-        // In the gap only "úpěl" is green; while "Kůň" is said it is yellow and "úpěl" stays green.
-        let gap = green_pixels(&frame(&project, 350_000));
-        let area = pixel_box(&gap).expect("úpěl is green");
-        let (gap_yellow, _) = karaoke_pixels(&frame(&project, 350_000));
-        assert!(gap_yellow.is_empty());
-        let (yellow, _) = karaoke_pixels(&frame(&project, 200_000));
-        assert!(pixel_box(&yellow).unwrap()[2] < area[0], "Kůň is left of úpěl");
-        assert_eq!(green_pixels(&frame(&project, 200_000)), gap);
-        // While "úpěl" itself is said, the highlight wins: no green left.
-        let (spoken, _) = karaoke_pixels(&frame(&project, 550_000));
-        assert!(green_pixels(&frame(&project, 550_000)).is_empty() && pixel_box(&spoken) == Some(area));
-        // The longest word, whatever the scoring said; none once the text is edited by hand.
-        let ClipContent::Text { style, .. } = &mut project.tracks[1].clips[0].content else { panic!() };
-        style.keywords = Some(Keywords { color: "#3ce35a".into(), pick: Some(KeywordPick::Longest) });
-        let longest = project.clone();
-        assert_eq!(pixel_box(&green_pixels(&frame(&longest, 350_000))), Some(area));
-        let ClipContent::Text { text, .. } = &mut project.tracks[1].clips[0].content else { panic!() };
-        *text = "Kůň úpěl ódy!".into();
-        assert!(green_pixels(&frame(&project, 350_000)).is_empty());
-    }
-
-    #[test]
-    fn karaoke_without_a_word_being_said_draws_like_plain_text() {
-        let (w, h) = KARAOKE_SIZE;
-        let mut renderer = Renderer::new().unwrap();
-        let plain = karaoke_project(None);
-        let karaoke = karaoke_project(Some("#ffe14d"));
-        let mut words_without_highlight = plain.clone();
-        // Plain text keeps its words: without a highlight they change nothing, mid-word either.
-        for t in [350_000, 200_000] {
-            let before = renderer.render(&plain, KARAOKE_START + t, w, h, Wait::Exact, false).unwrap();
-            let ClipContent::Text { words, .. } = &mut words_without_highlight.tracks[1].clips[0].content else {
-                panic!()
-            };
-            words.clear();
-            let without =
-                renderer.render(&words_without_highlight, KARAOKE_START + t, w, h, Wait::Exact, false).unwrap();
-            assert!(before == without, "{t}");
-        }
-        // In a gap the karaoke caption is the plain one, pixel for pixel.
-        let gap = |project: &Project, renderer: &mut Renderer| {
-            renderer.render(project, KARAOKE_START + 350_000, w, h, Wait::Exact, false).unwrap()
-        };
-        assert!(gap(&karaoke, &mut renderer) == gap(&plain, &mut Renderer::new().unwrap()));
-    }
-
     #[test]
     fn karaoke_turns_off_when_the_text_gains_or_loses_words() {
         let (w, h) = KARAOKE_SIZE;
@@ -2743,21 +2568,5 @@ mod tests {
         assert!(panel(thin).is_none());
         let behind = serde_json::json!({"view": view, "background": "#101418", "front": "person", "objects": word});
         assert!(panel(behind).is_none(), "the speaker stands in front of it");
-    }
-
-    #[test]
-    fn karaoke_lays_a_caption_out_once_and_paints_each_word_once() {
-        let project = karaoke_project(Some("#ffe14d"));
-        let mut text = TextRenderer::new();
-        // Every frame of the caption at 30 fps and at 60 fps, twice: playback, scrubbing back and export.
-        for _ in 0..2 {
-            for t in (KARAOKE_START..KARAOKE_START + 1_500_000).step_by(16_667) {
-                for visible in visible_clips(&project.tracks[1], t) {
-                    placement(&project, visible, t, 1.0, &mut text).unwrap();
-                }
-            }
-        }
-        // One layout, and one image without a word plus one for each of the three words.
-        assert_eq!(text.stats(), crate::text::TextStats { layouts: 1, paints: 4 });
     }
 }

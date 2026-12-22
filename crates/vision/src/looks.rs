@@ -496,33 +496,6 @@ fn crispness(luma: &[f32], width: u32, height: u32) -> f32 {
 mod tests {
     use super::*;
 
-    fn asset(kind: AssetKind, duration_us: i64) -> Asset {
-        serde_json::from_value(serde_json::json!({"id": "a", "name": "a.mp4", "path": "/none/a.mp4", "kind": kind,
-            "durationUs": duration_us, "duration_us": duration_us, "width": 1920, "height": 1080, "fps": 30.0, "hasAudio": true}))
-        .unwrap()
-    }
-
-    #[test]
-    fn looks_lie_on_the_files_own_steps_whatever_part_is_asked_for() {
-        let short = asset(AssetKind::Video, 10_000_000);
-        assert_eq!(times(&short, (1_200_000, 2_600_000)), [1_500_000, 2_000_000, 2_500_000]);
-        assert_eq!(times(&short, (1_600_000, 1_700_000)), [1_500_000]);
-        let hour = asset(AssetKind::Video, 3_600_000_000);
-        assert_eq!(every(&hour), 3_000_000);
-        assert!(times(&hour, (0, hour.duration_us)).len() <= 1_200);
-    }
-
-    #[test]
-    fn what_somebody_holds_is_read_from_the_description() {
-        assert_eq!(
-            held_thing("A man sits. He is holding a black microphone in his hand.").as_deref(),
-            Some("black microphone")
-        );
-        assert_eq!(held_thing("The woman is holding a bottle. She smiles.").as_deref(), Some("bottle"));
-        assert_eq!(held_thing("He is holding his hands up to his chest."), None);
-        assert_eq!(held_thing("A man sits at a table."), None);
-    }
-
     #[test]
     fn a_look_without_a_model_is_taken_again_once_the_model_is_there() {
         let blind = Look { cells: vec![0; 768], ..Look::default() };

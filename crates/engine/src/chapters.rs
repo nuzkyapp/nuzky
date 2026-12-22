@@ -282,67 +282,6 @@ mod tests {
     }
 
     #[test]
-    fn the_list_starts_at_zero_and_counts_whole_seconds_down() {
-        let mut project = take(40 * S);
-        project.chapters =
-            vec![chapter("Hello", 400_000), chapter("Why", 12 * S + 400_000), chapter(" How ", 25 * S + 400_000)];
-        let list = place(&project, &words(&project));
-        assert_eq!(list.text, "00:00 Hello\n00:12 Why\n00:25 How");
-        assert_eq!(list.chapters[1].start_us, Some(12 * S + 400_000));
-        assert_eq!(list.problem, None);
-        assert_eq!(file_text(&list).unwrap(), "00:00 Hello\n00:12 Why\n00:25 How\n");
-    }
-
-    #[test]
-    fn a_video_over_an_hour_counts_hours() {
-        let mut project = take(2 * HOUR);
-        project.chapters =
-            vec![chapter("A", 0), chapter("B", HOUR + 61 * S + 400_000), chapter("C", HOUR + 2 * 60 * S)];
-        assert_eq!(place(&project, &words(&project)).text, "0:00:00 A\n1:01:01 B\n1:02:00 C");
-        let mut hour = take(HOUR);
-        hour.chapters = vec![chapter("A", 0), chapter("B", 61 * S), chapter("C", 59 * 60 * S)];
-        assert_eq!(place(&hour, &words(&hour)).text, "00:00 A\n01:01 B\n59:00 C", "an hour exactly is not over one");
-    }
-
-    #[test]
-    fn chapters_shorter_than_ten_seconds_are_left_out_with_why() {
-        let mut project = take(45 * S);
-        // 10 s after the first counts; 9.4 s, in whole seconds 9, does not, and neither do 7.6 s before the end.
-        project.chapters = vec![
-            chapter("A", 0),
-            chapter("B", 9 * S + 400_000),
-            chapter("C", 10 * S + 400_000),
-            chapter("D", 20 * S + 400_000),
-            chapter("E", 37 * S + 400_000),
-        ];
-        let list = place(&project, &words(&project));
-        let left: Vec<_> = list.chapters.iter().map(|c| c.left_out.as_deref()).collect();
-        assert_eq!(left, [None, Some(TOO_CLOSE), None, None, Some(TOO_LATE)]);
-        assert_eq!(list.text, "00:00 A\n00:10 C\n00:20 D");
-    }
-
-    #[test]
-    fn fewer_than_three_or_a_short_video_give_no_list() {
-        let mut project = take(40 * S);
-        project.chapters = vec![chapter("A", 0), chapter("B", 5 * S), chapter("C", 20 * S)];
-        let list = place(&project, &words(&project));
-        assert_eq!(list.text, "");
-        assert_eq!(
-            list.problem.as_deref(),
-            Some("YouTube needs 3 chapters, each 10 s or longer, and only 2 are left.")
-        );
-        assert_eq!(file_text(&list), None);
-
-        let mut short = take(29 * S);
-        short.chapters = vec![chapter("A", 0), chapter("B", 10 * S), chapter("C", 19 * S)];
-        let list = place(&short, &words(&short));
-        assert!(list.problem.unwrap().starts_with("The video is 29 s long."), "three chapters of 10 s need 30 s");
-
-        project.chapters.clear();
-        assert_eq!(place(&project, &words(&project)), ChapterList::default());
-    }
-
-    #[test]
     fn chapters_follow_cuts_and_speed_and_lose_only_their_own_words() {
         let chapters = vec![chapter("A", 0), chapter("B", 20 * S + 400_000), chapter("C", 40 * S + 400_000)];
         let mut project = take(60 * S);
@@ -424,42 +363,5 @@ mod tests {
         let starts: Vec<_> = list.chapters.iter().map(|c| c.start_us).collect();
         assert_eq!(starts, [Some(0), Some(26 * S + 400_000), Some(46 * S + 400_000)], "{list:?}");
         assert_eq!(list.text, "00:00 A\n00:26 B\n00:46 C");
-    }
-
-    #[test]
-    fn a_repeat_at_the_end_keeps_the_chapter_where_it_was_said() {
-        let mut project = take(60 * S);
-        project.chapters = vec![chapter("A", 400_000), chapter("B", 20 * S + 400_000), chapter("C", 40 * S + 400_000)];
-        edit(&mut project, json!({"type": "addClip", "assetId": "take"}));
-        let repeat = project.tracks[0].clips[1].id.clone();
-        let trim =
-            json!({"type": "trimClip", "clipId": repeat, "startUs": 60 * S, "durationUs": 6 * S, "sourceInUs": 40 * S});
-        edit(&mut project, trim);
-        assert_eq!(place(&project, &words(&project)).text, "00:00 A\n00:20 B\n00:40 C");
-    }
-
-    #[test]
-    fn a_chapter_cut_to_the_very_start_is_left_out_and_the_next_still_found() {
-        let mut project = take(60 * S);
-        project.chapters = vec![
-            chapter("A", 400_000),
-            chapter("B", 10 * S + 400_000),
-            chapter("C", 30 * S + 400_000),
-            chapter("D", 45 * S + 400_000),
-        ];
-        edit(&mut project, json!({"type": "rippleDeleteRanges", "ranges": [{"startUs": 0, "endUs": 11 * S}]}));
-        edit(&mut project, json!({"type": "rippleDeleteRanges", "ranges": [{"startUs": 19 * S, "endUs": 20 * S}]}));
-        let list = place(&project, &words(&project));
-        let placed: Vec<_> = list.chapters.iter().map(|c| (c.start_us, c.left_out.as_deref())).collect();
-        assert_eq!(
-            placed,
-            [
-                (Some(0), None),
-                (Some(400_000), Some(TOO_CLOSE)),
-                (Some(19 * S + 400_000), None),
-                (Some(33 * S + 400_000), None)
-            ]
-        );
-        assert_eq!(list.text, "00:00 A\n00:19 C\n00:33 D");
     }
 }

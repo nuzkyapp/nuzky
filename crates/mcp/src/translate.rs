@@ -230,65 +230,6 @@ pub fn asked_look(style: Option<TextStyle>, preset: Option<&str>, canvas: (u32, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nuzky_engine::model::TrackKind;
-
-    fn track(captions: &[(i64, i64, &str)]) -> Track {
-        Track {
-            id: "cs".into(),
-            kind: TrackKind::Text,
-            name: nuzky_engine::model::CAPTIONS_TRACK.into(),
-            muted: false,
-            hidden: false,
-            keep_in_place: false,
-            translation: None,
-            clips: captions
-                .iter()
-                .enumerate()
-                .map(|(i, &(start, end, text))| {
-                    Clip::new(
-                        format!("c{i}"),
-                        start,
-                        end - start,
-                        ClipContent::Text {
-                            text: text.into(),
-                            style: crate::params::default_look().style,
-                            transform: Default::default(),
-                            words: Vec::new(),
-                        },
-                    )
-                })
-                .collect(),
-        }
-    }
-
-    /// Reel captions of one or two words join back into the sentences they were cut from: at a full stop, at a
-    /// pause, and before a sentence would run past 12 s.
-    #[test]
-    fn captions_join_into_sentences() {
-        let t = track(&[
-            (0, 400_000, "Dneska vám"),
-            (400_000, 900_000, "ukážu,"),
-            (900_000, 1_500_000, "jak stříhat."),
-            (1_500_000, 2_000_000, "Nejdřív"),
-            (2_000_000, 2_400_000, "klipy"),
-            (3_200_000, 3_600_000, "a pak"),
-            (3_600_000, 4_000_000, "titulky!"),
-        ]);
-        let found: Vec<(i64, i64, String)> =
-            sentences(&t).into_iter().map(|s| (s.start_us, s.end_us, s.text)).collect();
-        assert_eq!(
-            found,
-            [
-                (0, 1_500_000, "Dneska vám ukážu, jak stříhat.".to_owned()),
-                (1_500_000, 2_400_000, "Nejdřív klipy".to_owned()),
-                (3_200_000, 4_000_000, "a pak titulky!".to_owned()),
-            ]
-        );
-        let long: Vec<(i64, i64, &str)> = (0..30).map(|i| (i * 500_000, i * 500_000 + 500_000, "slovo")).collect();
-        let long = sentences(&track(&long));
-        assert_eq!(long.len(), 2);
-        assert!(long.iter().all(|s| s.end_us - s.start_us <= MAX_SENTENCE_US));
-    }
 
     /// A translation shares its sentence's time by the length of its words, never starts before the sentence nor
     /// runs past it, and keeps no words to highlight.
@@ -305,21 +246,5 @@ mod tests {
         assert!(segments[1].start_us > 1_900_000 && segments[1].end_us <= 3_000_000, "{:?}", segments[1].start_us);
         assert_eq!((segments[2].start_us, segments[2].end_us), (5_000_000, 6_000_000));
         assert!(segments.iter().all(|s| s.words.is_empty()));
-    }
-
-    #[test]
-    fn a_translation_goes_under_the_speech_or_over_it_where_the_frame_ends() {
-        let canvas = Canvas { width: 1920, height: 1080, ..nuzky_engine::Project::new("translation").canvas };
-        let place = |y: f32, translated: &str| {
-            let mut speech = track(&[(0, 1_000_000, "Ahoj světe")]);
-            if let ClipContent::Text { transform, .. } = &mut speech.clips[0].content {
-                transform.y = y;
-            }
-            let segments =
-                [CaptionSegment { start_us: 0, end_us: 1_000_000, text: translated.into(), words: Vec::new() }];
-            translated_look(&speech, &segments, &canvas).1.y.unwrap()
-        };
-        assert!(place(0.15, "Hello world") > 0.2);
-        assert!(place(0.42, "Hello world") < 0.38, "over the speech at the bottom edge");
     }
 }

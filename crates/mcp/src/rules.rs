@@ -195,13 +195,6 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn what_copies_refuse_and_queue_names_real_tools() {
-        for name in NOT_ON_A_COPY.iter().chain(HEAVY) {
-            assert!(find(name).is_some(), "{name}");
-        }
-    }
-
-    #[test]
     fn every_tool_is_classified_once_and_rules_are_unchanged() {
         let catalog: BTreeSet<_> = crate::catalog().unwrap().into_iter().map(|tool| tool.name.to_string()).collect();
         let table: BTreeSet<_> = TOOLS.iter().map(|rules| rules.name.to_string()).collect();

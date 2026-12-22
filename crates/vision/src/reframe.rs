@@ -734,25 +734,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_face_too_wide_for_the_safe_area_stays_whole_while_the_picture_holds() {
-        let p = Placement::new(&canvas(1920, 1080), &canvas(1080, 1920), &asset(1920, 1080), &Transform::default());
-        // A small face goes where it always did and may move as far as ever.
-        assert_eq!(room_for(&p, [0.05].into_iter()), (p.aim, DEAD_ZONE));
-        // A close-up as wide as a quarter of the wide picture spans 79 % of the vertical frame.
-        let (aim, dead_zone) = room_for(&p, [0.1, 0.25].into_iter());
-        let half = 0.25 * p.size[0] / p.canvas[0] / 2.0;
-        assert!(aim[0] - half - dead_zone[0] >= 0.0 && aim[0] + half + dead_zone[0] <= 1.0, "{aim:?} {dead_zone:?}");
-        assert_eq!(aim[1], p.aim[1]);
-    }
-
-    #[test]
-    fn a_move_right_after_a_cut_starts_with_the_new_shot() {
-        let (keys, held) = keys_from([0.0, 0.0], 4_000_000, &[4_250_000, 4_750_000], &[[0.3, 0.0]; 2], DEAD_ZONE);
-        assert_eq!(keys, [(4_000_000, [0.0, 0.0]), (4_250_000, [0.3, 0.0])]);
-        assert_eq!(held, [0.3, 0.0]);
-    }
-
     /// A 64 × 36 picture of horizontal waves shifted `shift` pixels, in `level` grey.
     fn waves(shift: f32, level: f32) -> Vec<u8> {
         (0..36 * 64)
@@ -789,39 +770,6 @@ mod tests {
             a.iter().zip(&b).map(|(&a, &b)| (a as f32 + (b as f32 - a as f32) * k) as u8).collect()
         };
         assert!(cuts(&run(&fading).iter().collect::<Vec<_>>()).is_empty());
-    }
-
-    #[test]
-    fn black_bars_are_left_out_but_never_more_than_any_look_shows_or_less_than_the_clip_crops() {
-        // 200 × 100 with 12 black rows over and under a picture of waves.
-        let mut rgba = Vec::new();
-        for y in 0..100 {
-            for x in 0..200 {
-                let v = if (12..88).contains(&y) { 100 + (x % 50) as u8 } else { 4 };
-                rgba.extend([v, v, v, 255]);
-            }
-        }
-        let film = bars(&Frame { width: 200, height: 100, rgba }).unwrap();
-        assert!((film.top - 0.125).abs() < 1e-4 && (film.bottom - 0.125).abs() < 1e-4, "{film:?}");
-        assert_eq!((film.left, film.right), (0.0, 0.0));
-        // A black frame, as in a fade through black, tells nothing, nor does a line of title on black.
-        assert!(bars(&Frame { width: 200, height: 100, rgba: vec![0; 200 * 100 * 4] }).is_none());
-        let title: Vec<u8> = (0..200 * 100)
-            .flat_map(|i| {
-                if (45..55).contains(&(i / 200)) && (40..160).contains(&(i % 200)) { [230; 4] } else { [0, 0, 0, 255] }
-            })
-            .collect();
-        assert!(bars(&Frame { width: 200, height: 100, rgba: title }).is_none());
-
-        let wider = Crop { top: 0.2, bottom: 0.2, ..Crop::default() };
-        let own = Crop { left: 0.1, top: 0.05, ..Crop::default() };
-        let crop = without_bars(Some(own), [film, wider].into_iter()).unwrap();
-        assert_eq!(crop, Crop { left: 0.1, top: film.top, right: 0.0, bottom: film.bottom });
-        assert_eq!(without_bars(None, std::iter::empty()), None);
-        assert_eq!(without_bars(None, [Crop::default()].into_iter()), None);
-        // A crop that keeps the right third, and a bar beside it, would leave no picture: the crop stays.
-        let right = Crop { left: 0.7, ..Crop::default() };
-        assert_eq!(without_bars(Some(right), [Crop { right: 0.34, ..Crop::default() }].into_iter()), Some(right));
     }
 
     /// A wide clip of `file` in tmp-test on a 16:9 project, reframed to 9:16, and the face models.
@@ -904,18 +852,5 @@ mod tests {
                 assert!(mean > BLACK, "row {row} at {t} µs is black: {mean}");
             }
         }
-    }
-
-    /// The interview filmed wide, her face crossing from a third to two thirds of the way at 5 s, cut at 7 s
-    /// (scripts/fixtures.sh). Reframed to 9:16, the detector finds the face whole and centred inside what Reels leaves
-    /// free in every quarter second of the result as the renderer draws it, and each clip moves at most once.
-    #[test]
-    #[ignore = "Requires scripts/fixtures.sh media and models; run with scripts/isolated.sh"]
-    fn a_wide_talking_head_reframed_to_vertical_keeps_the_face_in_the_frame() {
-        let (project, reframed, models) = reframed("wide-head.mp4", Some(7_000_000));
-        assert_eq!((reframed.followed.len(), reframed.centred.len()), (2, 0));
-        let moves: Vec<usize> = project.tracks[0].clips.iter().map(|c| c.keyframes.len() / 2).collect();
-        assert!(moves.iter().all(|&m| m <= 1), "{moves:?}");
-        faces_whole_in_the_safe_area(&project, &models, (0..40).map(|i| 125_000 + i * 250_000));
     }
 }

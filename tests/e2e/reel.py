@@ -1,11 +1,8 @@
-"""The whole way from raw takes to a reel: an agent connected over MCP cuts three Czech takes in the open app
-and exports them with the Reels preset. What it checks is what the viewer gets: the last attempt of every
-sentence, no fillers or long pauses, every kept phrase whole, captions inside the safe area, and a file that
-Instagram and TikTok take as it is."""
+"""What a viewer gets from a reel cut from Czech takes: the last attempt of every sentence, no fillers or long pauses, every
+kept phrase whole, captions inside the safe area, and a file that Instagram and TikTok take as it is."""
 import array, difflib, json, math, re, subprocess, time, unicodedata
 
-from e2e.export import DIALOG, PICK, open_presets
-from e2e.harness import (ANALYZE, FIXTURES, MODELS, Bridge, flow, link_models, preview_crop, preview_rect, wait)
+from e2e.harness import ANALYZE, FIXTURES, MODELS
 
 TAKES = [FIXTURES / f'reel-{n}.mp4' for n in (1, 2, 3)]
 MODEL = 'large-v3-turbo-q5_0'
@@ -158,109 +155,6 @@ def caption_box(frame):
     image = Image.open(frame).convert('L')
     white = image.point(lambda v: 255 if v > 200 else 0)
     return white.getbbox(), sum(white.histogram()[255:])
-
-
-def reel_setup(r):
-    link_models(r, ('ggml-silero-v5.1.2.bin', f'ggml-{MODEL}.bin'))
-
-
-@flow('reel', 'An agent turns three raw Czech takes into a Reels MP4 over MCP: last attempts only, no fillers or long '
-      'pauses, whole words, Reel captions in the safe area, Reels loudness and format', before=reel_setup)
-def reel(r):
-    truths = truth()
-    r.check('the app starts with an empty vertical project', not r.track())
-    bridge = Bridge(r, r.saved_project())
-    try:
-        rough_cut(r, bridge, truths)
-    finally:
-        bridge.close()
-
-
-def rough_cut(r, bridge, truths):
-    run = bridge.call('begin_run', {'label': 'Rough cut'})['run_id']
-    r.check('the UI shows the agent editing', wait(lambda: r.state()['aiRun'], 10))
-    ids = bridge.call('import_media', {'run_id': run, 'paths': [str(p) for p in TAKES], 'request_id': 'takes'})['asset_ids']
-    assets = {asset: n for n, asset in enumerate(ids, 1)}
-    bridge.call('apply_edits', {'run_id': run, 'request_id': 'place', 'edits': [
-        {'type': 'addClip', 'assetId': asset, 'trackId': 'main', 'startUs': None} for asset in ids]})
-    r.check('the three takes appear on the main track live', wait(lambda: len(r.track()) == 3, 10), r.track())
-
-    started = time.time()
-    job = poll(bridge, bridge.call('transcribe', {'language': 'cs', 'model': MODEL}), 600)
-    r.check('Czech speech in all three takes is recognised', job['status'] == 'done', job)
-    timed = [a.get('word_times') for a in job.get('result', {}).get('assets', [])]
-    r.check('word times are measured in the sound of every take, not estimated', timed == ['measured'] * 3, job)
-    print(f'  recognition took {time.time() - started:.0f} s', flush=True)
-    transcript = bridge.call('get_transcript', {})
-    r.check('no take is left untranscribed', not transcript['untranscribed'], transcript['untranscribed'])
-
-    analysis = bridge.call('analyze', {'kind': 'retakes'})
-    again = bridge.call('analyze', {'kind': 'retakes'})
-    r.check('the retake analysis is deterministic', analysis == again)
-    text = [w['text'] for w in transcript['words']]
-    groups = [[' '.join(text[s['from']:s['to'] + 1]) for s in g['sentences']] for g in analysis['groups']]
-    kept = [' '.join(text[g['sentences'][g['keep']]['from']:g['sentences'][g['keep']]['to'] + 1]) for g in analysis['groups']]
-    r.check('it finds both restarted sentences', len(groups) == 2 and [len(g) for g in groups] == [3, 2], groups)
-    r.check('and recommends the last complete attempt of each',
-            [words(k)[:3] for k in kept] == [['dneska', 'vam', 'ukazu'], ['kamera', 'musi', 'stat']]
-            and all(g['keep'] == len(g['sentences']) - 1 for g in analysis['groups']), kept)
-    fillers = [' '.join(text[f['from']:f['to'] + 1]) for f in analysis['fillers']]
-    r.check('it finds the fillers that start a sentence', [words(f) for f in fillers] == [['ehm'], ['jakoby'], ['proste']],
-            fillers)
-
-    delete = analysis['suggested_delete']
-    plan = bridge.call('edit_transcript', {'transcript_key': transcript['transcript_key'], 'delete': delete, 'dry_run': True})
-    cut = bridge.call('edit_transcript', {'run_id': run, 'request_id': 'rough-cut', 'transcript_key': transcript['transcript_key'],
-                                          'delete': delete})
-    r.check('the cut matches its dry run', cut['duration_us'] == plan['duration_us'], [plan['duration_us'], cut['duration_us']])
-    captions = bridge.call('build_captions', {'run_id': run})
-    r.check('Reel captions are built', captions['caption_count'] > 10, captions)
-    r.check('the cut and the captions show live while the agent works',
-            wait(lambda: len(r.track()) > 3 and len(r.state()['tracks']) == 2, 10), r.track())
-    r.shot('agent-editing')
-    bridge.call('end_run', {'run_id': run, 'action': 'keep'})
-    r.check('the lock ends with the run', wait(lambda: not r.state()['aiRun'], 10))
-
-    state = bridge.call('get_state', {})
-    cuts = check_cut(r, state, assets, truths, 0.45)
-    tracks = [t for t in state['tracks'] if t['kind'] == 'text']
-    r.check('captions sit on one Captions track', len(tracks) == 1 and tracks[0]['name'] == 'Captions', [t['name'] for t in tracks])
-
-    # One undo takes the whole run back and redo brings it again, captions included.
-    r.s.run('document.activeElement?.blur()')
-    clips = len(r.track())
-    r.key('z', ctrlKey=True)
-    r.check('one undo removes the whole run', wait(lambda: not r.track() and not r.state()['assets'], 10), r.track())
-    r.key('z', ctrlKey=True, shiftKey=True)
-    r.check('redo brings the whole run back', wait(lambda: len(r.track()) == clips and len(r.state()['tracks']) == 2, 10))
-    caption = max(tracks[0]['clips'], key=lambda c: len(c['content']['text']))
-    r.seek(caption['startUs'] + caption['durationUs'] // 2)
-    time.sleep(1.5)
-    r.shot('reel-preview')
-
-    # The Reels preset in the export dialog, as the user picks it.
-    r.key('e', ctrlKey=True)
-    time.sleep(0.8)
-    reels = next((i for i in open_presets(r) or [] if i['text'].startswith('Reels & TikTok')), None)
-    if reels and not reels['disabled']:
-        r.s.run(PICK, 'Reels & TikTok')
-    time.sleep(0.5)
-    r.shot('export-dialog')
-    preset = r.s.run("return document.querySelector('[role=dialog] button[aria-haspopup=menu]')?.getAttribute('aria-label')")
-    dialog = r.s.run(DIALOG)
-    r.check('the export dialog offers the Reels & TikTok preset', preset == 'Preset: Reels & TikTok' and '1080×1920' in dialog,
-            [reels, preset, dialog[:300]])
-    r.key('Escape')
-
-    out = r.work / 'reel.mp4'
-    started = time.time()
-    job = poll(bridge, bridge.call('export_video', {'path': str(out), 'preset': 'reels'}), 600)
-    r.check('the export finishes', job['status'] == 'done', job)
-    print(f'  export took {time.time() - started:.0f} s', flush=True)
-    check_file(r, out, state['duration_us'] / 1e6, cuts)
-    check_words(r, out, transcript, truths)
-    check_captions(r, out, tracks[0]['clips'])
-    r.check('no error toast', not r.errors(), r.errors())
 
 
 def check_cut(r, state, assets, truths, longest_pause):

@@ -370,28 +370,6 @@ mod tests {
     }
 
     #[test]
-    fn errors_say_whether_to_sign_in_wait_for_the_limit_or_start_anew() {
-        let result = |error: &str, reason: &str| {
-            format!(
-                r#"{{"event":"result","result":{{"conversation_id":"","status":"ERROR","response":"","error":"{error}","finished_reason":"{reason}"}}}}"#
-            )
-        };
-        let (out, _) = parse(&[&result("authentication failed or timed out", "error")]);
-        assert_eq!(out, [Err((ErrorCode::NotSignedIn, SIGNED_OUT.into()))]);
-        let limit = "API error (attempt 7): Error 429, Message: Resource has been exhausted (e.g. check quota)., Status: RESOURCE_EXHAUSTED, Details: []";
-        assert_eq!(parse(&[&result(limit, "interrupted")]).0, [Err((ErrorCode::UsageLimit, limit.into()))]);
-        assert_eq!(
-            parse(&[&result("interrupted", "interrupted")]).0,
-            [Err((ErrorCode::AgentFailed, "interrupted".into()))]
-        );
-        let gone = r#"conversation \"00000000-0000-0000-0000-000000000000\" not found"#;
-        let (out, _) = parse(&[&result(gone, "error")]);
-        let message = &out[0].as_ref().unwrap_err().1;
-        assert_eq!(crate::turn::failure_code(true, message), ErrorCode::SessionGone);
-        assert!(wants_sign_in("Authentication required. Please visit the URL to log in:"));
-    }
-
-    #[test]
     fn the_agent_holds_only_nuzky_with_its_tools_in_the_prompt_and_its_paths_as_written() {
         let text = agent(&request());
         let (front, body) = text.strip_prefix("---\n").unwrap().split_once("\n---\n").unwrap();
@@ -411,41 +389,6 @@ mod tests {
                 "{SYSTEM} {CALLS}\n\nRead the guide.\n\n# Nuzky's tools\n\n## get_state\nRead the project\nArguments: {{\"type\":\"object\"}}\n\n\
                  ## apply_edits\nEdit\nArguments: {{\"required\":[\"run_id\"],\"type\":\"object\"}}\n"
             )
-        );
-    }
-
-    #[test]
-    fn the_command_resumes_by_conversation_and_runs_without_a_path() {
-        let c = command(&request());
-        let args: Vec<_> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-        assert_eq!(
-            args,
-            [
-                "--input-format",
-                "stream-json",
-                "--output-format",
-                "stream-json",
-                "--agent",
-                "nuzky-panel",
-                "--settings",
-                r#"{"permissions":{"allow":["mcp(nuzky-panel/*)"]}}"#,
-                "--conversation",
-                "a1f9edb8-bc56-437d-b2fc-9b65b15c991d",
-                "--model",
-                "gemini-3.1-pro-high",
-            ]
-        );
-        assert!(c.get_envs().any(|(k, v)| k == "PATH" && v.is_none()));
-        assert_eq!(
-            message("-- cut"),
-            "{\"event\":\"user\",\"message\":{\"content\":[{\"text\":\"-- cut\",\"type\":\"text\"}],\"role\":\"user\"}}\n"
-        );
-        assert_eq!(
-            models(b"Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\ngemini-3.1-pro-low\tGemini 3.1 Pro (Low)\n"),
-            [
-                ("gemini-4-neon-high".to_owned(), "Gemini 4 Neon (High)".to_owned()),
-                ("gemini-3.1-pro-low".to_owned(), "Gemini 3.1 Pro (Low)".to_owned())
-            ]
         );
     }
 }

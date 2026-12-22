@@ -210,7 +210,6 @@ def capcut_open(r):
     wanted = ['Missing media: gone.mov', 'Media Nuzky cannot open: broken.mp4', 'Transition: Woosh', 'Effects', 'Color adjustments']
     r.check('and lists in one list everything that did not come over, missing media first',
             all(any(l.startswith(w) for l in lines) for w in wanted) and {l.split(':')[0] for l in lines[:2]} == {'Missing media', 'Media Nuzky cannot open'}, lines)
-    time.sleep(0.4)
     r.shot('opened-dialog')
     r.check('Done closes it', r.s.run(CLICK, 'Done', DIALOG) and wait(lambda: r.s.run(DIALOG_STATE) is None, 5))
 
@@ -295,11 +294,9 @@ def capcut_open(r):
 
     # The smallest window: another draft, its dialog, and Finish with AI.
     if r.check('the window goes to its smallest size', resize(r, 1024, 640)):
-        time.sleep(0.5)
         r.shot('drafts-home-1024')
     r.s.run(CLICK_CARD, 'Older reel')
     r.check('another draft opens with its own dialog', wait(lambda: (d := r.s.run(DIALOG_STATE)) and 'Older reel' in d['title'], 20), r.s.run(DIALOG_STATE))
-    time.sleep(0.4)
     r.shot('opened-dialog-1024')
     fits = r.s.run(f"""const d = document.querySelector('{DIALOG}').getBoundingClientRect();
         const b = [...document.querySelectorAll('{DIALOG} button')].find((x) => x.textContent.trim() === 'Done').getBoundingClientRect();

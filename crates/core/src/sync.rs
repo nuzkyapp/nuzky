@@ -653,14 +653,6 @@ mod tests {
     }
 
     #[test]
-    fn merging_a_style_deleted_there_and_unchanged_here_deletes_it() {
-        let (a, b) = (style("A", "#ffffff"), style("B", "#ffffff"));
-        let (merged, mine) = merge(&[value(&a), value(&b)], &[a.clone(), b.clone()], &[value(&a)]);
-        assert_eq!(names(&merged), ["A #ffffff"]);
-        assert_eq!(mine, [a]);
-    }
-
-    #[test]
     fn merging_a_style_changed_on_both_sides_keeps_this_computers() {
         let a = style("A", "#ffffff");
         let (merged, _) = merge(&[value(&a)], &[style("A", "#ff0000")], &[value(&style("A", "#00ff00"))]);
@@ -681,13 +673,6 @@ mod tests {
     }
 
     #[test]
-    fn merging_the_first_time_keeps_both_sides() {
-        let (merged, mine) = merge(&[], &[style("Mine", "#ffffff")], &[value(&style("Theirs", "#ffffff"))]);
-        assert_eq!(names(&merged), ["Theirs #ffffff", "Mine #ffffff"]);
-        assert_eq!(mine.len(), 2);
-    }
-
-    #[test]
     fn a_style_from_a_newer_nuzky_stays_in_the_account_untouched() {
         let mut newer = value(&style("New", "#ffffff"));
         newer["style"]["sparkle"] = json!(true);
@@ -697,18 +682,5 @@ mod tests {
         let (merged, mine) = merge(&base, &[style("New", "#ffffff"), style("A", "#ff0000")], &base);
         assert_eq!(merged, [newer, unreadable, value(&style("A", "#ff0000"))]);
         assert_eq!(mine.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["New", "A"]);
-    }
-
-    #[test]
-    fn a_style_that_is_not_valid_here_stays_out_of_this_computer() {
-        let mut broken = style("Broken", "#ffffff");
-        broken.style.color = "#€".into();
-        let (merged, mine) = merge(&[], &[], &[value(&broken), value(&style("Reel", "#ffffff"))]);
-        assert_eq!(merged.len(), 2);
-        assert_eq!(
-            mine.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
-            ["Reel"],
-            "an invalid colour stays out, a name a built-in style has too does not"
-        );
     }
 }

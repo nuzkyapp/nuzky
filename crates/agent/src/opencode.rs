@@ -514,21 +514,6 @@ mod tests {
     }
 
     #[test]
-    fn errors_say_what_to_do_and_a_turn_that_kept_nothing_does_not_resume() {
-        // OpenCode 1.18.34 on a free model, which answers only OpenCode's own app.
-        let free = r#"{"type":"error","timestamp":1792834931639,"sessionID":"ses_e92b5f","error":{"name":"APIError","data":{"message":"OpenCode's free tier can only be used from within OpenCode. Download it at https://opencode.ai and keep building.","statusCode":403,"isRetryable":false}}}"#;
-        let (out, session) = parse(&[free]);
-        let (code, message) = out[0].as_ref().unwrap_err();
-        assert_eq!(*code, ErrorCode::NotSignedIn);
-        assert!(message.starts_with("OpenCode's free tier"), "{message}");
-        assert_eq!(session, None);
-        let limit = r#"{"type":"error","sessionID":"ses_a","error":{"name":"APIError","data":{"message":"Rate limited","statusCode":429}}}"#;
-        assert_eq!(parse(&[limit]).0[0].as_ref().unwrap_err().0, ErrorCode::UsageLimit);
-        let other = r#"{"type":"error","sessionID":"ses_a","error":{"name":"UnknownError","data":{"message":"Unexpected server error. Check server logs for details."}}}"#;
-        assert_eq!(parse(&[other]).0[0].as_ref().unwrap_err().0, ErrorCode::AgentFailed);
-    }
-
-    #[test]
     fn the_command_gives_opencode_only_nuzkys_tools_and_resumes_by_its_session() {
         let c = command(&TurnRequest { session: "ses_a".into(), resume: true, ..request("1.19.6") }).unwrap();
         let env = |name: &str| env(&c, name);

@@ -107,6 +107,9 @@ def playhead(r):
     r.key('ArrowRight')
     r.check('→ from the last frame does not leave the frames', settles(lambda t: t == last), time())
 
+    r.s.call("(() => { const st = window.__nuzky.store.getState(); const c = st.snap.project.canvas;"
+             "return st.edit({type: 'setCanvas', width: c.width, height: c.height, background: null, backgroundBlur: null, fps: 15}); })()")
+    r.check('the project draws 15 frames a second, fewer than a busy display', wait(lambda: r.s.run(FPS) == 15, 5), r.s.run(FPS))
     # While playing, the line moves on every display frame rather than only when the preview draws a new frame, and never
     # runs more than 100 ms past the picture.
     r.s.run(CALM)

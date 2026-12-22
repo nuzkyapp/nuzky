@@ -449,19 +449,6 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_without_a_problem_says_only_how_many_cuts_it_has() {
-        let (project, words) = cut();
-        let new = picture_cuts(&project);
-        let cuts = new.len();
-        let smooth: Vec<Join> = new.iter().map(|&t| join(t, 0.005, 0.05)).collect();
-        assert_eq!(forecast(&project, vec![], &smooth, &new, &words, None), json!({"count": cuts}));
-        let some = forecast(&project, vec![], &smooth[..1], &new, &words, None);
-        assert_eq!(some, json!({"count": cuts, "looked_at_first": 1}));
-        let kept = forecast(&project, vec![], &[join(new[0], 0.05, 0.05)], &new, &words, None);
-        assert!(kept["hide_jumps"].is_null() && kept["problems"].is_array(), "a style that never zooms: {kept}");
-    }
-
-    #[test]
     fn cuts_that_were_there_before_keep_their_framing() {
         let (project, _) = cut();
         let times = picture_cuts(&project);

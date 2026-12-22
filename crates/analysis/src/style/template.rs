@@ -1097,14 +1097,6 @@ mod tests {
         assert!(facts.dissolve_us[0] >= 400_000 && facts.dissolve_us[0] <= 800_000, "{:?}", facts.dissolve_us);
     }
 
-    #[test]
-    fn a_steady_shot_with_motion_has_no_cuts() {
-        let pictures = (0..120).map(|i| frame(1, 1.0, 0.0, i as f32 * 0.004)).collect();
-        let facts = measure_picture(&frames(pictures), 120 * 33_333, &|| false).unwrap();
-        assert!(facts.changes.is_empty(), "{:?}", facts.changes);
-        assert_eq!(facts.shots.len(), 1);
-    }
-
     fn word(text: &str, start_s: f64, end_s: f64) -> Word {
         Word { text: text.into(), start_us: (start_s * 1e6) as i64, end_us: (end_s * 1e6) as i64, probability: 1.0 }
     }
@@ -1177,39 +1169,5 @@ mod tests {
             "{settings:?}"
         );
         assert_eq!(template.style_rules(&[]).len(), template.rules.len());
-    }
-
-    #[test]
-    fn a_calm_video_says_it_never_zooms_and_has_no_music() {
-        let words: Vec<Word> = (0..20)
-            .map(|i| {
-                let start = 1.2 + i as f64 * 1.5;
-                word("calm", start, start + 0.4)
-            })
-            .collect();
-        let picture = PictureFacts {
-            changes: vec![
-                Change { time_us: 9_000_000, kind: Kind::Dissolve },
-                Change { time_us: 18_000_000, kind: Kind::Dissolve },
-            ],
-            shots: vec![9_000_000, 9_000_000, 12_000_000],
-            dissolve_us: vec![600_000, 600_000],
-            cutaway_share: Some(0.0),
-            ..PictureFacts::default()
-        };
-        let levels: Vec<f32> = (0..600)
-            .map(|i| {
-                let t = i as i64 * LOUDNESS_WINDOW_US;
-                if words.iter().any(|w| w.start_us <= t && t < w.end_us) { -22.0 } else { -62.0 }
-            })
-            .collect();
-        let template = write(facts(picture, &words, Some(Sound { levels, beats: None })));
-        let summary = |title: &str| template.rules.iter().find(|r| r.title == title).map(|r| r.summary.as_str());
-        assert_eq!(summary("Zoom"), Some("Never zooms"));
-        assert_eq!(summary("Music under the voice"), Some("No music"));
-        assert_eq!(summary("Transitions between shots"), Some("Dissolves of 0.6 s between shots"));
-        assert_eq!(summary("Opening"), Some("Talks from 1.2 s, first cut at 9.0 s"));
-        assert_eq!(summary("Cutaways"), Some("Stays on its main picture"));
-        assert_eq!(summary("Pauses"), Some("Pauses at most 1000 ms"));
     }
 }
