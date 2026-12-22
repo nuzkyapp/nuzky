@@ -42,7 +42,19 @@ import {
   type Shown,
 } from './placing';
 import { endEdits, showEdits } from './previewEdits';
-import { CAPTION_EDIT, MAIN_TRACK, TEXT_EDIT, clipKind, isCaptionTrack, openPanel, select, useEditor, useLock, type Item } from './state';
+import {
+  CAPTION_EDIT,
+  MAIN_TRACK,
+  TEXT_EDIT,
+  clipKind,
+  isCaptionTrack,
+  openPanel,
+  projectDuration,
+  select,
+  useEditor,
+  useLock,
+  type Item,
+} from './state';
 
 /** A line or an arrow thinner than this still catches a finger this wide. */
 const FINGER_PT = 28;
@@ -165,7 +177,9 @@ export function LayerGestures({ project, item, box }: { project: Project; item: 
 
 function Layers({ project, item, box }: { project: Project; item: Item | null; box: Box }) {
   const lock = useLock();
-  const tUs = useEngine((s) => (s.transport.playing ? null : s.transport.tUs));
+  // At the very end, where no clip plays, the preview keeps the last frame.
+  const lastUs = projectDuration(project) - 1;
+  const tUs = useEngine((s) => (s.transport.playing ? null : Math.min(s.transport.tUs, lastUs)));
   const scrubbing = useEngine((s) => s.scrubbing);
   const panel = useEditor((s) => s.panel);
   const free = panel === null;
