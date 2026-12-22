@@ -1758,6 +1758,11 @@ pub struct TextStyle {
     /// Corner radius of the background box, as a share of the font size; 1 rounds a box of one line fully.
     #[serde(default = "box_radius", skip_serializing_if = "is_box_radius")]
     pub box_radius: f32,
+    /// The most lines the text wraps into; one that needs more is drawn smaller until it fits, and captions made in the
+    /// style hold as many words as fit at full size. 1 keeps everything on one line; `None` wraps freely.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub max_lines: Option<u8>,
 }
 
 /// Where the lines of a text line up.

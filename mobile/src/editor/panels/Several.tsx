@@ -62,7 +62,7 @@ const setTransform =
       : []),
   ];
 
-const resetTransform: Change = ({ clip, track }) => resetEdits(clip, track, playhead());
+const resetTransform: Change = ({ clip, track }, project) => resetEdits(clip, track, playhead(), project.canvas);
 
 export function SeveralTransform({ items }: Props) {
   const ids = idsOf(items);

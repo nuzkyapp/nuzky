@@ -13,9 +13,9 @@ import { onCellular, useSettings } from './settings';
 
 /**
  * What captions are made in: a built-in style by its name, or a `look` sized for the canvas, such as that of the captions
- * they replace, and the most words in one caption, 0 for whole phrases; over the clips `clipIds` alone when given.
+ * they replace, and the most words in one caption, 0 for whole phrases and null for what suits the video; over the clips `clipIds` alone when given.
  */
-export type CaptionRequest = { preset: string; look?: CaptionPreset; maxWords: number; clipIds?: string[] | null };
+export type CaptionRequest = { preset: string; look?: CaptionPreset; maxWords: number | null; clipIds?: string[] | null };
 
 /** Recognises the timeline's speech, every file again with `refresh`, and makes `captions` from it when given. */
 export type SpeechRequest = { captions?: CaptionRequest; refresh?: boolean };

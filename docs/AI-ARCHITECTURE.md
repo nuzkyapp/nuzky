@@ -113,6 +113,18 @@ Measured on 22 Dec 2026 with Claude Code on Opus 5.6 (high), started as the AI p
 
 Two ways to make that conversation smaller were tried on the same recording and left out. Leaving the pictures of older tool results out of ChatGPT's requests made it hear the same cuts again and again: 68 to 85 requests and 6.5 to 7.4 million input tokens for the cut instead of 37 and 3.2 million. A long transcript given as sentences unless words were asked for saved nothing, as both agents then asked for all the words. What stayed: the guide asks an agent to read a later step's topic when it gets there, and the agents read 25,000 to 42,000 characters of the guide for the cut alone instead of 55,000 to 64,000; and end_run with keep names the cuts that take part of a word (`cuts_through_words`), which the guide asks the agent to hear and fix before it exports. One run of each after that: ChatGPT took 31 requests and 2.5 million input tokens for the cut and 35 and 3.0 million for the whole message, Claude 24 and 3.0 million and 41 and 8.0 million; the sample still took 5 requests and 0.09 and 0.12 million. One run of a long edit varies by as much as these changes save, so these numbers show that they cost nothing rather than how much they save. In both of those Claude runs, Claude kept a longer take of a sentence, ended at 64 and 66 s and asked whether to cut words, as the message says to shorten pauses and not the text.
 
+On 22 Dec 2026 build_captions took over what an agent did after it, or nobody did: captions that break where the sense does, in a look and layout for the video's shape, clear of faces and text in the picture. Its description and parameters went from 5,433 to 3,901 characters although it takes more choices, all the tools from 148,551 to 147,255, and the cut-steps topic from 7,921 to 7,207. It answers with the captions' texts instead of the ids of their clips, so an agent no longer reads the project (4,000 characters and more) to see them. Measured with Claude Code on Claude Opus 5.6 at high effort, started as the panel starts it, on two recordings, against main of that day; Claude also judged each cut beside main's without knowing which was which:
+
+| | main | after the change |
+|---|---|---|
+| A 42 s English video, "Cut out the pauses and the sentences I repeat, and add captions": input tokens | 0.92 M, 0.93 M | 0.81 M, 0.83 M |
+| The same: requests | 12, 12 | 11, 11 |
+| A 72 s Czech phone video, a reel with captions and two pictures: input tokens | 1.12 M, 1.72 M | 1.14 M, 1.48 M |
+| The same: requests | 11, 16 | 11, 14 |
+| Captions, 1 to 10, in the blind comparison | 4 to 6 | 7 to 8, better in all 18 comparisons |
+
+The captions took one call in the same request as before in every run. What moves the Czech numbers is how often the agent adjusts the pictures: an earlier run of the same change exported and corrected the video twice on its own and took 2.35 M.
+
 ### What a client keeps
 
 Measured with Claude Code 2.1.332 started as the AI panel starts it (27 Nov 2026), and in its documentation: it cuts a server's instructions and the description of a tool it loads at the start at 4,096 characters, and it keeps a text result over 50,000 characters in a file and gives the model only a note, which an agent with only Nuzky's tools cannot read. The whole guide is about 81,000 characters and the panel's agents have no tool that reads MCP resources, so:

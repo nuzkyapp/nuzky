@@ -119,16 +119,19 @@ export function sameStyle(a: TextStyle, b: TextStyle, unit = 1) {
     (a.keywords?.pick ?? null) === (b.keywords?.pick ?? null) &&
     (!a.letterCase || a.letterCase === (b.letterCase ?? "none")) &&
     (a.align ?? "center") === (b.align ?? "center") &&
-    (a.boxRadius ?? BOX_RADIUS) === (b.boxRadius ?? BOX_RADIUS) &&
-    (a.letterSpacing ?? 0) === (b.letterSpacing ?? 0) &&
-    (a.lineSpacing ?? 0) === (b.lineSpacing ?? 0) &&
+    close(a.boxRadius ?? BOX_RADIUS, b.boxRadius ?? BOX_RADIUS) &&
+    close(a.letterSpacing ?? 0, b.letterSpacing ?? 0) &&
+    close(a.lineSpacing ?? 0, b.lineSpacing ?? 0) &&
     sameShadow(a.shadow, b.shadow)
   );
 }
 
+/** The engine keeps 32-bit numbers, so 0.7 comes back as 0.699999988. */
+const close = (a: number, b: number) => Math.abs(a - b) < 1e-4;
+
 function sameShadow(a: TextShadow | null | undefined, b: TextShadow | null | undefined) {
   if (!a || !b) return !a && !b;
-  return lower(a.color) === lower(b.color) && a.opacity === b.opacity && a.blur === b.blur && a.distance === b.distance && a.angle === b.angle;
+  return lower(a.color) === lower(b.color) && (["opacity", "blur", "distance", "angle"] as const).every((k) => close(a[k], b[k]));
 }
 
 // By kind only: the engine shortens an animation to a short caption.

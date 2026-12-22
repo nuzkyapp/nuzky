@@ -3,6 +3,7 @@
 //! boxed in a clip (no model), and a scene model that
 //! tells agents what a file shows and where in it the thing some words name is. Runs ONNX models on the CPU with
 //! ONNX Runtime; the models are downloaded by the app or the CLI, never here.
+pub mod caption_place;
 pub mod clicks;
 pub mod covered;
 pub mod eyes;

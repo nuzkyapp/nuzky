@@ -349,5 +349,5 @@ fn setup(data: PathBuf, cache: PathBuf, phone: &str) -> Result<Value> {
         account::start();
     }
     home::started();
-    Ok(json!({ "dataDir": data, "version": env!("CARGO_PKG_VERSION"), "limits": nuzky_engine::edit::LIMITS }))
+    Ok(json!({ "dataDir": data, "version": env!("CARGO_PKG_VERSION"), "limits": *nuzky_engine::edit::LIMITS }))
 }
