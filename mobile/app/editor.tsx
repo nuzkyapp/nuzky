@@ -22,7 +22,7 @@ import { ExportDone } from '../src/editor/ExportDone';
 import { format } from '../src/editor/ExportSheet';
 import { Exports } from '../src/editor/export/Exports';
 import { openExport, useExportCovers } from '../src/editor/export/exporting';
-import { closeMade, useMade } from '../src/editor/ai/made';
+import { closeMade, madeTitle, useMade } from '../src/editor/ai/made';
 import { useFaces } from '../src/editor/faces';
 import { Compare, useComparing } from '../src/editor/Compare';
 import { FullScreen } from '../src/editor/FullScreen';
@@ -580,7 +580,7 @@ export default function Editor() {
         <ExportDone
           key={made.path}
           result={made}
-          title={project.name}
+          title={madeTitle(made.path)}
           cover={null}
           back="Back to the editor"
           onBack={closeMade}
