@@ -72,7 +72,7 @@ What it costs, measured on 22 Dec 2026 in the app with Claude Code 2.1.355 and C
 | 72 s phone recording, one agent, "Make a reel of it." | $0.58 | 1× | 1:23 |
 | 72 s, the same, different looks, 2 agents | $2.39 | 4.1× | 4:46 |
 
-A look is a whole edit with graphics, music and effects also when the message does not ask for them. Of a message as short as the last one a single agent makes only the cut and the captions, so there each look costs twice as much against it. The menu therefore says N to 2N× for N looks, and 1.5 to 2.5× for shared work. The cut is the same with either: the first agent makes it before the others start.
+A look is a whole edit with graphics, music and effects also when the message does not ask for them. Of a message as short as the last one a single agent makes only the cut and the captions, so there each look costs twice as much against it. The menu therefore says N to 2N× for N looks, and 1.5 to 2.5× for shared work. Shared work was not measured with so short a message. The cut is the same with either: the first agent makes it before the others start.
 
 Splitting the work saves time only where there is enough to split: half a minute on 27 s of video, a quarter of the time on 61 s, where the agents also exported the video and the one agent did not. The first agent's part and its last look over the whole take the same time however many work between them. Longer videos were not measured.
 
