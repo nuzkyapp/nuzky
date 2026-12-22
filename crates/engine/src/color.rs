@@ -137,7 +137,7 @@ pub fn parse_cube(text: &str) -> Result<Lut3d, String> {
     };
     if data.len() != size.pow(3) {
         return Err(format!(
-            "The file is cut short or damaged: it has {} of the {} colours its size needs. Export or download it again.",
+            "The file is cut short or damaged: it has {} of the {} colors its size needs. Export or download it again.",
             data.len(),
             size.pow(3)
         ));

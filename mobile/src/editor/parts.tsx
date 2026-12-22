@@ -581,7 +581,7 @@ export function ColorRow({
           })}
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`${label}, another colour`}
+            accessibilityLabel={`${label}, another color`}
             accessibilityState={{ selected: own, disabled }}
             disabled={disabled}
             hitSlop={5}

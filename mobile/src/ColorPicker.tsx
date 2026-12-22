@@ -102,7 +102,7 @@ function Picker({ ask }: { ask: Ask }) {
             <View style={styles.row}>
               <View style={[styles.swatch, { backgroundColor: hex }]} />
               <TextInput
-                accessibilityLabel="Colour code"
+                accessibilityLabel="Color code"
                 value={typed ?? hex}
                 onChangeText={(text) => {
                   setTyped(text);
@@ -121,7 +121,7 @@ function Picker({ ask }: { ask: Ask }) {
                   <Pressable
                     key={c}
                     accessibilityRole="button"
-                    accessibilityLabel={`Recent colour ${c}`}
+                    accessibilityLabel={`Recent color ${c}`}
                     hitSlop={6}
                     onPress={() => choose(c)}
                     style={[styles.dot, { backgroundColor: c }]}

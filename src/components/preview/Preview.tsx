@@ -428,7 +428,7 @@ export function Preview() {
             <LockReason.Provider value={null}>
               <IconButton
                 round
-                label={compare !== null ? "Stop comparing" : adjusted ? "Compare before and after the colour" : "Nothing to compare: no clip has Log, a LUT, a filter or adjustments"}
+                label={compare !== null ? "Stop comparing" : adjusted ? "Compare before and after the color" : "Nothing to compare: no clip has Log, a LUT, a filter or adjustments"}
                 active={compare !== null}
                 disabled={compare === null && !adjusted}
                 onClick={toggleCompare}
