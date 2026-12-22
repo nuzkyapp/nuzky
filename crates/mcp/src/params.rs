@@ -857,14 +857,14 @@ pub struct Export {
     #[serde(default)]
     pub hdr: bool,
     /// The video's format, only when the user asks for one. "h264" (default) plays everywhere; "hevc" and "av1" are .mp4
-    /// for newer devices, smaller than h264 at the same quality with encoder "software"; "prores_422" is a large .mov for another editor, its flavour
-    /// set by quality (high HQ, recommended 422, small LT); "prores_4444" is that with a transparent background: the
-    /// canvas background is left out. ProRes needs a path ending in .mov and has PCM sound. Works with a preset, which
-    /// then gives size, fps and loudness. Not with hdr, which is always HEVC. FORMAT_UNAVAILABLE says why this computer
-    /// cannot write it.
+    /// for newer devices, smaller than h264 at the same quality with encoder "software"; "prores_422" is a large .mov
+    /// for another editor, its flavour set by quality (high HQ, recommended 422, small LT); "prores_4444" is that with a
+    /// transparent background: the canvas background is left out. ProRes needs a path ending in .mov and has PCM sound.
+    /// Works with a preset, which then gives size, fps and loudness. Not with hdr, which is always HEVC.
+    /// FORMAT_UNAVAILABLE says why this computer cannot write it.
     pub codec: Option<VideoCodec>,
     /// "auto" (default): the hardware encoder for hevc, av1 and ProRes where the computer has one, software for h264 and
-    /// hdr, whose files are then smaller. "hardware" is faster. One that is missing or fails partway is replaced by
+    /// hdr. "software" makes much smaller hevc and av1 files, slower. One that is missing or fails partway is replaced by
     /// software, which the result's warning says.
     pub encoder: Option<EncoderChoice>,
     /// Average bit rate of the picture in megabits per second, 0.1 to 500, in place of quality, when the user names a bit

@@ -429,6 +429,7 @@ export function ExportDialog() {
   const size = outputSize(project.canvas, options.resolution);
   const setOption = (patch: Partial<ExportRequest>) => {
     const next = changeOptions(options, patch);
+    if (next.codec !== options.codec || next.hdr !== options.hdr) forgetLast();
     setOptions(next);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(rememberOptions(project.canvas, next, patch, savedOptions())));
   };
@@ -473,13 +474,11 @@ export function ExportDialog() {
     setCaptionsExist(null);
     setSavedCaptions(null);
   };
-  /** Another format is another file: the question or failure of the one before goes with it, as for the sound alone. */
-  const chooseFormat = (codec: ExportRequest["codec"]) => {
-    if (codec === options.codec) return;
+  /** Another format is another file: the question or failure of the export before goes with it, as Retry would write the new one under its name. */
+  const forgetLast = () => {
     reset();
     last.current = null;
     if (jobId && !running) useEditor.setState({ exportJobId: null });
-    setOption({ codec });
   };
   const setByHand = (byHand: boolean) => {
     const mbps = Math.min(MBPS.max, Math.max(MBPS.min, Math.round(videoBps(size.w, size.h, made, offer) / 1e5) / 10));
@@ -490,7 +489,7 @@ export function ExportDialog() {
     shortcut: f.about,
     checked: made.codec === f.id,
     disabled: offers?.find((o) => o.codec === f.id)?.unavailable,
-    run: () => chooseFormat(f.id),
+    run: () => options.codec !== f.id && setOption({ codec: f.id }),
   }));
   const oneEncoder = !offer
     ? "Looking at this computer's encoders…"
@@ -499,17 +498,15 @@ export function ExportDialog() {
       : !offer.software
         ? `This copy of FFmpeg has no software ${format.label} encoder.`
         : null;
+  const sameSize = isProres(made.codec) || !!made.bitrate;
   const setAside = [
     made.codec !== "h264" && !hdr && format.label,
     made.bitrate && `${made.bitrate / 1e6} Mbps`,
     made.encoder !== "auto" && !oneEncoder && (hardware ? "Hardware" : "Software"),
   ].filter(Boolean);
 
-  /** Another file of the sound alone is another export: the question or failure of the one before goes with it. */
   const chooseSound = (patch: Partial<typeof audio>) => {
-    reset();
-    last.current = null;
-    if (jobId && !running) useEditor.setState({ exportJobId: null });
+    forgetLast();
     chooseAudio(patch);
   };
 
@@ -974,8 +971,8 @@ export function ExportDialog() {
                     disabled={!!oneEncoder}
                     disabledReason={oneEncoder ?? undefined}
                     options={[
-                      { id: "hardware", label: "Hardware", title: isProres(made.codec) || made.bitrate ? "Faster" : "Faster, in a larger file" },
-                      { id: "software", label: "Software", title: isProres(made.codec) || made.bitrate ? "Slower" : "Slower, in a smaller file" },
+                      { id: "hardware", label: "Hardware", title: `${made.codec === "h264" ? "Spares the processor" : "Faster"}${sameSize ? "" : ", in a larger file"}` },
+                      { id: "software", label: "Software", title: `${made.codec === "h264" ? "Uses the processor" : "Slower"}${sameSize ? "" : ", in a smaller file"}` },
                     ]}
                   />
                 </div>

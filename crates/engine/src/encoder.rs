@@ -141,7 +141,10 @@ impl Target {
     /// The first hardware encoder that opens for this video.
     pub(crate) fn hardware(&self) -> Option<ff::Codec> {
         init();
-        self.codec.hardware().iter().filter_map(|name| ff::encoder::find_by_name(name)).find(|codec| self.opens(*codec))
+        // FFmpeg gives Android's encoders only 8-bit frames.
+        let deep = |name: &str| !self.hdr || !name.ends_with("_mediacodec");
+        let names = self.codec.hardware().iter().filter(|name| deep(name));
+        names.filter_map(|name| ff::encoder::find_by_name(name)).find(|codec| self.opens(*codec))
     }
 
     fn opens(&self, codec: ff::Codec) -> bool {
@@ -337,13 +340,12 @@ impl Video<'_> {
                 }
             }
         } else {
-            match (name, format) {
-                ("libsvtav1", _) => {
-                    let fastest = matches!(self.speed, "ultrafast" | "superfast" | "veryfast");
-                    options.set("preset", if fastest { "12" } else { "8" });
-                }
-                _ => options.set("preset", self.speed),
-            }
+            let speed = match (name, self.speed) {
+                ("libsvtav1", "ultrafast" | "superfast" | "veryfast") => "12",
+                ("libsvtav1", _) => "8",
+                (_, speed) => speed,
+            };
+            options.set("preset", speed);
             // Without loss H.264 takes a profile few players have.
             if name == "libx264" && !matches!(self.rate, Rate::Quality(0)) {
                 options.set("profile", "high");
@@ -361,7 +363,7 @@ impl Video<'_> {
                     }
                 }
                 Rate::Quality(crf) => {
-                    // Within 1 VMAF of x264 on clips of people talking and of a phone held by hand.
+                    // Within 1 VMAF of x264 on three of four clips, of people talking and of a phone held by hand.
                     let crf = match format {
                         VideoCodec::Hevc => crf.saturating_add(HEVC_CRF_OFFSET),
                         VideoCodec::Av1 => by_quality(crf, 22, 32, 40),

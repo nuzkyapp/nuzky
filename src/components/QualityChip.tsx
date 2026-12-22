@@ -56,7 +56,7 @@ export function QualityChip() {
   const quality = QUALITIES.find((q) => q.id === options.quality)!.label;
   const fileSize = (resolution: number, fps: number) => {
     const { w, h } = outputSize(canvas, resolution);
-    return formatBytes(estimateBytes(w, h, { ...options, fps }, duration, offer));
+    return formatBytes(estimateBytes(w, h, { ...options, fps, ...(offer?.unavailable && { codec: "h264", encoder: "software" }) }, duration, offer));
   };
   // Each option's tooltip says what it would make, so trying one is not needed to compare them.
   const would = (resolution: number, fps: number) => (duration > 0 ? `, about ${fileSize(resolution, fps)}` : "");
