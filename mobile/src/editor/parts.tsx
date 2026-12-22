@@ -23,9 +23,11 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Svg, { Path } from 'react-native-svg';
 
 import { promptNumber } from '../ActionSheet';
 import { pickColor } from '../ColorPicker';
+import { toHex } from '../colors';
 import { useEngine } from '../engine';
 import { Glass } from '../Glass';
 import { useKeyboardHeight } from '../phone';
@@ -536,6 +538,23 @@ export function SliderRow({
   );
 }
 
+/** The hues of the colour wheel, each a slice that reaches a little under the next one, so no line shows between them. */
+const SLICES = Array.from({ length: 24 }, (_, i) => {
+  const at = (step: number) => {
+    const angle = (step / 24) * 2 * Math.PI;
+    return `${(13 + 13 * Math.sin(angle)).toFixed(2)} ${(13 - 13 * Math.cos(angle)).toFixed(2)}`;
+  };
+  return { d: `M13 13L${at(i)}A13 13 0 0 1 ${at(i + 1.2)}Z`, fill: toHex({ h: i * 15, s: 0.85, v: 1 }) };
+});
+
+const Wheel = () => (
+  <Svg width={26} height={26}>
+    {SLICES.map((slice) => (
+      <Path key={slice.fill} {...slice} />
+    ))}
+  </Svg>
+);
+
 /**
  * A labelled row of colours, the chosen one inside a white ring, that ends with any other colour. `onPick` gets the
  * same `key` for every colour of one visit to the picker, so the visit is one edit; `onMove` shows a colour before it.
@@ -591,7 +610,7 @@ export function ColorRow({
             onPress={() => pickColor({ title: label, value: now ?? '#ffffff', onMove, onDone: onPick })}
             onLayout={own ? reveal : undefined}
             style={[styles.color, own && styles.colorOn, disabled && styles.off]}>
-            <View style={[styles.colorFill, own ? [styles.colorFillOn, { backgroundColor: now! }] : styles.colorAny]} />
+            {own ? <View style={[styles.colorFill, styles.colorFillOn, { backgroundColor: now! }]} /> : <Wheel />}
           </Pressable>
         </>
       )}
@@ -700,11 +719,10 @@ const styles = StyleSheet.create({
   sideFade: { position: 'absolute', top: 0, bottom: 0 },
   lock: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
   off: { opacity: 0.4 },
-  color: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
+  color: { width: 30, height: 30, marginHorizontal: 1, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
   colorOn: { borderWidth: 2, borderColor: '#fff' },
   colorFill: { width: 26, height: 26, borderRadius: 13, borderWidth: 1, borderColor: color.rim },
   colorFillOn: { width: 20, height: 20, borderRadius: 10, borderWidth: 0 },
-  colorAny: { backgroundImage: 'conic-gradient(#ff453a, #ffd60a, #30d158, #64d2ff, #0a84ff, #bf5af2, #ff453a)' },
   actionRow: { flexGrow: 0, flexShrink: 0, marginHorizontal: -FULL_EDGE },
   actions: { gap: 8, paddingHorizontal: FULL_EDGE, paddingVertical: 4 },
   action: {
