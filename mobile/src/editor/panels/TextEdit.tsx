@@ -10,6 +10,7 @@ import { edit, message, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
 import { FIXED_TEXT, color, font, liquidGlass } from '../../theme';
 import type { Clip, Project } from '../../types';
+import { useInView } from '../controls';
 import { KeyboardRoom, LockNote, PanelBody, SideRow } from '../parts';
 import { openPanel, useEditorWidth, type Item } from '../state';
 import { passEntry } from '../steps';
@@ -122,6 +123,7 @@ const SELECT_MS = 50;
  * are the `sample` a style came with, a tap selects them, so typing replaces them.
  */
 export function WordsField({ clip, lock, sample, children }: { clip: Clip; lock: string | null; sample?: boolean; children: ReactNode }) {
+  useInView(clip);
   const width = useEditorWidth();
   const text = clip.content.type === 'text' ? clip.content.text : '';
   const [words, setWords] = useState(text);

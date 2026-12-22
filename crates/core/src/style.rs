@@ -201,6 +201,7 @@ pub fn measure_template(
     report: Report,
 ) -> anyhow::Result<nuzky_analysis::style::Template> {
     let report = std::cell::RefCell::new(report);
+    let half = (0.4 - start) / 2.0;
     telemetry::forget_file(path);
     style::measure(
         path,
@@ -212,10 +213,9 @@ pub fn measure_template(
             let mut report = report.borrow_mut();
             match stage {
                 transcript::Stage::Waiting => report(start, Some("Waiting for another transcription")),
-                transcript::Stage::Recognising(part) | transcript::Stage::Aligning(part) => {
-                    report(start + part * (0.4 - start), Some("Recognising speech"))
-                }
-                transcript::Stage::DownloadingAligner(_) => report(start, Some("Downloading word timing model")),
+                transcript::Stage::Recognising(part) => report(start + part * half, Some("Recognising speech")),
+                transcript::Stage::DownloadingAligner(_) => report(start + half, Some("Downloading word timing model")),
+                transcript::Stage::Aligning(part) => report(start + (1.0 + part) * half, Some("Recognising speech")),
             }
         },
         &mut |part| report.borrow_mut()(0.4 + part * 0.55, Some("Reading the picture")),

@@ -4,7 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Glass } from '../Glass';
 import { useAnnounced } from '../phone';
-import { color, font } from '../theme';
+import { LARGE_TEXT, color, font } from '../theme';
 import { Button } from '../ui';
 import { useBack } from '../useBack';
 
@@ -46,7 +46,9 @@ export function Notice({ Icon, title, text, action, onAction, more, onClose, ask
                 <View style={[styles.icon, asks && styles.asks]}>
                   <Icon size={18} color={asks ? color.accent : color.danger} />
                 </View>
-                <Text style={styles.title}>{title}</Text>
+                <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.title}>
+                  {title}
+                </Text>
               </View>
               <Text style={styles.text}>{text}</Text>
             </ScrollView>
@@ -75,7 +77,7 @@ const styles = StyleSheet.create({
   head: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   icon: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#ff453a26', alignItems: 'center', justifyContent: 'center' },
   asks: { backgroundColor: '#2997ff26' },
-  title: { flex: 1, color: color.fg, fontFamily: font.semibold, fontSize: 17 },
+  title: { flexShrink: 1, color: color.fg, fontFamily: font.semibold, fontSize: 17 },
   text: { color: color.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 21 },
   buttons: { gap: 10, marginTop: 4 },
 });

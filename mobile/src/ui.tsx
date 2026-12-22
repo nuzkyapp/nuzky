@@ -326,7 +326,7 @@ export function Button({
       ]}>
       {kind === 'prominent' && !quiet && <View pointerEvents="none" style={[styles.highlight, { borderRadius: height / 2 }]} />}
       {Icon && <Icon size={18} color={fg} />}
-      <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.buttonLabel, { color: fg }]}>
+      <Text numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={LARGE_TEXT} style={[styles.buttonLabel, { color: fg }]}>
         {label}
       </Text>
     </Pressable>

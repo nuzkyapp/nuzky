@@ -632,15 +632,16 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
             ThumbnailFormat::Youtube16x9 => "the YouTube thumbnail",
         };
         // Cuts before its frame move the frame's time with the picture; showing the same moment, or none as before once
-        // the frame was cut out of the video, it is the same cover.
-        let moved_with_cut = |old: &Thumbnail, new: &Thumbnail| {
+        // the frame was cut out of the video, it is the same cover. A cut that starts at its frame leaves the time and
+        // changes the picture.
+        let same = |old: &Thumbnail, new: &Thumbnail| {
             Thumbnail { time_us: new.time_us, ..old.clone() } == *new
                 && (new.image.is_some() || shown_source(before, old.time_us) == shown_source(after, new.time_us))
         };
         let verb = match (before.thumbnail(format), after.thumbnail(format)) {
             (None, Some(_)) => "Made",
             (Some(_), None) => "Removed",
-            (Some(old), Some(new)) if old != new && !moved_with_cut(old, new) => "Changed",
+            (Some(old), Some(new)) if !same(old, new) => "Changed",
             _ => continue,
         };
         out.push(RunChange { text: format!("{verb} {name}"), clip_ids: Vec::new(), at_us: None });
@@ -835,6 +836,12 @@ mod tests {
         apply(&mut gone, cut.clone());
         assert_ne!(gone.project.thumbnails[0].time_us, 20_000_000);
         assert_eq!(texts(&summarize(&broken, &gone.project)).len(), 2);
+        // A cut that starts at the frame leaves its time and shows the picture after it.
+        let mut next = Editor::new(before.clone());
+        let at_frame = json!({"type": "rippleDeleteRanges", "ranges": [{"startUs": 8_000_000, "endUs": 9_000_000}]});
+        apply(&mut next, at_frame);
+        assert_eq!(next.project.thumbnails[0].time_us, 8_000_000);
+        assert!(texts(&summarize(&before, &next.project)).contains(&"Changed the 9:16 cover"));
         // A cut together with a frame chosen elsewhere is a change.
         let mut other = Editor::new(before.clone());
         apply(&mut other, cut);

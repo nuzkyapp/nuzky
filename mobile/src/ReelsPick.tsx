@@ -148,13 +148,15 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
     else run(transcribe, "Couldn't transcribe the video");
   };
 
-  const find = () =>
-    run(async () => {
+  const find = () => {
+    Keyboard.dismiss();
+    return run(async () => {
       const { found, why } = await findMoments();
       if (found > 0 && navigation.isFocused()) router.push('/reels-moments');
       else if (found > 0) say(`Found ${counted(found, 'moment')}.`, { label: 'Show', run: () => router.push('/reels-moments') });
       return why;
     }, 'No moments found');
+  };
 
   const busy = phase !== 'idle';
   const waiting = moments(source?.candidates).length;
