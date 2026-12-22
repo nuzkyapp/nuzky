@@ -240,7 +240,8 @@ function Made({ project, track, busy, children }: { project: Project; track: Tra
   const [picked, setPicked] = useState<number | null>(null);
   const model = SPEECH_CHOICES.find((c) => c.id === recognised?.model)?.label;
   const words = track.clips.reduce((n, c) => n + wordCount(c), 0);
-  const maxWords = picked ?? wordsPer(captionTracks(project).speech?.clips ?? []);
+  const made = wordsPer(captionTracks(project).speech?.clips ?? []);
+  const maxWords = picked ?? made;
   const madeWith = reworded ? 'differ from the transcript' : model && `${model} model`;
   const facts = track.translation ? [count(track.clips.length, 'caption')] : [count(words, 'word'), madeWith];
 
@@ -269,10 +270,14 @@ function Made({ project, track, busy, children }: { project: Project; track: Tra
       />
       {!busy && (
         <Button
-          kind="raised"
+          kind={maxWords === made ? 'raised' : 'prominent'}
           height={44}
           label={
-            clipIds && captionsOver(project, clipIds) === 0 ? `Make captions for ${count(clipIds.length, 'clip')}` : 'Regenerate captions'
+            clipIds && captionsOver(project, clipIds) === 0
+              ? `Make captions for ${count(clipIds.length, 'clip')}`
+              : maxWords === made
+                ? 'Regenerate captions'
+                : `Regenerate ${maxWords === 0 ? 'in phrases' : `with ${count(maxWords, 'word')} each`}`
           }
           reason={lock}
           onPress={again}
