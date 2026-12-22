@@ -13,9 +13,8 @@ import {
   transcribed,
   zoomedClips,
 } from '../../../../src/lib/projectStatus';
-import { formatLength } from '../../../../src/lib/time';
 import { sayWhy } from '../../Messages';
-import { FIXED_TEXT, color, font } from '../../theme';
+import { FIXED_TEXT, color, font, time } from '../../theme';
 import { useTranscript } from '../../transcript';
 import type { Project } from '../../types';
 import { PanelFrame, PanelHead } from '../parts';
@@ -44,7 +43,7 @@ export function StatusTool({ project }: { project: Project }) {
   const durationUs = projectDuration(project);
   return (
     <PanelFrame gap={6}>
-      <PanelHead title="Project" detail={`${formatLength(durationUs)} · ${project.canvas.fps} fps`} />
+      <PanelHead title="Project" detail={`${time(durationUs)} · ${project.canvas.fps} fps`} />
       <Step
         Icon={Scissors}
         title="Speech"
