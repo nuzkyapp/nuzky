@@ -715,8 +715,9 @@ fn a_row_too_wide_for_the_safe_area_shares_its_width_and_cuts_its_names_instead_
     let id = add(&mut p, bar_chart(), 0, 5_000_000, None);
     let found = check::findings(&p, clip(&p, &id));
     let named: Vec<(&str, &str)> = found.iter().map(|f| (f.kind, f.node.as_str())).collect();
-    let names = ["n1", "n2", "n3"].into_iter().flat_map(|n| [("text_small", n), ("text_cut", n)]);
-    let expected: Vec<(&str, &str)> = names.chain([("text_small", "title")]).collect();
+    let cut = ["n1", "n2", "n3"].map(|n| ("text_cut", n));
+    let small = ["n1", "n2", "n3", "title"].map(|n| ("text_small", n));
+    let expected: Vec<(&str, &str)> = cut.into_iter().chain(small).collect();
     assert_eq!(named, expected, "{found:?}");
 }
 
