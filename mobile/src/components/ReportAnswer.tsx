@@ -21,11 +21,11 @@ export function ReportAnswer({ text }: { text: string }) {
   };
   return (
     <Pressable accessibilityRole="button" accessibilityLabel="Report this answer" hitSlop={8} onPress={open} style={styles.button}>
-      <Flag size={14} color={color.subtle} />
+      <Flag size={15} color={color.muted} />
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
-  button: { width: 28, height: 28, justifyContent: 'center' },
+  button: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
 });

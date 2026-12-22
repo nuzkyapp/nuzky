@@ -574,7 +574,7 @@ const SHEET_FILL = '#131316';
 const SHEET_SHADOW = '0px -6px 30px #00000099';
 
 const styles = StyleSheet.create({
-  replyActions: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  replyActions: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: -4, marginLeft: -6 },
   floating: { position: 'absolute', left: 0, right: 0, padding: 8, backgroundColor: color.bg },
   full: { width: '100%' },
   solid: {
@@ -654,7 +654,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   thumbPicture: { width: 64, height: 64 },
-  copy: { alignSelf: 'flex-start', width: 28, height: 28, alignItems: 'center', justifyContent: 'center', marginTop: -4, marginLeft: -6 },
+  copy: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
   starters: { flexGrow: 0 },
   chips: { gap: 8, paddingHorizontal: 16, paddingBottom: 10 },
   chipsWrap: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 14 },
