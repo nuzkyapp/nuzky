@@ -89,7 +89,7 @@ export function ChaptersTab({ project }: { project: Project }) {
           <Text style={styles.findingText}>Finding chapters…</Text>
         </View>
       );
-    if (!ready) return <Button label="Set up AI" Icon={Sparkles} onPress={() => router.push('/ai-picker')} />;
+    if (!ready) return <Button label="Set up AI to suggest chapters" Icon={Sparkles} onPress={() => router.push('/ai-picker')} />;
     return <Button label="Suggest chapters" Icon={Sparkles} reason={why} onPress={suggestChapters} />;
   }
   if (!list) return <ActivityIndicator color={color.muted} style={styles.loading} />;
