@@ -77,14 +77,17 @@ export function withKept(synced: HistoryEntry[], kept: StyleVersion[], here: str
 
 export const changeLabel = (e: HistoryEntry) => e.rev.label || `Changed ${e.kind === "style" ? "your style" : "caption styles"}`;
 
+/** The clock the phone's settings choose; the computer's is the system's own. */
+type HourCycle = "h12" | "h23";
+
 /** "today 14:02", "Nov 12 09:30". */
-export function whenChanged(ms: number) {
+export function whenChanged(ms: number, hourCycle?: HourCycle) {
   const day = dayLabel(ms);
-  return `${day === "Today" || day === "Yesterday" ? day.toLowerCase() : day} ${clockLabel(ms)}`;
+  return `${day === "Today" || day === "Yesterday" ? day.toLowerCase() : day} ${clockLabel(ms, hourCycle)}`;
 }
 
-export const backAgain = (kind: SyncedKind, ms: number) =>
-  kind === "style" ? `Your style is back as it was ${whenChanged(ms)}.` : `Your caption styles are back as they were ${whenChanged(ms)}.`;
+export const backAgain = (kind: SyncedKind, ms: number, hourCycle?: HourCycle) =>
+  kind === "style" ? `Your style is back as it was ${whenChanged(ms, hourCycle)}.` : `Your caption styles are back as they were ${whenChanged(ms, hourCycle)}.`;
 
 /** "Synced 12 min ago". */
 export function syncedLabel(ms: number, now: number) {
@@ -137,4 +140,4 @@ export function dayLabel(ms: number, now = Date.now()): string {
 }
 
 /** The time of day as the system writes it, as Versions shows it. */
-export const clockLabel = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+export const clockLabel = (ms: number, hourCycle?: HourCycle) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle });

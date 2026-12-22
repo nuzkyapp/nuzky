@@ -9,6 +9,7 @@ import type { CaptionChange, RevisionView } from '../../src/lib/types';
 import { restoreVersion, useAccount } from '../src/account';
 import { StyleDiff } from '../src/components/StyleDiff';
 import { call, message, result } from '../src/engine';
+import { hourCycle } from '../src/phone';
 import { changeStyle, useStyle } from '../src/style';
 import { color, font } from '../src/theme';
 import { Button, GlassButton, NavBar } from '../src/ui';
@@ -57,7 +58,7 @@ function Synced({ kind, at, now, revision }: Shown & { revision: number }) {
     setRestoring(true);
     setFailed(null);
     try {
-      await restoreVersion(kind, revision, view.seen, `${backAgain(kind, at)} ${EVERYWHERE}`);
+      await restoreVersion(kind, revision, view.seen, `${backAgain(kind, at, hourCycle())} ${EVERYWHERE}`);
       router.back();
     } catch (e) {
       setFailed(message(e));
@@ -104,7 +105,7 @@ function Kept({ kind, at, index }: Shown & { index: number }) {
   useEffect(load, [load]);
 
   const restore = async () => {
-    const said = backAgain(kind, at);
+    const said = backAgain(kind, at, hourCycle());
     if (await changeStyle({ type: 'restore', index }, signedIn ? `${said} ${EVERYWHERE}` : said)) router.back();
   };
 
@@ -161,7 +162,7 @@ function Screen({
       <NavBar
         left={<GlassButton Icon={ChevronLeft} label="Back to History" onPress={() => router.back()} />}
         title={SYNCED_NAME[kind]}
-        subtitle={whenChanged(at)}
+        subtitle={whenChanged(at, hourCycle())}
       />
       {error ? (
         <View style={styles.state}>
