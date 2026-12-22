@@ -664,5 +664,5 @@ const styles = StyleSheet.create({
   runRow: { height: 48, marginBottom: 9, alignItems: 'center', justifyContent: 'center' },
   runPill: { height: 44, paddingLeft: 14, paddingRight: 4, gap: 8, flexDirection: 'row', alignItems: 'center' },
   liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: color.accent },
-  runLabel: { color: color.accent, fontFamily: font.semibold, fontSize: 12 },
+  runLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 12 },
 });
