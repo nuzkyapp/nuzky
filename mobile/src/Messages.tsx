@@ -20,6 +20,15 @@ export const say = (text: string, offer: Offer | null = null) => useEngine.setSt
 
 const forget = () => useEngine.setState({ info: null, offer: null, infoStays: false });
 
+let screens = 1;
+
+/** Told how many screens lie over one another. An Undo goes as another screen opens over the one it was offered on, where
+ * it would lie over that screen's own controls. */
+export function screensOpen(count: number) {
+  if (count > screens && useEngine.getState().offer?.label === 'Undo') forget();
+  screens = count;
+}
+
 /** Says why something cannot happen now, until the project changes, as it may be possible then. */
 export function sayWhy(why: string) {
   say(why);

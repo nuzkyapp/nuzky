@@ -17,7 +17,7 @@ import { ColorPickerHost } from '../src/ColorPicker';
 import { call, message, startEngine, useEngine } from '../src/engine';
 import { ModelQuestionHost } from '../src/editor/ai/Questions';
 import { greet } from '../src/greet';
-import { MessageHost } from '../src/Messages';
+import { MessageHost, screensOpen } from '../src/Messages';
 import { noteError, watchErrors } from '../src/telemetry';
 import { color, font, liquidGlass } from '../src/theme';
 import { Button } from '../src/ui';
@@ -78,7 +78,9 @@ export default function Root() {
   return (
     <ThemeProvider value={THEME}>
       <StatusBar style="light" />
-      <Stack screenOptions={{ headerShown: false, orientation: 'portrait', contentStyle: { backgroundColor: color.bg } }}>
+      <Stack
+        screenOptions={{ headerShown: false, orientation: 'portrait', contentStyle: { backgroundColor: color.bg } }}
+        screenListeners={{ state: ({ data }) => screensOpen(data.state.routes.length) }}>
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="editor" options={{ gestureEnabled: false, orientation: 'default' }} />
         <Stack.Screen name="cover" options={{ gestureEnabled: false }} />
