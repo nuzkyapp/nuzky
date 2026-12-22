@@ -107,10 +107,10 @@ pub const MIN_PAUSE_CUT_US: i64 = 250_000;
 
 /// The silence an agent's cut keeps after the last word of the video, so what it ends on can be seen.
 const END_US: i64 = 1_000_000;
-/// A picture this much longer than the speech does not follow it.
-const FRAME_US: i64 = 50_000;
 /// The same before a picture that follows the speech, such as an end card.
 const RING_US: i64 = 350_000;
+/// A picture longer than the speech by no more than this does not follow it.
+const FRAME_US: i64 = 50_000;
 
 /// Pauses longer than `keep_us` lose their middle down to it, except a pause between two words of
 /// one clip that would lose less than `min_cut_us`. A pause after a word that ends a sentence keeps

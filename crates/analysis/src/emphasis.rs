@@ -312,7 +312,8 @@ pub fn key_words(words: &[TimelineWord], energy: &[Energy]) -> Vec<bool> {
         };
         let range = ranges.iter().copied().find(|&(a, b)| (a..=b).contains(&i));
         let (first, last) = range.or(name(i)).unwrap_or_else(|| whole_number(&texts, i));
-        let written: Vec<String> = texts[first..=last].iter().map(|text| core(text)).collect();
+        let written: Vec<String> =
+            texts[first..=last].iter().skip_while(|text| language.is_weak(text)).map(|text| core(text)).collect();
         if picked.iter().all(apart) && (number(&words[i]) || said.insert(written)) {
             picked.push(i);
             key[first..=last].fill(true);

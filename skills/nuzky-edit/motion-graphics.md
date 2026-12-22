@@ -203,7 +203,7 @@ Three steps above hands at work on a vertical video, in one scene: a cut through
   {"type":"text","id":"s3","text":"3 Drive","font":"Montserrat","weight":800,"width":3.2,"depth":0.2,"position":[2.2,-0.4,0.4],"scale":"out(drive,0.3)","color":"#F6EFE3","sideColor":"#6E5530"}]}}
 ```
 
-with `cues` `press`, `drill` and `drive`, each on the word that names its step: nothing shows a step or a result before it is said. Build your own thing and place, never the screw or the fence.
+with `cues` `press`, `drill` and `drive`, each on the word that names its step: no step's words or result show before it is said. Build your own thing and place, never the screw or the fence.
 
 A screenshot of a headline as a card that pushes in slowly while a highlighter runs over the sentence on its word. `inspect_image` showed the sentence at 6 to 70% of the width and 21% of the height; with the bottom 30% cut off, that is 30% of the part shown.
 

@@ -567,7 +567,7 @@ impl Graphic<'_> {
             moments.iter().map(|t| captions_at(self.project, &caption_ids, self.time_us(*t), laid.u_px)).collect()
         };
         past_edges(&laid.root, (0.0, 0.0), &mut Vec::new(), 0, &mut |n, message| found("past_edge", n, 0.0, message));
-        let vertical = self.project.canvas.height > self.project.canvas.width;
+        let vertical = self.project.canvas.safe_area().is_some();
         let readable =
             |n: &LNode| text_size(n).map(|(size, min)| (size, if vertical { min.max(MIN_PHONE_U) } else { min }));
         let past_safe = |n: &LNode| {
