@@ -151,10 +151,16 @@ export function useAiWhy(online: boolean) {
   return editing ? AI_EDITING : null;
 }
 
+/** Whether an AI is connected to translate with; says that it takes one otherwise. */
+function canTranslate() {
+  const ready = aiReady(useAi.getState());
+  if (!ready) say('Connect an AI to translate captions.', { label: 'Set up AI', run: () => router.push('/ai-picker') });
+  return ready;
+}
+
 /** Asks the user's own AI to translate the captions of the speech, in its sheet, where Stop is. */
 export async function translateCaptions(language: string) {
-  if (!aiReady(useAi.getState()))
-    return say('Connect an AI to translate captions.', { label: 'Set up AI', run: () => router.push('/ai-picker') });
+  if (!canTranslate()) return;
   const epoch = sessionEpoch();
   try {
     if (!useSettings.getState().aiModel) await loadModels();
@@ -169,6 +175,7 @@ export async function translateCaptions(language: string) {
 
 /** Lets the user choose the language to translate into, English first, among those without captions yet. */
 export function chooseTranslation(project: Project, speech: string | null) {
+  if (!canTranslate()) return;
   const taken = new Set([speech, 'auto', ...captionTracks(project).translations.map((t) => t.translation)]);
   const free = SPEECH_LANGUAGES.filter(([code]) => !taken.has(code)).sort(([a], [b]) => Number(b === 'en') - Number(a === 'en'));
   showActionSheet(
