@@ -856,3 +856,36 @@ fn remove_pauses_cuts_the_silences_where_the_timeline_has_them() {
     let split = plugins::dry_run_in_app(&f.host, "remove-pauses", &Map::new(), vec![], 0, Arc::default()).unwrap();
     assert_eq!(split["message"], "Removed 1 pause, 0.8\u{a0}s in all.", "{split}");
 }
+
+/// Cancelling the job after the script returned, while its edits are still checked, applies none of them: a
+/// cancelled job reports no result, so nothing it did may land.
+#[test]
+fn a_cancelled_plugin_job_applies_nothing() {
+    let f = project();
+    let segments: Vec<_> = (0..3000)
+        .map(|i| json!({"startUs": i * 1_000, "endUs": i * 1_000 + 1_000, "text": format!("caption number {i}")}))
+        .collect();
+    let captions =
+        json!({"type": "addCaptions", "segments": segments, "style": {"fontSize": 60.0, "color": "#FFFFFF"}});
+    f.host.session.edit(vec![serde_json::from_value(captions).unwrap()], None, Expect::default()).unwrap();
+    let renames =
+        json!({"nuzkyPlugin": 1, "id": "renames", "name": "Renames", "description": "Renames a lot", "version": "1"});
+    let script = "function run(ctx) {\n  const edits = Array.from({length: 5000}, (_, i) => ({type: 'renameProject', name: 'n' + i}));\n  \
+                  nuzky.progress(1);\n  return edits;\n}\n";
+    plugins::save(&renames, script, None).unwrap();
+    let before = f.host.session.state().unwrap().project;
+    let job = plugins::run_in_app(&f.host, "renames", &Map::new(), None, vec![], 0, None).unwrap();
+    let id = job["job_id"].as_str().unwrap();
+    let started = Instant::now();
+    loop {
+        let state = f.host.jobs.get(id, false).unwrap();
+        if state["progress"] == 1.0 {
+            break;
+        }
+        assert!(state["status"] == "running" && started.elapsed() < Duration::from_secs(60), "{state}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    f.host.jobs.get(id, true).unwrap();
+    assert_eq!(finish(&f.host, &job, Duration::from_secs(10))["status"], "cancelled");
+    assert_eq!(f.host.session.state().unwrap().project, before, "the cancelled job's edits landed");
+}

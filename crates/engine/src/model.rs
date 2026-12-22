@@ -2161,4 +2161,20 @@ mod tests {
             assert_eq!(parse_color(color), [1.0; 4], "{color:?}");
         }
     }
+
+    /// The curves and transitions a project saved before Ease in, Ease out and the newer transitions reads and saves
+    /// as it was.
+    #[test]
+    fn older_keyframe_curves_and_transitions_save_as_they_were() {
+        let transform = serde_json::to_value(Transform::default()).unwrap();
+        for ease in ["linear", "smooth"] {
+            let key = serde_json::json!({"tUs": 500_000, "transform": transform, "ease": ease});
+            assert_eq!(serde_json::to_value(serde_json::from_value::<Keyframe>(key.clone()).unwrap()).unwrap(), key);
+        }
+        for kind in ["dissolve", "fadeBlack", "fadeWhite", "slideLeft", "slideUp", "zoomIn", "wipeLeft", "blur"] {
+            let transition = serde_json::json!({"kind": kind, "durationUs": 500_000});
+            let read: Transition = serde_json::from_value(transition.clone()).unwrap();
+            assert_eq!(serde_json::to_value(read).unwrap(), transition);
+        }
+    }
 }

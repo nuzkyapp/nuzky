@@ -1209,3 +1209,22 @@ fn a_freeze_frame_shows_the_frame_its_video_showed_at_the_playhead() {
     let after = renderer.render(&frozen, 4_016_000 + 484_000, w, h, Wait::Exact, false).unwrap();
     assert!(mae(&after, &later) < 1.0, "after the freeze the video plays on from where it stopped");
 }
+
+#[test]
+fn panorama_zoomed_past_the_gpu_texture_limit_renders_downscaled() {
+    if !available() {
+        return;
+    }
+    let d = dir("panorama");
+    let path = d.join("panorama.jpg");
+    ff(&["-f", "lavfi", "-i", "color=red:s=20000x3000", "-frames:v", "1"], &path);
+    let mut p = project(&path, 200_000);
+    (p.canvas.width, p.canvas.height) = (1080, 1920);
+    // Filling the portrait canvas shows the panorama 12 800 px wide, past the 8192 px default limit.
+    let ClipContent::Media { transform, .. } = &mut p.tracks[0].clips[0].content else { unreachable!() };
+    transform.scale = (1920.0 / 3000.0) / (1080.0 / 20000.0);
+    let mut renderer = Renderer::new().unwrap();
+    assert!(renderer.max_texture_dimension() < 12_800);
+    let frame = renderer.render(&p, 0, 1080, 1920, Wait::Exact, false).unwrap();
+    assert!(frame.as_chunks::<4>().0.iter().all(|px| px[0] > 250 && px[1] < 5 && px[2] < 5), "not filled with red");
+}
