@@ -30,7 +30,8 @@ export function picturedClips(project: Project, ids: string[]): string[] {
 /** What a reframe did: how many clips it placed and in how many it saw no face, which it centred. */
 export function reframedText({ followed, centred }: { followed: number; centred: number }) {
   const clips = followed + centred;
-  return `Reframed ${clips} clip${clips === 1 ? "" : "s"}${centred > 0 ? `, ${centred} had no face` : ""}`;
+  if (clips === 1) return centred ? "Reframed 1 clip, which has no face" : "Reframed 1 clip";
+  return `Reframed ${clips} clips${centred > 0 ? `, ${centred} of them without a face` : ""}`;
 }
 
 /** Why Follow can't move a picture that just fills the frame. */
