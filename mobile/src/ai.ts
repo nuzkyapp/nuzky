@@ -389,6 +389,9 @@ const stopSteps =
 /** One save after another, so an earlier one never replaces a later one. */
 let saved: Promise<unknown> = Promise.resolve();
 
+/** Resolves once every chat is saved, for what takes the files of a project away. */
+export const chatsSaved = () => saved;
+
 /** Keeps the chat with its project: from its first message, after each answer, and when something in it changes. */
 function saveChat(chat: string, items: ChatItem[]) {
   // A problem is about that moment, and what was said on Your style, which shares the conversation, about every project.
