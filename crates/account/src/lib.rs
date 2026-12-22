@@ -353,6 +353,16 @@ impl Account {
         Ok(signed_out(reg.email, (!revoked).then_some(Notice::NotRevoked)))
     }
 
+    /// Forgets who signed in here, as their account is deleted.
+    pub fn forget(&self) -> Result<Status> {
+        let _lock = lock(&self.dir)?;
+        if let Some(reg) = Registration::load(&self.dir) {
+            self.vault.delete(reg.entry())?;
+            Registration { subject: None, email: None, name: None, ..reg }.save(&self.dir)?;
+        }
+        Ok(signed_out(None, None))
+    }
+
     /// The account's documents, without the bodies of the revisions in `known`; none when signed out.
     pub fn documents(&self, known: &[(&str, u64)]) -> Result<Option<Documents>> {
         let revisions: Vec<(&str, String)> =

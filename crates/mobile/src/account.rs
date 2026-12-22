@@ -145,7 +145,8 @@ const PAGE_OPEN: Duration = Duration::from_secs(30 * 60);
 const LOOK_EVERY: Duration = Duration::from_millis(200);
 
 /// Shows the account's page, where the user changes the password or deletes the account, as a job that ends when they
-/// close it; `part` is the section it opens at, as `#delete`. Then the server says whether the account is still there.
+/// close it; `part` is the section it opens at, as `#delete`. Then the server says whether the account is still there, and
+/// the address of one that is not is forgotten.
 fn page(part: String) -> Result<Value> {
     jobs::spawn("signIn", move |cancel, _| {
         let account = account();
@@ -157,11 +158,12 @@ fn page(part: String) -> Result<Value> {
             }
             Ok(())
         })?;
-        if let Err(error) = account.documents(&[]) {
+        let documents = account.documents(&[]).inspect_err(|error| {
             log::warn!("looking for the Nuzky account after its page closed: {error:#}");
-        }
+        });
         sync::nudge();
-        Ok(json!(account.status(false)?))
+        // The server knows the sign-in no more, as after deleting the account on the page.
+        Ok(json!(if matches!(documents, Ok(None)) { account.forget()? } else { account.status(false)? }))
     })
 }
 
