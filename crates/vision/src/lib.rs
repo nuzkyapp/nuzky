@@ -13,6 +13,7 @@ pub mod frame;
 pub mod framing;
 pub mod joins;
 mod lean;
+pub mod looks;
 pub mod mask;
 pub mod matte;
 pub mod models;

@@ -39,6 +39,10 @@ pub const MAX_WORDS: usize = 120;
 
 /// "Describe in detail what is shown in the image.", the `<DETAILED_CAPTION>` task.
 const DESCRIBE: &[i64] = &[BOS, 47066, 21700, 11, 4617, 99, 16, 2343, 11, 5, 2274, 4, EOS];
+/// The `<MORE_DETAILED_CAPTION>` task.
+const TELL: &str = "Describe with a paragraph what is shown in the image.";
+/// The `<OCR_WITH_REGION>` task.
+const TEXTS: &str = "What is the text in the image, with regions?";
 /// "What is the region " and "?", around the four coordinates of `<REGION_TO_CATEGORY>`.
 const REGION: &[i64] = &[BOS, 2264, 16, 5, 976, 1437];
 const REGION_END: &[i64] = &[116, EOS];
@@ -97,6 +101,20 @@ impl Florence {
     /// A few sentences on what the picture shows, in English.
     pub fn describe(&mut self, look: &Look, cancel: &AtomicBool) -> Result<String> {
         let answer = self.answer(look, DESCRIBE, 128, cancel)?;
+        Ok(clean(&self.tokens.decode(&answer).text))
+    }
+
+    /// The writing in the picture and where it is, such as titles and captions burnt into it.
+    pub fn texts(&mut self, look: &Look, cancel: &AtomicBool) -> Result<Vec<(String, Region)>> {
+        let prompt = self.tokens.encode(TEXTS);
+        let answer = self.answer(look, &prompt, 200, cancel)?;
+        Ok(self.tokens.texts(&answer))
+    }
+
+    /// A paragraph on what the picture shows, in English: more of what is in it than `describe`, and more often wrong.
+    pub fn tell(&mut self, look: &Look, cancel: &AtomicBool) -> Result<String> {
+        let prompt = self.tokens.encode(TELL);
+        let answer = self.answer(look, &prompt, 128, cancel)?;
         Ok(clean(&self.tokens.decode(&answer).text))
     }
 
@@ -411,6 +429,28 @@ impl Tokenizer {
         }
         ids.push(EOS);
         ids
+    }
+
+    /// The lines of an answer that gives four corners after each, as left, top, width and height around them.
+    fn texts(&self, ids: &[i64]) -> Vec<(String, Region)> {
+        let loc = |id: &i64| (FIRST_LOC..FIRST_LOC + LOCS).contains(id);
+        let mut out = Vec::new();
+        let mut rest = ids;
+        while let Some(start) = rest.iter().position(loc) {
+            let corners = rest[start..].iter().take_while(|id| loc(id)).count();
+            let at: Vec<f32> =
+                rest[start..start + corners].iter().map(|id| ((id - FIRST_LOC) as f32 + 0.5) / LOCS as f32).collect();
+            let text = clean(&self.decode(&rest[..start]).text);
+            if at.len() == 8 && !text.is_empty() {
+                let side = |k: usize, pick: fn(f32, f32) -> f32| {
+                    at.iter().skip(k).step_by(2).copied().reduce(pick).unwrap_or(0.0)
+                };
+                let (x, y) = (side(0, f32::min), side(1, f32::min));
+                out.push((text, [x, y, side(0, f32::max) - x, side(1, f32::max) - y]));
+            }
+            rest = &rest[start + corners..];
+        }
+        out
     }
 
     pub fn decode(&self, ids: &[i64]) -> Decoded {
