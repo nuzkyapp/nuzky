@@ -1,6 +1,6 @@
 import captionStyles from "../../assets/presets/captions.json";
 import textStyles from "../../assets/presets/texts.json";
-import type { Adjust, Animation, AnimationKind, Canvas, CaptionPreset, Crop, KeywordPick, Shape, SplitLayout, TextPreset, TextShadow, TextStyle, Transform, TransitionKind } from "./types";
+import type { Adjust, Animation, AnimationKind, Canvas, CaptionPreset, Crop, KeywordPick, LoopKind, Shape, SplitLayout, TextPreset, TextShadow, TextStyle, Transform, TransitionKind } from "./types";
 
 /** Canvas formats at 1080p; `canvasSize` gives them at another resolution. */
 export const FORMATS = [
@@ -165,7 +165,29 @@ export const ANIMATIONS: { kind: AnimationKind; label: string; textOnly?: boolea
   { kind: "slideRight", label: "Slide right" },
   { kind: "pop", label: "Pop" },
   { kind: "typewriter", label: "Typewriter", textOnly: true },
+  { kind: "blur", label: "Blur" },
+  { kind: "rise", label: "Rise" },
+  { kind: "wipe", label: "Wipe" },
+  { kind: "bounce", label: "Bounce" },
+  { kind: "swing", label: "Swing" },
+  { kind: "spin", label: "Spin" },
+  { kind: "flip", label: "Flip" },
 ];
+
+/** The looping animations, with how long a round of each takes until someone changes it. */
+export const LOOPS: { kind: LoopKind; label: string; durationUs: number }[] = [
+  { kind: "pulse", label: "Pulse", durationUs: 1_200_000 },
+  { kind: "bounce", label: "Bounce", durationUs: 800_000 },
+  { kind: "float", label: "Float", durationUs: 3_000_000 },
+  { kind: "sway", label: "Sway", durationUs: 2_000_000 },
+  { kind: "shake", label: "Shake", durationUs: 600_000 },
+  { kind: "jelly", label: "Jelly", durationUs: 800_000 },
+  { kind: "blink", label: "Blink", durationUs: 1_200_000 },
+  { kind: "spin", label: "Spin", durationUs: 4_000_000 },
+];
+
+/** The shortest and longest round of a loop, as `LOOP_ROUND_US` in the engine. */
+export const LOOP_ROUND_US = [200_000, 10_000_000] as const;
 
 export const TRANSITIONS: { kind: TransitionKind; label: string }[] = [
   { kind: "dissolve", label: "Dissolve" },
@@ -188,7 +210,11 @@ export const TRANSITIONS: { kind: TransitionKind; label: string }[] = [
   { kind: "crossZoom", label: "Cross zoom" },
   { kind: "whipLeft", label: "Whip left" },
   { kind: "whipRight", label: "Whip right" },
+  { kind: "whipUp", label: "Whip up" },
+  { kind: "whipDown", label: "Whip down" },
   { kind: "glitch", label: "Glitch" },
+  { kind: "mosaic", label: "Mosaic" },
+  { kind: "filmBurn", label: "Film burn" },
 ];
 
 export const DEFAULT_TRANSITION_US = 500_000;

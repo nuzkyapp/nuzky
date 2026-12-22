@@ -524,7 +524,8 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
         if clip.keyframes != o.keyframes {
             push(if clip.keyframes.is_empty() { "Removed the motion of" } else { "Added motion to" });
         }
-        if (&clip.anim_in, &clip.anim_out) != (&o.anim_in, &o.anim_out) {
+        let round = |c: &Clip| c.anim_loop.map(|looped| (looped.kind, looped.duration_us));
+        if (&clip.anim_in, &clip.anim_out) != (&o.anim_in, &o.anim_out) || round(clip) != round(o) {
             push("Changed the animations of");
         }
         if clip.transition_in != o.transition_in && clip.id == o.id {

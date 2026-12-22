@@ -1,6 +1,6 @@
 ## Whether a cut needs a transition
 
-A straight cut is the default, and most cuts stay straight: a transition tells the viewer that something changed. The kinds and how to set them are in Transitions, effects and keyframe curves.
+A straight cut is the default, and most cuts stay straight: a transition tells the viewer that something changed. The kinds and how to set them are in Transitions, effects and keyframe curves. The creator's style (`get_style`) wins over this page: where it says how shots change, do that and nothing more.
 
 ### Where one earns its place
 

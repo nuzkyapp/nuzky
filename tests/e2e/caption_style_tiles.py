@@ -100,12 +100,14 @@ def same_as_export(r, tile, video, name, other):
     from PIL import Image
     n, at = frame_at(tile['at'])
     frame = Image.open(export_frame(r, video, n, f'{name}-export')).convert('RGB')
-    shown = image(tile['url'])
-    shown.save(r.work / f'{name}-tile.png')
+    drawn = image(tile['url'])
+    drawn.save(r.work / f'{name}-tile.png')
     r.shots.append(f'{name}-tile.png')
-    scaled = frame.resize(shown.size, Image.LANCZOS)
+    # Compared at half its pixels: a tile is drawn at least twice as large as it shows.
+    size = (drawn.width // 2, drawn.height // 2)
+    scaled = frame.resize(size, Image.LANCZOS)
     scaled.save(r.work / f'{name}-export-scaled.png')
-    same, against = differs(shown, scaled), differs(image(other['url']), scaled)
+    same, against = (differs(image(t['url']).resize(size, Image.LANCZOS), scaled) for t in (tile, other))
     print(f'  {name}: tile at {tile["at"]} us, export frame {n} at {at} us; differs from the export in {same:.4f} of the picture, '
           f'another style in {against:.4f}', flush=True)
     return same, against
