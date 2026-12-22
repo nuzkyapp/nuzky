@@ -57,16 +57,20 @@ export const type = StyleSheet.create({
   measure: { fontFamily: font.mono, fontSize: 12, color: color.muted },
 });
 
+/** Seconds of `us`, half a millisecond on: a changed speed leaves a length some microseconds short of a whole second. */
+const secondsOf = (us: number) => (Math.max(0, us) + 500) / 1e6;
+
 export function time(us: number, tenths = false): string {
-  const total = Math.max(0, us) / 1e6;
-  const minutes = Math.floor(total / 60);
-  const seconds = total - minutes * 60;
-  const whole = Math.floor(seconds).toString().padStart(2, '0');
-  return tenths ? `${minutes}:${whole}.${Math.floor((seconds % 1) * 10)}` : `${minutes}:${whole}`;
+  const total = secondsOf(us);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = String(Math.floor(total % 60)).padStart(2, '0');
+  const base = h > 0 ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
+  return tenths ? `${base}.${Math.floor((total % 1) * 10)}` : base;
 }
 
 export function timecode(us: number, fraction = true): string {
-  const total = Math.max(0, us) / 1e6;
+  const total = secondsOf(us);
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = Math.floor(total % 60);
