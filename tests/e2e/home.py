@@ -6,7 +6,7 @@ changes."""
 import json, os, subprocess, time
 from pathlib import Path
 
-from e2e.harness import CLI, FIXTURES, LINUX, MACOS, Bridge, changed_share, close_window, deny, flow, link_models, wait, webdriver
+from e2e.harness import CLI, FIXTURES, LINUX, MACOS, TRASH, Bridge, changed_share, close_window, deny, flow, link_models, wait, webdriver
 
 DAY = 86_400
 CARDS = """return [...document.querySelectorAll('[role=listbox][aria-label=Projects] [role=option][data-path]')].map((c) => ({
@@ -380,9 +380,9 @@ def home(r):
     first_move = time.time()
     r.check('Delete moves the copy to the Trash, the toast says the videos stay and offers Undo',
             wait(lambda: not card(r, 'Croatia day two copy'), 5)
-            and any('Moved “Croatia day two copy” to the Trash. Your videos stay where they are.' == t for t in toast_texts(r)), toast_texts(r))
+            and any(f'Moved “Croatia day two copy” to the {TRASH}. Your videos stay where they are.' == t for t in toast_texts(r)), toast_texts(r))
     r.shot('trash-toast')
-    r.s.run("[...document.querySelectorAll('[data-toast]')].find((t) => t.textContent.includes('to the Trash')).querySelector('button').click()")
+    r.s.run("[...document.querySelectorAll('[data-toast]')].find((t) => t.textContent.includes(arguments[0])).querySelector('button').click()", f'to the {TRASH}')
     r.check('Undo brings it back', wait(lambda: card(r, 'Croatia day two copy'), 5))
     # Moved again 8 s later: the first move's timer must not take this one. The check 33 s after the first move
     # falls 3 s after that timer and 5 s before the second one.
@@ -417,15 +417,15 @@ def home(r):
     wait(lambda: r.s.run("return !!document.querySelector('[role=menu]')"), 3)
     time.sleep(0.3)
     r.shot('open-project-menu')
-    click(r, 'Move to Trash', '[role=menu]')
+    click(r, f'Move to {TRASH}', '[role=menu]')
     opened = lambda: r.s.run('return window.__nuzky.store.getState().snap?.path')
     r.check('the open project goes to the Trash too: another one opens behind the home screen, which stays',
             wait(lambda: not card(r, 'Talk to camera') and opened() not in (None, open_card), 10)
-            and any('Moved “Talk to camera” to the Trash.' in t for t in toast_texts(r)) and view(r)['view'] == 'home'
+            and any(f'Moved “Talk to camera” to the {TRASH}.' in t for t in toast_texts(r)) and view(r)['view'] == 'home'
             and os.path.exists(open_card), (opened(), toast_texts(r), view(r)))
     r.check('the project open now says so on its card', wait(lambda: any(c['path'] == opened() and 'Open now' in c['meta'] for c in cards(r)), 5), cards(r))
     r.shot('trash-open-project')
-    r.s.run("[...document.querySelectorAll('[data-toast]')].find((t) => t.textContent.includes('“Talk to camera” to the Trash')).querySelector('button').click()")
+    r.s.run("[...document.querySelectorAll('[data-toast]')].find((t) => t.textContent.includes(arguments[0])).querySelector('button').click()", f'“Talk to camera” to the {TRASH}')
     r.check('Undo brings it back', wait(lambda: card(r, 'Talk to camera'), 5))
     # Nuzky opened it on start and it was closed unchanged, so it keeps the day it last changed instead of moving to Today.
     talk_card = card(r, 'Talk to camera') or {}
@@ -475,7 +475,7 @@ def home(r):
     v = wait(lambda: view(r)['view'] == 'editor' and view(r), 5)
     r.check('a found sentence opens its project there, with the transcript', v and v['name'] == 'Talk to camera' and v['timeUs'] > 1_000_000
             and v['tab'] == 'transcript', v)
-    unexpected = [e for e in r.errors() if 'so it was not moved to the Trash' not in e]
+    unexpected = [e for e in r.errors() if f'so it was not moved to the {TRASH}' not in e]
     r.check('no other error toast', not unexpected, unexpected)
 
     # A cover made just before going home: the list shown at once has the project as it was, before its save lands.

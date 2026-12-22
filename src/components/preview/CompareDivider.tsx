@@ -14,6 +14,8 @@ const CHIP = "absolute top-2 rounded-md bg-black/60 px-1.5 py-0.5 text-[11px] fo
 export function CompareDivider({ width }: { width: number }) {
   const split = usePreview((s) => s.compare) ?? 0.5;
   const ref = useRef<HTMLDivElement>(null);
+  const stopDrag = useRef<() => void>(undefined);
+  useEffect(() => () => stopDrag.current?.(), []);
   // At most one frame a display frame however fast the pointer moves, the last position always included.
   useEffect(() => {
     const raf = requestAnimationFrame(() => void api.setPreviewCompare(split));
@@ -32,7 +34,7 @@ export function CompareDivider({ width }: { width: number }) {
     e.stopPropagation();
     // The line moves with the pointer from where it was grabbed, without jumping under it.
     const offset = at(e.clientX) - split;
-    followPointer({ move: (m) => set(at(m.clientX) - offset) });
+    stopDrag.current = followPointer({ move: (m) => set(at(m.clientX) - offset) });
   };
   const keys = (e: KeyboardEvent) => {
     const next = e.key === "ArrowLeft" ? split - STEP : e.key === "ArrowRight" ? split + STEP : e.key === "Home" ? 0 : e.key === "End" ? 1 : null;

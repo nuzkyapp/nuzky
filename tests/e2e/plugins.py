@@ -4,7 +4,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from e2e.harness import CLI, FIXTURES, MACOS, ROOT, Bridge, export, ffprobe, flow, leave_editor, link_models, press, wait, webdriver
+from e2e.harness import CLI, FIXTURES, MACOS, ROOT, TRASH, Bridge, export, ffprobe, flow, leave_editor, link_models, press, wait, webdriver
 from e2e.zooms import poll
 
 EXAMPLE = ROOT / 'skills/nuzky-plugin/examples/remove-short-clips'
@@ -134,7 +134,7 @@ def plugins(r):
     rejected = r.s.call("window.__nuzky.api.removePlugin('../projects')")
     r.check('removing a folder outside plugins is refused', not rejected['ok'] and rejected['error'].startswith('PLUGIN_NOT_FOUND:'), rejected)
     r.s.run("document.querySelector('[aria-label=\"More for Broken\"]').click()")
-    r.s.run("[...document.querySelectorAll('[role=menuitem]')].find((b) => b.textContent.includes('Move to Trash')).click()")
+    r.s.run("[...document.querySelectorAll('[role=menuitem]')].find((b) => b.textContent.includes(arguments[0])).click()", f'Move to {TRASH}')
     r.check('Move to Trash removes the broken plugin folder and row', wait(lambda:
         not (r.work / 'data/nuzky/plugins/broken').exists()
         and r.s.run("return !document.querySelector('[data-plugin=broken]')"), 5))

@@ -981,6 +981,23 @@ fn autosave_failure_emits_error_and_next_change_retries() {
 }
 
 #[test]
+fn a_failed_autosave_is_tried_again_without_another_edit() {
+    let f = Fixture::new();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let s = ProjectSession::open(&f.0, Mode::Write, Some(tx)).unwrap();
+    fs::remove_file(&f.0).unwrap();
+    fs::create_dir(&f.0).unwrap();
+    s.edit(rename("First"), None, Expect::default()).unwrap();
+    assert!(matches!(rx.recv().unwrap(), SessionEvent::Changed { .. }));
+    let failed = rx.recv_timeout(SAVE_DEBOUNCE + Duration::from_secs(2)).unwrap();
+    assert!(matches!(failed, SessionEvent::Saved { revision: 1, error: Some(_) }));
+    fs::remove_dir(&f.0).unwrap();
+    let saved = rx.recv_timeout(SAVE_RETRY + Duration::from_secs(2)).unwrap();
+    assert!(matches!(saved, SessionEvent::Saved { revision: 1, error: None }));
+    assert_eq!(f.disk(), s.state().unwrap().project);
+}
+
+#[test]
 fn failed_run_flush_retries_created_clip_without_duplicates() {
     let f = Fixture::new();
     let (tx, rx) = std::sync::mpsc::channel();

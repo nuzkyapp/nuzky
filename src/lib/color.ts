@@ -5,6 +5,7 @@ import { api, errorText, plainError } from "./api";
 import { editClip, findClip, useEditor } from "./store";
 import { lutEdit, type LutInfo } from "./looks";
 import type { Clip, LogProfile } from "./types";
+import { TRASH } from "./system";
 
 export * from "./looks";
 
@@ -71,7 +72,7 @@ export async function pickAndImportLut() {
 export async function removeLut(lut: LutInfo) {
   try {
     await api.removeLut(lut.id);
-    useEditor.getState().toast({ kind: "info", text: `Moved “${lut.name}” to the Trash. Clips with it play without it.` });
+    useEditor.getState().toast({ kind: "info", text: `Moved “${lut.name}” to the ${TRASH}. Clips with it play without it.` });
   } catch (e) {
     useEditor.getState().toast({ kind: "error", text: `Couldn't remove “${lut.name}”: ${plainError(errorText(e))}` });
   }

@@ -4,7 +4,7 @@ plugin's files and nothing else."""
 import hashlib, io, json, shutil, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from e2e.harness import FIXTURES, ROOT, flow, press, wait, webdriver
+from e2e.harness import FIXTURES, ROOT, TRASH, flow, press, wait, webdriver
 
 COMMIT = 'c0ffee' * 6 + 'c0ff'
 EXAMPLE = ROOT / 'skills/nuzky-plugin/examples/remove-short-clips'
@@ -371,7 +371,7 @@ def plugins_gallery(r):
             shown and note in shown['text'] and any(b['text'] == 'Replace your plugin' for b in shown['buttons']), shown)
     shot(r, 'gallery-clash')
     r.s.run(CLICK, 'Replace your plugin')
-    question = f'Your plugin “{name}” goes to the Trash. You can put it back from there.'
+    question = f'Your plugin “{name}” goes to the {TRASH}. You can put it back from there.'
     asking = wait(lambda: question in (detail(r, 'remove-short-clips') or {}).get('text', ''), 5)
     r.check('Replace asks first, naming the user\'s plugin that goes to the Trash, and keeps the note',
             asking and note in detail(r, 'remove-short-clips')['text'], detail(r, 'remove-short-clips'))
@@ -413,7 +413,7 @@ def plugins_gallery(r):
             and any(b['text'] == 'Replace your edited copy' for b in shown['buttons']), shown)
     r.s.run(CLICK, 'Replace your edited copy')
     r.check('Replace asks first, saying the edited copy goes to the Trash with its changes', wait(lambda:
-            'Your edited copy goes to the Trash, with your changes.' in detail(r, 'beat-flash')['text'], 5))
+            f'Your edited copy goes to the {TRASH}, with your changes.' in detail(r, 'beat-flash')['text'], 5))
     shot(r, 'gallery-edited-replace')
     r.s.run(CLICK, 'Replace your edited copy')
     r.check('confirming installs the gallery\'s version over the edited copy', wait(lambda: state(r, 'beat-flash') == 'installed', 15)
@@ -537,7 +537,7 @@ def plugins_gallery(r):
     r.s.run(TAB, 'installed')
     wait(lambda: r.s.run("return !!document.querySelector('[aria-label=\"More for Beat flash\"]')"), 5)
     r.s.run("document.querySelector('[aria-label=\"More for Beat flash\"]').click()")
-    r.s.run("[...document.querySelectorAll('[role=menuitem]')].find((b) => b.textContent.includes('Move to Trash')).click()")
+    r.s.run("[...document.querySelectorAll('[role=menuitem]')].find((b) => b.textContent.includes(arguments[0])).click()", f'Move to {TRASH}')
     gone = wait(lambda: not (plugins / 'beat-flash').exists(), 5)
     r.check('Move to Trash removes the installed gallery plugin', gone)
     r.check('it lands in the Trash and the gallery\'s record forgets it',

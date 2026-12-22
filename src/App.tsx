@@ -378,6 +378,11 @@ function useBackendEvents() {
     // Said once each, and kept until dismissed: a settings file Nuzky could not read and kept aside.
     const setAside = () => void api.settingsSetAside().then((said) => said.forEach((text) => useEditor.getState().toast({ kind: "warning", text })), () => {});
     offs.push(listen("settings-set-aside", setAside));
+    offs.push(
+      listen("sound-failed", () =>
+        useEditor.getState().toast({ kind: "error", text: "The sound output didn't open, so the preview plays without sound. Check the system's sound settings or restart the computer." }),
+      ),
+    );
     setAside();
     offs.push(listen("close-while-installing", () => useEditor.getState().toast({ kind: "info", text: "Installing the update. Nuzky restarts in a moment." })));
     offs.push(

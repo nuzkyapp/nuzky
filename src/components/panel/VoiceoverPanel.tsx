@@ -15,8 +15,8 @@ import {
   voiceoverKeys,
 } from "../../lib/voiceover";
 import { Button, IconButton, LockReason, useLockReason } from "../ui";
+import { MAC } from "../../lib/system";
 
-const MAC = navigator.userAgent.includes("Mac");
 
 /** The whole advice. While the creator reads it is the tooltip of a line of fixed height, so the script never moves. */
 const WARNINGS: Record<MicWarning, string> = {
