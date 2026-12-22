@@ -1,3 +1,4 @@
+use crate::user_env::{user_command, user_var};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::io::Read;
@@ -87,7 +88,7 @@ fn executable(path: &Path) -> bool {
 /// found anyway could not start `node`. The login shell's `PATH` adds the folders the user's terminal has.
 pub fn agent_path() -> &'static OsString {
     static PATH: LazyLock<OsString> = LazyLock::new(|| {
-        let current = std::env::var_os("PATH").unwrap_or_default();
+        let current = user_var("PATH").unwrap_or_default();
         #[cfg(target_os = "macos")]
         if let Some(shell) = login_shell_path() {
             let mut dirs: Vec<PathBuf> = Vec::new();
@@ -182,7 +183,7 @@ fn run_in(
     timeout: Duration,
     path: Option<&OsString>,
 ) -> std::io::Result<Option<Output>> {
-    let mut command = Command::new(program);
+    let mut command = user_command(program);
     match path {
         Some(path) if path.is_empty() => {
             command.env_remove("PATH");
@@ -334,7 +335,7 @@ fn processes() -> Vec<(i32, i32, i32)> {
 
 #[cfg(all(unix, not(target_os = "linux")))]
 fn processes() -> Vec<(i32, i32, i32)> {
-    let Ok(output) = Command::new("/bin/ps").args(["-axo", "pid=,ppid=,pgid="]).stdin(Stdio::null()).output() else {
+    let Ok(output) = user_command("/bin/ps").args(["-axo", "pid=,ppid=,pgid="]).stdin(Stdio::null()).output() else {
         return Vec::new();
     };
     String::from_utf8_lossy(&output.stdout)
@@ -419,7 +420,7 @@ mod tests {
         use std::os::unix::process::CommandExt;
         // As OpenCode 2 starts its server and that the bridge: `set -m` gives each background job its own
         // group, in dash (Ubuntu's sh) only with a terminal.
-        let mut agent = Command::new("bash")
+        let mut agent = user_command("bash")
             .args(["-c", "set -m; bash -c 'set -m; sleep 30 & echo $!; wait' & echo $!; wait"])
             .process_group(0)
             .stdout(Stdio::piped())

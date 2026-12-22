@@ -8,7 +8,6 @@ use nuzky_mcp::sounds::{self, Kind, Page, Sound};
 use nuzky_session::Expect;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_opener::OpenerExt;
 
 use crate::{AppState, CmdResult, Snapshot, err, lock_session};
 use nuzky_preview::AudioOut;
@@ -219,5 +218,5 @@ pub fn open_sound_page(app: AppHandle, url: String) -> CmdResult<()> {
     if !url.starts_with("https://") || url.contains(char::is_whitespace) {
         return Err("Only web pages open from the sound library".into());
     }
-    app.opener().open_url(url, None::<&str>).map_err(err)
+    crate::updates::open_outside(&app, &url).map_err(err)
 }

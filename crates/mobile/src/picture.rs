@@ -5,7 +5,10 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use anyhow::Result;
+use nuzky_engine::Project;
+use nuzky_engine::key;
 use nuzky_engine::model::Asset;
+use nuzky_preview::Msg;
 use serde_json::{Value, json};
 
 use crate::App;
@@ -28,6 +31,16 @@ fn project(method: &str, args: &Args, open: &Open, cache: &Path) -> Option<Resul
     Some(match method {
         "follow" => follow(args, open),
         "peopleMissing" => people_missing(open, cache),
+        "unkeyed" => args.read("clipId").and_then(|clip_id: Option<String>| open.preview(Msg::Unkeyed(clip_id))),
+        "findScreens" => args.read("clipIds").and_then(|ids: Vec<String>| {
+            look_at_screens(args, open, cache, move |cache, project| {
+                ids.iter()
+                    .map(|id| key::find_screen(cache, project, id))
+                    .collect::<Result<Vec<_>>>()
+                    .map(|found| json!(found))
+            })
+        }),
+        "pickScreen" => pick_screen(args, open, cache),
         _ => return None,
     })
 }
@@ -48,6 +61,26 @@ fn follow(args: &Args, open: &Open) -> Result<Value> {
             "keyframes": found.keyframes, "foundUs": found.found_us, "lostUs": found.lost_us, "revision": step,
         }))
     })
+}
+
+/// The colour of the clip `clipId` as recorded around `at`, a point of its whole upright picture from 0 to 1 each way.
+fn pick_screen(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
+    let (clip_id, t_us, at) = (args.text("clipId")?.to_owned(), args.int("tUs")?, args.read::<[f32; 2]>("at")?);
+    look_at_screens(args, open, cache, move |cache, project| {
+        key::pick_color(cache, project, &clip_id, t_us, at).map(|color| json!(color))
+    })
+}
+
+/// Reading a clip's frames takes a while, so it is a job.
+fn look_at_screens(
+    args: &Args,
+    open: &Open,
+    cache: &Path,
+    look: impl FnOnce(&Path, &Project) -> Result<Value> + Send + 'static,
+) -> Result<Value> {
+    open.check_epoch(args.epoch())?;
+    let (cache, project) = (cache.to_owned(), open.project()?);
+    jobs::spawn("library", move |_, _| look(&cache, &project))
 }
 
 /// The paths of the files whose clips with a background wait for their person (`matte`), and of those whose clips with

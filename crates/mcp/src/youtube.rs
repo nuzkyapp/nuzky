@@ -90,7 +90,7 @@ fn known_dirs() -> Vec<PathBuf> {
 
 /// The app's PATH, then the folders installers use.
 fn search_dirs() -> Vec<PathBuf> {
-    let path = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default();
+    let path = nuzky_agent::user_var("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default();
     path.into_iter().chain(known_dirs()).collect()
 }
 
@@ -392,7 +392,7 @@ fn command(format: &str, args: &[&str]) -> Result<Command> {
     let program = find().ok_or_else(missing)?;
     // yt-dlp runs deno and ffmpeg from its PATH, which an app started from the Dock lacks.
     let path = std::env::join_paths(program.parent().map(Path::to_path_buf).into_iter().chain(search_dirs()))?;
-    let mut command = Command::new(program);
+    let mut command = nuzky_agent::user_command(program);
     command
         .args(["--ignore-config", "--no-playlist", "--encoding", "utf-8", "--socket-timeout", "20", "-f", format])
         .args(args)

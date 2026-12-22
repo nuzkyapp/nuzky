@@ -360,7 +360,7 @@ impl OpenSession {
                     SessionEvent::Saved { revision, error } => {
                         app.emit("saved", store::SavedEvent { revision, error }).ok();
                     }
-                    SessionEvent::RunSummary { run_id, changes } => {
+                    SessionEvent::RunSummary { changes, step: run_id, .. } => {
                         app.emit(
                             "run-summary",
                             serde_json::json!({ "runId": run_id, "changes": changes, "cut": false }),

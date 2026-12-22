@@ -751,7 +751,7 @@ export function ExportDialog() {
                 ) : (
                   <p className="tabular col-start-2 -mt-1 flex items-center gap-1.5 text-[12px] text-muted">
                     <AudioLines size={14} className="shrink-0" />
-                    Loudness −14 LUFS, applied to the file
+                    Loudness up to −14 LUFS; music stays as far under speech
                   </p>
                 ))}
               <span className="text-right text-[13px] text-muted">Resolution</span>

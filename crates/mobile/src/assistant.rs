@@ -116,10 +116,10 @@ fn steer(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
     Ok(json!(PANEL.steer(&open.host, &args.text("turn")?, &prompt).map_err(Error::msg)?))
 }
 
-/// Takes back the whole run, while nothing came after it.
+/// Takes back all of a card, the runs for one message, while nothing came after it.
 fn undo(args: &Args, open: &Open) -> Result<Value> {
     open.check_epoch(args.epoch())?;
-    open.host.session.undo_run(&args.text("runId")?)?;
+    open.host.session.undo_answer(&args.text("runId")?)?;
     open.snapshot()
 }
 
