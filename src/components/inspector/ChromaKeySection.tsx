@@ -8,7 +8,7 @@ import { useFold } from "./folds";
 const AMOUNTS = [
   { key: "strength", label: "Strength", title: "More clears shadows and folds of the screen, less keeps clothes and hair near its color" },
   { key: "softness", label: "Softness", title: "How gradually the edge fades" },
-  { key: "spill", label: "Remove tint", title: "Takes the screen's light off hair, skin and clothes. Past 50 % it also changes yellow and green clothes." },
+  { key: "spill", label: "Remove tint", title: "Takes the screen's light off hair, skin and clothes. Less keeps clothes near the screen's color as they are." },
 ] as const;
 
 /**
@@ -19,7 +19,8 @@ const AMOUNTS = [
 export function ChromaKeySection({ clips, fold = false }: { clips: Clip[]; fold?: boolean }) {
   const ids = clips.map((c) => c.id);
   const finding = useKey((s) => ids.some((id) => s.finding.includes(id)));
-  const notFound = useKey((s) => ids.some((id) => s.notFound.includes(id)));
+  const lost = useKey((s) => s.notFound);
+  const notFound = ids.some((id) => lost.includes(id));
   const picking = useKey((s) => !!s.picking && s.picking.ids.some((id) => ids.includes(id)));
   const keys = clips.map(keyOf);
   const found = keys.filter((k) => k !== null);
@@ -35,8 +36,10 @@ export function ChromaKeySection({ clips, fold = false }: { clips: Clip[]; fold?
     const main = s.snap?.project.tracks.find((t) => t.id === "main");
     return clips.some((c) => isKeyed(c) && c.content.type === "media" && (c.content.background?.type ?? "none") === "none" && !!main?.clips.some((m) => m.id === c.id));
   });
+  // Only the clips the line is about: the others have their own screen's colour.
+  const lacking = clips.filter((c, i) => (notFound ? lost.includes(c.id) : keys[i] && !hasHue(keys[i].color))).map((c) => c.id);
   const pick = (
-    <Button className="h-7 shrink-0 px-2.5 text-[12px]" onClick={() => startPickingScreen(ids)}>
+    <Button className="h-7 shrink-0 px-2.5 text-[12px]" onClick={() => startPickingScreen(lacking)}>
       Pick color
     </Button>
   );

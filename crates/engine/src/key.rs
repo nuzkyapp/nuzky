@@ -145,14 +145,15 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let a = 1.0 - smoothstep(key.curve.x, key.curve.y, mix(share, 1.0, shadow));
 
     // Up to half of the slider takes out the screen's light that is clearly its own, and every trace of its hue where
-    // the pixel lets the screen through; the rest takes that trace out everywhere, yellow clothes included.
+    // the pixel holds a share of the screen; the rest takes that trace out everywhere, yellow clothes included.
     let trace = clamp(along / size, 0.0, 1.0);
     let on = min(1.0, 2.0 * key.curve.z);
     let everywhere = max(0.0, 2.0 * key.curve.z - 1.0);
-    // Hair and skin are warmer than grey, so in a pixel mixed with the screen a little more of it is there than shows.
+    // Hair and skin are warmer than grey, so a see-through pixel holds a little more of the screen than shows.
     let mixed = smoothstep(0.0, 0.15, share);
-    let spill = on * mix(tint, trace * (1.0 + 0.15 * mixed), max(everywhere, mixed));
-    let light = GIVE_BACK * spill * (1.0 - min(1.0, 4.0 * (1.0 - a))) * dot(screen, LUMA);
+    let through = min(1.0, 4.0 * (1.0 - a));
+    let spill = on * mix(tint, trace * (1.0 + 0.15 * mixed * through), max(everywhere, mixed));
+    let light = GIVE_BACK * spill * (1.0 - through) * dot(screen, LUMA);
     // What is left is the subject's share of the pixel, brought back to the subject's own colour.
     let clean = clamp(
         mix(rgb, (rgb - spill * screen + light) / max(1.0 - share * (1.0 - a), 0.15), on),
