@@ -484,6 +484,7 @@ fn style(size: f32, color: &str, bold: bool, stroke: f32) -> TextStyle {
         line_spacing: 0.0,
         align: TextAlign::Center,
         box_radius: BOX_RADIUS,
+        max_lines: None,
     }
 }
 
