@@ -26,7 +26,7 @@ jobs:
       - if: matrix.part == 'test'
         run: cargo test -p nuzky-engine --lib --test qa_export --locked --no-run
       - if: matrix.part == 'test'
-        run: cargo test -p nuzky-engine --lib --locked gpu:: -- --nocapture --test-threads 1
+        run: cargo test -p nuzky-engine --lib --locked gpu -- --nocapture --test-threads 1
       - name: Export on the first adapter that opens, then with an unknown backend name
         if: matrix.part == 'test'
         shell: bash
