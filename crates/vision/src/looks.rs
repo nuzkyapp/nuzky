@@ -29,6 +29,8 @@ const MAX_LOOKS: i64 = 1_200;
 const LOOK_SIDE: u32 = 640;
 /// The scene model squeezes every picture to 768 × 768.
 const TELL_SIDE: u32 = 768;
+/// A picture's small print is read better when only the scene model makes it smaller.
+const PICTURE_SIDE: u32 = 2304;
 /// How long after a look the picture is compared with, to see what moves.
 const MOTION_US: i64 = 120_000;
 /// Cells across and down a look's grids.
@@ -282,7 +284,11 @@ impl Teller {
         check_cancel(cancel)?;
         let started = Instant::now();
         if self.source.as_ref().is_none_or(|(id, _)| *id != asset.id) {
-            self.source = Some((asset.id.clone(), Source::new(asset, TELL_SIDE)?));
+            let side = match asset.kind {
+                AssetKind::Image => asset.width.max(asset.height).clamp(TELL_SIDE, PICTURE_SIDE),
+                _ => TELL_SIDE,
+            };
+            self.source = Some((asset.id.clone(), Source::new(asset, side)?));
         }
         let frame = self.source.as_mut().context("No source")?.1.frame(t)?;
         let florence = match &mut self.florence {

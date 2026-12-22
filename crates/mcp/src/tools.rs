@@ -2395,8 +2395,8 @@ impl Backend {
             match self.export(parse(json!({"path": path, "preset": args.preset}))?, &self.host.session.state()?) {
                 Ok(mut job) => {
                     // The whole call waits anyway, so the export of a short video comes back done.
-                    if let (Some(within), Some(id)) = (self.answer_within, job["job_id"].as_str().map(str::to_owned)) {
-                        let within = within.max(WHOLE_CALL.saturating_sub(started.elapsed()));
+                    if let (Some(_), Some(id)) = (self.answer_within, job["job_id"].as_str().map(str::to_owned)) {
+                        let within = WHOLE_CALL.saturating_sub(started.elapsed());
                         job = self.host.jobs.wait_for(&self.client.id, &id, within, &self.closed)?;
                     }
                     answer["export"] = job;

@@ -190,8 +190,14 @@ fn unused_times(asset: &Asset) -> Vec<i64> {
 
 /// How long get_transcript waits for looks that are still being taken.
 const ANSWER_WITHIN: Duration = Duration::from_secs(20);
+/// And this much longer for pictures not read yet, still within the minute MCP clients commonly give a tool.
+const PICTURES_WITHIN: Duration = Duration::from_secs(25);
 const JOB: &str = nuzky_session::jobs::MAP;
 static STARTING: Mutex<()> = Mutex::new(());
+
+/// Files whose sound could not be prepared since this program started. Their picture is looked at all the same, and an
+/// analysis that needs the sound tries again by itself.
+static UNHEARD: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// Files the scene model failed on since this program started; what is measured on their frames stands.
 static UNTOLD: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
@@ -247,11 +253,17 @@ pub(crate) fn answer(
     let deadline = Instant::now() + ANSWER_WITHIN;
     let running = |job: &String| host.jobs.get(job, false).is_ok_and(|job| job["status"] == "running");
     let job = start(host, client, project, state);
-    while job.as_ref().is_some_and(running) && Instant::now() < deadline && !closed.load(Ordering::Acquire) {
-        std::thread::sleep(Duration::from_millis(50));
+    let models = nuzky_analysis::models_dir();
+    let unread = || !unread(project, &host.cache_dir, Eyes::installed(&models)).is_empty();
+    while job.as_ref().is_some_and(running) && !closed.load(Ordering::Acquire) {
+        // On a busy computer pictures take longer, and without their writing the agent places them blind.
+        let late = Instant::now().saturating_duration_since(deadline);
+        if Instant::now() >= deadline && (late > PICTURES_WITHIN || !unread()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(if late.is_zero() { 50 } else { 500 }));
     }
     let working = job.as_ref().is_some_and(running);
-    let models = nuzky_analysis::models_dir();
     text(project, derived, &host.cache_dir, &models, range.map(|[a, b]| (a, b)), working)
 }
 
@@ -271,10 +283,24 @@ pub(crate) fn prepare(
         let result = nuzky_engine::audio::ensure_pcm(cache, asset, |_| nuzky_session::jobs::check_cancel(cancel));
         nuzky_session::jobs::check_cancel(cancel)?;
         if let Err(error) = result {
-            give_up(asset, &error);
+            log::warn!("The video map does not hear {}: {error:#}", asset.name);
+            if let Ok(mut all) = UNHEARD.lock() {
+                all.insert(nuzky_engine::media::file_key(&asset.path));
+            }
         }
     }
     let eyes = Eyes::installed(models);
+    let mut teller = Teller::new();
+    // Then the pictures: an agent places them early, and what a video shows it can find out later.
+    for asset in unread(project, cache, eyes) {
+        progress("reading_pictures", 0.0);
+        let result = looks::look(asset, &[0], cache, models, eyes, cancel, &mut |_| {});
+        nuzky_session::jobs::check_cancel(cancel)?;
+        match result {
+            Ok(()) => tell(&mut teller, asset, 0, cache, models, cancel)?,
+            Err(error) => give_up(asset, &error),
+        }
+    }
     let needed = needed(project);
     let total: usize = needed.iter().map(|(_, times)| times.len()).sum();
     let mut done = 0;
@@ -291,7 +317,6 @@ pub(crate) fn prepare(
         done += times.len();
     }
     if eyes.words {
-        let mut teller = Teller::new();
         let wanted = to_describe(project, cache);
         for (i, (id, t)) in wanted.iter().enumerate() {
             progress("describing", i as f32 / wanted.len() as f32);
@@ -300,17 +325,40 @@ pub(crate) fn prepare(
                 break;
             }
             let Some(asset) = project.asset(id).filter(|a| !untold(a)) else { continue };
-            let result = teller.tell(asset, *t, cache, models, cancel);
-            nuzky_session::jobs::check_cancel(cancel)?;
-            if let Err(error) = result {
-                log::warn!("The video map does not say what {} shows: {error:#}", asset.name);
-                if let Ok(mut all) = UNTOLD.lock() {
-                    all.insert(nuzky_engine::media::file_key(&asset.path));
-                }
-            }
+            tell(&mut teller, asset, *t, cache, models, cancel)?;
         }
     }
     Ok(())
+}
+
+/// Puts one moment in words; a file the scene model fails on is not tried again.
+fn tell(teller: &mut Teller, asset: &Asset, t: i64, cache: &Path, models: &Path, cancel: &AtomicBool) -> Result<()> {
+    let result = teller.tell(asset, t, cache, models, cancel);
+    nuzky_session::jobs::check_cancel(cancel)?;
+    if let Err(error) = result {
+        log::warn!("The video map does not say what {} shows: {error:#}", asset.name);
+        if let Ok(mut all) = UNTOLD.lock() {
+            all.insert(nuzky_engine::media::file_key(&asset.path));
+        }
+    }
+    Ok(())
+}
+
+/// Pictures read before anything else, so a folder of photos does not hold up the video.
+const PICTURES_FIRST: usize = 6;
+
+/// The first pictures whose writing is not read yet, those not on the timeline before the others.
+fn unread<'a>(project: &'a Project, cache: &Path, eyes: Eyes) -> Vec<&'a Asset> {
+    if !eyes.words {
+        return Vec::new();
+    }
+    let waiting: BTreeSet<&str> = unused(project).map(|a| a.id.as_str()).collect();
+    let mut pictures: Vec<&Asset> =
+        project.assets.iter().filter(|a| a.kind == AssetKind::Image && a.credit.is_none()).collect();
+    pictures.sort_by_key(|a| !waiting.contains(a.id.as_str()));
+    pictures.truncate(PICTURES_FIRST);
+    pictures.retain(|a| !unreadable(a) && !untold(a) && !looks::read(cache, a).said.contains_key(&0));
+    pictures
 }
 
 /// The files heard on the timeline whose sound is not prepared.
@@ -319,7 +367,8 @@ fn unheard<'a>(project: &'a Project, cache: &Path) -> Vec<&'a Asset> {
     project
         .assets
         .iter()
-        .filter(|a| heard.contains(&a.id) && nuzky_engine::audio::has_audio(a) && !unreadable(a))
+        .filter(|a| heard.contains(&a.id) && nuzky_engine::audio::has_audio(a))
+        .filter(|a| !UNHEARD.lock().is_ok_and(|all| all.contains(&nuzky_engine::media::file_key(&a.path))))
         .filter(|a| !nuzky_engine::audio::pcm_path(cache, a).exists())
         .collect()
 }
@@ -857,53 +906,79 @@ fn around(places: impl Iterator<Item = [f32; 4]>) -> Option<[f32; 4]> {
 /// The least height of a line of writing that reads on a phone, as a share of the canvas's short side: 36 px of 1080.
 const READS_ON_A_PHONE: f32 = 1.0 / 30.0;
 
-/// How a picture's writing shows whole and readable over the canvas, as values for the clip's transform, and what to
-/// show of it when all of it at once is too small.
+/// How a picture's writing shows whole and readable over the canvas, as values for the clip's transform; when all of it
+/// at once is too small, the part of it that reads best by itself, such as the headline of an article.
 fn writing_placed(canvas: &Canvas, asset: &Asset, texts: &[(String, [f32; 4])]) -> Option<String> {
-    let mut lines: Vec<&(String, [f32; 4])> = texts.iter().collect();
-    lines.sort_by(|a, b| a.1[1].total_cmp(&b.1[1]));
+    let lines: Vec<&(String, [f32; 4])> = texts.iter().collect();
+    let least = canvas.width.min(canvas.height) as f32 * READS_ON_A_PHONE;
+    let (height, transform) = placed(canvas, asset, &lines)?;
+    if height >= least {
+        return Some(format!("all its writing shows {height:.0} px high at {transform}"));
+    }
+    let said =
+        |block: &[&(String, [f32; 4])]| block.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>().join(" ");
+    let mut blocks: Vec<(f32, f32, String, String)> = blocks(&lines)
+        .iter()
+        .filter_map(|block| {
+            let (height, transform) = placed(canvas, asset, block)?;
+            let mut sizes: Vec<f32> = block.iter().map(|(_, at)| at[3]).collect();
+            Some((height, median(&mut sizes, f32::total_cmp)?, transform, said(block)))
+        })
+        .collect();
+    // A word of a menu or a name says nothing by itself.
+    if blocks.iter().any(|(.., text)| says_something(text)) {
+        blocks.retain(|(.., text)| says_something(text));
+    }
+    let readable = blocks.iter().filter(|(height, ..)| *height >= least).max_by(|a, b| a.1.total_cmp(&b.1));
+    let (height_of_part, _, part, text) =
+        readable.or_else(|| blocks.iter().max_by(|a, b| a.0.total_cmp(&b.0))).cloned()?;
+    let small = if height_of_part < least { ", still small for a phone," } else { "" };
+    Some(format!(
+        "all its writing at once is {height:.0} px high, too small for a phone; its part \"{}\" shows {height_of_part:.0} px high{small} at {part}",
+        gist(&text, 140)
+    ))
+}
+
+fn says_something(text: &str) -> bool {
+    text.chars().count() >= 15 && text.split_whitespace().count() >= 3
+}
+
+/// How high the lines are when all of them show as large as the canvas lets them, and the transform that does it.
+fn placed(canvas: &Canvas, asset: &Asset, lines: &[&(String, [f32; 4])]) -> Option<(f32, String)> {
     let [w, h] = nuzky_engine::layout::fitted(canvas, asset);
     let (cw, ch) = (canvas.width as f32, canvas.height as f32);
     let safe = canvas.title_safe();
     // Beside the buttons of Reels, which stand lower, writing may take the width of the canvas.
     let (left, right) = (cw * 0.04, cw * 0.96);
-    let place = |lines: &[&(String, [f32; 4])]| {
-        let [x, y, tw, th] = around(lines.iter().map(|(_, at)| *at))?;
-        let scale = ((right - left) / (tw * w)).min((safe.bottom - safe.top) / (th * h)).min(8.0);
-        let mut heights: Vec<f32> = lines.iter().map(|(_, at)| at[3] * h * scale).collect();
-        let height = median(&mut heights, f32::total_cmp)?;
-        let dx = (left + right) / 2.0 / cw - 0.5 - (x + tw / 2.0 - 0.5) * w * scale / cw;
-        let dy = (safe.top + safe.bottom) / 2.0 / ch - 0.5 - (y + th / 2.0 - 0.5) * h * scale / ch;
-        // Rounded first, so none is written as -0.00.
-        let [dx, dy] = [dx, dy].map(|v| (v * 100.0).round() / 100.0 + 0.0);
-        Some((height, format!("scale {scale:.2}, x {dx:.2}, y {dy:.2}")))
-    };
-    let least = cw.min(ch) * READS_ON_A_PHONE;
-    let (height, transform) = place(&lines)?;
-    if height >= least {
-        return Some(format!("all its writing shows {height:.0} px high at {transform}"));
+    let [x, y, tw, th] = around(lines.iter().map(|(_, at)| *at))?;
+    let scale = ((right - left) / (tw * w)).min((safe.bottom - safe.top) / (th * h)).min(8.0);
+    let mut heights: Vec<f32> = lines.iter().map(|(_, at)| at[3] * h * scale).collect();
+    let height = median(&mut heights, f32::total_cmp)?;
+    let dx = (left + right) / 2.0 / cw - 0.5 - (x + tw / 2.0 - 0.5) * w * scale / cw;
+    let dy = (safe.top + safe.bottom) / 2.0 / ch - 0.5 - (y + th / 2.0 - 0.5) * h * scale / ch;
+    // Rounded first, so none is written as -0.00.
+    let [dx, dy] = [dx, dy].map(|v| (v * 100.0).round() / 100.0 + 0.0);
+    Some((height, format!("scale {scale:.2}, x {dx:.2}, y {dy:.2}")))
+}
+
+/// Lines of about one size close under each other: a headline, a paragraph, a caption.
+fn blocks<'a>(lines: &[&'a (String, [f32; 4])]) -> Vec<Vec<&'a (String, [f32; 4])>> {
+    let mut lines = lines.to_vec();
+    lines.sort_by(|a, b| a.1[1].total_cmp(&b.1[1]));
+    let mut out: Vec<Vec<&(String, [f32; 4])>> = Vec::new();
+    for line in lines {
+        let [x, y, w, h] = line.1;
+        let goes_on = |block: &&mut Vec<&(String, [f32; 4])>| {
+            let [bx, by, bw, bh] = block[block.len() - 1].1;
+            let over = (x + w).min(bx + bw) - x.max(bx);
+            (0.7..1.4).contains(&(h / bh.max(1e-6))) && y > by && y - (by + bh) < h && over > w.min(bw) * 0.5
+        };
+        match out.iter_mut().rev().find(goes_on) {
+            Some(block) => block.push(line),
+            None => out.push(vec![line]),
+        }
     }
-    let largest = (0..lines.len()).max_by(|&a, &b| lines[a].1[3].total_cmp(&lines[b].1[3]))?;
-    let (mut from, mut to) = (largest, largest);
-    let (mut height_of_part, mut part) = place(&lines[from..=to])?;
-    loop {
-        let wider = [(from.checked_sub(1), Some(to)), (Some(from), Some(to + 1).filter(|t| *t < lines.len()))]
-            .into_iter()
-            .filter_map(|(a, b)| Some((a?, b?)))
-            .filter_map(|(a, b)| Some((a, b, place(&lines[a..=b])?)))
-            .filter(|(.., (height, _))| *height >= least)
-            .max_by(|a, b| a.2.0.total_cmp(&b.2.0));
-        let Some((a, b, (height, transform))) = wider else { break };
-        (from, to, height_of_part, part) = (a, b, height, transform);
-    }
-    if height_of_part < least {
-        return Some(format!("its writing is too small for a phone: {height:.0} px at most"));
-    }
-    let said = lines[from..=to].iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>().join(" ");
-    Some(format!(
-        "all its writing at once is {height:.0} px high, too small for a phone; \"{}\" shows {height_of_part:.0} px high at {part}",
-        gist(&said, 60)
-    ))
+    out
 }
 
 /// What somebody in this view holds, and where on the canvas.
@@ -934,7 +1009,7 @@ fn cut_off(project: &Project, samples: &[&Sample], known: &Known, told: &[(Strin
 }
 
 /// When other pictures lie over the whole picture of the main track.
-fn hidden(samples: &[Sample], range: (i64, i64)) -> Option<String> {
+fn hidden(samples: &[&Sample], range: (i64, i64)) -> Option<String> {
     let over = |s: &Sample| {
         let main = s.layers.iter().find(|l| l.main)?;
         let top = s.picture()?;
@@ -1208,14 +1283,15 @@ pub(crate) fn text(
     let eyes = Eyes::installed(models);
     let duration = project.duration_us();
     let mut lines: Vec<String> = Vec::new();
-    let whole = range.unwrap_or((0, duration));
+    let part = range.unwrap_or((0, duration));
+    let part = (part.0.max(0), part.1.min(duration));
     let mut looked = (0, 0);
-    if whole.0 < whole.1.min(duration) {
-        let whole = (whole.0, whole.1.min(duration));
-        let samples = samples(project, &known, whole);
-        let shown = samples.iter().filter_map(|s| s.picture());
+    if part.0 < part.1 {
+        // A part is told from the same looks as the whole, which are the ones taken and put in words.
+        let samples = samples(project, &known, (0, duration));
+        let shown = samples.iter().filter(|s| (part.0..part.1).contains(&s.t)).filter_map(|s| s.picture());
         looked = shown.fold((0, 0), |(seen, all), l| (seen + usize::from(l.look.is_some()), all + 1));
-        lines.extend(timeline_lines(project, derived, cache, &known, &samples, whole));
+        lines.extend(timeline_lines(project, derived, cache, &known, &samples, part));
     }
     if range.is_none() {
         lines.extend(unused(project).map(|asset| unused_line(&project.canvas, asset, &known)));
@@ -1235,6 +1311,11 @@ pub(crate) fn text(
     let mut missing = Vec::new();
     if looked.0 < looked.1 {
         missing.push(format!("{} of {} moments not seen", looked.1 - looked.0, looked.1));
+    }
+    let unreadable: Vec<&str> =
+        project.assets.iter().filter(|a| shows_picture(a) && unreadable(a)).map(|a| a.name.as_str()).take(3).collect();
+    if !unreadable.is_empty() {
+        missing.push(format!("cannot read {}", unreadable.join(", ")));
     }
     if working {
         missing.push("Nuzky is still looking, so a later get_transcript says more".into());
@@ -1260,6 +1341,7 @@ fn span((a, b): (i64, i64)) -> String {
     format!("{}-{}", seconds(a), seconds(b))
 }
 
+/// The lines on the part `range` of the timeline, whose `samples` are the whole of it.
 fn timeline_lines(
     project: &Project,
     derived: &Derived,
@@ -1277,7 +1359,8 @@ fn timeline_lines(
         .flat_map(|c| [(c.start_us, c.end_us()), (c.end_us(), c.end_us())])
         .collect();
     clips.sort_unstable();
-    let rows = rows(&shots.spans(samples, &clips, range));
+    let rows = rows(&shots.spans(samples, &clips, (0, project.duration_us())));
+    let inside = |t: i64| (range.0..range.1).contains(&t);
     let said = |s: usize| shots.setups[s].shown_at.as_ref().and_then(|(asset, t)| known.said(asset, *t));
     let told = |s: usize| -> Vec<(String, i64)> {
         let changes = shots.changes.iter().filter(|c| c.setup == s).map(|c| (c.asset.clone(), c.source_us));
@@ -1287,8 +1370,25 @@ fn timeline_lines(
     let mut names: HashMap<usize, String> = HashMap::new();
     let mut read = BTreeSet::new();
     for row in &rows {
-        let of: Vec<&Sample> =
+        let name = letter(names.len());
+        if !row.quick {
+            names.insert(row.setups[0], name.clone());
+        }
+        let times: Vec<String> = row
+            .spans
+            .iter()
+            .map(|(a, b)| (*a.max(&range.0), *b.min(&range.1)))
+            .filter(|(a, b)| a < b)
+            .map(span)
+            .collect();
+        if times.is_empty() {
+            continue;
+        }
+        let all: Vec<&Sample> =
             row.setups.iter().flat_map(|&s| &shots.setups[s].samples).map(|&i| &samples[i]).collect();
+        let here: Vec<&Sample> = all.iter().copied().filter(|s| inside(s.t)).collect();
+        // A part shorter than the time between two looks.
+        let of = if here.is_empty() { all } else { here };
         let told: Vec<(String, i64)> = row.setups.iter().flat_map(|&s| told(s)).collect();
         let mut parts: Vec<String> = Vec::new();
         parts.extend(faces(project, &of));
@@ -1307,7 +1407,6 @@ fn timeline_lines(
                 None => places(true).map_or("nothing free".into(), |p| format!("free only over the body {p}")),
             });
         }
-        let times: Vec<String> = row.spans.iter().copied().map(span).collect();
         if row.quick {
             let texts: Vec<_> = row.shown().into_iter().filter_map(said).flat_map(|s| s.texts.clone()).collect();
             parts.extend(reads(&texts, &[], &mut read));
@@ -1317,7 +1416,6 @@ fn timeline_lines(
             out.push(format!("{} {} quick shots: {}", times[0], row.setups.len(), parts.join("; ")));
             continue;
         }
-        let name = letter(names.len());
         let times = match times.len() {
             0..=8 => times.join(" "),
             n => format!("{} and {} more", times[..7].join(" "), n - 7),
@@ -1331,9 +1429,9 @@ fn timeline_lines(
             parts.push(gist(&said.about, 80));
         }
         out.push(format!("{name} {times}: {}", parts.join("; ")));
-        names.insert(row.setups[0], name);
     }
-    out.extend(hidden(samples, range));
+    let here: Vec<&Sample> = samples.iter().filter(|s| inside(s.t)).collect();
+    out.extend(hidden(&here, range));
     let mut moments: Vec<(i64, String)> = Vec::new();
     for change in &shots.changes {
         let Some(name) = names.get(&change.setup) else { continue };
@@ -1361,6 +1459,7 @@ fn timeline_lines(
     }
     moments
         .extend(smiles(samples, &shots.of).into_iter().map(|(a, b)| (a, format!("{} smiles or laughs", span((a, b))))));
+    moments.retain(|(t, _)| inside(*t));
     let mut voice = voice(project, derived, cache);
     voice.retain(|(from, to, _)| derived.words[*to].end_us > range.0 && derived.words[*from].start_us < range.1);
     voice.sort_by(|a, b| b.2.total_cmp(&a.2));
@@ -1524,6 +1623,23 @@ mod tests {
     }
 
     #[test]
+    fn a_part_is_told_as_in_the_whole() {
+        let asset = footage("talk", 20);
+        let mut known = known(&asset, |t| if t < 10_000_000 { 40 } else { 200 });
+        let seen = known.0.get_mut("talk").unwrap();
+        seen.looks.get_mut(&11_000_000).unwrap().sharp = 2.0;
+        let title = ("ACME".to_owned(), [0.1, 0.1, 0.3, 0.1]);
+        seen.said.insert(11_000_000, Said { about: "A man talks".into(), texts: vec![title], held: None });
+        let project = project(&asset, vec![clip("a", &asset, 0, 20_000_000, 0, 1.0, 1.0)]);
+        let samples = samples(&project, &known, (0, 20_000_000));
+        let part = |range| timeline_lines(&project, &Derived::default(), Path::new("/none"), &known, &samples, range);
+        let late = part((15_000_000, 18_000_000));
+        assert!(late.len() == 1 && late[0].starts_with("B 15-18: "), "{late:?}");
+        assert!(late[0].contains("reads \"ACME\"") && late[0].ends_with("A man talks"), "{late:?}");
+        assert!(part((9_000_000, 9_100_000))[0].starts_with("A 9-9.1: "));
+    }
+
+    #[test]
     fn a_moving_camera_is_one_view_and_a_cut_is_two() {
         let still = look(40);
         let moving = Look { cells: vec![70; GRID * GRID * 3], drift: 20, ..still.clone() };
@@ -1563,7 +1679,10 @@ mod tests {
         prepare(&project, &cache, models, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
         assert!(ready(&project, &cache, models));
         let map = text(&project, &Derived::default(), &cache, models, None, false).unwrap();
-        assert!(map.contains("missing: 10 of 10 moments not seen; no face and person models"), "{map}");
+        assert!(
+            map.contains("missing: 10 of 10 moments not seen; cannot read gone.mp4; no face and person models"),
+            "{map}"
+        );
     }
 
     #[test]
@@ -1591,10 +1710,26 @@ mod tests {
         );
         let mut article = footage("article", 0);
         (article.width, article.height) = (1000, 1400);
-        let mut page = vec![line("Gloves reviewed", [0.05, 0.1, 0.6, 0.06])];
+        let mut page = vec![line("Gloves reviewed today", [0.05, 0.1, 0.6, 0.06])];
         page.extend((0..20).map(|i| line("small print", [0.05, 0.3 + 0.03 * i as f32, 0.9, 0.012])));
         let placed = writing_placed(&canvas, &article, &page).unwrap();
-        assert!(placed.contains("too small for a phone; \"Gloves reviewed\" shows"), "{placed}");
+        assert!(placed.contains("; its part \"Gloves reviewed today\" shows"), "{placed}");
+        // A desktop page: the headline's three lines go together, the menu and the byline stay out.
+        let mut desk = footage("desk", 0);
+        (desk.width, desk.height) = (2880, 1800);
+        let page = [
+            line("VentureWire", [0.015, 0.02, 0.1, 0.027]),
+            line("Newsletters", [0.363, 0.018, 0.06, 0.017]),
+            line("Small open models now match last", [0.214, 0.149, 0.512, 0.047]),
+            line("year's giants on coding tasks, new", [0.213, 0.207, 0.506, 0.05]),
+            line("benchmark finds", [0.214, 0.262, 0.246, 0.045]),
+            line("Jane Miller, December 12, 2026", [0.215, 0.327, 0.198, 0.02]),
+            line("A new benchmark published on Friday shows that open", [0.214, 0.797, 0.559, 0.026]),
+        ];
+        let placed = writing_placed(&canvas, &desk, &page).unwrap();
+        let headline =
+            "\"Small open models now match last year's giants on coding tasks, new benchmark finds\" shows 57 px high";
+        assert!(placed.contains(headline), "{placed}");
     }
 
     #[test]

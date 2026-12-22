@@ -301,10 +301,6 @@ fn real_bridge_shares_app_and_preserves_access_runs_images_and_disconnect() {
     attached.finish();
 }
 
-/// An agent configured once with `--current` attaches to whichever project the app has open, live,
-/// while Agent access is on. Off, its calls are refused but it keeps running, so turning access on
-/// or opening a project is enough; turning access off drops it and keeps its run. It never edits a
-/// project headless.
 /// Drawing is held, so a job that looks at the picture runs until the test lets it end.
 #[test]
 fn only_the_panels_agent_waits_for_its_jobs_and_a_stop_or_a_closing_project_ends_the_wait() {
@@ -347,6 +343,10 @@ fn only_the_panels_agent_waits_for_its_jobs_and_a_stop_or_a_closing_project_ends
     nuzky_engine::hold::hold(false);
 }
 
+/// An agent configured once with `--current` attaches to whichever project the app has open, live,
+/// while Agent access is on. Off, its calls are refused but it keeps running, so turning access on
+/// or opening a project is enough; turning access off drops it and keeps its run. It never edits a
+/// project headless.
 #[test]
 fn current_attaches_while_agent_access_is_on_and_never_headless() {
     let mut app = App::new();
