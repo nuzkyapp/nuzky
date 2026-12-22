@@ -2409,7 +2409,8 @@ pub(crate) mod tests {
             })
             .unwrap();
         let word = |start_us, end_us, text: &str| Word { start_us, end_us, text: text.into(), probability: 1.0 };
-        for (next, pauses) in [(5_140_000, 1), (6_500_000, 2)] {
+        // The silence before "channel.", the pause up to the piece, and what is left of the one after it.
+        for (next, pauses) in [(5_140_000, 2), (6_500_000, 3)] {
             let words = vec![
                 word(1_170_000, 1_590_000, "channel."),
                 word(4_015_000, 4_580_000, "laptop."),

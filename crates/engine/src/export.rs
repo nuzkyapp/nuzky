@@ -1494,11 +1494,15 @@ mod tests {
             .video()
             .unwrap();
         let mut frame = frame::Video::empty();
+        let mut shown = false;
         for (_, packet) in input.packets().filter(|(stream, _)| stream.index() == 0) {
             decoder.send_packet(&packet).unwrap();
+            shown |= decoder.receive_frame(&mut frame).is_ok();
         }
         decoder.send_eof().unwrap();
-        decoder.receive_frame(&mut frame).unwrap();
+        if !shown {
+            decoder.receive_frame(&mut frame).unwrap();
+        }
         assert_eq!(frame.format(), Pixel::YUV420P10LE);
         let luma = u16::from_le_bytes([frame.data(0)[0], frame.data(0)[1]]);
         assert!((932..=948).contains(&luma), "white is 940 in 10 bits, not {luma}");

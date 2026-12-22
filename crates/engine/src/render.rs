@@ -2057,15 +2057,16 @@ mod tests {
     fn karaoke_turns_off_when_the_text_gains_or_loses_words() {
         let (w, h) = KARAOKE_SIZE;
         let mut renderer = Renderer::new().unwrap();
-        for text in ["Kůň úpěl", "Kůň úpěl ódy navíc", "Kůň úpěl  ódy", "Kůň\núpěl ódy", " Kůň úpěl ódy", ""]
-        {
+        // A line break between the words and spaces around them are no words of their own.
+        let same = ["Kůň\núpěl ódy", " Kůň úpěl ódy"];
+        for text in ["Kůň úpěl", "Kůň úpěl ódy navíc", "Kůň úpěl  ódy", ""].into_iter().chain(same) {
             let mut project = karaoke_project(Some("#ffe14d"));
             let id = project.tracks[1].clips[0].id.clone();
             let edit = serde_json::from_value(serde_json::json!({"type": "updateClip", "clipId": id, "text": text}));
             project.apply(edit.unwrap()).unwrap();
             for t in [200_000, 550_000, 850_000] {
                 let frame = renderer.render(&project, KARAOKE_START + t, w, h, Wait::Exact, false).unwrap();
-                assert!(karaoke_pixels(&frame).0.is_empty(), "{text:?} at {t}");
+                assert_eq!(karaoke_pixels(&frame).0.is_empty(), !same.contains(&text), "{text:?} at {t}");
             }
         }
     }
