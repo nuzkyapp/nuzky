@@ -123,14 +123,16 @@ pub fn plan(
     let transcribed = speakers.iter().all(|speaker| words.iter().any(|word| word.asset_id == *speaker));
     let speakers_words = if transcribed { words } else { &[] };
     let mut answer = json!({});
-    let listen = |trial: &Trial| -> Result<(Heard, Option<Voiced>)> {
+    let listen = |trial: &Trial| -> Result<(Heard, Vec<Block>, Option<Voiced>)> {
         let speech = Heard::of(&only(&trial.project, &speakers, true), cache, length, going)?;
         let place = place_of(&trial.project, &speakers);
-        let around = (place.len() > speakers.len())
-            .then(|| Heard::of(&only(&trial.project, &place, true), cache, length, going))
-            .transpose()?;
-        let voiced = Voiced::of(&speech.blocks, &around.as_ref().unwrap_or(&speech).blocks, speakers_words);
-        Ok((speech, voiced.filter(|_| !speakers.is_empty())))
+        let around = if place.len() > speakers.len() {
+            Heard::of(&only(&trial.project, &place, true), cache, length, going)?.blocks
+        } else {
+            speech.blocks.clone()
+        };
+        let voiced = Voiced::of(&speech.blocks, &around, speakers_words, &when(&trial.project, &speakers));
+        Ok((speech, around, voiced.filter(|_| !speakers.is_empty())))
     };
     let fix = |trial: &mut Trial, voices: &[Voice]| -> Result<bool> {
         let edits = voice_edits(&trial.project, voices)?;
@@ -142,7 +144,7 @@ pub fn plan(
         Ok(true)
     };
     fix(&mut trial, &voices)?;
-    let (mut speech, mut voiced) = listen(&trial)?;
+    let (mut speech, mut around, mut voiced) = listen(&trial)?;
     let may_level = ask.voice.as_ref().is_none_or(|wanted| wanted.iter().any(|fix| name(fix) == "normalize"));
     if let Some(quiet_once_clean) = voiced.map(|voiced| voiced.lufs).filter(|&lufs| lufs < FAINT_LUFS)
         && changing
@@ -154,7 +156,7 @@ pub fn plan(
             voice.set.insert("normalize".into(), json!(true));
         }
         if fix(&mut trial, &voices)? {
-            (speech, voiced) = listen(&trial)?;
+            (speech, around, voiced) = listen(&trial)?;
         }
     }
     answer["voice"] = said_voices(&voices);
@@ -168,7 +170,7 @@ pub fn plan(
         if stays(&trial.project, &there, ask, asked.as_deref()) {
             free.music = usual && there.iter().all(untouched);
             answer["music"] = keep_music(&mut trial, &there, ask, length, voiced, cache, going)?;
-        } else if let Some(song) = song(&trial.project, ask, asked, &there, cache, going)? {
+        } else if let Some(song) = song(&trial.project, ask, asked.clone(), &there, cache, going)? {
             free.music = usual && song.was.is_none();
             let until = last_word(words, length);
             answer["music"] = place_music(&mut trial, &song, ask, (length, until), voiced, cache, going)?;
@@ -198,12 +200,20 @@ pub fn plan(
         }
         answer["speech"] = said_clarity(&trial.project, &covered, &speakers);
     }
-    if let (Some(voiced), true) = (voiced.filter(|voiced| voiced.place.is_some()), answer["music"].is_object()) {
-        let laid: Vec<&str> = songs(&trial.project, &speakers).iter().map(|(_, asset)| asset.id.as_str()).collect();
+    if voiced.is_some() && answer["music"].is_object() {
+        let laid: Vec<&str> = sounding(&trial.project)
+            .filter(|(track, _, asset)| {
+                track.kind == TrackKind::Audio
+                    && asset.kind == AssetKind::Audio
+                    && (asset.duration_us >= SONG_US || asked.as_deref() == Some(&asset.id))
+                    && !speakers.contains(&asset.id.as_str())
+            })
+            .map(|(_, _, asset)| asset.id.as_str())
+            .collect();
         let others: Vec<&str> =
             trial.project.assets.iter().map(|asset| asset.id.as_str()).filter(|id| !laid.contains(id)).collect();
         let music = Heard::of(&only(&trial.project, &others, false), cache, length, going)?;
-        if let Some(why) = voiced.hides(&music.blocks, words) {
+        if let Some(why) = hides(&around, &music.blocks, speakers_words, &when(&trial.project, &laid)) {
             answer["music"]["hard_to_hear"] = json!(why);
         }
     }
@@ -219,10 +229,11 @@ struct Voiced {
 }
 
 impl Voiced {
-    /// `words` of every speaker say when somebody speaks, however loud the place is; none leave it to the level.
-    fn of(speech: &[Block], around: &[Block], words: &[TimelineWord]) -> Option<Self> {
+    /// `words` of every speaker say when somebody speaks, however loud the place is; none leave it to the level. Only
+    /// `filmed`, where the clips of the speakers play, is the place they speak in.
+    fn of(speech: &[Block], around: &[Block], words: &[TimelineWord], filmed: &[(i64, i64)]) -> Option<Self> {
         let lufs = integrated_lufs(speech)?;
-        let (said, between) = apart(speech.len(), words);
+        let (said, between) = apart(speech.len(), words, filmed);
         let lufs = mean_lufs(speech, &said).filter(|_| said.len() >= SPOKEN_BLOCKS).unwrap_or(lufs);
         let place = usual_lufs(around, &between).filter(|_| between.len() >= SPOKEN_BLOCKS);
         Some(Self { lufs, place })
@@ -236,27 +247,35 @@ impl Voiced {
         let below = (self.lufs - MUSIC_UNDER_LU - f64::from(DUCK_DB)).max(place - UNDER_PLACE_LU).min(self.lufs - 10.0);
         (self.lufs - between, (between - below).clamp(3.0, DUCK_DB.into()) as f32)
     }
-
-    /// Where the place hides `music`, in words, when it does.
-    fn hides(self, music: &[Block], words: &[TimelineWord]) -> Option<String> {
-        let place = self.place?;
-        let (said, between) = apart(music.len(), words);
-        let louder = |blocks: &[usize]| Some(place - mean_lufs(music, blocks)?);
-        let (under, pauses) = (louder(&said)?, louder(&between)?);
-        if pauses > 3.0 {
-            Some(format!("also between the words the place is {pauses:.0} dB louder than the music"))
-        } else if under > 10.0 {
-            Some(format!(
-                "under the words the place is {under:.0} dB louder than the music; louder it would cover them"
-            ))
-        } else {
-            None
-        }
-    }
 }
 
-/// The blocks inside words, and those a third of a second and more away from any.
-fn apart(blocks: usize, words: &[TimelineWord]) -> (Vec<usize>, Vec<usize>) {
+/// Whether what is heard `around` the music hides it where it `played`, in words, when it does.
+fn hides(around: &[Block], music: &[Block], words: &[TimelineWord], played: &[(i64, i64)]) -> Option<String> {
+    let (said, between) = apart(music.len(), words, played);
+    if between.len() < SPOKEN_BLOCKS {
+        return None;
+    }
+    let place = usual_lufs(around, &between)?;
+    let pauses = place - mean_lufs(music, &between)?;
+    if pauses > 3.0 {
+        return Some(format!("also between the words the place is {pauses:.0} dB louder than the music"));
+    }
+    let under = place - mean_lufs(music, &said)?;
+    (under > 10.0).then(|| {
+        format!("under the words the place is {under:.0} dB louder than the music; louder it would cover them")
+    })
+}
+
+/// From when to when the clips of `assets` play.
+fn when(project: &Project, assets: &[&str]) -> Vec<(i64, i64)> {
+    sounding(project)
+        .filter(|(_, _, asset)| assets.contains(&asset.id.as_str()))
+        .map(|(_, clip, _)| (clip.start_us, clip.end_us()))
+        .collect()
+}
+
+/// The blocks of `spans` inside words, and those a third of a second and more away from any.
+fn apart(blocks: usize, words: &[TimelineWord], spans: &[(i64, i64)]) -> (Vec<usize>, Vec<usize>) {
     let at = |us: i64| ((us / 10_000).max(0) as usize).min(blocks);
     let (mut said, mut between, mut free) = (Vec::new(), Vec::new(), 0);
     for word in words {
@@ -267,6 +286,9 @@ fn apart(blocks: usize, words: &[TimelineWord]) -> (Vec<usize>, Vec<usize>) {
     if !words.is_empty() {
         between.extend(free..blocks);
     }
+    let inside = |&i: &usize| spans.iter().any(|&(from, to)| (from..to).contains(&(i as i64 * 10_000)));
+    said.retain(inside);
+    between.retain(inside);
     (said, between)
 }
 
@@ -501,7 +523,7 @@ fn voices(project: &Project, asked: Option<&str>, cache: &Path, going: Going) ->
     for voice in voices.iter_mut().filter(|_| !leveled_by_hand) {
         let why = if loudest - quietest >= TAKES_LU {
             format!("{:.0} LUFS, takes differ by {:.0} LU", level(voice), loudest - quietest)
-        } else if level(voice) < FAINT_LUFS {
+        } else if quietest < FAINT_LUFS {
             format!("quiet, {:.0} LUFS", level(voice))
         } else {
             continue;
@@ -1391,7 +1413,7 @@ mod tests {
         };
         let voiced = |place: f64| {
             let speech = sound(-18.0, place);
-            Voiced::of(&speech, &speech, &words).unwrap()
+            Voiced::of(&speech, &speech, &words, &[(0, 10_000_000)]).unwrap()
         };
         let (quiet, loud, louder) = (voiced(-60.0), voiced(-26.0), voiced(-20.0));
         assert!((loud.lufs + 18.0).abs() < 0.1 && (loud.place.unwrap() + 26.0).abs() < 0.1, "{loud:?}");
@@ -1402,10 +1424,19 @@ mod tests {
             assert!(under >= 2.0 && under + f64::from(duck) >= 9.9, "{place:?} {under} {duck}");
         }
         assert!(loud.lufs - loud.music().0 > loud.place.unwrap() + 2.0, "{:?}", loud.music());
-        assert_eq!(loud.hides(&sound(-32.0, -23.0), &words), None);
-        assert!(loud.hides(&sound(-46.0, -40.0), &words).unwrap().starts_with("also between"));
-        assert!(loud.hides(&sound(-46.0, -23.0), &words).unwrap().starts_with("under the words"));
-        assert_eq!(Voiced::of(&sound(-18.0, -26.0), &sound(-18.0, -26.0), &[]).unwrap().place, None);
+        let whole = [(0, 10_000_000)];
+        let roar = sound(-18.0, -26.0);
+        assert_eq!(hides(&roar, &sound(-32.0, -23.0), &words, &whole), None);
+        assert!(hides(&roar, &sound(-46.0, -40.0), &words, &whole).unwrap().starts_with("also between"));
+        assert!(hides(&roar, &sound(-46.0, -23.0), &words, &whole).unwrap().starts_with("under the words"));
+        assert_eq!(Voiced::of(&roar, &roar, &[], &whole).unwrap().place, None);
+        let mut intro = sound(-32.0, -23.0);
+        intro[600..].fill([0.0; 2]);
+        assert_eq!(hides(&roar, &intro, &words, &[(0, 6_000_000)]), None);
+        let mut then_street = sound(-18.0, -60.0);
+        then_street.extend([roar[50]; 1_500]);
+        let talk = Voiced::of(&then_street, &then_street, &words, &whole).unwrap();
+        assert!(talk.place.unwrap() < -50.0, "{talk:?}");
     }
 
     #[test]
