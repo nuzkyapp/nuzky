@@ -187,6 +187,27 @@ def agent_pointer(r):
         r.key('z', ctrlKey=True)
         r.check('one undo still takes back the whole run', wait(lambda: len(r.track()) == 1, 10), r.track())
 
+        run = bridge.call('begin_run', {'label': 'Three cuts'})['run_id']
+        wait(lambda: r.s.run(LABEL) == 'Claude Code', 5)
+        # Pieces from the very start, between and at the very end go in one edit: each is marked, for all its length.
+        end = r.track()[-1]['startUs'] + r.track()[-1]['durationUs']
+        pieces = [(0, 700_000), (4_000_000, 4_500_000), (end - 600_000, end)]
+        zoom = r.s.run('return window.__nuzky.store.getState().zoom')
+        r.s.run("""window.__bands = [];
+            const look = () => { if (!window.__bands) return; const now = [...document.querySelectorAll('.agent-band')].map((e) => { const b = e.getBoundingClientRect(); return [b.left, b.width]; });
+              if (now.length > window.__bands.length || (now.length === window.__bands.length && now.at(-1)?.[1] > window.__bands.at(-1)?.[1])) window.__bands = now; requestAnimationFrame(look); };
+            requestAnimationFrame(look);""")
+        wanted = [[r.s.run(X_AT, a), (b - a) / 1e6 * zoom] for a, b in pieces]
+        before = r.track()
+        log = act(r, bridge, run, 'three-cuts', [{'type': 'rippleDeleteRanges', 'ranges': [{'startUs': a, 'endUs': b} for a, b in pieces]}], f"(e) => e.stored !== {len(before)} && e.drawn === e.stored")
+        bands = r.s.run('const b = window.__bands; window.__bands = null; return b;')
+        r.check('every piece cut out is marked, also the one from the very start and the one at the very end',
+                len(bands) == 3 and all(abs(b[0] - w[0]) < 3 and abs(b[1] - w[1]) < 6 for b, w in zip(bands, wanted))
+                and any(e['label'] == 'Claude Code · Cutting out 3 pieces' for e in log), {'bands': bands, 'wanted': wanted, 'labels': sorted({e['label'] for e in log})})
+        r.shot('three-cuts')
+        bridge.call('end_run', {'run_id': run, 'action': 'discard'})
+        wait(lambda: r.s.run(LABEL) is None and len(r.track()) == 1, 8)
+
         # The run ends right after a change of a setting: the pointer still opens the setting's tab before it goes back.
         run = bridge.call('begin_run', {'label': 'Faster'})['run_id']
         r.check('the pointer comes out for the next run', wait(lambda: r.s.run(LABEL) == 'Claude Code', 5), r.s.run(LABEL))

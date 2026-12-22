@@ -14,7 +14,7 @@ use nuzky_engine::model::Project;
 use nuzky_mcp::{Access, Backend, Client};
 use nuzky_preview::{Engine, Events, FLAG_PLAYING, FrameSink, Msg, Transport};
 use nuzky_session::host::Host;
-use nuzky_session::{Expect, Origin, RecoveryAction, SessionEvent, store};
+use nuzky_session::{Expect, Origin, RecoveryAction, RunInfo, SessionEvent, store};
 use serde_json::{Value, json};
 
 use crate::prepare::{self, Skipped};
@@ -283,9 +283,9 @@ fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, share
                 }
                 SessionEvent::TranscriptsChanged => emit("transcripts", &Value::Null, &[]),
                 SessionEvent::Tool { name } => emit("tool", &json!({ "name": name }), &[]),
-                SessionEvent::RunSummary { run_id, changes } => {
+                SessionEvent::RunSummary { run_id, changes, step } => {
                     if let Some(run) = run.take_if(|run| run.run_id == run_id) {
-                        assistant::run_ended(&host, run, changes);
+                        assistant::run_ended(&host, RunInfo { run_id: step, ..run }, changes);
                     }
                 }
             }

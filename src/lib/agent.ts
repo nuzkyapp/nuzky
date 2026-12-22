@@ -7,7 +7,7 @@ import { forgetChatGptModels, loadModels as loadAgentModels, resolved, useModels
 import { downloadModels, loadModels, useCover } from "./cover";
 import { useDock } from "./dock";
 import { languageName } from "./transcript";
-import { HIDDEN, OFFER, chatTitle, describeContext, jobTitle, offered, stepDetail, stepStatus, stepTitle, toolName, type Attachment, type ChatSummary as Summary, type Choice, type PromptContext, type RunChange, type Step } from "./agentSteps";
+import { HIDDEN, OFFER, chatTitle, describeContext, jobTitle, offered, settled, toolName, withCall, type Attachment, type ChatSummary as Summary, type Choice, type PromptContext, type RunChange, type Step } from "./agentSteps";
 import { useEditor } from "./store";
 import type { Snapshot } from "./types";
 
@@ -40,6 +40,7 @@ export type AgentEvent =
 
 /** What a run that ended changed: sent just before it ends, and again with what the cut removed once counted. */
 interface RunSummary {
+  /** The run, or the first one that answered the same message, whose undo step it joined; `changes` count them all. */
   runId: string;
   changes: RunChange[];
   /** It cut something out of the video, so a recap can show it. */
@@ -236,9 +237,6 @@ export async function loadChats() {
 /** What was typed in each chat of this session, so a draft stays with its own chat. */
 const drafts = new Map<string | null, { draft: string; attachments: Attachment[] }>();
 
-const interrupted = (items: ChatItem[]) =>
-  items.map((it): ChatItem => (it.kind === "steps" ? { ...it, steps: it.steps.map((x) => (x.status === "running" ? { ...x, status: "interrupted" } : x)) } : it));
-
 /** Opens a chat the project keeps, to read and continue it; it stops what the current one left running. */
 export async function openChat(id: string) {
   const s = useAgent.getState();
@@ -248,7 +246,7 @@ export async function openChat(id: string) {
     const opened = await agentApi.open(id);
     if (useAgent.getState().status !== "idle" || useEditor.getState().snap?.sessionEpoch !== epoch) return;
     // What was still running when Nuzky closed did not finish.
-    const items = interrupted(opened.items ?? []);
+    const items = settled(opened.items ?? [], "interrupted");
     const { chat, draft, attachments } = useAgent.getState();
     drafts.set(chat, { draft, attachments });
     useAgent.setState({ ...endChat(), agent: opened.agent, chat: opened.id, items, pastCount: items.length, draft: "", attachments: [], ...drafts.get(opened.id) });
@@ -547,7 +545,7 @@ export async function stop() {
  */
 function fail(code: AgentErrorCode, message: string) {
   const s = useAgent.getState();
-  let items = interrupted(s.items);
+  let items = settled(s.items, "interrupted");
   let draft = s.draft;
   let attachments = s.attachments;
   let retry: string | undefined;
@@ -598,14 +596,7 @@ function onEvent(e: AgentEvent) {
       if (offer && !items.some((it) => it.kind === "options" && it.id === e.id)) useAgent.setState({ items: [...items, { kind: "options", id: e.id, chosen: null, ...offer }] });
       return;
     }
-    const step: Step = { id: e.id, title: stepTitle(e.name, e.input), status: stepStatus(e.status, s.status === "stopping"), detail: stepDetail(e.name, e.input) };
-    if (last?.kind === "steps") {
-      const known = last.steps.find((x) => x.id === e.id);
-      // Updates may come without the input; keep what the first one said.
-      const steps = known ? last.steps.map((x) => (x.id === e.id ? { ...x, status: step.status, detail: step.detail ?? x.detail } : x)) : [...last.steps, step];
-      items[items.length - 1] = { kind: "steps", steps };
-    } else items.push({ kind: "steps", steps: [step] });
-    useAgent.setState({ items });
+    useAgent.setState({ items: withCall(items, e, s.status === "stopping") });
   } else if (e.type === "error") {
     fail(e.code, e.message);
     void watchJobs();
@@ -614,7 +605,7 @@ function onEvent(e: AgentEvent) {
     const next = s.status === "working" && (!e.stopped || s.next?.stopped) ? s.next : null;
     const stopped = e.stopped && !next;
     // A stopped turn marks the step it was on; one that changed nothing says so.
-    const marked = items.map((it) => (it.kind === "steps" ? { ...it, steps: it.steps.map((x) => (x.status === "running" ? { ...x, status: e.stopped ? ("stopped" as const) : ("done" as const) } : x)) } : it));
+    const marked = settled(items, e.stopped ? "stopped" : "done");
     const turnStart = marked.map((it) => it.kind).lastIndexOf("user") + 1;
     const turn = marked.slice(turnStart);
     // What the turn changed comes last, after the agent's closing words.
@@ -641,16 +632,18 @@ export function panelRunEnded(label: string, snap: Snapshot | null): boolean {
   const summary = pendingSummary;
   pendingSummary = null;
   if (s.status === "idle") return false;
+  // Another run for the same message is one undo step with the first, so its card takes the place of the first one's.
+  const first = s.items.find((it) => it.kind === "run" && it.runId !== null && it.runId === summary?.runId);
   const run = {
     kind: "run" as const,
-    label,
+    label: first?.kind === "run" ? first.label : label,
     snap,
     stopped: s.status === "stopping",
     changes: summary?.changes ?? null,
     runId: summary?.runId ?? null,
     cut: summary?.cut ?? false,
   };
-  useAgent.setState({ items: [...s.items, run] });
+  useAgent.setState({ items: [...s.items.filter((it) => it !== first), run] });
   return true;
 }
 
@@ -695,9 +688,11 @@ export function listenAgentEvents() {
   listening = true;
   void listen<AgentEvent>("agent", (e) => onEvent(e.payload));
   void listen<RunSummary>("run-summary", ({ payload }) => {
-    // The counts arrive after the run's card when they took longer than ending the run.
+    // The counts arrive after the run's card when they took longer than ending the run. Another run for the same message
+    // comes under the first one's id, so what it changed is both news of that card and the next card's.
+    pendingSummary = payload;
     const { items } = useAgent.getState();
-    if (!items.some((it) => it.kind === "run" && it.runId === payload.runId)) return void (pendingSummary = payload);
+    if (!items.some((it) => it.kind === "run" && it.runId === payload.runId)) return;
     const next = items.map((it) => (it.kind === "run" && it.runId === payload.runId ? { ...it, changes: payload.changes, cut: payload.cut } : it));
     useAgent.setState({ items: next });
   });

@@ -95,3 +95,22 @@ test("the phone app has the workspace's version", () => {
   // The stores take only numbers and dots.
   assert.equal(phone, workspace.split('-')[0], `mobile/app.json says ${phone} and Cargo.toml ${workspace}: Settings and bug reports on the phone show the version of the engine`);
 });
+
+// Programs that are not started for the user: Nuzky itself and the system's own tools on macOS and Windows.
+const OWN_PROGRAMS = {
+  'crates/agent/src/discover.rs': 'taskkill on Windows',
+  'crates/agent/src/user_env.rs': 'user_command itself',
+  'crates/core/src/sync.rs': 'scutil on macOS',
+  'crates/mcp/src/plugins.rs': "Nuzky's own plugin sandbox, which needs the libraries Nuzky was started with",
+  'crates/mcp/src/youtube.rs': 'ditto on macOS and taskkill on Windows',
+  'src-tauri/src/chatgpt.rs': "the UI flows' stand-in browser in debug builds",
+  'src-tauri/src/screen.rs': 'screencapture and open on macOS',
+  'src-tauri/src/voiceover.rs': 'open on macOS',
+};
+
+test("every program Nuzky starts gets the user's environment, not the AppImage's", () => {
+  const starts = rustSources.filter((file) => /\bCommand::new\(/.test(shipped(file)));
+  const added = starts.filter((file) => !(file in OWN_PROGRAMS));
+  assert.deepEqual(added, [], `${added.join(', ')} starts a program with Command::new. From an AppImage it would get the AppImage's Python, libraries and GTK: use nuzky_agent::user_command, or list the file in OWN_PROGRAMS with the program of Nuzky's own it starts.`);
+  assert.deepEqual(Object.keys(OWN_PROGRAMS).filter((file) => !starts.includes(file)), [], 'no longer starts a program: remove it from OWN_PROGRAMS');
+});

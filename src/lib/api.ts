@@ -366,7 +366,8 @@ export const api = {
   /** Records the whole screen, or `window`, until `screenRecordStop`. */
   screenRecordStart: (window: ScreenWindow | null) => invoke<ScreenRecording>("screen_record_start", { window }),
   /** `keep` adds the recording to the project's media as one undo step; otherwise it is deleted. */
-  screenRecordStop: (keep: boolean, epoch: Epoch) => invoke<Snapshot | null>("screen_record_stop", { keep, expectedEpoch: epoch }),
+  screenRecordStop: (keep: boolean, takeShape: boolean, epoch: Epoch) =>
+    invoke<Snapshot | null>("screen_record_stop", { keep, takeShape, expectedEpoch: epoch }),
   /** Opens the microphone for the meter, which `voiceover-level` reports; resolves with its name. */
   voiceoverOpen: () => invoke<string>("voiceover_open"),
   /** Closes the microphone; a take still recording is deleted. */

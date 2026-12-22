@@ -5,6 +5,7 @@
 use crate::discover::{agent_path, finish};
 use crate::event::{AgentEvent, ErrorCode, ToolStatus};
 use crate::turn::{SYSTEM, Step, TurnRequest};
+use crate::user_env::user_command;
 use anyhow::Context as _;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -177,7 +178,7 @@ fn gone(req: &TurnRequest) -> bool {
     if KNOWN.lock().unwrap().contains(&req.session) {
         return false;
     }
-    let mut c = Command::new(&req.exe);
+    let mut c = user_command(&req.exe);
     isolate(&mut c, &req.cwd, Major::Two);
     c.current_dir(&req.cwd).env("PATH", agent_path());
     c.args(["session", "export", &req.session, "--standalone"]);
@@ -193,7 +194,7 @@ pub fn models(exe: &Path, version: Option<&str>, cwd: &Path) -> Option<Vec<Strin
     if major == Major::One {
         stop_at(cwd).ok()?;
     }
-    let mut c = Command::new(exe);
+    let mut c = user_command(exe);
     isolate(&mut c, cwd, major);
     c.current_dir(cwd).env("PATH", agent_path());
     c.args(["models", if major == Major::One { "--pure" } else { "--standalone" }]);
@@ -214,7 +215,7 @@ pub(crate) fn command(req: &TurnRequest) -> anyhow::Result<Command> {
     if major == Major::Two && req.resume && gone(req) {
         anyhow::bail!("SESSION_GONE: OpenCode no longer has this chat.");
     }
-    let mut c = Command::new(&req.exe);
+    let mut c = user_command(&req.exe);
     isolate(&mut c, &req.cwd, major);
     c.env("PATH", agent_path());
     c.args(["run", "--format", "json"]);

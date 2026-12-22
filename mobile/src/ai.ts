@@ -10,10 +10,9 @@ import {
   describeContext,
   jobTitle,
   offered,
-  stepDetail,
-  stepStatus,
-  stepTitle,
+  settled,
   toolName,
+  withCall,
   type Attachment,
   type ChatSummary,
   type Choice,
@@ -383,13 +382,6 @@ useEngine.subscribe((s, before) => {
   useEngine.setState({ jobs });
 });
 
-const interrupted = (items: ChatItem[]) => items.map(stopSteps('interrupted'));
-
-const stopSteps =
-  (status: Step['status']) =>
-  (it: ChatItem): ChatItem =>
-    it.kind === 'steps' ? { ...it, steps: it.steps.map((x) => (x.status === 'running' ? { ...x, status } : x)) } : it;
-
 /** One save after another, so an earlier one never replaces a later one. */
 let saved: Promise<unknown> = Promise.resolve();
 
@@ -484,7 +476,7 @@ export async function openChat(id: string) {
     if (ready) editWith(opened.agent);
     await call('aiNewChat');
     if (epoch !== sessionEpoch()) return;
-    const items = interrupted(opened.items ?? []);
+    const items = settled(opened.items ?? [], 'interrupted');
     set({
       ...NO_CHAT,
       chat: opened.id,
@@ -766,7 +758,7 @@ export async function stop() {
 function fail(code: AiError, text: string) {
   const s = useAi.getState();
   ended = { at: Date.now(), stopped: false };
-  let items = interrupted(s.items);
+  let items = settled(s.items, 'interrupted');
   const from = items.findLastIndex((it) => it.kind !== 'user') + 1;
   const unanswered = items.slice(from).filter((it) => it.kind === 'user');
   items = items.slice(0, from);
@@ -812,13 +804,7 @@ function onAgent(e: AgentEvent) {
       if (offer && !items.some((it) => it.kind === 'options' && it.id === e.id))
         items.push({ kind: 'options', id: e.id, chosen: null, ...offer });
     } else {
-      const status = stepStatus(e.status, !!s.stopping);
-      const step: Step = { id: e.id, title: words(stepTitle(name, e.input)), detail: stepDetail(name, e.input), status };
-      if (last?.kind === 'steps') {
-        const known = last.steps.some((x) => x.id === e.id);
-        const update = (x: Step) => (x.id === e.id ? { ...x, status, detail: step.detail ?? x.detail } : x);
-        items[items.length - 1] = { kind: 'steps', steps: known ? last.steps.map(update) : [...last.steps, step] };
-      } else if (e.status === 'running' || !finish(items, step)) items.push({ kind: 'steps', steps: [step] });
+      return set({ items: withCall(items, e, !!s.stopping) });
     }
   } else if (e.type === 'error') {
     return fail(e.code, e.message);
@@ -828,7 +814,7 @@ function onAgent(e: AgentEvent) {
     // What the answer changed and exported comes last, after the AI's closing words.
     const from = items.findLastIndex((it) => it.kind === 'user' && (it.at ?? 0) <= (s.startedAt ?? Infinity)) + 1;
     const made = (it: ChatItem) => it.kind === 'run' || it.kind === 'file';
-    const said = items.slice(from).map(stopSteps(e.stopped ? 'stopped' : 'done'));
+    const said = settled(items.slice(from), e.stopped ? 'stopped' : 'done');
     const results = said.filter(made).map((it) => (it.kind === 'run' && e.stopped ? { ...it, stopped: true } : it));
     const ordered: ChatItem[] = [...items.slice(0, from), ...said.filter((it) => !made(it)), ...results];
     const runs = results.some((it) => it.kind === 'run');
@@ -845,15 +831,6 @@ function onAgent(e: AgentEvent) {
   set({ items });
 }
 
-/** Ends a step that is not in the last card, as a run's card came between; answers whether there was one. */
-function finish(items: ChatItem[], step: Step) {
-  const at = items.findLastIndex((it) => it.kind === 'steps' && it.steps.some((x) => x.id === step.id));
-  const card = items[at];
-  if (card?.kind !== 'steps') return false;
-  items[at] = { kind: 'steps', steps: card.steps.map((x) => (x.id === step.id ? { ...x, status: step.status } : x)) };
-  return true;
-}
-
 /** Marks the step whose job, of `kind`, was stopped after its tool had answered, as a long export does while it runs. */
 function jobStopped(kind: string) {
   const { items, pastCount } = useAi.getState();
@@ -866,9 +843,6 @@ function jobStopped(kind: string) {
   const steps = card.steps.map((x) => (x === step ? { ...x, status: 'stopped' as const } : x));
   set({ items: items.map((it) => (it === card ? { kind: 'steps', steps } : it)) });
 }
-
-/** A tool without a title of its own as words: "list_history" as "List history". */
-const words = (title: string) => (/^[a-z_]+$/.test(title) ? title.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()) : title);
 
 type RunSummary = {
   epoch: string;

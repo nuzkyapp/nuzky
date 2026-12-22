@@ -55,12 +55,14 @@ pub(crate) const TOOLS: &[Rules] = &[
     // Only draws the sound of the timeline and its files; preparing missing sound runs as a job.
     rules("get_waveform", Always, false, true, true),
     // Retakes, emphasis and fillers of the whole timeline only read stored words and sound and
-    // answer at once; thumbnail frames only render the timeline.
+    // answer at once; thumbnail frames only render the timeline and still only decodes its videos.
     rules(
         "analyze",
         When(|args| {
-            matches!(args["kind"].as_str(), Some("retakes" | "emphasis" | "thumbnail_frames" | "covered_faces"))
-                || args["kind"] == "fillers" && args["asset_id"].is_null()
+            matches!(
+                args["kind"].as_str(),
+                Some("retakes" | "emphasis" | "thumbnail_frames" | "covered_faces" | "still")
+            ) || args["kind"] == "fillers" && args["asset_id"].is_null()
         }),
         false,
         false,
@@ -319,6 +321,7 @@ mod tests {
         assert!(!analyze.reads(&json!({"kind":"beats","asset_id":"a"})));
         assert!(analyze.reads(&json!({"kind":"retakes"})) && !analyze.reads(&json!({"kind":"silences"})));
         assert!(analyze.reads(&json!({"kind":"emphasis"})) && analyze.reads(&json!({"kind":"thumbnail_frames"})));
+        assert!(analyze.reads(&json!({"kind":"still"})));
         assert!(analyze.reads(&json!({"kind":"fillers"})) && !analyze.reads(&json!({"kind":"fillers","asset_id":"a"})));
         assert!(find("unknown").is_none());
     }
