@@ -21,7 +21,7 @@ stream-json user messages from stdin while it works; Codex reads one prompt up t
   "slow"     opens a run, splits the clip and keeps working until stopped
   "steer me" splits at 2 s, waits for another message and splits at 4 s if it says "split", in the same run;
              Codex keeps working until stopped, like "slow"
-  "long job" starts an export (into LOG/folder when the message says "folder") and ends its turn asking whether to wait; "Wait and continue" then reads that job
+  "long job" starts an export and ends its turn asking whether to wait; "Wait and continue" then reads that job
              (from $NUZKY_FAKE_AGENT_LOG/job.json) until it ends, "Stop the export" cancels it first
   "transcribe" transcribes with the small model and waits on the job until it ends; "transcribe again" recognises
              the files anew
@@ -612,9 +612,7 @@ elif 'slow' in message or 'steer me' in message:
     for _ in range(600):
         time.sleep(0.1)
 elif 'long job' in message:
-    folder = LOG / 'folder' if 'folder' in message else LOG
-    folder.mkdir(exist_ok=True)
-    job = call('export_video', {'path': str(folder / f'export-{uuid.uuid4().hex[:8]}.mp4'), 'resolution': 1080, 'fps': 30})['job_id']
+    job = call('export_video', {'path': str(LOG / f'export-{uuid.uuid4().hex[:8]}.mp4'), 'resolution': 1080, 'fps': 30})['job_id']
     say('Exportuju, chvíli to potrvá.')
     call('suggest_options', {'question': 'Počkat na export?', 'options': [{'label': 'Wait and continue'}, {'label': 'Stop the export'}]})
     running = call('job', {'job_id': job, 'action': 'get'})['status'] == 'running'

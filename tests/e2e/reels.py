@@ -125,6 +125,7 @@ def find_and_pick(r, bridge):
     first, second = candidates(r)[:2]
     for c in (first, second):
         r.s.run(f"document.querySelector('{CARD.format(c['id'])} input[type=checkbox]').click()")
+        wait(lambda: next(x['status'] for x in candidates(r) if x['id'] == c['id']) == 'picked', 10)
     r.check('two reels are checked', wait(lambda: [c['status'] for c in candidates(r)][:2] == ['picked', 'picked'], 10), candidates(r))
     r.check('Make names how many', r.s.run(f"return [...document.querySelectorAll('{LIST} button')].some((b) => b.textContent === 'Make 2 reels')"))
 

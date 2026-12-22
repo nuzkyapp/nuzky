@@ -2,7 +2,6 @@
 its cuts struck through with their kind, a click selects one and Restore (or R) brings it back as one undo step, a
 double-click brings one back at once, Show N cuts hides them, and Restore by kind brings back every cut of a kind. Once
 all came back, the timeline and its captions are as they were before the cut, as Undo would leave them."""
-import time
 
 from e2e.harness import FIXTURES, MODELS, flow, link_models, press, wait
 

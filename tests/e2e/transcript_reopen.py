@@ -2,7 +2,7 @@
 voice-over from Downloads are transcribed and one word is corrected; after a restart the panel reads as before. Then
 the voice-over is gone from Downloads while Nuzky is closed: on the next start the talk's words and the correction
 still show, a note says which file is missing with Relink…, and relinking it brings its words back."""
-import json, shutil, subprocess, time
+import json, shutil, subprocess
 
 from e2e.harness import FIXTURES, Bridge, Session, close_window, flow, leave_editor, link_models, wait
 from e2e.reel import MODEL, poll

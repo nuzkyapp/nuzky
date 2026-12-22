@@ -3,7 +3,7 @@ import shutil
 import time
 from pathlib import Path
 
-from e2e.harness import FIXTURES, MACOS, ROOT, Bridge, export, ffprobe, flow, press, wait, webdriver
+from e2e.harness import FIXTURES, MACOS, ROOT, Bridge, ffprobe, flow, press, wait, webdriver
 
 EXAMPLE = ROOT / 'skills/nuzky-plugin/examples/remove-short-clips'
 ROW = "document.querySelector('[data-plugin=\"remove-short-clips\"]')"

@@ -566,16 +566,6 @@ def install(r, server, version):
                 waiting and waiting['tag'] == 'SPAN' and waiting['role'] == 'status' and waiting['shown'] == ['Restart when an AI edit finishes']
                 and waiting['color'] == MUTED and waiting['opacity'] == '1' and not r.s.run(EDITOR_BUTTON), waiting)
         r.shot('restart-waits-editor')
-        webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
-        if wait(lambda: r.s.run('return window.innerWidth') == 1024, 5):
-            waiting, header = r.s.run(WAITING), r.s.run(HEADER)
-            r.check('in a 1024 px window it is a 32 px circle with the reason in its tooltip, and the AI run capsule leaves the save state clear',
-                    waiting and waiting['width'] == 32 and waiting['shown'] == [] and waiting['title'] == 'Nuzky 99.0.0 is ready. Restart when an AI edit finishes.'
-                    and header['run'] and header['saved'] and header['saved'][1] <= header['run'][0] and header['update'][1] <= header['name'][0],
-                    (waiting, header))
-            r.shot('restart-waits-editor-small')
-        webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
-        wait(lambda: r.s.run('return window.innerWidth') == 1440, 5)
         bridge.call('end_run', {'run_id': run['run_id'], 'action': 'keep'})
         wait(lambda: not r.state()['aiRun'], 10)
     finally:

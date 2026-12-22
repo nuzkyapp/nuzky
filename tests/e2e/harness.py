@@ -481,11 +481,6 @@ def title_place(r):
                 room: centre && right ? Math.round(box(right).left - box(centre).right) : null};""")
 
 
-def title_centred(r):
-    """Whether the name and Saved sit in the middle of the window, waiting a few seconds for Saved."""
-    return wait(lambda: (lambda p: p['off'] is not None and p['off'] <= 1)(title_place(r)), 5)
-
-
 def preview_crop(screenshot, rect):
     from PIL import Image
     image = Image.open(screenshot).convert('RGB')

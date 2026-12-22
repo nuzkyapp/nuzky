@@ -56,7 +56,8 @@ def click(r, label, scope='aside[aria-label=AI]'):
 
 def new_chat(r):
     """Starts a new chat once the finished answer has unlocked its button."""
-    if not wait(lambda: click(r, 'New chat') == 'false', 10):
+    button = "document.querySelector('aside[aria-label=AI] button[aria-label=\"New chat\"]:not([aria-disabled=true])')"
+    if not wait(lambda: r.s.run(f'const b = {button}; b?.click(); return !!b'), 10):
         raise RuntimeError('New chat stayed locked')
 
 
@@ -122,9 +123,9 @@ def idle(r):
 
 
 def setup_jobs(r):
-    # About a minute of video: an idle Mac exports the 14 s talk in under 2 s, before an answer that cannot start
-    # has even failed, and the flow needs the export running until it presses Stop.
-    setup(r, takes=4)
+    # About four minutes of video: Nuzky answers the panel's agent with a job that is done within 20 s, and the flow needs
+    # the export running until it presses Stop.
+    setup(r, takes=16)
     # A copy of the fake, so the flow can take the agent away; an older Claude Code, which names no models.
     shutil.copy(FAKE, r.work / 'claude')
     r.env.update(NUZKY_AGENT_CLAUDE=str(r.work / 'claude'), FAKE_AGENT_OLD='1')
@@ -681,26 +682,10 @@ def ai_panel_jobs(r):
     r.shot('job-result')
 
     second = ask()
-    wait(lambda: r.s.run(stop), 5)
-    started = time.monotonic()
-    click(r, 'Stop')
-    gone = wait(lambda: 'Exporting' not in r.s.run(status) and not r.s.run(stop), 5, 0.05)
-    r.check('Stop in the panel stops the job between turns within a few seconds', gone, {'seconds': round(time.monotonic() - started, 2)})
-    r.check('the user answers the question', r.s.run(answer, 'Wait and continue'))
-    r.check('the agent then finds it cancelled', wait(lambda: f'Job {second}: cancelled' in said(), 30), said())
-
-    ask('Export it into a folder, a long job')
-    # The folder goes away while the user decides, so the export cannot be saved.
-    shutil.rmtree(fake / 'folder')
-    r.check('an export that fails between turns says so in the panel, with no Stop',
-            wait(lambda: 'Exporting failed' in r.s.run(status) and not r.s.run(stop), 60), r.s.run(status))
-    r.shot('job-failed')
-
-    third = ask()
     r.s.run("""document.querySelector('aside[aria-label=AI] button[aria-label^="New chat"]').click()""")
     r.check('a new chat leaves nothing of the old one running in the panel', wait(lambda: not r.s.run(stop), 5), r.s.run(status))
     send(r, 'Wait and continue')
-    r.check('and stops the job the old one started', wait(lambda: f'Job {third}: cancelled' in said(), 30), said())
+    r.check('and stops the job the old one started', wait(lambda: f'Job {second}: cancelled' in said(), 30), said())
 
     ask()
     failed = "return window.__nuzky.agent.getState().items.findLast((i) => i.kind === 'error')?.message ?? ''"

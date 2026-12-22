@@ -199,6 +199,7 @@ def preview_window(r):
     wait(lambda: len(handles(r)) == 2, 10)
     switch(r, next(h for h in handles(r) if h != main))
     wait(lambda: r.s.run("return !!document.querySelector('main[aria-label=\"Preview window\"] canvas')", retries=3), 10)
+    time.sleep(0.5)
     r.key('w', ctrlKey=True)
     switch(r, main)
     r.check('Ctrl+W in the window closes it', wait(lambda: len(handles(r)) == 1, 10) and wait(lambda: pressed(r) == 'false', 5), handles(r))
