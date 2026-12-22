@@ -158,7 +158,7 @@ fn an_adjustment_layer_grades_every_clip_below_it_and_nothing_above_it_or_after_
     // Over the first 200 ms only.
     let mut graded = plain.clone();
     let layer = graded
-        .apply(EditCmd::AddAdjustment { start_us: 0, duration_us: Some(200_000), adjust: Some(grade) })
+        .apply(EditCmd::AddAdjustment { start_us: 0, duration_us: Some(200_000), adjust: Some(grade), effects: None })
         .unwrap()
         .select[0]
         .clone();
@@ -238,7 +238,7 @@ fn an_adjustment_layer_grades_every_clip_below_it_and_nothing_above_it_or_after_
 
     // A layer that changes nothing draws nothing.
     let mut neutral = plain.clone();
-    neutral.apply(EditCmd::AddAdjustment { start_us: 0, duration_us: None, adjust: None }).unwrap();
+    neutral.apply(EditCmd::AddAdjustment { start_us: 0, duration_us: None, adjust: None, effects: None }).unwrap();
     assert_eq!(frame_at(&mut renderer, &neutral, t), without);
 }
 

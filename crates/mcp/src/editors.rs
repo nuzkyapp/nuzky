@@ -224,7 +224,7 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
             if !clip.effects.is_empty() {
                 left.kinds.add("Effects");
             }
-            if clip.anim_in.is_some() || clip.anim_out.is_some() {
+            if clip.anim_in.is_some() || clip.anim_out.is_some() || clip.anim_loop.is_some() {
                 left.kinds.add("Animations");
             }
             let ClipContent::Media {

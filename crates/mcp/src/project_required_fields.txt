@@ -26,6 +26,8 @@ Keywords: color
 LetterCase:
 License:
 LogProfile:
+LoopAnimation: durationUs kind
+LoopKind:
 Lut: id name strength type
 Mask:
 MaskKind:

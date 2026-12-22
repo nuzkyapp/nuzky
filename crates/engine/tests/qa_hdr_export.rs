@@ -237,7 +237,8 @@ fn hdr_export_draws_dissolves_blurred_backgrounds_crops_and_text() {
     p.apply(EditCmd::AddText { start_us: 0, text: "HDR".into(), style }).unwrap();
     // An adjustment layer over the first second grades the HLG picture below it in HLG, without converting it again.
     let grey = Adjust { saturation: -1.0, ..Adjust::default() };
-    p.apply(EditCmd::AddAdjustment { start_us: 0, duration_us: Some(1_000_000), adjust: Some(grey) }).unwrap();
+    p.apply(EditCmd::AddAdjustment { start_us: 0, duration_us: Some(1_000_000), adjust: Some(grey), effects: None })
+        .unwrap();
 
     let out = d.join("layers.mp4");
     export(&p, &d.join("cache"), &out, &hdr_options(), &AtomicBool::new(false), |_| {}).unwrap();
