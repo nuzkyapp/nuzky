@@ -12,13 +12,14 @@ import {
   Platform,
   type ActionSheetIOSOptions,
   type AlertButton,
+  type KeyboardTypeOptions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { create } from 'zustand';
 
 import { color, font } from './theme';
 
-type Prompt = { title: string; message?: string; buttons: AlertButton[]; value: string };
+type Prompt = { title: string; message?: string; buttons: AlertButton[]; value: string; keyboard?: KeyboardTypeOptions };
 type Open = { kind: 'sheet'; options: ActionSheetIOSOptions; pick: (index: number) => void } | ({ kind: 'prompt' } & Prompt) | null;
 
 const useOpen = create<{ open: Open }>(() => ({ open: null }));
@@ -30,9 +31,43 @@ export function showActionSheet(options: ActionSheetIOSOptions, pick: (index: nu
 }
 
 /** Alert.prompt on iOS; the same question with a text field elsewhere. */
-export function prompt(title: string, message: string | undefined, buttons: AlertButton[], value = '') {
-  if (Platform.OS === 'ios') Alert.prompt(title, message, buttons, 'plain-text', value);
-  else useOpen.setState({ open: { kind: 'prompt', title, message, buttons, value } });
+export function prompt(title: string, message: string | undefined, buttons: AlertButton[], value = '', keyboard?: KeyboardTypeOptions) {
+  if (Platform.OS === 'ios') Alert.prompt(title, message, buttons, 'plain-text', value, keyboard);
+  else useOpen.setState({ open: { kind: 'prompt', title, message, buttons, value, keyboard } });
+}
+
+type Numbers = { min: number; max: number; format: (value: number) => string };
+
+/** A typed number with or without its unit, or NaN. */
+const readNumber = (text: string) =>
+  Number(/^\s*(-?(?:\d+\.?\d*|\.\d+))[^\d]*$/.exec(text.replace(',', '.').replace('\u2212', '-'))?.[1] ?? NaN);
+
+/**
+ * Asks for a number in place of the one that shows as `now`, and asks again when what is typed is none or out of range.
+ * The field starts empty: iOS puts the cursor after what stands in it, so typing would add to the old number.
+ */
+export function promptNumber(title: string, now: string, numbers: Numbers, onSet: (value: number) => void, again = false) {
+  const { min, max, format } = numbers;
+  const range = `${format(min)} to ${format(max)}`;
+  prompt(
+    title,
+    again ? `Type a number from ${range}.` : `${now} now, ${range}`,
+    [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Set',
+        isPreferred: true,
+        onPress: (typed?: string) => {
+          if (!typed?.trim()) return;
+          const value = readNumber(typed);
+          if (value >= min && value <= max) onSet(value);
+          else promptNumber(title, now, numbers, onSet, true);
+        },
+      },
+    ],
+    '',
+    min >= 0 ? 'decimal-pad' : Platform.OS === 'ios' ? 'numbers-and-punctuation' : 'numeric',
+  );
 }
 
 /** Where the sheets of `showActionSheet` and `prompt` appear off iOS; the root layout holds one. */
@@ -61,13 +96,20 @@ export function ActionSheetHost() {
         <View style={[styles.sheet, { paddingBottom: insets.bottom + 8 }]}>
           {!!open.options.title && <Text style={styles.title}>{open.options.title}</Text>}
           <ScrollView style={styles.list}>
-            {open.options.options.map((label, i) =>
-              i === open.options.cancelButtonIndex ? null : (
-                <Pressable key={i} accessibilityRole="button" onPress={() => choose(i)} style={styles.option}>
+            {open.options.options.map((label, i) => {
+              const off = open.options.disabledButtonIndices?.includes(i);
+              return i === open.options.cancelButtonIndex ? null : (
+                <Pressable
+                  key={i}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: off }}
+                  disabled={off}
+                  onPress={() => choose(i)}
+                  style={[styles.option, off && styles.off]}>
                   <Text style={[styles.label, destructive(open.options, i) && { color: color.danger }]}>{label}</Text>
                 </Pressable>
-              ),
-            )}
+              );
+            })}
           </ScrollView>
           {open.options.cancelButtonIndex !== undefined && (
             <Pressable accessibilityRole="button" onPress={cancel} style={styles.option}>
@@ -79,7 +121,15 @@ export function ActionSheetHost() {
         <View style={styles.dialog}>
           <Text style={styles.question}>{open.title}</Text>
           {!!open.message && <Text style={styles.message}>{open.message}</Text>}
-          <TextInput autoFocus multiline value={text} onChangeText={setText} style={styles.input} selectionColor={color.accent} />
+          <TextInput
+            autoFocus
+            multiline
+            keyboardType={open.keyboard}
+            value={text}
+            onChangeText={setText}
+            style={styles.input}
+            selectionColor={color.accent}
+          />
           <View style={styles.buttons}>
             {open.buttons.map((button) => (
               <Pressable
@@ -119,6 +169,7 @@ const styles = StyleSheet.create({
   list: { flexGrow: 0 },
   title: { color: color.muted, fontFamily: font.medium, fontSize: 13, paddingHorizontal: 20, paddingVertical: 12 },
   option: { minHeight: 52, justifyContent: 'center', paddingHorizontal: 20 },
+  off: { opacity: 0.4 },
   label: { color: color.fg, fontFamily: font.regular, fontSize: 16 },
   cancel: { color: color.muted },
   dialog: {

@@ -14,12 +14,11 @@ import {
   showHome,
   useLibrary,
   useSaidSearch,
-  whenLabel,
 } from "../../lib/library";
 import { loadPlugins, openPlugin, plainDetail, usePlugins } from "../../lib/plugins";
 import { FORMATS, formatLabel } from "../../lib/presets";
 import { useEditor } from "../../lib/store";
-import { formatLength } from "../../lib/time";
+import { formatLength, whenLabel } from "../../lib/time";
 import type { LibraryProject, SaidHit } from "../../lib/types";
 import { PluginMark } from "../panel/PluginsTab";
 import { Button, trapTab } from "../ui";

@@ -1,18 +1,28 @@
-import { ChevronRight, ScanFace } from 'lucide-react-native';
-import { useRef } from 'react';
+import { ScanFace } from 'lucide-react-native';
+import { useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { create } from 'zustand';
 
-import { showActionSheet } from '../../ActionSheet';
-import { call, edit, latestJob, message, runJob, undo, useEngine } from '../../engine';
+import { picturedClips, reframedText } from '../../../../src/lib/framing';
+import { canvasSize } from '../../../../src/lib/presets';
+import { FRAME_RATES, RESOLUTIONS, resolutionName } from '../../../../src/lib/exportOptions';
+import { call, edit, latestJob, runJob, sessionEpoch, undo, useEngine } from '../../engine';
 import { allowVision } from '../../models';
+import { say, sayDone } from '../../Messages';
 import { useOnline } from '../../settings';
-import { color, font } from '../../theme';
-import type { Project } from '../../types';
+import { FIXED_TEXT, color, font, time } from '../../theme';
+import type { Job, Project } from '../../types';
 import { Toggle } from '../../ui';
-import { LockNote, PanelFrame, PanelHead } from '../parts';
-import { MAIN_TRACK } from '../state';
+import { Dimmed, fail } from '../controls';
+import { fileSize } from '../export/size';
+import { useAnswer, type Estimate } from '../exportQuality';
+import { ColorRow, LockNote, PanelFrame, PanelHead, PanelTabs, SliderRow } from '../parts';
+import { endEdits, showEdits } from '../previewEdits';
+import { MAIN_TRACK, projectDuration, type Item } from '../state';
 import { useLock } from '../styles';
+import { ToolPanel } from '../ToolPanel';
+import { followOffer } from './Follow';
+import { LayoutTile } from './LayoutTile';
 
 type Size = { width: number; height: number };
 
@@ -26,6 +36,7 @@ const FORMATS: { label: string; ratio: Size | null }[] = [
 
 /** The blur the desktop's Background starts with. */
 const BLUR = 0.5;
+const SPACE_COLORS = ['#000000', '#ffffff', '#1c1c1e', '#ffd400', '#ff453a', '#2997ff', '#30d158'];
 
 const sameRatio = (a: Size, b: Size) => a.width * b.height === a.height * b.width;
 
@@ -46,29 +57,75 @@ function original(project: Project): Size | null {
 export const formatLabel = (canvas: Size) =>
   FORMATS.find((f) => f.ratio && sameRatio(f.ratio, canvas))?.label ?? `${canvas.width}×${canvas.height}`;
 
-const fail = (e: unknown) => useEngine.setState({ error: message(e) });
+/** How a wide picture fills a vertical frame: cut to keep the speaker's face in it, whole over a blurred copy, or twice, one above the other. */
+type Style = 'fill' | 'fade' | 'stack';
 
-/** The undo step the last reframe made, and the canvas before it; `from` is null when the clips already followed. */
-const useReframe = create<{ made: { epoch: string; revision: number; from: Size | null } | null }>(() => ({ made: null }));
+const STYLES: { style: Style; label: string; cells: [number, number, number, number][] }[] = [
+  { style: 'fill', label: 'Fill', cells: [[0, 0, 1, 1]] },
+  {
+    style: 'fade',
+    label: 'Fade',
+    cells: [
+      [0, 0.34, 1, 0.66],
+      [0, 0, 1, 1],
+    ],
+  },
+  {
+    style: 'stack',
+    label: 'Stack',
+    cells: [
+      [0, 0, 1, 0.5],
+      [0, 0.5, 1, 1],
+    ],
+  },
+];
 
-/** Changes the canvas to `size` with every clip placed to keep the speaker's face in it, as one undo step. */
-async function follow(size: Size, cellular: boolean) {
+/** What the last layout made, while it is the newest step: its undo step, the canvas before it (null when the clips already
+ * had it), and the clips it was for, or null for all. */
+type Laid = { epoch: string; revision: number; from: Size | null; style: Style; clipIds: string[] | null };
+
+const useLaid = create<{ laid: Laid | null }>(() => ({ laid: null }));
+
+/** The layout that is on: the last one made, until anything else changes the project. */
+function useLaidNow(clipIds: string[] | null) {
+  const laid = useLaid((s) => s.laid);
+  const snapshot = useEngine((s) => s.snapshot);
+  const on = !!laid && laid.epoch === snapshot?.sessionEpoch && laid.revision === snapshot.revision;
+  return on && laid.clipIds?.join() === clipIds?.join() ? laid : null;
+}
+
+/** The videos and pictures among the clips that a layout places; layer copies keep the framing they were given. */
+export const framed = (project: Project, items: Item[]) =>
+  picturedClips(
+    project,
+    items.map((i) => i.clip.id),
+  );
+
+/**
+ * Changes the canvas to `size` and lays the clips `clipIds`, or every one that fills the frame, out on it in `style`, as
+ * one undo step.
+ */
+async function layOut(style: Style, size: Size, cellular: boolean, clipIds: string[] | null = null) {
   const snapshot = useEngine.getState().snapshot;
   if (!snapshot) return;
   const { sessionEpoch: epoch, project } = snapshot;
+  const { width, height } = project.canvas;
+  const made = (revision: number, changed: boolean) =>
+    useLaid.setState({ laid: { epoch, revision, from: changed ? { width, height } : null, style, clipIds } });
   try {
+    if (style !== 'fill') {
+      const after = await edit([{ type: 'setLayout', ...size, clipIds, layout: style }]);
+      if (after.revision === snapshot.revision) say('The clips already have this layout.');
+      return made(after.revision, after.revision !== snapshot.revision);
+    }
     if (!(await allowVision('reframe', cellular))) return;
-    const job = await runJob('reframe', { ...size, epoch });
+    const job = await runJob('reframe', { ...size, clipIds, epoch });
     if (job.error) return job.cancelled || fail(job.error);
-    const { width, height } = project.canvas;
     const revision: number | null = job.result.revision;
-    useReframe.setState({
-      made: {
-        epoch,
-        revision: revision ?? useEngine.getState().snapshot?.revision ?? 0,
-        from: revision === null ? null : { width, height },
-      },
-    });
+    if (epoch !== sessionEpoch()) return;
+    if (revision === null) say('Nothing to change: the clips already follow the face.');
+    else sayDone(reframedText(job.result), { sessionEpoch: epoch, revision }, followOffer());
+    made(revision ?? useEngine.getState().snapshot?.revision ?? 0, revision !== null);
   } catch (e) {
     fail(e);
   }
@@ -76,24 +133,172 @@ async function follow(size: Size, cellular: boolean) {
 
 /** Takes the reframe back, which is the newest step; the format it chose stays. */
 async function unfollow() {
-  const { made } = useReframe.getState();
+  const { laid } = useLaid.getState();
   const snapshot = useEngine.getState().snapshot;
-  useReframe.setState({ made: null });
-  if (!made?.from || !snapshot) return;
+  useLaid.setState({ laid: null });
+  if (!laid?.from || !snapshot) return;
   const { width, height } = snapshot.project.canvas;
   await undo();
-  if (made.from.width !== width || made.from.height !== height) await edit([{ type: 'setCanvas', width, height }]);
+  if (laid.from.width !== width || laid.from.height !== height) await edit([{ type: 'setCanvas', width, height }]);
 }
 
-/** The canvas format, and what fills the space a picture of another shape leaves. */
-export function FormatTool({ project }: { project: Project }) {
+/** The running Reframe, and why nothing else can place clips while it or Follow runs. */
+function usePlacing() {
+  const reframe = useEngine(latestJob('reframe'));
+  const follow = useEngine(latestJob('follow'));
+  const job = reframe && !reframe.done ? reframe : null;
+  const why = job ? 'Following the face now. Stop it first.' : follow && !follow.done ? 'Follow runs now. Stop it first.' : null;
+  return { job, why };
+}
+
+const progress = (job: Job) => `${job.phase ?? 'Following the face'} · ${Math.round((job.progress ?? 0) * 100)} %`;
+
+/**
+ * How the clips `clipIds`, or every clip that fills the frame, fill it: in a vertical one Fill, Fade and Stack, else
+ * whether they follow the face. It shows how far following the face is.
+ */
+export function Framing({ project, clipIds }: { project: Project; clipIds: string[] | null }) {
+  const { canvas } = project;
+  const vertical = canvas.height > canvas.width && (clipIds !== null || original(project) !== null);
+  return vertical ? <FrameTiles project={project} clipIds={clipIds} /> : <ReframeRow project={project} clipIds={clipIds} />;
+}
+
+function FrameTiles({ project, clipIds }: { project: Project; clipIds: string[] | null }) {
   const lock = useLock();
   const { cellular } = useOnline();
-  const made = useReframe((s) => s.made);
-  const snapshot = useEngine((s) => s.snapshot);
-  const job = useEngine(latestJob('reframe'));
-  const following = !!job && !job.done;
-  const reframe = following || (!!made && made.epoch === snapshot?.sessionEpoch && made.revision === snapshot.revision);
+  const { job, why } = usePlacing();
+  const laid = useLaidNow(clipIds);
+  const { width, height } = project.canvas;
+  return (
+    <View style={styles.frames}>
+      <View style={styles.row}>
+        {STYLES.map(({ style, label, cells }) => (
+          <LayoutTile
+            key={style}
+            project={project}
+            label={label}
+            cells={cells}
+            on={job ? style === 'fill' : laid?.style === style}
+            why={lock ?? why}
+            onPress={() => layOut(style, { width, height }, cellular, clipIds)}
+          />
+        ))}
+      </View>
+      {job && (
+        <View style={styles.option}>
+          <Text style={styles.reframeDetail}>{progress(job)}</Text>
+          <StopReframe id={job.id} />
+        </View>
+      )}
+    </View>
+  );
+}
+
+/** Whether the clips `clipIds`, or every one, are placed to keep the speaker's face in the frame. */
+export function ReframeRow({ project, clipIds }: { project: Project; clipIds: string[] | null }) {
+  const lock = useLock();
+  const { cellular } = useOnline();
+  const { job, why } = usePlacing();
+  const laid = useLaidNow(clipIds);
+  const { width, height } = project.canvas;
+  const off = lock ?? why;
+  return (
+    <View style={styles.reframe}>
+      <ScanFace size={20} color={color.accent} />
+      <View style={styles.reframeText}>
+        <Text style={styles.reframeTitle}>Reframe</Text>
+        <Text style={styles.reframeDetail}>
+          {job ? progress(job) : clipIds ? 'Fills the frame and follows the face' : "Follows the speaker's face in every clip"}
+        </Text>
+      </View>
+      {job ? (
+        <StopReframe id={job.id} />
+      ) : (
+        <Dimmed why={off}>
+          <Toggle
+            label="Reframe"
+            value={laid?.style === 'fill'}
+            onChange={(on) => (on ? layOut('fill', { width, height }, cellular, clipIds) : unfollow().catch(fail))}
+          />
+        </Dimmed>
+      )}
+    </View>
+  );
+}
+
+const StopReframe = ({ id }: { id: string }) => (
+  <Pressable accessibilityRole="button" accessibilityLabel="Stop reframing" hitSlop={12} onPress={() => call('cancel', { id }).catch(fail)}>
+    <Text style={styles.stop}>Stop</Text>
+  </Pressable>
+);
+
+/** How the selected main-track clip fills the frame. */
+export function FramePanel({ project, item }: { project: Project; item: Item }) {
+  return (
+    <ToolPanel title="Layout">
+      <Framing project={project} clipIds={[item.clip.id]} />
+    </ToolPanel>
+  );
+}
+
+/** The project's resolution and frame rate, which the preview plays and every export starts from, each choice one undo step. */
+function Quality({ project }: { project: Project }) {
+  const { canvas } = project;
+  const short = Math.min(canvas.width, canvas.height);
+  const durationUs = projectDuration(project);
+  const asked = { options: { resolution: short, fps: canvas.fps, quality: 'recommended' }, epoch: sessionEpoch() };
+  const estimate = useAnswer<Estimate>('exportEstimate', asked).answer;
+  const choose = (side: number, fps: number) => {
+    const now = useEngine.getState().snapshot?.project.canvas;
+    if (!now || (side === Math.min(now.width, now.height) && fps === now.fps)) return;
+    edit([{ type: 'setCanvas', ...canvasSize(now, side), fps }]).catch(fail);
+  };
+  const row = (label: string, value: number, items: { id: number; label: string }[], onPick: (id: number) => void) => (
+    <View style={styles.spaceHead}>
+      <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.spaceLabel}>
+        {label}
+      </Text>
+      <PanelTabs
+        label={label}
+        value={String(value)}
+        onChange={(id) => onPick(Number(id))}
+        tabs={items.map((item) => ({ id: String(item.id), label: item.label }))}
+        style={styles.spaceTabs}
+      />
+    </View>
+  );
+  const facts = [
+    `${canvas.width}×${canvas.height}`,
+    ...(durationUs > 0 && estimate
+      ? [time(durationUs), `about ${fileSize((estimate.bytesPerSecond.recommended * durationUs) / 1e6)}`]
+      : []),
+  ];
+  return (
+    <View style={styles.body}>
+      {row(
+        'Resolution',
+        short,
+        RESOLUTIONS.map(({ id }) => ({ id, label: resolutionName(id) })),
+        (side) => choose(side, canvas.fps),
+      )}
+      {row(
+        'Frame rate',
+        canvas.fps,
+        FRAME_RATES.map((fps) => ({ id: fps, label: String(fps) })),
+        (fps) => choose(short, fps),
+      )}
+      <Text style={styles.facts}>{facts.join(' · ')}</Text>
+    </View>
+  );
+}
+
+/** The canvas format and what fills the space a picture of another shape leaves, and the project's quality. */
+export function FormatTool({ project }: { project: Project }) {
+  const [tab, setTab] = useState<'shape' | 'quality'>('shape');
+  const lock = useLock();
+  const { cellular } = useOnline();
+  const { why } = usePlacing();
+  const laid = useLaidNow(null);
   const { canvas } = project;
   const was = useRef(formatLabel(canvas)).current;
   const short = Math.min(canvas.width, canvas.height);
@@ -104,87 +309,116 @@ export function FormatTool({ project }: { project: Project }) {
   const choose = (ratio: Size | null) => {
     const size = ratio ? sized(ratio, short) : source && sized(source, Math.min(short, Math.min(source.width, source.height)));
     if (!size || (size.width === canvas.width && size.height === canvas.height)) return;
-    if (reframe) follow(size, cellular);
+    if (laid && (laid.style === 'fill' || size.height > size.width)) layOut(laid.style, size, cellular);
     else edit([{ type: 'setCanvas', ...size }]).catch(fail);
   };
 
-  const emptySpace = () =>
-    showActionSheet(
-      { title: 'Empty space', options: ['Blur', 'Black', 'Cancel'], cancelButtonIndex: 2, userInterfaceStyle: 'dark' },
-      (index) => {
-        if (index === 2 || (index === 0) === blur) return;
-        const change = index === 0 ? { backgroundBlur: BLUR } : { backgroundBlur: 0, background: '#000000' };
-        edit([{ type: 'setCanvas', width: canvas.width, height: canvas.height, ...change }]).catch(fail);
-      },
-    );
+  const setCanvas = (patch: { background?: string; backgroundBlur?: number }) => {
+    const { width, height } = useEngine.getState().snapshot?.project.canvas ?? canvas;
+    return { type: 'setCanvas', width, height, ...patch };
+  };
+  const fillSpace = (patch: Parameters<typeof setCanvas>[0], key?: string) =>
+    edit([setCanvas(patch)], key)
+      .catch(fail)
+      .finally(endEdits);
 
+  const head = (
+    <>
+      <PanelHead title="Format" detail={was === formatLabel(canvas) ? undefined : `Was ${was}`} />
+      <PanelTabs
+        label="Format"
+        value={tab}
+        onChange={setTab}
+        tabs={[
+          { id: 'shape', label: 'Shape' },
+          { id: 'quality', label: 'Quality' },
+        ]}
+      />
+      <LockNote reason={lock} />
+    </>
+  );
+  if (tab === 'quality')
+    return (
+      <PanelFrame>
+        {head}
+        <Dimmed why={lock ?? why}>
+          <Quality project={project} />
+        </Dimmed>
+      </PanelFrame>
+    );
   return (
     <PanelFrame>
-      <PanelHead title="Format" detail={was === formatLabel(canvas) ? undefined : `Was ${was}`} />
-      <LockNote reason={lock} />
+      {head}
       <View pointerEvents={lock ? 'none' : 'auto'} style={[styles.body, lock && styles.off]}>
-        <View pointerEvents={following ? 'none' : 'auto'} style={[styles.row, following && styles.off]}>
-          {FORMATS.map((f) => {
-            const on = f === chosen;
-            const shape = f.ratio ?? source ?? { width: 3, height: 2 };
-            const k = 32 / Math.max(shape.width, shape.height);
-            return (
-              <Pressable
-                key={f.label}
-                accessibilityRole="radio"
-                accessibilityLabel={f.label}
-                accessibilityState={{ selected: on, disabled: !f.ratio && !source }}
-                disabled={!f.ratio && !source}
-                onPress={() => choose(f.ratio)}
-                style={styles.format}>
-                <View style={[styles.tile, on && styles.tileOn]}>
-                  <View
-                    style={[
-                      styles.glyph,
-                      { width: shape.width * k, height: shape.height * k, borderColor: on ? color.accent : color.fg },
-                      !f.ratio && styles.dashed,
-                    ]}
-                  />
-                </View>
-                <Text style={[styles.label, on && { color: color.fg }]}>{f.label}</Text>
-              </Pressable>
-            );
-          })}
-        </View>
-        <View style={styles.reframe}>
-          <ScanFace size={20} color={color.accent} />
-          <View style={styles.reframeText}>
-            <Text style={styles.reframeTitle}>Reframe</Text>
-            <Text style={styles.reframeDetail}>
-              {following
-                ? `${job.phase ?? 'Following the face'} · ${Math.round((job.progress ?? 0) * 100)} %`
-                : "Follows the speaker's face in every clip"}
-            </Text>
+        <Dimmed why={why}>
+          <View style={styles.row}>
+            {FORMATS.map((f) => {
+              const on = f === chosen;
+              const shape = f.ratio ?? source ?? { width: 3, height: 2 };
+              const k = 32 / Math.max(shape.width, shape.height);
+              return (
+                <Pressable
+                  key={f.label}
+                  accessibilityRole="radio"
+                  accessibilityLabel={f.label}
+                  accessibilityState={{ selected: on, disabled: !f.ratio && !source }}
+                  disabled={!f.ratio && !source}
+                  onPress={() => choose(f.ratio)}
+                  style={styles.format}>
+                  <View style={[styles.tile, on && styles.tileOn]}>
+                    <View
+                      style={[
+                        styles.glyph,
+                        { width: shape.width * k, height: shape.height * k, borderColor: on ? color.accent : color.fg },
+                        !f.ratio && styles.dashed,
+                      ]}
+                    />
+                  </View>
+                  <Text style={[styles.label, on && { color: color.fg }]}>{f.label}</Text>
+                </Pressable>
+              );
+            })}
           </View>
-          {following ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Stop reframing"
-              hitSlop={8}
-              onPress={() => call('cancel', { id: job.id }).catch(fail)}>
-              <Text style={styles.stop}>Stop</Text>
-            </Pressable>
-          ) : (
-            <Toggle label="Reframe" value={reframe} onChange={(on) => (on ? follow(canvas, cellular) : unfollow().catch(fail))} />
-          )}
-        </View>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Empty space"
-          disabled={following}
-          onPress={emptySpace}
-          style={styles.option}>
-          <Text style={styles.optionLabel}>Empty space</Text>
-          <View style={styles.value}>
-            <Text style={styles.valueLabel}>{blur ? 'Blur' : 'Black'}</Text>
-            <ChevronRight size={14} color={color.muted} />
+        </Dimmed>
+        <Framing project={project} clipIds={null} />
+        <Dimmed why={why}>
+          <View style={styles.space}>
+            <View style={styles.spaceHead}>
+              <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.spaceLabel}>
+                Empty space
+              </Text>
+              <PanelTabs
+                label="Empty space"
+                value={blur ? 'blur' : 'color'}
+                onChange={(to) => (to === 'blur') !== blur && fillSpace({ backgroundBlur: to === 'blur' ? BLUR : 0 })}
+                tabs={[
+                  { id: 'blur', label: 'Blur' },
+                  { id: 'color', label: 'Color' },
+                ]}
+                style={styles.spaceTabs}
+              />
+            </View>
+            {blur ? (
+              <SliderRow
+                label="Strength"
+                value={Math.round(canvas.backgroundBlur * 100)}
+                min={5}
+                max={100}
+                format={(v) => `${v} %`}
+                onMove={(v) => showEdits([setCanvas({ backgroundBlur: v / 100 })])}
+                onDone={(v, key) => fillSpace({ backgroundBlur: v / 100 }, key)}
+              />
+            ) : (
+              <ColorRow
+                label="Color"
+                colors={SPACE_COLORS}
+                value={canvas.background}
+                onMove={(background) => showEdits([setCanvas({ background })])}
+                onPick={(background, key) => fillSpace({ background }, key)}
+              />
+            )}
           </View>
-        </Pressable>
+        </Dimmed>
       </View>
     </PanelFrame>
   );
@@ -209,13 +443,16 @@ const styles = StyleSheet.create({
   glyph: { borderWidth: 1.5, borderRadius: 3 },
   dashed: { borderStyle: 'dashed' },
   label: { color: color.muted, fontFamily: font.medium, fontSize: 11 },
+  frames: { gap: 10 },
   reframe: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderRadius: 12, backgroundColor: color.well },
   reframeText: { flex: 1, gap: 2 },
   reframeTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },
   reframeDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
   stop: { color: color.accent, fontFamily: font.semibold, fontSize: 13 },
   option: { height: 36, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  optionLabel: { color: color.fg, fontFamily: font.regular, fontSize: 13 },
-  value: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  valueLabel: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
+  space: { gap: 10 },
+  spaceHead: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 2 },
+  spaceLabel: { width: 88, color: color.fg, fontFamily: font.regular, fontSize: 14 },
+  spaceTabs: { flex: 1 },
+  facts: { paddingLeft: 2, color: color.muted, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
 });

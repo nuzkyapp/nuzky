@@ -1,7 +1,6 @@
 //! The creator's style, as the app shows and changes it, and learning from what the user does.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
 
 use nuzky_engine::model::ProjectTemplate;
 use nuzky_interchange::capcut;
@@ -13,6 +12,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{AppState, CmdResult, err, jobs};
 
+use nuzky_core::style::Changed;
 pub use nuzky_core::style::{LEARN_AFTER, learn_edits};
 
 #[tauri::command]
@@ -173,47 +173,13 @@ pub fn template_for_project(app: AppHandle, job_id: String, leave_out: Vec<Strin
     nuzky_mcp::style::project_template(&measured(&app, &job_id)?, &leave_out).map_err(err)
 }
 
-/// Tells the UI whenever the style changes, whoever changes it: the AI panel's agent and other
-/// agents (their own processes), learning, `nuzky style learn`, another window or a text editor.
-/// A change of the style or of My caption styles, whoever made it, also syncs them with the
-/// Nuzky account. A change of the style or of the Transcript slider's step, which an agent can set
-/// and the style can suggest, moves the slider. It looks at their files twice a second, a few
-/// `stat`s each time.
+/// Tells the UI whenever the style or the Transcript slider's step changes, whoever changes it.
 pub fn watch(app: AppHandle) {
-    fn stamp(paths: &[PathBuf]) -> Vec<Option<(SystemTime, u64)>> {
-        paths.iter().map(|p| std::fs::metadata(p).ok().and_then(|m| Some((m.modified().ok()?, m.len())))).collect()
-    }
-    let style = || stamp(&Store::default().files());
-    let synced = || {
-        let [edit_md, versions, _] = Store::default().files();
-        stamp(&[edit_md, versions, nuzky_mcp::caption_styles::path().unwrap_or_default()])
-    };
-    let cut_level = || {
-        let [edit_md, ..] = Store::default().files();
-        stamp(&[edit_md, nuzky_mcp::cut_level::path().unwrap_or_default()])
-    };
-    let spawned = std::thread::Builder::new().name("style-watch".into()).spawn(move || {
-        let (mut last, mut last_synced, mut last_level) = (style(), synced(), cut_level());
-        loop {
-            std::thread::sleep(Duration::from_millis(500));
-            let now = style();
-            if now != last {
-                last = now;
-                app.emit("style-changed", ()).ok();
-            }
-            let now = cut_level();
-            if now != last_level {
-                last_level = now;
-                app.emit("cut-level-changed", ()).ok();
-            }
-            let now = synced();
-            if now != last_synced {
-                last_synced = now;
-                crate::sync::nudge();
-            }
-        }
+    nuzky_core::style::watch(move |changed| {
+        let event = match changed {
+            Changed::Style => "style-changed",
+            Changed::CutLevel => "cut-level-changed",
+        };
+        app.emit(event, ()).ok();
     });
-    if let Err(error) = spawned {
-        log::error!("Changes of the style made elsewhere will show only when the page opens again: {error}");
-    }
 }

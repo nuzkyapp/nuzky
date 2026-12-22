@@ -36,10 +36,28 @@ pub fn existing(project: &Project, id: &str) -> Option<String> {
 /// The edits that add a sound at `start_us` on a sound track as one undo step: a clip of the project's `existing`
 /// asset, or of the `downloaded` one, which joins the project with it.
 pub fn add_edits(existing: Option<String>, downloaded: Option<Asset>, start_us: i64) -> Vec<EditCmd> {
+    with_asset(existing, downloaded, |asset_id| EditCmd::AddClip {
+        asset_id,
+        start_us: Some(start_us.max(0)),
+        track_id: None,
+    })
+}
+
+/// The edits that put a sound in the clip `clip_id` in place of its own as one undo step: the project's `existing`
+/// asset, or the `downloaded` one, which joins the project with it.
+pub fn replace_edits(existing: Option<String>, downloaded: Option<Asset>, clip_id: String) -> Vec<EditCmd> {
+    with_asset(existing, downloaded, |asset_id| EditCmd::ReplaceClip { clip_id, asset_id })
+}
+
+fn with_asset(
+    existing: Option<String>,
+    downloaded: Option<Asset>,
+    edit: impl FnOnce(String) -> EditCmd,
+) -> Vec<EditCmd> {
     let asset_id = existing.or_else(|| downloaded.as_ref().map(|a| a.id.clone())).unwrap_or_default();
     let mut cmds: Vec<EditCmd> =
         downloaded.into_iter().map(|asset| EditCmd::AddAssets { assets: vec![asset] }).collect();
-    cmds.push(EditCmd::AddClip { asset_id, start_us: Some(start_us.max(0)), track_id: None });
+    cmds.push(edit(asset_id));
     cmds
 }
 

@@ -169,10 +169,18 @@ pub fn crashed_before() -> bool {
     CRASHED.load(Ordering::Relaxed)
 }
 
+/// The app found out itself that the Nuzky before this one crashed or did not start, as a phone's does.
+pub fn ended_unexpectedly() {
+    CRASHED.store(true, Ordering::Relaxed);
+}
+
 /// What the report says of how the Nuzky before this one ended.
 fn how_it_ended() -> String {
     match &*LAST_CRASH.lock().unwrap_or_else(PoisonError::into_inner) {
         Some(crash) => crash.sentence(),
+        None if crate::account::phone().is_some() => "No crash was noted: the system ended Nuzky, as when memory ran \
+                                                      out, or keeps a report of the crash itself."
+            .into(),
         None => "No crash was noted: something outside Nuzky ended it, such as Task Manager or a shutdown, the \
                  computer stopped, or the crash ended it before Nuzky could note it."
             .into(),

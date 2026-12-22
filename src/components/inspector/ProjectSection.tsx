@@ -1,20 +1,18 @@
 import { useMemo, type ReactNode } from "react";
 import { Captions, Check, ChevronDown, Film, ImagePlus, Music, Scissors, ZoomIn, type LucideIcon } from "lucide-react";
-import { musicClipOf, useBeats } from "../../lib/beats";
-import { COVER_FORMATS, openCover, thumbnailOf } from "../../lib/cover";
-import { CAPTION_STYLES, canvasUnit, formatLabel, isLook } from "../../lib/presets";
+import { useBeats } from "../../lib/beats";
+import { openCover } from "../../lib/cover";
+import { formatLabel } from "../../lib/presets";
+import { captionsOf, counted, coversOf, musicClipOf, soundsOf, speechStatus, transcribed, zoomedClips } from "../../lib/projectStatus";
 import { useSounds } from "../../lib/sounds";
-import { speechBlocker, useTranscriptView } from "../../lib/speech";
-import { isCaptionTrack, mainClips, projectDuration, useEditor, type PanelTab } from "../../lib/store";
+import { useTranscriptView } from "../../lib/speech";
+import { projectDuration, useEditor, type PanelTab } from "../../lib/store";
 import { formatLength } from "../../lib/time";
-import { isRecordedVoiceover } from "../../lib/voiceover";
-import type { Clip, Project, TranscriptView } from "../../lib/types";
+import type { Project, TranscriptView } from "../../lib/types";
 import { AiLock, Button, ColorInput, Section, Segmented, Slider, lockedProps, tabIds, useLockReason } from "../ui";
 import { InspectorHeader } from "./Header";
 
 const DEFAULT_BLUR = 0.5;
-
-const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
 let waiting = 0;
 
@@ -62,78 +60,25 @@ function Step({ icon: Icon, done, title, detail, children }: { icon: LucideIcon;
 
 const STEP_BUTTON = "h-7 min-w-[76px] shrink-0 px-2.5 text-[12px]";
 
+/** What the button of a speech step says, and what it opens Transcript on. */
+const SPEECH_BUTTONS = {
+  open: { text: "Open", variant: "plain", label: "Open Transcript", title: undefined, control: undefined },
+  transcribe: { text: "Transcribe", variant: "primary", label: "Transcribe the timeline", title: "Open Transcript to recognise what is said", control: "[data-transcribe]" },
+  cleanUp: { text: "Clean up", variant: "primary", label: "Clean up speech", title: "Open Transcript to remove retakes and pauses", control: "[data-remove-retakes]" },
+} as const;
+
 function SpeechStep({ project, view, error }: { project: Project; view: TranscriptView | null; error: string | null }) {
-  const blocker = speechBlocker(project);
-  if (blocker) return <Step icon={Scissors} title="Speech" detail={blocker} />;
-  if (error)
-    return (
-      <Step icon={Scissors} title="Speech" detail={error}>
-        <Button variant="plain" className={STEP_BUTTON} aria-label="Open Transcript" onClick={() => reach("transcript")}>
-          Open
-        </Button>
-      </Step>
-    );
-  if (!view) return <Step icon={Scissors} title="Speech" detail="Checking…" />;
-  if (view.unavailable.length > 0)
-    return (
-      <Step icon={Scissors} title="Speech" detail={view.unavailable[0].reason}>
-        <Button variant="plain" className={STEP_BUTTON} aria-label="Open Transcript" onClick={() => reach("transcript")}>
-          Open
-        </Button>
-      </Step>
-    );
-  if (view.untranscribed.length > 0)
-    return (
-      <Step icon={Scissors} title="Speech" detail={view.words.length ? "Partly transcribed" : "Not transcribed"}>
-        <Button variant="primary" className={STEP_BUTTON} aria-label="Transcribe the timeline" title="Open Transcript to recognise what is said" onClick={() => reach("transcript", "[data-transcribe]")}>
-          Transcribe
-        </Button>
-      </Step>
-    );
-  if (view.words.length === 0) return <Step icon={Scissors} title="Speech" detail="No words recognised" />;
-  const left = [
-    view.retakes && count(view.retakes, "retake"),
-    view.fillers && count(view.fillers, "filler word"),
-    view.hesitations.length && count(view.hesitations.length, "hesitation"),
-    view.pauses.length && count(view.pauses.length, "pause"),
-  ].filter(Boolean);
-  if (!left.length) return <Step icon={Scissors} done title="Speech" detail="Nothing left to cut" />;
+  const { detail, done, next } = speechStatus(project, view, error);
+  const button = next && SPEECH_BUTTONS[next];
   return (
-    <Step icon={Scissors} title="Speech" detail={left.join(", ")}>
-      <Button variant="primary" className={STEP_BUTTON} aria-label="Clean up speech" title="Open Transcript to remove retakes and pauses" onClick={() => reach("transcript", "[data-remove-retakes]")}>
-        Clean up
-      </Button>
+    <Step icon={Scissors} done={done} title="Speech" detail={detail}>
+      {button && (
+        <Button variant={button.variant} className={STEP_BUTTON} aria-label={button.label} title={button.title} onClick={() => reach("transcript", button.control)}>
+          {button.text}
+        </Button>
+      )}
     </Step>
   );
-}
-
-function captionsOf(project: Project) {
-  const clips = project.tracks.filter(isCaptionTrack).flatMap((t) => t.clips);
-  const looks = clips.map(({ content: c, animIn, animOut }) => (c.type === "text" ? CAPTION_STYLES.find((p) => isLook(p, c.style, animIn, animOut, canvasUnit(project.canvas))) : undefined));
-  const style = looks.every((l) => l === looks[0]) ? looks[0]?.name : undefined;
-  return { count: clips.length, style };
-}
-
-function soundsOf(project: Project) {
-  return project.tracks
-    .filter((t) => t.kind === "audio")
-    .flatMap((t) => t.clips)
-    .flatMap((c) => {
-      const content = c.content;
-      const asset = content.type === "media" ? project.assets.find((a) => a.id === content.assetId) : undefined;
-      return asset?.kind === "audio" && !isRecordedVoiceover(asset) ? [asset.name] : [];
-    });
-}
-
-/**
- * Main-track clips that zoom: a punch-in scales a piece above the clips around it, a camera move keys its transform.
- * Framing the whole video bigger alike is not a zoom.
- */
-function zoomedClips(project: Project) {
-  const clips = mainClips(project).filter((c) => c.content.type === "media");
-  const scaleOf = (c: Clip) => (c.content.type === "media" ? c.content.transform.scale : 1);
-  const base = Math.min(...clips.filter((c) => !c.keyframes.length).map(scaleOf));
-  return clips.filter((c) => c.keyframes.length || scaleOf(c) > base + 0.005).length;
 }
 
 function ProjectStatus({ project }: { project: Project }) {
@@ -141,10 +86,9 @@ function ProjectStatus({ project }: { project: Project }) {
   const zoomed = useMemo(() => zoomedClips(project), [project]);
   const sounds = useMemo(() => soundsOf(project), [project]);
   const music = useMemo(() => musicClipOf(project), [project]);
-  const covers = COVER_FORMATS.filter((f) => thumbnailOf(project, f.id));
+  const covers = coversOf(project);
   const { view, error } = useTranscriptView();
-  // Suggest zooms waits for every heard clip, as cuts in Transcript do.
-  const transcribed = !!view?.words.length && !view.untranscribed.length;
+  const heard = transcribed(view);
   const empty = projectDuration(project) <= 0;
   const openAudio = (tab: "project" | "music", selector?: string) => {
     useSounds.setState({ tab });
@@ -154,7 +98,7 @@ function ProjectStatus({ project }: { project: Project }) {
     <Section>
       <ul aria-label="Project status" className="-my-1 flex flex-col">
         <SpeechStep project={project} view={view} error={error} />
-        <Step icon={Captions} done={captions.count > 0} title="Captions" detail={captions.count ? count(captions.count, "caption") + (captions.style ? ` · ${captions.style}` : "") : "None"}>
+        <Step icon={Captions} done={captions.count > 0} title="Captions" detail={captions.count ? counted(captions.count, "caption") + (captions.style ? ` · ${captions.style}` : "") : "None"}>
           <Button
             variant="plain"
             className={STEP_BUTTON}
@@ -167,14 +111,14 @@ function ProjectStatus({ project }: { project: Project }) {
         </Step>
         {/* Suggesting again would scale the zoomed pieces once more. */}
         {zoomed ? (
-          <Step icon={ZoomIn} done title="Zooms" detail={count(zoomed, "zoomed clip")} />
+          <Step icon={ZoomIn} done title="Zooms" detail={counted(zoomed, "zoomed clip")} />
         ) : (
-          <Step icon={ZoomIn} title="Zooms" detail={transcribed ? "None" : "Needs a transcript"}>
+          <Step icon={ZoomIn} title="Zooms" detail={heard ? "None" : "Needs a transcript"}>
             <Button
               variant="plain"
               className={STEP_BUTTON}
               aria-label="Suggest zooms"
-              disabled={!transcribed}
+              disabled={!heard}
               disabledReason="Transcribe the timeline first"
               title="Open Transcript to zoom in on the sentences said with emphasis"
               onClick={() => reach("transcript", "[data-suggest-zooms]")}
@@ -183,7 +127,7 @@ function ProjectStatus({ project }: { project: Project }) {
             </Button>
           </Step>
         )}
-        <Step icon={Music} done={sounds.length > 0} title="Music" detail={sounds.length === 1 ? sounds[0] : sounds.length ? count(sounds.length, "sound") : "None"}>
+        <Step icon={Music} done={sounds.length > 0} title="Music" detail={sounds.length === 1 ? sounds[0] : sounds.length ? counted(sounds.length, "sound") : "None"}>
           {music && (
             <Button
               variant="plain"
@@ -208,20 +152,20 @@ function ProjectStatus({ project }: { project: Project }) {
             </Button>
           )}
         </Step>
-        <Step icon={ImagePlus} done={covers.length > 0} title="Cover" detail={covers.length ? covers.map((f) => f.short).join(" and ") : "None"}>
+        <Step icon={ImagePlus} done={covers.done} title="Cover" detail={covers.detail}>
           <Button
             variant="plain"
             className={STEP_BUTTON}
             disabled={empty}
             disabledReason="Add a clip to the timeline first"
-            aria-label={covers.length ? "Edit the cover" : "Make a cover"}
-            title={covers.length ? "Open the cover editor" : "Open the cover editor to make one"}
+            aria-label={covers.formats.length ? "Edit the cover" : "Make a cover"}
+            title={covers.formats.length ? "Open the cover editor" : "Open the cover editor to make one"}
             onClick={() => {
-              openCover(covers[0]?.id);
-              focusWhenShown(covers.length ? '[role=group][aria-label="Cover format"] [aria-pressed=true]' : "[data-make-cover-ai]");
+              openCover(covers.formats[0]?.id);
+              focusWhenShown(covers.formats.length ? '[role=group][aria-label="Cover format"] [aria-pressed=true]' : "[data-make-cover-ai]");
             }}
           >
-            {covers.length ? "Edit" : "Make"}
+            {covers.formats.length ? "Edit" : "Make"}
           </Button>
         </Step>
       </ul>

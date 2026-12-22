@@ -16,7 +16,7 @@ pub fn new() -> Library {
     Library::new(Shell {
         cache: store::cache_dir(),
         chats_dir: Some(crate::agent_panel::chats_dir),
-        to_trash,
+        to_trash: |_, path| to_trash(path),
         remove_empty: true,
         forget_names: crate::telemetry::forget_names,
     })
@@ -84,7 +84,7 @@ fn state_project(current: &crate::OpenSession) -> CmdResult<Project> {
     current.host.session.state().map(|s| s.project).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn trash_projects(app: AppHandle, state: State<'_, AppState>, paths: Vec<String>) -> CmdResult<()> {
     let current = current_path(&state);
     let failed = move |message| {

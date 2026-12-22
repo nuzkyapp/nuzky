@@ -23,12 +23,12 @@ const NETWORK = /\b(ureq|reqwest|tungstenite)::|\b(TcpStream|TcpListener|UdpSock
 
 // Each file that may reach the network, and what it may reach. A new one is the maintainer's decision.
 const REACHES_NETWORK = {
-  'crates/account/src/lib.rs': 'account.nuzky.app: sign-in, token renewal, sync of EDIT.md and caption styles',
+  'crates/account/src/lib.rs': 'account.nuzky.app, from the computer and the phone: sign-in, token renewal, sync of EDIT.md and caption styles, their history',
   'crates/agent/src/anthropic.rs': "api.anthropic.com: the phone's AI panel on the user's own API key, the key check and Claude's answers",
   'crates/agent/src/chatgpt.rs': 'api.openai.com: the AI panel ChatGPT model list and answers',
   'crates/chatgpt/src/lib.rs': 'auth.openai.com: Sign in with ChatGPT and token renewal',
   'crates/chatgpt/src/oauth.rs': 'auth.openai.com tokens, revocation and signing keys',
-  'crates/core/src/telemetry.rs': 'account.nuzky.app, only what the user ticked in Help improve Nuzky',
+  'crates/core/src/telemetry.rs': 'account.nuzky.app, from the computer and the phone: only what the user ticked in Help improve Nuzky, a crash report they send and, on the phone, an AI answer they report',
   'crates/mcp/src/model_download.rs': 'models from pinned addresses, checked by SHA-256',
   'crates/mcp/src/plugin_gallery.rs': 'raw.githubusercontent.com/nuzkyapp/nuzky-plugins, while the Gallery is open or on Install',
   'crates/mcp/src/plugin_system.rs': 'whatever a full-access plugin the user allowed asks for',
@@ -63,6 +63,14 @@ test('every error code the app reads is one the Rust side still sends', () => {
   assert.deepEqual(missing, [], `the app reads error codes that no Rust code sends any more: ${missing.join(', ')}. Rename them in the app too.`);
 });
 
+test('every error code the phone has words for is one the Rust side still sends', () => {
+  const rust = rustSources.map(shipped).join('\n');
+  const codes = [...read('mobile/src/errors.ts').matchAll(/^  ([A-Z][A-Z_]{3,}):/gm)].map(([, code]) => code);
+  assert.ok(codes.length > 40, `found only ${codes.length} codes; the pattern no longer matches mobile/src/errors.ts`);
+  const missing = codes.filter((code) => !new RegExp(`["\\s]${code}\\b`).test(rust));
+  assert.deepEqual(missing, [], `mobile/src/errors.ts explains error codes that no Rust code sends any more: ${missing.join(', ')}`);
+});
+
 test('no effect returns what a scroll call gives back', () => {
   const found = files('src', '.tsx')
     .concat(files('src', '.ts'))
@@ -79,4 +87,11 @@ test('every MCP tool is in the agent guide and in a test of the real binary', ()
   const untested = tools.filter((tool) => !stdio.includes(`"${tool}"`));
   assert.deepEqual(unguided, [], `skills/nuzky-edit/SKILL.md does not mention ${unguided.join(', ')}, so agents do not learn when to use it`);
   assert.deepEqual(untested, [], `no test in crates/cli/tests calls ${untested.join(', ')} through the real nuzky binary`);
+});
+
+test("the phone app has the workspace's version", () => {
+  const workspace = read('Cargo.toml').match(/^version = "([^"]+)"/m)[1];
+  const phone = JSON.parse(read('mobile/app.json')).expo.version;
+  // The stores take only numbers and dots.
+  assert.equal(phone, workspace.split('-')[0], `mobile/app.json says ${phone} and Cargo.toml ${workspace}: Settings and bug reports on the phone show the version of the engine`);
 });

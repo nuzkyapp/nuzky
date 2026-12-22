@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, Check, Scissors, X } from "lucide-react";
-import { RHYTHMS, cutToBeat, loadBeats, useBeats } from "../../lib/beats";
+import { cutToBeat, loadBeats, useBeats } from "../../lib/beats";
+import { RHYTHMS, consequences, describe, madeText, plural, songName, tempo } from "../../lib/beatText";
 import { api, errorText, plainError } from "../../lib/api";
 import { useEditor } from "../../lib/store";
-import { US, formatTime } from "../../lib/time";
-import type { Asset, BeatPlans, Clip, PastEnd, Rhythm, RhythmPlan } from "../../lib/types";
+import type { Asset, BeatPlans, Clip, Rhythm, RhythmPlan } from "../../lib/types";
 import { Button, Checkbox, ProgressBar, Section, lockedProps, useLockReason } from "../ui";
 
 const LINE = "text-[12px] leading-[17px] text-muted";
@@ -18,77 +18,19 @@ function Warning({ children }: { children: string }) {
   );
 }
 
-/** A file's name in a sentence: "City walk", not "City walk.m4a". */
-const songName = (name: string) => name.replace(/\.[a-z0-9]{2,4}$/i, "");
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-const seconds = (us: number) => `${(us / US).toFixed(1)} s`;
-/** Where the beat comes in after an intro worth naming; a beat from the first second has none. */
-const intro = (beatFromUs: number | null) => (beatFromUs !== null && beatFromUs >= US ? beatFromUs : null);
-
-/** "1 title and 2 overlays": what keeps the video going after the cut ends. */
-function layers({ titles, captions, overlays }: PastEnd) {
-  const named = [titles > 0 && plural(titles, "title"), captions > 0 && plural(captions, "caption"), overlays > 0 && plural(overlays, "overlay")].filter((n): n is string => !!n);
-  return named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named.at(-1)}` : named[0];
-}
-
-function footage(plans: BeatPlans) {
-  const { videos, pictures } = plans;
-  if (pictures === 0) return `your ${plural(videos, "video")}`;
-  if (videos === 0) return `your ${plural(pictures, "picture")}`;
-  return `your ${videos + pictures} videos and pictures`;
-}
-
-/** Why a rhythm cuts the same as an earlier one, in one line, or what it does. */
-function describe(plan: RhythmPlan, plans: BeatPlans, song: string) {
-  const does = RHYTHMS.find((r) => r.id === plan.rhythm)!.does;
-  if (!plan.sameAs) return does;
-  const other = RHYTHMS.find((r) => r.id === plan.sameAs)!.label;
-  if (plan.rhythm === "builds" && plans.buildsDropUs === null) {
-    const at = plans.beatFromUs;
-    const why = plans.song.drops.some((d) => d.beatStarts) && at !== null ? `${song} drops where its beat starts, at ${formatTime(at, false)}` : `${song} has no drop${intro(at) ? " after its intro" : ""}`;
-    return `${does} ${why}, so here this is the same as ${other}.`;
-  }
-  return `${does} Here it cuts the same as ${other}.`;
-}
-
 /**
  * What cutting in this rhythm will do, before it is done: one line, its warnings and the Cut row first, so they show
  * in the smallest window, then what the rhythm does and the rest on demand.
  */
 function Consequences({ plan, plans, song, keepSound, children }: { plan: RhythmPlan; plans: BeatPlans; song: string; keepSound: boolean; children: ReactNode }) {
   const [open, setOpen] = useState(false);
-  const shorter = plans.songEndUs < plans.footageEndUs;
-  const past = plan.pastEnd.titles + plan.pastEnd.captions + plan.pastEnd.overlays;
-  // Titles and overlays past the cut keep the video going, so it ends with the last of them.
-  const runsOn = past > 0 && plan.projectEndUs > plan.endUs;
-  const line = [
-    `${plural(plan.clips, "clip")} from ${footage(plans)}`,
-    keepSound ? "their own sound kept" : "their sound muted",
-    plan.captionsRemoved > 0 && `${plural(plan.captionsRemoved, "speech caption")} removed`,
-    plan.repeated > 0 && `${plural(plan.repeated, "clip")} ${plan.repeated === 1 ? "repeats" : "repeat"} footage`,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  const until = intro(plans.beatFromUs);
-  const before = until !== null ? `The first ${seconds(until)}, before the beat,` : null;
-  const details = [
-    plan.repeated > 0 && `Your videos run out, so ${plan.repeated} of the ${plan.clips} clips show footage again. More videos avoid it.`,
-    before && (plan.introCut ? `${before} change shot on bar lines, as no video is that long.` : `${before} stay one shot.`),
-    plan.captionsRemoved > 0 ? "The captions of the old speech go with it. Titles and stickers keep their time." : "Titles and stickers keep their time.",
-    !shorter && `${runsOn ? "The cut ends" : "Ends"} on the bar at ${formatTime(plan.endUs)}.${plan.endUs < plans.songEndUs ? ` ${song} fades out over it.` : ""}`,
-    plans.coverFrame && "Your cover shows a frame of the video. Choose it again after cutting.",
-  ].filter((d): d is string => !!d);
+  const { line, repeats, warnings, details } = consequences(plan, plans, song, keepSound);
   return (
     <>
-      {plan.repeated > 0 ? <Warning>{line}</Warning> : <p className={`tabular ${LINE}`}>{line}</p>}
-      {shorter && <Warning>{`${song} is shorter. ${runsOn ? "The cut ends" : "The video ends"} with it on the bar at ${formatTime(plan.endUs)}, ${seconds(plans.footageEndUs - plan.endUs)} shorter.`}</Warning>}
-      {runsOn && <Warning>{`${layers(plan.pastEnd)} ${past === 1 ? "runs" : "run"} past the cut until ${formatTime(plan.projectEndUs)}, so the video ends there, ${seconds(plan.projectEndUs - plan.endUs)} after the last clip.`}</Warning>}
-      {plans.videos + plans.pictures === 1 && plan.clips > 1 ? (
-        <Warning>Only one video, so each clip goes on where the last stopped and the cuts hardly show.</Warning>
-      ) : (
-        plan.continued > 0 && <Warning>{`${plural(plan.continued, "cut")} won't show: no other video was long enough there, so the shot goes on across ${plan.continued === 1 ? "it" : "them"}.`}</Warning>
-      )}
-      {plan.beatAfterEnd && plans.beatFromUs !== null && <Warning>{`The beat comes in at ${formatTime(plans.beatFromUs, false)}, after the video ends, so nothing is cut to it.`}</Warning>}
+      {repeats ? <Warning>{line}</Warning> : <p className={`tabular ${LINE}`}>{line}</p>}
+      {warnings.map((w) => (
+        <Warning key={w}>{w}</Warning>
+      ))}
       {children}
       <p className={LINE}>{describe(plan, plans, song)}</p>
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="-my-1 self-start rounded-md py-0.5 text-[12px] font-medium text-accent hover:underline">
@@ -166,7 +108,7 @@ export function BeatsSection({ clip, asset }: { clip: Clip; asset: Asset }) {
   const usable = plans?.rhythms.filter((r) => !r.error) ?? [];
   const pick: Rhythm | undefined = current?.rhythm ?? (usable.some((r) => r.rhythm === chosen) ? chosen : (usable.find((r) => r.rhythm === "builds") ?? usable[0])?.rhythm);
   const plan = plans?.rhythms.find((r) => r.rhythm === pick);
-  const header = plans?.steady ? `${plans.bpm} BPM${intro(plans.beatFromUs) !== null ? ` · beat from ${formatTime(plans.beatFromUs!, false)}` : ""}` : undefined;
+  const header = plans?.steady ? tempo(plans) : undefined;
   const choose = (r: RhythmPlan) => {
     if (cutting || r.error) return;
     // After a cut, picking is cutting: it replaces that cut, or recuts the clips as they are.
@@ -302,10 +244,7 @@ export function BeatsSection({ clip, asset }: { clip: Clip; asset: Asset }) {
               {current.newest ? "Picking another rhythm replaces this cut. It stays one Undo." : "You edited the video after this cut. Picking a rhythm now recuts the clips as they are."}
             </p>
             {made && made.rhythm === current.rhythm && (
-              <p className={`tabular ${LINE}`}>
-                {`${plural(made.clips, "clip")} from ${footage(plans)}, ${made.keepSound ? "their own sound kept" : "their sound muted"}`}
-                {made.captionsRemoved > 0 && `. Removed ${plural(made.captionsRemoved, "speech caption")}`}
-              </p>
+              <p className={`tabular ${LINE}`}>{madeText(plans, made)}</p>
             )}
             {made && made.rhythm === current.rhythm && made.repeated > 0 && <Warning>{`Your videos ran out, so ${plural(made.repeated, "clip")} ${made.repeated === 1 ? "shows" : "show"} footage again.`}</Warning>}
           </>

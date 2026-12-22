@@ -13,9 +13,10 @@ use nuzky_engine::export::frame_time_us;
 use nuzky_engine::{DecodeStalled, FramePending, Pending, Project, Renderer, Wait};
 use serde::Serialize;
 
-pub use audio_out::AudioOut;
+pub use audio_out::{AudioOut, on_sound};
 
 mod audio_out;
+pub mod microphone;
 pub const FLAG_PLAYING: u32 = 1;
 
 pub trait FrameSink: Send + Sync + 'static {
@@ -43,6 +44,8 @@ pub enum Msg {
     Fonts,
     /// The share of the width, from the left, drawn without the clips' adjustments; `None` ends the comparison.
     Compare(Option<f32>),
+    /// The clip drawn without its chroma key while its screen's colour is picked; `None` once it is.
+    Unkeyed(Option<String>),
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -82,6 +85,7 @@ trait Frames {
         &[]
     }
     fn compare(&mut self, _split: Option<f32>) {}
+    fn unkeyed(&mut self, _clip_id: Option<String>) {}
     fn reverse(&mut self, _reverse: bool) {}
     fn reload_fonts(&mut self) {}
 }
@@ -97,6 +101,10 @@ impl Frames for Renderer {
 
     fn compare(&mut self, split: Option<f32>) {
         self.set_compare(split);
+    }
+
+    fn unkeyed(&mut self, clip_id: Option<String>) {
+        self.set_unkeyed(clip_id);
     }
 
     fn reload_fonts(&mut self) {
@@ -185,10 +193,13 @@ struct State {
     box_size: (u32, u32),
     window_box: Option<(u32, u32)>,
     audio: Option<AudioOut>,
+    /// When playback last went on with another output, after the device it played on was lost.
+    reopened: Option<Instant>,
     dirty: bool,
     /// The last paused frame was still decoding, so it is asked for again.
     decoding: bool,
     compare: Option<f32>,
+    unkeyed: Option<String>,
     /// The timeline time of the last frame drawn while playing, which may be ahead of the sound.
     drawn: Option<i64>,
     /// Microseconds since `PACE_START` minus the sound's time over the speed, smoothed over the frames drawn while
@@ -237,9 +248,11 @@ fn run<F: Frames>(
         box_size: (540, 960),
         window_box: None,
         audio: None,
+        reopened: None,
         dirty: true,
         decoding: false,
         compare: None,
+        unkeyed: None,
         drawn: None,
         pace: None,
         generation: 0,
@@ -355,21 +368,27 @@ fn run<F: Frames>(
                         st.compare = split;
                         st.dirty = true;
                     }
+                    Msg::Unkeyed(clip_id) => {
+                        st.unkeyed = clip_id;
+                        st.dirty = true;
+                    }
                 }
             }
 
-            if let Some(audio) = st.audio.take_if(|audio| audio.lost()) {
-                st.t_us = audio.now_us().clamp(0, st.project.duration_us().max(0));
-                st.pace = None;
-                play(&mut st, audio.rate(), &cache_dir, &muted);
+            if let Some(lost) = st.audio.take_if(|audio| audio.lost()) {
+                st.t_us = lost.now_us().clamp(0, st.project.duration_us().max(0));
+                // A device lost again at once has nothing to play on, so playback pauses instead of trying for ever.
+                if st.reopened.replace(Instant::now()).is_none_or(|at| at.elapsed() > REOPEN_AFTER) {
+                    play(&mut st, lost.rate(), &cache_dir, &muted);
+                }
+                st.dirty = true;
+                state_changed = true;
             }
-
             let sound_fails = st.audio.as_ref().map_or(sound_failed, AudioOut::failed);
             if sound_fails && !sound_failed {
                 events.sound_failed();
             }
             sound_failed = sound_fails;
-
             if let Some(audio) = &st.audio {
                 let end = st.project.duration_us();
                 let now = audio.now_us();
@@ -413,6 +432,7 @@ fn run<F: Frames>(
                 let started = Instant::now();
                 st.decoding = false;
                 renderer.compare(st.compare);
+                renderer.unkeyed(st.unkeyed.clone());
                 match renderer.frame(&st.project, last_frame_at_end(&st.project, t_us), w, h, wait, playing) {
                     Ok(rgba) => {
                         let flags = if playing { FLAG_PLAYING } else { 0 };
@@ -514,6 +534,8 @@ fn due_at(pace: &mut Option<f64>, audio: &AudioOut, t_us: i64) -> Instant {
 /// How long a paused frame waits for its video before the preview handles what came meanwhile and waits again.
 const PATIENCE: Duration = Duration::from_millis(500);
 
+const REOPEN_AFTER: Duration = Duration::from_secs(2);
+
 /// The preview's playback speed stays within these, as faster sound cannot be followed and slower barely moves.
 const MAX_RATE: f64 = 4.0;
 const MIN_RATE: f64 = 0.25;
@@ -536,7 +558,7 @@ fn play(st: &mut State, rate: f64, cache_dir: &std::path::Path, muted: &Arc<Atom
 }
 
 /// The playhead may rest on the very end, where no clip plays; the preview then keeps the last frame.
-fn last_frame_at_end(project: &Project, t_us: i64) -> i64 {
+pub fn last_frame_at_end(project: &Project, t_us: i64) -> i64 {
     let end = project.duration_us();
     if end > 0 && t_us >= end { end - 1 } else { t_us }
 }

@@ -385,13 +385,19 @@ pub fn make(
         let hook = finish.clean.then(|| opening(&derived.words, kept.iter().flat_map(|&[a, b]| a..=b)));
         let made_in = |()| reel_project(project, derived, candidate, (&kept, &hesitations), framing, cancelled);
         let finished = |reel| finish_reel(reel, dir, finish, stored, cancelled);
-        let (reel, skipped) = match step(i).and_then(made_in).and_then(finished) {
+        let (mut reel, skipped) = match step(i).and_then(made_in).and_then(finished) {
             Ok(reel) => reel,
             Err(error) => {
                 forget(&made, project);
                 return Err(error);
             }
         };
+        // The same moment made again, perhaps cut or framed otherwise, is told apart by its number.
+        let earlier = project.reel_candidates.iter().filter(|c| c.status == ReelStatus::Made);
+        let namesakes = earlier.chain(planned[..i].iter().copied()).filter(|c| c.title == candidate.title).count();
+        if namesakes > 0 {
+            reel.name = format!("{} {}", candidate.title, namesakes + 1);
+        }
         let path = loop {
             let path = dir.join(format!("{stem}-reel-{n}.nuzky"));
             n += 1;
@@ -402,6 +408,9 @@ pub fn make(
         if let Err(error) = nuzky_session::publish_new(&path, &reel) {
             forget(&made, project);
             return Err(error);
+        }
+        if let Err(error) = nuzky_session::keep_made(&path, &reel, "Made as a reel") {
+            log::warn!("The style will learn from {} as if the user had cut it: {error:#}", path.display());
         }
         made.push(MadeReel {
             id: candidate.id.clone(),
@@ -550,6 +559,7 @@ pub fn forget(made: &[MadeReel], source: &Project) -> bool {
     }
     for reel in made {
         let _ = std::fs::remove_file(&reel.path);
+        let _ = std::fs::remove_file(nuzky_session::store::sidecar(&reel.path, nuzky_session::HISTORY_SUFFIX));
     }
     true
 }

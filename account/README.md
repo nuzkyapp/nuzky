@@ -1,6 +1,6 @@
 # Nuzky account server
 
-The optional Nuzky account at `https://account.nuzky.app`: sign up and sign in with email and password or with Google, in the system browser, for one public native client, the Nuzky desktop app. Nothing in Nuzky needs it. Signed in, the app keeps the creator's style and caption styles in it, the same on every computer.
+The optional Nuzky account at `https://account.nuzky.app`: sign up and sign in with email and password or with Google, in the system browser, for one public native client, the Nuzky app on the computer and on the phone. Nothing in Nuzky needs it. Signed in, the app keeps the creator's style and caption styles in it, the same on every computer and phone.
 
 Next.js 16 (App Router, standalone output) with better-auth 1.7 and its OAuth 2.1 provider, SQLite through `node:sqlite`, Node 26. Deployment is in [`deploy/`](deploy/README.md).
 
@@ -20,10 +20,11 @@ The issuer is `https://account.nuzky.app/api/auth`. Every path below is under `h
 
 The client is `nuzky-desktop`, public (no secret), PKCE S256 required, no consent screen, grants `authorization_code` and `refresh_token` only. Its redirect is `http://127.0.0.1:<any port>/auth/callback`; `localhost`, `[::1]`, https, another path, a query or a trailing slash are refused, and the browser lands on `/error` instead of the given address. Scopes: `openid email profile offline_access nuzky`.
 
-Authorize takes `response_type=code, client_id, redirect_uri, scope, state, nonce, code_challenge, code_challenge_method=S256`, and two optional parameters:
+Authorize takes `response_type=code, client_id, redirect_uri, scope, state, nonce, code_challenge, code_challenge_method=S256`, and three optional parameters:
 
 - `provider=google` sends a browser straight to Google's account chooser.
 - `prompt=login` shows the sign-in page even when the browser has a session.
+- `app=phone` says that the phone app asks. The pages then leave Google out: `/sign-in`, also after an error, `/sign-up`, `/forgot-password` and the way back to `/account` from `/error`. An iPhone app that offers another company's sign-in for its account owes the App Store one that can hide the email address too (App Review guideline 4.8). The phone app opens `/account?app=phone` as well, whose links keep it.
 
 Without a session and without `provider` the browser lands on `/sign-in`. With a session and without `prompt=login` it returns to the app at once.
 
@@ -60,6 +61,7 @@ Every stored revision is kept with its origin for 90 days, at most 500 of each d
 
 - An email and password account confirms its address with a 6-digit code in the same tab. Only the first password sign-in waits for the code, then the pending authorization continues to the app. "Send a new code" signs in again with the password, which sends a fresh code.
 - Signing up with an address that already has an account answers exactly like a new sign-up. The owner gets an email that says the account exists, with no code, and nothing about the account changes.
+- A Google account has no password, so it cannot sign in on the phone until it gets one: with Forgot password, as the phone's sign-in page and the email to an address that already has an account say, or on `/account` after signing in with Google in a browser. The reset leaves Google linked, and an app signed in with Google stays signed in.
 - Password reset by code gives the same answer whether or not the address has an account, then signs in and continues to the app. It signs out the other browsers.
 - Google accounts count as confirmed from Google's `email_verified`. When the owner of an address signs in with Google while someone has signed up with that address and never confirmed it, the unconfirmed password and its sessions are removed before Google is linked, so the person who typed the password cannot get in. Accounts that are still unconfirmed after 24 hours and have only a password are deleted.
 - Passwords are hashed with argon2id (19 MiB, 2 passes, 1 lane), need at least 10 characters and are checked against Have I Been Pwned (only the first 5 characters of the SHA-1 leave the server).

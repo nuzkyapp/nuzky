@@ -1,7 +1,7 @@
 import { useShallow } from "zustand/react/shallow";
-import { ownTransform } from "../../lib/keyframes";
+import { invertEdits, maskEdits, maskSides } from "../../lib/mask";
 import { editClip, readoutTime, setClipTransform, transformAtPlayhead, useEditor } from "../../lib/store";
-import type { Asset, Clip, EditCmd, Mask, MaskKind, Transform } from "../../lib/types";
+import type { Asset, Clip, MaskKind } from "../../lib/types";
 import { Checkbox, Section, Segmented, Slider } from "../ui";
 import { summaryOf, useFold } from "./folds";
 
@@ -9,23 +9,6 @@ type Choice = MaskKind | "none";
 type Value = "x" | "y" | "width" | "height" | "rotation" | "feather";
 
 const pct = (v: number) => String(Math.round(v));
-
-/** A new mask: round, half the picture's shorter side across, in its middle. */
-export function newMask(kind: MaskKind, asset: Asset): Mask {
-  const short = Math.min(asset.width, asset.height);
-  return { kind, x: 0, y: 0, width: (0.5 * short) / asset.width, height: (0.5 * short) / asset.height, rotation: 0, feather: 0 };
-}
-
-/**
- * Gives the clip's own transform and every keyframe the mask `change` makes of theirs, so the shape and its inversion
- * are the same through the whole clip while its place, size, turn and feather can move.
- */
-function everywhere(clip: Clip, change: (mask: Mask | null | undefined) => Mask | null): EditCmd[] {
-  const set = <T extends Transform>(t: T): T => ({ ...t, mask: change(t.mask) });
-  const cmds: EditCmd[] = [{ type: "updateClip", clipId: clip.id, transform: set(ownTransform(clip)) }];
-  if (clip.keyframes.length > 0) cmds.push({ type: "setKeyframes", clipId: clip.id, keyframes: clip.keyframes.map((k) => ({ ...k, transform: set(k.transform) })) });
-  return cmds;
-}
 
 /**
  * Mask (videos and images): a circle, rectangle or line that shows only part of the picture. Width and height read in
@@ -36,16 +19,10 @@ export function MaskSection({ clip, asset }: { clip: Clip; asset: Asset }) {
   // Plain values, so playback re-renders the section only when a keyframed mask moves.
   const mask = useEditor(useShallow((s) => transformAtPlayhead(clip, readoutTime(s)).mask ?? null));
   const keyed = clip.keyframes.length > 0;
-  const short = Math.min(asset.width, asset.height) || 1;
-  const side = { width: asset.width / short, height: asset.height / short };
+  const side = maskSides(asset);
 
-  const pick = (choice: Choice) =>
-    editClip(clip.id, (c): EditCmd[] => {
-      const shown = transformAtPlayhead(c, useEditor.getState().timeUs).mask;
-      if (choice === "none") return everywhere(c, () => null);
-      return everywhere(c, (m) => ({ ...(m ?? shown ?? newMask(choice, asset)), kind: choice }));
-    });
-  const setInvert = (invert: boolean) => editClip(clip.id, (c) => everywhere(c, (m) => (m ? { ...m, invert } : null)));
+  const pick = (choice: Choice) => editClip(clip.id, (c) => maskEdits(c, choice, asset, useEditor.getState().timeUs));
+  const setInvert = (invert: boolean) => editClip(clip.id, (c) => invertEdits(c, invert));
   // Built from the transform at the playhead when the edit is sent, so a second slider never overwrites the first.
   const set = (key: Value, value: number) =>
     setClipTransform(clip.id, (t) => (t.mask ? { mask: { ...t.mask, [key]: value } } : {}), `${clip.id}:mask:${key}`);

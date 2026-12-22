@@ -137,7 +137,7 @@ pub fn parse_cube(text: &str) -> Result<Lut3d, String> {
     };
     if data.len() != size.pow(3) {
         return Err(format!(
-            "The file is cut short or damaged: it has {} of the {} colours its size needs. Export or download it again.",
+            "The file is cut short or damaged: it has {} of the {} colors its size needs. Export or download it again.",
             data.len(),
             size.pow(3)
         ));
@@ -191,7 +191,9 @@ pub fn lut_file(dir: &Path, id: &str) -> Option<PathBuf> {
 pub fn missing_luts(project: &Project, dir: Option<&Path>) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for clip in project.tracks.iter().flat_map(|t| &t.clips) {
-        if let ClipContent::Media { lut: Lut::File { id, name, .. }, .. } = &clip.content {
+        if let ClipContent::Media { lut: Lut::File { id, name, .. }, .. }
+        | ClipContent::Adjustment { lut: Lut::File { id, name, .. }, .. } = &clip.content
+        {
             let there = dir.and_then(|dir| lut_file(dir, id)).is_some_and(|file| file.is_file());
             if !there && !names.contains(name) {
                 names.push(name.clone());

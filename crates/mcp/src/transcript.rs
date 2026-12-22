@@ -243,9 +243,22 @@ pub enum Stage {
     Aligning(f32),
 }
 
+/// Where the word timing model of the recognised language comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Timing {
+    /// Downloaded on first use.
+    #[default]
+    Download,
+    /// Only used when it is installed already, as over mobile data.
+    Installed,
+    /// Not used.
+    Off,
+}
+
 /// Recognises the whole file in its own time and stores its words, replacing an older record.
-/// Word times are measured with the word timing model of the recognised language, downloaded on
-/// first use; without it, offline, or when it fails, they are Whisper's estimates aligned to pauses.
+/// Word times are measured with the word timing model of the recognised language, had as `timing`
+/// says; without it, offline, or when it fails, they are Whisper's estimates aligned to pauses.
 #[allow(clippy::too_many_arguments)]
 pub fn recognise(
     store: &TranscriptStore,
@@ -254,32 +267,23 @@ pub fn recognise(
     model: &str,
     (model_path, vad): &(PathBuf, PathBuf),
     language: &str,
+    timing: Timing,
     cancel: &AtomicBool,
     stage: impl FnMut(Stage),
 ) -> Result<Record> {
     let source = |language: &str, stage: &mut dyn FnMut(Stage)| {
         let Some(model) = nuzky_analysis::align_model(language) else { return Ok(None) };
-        Ok(aligner(model, &nuzky_analysis::models_dir(), cancel, stage)?.map(|aligner| (aligner, model)))
+        let aligner = match timing {
+            Timing::Download => aligner(model, &nuzky_analysis::models_dir(), cancel, stage)?,
+            Timing::Installed => installed_aligner(model, cancel),
+            Timing::Off => None,
+        };
+        Ok(aligner.map(|aligner| (aligner, model)))
     };
     // Measured on a Mac, where Whisper waits for the GPU and leaves the cores idle; elsewhere recognition may run on the
     // CPU, and a phone would hold a second word timing model in memory.
-    let hear_early = cfg!(target_os = "macos") && nuzky_analysis::use_gpu();
+    let hear_early = timing != Timing::Off && cfg!(target_os = "macos") && nuzky_analysis::use_gpu();
     recognise_with(store, asset, cache, model, (model_path, vad), language, cancel, stage, &source, hear_early)
-}
-
-/// [`recognise`] keeping Whisper's own word times, without the word timing model.
-#[allow(clippy::too_many_arguments)]
-pub fn recognise_estimated(
-    store: &TranscriptStore,
-    asset: &Asset,
-    cache: &Path,
-    model: &str,
-    (model_path, vad): &(PathBuf, PathBuf),
-    language: &str,
-    cancel: &AtomicBool,
-    stage: impl FnMut(Stage),
-) -> Result<Record> {
-    recognise_with(store, asset, cache, model, (model_path, vad), language, cancel, stage, &|_, _| Ok(None), false)
 }
 
 type AlignerSource<'a> = dyn Fn(&str, &mut dyn FnMut(Stage)) -> Result<Option<(nuzky_analysis::Aligner, &'static nuzky_analysis::AlignModel)>>
@@ -1053,7 +1057,8 @@ fn shaped_cut(
             })
             .collect();
     }
-    Ok((without_slivers(project, &bounds, &unnumbered, ranges, padding, shape.sliver_us), speech))
+    let sounds: Vec<_> = unnumbered.into_iter().chain(hesitations).collect();
+    Ok((without_slivers(project, &bounds, &sounds, ranges, padding, shape.sliver_us), speech))
 }
 
 /// Where the first heard piece of a word starts on the timeline and where the last one ends.
@@ -1074,11 +1079,13 @@ pub const SLIVER_US: i64 = 400_000;
 /// timeline. That silence moves next to the last word instead, so the pause keeps its length and
 /// the takes meet at one cut; when the cut also removes words there, the sliver just goes. The
 /// same holds the other way round, for a take that ends speaking at once. Explicit padding limits
-/// drop that silence instead, so moving it cannot exceed the opposite limit.
+/// drop that silence instead, so moving it cannot exceed the opposite limit. A piece of a word that
+/// an earlier cut left at a join is heard, so it stays, with as much of the silence beside it as
+/// makes the two no sliver. `sounds` are such pieces and the hesitations the cut takes out.
 fn without_slivers(
     project: &Project,
     words: &[TimelineWord],
-    fragments: &[TimeRange],
+    sounds: &[TimeRange],
     mut ranges: Vec<TimeRange>,
     padding: [Option<i64>; 2],
     sliver_us: i64,
@@ -1095,10 +1102,9 @@ fn without_slivers(
                 .collect::<Vec<_>>()
         })
         .collect();
-    // Kept fragments of words count as speech like numbered words.
+    let wordless = |from: i64, to: i64| words.iter().all(|w| w.end_us <= from || w.start_us >= to);
     let silent = |from: i64, to: i64| {
-        words.iter().all(|w| w.end_us <= from || w.start_us >= to)
-            && fragments.iter().all(|f| f.end_us <= from || f.start_us >= to)
+        wordless(from, to) && sounds.iter().all(|sound| sound.end_us <= from || sound.start_us >= to)
     };
     let edges: Vec<(i64, i64)> = ranges.iter().map(|r| (r.start_us, r.end_us)).collect();
     for (i, range) in ranges.iter_mut().enumerate() {
@@ -1114,6 +1120,10 @@ fn without_slivers(
                 range.end_us = join;
                 continue;
             }
+            let end = (join - sliver_us).max(range.start_us);
+            if kept < sliver_us && padding[0].is_none() && wordless(range.end_us, join) && silent(end, range.end_us) {
+                range.end_us = end;
+            }
         }
         // A sliver before the cut, after a join.
         if let Some(&join) = joins.iter().filter(|&&t| t < range.start_us && t >= previous).max() {
@@ -1123,9 +1133,19 @@ fn without_slivers(
                     range.end_us -= kept;
                 }
                 range.start_us = join;
+                continue;
+            }
+            let start = (join + sliver_us).min(range.end_us);
+            if kept < sliver_us
+                && padding[1].is_none()
+                && wordless(join, range.start_us)
+                && silent(range.start_us, start)
+            {
+                range.start_us = start;
             }
         }
     }
+    ranges.retain(|range| range.end_us > range.start_us);
     ranges
 }
 
@@ -1618,6 +1638,7 @@ pub fn plan_correction(
         mono: None,
         background: None,
         eye_contact: None,
+        chroma_key: None,
         log: None,
         lut: None,
         shape_style: None,
@@ -2072,9 +2093,13 @@ pub fn apply_captions(session: &nuzky_session::ProjectSession, cmd: EditCmd, spe
 
 /// The language most heard files of `project` were recognised in, which names the captions of the speech.
 pub fn heard_language(project: &Project, transcripts: &TranscriptStore) -> Result<Option<String>> {
-    let derived = derive(project, transcripts)?;
-    let mut counts: Vec<(String, usize)> = Vec::new();
-    for language in derived.languages.into_values().filter(|l| l != "auto") {
+    Ok(spoken_language(&derive(project, transcripts)?))
+}
+
+/// `heard_language` of a transcript already read.
+pub fn spoken_language(derived: &Derived) -> Option<String> {
+    let mut counts: Vec<(&String, usize)> = Vec::new();
+    for language in derived.languages.values().filter(|l| *l != "auto") {
         match counts.iter_mut().find(|(l, _)| *l == language) {
             Some((_, n)) => *n += 1,
             None => counts.push((language, 1)),
@@ -2082,7 +2107,7 @@ pub fn heard_language(project: &Project, transcripts: &TranscriptStore) -> Resul
     }
     // The same language wins a tie every time.
     counts.sort();
-    Ok(counts.into_iter().rev().max_by_key(|(_, n)| *n).map(|(l, _)| l))
+    counts.into_iter().rev().max_by_key(|(_, n)| *n).map(|(l, _)| l.clone())
 }
 
 #[cfg(test)]
@@ -2371,6 +2396,41 @@ pub(crate) mod tests {
             })
         };
         assert!(plays(900_000, 1_000_000), "the kept start of \"half\" still plays: {:?}", cut.ranges);
+    }
+
+    /// The end of a word that an earlier cut left at the start of a clip, with a pause after it: shortening the pause
+    /// keeps enough of it there that no clip of two frames is left.
+    #[test]
+    fn a_kept_piece_of_a_word_is_no_clip_of_its_own() {
+        let (mut project, mut sources) = fixture();
+        project
+            .apply(EditCmd::RippleDeleteRanges {
+                ranges: vec![TimeRange { start_us: 2_000_000, end_us: 4_500_000 }],
+                keep_track_ids: None,
+            })
+            .unwrap();
+        let word = |start_us, end_us, text: &str| Word { start_us, end_us, text: text.into(), probability: 1.0 };
+        // The silence before "channel.", the pause up to the piece, and what is left of the one after it.
+        for (next, pauses) in [(5_140_000, 2), (6_500_000, 3)] {
+            let words = vec![
+                word(1_170_000, 1_590_000, "channel."),
+                word(4_015_000, 4_580_000, "laptop."),
+                word(next, next + 260_000, "First"),
+                word(next + 320_000, 10_000_000, "we"),
+            ];
+            sources.insert("talk".into(), words);
+            let derived = Derived::new(&project, sources.clone(), vec![]);
+            let ranges =
+                tight_ranges(&project, &derived, None, cut_level(DEFAULT_CUT_LEVEL).unwrap(), true, &[]).unwrap();
+            assert_eq!(ranges.len(), pauses, "{ranges:?}");
+            let cut = plan_cut(&project, &derived, ranges).unwrap();
+            let main = &cut.preview.tracks[0].clips;
+            assert!(main.iter().all(|clip| clip.duration_us >= SLIVER_US), "{main:?}");
+            let kept = main.iter().any(
+                |clip| matches!(&clip.content, ClipContent::Media { source_in_us, .. } if *source_in_us == 4_500_000),
+            );
+            assert!(kept, "the end of \"laptop.\" still plays: {main:?}");
+        }
     }
 
     /// "To je to." as a karaoke caption whose first word was trimmed off: correcting the last word

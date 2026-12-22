@@ -4,6 +4,8 @@ import { errorText, plainError } from "./api";
 import type { AgentId } from "./agent";
 import type { AgentModel } from "./types";
 
+export { EFFORTS, effortLabel } from "./efforts";
+
 /** The model and effort the AI panel sends with; null sends none, so the agent's own default applies. */
 export type Choice = { model: string | null; effort: string | null };
 
@@ -34,16 +36,6 @@ export const useModels = create<Models>(() => ({
   chatgptFor: null,
   choices: { claude: saved("claude"), codex: saved("codex"), opencode: saved("opencode"), chatgpt: saved("chatgpt"), antigravity: saved("antigravity") },
 }));
-
-export const EFFORTS: Record<string, { label: string; short: string; hint: string }> = {
-  low: { label: "Low", short: "Low", hint: "Fastest, for small, clear changes." },
-  medium: { label: "Medium", short: "Med", hint: "Quick, for most edits." },
-  high: { label: "High", short: "High", hint: "Thinks longer, for a whole video." },
-  xhigh: { label: "Extra high", short: "X-High", hint: "Thinks much longer, for tricky edits." },
-  max: { label: "Max", short: "Max", hint: "Slowest, uses the most of your plan." },
-};
-
-export const effortLabel = (effort: string) => EFFORTS[effort]?.label ?? effort.charAt(0).toUpperCase() + effort.slice(1);
 
 /** Agents that keep their own model until one is chosen; OpenCode's list is every provider's, in no order of use, and Gemini's depends on the plan. */
 export const ownDefault = (agent: AgentId) => agent === "claude" || agent === "opencode" || agent === "antigravity";

@@ -1,33 +1,109 @@
 import { File, Paths } from 'expo-file-system';
-import { NetworkStateType, useNetworkState } from 'expo-network';
+import { NetworkStateType, getNetworkStateAsync, useNetworkState, type NetworkState } from 'expo-network';
 import { create } from 'zustand';
+
+import { skinTone, type SkinTone } from '../../src/lib/emoji';
+import { readLayouts, type SavedLayout } from '../../src/lib/layoutParts';
+import { SPEECH_LANGUAGES } from '../../src/lib/transcript';
+import type { AudioFormat, SavedOptions } from '../../src/lib/exportOptions';
+import type { AudioLoudness, ReelFinish, ReelFraming, TimelineFormat } from '../../src/lib/types';
+
+export type AiProvider = 'claude' | 'chatgpt';
 
 export type Settings = {
   setUp: boolean;
   speechModel: string;
+  /** The language spoken in the videos as Whisper names it, or `auto`. */
+  speechLanguage: string;
   exactTiming: boolean;
-  exportResolution: number;
+  /** How many times faster pauses play instead of being cut; null cuts them. */
+  pauseSpeed: number | null;
+  /** Cut words stay in the transcript, struck through. */
+  showCuts: boolean;
+  /** The short side exports start at; null is the project's own. */
+  exportResolution: number | null;
+  /** The rest of what the last export of a video chose, and of the sound alone. */
+  exportOptions: Omit<SavedOptions, 'resolution'>;
+  exportSound: { format: AudioFormat; loudness: AudioLoudness };
+  exportTimeline: TimelineFormat;
+  /** A recap ends with Nuzky's card. */
+  recapEndCard: boolean;
   saveToAlbum: boolean;
-  /** The ChatGPT model the AI panel edits with. */
+  /** The editor's preview plays without sound. */
+  previewMuted: boolean;
+  /** The speed Play plays the editor's preview at. */
+  previewSpeed: number;
+  /** The preview of a vertical video shows what Reels and TikTok cover of it. */
+  safeZone: boolean;
+  /** The model the AI edits with now, Claude's or ChatGPT's. */
   aiModel: string | null;
+  /** The model and the effort picked last for each. */
+  aiChoices: Partial<Record<AiProvider, { model?: string; effort?: string }>>;
+  /** Whose AI the user agreed to send the transcript and the frames to. */
+  aiConsent: Partial<Record<AiProvider, boolean>>;
+  /** Colours picked lately, the last one first, as `#rrggbb`. */
+  recentColors: string[];
+  /** Places and edges of clips the user saved to use again. */
+  layouts: SavedLayout[];
+  /** The skin tone of the emoji that have one, as `SkinTone` counts them. */
+  skinTone: SkinTone;
+  /** How Home sorts the projects. */
+  projectSort: 'recent' | 'name';
+  /** The version of Nuzky that ran last. */
+  ran: string | null;
+  /** The version before the ones whose notes were not opened yet. */
+  newSince: string | null;
+  /** Your style no longer offers the Nuzky account. */
+  styleSignInClosed: boolean;
+  /** What each reel of a long video gets once made, and how a wide picture fills its 9:16 frame. */
+  reelFinish: ReelFinish;
+  reelFraming: ReelFraming;
 };
 
 const DEFAULTS: Settings = {
   setUp: false,
   speechModel: 'small',
+  speechLanguage: 'auto',
   exactTiming: true,
-  exportResolution: 1080,
+  pauseSpeed: null,
+  showCuts: true,
+  exportResolution: null,
+  exportOptions: {},
+  exportSound: { format: 'wav', loudness: 'project' },
+  exportTimeline: 'xml',
+  recapEndCard: true,
   saveToAlbum: true,
+  previewMuted: false,
+  previewSpeed: 1,
+  safeZone: false,
   aiModel: null,
+  aiChoices: {},
+  aiConsent: {},
+  recentColors: [],
+  layouts: [],
+  skinTone: 0,
+  projectSort: 'recent',
+  ran: null,
+  newSince: null,
+  styleSignInClosed: false,
+  reelFinish: { clean: true, captions: true, zooms: true },
+  reelFraming: 'crop',
 };
 
 const file = () => new File(Paths.document, 'nuzky', 'settings.json');
 
+/** The phone's language when speech can be recognised in it, else detection. */
+function phoneLanguage() {
+  const language = Intl.DateTimeFormat().resolvedOptions().locale.slice(0, 2).toLowerCase();
+  return SPEECH_LANGUAGES.some(([code]) => code === language) ? language : 'auto';
+}
+
 function read(): Settings {
   try {
-    return { ...DEFAULTS, ...JSON.parse(file().textSync()) };
+    const kept = JSON.parse(file().textSync());
+    return { ...DEFAULTS, ...kept, layouts: readLayouts(kept.layouts), skinTone: skinTone(kept.skinTone) };
   } catch {
-    return DEFAULTS;
+    return { ...DEFAULTS, speechLanguage: phoneLanguage() };
   }
 }
 
@@ -41,9 +117,13 @@ export function setSettings(change: Partial<Settings>) {
   target.write(JSON.stringify(useSettings.getState()));
 }
 
-/** Whether the phone is online, and whether that is over mobile data. */
-export function useOnline() {
-  const state = useNetworkState();
+function network(state: NetworkState) {
   const online = state.isInternetReachable ?? state.isConnected ?? true;
   return { online, cellular: online && state.type === NetworkStateType.CELLULAR };
 }
+
+/** Whether the phone is online, and whether that is over mobile data. */
+export const useOnline = () => network(useNetworkState());
+
+/** Whether a download now would use mobile data. */
+export const onCellular = async () => network(await getNetworkStateAsync()).cellular;

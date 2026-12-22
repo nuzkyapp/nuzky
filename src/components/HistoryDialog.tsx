@@ -1,41 +1,33 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { AlertCircle, Loader2, X } from "lucide-react";
 import { api, errorText, plainError } from "../lib/api";
-import { clockLabel, dayLabel, lineDiff, useHistory, type HistoryKind } from "../lib/history";
+import { useHistory } from "../lib/history";
+import {
+  CAPTION_CHANGE,
+  HISTORY_EMPTY,
+  HISTORY_TABS,
+  SYNCED_KINDS,
+  SYNCED_NAME,
+  backAgain,
+  changeLabel,
+  clockLabel,
+  currentOnes,
+  dayLabel,
+  entryKey as key,
+  lineDiff,
+  newestFirst,
+  whenChanged as when,
+  type HistoryEntry as Entry,
+  type HistoryKind,
+  type SyncedKind,
+} from "../lib/revisions";
 import { useEditor } from "../lib/store";
 import type { CaptionChange, RevisionView, SyncRevision } from "../lib/types";
 import { Button, IconButton, Segmented, trapTab } from "./ui";
 
-type Kind = Exclude<HistoryKind, "all">;
-type Entry = { kind: Kind; rev: SyncRevision };
+const CHANGE_TONE: Record<CaptionChange, string> = { back: "text-ok", goes: "text-danger", changes: "text-fg", same: "text-muted" };
 
-const KINDS: Kind[] = ["style", "caption-styles"];
-const NAME: Record<Kind, string> = { style: "Your style", "caption-styles": "Caption styles" };
-const TABS = [
-  { id: "all" as const, label: "All" },
-  { id: "style" as const, label: "Your style" },
-  { id: "caption-styles" as const, label: "Caption styles" },
-];
-const CHANGE: Record<CaptionChange, { text: string; className: string }> = {
-  back: { text: "Comes back", className: "text-ok" },
-  goes: { text: "Goes away", className: "text-danger" },
-  changes: { text: "Changes", className: "text-fg" },
-  same: { text: "No change", className: "text-muted" },
-};
-const EMPTY: Record<HistoryKind, string> = {
-  all: "Nothing has synced yet. Changes show here once they sync.",
-  style: "Your style has not synced yet.",
-  "caption-styles": "No caption styles have synced yet.",
-};
-
-const key = (e: Entry) => `${e.kind}:${e.rev.revision}`;
 const where = (rev: SyncRevision) => `${rev.computer}${rev.mine ? ", this computer" : ""}`;
-const when = (ms: number) => {
-  const day = dayLabel(ms);
-  return `${day === "Today" || day === "Yesterday" ? day.toLowerCase() : day} ${clockLabel(ms)}`;
-};
-const backAgain = (kind: Kind, ms: number) =>
-  kind === "style" ? `Your style is back as it was ${when(ms)}.` : `Your caption styles are back as they were ${when(ms)}.`;
 
 export function HistoryDialog() {
   const open = useHistory((s) => s.open);
@@ -63,8 +55,8 @@ function Dialog() {
     let live = true;
     setEntries(null);
     setError(null);
-    Promise.all(KINDS.map((kind) => api.syncHistory(kind).then((revs) => revs.map((rev) => ({ kind, rev })))))
-      .then((lists) => live && setEntries(lists.flat().sort((a, b) => b.rev.atMs - a.rev.atMs || b.rev.revision - a.rev.revision)))
+    Promise.all(SYNCED_KINDS.map((kind) => api.syncHistory(kind).then((revs) => revs.map((rev) => ({ kind, rev })))))
+      .then((lists) => live && setEntries(newestFirst(lists)))
       .catch((e) => live && setError(plainError(errorText(e))));
     return () => {
       live = false;
@@ -72,8 +64,8 @@ function Dialog() {
   }, [attempt]);
 
   const shown = (entries ?? []).filter((e) => tab === "all" || e.kind === tab);
-  const newest = Object.fromEntries(KINDS.map((kind) => [kind, Math.max(0, ...(entries ?? []).filter((e) => e.kind === kind).map((e) => e.rev.revision))]));
-  const isNow = (e: Entry) => e.rev.revision === newest[e.kind];
+  const current = currentOnes(entries ?? []);
+  const isNow = (e: Entry) => current.has(key(e));
   const chosen = shown.find((e) => key(e) === selected) ?? shown.find((e) => !isNow(e)) ?? shown[0] ?? null;
   const chosenKey = chosen ? key(chosen) : null;
 
@@ -90,7 +82,7 @@ function Dialog() {
   useEffect(() => {
     if (!chosenKey) return;
     let live = true;
-    const [kind, revision] = chosenKey.split(":") as [Kind, string];
+    const [kind, revision] = chosenKey.split(":") as [SyncedKind, string];
     setPreview({ key: chosenKey, view: null, error: null });
     api.syncRevision(kind, Number(revision)).then(
       (view) => live && setPreview({ key: chosenKey, view, error: null }),
@@ -182,7 +174,7 @@ function Dialog() {
         </div>
         <div className="flex min-h-0 flex-1">
           <div className="flex w-[360px] shrink-0 flex-col gap-2 p-3 shadow-[inset_-1px_0_0_rgb(255_255_255/.06)]">
-            <Segmented label="Show" options={TABS} value={tab} onChange={setTab} />
+            <Segmented label="Show" options={HISTORY_TABS} value={tab} onChange={setTab} />
             <div ref={list} role="listbox" aria-label="Versions" onKeyDown={onListKey} className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto">
               {error ? (
                 <div role="alert" className="flex flex-col items-start gap-2 p-3 text-[12px] leading-[18px]">
@@ -197,7 +189,7 @@ function Dialog() {
                   Loading the history…
                 </p>
               ) : shown.length === 0 ? (
-                <p className="p-3 text-[12px] text-muted">{EMPTY[tab]}</p>
+                <p className="p-3 text-[12px] text-muted">{HISTORY_EMPTY[tab]}</p>
               ) : (
                 shown.map((e) => {
                   const day = dayLabel(e.rev.atMs);
@@ -222,8 +214,8 @@ function Dialog() {
                         }`}
                       >
                         <span className="line-clamp-2 text-[13px] text-fg">
-                          {tab === "all" && <span className="text-muted">{NAME[e.kind]} · </span>}
-                          {e.rev.label || `Changed ${e.kind === "style" ? "your style" : "caption styles"}`}
+                          {tab === "all" && <span className="text-muted">{SYNCED_NAME[e.kind]} · </span>}
+                          {changeLabel(e)}
                         </span>
                         <span className="text-[12px] text-muted">
                           {where(e.rev)} · {clockLabel(e.rev.atMs)}
@@ -240,7 +232,7 @@ function Dialog() {
             {chosen && (
               <>
                 <div className="text-[13px] font-semibold">
-                  {NAME[chosen.kind]}, {when(chosen.rev.atMs)}
+                  {SYNCED_NAME[chosen.kind]}, {when(chosen.rev.atMs)}
                 </div>
                 <div className="text-[12px] text-muted">
                   {isNow(chosen) ? (
@@ -336,7 +328,7 @@ function CaptionChanges({ changes }: { changes: [string, CaptionChange][] }) {
       {changed.map(([name, change]) => (
         <li key={name} className="flex items-center justify-between gap-3 px-3.5 py-1.5 text-[13px]">
           <span className="truncate">{name}</span>
-          <span className={`shrink-0 text-[12px] ${CHANGE[change].className}`}>{CHANGE[change].text}</span>
+          <span className={`shrink-0 text-[12px] ${CHANGE_TONE[change]}`}>{CAPTION_CHANGE[change]}</span>
         </li>
       ))}
       {kept > 0 && (

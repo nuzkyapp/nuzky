@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, MutexGuard, TryLockError,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::thread::JoinHandle;
@@ -337,6 +337,19 @@ impl Jobs {
         self.begin_shutdown();
         for worker in self.workers.lock().unwrap().drain(..) {
             let _ = worker.join();
+        }
+    }
+}
+
+/// Waits for `queue`, for work only one job does at a time, until `cancel` is set.
+pub fn wait_turn<'a>(queue: &'a Mutex<()>, cancel: &AtomicBool) -> Result<MutexGuard<'a, ()>> {
+    loop {
+        check_cancel(cancel)?;
+        match queue.try_lock() {
+            Ok(turn) => return Ok(turn),
+            // The one before panicked; there is nothing of its in here.
+            Err(TryLockError::Poisoned(turn)) => return Ok(turn.into_inner()),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(100)),
         }
     }
 }

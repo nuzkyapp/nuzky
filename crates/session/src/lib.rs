@@ -18,7 +18,9 @@ mod types;
 mod validate;
 mod writer;
 
-pub use history::{HISTORY_SUFFIX, HistoryList, MAX_VERSIONS, Restored, Target, VersionInfo, other_versions};
+pub use history::{
+    HISTORY_SUFFIX, HistoryList, MAX_VERSIONS, Restored, Target, VersionInfo, keep_made, other_versions,
+};
 pub use relink::{missing, relink};
 pub use storage::{
     json_temp_path, lock_project, on_set_aside, publish_new, read_settings, save as write_json_atomic, save_project,
@@ -236,6 +238,12 @@ impl ProjectSession {
             revision: inner.editor.revision,
             project: peek.project.clone(),
         })
+    }
+
+    /// The AI run undo (or with `redo`, redo) would take back or make again; None when that step is not one.
+    pub fn next_run(&self, redo: bool) -> Option<String> {
+        let inner = self.inner.lock().unwrap();
+        inner.editor.peek(redo)?.key?.strip_prefix("run:").map(str::to_owned)
     }
 
     pub fn set_ui_context(&self, selection: Vec<String>, playhead_us: i64) {

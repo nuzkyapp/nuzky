@@ -101,7 +101,10 @@ def seed(r):
     link_models(r, ('ggml-small.bin', 'ggml-silero-v5.1.2.bin', *VISION))
     make(r, 'talk.nuzky', 'Talk to camera', [FIXTURES / 'talk.mp4'], 2)
     croatia = make(r, 'croatia.nuzky', 'Croatia day 2', [FIXTURES / 'wide-head.mp4'], 3)
-    reel = make(r, 'reel.nuzky', 'Morning reel', [FIXTURES / 'portrait.mp4'], 40)
+    person_with_sound = r.work / 'selfie.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', str(FIXTURES / 'close-head.mp4'), '-i', str(FIXTURES / 'portrait.mp4'),
+                    '-map', '0:v', '-map', '1:a', '-c', 'copy', str(person_with_sound)], check=True)
+    reel = make(r, 'reel.nuzky', 'Morning reel', [person_with_sound], 40)
     # The reel, on a 16:9 canvas, has a 9:16 cover made from a generated image. The landscape interview, on a 16:9
     # canvas too, has only a 9:16 cover, on a solid colour, which cuts the person out of its frame and so waits for
     # their mask; its clip blurs what is behind the person, who is not found in its frames yet either.
@@ -221,7 +224,7 @@ def home(r):
     upright = lambda p: abs(p['image'] - 9 / 16) < 0.02 and abs(p['frame'] - 9 / 16) < 0.02
     wide = lambda p: abs(p['image'] - 16 / 9) < 0.02 and abs(p['frame'] - 16 / 9) < 0.02
     reel = card(r, 'Morning reel')['path']
-    # The test pattern has a magenta bar too, so the frame is told apart by its many colours and less magenta.
+    # The frame is told apart from the magenta cover by its many colours and less magenta.
     is_frame = lambda: r.s.run(POSTER_COLOURS, reel) > 40 and (p := r.s.run(PICTURE, reel, MAGENTA)) and p['share'] < 0.5 and p
     frame = wait(is_frame, 40)
     r.check('a cover whose logo file is gone leaves the card its frame, kept like any poster', frame and wide(frame)

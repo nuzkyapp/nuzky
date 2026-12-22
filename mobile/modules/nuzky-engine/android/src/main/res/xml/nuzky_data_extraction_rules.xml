@@ -1,9 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Android keeps 25 MB per app in the cloud and nothing at all of an app with more, so models, videos and sounds stay
+     out there. Moving to a new phone has no such limit. -->
 <data-extraction-rules>
   <cloud-backup>
-    <exclude domain="file" path="nuzky/secrets/" />
+    <include domain="file" path="nuzky/projects/" />
+    <include domain="file" path="nuzky/transcripts/" />
+    <include domain="file" path="nuzky/style/" />
+    <include domain="file" path="nuzky/chats/" />
+    <include domain="file" path="nuzky/EDIT.md" />
+    <include domain="file" path="nuzky/settings.json" />
+    <include domain="file" path="nuzky/library.json" />
+    <include domain="file" path="nuzky/caption-styles.json" />
+    <include domain="file" path="nuzky/cut-level.json" />
+    <include domain="file" path="nuzky/glossary.json" />
   </cloud-backup>
   <device-transfer>
     <exclude domain="file" path="nuzky/secrets/" />
+    <exclude domain="file" path="nuzky/sound-library.json" />
   </device-transfer>
 </data-extraction-rules>
