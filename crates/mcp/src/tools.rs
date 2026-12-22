@@ -240,10 +240,27 @@ impl Backend {
         }
         ensure!(read || self.client.access == Access::Write, "READ_ONLY: this client cannot mutate");
         if let Some(run) = arguments.get("run_id").and_then(Value::as_str) {
-            ensure!(mine(run), "INVALID_RUN: run belongs to another client");
-            if name != "undo_run" {
-                self.host.session.check_run(run)?;
+            // A batch that comes after its run ended is kept too, so a new run takes it without its edits sent again.
+            let late = name == "apply_edits" && arguments.get("edits").is_some_and(|edits| !edits.is_null());
+            if late {
+                *self.rejected.lock().unwrap() = arguments.get("edits").cloned();
             }
+            let open = if !mine(run) {
+                Err(anyhow!("INVALID_RUN: run belongs to another client"))
+            } else if name != "undo_run" {
+                self.host.session.check_run(run)
+            } else {
+                Ok(())
+            };
+            open.map_err(|error| {
+                if late {
+                    anyhow!(
+                        "{error:#}. The batch is kept: begin_run, then apply_edits with the new run_id and fix {{}}"
+                    )
+                } else {
+                    error
+                }
+            })?;
         }
         state.read_only |= self.client.access == Access::ReadOnly;
         if name == "inspect_frames" {
@@ -3843,6 +3860,12 @@ mod tests {
         let done = apply(json!({"request_id":"a","fix":fix})).unwrap();
         assert_eq!(done["created"].as_array().unwrap().len(), 2);
         assert!(apply(json!({"request_id":"b","fix":{"edits[0]":null}})).is_err(), "nothing refused is left");
+
+        let whole = json!([{"type":"addShape","startUs":0,"kind":"rectangle"}]);
+        let late = json!({"run_id":"gone","request_id":"d","edits":whole});
+        let error = format!("{:#}", backend.call("apply_edits", late).unwrap_err());
+        assert!(error.starts_with("INVALID_RUN") && error.contains("fix {}"), "{error}");
+        assert_eq!(apply(json!({"request_id":"d","fix":{}})).unwrap()["created"].as_array().unwrap().len(), 1);
 
         let clip = done["created"][1].as_str().unwrap();
         let set = json!([{"type":"updateGraphic","clipId":clip,"set":{"#small.radius":0.4}}]);
