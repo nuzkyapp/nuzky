@@ -1873,6 +1873,8 @@ pub fn run() {
             plugins::cancel_gallery_install,
             style::style_view,
             style::style_act,
+            style::style_version,
+            style::rewrite_style,
             style::style_settings,
             style::set_style_settings,
             storage::storage_usage,

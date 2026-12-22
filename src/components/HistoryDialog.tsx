@@ -289,7 +289,8 @@ function Dialog() {
   );
 }
 
-function StyleDiff({ then, now }: { then: string | null; now: string | null }) {
+/** EDIT.md as it would be, `then`, over how it is `now`, line by line. */
+export function StyleDiff({ then, now }: { then: string | null; now: string | null }) {
   const lines = useMemo(() => lineDiff(then ?? "", now ?? ""), [then, now]);
   if (then === null && now === null) return <p className="px-3.5 text-[12px] text-muted">No style, then or now: the guide's defaults.</p>;
   return (

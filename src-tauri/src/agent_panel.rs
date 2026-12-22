@@ -3,7 +3,7 @@
 //! what it does to the UI as `agent` events. The conversations themselves are `nuzky_core::agent_panel`'s.
 
 use crate::{AppState, CmdResult, chatgpt, connect, err, store};
-use nuzky_agent::{AgentEvent, AgentId, AgentInfo, ChatGptRequest, McpServer, Message, Turn, TurnRequest};
+use nuzky_agent::{AgentEvent, AgentId, AgentInfo, Asked, ChatGptRequest, McpServer, Message, Turn, TurnRequest};
 use nuzky_chatgpt::Model as AgentModel;
 use nuzky_core::agent_panel::{
     self as shared, ChatSummary, OpenedChat, PromptContext, project_to_edit, validate_chat_id, validate_model_effort,
@@ -37,6 +37,23 @@ fn work_dir() -> PathBuf {
         .filter(|d| d.is_dir())
         .unwrap_or_else(std::env::temp_dir)
         .join("nuzky-agent")
+}
+
+/// The agent for a question outside the panel; none when it is not installed or not signed in.
+pub(crate) fn asked(agent: AgentId, model: Option<String>) -> Option<Asked> {
+    if agent == AgentId::ChatGpt {
+        let models = chatgpt::chatgpt().models().ok()?;
+        let model = model.filter(|chosen| models.iter().any(|m| m.slug == *chosen));
+        let model = model.or_else(|| models.first().map(|m| m.slug.clone()))?;
+        let token = std::sync::Arc::new(|renew| chatgpt::chatgpt().access_token(renew));
+        return Some(Asked::ChatGpt { api: chatgpt::chatgpt().api().to_owned(), model, token });
+    }
+    let path = nuzky_agent::find(agent).path?;
+    (nuzky_agent::signed_in(agent, &path) != nuzky_agent::SignIn::SignedOut).then(|| Asked::Installed {
+        agent,
+        model,
+        cwd: work_dir(),
+    })
 }
 
 #[tauri::command]
@@ -437,7 +454,10 @@ fn cli_request(
         .collect();
     env.push((nuzky_mcp::bridge::CONVERSATION_VAR.to_owned(), owner));
     let tools = if agent == AgentId::Antigravity { nuzky_mcp::tool_list().map_err(err)? } else { Value::Null };
-    let instructions = if agent == AgentId::Antigravity { nuzky_mcp::instructions() } else { String::new() };
+    let instructions = match agent {
+        AgentId::Antigravity | AgentId::Claude => nuzky_mcp::instructions(),
+        _ => String::new(),
+    };
     Ok(TurnRequest {
         agent,
         exe,

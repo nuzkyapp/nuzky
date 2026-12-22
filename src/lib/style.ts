@@ -1,12 +1,14 @@
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
+import { useAgent } from "./agent";
 import { api, errorText, plainError } from "./api";
 import { plural } from "./beatText";
 import { listDrafts, rememberDraftFolder } from "./capcut";
 import { showHome, useLibrary } from "./library";
+import { resolved } from "./models";
 import { useEditor } from "./store";
 import { aiNews, learnedNews, learnedText } from "./styleText";
-import type { CapCutDraft, JobEvent, StyleAction, StylePair, StylePairResult, StyleTimelineResult, StyleView, TimelinePlan } from "./types";
+import type { CapCutDraft, JobEvent, StyleAction, StylePair, StylePairResult, StyleTimelineResult, StyleView, SyncStatus, TimelinePlan } from "./types";
 
 /** A job learning from videos: its pairs and how each ended, in order. */
 export type Learning = { jobId: string; pairs: StylePair[]; results: (StylePairResult | null)[] };
@@ -188,10 +190,37 @@ export function openStyle() {
 }
 
 
+let rewriting = false;
+
+/**
+ * Has a style from an older Nuzky rewritten into today's form, once. It asks again when the account has synced or the
+ * style changed, as another computer may bring one; without anything to rewrite the answer costs two small reads.
+ */
+async function rewriteOld() {
+  if (rewriting) return;
+  rewriting = true;
+  try {
+    const { agent } = useAgent.getState();
+    await api.rewriteStyle(agent, resolved(agent).model?.slug ?? null);
+  } catch (e) {
+    // The style stays as it was and works as before; Nuzky tries again when it starts anew.
+    console.warn("Rewriting the style:", errorText(e));
+  } finally {
+    rewriting = false;
+  }
+}
+
 /** Keeps the style current as learning finds things, and reports a learning job that ends with its dialog closed. */
 export function listenStyle() {
+  void rewriteOld();
   const offs = [
-    listen("style-changed", () => void loadStyle()),
+    listen("style-changed", () => {
+      void loadStyle();
+      void rewriteOld();
+    }),
+    listen<SyncStatus>("sync-changed", (e) => {
+      if (!e.payload.syncing) void rewriteOld();
+    }),
     listen<StylePairResult>("style-pair", (e) => {
       const learning = useStyle.getState().learning;
       if (learning?.jobId !== e.payload.jobId) return;

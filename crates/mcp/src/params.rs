@@ -142,7 +142,10 @@ pub struct ListHistory {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct GetStyle {}
+pub struct GetStyle {
+    /// Also EDIT.md itself and what is behind the rules and suggestions, to change the style; not needed to edit by it.
+    pub whole: Option<bool>,
+}
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TextStyles {}
@@ -152,7 +155,7 @@ pub struct GetChapters {}
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChangeStyle {
-    /// The change, by its type: setOwn {text, index?}, accept {titles}, reject {title}, remove {title},
+    /// The change, by its type: setOwn {text, index?, was?, topic?, onlyFor?, beside?}, setValue {name, value}, accept {titles}, reject {title}, remove {title},
     /// revert {title}, learnAgain {title}, setText {text, baseVersion} or restore {index}.
     pub action: crate::style::StyleAction,
 }

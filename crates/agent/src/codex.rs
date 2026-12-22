@@ -122,6 +122,27 @@ pub(crate) fn command(req: &TurnRequest) -> Command {
     c
 }
 
+/// The command that answers one question on stdin without tools, the user's settings or a kept session.
+pub(crate) fn question(exe: &Path, model: Option<&str>, system: &str) -> Command {
+    let mut c = start(exe);
+    c.env("PATH", crate::discover::agent_path());
+    c.args(["exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check"]);
+    let sandbox = if LIMITS_READS { MINIMAL_READS } else { READ_ONLY };
+    let tools = ["web_search", "features.image_generation"];
+    let off = OFF.iter().chain(sandbox).filter(|setting| !tools.iter().any(|tool| setting.starts_with(tool)));
+    let mut settings: Vec<String> = off.map(|setting| (*setting).to_owned()).collect();
+    settings.extend(["web_search=\"disabled\"".into(), "features.image_generation=false".into()]);
+    settings.push(format!("developer_instructions={}", string(system)));
+    for setting in &settings {
+        c.args(["-c", setting]);
+    }
+    if let Some(model) = model {
+        c.args(["-m", model]);
+    }
+    c.arg("-");
+    c
+}
+
 pub(crate) struct Parser {
     /// Codex numbers items from item_0 in every process; this keeps a later message's ids apart.
     turn: u32,

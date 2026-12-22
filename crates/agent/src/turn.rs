@@ -19,7 +19,7 @@ pub struct McpServer {
     pub env: Vec<(String, String)>,
     /// Its tools as `tools/list` lists them, which Antigravity CLI gets in the agent's prompt.
     pub tools: serde_json::Value,
-    /// What it tells an agent, which Antigravity CLI gets only from the agent's own prompt.
+    /// What it tells an agent, which Antigravity CLI gets only from the agent's own prompt, and Claude Code whole only so.
     pub instructions: String,
 }
 
@@ -172,6 +172,15 @@ pub(crate) fn failure_code(resume: bool, message: &str) -> ErrorCode {
     }
 }
 
+/// Keeps what an agent that started Nuzky told its own processes from the agent Nuzky starts.
+pub(crate) fn drop_parent_session(cmd: &mut std::process::Command) {
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(parent_session_var) {
+            cmd.env_remove(name);
+        }
+    }
+}
+
 impl Turn {
     /// Starts the turn; `emit` gets its events from a reader thread, ending with `Done` or `Error`.
     pub fn start(req: TurnRequest, mut emit: impl FnMut(AgentEvent) + Send + 'static) -> Result<Turn> {
@@ -199,11 +208,7 @@ impl Turn {
             AgentId::Antigravity => (antigravity::command(&req), antigravity::workspace(&req)?),
         };
         cmd.current_dir(&cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        for (name, _) in std::env::vars_os() {
-            if name.to_str().is_some_and(parent_session_var) {
-                cmd.env_remove(name);
-            }
-        }
+        drop_parent_session(&mut cmd);
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         #[cfg(windows)]

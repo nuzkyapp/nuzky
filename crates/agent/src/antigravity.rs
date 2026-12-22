@@ -98,6 +98,31 @@ pub(crate) fn command(req: &TurnRequest) -> Command {
     c
 }
 
+/// The folder of a `question`, with the agent that answers it, without any tool.
+pub(crate) fn question_workspace(cwd: &Path, system: &str) -> Result<PathBuf> {
+    let dir = cwd.join("antigravity").join(format!("question-{}", std::process::id()));
+    let agents = dir.join(".agents/agents").join(AGENT);
+    std::fs::create_dir_all(&agents).context("Creating Gemini's folder")?;
+    let agent = format!(
+        "---\nname: {AGENT}\ndescription: {}\nmainAgent: true\nsubagent: false\nexcludeDefaultComponents: true\n\
+         inheritCustomizations: false\ntools: []\n---\n{system}\n",
+        json!("Nuzky's questions"),
+    );
+    std::fs::write(agents.join("agent.md"), agent).context("Writing Gemini's instructions")?;
+    Ok(dir)
+}
+
+/// The command that answers one question on stdin.
+pub(crate) fn question(exe: &Path, model: Option<&str>) -> Command {
+    let mut c = user_command(exe);
+    c.env_remove("PATH");
+    c.args(["--input-format", "stream-json", "--output-format", "stream-json", "--agent", AGENT]);
+    if let Some(model) = model {
+        c.args(["--model", model]);
+    }
+    c
+}
+
 /// The message as agy's stream-json takes it, one line; it takes text only.
 pub(crate) fn message(text: &str) -> String {
     format!("{}\n", json!({"event": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}))
@@ -129,6 +154,10 @@ impl Parser {
         let nuzky =
             req.mcp.tools.as_array().into_iter().flatten().filter_map(|t| t["name"].as_str()).map(str::to_owned);
         Parser { pid, nuzky: nuzky.collect(), conversation: None, kept: false }
+    }
+
+    pub(crate) fn for_question() -> Parser {
+        Parser { pid: 0, nuzky: Vec::new(), conversation: None, kept: false }
     }
 
     /// The conversation the next message resumes, once agy has kept it.

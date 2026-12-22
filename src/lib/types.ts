@@ -2680,6 +2680,31 @@ export type StyleAction = {
   index: number | null,
   text: string,
   was: string | null,
+  /**
+   * What the rule is about, which decides where it goes and when an agent reads it. Left out, `text` says it
+   * itself, or the rule is about editing in general.
+   */
+  topic?: string,
+  /**
+   * The client, series or kind of video the rule is only for, in the creator's words, such as "Northwind" or
+   * "podcasts". Left out, it holds for every video.
+   */
+  onlyFor?: string,
+  /**
+   * The rule stands beside the similar one an answer SIMILAR_RULE named, since both hold.
+   */
+  beside?: boolean,
+} | {
+  "type": "setValue",
+  /**
+   * edit_transcript shorten_pauses_us, edit_transcript keep_before_word_us, edit_transcript keep_after_word_us,
+   * build_captions max_words, build_captions max_chars or build_captions y.
+   */
+  name: string,
+  /**
+   * Microseconds, a count, or y as a fraction of the height from the middle.
+   */
+  value: string,
 } | {
   "type": "setText",
   text: string,
@@ -2710,6 +2735,11 @@ export type StyleConfidence = {
   of: number,
   moments: number,
 };
+
+/**
+ * How looking after the style's form ended.
+ */
+export type StyleFormEnd = "nothing" | "rewritten" | "later" | "needsAi";
 
 /**
  * Why learning leaves a rule alone.
@@ -2754,6 +2784,17 @@ export type StylePairResult = {
    * Why nothing was learned from the pair.
    */
   error: string | null,
+};
+
+/**
+ * A style Nuzky rewrote into a new form by itself, once after an update.
+ */
+export type StyleRewritten = {
+  version: number,
+  /**
+   * The version as it was before, which restoring puts back.
+   */
+  before: number,
 };
 
 export type StyleRule = {
@@ -2854,6 +2895,10 @@ export type StyleView = {
    * Newest first.
    */
   versions: Array<StyleVersion>,
+  /**
+   * The version Nuzky rewrote into a new form by itself, while the style builds on it.
+   */
+  rewritten: StyleRewritten | null,
 };
 
 export type SuggestedBroll = {

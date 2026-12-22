@@ -253,6 +253,49 @@ pub(crate) fn command(req: &TurnRequest) -> anyhow::Result<Command> {
     Ok(c)
 }
 
+/// The command that answers one question on stdin without a tool, for the OpenCode `--version` names.
+pub(crate) fn question(
+    exe: &Path,
+    version: Option<&str>,
+    cwd: &Path,
+    model: Option<&str>,
+    system: &str,
+) -> anyhow::Result<Command> {
+    let major = major(version).map_err(anyhow::Error::msg)?;
+    let mut c = user_command(exe);
+    isolate(&mut c, cwd, major);
+    c.env("PATH", agent_path());
+    c.args(["run", "--format", "json"]);
+    let config = match major {
+        Major::One => {
+            stop_at(cwd).context("Preparing the AI's folder")?;
+            c.arg("--pure");
+            let permission = json!({"*": "deny"});
+            json!({
+                "autoupdate": false,
+                "share": "disabled",
+                "agent": {AGENT: {"mode": "primary", "prompt": system, "permission": permission}},
+                "permission": permission,
+            })
+        }
+        Major::Two => {
+            c.arg("--standalone");
+            let mut config = own_config_2();
+            config["agents"] = json!({AGENT: {
+                "mode": "primary", "system": system,
+                "permissions": [{"action": "*", "resource": "*", "effect": "deny"}],
+            }});
+            config
+        }
+    };
+    c.env("OPENCODE_CONFIG_CONTENT", config.to_string());
+    c.args(["--agent", AGENT]);
+    if let Some(model) = model {
+        c.args(["--model", model]);
+    }
+    Ok(c)
+}
+
 /// What the log of OpenCode 2's private server says of Nuzky's bridge. A server that has not connected 2 s after
 /// OpenCode started it is left out: the model is asked without Nuzky's tools and answers that it has none.
 #[derive(Default)]
@@ -342,6 +385,10 @@ fn code(error: &Value, message: &str) -> ErrorCode {
 impl Parser {
     pub(crate) fn new(req: &TurnRequest) -> Parser {
         Parser { session: session(req), kept: false, unproven: major(req.version.as_deref()) == Ok(Major::Two) }
+    }
+
+    pub(crate) fn for_question() -> Parser {
+        Parser { session: None, kept: false, unproven: false }
     }
 
     /// The conversation the next message resumes, once OpenCode has kept it.

@@ -12,8 +12,11 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{AppState, CmdResult, err, jobs};
 
+use nuzky_agent::AgentId;
+use nuzky_core::agent_panel::validate_model_effort;
 use nuzky_core::style::Changed;
 pub use nuzky_core::style::{LEARN_AFTER, learn_edits};
+use nuzky_core::style_form::{self, End};
 
 #[tauri::command]
 pub async fn style_view() -> CmdResult<StyleView> {
@@ -23,6 +26,29 @@ pub async fn style_view() -> CmdResult<StyleView> {
 #[tauri::command]
 pub async fn style_act(action: StyleAction) -> CmdResult<StyleView> {
     tauri::async_runtime::spawn_blocking(move || Store::default().act(action)).await.map_err(err)?.map_err(err)
+}
+
+/// EDIT.md as version `index` has it.
+#[tauri::command]
+pub async fn style_version(index: u64) -> CmdResult<Option<String>> {
+    tauri::async_runtime::spawn_blocking(move || Store::default().version_text(index)).await.map_err(err)?.map_err(err)
+}
+
+/// Brings a style an older Nuzky wrote into today's form (`nuzky_core::style_form`), the creator's own rules with the
+/// agent and model chosen in the AI panel. The style's own change event shows it.
+#[tauri::command]
+pub async fn rewrite_style(agent: AgentId, model: Option<String>) -> CmdResult<End> {
+    validate_model_effort(model.as_deref(), None)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        // Whether an AI is there is looked up only for a style that needs one.
+        if Store::default().to_rewrite()?.is_none() {
+            return Ok(End::Nothing);
+        }
+        style_form::rewrite(crate::agent_panel::asked(agent, model).as_ref())
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
 }
 
 #[tauri::command]

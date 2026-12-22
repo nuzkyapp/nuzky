@@ -62,7 +62,7 @@ pub struct ChatGptRequest {
     pub effort: Option<String>,
     /// The guide's rules and topics with the creator's style, which an MCP client gets as the server's instructions.
     pub guide: String,
-    /// Nuzky's tools as MCP's `tools/list` lists them.
+    /// Nuzky's tools as MCP's `tools/list` lists them; null for a question without any.
     pub tools: Value,
     pub prompt: Message,
     /// The conversation as the Responses API takes it, as `input`. Nuzky keeps it: nothing is stored
@@ -145,10 +145,12 @@ fn converse(
     emit: &mut dyn FnMut(AgentEvent),
 ) -> (AgentEvent, bool) {
     let http = http();
-    let instructions = format!("{SYSTEM}\n\n{HERE}\n\n{}", req.guide);
+    // Without tools it is a question outside the panel, whose guide is all the model is told.
+    let question = req.tools.is_null();
+    let instructions = if question { req.guide.clone() } else { format!("{SYSTEM}\n\n{HERE}\n\n{}", req.guide) };
     let mut answered = false;
     for _ in 0..MAX_ROUNDS {
-        let mut tools = vec![namespace(&offered(&req.tools, items))];
+        let mut tools = if question { Vec::new() } else { vec![namespace(&offered(&req.tools, items))] };
         // Only in the message that turned it on, so a later message that needs no web does not pay for it.
         if items[turn..].iter().any(|item| item["type"] == "function_call" && item["name"] == SEARCH) {
             // OpenAI's web search of its own index, as Codex sends it: no live page fetch.

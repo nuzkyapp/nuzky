@@ -37,6 +37,21 @@ export function sourceText(s: StyleSource, hourCycle?: HourCycle) {
   return s.kind === "timeline" ? `Your cut in another editor · ${when(s.atMs, hourCycle)}` : `Your edit of this project · ${when(s.atMs, hourCycle)}`;
 }
 
+/** A rule of the creator's with what it is about and only for, "Covers, only for Northwind", apart from what it says. */
+export function ruleParts(rule: string): { about: string | null; text: string } {
+  const [, about, text] = /^\*\*([^*]+):\*\*\s*(.*)$/s.exec(rule) ?? [];
+  return about && text ? { about, text } : { about: null, text: rule };
+}
+
+/** What Your style says once Nuzky rewrote it by itself after an update. */
+export const REWRITTEN = {
+  title: "Nuzky rewrote your style so it reads better",
+  detail: "The rules mean the same and come first. What learning measured now stands at the end, as evidence.",
+};
+
+/** The version Nuzky rewrote that the creator has not closed the news of yet. */
+export const rewrittenNews = (view: StyleView | null, closed: number) => (view?.rewritten && view.rewritten.version > closed ? view.rewritten : null);
+
 /** The rules that changed between two versions of the style, as "own:<text>" and "rule:<title>". */
 export function changedRules(before: StyleView | null, now: StyleView | null): Set<string> {
   const keys = new Set<string>();
@@ -68,6 +83,7 @@ export function learnedText(results: (StylePairResult | null)[], suggestions: nu
 export function aiNews(before: StyleView | null, now: StyleView): string | null {
   const newest = now.versions[0];
   if (!before || !newest || newest.index <= before.version || !newest.label.startsWith("AI: ")) return null;
+  if (now.rewritten?.version === newest.index) return REWRITTEN.title;
   return `The AI changed your style: ${newest.label.slice(4)}`;
 }
 

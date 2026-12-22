@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use nuzky_agent::{
-    ANTHROPIC_API, AgentEvent, AgentId, ChatGptRequest, ClaudeRequest, Message, Tools, Turn, check_claude_key,
+    ANTHROPIC_API, AgentEvent, AgentId, Asked, ChatGptRequest, ClaudeRequest, Message, Tools, Turn, check_claude_key,
 };
 use nuzky_chatgpt::ChatGpt;
 use nuzky_core::agent_panel::{
@@ -140,6 +140,17 @@ pub fn models() -> Result<Value> {
 
 fn is_claude(model: &str) -> bool {
     model.starts_with("claude-")
+}
+
+/// The AI behind `model` for a question outside the panel; none when it has no key or is signed out.
+pub fn asked(model: String) -> Option<Asked> {
+    if is_claude(&model) {
+        let key = claude_key().ok()??;
+        return Some(Asked::ClaudeApi { api: anthropic().0, key, model });
+    }
+    chatgpt().access_token(false).ok()?;
+    let token = Arc::new(|renew| chatgpt().access_token(renew));
+    Some(Asked::ChatGpt { api: chatgpt().api().to_owned(), model, token })
 }
 
 pub struct Send {

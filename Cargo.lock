@@ -3819,6 +3819,7 @@ dependencies = [
  "nuzky-interchange",
  "rayon",
  "realfft",
+ "schemars 1.2.2",
  "serde",
  "serde_json",
  "unicode-normalization",

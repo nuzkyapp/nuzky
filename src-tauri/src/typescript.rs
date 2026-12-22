@@ -188,6 +188,7 @@ fn generate() -> String {
     types.visit::<crate::connect::Setup>();
     types.visit::<nuzky_mcp::style::StyleView>();
     types.visit::<nuzky_mcp::style::StyleAction>();
+    types.visit::<nuzky_core::style_form::End>();
     types.visit::<nuzky_mcp::style::StyleSettings>();
     types.visit::<nuzky_core::storage::StorageUsage>();
     types.visit::<nuzky_core::style::StylePair>();

@@ -58,6 +58,7 @@ mod web_image;
 pub mod youtube;
 pub mod zooms;
 
+use nuzky_analysis::style::doc::ForAgent;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -82,7 +83,7 @@ static STICKER_DESCRIPTION: std::sync::LazyLock<String> = std::sync::LazyLock::n
     )
 });
 
-const STYLE_FIRST: &str = "This creator has their own editing style: their EDIT.md, also at nuzky://style, with rules learned from their finished cuts and their own instructions. It follows here, and Nuzky's guide comes after it. Where the style gives a rule or a number, follow it instead of the guide's defaults: what to cut, pause length, captions, framing and zoom, including zoom the user did not ask for. Anything it does not cover keeps the guide's defaults. Under \"Your rules\" the creator wrote their own instructions; they win over everything else.\n\n";
+const STYLE_FIRST: &str = "This creator has their own editing style: their own rules and what Nuzky learned from their finished cuts. It follows here, and Nuzky's guide comes after it. Where the style gives a rule or a number, follow it instead of the guide's defaults: what to cut, pause length, captions, framing and zoom, including zoom the user did not ask for. Anything it does not cover keeps the guide's defaults. The creator's own rules win over everything else.\n\n";
 /// The whole way from raw takes to a reel, as the guide describes it, so one prompt starts it.
 const ROUGH_CUT: &str = "Make a rough cut of this whole project for Instagram Reels and TikTok, then export it, following the steps of the guide below and the creator's style, when there is one; a template in get_state wins over the style in this project.\n\n1. get_state. Transcribe whatever is untranscribed and wait with job action wait until done.\n2. get_transcript, read every sentence; in a screen recording, play its waits fast first in a run, as the guide's speed-through-waits topic says, keep that run for step 3 and read get_transcript again. Then analyze(kind: \"retakes\"). Keep the attempt each group's keep names, the best one, and drop the filler words; check every group against the text and decide each review pair yourself. analyze(kind: \"fillers\") also lists hesitations recognition did not write; cut them with delete_hesitations. Add other slips and false starts you find. A closing call to action goes or stays as the creator's style says, else as the guide says.\n3. Plan with edit_transcript dry_run, then in one run, the one step 2 opened if it did: edit_transcript with the deletions, get_waveform(each_cut: true) to hear every cut, fixing any that takes part of a word or keeps a breath, build_captions, the zoom the creator's style asks for, if it zooms, inspect_frames with safe_area around cuts and captions, end_run keep.\n4. export_video with preset \"reels\" to a new .mp4 in the user's Videos folder (an absolute path), named after the project, and wait with job action wait until done. Read result.check: look at every page of check.frame_time_us with inspect_frames(export_job_id, times_us); a finding with cause null is a defect, so fix it in a new run and export again to a new path. A finding with cause unchecked was not compared with its file: judge it from its frames, as a still slide or screen is fine. Report the path, the duration, every finding the check kept except an unchecked one whose frames show still footage, and anything you were unsure about; when check is skipped, say the video is exported but its check did not complete.";
 
@@ -95,28 +96,40 @@ fn style() -> Option<String> {
     std::fs::read_to_string(nuzky_analysis::style::style_path()).ok().filter(|text| !text.trim().is_empty())
 }
 
-/// What an agent has from the start: the rules that hold for every request and the guide's topics, with the
-/// creator's style after them, so a client that cuts instructions short keeps the rules and how to read the rest.
+/// What an agent follows of the creator's style, read anew each time.
+fn style_for_agent() -> Option<ForAgent> {
+    style::Store::default().for_agent()
+}
+
+/// What an agent has from the start: the creator's own rules, the rules that hold for every request and the guide's
+/// topics, and then what Nuzky learned of the creator, so a client that cuts instructions short keeps what matters most
+/// and how to read the rest.
 pub fn instructions() -> String {
-    guide::instructions(style().as_deref())
+    guide::instructions(style_for_agent().as_ref())
+}
+
+/// The creator's style in full with what the guide says after it.
+fn after_style(guide: &str) -> String {
+    match style_for_agent() {
+        Some(style) => {
+            let parts = [("own rules", &style.own), ("rules for covers and thumbnails", &style.covers)];
+            let own = parts.into_iter().filter(|(_, rules)| !rules.is_empty());
+            let own: String = own.map(|(what, rules)| format!("# The creator's {what}\n\n{rules}\n\n")).collect();
+            // A blank line, so the guide's front matter cannot turn the style's last line into a heading.
+            format!("{STYLE_FIRST}{own}{}\n\n{guide}", style.learned)
+        }
+        None => guide.to_owned(),
+    }
 }
 
 /// The whole guide after the creator's style, as `nuzky://guide` serves it.
 pub fn guide() -> String {
-    match style() {
-        // A blank line, so the guide's front matter cannot turn the style's last line into a heading.
-        Some(style) => format!("{STYLE_FIRST}{}\n\n{}", style.trim_end(), guide::whole()),
-        None => guide::whole().to_owned(),
-    }
+    after_style(guide::whole())
 }
 
 /// The creator's style and the guide's sections a prompt works by, so its agent starts without reading them.
 fn briefing(topics: &[&str]) -> String {
-    let sections = guide::sections(topics);
-    match style() {
-        Some(style) => format!("{STYLE_FIRST}{}\n\n{sections}", style.trim_end()),
-        None => sections,
-    }
+    after_style(&guide::sections(topics))
 }
 
 /// The `thumbnail` prompt as an agent gets it, from MCP or from the app's AI panel.
@@ -432,7 +445,7 @@ fn catalog() -> Result<Vec<Tool>> {
         )?,
         tool::<params::GetStyle>(
             "get_style",
-            "Read the creator's editing style as the app's Your style page shows it: text is EDIT.md exactly as every agent gets it (also nuzky://style), own the creator's own rules in their words, rules the learned rules in it with a one-line summary (byYou when they changed one by hand, so learning leaves it alone; confidence only while learning makes the same choices; state: backed when it does, changeSuggested when learning would change it and the change waits in suggestions, kept when learning finds other choices but the creator kept the rule by rejecting the change, reverting it or changing it by hand, notSeen when learning no longer finds it), suggestions what learning found that is not in it yet (update when it would change a rule: changes from and to, confidence by videos and moments, the first moments, the text it would add), notLearned the rules learning leaves alone and why, sources the videos learned from, versions the newest changes, and version, which setText needs. The style is about all of the creator's videos, not the open project. Read-only.",
+            "Read the creator's editing style: own the creator's own rules, whose place counted from 0 is the index change_style takes, each starting with what it is about and only for when it does not always hold; learned what Nuzky learned from their videos as instructions, with the Settings its tools apply by themselves; suggestions what learning found that is not in it yet (update when it would change a rule: changes from and to, confidence by videos and moments), which never count as the style; notLearned the rules learning leaves alone and why; and version. whole: true adds what only changing the style needs: text, EDIT.md itself, for setText; rules, the learned rules with a one-line summary (byYou when they changed one by hand, so learning leaves it alone; state: backed, changeSuggested, kept or notSeen); the text and first moments of each suggestion; sources, the videos learned from; and the newest versions. The style is about all of the creator's videos, not the open project. Read-only.",
         )?,
         tool::<params::TextStyles>(
             "text_styles",
@@ -440,7 +453,7 @@ fn catalog() -> Result<Vec<Tool>> {
         )?,
         tool::<params::ChangeStyle>(
             "change_style",
-            "Change the creator's editing style, which every agent follows in all their videos, once the creator agreed to that exact change. action.type: setOwn {text} keeps an instruction in the creator's own words as their rule, the way to keep anything they tell you about how to edit; with index it changes their rule there, and empty text removes it. accept {titles} or reject {title} a suggestion from get_style; remove {title} or revert {title} a learned rule; learnAgain {title} lets learning suggest it again; setText {text, baseVersion} replaces the whole EDIT.md, so keep everything you do not mean to change (STYLE_CHANGED when the style changed since get_style; read it again); restore {index} brings back a version. The app shows each change at once as a version starting with AI: that the creator can undo; going back to the default style is theirs to do in the app. Needs --allow-write; no run, and no project changes. Returns the style as get_style does.",
+            "Change the creator's editing style, which every agent follows in all their videos, once the creator agreed to that exact change. Read get_style first. action.type: setValue {name, value} for a wish a value of Settings covers (a pause length, the silence before or after a word, words or characters per caption, where captions sit), since Nuzky's tools then keep it every time; setOwn {text, topic?, onlyFor?} for any other, in the creator's words, one wish in one rule: topic says what it is about (cuts, captions, picture, sound, covers, export), onlyFor the client, series or kind of video it is only for, and the rule says neither again. When a rule of theirs is about the same thing, change that one with index and was, so that no two rules repeat or contradict each other; SIMILAR_RULE names one you missed. Empty text removes the rule at index. accept {titles} or reject {title} a suggestion from get_style; remove {title} or revert {title} a learned rule; learnAgain {title} lets learning suggest it again; setText {text, baseVersion} replaces the whole EDIT.md, which get_style gives with whole: true, so keep everything you do not mean to change (STYLE_CHANGED when the style changed since; read it again); restore {index} brings back a version. The app shows each change at once as a version starting with AI: that the creator can undo; going back to the default style is theirs to do in the app. Needs --allow-write; no run, and no project changes. Returns the style as get_style does.",
         )?,
         tool::<params::MeasureTemplate>(
             "measure_template",
