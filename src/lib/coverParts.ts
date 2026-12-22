@@ -69,7 +69,7 @@ export type CoverLook = "filmed" | "blurred" | "color";
 export const lookOf = (b: ThumbnailBackground): CoverLook => (!b.picture ? "color" : b.blur > 0 || b.dim > 0 ? "blurred" : "filmed");
 
 export const lookPatch = (look: CoverLook): Partial<ThumbnailBackground> =>
-  look === "filmed" ? { picture: true, blur: 0, dim: 0 } : look === "blurred" ? { picture: true, blur: 1, dim: 0.2 } : { picture: false };
+  look === "filmed" ? { picture: true, blur: 0, dim: 0 } : look === "blurred" ? { picture: true, blur: 1, dim: 0.2 } : { picture: false, blur: 0, dim: 0 };
 
 /** Whether drawing the cover cuts the person out of its frame, as the engine's `Thumbnail::needs_mask`. */
 export const needsPerson = ({ outline, texts, background }: Thumbnail) => !!outline || texts.some((t) => t.behind) || lookOf(background) !== "filmed";
