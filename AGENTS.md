@@ -17,7 +17,7 @@ Nuzky is an open-source desktop video editor (GPL-3.0-or-later). The Rust worksp
 
 ## Reach every surface
 
-The UI, the engine, the MCP tools, the CLI and the export share one project, and the most common defect is a change that works only on the path you tried. Tests and lints catch the mechanical part; they do not catch:
+The UI, the engine, the MCP tools, the CLI and the export share one project, and the most common defect is a change that works only on the path you tried. Plan every backend change for the phone app too (`mobile/`, `crates/mobile`): put the logic in a shared crate such as `crates/core`, not in `src-tauri/`. Tests and lints catch the mechanical part; they do not catch:
 
 - A new model field or `EditCmd` without validation in `crates/session/src/validate.rs`, or one that looks different in the preview, thumbnails (`crates/core/src/thumbs.rs`), the export or the CLI `frame`.
 - A new `EditCmd` that agents can send but `skills/nuzky-edit/SKILL.md` does not explain, or that the frontend (`src/lib/api.ts`, `src/lib/store.ts`) does not handle.
