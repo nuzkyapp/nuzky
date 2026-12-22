@@ -8,6 +8,8 @@ use std::time::Duration;
 use nuzky_engine::{Project, edit::new_id};
 use serde_json::{Value, json};
 
+const LONGER_THAN_THE_MAP_IS_WAITED_FOR: Duration = Duration::from_secs(60);
+
 struct Client {
     init: Value,
     child: Child,
@@ -130,7 +132,7 @@ impl Client {
         self.seq += 1;
         self.send(json!({"jsonrpc":"2.0","id":self.seq,"method":method,"params":params}));
         loop {
-            let value = self.output.recv_timeout(Duration::from_secs(20)).expect("MCP response timed out");
+            let value = self.output.recv_timeout(LONGER_THAN_THE_MAP_IS_WAITED_FOR).expect("MCP response timed out");
             if value["id"] == self.seq {
                 return value;
             }
@@ -2420,6 +2422,7 @@ fn fillers_and_hesitations_reach_agents_over_stdio() {
     };
     store.put(&asset, &record).unwrap();
 
+    until_heard(&mut c, "analyze", json!({"kind":"fillers"}), "");
     let found = c.call("analyze", json!({"kind":"fillers"}));
     assert_eq!(found["time_basis"], "timeline");
     assert_eq!(found["fillers"], json!([{"from":1,"to":1,"text":"ehm"}]), "{found}");
@@ -3566,7 +3569,8 @@ fn emphasis_suggests_and_apply_zooms_punches_in_as_one_undo_over_stdio() {
     };
     store.put(&asset, &record).unwrap();
 
-    // Words stored earlier, no sound prepared and no app to prepare it: the call does.
+    // Words stored earlier and no app to prepare the sound: a job does, then it answers.
+    until_heard(&mut c, "analyze", json!({"kind":"emphasis"}), "talk.mp4");
     let found = c.call("analyze", json!({"kind":"emphasis"}));
     assert_eq!(found, c.call("analyze", json!({"kind":"emphasis"})), "the same words and sound gave another result");
     let key = c.call("get_transcript", json!({}))["transcript_key"].clone();
@@ -3922,6 +3926,7 @@ fn get_waveform_shows_what_a_cut_threw_away_over_stdio() {
     c.call("end_run", json!({"run_id":run,"action":"keep"}));
 
     let args = json!({"range_us":[500_000,2_000_000],"width":800});
+    until_heard(&mut c, "get_waveform", args.clone(), "talk.mp4");
     let result = c.rpc("tools/call", json!({"name":"get_waveform","arguments":args}));
     assert_ne!(result["result"]["isError"], true, "{result}");
     let content = &result["result"]["content"];
@@ -4102,6 +4107,21 @@ fn wait_job(c: &mut Client, job: &Value, timeout: Duration, done: impl Fn(&Value
         assert!(std::time::Instant::now() < deadline, "job took too long: {status}");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Waits until a tool that listens has its sound. The video map, started by get_state, may have prepared it already;
+/// otherwise the tool must say so, name `file` and the job that prepares it.
+fn until_heard(c: &mut Client, tool: &str, args: Value, file: &str) {
+    let result = c.rpc("tools/call", json!({"name": tool, "arguments": args}));
+    if result["result"]["isError"] != true {
+        assert!(result.get("error").is_none(), "{result}");
+        return;
+    }
+    let waiting = result["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(waiting.contains("AUDIO_NOT_READY") && waiting.contains(file), "{waiting}");
+    let job_id = waiting.split("as job ").nth(1).and_then(|rest| rest.split(';').next()).unwrap();
+    let done = wait_job(c, &json!({"job_id": job_id}), Duration::from_secs(60), |_| false);
+    assert_eq!(done["status"], "done", "{done}");
 }
 
 /// A still on the main track, so the timeline has a picture.
@@ -6221,8 +6241,8 @@ fn cut_to_beats_recuts_the_main_track_on_frames_and_undoes_over_stdio() {
     };
     let (title, music) = (clip_on(&before, "text"), clip_on(&before, "audio"));
 
-    // Nothing prepared the song's sound yet: the call does.
-    c.call("cut_to_beats", json!({"dry_run":true}));
+    // A job prepares the song's sound, then the plan answers.
+    until_heard(&mut c, "cut_to_beats", json!({"dry_run":true}), "song.wav");
     let job = c.call("analyze", json!({"kind":"beats","asset_id":ids[2]}));
     let found = wait_job(&mut c, &job, Duration::from_secs(60), |_| false);
     let beats = &found["result"]["analysis"];
@@ -6599,6 +6619,7 @@ fn agents_read_when_where_frames_quiet_and_hum_of_a_clip_over_stdio() {
     assert!(c.error("frame_sheet", json!({"asset_id":ids[0],"range_us":[0, 9_000_000]})).contains("INVALID_RANGE"));
 
     // The quiet place near a cut is in the room's 0.4 s, on a frame, and the voice's middle has none.
+    until_heard(&mut c, "quiet_point", json!({"time_us": 1_150_000}), "");
     let quiet = c.call("quiet_point", json!({"time_us": 1_150_000}));
     let at = quiet["quiet_us"].as_i64().unwrap();
     assert!((1_000_000..1_400_000).contains(&at) && quiet["pause"] == true, "{quiet}");
