@@ -310,7 +310,7 @@ fn the_guide_examples_and_a_lower_third_have_no_findings_and_mistakes_each_have_
 
     let mut vertical = project();
     (vertical.canvas.width, vertical.canvas.height) = (1080, 1920);
-    let steps = [("clamp", 7_500_000), ("drill", 9_000_000), ("drive", 10_500_000)].map(|(name, at)| Cue {
+    let steps = [("press", 7_500_000), ("drill", 9_000_000), ("drive", 10_500_000)].map(|(name, at)| Cue {
         name: name.into(),
         asset_id: String::new(),
         source_us: 0,

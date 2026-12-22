@@ -31,9 +31,9 @@ Where a picture or a video the user gave you fits what is said, use it before an
 ### Rhythm
 
 - In a short vertical video something changes every 3 to 6 s, in a long one every 6 to 12 s: a cut, a new framing, something that comes in or leaves. Not evenly: dense where the video argues, with proof and numbers, calm where it explains.
-- One new thing at a time. Captions and one graphic are what a viewer can follow; while a picture has to be read, hold the framing still, and give it the time its words need (motion-graphics has the measure).
+- One new thing at a time. Captions and one graphic are what a viewer can follow; while a picture has to be read, hold the framing still, and give it the time its words need.
 - The hook and the payoff get the strongest moments; the middle must not outdo them.
-- One family for the whole video: 3 to 5 colours read off the footage and one font, or the creator's own, the captions' key words in them too, two or three kinds of entrance, one or two transitions, one look for every picture shown. Ten different ideas read as a pack of templates.
+- One family for the whole video: 3 to 5 colours read off the footage and one font, or the creator's own, the captions' key words in them too, two or three kinds of entrance, one or two transitions, one look for every picture shown. Graphics nobody asked for may be few, never a stopgap: no stock yellow label, no emoji.
 - A sound belongs to what moves: a whoosh under something that flies in, a pop or a click under something that appears, not on every one: once the picture is done, 3D scenes too, `mix_sound` with `auto_effects` places them and mixes the rest (music).
 
 ### Where things go
@@ -44,4 +44,4 @@ Find the empty part of the frame first, such as the wall above a head on a verti
 
 - `inspect_frames(sample: "changes", safe_area: true)` over the whole video for an overview, then `inspect_frames(times_us, safe_area: true)` at each thing you added: as it comes in, while it shows and as it leaves. It is readable, clear of the face and the captions, comes on its words and leaves when the thought is over.
 - `analyze(kind: "covered_faces")` on a vertical video, as the reframe topic says.
-- Tell the user what you added, in order of time, and what you left plain and why, so they can ask for more or less of a kind.
+- Tell the user what you added, in order of time, and what you left plain and why.
