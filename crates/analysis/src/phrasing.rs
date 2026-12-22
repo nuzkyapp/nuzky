@@ -40,6 +40,9 @@ const HELPS_NEXT: i32 = 60;
 const MODIFIES_NEXT: i32 = 70;
 const LEANS_BACK: i32 = 110;
 const NUMBER_AND_UNIT: i32 = 260;
+/// Inside "10 až 15 procent", on top of what else holds the words together: only a limit of words or characters parts it,
+/// and then the number still stays with its unit.
+const RANGE: i32 = 1_000;
 const NAME: i32 = 130;
 const SHORT_WORD: i32 = 60;
 const PLAIN: i32 = 20;
@@ -134,6 +137,8 @@ const WEAK_CZECH: &str = "třeba možná asi vlastně prostě určitě samozřej
      říkám říká říkal řekl řekla vím víš víte vědět dělat dělám dělá dělal udělat udělal jít jdeme šel přišel vypadá \
      mohli mohl mohla měli chtěl chtěla dát dal dala vzít vzal nechat začít takhle takový taková takové tím tomhle";
 
+const DASHES: [&str; 3] = ["-", "–", "—"];
+
 fn core(text: &str) -> String {
     text.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase().replace('’', "'")
 }
@@ -156,6 +161,10 @@ pub(crate) fn ends_sentence(text: &str) -> bool {
 
 fn ends_clause(text: &str) -> bool {
     closed(text).ends_with([',', ';', ':', '–', '—'])
+}
+
+fn closes(text: &str) -> bool {
+    ends_sentence(text) || ends_clause(text) && !DASHES.contains(&text.trim())
 }
 
 fn closed(text: &str) -> &str {
@@ -198,6 +207,65 @@ impl Language {
             Self::Other => "",
         };
         numbers.split(' ').any(|n| n == core(text))
+    }
+
+    /// The ranges and choices of numbers in `texts` as inclusive runs of words, from the first number to the unit after
+    /// the last: "10 až 15 procent", "od pěti do 10 minut" from "pěti", "two or three days", "between 5 and 10".
+    pub(crate) fn number_ranges(self, texts: &[&str]) -> Vec<(usize, usize)> {
+        let counts = match self {
+            Self::English => {
+                "one two eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen sixty seventy \
+                 eighty ninety"
+            }
+            Self::Czech => {
+                "jeden jedna jedno jednu dva dvě dvou tří čtyř pěti šesti sedmi osmi devíti deseti jedenáct dvanáct třináct \
+                 čtrnáct patnáct patnácti šestnáct sedmnáct osmnáct devatenáct šedesát sedmdesát osmdesát devadesát stě \
+                 dvaceti třiceti čtyřicet padesáti sta set stovky tisíce tisíců miliony milióny"
+            }
+            Self::Other => "",
+        };
+        let number = |i: usize| {
+            texts.get(i).is_some_and(|text| {
+                let word = core(text);
+                text.trim_start().starts_with(|c: char| !c.is_alphabetic()) && has_digit(text)
+                    || !word.is_empty() && (self.is_number(text) || counts.split_whitespace().any(|n| n == word))
+            })
+        };
+        let last_of =
+            |from: usize| (from..texts.len()).take_while(|&i| number(i) && (i == from || !closes(texts[i - 1]))).last();
+        let joins = |first: usize, i: usize| {
+            let Some(text) = texts.get(i) else { return false };
+            let before = first.checked_sub(1).map(|i| core(texts[i])).unwrap_or_default();
+            match (self, core(text).as_str()) {
+                (_, "") => DASHES.contains(&text.trim()),
+                (Self::English, "to" | "or") | (Self::Czech, "až" | "nebo" | "či" | "alebo") => true,
+                (Self::English, "and") => before == "between",
+                (Self::Czech, "do") => before == "od",
+                (Self::Czech, "a") => before == "mezi",
+                _ => false,
+            }
+        };
+        let mut ranges = Vec::new();
+        let mut i = 0;
+        while i < texts.len() {
+            let Some(first) = last_of(i) else {
+                i += 1;
+                continue;
+            };
+            let end = (!closes(texts[first]) && joins(i, first + 1)).then(|| last_of(first + 2)).flatten();
+            let Some(end) = end else {
+                i = first + 1;
+                continue;
+            };
+            let unit = !closes(texts[end])
+                && texts.get(end + 1).is_some_and(|text| match core(text).as_str() {
+                    "" => ["%", "€", "$", "°"].contains(&text.trim_end_matches(['.', ',', '!', '?'])),
+                    word => self.role(word) == Role::Plain,
+                });
+            ranges.push((i, end + usize::from(unit)));
+            i = end + 1 + usize::from(unit);
+        }
+        ranges
     }
 
     /// Whether `text` says too little to stand out in a caption, however loud: a small word or one that only fills or
@@ -279,5 +347,51 @@ pub(crate) fn break_costs(words: &[&Word], cuts: &[i64], language: Language) -> 
         };
         costs.push(cost - pause);
     }
+    let texts: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+    for (first, last) in language.number_ranges(&texts) {
+        for cost in &mut costs[first..last] {
+            *cost += RANGE;
+        }
+    }
     costs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_range_of_numbers_runs_from_the_first_to_the_unit() {
+        let found = |language: Language, text: &str| -> Vec<String> {
+            let words: Vec<&str> = text.split_whitespace().collect();
+            language.number_ranges(&words).iter().map(|&(a, b)| words[a..=b].join(" ")).collect()
+        };
+        for (text, ranges) in [
+            ("ušetříte 10 až 15 procent nákladů", vec!["10 až 15 procent"]),
+            ("trvá to od 5 do 10 minut.", vec!["5 do 10 minut."]),
+            ("vyjde to na 10 000 až 15 000 korun a dost", vec!["10 000 až 15 000 korun"]),
+            ("za dva nebo tři dny", vec!["dva nebo tři dny"]),
+            ("mezi 5 a 10 lidmi", vec!["5 a 10 lidmi"]),
+            ("stojí dva nebo tři tisíce korun", vec!["dva nebo tři tisíce korun"]),
+            ("10 – 15 procent", vec!["10 – 15 procent"]),
+            ("stálo to 10, až 15 lidí přišlo", vec![]),
+            ("mám 3 psy a 2 kočky", vec![]),
+            ("zhruba 10 až 15 % nákladů", vec!["10 až 15 %"]),
+            ("za dvě stě až tři sta korun", vec!["dvě stě až tři sta korun"]),
+            ("jdu do 10 obchodů", vec![]),
+        ] {
+            assert_eq!(found(Language::Czech, text), ranges, "{text}");
+        }
+        for (text, ranges) in [
+            ("it takes 10 to 15 percent of it", vec!["10 to 15 percent"]),
+            ("two or three days later", vec!["two or three days"]),
+            ("about fifteen to twenty minutes", vec!["fifteen to twenty minutes"]),
+            ("between 5 and 10 people came", vec!["5 and 10 people"]),
+            ("I have 5 and 10 is enough", vec![]),
+            ("I went to 3 shops", vec![]),
+            ("I need 20 to do it", vec![]),
+        ] {
+            assert_eq!(found(Language::English, text), ranges, "{text}");
+        }
+    }
 }
