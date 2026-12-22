@@ -5,6 +5,7 @@ Nuzky is an open-source desktop video editor (GPL-3.0-or-later). The Rust worksp
 `DESIGN.md` (how the app looks) and `docs/INTERACTION.md` (how it behaves) are the law for the UI: read the part your change touches and update it in the same PR. `skills/nuzky-edit/` is the guide Nuzky serves to agents that edit videos (`nuzky://guide`), not instructions for you.
 
 - Rust tests: `cargo test --workspace <name>`, with `--lib` or `--test <file>` to start fewer binaries; `cargo test -p <crate>` builds whisper.cpp and FFmpeg again. Frontend: `npm run lint` and `npm run build`. CI runs `.github/workflows/checks.yml`.
+- Keep the test suite small: most changes need no new test. Add one only for a failure a user would feel (lost work, a wrong preview or export, a crash, a security hole) that no existing test catches, and extend an existing test before you write another. A new UI flow is only for a new user journey. Wording, looks and rare combinations get no test.
 - Never run the app, the CLI or `nuzky mcp` against the user's real data folders: it would open their last project or attach to their running app. `scripts/repro.py` and `scripts/isolated.sh` isolate themselves. Do not delete `~/.cache/nuzky/deps`.
 
 ## Hazards no check catches
