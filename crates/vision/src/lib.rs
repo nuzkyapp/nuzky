@@ -10,6 +10,7 @@ pub mod florence;
 pub mod follow;
 pub mod frame;
 pub mod framing;
+pub mod joins;
 mod lean;
 pub mod mask;
 pub mod matte;
