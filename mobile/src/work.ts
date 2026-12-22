@@ -41,3 +41,9 @@ export function endText(job: Job) {
   if (!job.error || job.cancelled || !(job.kind in LEFT) || job.id.startsWith('agent:')) return null;
   return `${job.phase ?? 'Preparing a file'} failed: ${plain(job.error)}. ${LEFT[job.kind]}`;
 }
+
+/** What to say once the person was looked for in a file and nobody is in it. */
+export const noPersonText = (job: Job) =>
+  job.kind === 'matte' && job.result?.found === false
+    ? `No person was found in ${job.result.name}, so it shows and exports as recorded.`
+    : null;

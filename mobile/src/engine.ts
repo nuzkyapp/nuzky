@@ -7,7 +7,7 @@ import { setLimits } from '../../src/lib/limits';
 import type { Limits, MicLevel } from '../../src/lib/types';
 import { plain, startedAnew } from './errors';
 import type { Collection, HomeProject, Job, Snapshot } from './types';
-import { endText, lower, projectWork, stoppedOutside } from './work';
+import { endText, lower, noPersonText, projectWork, stoppedOutside } from './work';
 
 export { call, Preview } from '../modules/nuzky-engine';
 
@@ -156,6 +156,8 @@ export async function startEngine() {
         const { jobs, projects } = useEngine.getState();
         const failed = endText(jobs[value.id]);
         if (failed) set({ error: failed });
+        const nobody = noPersonText(jobs[value.id]);
+        if (nobody) set({ info: nobody, offer: null, infoStays: false });
         if ((value.kind === 'posters' && value.result?.drawn) || (jobs[value.id].lasting && projects)) loadProjects().catch(() => {});
         if (value.kind === 'audio' && !value.error) set((s) => ({ heard: s.heard + 1 }));
         waiting.get(value.id)?.(useEngine.getState().jobs[value.id]);

@@ -1064,7 +1064,7 @@ impl Renderer {
     }
 
     /// The person of `frame` and what shows behind them, for a layer of upright `size`; `None` draws the frame as
-    /// recorded while its matte is not made, when the renderer may.
+    /// recorded, when no person is in the file, or while its matte is not made, when the renderer may.
     fn matte_for(
         &mut self,
         project: &Project,
@@ -1074,6 +1074,9 @@ impl Renderer {
         background: &Background,
         size: (f32, f32),
     ) -> Result<Option<Box<Matte>>> {
+        if self.mattes.as_ref().is_some_and(|(mattes, _)| mattes.nobody(&asset.path)) {
+            return Ok(None);
+        }
         let original = matches!(self.mattes, Some((_, Pending::Original)));
         let alpha = self.mattes.as_mut().and_then(|(mattes, _)| mattes.alpha(&asset.path, source_t, frame.t_us));
         let Some(alpha) = alpha else {

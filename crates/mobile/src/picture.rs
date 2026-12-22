@@ -51,13 +51,17 @@ fn follow(args: &Args, open: &Open) -> Result<Value> {
 }
 
 /// The paths of the files whose clips with a background wait for their person (`matte`), and of those whose clips with
-/// eye contact wait for their eyes (`eyes`), whether or not a job works on them now.
+/// eye contact wait for their eyes (`eyes`), whether or not a job works on them now; and of the files with a background
+/// in which no person was found (`nobody`).
 fn people_missing(open: &Open, cache: &Path) -> Result<Value> {
     let project = open.project()?;
     let paths = |missing: Vec<(Asset, BTreeSet<i64>)>| -> Vec<String> {
         missing.into_iter().map(|(asset, _)| asset.path).collect()
     };
+    let mut nobody = nuzky_engine::matte::needed(&project);
+    nobody.retain(|(asset, _)| nuzky_engine::matte::nobody(cache, &asset.path));
     Ok(json!({
+        "nobody": paths(nobody),
         "matte": paths(nuzky_engine::matte::missing(cache, &project)),
         "eyes": paths(nuzky_engine::eyes::missing(cache, &project)),
     }))

@@ -86,13 +86,18 @@ function useFinding(kind: keyof typeof WORK, paths: string[]) {
   );
   const ended = useEngine((s) => Object.values(s.jobs).filter((j) => j.kind === kind && j.done).length);
   const [missing, setMissing] = useState<string[]>([]);
+  const [empty, setEmpty] = useState<string[]>([]);
   const wanted = paths.join('\n');
   useEffect(() => {
     if (!on || downloading) return;
     let live = true;
     refreshVision().catch(() => {});
-    call<Record<keyof typeof WORK, string[]>>('peopleMissing').then(
-      (all) => live && setMissing(all[kind]),
+    call<Record<keyof typeof WORK | 'nobody', string[]>>('peopleMissing').then(
+      (all) => {
+        if (!live) return;
+        setMissing(all[kind]);
+        setEmpty(kind === 'matte' ? all.nobody : []);
+      },
       () => {},
     );
     return () => {
@@ -114,6 +119,7 @@ function useFinding(kind: keyof typeof WORK, paths: string[]) {
     failed: on && job.failed && job.part === null ? failed : null,
     lacks: lacks && !downloading ? `Showing and exporting it needs the ${models} (${megabytes(vision[set].missing)}).` : null,
     running: job.part !== null,
+    nobody: job.part === null && paths.some((p) => empty.includes(p) && !missing.includes(p)),
     /** Stops the download that runs. */
     stop: downloading ? () => void call('cancel', { id: getting.id }).catch(fail) : null,
     get: () => getVision(set, cellular),
@@ -123,6 +129,7 @@ function useFinding(kind: keyof typeof WORK, paths: string[]) {
 /** What keeps the clips from showing as they will be exported, and what helps. */
 function FindingNote({ finding, off }: { finding: ReturnType<typeof useFinding>; off: string }) {
   if (finding.failed) return <Note text={`${finding.failed} The clip shows as recorded; ${off} to export it.`} />;
+  if (finding.nobody) return <Note text="No person was found, so the clip shows and exports as recorded." />;
   if (finding.lacks)
     return (
       <Note

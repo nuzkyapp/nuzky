@@ -247,7 +247,8 @@ impl People {
             .collect()
     }
 
-    /// Finds it in the parts `chunks` of `asset`, into `cache`, a part at a time.
+    /// Looks for it in the parts `chunks` of `asset`, into `cache`, a part at a time. Answers whether a person is in the
+    /// file, whose clips show as recorded without one.
     pub fn prepare(
         self,
         asset: &Asset,
@@ -255,11 +256,16 @@ impl People {
         cache: &Path,
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(f32),
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
         let models = models_dir();
         match self {
-            People::Mattes => nuzky_vision::matte::prepare_file(asset, chunks, cache, &models, cancel, progress),
-            People::Eyes => nuzky_vision::eyes::prepare_file(asset, chunks, cache, &models, cancel, progress),
+            People::Mattes => {
+                nuzky_vision::matte::prepare_file(asset, chunks, cache, &models, cancel, progress)?;
+                Ok(!nuzky_engine::matte::nobody(cache, &asset.path))
+            }
+            People::Eyes => {
+                nuzky_vision::eyes::prepare_file(asset, chunks, cache, &models, cancel, progress).map(|()| true)
+            }
         }
     }
 }

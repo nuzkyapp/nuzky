@@ -209,7 +209,7 @@ fn ensure_people(state: &AppState, project: &Project, what: People) {
                 let failed = if what == People::Mattes { &state.matte_failed } else { &state.eyes_failed };
                 failed.lock().unwrap().insert(asset.path.clone());
             }
-            rep.finish(result.map(|()| None), cancelled);
+            rep.finish(result.map(|found| (!found).then(|| "nobody".into())), cancelled);
             unregister(&app, &id);
             let state = app.state::<AppState>();
             state.engine.send(crate::engine::Msg::Redraw);

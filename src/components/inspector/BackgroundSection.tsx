@@ -40,6 +40,7 @@ export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold
     return project.assets.filter((a) => a.id === assetId).map((a) => a.path);
   });
   const job = useJobs("matte", paths);
+  const nobody = useEditor((s) => paths.some((p) => s.jobs[`matte:${p}`]?.output === "nobody"));
   const on = backgrounds.some((b) => b.type !== "none");
   const models = usePersonModel();
   const waiting = useWaiting(paths, on && !!models?.downloaded && !job);
@@ -193,6 +194,12 @@ export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold
       {waiting && (
         <p role="status" className="text-[12px] text-muted">
           Waiting to find the person
+        </p>
+      )}
+      {!job && nobody && (
+        <p role="status" className="flex items-start gap-1.5 text-[12px] text-muted">
+          <AlertTriangle size={14} className="mt-px shrink-0 text-warn" />
+          No person was found, so the clip shows and exports as recorded.
         </p>
       )}
       {job?.failed != null && (

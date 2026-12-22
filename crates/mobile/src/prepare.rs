@@ -15,7 +15,7 @@ use nuzky_engine::edit::new_id;
 use nuzky_engine::model::{AssetKind, ClipContent, Project};
 use nuzky_engine::{hold, proxy};
 use nuzky_preview::{Engine, Msg};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::jobs;
 
@@ -167,7 +167,7 @@ fn find_people(skipped: &Arc<Skipped>, engine: &Arc<Engine>, project: &Project, 
             });
             engine.send(Msg::Redraw);
             keep_failure(&skipped.people, asset.path, result.is_err(), cancel);
-            result.map(|()| Value::Null)
+            result.map(|found| json!({ "found": found, "name": asset.name }))
         };
         jobs::spawn_as(key, id(people.kind()), people.kind(), work, go_on).ok();
     }
