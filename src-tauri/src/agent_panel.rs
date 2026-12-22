@@ -103,44 +103,22 @@ pub async fn agent_models(agent: AgentId) -> CmdResult<Vec<AgentModel>> {
             }
             codex_models(&output.stdout).map_err(|_| failed.into())
         }
-        // Run on the panel's own config, as a turn is, so providers only the user's config adds are not offered. `run`
-        // cannot remove a variable, and OpenCode takes an empty one as unset.
         AgentId::Opencode => {
-            let failed = "MODELS_FAILED: Couldn't list OpenCode's models. Try again.";
-            let path = nuzky_agent::find(agent).path.ok_or(failed)?;
-            let config = work_dir().to_string_lossy().into_owned();
-            let output = nuzky_agent::run(
-                &path,
-                &["models", "--pure"],
-                &[
-                    ("XDG_CONFIG_HOME", &config),
-                    ("PWD", &config),
-                    ("OPENCODE_DISABLE_PROJECT_CONFIG", "true"),
-                    ("OPENCODE_TEST_HOME", &config),
-                    ("OPENCODE_CONFIG", ""),
-                    ("OPENCODE_CONFIG_DIR", ""),
-                    ("OPENCODE_CONFIG_CONTENT", ""),
-                ],
-                None,
-                std::time::Duration::from_secs(15),
-            )
-            .map_err(|_| failed)?
-            .ok_or(failed)?;
-            let models: Vec<AgentModel> = String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .map(str::trim)
-                .filter(|slug| slug.contains('/'))
-                .map(|slug| AgentModel {
-                    slug: slug.into(),
-                    display_name: slug.into(),
-                    efforts: Vec::new(),
-                    default_effort: None,
+            let info = nuzky_agent::find(agent);
+            info.path
+                .and_then(|path| nuzky_agent::opencode_models(&path, info.version.as_deref(), &work_dir()))
+                .map(|slugs| {
+                    slugs
+                        .into_iter()
+                        .map(|slug| AgentModel {
+                            display_name: slug.clone(),
+                            slug,
+                            efforts: Vec::new(),
+                            default_effort: None,
+                        })
+                        .collect()
                 })
-                .collect();
-            if !output.status.success() || models.is_empty() {
-                return Err(failed.into());
-            }
-            Ok(models)
+                .ok_or_else(|| "MODELS_FAILED: Couldn't list OpenCode's models. Try again.".into())
         }
         AgentId::ChatGpt => chatgpt::chatgpt().models().map_err(err),
         // Without a PATH, as in a turn: signed out, agy would open the browser at Google's sign-in and wait.
@@ -366,6 +344,7 @@ fn send(
         Start::Cli(TurnRequest {
             agent,
             exe,
+            version: info.version,
             session: conversation.session,
             resume: conversation.resumable,
             model,

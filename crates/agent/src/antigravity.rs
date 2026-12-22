@@ -253,6 +253,7 @@ mod tests {
         TurnRequest {
             agent: crate::AgentId::Antigravity,
             exe: "agy".into(),
+            version: None,
             session: "a1f9edb8-bc56-437d-b2fc-9b65b15c991d".into(),
             resume: true,
             model: Some("gemini-3.1-pro-high".into()),
