@@ -60,12 +60,12 @@ object MediaImport {
     }
   }
 
-  /** Writes `source` over the file at `target`, which goes when that fails. */
+  /** Writes `source` over the file at `target`, which goes when that breaks off; one that does not open stays as it is. */
   fun copyOut(context: Context, source: File, target: Uri) {
     val resolver = context.contentResolver
+    // Since Android 10 "w" alone leaves the end of a longer file that was there.
+    val output = resolver.openOutputStream(target, "wt") ?: throw FileNotFoundException("It is no longer there.")
     try {
-      // Since Android 10 "w" alone leaves the end of a longer file that was there.
-      val output = resolver.openOutputStream(target, "wt") ?: throw FileNotFoundException("It is no longer there.")
       output.use { copy -> source.inputStream().use { it.copyTo(copy, CHUNK) } }
     } catch (e: Exception) {
       runCatching { DocumentsContract.deleteDocument(resolver, target) }

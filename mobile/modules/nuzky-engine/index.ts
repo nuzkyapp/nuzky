@@ -32,7 +32,7 @@ export const share = (uri: string, type: string, apps: string[] = []) => native.
 /** Android: asks in the system's save dialog where a file goes; answers the address of the empty file, or null. */
 export const saveDialog = (name: string, type: string) => native.saveDialog(name, type);
 
-/** Android: writes a file of Nuzky's over the one at a content URI, which is deleted when that fails. */
+/** Android: writes a file of Nuzky's over the one at a content URI, which is deleted when that breaks off. */
 export const copyOut = (path: string, uri: string) => native.copyOut(path, uri);
 
 export const copyText = (text: string) => native.copyText(text);
