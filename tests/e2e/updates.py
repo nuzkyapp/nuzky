@@ -246,6 +246,7 @@ def updates(r):
                                return b.bottom <= window.innerHeight - 6 && b.top >= nav.bottom && b.width > 180;"""))
             r.shot('update-available-small')
         webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
+        wait(lambda: r.s.run('return window.innerWidth') == 1440, 5)
 
         r.s.run("window.__nuzky.store.setState({view: 'editor'})")
         button = wait(lambda: r.s.run(EDITOR_BUTTON), 3)

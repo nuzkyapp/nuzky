@@ -244,6 +244,7 @@ def sounds(r):
     finally:
         bridge.close()
 
+    r.s.run(CLICK, '#audio-tab-music')
     r.s.run(TYPE, 'Search free music', 'Lofi')
     wait(lambda: any(x['id'] == f'openverse:{RAINY}' for x in rows(r)), 10)
 

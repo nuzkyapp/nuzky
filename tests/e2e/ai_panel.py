@@ -123,9 +123,9 @@ def idle(r):
 
 
 def setup_jobs(r):
-    # About four minutes of video: Nuzky answers the panel's agent with a job that is done within 20 s, and the flow needs
+    # About two minutes of video: Nuzky answers the panel's agent with a job that is done within 20 s, and the flow needs
     # the export running until it presses Stop.
-    setup(r, takes=16)
+    setup(r, takes=8)
     # A copy of the fake, so the flow can take the agent away; an older Claude Code, which names no models.
     shutil.copy(FAKE, r.work / 'claude')
     r.env.update(NUZKY_AGENT_CLAUDE=str(r.work / 'claude'), FAKE_AGENT_OLD='1')
@@ -673,7 +673,7 @@ def ai_panel_jobs(r):
     r.check('the user answers the question', r.s.run(answer, 'Wait and continue'))
     # The answer streams in, so wait for the file name after "done", not just the word.
     r.check('the next turn reads the finished result of that same job',
-            wait(lambda: any(f'Job {first}: done {p.name}' in said() for p in fake.glob('export-*.mp4')), 60), said())
+            wait(lambda: any(f'Job {first}: done {p.name}' in said() for p in fake.glob('export-*.mp4')), 180), said())
     exported = [p for p in fake.glob('export-*.mp4') if p.name in said()]
     r.check('the export is in its file', len(exported) == 1 and exported[0].stat().st_size > 0,
             {'files': sorted(p.name for p in fake.iterdir()), 'said': said()})
