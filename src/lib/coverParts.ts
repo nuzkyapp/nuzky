@@ -91,6 +91,34 @@ function newCover(format: ThumbnailFormat, project: Project, timeUs: number, can
   };
 }
 
+/** How far above or below the middle of a cover texts taken over from the other format are put at most. */
+const TEXT_REACH = 0.4;
+
+/**
+ * How far down a cover of `format` each text of `from` stands, drawn `k` times as large. Going to one `place` across the
+ * cover, they start there and stand under each other as they did, at least a line apart; without one they stay where they
+ * were, and only those that would now run into the text above move down.
+ */
+function textRows({ texts, format: was }: Thumbnail, format: ThumbnailFormat, k: number, place: { y: number } | null): number[] {
+  const { height } = coverFormat(format);
+  const grown = (k * coverFormat(was).height) / height;
+  const size = (t: ThumbnailText) => t.style.fontSize * t.transform.scale * k;
+  const order = texts.map((_, i) => i).sort((a, b) => texts[a].transform.y - texts[b].transform.y);
+  const down = texts.map(() => 0);
+  for (let n = 1; n < order.length; n++) {
+    const [above, text] = [texts[order[n - 1]], texts[order[n]]];
+    const line = (1.25 * (size(above) + size(text))) / 2 / height;
+    const by = text.transform.y - above.transform.y;
+    down[order[n]] = down[order[n - 1]] + (place ? Math.max(line, by * grown) : Math.max(by, Math.min(line, by * grown)));
+  }
+  const ys = texts.map((t) => t.transform.y);
+  const start = place?.y ?? Math.min(...ys);
+  const [top, bottom] = [Math.min(start, -TEXT_REACH), Math.max(place ? start : Math.max(...ys), TEXT_REACH)];
+  const all = Math.max(...down);
+  const first = Math.max(top, Math.min(start, bottom - all));
+  return down.map((d) => first + d * Math.min(1, (bottom - top) / all));
+}
+
 /**
  * The cover the editor offers before there is one, from the frame at `timeUs`: with the other format's texts and
  * outline when it has a cover, sized and placed for this format. `canCutOut`: the models that cut the person out are here.
@@ -101,6 +129,9 @@ export function coverDraft(format: ThumbnailFormat, project: Project, timeUs: nu
   if (!from) return base;
   const wide = besidePerson(format, project);
   const k = format === "youtube_16x9" ? 2 / 3 : 3 / 2;
+  // Beside the person on a YouTube thumbnail, where nothing covers them; at the top of a cover; else where they were.
+  const place = wide ? WIDE_TEXT : format === "cover_9x16" ? { x: 0, y: -0.22 } : null;
+  const rows = textRows(from, format, k, place);
   return {
     ...base,
     outline: base.outline ?? from.outline,
@@ -111,11 +142,10 @@ export function coverDraft(format: ThumbnailFormat, project: Project, timeUs: nu
       const scale = (o.transform.scale * sideScale(format, asset)) / sideScale(from.format, asset);
       return [{ ...o, transform: { ...overlayPlace(format, asset, scale), rotation: o.transform.rotation, opacity: o.transform.opacity, crop: o.transform.crop } }];
     }),
-    texts: from.texts.map((t) => ({
+    texts: from.texts.map((t, i) => ({
       ...t,
-      // Beside the person on a YouTube thumbnail, where nothing covers it; where it was on a cover.
       behind: wide ? false : t.behind,
-      transform: wide ? { ...t.transform, x: WIDE_TEXT.x, y: WIDE_TEXT.y } : format === "cover_9x16" ? { ...t.transform, x: 0, y: -0.22 } : t.transform,
+      transform: { ...t.transform, x: place?.x ?? t.transform.x, y: rows[i] },
       style: { ...t.style, fontSize: Math.round(t.style.fontSize * k), strokeWidth: t.style.strokeWidth * k, maxWidth: wide ? WIDE_TEXT.maxWidth : null },
     })),
   };
