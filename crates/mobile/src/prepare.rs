@@ -69,7 +69,7 @@ fn decode_sound(skipped: &Arc<Skipped>, project: &Project, cache: &Path) {
         let job = id(&key);
         let (skipped, cache) = (skipped.clone(), cache.to_path_buf());
         let work = move |cancel: &AtomicBool, report: jobs::Report| {
-            let label = format!("Preparing sound of {}", asset.name);
+            let label = format!("Sound of {}", asset.name);
             report(0.0, &label);
             let result = ensure_pcm(&cache, &asset, |part| {
                 report(part, &label);
@@ -127,7 +127,7 @@ fn copy_heavy(skipped: &Arc<Skipped>, engine: &Arc<Engine>, project: &Project, c
                 skipped.copies.lock().unwrap().insert(path);
                 return Ok(Value::Null);
             }
-            let label = format!("Preparing preview of {}", asset.name);
+            let label = format!("Preview of {}", asset.name);
             report(0.0, &label);
             let result = hold::again_after_hold(cancel, || {
                 proxy::ensure_proxy(&cache, &source, |part| {
