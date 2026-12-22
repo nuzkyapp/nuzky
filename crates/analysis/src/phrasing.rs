@@ -61,7 +61,10 @@ const ENGLISH: [(Role, &str); 6] = [
          little own right-hand mr mrs don't doesn't didn't won't can't couldn't wouldn't shouldn't isn't aren't wasn't \
          weren't haven't hasn't hadn't cannot",
     ),
-    (Role::Opens, "and but or so because if when while where who which what why how that although since until unless whether"),
+    (
+        Role::Opens,
+        "and but or so because if when while where who which what why how that although since until unless whether",
+    ),
     (
         Role::Subject,
         "i you he she it we they there i'm i've i'll i'd you're you've you'll you'd he's she's it's it'll we're we've \
@@ -186,8 +189,12 @@ impl Language {
     /// Whether `text` names a number worth remembering, unlike "one" or "dva".
     pub(crate) fn is_number(self, text: &str) -> bool {
         let numbers = match self {
-            Self::English => "zero three four five six seven eight nine ten twenty thirty forty fifty hundred thousand million billion",
-            Self::Czech => "nula nulu tři čtyři pět šest sedm osm devět deset dvacet třicet padesát sto tisíc milion milionů miliarda",
+            Self::English => {
+                "zero three four five six seven eight nine ten twenty thirty forty fifty hundred thousand million billion"
+            }
+            Self::Czech => {
+                "nula nulu tři čtyři pět šest sedm osm devět deset dvacet třicet padesát sto tisíc milion milionů miliarda"
+            }
             Self::Other => "",
         };
         numbers.split(' ').any(|n| n == core(text))

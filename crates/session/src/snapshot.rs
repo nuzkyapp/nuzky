@@ -83,7 +83,7 @@ mod tests {
         assert!(serde_json::to_value(&project).unwrap()["canvas"].get("safeArea").is_none());
         project.canvas.height = 1080;
         assert!(serde_json::to_value(View { project: &project }).unwrap()["project"]["canvas"]["safeArea"].is_null());
-        let limits = serde_json::to_value(nuzky_engine::edit::LIMITS).unwrap();
+        let limits = serde_json::to_value(*nuzky_engine::edit::LIMITS).unwrap();
         assert_eq!(limits["maxTransitionUs"], 2_000_000);
         assert_eq!(limits["maxSpeed"], 10.0);
     }

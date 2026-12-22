@@ -19,6 +19,11 @@ pub fn text_height(text: &str, style: &TextStyle, max_width: f32) -> f32 {
     drawn.image.height as f32 / drawn.scale
 }
 
+/// How wide `text` is on one line in `style`, in canvas pixels at scale 1.
+pub fn line_width(text: &str, style: &TextStyle) -> f32 {
+    RENDERER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).line_width(text, style)
+}
+
 fn text_style(clip: &Clip) -> Option<&TextStyle> {
     match &clip.content {
         ClipContent::Text { style, .. } => Some(style),

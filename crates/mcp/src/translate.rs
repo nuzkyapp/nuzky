@@ -5,7 +5,7 @@
 use anyhow::{Context, Result, ensure};
 use nuzky_analysis::{CaptionGrouping, Language, Word, group_words};
 use nuzky_engine::Project;
-use nuzky_engine::edit::{CaptionPreset, CaptionSegment, EditCmd, TransformPatch, caption_y};
+use nuzky_engine::edit::{CaptionPreset, CaptionSegment, EditCmd, TransformPatch, caption_layout};
 use nuzky_engine::model::{Canvas, Clip, ClipContent, TextStyle, Track, language_name};
 use sha2::{Digest, Sha256};
 
@@ -18,7 +18,7 @@ const MAX_SENTENCE_US: i64 = 12_000_000;
 const TRANSLATION_SIZE: f32 = 0.7;
 /// A translated caption reads as a short line under the speech, not word by word.
 pub const TRANSLATION_GROUPING: CaptionGrouping =
-    CaptionGrouping { max_words: 5, max_chars: 30, break_gap_us: 300_000 };
+    CaptionGrouping { max_words: 5, max_chars: 30, break_gap_us: 300_000, hold_us: 400_000, max_lines: None };
 
 pub struct Sentence {
     pub start_us: i64,
@@ -123,7 +123,7 @@ pub fn translated_segments(
             })
             .collect();
         let next = sentences.get(i + 1).map_or(i64::MAX, |s| s.start_us);
-        for mut segment in group_words(&timed, &[], grouping, language, frame_us) {
+        for mut segment in group_words(&timed, &[], grouping, language, frame_us, None) {
             // Never past the sentence, so the translation of the last one never makes the video longer.
             segment.end_us = segment.end_us.min(next).min(sentence.end_us).max(segment.start_us + 1);
             segment.words.clear();
@@ -168,7 +168,7 @@ pub fn translated_look(
             | ClipContent::Shape { .. }
             | ClipContent::Graphic { .. } => None,
         })
-        .fold((0.5 + place.y.unwrap_or_else(|| caption_y(canvas))) * height, f32::max);
+        .fold((0.5 + place.y.unwrap_or_else(|| caption_layout(canvas).y)) * height, f32::max);
     style.font_size *= TRANSLATION_SIZE;
     style.stroke_width *= TRANSLATION_SIZE;
     style.highlight = None;
@@ -328,9 +328,9 @@ mod tests {
             ["Today I'll show you how to edit a video.".to_owned(), String::new(), "Captions!".to_owned()];
         let segments = translated_segments(&sentences, &translations, TRANSLATION_GROUPING, 33_334);
         let texts: Vec<&str> = segments.iter().map(|s| s.text.as_str()).collect();
-        assert_eq!(texts, ["Today I'll show you how", "to edit a video.", "Captions!"]);
+        assert_eq!(texts, ["Today I'll show you", "how to edit a video.", "Captions!"]);
         assert_eq!(segments[0].start_us, 1_000_000);
-        assert!(segments[1].start_us > 2_000_000 && segments[1].end_us <= 3_000_000, "{:?}", segments[1].start_us);
+        assert!(segments[1].start_us > 1_900_000 && segments[1].end_us <= 3_000_000, "{:?}", segments[1].start_us);
         assert_eq!((segments[2].start_us, segments[2].end_us), (5_000_000, 6_000_000));
         assert!(segments.iter().all(|s| s.words.is_empty()));
     }

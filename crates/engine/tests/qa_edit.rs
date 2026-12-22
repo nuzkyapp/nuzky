@@ -426,6 +426,7 @@ fn equal_start_captions_do_not_overlap() {
         line_spacing: 0.0,
         align: TextAlign::Center,
         box_radius: BOX_RADIUS,
+        max_lines: None,
     };
     let _ = e.apply(
         EditCmd::AddCaptions {

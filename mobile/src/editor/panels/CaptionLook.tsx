@@ -5,7 +5,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { captionKeys, keyAsText, keyWordEdits } from '../../../../src/lib/keywords';
 import { KEYWORD_COLOR, KEYWORD_PICKS, isLook } from '../../../../src/lib/presets';
-import { captionY as usualY, findClip } from '../../../../src/lib/project';
+import { captionPlace, findClip } from '../../../../src/lib/project';
 import {
   across,
   builtInStyles,
@@ -52,7 +52,7 @@ const PLACES = [
   { label: 'Lower', y: 0.15 },
   { label: 'Bottom', y: 0.32 },
 ];
-const home = (y: number): Place => ({ x: 0, y, scale: 1, rotation: 0, opacity: 1 });
+const homeOf = (project: Project): Place => ({ x: 0, ...captionPlace(project.canvas), rotation: 0, opacity: 1 });
 
 /** The preview, the panel's head, languages and tabs, and what is under the panel. */
 const REST = 440;
@@ -205,7 +205,7 @@ export function CaptionLookTabs({
           )}
           {shown === 'position' && (
             <>
-              {clip ? <OnePlace clip={clip} home={home(usualY(project.canvas))} /> : <EveryPlace track={track} home={home(usualY(project.canvas))} />}
+              {clip ? <OnePlace clip={clip} home={homeOf(project)} /> : <EveryPlace track={track} home={homeOf(project)} />}
               {placeRows}
             </>
           )}
@@ -331,7 +331,7 @@ export function StyleTiles({
   );
   const chosen = (preset: CaptionPreset) =>
     looks.length > 0 ? looks.every((l) => isLook(preset, l.style, l.animIn, l.animOut, unit)) : preset.name === current;
-  const captionY = clips[0]?.content.type === 'text' ? clips[0].content.transform.y : usualY(project.canvas);
+  const captionY = clips[0]?.content.type === 'text' ? clips[0].content.transform.y : captionPlace(project.canvas).y;
   const tile = (width - (liquidGlass ? 24 : 0) - 2 * PANEL_PAD - 3 * TILE_GAP) / 4;
 
   const save = () => {

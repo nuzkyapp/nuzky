@@ -1,6 +1,6 @@
 //! Groups transcript words into short on-screen captions, the way reels show them.
 
-use nuzky_engine::edit::CaptionSegment;
+use nuzky_engine::edit::{CaptionLayout, CaptionSegment};
 use nuzky_engine::model::CaptionWord;
 use serde::{Deserialize, Serialize};
 
@@ -17,28 +17,41 @@ pub struct CaptionGrouping {
     pub max_chars: usize,
     /// A pause at least this long between words starts a new caption.
     pub break_gap_us: i64,
+    /// A caption stays this long after its last word when the next one is not close.
+    pub hold_us: i64,
+    /// The most lines a caption may wrap into in a style that sets none; None when its characters were chosen instead.
+    pub max_lines: Option<u8>,
 }
 
 impl Default for CaptionGrouping {
-    /// A short phrase read at a glance: two lines on a phone, one on a wide video.
+    /// A short phrase read at a glance.
     fn default() -> Self {
-        Self { max_words: 5, max_chars: 26, break_gap_us: 600_000 }
+        Self { max_words: 5, max_chars: 26, break_gap_us: 600_000, hold_us: 400_000, max_lines: None }
     }
 }
 
 impl CaptionGrouping {
-    /// The limits given; characters left out follow the words, so a caption of one or two stays on one line and more
-    /// fill two.
-    pub fn of(max_words: Option<usize>, max_chars: Option<usize>) -> Self {
-        let defaults = Self::default();
-        let max_words = max_words.unwrap_or(defaults.max_words);
-        let max_chars = max_chars.unwrap_or_else(|| max_words.saturating_mul(4).saturating_add(6).clamp(15, 42));
-        Self { max_words, max_chars, ..defaults }
+    /// The limits given, else those of `layout`; characters left out follow the words given, up to 42, which one line
+    /// of subtitles holds.
+    pub fn of(max_words: Option<usize>, max_chars: Option<usize>, layout: &CaptionLayout) -> Self {
+        let for_words = max_words.map(|words| words.saturating_mul(4).saturating_add(6).clamp(15, 42));
+        Self {
+            max_words: max_words.unwrap_or(layout.max_words),
+            max_chars: max_chars.or(for_words).unwrap_or(layout.max_chars),
+            max_lines: max_chars.is_none().then_some(layout.max_lines),
+            ..Self::default()
+        }
     }
 }
 
-/// A caption may stay on screen this long after its last word if nothing follows.
-const TAIL_US: i64 = 400_000;
+/// What fits the screen: how wide each text draws, and the lines it may wrap into.
+pub struct Wrap<'a> {
+    /// The width of a text on one line, in the same pixels as `max_width`.
+    pub width: &'a mut dyn FnMut(&str) -> f32,
+    pub max_width: f32,
+    pub max_lines: usize,
+}
+
 /// An empty screen shorter than this between two captions reads as a flicker.
 const MIN_BLANK_US: i64 = 350_000;
 /// A caption shorter than this cannot be read.
@@ -54,7 +67,7 @@ const FULL: i64 = 4;
 
 /// Captions in time order, each a phrase of `language` that ends where the sense does (`phrasing`). A caption comes on
 /// with its first word and stays until the next one when they are close, so text does not flicker, otherwise shortly
-/// after its last word. `cuts` are the times the picture is cut at under the words. Each caption keeps its words and their times, for karaoke styles. `max_words` counts the words
+/// after its last word, but not over a cut. `cuts` are the times the picture is cut at under the words. Each caption keeps its words and their times, for karaoke styles. `max_words` counts the words
 /// shown, so a corrected word with spaces ("v pohodě.") counts as each of them.
 pub fn group_words(
     words: &[Word],
@@ -62,27 +75,31 @@ pub fn group_words(
     grouping: CaptionGrouping,
     language: Language,
     frame_us: i64,
+    wrap: Option<Wrap>,
 ) -> Vec<CaptionSegment> {
     let parts: Vec<Word> = words
         .iter()
         .filter(|w| !w.text.trim().is_empty())
         .flat_map(|w| parts(w, grouping.max_words.max(1), frame_us))
         .collect();
+    let mut fit = Fit::of(&parts, wrap);
     let mut groups: Vec<Vec<&Word>> = Vec::new();
     for spoken in parts.chunk_by(|word, next| {
-        !ends_sentence(&word.text) && next.start_us - word.end_us < grouping.break_gap_us || continues_number(word, next)
+        !ends_sentence(&word.text) && next.start_us - word.end_us < grouping.break_gap_us
+            || continues_number(word, next)
     }) {
-        groups.extend(phrases(spoken, cuts, grouping, language));
+        groups.extend(phrases(spoken, cuts, grouping, language, &fit));
+        fit.widths.drain(..spoken.len().min(fit.widths.len()));
     }
     let starts: Vec<i64> = groups.iter().map(|g| g[0].start_us).collect();
     groups
         .iter()
         .enumerate()
         .map(|(i, group)| {
-            let tail = group[group.len() - 1].end_us + TAIL_US;
+            let said = group[group.len() - 1].end_us;
             let end = match starts.get(i + 1) {
-                Some(&next) if next - tail < MIN_BLANK_US => next,
-                _ => tail,
+                Some(&next) if next - said < grouping.hold_us + MIN_BLANK_US => next,
+                _ => cuts.iter().copied().filter(|&cut| cut >= said).fold(said + grouping.hold_us, i64::min),
             };
             let text = group.iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" ");
             let words = group
@@ -100,12 +117,50 @@ pub fn group_words(
         .collect()
 }
 
+/// `Wrap` measured for the words of the captions, so no phrase tried is drawn.
+struct Fit {
+    widths: Vec<f32>,
+    space: f32,
+    max_width: f32,
+    max_lines: usize,
+}
+
+impl Fit {
+    fn of(words: &[Word], wrap: Option<Wrap>) -> Self {
+        let Some(wrap) = wrap else {
+            return Self { widths: Vec::new(), space: 0.0, max_width: 0.0, max_lines: usize::MAX };
+        };
+        // The outline and the box go around the line once, not around each word of it.
+        let around = 2.0 * (wrap.width)("n") - (wrap.width)("nn");
+        let space = ((wrap.width)("n n") - (wrap.width)("nn")).max(0.0);
+        let widths = words.iter().map(|w| (wrap.width)(w.text.trim()) - around).collect();
+        Self { widths, space, max_width: wrap.max_width - around, max_lines: wrap.max_lines }
+    }
+
+    /// Whether the words from `start` to `end` wrap into no more lines than allowed.
+    fn holds(&self, start: usize, end: usize) -> bool {
+        let Some(widths) = self.widths.get(start..end) else { return true };
+        let (mut lines, mut line) = (1, 0.0);
+        for width in widths {
+            let longer = if line > 0.0 { line + self.space + width } else { *width };
+            if line > 0.0 && longer > self.max_width {
+                lines += 1;
+                line = *width;
+            } else {
+                line = longer;
+            }
+        }
+        lines <= self.max_lines && (widths.len() < 2 || line <= self.max_width)
+    }
+}
+
 /// The words of one sentence in the captions that together cost the least.
 fn phrases<'a>(
     words: &'a [Word],
     cuts: &[i64],
     grouping: CaptionGrouping,
     language: Language,
+    fit: &Fit,
 ) -> Vec<Vec<&'a Word>> {
     let words: Vec<&Word> = words.iter().collect();
     let breaks = break_costs(&words, cuts, language);
@@ -119,13 +174,14 @@ fn phrases<'a>(
             shown += words[start].text.split_whitespace().count();
             chars += words[start].text.trim().chars().count() + usize::from(start + 1 < end);
             let number = (start + 1..end).all(|i| continues_number(words[i - 1], words[i]));
-            if !number && (shown > grouping.max_words.max(1) || chars > grouping.max_chars) {
+            let over = shown > grouping.max_words.max(1) || chars > grouping.max_chars || !fit.holds(start, end);
+            if !number && over {
                 break;
             }
             if start > 0 && continues_number(words[start - 1], words[start]) {
                 continue;
             }
-            let until = words.get(end).map_or(words[end - 1].end_us + TAIL_US, |next| next.start_us);
+            let until = words.get(end).map_or(words[end - 1].end_us + grouping.hold_us, |next| next.start_us);
             let hurry = (READABLE_US - (until - words[start].start_us)).max(0) / 10_000 * HURRY;
             let full = chars.saturating_sub(grouping.max_chars * 4 / 5) as i64 * FULL;
             let lone = if end - start == 1 && count > 1 { LONE_WORD } else { 0 };
@@ -196,7 +252,14 @@ mod tests {
             .map(|w| {
                 let start = at;
                 let end = start + 60 + 60 * w.chars().count() as i64;
-                at = end + if w.ends_with(',') { 150 } else if w.ends_with('.') { 400 } else { 20 };
+                at = end
+                    + if w.ends_with(',') {
+                        150
+                    } else if w.ends_with('.') {
+                        400
+                    } else {
+                        20
+                    };
                 word(start, end, w)
             })
             .collect()
@@ -204,11 +267,12 @@ mod tests {
 
     /// One frame at 30 fps.
     const FRAME_US: i64 = 33_334;
-    const TWO: CaptionGrouping = CaptionGrouping { max_words: 2, max_chars: 15, break_gap_us: 600_000 };
+    const TWO: CaptionGrouping =
+        CaptionGrouping { max_words: 2, max_chars: 15, break_gap_us: 600_000, hold_us: 400_000, max_lines: None };
 
     fn made(words: &[Word], grouping: CaptionGrouping) -> Vec<CaptionSegment> {
         let language = Language::of(words.iter().map(|w| w.text.as_str()));
-        group_words(words, &[], grouping, language, FRAME_US)
+        group_words(words, &[], grouping, language, FRAME_US, None)
     }
 
     fn texts(words: &[Word], grouping: CaptionGrouping) -> Vec<String> {
@@ -268,13 +332,33 @@ mod tests {
                 assert!(shown == 1 || caption.chars().count() <= max_chars, "{max_chars}: {caption}");
             }
         }
-        let of = |words, chars| (CaptionGrouping::of(words, chars).max_words, CaptionGrouping::of(words, chars).max_chars);
-        assert_eq!([of(None, None), of(Some(2), None), of(Some(3), Some(30)), of(Some(12), None)], [
-            (5, 26),
-            (2, 15),
-            (3, 30),
-            (12, 42)
-        ]);
+        let of = |words, chars| {
+            let wide = CaptionLayout { y: 0.3, scale: 1.0, max_words: 9, max_chars: 42, max_lines: 1 };
+            let grouping = CaptionGrouping::of(words, chars, &wide);
+            (grouping.max_words, grouping.max_chars)
+        };
+        assert_eq!(
+            [of(None, None), of(Some(2), None), of(Some(3), Some(30)), of(None, Some(20))],
+            [(9, 42), (2, 15), (3, 30), (9, 20)]
+        );
+    }
+
+    #[test]
+    fn captions_split_until_each_fits_its_lines() {
+        let words = said("I had zero subscribers and now I have three, like my best friend.");
+        let fitting = |max_lines| {
+            let width = &mut |text: &str| 20.0 + 40.0 * text.chars().count() as f32;
+            let wrap = Wrap { width, max_width: 620.0, max_lines };
+            let grouping = CaptionGrouping::default();
+            group_words(&words, &[], grouping, Language::English, FRAME_US, Some(wrap))
+                .into_iter()
+                .map(|c| c.text)
+                .collect::<Vec<_>>()
+        };
+        let one = fitting(1);
+        assert!(one.iter().all(|c| c.chars().count() <= 15), "{one:?}");
+        assert_eq!(one.join(" "), words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "));
+        assert_eq!(fitting(2)[0], "I had zero subscribers");
     }
 
     #[test]
@@ -289,7 +373,8 @@ mod tests {
 
     #[test]
     fn a_caption_comes_on_with_its_word_and_the_screen_never_flickers() {
-        let words = [word(0, 400, "Ahoj"), word(420, 800, "světe."), word(1400, 1800, "Jdeme."), word(4000, 4400, "Konec")];
+        let words =
+            [word(0, 400, "Ahoj"), word(420, 800, "světe."), word(1400, 1800, "Jdeme."), word(4000, 4400, "Konec")];
         let captions = made(&words, CaptionGrouping::default());
         let times: Vec<_> = captions.iter().map(|c| (c.start_us / 1000, c.end_us / 1000)).collect();
         // 600 ms of silence would leave the screen empty for a blink; after 2.2 s it is empty until the next word.
@@ -303,7 +388,10 @@ mod tests {
         let at = |i: usize| [words[i].start_us - 5_000];
         let cut = |i| {
             let grouping = CaptionGrouping::default();
-            group_words(&words, &at(i), grouping, language, FRAME_US).into_iter().map(|c| c.text).collect::<Vec<_>>()
+            group_words(&words, &at(i), grouping, language, FRAME_US, None)
+                .into_iter()
+                .map(|c| c.text)
+                .collect::<Vec<_>>()
         };
         assert_eq!(cut(3)[0], "ta appka vypadá");
         assert!(cut(6).iter().any(|c| c.ends_with("v telefonu")), "{:?}", cut(6));

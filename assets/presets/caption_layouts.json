@@ -1,0 +1,5 @@
+{
+  "vertical": { "y": 0.15, "scale": 1, "maxWords": 5, "maxChars": 26, "maxLines": 2 },
+  "wide": { "y": 0.38, "scale": 0.75, "maxWords": 9, "maxChars": 42, "maxLines": 1 },
+  "other": { "y": 0.32, "scale": 0.9, "maxWords": 6, "maxChars": 30, "maxLines": 2 }
+}

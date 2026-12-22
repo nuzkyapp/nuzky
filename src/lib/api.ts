@@ -276,7 +276,7 @@ export const api = {
   /** Without `replaceExisting` an existing file is kept and the export fails with DESTINATION_EXISTS. */
   startCoverExport: (format: ThumbnailFormat, path: string, replaceExisting: boolean, epoch: Epoch) =>
     invoke<string>("start_cover_export", { format, path, replaceExisting, expectedEpoch: epoch }),
-  /** Captions for the whole video, or only over `clipIds`, keeping the other captions; `maxWords` null makes whole phrases. */
+  /** Captions for the whole video, or only over `clipIds`, keeping the other captions; `maxWords` null makes what the captions there have, else what suits the video's shape. */
   startCaptions: (
     model: string,
     language: string,

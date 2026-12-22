@@ -2476,7 +2476,7 @@ impl Backend {
         let media = self.media_project(&state.project);
         let (mut edit, from) =
             caption_plan(&args, &state.project, &media, (&self.host.transcripts, &self.host.cache_dir), &|| false)?;
-        transcript::keep_clear(&mut edit, &media, &self.closed);
+        let moved = transcript::keep_clear(&mut edit, &media, args.transform.is_some(), &self.closed);
         let warnings = crate::fonts::warnings(crate::fonts::edit_families(&edit));
         let named = untitled_name(&state.project, args.project_name.as_deref())?;
         let mut edits = vec![edit];
@@ -2490,6 +2490,9 @@ impl Backend {
         let mut answer = json!({"revision": result.stamp.revision, "session_epoch": result.stamp.session_epoch, "caption_count": result.outcome.created.len()});
         if let Some(name) = named {
             answer["project_named"] = json!(name);
+        }
+        if moved {
+            answer["moved_into_safe_area"] = json!(true);
         }
         Ok(from.note(with_warnings(answer, warnings)))
     }
@@ -3268,18 +3271,20 @@ pub(crate) fn caption_plan(
     );
     ensure!(!stopped(), "CANCELLED: job cancelled");
     let mut from = crate::style::Defaults::read(project.template.as_ref());
-    let grouping = args.grouping(&mut from);
-    let look = args.look(&mut from, (project.canvas.width, project.canvas.height))?;
+    let choices = crate::caption_choices::choose(args, project, &mut from)?;
     let energy = nuzky_analysis::prepared_word_energy(media, &derived.words, &derived.sources, cache)?;
     ensure!(!stopped(), "CANCELLED: job cancelled");
     let keys = nuzky_analysis::key_words(&derived.words, &energy);
-    let (mut edit, _) = transcript::caption_edit_in(&derived.words, &keys, project, look, grouping, scope.as_deref())?;
-    // Without a place of their own, captions made again stay where the ones they replace were.
-    if let EditCmd::AddCaptions { transform, .. } | EditCmd::ReplaceCaptions { transform, .. } = &mut edit {
-        *transform = args.transform.or(*transform).or_else(|| {
-            from.caption_y().map(|y| nuzky_engine::edit::TransformPatch { y: Some(y), ..Default::default() })
-        });
-    }
+    let scope = scope.as_deref();
+    let (edit, _) = transcript::caption_edit_in(
+        &derived.words,
+        &keys,
+        project,
+        choices.look,
+        choices.grouping,
+        scope,
+        choices.place,
+    )?;
     Ok((edit, from))
 }
 
@@ -3924,6 +3929,7 @@ mod tests {
             line_spacing: 0.0,
             align: nuzky_engine::model::TextAlign::Center,
             box_radius: nuzky_engine::model::BOX_RADIUS,
+            max_lines: None,
         };
         project
             .apply(EditCmd::AddText { start_us: 0, text: "A very long unrelated title".into(), style: style.clone() })

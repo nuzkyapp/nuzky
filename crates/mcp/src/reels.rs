@@ -510,11 +510,15 @@ fn finish_reel(
             style_preset: None,
             max_words: None,
             max_chars: None,
+            pause_us: None,
+            hold_us: None,
+            anim_in: None,
+            anim_out: None,
             transform: None,
             project_name: None,
         };
         let mut edit = crate::tools::caption_plan(&args, media, media, (transcripts, cache), cancelled)?.0;
-        transcript::keep_clear(&mut edit, media, &AtomicBool::new(false));
+        transcript::keep_clear(&mut edit, media, false, &AtomicBool::new(false));
         Ok(Some(edit))
     })?;
     step(finish.zooms, "Zooms", &|media| {

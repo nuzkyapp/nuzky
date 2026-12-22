@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use nuzky_engine::{
     Project, Renderer, Wait,
-    edit::{EditCmd, caption_y},
+    edit::{EditCmd, caption_layout},
     matte::without_backgrounds,
-    model::{ClipContent, TrackKind},
+    model::{ClipContent, TextStyle, TrackKind},
     render::layer_bounds,
     text::TextRenderer,
 };
@@ -70,6 +70,16 @@ pub fn caption_height(
         .flat_map(|t| &t.clips)
         .map(|c| (c.id.as_str(), c.start_us + c.duration_us / 2))
         .collect();
+    let shadow = captioned
+        .tracks
+        .iter()
+        .filter(|t| t.is_speech_captions())
+        .flat_map(|t| &t.clips)
+        .find_map(|c| match &c.content {
+            ClipContent::Text { style, transform, .. } => Some(shadow_room(style, transform.scale)),
+            _ => None,
+        })
+        .unwrap_or(0.0);
     let every = made.len().div_ceil(LOOKS).max(1);
     let looks: Vec<(&str, i64)> = made.iter().skip(every / 2).step_by(every).copied().collect();
     let mut picture = without_backgrounds(project);
@@ -102,7 +112,7 @@ pub fn caption_height(
             let mut captions = Vec::new();
             for (layer, shown, _) in layer_bounds(&captioned, t, text) {
                 if layer == id {
-                    captions.push(bbox(&shown));
+                    captions.push(within(bbox(&shown), shadow));
                 } else if overlays(&captioned, &layer) {
                     hidden.push((bbox(&shown), TEXT));
                 }
@@ -113,6 +123,55 @@ pub fn caption_height(
     let seen: Vec<Look> = seen.into_iter().flatten().collect();
     Ok(clearest(&seen, project))
 }
+
+/// The nearest place, as `Transform` x and y, that keeps every caption `edit` makes inside the title safe area; None when
+/// the one it has does. Captions larger than the area are centred in it.
+pub fn inside(project: &Project, edit: &EditCmd) -> Result<Option<[f32; 2]>> {
+    let mut captioned = project.clone();
+    captioned.apply(edit.clone())?;
+    let safe = project.canvas.title_safe();
+    let mut clips: Vec<_> = captioned.tracks.iter().filter(|t| t.is_speech_captions()).flat_map(|t| &t.clips).collect();
+    let Some(ClipContent::Text { transform, style, .. }) = clips.first().map(|c| &c.content) else { return Ok(None) };
+    let (transform, shadow) = (*transform, shadow_room(style, transform.scale));
+    clips.sort_by_key(|c| match &c.content {
+        ClipContent::Text { text, .. } => std::cmp::Reverse(text.chars().count()),
+        _ => std::cmp::Reverse(0),
+    });
+    let mut text = TextRenderer::new();
+    let [mut left, mut top, mut right, mut bottom] = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for clip in clips.iter().take(LONGEST) {
+        let bounds = layer_bounds(&captioned, clip.start_us + clip.duration_us / 2, &mut text);
+        let Some((_, shown, _)) = bounds.iter().find(|(id, ..)| *id == clip.id) else { continue };
+        let [x, y, w, h] = within(bbox(shown), shadow);
+        (left, top, right, bottom) = (left.min(x), top.min(y), right.max(x + w), bottom.max(y + h));
+    }
+    let shift = |low: f32, high: f32, from: f32, to: f32| {
+        if high - low > to - from {
+            (from + to - low - high) / 2.0
+        } else {
+            (from - low).max(0.0) + (to - high).min(0.0)
+        }
+    };
+    let (dx, dy) = (shift(left, right, safe.left, safe.right), shift(top, bottom, safe.top, safe.bottom));
+    let (w, h) = (project.canvas.width as f32, project.canvas.height as f32);
+    Ok((left <= right && dx.abs().max(dy.abs()) >= 1.0).then_some([transform.x + dx / w, transform.y + dy / h]))
+}
+
+/// How far the shadow of a text drawn `scale` times as large reaches past it, which its layer makes room for on every
+/// side and which may fall outside a safe area.
+fn shadow_room(style: &TextStyle, scale: f32) -> f32 {
+    style.shadow.as_ref().map_or(0.0, |shadow| {
+        let ((dx, dy), blur) = shadow.in_pixels(style.font_size);
+        (dx.abs().max(dy.abs()) + blur) * scale
+    })
+}
+
+fn within([x, y, w, h]: Rect, room: f32) -> Rect {
+    [x + room, y + room, w - 2.0 * room, h - 2.0 * room]
+}
+
+/// Captions measured to find how far all of them reach.
+const LONGEST: usize = 40;
 
 /// Whether layer `id` is a title, a sticker or a graphic rather than the picture or another caption.
 fn overlays(project: &Project, id: &str) -> bool {
@@ -130,7 +189,7 @@ fn overlays(project: &Project, id: &str) -> bool {
 fn clearest(looks: &[Look], project: &Project) -> Option<f32> {
     let height = project.canvas.height as f32;
     let safe = project.canvas.title_safe();
-    let usual = caption_y(&project.canvas);
+    let usual = caption_layout(&project.canvas).y;
     if looks.is_empty() {
         return None;
     }
@@ -175,7 +234,8 @@ fn text_in(now: &Frame, before: &Frame) -> Vec<Rect> {
         let mut left: Option<usize> = None;
         let mut right = 0;
         for x0 in (0..=w - span).step_by(span / 3) {
-            let rows = (top..top + line).filter(|&y| letters(&a[y * w + x0..][..span], &b[y * w + x0..][..span])).count();
+            let rows =
+                (top..top + line).filter(|&y| letters(&a[y * w + x0..][..span], &b[y * w + x0..][..span])).count();
             let needed = if still > 0.9 { line * 3 / 4 } else { line / 2 };
             if rows >= needed {
                 left.get_or_insert(x0);
@@ -228,7 +288,7 @@ mod tests {
         assert_eq!(clearest(&[look(usual, &[(face, FACE)])], &project), None);
         let lower_third = [200.0, 880.0, 900.0, 90.0];
         let y = clearest(&[look(usual, &[(lower_third, TEXT), (face, FACE)])], &project).unwrap();
-        let moved = shifted(usual, [0.0, (y - caption_y(&project.canvas)) * 1080.0]);
+        let moved = shifted(usual, [0.0, (y - caption_layout(&project.canvas).y) * 1080.0]);
         assert!(!overlap(moved, lower_third) && !overlap(moved, face), "{y}");
         assert!(y > 0.0, "still under the middle: {y}");
     }
@@ -242,7 +302,7 @@ mod tests {
                 for x in 0..w {
                     let grass = if (x * 7 + y * 13 + shift * 5) % 11 < 5 { 40 } else { 160 };
                     let on_text = letters && (120..132).contains(&y) && (60..260).contains(&x);
-                    let v = if on_text { if x / 4 % 2 == 0 { 250 } else { 10 } } else { grass };
+                    let v = if on_text { if x / 3 % 2 == 0 { 250 } else { 10 } } else { grass };
                     rgba[(y * w + x) * 4..][..3].fill(v);
                 }
             }
@@ -251,5 +311,29 @@ mod tests {
         assert!(text_in(&frame(false, 0), &frame(false, 1)).is_empty());
         let found = text_in(&frame(true, 0), &frame(true, 1));
         assert!(!found.is_empty() && found.iter().all(|r| r[1] >= 108.0 && r[1] <= 138.0), "{found:?}");
+    }
+
+    #[test]
+    fn a_place_outside_the_safe_area_moves_in_and_a_shadow_does_not_count() {
+        let mut project = wide();
+        project.canvas = Canvas { width: 1080, height: 1920, ..project.canvas };
+        let captions = |y: f32| EditCmd::AddCaptions {
+            segments: vec![nuzky_engine::edit::CaptionSegment {
+                start_us: 0,
+                end_us: 1_000_000,
+                text: "nejneobhospodařovávatelnějšími".into(),
+                words: Vec::new(),
+            }],
+            style: nuzky_engine::edit::caption_presets()[0].style.clone(),
+            anim_in: None,
+            anim_out: None,
+            transform: Some(nuzky_engine::edit::TransformPatch { y: Some(y), ..Default::default() }),
+            translation: None,
+        };
+        assert_eq!(inside(&project, &captions(0.0)).unwrap(), None);
+        let [x, y] = inside(&project, &captions(0.49)).unwrap().unwrap();
+        let bottom = project.canvas.safe_area().unwrap().bottom / 1920.0 - 0.5;
+        assert!(x.abs() < 0.01 && y < bottom && y > bottom - 0.05, "{x} {y} {bottom}");
+        assert_eq!(inside(&project, &captions(y)).unwrap(), None, "there it stays");
     }
 }

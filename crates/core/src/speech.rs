@@ -276,7 +276,8 @@ pub struct CaptionRequest {
     pub anim_in: Option<Animation>,
     #[serde(default)]
     pub anim_out: Option<Animation>,
-    /// Most words on screen at once; `None` uses whole phrases of up to PHRASE_MAX_WORDS.
+    /// Most words on screen at once, PHRASE_MAX_WORDS for whole phrases; `None` keeps what the captions there hold,
+    /// else what suits the shape of the video.
     #[serde(default)]
     pub max_words: Option<u8>,
     /// Most characters per caption; `None` follows the words.
@@ -287,14 +288,8 @@ pub struct CaptionRequest {
     pub clip_ids: Option<Vec<String>>,
 }
 
-pub const PHRASE_MAX_WORDS: usize = 12;
+pub const PHRASE_MAX_WORDS: u8 = 12;
 const GONE: &str = "A selected clip was removed. Select the clips again.";
-
-impl CaptionRequest {
-    fn grouping(&self) -> CaptionGrouping {
-        grouping(self.max_words, self.max_chars)
-    }
-}
 
 /// What Generate captions: the timeline ranges of the clips `clip_ids`, or the whole video, and the heard files there,
 /// which it transcribes first when they have no transcript. Caption style tiles show what it would make from the same.
@@ -320,10 +315,10 @@ impl CaptionScope {
     }
 }
 
-/// How Generate groups words into captions: at most `max_words` and `max_chars`, whole phrases without them.
-pub fn grouping(max_words: Option<u8>, max_chars: Option<u8>) -> CaptionGrouping {
-    let words = max_words.map_or(PHRASE_MAX_WORDS, usize::from);
-    CaptionGrouping::of(Some(words), max_chars.map(usize::from))
+/// How Generate groups words into captions of `project`: at most `max_words` and `max_chars`, else as `CaptionRequest`
+/// says.
+pub fn grouping(project: &Project, max_words: Option<u8>, max_chars: Option<u8>) -> CaptionGrouping {
+    nuzky_mcp::caption_choices::grouping(project, max_words.map(usize::from), max_chars.map(usize::from))
 }
 
 /// What a recognition job does; captions are built from the words once they are all there.
@@ -427,8 +422,15 @@ pub fn run_speech(
         anim_in: captions.anim_in,
         anim_out: captions.anim_out,
     };
-    let (cmd, count) =
-        transcript::prepare_captions(&view, &derived, look, captions.grouping(), scope.ranges.as_deref(), cache, cancel)?;
+    let (cmd, count) = transcript::prepare_captions(
+        &view,
+        &derived,
+        look,
+        grouping(&view.project, captions.max_words, captions.max_chars),
+        scope.ranges.as_deref(),
+        cache,
+        cancel,
+    )?;
     check_cancelled(cancel)?;
     // Edits made meanwhile that move the speech refuse the captions through the speech layout key.
     let mut cmd = Some(cmd);

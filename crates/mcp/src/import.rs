@@ -384,6 +384,7 @@ fn text(clip: &TextClip, project: &Project, fonts: &[String], left: &mut Left) -
             line_spacing: s.line_spacing,
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
+            max_lines: None,
         },
         None => {
             let mut style = crate::params::default_look().style;

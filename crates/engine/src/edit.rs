@@ -25,16 +25,47 @@ pub const MIN_SPEED: f32 = 0.1;
 pub const MAX_SPEED: f32 = 10.0;
 pub const MAX_TRANSITION_US: i64 = 2_000_000;
 pub const MAX_DUCK_DB: f32 = 40.0;
-/// On a vertical video, above what Reels and TikTok cover.
-const CAPTION_Y: f32 = 0.15;
-/// Elsewhere, where viewers know subtitles from.
-const WIDE_CAPTION_Y: f32 = 0.34;
-
-/// Where captions go without a place of their own: the offset of their centre from the canvas centre, as a fraction of
-/// its height.
-pub fn caption_y(canvas: &Canvas) -> f32 {
-    if canvas.safe_area().is_some() { CAPTION_Y } else { WIDE_CAPTION_Y }
+/// How captions are laid out for where a video of one shape is watched when nobody says otherwise: their place, size and
+/// how much one holds. `assets/presets/caption_layouts.json` has one for vertical videos (Reels, TikTok, Shorts), one
+/// for wide ones (YouTube) and one for the feed's square and 4:5.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptionLayout {
+    /// Offset of the captions' centre from the canvas centre, as a fraction of its height.
+    pub y: f32,
+    /// The transform's scale, on top of the style's sizes.
+    pub scale: f32,
+    pub max_words: usize,
+    pub max_chars: usize,
+    /// The most lines a caption is made to wrap into; the style's `maxLines` wins.
+    pub max_lines: u8,
 }
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptionLayouts {
+    pub vertical: CaptionLayout,
+    pub wide: CaptionLayout,
+    pub other: CaptionLayout,
+}
+
+pub static CAPTION_LAYOUTS: std::sync::LazyLock<CaptionLayouts> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../assets/presets/caption_layouts.json")).expect("valid caption layouts")
+});
+
+pub fn caption_layout(canvas: &Canvas) -> &'static CaptionLayout {
+    if canvas.safe_area().is_some() {
+        &CAPTION_LAYOUTS.vertical
+    } else if canvas.width as f32 >= canvas.height as f32 * WIDE_MIN_RATIO {
+        &CAPTION_LAYOUTS.wide
+    } else {
+        &CAPTION_LAYOUTS.other
+    }
+}
+
+const WIDE_MIN_RATIO: f32 = 1.3;
 
 /// A caption style: its look, a font when it brings its own, the entry and exit animation of every caption
 /// and how it marks key words. The built-in ones are in `assets/presets/captions.json`; the user's own live
@@ -104,16 +135,13 @@ pub fn text_preset(name: &str) -> Option<&'static TextPreset> {
 
 /// Editing limits the engine enforces, sent to the UI at start so it never copies them.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Serialize)]
+#[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Limits {
     pub min_speed: f32,
     pub max_speed: f32,
     pub max_transition_us: i64,
-    /// Vertical offset of generated captions from the canvas centre, as a fraction of its height, on a vertical video
-    /// and on any other.
-    pub caption_y: f32,
-    pub wide_caption_y: f32,
+    pub caption_layouts: CaptionLayouts,
     pub max_duck_db: f32,
     pub min_motion_strength: f64,
     pub max_motion_strength: f64,
@@ -121,17 +149,16 @@ pub struct Limits {
     pub max_shape_side: f32,
 }
 
-pub const LIMITS: Limits = Limits {
+pub static LIMITS: std::sync::LazyLock<Limits> = std::sync::LazyLock::new(|| Limits {
     min_speed: MIN_SPEED,
     max_speed: MAX_SPEED,
     max_transition_us: MAX_TRANSITION_US,
-    caption_y: CAPTION_Y,
-    wide_caption_y: WIDE_CAPTION_Y,
+    caption_layouts: *CAPTION_LAYOUTS,
     max_duck_db: MAX_DUCK_DB,
     min_motion_strength: *MOTION_STRENGTHS.start(),
     max_motion_strength: *MOTION_STRENGTHS.end(),
     max_shape_side: crate::model::MAX_SHAPE_SIDE,
-};
+});
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -775,6 +802,10 @@ pub struct TextStylePatch {
     pub align: Option<TextAlign>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub box_radius: Option<f32>,
+    #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Option<u8>>"))]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<Option<u8>>"))]
+    pub max_lines: Option<Option<u8>>,
 }
 
 /// The `Transform` fields to change.
@@ -796,9 +827,10 @@ pub struct TransformPatch {
     pub opacity: Option<f32>,
 }
 
-/// Tells a field given as null (`Some(None)`) from one left out (`None`).
+mod caption_color;
 mod speech_cuts;
 
+/// Tells a field given as null (`Some(None)`) from one left out (`None`).
 mod present {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -812,7 +844,7 @@ mod present {
 }
 
 impl TextStylePatch {
-    fn apply(&self, style: &mut TextStyle) {
+    pub fn apply(&self, style: &mut TextStyle) {
         fn set<T: Clone>(field: &mut T, value: &Option<T>) {
             if let Some(value) = value {
                 *field = value.clone();
@@ -838,6 +870,7 @@ impl TextStylePatch {
         set(&mut style.line_spacing, &self.line_spacing);
         set(&mut style.align, &self.align);
         set(&mut style.box_radius, &self.box_radius);
+        set(&mut style.max_lines, &self.max_lines);
     }
 }
 
@@ -1673,6 +1706,13 @@ impl Project {
         let mut out = EditOutcome::default();
         let mut moved: Option<(String, i64)> = None;
         let moving = matches!(cmd, EditCmd::MoveClip { .. });
+        let colours = matches!(
+            cmd,
+            EditCmd::AddCaptions { .. }
+                | EditCmd::ReplaceCaptions { .. }
+                | EditCmd::AddGraphic { .. }
+                | EditCmd::UpdateGraphic { .. }
+        );
         match cmd {
             EditCmd::AddAssets { .. }
             | EditCmd::RemoveAsset { .. }
@@ -1779,6 +1819,9 @@ impl Project {
             && !moving
         {
             self.ripple_others(at, duration, min_duration(self));
+        }
+        if colours {
+            self.match_captions_to_graphics();
         }
         self.tidy();
         self.clamp_timing_windows();
@@ -3850,7 +3893,7 @@ pub fn merge_ranges(mut ranges: Vec<TimeRange>) -> Vec<TimeRange> {
 
 /// One text clip per segment, sorted and never overlapping: a segment starting inside the
 /// previous one ends it there, and one starting within a frame of it is merged into it.
-/// On vertical videos captions wrap inside the Reels and TikTok safe area unless the style says otherwise.
+/// Captions wrap inside the title safe area, on vertical videos that of Reels and TikTok, unless the style says otherwise.
 fn caption_clips(
     mut segments: Vec<CaptionSegment>,
     style: &TextStyle,
@@ -3859,13 +3902,14 @@ fn caption_clips(
     canvas: &Canvas,
     min: i64,
 ) -> Result<Vec<Clip>> {
-    let mut transform = Transform { y: caption_y(canvas), ..Transform::default() };
+    let layout = caption_layout(canvas);
+    let mut transform = Transform { y: layout.y, scale: layout.scale, ..Transform::default() };
     if let Some(place) = place {
         place.apply(&mut transform);
     }
     let mut style = style.clone();
     if style.max_width.is_none() {
-        style.max_width = canvas.safe_area().map(|area| area.centered_width(canvas.width as f32));
+        style.max_width = Some(canvas.title_safe().centered_width(canvas.width as f32) / transform.scale.max(0.01));
     }
     segments.retain(|s| s.end_us > s.start_us && !s.text.trim().is_empty());
     segments.sort_by_key(|s| s.start_us);
@@ -5175,6 +5219,7 @@ mod tests {
             line_spacing: 0.0,
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
+            max_lines: None,
         };
         let seg =
             |start_us, end_us, text: &str| CaptionSegment { start_us, end_us, text: text.into(), words: Vec::new() };
@@ -6984,6 +7029,7 @@ mod tests {
             line_spacing: 0.0,
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
+            max_lines: None,
         };
         let seg = |s, e, t: &str| CaptionSegment { start_us: s, end_us: e, text: t.into(), words: Vec::new() };
         p.apply(EditCmd::AddCaptions {
@@ -7175,6 +7221,7 @@ mod tests {
             line_spacing: 0.0,
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
+            max_lines: None,
         };
         let seg = |s, e, t: &str| CaptionSegment { start_us: s, end_us: e, text: t.into(), words: Vec::new() };
         let clips = caption_clips(
@@ -7228,6 +7275,7 @@ mod tests {
             line_spacing: 0.0,
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
+            max_lines: None,
         };
         p.apply(EditCmd::AddText { start_us: 2_000_000, text: "hi".into(), style }).unwrap();
         let music = p.tracks.iter().find(|t| t.kind == TrackKind::Audio).unwrap().id.clone();
@@ -7280,6 +7328,7 @@ mod tests {
             line_spacing: 0.0,
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
+            max_lines: None,
         };
         let seg = CaptionSegment { start_us: 1_000_000, end_us: 3_000_000, text: "jsem se".into(), words: Vec::new() };
         p.apply(EditCmd::AddCaptions {
@@ -7334,6 +7383,7 @@ mod tests {
                 line_spacing: 0.0,
                 align: TextAlign::Center,
                 box_radius: BOX_RADIUS,
+                max_lines: None,
             };
             p.apply(EditCmd::AddCaptions {
                 segments: vec![CaptionSegment {
@@ -7720,6 +7770,7 @@ mod tests {
             line_spacing: 0.0,
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
+            max_lines: None,
         };
         p.apply(EditCmd::AddText { start_us: 500_000, text: "Title".into(), style }).unwrap();
         let first = p.tracks[0].clips[0].id.clone();

@@ -353,6 +353,15 @@ impl TextRenderer {
         img
     }
 
+    /// How wide `text` is on one line in `style` with its outline and box, in canvas pixels before a transform's scale:
+    /// it stays on one line while this is no more than the wrap width.
+    pub fn line_width(&mut self, text: &str, style: &TextStyle) -> f32 {
+        let size = finite_clamp(style.font_size, 1.0, MAX_GLYPH_PX / MIN_RASTER_SCALE);
+        let line = TextStyle { max_lines: Some(1), ..style.clone() };
+        let (buffer, _) = self.shape(text, &line, size, MAX_LAYOUT_SIDE, Align::Left);
+        buffer.layout_runs().map(|run| run.line_w).fold(0.0, f32::max) + 2.0 * text_pad(style, size)
+    }
+
     /// How often text was laid out and painted since the renderer started, for benchmarks.
     pub fn stats(&self) -> TextStats {
         self.stats
@@ -368,30 +377,21 @@ impl TextRenderer {
         mask
     }
 
-    /// Shapes `text`, rasterises its glyphs into one coverage mask and dilates it for the outline.
-    fn lay_out(&mut self, text: &str, style: &TextStyle, scale: f32, max_width: f32) -> Layout {
-        self.stats.layouts += 1;
-        let (typed, requested_width) = (text, max_width);
-        // Layout stays in canvas pixels; only glyph rasterisation uses the output scale.
-        let wanted = finite_clamp(scale, MIN_RASTER_SCALE, MAX_RASTER_SCALE);
-        let size = finite_clamp(style.font_size, 1.0, MAX_GLYPH_PX / MIN_RASTER_SCALE);
-        // Callers bound the style to their picture; this only keeps the outline finite on the largest one.
-        let stroke =
-            finite_clamp(style.stroke_width, 0.0, max_stroke_width(size, unit_of(MAX_CANVAS_SIDE, MAX_CANVAS_SIDE)));
-        let max_width = finite_clamp(max_width / wanted, 1.0, MAX_LAYOUT_SIDE);
-        let pad_box = if style.background.is_some() { size * 0.3 } else { 0.0 };
+    /// `text` in the glyphs of `style` at `size`, wrapped at `wrap`, and for each byte shown the byte typed when the case
+    /// changed it.
+    fn shape(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        size: f32,
+        wrap: f32,
+        align: Align,
+    ) -> (Buffer, Option<Vec<usize>>) {
         let letter_spacing = finite_clamp(style.letter_spacing, *LETTER_SPACING.start(), *LETTER_SPACING.end());
         let line_spacing = finite_clamp(style.line_spacing, *LINE_SPACING.start(), *LINE_SPACING.end()) * size;
-        let shadow = style.shadow.as_ref().map(|shadow| shadow.in_pixels(size));
-        let text_pad = stroke.ceil() + pad_box.ceil() + 2.0;
-        // The image grows by the shadow's reach on every side, so the text stays at the layer's centre.
-        let room = shadow.map_or(0.0, |((dx, dy), blur)| (dx.abs().max(dy.abs()) + blur).ceil());
-        let pad = (text_pad + room) as i32;
-
         let line_height = size * 1.2 + line_spacing;
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(size, line_height));
-        // Text wraps where it would without a shadow.
-        let wrap = (max_width - 2.0 * text_pad).max(size);
+        let one_line = style.max_lines == Some(1);
         buffer.set_size(Some(wrap), Some((MAX_TEXT_LINES * line_height).max(MAX_LAYOUT_SIDE)));
         let family = self.family(style.font_family.as_deref());
         let weight = self.draw_weight(family, style.weight());
@@ -404,12 +404,7 @@ impl TextRenderer {
         }
         let text = if text.trim().is_empty() { " " } else { text };
         let (text, shown_to_typed) = cased(text, style.letter_case);
-        let align = match style.align {
-            TextAlign::Left => Align::Left,
-            TextAlign::Center => Align::Center,
-            TextAlign::Right => Align::Right,
-        };
-        buffer.set_wrap(Wrap::Word);
+        buffer.set_wrap(if one_line { Wrap::None } else { Wrap::Word });
         buffer.set_text(&text, &attrs, Shaping::Advanced, Some(align));
         let requests = emoji_requests(&text);
         if !requests.is_empty() {
@@ -424,6 +419,34 @@ impl TextRenderer {
             }
         }
         buffer.shape_until_scroll(&mut self.fonts, false);
+        (buffer, shown_to_typed)
+    }
+
+    /// Shapes `text`, rasterises its glyphs into one coverage mask and dilates it for the outline.
+    fn lay_out(&mut self, text: &str, style: &TextStyle, scale: f32, max_width: f32) -> Layout {
+        self.stats.layouts += 1;
+        let (typed, requested_width) = (text, max_width);
+        // Layout stays in canvas pixels; only glyph rasterisation uses the output scale.
+        let wanted = finite_clamp(scale, MIN_RASTER_SCALE, MAX_RASTER_SCALE);
+        let size = finite_clamp(style.font_size, 1.0, MAX_GLYPH_PX / MIN_RASTER_SCALE);
+        let stroke = outline(style, size);
+        let max_width = finite_clamp(max_width / wanted, 1.0, MAX_LAYOUT_SIDE);
+        let letter_spacing = finite_clamp(style.letter_spacing, *LETTER_SPACING.start(), *LETTER_SPACING.end());
+        let line_spacing = finite_clamp(style.line_spacing, *LINE_SPACING.start(), *LINE_SPACING.end()) * size;
+        let shadow = style.shadow.as_ref().map(|shadow| shadow.in_pixels(size));
+        let text_pad = text_pad(style, size);
+        // The image grows by the shadow's reach on every side, so the text stays at the layer's centre.
+        let room = shadow.map_or(0.0, |((dx, dy), blur)| (dx.abs().max(dy.abs()) + blur).ceil());
+        let pad = (text_pad + room) as i32;
+
+        // Text wraps where it would without a shadow.
+        let wrap = (max_width - 2.0 * text_pad).max(size);
+        let align = match style.align {
+            TextAlign::Left => Align::Left,
+            TextAlign::Center => Align::Center,
+            TextAlign::Right => Align::Right,
+        };
+        let (buffer, shown_to_typed) = self.shape(text, style, size, wrap, align);
 
         let mut line_w: f32 = 0.0;
         let (mut left, mut right) = (f32::MAX, f32::MIN);
@@ -436,8 +459,10 @@ impl TextRenderer {
             }
             text_h = text_h.max(run.line_top + size * 1.2);
         }
+        // Lines typed by hand stay, so only the wrapped ones count against the limit.
+        let most = style.max_lines.map_or(usize::MAX, |most| usize::from(most).max(buffer.lines.len()));
         // A word never breaks inside: one wider than the wrap width shrinks the whole text until it fits.
-        let fit = wrap / line_w;
+        let fit = (wrap / line_w).min(if buffer.layout_runs().count() > most { 0.95 } else { 1.0 });
         if fit < 0.999 && size * fit >= 1.0 {
             let mut fitted = style.clone();
             fitted.font_size = size * fit;
@@ -582,6 +607,17 @@ impl TextRenderer {
 }
 
 /// Text laid out at one output scale: what every colour variant of it shares.
+/// The outline's width. Callers bound the style to their picture; this only keeps it finite on the largest one.
+fn outline(style: &TextStyle, size: f32) -> f32 {
+    finite_clamp(style.stroke_width, 0.0, max_stroke_width(size, unit_of(MAX_CANVAS_SIDE, MAX_CANVAS_SIDE)))
+}
+
+/// Room around the text for its outline and box.
+fn text_pad(style: &TextStyle, size: f32) -> f32 {
+    let pad_box = if style.background.is_some() { size * 0.3 } else { 0.0 };
+    outline(style, size).ceil() + pad_box.ceil() + 2.0
+}
+
 struct Layout {
     w: usize,
     h: usize,
@@ -862,6 +898,7 @@ mod tests {
             line_spacing: 0.0,
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
+            max_lines: None,
         }
     }
 
@@ -1131,6 +1168,22 @@ mod tests {
         }
         lines.extend(current);
         lines
+    }
+
+    #[test]
+    fn text_keeps_to_its_lines_and_its_width_says_whether_it_fits_one() {
+        let mut renderer = bundled_renderer();
+        let look = |max_lines| TextStyle { bold: true, stroke_width: 5.0, max_lines, ..style("Inter") };
+        let text = "one two three four five six";
+        let lines = |renderer: &mut TextRenderer, max_lines, width| {
+            line_edges(&renderer.render(text, &look(max_lines), 1.0, width)).len()
+        };
+        let width = renderer.line_width(text, &look(None));
+        assert_eq!(lines(&mut renderer, None, width + 8.0), 1);
+        assert_eq!(lines(&mut renderer, None, width - 8.0), 2);
+        assert_eq!(lines(&mut renderer, Some(1), width / 2.0), 1, "drawn smaller instead");
+        assert!(lines(&mut renderer, None, width / 3.0) > 2);
+        assert_eq!(lines(&mut renderer, Some(2), width / 3.0), 2);
     }
 
     #[test]
