@@ -179,7 +179,6 @@ function Suggestions({ suggestions }: { suggestions: Suggestion[] }) {
         <View style={styles.count}>
           <Text style={styles.countLabel}>{suggestions.length}</Text>
         </View>
-        <View style={styles.flex} />
         {suggestions.length > 1 && (
           <Pressable
             accessibilityRole="button"
@@ -187,7 +186,7 @@ function Suggestions({ suggestions }: { suggestions: Suggestion[] }) {
             accessibilityState={{ disabled: busy }}
             disabled={busy}
             onPress={all}
-            style={[styles.link, busy && styles.off]}>
+            style={[styles.link, styles.all, busy && styles.off]}>
             <Text style={styles.linkLabel}>Add all</Text>
           </Pressable>
         )}
@@ -459,12 +458,12 @@ const styles = StyleSheet.create({
   intro: { color: color.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 21 },
   failed: { gap: 16, paddingTop: 16 },
   section: { gap: 8 },
-  sectionHead: { minHeight: 32, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  sectionHead: { minHeight: 32, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 8 },
   sectionTitle: { color: color.muted, fontFamily: font.semibold, fontSize: 13 },
   count: {
-    height: 20,
+    minHeight: 20,
     minWidth: 20,
-    borderRadius: 10,
+    borderRadius: 999,
     paddingHorizontal: 6,
     backgroundColor: color.accentStrong,
     alignItems: 'center',
@@ -472,6 +471,7 @@ const styles = StyleSheet.create({
   },
   countLabel: { color: '#fff', fontFamily: font.bold, fontSize: 11, fontVariant: ['tabular-nums'] },
   link: { minHeight: 44, justifyContent: 'center' },
+  all: { marginLeft: 'auto' },
   linkLabel: { color: color.accent, fontFamily: font.semibold, fontSize: 14 },
   card: { backgroundColor: color.panel, borderRadius: 20, padding: 16, gap: 8 },
   learning: { flexDirection: 'row', alignItems: 'center', gap: 12 },
