@@ -1,14 +1,7 @@
 import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
 import { aiLocked, enqueue, undoAction, useEditor } from "./store";
-import type { BeatCutDone, BeatPlans, Project, Rhythm, SongBeats } from "./types";
-import { isRecordedVoiceover } from "./voiceover";
-
-export const RHYTHMS: { id: Rhythm; label: string; does: string }[] = [
-  { id: "calm", label: "Calm", does: "A cut on every bar after the intro." },
-  { id: "builds", label: "Builds to the drop", does: "Every bar until the drop, then every beat." },
-  { id: "fast", label: "Fast", does: "A cut on every beat after the intro." },
-];
+import type { BeatCutDone, BeatPlans, Rhythm, SongBeats } from "./types";
 
 /** What the last cut of a music clip did, for the section after it. */
 export type MadeCut = { rhythm: Rhythm; clips: number; repeated: number; captionsRemoved: number; keepSound: boolean };
@@ -33,19 +26,6 @@ export const useBeats = create<Beats>(() => ({ plans: {}, errors: {}, songs: {},
 useEditor.subscribe((s, prev) => {
   if (s.snap?.sessionEpoch !== prev.snap?.sessionEpoch) useBeats.setState({ plans: {}, errors: {}, songs: {}, chosen: {}, made: {} });
 });
-
-/** The song a beat cut goes to: a sound on a music track, the one an agent's cut_to_beats would take when it is alone. */
-export function musicClipOf(project: Project): { clipId: string; name: string } | null {
-  for (const track of project.tracks) {
-    if (track.kind !== "audio" || !track.keepInPlace) continue;
-    for (const clip of track.clips) {
-      const c = clip.content;
-      const asset = c.type === "media" ? project.assets.find((a) => a.id === c.assetId) : undefined;
-      if (asset?.hasAudio && !isRecordedVoiceover(asset)) return { clipId: clip.id, name: asset.name };
-    }
-  }
-  return null;
-}
 
 type Load = { revision?: number; find: boolean; again: boolean; done: Promise<void> };
 const loading = new Map<string, Load>();

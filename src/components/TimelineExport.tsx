@@ -2,27 +2,20 @@ import { useEffect, useRef, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { AlertCircle, CheckCircle2, CircleMinus, TriangleAlert } from "lucide-react";
 import { api, errorText, plainError } from "../lib/api";
-import { leftOutLine } from "../lib/capcut";
 import { askExportPath } from "../lib/exportFolder";
 import { currentEpoch, projectDuration, useEditor } from "../lib/store";
 import { formatTime } from "../lib/time";
+import { NO_CLIPS, TIMELINE_FORMATS, leftOutLine } from "../lib/timelineFormats";
 import type { TimelineExport as Exported, TimelineFormat } from "../lib/types";
 import { Button, Notice, Segmented } from "./ui";
 
 const FORMAT_KEY = "nuzky.export.timeline";
-/** Each editor with the file it reads most reliably. */
-const FORMATS: { id: TimelineFormat; label: string; title: string; facts: string; file: string }[] = [
-  { id: "xml", label: "Premiere Pro", title: "Final Cut Pro 7 XML, which every version of Premiere Pro opens", facts: "Premiere Pro XML", file: "Premiere Pro XML" },
-  { id: "fcpxml", label: "Final Cut, Resolve", title: "FCPXML 1.10, which Final Cut Pro and DaVinci Resolve 18 and later open", facts: "FCPXML 1.10", file: "Final Cut Pro XML" },
-  { id: "otio", label: "OpenTimelineIO", title: "For DaVinci Resolve, Premiere Pro 26.5 and later, Kdenlive, and opening it in Nuzky again", facts: "OpenTimelineIO", file: "OpenTimelineIO" },
-];
-const NO_CLIPS = "The timeline has no video, photo or sound clips; another editor gets only those.";
 const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
 const safeName = (name: string) => name.replace(/[\\/:*?"<>|]+/g, "-").trim() || "Nuzky export";
 
 function savedFormat(): TimelineFormat {
   const saved = localStorage.getItem(FORMAT_KEY);
-  return FORMATS.find((f) => f.id === saved)?.id ?? "xml";
+  return TIMELINE_FORMATS.find((f) => f.id === saved)?.id ?? "xml";
 }
 
 /** What did not come over, as the opened draft lists it: missing media with a warning, the rest muted. */
@@ -59,7 +52,7 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
   const [busy, setBusy] = useState(false);
   const last = useRef<{ path: string; format: TimelineFormat; replaceTimeline: boolean } | null>(null);
   const root = useRef<HTMLDivElement>(null);
-  const f = FORMATS.find((x) => x.id === format)!;
+  const f = TIMELINE_FORMATS.find((x) => x.id === format)!;
   const duration = project ? projectDuration(project) : 0;
   const name = safeName(project?.name ?? "");
 
@@ -137,7 +130,7 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
               setError(null);
               setExists(null);
             }}
-            options={FORMATS.map(({ id, label, title }) => ({ id, label, title }))}
+            options={TIMELINE_FORMATS.map(({ id, label, title }) => ({ id, label, title }))}
           />
           <span className="text-right text-[13px] text-muted">Captions</span>
           <p className="min-w-0 break-words text-[13px] text-fg">

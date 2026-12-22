@@ -2,8 +2,8 @@ import { AlertTriangle, RotateCcw, Unlink, X } from "lucide-react";
 import { LIMITS } from "../../lib/limits";
 import { loadLuts, lutOf, profileOf, useLuts } from "../../lib/color";
 import { ADJUST_ROWS, NO_ADJUST, RAMP_PRESETS, SPEED_PRESETS, sameAdjust } from "../../lib/presets";
-import { rampSpeed } from "../../lib/retime";
-import { RampCurve, movePoint } from "./RampCurve";
+import { movePoint, pointName, rampLine, samePoints, speedShare } from "../../lib/ramp";
+import { RampCurve } from "./RampCurve";
 import { useEffect, useState } from "react";
 import { api, plainError } from "../../lib/api";
 import { detachAudio, detachBlocker, editClip, editClips, findClip, maxFadeUs, setVoice, useEditor, useJobs, type VoiceChange } from "../../lib/store";
@@ -160,16 +160,10 @@ export const speedSlider = {
   parse: (s: string) => Math.log10(Number(s.replace(",", ".").replace(/[^\d.]/g, ""))),
 };
 
-/** Ramp points equal to a preset's, so its tile shows chosen. */
-const samePoints = (a: SpeedPoint[], b: SpeedPoint[]) => a.length === b.length && a.every((p, i) => Math.abs(p.at - b[i].at) < 1e-3 && Math.abs(p.speed - b[i].speed) < 5e-3);
-
 /** A preset's shape in its tile, on the curve's logarithmic scale. */
 function RampShape({ points }: { points: SpeedPoint[] }) {
-  const y = (s: number) => 4 + (1 - (Math.log10(s) + 1) / 2) * 28;
-  const line = Array.from({ length: 41 }, (_, k) => k / 40)
-    .concat(points.map((p) => p.at))
-    .sort((a, b) => a - b)
-    .map((x) => `${(x * 100).toFixed(1)},${y(rampSpeed(points, x)).toFixed(1)}`)
+  const line = rampLine(points, 40)
+    .map(([x, speed]) => `${(x * 100).toFixed(1)},${(4 + (1 - speedShare(speed)) * 28).toFixed(1)}`)
     .join(" ");
   return (
     // Clear of the chosen tile's check in the top right corner.
@@ -190,7 +184,6 @@ export function SpeedSection({ clip, content, asset }: { clip: Clip; content: Me
   const sourceUs = clip.durationUs * speed;
   const chosen = Math.min(point, ramp.length - 1);
   const sel = ramp[chosen];
-  const pointName = chosen === 0 ? "Start" : chosen === ramp.length - 1 ? "End" : `Point ${chosen + 1}`;
   return (
     <Section title="Speed">
       <Segmented
@@ -231,7 +224,7 @@ export function SpeedSection({ clip, content, asset }: { clip: Clip; content: Me
           <RampCurve points={ramp} selected={chosen} onSelect={setPoint} onChange={(points, key) => setRamp(points, key)} />
           {sel && (
             <Slider
-              label={pointName}
+              label={pointName(ramp, chosen)}
               name="Speed at the chosen point"
               value={Math.log10(sel.speed)}
               {...speedSlider}

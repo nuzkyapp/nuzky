@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use nuzky_engine::{
     Project,
     model::{
-        Adjust, Asset, AssetKind, Background, Clip, ClipContent, EffectValue, LETTER_SPACING, LINE_SPACING,
+        Adjust, Asset, AssetKind, Background, ChromaKey, Clip, ClipContent, EffectValue, LETTER_SPACING, LINE_SPACING,
         LOOP_ROUND_US, Lut, MAX_BORDER_WIDTH, MAX_CANVAS_SIDE, MAX_CHAPTER_TITLE_CHARS, MAX_CHAPTERS, MAX_CLIP_EFFECTS,
         MAX_CORRECTION_CHARS, MAX_FONT_HEIGHT_RATIO, MAX_LEFT_OUT, MAX_LEFT_OUT_CHARS, MAX_MASK_OFFSET, MAX_MASK_SIZE,
         MAX_REEL_HOOK_CHARS, MAX_REEL_TITLE_CHARS, MAX_REEL_WHY_CHARS, MAX_SCRIPT_CHARS, MAX_SHADOW, MAX_SHAPE_SIDE,
@@ -399,8 +399,8 @@ fn thumbnail(thumbnail: &Thumbnail) -> Result<()> {
 /// More reel candidates than a long video has moments, so a project file cannot grow without bound.
 const MAX_REEL_CANDIDATES: usize = 200;
 
-/// Candidates not made yet never share words or time; a made one's words may have moved since. A made one names
-/// its project, which the app may open, so that is an absolute path; texts are single lines the app shows as they are.
+/// Candidates that can still be made never share words or time: a made one's words may have moved since, and a rejected
+/// one gives its words up. A made one names its project, which the app may open, so that is an absolute path; texts are single lines the app shows as they are.
 fn reel_candidates(project: &Project) -> Result<()> {
     let candidates = &project.reel_candidates;
     ensure!(
@@ -443,7 +443,8 @@ fn reel_candidates(project: &Project) -> Result<()> {
             thumbnail(cover)?;
         }
     }
-    let mut open: Vec<&ReelCandidate> = candidates.iter().filter(|c| c.status != ReelStatus::Made).collect();
+    let mut open: Vec<&ReelCandidate> =
+        candidates.iter().filter(|c| matches!(c.status, ReelStatus::Proposed | ReelStatus::Picked)).collect();
     open.sort_by_key(|c| c.start_us);
     for pair in open.windows(2) {
         ensure!(
@@ -515,6 +516,7 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
             eye_contact,
             log,
             lut,
+            chroma_key,
         } => {
             let asset =
                 project.asset(asset_id).ok_or_else(|| anyhow::anyhow!("INVALID_PROJECT: missing asset {asset_id}"))?;
@@ -601,6 +603,15 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
                 clip.id
             );
             lut_of(clip, lut)?;
+            if let ChromaKey::Color { color: screen, strength, softness, spill } = chroma_key {
+                ensure!(picture, "INVALID_PROJECT: clip {} keys media without a picture", clip.id);
+                color(screen, "screen color")?;
+                ensure!(
+                    [strength, softness, spill].iter().all(|v| (0.0..=1.0).contains(*v)),
+                    "INVALID_PROJECT: the chroma key of {} needs a strength, softness and spill from 0 to 1",
+                    clip.id
+                );
+            }
             adjustments(adjust)?;
         }
         ClipContent::Adjustment { adjust, lut } => {
@@ -1213,6 +1224,12 @@ mod tests {
         with(|c| {
             c[0].status = nuzky_engine::model::ReelStatus::Made;
             c[0].project_path = Some(std::env::temp_dir().join("talk-reel-1.nuzky").to_string_lossy().into());
+            c[0].from = 30;
+        })
+        .unwrap();
+        // So may a rejected one, which gives up its words.
+        with(|c| {
+            c[0].status = nuzky_engine::model::ReelStatus::Rejected;
             c[0].from = 30;
         })
         .unwrap();

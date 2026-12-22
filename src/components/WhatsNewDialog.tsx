@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ChevronRight } from "lucide-react";
 import { errorText } from "../lib/api";
 import { useEditor } from "../lib/store";
+import { titled } from "../lib/notes";
 import { closeWhatsNew, loadNotes, useWhatsNew, type Notes } from "../lib/whatsNew";
 import { inlineMarkdown } from "./ai/Markdown";
 import { Button, trapTab } from "./ui";
@@ -194,12 +195,12 @@ function returnFocus(opener: Element | null) {
 
 /** A feature: its name over what it does, or, written as one sentence, the sentence. */
 function Item({ text }: { text: string }) {
-  const titled = /^\*\*([^*]+)\.\*\*\s+(.+)$/.exec(text);
-  if (!titled) return <p className="leading-5 text-muted">{inlineMarkdown(text)}</p>;
+  const item = titled(text);
+  if (!item.title) return <p className="leading-5 text-muted">{inlineMarkdown(text)}</p>;
   return (
     <div>
-      <h3 className="text-[13px] font-semibold leading-[18px] text-fg">{titled[1]}</h3>
-      <p className="mt-1 leading-5 text-muted">{inlineMarkdown(titled[2])}</p>
+      <h3 className="text-[13px] font-semibold leading-[18px] text-fg">{item.title}</h3>
+      <p className="mt-1 leading-5 text-muted">{inlineMarkdown(item.text)}</p>
     </div>
   );
 }

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AlertCircle, AlertTriangle, ExternalLink, Loader2, Mail, RefreshCw } from "lucide-react";
 import { cancelSignIn, check, initial, manage, signIn, signOut, syncNow, useAccount } from "../../lib/account";
 import { openHistory } from "../../lib/history";
-import { whenLabel } from "../../lib/library";
+import { syncedLabel } from "../../lib/revisions";
 import type { AccountStatus } from "../../lib/types";
 import { GoogleLogo } from "../GoogleLogo";
 import { Button } from "../ui";
@@ -79,9 +79,7 @@ function useSyncedLabel(ms: number | null) {
     const timer = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(timer);
   }, []);
-  if (ms === null) return null;
-  const when = whenLabel(ms, Math.max(now, ms));
-  return `Synced ${when === "Just now" || when === "Yesterday" ? when.toLowerCase() : when}`;
+  return ms === null ? null : syncedLabel(ms, now);
 }
 
 /** Your style and caption styles: when they last synced, or why they didn't, and Sync now. */

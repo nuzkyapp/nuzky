@@ -7,26 +7,60 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow};
-use nuzky_core::transcript::Target;
-use nuzky_engine::export::Quality;
+use args::{Area, Args};
 use serde_json::{Value, json};
 
+mod account;
 mod ai;
+mod args;
+mod assistant;
+mod colour;
+mod cover;
+mod export;
+mod home;
 mod jobs;
 mod look;
 mod media;
 mod open;
+mod picture;
+mod platform;
+mod prepare;
 mod reels;
-mod transcript;
+mod sound;
+mod style;
+mod text;
+mod timeline;
+mod trash;
 mod vision;
+mod words;
 mod work;
+mod zooms;
 
 pub type Listener = extern "C" fn(kind: *const c_char, json: *const c_char, data: *const u8, len: usize);
 
 static LISTENER: Mutex<Option<Listener>> = Mutex::new(None);
 static APP: Mutex<Option<App>> = Mutex::new(None);
 
-struct App {
+/// The parts of the app that answer calls of their own.
+const AREAS: &[Area] = &[
+    look::AREA,
+    platform::AREA,
+    home::AREA,
+    sound::AREA,
+    words::AREA,
+    timeline::AREA,
+    picture::AREA,
+    colour::AREA,
+    text::AREA,
+    assistant::AREA,
+    account::AREA,
+    style::AREA,
+    reels::AREA,
+    cover::AREA,
+    export::AREA,
+];
+
+pub(crate) struct App {
     cache: PathBuf,
     open: Option<open::Open>,
     library: std::sync::Arc<nuzky_core::library::Library>,
@@ -39,6 +73,13 @@ pub(crate) fn is_open(host: &std::sync::Arc<nuzky_session::host::Host>) -> bool 
         .as_ref()
         .and_then(|app| app.open.as_ref())
         .is_some_and(|open| std::sync::Arc::ptr_eq(&open.host, host))
+}
+
+/// Reads the open project, for work on another thread.
+pub(crate) fn with_open<T>(read: impl FnOnce(&open::Open, &Path) -> T) -> Option<T> {
+    let app = APP.lock().unwrap();
+    let app = app.as_ref()?;
+    Some(read(app.open.as_ref()?, &app.cache))
 }
 
 pub(crate) fn emit(kind: &str, value: &Value, data: &[u8]) {
@@ -113,27 +154,23 @@ fn said(explain: fn(anyhow::Error) -> String) -> impl Fn(anyhow::Error) -> anyho
 }
 
 fn call(method: &str, args: &Value) -> Result<Value> {
-    let text = |name: &str| args[name].as_str().map(str::to_owned).with_context(|| format!("{name} is missing"));
-    let int = |name: &str| args[name].as_i64().with_context(|| format!("{name} is missing"));
+    let given = Args(args);
+    let text = |name: &str| given.text(name);
+    let int = |name: &str| given.int(name);
     let level = || u8::try_from(int("level")?).context("level is 1 to 5");
     if method == "setup" {
-        return setup(PathBuf::from(text("dataDir")?), PathBuf::from(text("cacheDir")?));
+        let phone = given.maybe_text("phone").unwrap_or("A phone");
+        return setup(PathBuf::from(text("dataDir")?), PathBuf::from(text("cacheDir")?), phone);
     }
     match method {
         "cancel" => return jobs::cancel(&text("id")?),
-        "background" => {
-            let on = args["on"].as_bool().unwrap_or(false);
-            log::info!("background {on}");
-            nuzky_analysis::hold_recognition(on);
-            return Ok(Value::Null);
-        }
-        "chatgptStatus" => return ai::status(args["renew"].as_bool().unwrap_or(false)),
-        "chatgptSignIn" => return ai::sign_in(args["anotherAccount"].as_bool().unwrap_or(false)),
+        "chatgptStatus" => return ai::status(given.flag("renew")),
+        "chatgptSignIn" => return ai::sign_in(given.flag("anotherAccount")),
         "chatgptSignOut" => return ai::sign_out(),
         "claudeStatus" => return ai::claude_status(),
         "claudeSetKey" => return ai::claude_set_key(&text("key")?),
         "claudeForget" => return ai::claude_forget(),
-        "probe" => return Ok(media::probe(serde_json::from_value(args["paths"].clone())?)),
+        "probe" => return Ok(media::probe(given.read("paths")?)),
         "stopSound" => {
             media::stop_preview();
             return Ok(Value::Null);
@@ -141,30 +178,30 @@ fn call(method: &str, args: &Value) -> Result<Value> {
         "aiModels" => return ai::models(),
         "cutLevel" => return Ok(serde_json::to_value(nuzky_mcp::cut_level::current()?)?),
         "setCutLevel" => return Ok(serde_json::to_value(nuzky_mcp::cut_level::set(level()?)?)?),
-        "styleView" => return Ok(serde_json::to_value(nuzky_mcp::style::Store::default().view()?)?),
-        "styleAct" => {
-            let action = serde_json::from_value(args["action"].clone())?;
-            return Ok(serde_json::to_value(nuzky_mcp::style::Store::default().act(action)?)?);
-        }
         _ => {}
     }
-    if method == "stickerThumbs" {
-        let keys: Vec<String> = serde_json::from_value(args["keys"].clone())?;
-        return Ok(look::sticker_thumbs(&keys, int("px")? as u32));
+    if let Some(answer) = AREAS.iter().find_map(|area| (area.free)(method, &given)) {
+        return answer;
     }
     if method == "open" {
-        if let Some(app) = APP.lock().unwrap().as_mut() {
-            open::close(app);
+        let path = PathBuf::from(text("path")?);
+        if let Some(app) = APP.lock().unwrap().as_mut()
+            && open::at(app, &path).is_none()
+        {
+            open::close_for(app, &path)?;
         }
-        open::wait_released(&PathBuf::from(text("path")?));
+        open::wait_released(&path);
     }
     let mut guard = APP.lock().unwrap();
     let app = guard.as_mut().context("Call setup first")?;
     let cache = app.cache.clone();
+    if let Some(answer) = AREAS.iter().find_map(|area| (area.app)(method, &given, app)) {
+        return answer;
+    }
     match method {
         "projects" => work::projects(&app.library, app.open.as_ref().map(|open| open.path.as_path())),
         "create" => {
-            let media: Vec<PathBuf> = serde_json::from_value(args["media"].clone())?;
+            let media: Vec<PathBuf> = given.read("media")?;
             let path = work::create(&media, args["format"].as_str().unwrap_or("original"))?;
             open::open(app, &path)
         }
@@ -175,7 +212,13 @@ fn call(method: &str, args: &Value) -> Result<Value> {
         }
         "open" => open::open(app, &PathBuf::from(text("path")?)),
         "close" => {
+            let path = app.open.as_ref().map(|open| open.path.clone());
             open::close(app);
+            // An empty project goes from the next list, once nothing holds it.
+            if let Some(path) = path.filter(|_| given.flag("wait")) {
+                drop(guard);
+                open::wait_released(&path);
+            }
             Ok(Value::Null)
         }
         "flush" => {
@@ -184,40 +227,10 @@ fn call(method: &str, args: &Value) -> Result<Value> {
             }
             Ok(Value::Null)
         }
-        "speechModels" => Ok(work::speech_models()),
-        "removeSpeechModel" => {
-            let others = app.open.as_ref().map(|open| open.host.jobs.running()).unwrap_or_default();
-            nuzky_core::speech::remove_speech_model(&jobs::JOBS, others, &text("id")?).map_err(anyhow::Error::msg)?;
-            Ok(work::speech_models())
-        }
-        "downloadModels" => {
-            let ids: Vec<String> = serde_json::from_value(args["models"].clone())?;
-            work::download_models(ids, args["wordTiming"].as_bool().unwrap_or(true))
-        }
         "visionModels" => Ok(vision::models()),
         "downloadVisionModels" => vision::download(args["set"].as_str().unwrap_or("all")),
-        "presets" => look::presets(),
-        "fonts" => Ok(look::fonts()),
-        "addFont" => {
-            let families = look::add_font(Path::new(&text("path")?), args["name"].as_str())?;
-            if let Some(open) = &app.open {
-                open.preview(nuzky_preview::Msg::Fonts)?;
-            }
-            Ok(families)
-        }
-        "stickers" => Ok(look::sticker_catalog()),
-        "textSamples" => look::samples(
-            serde_json::from_value(args["items"].clone())?,
-            args["spoken"].as_u64().map(|n| n as usize),
-            args["px"].as_f64().context("px is missing")? as f32,
-            &cache,
-        ),
         "sounds" => Ok(media::built_in()),
-        "searchSounds" => media::search(
-            text("query")?,
-            serde_json::from_value(args["kind"].clone())?,
-            args["page"].as_u64().unwrap_or(1) as u32,
-        ),
+        "searchSounds" => media::search(text("query")?, given.read("kind")?, args["page"].as_u64().unwrap_or(1) as u32),
         "playSound" => {
             let source = match args["path"].as_str() {
                 Some(path) => media::Source::File(path.to_owned()),
@@ -225,171 +238,57 @@ fn call(method: &str, args: &Value) -> Result<Value> {
             };
             media::preview(source, cache)
         }
-        "assetThumb" => media::thumb(serde_json::from_value(args["asset"].clone())?, &cache),
-        "cacheSize" => Ok(json!(nuzky_core::storage::size(&cache))),
-        "clearCache" => {
-            anyhow::ensure!(app.open.is_none(), "Close the project first.");
-            work::clear_cache(&cache)?;
-            Ok(Value::Null)
-        }
+        "assetThumb" => media::thumb(given.read("asset")?, &cache),
+        "clearCache" => work::clear_cache(cache, app.open.as_ref().map(|open| open.host.clone())),
         _ => {
             let open = app.open.as_ref().context("No project is open")?;
+            if let Some(answer) = AREAS.iter().find_map(|area| (area.project)(method, &given, open, &cache)) {
+                return answer;
+            }
             match method {
                 "snapshot" => open.snapshot(),
-                "edit" => open.edit(
-                    serde_json::from_value(args["cmds"].clone())?,
-                    args["key"].as_str(),
-                    args["epoch"].as_str(),
-                ),
-                "bounds" => Ok(look::bounds(&open.project()?, &text("clipId")?, int("tUs")?)),
-                "resolveRecovery" => {
-                    open.resolve_recovery(args["restore"].as_bool().unwrap_or(false), args["epoch"].as_str())
-                }
-                "undo" => open.undo(false, args["epoch"].as_str()),
-                "redo" => open.undo(true, args["epoch"].as_str()),
-                "transcript" => transcript::view(&open.host, level()?).map_err(said(nuzky_core::transcript::explain)),
-                "suggestZooms" => transcript::suggest_zooms(&open.host).map_err(said(nuzky_core::zooms::explain)),
-                "cutWords" | "removePauses" | "removeRetakes" | "correctWords" | "applyZooms" => {
-                    open.check_epoch(args["epoch"].as_str())?;
-                    let key = text("key")?;
-                    let done = match method {
-                        "cutWords" => transcript::cut(
-                            &open.host,
-                            &key,
-                            level()?,
-                            Target::Words {
-                                delete: serde_json::from_value(args["delete"].clone())?,
-                                hesitations: Vec::new(),
-                            },
-                        ),
-                        "removePauses" => transcript::cut(
-                            &open.host,
-                            &key,
-                            level()?,
-                            Target::Pauses {
-                                only: serde_json::from_value(args["only"].clone())?,
-                                hesitations: Vec::new(),
-                                sped: Vec::new(),
-                            },
-                        ),
-                        "removeRetakes" => transcript::cut(&open.host, &key, level()?, Target::Retakes),
-                        "correctWords" => {
-                            transcript::correct(&open.host, &key, int("i")? as usize, text("text")?, text("expected")?)
-                        }
-                        _ => transcript::apply_zooms(
-                            &open.host,
-                            &key,
-                            &serde_json::from_value::<Vec<nuzky_mcp::zooms::WordZoom>>(args["zooms"].clone())?,
-                        ),
-                    };
-                    let explain = match method {
-                        "applyZooms" => nuzky_core::zooms::explain,
-                        _ => nuzky_core::transcript::explain,
-                    };
-                    let mut done = done.map_err(said(explain))?;
+                "edit" => open.edit(given.read("cmds")?, args["key"].as_str(), given.epoch()),
+                "resolveRecovery" => open.resolve_recovery(given.flag("restore"), given.epoch()),
+                "undo" => open.undo(false, given.epoch()),
+                "redo" => open.undo(true, given.epoch()),
+                "suggestZooms" => zooms::suggest_zooms(&open.host).map_err(said(nuzky_core::zooms::explain)),
+                "applyZooms" => {
+                    open.check_epoch(given.epoch())?;
+                    let picked = given.read::<Vec<nuzky_mcp::zooms::WordZoom>>("zooms")?;
+                    let mut done = zooms::apply_zooms(&open.host, &text("key")?, &picked)
+                        .map_err(said(nuzky_core::zooms::explain))?;
                     done["snapshot"] = open.snapshot()?;
                     Ok(done)
                 }
                 "tool" => open.tool(&text("name")?, args["args"].clone()),
-                "aiSend" => ai::send(
-                    &open.host,
-                    &open.path,
-                    &cache,
-                    ai::Send {
+                "aiSend" => {
+                    assistant::keep_speech(&given)?;
+                    let send = ai::Send {
                         turn: text("turn")?,
+                        chat: text("chat")?,
                         text: text("text")?,
                         model: text("model")?,
                         effort: args["effort"].as_str().map(str::to_owned),
-                        playhead_us: args["playheadUs"].as_i64(),
-                        selection: serde_json::from_value(args["selection"].clone()).unwrap_or_default(),
-                        style: args["style"].as_bool().unwrap_or(false),
-                    },
-                ),
+                        context: given.read("context")?,
+                    };
+                    ai::send(&open.host, &open.path, &cache, send)
+                }
                 "aiStop" => ai::stop(&open.host, args["turn"].as_str()),
-                "addSticker" => {
-                    let cmds = look::sticker_edits(&open.project()?, &text("key")?, int("startUs")?)?;
-                    open.edit(cmds, None, args["epoch"].as_str())
-                }
                 "peek" => open.preview(nuzky_preview::Msg::Project(std::sync::Arc::new(peeked(open, args)?))),
-                "cover" => look::cover(
-                    open.project()?,
-                    serde_json::from_value(args["thumbnail"].clone())?,
-                    int("width")? as u32,
-                    &cache,
-                ),
-                "addSound" => media::add_sound(
-                    open.host.clone(),
-                    args["epoch"].as_str().map(str::to_owned),
-                    text("id")?,
-                    int("startUs")?,
-                    cache,
-                ),
                 "peaks" => media::peaks(&open.project()?, &text("assetId")?, &cache),
-                "beats" => media::beats(&open.project()?, &text("clipId")?, cache),
                 "reframe" => {
-                    open.check_epoch(args["epoch"].as_str())?;
-                    vision::reframe(open.host.clone(), int("width")? as u32, int("height")? as u32)
-                }
-                "coverMask" => {
-                    open.check_epoch(args["epoch"].as_str())?;
-                    let image = args["image"].as_str().map(str::to_owned);
-                    vision::cover_mask(open.project()?, int("timeUs")?, image, cache)
-                }
-                "coverPick" => {
-                    open.check_epoch(args["epoch"].as_str())?;
-                    vision::cover_pick(open.project()?, serde_json::from_value(args["format"].clone())?, cache)
+                    open.check_epoch(given.epoch())?;
+                    let size = (int("width")? as u32, int("height")? as u32);
+                    vision::reframe(open.host.clone(), size, given.read("clipIds")?)
                 }
                 "view" => open.preview(nuzky_preview::Msg::Resize(int("width")? as u32, int("height")? as u32)),
-                "play" => open.preview(nuzky_preview::Msg::Play),
+                "play" => {
+                    let rate = args["rate"].as_f64();
+                    open.preview(rate.map_or(nuzky_preview::Msg::Play, nuzky_preview::Msg::PlayAt))
+                }
                 "pause" => open.preview(nuzky_preview::Msg::Pause),
                 "seek" => open.preview(nuzky_preview::Msg::Seek(int("tUs")?)),
-                "export" => work::export(
-                    &open.host,
-                    cache,
-                    PathBuf::from(text("path")?),
-                    args["resolution"].as_u64().map(|v| v as u32),
-                    args["fps"].as_u64().map(|v| v as u32),
-                    serde_json::from_value::<Option<_>>(args["quality"].clone())?.unwrap_or(Quality::Recommended),
-                ),
-                "exportEstimate" => work::export_estimate(
-                    &open.host,
-                    args["resolution"].as_u64().map(|v| v as u32),
-                    args["fps"].as_u64().map(|v| v as u32),
-                ),
-                "exportCover" => work::export_cover(
-                    open.project()?,
-                    serde_json::from_value(args["format"].clone())?,
-                    PathBuf::from(text("path")?),
-                    cache,
-                ),
                 "exportExtras" => work::export_extras(&open.host),
-                "exportRecap" => work::export_recap(open.host.clone(), cache, PathBuf::from(text("path")?)),
-                "captions" => work::captions(
-                    open.host.clone(),
-                    text("model")?,
-                    args["language"].as_str().unwrap_or("auto").to_owned(),
-                    args["measureWords"].as_bool().unwrap_or(true),
-                    text("preset")?,
-                    serde_json::from_value(args["look"].clone())?,
-                    args["maxWords"].as_u64().unwrap_or(2) as usize,
-                ),
-                "transcribe" => {
-                    open.check_epoch(args["epoch"].as_str())?;
-                    work::transcribe(
-                        open.host.clone(),
-                        text("model")?,
-                        args["language"].as_str().unwrap_or("auto").to_owned(),
-                        args["measureWords"].as_bool().unwrap_or(true),
-                    )
-                }
-                "makeReels" => {
-                    open.check_epoch(args["epoch"].as_str())?;
-                    reels::make(
-                        &open.host,
-                        serde_json::from_value(args["ids"].clone())?,
-                        serde_json::from_value(args["finish"].clone())?,
-                    )
-                }
                 "frame" => {
                     let project = match args.get("project") {
                         Some(project) if !project.is_null() => serde_json::from_value(project.clone())?,
@@ -400,7 +299,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 }
                 "thumbs" => {
                     let size = (int("width")? as u32, int("height")? as u32);
-                    let still = args["still"].as_bool().unwrap_or(false);
+                    let still = given.flag("still");
                     work::thumbs(
                         if still { "still" } else { "thumbs" },
                         open.project()?,
@@ -427,17 +326,27 @@ fn peeked(open: &open::Open, args: &Value) -> Result<nuzky_engine::model::Projec
     }
 }
 
-fn setup(data: PathBuf, cache: PathBuf) -> Result<Value> {
-    std::fs::create_dir_all(&data)?;
+/// `phone` is what the account's history calls this phone.
+fn setup(data: PathBuf, cache: PathBuf, phone: &str) -> Result<Value> {
     std::fs::create_dir_all(&cache)?;
+    home::starting(&cache);
+    std::fs::create_dir_all(&data)?;
     // SAFETY: the shell calls setup once, before anything in the engine reads the environment.
     unsafe { std::env::set_var("NUZKY_DATA_DIR", &data) };
     nuzky_engine::text::set_added_fonts(data.join("fonts"));
+    nuzky_session::show_set_aside();
+    nuzky_session::on_set_aside(|| emit("setAside", &Value::Null, &[]));
+    account::init(phone);
     nuzky_core::diagnostics::init(&cache, None);
+    platform::hear_sound();
+    assistant::start();
     let mut app = APP.lock().unwrap();
     if app.is_none() {
         let library = std::sync::Arc::new(work::library(cache.clone()));
+        home::start(&library);
         *app = Some(App { cache, open: None, library });
+        account::start();
     }
-    Ok(json!({ "dataDir": data, "version": env!("CARGO_PKG_VERSION") }))
+    home::started();
+    Ok(json!({ "dataDir": data, "version": env!("CARGO_PKG_VERSION"), "limits": nuzky_engine::edit::LIMITS }))
 }

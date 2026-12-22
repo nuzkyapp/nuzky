@@ -44,11 +44,16 @@ fn write_index(dir: &Path, list: &[LutInfo]) -> std::io::Result<()> {
 /// Copies the `.cube` file at `path` into the library, once its LUT reads; the same file imported again keeps the
 /// name it came with first.
 pub fn import(dir: &Path, path: &Path) -> Result<LutInfo, String> {
+    import_named(dir, path, path)
+}
+
+/// `import` for a file whose own name is `named`, as a picker's copy has another.
+pub fn import_named(dir: &Path, path: &Path, named: &Path) -> Result<LutInfo, String> {
     let text = color::read_cube_text(path)?;
     color::parse_cube(&text)?;
     let hash = Sha256::digest(text.as_bytes());
     let id: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
-    let stem = path.file_stem().map(|s| s.to_string_lossy().trim().to_owned()).unwrap_or_default();
+    let stem = named.file_stem().map(|s| s.to_string_lossy().trim().to_owned()).unwrap_or_default();
     let name: String = if stem.is_empty() { "LUT".into() } else { stem.chars().take(255).collect() };
     let _turn = INDEX.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = read_index(dir)?;

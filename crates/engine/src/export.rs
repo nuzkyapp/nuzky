@@ -240,10 +240,11 @@ pub struct ExportOptions {
     /// Delivery preset; `resolution` and `fps` must then be `None` or the preset's own values.
     pub delivery: Option<Delivery>,
     /// HDR: 10-bit HEVC in HLG BT.2020, as iPhones record HDR, keeping the light and colour of HDR footage. The video
-    /// needs HDR footage (`hdr_footage`) and FFmpeg the libx265 encoder.
+    /// needs HDR footage (`hdr_footage`) and FFmpeg the libx265 encoder or VideoToolbox.
     pub hdr: bool,
     /// SDR as HEVC (`hvc1`) from the phone's hardware encoder, which keeps the picture in a smaller file than H.264. Set it
-    /// only where `hardware_hevc` says the encoder opens; HDR and the delivery presets choose their own encoder.
+    /// only where `hardware_hevc` says the encoder opens; HDR chooses its own. A delivery preset then gives the size, the
+    /// frame rate and the loudness, not its H.264.
     pub hevc: bool,
     /// Only the sound, as the timeline plays it and as long as it, in the `AudioFormat` the path's extension names.
     /// Takes no delivery preset or HDR; the size, frame rate and quality are not used.
@@ -368,6 +369,32 @@ pub fn export(
         })?;
     }
     Ok(measured)
+}
+
+/// `export` with a phone's encoder: HEVC that fails partway is not used again and the video is written in H.264, and an
+/// encoder the system took away while drawing was held (`hold`) starts again. Answers the options the file went out with.
+pub fn export_again(
+    project: &Project,
+    cache_dir: &Path,
+    out: &Path,
+    mut options: ExportOptions,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(ExportProgress),
+) -> Result<(Measured, ExportOptions)> {
+    let mut render = |options: &ExportOptions| {
+        crate::hold::again_after_hold(cancel, || export(project, cache_dir, out, options, cancel, &mut progress))
+    };
+    let measured = match render(&options) {
+        Err(error) if options.hevc && error.downcast_ref::<VideoEncoderFailed>().is_some() => {
+            log::warn!("HEVC export failed partway, writing H.264 instead: {error:#}");
+            let (w, h) = export_size(project, &options)?;
+            hardware_hevc_failed((w, h, export_fps(project, &options)));
+            options.hevc = false;
+            render(&options)?
+        }
+        rendered => rendered?,
+    };
+    Ok((measured, options))
 }
 
 /// The format of the sound alone the path asks for, checked before any work starts; `None` for a video.
@@ -569,16 +596,23 @@ pub fn hdr_footage(project: &Project) -> Vec<String> {
     names
 }
 
-/// The HEVC encoder an HDR export writes with. Phones and platforms play 10-bit HEVC in HLG as HDR.
-fn hdr_encoder() -> Result<ff::Codec> {
+/// The HEVC encoder an HDR export writes with: libx265, or without it Apple's own, as on an iPhone. FFmpeg gives
+/// Android's encoders only 8-bit frames. Phones and platforms play 10-bit HEVC in HLG as HDR.
+fn hdr_encoder() -> Option<ff::Codec> {
     init();
-    ff::encoder::find_by_name("libx265").ok_or_else(|| anyhow!("HDR_UNAVAILABLE: this FFmpeg has no libx265 encoder"))
+    ["libx265", "hevc_videotoolbox"].into_iter().find_map(ff::encoder::find_by_name)
 }
+
+const NO_HDR_ENCODER: &str = if cfg!(target_os = "android") {
+    "Nuzky can't write HDR with Android's video encoder."
+} else {
+    "This copy of FFmpeg has no libx265 encoder, which HDR export needs."
+};
 
 /// Why this video cannot export in HDR, as a sentence for the user; `None` when it can.
 pub fn hdr_unavailable(project: &Project) -> Option<&'static str> {
-    if hdr_encoder().is_err() {
-        Some("This copy of FFmpeg has no libx265 encoder, which HDR export needs.")
+    if hdr_encoder().is_none() {
+        Some(NO_HDR_ENCODER)
     } else if hdr_footage(project).is_empty() {
         Some("No clip in this video was filmed in HDR.")
     } else {
@@ -593,7 +627,7 @@ fn check_hdr(project: &Project) -> Result<()> {
     }
 }
 
-fn export_fps(project: &Project, options: &ExportOptions) -> u32 {
+pub fn export_fps(project: &Project, options: &ExportOptions) -> u32 {
     options.fps.or(options.delivery.and_then(Delivery::fps)).unwrap_or(project.canvas.fps)
 }
 
@@ -687,6 +721,9 @@ fn publish_with(
     Ok(())
 }
 
+/// FFmpeg for the phones is built without x264.
+const PHONE: bool = cfg!(any(target_os = "ios", target_os = "android"));
+
 /// The width and height of the video `options` export, both even.
 pub fn export_size(project: &Project, options: &ExportOptions) -> Result<(u32, u32)> {
     output_size(project, options, u32::MAX)
@@ -749,13 +786,13 @@ fn encode(
     let total_samples = crate::audio::us_to_samples(span.end) - first_sample;
 
     let vcodec = match delivery {
-        _ if options.hdr => hdr_encoder()?,
-        // Another H.264 encoder would not promise the profile and settings the platforms expect.
-        Some(delivery) => ff::encoder::find_by_name("libx264").ok_or_else(|| {
+        _ if options.hdr => hdr_encoder().with_context(|| format!("HDR_UNAVAILABLE: {NO_HDR_ENCODER}"))?,
+        _ if options.hevc => hardware_hevc_encoder().context("No hardware HEVC encoder in this FFmpeg build")?,
+        // Another H.264 encoder would not promise the profile and settings the platforms expect. A phone has only its own.
+        Some(delivery) if !PHONE => ff::encoder::find_by_name("libx264").ok_or_else(|| {
             anyhow!("{} needs the libx264 encoder, which this FFmpeg build does not have", delivery.label())
         })?,
-        None if options.hevc => hardware_hevc_encoder().context("No hardware HEVC encoder in this FFmpeg build")?,
-        None => ff::encoder::find_by_name("libx264")
+        _ => ff::encoder::find_by_name("libx264")
             .or_else(|| ff::encoder::find(ff::codec::Id::H264))
             .ok_or_else(|| anyhow!("No H.264 encoder available in this FFmpeg build"))?,
     };
@@ -776,13 +813,15 @@ fn encode(
         }
         None => Sound::Mix(Box::new(Mixer::new(cache_dir.to_path_buf()))),
     };
-    let mut mp4 = if options.hdr {
+    let mut mp4 = if options.hdr && vcodec.name() != "libx265" {
+        Mp4Writer::create(out, vcodec, (w, h, fps), options.crf, &[], true)?
+    } else if options.hdr {
         // x265 keeps the detail of x264 at a CRF about this much higher, in a smaller file.
         let crf = options.crf.saturating_add(HEVC_CRF_OFFSET);
         let x265 = [("preset", options.preset.as_str()), ("x265-params", "log-level=error")];
         Mp4Writer::create(out, vcodec, (w, h, fps), crf, &x265, true)?
     } else {
-        let profile = if delivery.is_some() { ("profile", "high") } else { ("", "") };
+        let profile = if delivery.is_some() && vcodec.name() == "libx264" { ("profile", "high") } else { ("", "") };
         let x264 = [("preset", options.preset.as_str()), profile];
         Mp4Writer::create(out, vcodec, (w, h, fps), options.crf, &x264, false)?
     };
@@ -993,21 +1032,32 @@ fn hardware_hevc_encoder() -> Option<ff::Codec> {
     ["hevc_videotoolbox", "hevc_mediacodec"].into_iter().find_map(ff::encoder::find_by_name)
 }
 
-type HevcOpens = Vec<((u32, u32, u32), bool)>;
+/// Which sizes and frame rates the encoders open at, in SDR and in HDR.
+type HevcOpens = Vec<(((u32, u32, u32), bool), bool)>;
 static HEVC_OPENS: std::sync::Mutex<HevcOpens> = std::sync::Mutex::new(Vec::new());
 
 /// Whether the phone's hardware HEVC encoder, VideoToolbox or MediaCodec, opens for `w` × `h` at `fps`.
-pub fn hardware_hevc((w, h, fps): (u32, u32, u32)) -> bool {
+pub fn hardware_hevc(size: (u32, u32, u32)) -> bool {
+    hevc_opens(size, false)
+}
+
+/// Whether the encoder of an HDR export opens for `w` × `h` at `fps`.
+pub fn hdr_opens(size: (u32, u32, u32)) -> bool {
+    hevc_opens(size, true)
+}
+
+fn hevc_opens(size: (u32, u32, u32), hdr: bool) -> bool {
     let mut known = HEVC_OPENS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(&(_, opens)) = known.iter().find(|(size, _)| *size == (w, h, fps)) {
+    if let Some(&(_, opens)) = known.iter().find(|(at, _)| *at == (size, hdr)) {
         return opens;
     }
-    let opens = hardware_hevc_encoder().is_some_and(|codec| {
-        open_video(codec, (w, h, fps), Quality::Recommended.crf(), &[], false, false)
-            .inspect_err(|error| log::info!("No HEVC export at {w}x{h} {fps} fps: {error:#}"))
+    let codec = if hdr { hdr_encoder() } else { hardware_hevc_encoder() };
+    let opens = codec.is_some_and(|codec| {
+        open_video(codec, size, Quality::Recommended.crf(), &[], hdr, false)
+            .inspect_err(|error| log::info!("No HEVC export at {size:?}, HDR {hdr}: {error:#}"))
             .is_ok()
     });
-    known.push(((w, h, fps), opens));
+    known.push(((size, hdr), opens));
     opens
 }
 
@@ -1026,8 +1076,8 @@ impl std::fmt::Display for VideoEncoderFailed {
 /// estimates there use H.264.
 pub fn hardware_hevc_failed(size: (u32, u32, u32)) {
     let mut known = HEVC_OPENS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    known.retain(|(at, _)| *at != size);
-    known.push((size, false));
+    known.retain(|(at, _)| *at != (size, false));
+    known.push(((size, false), false));
 }
 
 fn open_video(
@@ -1039,9 +1089,12 @@ fn open_video(
     global_header: bool,
 ) -> Result<ff::encoder::Video> {
     let mut venc = ff::codec::context::Context::new_with_codec(vcodec).encoder().video()?;
+    let hardware = vcodec.name().ends_with("_videotoolbox") || vcodec.name().ends_with("_mediacodec");
     let (yuv, space, primaries, trc) = if hdr {
         use ff::ffi::{AVColorPrimaries::AVCOL_PRI_BT2020, AVColorTransferCharacteristic::AVCOL_TRC_ARIB_STD_B67};
-        (Pixel::YUV420P10LE, color::Space::BT2020NCL, AVCOL_PRI_BT2020, AVCOL_TRC_ARIB_STD_B67)
+        // VideoToolbox takes 10 bits only in P010.
+        let yuv = if hardware { Pixel::P010LE } else { Pixel::YUV420P10LE };
+        (yuv, color::Space::BT2020NCL, AVCOL_PRI_BT2020, AVCOL_TRC_ARIB_STD_B67)
     } else {
         use ff::ffi::{AVColorPrimaries::AVCOL_PRI_BT709, AVColorTransferCharacteristic::AVCOL_TRC_BT709};
         (Pixel::YUV420P, color::Space::BT709, AVCOL_PRI_BT709, AVCOL_TRC_BT709)
@@ -1059,6 +1112,8 @@ fn open_video(
         (*ctx).color_trc = trc;
         if vcodec.id() == ff::codec::Id::HEVC && !hdr {
             (*ctx).profile = ff::ffi::AV_PROFILE_HEVC_MAIN;
+        } else if hdr && hardware {
+            (*ctx).profile = ff::ffi::AV_PROFILE_HEVC_MAIN_10;
         }
     }
     // For a global header FFmpeg's MediaCodec encoder encodes a frame, ends the stream and flushes, after which
@@ -1070,7 +1125,7 @@ fn open_video(
     for (name, value) in options.iter().filter(|(name, _)| !name.is_empty()) {
         vopts.set(name, value);
     }
-    if vcodec.name().ends_with("_videotoolbox") || vcodec.name().ends_with("_mediacodec") {
+    if hardware {
         let bits = hardware_bits_per_pixel(crf, vcodec.id() == ff::codec::Id::HEVC);
         venc.set_bit_rate((f64::from(w) * f64::from(h) * f64::from(fps) * bits) as usize);
     } else {
@@ -1160,7 +1215,7 @@ impl Mp4Writer {
             fps,
             w,
             h,
-            to_yuv: to_yuv(w, h, hdr)?,
+            to_yuv: to_yuv(w, h, yuv)?,
             rgba: frame::Video::new(if hdr { Pixel::RGBA64LE } else { Pixel::RGBA }, w, h),
             yuv: frame::Video::new(yuv, w, h),
             hdr,
@@ -1229,13 +1284,14 @@ impl Mp4Writer {
     }
 }
 
-fn to_yuv(w: u32, h: u32, hdr: bool) -> Result<Scaler> {
-    if hdr {
-        let colorspace = [(ff::ffi::SWS_CS_DEFAULT, true), (ff::ffi::SWS_CS_BT2020, false)];
-        return Scaler::new((Pixel::RGBA64LE, w, h), (Pixel::YUV420P10LE, w, h), scaling::Flags::BICUBIC, colorspace);
-    }
-    let colorspace = [(ff::ffi::SWS_CS_DEFAULT, true), (ff::ffi::SWS_CS_ITU709, false)];
-    Scaler::new((Pixel::RGBA, w, h), (Pixel::YUV420P, w, h), scaling::Flags::BICUBIC, colorspace)
+/// From the renderer's RGBA to `yuv`: 8 bits in BT.709, 10 bits from 16-bit RGBA in BT.2020.
+fn to_yuv(w: u32, h: u32, yuv: Pixel) -> Result<Scaler> {
+    let (rgba, matrix) = match yuv {
+        Pixel::YUV420P => (Pixel::RGBA, ff::ffi::SWS_CS_ITU709),
+        _ => (Pixel::RGBA64LE, ff::ffi::SWS_CS_BT2020),
+    };
+    let colorspace = [(ff::ffi::SWS_CS_DEFAULT, true), (matrix, false)];
+    Scaler::new((rgba, w, h), (yuv, w, h), scaling::Flags::BICUBIC, colorspace)
 }
 
 /// Ceiling in dBTP the limiter holds the levelled mix under. The AAC encoder adds peaks of its
@@ -1479,6 +1535,42 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The encoder of an iPhone, which takes 10 bits in another layout than libx265.
+    #[test]
+    fn videotoolbox_writes_hdr_in_ten_bits() {
+        init();
+        let Some(codec) = ff::encoder::find_by_name("hevc_videotoolbox") else { return };
+        let dir = std::env::temp_dir().join(format!("nuzky-hdr-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("out.mp4");
+        let mut mp4 = Mp4Writer::create(&out, codec, (640, 360, 30), Quality::Recommended.crf(), &[], true)
+            .expect("the encoder opens");
+        let white = [u16::MAX.to_le_bytes(); 4].concat().repeat(640 * 360);
+        (0..3).for_each(|i| mp4.frame(i, &white).unwrap());
+        mp4.finish().unwrap();
+        assert!(crate::media::is_hdr(&out).unwrap());
+        let mut input = crate::media::open_input(&out).unwrap();
+        let mut decoder = ff::codec::context::Context::from_parameters(input.stream(0).unwrap().parameters())
+            .unwrap()
+            .decoder()
+            .video()
+            .unwrap();
+        let mut frame = frame::Video::empty();
+        let mut shown = false;
+        for (_, packet) in input.packets().filter(|(stream, _)| stream.index() == 0) {
+            decoder.send_packet(&packet).unwrap();
+            shown |= decoder.receive_frame(&mut frame).is_ok();
+        }
+        decoder.send_eof().unwrap();
+        if !shown {
+            decoder.receive_frame(&mut frame).unwrap();
+        }
+        assert_eq!(frame.format(), Pixel::YUV420P10LE);
+        let luma = u16::from_le_bytes([frame.data(0)[0], frame.data(0)[1]]);
+        assert!((932..=948).contains(&luma), "white is 940 in 10 bits, not {luma}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn publish_refuses_late_collision_unless_replace_was_confirmed() {
         let dir = std::env::temp_dir().join(format!("nuzky-publish-{}", uuid::Uuid::new_v4()));
@@ -1572,7 +1664,7 @@ mod tests {
         let mut expected = frame::Video::new(Pixel::YUV420P, w, h);
         one_pass.run(&rgba, &mut expected).unwrap();
 
-        let mut to_yuv = to_yuv(w, h, false).unwrap();
+        let mut to_yuv = to_yuv(w, h, Pixel::YUV420P).unwrap();
         // A machine with one core converts on one thread; the pixels must match either way.
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         assert!(to_yuv.threads() > 1 || cores == 1, "the conversion runs on {} thread", to_yuv.threads());

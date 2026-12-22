@@ -1,5 +1,7 @@
 import { Platform, StyleSheet } from 'react-native';
 
+import { clock, formatLength } from '../../src/lib/time';
+
 export const color = {
   bg: '#060607',
   stage: '#000000',
@@ -36,6 +38,14 @@ export const font = {
 
 export const liquidGlass = Platform.OS === 'ios' && parseInt(String(Platform.Version), 10) >= 26;
 
+/** How far text in a place of a fixed height grows with the system's text size: bars, tabs, chips and the timeline. Text
+ * elsewhere grows as far as the system asks. */
+export const FIXED_TEXT = 1.2;
+
+/** How far a screen's title and the names in tiles grow, which have only the width of the screen or of their tile. From
+ * this size on a row's value stands under its label. */
+export const LARGE_TEXT = 1.6;
+
 /** What the phone calls the place exports are saved to. */
 export const gallery = Platform.OS === 'android' ? 'Gallery' : 'Photos';
 
@@ -50,16 +60,14 @@ export const type = StyleSheet.create({
   measure: { fontFamily: font.mono, fontSize: 12, color: color.muted },
 });
 
-export function time(us: number, tenths = false): string {
-  const total = Math.max(0, us) / 1e6;
-  const minutes = Math.floor(total / 60);
-  const seconds = total - minutes * 60;
-  const whole = Math.floor(seconds).toString().padStart(2, '0');
-  return tenths ? `${minutes}:${whole}.${Math.floor((seconds % 1) * 10)}` : `${minutes}:${whole}`;
-}
+/** Seconds of `us`, half a millisecond on: a changed speed leaves a length some microseconds short of a whole second. */
+const secondsOf = (us: number) => (Math.max(0, us) + 500) / 1e6;
+
+/** A length or a moment as people read it, rounded as on the desktop and in what the AI changed; with `tenths` to a tenth. */
+export const time = (us: number, tenths = false) => (tenths ? clock(us) : formatLength(us));
 
 export function timecode(us: number, fraction = true): string {
-  const total = Math.max(0, us) / 1e6;
+  const total = secondsOf(us);
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = Math.floor(total % 60);

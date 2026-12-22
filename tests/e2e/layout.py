@@ -188,8 +188,8 @@ def layout(r):
         tabs = r.s.run("return [...document.querySelectorAll('[role=tablist][aria-label=Library] [role=tab]')].map((t) => { const s = t.querySelector('span');"
                        " const b = t.getBoundingClientRect(); return {top: Math.round(b.top), whole: s.scrollWidth <= s.clientWidth + 1 && s.getBoundingClientRect().right <= b.right + 1}; })")
         rows = sorted({t['top'] for t in tabs})
-        r.check('in the narrowest library the tabs take two rows of four, every label whole inside its tab',
-                len(tabs) == 8 and len(rows) == 2 and all(t['whole'] for t in tabs) and [t['top'] for t in tabs].count(rows[0]) == 4, tabs)
+        r.check('in the narrowest library the tabs take two rows, five over four, every label whole inside its tab',
+                len(tabs) == 9 and len(rows) == 2 and all(t['whole'] for t in tabs) and [t['top'] for t in tabs].count(rows[0]) == 5, tabs)
         r.check('in the smallest window the name and Saved still sit in the middle', title_centred(r), title_place(r))
         r.shot('small-window')
         resize(r, w, h)

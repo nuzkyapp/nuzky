@@ -8,6 +8,7 @@ use anyhow::{Result, ensure};
 use nuzky_engine::model::Project;
 use nuzky_engine::recap::{Recap, RecapOptions, RecapTotals};
 use nuzky_session::host::Host;
+use nuzky_session::summary::RunChange;
 use serde::Serialize;
 
 use crate::jobs::Report;
@@ -43,6 +44,22 @@ pub fn build(host: &Host, run_id: Option<&str>) -> Result<(Recap, Vec<String>)> 
     };
     ensure!(after.duration_us() > 0, "Add something to the timeline before exporting a recap.");
     nuzky_mcp::recap::recap(before, after, &host.transcripts)
+}
+
+/// The lines `changes` of the run `run_id` with what its cut removed, after the line about the length, and whether it cut
+/// something a recap can show. It reads the history and the transcripts, so it may take a moment. Fails when the run
+/// changed nothing or is not kept.
+pub fn run_changes(host: &Host, run_id: &str, mut changes: Vec<RunChange>) -> Result<(Vec<RunChange>, bool)> {
+    let (before, after) = host.session.run_pair(run_id)?;
+    let (recap, _) = nuzky_mcp::recap::recap(before, after, &host.transcripts)?;
+    if let Some(text) = nuzky_mcp::recap::line(&recap.totals()) {
+        let after = |prefixes: &[&str]| changes.iter().position(|c| prefixes.iter().any(|p| c.text.starts_with(p)));
+        let at = after(&["Cut out "])
+            .or_else(|| after(&["Shortened the video ", "Lengthened the video "]))
+            .map_or(0, |i| i + 1);
+        changes.insert(at, RunChange { text, clip_ids: Vec::new(), at_us: None });
+    }
+    Ok((changes, !recap.cuts.is_empty()))
 }
 
 /// What the recap of the run `run_id`, or of everything since the raw import, shows.
@@ -100,5 +117,7 @@ pub fn render(
         prepared();
         done?;
     }
-    nuzky_engine::recap::render(&recap, cache, out, options, cancel, |p| report(p, Some("Rendering recap")))
+    nuzky_engine::hold::again_after_hold(cancel, || {
+        nuzky_engine::recap::render(&recap, cache, out, options, cancel, |p| report(p, Some("Rendering recap")))
+    })
 }

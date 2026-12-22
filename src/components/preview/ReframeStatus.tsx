@@ -1,7 +1,8 @@
 import { useRef, type ReactNode } from "react";
 import { Loader2 } from "lucide-react";
 import { api } from "../../lib/api";
-import { NO_ROOM, clipToFollow, roomToFollow, startPicking } from "../../lib/follow";
+import { startPicking } from "../../lib/follow";
+import { NO_ROOM, clipToFollow, roomToFollow } from "../../lib/framing";
 import { useReframe } from "../../lib/reframe";
 import { findClip, transformAtPlayhead, undoAction, useEditor } from "../../lib/store";
 import type { Snapshot } from "../../lib/types";

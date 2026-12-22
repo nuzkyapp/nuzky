@@ -1,23 +1,13 @@
 import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
 import { aiLocked, currentEpoch, useEditor, whenIdle } from "./store";
-import type { EditCmd, JobEvent, Snapshot } from "./types";
-
-/** A caption, title, sticker or graphic over a face, as `nuzky_vision::covered::Covered` reports it. */
-export interface Covered {
-  clip_id: string;
-  kind: "caption" | "text" | "sticker" | "graphic";
-  label: string;
-  start_us: number;
-  end_us: number;
-  time_us: number;
-  suggestion: { edits: EditCmd[] } | null;
-}
+import { NOTHING_COVERED, describes, moveOffFaces, type FaceCheck } from "./covered";
+import type { JobEvent, Snapshot } from "./types";
 
 interface FacesState {
   job: string | null;
   /** What the last check found, for the revision it looked at, and the one shown. */
-  found: { covered: Covered[]; revision: number; sessionEpoch: string; at: number } | null;
+  found: (FaceCheck & { at: number }) | null;
   /** The step that moved them, offered for Undo while it is the newest. */
   moved: { snap: Snapshot; text: string } | null;
 }
@@ -48,10 +38,10 @@ export function onFacesJob(job: JobEvent) {
   useFaces.setState({ job: null });
   const { toast, snap } = useEditor.getState();
   if (job.status === "done" && job.output) {
-    const out = JSON.parse(job.output) as { covered: Covered[]; revision: number; sessionEpoch: string };
+    const out = JSON.parse(job.output) as FaceCheck;
     // Another project was opened meanwhile: the result names clips of a project no longer open.
     if (snap?.sessionEpoch !== out.sessionEpoch) return;
-    if (out.covered.length === 0) toast({ kind: "success", text: "No caption, text, sticker or graphic covers a face." });
+    if (out.covered.length === 0) toast({ kind: "success", text: NOTHING_COVERED });
     else {
       useFaces.setState({ found: { ...out, at: 0 } });
       show(0);
@@ -77,23 +67,12 @@ export function show(at: number) {
   seek(item.time_us);
 }
 
-/** Whether the findings still describe the project: any edit after the check may have moved what they name. */
-export function current(found: FacesState["found"], snap: Snapshot | null) {
-  return !!found && !!snap && snap.revision === found.revision && snap.sessionEpoch === found.sessionEpoch;
-}
-
 /** Moves every finding that has a free place there, as one undo step. */
 export async function moveAll() {
   const { found } = useFaces.getState();
-  if (!found || !current(found, useEditor.getState().snap)) return;
-  const movable = found.covered.filter((c) => c.suggestion);
-  const snap = await useEditor.getState().edit(movable.flatMap((c) => c.suggestion!.edits));
+  if (!found || !describes(found, useEditor.getState().snap)) return;
+  const { cmds, text } = moveOffFaces(found.covered);
+  const snap = await useEditor.getState().edit(cmds);
   if (!snap) return;
-  const counted = (["caption", "text", "sticker", "graphic"] as const).flatMap((kind) => {
-    const n = movable.filter((c) => c.kind === kind).length;
-    return n ? [`${n} ${kind}${n === 1 ? "" : "s"}`] : [];
-  });
-  const left = found.covered.length - movable.length;
-  const text = `Moved ${counted.join(" and ")} off the face` + (left > 0 ? `, ${left} had no free place` : "");
   useFaces.setState({ found: null, moved: { snap, text } });
 }

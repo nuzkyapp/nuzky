@@ -366,7 +366,7 @@ pub fn explain(error: anyhow::Error) -> String {
     }
 }
 
-/// A gap this long between two words starts a new paragraph, as in the Transcript panel (`paragraphs` in speech.ts).
+/// A gap this long between two words starts a new paragraph, as in the Transcript panel (`paragraphs` in transcript.ts).
 const PARAGRAPH_GAP_US: i64 = 1_000_000;
 /// A paragraph this many words long ends at its next sentence end, as in the Transcript panel.
 const PARAGRAPH_WORDS: usize = 35;
@@ -381,7 +381,8 @@ fn timecode(us: i64) -> String {
 /// The timeline's speech as the Transcript panel shows it, corrected words and cuts included: its paragraphs, apart
 /// by an empty line, each led by the time of its first word with `timed`.
 pub fn text(project: &Project, transcripts: &TranscriptStore, timed: bool) -> Result<String> {
-    let words = transcript::derive(project, transcripts)?.words;
+    let derived = transcript::derive(project, transcripts)?;
+    let words = &derived.words;
     ensure!(!words.is_empty(), "There is no transcript yet. Transcribe the timeline first.");
     let ends_sentence = |text: &str| text.trim_end_matches(['"', '”', '»', ')']).ends_with(['.', '!', '?', '…']);
     let mut starts = vec![0];
@@ -393,6 +394,8 @@ pub fn text(project: &Project, transcripts: &TranscriptStore, timed: bool) -> Re
             starts.push(i);
         }
     }
+    let said_again = said_again(&takes::takes(project, &derived), words.len());
+    starts.retain(|start| !said_again.iter().any(|[from, to]| from < start && start <= to));
     let ends = starts.iter().skip(1).copied().chain([words.len()]);
     let paragraphs: Vec<String> = starts
         .iter()
@@ -403,6 +406,34 @@ pub fn text(project: &Project, transcripts: &TranscriptStore, timed: bool) -> Re
         })
         .collect();
     Ok(paragraphs.join("\n\n") + "\n")
+}
+
+/// The first and last word of every sentence the timeline says at least twice, which the Transcript panel keeps in one
+/// paragraph (`takeRows` in transcript.ts); a sentence whose takes interleave flows as text.
+fn said_again(groups: &[TakeGroup], words: usize) -> Vec<[usize; 2]> {
+    let mut take_of = vec![None; words];
+    for (g, group) in groups.iter().enumerate() {
+        for (k, take) in group.takes.iter().enumerate() {
+            for part in &take.parts {
+                if let takes::Part::Live { from, to } = part {
+                    take_of[*from..=*to].iter_mut().for_each(|of| *of = of.or(Some((g, k))));
+                }
+            }
+        }
+    }
+    (0..groups.len())
+        .filter_map(|g| {
+            let mut spans: Vec<[usize; 2]> = (0..groups[g].takes.len())
+                .filter_map(|k| {
+                    let said = |of: &Option<(usize, usize)>| *of == Some((g, k));
+                    Some([take_of.iter().position(said)?, take_of.iter().rposition(said)?])
+                })
+                .collect();
+            spans.sort_unstable();
+            let apart = spans.windows(2).all(|pair| pair[0][1] < pair[1][0]);
+            (spans.len() >= 2 && apart).then(|| [spans[0][0], spans[spans.len() - 1][1]])
+        })
+        .collect()
 }
 
 /// Saves the transcript as text at `path`; an existing file is replaced only with `replace_existing`.
@@ -694,6 +725,35 @@ mod tests {
         let tight = placed(&host);
         assert_eq!(texts(&tight).len(), current.words.len());
         assert!(tight.pauses.is_empty());
+        drop(host);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn saved_text_keeps_a_sentence_said_twice_in_one_paragraph_as_the_panel_does() {
+        let (dir, host) = fixture();
+        let project = host.session.state().unwrap().project;
+        let talk = project.asset("talk").unwrap();
+        let mut record = host.transcripts.get(talk).unwrap().unwrap();
+        record.words.clear();
+        for (start_us, sentence) in [
+            (0, "Dneska vám ukážu, jak natočit video."),
+            (3_000_000, "Dneska vám ukážu, jak natočit video za deset minut."),
+            (7_000_000, "Kamera musí stát pevně."),
+        ] {
+            record.words.extend(sentence.split(' ').zip(0i64..).map(|(text, i)| nuzky_engine::speech::Word {
+                start_us: start_us + i * 300_000,
+                end_us: start_us + i * 300_000 + 250_000,
+                text: text.into(),
+                probability: 0.9,
+            }));
+        }
+        host.transcripts.put(talk, &record).unwrap();
+        assert_eq!(
+            text(&project, &host.transcripts, true).unwrap(),
+            "00:00 Dneska vám ukážu, jak natočit video. Dneska vám ukážu, jak natočit video za deset minut.\n\n\
+             00:07 Kamera musí stát pevně.\n"
+        );
         drop(host);
         std::fs::remove_dir_all(dir).unwrap();
     }

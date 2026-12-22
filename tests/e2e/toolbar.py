@@ -76,8 +76,9 @@ def toolbar(r):
     r.s.run(f"{hover.replace('arguments[0]', tile)}")
     wait(lambda: r.s.run("return document.querySelector('[data-tooltip] span')?.textContent ?? null"), 2)
     r.s.run(f"{hover.replace('arguments[0]', tile + '.querySelector(\"button[aria-label^=Remove]\")')}")
-    nested = r.s.run(f"""const remove = {tile}.querySelector('button[aria-label^=Remove]');
+    removing = lambda: r.s.run(f"""const remove = {tile}.querySelector('button[aria-label^=Remove]');
         return {{tip: document.querySelector('[data-tooltip] span')?.textContent ?? null, own: remove.title, tile: {tile}.title !== ''}};""")
+    nested = wait(lambda: (lambda t: t if (t['tip'] or '').startswith('Remove') else None)(removing()), 0.3, 0.05) or removing()
     r.check("moving onto a tile's Remove shows Remove's tooltip, with the button's own title empty so the tile's cannot show",
             nested == {'tip': 'Remove from project, with its clips', 'own': '', 'tile': True}, nested)
     r.s.run(f"{tile}.querySelector('button[aria-label^=Remove]').dispatchEvent(new PointerEvent('pointerout', {{bubbles: true, pointerType: 'mouse', relatedTarget: null}}))")

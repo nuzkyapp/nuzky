@@ -5,14 +5,15 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use nuzky_analysis::models_dir;
 use nuzky_engine::audio::{Chain, chains, has_audio};
 use nuzky_engine::model::{Asset, AssetKind, ClipContent, Project};
 use nuzky_vision::models::{self, Model};
 
-use crate::jobs::Jobs;
+use crate::jobs::{Jobs, check_cancelled};
 
 /// The files of `project` whose sound is not decoded into `cache` yet, each with its sound cache, leaving out those
 /// that `failed`.
@@ -119,8 +120,45 @@ impl Sound {
         files
     }
 
+    /// Makes the steps `work` of `asset` one after another. A step no clip needs any more, as cleaning once Clean
+    /// voice is off while Reduce echo stays, is left out, or stops as if cancelled; `needed` is asked at most twice a
+    /// second. `making` is the file being made, which a failure or a panic leaves unmade.
+    #[allow(clippy::too_many_arguments)]
+    pub fn make(
+        self,
+        work: &[(Chain, PathBuf)],
+        cache: &Path,
+        asset: &Asset,
+        cancel: &AtomicBool,
+        needed: impl Fn(&Chain) -> bool,
+        making: &mut PathBuf,
+        report: &mut dyn FnMut(f32),
+    ) -> anyhow::Result<()> {
+        for (index, (chain, output)) in work.iter().enumerate() {
+            if !needed(chain) {
+                continue;
+            }
+            making.clone_from(output);
+            check_cancelled(cancel)?;
+            let mut asked = Instant::now();
+            let progress = |part| {
+                if asked.elapsed() > Duration::from_millis(500) {
+                    asked = Instant::now();
+                    if !needed(chain) {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+                check_cancelled(cancel)?;
+                report((index as f32 + part) / work.len() as f32);
+                Ok(())
+            };
+            self.step(chain, cache, asset, progress)?;
+        }
+        check_cancelled(cancel)
+    }
+
     /// Makes or measures `chain` of `asset`.
-    pub fn step(
+    fn step(
         self,
         chain: &Chain,
         cache: &Path,
@@ -209,7 +247,8 @@ impl People {
             .collect()
     }
 
-    /// Finds it in the parts `chunks` of `asset`, into `cache`, a part at a time.
+    /// Looks for it in the parts `chunks` of `asset`, into `cache`, a part at a time. Answers whether a person is in the
+    /// file, whose clips show as recorded without one.
     pub fn prepare(
         self,
         asset: &Asset,
@@ -217,11 +256,16 @@ impl People {
         cache: &Path,
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(f32),
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
         let models = models_dir();
         match self {
-            People::Mattes => nuzky_vision::matte::prepare_file(asset, chunks, cache, &models, cancel, progress),
-            People::Eyes => nuzky_vision::eyes::prepare_file(asset, chunks, cache, &models, cancel, progress),
+            People::Mattes => {
+                nuzky_vision::matte::prepare_file(asset, chunks, cache, &models, cancel, progress)?;
+                Ok(!nuzky_engine::matte::nobody(cache, &asset.path))
+            }
+            People::Eyes => {
+                nuzky_vision::eyes::prepare_file(asset, chunks, cache, &models, cancel, progress).map(|()| true)
+            }
         }
     }
 }

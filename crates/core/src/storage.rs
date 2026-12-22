@@ -137,7 +137,7 @@ pub fn clear_group(cache: &Path, group: StorageGroupId, blocked: &Blocked, keep:
 
 /// Clears every folder of `cache`, a cache that holds only what Nuzky makes again, by the rules `clear_group` keeps;
 /// the files at its top, such as the log, stay. Refused with `STORAGE_BUSY:` while anything blocks a group.
-pub fn clear_whole(cache: &Path, blocked: &Blocked, keep: &[String]) -> Result<(), String> {
+pub fn clear_whole(cache: &Path, blocked: &Blocked, keep: &[String], left: &[&str]) -> Result<(), String> {
     if let Some((_, reason)) = blocked.first() {
         return Err(format!("STORAGE_BUSY: {reason}"));
     }
@@ -148,6 +148,7 @@ pub fn clear_whole(cache: &Path, blocked: &Blocked, keep: &[String]) -> Result<(
         .flatten()
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|folder| !left.contains(&folder.as_str()))
         .collect();
     clear(cache, &folders.iter().map(String::as_str).collect::<Vec<_>>(), keep);
     Ok(())
@@ -169,10 +170,21 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
             "posters",
             "thumbs",
             "still",
+            "filmstrip",
         ],
         _ => &["audio", "voice", "dereverb", "level"],
     };
-    let never = ["speech-model", "models", "vision-models", "screen-recording", "voiceover", "signIn", "soundSearch"];
+    let never = [
+        "speech-model",
+        "models",
+        "vision-models",
+        "screen-recording",
+        "voiceover",
+        "signIn",
+        "account",
+        "soundSearch",
+        "library",
+    ];
     let kind = kinds.iter().find(|kind| !unrelated.contains(&kind.as_str()) && !never.contains(&kind.as_str()))?;
     let uses = if group == StorageGroupId::Sound { "the prepared sound" } else { "these pictures" };
     let what = match kind.as_str() {
@@ -183,7 +195,7 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
         "proxy" => "the preview copy of your video",
         "matte" | "cover-mask" | "cover-pick" => "Nuzky to finish finding the person",
         "eyes" => "Nuzky to finish measuring the eyes",
-        "posters" | "thumbs" | "still" => "Nuzky to finish drawing the pictures",
+        "posters" | "thumbs" | "still" | "filmstrip" => "Nuzky to finish drawing the pictures",
         _ => "the analysis",
     };
     let wait =

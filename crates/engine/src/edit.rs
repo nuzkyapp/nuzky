@@ -6,11 +6,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::layout::{DEFAULT_BACKGROUND_BLUR, Layout};
 use crate::model::{
-    Adjust, Animation, Asset, AssetKind, Background, CAPTIONS_TRACK, Canvas, CaptionWord, Chapter, Clip, ClipContent,
-    Crop, Cue, CutKind, Ease, Effect, GraphicValue, Keyframe, Keywords, LetterCase, LogProfile, LoopAnimation, Lut,
-    MAX_CANVAS_SIDE, MAX_CLIP_EFFECTS, MAX_FPS, MAX_SCRIPT_CHARS, Mono, Project, ProjectTemplate, ReelCandidate, Shape,
-    ShapeKind, ShapeStyle, SpeedPoint, TextAlign, TextShadow, TextStyle, Thumbnail, ThumbnailFormat, Track, TrackKind,
-    Transform, Transition, WordCorrection, word_ranges,
+    Adjust, Animation, Asset, AssetKind, Background, CAPTIONS_TRACK, Canvas, CaptionWord, Chapter, ChromaKey, Clip,
+    ClipContent, Crop, Cue, CutKind, Ease, Effect, GraphicValue, Keyframe, Keywords, LetterCase, LogProfile,
+    LoopAnimation, Lut, MAX_CANVAS_SIDE, MAX_CLIP_EFFECTS, MAX_FPS, MAX_SCRIPT_CHARS, Mono, Project, ProjectTemplate,
+    ReelCandidate, Shape, ShapeKind, ShapeStyle, SpeedPoint, TextAlign, TextShadow, TextStyle, Thumbnail,
+    ThumbnailFormat, Track, TrackKind, Transform, Transition, WordCorrection, word_ranges,
 };
 
 pub const MAIN_TRACK: &str = "main";
@@ -304,7 +304,8 @@ pub enum EditCmd {
     /// usually play at the same time on tracks of their own; nothing about their time changes. `pictureInPicture` puts
     /// the first clip where and as `addPictureInPicture` does, keeping its border, and moves it onto a video track right
     /// above the second when it is lower; the second covers the canvas without rounded corners or shadow. A main-track
-    /// clip shows under every other track, so it can only be the second.
+    /// clip shows under every other track, so it can only be the second. The window's corners and shadow go when it
+    /// takes a cell of another layout.
     SplitScreen {
         clip_ids: Vec<String>,
         layout: SplitLayout,
@@ -430,6 +431,10 @@ pub enum EditCmd {
         /// Video, image and adjustment clips: `{"type": "file", id, name, strength}` puts a LUT from the user's LUT
         /// library over the clip at a strength from 0 to 1; `{"type": "none"}` removes it.
         lut: Option<Lut>,
+        /// Video and image clips: takes a green or blue screen out, `{"type": "color", "color": "#rrggbb"}`, or
+        /// `"color": "auto"` to find the screen's colour in the footage; `{"type": "none"}` shows the picture as
+        /// recorded. Send the whole key to change one of its values.
+        chroma_key: Option<Box<ChromaKey>>,
         /// Shape clips: their size, fill, outline and corners, all at once.
         shape_style: Option<ShapeStyle>,
     },
@@ -502,7 +507,8 @@ pub enum EditCmd {
     /// Puts other media in a clip. The clip keeps its id, place, length, speed, size, position, keyframes,
     /// animations and effects, and reads the new media from its start, or from the part the user chose.
     /// A video track takes a video or an image, an audio track a file with sound. Media shorter than the
-    /// clip at its speed is refused. Sound settings drop off when the new media has no sound.
+    /// clip at its speed is refused, except a sound that lasts until the video ends: the clip then ends with it.
+    /// Sound settings drop off when the new media has no sound.
     ReplaceClip {
         clip_id: String,
         asset_id: String,
@@ -999,6 +1005,7 @@ pub fn media(asset: &Asset, transform: Transform, shape: Option<Shape>) -> ClipC
         mono: Mono::Off,
         background: Default::default(),
         eye_contact: false,
+        chroma_key: Default::default(),
         log: Default::default(),
         lut: Default::default(),
         reverse: false,
@@ -1030,6 +1037,10 @@ fn picture_in_picture(canvas: &Canvas, asset: &Asset) -> Transform {
         scale,
         ..Transform::default()
     }
+}
+
+fn is_pip_window(shape: &Option<Shape>) -> bool {
+    shape.as_ref().is_some_and(|s| (s.radius, s.shadow) == (PIP_RADIUS, PIP_SHADOW))
 }
 
 /// The rounded corners and soft shadow of a picture in picture on its window, or plain edges on the clip under it;
@@ -1186,11 +1197,13 @@ impl Project {
         at
     }
 
-    /// A track of `kind` free over [start, end) that is kept in place or not, creating one if needed.
-    /// Captions tracks only take generated captions, so regenerating them never removes a title.
+    /// A track of `kind` free over [start, end) that is kept in place or not, creating one if needed. Pictures go
+    /// under the titles shown then. Captions tracks only take generated captions, so regenerating them never removes a
+    /// title.
     fn free_track(&mut self, kind: TrackKind, start: i64, end: i64, keep_in_place: bool) -> usize {
-        let found = self
-            .tracks
+        let title = |&i: &usize| kind == TrackKind::Video && self.shows_title(i, start, end);
+        let below = (1..self.tracks.len()).find(title).unwrap_or(self.tracks.len());
+        let found = self.tracks[..below]
             .iter()
             .enumerate()
             .skip(1)
@@ -1203,11 +1216,29 @@ impl Project {
             .map(|(i, _)| i);
         found.unwrap_or_else(|| {
             let at = match kind {
-                TrackKind::Video => self.tracks.iter().rposition(|t| t.kind == TrackKind::Video).unwrap_or(0) + 1,
+                TrackKind::Video => {
+                    self.tracks[..below].iter().rposition(|t| t.kind == TrackKind::Video).unwrap_or(0) + 1
+                }
                 TrackKind::Audio | TrackKind::Text => self.tracks.len(),
             };
             self.insert_track(at, kind, keep_in_place)
         })
+    }
+
+    /// Whether track `i` has a title, not a caption, during [start, end).
+    fn shows_title(&self, i: usize, start: i64, end: i64) -> bool {
+        let track = &self.tracks[i];
+        track.kind == TrackKind::Text && !track.is_captions() && !self.is_free(i, start, end, None)
+    }
+
+    /// A track for a sticker over [start, end): over the titles shown then, so what was added last is not hidden.
+    fn sticker_track(&mut self, start: i64, end: i64) -> usize {
+        let title = (1..self.tracks.len()).rev().find(|&i| self.shows_title(i, start, end));
+        let Some(title) = title else { return self.free_track(TrackKind::Video, start, end, false) };
+        let free = |&i: &usize| self.tracks[i].kind == TrackKind::Video && self.is_free(i, start, end, None);
+        let found = (title + 1..self.tracks.len()).find(free);
+        let top = self.tracks.iter().rposition(|t| t.kind == TrackKind::Video).unwrap_or(0).max(title);
+        found.unwrap_or_else(|| self.insert_track(top + 1, TrackKind::Video, false))
     }
 
     /// Lays out main-track clips back to back. Existing clips keep their order; a clip
@@ -1312,9 +1343,7 @@ impl Project {
                     self.tracks[ti].clips[ci].duration_us = 0
                 }
                 Some((before, after)) if inside && !before.is_empty() && !after.is_empty() => {
-                    set_words(&mut self.tracks[ti].clips[ci], after);
-                    self.split_clip(ti, ci, range.end_us);
-                    set_words(&mut self.tracks[ti].clips[ci], before);
+                    self.split_words(ti, ci, range.end_us, before);
                 }
                 Some((before, after)) => {
                     let keep_before = !before.is_empty();
@@ -1346,6 +1375,25 @@ impl Project {
         }
     }
 
+    fn delete_clips(&mut self, gone: impl Fn(&Clip) -> bool, min: i64) {
+        let cuts: Vec<(i64, i64)> = self
+            .track_index(MAIN_TRACK)
+            .map(|ti| &self.tracks[ti].clips)
+            .into_iter()
+            .flatten()
+            .filter(|c| gone(c))
+            .map(|c| (c.start_us, c.duration_us))
+            .collect();
+        for t in &mut self.tracks {
+            t.clips.retain(|c| !gone(c));
+        }
+        // The main track closes the gap, so the other tracks lose that time too and captions and
+        // overlays stay over the same picture, as when trimming. Later cuts first keep earlier ones valid.
+        for (start, duration) in cuts.into_iter().rev() {
+            self.ripple_others(start, -duration, min);
+        }
+    }
+
     fn follows_main(&self, ti: usize) -> bool {
         let track = &self.tracks[ti];
         !self.unlinked && track.id != MAIN_TRACK && !stays_in_place(track)
@@ -1370,6 +1418,17 @@ impl Project {
                 self.open_track(ti, at, delta);
             }
         }
+    }
+
+    /// Splits a generated caption at `at`: the first part says `before`, the second the words heard from there on.
+    fn split_words(&mut self, ti: usize, ci: usize, at: i64, before: Vec<CaptionWord>) -> usize {
+        let second = self.split_clip(ti, ci, at);
+        let clips = &mut self.tracks[ti].clips;
+        if let Some((_, after)) = heard_sides(&clips[second], 0, 0) {
+            set_words(&mut clips[second], after);
+        }
+        set_words(&mut clips[ci], before);
+        second
     }
 
     /// Opens `delta` of time at `at` on one track: later clips move along, and a clip across the edge opens there too:
@@ -1398,14 +1457,11 @@ impl Project {
                 }
             }
             sides => {
-                if let Some((_, after)) = &sides {
-                    set_words(clip, after.clone());
-                }
-                let second = self.split_clip(ti, ci, at);
+                let second = match sides {
+                    Some((before, _)) => self.split_words(ti, ci, at, before),
+                    None => self.split_clip(ti, ci, at),
+                };
                 self.tracks[ti].clips[second].start_us += delta;
-                if let Some((before, _)) = sides {
-                    set_words(&mut self.tracks[ti].clips[ci], before);
-                }
             }
         }
     }
@@ -1805,11 +1861,15 @@ impl Project {
             }
             EditCmd::RemoveAsset { asset_id } => {
                 self.assets.retain(|a| a.id != asset_id);
+                self.delete_clips(
+                    |c| match &c.content {
+                        ClipContent::Media { asset_id: a, .. } => *a == asset_id,
+                        ClipContent::Graphic { scene, .. } => crate::graphics::scene::images(scene).contains(&asset_id),
+                        _ => false,
+                    },
+                    min,
+                );
                 for t in &mut self.tracks {
-                    t.clips.retain(|c| !matches!(&c.content, ClipContent::Media { asset_id: a, .. } if *a == asset_id));
-                    t.clips.retain(
-                        |c| !matches!(&c.content, ClipContent::Graphic { scene, .. } if crate::graphics::scene::images(scene).contains(&asset_id)),
-                    );
                     // An image behind a person goes with the image; the person stays.
                     for c in &mut t.clips {
                         if let ClipContent::Media { background, .. } = &mut c.content
@@ -1906,7 +1966,11 @@ impl Project {
                         ..Transform::default()
                     }
                 });
-                self.add_overlay(&asset, start_us, duration, transform, None, out);
+                let start = start_us.max(0);
+                let track = self.sticker_track(start, start + duration);
+                let clip = Clip::new(new_id(), start, duration, media(&asset, transform, None));
+                out.select.push(clip.id.clone());
+                self.tracks[track].clips.push(clip);
             }
             EditCmd::AddText { start_us, text, style } => {
                 let start = start_us.max(0);
@@ -2004,9 +2068,19 @@ impl Project {
                     bail!("This clip has no sound to detach");
                 }
                 let mut sound = Clip::new(new_id(), clip.start_us, clip.duration_us, clip.content.clone());
-                if let ClipContent::Media { transform, adjust, shape, background, eye_contact, log, lut, .. } =
-                    &mut sound.content
+                if let ClipContent::Media {
+                    transform,
+                    adjust,
+                    shape,
+                    background,
+                    eye_contact,
+                    log,
+                    lut,
+                    chroma_key,
+                    ..
+                } = &mut sound.content
                 {
+                    *chroma_key = ChromaKey::None;
                     *eye_contact = false;
                     *transform = Transform::default();
                     *adjust = Adjust::default();
@@ -2041,13 +2115,20 @@ impl Project {
                     ),
                     _ => ensure!(crate::audio::has_audio(&asset), "This media has no sound for an audio clip"),
                 }
-                let needed = (clip.duration_us as f64 * speed as f64).round() as i64;
+                let plays = |duration_us: i64| (duration_us as f64 * speed as f64).round() as i64;
+                let available = asset.duration_us;
+                let reaches = |needed: i64| needed as f64 <= available as f64 + min as f64 * speed as f64;
+                let mut needed = plays(clip.duration_us);
+                // Music past the end of the video is not heard, so a shorter song may end there too.
+                let shorter = self.tracks[ti].kind == TrackKind::Audio && !reaches(needed);
+                if shorter {
+                    needed = plays((self.duration_us() - clip.start_us).clamp(min, clip.duration_us));
+                }
                 let source_in = if asset.kind == AssetKind::Image {
                     0
                 } else {
-                    let available = asset.duration_us;
                     ensure!(
-                        needed as f64 <= available as f64 + min as f64 * speed as f64,
+                        reaches(needed),
                         "This media is {:.1} s and the clip needs {:.1} s{}. Pick longer media or shorten the clip first.",
                         available as f64 / 1e6,
                         needed as f64 / 1e6,
@@ -2055,6 +2136,10 @@ impl Project {
                     );
                     source_span(&asset).0.min(available - needed).max(0)
                 };
+                if shorter {
+                    let left = ((available - source_in) as f64 / speed as f64).floor() as i64;
+                    self.tracks[ti].clips[ci].duration_us = left.max(min);
+                }
                 let sound = crate::audio::has_audio(&asset);
                 if let ClipContent::Media {
                     asset_id: a,
@@ -2388,24 +2473,7 @@ impl Project {
                 }
                 self.tracks[ti].clips.push(still);
             }
-            EditCmd::DeleteClips { clip_ids } => {
-                let cuts: Vec<(i64, i64)> = self
-                    .track_index(MAIN_TRACK)
-                    .map(|ti| &self.tracks[ti].clips)
-                    .into_iter()
-                    .flatten()
-                    .filter(|c| clip_ids.contains(&c.id))
-                    .map(|c| (c.start_us, c.duration_us))
-                    .collect();
-                for t in &mut self.tracks {
-                    t.clips.retain(|c| !clip_ids.contains(&c.id));
-                }
-                // The main track closes the gap, so the other tracks lose that time too and captions and
-                // overlays stay over the same picture, as when trimming. Later cuts first keep earlier ones valid.
-                for (start, duration) in cuts.into_iter().rev() {
-                    self.ripple_others(start, -duration, min);
-                }
-            }
+            EditCmd::DeleteClips { clip_ids } => self.delete_clips(|c| clip_ids.contains(&c.id), min),
             EditCmd::DuplicateClip { clip_id } => {
                 let (ti, ci) = self.find_clip(&clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
                 let mut copy = self.tracks[ti].clips[ci].clone();
@@ -2482,6 +2550,7 @@ impl Project {
                 eye_contact,
                 log,
                 lut,
+                chroma_key,
                 shape_style,
             } => {
                 let (ti, ci) = self.find_clip(&clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
@@ -2533,6 +2602,10 @@ impl Project {
                     ensure!(crate::color::is_lut_id(id), "That LUT isn't one of Nuzky's: its id is 16 hex digits");
                     ensure!(strength.is_finite(), "A LUT's strength is a number from 0 to 1");
                 }
+                ensure!(
+                    picture || chroma_key.as_ref().is_none_or(|k| k.is_none()),
+                    "Only video and image clips have a screen to remove"
+                );
                 if eye_contact == Some(true) {
                     let video = match &self.tracks[ti].clips[ci].content {
                         ClipContent::Media { asset_id, .. } => {
@@ -2614,6 +2687,7 @@ impl Project {
                         eye_contact: ec,
                         log: lg,
                         lut: lt,
+                        chroma_key: ck,
                         ..
                     } => {
                         if let Some(x) = transform {
@@ -2624,6 +2698,9 @@ impl Project {
                         }
                         if let Some(x) = lut {
                             *lt = bounded_lut(x);
+                        }
+                        if let Some(x) = chroma_key {
+                            *ck = bounded_key(*x);
                         }
                         if let Some(x) = shape {
                             *sh = Some(x).filter(|x| *x != Shape::default());
@@ -2715,7 +2792,7 @@ impl Project {
                             *tr = x;
                         }
                         if let Some(x) = text {
-                            retext_words(words, tx, &x);
+                            retext_words(words, &x);
                             *tx = x;
                         }
                         if let Some(x) = style {
@@ -3352,8 +3429,8 @@ impl Project {
             let clip = &mut self.tracks[ti].clips[ci];
             if let ClipContent::Media { transform, shape, .. } = &mut clip.content {
                 *transform = placed;
-                if pip {
-                    *shape = pip_shape(shape.take(), i == 0);
+                if pip || is_pip_window(shape) {
+                    *shape = pip_shape(shape.take(), pip && i == 0);
                 }
             }
             clip.keyframes.clear();
@@ -3594,10 +3671,20 @@ impl Project {
                     clip.keyframes = from.keyframes.iter().map(|k| Keyframe { t_us: stretch(k.t_us), ..*k }).collect();
                 }
                 (
-                    ClipContent::Media { adjust, background, shape, transform, log, lut, .. },
-                    ClipContent::Media { adjust: a, background: b, shape: sh, transform: t, log: lg, lut: lt, .. },
+                    ClipContent::Media { adjust, background, shape, transform, log, lut, chroma_key, .. },
+                    ClipContent::Media {
+                        adjust: a,
+                        background: b,
+                        shape: sh,
+                        transform: t,
+                        log: lg,
+                        lut: lt,
+                        chroma_key: ck,
+                        ..
+                    },
                 ) if kind == TrackKind::Video => {
                     *a = *adjust;
+                    *ck = chroma_key.clone();
                     (*lg, *lt) = (*log, lut.clone());
                     *b = background.clone();
                     *sh = shape.clone();
@@ -3850,10 +3937,16 @@ fn keep_marks(old: &[Clip], new: &mut [Clip]) {
     }
 }
 
-/// A caption corrected word for word keeps its timing: when its old text was its words and the new text
-/// has as many words (split at single spaces), each word takes its new text and keeps its times. A
-/// corrected word may hold a space ("na pivo"), so each takes as many as it had. Any other edit leaves
-/// the words as they were, so they no longer match and nothing is highlighted.
+fn bounded_key(key: ChromaKey) -> ChromaKey {
+    match key {
+        ChromaKey::None => ChromaKey::None,
+        ChromaKey::Color { color, strength, softness, spill } => {
+            let share = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.5 };
+            ChromaKey::Color { color, strength: share(strength), softness: share(softness), spill: share(spill) }
+        }
+    }
+}
+
 fn bounded_lut(lut: Lut) -> Lut {
     match lut {
         Lut::File { id, name, strength } => Lut::File { id, name, strength: strength.clamp(0.0, 1.0) },
@@ -3861,15 +3954,23 @@ fn bounded_lut(lut: Lut) -> Lut {
     }
 }
 
-fn retext_words(words: &mut [CaptionWord], old: &str, new: &str) {
-    let joined = words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
-    if words.is_empty() || joined != old || new.split(' ').count() != old.split(' ').count() {
+/// A caption corrected word for word keeps its timing: when the new text has as many words as were heard in it (split
+/// at single spaces and line breaks), each word takes its new text and keeps its times, whatever the text was in
+/// between, as while a word is deleted and typed again. A corrected word may hold a space ("na pivo"), so each takes as
+/// many as it had. Any other edit leaves the words as they were, so they no longer match and nothing is highlighted.
+fn retext_words(words: &mut [CaptionWord], new: &str) {
+    let apart = [' ', '\n'];
+    let size = |word: &CaptionWord| word.text.split(apart).count();
+    let mut left = new.trim_matches(apart);
+    let typed = left.split(apart);
+    if typed.clone().any(str::is_empty) || typed.count() != words.iter().map(size).sum::<usize>() {
         return;
     }
-    let mut tokens = new.split(' ');
     for word in words {
-        let size = word.text.split(' ').count();
-        word.text = tokens.by_ref().take(size).collect::<Vec<_>>().join(" ");
+        let size = size(word);
+        let end = left.match_indices(apart).nth(size - 1).map_or(left.len(), |(at, _)| at);
+        word.text = left[..end].into();
+        left = left.get(end + 1..).unwrap_or_default();
     }
 }
 
@@ -3878,7 +3979,7 @@ fn retext_words(words: &mut [CaptionWord], old: &str, new: &str) {
 /// trim left outside the clip are not heard there, so they go.
 fn heard_sides(clip: &Clip, from: i64, to: i64) -> Option<(Vec<CaptionWord>, Vec<CaptionWord>)> {
     let ClipContent::Text { text, words, .. } = &clip.content else { return None };
-    if words.is_empty() || words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ") != *text {
+    if words.is_empty() || word_ranges(text, words).is_none() {
         return None;
     }
     let heard: Vec<_> =
@@ -3913,10 +4014,26 @@ fn in_step(clip: &Clip, of: &Clip) -> bool {
         && ts.windows(2).all(|w| gap((w[0] + w[1]) / 2.0) <= 400.0)
 }
 
-/// Makes a generated caption say exactly `kept`.
+/// Makes a generated caption say exactly `kept`, some of its words, each still on a line of its own where one began
+/// between it and the one before.
 fn set_words(clip: &mut Clip, kept: Vec<CaptionWord>) {
     if let ClipContent::Text { text, words, .. } = &mut clip.content {
-        *text = kept.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+        if word_ranges(text, &kept).is_none() {
+            let ranges = word_ranges(text, words).unwrap_or_default();
+            let at = |word: &CaptionWord| {
+                let same = |w: &CaptionWord| w.start_us == word.start_us && w.text == word.text;
+                words.iter().position(same).and_then(|i| ranges.get(i))
+            };
+            let mut said = String::new();
+            for (i, word) in kept.iter().enumerate() {
+                if i > 0 {
+                    let between = at(&kept[i - 1]).zip(at(word)).and_then(|(a, b)| text.get(a.end..b.start));
+                    said.push(if between.is_some_and(|between| between.contains('\n')) { '\n' } else { ' ' });
+                }
+                said.push_str(&word.text);
+            }
+            *text = said;
+        }
         *words = kept;
     }
 }
@@ -4409,8 +4526,12 @@ mod tests {
         p.tracks[1].muted = true;
         p.apply(pip([&screen, &camera])).unwrap();
         let corner = picture_in_picture(&p.canvas, p.asset("wide").unwrap());
-        assert_eq!(media(&p, &screen), (2, corner, Some(rounded), 0), "the window goes above the clip it sits over");
-        assert_eq!(media(&p, &camera), (1, Transform { opacity: 0.8, ..whole(&p, "b") }, Some(plain), 0));
+        assert_eq!(
+            media(&p, &screen),
+            (2, corner, Some(rounded.clone()), 0),
+            "the window goes above the clip it sits over"
+        );
+        assert_eq!(media(&p, &camera), (1, Transform { opacity: 0.8, ..whole(&p, "b") }, Some(plain.clone()), 0));
         assert_eq!(p.tracks.len(), 3, "the window's old track goes once it is empty");
         assert!(
             p.tracks[2].muted && !p.tracks[1].muted,
@@ -4423,6 +4544,32 @@ mod tests {
         assert_eq!(p, before);
         p.apply(pip([&camera, &main])).unwrap();
         assert_eq!(media(&p, &main), (0, whole(&p, "a"), None, 0));
+        assert_eq!(media(&p, &camera).2, Some(rounded));
+        let halves = EditCmd::SplitScreen { clip_ids: vec![camera.clone(), main], layout: SplitLayout::TopAndBottom };
+        p.apply(halves).unwrap();
+        assert_eq!(media(&p, &camera).2, Some(plain), "the window's corners and shadow stay in the corner");
+    }
+
+    #[test]
+    fn a_shorter_song_replaces_one_that_runs_past_the_video() {
+        let mut p = project();
+        p.apply(EditCmd::AddAssets {
+            assets: vec![asset("song", AssetKind::Audio, 12), asset("jingle", AssetKind::Audio, 4)],
+        })
+        .unwrap();
+        p.apply(EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None }).unwrap();
+        let add = EditCmd::AddClip { asset_id: "m".into(), start_us: Some(0), track_id: None };
+        let music = p.apply(add).unwrap().select[0].clone();
+        let replace = |id: &str| EditCmd::ReplaceClip { clip_id: music.clone(), asset_id: id.into() };
+        let too_short = p.clone().apply(replace("jingle")).unwrap_err().to_string();
+        assert!(too_short.contains("is 4.0 s and the clip needs 5.0 s"), "{too_short}");
+        p.apply(replace("song")).unwrap();
+        let clip = &p.tracks[1].clips[0];
+        assert_eq!((clip.start_us, clip.duration_us), (0, 12_000_000));
+        // Sound alone is the whole project, so all of it is needed.
+        let main = p.tracks[0].clips[0].id.clone();
+        p.apply(EditCmd::DeleteClips { clip_ids: vec![main] }).unwrap();
+        assert!(p.apply(replace("jingle")).is_err());
     }
 
     fn project() -> Project {
@@ -5015,8 +5162,11 @@ mod tests {
         .unwrap();
         let first = p.tracks[0].clips[0].id.clone();
         let cut = copied(&p, &first);
+        let mut without_file = p.clone();
         p.apply(EditCmd::DeleteClips { clip_ids: vec![first] }).unwrap();
         assert_eq!(main_layout(&p), vec![(0, 3000)]);
+        without_file.apply(EditCmd::RemoveAsset { asset_id: "a".into() }).unwrap();
+        assert_eq!(without_file.tracks, p.tracks, "removing its file moves the captions as deleting the clip does");
         // The caption over the deleted clip goes and the next one moves with its picture; kept music stays.
         let spans = |p: &Project| -> Vec<_> {
             let captions = p.tracks.iter().find(|t| t.is_captions()).unwrap();
@@ -5137,6 +5287,35 @@ mod tests {
             p.apply(cmd("a", None)).unwrap();
             assert_eq!(p.tracks[3].clips[0].duration_us, 5_000_000);
         }
+    }
+
+    #[test]
+    fn stickers_go_over_the_titles_shown_then_and_other_pictures_under_them() {
+        let mut p = project();
+        p.assets.push(Asset { width: 1024, height: 1024, ..asset("sticker", AssetKind::Image, 0) });
+        p.apply(EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None }).unwrap();
+        let sticker = |start_us| EditCmd::AddSticker {
+            asset_id: "sticker".into(),
+            start_us,
+            duration_us: Some(1_000_000),
+            transform: None,
+        };
+        let track_of = |p: &Project, id: &str| p.find_clip(id).unwrap().0;
+        let style: TextStyle =
+            serde_json::from_value(serde_json::json!({ "fontSize": 95.0, "color": "#ffffff" })).unwrap();
+        let title = p.apply(EditCmd::AddText { start_us: 0, text: "Title".into(), style }).unwrap().select[0].clone();
+        let over = p.apply(sticker(0)).unwrap().select[0].clone();
+        assert!(track_of(&p, &over) > track_of(&p, &title));
+        let another = p.apply(sticker(0)).unwrap().select[0].clone();
+        assert!(track_of(&p, &another) > track_of(&p, &over));
+        let later = p.apply(sticker(1_500_000)).unwrap().select[0].clone();
+        assert_eq!(track_of(&p, &later), track_of(&p, &over));
+        let picture =
+            EditCmd::AddOverlay { asset_id: "sticker".into(), start_us: 2_600_000, duration_us: Some(200_000) };
+        let picture = p.apply(picture).unwrap().select[0].clone();
+        assert!(track_of(&p, &picture) < track_of(&p, &title));
+        let clear = p.apply(sticker(4_000_000)).unwrap().select[0].clone();
+        assert_eq!(track_of(&p, &clear), track_of(&p, &picture));
     }
 
     #[test]
@@ -6101,6 +6280,7 @@ mod tests {
             mono: None,
             background: None,
             eye_contact: None,
+            chroma_key: None,
             log: None,
             lut: None,
             shape_style: None,
@@ -6244,6 +6424,7 @@ mod tests {
             mono: None,
             background: None,
             eye_contact: None,
+            chroma_key: None,
             log: None,
             lut: None,
             shape_style: None,
@@ -6461,6 +6642,7 @@ mod tests {
             mono: None,
             background: None,
             eye_contact: None,
+            chroma_key: None,
             log: None,
             lut: None,
             shape_style: None,
@@ -6501,6 +6683,7 @@ mod tests {
             mono: None,
             background: None,
             eye_contact: None,
+            chroma_key: None,
             log: None,
             lut: None,
             shape_style: None,
@@ -6680,6 +6863,7 @@ mod tests {
                     mono: None,
                     background: None,
                     eye_contact: None,
+                    chroma_key: None,
                     log: None,
                     lut: None,
                     shape_style: None,
@@ -7204,6 +7388,23 @@ mod tests {
         (0..5_000_000).step_by(50_000).map(|t| spoken_at(p, t)).collect()
     }
 
+    /// A caption broken by hand into lines is still its words: one cut out leaves it, and the lines stay.
+    #[test]
+    fn a_word_cut_out_leaves_a_caption_with_a_line_break() {
+        let (mut p, id) = karaoke();
+        let edit = |p: &mut Project, cmd: serde_json::Value| p.apply(serde_json::from_value(cmd).unwrap()).unwrap();
+        let text = |p: &Project| match &p.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == id).unwrap().content {
+            ClipContent::Text { text, .. } => text.clone(),
+            _ => unreachable!(),
+        };
+        let cut = |from: i64, to: i64| serde_json::json!({ "type": "rippleDeleteRanges", "ranges": [{ "startUs": from, "endUs": to }] });
+        edit(&mut p, serde_json::json!({ "type": "updateClip", "clipId": id, "text": "Dneska\nvám ukážu jak " }));
+        edit(&mut p, cut(0, 500_000));
+        assert_eq!(text(&p), "Dneska\nvám ukážu jak ");
+        edit(&mut p, cut(1_900_000, 2_400_000));
+        assert_eq!(text(&p), "Dneska\nvám");
+    }
+
     #[test]
     fn karaoke_words_stay_on_their_moments_through_split_trim_duplicate_and_cuts() {
         let (p, id) = karaoke();
@@ -7304,11 +7505,19 @@ mod tests {
         let corrected: Vec<_> =
             before.iter().map(|w| w.as_ref().map(|w| if w == "jak" { "kam".into() } else { w.clone() })).collect();
         assert_eq!(spoken(&p), corrected);
-        // Typing in the inspector passes through a trailing space: still four words, the last one empty for now.
-        p.apply(retext("Dneska vám ukážu ")).unwrap();
-        p.apply(retext("Dneska vám ukážu, jak")).unwrap();
+        // Deleting the last word and typing another passes through three words, and a keyboard may leave a space after it.
+        for typed in ["Dneska vám ukážu ", "Dneska vám ukážu", "Dneska vám ukážu ", "Dneska vám ukážu, jak "]
+        {
+            p.apply(retext(typed)).unwrap();
+        }
         assert_eq!(spoken_at(&p, 2_600_000).as_deref(), Some("ukážu,"));
         assert_eq!(spoken_at(&p, 3_500_000).as_deref(), Some("jak"));
+        // So does clearing the whole text.
+        for typed in ["", "D", "Dnes vám ukážu, jak"] {
+            p.apply(retext(typed)).unwrap();
+        }
+        assert_eq!(spoken_at(&p, 1_200_000).as_deref(), Some("Dnes"));
+        p.apply(retext("Dneska vám ukážu, jak")).unwrap();
         // A word more or less: the words no longer match, so nothing lights up, and nothing guesses.
         p.apply(retext("Dneska vám ukážu, jak na to")).unwrap();
         assert!(spoken(&p).iter().all(Option::is_none));
@@ -7327,11 +7536,19 @@ mod tests {
             marked: None,
         };
         let mut words = vec![timed("na pivo", 0), CaptionWord { key: true, ..timed("teď", 300_000) }];
-        retext_words(&mut words, "na pivo teď", "na pivo hned");
+        retext_words(&mut words, "na pivo hned");
         assert_eq!(words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["na pivo", "hned"]);
         // A corrected key word stays key.
         assert_eq!(words.iter().map(|w| w.key).collect::<Vec<_>>(), [false, true]);
         assert_eq!(crate::model::spoken_word("na pivo hned", &words, 350_000), Some(8..12));
+        // A line break parts words as a space does, and a word typed after it is one more.
+        retext_words(&mut words, "na pivo\nteď");
+        assert_eq!(words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["na pivo", "teď"]);
+        assert_eq!(crate::model::spoken_word("na pivo\nteď", &words, 350_000), Some(8..12));
+        retext_words(&mut words, "na\npivo teď");
+        assert_eq!(crate::model::spoken_word("na\npivo teď", &words, 350_000), Some(8..12));
+        retext_words(&mut words, "na pivo teď\nhned");
+        assert_eq!(crate::model::spoken_word("na pivo teď\nhned", &words, 350_000), None);
     }
 
     #[test]

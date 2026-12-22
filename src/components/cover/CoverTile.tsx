@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { ImagePlus } from "lucide-react";
+import { AlertTriangle, ImagePlus } from "lucide-react";
 import { api } from "../../lib/api";
-import { closeCover, openCover, thumbnailOf, useCover } from "../../lib/cover";
+import { closeCover, frameGone, openCover, thumbnailOf, useCover } from "../../lib/cover";
 import { useEffectsVersion } from "../../lib/plugins";
 import { projectDuration, useEditor } from "../../lib/store";
 import type { ThumbnailFormat } from "../../lib/types";
@@ -11,7 +11,7 @@ const H = 56;
 
 /**
  * The Cover tile at the start of the main track, as in CapCut: the cover as it exports, or an empty shape
- * until there is one. It opens and closes the cover editor.
+ * until there is one, or a warning once its frame was cut out of the video. It opens and closes the cover editor.
  */
 export function CoverTile() {
   const open = useCover((s) => s.open);
@@ -21,6 +21,10 @@ export function CoverTile() {
   const format = useEditor((s): ThumbnailFormat | null =>
     thumbnailOf(s.snap?.project, "cover_9x16") ? "cover_9x16" : thumbnailOf(s.snap?.project, "youtube_16x9") ? "youtube_16x9" : null,
   );
+  const gone = useEditor((s) => {
+    const cover = format && thumbnailOf(s.snap?.project, format);
+    return !!s.snap && !!cover && frameGone(s.snap.project, cover);
+  });
   const revision = useEditor((s) => s.snap?.revision ?? 0);
   // Every project starts at revision 0, so the session tells two projects apart.
   const epoch = useEditor((s) => s.snap?.sessionEpoch);
@@ -59,7 +63,7 @@ export function CoverTile() {
     };
   }, [format, revision, open, epoch, effects, masks]);
 
-  const label = empty ? "Cover: add a clip to the timeline first" : open ? "Close the cover editor" : format ? "Edit the cover" : "Make a cover";
+  const label = empty ? "Cover: add a clip to the timeline first" : open ? "Close the cover editor" : gone ? "Edit the cover: its frame was cut out of the video" : format ? "Edit the cover" : "Make a cover";
   return (
     <button
       type="button"
@@ -70,12 +74,13 @@ export function CoverTile() {
       onClick={empty ? undefined : () => (open ? closeCover() : openCover())}
       data-testid="cover-tile"
       className={`relative shrink-0 overflow-hidden rounded-[7px] aria-disabled:cursor-not-allowed aria-disabled:opacity-40 ${
-        open ? "shadow-[0_0_0_2px_var(--color-accent)]" : format ? "shadow-[inset_0_0_0_1px_rgb(255_255_255/.1)] hover:shadow-[inset_0_0_0_1px_rgb(255_255_255/.3)]" : "bg-white/[.05] shadow-[inset_0_0_0_1px_rgb(255_255_255/.1)] hover:bg-white/[.08] hover:shadow-[inset_0_0_0_1px_rgb(255_255_255/.3)]"
+        open ? "shadow-[0_0_0_2px_var(--color-accent)]" : format && !gone ? "shadow-[inset_0_0_0_1px_rgb(255_255_255/.1)] hover:shadow-[inset_0_0_0_1px_rgb(255_255_255/.3)]" : "bg-white/[.05] shadow-[inset_0_0_0_1px_rgb(255_255_255/.1)] hover:bg-white/[.08] hover:shadow-[inset_0_0_0_1px_rgb(255_255_255/.3)]"
       }`}
       style={{ width: W, height: H }}
     >
-      {format && <canvas ref={canvas} className={`absolute inset-0 h-full w-full object-cover ${drawn ? "" : "bg-white/[.04]"}`} />}
+      {format && !gone && <canvas ref={canvas} className={`absolute inset-0 h-full w-full object-cover ${drawn ? "" : "bg-white/[.04]"}`} />}
       {!format && <ImagePlus size={15} className="absolute left-1/2 top-[14px] -translate-x-1/2 text-muted" />}
+      {gone && <AlertTriangle size={15} className="absolute left-1/2 top-[14px] -translate-x-1/2 text-warn" />}
       <span className="absolute inset-x-0.5 bottom-0.5 rounded-[4px] bg-black/60 text-center text-[11px] leading-[14px] text-fg">Cover</span>
     </button>
   );

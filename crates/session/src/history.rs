@@ -78,6 +78,8 @@ struct Version {
     label: String,
     at_ms: u64,
     run_id: Option<String>,
+    /// The project as Nuzky made it from another one (`keep_made`).
+    made: bool,
     json: Arc<str>,
 }
 
@@ -141,6 +143,8 @@ struct LineOut<'a> {
     at_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     run_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    made: bool,
 }
 
 #[derive(Deserialize)]
@@ -151,6 +155,8 @@ struct Line<'a> {
     at_ms: u64,
     #[serde(default)]
     run_id: Option<String>,
+    #[serde(default)]
+    made: bool,
     #[serde(borrow, default)]
     project: Option<&'a RawValue>,
 }
@@ -166,6 +172,7 @@ fn line(version: &Version, with_project: bool) -> String {
         label: &version.label,
         at_ms: version.at_ms,
         run_id: version.run_id.as_deref(),
+        made: version.made,
     };
     let mut line = serde_json::to_string(&meta).expect("plain fields serialize");
     if with_project {
@@ -227,6 +234,12 @@ fn action_summary_omits_private_text_and_limits_fields_and_commands() {
     assert_eq!(action(&[]), "");
 }
 
+/// Whether the file is a voiceover Nuzky recorded, as `nuzky_core::voiceover` names it.
+fn is_take(path: &Path) -> bool {
+    path.parent().is_some_and(|dir| dir.ends_with("recordings"))
+        && path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("voiceover-"))
+}
+
 /// What a batch of the user's edits did, named by its first command.
 pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
     let Some(cmd) = cmds.first() else { return "Edit" };
@@ -245,6 +258,13 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
     // A cut to the beat first keeps the song's track in place.
     if cmds.iter().any(|c| matches!(c, EditCmd::ReplaceMainClips { .. })) {
         return "Cut to beat";
+    }
+    // A recorded take goes on the timeline together with its file.
+    if let [EditCmd::AddAssets { assets }, EditCmd::AddClip { .. }] = cmds
+        && let [asset] = &assets[..]
+        && is_take(Path::new(&asset.path))
+    {
+        return "Voiceover";
     }
     // Choosing a take brings back the cuts holding it and cuts the other takes.
     if matches!(cmd, EditCmd::RestoreSpeechCuts { .. }) && cmds.iter().any(|c| matches!(c, EditCmd::CutSpeech { .. })) {
@@ -277,6 +297,12 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
         EditCmd::SplitClip { .. } => "Split",
         EditCmd::FreezeFrame { .. } => "Freeze frame",
         EditCmd::DeleteClips { .. } => "Delete",
+        EditCmd::UpdateClip { speed, keep_pitch, reverse, ramp, .. }
+            if speed.is_some() || keep_pitch.is_some() || reverse.is_some() || ramp.is_some() =>
+        {
+            "Speed"
+        }
+        EditCmd::UpdateClip { volume: Some(_), .. } => "Volume",
         EditCmd::UpdateClip { .. } => "Change clip",
         EditCmd::SetAnimation { .. } | EditCmd::SetLoop { .. } => "Animation",
         EditCmd::SetTransition { .. } => "Transition",
@@ -289,6 +315,7 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
         EditCmd::PasteAttributes { .. } => "Paste attributes",
         EditCmd::DetachAudio { .. } => "Detach audio",
         EditCmd::UpdateTrack { .. } => "Change track",
+        EditCmd::RestyleTrack { style: None, .. } => "Move text",
         EditCmd::RestyleTrack { .. } => "Restyle text",
         EditCmd::SetCanvas { fps: Some(_), .. } => "Change quality",
         EditCmd::SetCanvas { .. } => "Change format",
@@ -366,6 +393,7 @@ impl History {
                 label: line.label,
                 at_ms: line.at_ms,
                 run_id: line.run_id,
+                made: line.made,
                 json,
             });
         }
@@ -386,7 +414,8 @@ impl History {
         }
         let json = self.versions.iter().find(|v| v.hash == hash).map_or_else(|| Arc::from(json), |v| v.json.clone());
         let label = tip.label.chars().take(200).collect();
-        self.versions.push(Version { index: self.next, hash, label, at_ms: tip.at_ms, run_id: tip.run_id, json });
+        let (at_ms, run_id) = (tip.at_ms, tip.run_id);
+        self.versions.push(Version { index: self.next, hash, label, at_ms, run_id, made: false, json });
         self.next += 1;
         self.evict();
         let version = self.versions.last().expect("just pushed");
@@ -468,10 +497,10 @@ impl History {
 
     /// The project after the newest kept AI run, and the version before that run.
     fn run_versions(&self, migrations: &[Migration]) -> Result<Option<(Project, Option<Project>)>> {
-        let Some(at) = self.versions.iter().rposition(|v| v.run_id.is_some()) else { return Ok(None) };
+        let Some(at) = self.versions.iter().rposition(|v| v.run_id.is_some() || v.made) else { return Ok(None) };
         let read = |v: &Version| {
             format::read_with(v.json.as_bytes(), migrations)
-                .map(|opened| opened.project)
+                .and_then(|opened| with_moved_media(&v.json, opened.project, migrations))
                 .with_context(|| format!("HISTORY_CORRUPT: version {} cannot be read", v.index))
         };
         let before = at.checked_sub(1).map(|i| read(&self.versions[i])).transpose()?;
@@ -482,6 +511,22 @@ impl History {
     fn run_label(&self, run_id: &str) -> Option<&str> {
         self.versions.iter().rev().find(|v| v.run_id.as_deref() == Some(run_id)).map(|v| v.label.as_str())
     }
+}
+
+/// Keeps `project`, which Nuzky just wrote to `path` from the words of another one, as its first version, called
+/// `label`: like an AI run, it is no cut of the user's, which `run_versions` tells from what they change later.
+pub fn keep_made(path: &Path, project: &Project, label: &str) -> Result<()> {
+    let json = serde_json::to_string(project)?;
+    let version = Version {
+        index: 0,
+        hash: sha256(json.as_bytes()),
+        label: label.to_owned(),
+        at_ms: now_ms(),
+        run_id: None,
+        made: true,
+        json: Arc::from(json),
+    };
+    fs::write(storage::sidecar(path, HISTORY_SUFFIX), line(&version, true)).context("Keeping the first version")
 }
 
 /// Whether the versions beside `path` hold anything but `project`, or cannot all be read: then
@@ -513,7 +558,8 @@ impl ProjectSession {
     }
 
     /// The project as the newest kept AI run left it and as it was just before that run; none
-    /// when no AI run was kept. Telling them from the project now shows what the user changed.
+    /// when no AI run was kept. A project Nuzky made from another one starts as an AI run would leave it, with
+    /// nothing before. Telling them from the project now shows what the user changed.
     pub fn run_versions(&self) -> Result<Option<(Project, Option<Project>)>> {
         let inner = self.inner.lock().unwrap();
         if inner.mode == Mode::ReadOnly {
@@ -541,7 +587,7 @@ impl ProjectSession {
         };
         let read = |json: &str| {
             format::read_with(json.as_bytes(), migrations)
-                .map(|opened| opened.project)
+                .and_then(|opened| with_moved_media(json, opened.project, migrations))
                 .context("RUN_UNAVAILABLE: the run's project cannot be read")
         };
         Ok((read(&versions.0)?, read(&versions.1)?))
@@ -560,8 +606,8 @@ impl ProjectSession {
         let mut assets: Vec<nuzky_engine::model::Asset> = Vec::new();
         for json in versions {
             let project = format::read_with(json.as_bytes(), migrations)
-                .context("HISTORY_CORRUPT: a kept project cannot be read")?
-                .project;
+                .and_then(|opened| with_moved_media(&json, opened.project, migrations))
+                .context("HISTORY_CORRUPT: a kept project cannot be read")?;
             for clip in project.tracks.iter().filter(|t| t.id == nuzky_engine::edit::MAIN_TRACK).flat_map(|t| &t.clips)
             {
                 if let nuzky_engine::model::ClipContent::Media { asset_id, .. } = &clip.content
@@ -591,7 +637,7 @@ impl ProjectSession {
                 version.index
             );
         }
-        let project = opened.project;
+        let project = with_moved_media(&version.json, opened.project, inner.migrations)?;
         let revision = inner.editor.revision;
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             inner.editor.replace_project_checked(project, None, validate)
@@ -609,6 +655,14 @@ impl ProjectSession {
         }
         inner.flush()?;
         Ok(Restored { stamp: inner.stamp(), restored: version.info(), changed })
+    }
+}
+
+/// `project`, read from the kept version `json`, with its media where Nuzky's folder is now: iOS may have moved it since.
+fn with_moved_media(json: &str, project: Project, migrations: &[Migration]) -> Result<Project> {
+    match store::moved_media(&project) {
+        Some((before, here)) => Ok(format::read_with(json.replace(&before, &here).as_bytes(), migrations)?.project),
+        None => Ok(project),
     }
 }
 

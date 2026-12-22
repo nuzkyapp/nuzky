@@ -4,20 +4,12 @@ import { useEditor } from "../../lib/store";
 import { useAccount } from "../../lib/account";
 import { openHistory } from "../../lib/history";
 import { changeStyle, loadStyle, useStyle } from "../../lib/style";
+import { BY_YOU, LEVEL, REASON, RULE_STATE, changedRules, fromTemplate, momentClock, revertedText, seenIn, sourceText } from "../../lib/styleText";
+import { plural } from "../../lib/beatText";
 import { when } from "../../lib/time";
-import type { StyleConfidence, StyleFrozen, StyleRule, StyleSource, StyleView, Suggestion } from "../../lib/types";
+import type { StyleConfidence, StyleRule, StyleView, Suggestion } from "../../lib/types";
 import { Bars, Button, IconButton, Menu, type MenuEntry } from "../ui";
 import { SignInCard } from "./SignInCard";
-
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-
-/** A moment as learning quotes it: minutes, seconds and tenths. */
-function clock(us: number) {
-  const tenths = Math.floor(Math.max(0, us) / 100_000);
-  return `${Math.floor(tenths / 600)}:${String(Math.floor(tenths / 10) % 60).padStart(2, "0")}.${tenths % 10}`;
-}
-
-const LEVEL = { high: ["High", 3], medium: ["Medium", 2], low: ["Low", 1] } as const;
 
 function Confidence({ c }: { c: StyleConfidence }) {
   const [label, lit] = LEVEL[c.level];
@@ -29,9 +21,7 @@ function Confidence({ c }: { c: StyleConfidence }) {
       <Bars lit={lit} />
       <span className="text-fg/85">{label}</span>
       <span aria-hidden>·</span>
-      <span className="tabular">
-        in {c.videos} of {plural(c.of, "video")} · {plural(c.moments, "moment")}
-      </span>
+      <span className="tabular">{seenIn(c)}</span>
     </span>
   );
 }
@@ -88,7 +78,7 @@ function SuggestionCard({ s, busy }: { s: Suggestion; busy: boolean }) {
             {shown.map((m, i) => (
               <li key={i} className="contents">
                 <span className="truncate text-fg/85">{m.video}</span>
-                <span className="tabular text-muted">{clock(m.timeUs)}</span>
+                <span className="tabular text-muted">{momentClock(m.timeUs)}</span>
                 <span className="text-fg/85">{m.line}</span>
               </li>
             ))}
@@ -123,13 +113,7 @@ function useChanged(view: StyleView | null): Set<string> {
     const old = before.current;
     before.current = view;
     if (!old || !view || old.version === view.version) return;
-    const keys = new Set<string>();
-    for (const rule of view.own) if (!old.own.includes(rule)) keys.add(`own:${rule}`);
-    for (const rule of view.rules) {
-      const was = old.rules.find((r) => r.title === rule.title);
-      if (!was || was.summary !== rule.summary || was.byYou !== rule.byYou) keys.add(`rule:${rule.title}`);
-    }
-    setChanged(keys);
+    setChanged(changedRules(old, view));
     const id = window.setTimeout(() => setChanged(new Set()), 2400);
     return () => window.clearTimeout(id);
   }, [view]);
@@ -259,18 +243,11 @@ function toastUndo(text: string, version: number) {
   useEditor.getState().toast({ kind: "success", text, action: undoTo(version) });
 }
 
-/** What a learned rule's row says when the videos learned from do not back it as it is. */
-const RULE_STATE = {
-  changeSuggested: ["Change suggested", "What learning finds now differs from this rule. Accept or Reject the change under Suggestions."],
-  kept: ["Kept as you chose", "What learning finds now differs from this rule, and you kept it as it is. Learn again under Not learned suggests the change."],
-  notSeen: ["Not seen lately", "The videos learned from no longer show this rule."],
-} as const;
-
 function LearnedRules({ view, changed }: { view: StyleView; changed: Set<string> }) {
   const [menu, setMenu] = useState<{ rule: StyleRule; at: { x: number; y: number; align: "end" }; keyboard: boolean; back: HTMLElement } | null>(null);
   if (view.rules.length === 0) return null;
   const items = (rule: StyleRule): MenuEntry[] => [
-    { label: "Revert", run: () => void changeStyle({ type: "revert", title: rule.title }).then((done) => done && toastUndo(`Put back ${rule.title} as it was`, view.version)) },
+    { label: "Revert", run: () => void changeStyle({ type: "revert", title: rule.title }).then((done) => done && toastUndo(revertedText(rule.title, useStyle.getState().view), view.version)) },
     { label: "Remove", danger: true, run: () => void changeStyle({ type: "remove", title: rule.title }).then((done) => done && toastUndo(`Removed ${rule.title}`, view.version)) },
   ];
   return (
@@ -288,7 +265,7 @@ function LearnedRules({ view, changed }: { view: StyleView; changed: Set<string>
             <span className="flex min-w-0 items-center gap-2 text-[13px] text-fg/85">
               <span className="truncate">{rule.summary || "As written in your style"}</span>
               {rule.byYou && (
-                <span className="flex shrink-0 items-center gap-1 text-[12px] text-muted" title="You changed this rule by hand, so learning leaves it as it is">
+                <span className="flex shrink-0 items-center gap-1 text-[12px] text-muted" title={BY_YOU}>
                   <Pencil size={12} /> Changed by you
                 </span>
               )}
@@ -298,7 +275,7 @@ function LearnedRules({ view, changed }: { view: StyleView; changed: Set<string>
             ) : rule.byYou || rule.state === "backed" ? (
               <span />
             ) : rule.state === "fromTemplate" ? (
-              <span className="max-w-[180px] truncate text-[12px] text-muted" title={`Taken from ${rule.template}, a video you like. Learning from your own videos can suggest changing it.`}>
+              <span className="max-w-[180px] truncate text-[12px] text-muted" title={fromTemplate(rule.template)}>
                 From {rule.template}
               </span>
             ) : (
@@ -336,8 +313,6 @@ function LearnedRules({ view, changed }: { view: StyleView; changed: Set<string>
   );
 }
 
-const REASON: Record<StyleFrozen, string> = { rejected: "Rejected", removed: "Removed", reverted: "Put back by you", edited: "Changed by you" };
-
 function NotLearned({ view }: { view: StyleView }) {
   const [open, setOpen] = useState(false);
   const rules = view.notLearned.filter((n) => n.reason !== "edited");
@@ -365,11 +340,6 @@ function NotLearned({ view }: { view: StyleView }) {
   );
 }
 
-function source(s: StyleSource) {
-  if (s.kind === "pair") return `Your recording and finished video · matched ${Math.round((s.matched ?? 0) * 100)}%`;
-  return s.kind === "timeline" ? `Your cut in another editor · ${when(s.atMs)}` : `Your edit of this project · ${when(s.atMs)}`;
-}
-
 function LearnedFrom({ view }: { view: StyleView }) {
   if (view.sources.length === 0) return null;
   return (
@@ -379,7 +349,7 @@ function LearnedFrom({ view }: { view: StyleView }) {
         {view.sources.map((s, i) => (
           <li key={i} className="flex min-h-10 flex-col justify-center rounded-lg px-3 py-1.5">
             <span className="truncate text-[13px] text-fg">{s.title}</span>
-            <span className="text-[12px] text-muted">{source(s)}</span>
+            <span className="text-[12px] text-muted">{sourceText(s)}</span>
           </li>
         ))}
       </ul>

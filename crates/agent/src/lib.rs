@@ -18,7 +18,7 @@ mod offer;
 mod opencode;
 mod turn;
 
-pub use anthropic::{API as ANTHROPIC_API, ClaudeRequest, check_key as check_claude_key};
+pub use anthropic::{API as ANTHROPIC_API, ClaudeRequest, check_key as check_claude_key, forget_thinking};
 pub use antigravity::models as antigravity_models;
 pub use chatgpt::{ChatGptRequest, Tools};
 pub use discover::{AgentId, AgentInfo, SignIn, find, run, run_with_input, run_without_path, signed_in};

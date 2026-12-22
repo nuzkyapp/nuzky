@@ -4,12 +4,14 @@ import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Outline
+import android.graphics.Rect
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.net.Uri
@@ -17,17 +19,23 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.format.DateFormat
 import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.widget.ImageView
+import expo.modules.interfaces.permissions.Permissions
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.Promise
+import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.views.ExpoView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
 import java.lang.ref.WeakReference
 import java.nio.ByteBuffer
 import java.util.Collections
@@ -49,6 +57,11 @@ object Engine {
 
   fun call(method: String, args: String) = String(call(method.toByteArray(), args.toByteArray()))
 
+  /** Calls the engine for the phone itself; only JavaScript reads answers. */
+  fun tell(method: String, args: JSONObject = JSONObject()) {
+    call(method, args.toString())
+  }
+
   @JvmStatic
   fun event(kind: String, json: ByteArray, pixels: ByteBuffer?) {
     val text = String(json)
@@ -57,8 +70,13 @@ object Engine {
       return
     }
     if (kind == "frame" && pixels != null) PreviewView.show(text, pixels)
-    if (kind == "job") WorkService.report(context, text)
-    NuzkyEngineModule.current?.get()?.sendEvent("onEngine", mapOf("kind" to kind, "json" to text))
+    if (kind == "sound") {
+      Sound.heard(context, text)
+      NuzkyEngineModule.sounding = JSONObject(text).optBoolean("on")
+      NuzkyEngineModule.keepAwake()
+    }
+    if (kind == "job") WorkService.report(context, text, NuzkyEngineModule::keepAwake)
+    NuzkyEngineModule.send(kind, text)
   }
 }
 
@@ -72,31 +90,23 @@ class NuzkyEngineModule : Module() {
       val context = requireNotNull(appContext.reactContext).applicationContext
       Engine.context = context
       Engine.start(context)
+      if (!watched) Health.watch(context)
+      watched = true
     }
 
     OnActivityEntersForeground {
-      Engine.call("background", "{\"on\":false}")
-      appContext.currentActivity?.let { activity ->
-        activity.runOnUiThread { activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
-      }
+      Engine.tell("background", JSONObject().put("on", false))
+      keepAwake()
       SignIn.returned()
     }
 
     OnActivityEntersBackground {
-      Engine.call("background", "{\"on\":true}")
+      Engine.tell("background", JSONObject().put("on", true).put("gpu", true))
     }
 
-    AsyncFunction("call") { method: String, args: String -> Engine.call(method, args) }
-
-    Function("continueInBackground") { job: String, title: String ->
-      val activity = appContext.currentActivity
-      if (Build.VERSION.SDK_INT >= 33 && activity != null &&
-        activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-      ) {
-        activity.runOnUiThread { activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0) }
-      }
-      WorkService.export(Engine.context, job, title)
-      "service"
+    AsyncFunction("call") { method: String, args: String ->
+      if (method == "setup") Secrets.unlock(Engine.context)
+      Engine.call(method, args)
     }
 
     AsyncFunction("share") { uri: String, type: String, apps: List<String>, promise: Promise ->
@@ -116,10 +126,59 @@ class NuzkyEngineModule : Module() {
       activity.startActivityForResult(Intent.createChooser(send, null), SHARE)
     }.runOnQueue(Queues.MAIN)
 
+    AsyncFunction("saveDialog") { name: String, type: String, promise: Promise ->
+      val activity = appContext.currentActivity ?: return@AsyncFunction promise.reject("NO_ACTIVITY", "Nuzky is not open", null)
+      val ask = Intent(Intent.ACTION_CREATE_DOCUMENT)
+        .addCategory(Intent.CATEGORY_OPENABLE)
+        .setType(type)
+        .putExtra(Intent.EXTRA_TITLE, name)
+      activity.startActivityForResult(ask, SAVE)
+      saving?.resolve(null)
+      saving = promise
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("copyOut") Coroutine { path: String, uri: String ->
+      withContext(Dispatchers.IO) { MediaImport.copyOut(Engine.context, File(path), Uri.parse(uri)) }
+    }
+
+    AsyncFunction("copyText") { text: String ->
+      Engine.context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Nuzky", text))
+    }
+
+    AsyncFunction("holdSides") { top: Double, bottom: Double ->
+      val window = appContext.currentActivity?.window?.decorView ?: return@AsyncFunction
+      if (Build.VERSION.SDK_INT < 29) return@AsyncFunction
+      val k = window.resources.displayMetrics.density
+      val held = Rect(0, (top * k).toInt(), window.width, (bottom * k).toInt())
+      window.systemGestureExclusionRects = if (held.isEmpty) emptyList() else listOf(held)
+    }.runOnQueue(Queues.MAIN)
+
+    Function("clock24") { DateFormat.is24HourFormat(Engine.context) }
+
+    AsyncFunction("microphone") { on: Boolean, promise: Promise ->
+      if (!on) return@AsyncFunction promise.resolve(null)
+      Permissions.askForPermissionsWithPermissionsManager(appContext.permissions, promise, Manifest.permission.RECORD_AUDIO)
+    }
+
+    AsyncFunction("importMedia") Coroutine { uri: String, folder: String, token: String ->
+      withContext(Dispatchers.IO) {
+        MediaImport.copy(Engine.context, Uri.parse(uri), File(folder), token) { part ->
+          val json = JSONObject().put("token", token).put("progress", part).toString()
+          current?.get()?.sendEvent("onEngine", mapOf("kind" to "import", "json" to json))
+        }
+      }
+    }
+
+    Function("stopImport") { token: String -> MediaImport.stop(token) }
+
     OnActivityResult { _, payload ->
       if (payload.requestCode == SHARE) {
         share?.resolve(null)
         share = null
+      }
+      if (payload.requestCode == SAVE) {
+        saving?.resolve(payload.data?.data?.takeIf { payload.resultCode == Activity.RESULT_OK }?.toString())
+        saving = null
       }
     }
 
@@ -130,15 +189,41 @@ class NuzkyEngineModule : Module() {
 
   companion object {
     var current: WeakReference<NuzkyEngineModule>? = null
+    @Volatile var sounding = false
     private const val SHARE = 0x4e53
     private var share: Promise? = null
+    private const val SAVE = 0x4e54
+    private var saving: Promise? = null
+    private var watched = false
+    private var asked = false
+
+    fun send(kind: String, json: String) {
+      current?.get()?.sendEvent("onEngine", mapOf("kind" to kind, "json" to json))
+    }
+
+    /** The screen stays on while Nuzky shows and something plays or works. The first work also asks whether Android may
+     * show it in a notification. */
+    fun keepAwake() {
+      val activity = current?.get()?.appContext?.currentActivity ?: return
+      activity.runOnUiThread {
+        val on = sounding || WorkService.working
+        if (on) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (!WorkService.working || asked || Build.VERSION.SDK_INT < 33) return@runOnUiThread
+        asked = true
+        if (activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+          activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
+        }
+      }
+    }
   }
 }
 
-/** Sign in with ChatGPT in a browser tab over Nuzky; the engine's listener on 127.0.0.1 gets the redirect, so the
- * address, which can hold the last ID token, never reaches JavaScript, and `WorkService` keeps Nuzky from being frozen
- * meanwhile. When the engine is done, Nuzky closes the tab and the user is back in the app. Closing the tab first sends
- * `signInClosed`, which cancels the sign-in. */
+/** The page of a sign-in, ChatGPT's or the Nuzky account's, and the account's own page, one at a time in a browser tab
+ * over Nuzky; the engine's listener on 127.0.0.1 gets the redirect, so the address, which can hold the last ID token,
+ * never reaches JavaScript, and `WorkService` keeps Nuzky from being frozen meanwhile. When the engine is done, Nuzky
+ * closes the tab and the user is back in the app. Closing the tab first sends `signInClosed`, which cancels the
+ * sign-in. */
 object SignIn {
   private const val REQUEST = 0x4e49
   private var opener: WeakReference<Activity>? = null
@@ -151,9 +236,10 @@ object SignIn {
       opener = null
       pending = false
       shown?.finishActivity(REQUEST)
-      WorkService.stop("signIn")
+      WorkService.signIn(Engine.context, null)
       if (kind != "signIn") return@post
-      val url = runCatching { JSONObject(json).getString("url") }.getOrNull() ?: return@post
+      val page = runCatching { JSONObject(json) }.getOrNull() ?: return@post
+      val url = page.optString("url").ifEmpty { return@post }
       val activity = NuzkyEngineModule.current?.get()?.appContext?.currentActivity ?: return@post closed()
       val tab = Intent(Intent.ACTION_VIEW, Uri.parse(url))
         .putExtras(Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) })
@@ -161,7 +247,8 @@ object SignIn {
         activity.startActivityForResult(tab, REQUEST)
         opener = WeakReference(activity)
         pending = true
-        WorkService.signIn(Engine.context)
+        val name = page.optString("name", "ChatGPT")
+        if (name.isNotEmpty()) WorkService.signIn(Engine.context, name)
       } catch (_: ActivityNotFoundException) {
         closed()
       }
@@ -176,8 +263,8 @@ object SignIn {
   private fun closed() {
     opener = null
     pending = false
-    WorkService.stop("signIn")
-    NuzkyEngineModule.current?.get()?.sendEvent("onEngine", mapOf("kind" to "signInClosed", "json" to "null"))
+    WorkService.signIn(Engine.context, null)
+    NuzkyEngineModule.send("signInClosed", "null")
   }
 }
 

@@ -2,15 +2,12 @@ import { useEffect, useState } from "react";
 import { create } from "zustand";
 import { open as pickFile } from "@tauri-apps/plugin-dialog";
 import { api, errorText, plainError } from "./api";
-import { findClip, useEditor } from "./store";
-import type { Clip, LogProfile, Lut } from "./types";
+import { editClip, findClip, useEditor } from "./store";
+import { lutEdit, type LutInfo } from "./looks";
+import type { Clip, LogProfile } from "./types";
 import { TRASH } from "./system";
 
-/** A LUT of the user's library (crates/core/src/luts.rs). */
-export interface LutInfo {
-  id: string;
-  name: string;
-}
+export * from "./looks";
 
 /** A look a Filters tile shows: a log profile, then a LUT of the library at a strength. */
 export interface ColorLook {
@@ -18,63 +15,6 @@ export interface ColorLook {
   lut: string | null;
   strength: number;
 }
-
-type Profile = { id: Exclude<LogProfile, "none">; label: string; name: string; recordedOn?: string };
-
-/** The camera log profiles Nuzky converts (crates/engine/src/color.rs), grouped as the Filters tab lists them. */
-export const LOG_GROUPS: { name: string; profiles: Profile[] }[] = [
-  {
-    name: "Phones",
-    profiles: [
-      { id: "appleLog", label: "Apple Log", name: "Apple Log", recordedOn: "iPhone 15 Pro and 16 Pro" },
-      { id: "appleLog2", label: "Apple Log 2", name: "Apple Log 2", recordedOn: "iPhone 17 Pro and later" },
-      { id: "xiaomiLog", label: "Xiaomi Log", name: "Xiaomi Log" },
-    ],
-  },
-  {
-    name: "Sony",
-    profiles: [
-      { id: "sLog3Cine", label: "S-Log3 Cine", name: "Sony S-Log3 · S-Gamut3.Cine" },
-      { id: "sLog3", label: "S-Log3", name: "Sony S-Log3 · S-Gamut3" },
-      { id: "sLog2", label: "S-Log2", name: "Sony S-Log2" },
-    ],
-  },
-  {
-    name: "Canon",
-    profiles: [
-      { id: "canonLog3", label: "Canon Log 3", name: "Canon Log 3" },
-      { id: "canonLog2", label: "Canon Log 2", name: "Canon Log 2" },
-    ],
-  },
-  {
-    name: "Panasonic, Fujifilm, Nikon, Leica",
-    profiles: [
-      { id: "vLog", label: "V-Log", name: "Panasonic V-Log" },
-      { id: "fLog", label: "F-Log", name: "Fujifilm F-Log" },
-      { id: "fLog2", label: "F-Log2", name: "Fujifilm F-Log2" },
-      { id: "nLog", label: "N-Log", name: "Nikon N-Log" },
-      { id: "lLog", label: "L-Log", name: "Leica L-Log" },
-    ],
-  },
-  {
-    name: "DJI, Blackmagic, ARRI",
-    profiles: [
-      { id: "dLog", label: "D-Log", name: "DJI D-Log" },
-      { id: "blackmagicFilm5", label: "Blackmagic", name: "Blackmagic Film Gen 5" },
-      { id: "logC3", label: "LogC3", name: "ARRI LogC3" },
-      { id: "logC4", label: "LogC4", name: "ARRI LogC4" },
-    ],
-  },
-];
-
-export const LOG_PROFILES = LOG_GROUPS.flatMap((g) => g.profiles);
-
-/** The profiles Log footage shows until Show all: the phones and the cameras creators use most. */
-export const COMMON_PROFILES: LogProfile[] = ["appleLog", "appleLog2", "xiaomiLog", "sLog3Cine", "canonLog3", "vLog"];
-
-export const profileOf = (log: LogProfile) => LOG_PROFILES.find((p) => p.id === log);
-
-export const lutOf = (lut: Lut | undefined) => (lut?.type === "file" ? lut : null);
 
 /** The user's LUT library, read when the Filters tab first needs it and after each import or removal. */
 export const useLuts = create<{ list: LutInfo[] | null; error: string | null }>(() => ({ list: null, error: null }));
@@ -101,11 +41,7 @@ export function pictureClip(): Clip | null {
 
 /** Puts the LUT on the clip, keeping the strength of a LUT it has; one undo step. */
 export function applyLut(clipId: string, lut: LutInfo) {
-  const s = useEditor.getState();
-  const found = s.snap && findClip(s.snap.project, clipId);
-  const content = found?.clip.content;
-  const had = content && (content.type === "media" || content.type === "adjustment") ? lutOf(content.lut) : null;
-  return s.edit({ type: "updateClip", clipId, lut: { type: "file", id: lut.id, name: lut.name, strength: had?.strength ?? 1 } });
+  return editClip(clipId, (clip) => lutEdit(clip, lut));
 }
 
 /**

@@ -74,22 +74,24 @@ pub(crate) fn escape(text: &str) -> String {
     out
 }
 
-/// A file as an address: file:///Users/me/My%20Talk.mov, or on Windows file:///C:/… and file://server/share/… for a
-/// network drive, whose path projects also hold as `\\?\UNC\server\share\…`.
+/// A file as an address: file:///Users/me/My%20Talk.mov, on Windows file:///C:/… and file://server/share/… for a
+/// network drive, whose path projects also hold as `\\?\UNC\server\share\…`, or one from the timeline's folder as
+/// Media/My%20Talk.mov.
 pub(crate) fn file_url(path: &std::path::Path) -> String {
     let text = path.to_string_lossy();
     let network = text.strip_prefix(r"\\?\UNC\").or_else(|| text.strip_prefix(r"\\"));
-    let text = match network {
-        Some(rest) => rest.replace('\\', "/"),
-        None if text.starts_with('/') => text.replace('\\', "/"),
-        None => format!("/{}", text.replace('\\', "/")),
-    };
-    let drive = text.as_bytes().get(1).is_some_and(u8::is_ascii_alphabetic) && text.as_bytes().get(2) == Some(&b':');
-    let mut out = String::from("file://");
+    let on_network = network.is_some();
+    let text = network.unwrap_or(&text).replace('\\', "/");
+    let drive = text.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && text.as_bytes().get(1) == Some(&b':');
+    let mut out = String::from(match (on_network || text.starts_with('/'), drive) {
+        (true, _) => "file://",
+        (_, true) => "file:///",
+        _ => "",
+    });
     for (i, byte) in text.bytes().enumerate() {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => out.push(byte as char),
-            b':' if drive && i == 2 => out.push(':'),
+            b':' if drive && i == 1 => out.push(':'),
             byte => out.push_str(&format!("%{byte:02X}")),
         }
     }
@@ -110,6 +112,7 @@ mod tests {
         assert_eq!(file_url(Path::new(r"C:\Users\me\a.mov")), "file:///C:/Users/me/a.mov");
         assert_eq!(file_url(Path::new(r"\\nas\footage\a b.mov")), "file://nas/footage/a%20b.mov");
         assert_eq!(file_url(Path::new(r"\\?\UNC\nas\footage\a.mov")), "file://nas/footage/a.mov");
+        assert_eq!(file_url(Path::new("Media/My Talk.mov")), "Media/My%20Talk.mov");
         assert_eq!(
             crate::local_path(&file_url(Path::new("/Users/me/My Talk #1.mov")), Path::new("/")),
             Some("/Users/me/My Talk #1.mov".into()),

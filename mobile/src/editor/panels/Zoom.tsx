@@ -1,14 +1,15 @@
-import { Check, ZoomIn } from 'lucide-react-native';
+import { ZoomIn } from 'lucide-react-native';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { acceptSnapshot, call, edit, message, useEngine } from '../../engine';
+import { acceptSnapshot, call, edit, message, seek, useEngine } from '../../engine';
+import { sayWhy } from '../../Messages';
 import { color, font, time } from '../../theme';
+import { readTranscript } from '../../transcript';
 import type { Project, Snapshot } from '../../types';
 import { mainClips, useLock } from '../state';
-import { Chip } from '../parts';
+import { Chip, TickRow } from '../parts';
 import { ToolPanel } from '../ToolPanel';
-import { cutLevel, type TranscriptView } from './Edit';
 
 type Suggested = { from: number; to: number; startUs: number; endUs: number; text: string; scale: number };
 type Suggestions = { key: string; epoch?: string; zooms: Suggested[] };
@@ -23,7 +24,7 @@ const epoch = () => useEngine.getState().snapshot?.sessionEpoch;
 
 /** Where the sentence at `atUs` ends, a little after its last word, or null without words there. */
 async function sentenceEnd(atUs: number) {
-  const view = await call<TranscriptView>('transcript', { level: await cutLevel() });
+  const view = await readTranscript();
   const last = view.words.filter((w) => w.endUs > atUs).find((w) => /[.!?…]["'”»]?$/.test(w.text));
   return last ? last.endUs + EDGE_US : null;
 }
@@ -48,7 +49,7 @@ export function ZoomTool({ project }: { project: Project }) {
   const [busy, setBusy] = useState<'punch' | 'suggest' | 'apply' | null>(null);
   const [said, setSaid] = useState<string | null>(null);
   const run = (id: NonNullable<typeof busy>, work: () => Promise<string | void>) => async () => {
-    if (lock && id !== 'suggest') return useEngine.setState({ error: lock });
+    if (lock && id !== 'suggest') return sayWhy(lock);
     setBusy(id);
     try {
       setSaid((await work()) || null);
@@ -79,10 +80,6 @@ export function ZoomTool({ project }: { project: Project }) {
     if (!done.changed) return 'Nothing zoomed: those clips have keyframes';
     return `${chosen.length} zoomed${done.skipped ? ` · ${done.skipped} kept keyframes` : ''}`;
   };
-  const seek = (tUs: number) => {
-    useEngine.setState((s) => ({ transport: { ...s.transport, tUs } }));
-    call('seek', { tUs }).catch(() => {});
-  };
 
   if (found) {
     const n = chosen.length;
@@ -92,29 +89,14 @@ export function ZoomTool({ project }: { project: Project }) {
           {found.zooms.map((zoom, i) => {
             const on = !skipped.includes(i);
             return (
-              <View key={zoom.from} style={styles.row}>
-                <Pressable
-                  accessibilityRole="checkbox"
-                  accessibilityLabel={zoom.text}
-                  accessibilityState={{ checked: on }}
-                  hitSlop={8}
-                  onPress={() => setSkipped((s) => (on ? [...s, i] : s.filter((j) => j !== i)))}
-                  style={[styles.check, on && styles.checkOn]}>
-                  {on && <Check size={14} color="#000" strokeWidth={3} />}
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityHint="Shows this sentence"
-                  onPress={() => seek(zoom.startUs)}
-                  style={styles.sentence}>
-                  <Text numberOfLines={2} style={[styles.text, !on && styles.textOff]}>
-                    {zoom.text}
-                  </Text>
-                  <Text style={styles.meta}>
-                    {time(zoom.startUs)} · {label(zoom.scale)}
-                  </Text>
-                </Pressable>
-              </View>
+              <TickRow
+                key={zoom.from}
+                text={zoom.text}
+                detail={`${time(zoom.startUs)} · ${label(zoom.scale)}`}
+                on={on}
+                onToggle={() => setSkipped((s) => (on ? [...s, i] : s.filter((j) => j !== i)))}
+                onPress={() => seek(zoom.startUs)}
+              />
             );
           })}
         </ScrollView>
@@ -186,21 +168,6 @@ const styles = StyleSheet.create({
   suggestLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 14 },
   list: { maxHeight: 220 },
   listItems: { gap: 4 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 6 },
-  check: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    borderWidth: 1.5,
-    borderColor: color.muted,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  checkOn: { backgroundColor: color.fg, borderColor: color.fg },
-  sentence: { flex: 1, gap: 2 },
-  text: { color: color.fg, fontFamily: font.regular, fontSize: 14 },
-  textOff: { color: color.muted },
-  meta: { color: color.muted, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
   buttons: { flexDirection: 'row', gap: 10 },
   secondary: { height: 44, borderRadius: 22, paddingHorizontal: 18, backgroundColor: color.raised, justifyContent: 'center' },
   secondaryLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 14 },

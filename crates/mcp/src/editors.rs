@@ -1,6 +1,7 @@
 //! The project as a timeline other editors open, to finish the cut there: OpenTimelineIO, Final Cut Pro XML for
 //! Final Cut Pro and DaVinci Resolve, or Final Cut Pro 7 XML for Premiere Pro (`nuzky_interchange::Format`). The
-//! clips name their files where they are on this computer; nothing is copied or rendered. The captions go beside
+//! clips name their files where they are on this computer; nothing is copied or rendered. From a phone, whose files no
+//! computer reaches, they name copies in a folder beside the timeline (`export_to_carry`). The captions go beside
 //! it as `.srt` files. What the other editor will not get is said in plain words, once per kind.
 
 use std::collections::BTreeMap;
@@ -27,7 +28,38 @@ pub struct Exported {
 /// speech is in, which names their file when there are several.
 pub fn plan(project: &Project, folder: &Path, format: Format, path: &Path, speech: Option<&str>) -> Result<Exported> {
     // Premiere's XML leaves channels after the first two out, which only the files themselves say.
-    Ok(prepare(project, folder, format, path, speech, format == Format::Xmeml)?.0)
+    Ok(prepare(project, folder, format, path, speech, (format == Format::Xmeml, false))?.exported)
+}
+
+/// The folder beside a timeline to carry, which holds its media.
+pub const MEDIA_DIR: &str = "Media";
+
+/// A media file of a timeline to carry: where it is now, and its name in `MEDIA_DIR`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Carried {
+    pub from: PathBuf,
+    pub name: String,
+}
+
+/// The media `export_to_carry` would name, each file once.
+pub fn media_to_carry(project: &Project, folder: &Path, format: Format, path: &Path) -> Result<Vec<Carried>> {
+    Ok(prepare(project, folder, format, path, None, (false, true))?.media)
+}
+
+/// Writes the project as `export` does, to open on another computer: the clips name their files in `MEDIA_DIR` beside
+/// the timeline, where the caller copies the media this answers. Missing media is named there too and not answered.
+pub fn export_to_carry(
+    project: &Project,
+    folder: &Path,
+    format: Format,
+    path: &Path,
+    speech: Option<&str>,
+) -> Result<(Exported, Vec<Carried>)> {
+    let prepared = prepare(project, folder, format, path, speech, (true, true))?;
+    nuzky_engine::export::write_text(&prepared.text, path, false)
+        .with_context(|| format!("Cannot write {}", path.display()))?;
+    nuzky_engine::subtitles::write(&prepared.captions, false)?;
+    Ok((prepared.exported, prepared.media))
 }
 
 /// Writes the project as `format` to `path`, which must end in its extension, and its captions beside it. The file is
@@ -42,7 +74,7 @@ pub fn export(
     replace_timeline: bool,
     replace_captions: bool,
 ) -> Result<Exported> {
-    let (exported, text, captions) = prepare(project, folder, format, path, speech, true)?;
+    let Prepared { exported, text, captions, .. } = prepare(project, folder, format, path, speech, (true, false))?;
     let asked = (!replace_timeline).then_some(path).into_iter();
     let existing: Vec<String> = asked
         .chain(captions.iter().map(|(p, _)| p.as_path()).filter(|_| !replace_captions))
@@ -60,15 +92,23 @@ pub fn export(
     Ok(exported)
 }
 
-type Prepared = (Exported, String, Vec<(PathBuf, String)>);
+struct Prepared {
+    exported: Exported,
+    text: String,
+    captions: Vec<(PathBuf, String)>,
+    /// The files to copy into `MEDIA_DIR`, when the clips name them there.
+    media: Vec<Carried>,
+}
 
+/// `probe` reads each file's sound channels and timecode, which only writing needs; `carry` names the media in
+/// `MEDIA_DIR` beside the timeline.
 fn prepare(
     project: &Project,
     folder: &Path,
     format: Format,
     path: &Path,
     speech: Option<&str>,
-    probe: bool,
+    (probe, carry): (bool, bool),
 ) -> Result<Prepared> {
     ensure!(
         Format::of(path) == Some(format),
@@ -77,7 +117,8 @@ fn prepare(
         format.extension()
     );
     let mut left = Left::default();
-    let neutral = neutral(project, folder, format, probe, &mut left);
+    let mut neutral = neutral(project, folder, format, probe, &mut left);
+    let media = if carry { put_beside(&mut neutral) } else { Vec::new() };
     ensure!(
         neutral.tracks.iter().any(|t| !t.clips.is_empty()),
         "NOTHING_TO_EXPORT: the timeline has no video, photo or sound clips; an editor gets only those"
@@ -91,7 +132,39 @@ fn prepare(
     left_out.extend(rest);
     let exported =
         Exported { path: path.to_path_buf(), captions: captions.iter().map(|(p, _)| p.clone()).collect(), left_out };
-    Ok((exported, written.text, captions))
+    Ok(Prepared { exported, text: written.text, captions, media })
+}
+
+/// Has the clips of `timeline` name their files in `MEDIA_DIR`, each under a name of its own that is the same as an
+/// address and as a path, and answers the files that are there to copy.
+fn put_beside(timeline: &mut ImportedTimeline) -> Vec<Carried> {
+    let mut names = std::collections::HashMap::<PathBuf, PathBuf>::new();
+    let mut taken = std::collections::HashSet::new();
+    let mut carried = Vec::new();
+    for media in &mut timeline.media {
+        let plain = |text: &str| -> String {
+            text.chars().map(|c| if c.is_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect()
+        };
+        let stem = plain(&media.path.file_stem().unwrap_or_default().to_string_lossy());
+        let ext = media.path.extension().map(|e| format!(".{}", plain(&e.to_string_lossy()))).unwrap_or_default();
+        let name = (1..)
+            .map(|n| if n == 1 { format!("{stem}{ext}") } else { format!("{stem}-{n}{ext}") })
+            .find(|name| taken.insert(name.to_lowercase()))
+            .unwrap_or_default();
+        let beside = Path::new(MEDIA_DIR).join(&name);
+        let from = std::mem::replace(&mut media.path, beside.clone());
+        if from.is_file() {
+            carried.push(Carried { from: from.clone(), name });
+        }
+        names.insert(from, beside);
+    }
+    for clip in timeline.tracks.iter_mut().flat_map(|track| &mut track.clips) {
+        if let Some(beside) = clip.path.as_ref().and_then(|path| names.get(path)) {
+            clip.media = beside.to_string_lossy().into_owned();
+            clip.path = Some(beside.clone());
+        }
+    }
+    carried
 }
 
 /// How the format is named to the person choosing it.
@@ -128,8 +201,7 @@ fn resolve(folder: &Path, path: &str) -> PathBuf {
     if path.is_absolute() { path } else { folder.join(path) }
 }
 
-/// The project as the neutral timeline the formats are written from. `probe` reads each file's sound channels and
-/// timecode, which only writing needs.
+/// The project as the neutral timeline the formats are written from; `probe` as in `prepare`.
 fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: &mut Left) -> ImportedTimeline {
     let mut out = ImportedTimeline {
         name: project.name.clone(),
@@ -177,6 +249,7 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
                 eye_contact,
                 log,
                 lut,
+                chroma_key,
                 ..
             } = &clip.content
             else {
@@ -202,6 +275,7 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
                 (!mono.is_off(), "Mono sound"),
                 (!background.is_none(), "Backgrounds behind the person"),
                 (*eye_contact, "Eye contact"),
+                (!chroma_key.is_none(), "Chroma key"),
                 (shape.is_some(), "Rounded corners, borders and shadows"),
             ] {
                 if on {
@@ -316,4 +390,47 @@ fn neutral_transform(t: &Transform) -> timeline::Transform {
 fn framing(t: &Transform) -> Option<timeline::Transform> {
     let moved = t.scale != 1.0 || t.x != 0.0 || t.y != 0.0 || t.rotation != 0.0;
     moved.then(|| neutral_transform(t))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_timeline_to_carry_names_its_media_beside_it_and_opens_there() {
+        let dir = std::env::temp_dir().join(format!("nuzky-carry-{}", nuzky_engine::edit::new_id()));
+        let files = ["a/Můj talk #1.mov", "a/clip.mov", "b/clip.MOV"].map(|name| dir.join(name));
+        for file in &files {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"").unwrap();
+        }
+        let asset = |path: &PathBuf| -> Asset {
+            let name = path.file_name().unwrap().to_string_lossy();
+            serde_json::from_value(serde_json::json!({
+                "id": nuzky_engine::edit::new_id(), "kind": "video", "path": path, "name": name,
+                "durationUs": 2_000_000, "width": 1920, "height": 1080, "fps": 30.0, "hasAudio": true,
+            }))
+            .unwrap()
+        };
+        let assets = files.iter().chain([&dir.join("gone.mov")]).map(asset).collect();
+        let project = nuzky_session::store::project_from_media("Talk", assets).unwrap();
+        for format in [Format::Otio, Format::Fcpxml, Format::Xmeml] {
+            let out = dir.join("out").join(format.extension());
+            std::fs::create_dir_all(out.join(MEDIA_DIR)).unwrap();
+            let path = out.join(format!("Talk.{}", format.extension()));
+            let (exported, media) = export_to_carry(&project, &dir, format, &path, None).unwrap();
+            assert_eq!(exported.left_out[0], "Missing media: gone.mov");
+            let names: Vec<_> = media.iter().map(|file| file.name.as_str()).collect();
+            assert_eq!(names, ["Můj_talk__1.mov", "clip.mov", "clip-2.MOV"], "one name each, also where case is one");
+            assert_eq!(media.iter().map(|file| &file.from).collect::<Vec<_>>(), files.iter().collect::<Vec<_>>());
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(!text.contains("file:") && text.contains("Media/clip-2.MOV"), "{text}");
+        }
+        let out = dir.join("out/otio");
+        std::fs::write(out.join("Media/Můj_talk__1.mov"), b"").unwrap();
+        let opened = timeline::read(&out.join("Talk.otio")).unwrap().timeline;
+        let first = opened.tracks.iter().flat_map(|t| &t.clips).next().unwrap();
+        assert_eq!(first.path.as_deref(), Some(out.join("Media/Můj_talk__1.mov").as_path()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

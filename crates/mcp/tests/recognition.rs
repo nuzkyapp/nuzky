@@ -1,7 +1,7 @@
 use std::{path::Path, process::Command, sync::atomic::AtomicBool};
 
 use anyhow::Result;
-use nuzky_mcp::transcript::{Stage, recognise};
+use nuzky_mcp::transcript::{Stage, Timing, recognise};
 use nuzky_session::transcripts::TranscriptStore;
 
 #[test]
@@ -37,6 +37,7 @@ fn recognition_keeps_both_attempts_of_a_restarted_sentence() -> Result<()> {
         "large-v3-turbo-q5_0",
         &(models.join("ggml-large-v3-turbo-q5_0.bin"), models.join(nuzky_analysis::VAD_MODEL)),
         "cs",
+        Timing::Download,
         &AtomicBool::new(false),
         |stage| {
             if let Stage::Aligning(part) = stage {
@@ -83,6 +84,7 @@ fn recognition_keeps_both_attempts_of_a_restarted_sentence() -> Result<()> {
         "large-v3-turbo-q5_0",
         &(models.join("ggml-large-v3-turbo-q5_0.bin"), models.join(nuzky_analysis::VAD_MODEL)),
         "cs",
+        Timing::Download,
         &cancel,
         |stage| {
             if let Stage::Aligning(p) = stage

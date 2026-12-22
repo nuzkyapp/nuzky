@@ -37,7 +37,8 @@
   },
   "overrides": {
     "css-what": "^8.1.0",
-    "minimatch": "^11.0.13"
+    "minimatch": "^11.0.13",
+    "plist": "^5.0.1"
   },
   "scripts": {
     "start": "expo start",

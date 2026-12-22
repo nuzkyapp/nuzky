@@ -1,28 +1,94 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Check, ChevronLeft } from 'lucide-react-native';
+import { Check, ChevronLeft, Plus } from 'lucide-react-native';
 import { useEffect } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { MAX_NAMES, SPEECH_MODEL_IDS, SPEECH_WER, languageName, recommendSpeechModel } from '../../src/lib/transcript';
+import { prompt } from '../src/ActionSheet';
 import { DownloadProgress, DownloadStopped, useSpeechDownload } from '../src/components/SpeechDownload';
-import { SPEECH_CHOICES, choiceBytes, chooseSpeech, downloadSpeech, missingBytes, refreshModels, useModels } from '../src/models';
+import { say, sayWhy } from '../src/Messages';
+import {
+  SPEECH_CHOICES,
+  choiceBytes,
+  chooseLanguage,
+  chooseSpeech,
+  downloadSpeech,
+  missingBytes,
+  refreshModels,
+  removeSpeech,
+  useModels,
+} from '../src/models';
+import { deleteName, loadNames, renameName, saveName, useNames } from '../src/names';
 import { useOnline, useSettings } from '../src/settings';
 import { color, font } from '../src/theme';
+import type { SpeechModels } from '../src/types';
 import { Button, GlassButton, Group, NavBar, Row, megabytes } from '../src/ui';
+
+type Model = SpeechModels['models'][number];
+
+const askRemove = (label: string, model: Model) =>
+  Alert.alert(`Remove the ${label} model?`, `It frees ${megabytes(model.kept)}. Nuzky downloads it again when you choose it.`, [
+    { text: 'Cancel', style: 'cancel' },
+    { text: 'Remove', style: 'destructive', onPress: () => removeSpeech(model.id) },
+  ]);
+
+/** Saves a name and says so when it was saved before: then only how it is spelled changes, as on the computer. */
+async function addName(name: string) {
+  const before = useNames.getState().names ?? [];
+  const saved = await saveName(name);
+  const had = before.find((n) => n.toLowerCase() === saved?.toLowerCase());
+  if (had) say(had === saved ? `“${saved}” is already saved.` : `“${had}” is now spelled “${saved}”.`);
+}
+
+/** Asks for a name, the saved one `was` or a new one, which stays as it was when nothing is typed. */
+function editName(was: string | null) {
+  prompt(
+    was === null ? 'Add a name' : 'Change the name',
+    undefined,
+    [
+      { text: 'Cancel', style: 'cancel' },
+      ...(was === null ? [] : [{ text: 'Delete', style: 'destructive' as const, onPress: () => deleteName(was) }]),
+      {
+        text: was === null ? 'Add' : 'Save',
+        isPreferred: true,
+        onPress: (typed?: string) => {
+          const name = typed?.trim();
+          if (name && name !== was) (was === null ? addName(name) : renameName(was, name)).catch(() => {});
+        },
+      },
+    ],
+    was ?? '',
+  );
+}
 
 export default function CaptionsModel() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { from } = useLocalSearchParams<{ from?: string }>();
   const speech = useModels((s) => s.speech);
-  const { speechModel, exactTiming } = useSettings();
+  const names = useNames((s) => s.names);
+  const { speechModel, speechLanguage, exactTiming } = useSettings();
   const { running } = useSpeechDownload();
   const { online, cellular } = useOnline();
   const missing = missingBytes(speech, speechModel, exactTiming);
+  const recommended = speech && recommendSpeechModel(speechLanguage, speech.gpu);
+  const timing = speech?.wordTiming;
 
   useEffect(() => {
     refreshModels().catch(() => {});
+    loadNames();
   }, []);
+
+  /** How many words the model gets wrong in the spoken language, where that is known. */
+  const accuracy = (id: string, detail: string) => {
+    const wrong = SPEECH_WER[speechLanguage]?.[SPEECH_MODEL_IDS.indexOf(id)];
+    return wrong === undefined ? detail : `${Math.round(wrong)}% of words wrong in ${languageName(speechLanguage)}`;
+  };
+  const askName = () =>
+    (names?.length ?? 0) >= MAX_NAMES
+      ? sayWhy(`Nuzky keeps up to ${MAX_NAMES} names. Delete one you no longer say first.`)
+      : editName(null);
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>
@@ -31,36 +97,69 @@ export default function CaptionsModel() {
         title="Captions model"
       />
       <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 120 }]}>
+        <Group>
+          <Row label="Spoken language" value={languageName(speechLanguage)} disabled={running} onPress={chooseLanguage} />
+        </Group>
         <Group title="Model">
           {SPEECH_CHOICES.map((choice) => {
             const model = speech?.models.find((m) => m.id === choice.id);
             const on = choice.id === speechModel;
+            const lacks = model?.needsGb && !model.installed ? `Needs a phone with ${model.needsGb} GB of memory` : null;
+            const detail = lacks ?? accuracy(choice.id, choice.detail);
+            const facts = [choice.id === recommended && !lacks && 'Recommended', model?.installed && 'On this phone']
+              .filter(Boolean)
+              .join(' · ');
+            const removable = !!model && model.kept > 0 && !on;
             return (
-              <Pressable
-                key={choice.id}
-                accessibilityRole="radio"
-                accessibilityState={{ selected: on, disabled: running }}
-                accessibilityLabel={`${choice.label}, ${choice.detail}`}
-                disabled={running}
-                onPress={() => chooseSpeech({ speechModel: choice.id })}>
-                <View style={styles.choice}>
+              <View key={choice.id} style={[styles.choice, !!lacks && styles.off]}>
+                <Pressable
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected: on, disabled: running || !!lacks }}
+                  accessibilityLabel={[choice.label, detail, facts].filter(Boolean).join(', ')}
+                  disabled={running}
+                  onPress={() => (lacks ? sayWhy(`${lacks}.`) : chooseSpeech({ speechModel: choice.id }))}
+                  style={styles.pick}>
                   <View style={[styles.radio, on && styles.radioOn]}>{on && <Check size={12} color={color.accent} strokeWidth={3} />}</View>
                   <View style={styles.choiceText}>
                     <Text style={styles.choiceLabel}>{choice.label}</Text>
-                    <Text style={styles.choiceDetail}>{model?.installed ? `${choice.detail} · On this phone` : choice.detail}</Text>
+                    <Text style={styles.choiceDetail}>{detail}</Text>
+                    {!!facts && <Text style={styles.choiceDetail}>{facts}</Text>}
                   </View>
-                  {model && <Text style={styles.size}>{megabytes(model.bytes)}</Text>}
-                </View>
-              </Pressable>
+                </Pressable>
+                {removable ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove the ${choice.label} model, ${megabytes(model.kept)}`}
+                    accessibilityState={{ disabled: running }}
+                    disabled={running}
+                    hitSlop={14}
+                    onPress={() => askRemove(choice.label, model)}>
+                    <Text style={styles.remove}>Remove</Text>
+                  </Pressable>
+                ) : (
+                  model && <Text style={styles.size}>{megabytes(model.bytes)}</Text>
+                )}
+              </View>
             );
           })}
         </Group>
         <Group title="Timing">
           <Row
             label="Exact word timing"
-            detail={`Highlights each word as it's spoken · +${megabytes(speech?.wordTiming.bytes ?? 0)}`}
-            disabled={running}
-            toggle={{ value: exactTiming, onChange: (value) => chooseSpeech({ exactTiming: value }) }}
+            detail={
+              timing?.installed || (speechLanguage === 'auto' && speech?.timingInstalled)
+                ? "Highlights each word as it's spoken · On this phone"
+                : timing
+                  ? `Highlights each word as it's spoken · +${megabytes(timing.bytes)}`
+                  : speechLanguage === 'auto'
+                    ? 'Downloads with the first video in Czech or English'
+                    : 'Only for Czech and English'
+            }
+            disabled={running || (!timing && speechLanguage !== 'auto')}
+            toggle={{
+              value: exactTiming && (!!timing || speechLanguage === 'auto'),
+              onChange: (value) => chooseSpeech({ exactTiming: value }),
+            }}
           />
         </Group>
         {running && (
@@ -79,6 +178,12 @@ export default function CaptionsModel() {
             onPress={() => downloadSpeech(cellular)}
           />
         )}
+        <Group title="Names">
+          {[
+            ...(names ?? []).map((name) => <Row key={name} label={name} onPress={() => editName(name)} />),
+            <Row key="add" Icon={Plus} label="Add a name" onPress={askName} />,
+          ]}
+        </Group>
       </ScrollView>
       <DownloadStopped />
     </View>
@@ -88,7 +193,9 @@ export default function CaptionsModel() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   content: { paddingTop: 8, paddingHorizontal: 20, gap: 20 },
-  choice: { minHeight: 60, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 8 },
+  choice: { minHeight: 60, flexDirection: 'row', alignItems: 'center', gap: 12, paddingRight: 16 },
+  pick: { flex: 1, minHeight: 60, flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 16, paddingVertical: 8 },
+  off: { opacity: 0.4 },
   radio: {
     width: 22,
     height: 22,
@@ -103,6 +210,7 @@ const styles = StyleSheet.create({
   choiceLabel: { color: color.fg, fontFamily: font.medium, fontSize: 15 },
   choiceDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
   size: { color: color.muted, fontFamily: font.regular, fontSize: 13, fontVariant: ['tabular-nums'] },
+  remove: { color: color.accent, fontFamily: font.medium, fontSize: 13 },
   download: { backgroundColor: color.panel, borderRadius: 20, padding: 16, gap: 12 },
   downloadHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   downloadTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },

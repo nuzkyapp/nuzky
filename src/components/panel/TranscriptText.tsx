@@ -1,9 +1,10 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { Gauge, RotateCcw, Trash2, ZoomIn } from "lucide-react";
-import { keyAsText, keyLine, markKeyWords, onKey, type CaptionWordRef } from "../../lib/keywords";
+import { keyAsText, keyLine, onKey, type CaptionWordRef } from "../../lib/keywords";
 import { followPointer } from "../../lib/drag";
-import { MAX_WORD_CHARS, cutCount, cutLabel, distinctCuts, paragraphs, restoreCuts, sentenceAt, tokenAt, tokenCounts, useWordPick, type Token } from "../../lib/speech";
-import { aiLocked, useEditor } from "../../lib/store";
+import { restoreCuts, useWordPick } from "../../lib/speech";
+import { MAX_WORD_CHARS, cutCount, cutLabel, distinctCuts, layout, sameShape, sentenceAt, speedText, takeIssues, takeRows, tokenAt, tokenCounts, type Block, type Run, type TakeRows, type Token } from "../../lib/transcript";
+import { aiLocked, markKeyWords, useEditor } from "../../lib/store";
 import { formatDuration, formatTime } from "../../lib/time";
 import type { TakeGroup } from "../../lib/types";
 import { Button, useLockReason } from "../ui";
@@ -100,79 +101,8 @@ function keyLook(key: string, selected: boolean, playing: boolean): CSSPropertie
   return keyAsText(key) ? { color: key } : { textDecorationLine: "underline", textDecorationColor: keyLine(key), textDecorationThickness: 2, textUnderlineOffset: 4 };
 }
 
-/** "4x", or "2.5x" for a pause sped up across two takes. */
-const speedText = (speed: number) => `${Number(speed.toFixed(1))}x`;
-
 /** Words, and cut passages of words, break lines between them; a chip never starts a line on its own. */
 const wraps = (t: Token) => t.kind === "word" || (t.kind === "cut" && t.cut.words.length > 0);
-
-/** Tokens `from..to`, inclusive. */
-type Run = { from: number; to: number };
-/** A sentence said more than once, one row per take the text shows: take `k` of group `g` and its tokens. */
-type TakeRows = { g: number; rows: (Run & { k: number })[] };
-/** What a paragraph shows, in order: text that flows, and sentences said more than once as rows of takes. */
-type Block = Run | TakeRows;
-
-const takeOf = (t: Token) => (t.kind === "word" || t.kind === "cut" ? t.take : undefined);
-
-/**
- * The rows of every group of takes of which the text shows at least two: each take from its first token to the token
- * before the next take, the last one to its own last token. A group whose takes interleave flows as text.
- */
-function takeRows(tokens: Token[]): TakeRows[] {
-  const spans = new Map<number, Map<number, Run>>();
-  tokens.forEach((t, i) => {
-    const take = takeOf(t);
-    if (!take) return;
-    const group = spans.get(take.g) ?? spans.set(take.g, new Map()).get(take.g)!;
-    const span = group.get(take.k);
-    group.set(take.k, span ? { from: span.from, to: i } : { from: i, to: i });
-  });
-  const out: TakeRows[] = [];
-  for (const [g, takes] of spans) {
-    const rows = [...takes].map(([k, span]) => ({ k, ...span })).sort((a, b) => a.from - b.from);
-    if (rows.length < 2 || rows.some((r, n) => n > 0 && rows[n - 1].to >= r.from)) continue;
-    // The last take keeps the pause or hesitation right after it on its row, as the takes before it do.
-    const last = rows[rows.length - 1];
-    while (last.to + 1 < tokens.length && (["pause", "sped", "hesitation"].includes(tokens[last.to + 1].kind))) last.to++;
-    out.push({ g, rows: rows.map((r, n) => (n + 1 < rows.length ? { ...r, to: rows[n + 1].from - 1 } : r)) });
-  }
-  return out.sort((a, b) => a.rows[0].from - b.rows[0].from);
-}
-
-/** The paragraphs, joined where one would split a group of takes, each as its blocks. */
-function layout(tokens: Token[], groups: TakeRows[]): { from: number; to: number; blocks: Block[] }[] {
-  const paras: [number, number][] = [];
-  for (const [from, to] of paragraphs(tokens)) {
-    const last = paras[paras.length - 1];
-    const splits = last && groups.some((g) => g.rows[0].from < from && g.rows[g.rows.length - 1].to >= from);
-    if (splits) last[1] = to;
-    else paras.push([from, to]);
-  }
-  return paras.map(([from, to]) => {
-    const blocks: Block[] = [];
-    let i = from;
-    while (i < to) {
-      const group = groups.find((g) => g.rows[0].from === i);
-      if (group) {
-        blocks.push(group);
-        i = group.rows[group.rows.length - 1].to + 1;
-        continue;
-      }
-      const next = groups.map((g) => g.rows[0].from).filter((f) => f > i && f < to);
-      const end = next.length ? Math.min(...next) : to;
-      blocks.push({ from: i, to: end - 1 });
-      i = end;
-    }
-    return { from, to, blocks };
-  });
-}
-
-/** What keeps a take from being the best: "cut short · 1 stutter"; empty when nothing does. */
-function takeIssues(take: TakeGroup["takes"][number]): string {
-  const n = (count: number, what: string) => (count > 0 ? `${count} ${what}${count === 1 ? "" : "s"}` : null);
-  return [take.complete ? null : "cut short", n(take.fillers, "filler word"), n(take.stutters, "stutter"), n(take.pauses, "pause")].filter(Boolean).join(" · ");
-}
 
 /** What a cut took out, struck through and quiet: its words, or for a pause or hesitation its length as a chip. */
 function CutToken({ t, id, index, selected, rounded }: { t: Extract<Token, { kind: "cut" }>; id: string; index: number; selected: boolean; rounded: string }) {
@@ -391,9 +321,6 @@ function TakeChoice({
     </div>
   );
 }
-
-/** Same tokens at the same places: only the text of a word changed, so indices still hold. */
-const sameShape = (a: Token[], b: Token[]) => a.length === b.length && a.every((t, n) => t.kind === b[n].kind && t.startUs === b[n].startUs);
 
 /**
  * The transcript as text. Click a word to jump there, drag or Shift-click to select a range,

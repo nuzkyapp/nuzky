@@ -11,6 +11,9 @@ use serde::Serialize;
 const THUMB_HEIGHT: f32 = 120.0;
 const MAX_SPRITE_PIXELS: u64 = 4_000_000;
 
+/// The width and height of a strip's frames and how many it has.
+type StripSize = (u32, u32, u32);
+
 /// Filmstrip for timeline clips: one horizontal sprite of evenly spaced frames.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Serialize, Clone)]
@@ -74,12 +77,30 @@ pub fn frame(cache_dir: &Path, asset: &Asset, height: f32, max_side: u32) -> Res
 
 /// The video's filmstrip from its start, or `None` for a file without a picture.
 pub fn filmstrip(cache_dir: &Path, asset: &Asset) -> Result<Option<Filmstrip>> {
+    let Some((size, interval_us)) = filmstrip_frames(asset)? else { return Ok(None) };
+    strip(cache_dir, asset, 0, interval_us, size).map(Some)
+}
+
+/// The frames of `filmstrip` one after another as RGBA with their width and height, for an app that draws each as a
+/// picture of its own; `each` stops it with an error. The time between two of them, or `None` for a file without a
+/// picture.
+pub fn filmstrip_pictures(
+    cache_dir: &Path,
+    asset: &Asset,
+    mut each: impl FnMut(&[u8], u32, u32) -> Result<()>,
+) -> Result<Option<i64>> {
+    let Some((size, interval_us)) = filmstrip_frames(asset)? else { return Ok(None) };
+    frames(cache_dir, asset, 0, interval_us, size, |_, rgba| each(rgba, size.0, size.1))?;
+    Ok(Some(interval_us))
+}
+
+/// The frames a filmstrip of the whole file has and the time between them.
+fn filmstrip_frames(asset: &Asset) -> Result<Option<(StripSize, i64)>> {
     if asset.kind == AssetKind::Audio || asset.width == 0 || asset.height == 0 {
         return Ok(None);
     }
-    let (frame_width, frame_height, count) = filmstrip_size(asset)?;
-    let interval_us = (asset.duration_us / count as i64).max(500_000);
-    strip(cache_dir, asset, 0, interval_us, (frame_width, frame_height, count)).map(Some)
+    let size = filmstrip_size(asset)?;
+    Ok(Some((size, (asset.duration_us / size.2 as i64).max(500_000))))
 }
 
 /// `count` frames of a video `interval_us` apart from `from_us`, for a strip that shows only a stretch of it.
@@ -94,11 +115,32 @@ fn strip(
     asset: &Asset,
     from_us: i64,
     interval_us: i64,
-    (frame_width, frame_height, count): (u32, u32, u32),
+    (frame_width, frame_height, count): StripSize,
 ) -> Result<Filmstrip> {
-    let (dw, dh) = if asset.rotation % 180 == 90 { (frame_height, frame_width) } else { (frame_width, frame_height) };
     let width = frame_width * count;
     let mut sprite = vec![0; (width * frame_height * 4) as usize];
+    let row = frame_width as usize * 4;
+    frames(cache_dir, asset, from_us, interval_us, (frame_width, frame_height, count), |i, rgba| {
+        for y in 0..frame_height as usize {
+            let offset = (y * width as usize + i as usize * frame_width as usize) * 4;
+            sprite[offset..offset + row].copy_from_slice(&rgba[y * row..(y + 1) * row]);
+        }
+        Ok(())
+    })?;
+    let url = png_url(&sprite, width, frame_height)?;
+    Ok(Filmstrip { url, frame_width, frame_height, interval_us, count })
+}
+
+/// Hands `each` the frames of a strip in order, as RGBA turned the way the video is shown.
+fn frames(
+    cache_dir: &Path,
+    asset: &Asset,
+    from_us: i64,
+    interval_us: i64,
+    (frame_width, frame_height, count): StripSize,
+    mut each: impl FnMut(u32, &[u8]) -> Result<()>,
+) -> Result<()> {
+    let (dw, dh) = if asset.rotation % 180 == 90 { (frame_height, frame_width) } else { (frame_width, frame_height) };
     let mut decoder = nuzky_engine::proxy::open_decoder(cache_dir, Path::new(&asset.path))?;
     let mut frames = [None, None];
     for i in 0..count {
@@ -112,18 +154,12 @@ fn strip(
             anyhow::bail!("No filmstrip frame at {target} us in {}", asset.path)
         };
         let frame = decoder.convert(frame, *t, dw, dh)?;
-        let (rgba, _, _) = orient(&frame.data, dw, dh, asset);
-        let row = frame_width as usize * 4;
-        for y in 0..frame_height as usize {
-            let offset = (y * width as usize + i as usize * frame_width as usize) * 4;
-            sprite[offset..offset + row].copy_from_slice(&rgba[y * row..(y + 1) * row]);
-        }
+        each(i, &orient(&frame.data, dw, dh, asset).0)?;
     }
-    let url = png_url(&sprite, width, frame_height)?;
-    Ok(Filmstrip { url, frame_width, frame_height, interval_us, count })
+    Ok(())
 }
 
-fn filmstrip_size(asset: &Asset) -> Result<(u32, u32, u32)> {
+fn filmstrip_size(asset: &Asset) -> Result<StripSize> {
     let height = 90;
     let width = (asset.width as f64 * height as f64 / asset.height as f64).round().max(2.0) as u64;
     let pixels = width * height as u64;
