@@ -15,6 +15,7 @@ import {
   keyColorPatch,
   keyPickPatch,
   markedByHand,
+  presetOver,
   restyleCaptionEdits,
   restyleClip,
   unlitReason,
@@ -315,8 +316,9 @@ export function StyleTiles({
     loadOwnStyles().then((why) => why && fail(why));
   }, []);
   const tiles = useMemo(() => tilesFor(mine, translation), [mine, translation]);
+  const worn = clips[0]?.content.type === 'text' ? clips[0].content.style : null;
   const samples = useSamples(
-    tiles.map(({ preset }) => [SAMPLE, preset.style]),
+    tiles.map(({ preset: { style } }) => [SAMPLE, worn ? { ...presetOver(style, worn, 1), maxWidth: style.maxWidth } : style]),
     42,
     1,
   );
