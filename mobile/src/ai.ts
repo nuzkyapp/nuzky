@@ -8,8 +8,10 @@ import {
   OFFER,
   chatTitle,
   describeContext,
+  jobTitle,
   offered,
   stepDetail,
+  stepStatus,
   stepTitle,
   toolName,
   type Attachment,
@@ -789,10 +791,11 @@ function onAgent(e: AgentEvent) {
       if (offer && !items.some((it) => it.kind === 'options' && it.id === e.id))
         items.push({ kind: 'options', id: e.id, chosen: null, ...offer });
     } else {
-      const step: Step = { id: e.id, title: words(stepTitle(name, e.input)), detail: stepDetail(name, e.input), status: e.status };
+      const status = stepStatus(e.status, !!s.stopping);
+      const step: Step = { id: e.id, title: words(stepTitle(name, e.input)), detail: stepDetail(name, e.input), status };
       if (last?.kind === 'steps') {
         const known = last.steps.some((x) => x.id === e.id);
-        const update = (x: Step) => (x.id === e.id ? { ...x, status: e.status, detail: step.detail ?? x.detail } : x);
+        const update = (x: Step) => (x.id === e.id ? { ...x, status, detail: step.detail ?? x.detail } : x);
         items[items.length - 1] = { kind: 'steps', steps: known ? last.steps.map(update) : [...last.steps, step] };
       } else if (e.status === 'running' || !finish(items, step)) items.push({ kind: 'steps', steps: [step] });
     }
@@ -828,6 +831,19 @@ function finish(items: ChatItem[], step: Step) {
   if (card?.kind !== 'steps') return false;
   items[at] = { kind: 'steps', steps: card.steps.map((x) => (x.id === step.id ? { ...x, status: step.status } : x)) };
   return true;
+}
+
+/** Marks the step whose job, of `kind`, was stopped after its tool had answered, as a long export does while it runs. */
+function jobStopped(kind: string) {
+  const { items, pastCount } = useAi.getState();
+  const ran = (x: Step) => x.title === jobTitle(kind);
+  const at = items.findLastIndex((it) => it.kind === 'steps' && it.steps.some(ran));
+  const card = items[at];
+  if (card?.kind !== 'steps' || at < (pastCount ?? 0)) return;
+  const step = card.steps.findLast(ran);
+  if (step?.status !== 'done') return;
+  const steps = card.steps.map((x) => (x === step ? { ...x, status: 'stopped' as const } : x));
+  set({ items: items.map((it) => (it === card ? { kind: 'steps', steps } : it)) });
 }
 
 /** A tool without a title of its own as words: "list_history" as "List history". */
@@ -995,7 +1011,9 @@ listen((kind, value) => {
     if (Object.values(QUESTION_JOB).includes(value.kind)) {
       Promise.all([refreshModels(), refreshVision()]).catch(() => {});
       if (value.error && !value.cancelled) tell(value.error);
-    } else if (value.id.startsWith('agent:') && value.error && !value.cancelled && !useAi.getState().turn)
-      set({ failedJob: { kind: value.kind, error: value.error } });
+    } else if (value.id.startsWith('agent:')) {
+      if (value.cancelled) jobStopped(value.kind);
+      else if (value.error && !useAi.getState().turn) set({ failedJob: { kind: value.kind, error: value.error } });
+    }
   }
 });

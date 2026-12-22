@@ -160,6 +160,9 @@ export function stepDetail(raw: string, input?: unknown): string | null {
   return null;
 }
 
+/** A step's status as the agent reports it, but one that ends once Stop was pressed was cut short: its job stops first and answers as if it were done. */
+export const stepStatus = (status: "running" | "done" | "failed", stopping: boolean): Step["status"] => (stopping && status !== "running" ? "stopped" : status);
+
 /** The steps as rows: the same step several times in a row is one that says how many times; a failed one keeps its own. */
 export function grouped(steps: Step[]): (Step & { times: number })[] {
   const rows: (Step & { times: number })[] = [];

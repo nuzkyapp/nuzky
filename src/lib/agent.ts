@@ -7,7 +7,7 @@ import { forgetChatGptModels, loadModels as loadAgentModels, resolved, useModels
 import { downloadModels, loadModels, useCover } from "./cover";
 import { useDock } from "./dock";
 import { languageName } from "./transcript";
-import { HIDDEN, OFFER, chatTitle, describeContext, jobTitle, offered, stepDetail, stepTitle, toolName, type Attachment, type ChatSummary as Summary, type Choice, type PromptContext, type RunChange, type Step } from "./agentSteps";
+import { HIDDEN, OFFER, chatTitle, describeContext, jobTitle, offered, stepDetail, stepStatus, stepTitle, toolName, type Attachment, type ChatSummary as Summary, type Choice, type PromptContext, type RunChange, type Step } from "./agentSteps";
 import { useEditor } from "./store";
 import type { Snapshot } from "./types";
 
@@ -597,11 +597,11 @@ function onEvent(e: AgentEvent) {
       if (offer && !items.some((it) => it.kind === "options" && it.id === e.id)) useAgent.setState({ items: [...items, { kind: "options", id: e.id, chosen: null, ...offer }] });
       return;
     }
-    const step: Step = { id: e.id, title: stepTitle(e.name, e.input), status: e.status, detail: stepDetail(e.name, e.input) };
+    const step: Step = { id: e.id, title: stepTitle(e.name, e.input), status: stepStatus(e.status, s.status === "stopping"), detail: stepDetail(e.name, e.input) };
     if (last?.kind === "steps") {
       const known = last.steps.find((x) => x.id === e.id);
       // Updates may come without the input; keep what the first one said.
-      const steps = known ? last.steps.map((x) => (x.id === e.id ? { ...x, status: e.status, detail: step.detail ?? x.detail } : x)) : [...last.steps, step];
+      const steps = known ? last.steps.map((x) => (x.id === e.id ? { ...x, status: step.status, detail: step.detail ?? x.detail } : x)) : [...last.steps, step];
       items[items.length - 1] = { kind: "steps", steps };
     } else items.push({ kind: "steps", steps: [step] });
     useAgent.setState({ items });
