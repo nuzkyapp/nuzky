@@ -17,7 +17,7 @@ import { useCallback, useEffect, useMemo } from 'react';
 import { ActivityIndicator, PixelRatio, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { ENDING_US, REEL_LIMIT_US, candidateOf, keptByCrop, moved, pictureAspect } from '../../src/lib/reelRules';
+import { ENDING_US, REEL_LIMIT_US, candidateOf, keptByCrop, moved, pictureAspect, runsInto } from '../../src/lib/reelRules';
 import { formatDuration } from '../../src/lib/time';
 import { tokenAt, type Token } from '../../src/lib/transcript';
 import type { ReelCandidate, TakeGroup } from '../../src/lib/types';
@@ -102,8 +102,7 @@ function Moment({ project, c }: { project: Project; c: ReelCandidate }) {
     const [f, t] = side === 'start' ? [i, to] : [from, i];
     if (f > t) return side === 'start' ? 'The start has to come before the end.' : 'The end has to come after the start.';
     if (f === from && t === to) return `The reel ${side}s here already.`;
-    const other = project.reelCandidates?.find((o) => o.id !== c.id && o.status !== 'made' && o.from <= t && f <= o.to);
-    return other ? `The reel would run into “${other.title}”.` : null;
+    return runsInto(project, c.id, f, t);
   };
   const put = (side: Side, i: number) => {
     const reason = why(side, i);

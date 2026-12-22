@@ -399,8 +399,8 @@ fn thumbnail(thumbnail: &Thumbnail) -> Result<()> {
 /// More reel candidates than a long video has moments, so a project file cannot grow without bound.
 const MAX_REEL_CANDIDATES: usize = 200;
 
-/// Candidates not made yet never share words or time; a made one's words may have moved since. A made one names
-/// its project, which the app may open, so that is an absolute path; texts are single lines the app shows as they are.
+/// Candidates that can still be made never share words or time: a made one's words may have moved since, and a rejected
+/// one gives its words up. A made one names its project, which the app may open, so that is an absolute path; texts are single lines the app shows as they are.
 fn reel_candidates(project: &Project) -> Result<()> {
     let candidates = &project.reel_candidates;
     ensure!(
@@ -443,7 +443,8 @@ fn reel_candidates(project: &Project) -> Result<()> {
             thumbnail(cover)?;
         }
     }
-    let mut open: Vec<&ReelCandidate> = candidates.iter().filter(|c| c.status != ReelStatus::Made).collect();
+    let mut open: Vec<&ReelCandidate> =
+        candidates.iter().filter(|c| matches!(c.status, ReelStatus::Proposed | ReelStatus::Picked)).collect();
     open.sort_by_key(|c| c.start_us);
     for pair in open.windows(2) {
         ensure!(
@@ -1204,6 +1205,12 @@ mod tests {
         with(|c| {
             c[0].status = nuzky_engine::model::ReelStatus::Made;
             c[0].project_path = Some(std::env::temp_dir().join("talk-reel-1.nuzky").to_string_lossy().into());
+            c[0].from = 30;
+        })
+        .unwrap();
+        // So may a rejected one, which gives up its words.
+        with(|c| {
+            c[0].status = nuzky_engine::model::ReelStatus::Rejected;
             c[0].from = 30;
         })
         .unwrap();

@@ -4,7 +4,7 @@ import { useMemo } from 'react';
 import { Platform, Share } from 'react-native';
 import { create } from 'zustand';
 
-import { FIND_REELS, leftOut, whyNoReels } from '../../src/lib/reelRules';
+import { FIND_REELS, candidateOf, leftOut, runsInto, whyNoReels } from '../../src/lib/reelRules';
 import type { MadeReel, ReelCandidate, ReelStatus } from '../../src/lib/types';
 import { share } from '../modules/nuzky-engine';
 import { request, stop } from './ai';
@@ -230,8 +230,17 @@ const update = (ids: string[], change: (c: ReelCandidate) => ReelCandidate) =>
       .map((c) => ({ type: 'updateReelCandidate', candidate: change(c) })),
   );
 
-/** Checks, unchecks or rejects moments, as one undo step. */
-export const setStatus = (ids: string[], status: Exclude<ReelStatus, 'made'>) => update(ids, (c) => ({ ...c, status })).catch(fail);
+/** Checks, unchecks, rejects or restores moments, as one undo step. */
+export async function setStatus(ids: string[], status: Exclude<ReelStatus, 'made'>) {
+  const project = useEngine.getState().snapshot?.project;
+  const why = (id: string) => {
+    const c = candidateOf(project, id);
+    return c?.status === 'rejected' ? runsInto(project, id, c.from, c.to) : null;
+  };
+  const taken = status === 'rejected' ? undefined : ids.map(why).find(Boolean);
+  if (taken) return useEngine.setState({ error: taken });
+  await update(ids, (c) => ({ ...c, status })).catch(fail);
+}
 
 /** The bounds being measured, which Make waits for. */
 let measuring: Promise<unknown> = Promise.resolve();
