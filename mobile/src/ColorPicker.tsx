@@ -66,7 +66,7 @@ function Picker({ ask }: { ask: Ask }) {
 
   return (
     <Modal transparent statusBarTranslucent navigationBarTranslucent animationType="slide" onRequestClose={close}>
-      <Pressable accessibilityLabel="Close" style={styles.backdrop} onPress={close} />
+      <Pressable accessibilityLabel="Close" style={StyleSheet.absoluteFill} onPress={close} />
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.bottom} pointerEvents="box-none">
         <View style={[styles.sheet, { paddingBottom: insets.bottom + 12 }]}>
           <SheetHeader title={ask.title} onClose={close} closeLabel="Done" />
@@ -202,7 +202,6 @@ function Area({
 const KNOB = 26;
 
 const styles = StyleSheet.create({
-  backdrop: { ...StyleSheet.absoluteFill, backgroundColor: '#00000060' },
   bottom: { flex: 1, justifyContent: 'flex-end' },
   sheet: {
     backgroundColor: color.panel,
