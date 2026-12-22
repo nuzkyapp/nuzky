@@ -235,7 +235,7 @@ impl Voiced {
         let lufs = integrated_lufs(speech)?;
         let (said, between) = apart(speech.len(), words, filmed);
         let lufs = mean_lufs(speech, &said).filter(|_| said.len() >= SPOKEN_BLOCKS).unwrap_or(lufs);
-        let place = usual_lufs(around, &between).filter(|_| between.len() >= SPOKEN_BLOCKS);
+        let place = place_lufs(around, words, &between, filmed);
         Some(Self { lufs, place })
     }
 
@@ -252,12 +252,9 @@ impl Voiced {
 /// Whether what is heard `around` the music hides it where it `played`, in words, when it does.
 fn hides(around: &[Block], music: &[Block], words: &[TimelineWord], played: &[(i64, i64)]) -> Option<String> {
     let (said, between) = apart(music.len(), words, played);
-    if between.len() < SPOKEN_BLOCKS {
-        return None;
-    }
-    let place = usual_lufs(around, &between)?;
-    let pauses = place - mean_lufs(music, &between)?;
-    if pauses > 3.0 {
+    let place = place_lufs(around, words, &between, played)?;
+    let pauses = mean_lufs(music, &between).filter(|_| between.len() >= SPOKEN_BLOCKS).map(|music| place - music);
+    if let Some(pauses) = pauses.filter(|&pauses| pauses > 3.0) {
         return Some(format!("also between the words the place is {pauses:.0} dB louder than the music"));
     }
     let under = place - mean_lufs(music, &said)?;
@@ -301,11 +298,25 @@ fn mean_lufs(blocks: &[Block], at: &[usize]) -> Option<f64> {
     Some(power_lufs(power / at.len() as f64)).filter(|lufs| lufs.is_finite())
 }
 
-/// The level half of the blocks are under, which a word the transcript missed does not move.
-fn usual_lufs(blocks: &[Block], at: &[usize]) -> Option<f64> {
-    let mut powers: Vec<f32> = at.iter().filter_map(|&i| blocks.get(i)).map(|block| block[0]).collect();
-    powers.sort_by(f32::total_cmp);
-    powers.get(powers.len() / 2).map(|&power| power_lufs(power.into())).filter(|lufs| lufs.is_finite())
+/// How loud the place is `between` the words, by its usual level, which a word the transcript missed does not move; when
+/// the cuts left too little of it, by the quietest tenth of `spans`.
+fn place_lufs(around: &[Block], words: &[TimelineWord], between: &[usize], spans: &[(i64, i64)]) -> Option<f64> {
+    let level = |at: &[usize], share: usize| {
+        let mut powers: Vec<f32> = at.iter().filter_map(|&i| around.get(i)).map(|block| block[0]).collect();
+        powers.sort_by(f32::total_cmp);
+        powers.get(powers.len() / share).map(|&power| power_lufs(power.into())).filter(|lufs| lufs.is_finite())
+    };
+    if words.is_empty() {
+        None
+    } else if between.len() >= SPOKEN_BLOCKS {
+        level(between, 2)
+    } else {
+        level(&inside(around.len(), spans), 10)
+    }
+}
+
+fn inside(blocks: usize, spans: &[(i64, i64)]) -> Vec<usize> {
+    (0..blocks).filter(|&i| spans.iter().any(|&(from, to)| (from..to).contains(&(i as i64 * 10_000)))).collect()
 }
 
 /// Everything filmed or said, without the songs and the effects.
@@ -1433,6 +1444,17 @@ mod tests {
         let mut intro = sound(-32.0, -23.0);
         intro[600..].fill([0.0; 2]);
         assert_eq!(hides(&roar, &intro, &words, &[(0, 6_000_000)]), None);
+        let tight: Vec<TimelineWord> = (0..25)
+            .map(|i| TimelineWord { start_us: i * 400_000, end_us: i * 400_000 + 300_000, ..words[0].clone() })
+            .collect();
+        let cut = |place: f64| -> Vec<Block> {
+            let level = |lufs: f64| 10f64.powf((lufs + 0.691) / 10.0) as f32;
+            (0..1_000).map(|i| [level(if i % 40 < 30 { -18.0 } else { place }), 0.0]).collect()
+        };
+        let roaring = Voiced::of(&cut(-26.0), &cut(-26.0), &tight, &whole).unwrap();
+        assert!((roaring.place.unwrap() + 26.0).abs() < 0.1, "{roaring:?}");
+        assert!(hides(&cut(-26.0), &[roar[50].map(|power| power / 100.0); 1_000], &tight, &whole).is_some());
+        assert_eq!(Voiced::of(&cut(-60.0), &cut(-60.0), &tight, &whole).unwrap().music().1, DUCK_DB);
         let mut then_street = sound(-18.0, -60.0);
         then_street.extend([roar[50]; 1_500]);
         let talk = Voiced::of(&then_street, &then_street, &words, &whole).unwrap();
