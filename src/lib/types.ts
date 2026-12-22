@@ -2955,6 +2955,11 @@ export type TextStyle = {
    * style hold as many words as fit at full size. 1 keeps everything on one line; `None` wraps freely.
    */
   maxLines?: number | null,
+  /**
+   * Lines of about the same length instead of full ones and a rest, so no word stays alone on the last. Captions are
+   * made with it.
+   */
+  evenLines?: boolean,
 };
 
 /**

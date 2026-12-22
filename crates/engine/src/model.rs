@@ -1763,6 +1763,12 @@ pub struct TextStyle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub max_lines: Option<u8>,
+    /// Lines of about the same length instead of full ones and a rest, so no word stays alone on the last. Captions are
+    /// made with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub even_lines: bool,
 }
 
 /// Where the lines of a text line up.

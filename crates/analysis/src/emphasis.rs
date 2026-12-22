@@ -258,7 +258,7 @@ fn select_paced(words: &[TimelineWord], energy: &[Energy], timeline_us: i64, pun
 
 /// Which of the words are key words for captions: numbers and words said louder than the median word,
 /// more so in an exclaimed sentence, at least `MIN_KEY_SPACING_US` apart, the highest scores first. Where
-/// a word sits in its sentence does not count, and a word that says little (`Language::is_weak`) is never one. Words without measured sound are scored without loudness.
+/// a word sits in its sentence does not count, a range such as "10 to 15 percent" stands out whole, and a word that says little (`Language::is_weak`) is never one. Words without measured sound are scored without loudness.
 pub fn key_words(words: &[TimelineWord], energy: &[Energy]) -> Vec<bool> {
     let letters = |w: &TimelineWord| w.text.chars().filter(|c| c.is_alphanumeric()).count();
     let language = Language::of(words.iter().map(|w| w.text.as_str()));
@@ -294,6 +294,8 @@ pub fn key_words(words: &[TimelineWord], energy: &[Energy]) -> Vec<bool> {
         .collect();
     // The highest first, the earlier of two equal ones.
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let texts: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+    let ranges = language.number_ranges(&texts);
     let mut key = vec![false; words.len()];
     let mut picked: Vec<usize> = Vec::new();
     for (_, i) in scored {
@@ -304,7 +306,8 @@ pub fn key_words(words: &[TimelineWord], energy: &[Energy]) -> Vec<bool> {
         };
         if picked.iter().all(apart) {
             picked.push(i);
-            key[i] = true;
+            let (first, last) = ranges.iter().copied().find(|&(a, b)| (a..=b).contains(&i)).unwrap_or((i, i));
+            key[first..=last].fill(true);
         }
     }
     key
@@ -547,6 +550,16 @@ mod tests {
         loud(&mut energy[at(&words, "z")], 12.0);
         assert!(!key_words(&words, &energy)[at(&words, "z")]);
         assert_eq!(keys(&words, &key_words(&words, &vec![Energy::default(); words.len()])), ["450", "deset"]);
+    }
+
+    #[test]
+    fn a_range_of_numbers_stands_out_whole() {
+        let (words, energy) = timeline(&[
+            ("Tím ušetříte 10 až 15 procent nákladů.", CALM, 900_000),
+            ("Pak to zabere dva nebo tři dny práce.", CALM, 900_000),
+        ]);
+        let key = key_words(&words, &energy);
+        assert_eq!(keys(&words, &key), ["10", "až", "15", "procent", "dva", "nebo", "tři", "dny"]);
     }
 
     #[test]
