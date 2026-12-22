@@ -4,7 +4,7 @@ Graphics that belong to this video and no other. You write each as a **scene**, 
 
 - **It explains or tells something to the camera**, an idea, a number, a story: one 3D scene that shows it carries the video. One place, the speaker in it, and a thing that stands for the claim, which arrives, grows, turns or breaks on its words and is there again, changed, when the thought comes back; not a card for each sentence. A number is things to count or compare, to scale, with its figure on them.
 - **The footage itself shows the main thing**, hands at work, a product, a place, a screen: keep what they do in view, nothing over it, and add the picture it cannot give: what the hand hides, the inside, the path, the amount, built in 3D from the footage's own materials and light and doing on its word what the hand does. On 9:16 wide footage takes the lower 58 % and that picture the room above (the step under Examples); elsewhere it stands in a calm corner. One set for all steps, the thing in it going on from where the last step left it; not a card with a number.
-- **The user, their style or a brand wants it calm or plain**: read the colour-fields topic instead.
+- **The user, their style or a brand wants it calm or plain**: a how-to in steps gets flat graphics, below; someone who explains a few ideas gets the colour-fields topic instead, as does anyone who asks for colour fields.
 - **It is only a name, a source or an end card**: a flat graphic, below.
 
 A 3D scene is an `addGraphic` with `three` in place of `root`; read the graphics-3d topic before you write one.
@@ -121,7 +121,7 @@ A property is a constant or keyframes: `"y": [{"at": 0, "value": 40}, {"at": 0.6
 
 - One idea per graphic, supporting what is said then. Short words and a real hierarchy: one big thing, one small thing, at most three roles.
 - One accent colour, for the one thing that matters: the number, the key word, the tick.
-- A measure or a name is a thin line drawn on its word from the thing to its label.
+- Calm is still designed: a drawing made for this moment, depth from a shadow or a tilt, a colour or a material of the footage, motion that follows what happens there. A measure or a name is a thin line drawn on its word from the thing to its label.
 - Draw things, with `path` or in a 3D scene; an emoji is a sign from a chat, not a drawing.
 - Choose the look from the creator's style and the footage, not from habit. Over sky, a wall, a desk or an empty corner, start without a plate; then read each text's `contrast` against its size (4.5, or 3 for title sizes and up) and add a darker colour, a shadow or a plate where it falls short. Ten graphics on the same dark plate read as a template.
 - Plan for longer inputs: give `maxLines: 1` only to a name that must stay on one line. Others keep two or more lines, so a longer value wraps. Text beside a face gets an artboard `w` that ends before the face.

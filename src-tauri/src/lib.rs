@@ -354,6 +354,7 @@ impl OpenSession {
                         app.emit("saved", store::SavedEvent { revision, error }).ok();
                     }
                     SessionEvent::RunSummary { changes, step: run_id, changed, .. } => {
+                        let count = nuzky_core::recap::Count::start(&run_id);
                         app.emit(
                             "run-summary",
                             serde_json::json!({ "runId": run_id, "changes": changes, "changed": changed, "cut": false }),
@@ -371,11 +372,10 @@ impl OpenSession {
                             if !Arc::ptr_eq(&host, &app.state::<AppState>().session.lock().unwrap().host) {
                                 return;
                             }
-                            app.emit(
-                                "run-summary",
-                                serde_json::json!({ "runId": run_id, "changes": changes, "changed": changed, "cut": cut }),
-                            )
-                            .ok();
+                            count.tell(|| {
+                                let summary = serde_json::json!({ "runId": run_id, "changes": changes, "changed": changed, "cut": cut });
+                                app.emit("run-summary", summary).ok();
+                            });
                         });
                     }
                     SessionEvent::Tool { name } => {

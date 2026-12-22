@@ -609,17 +609,36 @@ fn merge(state: &mut Value, patch: &Value) {
                 for change in changes {
                     let id = change.get("id");
                     let known = list.iter().position(|member| id.is_some() && member.get("id") == id);
-                    match (known, change.get("gone").and_then(Value::as_bool)) {
-                        (Some(k), Some(true)) => drop(list.remove(k)),
-                        (Some(k), _) => merge(&mut list[k], change),
-                        (None, Some(true)) => {}
-                        (None, _) => list.push(change.clone()),
+                    match known {
+                        Some(k) if gone(change) => drop(list.remove(k)),
+                        Some(k) => merge(&mut list[k], change),
+                        None => list.push(change.clone()),
                     }
                 }
             }
+            (Some(Value::Array(_)), Value::Array(changes)) if !changes.is_empty() && changes.iter().all(gone) => {}
             (Some(was @ Value::Object(_)), Value::Object(_)) => merge(was, value),
             _ => drop(into.insert(key.clone(), value.clone())),
         }
+    }
+}
+
+fn gone(member: &Value) -> bool {
+    member.get("gone").and_then(Value::as_bool) == Some(true)
+}
+
+/// Takes out what is told to be gone without ever having been there, wherever it is in `state`.
+fn settle_gone(state: &mut Value) {
+    match state {
+        Value::Array(list) => {
+            list.retain(|member| !gone(member));
+            list.iter_mut().for_each(settle_gone);
+        }
+        Value::Object(map) => {
+            map.remove("gone");
+            map.values_mut().for_each(settle_gone);
+        }
+        _ => {}
     }
 }
 
@@ -660,6 +679,7 @@ fn states(beats: &[Value]) -> Vec<Value> {
             state.remove("at");
         }
         merge(&mut state, &beat);
+        settle_gone(&mut state);
         out.push(state);
     }
     out
@@ -2313,6 +2333,18 @@ mod tests {
     }
 
     const SHAPES: [[f32; 2]; 3] = [[1080.0, 1920.0], [1920.0, 1080.0], [1080.0, 1080.0]];
+
+    #[test]
+    fn what_was_never_there_can_be_gone() {
+        let beats = [
+            json!({"cells": [{"text": "a"}], "things": [{"id": "new", "gone": true}, {"id": "head", "draw": "head"}]}),
+            json!({"at": 1, "cells": [{"id": "x", "gone": true}], "things": [{"id": "old", "gone": true}]}),
+        ];
+        for state in states(&beats) {
+            assert_eq!(state["cells"], json!([{"text": "a"}]));
+            assert_eq!(state["things"], json!([{"id": "head", "draw": "head"}]));
+        }
+    }
 
     #[test]
     fn a_beat_changes_only_what_it_names() {

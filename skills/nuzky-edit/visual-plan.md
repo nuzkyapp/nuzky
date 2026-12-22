@@ -38,7 +38,7 @@ Where a picture or a video the user gave you fits what is said, use it before an
 
 ### Where things go
 
-Find the empty part of the frame first, such as the wall above a head on a vertical video, and give pictures and graphics that place, inside the safe area. One place holds one thing at a time: a title, a sticker and high captions all want the room above the head, so give it to one and leave the others out or for later. Nothing lies on a head, forehead and hair included, or on what the viewer is meant to see then; with no room, make the speaker smaller in a scene or drop the words. What has to be read must be readable on a phone: crop a screenshot to the lines that matter (`transform.crop`) rather than showing a page.
+Give pictures and graphics a place the `map` calls `free`, such as the wall above a head. One place holds one thing at a time: a title, a sticker and high captions all want the room above the head, so give it to one and leave the others out or for later. When an edit answers `lies_over`, move the thing or change its time, unless the user wants it there; the map says what lies where and when. Nothing lies on a head, forehead and hair included, or on what the viewer is meant to see then; with no room, make the speaker smaller in a scene or drop the words. What has to be read must be readable on a phone: crop a screenshot to the lines that matter (`transform.crop`).
 
 ### Check it
 

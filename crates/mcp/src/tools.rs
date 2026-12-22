@@ -40,6 +40,34 @@ const WHOLE_CALL: std::time::Duration = std::time::Duration::from_secs(50);
 /// apply_edits leaves out clips longer than this: restyling 117 captions once answered 64 thousand characters,
 /// more than the agent could read.
 const MAX_CLIPS_CHARS: usize = 8_000;
+/// Things named that an edit put over others.
+const MAX_LIES_OVER: usize = 8;
+
+/// The clips `edits` put somewhere in the picture or in time, and whether they add any. What a cut, a trim or a change of
+/// the look moves along is where someone wanted it.
+fn places(edits: &[EditCmd]) -> (Vec<String>, bool) {
+    let adds = |edit: &EditCmd| {
+        matches!(
+            edit,
+            EditCmd::AddPictureInPicture { .. }
+                | EditCmd::AddOverlay { .. }
+                | EditCmd::AddSticker { .. }
+                | EditCmd::AddText { .. }
+                | EditCmd::AddGraphic { .. }
+                | EditCmd::DuplicateClip { .. }
+                | EditCmd::PasteClips { .. }
+        )
+    };
+    let placed = edits.iter().flat_map(|edit| match edit {
+        EditCmd::UpdateGraphic { clip_id, .. }
+        | EditCmd::MoveClip { clip_id, .. }
+        | EditCmd::SetKeyframes { clip_id, .. }
+        | EditCmd::UpdateClip { clip_id, transform: Some(_), .. } => vec![clip_id.clone()],
+        EditCmd::MoveClips { clip_ids, .. } => clip_ids.clone(),
+        _ => Vec::new(),
+    });
+    (placed.collect(), edits.iter().any(adds))
+}
 /// Claude Code keeps a text result over 50,000 characters in a file, which an agent with only Nuzky's tools cannot
 /// read, so the unfiltered state and a page of the transcript stay under it.
 const MAX_STATE_CHARS: usize = 45_000;
@@ -445,6 +473,7 @@ impl Backend {
                 }
                 let warnings = crate::fonts::warnings(a.edits.iter().flat_map(crate::fonts::edit_families));
                 let expect = Expect { revision: a.expected_revision, speech_layout_key: a.expected_speech_layout_key };
+                let (mut placed, adds) = places(&a.edits);
                 let asked = a.edits.clone();
                 let filled = fill.len();
                 let edits = fill.into_iter().chain(a.edits).collect();
@@ -462,10 +491,17 @@ impl Backend {
                         error
                     }
                 })?;
+                if adds {
+                    placed.extend(applied.outcome.select.iter().cloned());
+                }
+                let lies_over = self.lies_over(&placed);
                 let mut result = serde_json::to_value(applied)?;
                 if filled > 0 {
                     result["filled"] =
                         json!("the wide footage left bars, so it now fills the frame and follows the face");
+                }
+                if !lies_over.is_empty() {
+                    result["lies_over"] = json!(lies_over);
                 }
                 self.rejected.lock().unwrap().take();
                 // A speaker standing in a 3D scene is found now, not when a frame of it is asked for.
@@ -1476,12 +1512,28 @@ impl Backend {
         let result = self.host.session.apply_edits(&args.run_id, &request_id, prepared.edits, expect)?;
         let clip = result.clips.iter().find(|c| matches!(&c.clip.content, nuzky_engine::model::ClipContent::Media { asset_id, .. } if asset_id == &prepared.asset_id)).context("Added sticker is missing")?;
         let nuzky_engine::model::ClipContent::Media { transform, .. } = &clip.clip.content else { unreachable!() };
-        Ok(json!({
+        let mut answer = json!({
             "revision": result.stamp.revision, "session_epoch": result.stamp.session_epoch,
             "asset_id": prepared.asset_id, "clip_id": clip.clip.id, "track_id": clip.track_id,
             "start_us": clip.clip.start_us, "duration_us": clip.clip.duration_us, "transform": transform,
             "sticker": {"key": pick.key, "emoji": pick.emoji, "name": pick.name},
-        }))
+        });
+        let lies_over = self.lies_over(std::slice::from_ref(&clip.clip.id));
+        if !lies_over.is_empty() {
+            answer["lies_over"] = json!(lies_over);
+        }
+        Ok(answer)
+    }
+
+    /// Which of the things an agent `placed` now lie over a title, graphic, emoji or the captions, in words.
+    fn lies_over(&self, placed: &[String]) -> Vec<String> {
+        let Some(state) = (!placed.is_empty()).then(|| self.host.session.state().ok()).flatten() else {
+            return Vec::new();
+        };
+        let placed: Vec<&str> = placed.iter().map(String::as_str).collect();
+        let mut text = nuzky_engine::text::TextRenderer::new();
+        let over = nuzky_vision::covered::Overlays::of(&state.project, &mut text).collisions(&placed, &mut text);
+        over.into_iter().take(MAX_LIES_OVER).map(|c| c.said).collect()
     }
 
     fn analyze(&self, args: Analyze, state: &SessionState) -> Result<Value> {

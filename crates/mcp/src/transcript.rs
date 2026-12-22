@@ -1076,7 +1076,63 @@ pub(crate) fn paced_cut(
     // Half of the longest pause kept lies on each side of its cut, and is no clip of its own beside a join.
     let longest = pause.map_or(0, |p| if p.by_meaning { p.keep_us * 2 } else { p.keep_us.max(p.sentence_us) });
     let shape = Shape { margins, sliver_us: SLIVER_US.max(longest - longest / 2 + 1) };
-    Ok(shaped_cut(project, derived, delete, keep, pause, hesitations, padding, shape)?.0)
+    let ranges = shaped_cut(project, derived, delete, keep, pause, hesitations, padding, shape)?.0;
+    Ok(if pause.is_some_and(|p| p.by_meaning) {
+        // Cuts made before count too, or cutting again would take what was left on purpose.
+        spread_out(&derived.words, hesitations, &speech_joins(project, derived), ranges)
+    } else {
+        ranges
+    })
+}
+
+/// Where two clips that carry speech meet and the second does not play on from the first: cuts of the speaker, unlike
+/// those of B-roll under a voice-over.
+fn speech_joins(project: &Project, derived: &Derived) -> Vec<i64> {
+    let speaks: HashSet<&str> = derived.words.iter().map(|w| w.clip_id.as_str()).collect();
+    let pairs = project.tracks.iter().flat_map(|t| t.clips.windows(2));
+    pairs
+        .filter(|pair| pair[0].end_us() == pair[1].start_us && !crate::waveform::plays_on(&pair[0], &pair[1]))
+        .filter(|pair| pair.iter().all(|clip| speaks.contains(clip.id.as_str())))
+        .map(|pair| pair[1].start_us)
+        .collect()
+}
+
+/// Inside a sentence two pauses are cut only with at least this much between them: a speaker who looks for words pauses
+/// every few, and a cut at each makes the picture hop.
+const APART_US: i64 = 1_500_000;
+/// A pause that loses this much is dead, so it goes however close to another cut.
+const DEAD_US: i64 = 1_000_000;
+
+/// `ranges` without the pauses inside a sentence that lie closer than `APART_US` to another cut, the longest kept first.
+fn spread_out(
+    words: &[TimelineWord],
+    hesitations: &[Hesitation],
+    joins: &[i64],
+    ranges: Vec<TimeRange>,
+) -> Vec<TimeRange> {
+    let long = |r: &TimeRange| r.end_us - r.start_us;
+    let holds = |r: &TimeRange, start: i64, end: i64| start < r.end_us && r.start_us < end;
+    let hop = |r: &TimeRange| {
+        let before = words.partition_point(|w| (w.start_us + w.end_us) / 2 < r.start_us);
+        let inside = before.checked_sub(1).map(|a| crate::pacing::pause_after(words, a));
+        // Silence at a join or after the last word is no pause between two words of a take.
+        let one_take = before > 0 && words.get(before).is_some_and(|next| next.clip_id == words[before - 1].clip_id);
+        long(r) < DEAD_US
+            && one_take
+            && matches!(inside, Some(crate::pacing::Pause::Search | crate::pacing::Pause::Clause))
+            && !words.iter().any(|w| holds(r, w.start_us, w.end_us))
+            && !hesitations.iter().any(|h| holds(r, h.start_us, h.end_us))
+    };
+    let (mut hops, mut kept): (Vec<TimeRange>, Vec<TimeRange>) = ranges.into_iter().partition(hop);
+    hops.sort_by_key(|r| std::cmp::Reverse(long(r)));
+    for r in hops {
+        let far = |start: i64, end: i64| (r.start_us - end).max(start - r.end_us) >= APART_US;
+        if kept.iter().all(|k| far(k.start_us, k.end_us)) && joins.iter().all(|&t| far(t, t)) {
+            kept.push(r);
+        }
+    }
+    kept.sort_by_key(|r| r.start_us);
+    kept
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2299,6 +2355,55 @@ pub fn spoken_language(derived: &Derived) -> Option<String> {
 pub(crate) mod tests {
     use super::*;
     use nuzky_engine::model::{Asset, AssetKind, Keyframe, TrackKind, Transform};
+
+    #[test]
+    fn only_cuts_of_the_speaker_keep_pauses_apart() {
+        let (mut project, sources) = fixture();
+        let cut =
+            serde_json::json!({"type": "rippleDeleteRanges", "ranges": [{"startUs": 2_000_000, "endUs": 2_400_000}]});
+        project.apply(serde_json::from_value(cut).unwrap()).unwrap();
+        let mut derived = Derived::new(&project, sources, Vec::new());
+        assert_eq!(speech_joins(&project, &derived), [2_000_000]);
+        // B-roll under a voice-over: the words are another clip's.
+        derived.words.iter_mut().for_each(|w| w.clip_id = "voice".into());
+        assert!(speech_joins(&project, &derived).is_empty());
+    }
+
+    #[test]
+    fn a_speaker_looking_for_words_is_not_cut_at_every_pause() {
+        let word = |i: i64, start_us: i64, text: &str| TimelineWord {
+            start_us,
+            end_us: start_us + 300_000,
+            text: text.into(),
+            probability: 0.9,
+            clip_id: "clip".into(),
+            asset_id: "asset".into(),
+            source_start_us: start_us + i,
+        };
+        // Pauses of 700, 900 and 700 ms with a word between, a full stop, then a dead pause of 2 s.
+        let words =
+            [(0, "yes"), (1_000_000, "this"), (2_200_000, "structure"), (3_200_000, "stands."), (4_200_000, "And")];
+        let words: Vec<_> = words
+            .iter()
+            .enumerate()
+            .map(|(i, (t, w))| word(i as i64, *t, w))
+            .chain([word(9, 6_500_000, "so")])
+            .collect();
+        let cut = |start_us: i64, end_us: i64| TimeRange { start_us, end_us };
+        let (first, second, third) = (cut(400_000, 800_000), cut(1_400_000, 2_100_000), cut(2_600_000, 3_100_000));
+        let (sentence, dead) = (cut(3_700_000, 4_000_000), cut(4_700_000, 6_300_000));
+        let kept = spread_out(&words, &[], &[], vec![first, second, third, sentence, dead]);
+        assert_eq!(kept, [second, sentence, dead], "only what lies 1.5 s from another cut goes, or is dead");
+        assert_eq!(spread_out(&words[..4], &[], &[], vec![first, second, third]), [second], "then the longest");
+        let said = cut(900_000, 1_350_000);
+        assert_eq!(spread_out(&words, &[], &[], vec![said, second]), [said], "words that go always go");
+        assert!(spread_out(&words, &[], &[1_000_000], vec![first, second]).is_empty(), "nor beside a cut made before");
+        let end = cut(6_900_000, 7_500_000);
+        assert_eq!(spread_out(&words, &[], &[6_600_000], vec![end]), [end], "the silence after the last word goes");
+        let mut joined = words.clone();
+        joined[2].clip_id = "other".into();
+        assert_eq!(spread_out(&joined, &[], &[1_900_000], vec![second]), [second], "and so does the one at a join");
+    }
 
     pub fn fixture() -> (Project, HashMap<String, Vec<Word>>) {
         let mut project = Project::new("speech test");
