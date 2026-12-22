@@ -91,6 +91,8 @@ pub struct Backend {
     /// Why this agent cannot have the speech model: the user said not now, stopped the download or it failed.
     model_refused: Arc<Mutex<Option<String>>>,
     vision_refused: vision_models::Refused,
+    /// The edits of the last batch that was refused, so its `fix` need not send them again.
+    rejected: Mutex<Option<Value>>,
     /// The scene model is asked for apart from the face and person models, so declining one keeps the other.
     scene_refused: vision_models::Refused,
     /// How long a job this client's tool starts, or the sound it prepares, is waited for before the tool answers: the
@@ -139,6 +141,7 @@ impl Backend {
             sticker_requests: Mutex::default(),
             model_refused: Arc::default(),
             vision_refused: Arc::default(),
+            rejected: Mutex::default(),
             scene_refused: Arc::default(),
             answer_within: None,
             phone: None,
@@ -271,6 +274,26 @@ impl Backend {
         Ok(CallToolResult::structured(value))
     }
 
+    /// The arguments of apply_edits with `fix` put into the batch that was refused.
+    fn fixed(&self, mut arguments: Value) -> Result<Value> {
+        let Some(fix) = arguments.as_object_mut().and_then(|a| a.remove("fix")).filter(|fix| !fix.is_null()) else {
+            return Ok(arguments);
+        };
+        let fix = match fix {
+            Value::String(text) => serde_json::from_str(&text).unwrap_or(Value::String(text)),
+            fix => fix,
+        };
+        let Value::Object(fix) = fix else { anyhow::bail!("INVALID_ARGUMENTS: fix maps paths to values") };
+        let edits = self.rejected.lock().unwrap().clone();
+        let mut batch = json!({"edits": edits.context("INVALID_ARGUMENTS: no refused batch to fix; send edits")?});
+        for (path, value) in fix {
+            graphics::scene::set(&mut batch, &path, value)
+                .map_err(|why| anyhow!("INVALID_ARGUMENTS: fix \"{path}\": {why}"))?;
+        }
+        arguments["edits"] = batch["edits"].take();
+        Ok(arguments)
+    }
+
     fn dispatch(&self, name: &str, arguments: Value, state: &SessionState) -> Result<Value> {
         match name {
             "get_state" => {
@@ -308,16 +331,38 @@ impl Backend {
                 Ok(serde_json::to_value(self.host.session.resolve_recovery(action)?)?)
             }
             "apply_edits" => {
-                let mut a: Apply = parse(arguments)?;
+                let sent = self.fixed(arguments)?;
+                // Kept until the batch is applied, whatever refuses it.
+                *self.rejected.lock().unwrap() = Some(sent["edits"].clone());
+                let mut a: Apply = parse(sent)?;
+                ensure!(a.fix.is_none(), "INVALID_ARGUMENTS: fix maps paths to values");
                 check_new_assets(&a.edits)?;
                 self.find_screens(&mut a.edits)?;
                 let warnings = crate::fonts::warnings(a.edits.iter().flat_map(crate::fonts::edit_families));
-                let mut result = serde_json::to_value(self.host.session.apply_edits(
-                    &a.run_id,
-                    &a.request_id,
-                    a.edits,
-                    Expect { revision: a.expected_revision, speech_layout_key: a.expected_speech_layout_key },
-                )?)?;
+                let expect = Expect { revision: a.expected_revision, speech_layout_key: a.expected_speech_layout_key };
+                let applied = self.host.session.apply_edits(&a.run_id, &a.request_id, a.edits, expect).map_err(|error| {
+                    let why = format!("{error:#}");
+                    if why.contains("GRAPHIC_BROKEN") {
+                        anyhow!(
+                            "{why}. Nothing was applied and the batch is kept: call apply_edits with the same run_id and \
+                             request_id, no edits and fix {{\"edits[…].scene.three.…\": the right value}}, each path as \
+                             above after edits[…].scene"
+                        )
+                    } else {
+                        error
+                    }
+                })?;
+                let mut result = serde_json::to_value(applied)?;
+                self.rejected.lock().unwrap().take();
+                // A speaker standing in a 3D scene is found now, not when a frame of it is asked for.
+                if result["graphics"].as_array().is_some_and(|graphics| !graphics.is_empty())
+                    && let Ok(now) = self.host.session.state()
+                    && self.require_mattes(&self.media_project(&now.project), &now).is_err()
+                    && let Some(job) = self.host.jobs.running_id("matte")
+                {
+                    result["preparing"] =
+                        json!({"job_id": job, "what": "the speaker's outline; wait for it before inspect_frames"});
+                }
                 result["clips"].as_array_mut().into_iter().flatten().for_each(name_scene);
                 if result["clips"].to_string().len() > MAX_CLIPS_CHARS
                     && let Some(clips) = result.as_object_mut().and_then(|r| r.remove("clips"))
@@ -3392,7 +3437,14 @@ fn compact_clips(value: &mut Value) {
             content.retain(|key, value| {
                 let neutral = key == "adjust"
                     && value.as_object().is_some_and(|adjust| adjust.values().all(|v| v.as_f64() == Some(0.0)));
-                !says_nothing(value) && !neutral
+                let usual = match key.as_str() {
+                    "cleanVoice" => *value == json!(false),
+                    "fadeInUs" | "fadeOutUs" => value.as_i64() == Some(0),
+                    "speed" => value.as_f64() == Some(1.0),
+                    "transform" => *value == json!({"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}),
+                    _ => false,
+                };
+                !says_nothing(value) && !neutral && !usual
             });
         }
     }
@@ -3765,6 +3817,45 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_batch_of_graphics_is_fixed_by_its_wrong_parts_and_scenes_stay_out_of_the_state() {
+        let dir = std::env::temp_dir().join(format!("fix-graphics-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("project.nuzky");
+        std::fs::write(&path, serde_json::to_vec(&Project::new("graphics")).unwrap()).unwrap();
+        let backend = Backend::open(&path, true, dir.join("cache")).unwrap();
+        let run = backend.call("begin_run", json!({"label":"graphics"})).unwrap().structured_content.unwrap();
+        let apply = |mut arguments: Value| {
+            arguments["run_id"] = run["run_id"].clone();
+            backend.call("apply_edits", arguments).map(|result| result.structured_content.unwrap())
+        };
+        let graphic = |ball: Value| {
+            json!({"type":"addGraphic","startUs":0,"durationUs":3000000,
+                "scene":{"name":"Balls","three":{"objects":[ball, {"type":"sphere","id":"small","radius":0.2}]}}})
+        };
+        let edits = json!([graphic(json!({"type":"sphere"})), graphic(json!({"type":"sphere","color":7,"count":0}))]);
+        let error = format!("{:#}", apply(json!({"request_id":"a","edits":edits})).unwrap_err());
+        assert!(error.contains("edits[1]") && error.contains("three.objects[0].color"), "{error}");
+        assert!(backend.host.session.state().unwrap().project.duration_us() == 0);
+        let fix = json!({"edits[1].scene.three.objects[0].color":"#ff0000"});
+        let error = format!("{:#}", apply(json!({"request_id":"a","fix":fix})).unwrap_err());
+        assert!(error.contains("count is 1 to"), "the fix is kept and the next thing named: {error}");
+        let fix = json!({"edits[1].scene.three.objects[0].count":null});
+        let done = apply(json!({"request_id":"a","fix":fix})).unwrap();
+        assert_eq!(done["created"].as_array().unwrap().len(), 2);
+        assert!(apply(json!({"request_id":"b","fix":{"edits[0]":null}})).is_err(), "nothing refused is left");
+
+        let clip = done["created"][1].as_str().unwrap();
+        let set = json!([{"type":"updateGraphic","clipId":clip,"set":{"#small.radius":0.4}}]);
+        apply(json!({"request_id":"c","edits":set})).unwrap();
+        let state = |arguments: Value| backend.call("get_state", arguments).unwrap().structured_content.unwrap();
+        assert!(!state(json!({})).to_string().contains("objects"), "the state names a scene without its objects");
+        let whole = state(json!({"clip_ids":[clip]})).to_string();
+        assert!(whole.contains("\"radius\":0.4") && whole.contains("#ff0000"), "{whole}");
+        drop(backend);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn other_clients_reads_do_not_keep_an_idle_run_open() {
         let dir = std::env::temp_dir().join(format!("idle-clients-{}", new_id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -4005,6 +4096,7 @@ mod transcript_tests {
             sticker_requests: Mutex::default(),
             model_refused: Arc::default(),
             vision_refused: Arc::default(),
+            rejected: Mutex::default(),
             scene_refused: Arc::default(),
             answer_within: None,
             phone: None,

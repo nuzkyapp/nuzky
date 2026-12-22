@@ -239,10 +239,10 @@ pub fn prepare_held(cache_dir: &Path, asset: &Asset, look: i64, subject: &mut Su
         let picture: Vec<u8> = shown.iter().flat_map(|&i| pixels[i]).collect();
         if let Some(all) = subject(&picture, upright)? {
             let own: Vec<u8> = shown.iter().map(|&i| person.data[i * 4 + 3]).collect();
-            let inner = eroded(&own, upright, (upright.0.max(upright.1) / 110) as usize);
+            let kept = solid_beside(&all, &own, upright);
             let mut alpha = vec![0; shown.len()];
-            for (k, &i) in shown.iter().enumerate() {
-                alpha[i] = (all[k] as u16 * (255 - inner[k] as u16) / 255) as u8;
+            for (&i, &a) in shown.iter().zip(&kept) {
+                alpha[i] = a;
             }
             let mut encoder = png::Encoder::new(&mut found, size.0, size.1);
             encoder.set_color(png::ColorType::Grayscale);
@@ -260,6 +260,18 @@ pub fn prepare_held(cache_dir: &Path, asset: &Asset, look: i64, subject: &mut Su
     written.context("CACHE_UNAVAILABLE: writing what a person holds")?;
     remove_others(&path);
     Ok(())
+}
+
+/// What of `all` that stands out lies beside the `person` and is more than a rim of them: a dog or a chair, not the
+/// strands of hair a second model sees a little wider, which would stay behind as a ghost when the head turns.
+fn solid_beside(all: &[u8], person: &[u8], size: (u32, u32)) -> Vec<u8> {
+    let part = |share: u32| (size.0.max(size.1) / share).max(1) as usize;
+    let inverse = |v: &[u8]| v.iter().map(|a| 255 - a).collect::<Vec<u8>>();
+    let inner = eroded(person, size, part(110));
+    let beside: Vec<u8> = all.iter().zip(&inner).map(|(&a, &p)| (a as u16 * (255 - p) as u16 / 255) as u8).collect();
+    let cores = eroded(&beside, size, part(60));
+    let grown = inverse(&eroded(&inverse(&cores), size, part(48)));
+    beside.iter().zip(grown).map(|(&a, g)| a.min(g)).collect()
 }
 
 /// `alpha` with its edge moved in by `by` pixels.
@@ -676,4 +688,25 @@ pub fn check(cache_dir: &Path, project: &Project) -> Result<()> {
 /// Whether everything the person and eye analyses of the project need is made, so nothing waits for them.
 pub fn prepared(cache_dir: &Path, project: &Project) -> bool {
     missing(cache_dir, project).is_empty() && crate::eyes::missing(cache_dir, project).is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lap_dog_stays_with_the_person_and_the_rim_of_their_hair_does_not() {
+        let size = (200u32, 320u32);
+        let at = |f: &dyn Fn(i32, i32) -> bool| -> Vec<u8> {
+            (0..200 * 320).map(|k| if f(k % 200, k / 200) { 255 } else { 0 }).collect()
+        };
+        let head = |x: i32, y: i32, r: i32| (x - 100).pow(2) + (y - 80).pow(2) < r * r;
+        let dog = |x: i32, y: i32| (60..150).contains(&x) && (220..280).contains(&y);
+        let person = at(&|x, y| head(x, y, 50));
+        let all = at(&|x, y| head(x, y, 54) || dog(x, y));
+        let kept = solid_beside(&all, &person, size);
+        let shown = |f: &dyn Fn(i32, i32) -> bool| kept.iter().zip(at(f)).filter(|(k, a)| **k > 127 && *a > 0).count();
+        assert_eq!(shown(&|_, y| y < 150), 0, "the rim round the head is gone");
+        assert!(shown(&dog) > 90 * 60 * 95 / 100, "{}", shown(&dog));
+    }
 }

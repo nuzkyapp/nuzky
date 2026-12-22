@@ -37,9 +37,13 @@ pub struct Begin {
 pub struct Apply {
     pub run_id: String,
     pub request_id: String,
-    #[serde(deserialize_with = "deserialize_edits")]
+    #[serde(default, deserialize_with = "deserialize_edits")]
     #[schemars(with = "Vec<EditCmd>")]
     pub edits: Vec<EditCmd>,
+    /// Instead of edits, after a rejected batch: only what was wrong in it, by path (`edits[1].scene.three.fov`), and
+    /// the rest is applied as sent.
+    #[schemars(with = "Option<std::collections::BTreeMap<String, serde_json::Value>>")]
+    pub fix: Option<serde_json::Value>,
     pub expected_revision: Option<u64>,
     pub expected_speech_layout_key: Option<String>,
 }

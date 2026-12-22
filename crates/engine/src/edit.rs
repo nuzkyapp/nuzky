@@ -4165,8 +4165,12 @@ impl Editor {
             let mut outcome = EditOutcome::default();
             // Each edit names every clip it left alone, so a long batch would repeat the same ids by the million.
             let mut skipped = std::collections::HashSet::new();
-            for cmd in cmds {
-                let step = self.project.apply(cmd)?;
+            for (k, cmd) in cmds.into_iter().enumerate() {
+                let step = self.project.apply(cmd).map_err(|error| match error.to_string() {
+                    // Whoever wrote the scene finds the place by its path in the batch.
+                    why if why.starts_with("GRAPHIC_BROKEN") => error.context(format!("edits[{k}]")),
+                    _ => error,
+                })?;
                 outcome.select.extend(step.select);
                 outcome.skipped.extend(step.skipped.into_iter().filter(|id| skipped.insert(id.clone())));
             }

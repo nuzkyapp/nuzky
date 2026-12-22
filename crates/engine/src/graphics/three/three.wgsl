@@ -37,7 +37,7 @@ struct nuzky_globals {
     wall_color: vec4<f32>,
     centre: vec4<f32>, // of what the scene holds, and its radius
     rim: vec4<f32>, // the light along edges, which lifts a body off what is behind it; its strength
-    lens: vec4<f32>, // how far in pixels a point blurs per sample, one over the focus distance
+    lens: vec4<f32>, // how far in pixels a point blurs per sample, one over the focus distance, the most; the person's room
     lights: array<nuzky_light, 6>,
     boxes: array<nuzky_box, 6>,
 };
@@ -381,18 +381,20 @@ fn nuzky_person(in: nuzky_vertex) -> vec4<f32> {
     var c = nuzky_sample_picture(in.uv, dpdx(in.uv), dpdy(in.uv));
     // What is kept of the room around them fades into the scene at its edges.
     let fade = vec2<f32>(0.05, 0.03);
-    let low = smoothstep(in.edge.xy, in.edge.xy + fade, in.uv);
-    let high = 1.0 - smoothstep(in.edge.zw - fade, in.edge.zw, in.uv);
+    // Where in the frame, whose picture lies in the middle of the person's larger one.
+    let at = 0.5 + (in.uv - 0.5) * nuzky.lens.w;
+    let low = smoothstep(in.edge.xy, in.edge.xy + fade, at);
+    let high = 1.0 - smoothstep(in.edge.zw - fade, in.edge.zw, at);
     let kept = low.x * low.y * select(high.x, 1.0, in.edge.z > 0.99) * select(high.y, 1.0, in.edge.w > 0.99);
-    if kept > 0.0 && nuzky.offset.z > 0.5 {
-        var room = textureSampleLevel(nuzky_frame, nuzky_linear, in.uv, 0.0).rgb;
+    if kept > 0.0 && nuzky.offset.z > 0.5 && all(at >= vec2<f32>(0.0)) && all(at <= vec2<f32>(1.0)) {
+        var room = textureSampleLevel(nuzky_frame, nuzky_linear, at, 0.0).rgb;
         if nuzky.size.w > 0.5 {
             room = nuzky_hdr_to_sdr(room, 2.0);
         }
         c = vec4<f32>(mix(nuzky_lin(room), c.rgb, c.a), max(c.a, kept));
     }
     let size = vec2<f32>(textureDimensions(nuzky_picture));
-    let step = vec2<f32>(0.012 * size.y / size.x, 0.012);
+    let step = vec2<f32>(0.012 * size.y / size.x, 0.012) / nuzky.lens.w;
     var slope = vec2<f32>(0.0);
     for (var k = 0; k < 8; k += 1) {
         let a = f32(k) * 0.785398;

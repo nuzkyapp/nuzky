@@ -97,7 +97,7 @@ fn lens(frame: &Frame, size: [f32; 2], n: u32) -> [f32; 4] {
     let eye = frame.eyes[0];
     let pixels = size[0].min(size[1]) / 2.0 / (eye.fov / 2.0).to_radians().tan();
     let gap = 1.3 * eye.aperture / 2.0 * pixels / (n as f32).sqrt();
-    [gap, 1.0 / eye.focus, (gap * 0.5).clamp(1.0, size[0].min(size[1]) * 0.02), 0.0]
+    [gap, 1.0 / eye.focus, (gap * 0.5).clamp(1.0, (size[0].min(size[1]) * 0.02).max(1.0)), super::PERSON_ROOM]
 }
 
 /// The camera of one sample: its matrix and where it stands.

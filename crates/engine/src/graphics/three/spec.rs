@@ -15,6 +15,8 @@ pub fn read<T: DeserializeOwned + Default>(value: &Value, path: &str) -> Result<
         let e = e.to_string();
         if e.contains("untagged enum") {
             "write a number, keyframes [{\"at\":…,\"value\":…}] or an expression in quotes".to_owned()
+        } else if e.contains("invalid type: string") && e.contains("f32") {
+            "takes a plain number here, no expression".to_owned()
         } else {
             e
         }
@@ -102,6 +104,8 @@ pub struct CameraSpec {
 pub struct LightSpec {
     #[serde(rename = "type")]
     pub kind: String,
+    /// A name `updateGraphic` finds it by.
+    pub id: Option<String>,
     #[serde(alias = "pos")]
     pub position: Option<Sides>,
     #[serde(alias = "lookAt")]
@@ -252,12 +256,12 @@ pub struct ObjectSpec {
     pub keep: Option<[f32; 4]>,
 
     pub size: Option<Size>,
-    pub depth: Option<f32>,
-    pub bevel: Option<f32>,
-    pub radius: Option<f32>,
-    pub radius_top: Option<f32>,
-    pub height: Option<f32>,
-    pub tube: Option<f32>,
+    pub depth: Option<NumSpec>,
+    pub bevel: Option<NumSpec>,
+    pub radius: Option<NumSpec>,
+    pub radius_top: Option<NumSpec>,
+    pub height: Option<NumSpec>,
+    pub tube: Option<NumSpec>,
     pub d: Option<String>,
     pub path: Option<Vec<Vec<f32>>>,
     pub closed: Option<bool>,

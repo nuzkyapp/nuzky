@@ -131,11 +131,89 @@ enum Kind {
     },
     Person(Arc<Mesh>),
     Mesh(Arc<Mesh>),
+    /// A body whose measures differ between copies or change.
+    Varied(Box<Measured>),
     Surface {
         at: Box<[Num; 3]>,
         cells: usize,
     },
     Text(Box<Lettering>),
+}
+
+/// What a body is, without its measures.
+enum Shape {
+    Plane,
+    Sphere,
+    Capsule,
+    Cylinder,
+    Cone,
+    Torus,
+    Extrude(String),
+    Tube(Vec<P3>, bool),
+}
+
+/// A shape's measures as written: radius, radiusTop, height, tube, depth and bevel, then the sides of its size.
+struct Measured {
+    shape: Shape,
+    dims: [Option<Num>; 6],
+    sides: Vec<Num>,
+}
+
+impl Measured {
+    fn at(&self, vars: &Vars, rounded: bool) -> Result<Arc<Mesh>, String> {
+        // Copies of nearly one size share a body, so a crowd or a growing one makes a few dozen, not thousands.
+        let near = |v: f32| {
+            if !rounded || v <= 0.0 {
+                return v;
+            }
+            let step = v.log2().floor().exp2() / 32.0;
+            (v / step).round() * step
+        };
+        let names = ["radius", "radiusTop", "height", "tube", "depth", "bevel"];
+        let mut given = [None; 6];
+        for (k, dim) in self.dims.iter().enumerate() {
+            let Some(dim) = dim else { continue };
+            let v = near(dim.at(vars));
+            if !rounded && !(0.0..=1000.0).contains(&v) {
+                return Err(format!("{} is 0 to 1000", names[k]));
+            }
+            given[k] = Some(v.clamp(0.0, 1000.0));
+        }
+        let side = |k: usize, default: f32| {
+            self.sides.get(k).or(self.sides.first()).map_or(default, |v| near(v.at(vars)).clamp(0.0, 1000.0))
+        };
+        let [radius, top, height, tube, depth, bevel] = given;
+        let (r, h) = (radius.unwrap_or(0.5), height.unwrap_or(1.0));
+        Ok(match &self.shape {
+            Shape::Plane => {
+                let (w, h) = (side(0, 1.0), side(1, side(0, 1.0)));
+                made(("plane", bits(&[w, h])), || mesh::plane(w, h))
+            }
+            Shape::Sphere => made(("sphere", r.to_bits()), || mesh::lathe(&mesh::capsule(r, 0.0), mesh::around(r))),
+            Shape::Capsule => made(("capsule", bits(&[r, h])), || mesh::lathe(&mesh::capsule(r, h), mesh::around(r))),
+            Shape::Cylinder | Shape::Cone => {
+                let top = top.unwrap_or(if matches!(self.shape, Shape::Cone) { 0.0 } else { r });
+                let bevel = bevel.unwrap_or(h.min(r) * 0.06);
+                made(("cylinder", bits(&[top, r, h, bevel])), || {
+                    mesh::lathe(&mesh::cylinder(top, r, h, bevel), mesh::around(top.max(r)))
+                })
+            }
+            Shape::Torus => {
+                let tube = tube.unwrap_or(r * 0.3);
+                made(("torus", bits(&[r, tube])), || mesh::torus(r, tube))
+            }
+            Shape::Extrude(d) => {
+                let across = side(0, 2.0).max(0.001);
+                let (depth, bevel) = (depth.unwrap_or(across * 0.2), bevel.unwrap_or(across * 0.02));
+                let shapes = if rounded { drawn(d, across).unwrap_or_default() } else { drawn(d, across)? };
+                made(("extrude", d, bits(&[across, depth, bevel])), || mesh::extrude(&shapes, depth, bevel, 4))
+            }
+            Shape::Tube(path, closed) => {
+                let thick = radius.unwrap_or(0.1);
+                made(("tube", bits(path.as_flattened()), thick.to_bits(), closed), || mesh::tube(path, thick, *closed))
+            }
+        })
+    }
 }
 
 struct Object {
@@ -338,6 +416,8 @@ impl Frame {
 
 /// The picture of the person cut out of the main footage, as a material names it.
 pub const PERSON: &str = "@person";
+/// How much wider and higher than the frame that picture is.
+pub const PERSON_ROOM: f32 = 1.4;
 
 fn turned(from: [f32; 4], turns: &Option<([f32; 4], Num)>, vars: &Vars) -> [f32; 4] {
     let Some((to, mix)) = turns else { return from };
@@ -490,17 +570,23 @@ impl Maker<'_> {
         if depth > MAX_NESTING {
             return Err(format!("{path}: groups nest at most {MAX_NESTING} deep"));
         }
-        specs
-            .iter()
-            .enumerate()
-            .map(|(k, spec)| {
-                let path = format!("{path}[{k}]");
-                let spec: ObjectSpec = spec::read(spec, &path)?;
+        let mut made = Vec::with_capacity(specs.len());
+        let mut wrong = Vec::new();
+        for (k, spec) in specs.iter().enumerate() {
+            let path = format!("{path}[{k}]");
+            let object = spec::read::<ObjectSpec>(spec, &path).and_then(|spec| {
                 let named = spec.id.as_ref().map(|id| format!(" (id \"{id}\")")).unwrap_or_default();
                 self.object(&spec, &path, depth)
                     .map_err(|why| if why.starts_with("three.") { why } else { format!("{path}{named}: {why}") })
-            })
-            .collect()
+            });
+            match object {
+                Ok(object) => made.push(object),
+                // All that is wrong at once, so it is put right in one step.
+                Err(why) if wrong.len() < 6 => wrong.push(why),
+                Err(_) => {}
+            }
+        }
+        if wrong.is_empty() { Ok(made) } else { Err(wrong.join("; ")) }
     }
 
     fn object(&mut self, spec: &ObjectSpec, path: &str, depth: usize) -> Result<Object, String> {
@@ -580,72 +666,74 @@ impl Maker<'_> {
             Some(spec::Size::One(v)) => vec![Num::of(v, &self.clock)?],
             Some(spec::Size::Each(all)) => all.iter().map(|v| Num::of(v, &self.clock)).collect::<Result<_, _>>()?,
         };
-        if spec.kind != "box" && !sides.iter().all(Num::constant) {
-            return Err("only a box takes expressions in size; change others with scale".into());
-        }
-        let size = |k: usize, default: f32| sides.get(k).map_or(default, |v| v.at(&Vars::default()));
+        let num = |v: &Option<NumSpec>| v.as_ref().map(|v| Num::of(v, &self.clock)).transpose();
+        let dims = [
+            num(&spec.radius)?,
+            num(&spec.radius_top)?,
+            num(&spec.height)?,
+            num(&spec.tube)?,
+            num(&spec.depth)?,
+            num(&spec.bevel)?,
+        ];
+        let plain = Vars { end: self.clock.duration, n: 1.0, ..Default::default() };
         let positive = |v: f32, name: &str| {
             if v.is_finite() && (0.0..=1000.0).contains(&v) { Ok(v) } else { Err(format!("{name} is 0 to 1000")) }
         };
-        let radius = positive(spec.radius.unwrap_or(0.5), "radius")?;
-        let height = positive(spec.height.unwrap_or(1.0), "height")?;
-        let bevel = |default: f32| positive(spec.bevel.unwrap_or(default), "bevel");
+        let dim = |k: usize, name: &str| dims[k].as_ref().map(|v| positive(v.at(&plain), name)).transpose();
+        let shape = match spec.kind.as_str() {
+            "plane" => Some(Shape::Plane),
+            "sphere" => Some(Shape::Sphere),
+            "capsule" => Some(Shape::Capsule),
+            "cylinder" => Some(Shape::Cylinder),
+            "cone" => Some(Shape::Cone),
+            "torus" => Some(Shape::Torus),
+            "extrude" => Some(Shape::Extrude(spec.d.clone().ok_or("extrude needs d, an SVG path")?)),
+            "tube" => {
+                let path = self.path(spec, 3, "tube needs path, the points it runs through as [[x, y, z], …]")?;
+                Some(Shape::Tube(path, spec.closed.unwrap_or(false)))
+            }
+            _ => None,
+        };
+        if let Some(shape) = shape {
+            let varied = !dims.iter().flatten().chain(&sides).all(Num::constant);
+            let body = Measured { shape, dims, sides };
+            let first = body.at(&plain, false);
+            if varied {
+                return Ok(Kind::Varied(Box::new(body)));
+            }
+            let mesh = first?;
+            if mesh.vertices.len() > mesh::MAX_VERTICES {
+                return Err("the body has too many points".into());
+            }
+            return Ok(Kind::Mesh(mesh));
+        }
+        let size = |k: usize, default: f32| sides.get(k).map_or(default, |v| v.at(&plain));
         let kind = match spec.kind.as_str() {
             "group" => Kind::Group,
-            "text" => Kind::Text(Box::new(self.lettering(spec, size(0, 1.5), bevel(size(0, 1.5) * 0.022)?)?)),
+            "text" => {
+                if !sides.iter().chain(dims.iter().flatten()).all(Num::constant) {
+                    return Err("a text's size, depth and bevel are plain numbers; change it with scale".into());
+                }
+                let size = size(0, 1.5);
+                let bevel = dim(5, "bevel")?.unwrap_or(size * 0.022);
+                Kind::Text(Box::new(self.lettering(spec, size, dim(4, "depth")?, bevel)?))
+            }
             "box" => {
                 let side = |k: usize| sides.get(k).or(sides.first()).cloned().unwrap_or(Num::Const(1.0));
                 let size = [side(0), side(1), side(2)];
-                let least =
-                    size.iter().filter(|n| n.constant()).map(|n| n.at(&Vars::default())).fold(f32::MAX, f32::min);
-                let bevel = bevel(if least < f32::MAX { least * 0.08 } else { 0.05 })?;
-                let corner = positive(spec.radius.unwrap_or(bevel * 1.5), "radius")?;
+                let least = size.iter().filter(|n| n.constant()).map(|n| n.at(&plain)).fold(f32::MAX, f32::min);
+                let bevel = dim(5, "bevel")?.unwrap_or(if least < f32::MAX { least * 0.08 } else { 0.05 });
+                let corner = dim(0, "radius")?.unwrap_or(bevel * 1.5);
                 let own = 2.0 * corner.max(bevel) + bevel + 0.002;
                 let corners = made(("box", bits(&[bevel, corner])), || {
-                    mesh::extrude(
-                        &[vec![mesh::rounded(own - bevel, own - bevel, corner)]],
-                        2.0 * bevel + 0.002,
-                        bevel,
-                        4,
-                    )
+                    let ring = mesh::rounded(own - bevel, own - bevel, corner);
+                    mesh::extrude(&[vec![ring]], 2.0 * bevel + 0.002, bevel, 4)
                 });
                 Kind::Box { corners, size: Box::new(size), own }
             }
             "person" => {
-                let [w, h] = self.canvas.map(|v| v / self.canvas[0].min(self.canvas[1]) * VIEW);
+                let [w, h] = self.canvas.map(|v| v / self.canvas[0].min(self.canvas[1]) * VIEW * PERSON_ROOM);
                 Kind::Person(made(("person", bits(&[w, h])), || mesh::plane(w, h)))
-            }
-            "plane" => {
-                let [w, h] = [positive(size(0, 1.0), "size")?, positive(size(1, size(0, 1.0)), "size")?];
-                Kind::Mesh(made(("plane", bits(&[w, h])), || mesh::plane(w, h)))
-            }
-            "sphere" => Kind::Mesh(made(("sphere", radius.to_bits()), || {
-                mesh::lathe(&mesh::capsule(radius, 0.0), mesh::around(radius))
-            })),
-            "capsule" => Kind::Mesh(made(("capsule", bits(&[radius, height])), || {
-                mesh::lathe(&mesh::capsule(radius, height), mesh::around(radius))
-            })),
-            "cylinder" | "cone" => {
-                let top =
-                    positive(spec.radius_top.unwrap_or(if spec.kind == "cone" { 0.0 } else { radius }), "radiusTop")?;
-                let bevel = bevel(height.min(radius) * 0.06)?;
-                Kind::Mesh(made(("cylinder", bits(&[top, radius, height, bevel])), || {
-                    mesh::lathe(&mesh::cylinder(top, radius, height, bevel), mesh::around(top.max(radius)))
-                }))
-            }
-            "torus" => {
-                let tube = positive(spec.tube.unwrap_or(radius * 0.3), "tube")?;
-                Kind::Mesh(made(("torus", bits(&[radius, tube])), || mesh::torus(radius, tube)))
-            }
-            "extrude" => {
-                let d = spec.d.as_deref().ok_or("extrude needs d, an SVG path")?;
-                let across = positive(size(0, 2.0), "size")?;
-                let depth = positive(spec.depth.unwrap_or(across * 0.2), "depth")?;
-                let bevel = bevel(across * 0.02)?;
-                let shapes = drawn(d, across)?;
-                Kind::Mesh(made(("extrude", d, bits(&[across, depth, bevel])), || {
-                    mesh::extrude(&shapes, depth, bevel, 4)
-                }))
             }
             "lathe" => {
                 let path =
@@ -653,14 +741,6 @@ impl Maker<'_> {
                 let profile: Vec<[f32; 2]> = path.iter().map(|p| [p[0].max(0.0), p[1]]).collect();
                 Kind::Mesh(made(("lathe", bits(profile.as_flattened())), || {
                     mesh::lathe(&profile, mesh::around(profile.iter().fold(0.0, |m, p| p[0].max(m))))
-                }))
-            }
-            "tube" => {
-                let path = self.path(spec, 3, "tube needs path, the points it runs through as [[x, y, z], …]")?;
-                let thick = positive(spec.radius.unwrap_or(0.1), "radius")?;
-                let closed = spec.closed.unwrap_or(false);
-                Kind::Mesh(made(("tube", bits(path.as_flattened()), thick.to_bits(), closed), || {
-                    mesh::tube(&path, thick, closed)
                 }))
             }
             "surface" => {
@@ -701,7 +781,7 @@ impl Maker<'_> {
             .collect()
     }
 
-    fn lettering(&mut self, spec: &ObjectSpec, size: f32, bevel: f32) -> Result<Lettering, String> {
+    fn lettering(&mut self, spec: &ObjectSpec, size: f32, depth: Option<f32>, bevel: f32) -> Result<Lettering, String> {
         if !(0.05..=100.0).contains(&size) {
             return Err("a text's size is 0.05 to 100".into());
         }
@@ -737,7 +817,7 @@ impl Maker<'_> {
             size,
             max_width: spec.max_width,
             width: spec.width,
-            depth: spec.depth.unwrap_or(size * 0.25).clamp(0.001, 100.0),
+            depth: depth.unwrap_or(size * 0.25).clamp(0.001, 100.0),
             bevel,
             value,
             laid: Mutex::default(),
@@ -1200,11 +1280,12 @@ impl Object {
             if self.stand {
                 let low = match &self.kind {
                     Kind::Mesh(mesh) => mesh.bounds[0][1],
+                    Kind::Varied(body) => body.at(&inner[0], true).map_or(0.0, |mesh| mesh.bounds[0][1]),
                     Kind::Text(text) => {
                         self.letters(text, &inner[0], g.fonts).iter().fold(0.0f32, |low, l| low.min(l.at[1]))
                     }
                     Kind::Box { size, .. } => -size[1].at(&inner[0]) / 2.0,
-                    Kind::Person(mesh) => mesh.bounds[0][1],
+                    Kind::Person(mesh) => mesh.bounds[0][1] / PERSON_ROOM,
                     Kind::Group | Kind::Surface { .. } => 0.0,
                 };
                 let up: M34 = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, -low], [0.0, 0.0, 1.0, 0.0]];
@@ -1216,6 +1297,11 @@ impl Object {
             match &self.kind {
                 Kind::Group => {}
                 Kind::Mesh(mesh) | Kind::Person(mesh) => self.put(mesh, at, &inner[0], i, [0.0; 4], g),
+                Kind::Varied(body) => {
+                    if let Ok(mesh) = body.at(&inner[0], true) {
+                        self.put(&mesh, at, &inner[0], i, [0.0; 4], g);
+                    }
+                }
                 Kind::Box { corners, size, own } => {
                     let size = [0, 1, 2].map(|c| size[c].at(&inner[0]).clamp(0.0, 1000.0));
                     let deep = corners.bounds[1][2] * 2.0;
@@ -1259,7 +1345,8 @@ impl Object {
                 false
             }
             Kind::Person(mesh) => {
-                around(mesh.bounds, [0.0; 2]);
+                // The part of them in the frame, where the footage may end.
+                around(mesh.bounds.map(|corner| mul(corner, 1.0 / PERSON_ROOM)), [0.0; 2]);
                 true
             }
             _ => return,
@@ -1504,6 +1591,21 @@ mod tests {
     }
 
     #[test]
+    fn copies_differ_in_size_by_an_expression_and_share_a_few_bodies() {
+        let scene = built(json!({"objects": [
+            {"type": "group", "count": 200, "position": ["i", 0, 0], "children": [
+                {"type": "sphere", "radius": "0.5+0.5*rnd(1)"}]},
+            {"type": "cylinder", "radius": "1+t", "height": 2}]}))
+        .unwrap();
+        let mut fonts = Fonts::bundled();
+        let frame = scene.frame(&mut fonts, 1.0);
+        assert_eq!(frame.instances.len(), 201);
+        assert!((8..=36).contains(&frame.batches.len()), "{} bodies", frame.batches.len());
+        let widest = frame.batches.iter().map(|b| b.mesh.bounds[1][0]).fold(0.0, f32::max);
+        assert!((widest - 2.0).abs() < 0.05, "{widest}");
+    }
+
+    #[test]
     fn a_front_turns_to_the_point_it_looks_at() {
         let m = facing(&placed([1.0, 2.0, 0.0], [30.0, 10.0, 5.0], [2.0; 3]), [1.0, 2.0, 9.0]);
         assert!((m[2][2] - 2.0).abs() < 1e-4 && m[0][2].abs() < 1e-4 && m[1][1] > 1.99);
@@ -1525,6 +1627,7 @@ mod tests {
                 "loops",
             ),
             (json!({"lights": [{"type": "neon"}]}), "three.lights[0]"),
+            (json!({"objects": [{"type": "box", "vary": "x"}, {"type": "sphere", "map": 1}]}), "three.objects[1].map"),
             (json!({"env": {"top": 0.5}}), "three.env.top: invalid type"),
             (json!({"objects": [{"type": "box", "size": {"w": 1}}]}), "three.objects[0].size: write a number"),
         ] {

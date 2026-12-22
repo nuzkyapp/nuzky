@@ -1107,6 +1107,10 @@ impl Renderer {
         playing: bool,
         stop: &AtomicBool,
     ) -> Result<Option<Layer>> {
+        // What only looks at the timeline, such as the search for covered faces, reads no outlines and waits for none.
+        if self.mattes.is_none() {
+            return Ok(None);
+        }
         let Some(main) = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK) else { return Ok(None) };
         let Some(shown) = visible_clips(main, t_us).next().filter(|v| v.transition.is_none()) else { return Ok(None) };
         let mut clip = shown.clip.clone();

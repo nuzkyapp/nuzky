@@ -112,7 +112,7 @@ pub(crate) const SKILLS: &[Skill] = &[
     ),
     skill!(
         "graphics-3d",
-        "a 3D scene: the speaker in a built set, extruded letters, objects, lamps and beams, particles, a camera move; the strongest picture for the idea a video turns on"
+        "a 3D scene: the speaker in a built set, extruded letters, objects, light, particles, a camera move; the strongest picture for the idea a video turns on"
     ),
     skill!("visual-plan", "a richer or more dynamic edit: what the viewer sees through the whole video"),
 ];

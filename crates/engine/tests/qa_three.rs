@@ -92,6 +92,15 @@ fn a_small_preview_and_playback_show_what_the_export_does() {
 }
 
 #[test]
+fn a_scene_draws_at_the_sizes_thumbnails_and_measuring_ask_for() {
+    let p = project("#000000", busy());
+    for size in [(9, 16), (36, 64), (60, 106), (2160, 3840)] {
+        let out = frame(&p, 1_000_000, size, Wait::Exact, false);
+        assert!(mean(&out, size.0, (0, 0, size.0, size.1))[1] > 40.0, "{size:?}");
+    }
+}
+
+#[test]
 fn the_scene_keeps_the_picked_colour_and_leaves_the_footage_clear_around_it() {
     let scene = json!({"three": {"env": {"footage": 0}, "objects": [
         {"type": "box", "size": [4, 4, 1], "color": "#C83C28", "roughness": 0.9, "clearcoat": 0, "grain": 0}]}});
