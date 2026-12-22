@@ -12,9 +12,18 @@ pub fn held(error: &Error) -> bool {
 /// Renames `from` over `to`, waiting up to `patience` for a program that holds one of them, as a virus scan, a backup
 /// or a file preview does for a moment.
 pub fn replace(from: &Path, to: &Path, patience: Duration) -> Result<()> {
+    once_let_go(patience, || std::fs::rename(from, to))
+}
+
+/// Removes the file at `path` with the same patience.
+pub fn remove(path: &Path, patience: Duration) -> Result<()> {
+    once_let_go(patience, || std::fs::remove_file(path))
+}
+
+fn once_let_go(patience: Duration, change: impl Fn() -> Result<()>) -> Result<()> {
     let deadline = Instant::now() + patience;
     loop {
-        match std::fs::rename(from, to) {
+        match change() {
             Err(error) if held(&error) && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             result => return result,
         }

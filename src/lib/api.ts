@@ -522,7 +522,7 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
   NO_WORDS: "Transcribe the timeline first, then try again.",
   OUTPUT_EXISTS: "A file with that name appeared while exporting. Export again to replace it or choose another name.",
   DESTINATION_EXISTS: "A file with that name already exists.",
-  DESTINATION_IN_USE: (detail) => `${detail} is open in another app. Close it there or export under another name.`,
+  DESTINATION_IN_USE: (detail) => `${detail.split(/[\\/]/).pop()} is open in another app. Close it there or export under another name.`,
   NOT_WRITABLE: `Nuzky isn't allowed to save in that folder. Export to another folder${WINDOWS ? ", or allow Nuzky in Windows Security › Ransomware protection" : ""}.`,
   HDR_UNAVAILABLE: (detail) => detail,
   UNKNOWN_VERSION: "That version is no longer kept. Open the list of versions again.",

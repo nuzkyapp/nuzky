@@ -415,6 +415,14 @@ impl History {
         history
     }
 
+    /// The run is a step of its own again, no longer part of the one it joined; the next write replaces the file.
+    pub(crate) fn split(&mut self, run_id: &str) {
+        if let Some(version) = self.versions.iter_mut().rfind(|v| v.run_id.as_deref() == Some(run_id)) {
+            version.since = None;
+            self.broken.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// Keeps `project` as the newest version unless it already is; returns what the file needs.
     pub(crate) fn push(&mut self, project: &Project, tip: Tip) -> Option<Write> {
         let json = serde_json::to_string(project).ok()?;
