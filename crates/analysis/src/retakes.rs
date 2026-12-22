@@ -337,23 +337,28 @@ pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> R
         groups.extend(found);
         reviews_within.extend(review);
     }
-    // Clauses broken off after a few words, too short for the comparisons above.
-    for FalseStart { from, to } in false_starts(words) {
+    groups.sort_by_key(|g| g.sentences[0].from);
+    // Clauses broken off after a few words, too short for the comparisons above. They come after the other groups, so
+    // where one lies inside an attempt of those, the panel draws the takes of the whole sentence.
+    for FalseStart { from, to, sure } in false_starts(words) {
         if groups.iter().flat_map(|g| &g.delete).any(|&[a, b]| a <= to && from <= b) {
             continue;
         }
         let end = sentences[..said].iter().map(|s| s.to).find(|&end| end > to).unwrap_or(words.len() - 1);
-        groups.push(RetakeGroup {
-            sentences: vec![
-                Attempt::new(words, &filler, from, to, false),
-                Attempt::new(words, &filler, to + 1, end, true),
-            ],
-            keep: 1,
-            why: "only whole take".to_owned(),
-            delete: vec![[from, to]],
-        });
+        let sentences =
+            vec![Attempt::new(words, &filler, from, to, false), Attempt::new(words, &filler, to + 1, end, true)];
+        reviews_within.retain(|r: &Review| r.sentences.iter().all(|s| s.to < from || to < s.from));
+        if sure {
+            groups.push(RetakeGroup {
+                sentences,
+                keep: 1,
+                why: "only whole take".to_owned(),
+                delete: vec![[from, to]],
+            });
+        } else {
+            reviews_within.push(Review { sentences, reason: "a sentence begun again with other words".into() });
+        }
     }
-    groups.sort_by_key(|g| g.sentences[0].from);
     let mut review: Vec<Review> = pairs
         .into_iter()
         .map(|(p, s, reason)| Review { sentences: attempts(&[p, s], &sentences, words, &filler), reason })
@@ -408,6 +413,12 @@ fn across_fragments(sentences: &[Sentence], mut groups: Vec<Vec<usize>>, words: 
                 && (p + 1..s).all(|k| fragment(&sentences[k], whole))
         });
         let Some(first) = first else { continue };
+        // A group reaching in keeps apart when one of its attempts says something the whole one does not.
+        let said_again =
+            |&m: &usize| (first..=s).contains(&m) || matches!(relate(&sentences[m], whole, words, 0), Relation::Same);
+        if groups.iter().any(|g| g.iter().any(|m| (first..=s).contains(m)) && !g.iter().all(said_again)) {
+            continue;
+        }
         // Groups that lie in between, or reach into it, become this one. A short aside between their attempts belongs
         // to none of them, and still does not.
         let (inside, apart): (Vec<_>, Vec<_>) =
@@ -423,16 +434,20 @@ fn across_fragments(sentences: &[Sentence], mut groups: Vec<Vec<usize>>, words: 
     groups
 }
 
-/// Every word of `part` is said in `whole`, in one run, give or take one in three misheard or left out, and no number
-/// or negation differs.
+/// Every word of `part` is said in `whole`, in one run with at most one in three words more between them; in a longer
+/// part a word of a letter or two may be misheard.
 fn fragment(part: &Sentence, whole: &Sentence) -> bool {
     let (part, whole) = (part.tokens(), whole.tokens());
     // Only a hesitation sound.
+    let heard = |t: &&str| t.chars().count() <= 2 || whole.iter().any(|w| alike(t, w));
     part.is_empty()
-        || (0..whole.len()).any(|from| {
-            let found = prefix_match(&part, &whole[from..]);
-            found.matched >= 1 && found.meaning.is_empty() && found.edits <= part.len().div_ceil(3).min(part.len() - 1)
-        })
+        || part.iter().all(heard)
+            && (0..whole.len()).any(|from| {
+                let found = prefix_match(&part, &whole[from..]);
+                found.matched + usize::from(part.len() > 3) >= part.len()
+                    && found.meaning.is_empty()
+                    && found.edits <= part.len().div_ceil(3)
+            })
 }
 
 /// The fillers a cut can take without a piece of a word that stays: at least CLEAN_CUT_GAP_US of silence, a frame or
@@ -1498,6 +1513,25 @@ mod tests {
         ]);
         assert!(!found.groups.is_empty(), "{found:#?}");
         assert!(!found.suggested_delete.iter().any(|&[a, b]| (a..=b).contains(&4)), "{found:#?}");
+    }
+
+    #[test]
+    fn what_is_said_only_between_or_before_the_attempts_stays() {
+        for middle in ["Kameru Sony.", "Mikrofon Rode.", "To nejde."] {
+            let found = one(&[
+                ("Dneska si ukážeme kameru.", 900_000),
+                (middle, 900_000),
+                ("Dneska si ukážeme kameru a stativ na cesty.", 900_000),
+            ]);
+            assert!(!found.suggested_delete.iter().any(|&[a, b]| a <= 5 && 4 <= b), "{middle}: {found:#?}");
+        }
+        let found = one(&[
+            ("Dneska vám ukážu mikrofon, který používám rok.", 900_000),
+            ("Dneska vám ukážu mikrofon.", 900_000),
+            ("Ukážu mikrofon.", 900_000),
+            ("Dneska vám ukážu mikrofon a kameru Sony na cesty.", 900_000),
+        ]);
+        assert!(!found.suggested_delete.iter().any(|&[a, _]| a <= 6), "{found:#?}");
     }
 
     #[test]

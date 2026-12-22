@@ -91,7 +91,14 @@ pub fn new_cuts(before: &Project, after: &Project) -> Vec<i64> {
             .collect()
     };
     let known = sides(before);
-    sides(after).into_iter().filter(|(_, side)| !known.iter().any(|(_, k)| k == side)).map(|(t, _)| t).collect()
+    // Splitting a clip that plays at another speed rounds where it stops.
+    let frame = 1_000_000 / i64::from(after.canvas.fps.max(1));
+    let same = |a: &(String, i64), b: &(String, i64)| a.0 == b.0 && (a.1 - b.1).abs() <= frame;
+    sides(after)
+        .into_iter()
+        .filter(|(_, [out, into])| !known.iter().any(|(_, [o, i])| same(o, out) && same(i, into)))
+        .map(|(t, _)| t)
+        .collect()
 }
 
 /// The file a clip plays and where in it the clip starts or, `at_end`, stops.
@@ -105,9 +112,20 @@ fn footage(clip: &Clip) -> bool {
     matches!(clip.content, ClipContent::Media { .. })
 }
 
-/// What a cut does to the picture, where only the `new` ones may change the framing.
-fn planned(join: &Join, new: &[i64]) -> Look {
+/// What a cut does to the picture, where only the `new` ones may change the framing. Two clips already drawn at another
+/// size are a change of framing someone made, so it stands as another shot does.
+fn planned(project: &Project, join: &Join, new: &[i64]) -> Look {
+    let scale = |clip: &Clip| match &clip.content {
+        ClipContent::Media { transform, .. } => transform.scale,
+        _ => 1.0,
+    };
+    let zoomed = project.tracks.iter().find(|t| t.id == MAIN_TRACK).is_some_and(|main| {
+        main.clips
+            .windows(2)
+            .any(|p| p[1].start_us == join.t_us && (scale(&p[0]) / scale(&p[1]).max(1e-3) - 1.0).abs() > 0.01)
+    });
     match look(join) {
+        _ if zoomed => Look::Shot,
         Look::Jump if !new.contains(&join.t_us) => Look::Smooth,
         look => look,
     }
@@ -119,7 +137,7 @@ fn planned(join: &Join, new: &[i64]) -> Look {
 /// face is.
 fn punched(project: &Project, joins: &[Join], new: &[i64]) -> Vec<(i64, i64, [f32; 2])> {
     let end = project.tracks.iter().find(|t| t.id == MAIN_TRACK).and_then(|t| t.clips.last()).map_or(0, Clip::end_us);
-    let looks: Vec<(&Join, Look)> = joins.iter().map(|j| (j, planned(j, new))).collect();
+    let looks: Vec<(&Join, Look)> = joins.iter().map(|j| (j, planned(project, j, new))).collect();
     let mut close: Option<[f32; 2]> = None;
     let mut since = 0;
     let mut stretches: Vec<(i64, i64, [f32; 2])> = Vec::new();
@@ -176,15 +194,18 @@ pub fn forecast(
     words: &[TimelineWord],
     punch: Option<f64>,
 ) -> Value {
+    let picture = picture_cuts(project);
+    let sound: Vec<_> = sound.into_iter().filter(|(t, _)| new.contains(t) || !picture.contains(t)).collect();
     let running: Vec<String> = sound.iter().filter(|(_, what)| what.is_none()).map(|(t, _)| seconds(*t)).collect();
     let mut problems: Vec<String> =
         sound.into_iter().filter_map(|(t, what)| Some(format!("{} s {}", seconds(t), what?))).collect();
     if !running.is_empty() {
         problems.push(format!("sound runs through the cut at {} s; hear it", running.join(", ")));
     }
-    let jumps: Vec<String> = joins.iter().filter(|j| planned(j, new) == Look::Jump).map(|j| seconds(j.t_us)).collect();
+    let jumps: Vec<String> =
+        joins.iter().filter(|j| planned(project, j, new) == Look::Jump).map(|j| seconds(j.t_us)).collect();
     let mut answer = json!({"count": new.len()});
-    if !joins.is_empty() && joins.len() < picture_cuts(project).len() {
+    if !joins.is_empty() && joins.len() < picture.len() {
         answer["looked_at_first"] = json!(joins.len());
     }
     if !jumps.is_empty() {
@@ -286,6 +307,10 @@ pub fn settled(
         }
         let low = said.iter().map(|w| w.1).filter(|&e| e <= t).max().unwrap_or(0).max(t - SETTLE_US);
         let high = said.iter().map(|w| w.0).filter(|&s| s >= t).min().unwrap_or(end).min(t + SETTLE_US);
+        let clips = || project.tracks.iter().flat_map(|t| &t.clips).filter(|c| footage(c));
+        let edges = || clips().flat_map(|c| [c.start_us, c.end_us()]);
+        let low = edges().filter(|&e| e <= t).max().unwrap_or(0).max(low);
+        let high = edges().filter(|&e| e >= t).min().unwrap_or(end).min(high);
         let (low, high) = if into > 0 { (t, high) } else { (low, t) };
         let from = (t - 300_000).max(0);
         let Ok(levels) = inputs::speech_levels(project, cache, from, (t + 300_000).min(end)) else { return t };
@@ -347,11 +372,12 @@ pub fn sound(
         .collect()
 }
 
-/// The picture of at most this many cuts is looked at, about 20 s of work, so a client never gives up on an hour's cut.
-pub const MOST_PICTURES: usize = 240;
+/// The picture of at most this many cuts is looked at, about 20 s of work, so a client never gives up on an hour's cut;
+/// a phone draws them one after another.
+pub const MOST_PICTURES: usize = if cfg!(any(target_os = "ios", target_os = "android")) { 80 } else { 240 };
 
 /// How the first `MOST_PICTURES` cuts of the main track look, which needs the face models.
-pub fn picture(project: &Project, cancel: &AtomicBool) -> Result<Vec<Join>> {
+pub fn picture(project: &Project, cancel: &AtomicBool, progress: &mut dyn FnMut(f32)) -> Result<Vec<Join>> {
     let mut times = picture_cuts(project);
     times.truncate(MOST_PICTURES);
     let models = nuzky_analysis::models_dir();
@@ -360,9 +386,9 @@ pub fn picture(project: &Project, cancel: &AtomicBool) -> Result<Vec<Join>> {
     }
     anyhow::ensure!(
         nuzky_vision::models::require(nuzky_vision::models::EYES, &models).is_ok(),
-        "the face models are not installed; Get set up downloads them"
+        "the face models are not on this device, so nobody looked at the picture of the cuts"
     );
-    nuzky_vision::joins::joins(project, &times, &models, cancel, &mut |_| {})
+    nuzky_vision::joins::joins(project, &times, &models, cancel, progress)
 }
 
 #[cfg(test)]
@@ -443,5 +469,10 @@ mod tests {
         assert_eq!(new_cuts(&crate::transcript::tests::fixture().0, &project), times);
         let joins: Vec<Join> = times.iter().map(|t| join(*t, 0.05, 0.1)).collect();
         assert!(hide_jumps(&project, &joins, &[], PUNCH).is_empty());
+        // The user zoomed the clip after the first cut, which another cut then shortened.
+        let mut zoomed = project.clone();
+        let ClipContent::Media { transform, .. } = &mut zoomed.tracks[0].clips[1].content else { panic!() };
+        transform.scale = 1.2;
+        assert_eq!(planned(&zoomed, &joins[0], &times), Look::Shot);
     }
 }

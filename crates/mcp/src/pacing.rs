@@ -4,8 +4,9 @@
 use nuzky_engine::{Project, speech::TimelineWord};
 
 use crate::{
+    cut_level::CutLevel,
     params::Pace,
-    transcript::{DEFAULT_PAUSE_US, PauseCut},
+    transcript::{AFTER_WORD_US, BEFORE_WORD_US, DEFAULT_CUT_LEVEL, DEFAULT_PAUSE_US, PauseCut},
 };
 
 /// A wide video longer than this is a talk or an interview people settle into, not a short.
@@ -15,10 +16,20 @@ const LONG_PAUSE_US: i64 = 500_000;
 /// How pauses are cut at `pace`, and the silence kept before and after a word beside a cut.
 pub fn cut_at(pace: Pace) -> (PauseCut, [i64; 2]) {
     match pace {
-        Pace::Fast => (PauseCut { min_cut_us: 100_000, ..PauseCut::every(150_000) }, [40_000, 60_000]),
-        Pace::Natural => (by_meaning(DEFAULT_PAUSE_US), [80_000, 120_000]),
-        Pace::Calm => (by_meaning(700_000), [150_000, 350_000]),
+        Pace::Fast => (PauseCut { min_cut_us: 100_000, ..PauseCut::every(110_000) }, [40_000, 60_000]),
+        Pace::Natural => (by_meaning(DEFAULT_PAUSE_US), [BEFORE_WORD_US, AFTER_WORD_US]),
+        Pace::Calm => (by_meaning(700_000), [150_000, 250_000]),
     }
+}
+
+/// How an agent cuts at the step of the Transcript panel's slider the user chose: its pauses and margins, each pause
+/// kept by what it does up to the middle step and all alike on the tighter ones.
+pub fn cut_at_level(CutLevel { level, tightness, .. }: CutLevel) -> (PauseCut, [i64; 2]) {
+    let pauses = match level {
+        ..=DEFAULT_CUT_LEVEL => by_meaning(tightness.pause_us),
+        _ => PauseCut { min_cut_us: 100_000, ..PauseCut::every(tightness.pause_us) },
+    };
+    (pauses, tightness.margins())
 }
 
 /// Pauses kept by what they do, around `pause_us`.

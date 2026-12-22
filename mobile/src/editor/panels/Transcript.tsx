@@ -557,6 +557,7 @@ function WordsEditor({
       {tight && (
         <View style={styles.tight}>
           <ChipRow label="Cuts" items={LEVELS} current={level} onPick={setCutLevel} />
+          <Text style={styles.aiToo}>AI cuts this way too, unless you ask it otherwise</Text>
           <ChipRow label="Pauses" items={SPEEDS} current={speed ?? 0} onPick={(x) => setSettings({ pauseSpeed: x || null })} />
           <View style={styles.pauses}>
             <Action
@@ -643,6 +644,7 @@ const styles = StyleSheet.create({
   nothing: { height: 32, flexDirection: 'row', alignItems: 'center', gap: 6, paddingRight: 4 },
   nothingLabel: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
   tight: { gap: 8 },
+  aiToo: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
   pauses: { flexDirection: 'row', justifyContent: 'flex-end' },
   restore: {
     height: 40,

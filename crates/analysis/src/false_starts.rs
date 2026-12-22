@@ -21,16 +21,19 @@ const BREAK_US: i64 = 200_000;
 const SPAN_US: i64 = 6_000_000;
 
 /// Words that need another after them, which the word the speaker starts again with cannot be: "to the, to the shop".
-const NEVER_LAST: &[&str] = &[
-    "the", "a", "an", "my", "your", "our", "their", "i", "we", "they", "im", "ive", "id", "ill", "youre", "youve",
-    "youll", "were", "weve", "well", "theyre", "theyve", "theyll", "its", "thats", "theres",
+const NEVER_LAST: &[&str] = &["the", "a", "an", "your", "our", "their", "i", "we", "they"];
+/// So do these, told from "were", "well" and "ill" by their apostrophe.
+const CONTRACTIONS: &[&str] = &[
+    "im", "ive", "id", "ill", "youre", "youve", "youll", "were", "weve", "well", "theyre", "theyve", "theyll", "its",
+    "thats", "theres",
 ];
 /// Words that tie what follows to what was said, which so may start with the same word: "on the fritz or the station",
-/// "the name of the company". Given up only when all of it is said again.
+/// "the name of the company". Given up only when all of it is said again, as after "my", which is Czech for "we" too.
 const LINKS: &[&str] = &[
-    "and", "or", "but", "because", "if", "when", "that", "than", "of", "from", "into", "to", "in", "on", "for", "with",
-    "at", "about", "a", "i", "ale", "nebo", "protoze", "ze", "aby", "kdyz", "jestli", "pokud", "nez", "v", "ve", "z",
-    "s", "k", "ke", "do", "na", "pro", "pri", "od", "bez", "mezi", "pred", "nad", "pod", "pres", "o", "u", "po", "za",
+    "my", "and", "or", "but", "because", "if", "when", "that", "than", "of", "from", "into", "to", "in", "on", "for",
+    "with", "at", "about", "a", "i", "ale", "nebo", "protoze", "ze", "aby", "kdyz", "jestli", "pokud", "nez", "v",
+    "ve", "z", "s", "k", "ke", "do", "na", "pro", "pri", "od", "bez", "mezi", "pred", "nad", "pod", "pres", "o", "u",
+    "po", "za",
 ];
 /// Words a clause may end on, though more often it goes on: given up only when all of it is said again.
 const SELDOM_LAST: &[&str] = &[
@@ -111,6 +114,8 @@ const DETERMINERS: &[&str] =
 pub(crate) struct FalseStart {
     pub from: usize,
     pub to: usize,
+    /// Nothing is lost with it. Else the new start says something else, so a person or an agent decides.
+    pub sure: bool,
 }
 
 /// The clauses of `words` given up, in order and apart from each other.
@@ -126,11 +131,12 @@ pub(crate) fn false_starts(words: &[TimelineWord]) -> Vec<FalseStart> {
     for again in 1..said.len() {
         let free = found.last().map_or(0, |f| said.partition_point(|(i, _)| *i <= f.to));
         // The longest stretch given up wins: "and because in, and because of".
-        let start = (free.max(again.saturating_sub(OPENING_WORDS))..again).find(|&k| {
-            begun_again(words, &said, k, again) || again - k <= GIVEN_UP_WORDS && given_up(words, &said, k, again)
+        let start = (free.max(again.saturating_sub(OPENING_WORDS))..again).find_map(|k| {
+            let short = again - k <= GIVEN_UP_WORDS && given_up(words, &said, k, again);
+            if short { Some((k, true)) } else { begun_again(words, &said, k, again).map(|sure| (k, sure)) }
         });
-        if let Some(k) = start {
-            found.push(FalseStart { from: said[k].0, to: said[again].0 - 1 });
+        if let Some((k, sure)) = start {
+            found.push(FalseStart { from: said[k].0, to: said[again].0 - 1, sure });
         }
     }
     found
@@ -139,25 +145,30 @@ pub(crate) fn false_starts(words: &[TimelineWord]) -> Vec<FalseStart> {
 /// Whether the words from `start` run without a full stop into the same opening at `again`: all of them said again but
 /// a last "is", or a new start that recognition wrote with a capital letter in the middle of a sentence ("…videos to
 /// YouTube The whole reason…").
-fn begun_again(words: &[TimelineWord], said: &[(usize, String)], start: usize, again: usize) -> bool {
+fn begun_again(words: &[TimelineWord], said: &[(usize, String)], start: usize, again: usize) -> Option<bool> {
     let word = |k: usize| &words[said[k].0];
     let (first, last, next) = (word(start), word(again - 1), word(again));
     if first.asset_id != next.asset_id || (start..again).any(|k| ends_sentence(word(k))) {
-        return false;
+        return None;
     }
     let same = said[start..again].iter().zip(&said[again..]).take_while(|(a, b)| a.1 == b.1).count();
     let letters: usize = said[start..start + same].iter().map(|(_, t)| t.chars().count()).sum();
     let length = again - start;
     if same < 2 || letters < OPENING_LETTERS || again + same >= said.len() || ends_sentence(word(again + same - 1)) {
-        return false;
+        return None;
     }
-    let weak = |t: &str| (NEVER_LAST.contains(&t) || SELDOM_LAST.contains(&t)) && !LINKS.contains(&t);
-    let whole = same >= 4 && (same == length || same + 1 == length && weak(&said[again - 1].1));
+    let weak = |k: usize| {
+        let t = said[k].1.as_str();
+        (never_last(words, &said[k]) || SELDOM_LAST.contains(&t)) && !LINKS.contains(&t)
+    };
+    if same >= 4 && (same == length || same + 1 == length && weak(again - 1)) {
+        return Some(true);
+    }
     let capital = |w: &TimelineWord| w.text.trim_start().starts_with(char::is_uppercase);
     // "I" and "I'm" are written so anywhere.
     let always = matches!(said[again].1.as_str(), "i" | "im" | "ive" | "id" | "ill");
-    let opens = !always && capital(first) && capital(next) && weak(&said[again].1);
-    whole || opens && !last.text.trim_end().ends_with([',', ';', ':'])
+    let opens = !always && capital(first) && capital(next) && weak(again);
+    (opens && !last.text.trim_end().ends_with([',', ';', ':'])).then_some(false)
 }
 
 /// Whether the words from `start` were given up for the ones from `again` (places in `said`).
@@ -184,9 +195,8 @@ fn given_up(words: &[TimelineWord], said: &[(usize, String)], start: usize, agai
     let end = tokens[length - 1];
     // The Czech "a" and "i" are links, the English ones an article and a pronoun, told apart by nothing but language.
     let link = LINKS.contains(&end);
-    if same == length && (link || NEVER_LAST.contains(&end) || length >= 2 && SELDOM_LAST.contains(&end))
-        || NEVER_LAST.contains(&end) && !link
-    {
+    let never = never_last(words, &said[again - 1]);
+    if same == length && (link || never || length >= 2 && SELDOM_LAST.contains(&end)) || never && !link {
         return true;
     }
     let opens = start == 0
@@ -216,6 +226,12 @@ fn verbless(tokens: &[&str]) -> bool {
         }
     }
     true
+}
+
+/// Whether no clause ends on the word `at`, which reads `said`.
+fn never_last(words: &[TimelineWord], (at, said): &(usize, String)) -> bool {
+    NEVER_LAST.contains(&said.as_str())
+        || CONTRACTIONS.contains(&said.as_str()) && words[*at].text.contains(['\'', '’'])
 }
 
 fn ends_sentence(word: &TimelineWord) -> bool {
@@ -257,7 +273,7 @@ mod tests {
     fn cut(text: &str) -> Vec<String> {
         let words = said(text);
         let given_up = |f: &FalseStart| words[f.from..=f.to].iter().map(|w| w.text.as_str()).collect::<Vec<_>>();
-        false_starts(&words).iter().map(|f| given_up(f).join(" ")).collect()
+        false_starts(&words).iter().filter(|f| f.sure).map(|f| given_up(f).join(" ")).collect()
     }
 
     #[test]
@@ -275,13 +291,16 @@ mod tests {
                 "And the whole point of | uploading these videos is the whole point of uploading these videos to you.",
                 "the whole point of uploading these videos is",
             ),
-            (
-                "The whole point of uploading to YouTube The whole reason why I decided to upload is fun.",
-                "The whole point of uploading to YouTube",
-            ),
+            ("I think we're, I think we're done here.", "I think we're,"),
         ] {
             assert_eq!(cut(text), [given_up], "{text}");
         }
+    }
+
+    #[test]
+    fn a_new_start_that_says_something_else_is_only_for_review() {
+        let words = said("The whole point of uploading to YouTube The whole reason why I decided to upload is fun.");
+        assert_eq!(false_starts(&words), [FalseStart { from: 0, to: 6, sure: false }]);
     }
 
     #[test]
@@ -312,6 +331,11 @@ mod tests {
             "Já vím, že | já to zvládnu.",
             "Šel do obchodu a | do kina.",
             "You can do it now and you can do it now for free.",
+            "It works well, it works fast and it is cheap.",
+            "Be proud of who you were, who you are and who you will be.",
+            "He was ill, he was tired and he went home.",
+            "Víme, kdo jsme byli my, kdo jsme dneska my všichni.",
+            "The best camera for beginners | The best camera for professionals costs more.",
         ] {
             assert_eq!(cut(text), Vec::<String>::new(), "{text}");
         }

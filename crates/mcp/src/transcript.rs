@@ -1034,6 +1034,21 @@ pub(crate) fn speech_cut(
     shaped_cut(project, derived, delete, keep, pause, hesitations, padding, SHAPE)
 }
 
+/// As `speech_cut`, keeping `margins` before and after a word beside a cut, which unlike `padding` limit no pause.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paced_cut(
+    project: &Project,
+    derived: &Derived,
+    delete: Option<&[[usize; 2]]>,
+    keep: Option<&[[usize; 2]]>,
+    pause: Option<PauseCut>,
+    hesitations: &[Hesitation],
+    padding: [Option<i64>; 2],
+    margins: [i64; 2],
+) -> Result<Vec<TimeRange>> {
+    Ok(shaped_cut(project, derived, delete, keep, pause, hesitations, padding, Shape { margins, ..SHAPE })?.0)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn shaped_cut(
     project: &Project,

@@ -95,7 +95,8 @@ pub struct Backend {
     /// The scene model is asked for apart from the face and person models, so declining one keeps the other.
     scene_refused: vision_models::Refused,
     /// How long a job this client's tool starts, or the sound it prepares, is waited for before the tool answers: the
-    /// panel's own agents, which have a Stop of their own; an MCP client gets the job at once, to cancel it if it wants.
+    /// panel's own agents, which have a Stop of their own; an MCP client gets the job at once, to cancel it if it wants,
+    /// but the sound a tool needs is waited for up to 10 s for it too.
     answer_within: Option<std::time::Duration>,
     phone: Option<phone::Phone>,
 }
@@ -1294,8 +1295,7 @@ impl Backend {
             let takes = crate::takes::takes(&state.project, &derived);
             result["takes_key"] = json!(crate::takes::takes_key(&state.project, &derived, &takes));
             // Before any cut the takes are the groups again, in the same order.
-            let cut = |part: &crate::takes::Part| matches!(part, crate::takes::Part::Cut { .. });
-            if takes.iter().flat_map(|g| &g.takes).flat_map(|t| &t.parts).any(cut) {
+            if !state.project.speech_cuts.is_empty() {
                 result["takes"] = takes_json(&takes);
             }
             result["time_basis"] = json!("timeline");
@@ -2185,8 +2185,14 @@ impl Backend {
             _ => Vec::new(),
         };
         let mut from = crate::style::Defaults::read(state.project.template.as_ref());
-        // What the user asks for, then the creator's style, then the kind of video.
-        let paced = args.pace.map(pacing::cut_at);
+        // What the user asks for, then the step they chose in the Transcript panel, then the creator's style, then the
+        // kind of video.
+        let chosen = crate::cut_level::current()?;
+        let chosen = (args.pace.is_none()
+            && args.shorten_pauses_us.is_none()
+            && chosen.source == crate::cut_level::CutLevelSource::Chosen)
+            .then_some(chosen);
+        let paced = args.pace.map(pacing::cut_at).or(chosen.map(pacing::cut_at_level));
         let pauses = match (args.shorten_pauses_us, paced) {
             (Some(us), _) => transcript::PauseCut::worth_a_cut(us),
             (None, Some((pauses, _))) => pauses,
@@ -2195,9 +2201,13 @@ impl Backend {
             }
         };
         let pause = pauses.keep_us;
-        let margins = paced.map(|(_, margins)| margins);
-        let keep_before = args.keep_before_word_us.or(margins.map(|m| m[0])).or_else(|| from.keep_before_word_us());
-        let keep_after = args.keep_after_word_us.or(margins.map(|m| m[1])).or_else(|| from.keep_after_word_us());
+        let mut keep_before = args.keep_before_word_us;
+        let mut keep_after = args.keep_after_word_us;
+        if paced.is_none() {
+            keep_before = keep_before.or_else(|| from.keep_before_word_us());
+            keep_after = keep_after.or_else(|| from.keep_after_word_us());
+        }
+        let margins = paced.map_or([transcript::BEFORE_WORD_US, transcript::AFTER_WORD_US], |(_, margins)| margins);
         ensure!(
             keep_before.into_iter().chain(keep_after).all(|us| (0..=1_000_000).contains(&us)),
             "INVALID_ARGUMENTS: keep_before_word_us and keep_after_word_us must be from 0 to 1000000"
@@ -2208,7 +2218,7 @@ impl Backend {
             "INVALID_ARGUMENTS: speed_up_pauses is more than 1 and at most 10"
         );
         // Pauses that speed up are left to the second edit; the jump a short cut makes does not apply to them.
-        let (ranges, _) = transcript::speech_cut(
+        let ranges = transcript::paced_cut(
             &state.project,
             &derived,
             args.delete.as_deref(),
@@ -2216,6 +2226,7 @@ impl Backend {
             speed.is_none().then_some(pauses),
             &hesitations,
             [keep_before, keep_after],
+            margins,
         )?;
         let gone: Vec<_> = hesitations.iter().map(|h| TimeRange { start_us: h.start_us, end_us: h.end_us }).collect();
         let media = self.media_project(&state.project);
@@ -2243,6 +2254,7 @@ impl Backend {
                 sped_up = json!({"ranges": plan.ranges, "speed": speed, "saved_us": plan.saved_us});
                 edits.push(plan.edit);
                 project = plan.preview;
+                words = nuzky_engine::speech::map_words(&project, &derived.sources);
             }
             ensure!(!edits.is_empty(), "NOTHING_TO_CUT: no deleted words and no pauses over shorten_pauses_us");
         }
@@ -2256,8 +2268,17 @@ impl Backend {
         if !sped_up.is_null() {
             response["sped_up"] = sped_up;
         }
+        if let Some(chosen) = chosen {
+            response["cut_level"] = json!(chosen.level);
+        }
         if foresee {
-            response["cuts"] = self.foresee(&state.project, &self.media_project(&project), &derived, &words, true)?;
+            response["cuts"] = self.foresee(
+                &state.project,
+                &self.media_project(&project),
+                &derived,
+                &words,
+                Some(args.run_id.as_deref()),
+            )?;
         }
         Ok(PreparedTranscriptEdit {
             arguments: serde_json::to_value(args)?,
@@ -2381,6 +2402,9 @@ impl Backend {
             })?;
         }
         self.going()?;
+        if args.jumps != Some(Jumps::Keep) {
+            self.get_face_models(state)?;
+        }
         let run = self.begin_run("Rough cut".into(), None)?.run_id;
         let made = self.rough_cut_in(&run, &args);
         let end = if made.is_ok() { nuzky_session::EndAction::Keep } else { nuzky_session::EndAction::Discard };
@@ -2470,7 +2494,7 @@ impl Backend {
         };
         let project = self.media_project(&self.host.session.state()?.project);
         let derived = transcript::derive(&project, &self.host.transcripts)?;
-        let mut cuts = self.foresee(&before.project, &project, &derived, &derived.words, false)?;
+        let mut cuts = self.foresee(&before.project, &project, &derived, &derived.words, None)?;
         match hidden {
             Ok(0) => {}
             Ok(hidden) => cuts["jumps_hidden"] = json!(hidden),
@@ -2479,6 +2503,7 @@ impl Backend {
         }
         Ok(json!({
             "cut": {"duration_us": cut["duration_us"], "removed_us": cut["removed_us"], "preview_text": cut["preview_text"],
+                    "cut_level": cut["cut_level"],
                     "from_style": cut["from_style"], "style_warnings": cut["style_warnings"]},
             "reframe": reframed,
             "captions": captions,
@@ -2495,6 +2520,46 @@ impl Backend {
         }
     }
 
+    /// Has the app ask for the face models the look of the cuts needs, before a run is open. Declined, or without an app
+    /// to ask, the cut goes on and says what it went without.
+    fn get_face_models(&self, state: &SessionState) -> Result<()> {
+        let needed = nuzky_vision::models::EYES;
+        if nuzky_vision::models::missing(needed, &nuzky_analysis::models_dir()).is_empty()
+            || vision_models::check(needed, &self.vision_refused).is_err()
+        {
+            return Ok(());
+        }
+        let refused = self.vision_refused.clone();
+        let job =
+            self.host.start_job(&self.client.id, None, "analysis", state.stamp.clone(), move |cancel, progress| {
+                vision_models::ensure(needed, &refused, &cancel, &progress)?;
+                Ok(json!({}))
+            })?;
+        let id = job["job_id"].as_str().unwrap_or_default();
+        while self.host.jobs.wait_for(&self.client.id, id, std::time::Duration::from_secs(20), &self.closed)?["status"]
+            == "running"
+        {
+            self.going()?;
+        }
+        self.going()
+    }
+
+    /// How the cuts of `project` look. Drawing them can take longer than an idle run stays open, so it keeps `run`, this
+    /// client's own, going.
+    fn picture(&self, project: &Project, run: Option<&str>) -> Result<Vec<nuzky_vision::joins::Join>> {
+        let mut touched = std::time::Instant::now();
+        foresight::picture(project, &self.closed, &mut |_| {
+            if let Some(run) = run
+                && touched.elapsed() >= std::time::Duration::from_secs(20)
+            {
+                touched = std::time::Instant::now();
+                if let Err(error) = self.host.session.touch_run(None, |open| open == run) {
+                    log::warn!("Keeping the run open while its cuts are drawn: {error:#}");
+                }
+            }
+        })
+    }
+
     /// Hides the jumps of the speaker with punch-ins, `asked` for or as the creator's style has it; how many clips it
     /// brought closer.
     fn hide_jumps(&self, run: &str, asked: Option<Jumps>, before: &Project) -> Result<usize> {
@@ -2503,7 +2568,7 @@ impl Backend {
         let project = self.media_project(&state.project);
         let edits = {
             let new = foresight::new_cuts(before, &project);
-            foresight::hide_jumps(&project, &foresight::picture(&project, &self.closed)?, &new, scale)
+            foresight::hide_jumps(&project, &self.picture(&project, Some(run))?, &new, scale)
         };
         let closer = edits.iter().filter(|edit| matches!(edit, EditCmd::UpdateClip { .. })).count();
         if closer > 0 {
@@ -2513,7 +2578,8 @@ impl Backend {
         Ok(closer)
     }
 
-    /// How the cuts of `project`, made from `before`, will sound and, with `picture`, look. Its sound is that of
+    /// How the cuts of `project`, made from `before`, will sound and, with `picture`, look, which
+    /// keeps the run it names, if any, going. Its sound is that of
     /// `derived`'s files and its words are `words`.
     fn foresee(
         &self,
@@ -2521,10 +2587,10 @@ impl Backend {
         project: &Project,
         derived: &transcript::Derived,
         words: &[nuzky_engine::speech::TimelineWord],
-        picture: bool,
+        picture: Option<Option<&str>>,
     ) -> Result<Value> {
         let sound = foresight::sound(project, &derived.sources, words, &self.host.cache_dir);
-        let joins = if picture { foresight::picture(project, &self.closed) } else { Ok(Vec::new()) };
+        let joins = picture.map_or(Ok(Vec::new()), |run| self.picture(project, run));
         self.going()?;
         let new = foresight::new_cuts(before, project);
         let seen = joins.as_deref().unwrap_or_default();
