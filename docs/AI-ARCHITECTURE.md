@@ -66,7 +66,7 @@ A run groups one agent turn. There is one linear history: a run is one entry in 
   - `unused tweet.png (<asset id>): picture 1200x675; writing over 5,10,80,76 of it; …`: a file no clip plays; here the place is in per cent of the file's own picture.
   - `missing: …`: what could not be seen and why: models that are not installed (nothing is downloaded for the map), moments not looked at yet, a file that cannot be read.
 - A view ends where the colours of two looks differ, or where the cells differ while the camera is still, so a camera that moves over one scene stays one view and a cut back to an earlier framing gets its letter again. A change is found where what was still before is still again but different, as people and cameras never are quite still. The numbers behind both were set on four CC BY recordings compared second by second with what they show.
-- `get_state` starts the work as the job `map`, and `get_transcript` waits for it up to 40 s, then answers with what there is. The scene model takes one to two seconds a picture on a laptop, looks about 50 a second. A file that fails is left out and not tried again until the app starts anew.
+- `get_state` starts the work as the job `map`, beside the four jobs an agent may run, and `get_transcript` waits for it up to 40 s, then answers with what there is. The scene model takes one to two seconds a picture on a laptop, looks about 50 a second. A file that fails is left out and not tried again until the app starts anew. A phone sets limits on it (`looks::limit`, `mobile/README.md`).
 
 ## Tools
 

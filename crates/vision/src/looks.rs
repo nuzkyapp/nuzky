@@ -5,7 +5,9 @@
 //! timeline.
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
+use std::time::Instant;
 
 use anyhow::{Context, Result};
 use nuzky_engine::model::{Asset, AssetKind};
@@ -98,6 +100,25 @@ pub struct Eyes {
     pub words: bool,
 }
 
+/// What a phone sets for work an agent never asked for: a rest after each step while it is hot, and whether it has the
+/// memory to put pictures in words now.
+pub struct Limits {
+    pub rest: fn(Instant),
+    pub words: fn() -> bool,
+}
+
+static LIMITS: OnceLock<Limits> = OnceLock::new();
+
+pub fn limit(limits: Limits) {
+    let _ = LIMITS.set(limits);
+}
+
+fn rest(worked: Instant) {
+    if let Some(limits) = LIMITS.get() {
+        (limits.rest)(worked);
+    }
+}
+
 impl Eyes {
     /// What is installed; nothing here downloads or asks for a model.
     pub fn installed(dir: &Path) -> Self {
@@ -106,7 +127,12 @@ impl Eyes {
         }
         let has = |list: &[models::Model]| models::missing(list, dir).is_empty();
         let faces = has(&[YUNET]);
-        Self { faces, mood: faces && has(&[FACE_MESH, BLENDSHAPES]), person: has(&[SELFIE]), words: has(SCENE) }
+        Self {
+            faces,
+            mood: faces && has(&[FACE_MESH, BLENDSHAPES]),
+            person: has(&[SELFIE]),
+            words: has(SCENE) && LIMITS.get().is_none_or(|limits| (limits.words)()),
+        }
     }
 }
 
@@ -149,7 +175,7 @@ pub fn times(asset: &Asset, (start, end): (i64, i64)) -> Vec<i64> {
 }
 
 fn path(cache_dir: &Path, asset: &Asset) -> PathBuf {
-    cache_dir.join("looks").join(format!("{}.{}.{VERSION}.json", asset.id, nuzky_engine::media::file_key(&asset.path)))
+    cache_dir.join("looks").join(format!("{}.{VERSION}.json", nuzky_engine::media::file_key(&asset.path)))
 }
 
 /// What is known about `asset`; nothing when it was never looked at or its file changed since.
@@ -218,9 +244,12 @@ pub fn look(
                 ))
             },
             |(source, models), &t, cancel| {
+                let started = Instant::now();
                 let frame = source.frame(t)?;
                 let next = if asset.kind == AssetKind::Image { None } else { Some(source.frame(t + MOTION_US)?) };
-                see(&frame, next.as_ref(), models, cancel)
+                let look = see(&frame, next.as_ref(), models, cancel);
+                rest(started);
+                look
             },
         )?;
         save(cache_dir, asset, Looks { looks: ordered.into_iter().zip(looks).collect(), said: BTreeMap::new() })?;
@@ -249,6 +278,7 @@ impl Teller {
         cancel: &AtomicBool,
     ) -> Result<()> {
         check_cancel(cancel)?;
+        let started = Instant::now();
         if self.source.as_ref().is_none_or(|(id, _)| *id != asset.id) {
             self.source = Some((asset.id.clone(), Source::new(asset, TELL_SIDE)?));
         }
@@ -263,6 +293,7 @@ impl Teller {
         texts.retain(|(_, [_, _, w, h])| *w >= LEAST_LINE[0] && *h >= LEAST_LINE[1]);
         let held = held(florence, &look, &about, cancel)?;
         let said = BTreeMap::from([(t, Said { about, texts, held })]);
+        rest(started);
         save(cache_dir, asset, Looks { looks: BTreeMap::new(), said })
     }
 }

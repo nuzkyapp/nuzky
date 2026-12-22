@@ -190,7 +190,7 @@ fn unused_times(asset: &Asset) -> Vec<i64> {
 
 /// How long get_transcript waits for looks that are still being taken.
 const ANSWER_WITHIN: Duration = Duration::from_secs(40);
-const JOB: &str = "map";
+const JOB: &str = nuzky_session::jobs::MAP;
 
 /// Files that could not be looked at since this program started, as they were then, so they are not tried at every read.
 static UNREADABLE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
@@ -275,6 +275,10 @@ pub(crate) fn prepare(
         let wanted = to_describe(project, cache);
         for (i, (id, t)) in wanted.iter().enumerate() {
             progress("describing", i as f32 / wanted.len() as f32);
+            // A phone that runs short of memory meanwhile lets go of the scene model.
+            if !Eyes::installed(models).words {
+                break;
+            }
             let Some(asset) = project.asset(id).filter(|a| !unreadable(a)) else { continue };
             let result = teller.tell(asset, *t, cache, models, cancel);
             nuzky_session::jobs::check_cancel(cancel)?;
@@ -440,13 +444,18 @@ fn median<T: Copy>(values: &mut [T], order: impl Fn(&T, &T) -> std::cmp::Orderin
     values.get(values.len().saturating_sub(1) / 2).copied()
 }
 
-/// Whether another shot starts between two looks half a second apart. Moving a camera changes the cells but hardly the
-/// colours, and a held picture changes neither unless it is cut.
-fn cut_between(a: &Look, b: &Look) -> bool {
+/// Whether another shot starts between looks `a` and `b`, half a second apart, the first after one that drifted by
+/// `before`. Moving a camera changes the cells but hardly the colours, and a held picture changes neither unless it is
+/// cut.
+fn cut_between(before: u8, a: &Look, b: &Look) -> bool {
     let (cells, colours) = (difference(&a.cells, &b.cells), recoloured(&a.tints, &b.tints));
-    let calm = a.drift.max(b.drift) <= 8;
+    // A look just before the cut measures its drift across it, so one after a calm look counts as calm.
+    let calm = b.drift <= CALM && a.drift.min(before) <= CALM;
     colours >= 0.4 || (colours >= 0.2 && cells >= 45.0) || (cells >= 25.0 && calm)
 }
+
+/// The most a picture drifts that a hand or a tripod holds still.
+const CALM: u8 = 8;
 
 impl Shots {
     fn find(project: &Project, samples: &[Sample]) -> Self {
@@ -454,6 +463,7 @@ impl Shots {
         let mut setups: Vec<Setup> = Vec::new();
         let mut of = Vec::with_capacity(samples.len());
         let mut last: Option<(usize, &Layer, &Look)> = None;
+        let mut drifted = u8::MAX;
         for (i, sample) in samples.iter().enumerate() {
             let Some((layer, look)) = sample.picture().and_then(|l| Some((l, l.look?))) else {
                 of.push(None);
@@ -465,9 +475,9 @@ impl Shots {
                 let size = (area(&layer.whole) / area(place).max(1.0)).sqrt();
                 (0.8..1.25).contains(&size) && (a[0] - b[0]).hypot(a[1] - b[1]) < width * 0.15
             };
-            let goes_on = last.filter(|(_, before, seen)| {
+            let goes_on = last.filter(|&(_, before, seen)| {
                 let near = layer.source_us.abs_diff(before.source_us) <= 4 * looks::EVERY_US as u64;
-                before.asset.id == layer.asset.id && near && framed(&before.whole) && !cut_between(seen, look)
+                before.asset.id == layer.asset.id && near && framed(&before.whole) && !cut_between(drifted, seen, look)
             });
             let back = || {
                 let like = |s: &Setup| difference(&s.first, &look.cells).min(difference(&s.last, &look.cells));
@@ -491,6 +501,7 @@ impl Shots {
             setups[setup].last.clone_from(&look.cells);
             setups[setup].samples.push(i);
             of.push(Some(setup));
+            drifted = last.map_or(u8::MAX, |(_, _, seen)| seen.drift);
             last = Some((setup, layer, look));
         }
         let mut changes = Vec::new();
@@ -953,6 +964,9 @@ fn sentences(words: &[TimelineWord]) -> Vec<(usize, usize)> {
     out
 }
 
+/// The longest smiles and laughs named.
+const MAX_SMILES: usize = 6;
+
 /// Smiles and laughs: a mouth's corners well above how the faces of its view usually hold them, for a second or more.
 fn smiles(samples: &[Sample], setups: &[Option<usize>]) -> Vec<(i64, i64)> {
     let smile = |i: usize| {
@@ -988,6 +1002,8 @@ fn smiles(samples: &[Sample], setups: &[Option<usize>]) -> Vec<(i64, i64)> {
             out.push((samples[from].t, samples[i - 1].t));
         }
     }
+    out.sort_by_key(|(a, b)| a - b);
+    out.truncate(MAX_SMILES);
     out
 }
 
@@ -999,9 +1015,9 @@ struct Row {
 }
 
 impl Row {
-    /// The setups put in words: of quick shots, up to five spread over them.
+    /// The setups put in words: of quick shots, up to four spread over them.
     fn shown(&self) -> Vec<usize> {
-        let step = self.setups.len().div_ceil(5).max(1);
+        let step = self.setups.len().div_ceil(4).max(1);
         self.setups.iter().copied().step_by(step).collect()
     }
 }
@@ -1067,6 +1083,9 @@ pub(crate) fn text(
     }
     let mut length = 0;
     let all = lines.len();
+    for line in &mut lines {
+        line.truncate(line.trim_end_matches([':', ' ']).len());
+    }
     lines.retain(|line| {
         length += line.chars().count() + 1;
         length <= MAX_CHARS
@@ -1085,7 +1104,7 @@ pub(crate) fn text(
         missing.push("no face and person models, so faces and free places are not known".into());
     }
     if !eyes.words {
-        missing.push("no scene model, so what is shown is not in words".into());
+        missing.push("no scene model or memory for it, so what is shown is not in words".into());
     }
     if !missing.is_empty() {
         lines.push(format!("missing: {}", missing.join("; ")));
@@ -1151,6 +1170,8 @@ fn timeline_lines(
         }
         let times: Vec<String> = row.spans.iter().copied().map(span).collect();
         if row.quick {
+            let texts: Vec<_> = row.shown().into_iter().filter_map(said).flat_map(|s| s.texts.clone()).collect();
+            parts.extend(reads(&texts, &[], &mut read));
             let mut shown: Vec<String> = row.shown().into_iter().filter_map(said).map(|w| gist(&w.about, 45)).collect();
             shown.dedup();
             parts.extend((!shown.is_empty()).then(|| shown.join(" / ")));
@@ -1201,7 +1222,10 @@ fn timeline_lines(
         let how = if *db > 0.0 { "louder" } else { "quieter" };
         (a, format!("{} words {from}-{to} {how}, {db:+.0} dB", span((a, b))))
     };
-    moments.extend(voice.iter().take(3).filter(|v| v.2 >= 2.5).map(level));
+    // The loudest one is named even when it stands out little, as an agent would measure it otherwise.
+    moments.extend(
+        voice.iter().take(3).enumerate().filter(|(i, v)| *i == 0 && v.2 > 0.0 || v.2 >= 2.5).map(|(_, v)| level(v)),
+    );
     moments.extend(voice.iter().rev().take(2).filter(|v| v.2 <= -5.0).map(level));
     moments.sort_by_key(|m| m.0);
     out.extend(moments.into_iter().map(|(_, line)| line));
@@ -1333,10 +1357,13 @@ mod tests {
     fn a_moving_camera_is_one_view_and_a_cut_is_two() {
         let still = look(40);
         let moving = Look { cells: vec![70; GRID * GRID * 3], drift: 20, ..still.clone() };
-        assert!(!cut_between(&still, &moving), "the same colours elsewhere, while the camera moves");
+        assert!(!cut_between(0, &still, &moving), "the same colours elsewhere, while the camera moves");
         let calm = Look { drift: 0, ..moving };
-        assert!(cut_between(&still, &calm), "another framing of the same room");
-        assert!(cut_between(&still, &look(200)));
+        assert!(cut_between(0, &still, &calm), "another framing of the same room");
+        let into_the_cut = Look { drift: 60, ..still.clone() };
+        assert!(cut_between(0, &into_the_cut, &calm), "the look before the cut reaches over it");
+        assert!(!cut_between(30, &into_the_cut, &calm), "a camera that comes to rest");
+        assert!(cut_between(0, &still, &look(200)));
     }
 
     #[test]

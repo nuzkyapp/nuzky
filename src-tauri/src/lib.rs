@@ -313,6 +313,7 @@ impl OpenSession {
                             "analysis" => "Analysing media",
                             "segment" | "matte" => "Finding the person",
                             "reframe" => "Reframing",
+                            "map" => "Looking at your videos",
                             "plugin" => "Running a plugin",
                             _ => "Working",
                         };
@@ -1883,7 +1884,7 @@ fn quit_question(kinds: &[String]) -> Option<&'static str> {
         Some("A screen recording is not in the project yet. Quitting deletes it.")
     } else if kinds.iter().any(|kind| kind == "voiceover") {
         Some("A voiceover is not in the project yet. Quitting deletes it.")
-    } else if kinds.iter().any(|kind| !matches!(kind.as_str(), "audio" | "proxy" | "matte" | "eyes")) {
+    } else if kinds.iter().any(|kind| !matches!(kind.as_str(), "audio" | "proxy" | "matte" | "eyes" | "map")) {
         Some("Speech recognition or analysis is still running. Quitting cancels it.")
     } else {
         None

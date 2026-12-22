@@ -308,6 +308,13 @@ impl AgentPanel {
         jobs.as_ref().and_then(|(owner, host)| Some(host.upgrade()?.jobs.owned_by(owner))).unwrap_or_default()
     }
 
+    /// Stops the jobs of `kind` in the conversation's project.
+    pub fn stop_kind(&self, kind: &str) {
+        if let Some(host) = self.jobs.lock().unwrap().as_ref().and_then(|(_, host)| host.upgrade()) {
+            host.jobs.cancel_kind(kind);
+        }
+    }
+
     /// Refuses a message while the agent answers one; otherwise the count of stops so far, for `started`.
     pub fn begin(&self) -> Result<u64, String> {
         // Another project opening, or Stop, while this starts must stop it once it runs.
