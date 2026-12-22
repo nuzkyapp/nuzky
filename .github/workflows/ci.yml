@@ -23,7 +23,8 @@ jobs:
         # Linux. On machines of their own a release waits only for the longest of them.
         part: [clippy, test, installers]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # Without a cache of main's, which only a run that passes saves, the Windows tests take over an hour.
+    timeout-minutes: ${{ matrix.os == 'windows-2022' && matrix.part == 'test' && 90 || 60 }}
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: '0'

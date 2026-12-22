@@ -152,7 +152,7 @@ impl Client {
     }
     fn finish(&mut self) {
         self.input.take();
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
         loop {
             if let Some(status) = self.child.try_wait().unwrap() {
                 assert!(status.success());
@@ -4009,7 +4009,10 @@ fn activity_and_changes_find_what_happens_and_page_without_repeats_over_stdio() 
     c.call("end_run", json!({"run_id":run["run_id"],"action":"keep"}));
 
     // One point per 0.25 s, so every cut lands on a point.
-    let activity = c.call("activity", json!({"points": 56}));
+    let mut activity = c.call("activity", json!({"points": 56}));
+    if activity["status"] == "running" {
+        activity = wait_job(&mut c, &activity, Duration::from_secs(60), |_| false)["result"].clone();
+    }
     assert_eq!((activity["points"].clone(), activity["step_us"].clone()), (json!(56), json!(250_000)), "{activity}");
     let peaks = |signal: &str| -> Vec<(i64, f64)> {
         activity["peaks"][signal]
