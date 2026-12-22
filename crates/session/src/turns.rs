@@ -61,13 +61,16 @@ impl Drop for Holding {
     }
 }
 
-/// Runs `wait`, which waits for work that may need a turn itself, without the turn this thread holds, and waits for
-/// another one after it. Work that held its turn meanwhile would wait for what stands in line behind it.
-pub fn let_go<T>(stopped: impl Fn() -> bool, wait: impl FnOnce() -> T) -> T {
+/// Runs `wait`, which waits for work that may need a turn itself, without the turn this thread holds. Work that held
+/// its turn meanwhile would wait for what stands in line behind it. When `goes_on` says there is work to do after it, it
+/// gets the next free turn; else, as when the wait ran out, it ends at once rather than stand in line to say so.
+pub fn let_go<T>(stopped: impl Fn() -> bool, wait: impl FnOnce() -> T, goes_on: impl FnOnce(&T) -> bool) -> T {
     let Some((turns, turn)) = HELD.take() else { return wait() };
     drop(turn);
     let waited = wait();
-    if let Some(turn) = turns.take(stopped) {
+    if goes_on(&waited)
+        && let Some(turn) = turns.stand(true, stopped)
+    {
         HELD.set(Some((turns, turn)));
     }
     waited
@@ -87,11 +90,19 @@ impl Turns {
 
     /// Waits for a turn; None once `stopped` says the work is no longer wanted.
     pub fn take(&self, stopped: impl Fn() -> bool) -> Option<Turn> {
+        self.stand(false, stopped)
+    }
+
+    /// `take`, `first` before all who wait.
+    fn stand(&self, first: bool, stopped: impl Fn() -> bool) -> Option<Turn> {
         let queue = &self.queue;
         let mut line = queue.line.lock().unwrap();
         let ticket = line.next;
         line.next += 1;
-        line.waiting.push_back(ticket);
+        match first {
+            true => line.waiting.push_front(ticket),
+            false => line.waiting.push_back(ticket),
+        }
         let mut told = false;
         let turn = loop {
             if stopped() {
@@ -172,10 +183,15 @@ mod tests {
         let turns = Turns::new(Queue::new(1), |_| {});
         let holding = turns.hold(|| false).unwrap();
         let job = turns.clone();
-        let done = let_go(|| false, || std::thread::spawn(move || job.take(|| false).is_some()).join().unwrap());
-        assert!(done);
+        let work = move || std::thread::spawn(move || job.take(|| false).is_some()).join().unwrap();
+        assert!(let_go(|| false, work, |done| *done));
         let line = || turns.queue.line.lock().unwrap().busy;
         assert_eq!(line(), 1, "it has its turn again");
+        let long = std::cell::RefCell::new(None);
+        let job = turns.clone();
+        let_go(|| false, || *long.borrow_mut() = job.take(|| false), |()| false);
+        assert_eq!(line(), 1, "a wait that ran out does not stand in line behind the job");
+        drop(long);
         drop(holding);
         assert_eq!(line(), 0);
     }
