@@ -135,20 +135,33 @@ pub(crate) fn shown_chunks(
     files
 }
 
-/// The part of a file's work that finds what its person holds or sits on in chunk `chunk`: beside the chunks, which
-/// count from 0, these count down from -1.
-pub fn held_part(chunk: i64) -> i64 {
-    -1 - chunk
+/// How often what a person holds is looked for: the subject model takes seconds a frame, and a chair or a dog on a lap
+/// moves little.
+const HELD_US: i64 = 3 * CHUNK_US;
+
+/// The part of a file's work that finds what its person holds or sits on during look number `look`: beside the chunks,
+/// which count from 0, these count down from -1.
+fn held_part(look: i64) -> i64 {
+    -1 - look
 }
 
-/// The chunk of a `held_part`, or `None` for a chunk of the person's outline.
-pub fn held_chunk(part: i64) -> Option<i64> {
+/// The look of a part `held_part` gave, or `None` for a chunk of the person's outline.
+pub fn held_look(part: i64) -> Option<i64> {
     (part < 0).then_some(-1 - part)
 }
 
-/// What the person of a file holds in the middle of a chunk; empty when nothing was looked for or found.
-fn held_path(dir: &Path, key: &str, chunk: i64) -> PathBuf {
-    dir.join("held").join(format!("{key}.{chunk}.{MATTE_VERSION}.bin"))
+fn held_at_us(asset: &Asset, look: i64) -> i64 {
+    (look * HELD_US + HELD_US / 2).min((asset.duration_us - 1).max(0))
+}
+
+/// The chunk of the person's outline that look needs.
+pub fn held_outline(asset: &Asset, look: i64) -> i64 {
+    if asset.kind == AssetKind::Image { 0 } else { chunk_of(held_at_us(asset, look)) }
+}
+
+/// What the person of a file holds in the middle of a look; empty when nothing was looked for or found.
+fn held_path(dir: &Path, key: &str, look: i64) -> PathBuf {
+    dir.join("held").join(format!("{key}.{look}.{MATTE_VERSION}.bin"))
 }
 
 /// The chunks of each file in which the person stands in a 3D scene, which shows what they hold with them.
@@ -177,7 +190,8 @@ pub fn missing(cache_dir: &Path, project: &Project) -> Vec<(Asset, BTreeSet<i64>
     }
     for (asset, chunks) in held(project) {
         let key = file_key(&asset.path);
-        let left = chunks.into_iter().filter(|&c| !held_path(cache_dir, &key, c).exists()).map(held_part);
+        let looks: BTreeSet<i64> = chunks.into_iter().map(|c| c * CHUNK_US / HELD_US).collect();
+        let left = looks.into_iter().filter(|&look| !held_path(cache_dir, &key, look).exists()).map(held_part);
         if let Some((_, parts)) = files.iter_mut().find(|(a, _)| a.path == asset.path) {
             parts.extend(left);
         }
@@ -190,18 +204,19 @@ pub fn missing(cache_dir: &Path, project: &Project) -> Vec<(Asset, BTreeSet<i64>
 /// this computer cannot.
 pub type Subject<'a> = dyn FnMut(&[u8], (u32, u32)) -> Result<Option<Vec<u8>>> + 'a;
 
-/// Finds what the person of `asset` holds, wears or sits on in the middle of chunk `chunk`, whose outline is made: what
+/// Finds what the person of `asset` holds, wears or sits on in the middle of look `look`, whose `held_outline` is made: what
 /// stands out in the frame and is not them. A little of their edge counts too, so no gap opens as they move.
-pub fn prepare_held(cache_dir: &Path, asset: &Asset, chunk: i64, subject: &mut Subject) -> Result<()> {
+pub fn prepare_held(cache_dir: &Path, asset: &Asset, look: i64, subject: &mut Subject) -> Result<()> {
     let key = file_key(&asset.path);
-    let path = held_path(cache_dir, &key, chunk);
+    let path = held_path(cache_dir, &key, look);
+    let chunk = held_outline(asset, look);
     if path.exists() {
         return Ok(());
     }
     let mut decoder = VideoDecoder::open(Path::new(&asset.path))?;
     let size = matte_size(decoder.source_size());
     let (upright, shown) = upright_pixels(size, asset);
-    let middle = (chunk * CHUNK_US + CHUNK_US / 2).min((asset.duration_us - 1).max(0));
+    let middle = held_at_us(asset, look);
     let mut found = Vec::new();
     let mut frame = None;
     if !decoder.is_image() {
@@ -583,15 +598,14 @@ impl Mattes {
 }
 
 impl Mattes {
-    /// The person of the frame shown at `t_us` with what they hold, which is looked for once a chunk and fades from
-    /// one chunk's to the next.
+    /// The person of the frame shown at `t_us` with what they hold, which fades from one look's to the next.
     pub(crate) fn with_held(&mut self, source: &str, t_us: i64, person: &Image) -> Image {
         let key = file_key(source);
-        let chunk = chunk_of(t_us);
-        let into = (t_us - chunk * CHUNK_US) as f32 / CHUNK_US as f32 - 0.5;
-        let other = if into < 0.0 { chunk - 1 } else { chunk + 1 };
+        let look = t_us.max(0) / HELD_US;
+        let into = (t_us - look * HELD_US) as f32 / HELD_US as f32 - 0.5;
+        let other = if into < 0.0 { look - 1 } else { look + 1 };
         let share = into.abs();
-        let Some(own) = self.held_at(&key, chunk) else { return person.clone() };
+        let Some(own) = self.held_at(&key, look) else { return person.clone() };
         let next = self.held_at(&key, other).unwrap_or_else(|| own.clone());
         let mut data = person.data.to_vec();
         if data.len() / 4 != own.len() || own.len() != next.len() {
@@ -604,8 +618,8 @@ impl Mattes {
         Image::new(person.width, person.height, Arc::new(data))
     }
 
-    fn held_at(&mut self, key: &str, chunk: i64) -> Option<Arc<Vec<u8>>> {
-        let path = held_path(&self.dir, key, chunk);
+    fn held_at(&mut self, key: &str, look: i64) -> Option<Arc<Vec<u8>>> {
+        let path = held_path(&self.dir, key, look);
         if let Some(found) = self.held.get(&path) {
             return found.clone();
         }

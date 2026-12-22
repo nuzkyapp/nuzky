@@ -16,7 +16,7 @@ y is up, z comes towards the viewer, angles are degrees. With the camera you get
 
 `three` holds: `objects`, `lights`, `camera`, `env`, `floor`, `wall`, `background`, `dim` (0 to 1, darkens the footage), `glow` (0.35), `opacity`, `view` [left, top, width, height] as shares of the frame for a scene in a part of it, `front: "person"` (the speaker overlaps that part's edge). Under it goes `root`, the flat layer of the motion-graphics topic, when you need small labels; `theme` and `inputs` work for both (name text and number objects in `inputs` by their `id`).
 
-**The speaker in the scene**: `{"type":"person"}` is whoever is in the main footage, cut out, at first exactly where they are, so a scene can grow round them without a jump. With an opaque `background` they stand in your set, its lamps light them (`light` 0 to 1, 0.7) and they throw a shadow on what is behind. Make room above with `scale` s and `position` y -8.9*(1-s) on a vertical video (-5*(1-s) on a wide one), which keeps the cut at the frame's bottom edge; s 0.7 to 0.85. Put the set at z -0.5 and further back.
+**The speaker in the scene**: `{"type":"person"}` is whoever is in the main footage, cut out, at first exactly where they are, so a scene can grow round them without a jump. With an opaque `background` they stand in your set, its lamps light them (`light` 0 to 1, 0.7) and they throw a shadow on what is behind. Make room above with `scale` s and `position` y -8.9*(1-s) on a vertical video (-5*(1-s) on a wide one), which keeps the cut at the frame's bottom edge; s 0.7 to 0.85. What they hold and sit on comes with them, so leave the bottom of the frame to them: no desk or wall across their hands or lap. Put the set at z -0.5 and further back, and nothing between a face and the camera: no beam, body or letter.
 
 ### Numbers that move
 
@@ -51,7 +51,7 @@ Without `lights` one soft lamp shines from the upper left. A mood wants its own:
 
 ### Before you call it done
 
-Look at the frames as a stranger on a phone: is the idea clear without sound in a second? Is the frame filled, top quarter included, with one thing that is clearly the largest and brightest? Do words read against what is behind them, and are captions free? Does each body touch something or cast a shadow? If it could belong to any video, change the objects, not the colours. Prefer 5 to 12 well made objects with `count` and `children` to 40 plain ones; a scene is at most 64 KB and usually 2 to 4.
+Look at the frames as a stranger on a phone: is the idea clear without sound in a second? Is the frame filled, top quarter included, with one thing that is clearly the largest and brightest? Do words read against what is behind them, and are captions free? Does each body touch something or cast a shadow? If it could belong to any video, change the objects, not the colours. The flat and small graphics between the scenes belong to the same world: its colours, its font, its material. A small 3D object with no `background` over the plain footage, a hanging sign, a tag, a switch that flips, with `wall` catching its shadow on the room behind, joins them better than a card, and no stretch of a richer edit goes 8 s with nothing of that world. Prefer 5 to 12 well made objects with `count` and `children` to 40 plain ones; a scene is at most 64 KB and usually 2 to 4.
 
 ### Example
 

@@ -43,9 +43,14 @@ pub fn prepare_file(
     progress: &mut dyn FnMut(f32),
 ) -> Result<()> {
     models::require(models::BACKGROUND, models_dir)?;
-    let held: Vec<i64> = chunks.iter().filter_map(|&part| matte::held_chunk(part)).collect();
+    let held: Vec<i64> = chunks.iter().filter_map(|&part| matte::held_look(part)).collect();
     // What the person holds is told from them, so their outline there comes first.
-    let outlines: BTreeSet<i64> = chunks.iter().copied().filter(|&c| c >= 0).chain(held.iter().copied()).collect();
+    let outlines: BTreeSet<i64> = chunks
+        .iter()
+        .copied()
+        .filter(|&c| c >= 0)
+        .chain(held.iter().map(|&look| matte::held_outline(asset, look)))
+        .collect();
     let share = if held.is_empty() { 1.0 } else { 0.6 };
     {
         let mut model = Matting::load(models_dir)?;
@@ -58,7 +63,7 @@ pub fn prepare_file(
     }
     // Without the subject model, which only covers need, the person comes without what they hold.
     let able = models::require(models::MASK, models_dir).is_ok();
-    for (k, &chunk) in held.iter().enumerate() {
+    for (k, &look) in held.iter().enumerate() {
         check_cancel(cancel)?;
         let mut subject = |rgba: &[u8], size| {
             if !able {
@@ -67,7 +72,7 @@ pub fn prepare_file(
             crate::mask::subject_alpha(rgba, size, models_dir, cache_dir, cancel, &mut |_| {})
                 .map(|(alpha, _)| Some(alpha))
         };
-        matte::prepare_held(cache_dir, asset, chunk, &mut subject)?;
+        matte::prepare_held(cache_dir, asset, look, &mut subject)?;
         progress(share + (1.0 - share) * (k + 1) as f32 / held.len() as f32);
     }
     Ok(())

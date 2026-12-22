@@ -22,6 +22,8 @@ const SMOOTH: u32 = 4;
 const AT_ONCE: u32 = 4;
 const AROUND_SIDE: u32 = 128;
 const AROUND_LEVELS: u32 = 7;
+/// Halvings of a view 1080 pixels across its shorter side for its glow; others get as many as end at the same size, so
+/// the glow spreads equally far over a small preview and a large export.
 const GLOW_LEVELS: usize = 6;
 /// The most pixels a scene is drawn with; a larger layer shows it enlarged.
 const MAX_PIXELS: f32 = 8.4e6;
@@ -926,7 +928,11 @@ impl Three {
             } else {
                 (&targets.up[level + 1], targets.down[level + 1].1)
             };
-            let group = self.post_group(device, queue, &texel(from), [&targets.down[level].0, below, blank, blank]);
+            // The halvings a smaller view goes without would have stayed within its pixels.
+            let missing = GLOW_LEVELS as f32 - targets.down.len() as f32;
+            let mut uniform = texel(from);
+            uniform.step[3] = if level == 0 { (1.0 + missing).max(0.0) } else { 1.0 };
+            let group = self.post_group(device, queue, &uniform, [&targets.down[level].0, below, blank, blank]);
             self.whole(encoder, &self.passes.up, &group, &targets.up[level]);
         }
         let overlay = frame.overlay.as_ref().map(|(image, rect)| {
@@ -1181,11 +1187,12 @@ impl Three {
         let make = |size, samples, format| texture(device, size, samples, format).create_view(&Default::default());
         let mut down = Vec::new();
         let mut side = [size.0, size.1];
-        for _ in 0..GLOW_LEVELS {
+        let levels = (size.0.min(size.1) as f32 / 1080.0).log2().round() + GLOW_LEVELS as f32;
+        for _ in 0..levels.clamp(2.0, 9.0) as usize {
             side = side.map(|v| (v / 2).max(1));
             down.push((make((side[0], side[1]), 1, COLOR), side));
         }
-        let up = down[..GLOW_LEVELS - 1].iter().map(|(_, s)| make((s[0], s[1]), 1, COLOR)).collect();
+        let up = down[..down.len() - 1].iter().map(|(_, s)| make((s[0], s[1]), 1, COLOR)).collect();
         self.targets.push(Targets {
             size,
             color: make(size, SMOOTH, COLOR),
