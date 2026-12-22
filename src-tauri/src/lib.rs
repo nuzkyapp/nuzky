@@ -1427,6 +1427,10 @@ pub fn run() {
                         let app = handle.clone();
                         let asked = handle.run_on_main_thread(move || {
                             let Some(window) = app.get_webview_window("main") else { return };
+                            // Tauri still lists a window that just closed; a start then waits until this Nuzky is gone.
+                            if window.is_minimized().is_err() {
+                                return;
+                            }
                             window.unminimize().and_then(|()| window.set_focus()).ok();
                             log::info!("Another start brought the window to the front");
                             shown.answer();
