@@ -61,7 +61,7 @@ export function clipName(project: Project, kind: ClipKind, clip: Clip): string {
   if (content.type === 'adjustment') return 'Adjustment';
   const asset = assetOf(project, clip);
   if (kind === 'audio' && asset?.credit) return [asset.credit.title, asset.credit.author].filter(Boolean).join(' · ');
-  return asset?.path.split('/').pop() ?? '';
+  return asset?.name ?? '';
 }
 
 function iconOf(project: Project, clip: Clip, kind: ClipKind): LucideIcon {
