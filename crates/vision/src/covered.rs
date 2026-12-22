@@ -277,7 +277,7 @@ impl<'a> Overlays<'a> {
                 if self.meet(layer, other, text) {
                     let (from, to) = (from as f64 / 1e6, to as f64 / 1e6);
                     let said = format!("{layer} lies on {other} from {from:.1} to {to:.1} s");
-                    found.push(Collision { clip_id: layer.clip.id.clone(), on: other.clip.id.clone(), said });
+                    found.push(Collision { on: other.clip.id.clone(), said });
                 }
             }
             let captions: Vec<&Layer> = self.layers.iter().filter(|l| l.kind == CAPTION).filter(together).collect();
@@ -285,7 +285,7 @@ impl<'a> Overlays<'a> {
             if let Some(other) = captions.into_iter().step_by(every).find(|o| self.meet(layer, o, text)) {
                 let said =
                     format!("{layer} lies on the captions at {:.1} s", common(layer.clip, other.clip).0 as f64 / 1e6);
-                found.push(Collision { clip_id: layer.clip.id.clone(), on: CAPTION.into(), said });
+                found.push(Collision { on: CAPTION.into(), said });
             }
         }
         found
@@ -306,7 +306,6 @@ impl<'a> Overlays<'a> {
 
 /// A thing that lies on another, or on the captions.
 pub struct Collision {
-    pub clip_id: String,
     /// The other one's clip, or `caption`.
     pub on: String,
     /// In words, for an agent.

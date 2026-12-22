@@ -1079,10 +1079,22 @@ pub(crate) fn paced_cut(
     let ranges = shaped_cut(project, derived, delete, keep, pause, hesitations, padding, shape)?.0;
     Ok(if pause.is_some_and(|p| p.by_meaning) {
         // Cuts made before count too, or cutting again would take what was left on purpose.
-        spread_out(&derived.words, hesitations, &crate::foresight::picture_cuts(project), ranges)
+        spread_out(&derived.words, hesitations, &speech_joins(project, derived), ranges)
     } else {
         ranges
     })
+}
+
+/// Where two clips that carry speech meet and the second does not play on from the first: cuts of the speaker, unlike
+/// those of B-roll under a voice-over.
+fn speech_joins(project: &Project, derived: &Derived) -> Vec<i64> {
+    let speaks: HashSet<&str> = derived.words.iter().map(|w| w.clip_id.as_str()).collect();
+    let pairs = project.tracks.iter().flat_map(|t| t.clips.windows(2));
+    pairs
+        .filter(|pair| pair[0].end_us() == pair[1].start_us && !crate::waveform::plays_on(&pair[0], &pair[1]))
+        .filter(|pair| pair.iter().all(|clip| speaks.contains(clip.id.as_str())))
+        .map(|pair| pair[1].start_us)
+        .collect()
 }
 
 /// Inside a sentence two pauses are cut only with at least this much between them: a speaker who looks for words pauses
@@ -2343,6 +2355,19 @@ pub fn spoken_language(derived: &Derived) -> Option<String> {
 pub(crate) mod tests {
     use super::*;
     use nuzky_engine::model::{Asset, AssetKind, Keyframe, TrackKind, Transform};
+
+    #[test]
+    fn only_cuts_of_the_speaker_keep_pauses_apart() {
+        let (mut project, sources) = fixture();
+        let cut =
+            serde_json::json!({"type": "rippleDeleteRanges", "ranges": [{"startUs": 2_000_000, "endUs": 2_400_000}]});
+        project.apply(serde_json::from_value(cut).unwrap()).unwrap();
+        let mut derived = Derived::new(&project, sources, Vec::new());
+        assert_eq!(speech_joins(&project, &derived), [2_000_000]);
+        // B-roll under a voice-over: the words are another clip's.
+        derived.words.iter_mut().for_each(|w| w.clip_id = "voice".into());
+        assert!(speech_joins(&project, &derived).is_empty());
+    }
 
     #[test]
     fn a_speaker_looking_for_words_is_not_cut_at_every_pause() {
