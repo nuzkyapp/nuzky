@@ -146,14 +146,17 @@ export function VideoExport({ project, page, setPage }: PageProps) {
       ...others.map((p) => `${p.label} · needs ${p.ratio.join(':')}`),
     ];
     showActionSheet(
-      { title: 'Preset', options: [...labels, 'Cancel'], cancelButtonIndex: labels.length, userInterfaceStyle: 'dark' },
+      {
+        title: 'Preset',
+        options: [...labels, 'Cancel'],
+        cancelButtonIndex: labels.length,
+        disabledButtonIndices: others.map((_, i) => 1 + fitting.length + i),
+        userInterfaceStyle: 'dark',
+      },
       (i) => {
         if (i === 0) return choose({ preset: null });
-        const picked = [...fitting, ...others][i - 1];
-        if (!picked) return;
-        const ratio = picked.ratio.join(':');
-        if (i > fitting.length) useEngine.setState({ error: `${picked.label} needs a ${ratio} video. Change Format to ${ratio} first.` });
-        else if (picked.id !== options.preset) choose(presetOptions(picked.id, project.canvas));
+        const picked = fitting[i - 1];
+        if (picked && picked.id !== options.preset) choose(presetOptions(picked.id, project.canvas));
       },
     );
   };
