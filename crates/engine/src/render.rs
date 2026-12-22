@@ -30,7 +30,7 @@ use crate::worker::{Missed, Patience, STALL, VideoWorker};
 const BACKGROUND_SIZE: f32 = 96.0;
 /// Long side of the footage in the texture of colour fields, and what stands for a blur radius beside those of a
 /// background in the cache of blurred copies.
-const GROUND_SIZE: f32 = 320.0;
+const GROUND_SIZE: f32 = 240.0;
 const GROUND: usize = usize::MAX;
 /// Samples per block side when shrinking a frame for the background blur.
 const BLOCK_SAMPLES: usize = 4;
@@ -955,12 +955,12 @@ impl Renderer {
                 let mut layer = layer;
                 if let Some(fields) = &mut layer.fields {
                     let fields = Arc::make_mut(fields);
-                    if fields.faceless {
+                    if fields.faceless || fields.overhang < 1.0 {
                         person = None;
                     } else if person.is_none() {
                         fields.without_person();
                     }
-                    let soft = if fields.close > 0.42 { 3 } else { 1 };
+                    let soft = if fields.close > 0.42 { 2 } else { 1 };
                     fields.ground = self.ground(project, soft, t_us, k, wait, playing, stop, &mut blur_used)?;
                 }
                 if held || layer.fields.is_some() {
@@ -1203,7 +1203,7 @@ impl Renderer {
         let key = (Arc::as_ptr(&layer.image.data) as usize, GROUND - soft);
         used.push(key);
         let kept = self.blurred.entry(key).or_insert_with(|| {
-            let small = shrink_blur(&layer.image, GROUND_SIZE, soft, 1.0, None, BLOCK_SAMPLES);
+            let small = shrink_blur(&layer.image, GROUND_SIZE, soft, 1.0, None, 2);
             let (data, width, height) = orient(&small.data, small.width, small.height, asset);
             (layer.image.clone(), Image::new(width, height, Arc::new(data)))
         });
