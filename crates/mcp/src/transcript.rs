@@ -13,7 +13,7 @@ use nuzky_engine::{
         CaptionPreset, EditCmd, SpeechCutRange, TimeRange, TransformPatch, caption_layout, merge_ranges, stays_in_place,
     },
     effects::source_time,
-    model::{Asset, Clip, ClipContent, CutKind, MAX_CORRECTION_CHARS, SpeechCut, Track, WordCorrection},
+    model::{Asset, Clip, ClipContent, CutKind, MAX_CORRECTION_CHARS, SpeechCut, Track, TrackKind, WordCorrection},
     retime::Retime,
     speech::{TimelineWord, Word, is_heard, map_words},
 };
@@ -105,8 +105,12 @@ pub const DEFAULT_PAUSE_US: i64 = 300_000;
 /// shorten one only when that takes out at least this much silence.
 pub const MIN_PAUSE_CUT_US: i64 = 250_000;
 
-/// The silence an agent's cut keeps after the last word of the video.
-const END_US: i64 = 350_000;
+/// The silence an agent's cut keeps after the last word of the video, so what it ends on can be seen.
+const END_US: i64 = 1_000_000;
+/// The same before a picture that follows the speech, such as an end card.
+const RING_US: i64 = 350_000;
+/// A picture longer than the speech by no more than this does not follow it.
+const FRAME_US: i64 = 50_000;
 
 /// Pauses longer than `keep_us` lose their middle down to it, except a pause between two words of
 /// one clip that would lose less than `min_cut_us`. A pause after a word that ends a sentence keeps
@@ -118,12 +122,14 @@ pub struct PauseCut {
     pub sentence_us: i64,
     /// Around `keep_us`, each pause keeps what its place in the sentence asks for (`pacing::keep_us`).
     pub by_meaning: bool,
+    /// The video ends `END_US` after its last word rather than right behind it, or `RING_US` when more follows the speech.
+    pub rings_out: bool,
 }
 
 impl PauseCut {
     /// Every pause longer than `keep_us`, as the transcript tab shortens them.
     pub fn every(keep_us: i64) -> Self {
-        Self { keep_us, min_cut_us: 0, sentence_us: keep_us, by_meaning: false }
+        Self { keep_us, min_cut_us: 0, sentence_us: keep_us, by_meaning: false, rings_out: false }
     }
 
     /// The pauses worth a jump cut, as agents and reels shorten them.
@@ -1153,7 +1159,15 @@ fn shaped_cut(
     let sped: Vec<_> =
         sped_pauses(project, derived).iter().map(|s| TimeRange { start_us: s.start_us, end_us: s.end_us }).collect();
     let speech = merge_ranges(speech.into_iter().chain(sped.iter().copied()).collect());
-    let gaps = Gaps { hesitations: &hesitations, sped: &sped };
+    let shown_to = project
+        .tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Video && !t.hidden)
+        .flat_map(|t| &t.clips)
+        .map(Clip::end_us)
+        .max();
+    let more = speech.last().zip(shown_to).is_some_and(|(speech, shown)| shown - speech.end_us > FRAME_US);
+    let gaps = Gaps { hesitations: &hesitations, sped: &sped, ring_us: if more { RING_US } else { END_US } };
     let mut ranges = deletion_ranges_with_padding(&bounds, &speech, delete, keep, pause, gaps, padding, shape.margins)?;
     // A surviving fragment whose midpoint was cut away has no selectable index. Keep it audible.
     for &protected in &unnumbered {
@@ -1497,7 +1511,7 @@ pub fn deletion_ranges(
     pause: Option<i64>,
     hesitations: &[TimeRange],
 ) -> Result<Vec<TimeRange>> {
-    let gaps = Gaps { hesitations, sped: &[] };
+    let gaps = Gaps { hesitations, sped: &[], ring_us: END_US };
     deletion_ranges_with_padding(
         words,
         speech,
@@ -1516,6 +1530,8 @@ pub fn deletion_ranges(
 struct Gaps<'a> {
     hesitations: &'a [TimeRange],
     sped: &'a [TimeRange],
+    /// What a cut that `rings_out` keeps after the last word.
+    ring_us: i64,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1525,7 +1541,7 @@ fn deletion_ranges_with_padding(
     delete: Option<&[[usize; 2]]>,
     keep: Option<&[[usize; 2]]>,
     pause_cut: Option<PauseCut>,
-    Gaps { hesitations, sped }: Gaps,
+    Gaps { hesitations, sped, ring_us }: Gaps,
     [keep_before, keep_after]: [Option<i64>; 2],
     [margin_before, margin_after]: [i64; 2],
 ) -> Result<Vec<TimeRange>> {
@@ -1593,8 +1609,8 @@ fn deletion_ranges_with_padding(
         }
     }
     // The last word rings out before the video ends.
-    let rings_out = keep_after.is_none() && pause_cut.is_some_and(|p| p.by_meaning);
-    let after = if rings_out { after.max(END_US) } else { after };
+    let rings_out = keep_after.is_none() && pause_cut.is_some_and(|p| p.rings_out);
+    let after = if rings_out { after.max(ring_us) } else { after };
     if last + 1 < words.len() {
         let (gone_start, _) = gone(&words[last + 1..], words[last].end_us, end).unwrap_or_default();
         add(words[last].end_us + after.min((gone_start - words[last].end_us).max(0) / 2), end);
@@ -2354,7 +2370,7 @@ pub fn spoken_language(derived: &Derived) -> Option<String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use nuzky_engine::model::{Asset, AssetKind, Keyframe, TrackKind, Transform};
+    use nuzky_engine::model::{Asset, AssetKind, Keyframe, Transform};
 
     #[test]
     fn only_cuts_of_the_speaker_keep_pauses_apart() {

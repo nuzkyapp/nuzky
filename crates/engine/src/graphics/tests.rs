@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::edit::{EditCmd, TimeRange};
+use crate::edit::{CaptionSegment, EditCmd, TimeRange};
 use crate::model::{Asset, AssetKind, Canvas, Keyframe, Transform};
 
 fn talk() -> Asset {
@@ -388,6 +388,57 @@ fn findings_see_the_safe_area_of_a_vertical_video_and_a_pop_overshooting_its_edg
 }
 
 #[test]
+fn a_label_a_phone_cannot_show_readably_is_small_on_a_vertical_video_only() {
+    let label = |size: f32| json!({"artboard": {"anchor": "topLeft"}, "root": {"type": "text", "role": "label", "size": size, "text": "Tip"}});
+    let mut p = project();
+    let id = add(&mut p, label(24.0), 0, 3_000_000, None);
+    assert_eq!(kinds(&p, &id), Vec::<&str>::new());
+    (p.canvas.width, p.canvas.height) = (1080, 1920);
+    assert_eq!(kinds(&p, &id), ["text_small"]);
+    let id = add(&mut p, label(32.0), 4_000_000, 3_000_000, None);
+    assert_eq!(kinds(&p, &id), Vec::<&str>::new());
+}
+
+#[test]
+fn a_centred_graphic_a_little_beside_centred_captions_is_off_centre() {
+    let mut p = project();
+    (p.canvas.width, p.canvas.height) = (1080, 1920);
+    p.apply(EditCmd::AddCaptions {
+        segments: vec![CaptionSegment { start_us: 0, end_us: 9_000_000, text: "said here".into(), words: Vec::new() }],
+        style: serde_json::from_value(json!({"fontSize": 60, "color": "#ffffff"})).unwrap(),
+        anim_in: None,
+        anim_out: None,
+        transform: None,
+        translation: None,
+    })
+    .unwrap();
+    let title =
+        |artboard: Value| json!({"artboard": artboard, "root": {"type": "text", "role": "title", "text": "Title"}});
+    let id = add(&mut p, title(json!({"anchor": "top"})), 0, 3_000_000, None);
+    let found = check::findings(&p, clip(&p, &id));
+    assert_eq!(found.iter().map(|f| f.kind).collect::<Vec<_>>(), ["off_centre"], "{found:?}");
+    assert!(found[0].message.contains("add 48 "), "{}", found[0].message);
+    let moving = |enter: &str| {
+        let mut scene = title(json!({"anchor": "top", "offset": [48, 0]}));
+        scene["root"]["enter"] = enter.into();
+        scene["root"]["exit"] = enter.into();
+        scene
+    };
+    for fine in [
+        title(json!({"anchor": "top", "offset": [48, 0]})),
+        title(json!({"anchor": "topLeft"})),
+        title(json!({"anchor": "top", "w": 672})),
+        json!({"three": {"objects": [{"type": "sphere", "radius": 2}]}}),
+        moving("slide"),
+        moving("wipe"),
+    ] {
+        let id = add(&mut p, fine, 4_000_000, 3_000_000, None);
+        assert_eq!(kinds(&p, &id), Vec::<&str>::new());
+        p.apply(EditCmd::DeleteClips { clip_ids: vec![id] }).unwrap();
+    }
+}
+
+#[test]
 fn a_graphic_hides_its_texts_and_filled_plates_and_says_which_still_move() {
     let mut p = project();
     let card = json!({"artboard": {"anchor": "center"}, "root": {"type": "plate", "enter": {"preset": "rise", "dur": 0.6},
@@ -664,7 +715,10 @@ fn a_row_too_wide_for_the_safe_area_shares_its_width_and_cuts_its_names_instead_
     let id = add(&mut p, bar_chart(), 0, 5_000_000, None);
     let found = check::findings(&p, clip(&p, &id));
     let named: Vec<(&str, &str)> = found.iter().map(|f| (f.kind, f.node.as_str())).collect();
-    assert_eq!(named, [("text_cut", "n1"), ("text_cut", "n2"), ("text_cut", "n3")], "{found:?}");
+    let cut = ["n1", "n2", "n3"].map(|n| ("text_cut", n));
+    let small = ["n1", "n2", "n3", "title"].map(|n| ("text_small", n));
+    let expected: Vec<(&str, &str)> = cut.into_iter().chain(small).collect();
+    assert_eq!(named, expected, "{found:?}");
 }
 
 #[test]

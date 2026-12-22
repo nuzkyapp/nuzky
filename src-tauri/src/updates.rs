@@ -436,7 +436,7 @@ fn work_of(kinds: &[String]) -> Option<&'static str> {
     } else if any(&["voiceover"]) {
         Some("the voiceover recording")
     } else {
-        let restarts = ["audio", "voice", "dereverb", "level", "proxy", "matte", "eyes", "map"];
+        let restarts = ["audio", "voice", "dereverb", "level", "proxy", "matte", "glance", "eyes", "map"];
         kinds.iter().any(|kind| !restarts.contains(&kind.as_str())).then_some("the analysis")
     }
 }
@@ -611,7 +611,7 @@ mod tests {
     fn names_the_work_a_restart_would_cut_short() {
         let work = |kinds: &[&str]| work_of(&kinds.iter().map(|kind| kind.to_string()).collect::<Vec<_>>());
         assert_eq!(work(&[]), None);
-        assert_eq!(work(&["audio", "voice", "dereverb", "level", "proxy", "matte", "eyes", "map"]), None);
+        assert_eq!(work(&["audio", "voice", "dereverb", "level", "proxy", "matte", "glance", "eyes", "map"]), None);
         assert_eq!(work(&["audio", "cover-export"]), Some("the export"));
         assert_eq!(work(&["analysis", "transcription", "export"]), Some("the export"));
         assert_eq!(work(&["captions"]), Some("speech recognition"));

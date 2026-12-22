@@ -39,6 +39,11 @@ const MIN_FILLED: f32 = 2.0 / 3.0;
 const MAX_SPARSE_S: f64 = 1.0;
 /// How far past an edge counts, in u.
 const SLACK: f32 = 1.0;
+/// The smallest text a phone shows readably on a vertical video, whatever the role allows elsewhere: 40 of 1080 pixels.
+const MIN_PHONE_U: f32 = 32.0;
+/// A centred graphic this close beside the captions' middle was meant to be over it: on a vertical video the middle of the
+/// safe area is 48 u left of the frame's.
+const MAX_NEAR_MISS_U: f32 = 60.0;
 /// Motion numbers look at a node this often, at most `MAX_SAMPLES` times over the scene or one move.
 const SAMPLES_PER_S: f64 = 240.0;
 const MAX_SAMPLES: f64 = 4800.0;
@@ -562,6 +567,9 @@ impl Graphic<'_> {
             moments.iter().map(|t| captions_at(self.project, &caption_ids, self.time_us(*t), laid.u_px)).collect()
         };
         past_edges(&laid.root, (0.0, 0.0), &mut Vec::new(), 0, &mut |n, message| found("past_edge", n, 0.0, message));
+        let vertical = self.project.canvas.safe_area().is_some();
+        let readable =
+            |n: &LNode| text_size(n).map(|(size, min)| (size, if vertical { min.max(MIN_PHONE_U) } else { min }));
         let past_safe = |n: &LNode| {
             let mut past: Option<(f64, f32, &str)> = None;
             for (i, t) in moments.iter().enumerate() {
@@ -595,7 +603,7 @@ impl Graphic<'_> {
                 let mut blurred: Option<(f64, f32)> = None;
                 for (i, t) in moments.iter().enumerate() {
                     let Some(s) = seen[i][n.index] else { continue };
-                    if let Some((size, min)) = text_size(n)
+                    if let Some((size, min)) = readable(n)
                         && small.is_none()
                         && s.opacity >= 0.9 * top
                     {
@@ -621,12 +629,12 @@ impl Graphic<'_> {
                         format!("reaches {by:.0} u past the {edge} edge of the safe area"),
                     );
                 }
-                if let (Some((at, drawn)), Some((_, min))) = (small, text_size(n)) {
+                if let (Some((at, drawn)), Some((_, min))) = (small, readable(n)) {
                     found(
                         "text_small",
                         n,
                         at,
-                        format!("drawn at {drawn:.0} u, under its role's minimum of {min:.0} u"),
+                        format!("drawn at {drawn:.0} u, under the {min:.0} u it needs to be read"),
                     );
                 }
                 if let Some((at, by)) = blurred {
@@ -768,6 +776,35 @@ impl Graphic<'_> {
                     covered.entry(n.index).or_insert(*t);
                 }
             }
+        }
+        let middle = |b: &[f32; 4]| (b[0] + b[2]) / 2.0;
+        // A move in or out or a wipe may pass the middle or only come near it, so both where it comes closest and where it is
+        // halfway through count.
+        let beside: Vec<(f64, f32, f32)> = moments
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                let root = seen[i][laid.root.index].filter(|s| s.opacity >= 0.5)?;
+                let caption = middle(captions[i].first()?);
+                Some((*t, caption - middle(&boxes(&laid.root, &root).0), caption))
+            })
+            .collect();
+        let near = beside.iter().any(|b| b.1.abs() <= SLACK);
+        let fills = laid.artboard[2] - laid.artboard[0] >= safe[2] - safe[0] - SLACK;
+        if let Some(&(at, by, caption)) = beside.get(beside.len() / 2)
+            && laid.centred
+            && all.iter().any(|n| draws(n))
+            && !near
+            && !fills
+            && by.abs() > SLACK
+            && by.abs() <= MAX_NEAR_MISS_U
+        {
+            let most = 2.0 * (safe[2] - caption).min(caption - safe[0]);
+            let message = format!(
+                "its middle is {by:.0} u beside the captions'; add {by:.0} to the artboard's x offset and keep it at most \
+                 {most:.0} u wide"
+            );
+            found("off_centre", &laid.root, at, message);
         }
         let by_index = |i: usize| all.iter().copied().find(|n| n.index == i);
         for ((a, b), at) in pairs {
