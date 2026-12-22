@@ -146,6 +146,7 @@ impl Meter {
 
 /// Blocks in the 3 s over which a passage's loudness is judged, as EBU Tech 3342 does.
 const PASSAGE: usize = 30;
+pub(crate) const PASSAGE_FRAMES: i64 = (PASSAGE * STEP) as i64;
 /// Passages this far under the programme are background, as in EBU Tech 3342.
 const PASSAGE_GATE_LU: f64 = -20.0;
 

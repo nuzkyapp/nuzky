@@ -13,9 +13,9 @@ use ffmpeg_next as ff;
 use crate::audio::{Chain, Mixer, chains, has_audio};
 use crate::check::{Measured, Watch};
 use crate::edit::TimeRange;
-use crate::loudness::{Limiter, Meter, balance_change, db_to_gain};
+use crate::loudness::{Limiter, Meter, PASSAGE_FRAMES, balance_change, db_to_gain};
 use crate::media::{Scaler, init};
-use crate::model::{AssetKind, CHANNELS, Clip, ClipContent, Project, SAMPLE_RATE, TrackKind};
+use crate::model::{AssetKind, CHANNELS, Clip, ClipContent, Project, SAMPLE_RATE, Track, TrackKind};
 use crate::render::{Pending, Renderer, Wait};
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -1363,17 +1363,28 @@ fn measure(
     Ok(meter.finish_with_blocks())
 }
 
-/// Whether sounds of several tracks play in the timeline frames `samples`, such as speech and music. The levels within
-/// one recording are no balance anybody set, so the limiter may even them out.
+/// Whether sounds of several tracks play in the timeline frames `samples`, such as speech and music, each for a passage
+/// or longer without a break. The levels within one recording are no balance anybody set, so the limiter may even them
+/// out, also when a short sound effect plays over it.
 fn mixed(project: &Project, samples: &std::ops::Range<i64>) -> bool {
-    let heard = |clip: &Clip| {
-        let ClipContent::Media { asset_id, .. } = &clip.content else { return false };
-        let (start, end) = (crate::audio::us_to_samples(clip.start_us), crate::audio::us_to_samples(clip.end_us()));
-        start < samples.end && end > samples.start && project.asset(asset_id).is_some_and(has_audio)
+    let heard: std::collections::HashSet<&str> = heard_clips(project).map(|clip| clip.id.as_str()).collect();
+    let lasts = |track: &&Track| {
+        let (mut from, mut to) = (i64::MIN, i64::MIN);
+        track.clips.iter().any(|clip| {
+            let ClipContent::Media { asset_id, .. } = &clip.content else { return false };
+            if !heard.contains(clip.id.as_str()) || !project.asset(asset_id).is_some_and(has_audio) {
+                return false;
+            }
+            let start = crate::audio::us_to_samples(clip.start_us).max(samples.start);
+            // Clips that follow one another go on as one sound.
+            if start > to {
+                from = start;
+            }
+            to = to.max(crate::audio::us_to_samples(clip.end_us()).min(samples.end));
+            to - from >= PASSAGE_FRAMES
+        })
     };
-    let audible: std::collections::HashSet<&str> =
-        heard_clips(project).filter(|clip| heard(clip)).map(|clip| clip.id.as_str()).collect();
-    project.tracks.iter().filter(|track| track.clips.iter().any(|clip| audible.contains(clip.id.as_str()))).count() > 1
+    project.tracks.iter().filter(lasts).count() > 1
 }
 
 /// A gain tried for the mix, and how far under the target loudness and the balance's limit it left it.

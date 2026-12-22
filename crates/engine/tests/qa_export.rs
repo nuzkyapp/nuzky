@@ -708,6 +708,22 @@ fn levelling_keeps_the_music_as_far_under_the_speech_as_in_the_project() {
     eprintln!("QA balance: speech {project:.2} LU over the music in the project, {social:.2} LU levelled");
     assert!(project > 6.0, "the speech stands out in the project: {project}");
     assert!((project - social).abs() <= 1.5, "{project} LU apart in the project, {social} LU levelled");
+
+    // Speech alone lands on the target though it is louder at one time than at another, also with a sound effect over it.
+    let uneven = d.join("uneven.wav");
+    ff(
+        &["-f", "lavfi", "-i", &format!("{speech},volume='if(lt(t,5),0.3,0.1)':eval=frame"), "-c:a", "pcm_f32le"],
+        &uneven,
+    );
+    p.assets.push(probe(&uneven, "uneven".into()).unwrap());
+    p.tracks[0].clips = vec![clip("uneven", "uneven", 0, 9_000_000)];
+    p.tracks[1].clips = vec![clip("effect", "music", 4_000_000, 300_000)];
+    let out = d.join("effect.wav");
+    let sound = ExportOptions { audio_only: true, audio_loudness: AudioLoudness::Social, ..options() };
+    export(&p, &d.join("cache"), &out, &sound, &AtomicBool::new(false), |_| {}).unwrap();
+    let lufs = ebur128(&out).0;
+    eprintln!("QA balance: speech under a sound effect at {lufs} LUFS");
+    assert!((lufs + 14.0).abs() <= 0.3, "{lufs} LUFS");
     std::fs::remove_dir_all(d).unwrap();
 }
 
