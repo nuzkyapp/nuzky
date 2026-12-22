@@ -417,9 +417,10 @@ mod tests {
     #[test]
     fn a_helper_in_a_group_of_its_own_is_found_through_what_started_it() {
         use std::os::unix::process::CommandExt;
-        // As OpenCode 2 starts its server and that the bridge: `set -m` gives each background job its own group.
-        let mut agent = Command::new("sh")
-            .args(["-c", "set -m; sh -c 'set -m; sleep 30 & echo $!; wait' & echo $!; wait"])
+        // As OpenCode 2 starts its server and that the bridge: `set -m` gives each background job its own
+        // group, in dash (Ubuntu's sh) only with a terminal.
+        let mut agent = Command::new("bash")
+            .args(["-c", "set -m; bash -c 'set -m; sleep 30 & echo $!; wait' & echo $!; wait"])
             .process_group(0)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
