@@ -209,7 +209,7 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
             <View style={styles.job}>
               <View style={styles.jobRow}>
                 <AudioLines size={16} color={color.accent} />
-                <Text style={styles.jobLabel}>Transcribing and finding moments</Text>
+                <Text style={styles.jobLabel}>{phase === 'transcribing' ? 'Transcribing' : 'Finding moments'}</Text>
                 {phase === 'transcribing' ? (
                   <Text style={styles.percent}>{Math.round(percent * 100)}%</Text>
                 ) : (
