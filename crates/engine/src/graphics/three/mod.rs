@@ -1628,7 +1628,8 @@ pub fn findings(
                 found("outside_view", &mark.name, t, format!("{:.0}% of the view's side past its edge", past * 100.0));
             }
             let tall = (r[3] - r[1]) * high * canvas[1] / canvas[0].min(canvas[1]);
-            if tall < 0.026 {
+            // One scaled to nothing has not come in yet.
+            if (0.004..0.026).contains(&tall) {
                 found("text_small", &mark.name, t, "too small to read on a phone".into());
             }
             let on_frame = [left + r[0] * wide, top + r[1] * high, left + r[2] * wide, top + r[3] * high];
