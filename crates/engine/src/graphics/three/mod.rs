@@ -32,8 +32,8 @@ pub const MAX_INSTANCES: usize = 20_000;
 pub const MAX_TRIANGLES: usize = 3_000_000;
 const MAX_OBJECTS: usize = 400;
 const MAX_COUNT: usize = 5_000;
-/// Copies looked at in one frame, those that show nothing and groups among them.
-const MAX_VISITS: usize = 200_000;
+/// Copies and letters looked at in one frame, those that show nothing and groups among them.
+const MAX_VISITS: usize = 60_000;
 const MAX_NESTING: usize = 8;
 /// How long the shutter stays open, in seconds: half a frame at 30 a second.
 const SHUTTER: f64 = 1.0 / 60.0;
@@ -208,8 +208,12 @@ impl Measured {
             Shape::Extrude(d) => {
                 let across = side(0, 2.0).max(0.001);
                 let (depth, bevel) = (depth.unwrap_or(across * 0.2), bevel.unwrap_or(across * 0.02));
-                let shapes = if rounded { drawn(d, across).unwrap_or_default() } else { drawn(d, across)? };
-                made(("extrude", d, bits(&[across, depth, bevel])), || mesh::extrude(&shapes, depth, bevel, 4))
+                if !rounded {
+                    drawn(d, across)?;
+                }
+                made(("extrude", d, bits(&[across, depth, bevel])), || {
+                    mesh::extrude(&drawn(d, across).unwrap_or_default(), depth, bevel, 4)
+                })
             }
             Shape::Tube(path, closed) => {
                 let thick = radius.unwrap_or(0.1);
@@ -1127,8 +1131,9 @@ pub fn build(
         let frame = built.frame(m.fonts, duration * share);
         if frame.over {
             return Err(format!(
-                "three.objects: too much for one frame, more than {MAX_INSTANCES} bodies, {MAX_TRIANGLES} triangles or \
-                 {MAX_VISITS} copies with those that show nothing. Repeat fewer or simpler bodies."
+                "three.objects: too much for one frame, which holds at most {MAX_INSTANCES} bodies, {MAX_TRIANGLES} \
+                 triangles and {MAX_VISITS} copies and letters, those that show nothing included. Repeat fewer or simpler \
+                 bodies"
             ));
         }
     }
@@ -1308,6 +1313,18 @@ impl Object {
                     at[k] = facing(&at[k], to);
                 }
             }
+            let clear = self.material.opacity.at(&inner[0]) <= 0.002;
+            if at.iter().all(flattened) || (clear && self.children.is_empty()) {
+                continue;
+            }
+            // A body is charged for before it is known to show, as making it is the work.
+            match &self.kind {
+                Kind::Text(text) => g.visits += 8 + self.letters(text, &inner[0], g.fonts).len(),
+                Kind::Varied(body) => {
+                    g.visits += body.at(&inner[0], true).map_or(0, |mesh| mesh.indices.len() / 300);
+                }
+                _ => {}
+            }
             if self.stand {
                 let low = match &self.kind {
                     Kind::Mesh(mesh) => mesh.bounds[0][1],
@@ -1322,11 +1339,12 @@ impl Object {
                 let up: M34 = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, -low], [0.0, 0.0, 1.0, 0.0]];
                 at = at.map(|m| compose(&m, &up));
             }
-            if matches!(self.kind, Kind::Text(_) | Kind::Person(_)) {
+            if !clear && matches!(self.kind, Kind::Text(_) | Kind::Person(_)) {
                 self.mark(&at[0], &inner[0], g);
             }
             match &self.kind {
                 Kind::Group => {}
+                _ if clear => {}
                 Kind::Mesh(mesh) | Kind::Person(mesh) => self.put(mesh, at, &inner[0], i, [0.0; 4], g),
                 Kind::Varied(body) => {
                     if let Ok(mesh) = body.at(&inner[0], true) {
@@ -1401,9 +1419,8 @@ impl Object {
     fn put(&self, mesh: &Arc<Mesh>, at: [M34; 2], vars: &Vars, i: usize, pull: [f32; 4], g: &mut Gather) {
         let m = &self.material;
         let opacity = m.opacity.at(vars).clamp(0.0, 1.0);
-        let size = |m: &M34| (0..3).map(|c| m[0][c].abs() + m[1][c].abs() + m[2][c].abs()).fold(0.0, f32::max);
         if opacity <= 0.002
-            || size(&at[0]).max(size(&at[1])) < 1e-4
+            || at.iter().all(flattened)
             || at.iter().flatten().flatten().any(|v| !v.is_finite())
             || !g.takes(mesh.indices.len() / 3)
         {
@@ -1459,6 +1476,11 @@ impl Object {
     }
 }
 
+/// Whether nothing drawn at `m` has a size.
+fn flattened(m: &M34) -> bool {
+    (0..3).map(|c| m[0][c].abs() + m[1][c].abs() + m[2][c].abs()).fold(0.0, f32::max) < 1e-4
+}
+
 /// `m` turned so its front, z, points at `to`, as large as it was.
 fn facing(m: &M34, to: P3) -> M34 {
     let at = [m[0][3], m[1][3], m[2][3]];
@@ -1475,7 +1497,8 @@ fn bare_start(built: &Built, fonts: &mut Fonts, aspect: f32) -> Option<f64> {
     const STEP: f64 = 0.04;
     const BACKDROP: f32 = 0.6;
     const BARE: f32 = 0.06;
-    const CAME: f32 = 0.07;
+    /// What has to come beside what was there, such as a title.
+    const CAME: f32 = 0.02;
     let shares = |t: f64, fonts: &mut Fonts| -> Option<Vec<f32>> {
         let place = draw::projection(&built.frame(fonts, t), aspect);
         let vars = Vars { t, end: built.end, n: 1.0, ..Default::default() };
@@ -1508,7 +1531,7 @@ fn bare_start(built: &Built, fonts: &mut Fonts, aspect: f32) -> Option<f64> {
     }
     let mut times = (1..75).map(|k| (k as f64 + 0.5) * STEP).take_while(|&t| t < built.end);
     let came = times.find_map(|t| match shares(t, fonts) {
-        Some(shares) => (content(&shares) >= CAME).then_some(Some(t)),
+        Some(shares) => (content(&shares) >= content(&first) + CAME).then_some(Some(t)),
         None => Some(None),
     })?;
     came.filter(|&bare| bare > super::check::MAX_EMPTY_S)
@@ -1693,6 +1716,13 @@ mod tests {
         assert!(built(json!({"objects": [empty]})).err().unwrap().contains("too much for one frame"));
         let flags = json!({"type": "surface", "surface": ["u*4", "v*4", "sin(t+u*6)"], "cells": 200, "count": 5000});
         assert!(built(json!({"objects": [flags]})).err().unwrap().contains("too much for one frame"));
+        for unseen in ["opacity", "scale"] {
+            let mut flags = flags.clone();
+            flags[unseen] = json!(0);
+            let started = std::time::Instant::now();
+            built(json!({"objects": [flags]})).ok();
+            assert!(started.elapsed().as_secs_f32() < 2.0, "surfaces of {unseen} 0 are not made");
+        }
         let deep = format!("{}1{}", "max(i,1,2,3,4,5,6,".repeat(8), ")".repeat(8));
         assert!(built(json!({"objects": [{"type": "sphere", "radius": deep}]})).err().unwrap().contains("at once"));
     }

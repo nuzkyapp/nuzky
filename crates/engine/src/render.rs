@@ -735,8 +735,13 @@ impl Renderer {
         } else if whole_three && matches!(error.downcast_ref(), Some(GpuFault::Lost(_))) {
             // A driver that restarted took the device from whatever was drawing.
             let again = self.gpu.render_within(w, h, background, draws, Some(limit), stop);
-            if !again.as_ref().is_err_and(|error| error.downcast_ref::<GpuFault>().is_some()) {
-                return again;
+            match again.as_ref().err().and_then(|error| error.downcast_ref()) {
+                None => return again,
+                Some(GpuFault::Stopped) => {
+                    self.stale_gpu = true;
+                    return again;
+                }
+                Some(_) => {}
             }
             self.renew_gpu()?;
         }
@@ -773,6 +778,7 @@ impl Renderer {
         let mut fresh = Gpu::with_range(self.gpu.is_hdr())?;
         fresh.hung_frames = self.gpu.hung_frames;
         fresh.compare = self.gpu.compare;
+        fresh.effect_shaders = std::mem::take(&mut self.gpu.effect_shaders);
         let old = std::mem::replace(&mut self.gpu, fresh);
         // A device stuck on a shader may block while it is dropped; the frame does not wait for it.
         std::thread::Builder::new().name("gpu-end".into()).spawn(move || drop(old)).ok();
@@ -1635,19 +1641,20 @@ fn head_at(project: &Project, mattes: &mut Mattes, text: &mut TextRenderer, t_us
     let source_t = if asset.kind == AssetKind::Image { 0 } else { source_time(clip, t_us).min(asset.duration_us - 1) };
     let matte = mattes.alpha(&asset.path, source_t, source_t)?;
     let ((w, h), pixels) = crate::matte::upright_pixels((matte.width, matte.height), asset);
+    let place = placement(project, visible, t_us, 1.0, text)?;
+    let [cl, ct, cr, cb] = Crop::visible(place.pose.transform.crop);
     let row = |y: u32| {
         let of = &pixels[(y * w) as usize..((y + 1) * w) as usize];
         let is = |&i: &usize| matte.data[i * 4 + 3] > 127;
         Some((of.iter().position(is)?, of.iter().rposition(is)?))
     };
-    let top = (0..h).find(|&y| row(y).is_some_and(|(a, b)| b - a >= (w / 100).max(2) as usize))?;
+    let top = ((ct * h as f32) as u32..h).find(|&y| row(y).is_some_and(|(a, b)| b - a >= (w / 100).max(2) as usize))?;
     let deep = (top + (h as f32 * DEEP) as u32).min(h - 1);
     let (a, b) = (top..=deep).filter_map(row).reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))?;
-    let place = placement(project, visible, t_us, 1.0, text)?;
-    let [cl, ct, cr, cb] = Crop::visible(place.pose.transform.crop);
     let quad = placement_quad(project, &place, 1.0);
     let at = |x: f32, y: f32| {
-        let (u, v) = ((x / w as f32 - cl) / (cr - cl), (y / h as f32 - ct) / (cb - ct));
+        // The quad holds the whole picture; the crop only hides what is beyond it.
+        let (u, v) = ((x / w as f32).clamp(cl, cr), (y / h as f32).clamp(ct, cb));
         let k = |c: usize| quad[0][c] + (quad[1][c] - quad[0][c]) * u + (quad[3][c] - quad[0][c]) * v;
         [k(0) / project.canvas.width as f32, k(1) / project.canvas.height as f32]
     };
