@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
@@ -60,6 +61,12 @@ pub(crate) fn allowed(id: &str, key: &str) -> bool {
     read_store().unwrap_or_default().get(id).is_some_and(|allowed| allowed == key)
 }
 
+/// Held from reading the store to writing it, so two changes at once both stay.
+fn changing_store() -> MutexGuard<'static, ()> {
+    static CHANGING: Mutex<()> = Mutex::new(());
+    CHANGING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Records that the user allowed plugin `id` as it is now, which `key` must still name.
 pub fn allow(id: &str, key: &str) -> Result<()> {
     let plugin =
@@ -68,12 +75,14 @@ pub fn allow(id: &str, key: &str) -> Result<()> {
         plugin.access_key.as_deref() == Some(key),
         "PLUGIN_CHANGED: The plugin changed since you looked at it. Check it again, then allow it."
     );
+    let _changing = changing_store();
     let mut allowed = read_store()?;
     allowed.insert(id.to_owned(), key.to_owned());
     write_store(&allowed)
 }
 
 pub fn forget(id: &str) -> Result<()> {
+    let _changing = changing_store();
     let mut allowed = read_store()?;
     if allowed.remove(id).is_some() {
         write_store(&allowed)?;

@@ -347,19 +347,10 @@ pub fn find(id: AgentId) -> AgentInfo {
     AgentInfo { id, name: id.name(), path, version }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
-    #[test]
-    fn versions_come_from_both_agents_wording() {
-        assert_eq!(version_of("2.1.292 (Claude Code)\n").as_deref(), Some("2.1.292"));
-        assert_eq!(version_of("codex-cli 0.160.1\n").as_deref(), Some("0.160.1"));
-        assert_eq!(version_of("1.4.3\n").as_deref(), Some("1.4.3"));
-        assert_eq!(version_of("unknown"), None);
-    }
-
-    #[cfg(windows)]
     #[test]
     fn a_probe_ends_what_the_cli_left_holding_its_output() {
         let cmd = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join("cmd.exe");

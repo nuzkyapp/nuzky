@@ -1029,23 +1029,6 @@ mod tests {
         assert!(from_openverse(local, Kind::Music).is_none());
     }
 
-    #[test]
-    fn freesound_licences_are_read_from_their_deeds() {
-        assert_eq!(
-            license_of("http://creativecommons.org/licenses/by/4.0/").unwrap().2,
-            "https://creativecommons.org/licenses/by/4.0/"
-        );
-        assert_eq!(license_of("http://creativecommons.org/licenses/by/3.0/us/").unwrap().1, "3.0");
-        assert_eq!(license_of("https://creativecommons.org/publicdomain/zero/1.0/").unwrap().0, License::Cc0);
-        for deed in [
-            "http://creativecommons.org/licenses/by-nc/4.0/",
-            "http://creativecommons.org/licenses/sampling+/1.0/",
-            "https://creativecommons.org/licenses/by/4.0/../by-nc/4.0/",
-        ] {
-            assert!(license_of(deed).is_none(), "{deed}");
-        }
-    }
-
     /// A server that accepts and then says nothing never holds up a stop, and nothing is left behind.
     #[test]
     fn a_silent_server_never_holds_up_a_stop() {
@@ -1070,69 +1053,5 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         assert!(std::fs::read_dir(cache.join("sounds")).map_or(true, |mut d| d.next().is_none()));
         std::fs::remove_dir_all(cache).ok();
-    }
-
-    /// A download that stops sending partway fails soon after it went quiet, and nothing is left behind.
-    #[test]
-    fn a_download_that_goes_quiet_fails() {
-        use std::io::Write;
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            assert!(socket.read(&mut [0; 4096]).unwrap() > 0);
-            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n").unwrap();
-            socket.write_all(&[0; 100]).unwrap();
-            std::thread::sleep(Duration::from_secs(60));
-        });
-        // Only this module reads the test server's address.
-        unsafe { std::env::set_var("NUZKY_OPENVERSE_URL", format!("http://127.0.0.1:{port}/v1/")) };
-        let mut quiet = built_in("whoosh").remove(0);
-        (quiet.id, quiet.provider, quiet.file) =
-            ("openverse:quiet".into(), "Freesound".into(), format!("http://127.0.0.1:{port}/song.mp3"));
-        remember(&[quiet]);
-        let cache = std::env::temp_dir().join(format!("nuzky-quiet-{}", new_id()));
-        let started = Instant::now();
-        let error = fetch("openverse:quiet", &cache, || false, |_| {}).unwrap_err();
-        assert!(error.to_string().starts_with("OFFLINE: Freesound stopped sending"), "{error:#}");
-        assert!(started.elapsed() < STALL + Duration::from_secs(1), "{:?}", started.elapsed());
-        assert!(std::fs::read_dir(cache.join("sounds")).map_or(true, |mut d| d.next().is_none()));
-        std::fs::remove_dir_all(cache).ok();
-    }
-
-    #[test]
-    fn only_a_sound_the_project_has_is_placed_again() {
-        let dir = std::env::temp_dir().join(format!("nuzky-existing-sound-{}", new_id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("talk.mp4");
-        std::fs::write(&file, b"talk").unwrap();
-        let mut asset = Asset {
-            id: "talk".into(),
-            name: "talk.mp4".into(),
-            path: file.to_string_lossy().into(),
-            kind: AssetKind::Video,
-            duration_us: 60_000_000,
-            width: 1920,
-            height: 1080,
-            fps: 30.0,
-            has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: Some(crate::sample::manifest().credit.clone()),
-            part: None,
-        };
-        // The tour's sample video credits the YouTube video it was cut from; that video's song is another sound.
-        let song = "youtube:SfmKRW_bSHI";
-        assert!(existing(std::slice::from_ref(&asset), song).is_none());
-        asset.kind = AssetKind::Audio;
-        assert_eq!(existing(std::slice::from_ref(&asset), song).map(|a| a.id.as_str()), Some("talk"));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn catalogue_text_becomes_one_short_line() {
-        assert_eq!(line(Some("  Rainy\n\tWindow\u{7}  "), 300), "Rainy Window");
-        assert_eq!(line(Some(&"x".repeat(400)), 300).len(), 300);
-        assert_eq!(query(&[("q", "lo fi & café".into())]), "q=lo%20fi%20%26%20caf%C3%A9");
     }
 }

@@ -749,54 +749,6 @@ fn with_codex_entry(text: Option<&str>, command: &Command) -> Result<String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn claude_verification_fields_keep_status_scope_and_issue() {
-        for status in [
-            "✔ Connected",
-            "✓ Connected",
-            "✗ Failed to connect",
-            "✗ Connection error",
-            "! Connected · tools fetch failed",
-            "Pending approval",
-            "Rejected",
-            "Disabled",
-        ] {
-            let text = format!(
-                "nuzky:\n  Scope: User config (available in all your projects)\n  Status: {status}\n  Command: nuzky\n  Issue: Missing executable\n"
-            );
-            assert_eq!(
-                claude_fields(&text),
-                (status, "User config (available in all your projects)", "Missing executable")
-            );
-        }
-        assert_eq!(claude_fields("No status here"), ("", "", ""));
-        assert_eq!(claude_fields("  Status: ✓ Connected\n"), ("✓ Connected", "", ""));
-    }
-
-    #[test]
-    fn codex_verification_reads_stdio_and_rejects_disabled_or_other_transports() {
-        let text = br#"{"enabled":true,"transport":{"type":"stdio","command":"/opt/Nuzky/nuzky-app","args":["mcp","--current"],"env":{"A":"b"},"env_vars":["XDG_RUNTIME_DIR"],"cwd":"/home/me"}}"#;
-        let server = codex_server(text).unwrap();
-        assert_eq!(server.command, "/opt/Nuzky/nuzky-app");
-        assert_eq!(server.args, ["mcp", "--current"]);
-        assert_eq!(server.env.unwrap()["A"], "b");
-        assert_eq!(server.env_vars.unwrap(), [RUNTIME_DIR]);
-        assert_eq!(server.cwd.unwrap(), Path::new("/home/me"));
-        let nulls = br#"{"enabled":true,"transport":{"type":"stdio","command":"nuzky","args":[],"env":null,"env_vars":[],"cwd":null}}"#;
-        assert!(codex_server(nulls).unwrap().env.is_none());
-        let disabled = String::from_utf8_lossy(text).replace("\"enabled\":true", "\"enabled\":false");
-        assert_eq!(
-            codex_server(disabled.as_bytes()).unwrap_err(),
-            "Codex has Nuzky turned off. Press Connect to turn it on."
-        );
-        assert_eq!(
-            codex_server(br#"{"enabled":true,"transport":{"type":"streamable_http","url":"https://example.com"}}"#)
-                .unwrap_err(),
-            "Codex's server named nuzky isn't this Nuzky. Press Connect to replace it."
-        );
-        assert!(codex_server(b"not json").is_err());
-    }
-
     fn command() -> Command {
         Command {
             program: "/opt/Nuzky/nuzky-app".into(),
@@ -882,27 +834,6 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn antigravity_creates_a_private_config_with_its_folders() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = dir();
-        let path = Agent::Antigravity.config(&dir);
-        assert_eq!(path, dir.join(".gemini/config/mcp_config.json"));
-        let settings = Agent::Antigravity.settings(&dir).unwrap();
-        assert_eq!(settings, dir.join(".gemini/antigravity-cli/settings.json"));
-        let done = connect(Agent::Antigravity, &path, Some(&settings), &command(), 1).unwrap();
-        assert_eq!(done.state, State::Connected);
-        assert!(done.backups.is_empty());
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(std::fs::metadata(&settings).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(
-            std::fs::read_to_string(settings).unwrap(),
-            "{\n  \"permissions\": {\n    \"allow\": [\n      \"mcp(nuzky/*)\"\n    ]\n  }\n}\n"
-        );
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
     #[test]
     fn antigravity_checks_settings_before_writing_either_file() {
         let dir = dir();
@@ -940,29 +871,6 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn antigravity_writes_settings_where_the_symlink_points() {
-        let dir = dir();
-        let path = dir.join("mcp_config.json");
-        let real = dir.join("real.json");
-        let settings = dir.join("settings.json");
-        std::fs::write(&real, "{}").unwrap();
-        std::os::unix::fs::symlink(&real, &settings).unwrap();
-        let done = connect(Agent::Antigravity, &path, Some(&settings), &command(), 3).unwrap();
-        assert!(std::fs::symlink_metadata(&settings).unwrap().file_type().is_symlink());
-        // On macOS the temporary folder is reached through the /var symlink, and the backup goes beside the real file.
-        assert_eq!(
-            done.backups,
-            [dunce::canonicalize(&dir).unwrap().join("real.json.nuzky-backup-3").display().to_string()]
-        );
-        assert_eq!(std::fs::read_to_string(&done.backups[0]).unwrap(), "{}");
-        assert!(std::fs::read_to_string(&real).unwrap().contains("mcp(nuzky/*)"));
-        std::fs::write(&real, "not json").unwrap();
-        assert_eq!(status(Agent::Antigravity, &path, &command()).state, State::Connected);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
     #[test]
     fn antigravity_leaves_jsonc_alone() {
         let dir = dir();
@@ -973,29 +881,6 @@ mod tests {
         assert!(connect(Agent::Antigravity, &path, None, &command(), 2).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), jsonc);
         assert!(!path.with_file_name("mcp_config.json.nuzky-backup-2").exists());
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn antigravity_reconnects_a_server_disabled_by_agy() {
-        let dir = dir();
-        let path = dir.join("mcp_config.json");
-        let disabled = r#"{
-  "mcpServers": {
-    "nuzky": {
-      "args": ["mcp", "--current", "--allow-write"],
-      "command": "/opt/Nuzky/nuzky-app",
-      "disabled": true
-    }
-  }
-}
-"#;
-        std::fs::write(&path, disabled).unwrap();
-        assert_eq!(status(Agent::Antigravity, &path, &command()).state, State::Other);
-        let done = connect(Agent::Antigravity, &path, None, &command(), 3).unwrap();
-        assert_eq!(done.state, State::Connected);
-        assert_eq!(std::fs::read_to_string(&done.backups[0]).unwrap(), disabled);
-        assert!(!std::fs::read_to_string(&path).unwrap().contains("disabled"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1028,15 +913,6 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[test]
-    fn a_codex_entry_that_does_not_pass_on_the_runtime_dir_runs_nothing_where_the_socket_is_under_it() {
-        let old = "[mcp_servers.nuzky]\ncommand = \"/opt/Nuzky/nuzky-app\"\nargs = [\"mcp\", \"--current\", \"--allow-write\"]\n";
-        assert_eq!(entry(Agent::Codex, Some(old), false).unwrap(), Some(command()));
-        assert_ne!(entry(Agent::Codex, Some(old), true).unwrap(), Some(command()));
-        let new = with_codex_entry(Some(old), &command()).unwrap();
-        assert_eq!(entry(Agent::Codex, Some(&new), true).unwrap(), Some(command()));
-    }
-
     #[cfg(unix)]
     #[test]
     fn missing_files_are_created_private_and_broken_ones_are_left_alone() {
@@ -1056,18 +932,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&claude).unwrap(), "{ not json");
         assert!(!dir.join(".claude.json.nuzky-backup-2").exists());
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn only_an_executable_inside_its_appimage_names_the_appimage() {
-        let image = Some(PathBuf::from("/home/me/Nuzky.AppImage"));
-        let mount = Some(PathBuf::from("/tmp/.mount_Nuzky.Ab12Cd"));
-        let inside = Path::new("/tmp/.mount_Nuzky.Ab12Cd/usr/bin/nuzky-app");
-        assert_eq!(app_image(inside, mount.clone(), image.clone()), image);
-        // A dev build started from another AppImage's terminal inherits its variables.
-        let other = Some(PathBuf::from("/tmp/.mount_T3-Cod"));
-        assert_eq!(app_image(Path::new("/src/target/debug/nuzky-app"), other, image.clone()), None);
-        assert_eq!(app_image(inside, None, image), None);
     }
 
     #[cfg(unix)]

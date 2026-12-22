@@ -6,12 +6,14 @@ license.workspace = true
 description = "Nuzky desktop video editor"
 
 [lib]
+doctest = false
 name = "nuzky_app"
 path = "src/lib.rs"
 
 [[bin]]
 name = "nuzky-app"
 path = "src/main.rs"
+test = false
 
 [build-dependencies]
 tauri-build = { version = "2.7.1", features = [] }

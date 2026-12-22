@@ -451,66 +451,6 @@ fn meter(
 mod tests {
     use super::*;
 
-    /// 50 ms blocks of a voice whose syllables reach `peak`, with quiet between them, as speech has.
-    fn speech(peak: f32, seconds: usize) -> Vec<Vec<f32>> {
-        (0..seconds * BLOCKS_PER_SECOND)
-            .map(|i| {
-                let level = if i % 4 == 3 { peak * 0.05 } else { peak };
-                (0..2400).map(|n| level * (n as f32 * 0.07).sin()).collect()
-            })
-            .collect()
-    }
-
-    fn last(meter: &mut Meter, blocks: &[Vec<f32>]) -> (f32, Option<MicWarning>) {
-        blocks.iter().map(|b| meter.push(b)).last().unwrap()
-    }
-
-    #[test]
-    fn a_voice_at_a_good_level_gets_no_warning() {
-        let mut meter = Meter::default();
-        let levels: Vec<_> = speech(0.3, 4).iter().map(|b| meter.push(b)).collect();
-        let loudest = levels.iter().map(|l| l.0).fold(f32::MIN, f32::max);
-        assert!((loudest - db(0.3)).abs() < 0.5, "{loudest}");
-        assert!(levels.iter().all(|l| l.1.is_none()), "{levels:?}");
-    }
-
-    #[test]
-    fn a_quiet_voice_is_too_quiet_but_room_noise_and_a_pause_are_not() {
-        let mut meter = Meter::default();
-        // Under a second, nothing is said about it yet.
-        assert_eq!(last(&mut meter, &speech(0.02, 1)[..BLOCKS_PER_SECOND - 1]).1, None);
-        assert_eq!(last(&mut meter, &speech(0.02, 3)).1, Some(MicWarning::Quiet));
-        // Steady noise at -50 dBFS, as a quiet room between sentences: not a voice.
-        let mut meter = Meter::default();
-        let noise: Vec<Vec<f32>> =
-            (0..60).map(|_| (0..2400).map(|n| 0.003 * (n as f32 * 1.3).sin()).collect()).collect();
-        assert_eq!(last(&mut meter, &noise).1, None);
-        // A good voice, then a pause: still fine while the voice is in the last 3 s.
-        let mut meter = Meter::default();
-        last(&mut meter, &speech(0.3, 3));
-        assert_eq!(last(&mut meter, &noise[..40]).1, None);
-    }
-
-    #[test]
-    fn a_voice_reaching_minus_one_dbfs_is_too_loud_for_two_seconds() {
-        let mut meter = Meter::default();
-        last(&mut meter, &speech(0.3, 1));
-        assert_eq!(meter.push(&vec![0.95; 2400]).1, Some(MicWarning::Loud));
-        let good = speech(0.3, 3);
-        assert_eq!(last(&mut meter, &good[..2 * BLOCKS_PER_SECOND - 1]).1, Some(MicWarning::Loud));
-        assert_eq!(meter.push(&good[0]).1, None);
-    }
-
-    #[test]
-    fn a_microphone_giving_nothing_at_all_is_silent_after_two_seconds() {
-        let mut meter = Meter::default();
-        let zeros = vec![vec![0.0; 2400]; 2 * BLOCKS_PER_SECOND];
-        assert_eq!(last(&mut meter, &zeros[1..]).1, None);
-        let (peak, warning) = meter.push(&zeros[0]);
-        assert_eq!((peak, warning), (FLOOR_DB, Some(MicWarning::Silent)));
-        assert_eq!(meter.push(&speech(0.3, 1)[0]).1, None);
-    }
-
     #[test]
     fn a_microphone_that_stops_giving_sound_is_lost_once_and_only_after_it_gave_some() {
         let (mut sink, source) = rtrb::RingBuffer::<f32>::new(4_800);

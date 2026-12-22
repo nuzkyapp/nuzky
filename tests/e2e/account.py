@@ -64,7 +64,7 @@ def click(r, label):
 
 
 def open_account(r):
-    r.s.run("document.querySelector('header button[aria-label^=\"Settings\"]').click()")
+    wait(lambda: r.s.run("const b = document.querySelector('header button[aria-label^=\"Settings\"]'); b?.click(); return !!b"), 10)
     if not wait(lambda: r.s.run("return !!document.querySelector('#settings-tab-account')"), 5):
         raise RuntimeError('Settings shows no account at the top of its panes')
     r.s.run("document.querySelector('#settings-tab-account').click()")

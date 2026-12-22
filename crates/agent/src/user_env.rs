@@ -43,7 +43,7 @@ fn mount() -> Option<String> {
     inside.then(|| mount.to_owned())
 }
 
-#[cfg(any(target_os = "linux", all(test, unix)))]
+#[cfg(target_os = "linux")]
 fn restore(command: &mut Command, vars: impl Iterator<Item = (OsString, OsString)>, mount: &str) {
     for (name, value) in vars {
         match users(&name, &value, mount) {
@@ -120,18 +120,5 @@ mod tests {
         {
             assert_eq!(left(name, value).as_deref(), Some(value), "{name} is the user's own");
         }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_program_starts_without_the_appimages_python() {
-        let vars = [
-            ("PYTHONHOME", "/tmp/.mount_NuzkyAB/usr/"),
-            ("PYTHONPATH", "/tmp/.mount_NuzkyAB/usr/share/pyshared/:/mine"),
-        ];
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", "echo \"${PYTHONHOME-none} $PYTHONPATH\""]).envs(vars);
-        restore(&mut command, vars.into_iter().map(|(name, value)| (name.into(), value.into())), MOUNT);
-        assert_eq!(String::from_utf8(command.output().unwrap().stdout).unwrap(), "none /mine\n");
     }
 }

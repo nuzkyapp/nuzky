@@ -277,7 +277,7 @@ model florence-2-base-ft-decoder-int8.onnx f22f52f980c33df0efa15932c2f3db6d9d359
 model florence-2-base-ft-tokenizer.json d69dcdb2323e124ac4f800cb9863ddccea0d7bb11e16125e8df3bd60f2f8aeac \
   $florence/tokenizer.json
 
-# Real Czech connected speech for the word timing test (crates/analysis/tests/alignment.rs): 25 s of chapter 2
+# Real Czech connected speech for the word timing test (crates/analysis/tests/analysis/alignment.rs): 25 s of chapter 2
 # of Krysař by Viktor Dyk, read for LibriVox and released into the public domain. Its word boundaries were
 # checked by hand in crates/analysis/tests/data/krysar-cs-boundaries.tsv; the cut must stay exactly this one.
 krysar() {

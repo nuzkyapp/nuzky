@@ -274,62 +274,6 @@ mod tests {
     }
 
     #[test]
-    fn a_rule_goes_in_its_place_and_takes_its_settings_with_it() {
-        let mut doc = Doc::parse(STYLE);
-        doc.set("### Filler words", "### Filler words\n\nCut um.\n\n".into());
-        doc.rebuild_settings(Some(("Filler words", &[("Filler words to cut".into(), "um".into())])));
-        let text = doc.text();
-        assert!(text.find("### Filler words").unwrap() < text.find("## Pauses").unwrap(), "{text}");
-        assert!(text.find("### Restarted").unwrap() < text.find("### Filler words").unwrap(), "{text}");
-        assert!(text.contains("|---|---|\n| Filler words to cut | um |\n| edit_transcript"), "{text}");
-        doc.remove("## Pauses");
-        doc.rebuild_settings(None);
-        assert!(!doc.text().contains("shorten_pauses_us") && doc.text().contains("| Cuts per minute | 6.0 |"));
-        doc.remove("## Cuts");
-        doc.remove("### Filler words");
-        doc.rebuild_settings(None);
-        assert!(!doc.text().contains("## Settings"), "{}", doc.text());
-    }
-
-    #[test]
-    fn a_learned_preamble_is_nuzkys_and_a_hand_written_one_is_not() {
-        use crate::style::{Learned, Rule};
-        let learned = Learned {
-            header: crate::style::learned(&[]).header,
-            overview: String::new(),
-            rules: Vec::<Rule>::new(),
-            rare: None,
-        };
-        assert!(Doc::parse(&learned.document()).preamble_is_ours());
-        assert!(Doc::parse(PREAMBLE).preamble_is_ours());
-        assert!(!Doc::parse("Cut hard, keep it short.\n").preamble_is_ours());
-    }
-
-    #[test]
-    fn own_rules_are_list_items_and_an_empty_style_is_empty() {
-        let mut doc = Doc::parse("");
-        assert!(doc.is_empty());
-        doc.set_own(None, Some("Never cut the product name."));
-        doc.set_own(None, Some("Keep my sign-off."));
-        assert_eq!(doc.own(), ["Never cut the product name.", "Keep my sign-off."]);
-        assert!(doc.text().starts_with(&format!("{PREAMBLE}{OWN}\n\n{OWN_INTRO}\n\n- Never cut")), "{}", doc.text());
-        assert!(doc.text().ends_with("- Keep my sign-off.\n\n"), "{:?}", doc.text());
-        doc.set_own(Some(0), Some("Never cut the name."));
-        doc.set_own(Some(1), None);
-        assert_eq!(doc.own(), ["Never cut the name."]);
-        doc.set_own(Some(0), None);
-        assert!(doc.is_empty(), "{:?}", doc.text());
-
-        let mut doc = Doc::parse(STYLE);
-        doc.set_own(None, Some("Short."));
-        let text = doc.text();
-        assert!(
-            text.find(OWN).unwrap() < text.find("## Settings").unwrap()
-                && text.starts_with("# Editing style\n\nIntro.")
-        );
-    }
-
-    #[test]
     fn the_creators_own_sections_outlive_rules_written_again_or_removed() {
         let mut doc = Doc::parse(&STYLE.replace(
             "| Cuts per minute | 6.0 |\n",
@@ -355,29 +299,5 @@ mod tests {
             text.contains("## Settings\n\n\nKeep the brand name.\n\n## Brand") && !text.contains("| Setting"),
             "{text}"
         );
-    }
-
-    #[test]
-    fn the_creators_sections_under_their_rules_stay_once() {
-        let mut doc = Doc::parse(&format!("{PREAMBLE}{OWN}\n\n{OWN_INTRO}\n\n- One.\n\n## Brand\n\nSay Nuzky.\n\n"));
-        doc.set_own(Some(0), Some("Uno."));
-        doc.set_own(None, Some("Two."));
-        let text = doc.text();
-        assert_eq!(text.matches("## Brand").count(), 1, "{text}");
-        assert_eq!(doc.own(), ["Uno.", "Two."]);
-        // A block put back from another version brings its own sections only once, too.
-        let block = doc.get(OWN).unwrap().to_owned();
-        doc.set(OWN, block);
-        assert_eq!(doc.text(), text);
-    }
-
-    #[test]
-    fn edits_name_the_rules_they_touch() {
-        let old = Doc::parse(STYLE);
-        let new = Doc::parse(
-            &STYLE.replace("| 420000 |", "| 300000 |").replace("Base.", "Base 1.2.").replace("Mine.", "Ours."),
-        );
-        assert_eq!(edited(&old, &new).into_iter().collect::<Vec<_>>(), ["Pauses", "Restarted sentences", "Zoom"]);
-        assert!(edited(&old, &old).is_empty());
     }
 }

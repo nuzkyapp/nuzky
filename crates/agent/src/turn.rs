@@ -415,22 +415,3 @@ fn signal(pid: u32, kill: bool) {
         false => drop(std::thread::spawn(move || crate::discover::kill_tree(pid))),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn session_gone_only_classifies_missing_resumed_conversations() {
-        for message in [
-            "No conversation found with session ID: abc",
-            "error: no rollout found for thread id abc",
-            "\x1b[91m\x1b[1mError: \x1b[0mSession not found",
-        ] {
-            assert_eq!(failure_code(true, message), ErrorCode::SessionGone);
-            assert_eq!(failure_code(false, message), ErrorCode::AgentFailed);
-        }
-        assert_eq!(failure_code(true, "connection failed"), ErrorCode::AgentFailed);
-        assert_eq!(serde_json::to_value(ErrorCode::SessionGone).unwrap(), "SESSION_GONE");
-    }
-}

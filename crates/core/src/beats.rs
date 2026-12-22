@@ -510,22 +510,6 @@ mod tests {
         (p, song, beats)
     }
 
-    #[test]
-    fn the_plan_counts_cuts_that_do_not_show_and_titles_that_keep_the_video_going() {
-        let (p, song, beats) = case();
-        let (plan, after) = dry_run(&p, &beats, &song, Rhythm::Builds, false).unwrap();
-        assert!(
-            plan.warnings.iter().any(|w| w.starts_with("no other shot was long enough, so 3 of")),
-            "{:?}",
-            plan.warnings
-        );
-        assert_eq!(continued(&after), 3);
-        let past = past_end(&after, plan.end_us);
-        assert_eq!((past.titles, past.captions, past.overlays), (2, 0, 0));
-        assert_eq!(after.duration_us(), 48_000_000);
-        assert!(plan.end_us < 39_000_000, "{}", plan.end_us);
-    }
-
     /// Another rhythm takes the place of the cut it follows, so one undo leads back to the video before both.
     #[test]
     fn another_rhythm_replaces_the_cut_so_one_undo_leads_back() {

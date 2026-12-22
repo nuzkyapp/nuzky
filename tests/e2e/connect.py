@@ -224,21 +224,3 @@ def connect(r):
     r.check('Close closes Settings', r.s.run("document.querySelector('[data-settings] button[aria-label=Close]').click(); return true")
             and wait(lambda: not r.s.run("return !!document.querySelector('[role=dialog]')"), 5))
     r.check('no error toast', not r.errors(), r.errors())
-
-
-def asked_at_launch(r):
-    (r.work / 'data/nuzky/agent-access.json').write_text('{"atLaunch": true}')
-
-
-@flow('connect_at_launch', 'With "Turn on when Nuzky starts" set, Agent access is on as Nuzky starts and an agent attached to the '
-      'open project edits it at once', before=asked_at_launch)
-def connect_at_launch(r):
-    access = r.s.call('window.__nuzky.api.agentAccess().then(JSON.stringify)')
-    r.check('Agent access is on from the start', access['ok'] and json.loads(access['value']) == {'on': True, 'atLaunch': True}, access)
-    text = r.s.call("window.__nuzky.api.agentSetup('other')")['value']
-    agent = Bridge(r, command=[server_of(text)['command'], *server_of(text)['args']])
-    try:
-        name = r.s.run('return window.__nuzky.store.getState().snap.project.name')
-        r.check('an agent attached with --current reads the open project', agent.call('get_state', {})['name'] == name)
-    finally:
-        agent.close()

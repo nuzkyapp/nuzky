@@ -3,7 +3,6 @@ import re, subprocess, time
 from e2e.harness import CLI, FIXTURES, flow, link_models, wait
 
 TOP_BAR = "return [...document.querySelector('header').querySelectorAll('[role=status]')].map((e) => e.innerText).join(' | ')"
-PREVIEW = 'return document.querySelector("section[aria-label=Preview]").innerText'
 JOBS = 'return Object.values(window.__nuzky.store.getState().jobs).map((j) => [j.id, j.kind, j.status])'
 TAB = "[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.trim() === arguments[0]).click()"
 RATIO = 'section[aria-label=Preview] button[data-ratio]'

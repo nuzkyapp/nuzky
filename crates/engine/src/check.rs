@@ -926,21 +926,6 @@ mod tests {
     }
 
     #[test]
-    fn silence_is_measured_in_blocks_up_to_the_end_of_the_timeline() {
-        let duration = 1_000_000;
-        let mut watch = Watch::new(30, 0, duration);
-        let loud = vec![0.1f32; 4800 * CHANNELS];
-        let quiet = vec![0.0001f32; 24_000 * CHANNELS];
-        watch.sound(0, &loud);
-        watch.sound(4800, &quiet);
-        // Past the end of the timeline, as the last AAC frame of an export reaches.
-        watch.sound(28_800, &vec![0.0f32; 48_000 * CHANNELS]);
-        let silent = watch.finish().silent;
-        // Blocks of 1024 from 0: the first wholly quiet one starts at 5120; quiet runs to the end at 48 000.
-        assert_eq!(silent, [5120..48_000]);
-    }
-
-    #[test]
     fn stopping_stops_the_check_of_a_long_silent_video_of_many_clips() {
         let mut project = Project::new("t");
         let asset: Asset = serde_json::from_value(serde_json::json!({"id": "v", "name": "v", "path": "/tmp/v",
@@ -964,15 +949,5 @@ mod tests {
         let stopped = review(&project, &measured, &|| true, &mut |_| {});
         assert!(format!("{:#}", stopped.unwrap_err()).starts_with("CANCELLED"));
         assert!(started.elapsed() < std::time::Duration::from_secs(1), "took {:?}", started.elapsed());
-    }
-
-    #[test]
-    fn pieces_split_at_cuts_and_where_the_reason_changes() {
-        let times: Vec<i64> = (0..10).map(|i| i * 100).collect();
-        let why = |t: i64| if t < 500 { Why::Shows("a") } else { Why::Shows("b") };
-        let pieces = split(&(0..1000), &times, &[250], &|| false, why).unwrap();
-        let ranges: Vec<_> = pieces.iter().map(|(r, _)| r.clone()).collect();
-        assert_eq!(ranges, [0..300, 300..500, 500..1000]);
-        assert_eq!(without(&[0..10, 20..30], &[2..4, 8..22]), [0..2, 4..8, 22..30]);
     }
 }

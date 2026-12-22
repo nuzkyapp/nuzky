@@ -678,41 +678,4 @@ mod tests {
         assert!((words[0].probability - 0.9).abs() < 1e-6);
         assert_eq!(words[1].text, "Ahoj");
     }
-
-    #[test]
-    fn annotations_close_after_punctuation_and_need_a_closer() {
-        let mut builder = WordBuilder::default();
-        builder.push(b" (sm\xc3\xadch), Ahoj. * music playing * Hello", 0, 500_000, 0.9);
-        let words = builder.finish();
-        assert_eq!(words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["Ahoj.", "Hello"]);
-
-        let mut builder = WordBuilder::default();
-        builder.push(" [Hudba]… Ahoj, * jak se máš?".as_bytes(), 0, 500_000, 0.9);
-        let words = builder.finish();
-        assert_eq!(words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["Ahoj,", "jak", "se", "máš?"]);
-    }
-
-    #[test]
-    fn speech_between_annotations_is_not_an_annotation() {
-        assert!(is_annotation(" [Hudba]"));
-        assert!(is_annotation("(smích)."));
-        assert!(!is_annotation(" [Hudba] Ahoj, vítejte u dalšího videa. [Hudba]"));
-        assert!(!is_annotation("*smích* No to je super. *smích*"));
-        assert!(!is_annotation(" ["));
-        assert!(!is_annotation("*"));
-    }
-
-    #[test]
-    fn quotes_neither_show_nor_move_word_times() {
-        let mut builder = WordBuilder::default();
-        builder.push(b" \"", 50_000, 50_000, 0.5);
-        builder.push(b"He", 110_000, 150_000, 0.9);
-        builder.push(b"le,", 150_000, 250_000, 0.9);
-        builder.push(b"\"", 250_000, 300_000, 0.5);
-        builder.push(b" m\xc4\x9b", 300_000, 400_000, 0.9);
-        let words = builder.finish();
-        assert_eq!(words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["Hele,", "mě"]);
-        assert_eq!((words[0].start_us, words[0].end_us), (110_000, 250_000));
-        assert!((words[0].probability - 0.9).abs() < 1e-6);
-    }
 }

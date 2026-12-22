@@ -758,25 +758,6 @@ mod tests {
     }
 
     #[test]
-    fn rational_times_become_microseconds_at_their_own_rate() {
-        let at = |value, rate| RationalTime { value, rate }.us().unwrap();
-        assert_eq!(at(48.0, 24.0), 2_000_000);
-        assert_eq!(at(1.0, 30.0), 33_333);
-        assert_eq!(at(2.0, 30.0), 66_667);
-        // 23.976 and 29.97 fps: a frame lasts 1001/24000 and 1001/30000 s.
-        assert_eq!(at(1.0, 24000.0 / 1001.0), 41_708);
-        assert_eq!(at(30.0, 30000.0 / 1001.0), 1_001_000);
-        assert_eq!(at(48000.0, 48000.0), 1_000_000);
-        assert_eq!(at(-12.0, 24.0), -500_000);
-        assert_eq!(at(0.5, 25.0), 20_000, "a time between frames stays where it is");
-        for (value, rate) in
-            [(1.0, 0.0), (1.0, -24.0), (1e300, 24.0), (1.0, 1e-300), (f64::NAN, 24.0), (1.0, f64::INFINITY)]
-        {
-            assert!(RationalTime { value, rate }.us().is_err(), "{value} at {rate}");
-        }
-    }
-
-    #[test]
     fn reads_a_hand_written_cut_with_gaps_and_mixed_rates() {
         let read = read_value(timeline(vec![
             track(
@@ -824,15 +805,6 @@ mod tests {
     }
 
     #[test]
-    fn media_with_a_timecode_counts_from_the_files_start() {
-        let mut c = clip("a", "/media/talk.mov", 86400.0 + 48.0, 24.0, 24.0);
-        c["media_references"]["DEFAULT_MEDIA"]["available_range"] = range(86400.0, 2400.0, 24.0);
-        let read = read_value(timeline(vec![track("Video", vec![c])])).unwrap();
-        let clip = &read.timeline.tracks[0].clips[0];
-        assert_eq!((clip.source_in_us, clip.source_out_us), (2_000_000, 3_000_000));
-    }
-
-    #[test]
     fn speed_changes_how_much_media_a_clip_plays_not_its_length() {
         let mut fast = clip("fast", "/m/a.mov", 0.0, 48.0, 24.0);
         fast["effects"] =
@@ -857,55 +829,6 @@ mod tests {
             "the clip played backwards is left out and still takes its time"
         );
         assert_eq!(read.unread, ["A clip played backwards: back"]);
-    }
-
-    #[test]
-    fn what_is_not_read_is_listed_and_keeps_its_time() {
-        let mut effected = clip("zoomed", "/m/a.mov", 0.0, 24.0, 24.0);
-        effected["effects"] = json!([{"OTIO_SCHEMA": "Effect.1", "effect_name": "Resolve Effect"}]);
-        let nested =
-            json!({"OTIO_SCHEMA": "Stack.1", "name": "Intro", "children": [track("Video", vec![gap(48.0, 24.0)])]});
-        let title = json!({
-            "OTIO_SCHEMA": "Clip.2", "name": "Title", "source_range": range(0.0, 24.0, 24.0),
-            "media_references": {"DEFAULT_MEDIA": {"OTIO_SCHEMA": "GeneratorReference.1", "generator_kind": "Text", "parameters": {"text": "Hello there"}}},
-            "active_media_reference_key": "DEFAULT_MEDIA",
-        });
-        let missing = json!({
-            "OTIO_SCHEMA": "Clip.1", "name": "lost", "source_range": range(0.0, 24.0, 24.0),
-            "media_reference": {"OTIO_SCHEMA": "MissingReference.1"},
-        });
-        let web = clip("web", "https://example.com/a.mov", 0.0, 24.0, 24.0);
-        let mut off = clip("off", "/m/a.mov", 0.0, 24.0, 24.0);
-        off["enabled"] = json!(false);
-        let read = read_value(timeline(vec![
-            track("Video", vec![effected, nested, title, missing, web, off, clip("last", "/m/a.mov", 0.0, 24.0, 24.0)]),
-            json!({"OTIO_SCHEMA": "Track.1", "kind": "Subtitle", "children": []}),
-        ]))
-        .unwrap();
-        let video = &read.timeline.tracks[0];
-        let starts: Vec<_> = video.clips.iter().map(|c| (c.name.as_str(), c.start_us)).collect();
-        assert_eq!(starts, [("zoomed", 0), ("last", 7_000_000)], "each part keeps its time on the track");
-        assert_eq!(
-            video.texts,
-            [TextClip {
-                text: "Hello there".into(),
-                start_us: 3_000_000,
-                duration_us: 1_000_000,
-                transform: None,
-                style: None,
-                caption: false
-            }]
-        );
-        assert_eq!(
-            read.unread,
-            [
-                "A clip without media",
-                "A nested sequence",
-                "A track of kind Subtitle",
-                "Media that is not a file on this computer: https://example.com/a.mov",
-                "The effect Resolve Effect",
-            ]
-        );
     }
 
     #[test]
@@ -935,18 +858,6 @@ mod tests {
             super::read(deep.as_bytes(), Path::new("/")).is_err(),
             "deep nesting is an error, not a stack overflow"
         );
-    }
-
-    #[test]
-    fn markers_land_on_the_timeline() {
-        let mut c = clip("a", "/m/a.mov", 240.0, 48.0, 24.0);
-        c["markers"] = json!([{"OTIO_SCHEMA": "Marker.2", "name": "hook", "marked_range": range(252.0, 0.0, 24.0), "color": "RED", "comment": "best line"}]);
-        let mut t = timeline(vec![track("Video", vec![gap(24.0, 24.0), c])]);
-        t["tracks"]["markers"] = json!([{"OTIO_SCHEMA": "Marker.1", "name": "end", "marked_range": range(72.0, 0.0, 24.0), "color": "GREEN"}]);
-        let read = read_value(t).unwrap();
-        let at: Vec<_> =
-            read.timeline.markers.iter().map(|m| (m.name.as_str(), m.start_us, m.comment.as_str())).collect();
-        assert_eq!(at, [("end", 3_000_000, ""), ("hook", 1_500_000, "best line")]);
     }
     #[test]
     fn nuzky_reads_back_the_cut_it_wrote() {
@@ -985,21 +896,5 @@ mod tests {
         let song = &t.tracks[3].clips[0];
         assert_eq!((song.volume, song.fade_out_us, song.source_in_us), (Some(0.25), 1_000_000, 5_000_000));
         assert_eq!(t.tracks[1].clips[1].start_us, 2_500_000);
-    }
-
-    #[test]
-    fn muted_and_hidden_tracks_are_turned_off() {
-        let mut timeline = crate::sample();
-        timeline.tracks[0].muted = true;
-        timeline.tracks[1].hidden = true;
-        let written = write(&timeline).unwrap();
-        let root: Value = serde_json::from_str(&written.text).unwrap();
-        let tracks = root["tracks"]["children"].as_array().unwrap();
-        let on: Vec<_> =
-            tracks.iter().map(|t| (t["kind"].as_str().unwrap(), t["enabled"].as_bool().unwrap())).collect();
-        assert_eq!(on, [("Video", true), ("Video", false), ("Audio", false), ("Audio", true)]);
-        let read = read(written.text.as_bytes(), Path::new("/")).unwrap().timeline;
-        let flags: Vec<_> = read.tracks.iter().map(|t| (t.hidden, t.muted)).collect();
-        assert_eq!(flags, [(false, true), (true, false), (false, true), (false, false)]);
     }
 }

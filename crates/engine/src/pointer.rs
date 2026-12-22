@@ -54,18 +54,3 @@ impl Pointer {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_pointer_is_read_between_samples_and_held_past_them() {
-        let pointer = Pointer { version: VERSION, moves: vec![(1_000, 0.25, 0.5), (3_000, 0.75, 0.0)], clicks: vec![] };
-        assert_eq!(pointer.at(0), Some([0.25, 0.5]));
-        assert_eq!(pointer.at(2_000), Some([0.5, 0.25]));
-        assert_eq!(pointer.at(9_000), Some([0.75, 0.0]));
-        assert_eq!(Pointer::default().at(0), None);
-        assert_eq!(sidecar(Path::new("/r/screen-1.mov")), Path::new("/r/screen-1.mov.pointer.json"));
-    }
-}

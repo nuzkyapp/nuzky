@@ -25,4 +25,4 @@ esac
 : "${NUZKY_TOKENS_KEY:?set NUZKY_TOKENS_KEY to the API key}"
 NUZKY_TOKENS_AGENT=$agent NUZKY_TOKENS_API=$api NUZKY_TOKENS_MODEL=$model NUZKY_TOKENS_EFFORT=${4:-high} \
   NUZKY_TOKENS_KEY=$NUZKY_TOKENS_KEY \
-  scripts/isolated.sh cargo test -p nuzky-cli --test token_usage -- --ignored --nocapture
+  scripts/isolated.sh cargo test -p nuzky-cli --test cli token_usage:: -- --ignored --nocapture

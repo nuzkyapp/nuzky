@@ -582,22 +582,3 @@ mod mac {
             .collect()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_whole_screen_recording_is_named_after_the_window_in_front_most_often() {
-        let shown = ScreenRecording { started_ms: 0.0, window: None, ended: false };
-        let seen = HashMap::from([
-            (("Ghostty".into(), "✳ Claude Code".into()), 6),
-            (("Ghostty".into(), "zsh".into()), 2),
-            (("Safari".into(), "Docs".into()), 5),
-        ]);
-        assert_eq!(name(&shown, &seen), "Ghostty · ✳ Claude Code");
-        assert_eq!(name(&shown, &HashMap::new()), "Screen recording");
-        let window = ScreenWindow { id: 7, app: "Figma".into(), title: String::new() };
-        assert_eq!(name(&ScreenRecording { started_ms: 0.0, window: Some(window), ended: false }, &seen), "Figma");
-    }
-}

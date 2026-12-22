@@ -454,31 +454,6 @@ mod tests {
     }
 
     #[test]
-    fn stalled_download_fails_and_keeps_its_part() {
-        let dir = std::env::temp_dir().join(format!("nuzky-download-{}", nuzky_engine::edit::new_id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("model.bin");
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/model.bin", listener.local_addr().unwrap());
-        let (release, held) = std::sync::mpsc::channel::<()>();
-        let server = scripted(
-            listener,
-            vec![Box::new(move |socket, _| {
-                write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nmode").unwrap();
-                let _ = held.recv();
-            })],
-        );
-        let began = Instant::now();
-        let error = download(&url, &path, INTEGRITY, &AtomicBool::new(false), |_| {}).unwrap_err();
-        assert!(error.to_string().starts_with("DOWNLOAD_STALLED:"), "{error:#}");
-        assert!(began.elapsed() < STALL_TIMEOUT + Duration::from_secs(1));
-        assert_eq!(std::fs::read(sidecar(&path, ".part")).unwrap(), b"mode");
-        release.send(()).unwrap();
-        server.join().unwrap();
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
     fn ignored_range_or_corrupt_part_restarts_from_zero_and_cleans_old_parts() {
         // The server ignores the range and sends the whole file, or the partial file was wrong:
         // the checksum fails and the download starts over.

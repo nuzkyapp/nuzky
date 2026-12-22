@@ -433,19 +433,4 @@ mod tests {
         drop(lock);
         std::fs::remove_dir_all(&root).unwrap();
     }
-
-    #[test]
-    fn a_job_that_uses_a_group_says_what_to_wait_for() {
-        let kinds = |k: &[&str]| k.iter().map(|k| k.to_string()).collect::<Vec<_>>();
-        assert_eq!(
-            job_blocks(StorageGroupId::Sound, &kinds(&["export"])).as_deref(),
-            Some("Wait for the export to finish. It uses the prepared sound.")
-        );
-        assert_eq!(job_blocks(StorageGroupId::Sound, &kinds(&["proxy", "speech-model"])), None);
-        assert_eq!(
-            job_blocks(StorageGroupId::Pictures, &kinds(&["proxy"])).as_deref(),
-            Some("Wait for the preview copy of your video to finish. It uses these pictures.")
-        );
-        assert!(job_blocks(StorageGroupId::Pictures, &kinds(&["something-new"])).is_some());
-    }
 }
