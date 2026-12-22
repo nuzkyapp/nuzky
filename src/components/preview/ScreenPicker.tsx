@@ -15,9 +15,11 @@ function cancel() {
   document.querySelector<HTMLElement>("[data-pick-screen]")?.focus();
 }
 
+const previewCanvas = () => document.querySelector<HTMLCanvasElement>("canvas[data-preview-frame]");
+
 /** The colour the preview shows at a point of the frame, 0..1 each way. */
 function shownAt([x, y]: Pt): string | null {
-  const canvas = document.querySelector<HTMLCanvasElement>("canvas[data-preview-frame]");
+  const canvas = previewCanvas();
   if (!canvas?.width || !canvas.height) return null;
   const at = (v: number, size: number) => Math.min(size - 1, Math.max(0, Math.floor(v * size)));
   const pixel = canvas.getContext("2d")?.getImageData(at(x, canvas.width), at(y, canvas.height), 1, 1).data;
@@ -35,10 +37,22 @@ export function ScreenPicker({ width, height }: { width: number; height: number 
   const timeUs = useEditor((s) => s.timeUs);
   const revision = useEditor((s) => s.snap!.revision);
   const ref = useRef<HTMLDivElement>(null);
-  // Screen pixels from the frame's top-left corner; a corner of the picture is a likelier screen than its middle.
-  const [ring, setRing] = useState<Pt>([width * 0.1, height * 0.1]);
+  // Fractions of the frame, so the ring keeps its place when the window changes; a corner is a likelier screen than the middle.
+  const [ring, setRing] = useState<Pt>([0.1, 0.1]);
   const [color, setColor] = useState<string | null>(null);
+  // The corners of the clip's whole picture on the canvas; null while they are asked for.
   const [frame, setFrame] = useState<Pt[] | null>(null);
+
+  // The colour follows the picture too: the clip's screen comes back a moment after the picker opens.
+  useEffect(() => {
+    const canvas = previewCanvas();
+    const read = () => setColor(shownAt(ring));
+    read();
+    if (!canvas) return;
+    const drawn = new MutationObserver(read);
+    drawn.observe(canvas, { attributes: true, attributeFilter: ["data-n"] });
+    return () => drawn.disconnect();
+  }, [ring]);
 
   // The keyboard moves the ring from here on; ending the picking gives the focus back to the eyedropper.
   useEffect(() => ref.current?.focus(), []);
@@ -52,21 +66,21 @@ export function ScreenPicker({ width, height }: { width: number; height: number 
     let alive = true;
     api
       .layerBounds(timeUs)
-      .then((all) => alive && setFrame((all.find((b) => b.clipId === clipId)?.frame as Pt[] | undefined) ?? null))
+      .then((all) => {
+        if (!alive) return;
+        const mine = all.find((b) => b.clipId === clipId);
+        setFrame((mine?.frame as Pt[] | undefined) ?? null);
+        useKey.setState((s) => (s.picking ? { picking: { ...s.picking, hidden: !mine } } : s));
+      })
       .catch(() => alive && setFrame(null));
     return () => {
       alive = false;
     };
   }, [timeUs, revision, clipId]);
 
-  const move = (to: Pt) => {
-    const inside: Pt = [Math.min(width, Math.max(0, to[0])), Math.min(height, Math.max(0, to[1]))];
-    setRing(inside);
-    setColor(shownAt([inside[0] / width, inside[1] / height]));
-  };
+  const move = (to: Pt) => setRing([Math.min(1, Math.max(0, to[0])), Math.min(1, Math.max(0, to[1]))]);
   const take = (at: Pt) => {
-    const k = width / canvas.width;
-    if (frame) void pickScreen(alongQuad(frame, [at[0] / k, at[1] / k]));
+    if (frame) void pickScreen(alongQuad(frame, [at[0] * canvas.width, at[1] * canvas.height]));
   };
 
   useEffect(() => {
@@ -81,7 +95,7 @@ export function ScreenPicker({ width, height }: { width: number; height: number 
         if (!here || target?.closest("input, textarea, select, [contenteditable]")) return;
         const step = e.shiftKey ? 10 : 1;
         if (e.key === "Enter" && !(target instanceof HTMLButtonElement)) take(ring);
-        else if (moves[e.key]) move([ring[0] + moves[e.key][0] * step, ring[1] + moves[e.key][1] * step]);
+        else if (moves[e.key]) move([ring[0] + (moves[e.key][0] * step) / width, ring[1] + (moves[e.key][1] * step) / height]);
         else return;
       }
       e.preventDefault();
@@ -94,7 +108,7 @@ export function ScreenPicker({ width, height }: { width: number; height: number 
 
   const at = (e: React.PointerEvent): Pt => {
     const r = ref.current!.getBoundingClientRect();
-    return [e.clientX - r.left, e.clientY - r.top];
+    return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height];
   };
   return (
     <div
@@ -114,7 +128,7 @@ export function ScreenPicker({ width, height }: { width: number; height: number 
     >
       <div
         className="pointer-events-none absolute rounded-full border-[6px] shadow-[0_0_0_1.5px_white,0_0_0_2.5px_rgb(0_0_0/.6),inset_0_0_0_1.5px_white]"
-        style={{ left: ring[0] - RING / 2, top: ring[1] - RING / 2, width: RING, height: RING, borderColor: color ?? "transparent" }}
+        style={{ left: ring[0] * width - RING / 2, top: ring[1] * height - RING / 2, width: RING, height: RING, borderColor: color ?? "transparent" }}
       />
     </div>
   );
@@ -139,7 +153,9 @@ export function ScreenPickerStatus() {
   if (!picking) return null;
   return (
     <div className={reframing || following ? CHIP.replace("bottom-2", "bottom-11") : CHIP} role="status">
-      <span className="truncate">{over ? (picking.said ?? "Click the screen behind the subject") : "Move the playhead back over the clip"}</span>
+      <span className="truncate" title="Arrow keys move the ring, Shift ten times as far; Enter takes the color">
+        {!over ? "Move the playhead back over the clip" : picking.hidden ? "The clip isn't shown at the playhead" : (picking.said ?? "Click the green or blue screen")}
+      </span>
       <ChipButton title="Esc" onClick={cancel}>
         Cancel
       </ChipButton>

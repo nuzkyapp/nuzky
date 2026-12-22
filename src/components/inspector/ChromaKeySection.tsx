@@ -1,13 +1,14 @@
 import { AlertTriangle, Pipette } from "lucide-react";
-import { hasHue, keyOf, type ScreenKey, setKey, startPickingScreen, stopPickingScreen, turnOff, turnOn, useKey } from "../../lib/chromaKey";
+import { hasHue, isKeyed, keyOf, type ScreenKey, setKey, startPickingScreen, stopPickingScreen, turnOff, turnOn, useKey } from "../../lib/chromaKey";
+import { useEditor } from "../../lib/store";
 import type { Clip } from "../../lib/types";
-import { ColorInput, IconButton, Section, Slider, Switch } from "../ui";
+import { Button, ColorInput, IconButton, Section, Slider, Switch } from "../ui";
 import { useFold } from "./folds";
 
 const AMOUNTS = [
   { key: "strength", label: "Strength", title: "More clears shadows and folds of the screen, less keeps clothes and hair near its color" },
   { key: "softness", label: "Softness", title: "How gradually the edge fades" },
-  { key: "spill", label: "Spill", title: "How much of the screen's light comes off hair, skin and clothes" },
+  { key: "spill", label: "Remove tint", title: "Takes the screen's light off hair, skin and clothes. Past 50 % it also changes yellow and green clothes." },
 ] as const;
 
 /**
@@ -24,23 +25,41 @@ export function ChromaKeySection({ clips, fold = false }: { clips: Clip[]; fold?
   const found = keys.filter((k) => k !== null);
   const first: ScreenKey | undefined = found[0];
   const on = found.length === clips.length;
-  const same = (value: (k: ScreenKey) => string | number) => on && found.every((k) => value(k) === value(first));
+  const same = (value: (k: ScreenKey) => string | number) => found.every((k) => value(k) === value(first));
   const gray = found.some((k) => !hasHue(k.color));
   const problem = notFound ? "no screen found" : gray ? "nothing removed" : null;
   const said = finding ? "Finding the screen" : on ? "On" : first ? "Mixed" : "Off";
   const folding = useFold("key", [said, problem].filter(Boolean).join(" · "), !!first);
+  // On the main track nothing lies below, so the subject would stand on the canvas colour without a word why.
+  const bare = useEditor((s) => {
+    const main = s.snap?.project.tracks.find((t) => t.id === "main");
+    return clips.some((c) => isKeyed(c) && c.content.type === "media" && (c.content.background?.type ?? "none") === "none" && !!main?.clips.some((m) => m.id === c.id));
+  });
+  const pick = (
+    <Button className="h-7 shrink-0 px-2.5 text-[12px]" onClick={() => startPickingScreen(ids)}>
+      Pick color
+    </Button>
+  );
   const batch = ids.join(",");
 
   return (
     <Section title="Chroma key" fold={fold ? folding : undefined}>
       <div className="flex items-center justify-between gap-2">
         <span className="text-[12px] text-muted">Remove the green or blue screen</span>
-        <Switch label="Chroma key" checked={on || finding} onChange={(v) => void (v ? turnOn(clips) : turnOff(ids))} />
+        <Switch label="Chroma key" checked={on || finding} onChange={(v) => void (v ? turnOn(clips) : turnOff(clips))} />
       </div>
       {finding && (
         <p role="status" className="text-[12px] text-muted">
           Finding the screen's color…
         </p>
+      )}
+      {first && !on && !finding && (
+        <p className="tabular text-[12px] text-muted">
+          On for {found.length} of {clips.length} clips
+        </p>
+      )}
+      {bare && !finding && (
+        <p className="text-[12px] text-muted">Nothing is behind this clip. Choose Color or Image in Background, or put it on a track above.</p>
       )}
       {first && !finding && (
         <>
@@ -58,10 +77,13 @@ export function ChromaKeySection({ clips, fold = false }: { clips: Clip[]; fold?
             </IconButton>
           </div>
           {(notFound || gray) && (
-            <p role="status" className="flex items-start gap-1.5 text-[12px] text-muted">
-              <AlertTriangle size={14} className="mt-px shrink-0 text-warn" />
-              {notFound ? "No green or blue screen was found. Pick its color in the preview." : "Gray, black and white can't be removed. Pick the color of the screen."}
-            </p>
+            <div role="status" className="flex items-center justify-between gap-2 text-[12px] text-muted">
+              <span className="flex items-start gap-1.5">
+                <AlertTriangle size={14} className="mt-px shrink-0 text-warn" />
+                {notFound ? "No green or blue screen was found" : "Gray, black and white can't be removed"}
+              </span>
+              {!picking && pick}
+            </div>
           )}
           {AMOUNTS.map(({ key, label, title }) => (
             <Slider

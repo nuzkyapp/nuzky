@@ -165,6 +165,14 @@ def chroma_key(r):
     r.check('the switch turns the key off', wait(lambda: key_of(r, clip) is None, 5), key_of(r, clip))
     r.key('z', ctrlKey=True)
     r.check('Ctrl+Z brings the key back in one step', wait(lambda: key_of(r, clip) == before, 5), key_of(r, clip))
+    switch = f"document.querySelector('{SECTION} [role=switch][aria-label=\"Chroma key\"]')"
+    r.s.call(EDIT, {'type': 'updateClip', 'clipId': clip, 'chromaKey': {**before, 'strength': 0.7}})
+    tuned = wait(lambda: (k := key_of(r, clip)) != before and k, 5)
+    r.s.run(switch + '.click()')
+    wait(lambda: key_of(r, clip) is None, 5)
+    r.s.run(switch + '.click()')
+    r.check('off and on again keeps the colour and the values', wait(lambda: key_of(r, clip) == tuned, 5), key_of(r, clip))
+    says_what_to_do(r, clip)
     r.check('no error toast', not r.errors(), r.errors())
     over_mcp(r)
 
@@ -208,6 +216,23 @@ def picks(r, clip):
     keyed = wait(lambda: (k := key_of(r, clip)) != picked and k, 5)
     r.check('Enter takes the colour under the ring', keyed and int(keyed['color'][3:5], 16) / GREEN[1] > 0.85, keyed)
     r.check('no message is left', wait(lambda: r.s.run(SAID) == '', 5), r.s.run(SAID))
+
+
+def says_what_to_do(r, clip):
+    """Two clips with one key between them, and a clip on the main track without a screen, which has nothing behind it either."""
+    section = f"""return [...document.querySelectorAll('{SECTION} h3')].find((h) => h.textContent === 'Chroma key').closest('section').innerText"""
+    plate = r.track()[0]['id']
+    r.s.run(f'{STORE}.select(arguments[0])', [plate, clip])
+    r.check('with two clips selected it says for how many the key is on', wait(lambda: 'On for 1 of 2 clips' in r.s.run(section), 5), r.s.run(section))
+    look(r, 'inspector-two-clips')
+    r.focus_clip(plate)
+    r.s.run(f"document.querySelector('{SECTION} [role=switch][aria-label=\"Chroma key\"]').click()")
+    said = wait(lambda: 'No green or blue screen was found' in (t := r.s.run(section)) and t, 10)
+    r.check('a clip without a screen says so and offers Pick color', said and 'Pick color' in said, r.s.run(section))
+    r.check('a clip on the main track says that nothing is behind it', said and 'Nothing is behind this clip' in said, said)
+    look(r, 'inspector-not-found')
+    r.s.run(f"document.querySelector('{SECTION} [role=switch][aria-label=\"Chroma key\"]').click()")
+    wait(lambda: key_of(r, plate) is None, 5)
 
 
 def over_mcp(r):

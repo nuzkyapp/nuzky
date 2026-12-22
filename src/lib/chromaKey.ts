@@ -18,14 +18,16 @@ interface KeyState {
   finding: string[];
   /** Clips where no screen was found and no colour was picked since. */
   notFound: string[];
-  /** The clip shown with its screen while its colour is picked for `ids`; `said` is why the last point gave none. */
-  picking: { clipId: string; ids: string[]; said: string | null } | null;
+  /** The clip shown with its screen while its colour is picked for `ids`; `said` is why the last point gave none and `hidden` that nothing of it shows at the playhead. */
+  picking: { clipId: string; ids: string[]; said: string | null; hidden?: boolean } | null;
+  /** The key each clip had when it was turned off, and for which file, so turning it on again to compare brings it back. */
+  last: Record<string, { assetId: string; key: ScreenKey }>;
 }
 
-export const useKey = create<KeyState>(() => ({ finding: [], notFound: [], picking: null }));
+export const useKey = create<KeyState>(() => ({ finding: [], notFound: [], picking: null, last: {} }));
 
 useEditor.subscribe((s, prev) => {
-  if (prev.snap && s.snap?.sessionEpoch !== prev.snap.sessionEpoch) useKey.setState({ finding: [], notFound: [], picking: null });
+  if (prev.snap && s.snap?.sessionEpoch !== prev.snap.sessionEpoch) useKey.setState({ finding: [], notFound: [], picking: null, last: {} });
 });
 
 // The preview shows one thing to pick at a time.
@@ -65,13 +67,25 @@ export function setKey(ids: string[], change: Partial<Omit<ScreenKey, "type">>, 
   );
 }
 
-export function turnOff(ids: string[]) {
+export function turnOff(clips: Clip[]) {
+  if (aiLocked()) return;
+  const ids = clips.map((clip) => clip.id);
   stopPickingScreen();
-  useKey.setState((s) => ({ finding: without(s.finding, ids), notFound: without(s.notFound, ids) }));
+  useKey.setState((s) => {
+    const last = { ...s.last };
+    for (const clip of clips) {
+      const key = keyOf(clip);
+      if (key && clip.content.type === "media" && !s.notFound.includes(clip.id)) last[clip.id] = { assetId: clip.content.assetId, key };
+    }
+    return { last, finding: without(s.finding, ids), notFound: without(s.notFound, ids) };
+  });
   return editClips(ids, (clip) => (keyOf(clip) ? { type: "updateClip", clipId: clip.id, chromaKey: { type: "none" } } : null));
 }
 
-/** Finds the screen of each clip without a key and takes it out, as one undo step. A key already set stays as it is. */
+/**
+ * Finds the screen of each clip without a key and takes it out, as one undo step. A clip that had a key before it was
+ * turned off gets that one back, and a key already set stays as it is.
+ */
 export async function turnOn(clips: Clip[]) {
   if (aiLocked()) return;
   const ids = clips.filter((clip) => !keyOf(clip)).map((clip) => clip.id);
@@ -82,12 +96,15 @@ export async function turnOn(clips: Clip[]) {
   // Turning it off again, or another project, ends the look.
   const current = () => epoch === currentEpoch() && ids.every((id) => useKey.getState().finding.includes(id));
   try {
-    const colors = await api.findScreens(ids, epoch);
+    const { last } = useKey.getState();
+    const before = new Map(clips.flatMap((c) => (c.content.type === "media" && last[c.id]?.assetId === c.content.assetId ? [[c.id, last[c.id].key]] : [])));
+    const fresh = ids.filter((id) => !before.has(id));
+    const colors = fresh.length > 0 ? await api.findScreens(fresh, epoch) : [];
     if (!current() || aiLocked()) return;
-    const found = new Map(ids.map((id, i) => [id, colors[i]]));
-    useKey.setState((s) => ({ notFound: [...without(s.notFound, ids), ...ids.filter((id) => !found.get(id))] }));
+    const found = new Map(fresh.map((id, i) => [id, colors[i]]));
+    useKey.setState((s) => ({ notFound: [...without(s.notFound, ids), ...fresh.filter((id) => !found.get(id))] }));
     await editClips(ids, (clip) =>
-      clip.content.type === "media" ? { type: "updateClip", clipId: clip.id, chromaKey: { type: "color", ...START, color: found.get(clip.id) ?? COMMON_GREEN } } : null,
+      clip.content.type === "media" ? { type: "updateClip", clipId: clip.id, chromaKey: before.get(clip.id) ?? { type: "color", ...START, color: found.get(clip.id) ?? COMMON_GREEN } } : null,
     );
   } catch (e) {
     if (current()) useEditor.getState().toast({ kind: "error", text: `The screen's color could not be found: ${plainError(errorText(e))}` });
@@ -120,7 +137,11 @@ export function startPickingScreen(ids: string[]) {
   useEditor.getState().togglePlay();
 }
 
+/** Counts the points taken, so only the last one's answer counts, and none after picking ended. */
+let pick = 0;
+
 export function stopPickingScreen() {
+  pick++;
   if (useKey.getState().picking) useKey.setState({ picking: null });
 }
 
@@ -128,12 +149,14 @@ export function stopPickingScreen() {
 export async function pickScreen(at: [number, number]) {
   const { picking } = useKey.getState();
   if (!picking || aiLocked()) return;
-  const say = (said: string) => useKey.setState((s) => (s.picking === picking ? { picking: { ...picking, said } } : s));
-  if (at.some((v) => v < 0 || v > 1)) return say("Click inside the clip");
   const epoch = currentEpoch();
+  const mine = ++pick;
+  const current = () => mine === pick && useKey.getState().picking?.clipId === picking.clipId && epoch === currentEpoch();
+  const say = (said: string) => useKey.setState((s) => (s.picking && current() ? { picking: { ...s.picking, said } } : s));
+  if (at.some((v) => v < 0 || v > 1)) return say("Click inside the clip");
   try {
     const color = await api.pickScreenColor(picking.clipId, useEditor.getState().timeUs, at, epoch);
-    if (useKey.getState().picking !== picking || epoch !== currentEpoch()) return;
+    if (!current()) return;
     if (!hasHue(color)) return say("That is gray. Click the green or blue screen");
     stopPickingScreen();
     document.querySelector<HTMLElement>("[data-pick-screen]")?.focus();

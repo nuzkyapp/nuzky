@@ -166,7 +166,7 @@ export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold
       )}
       {blurGone && (
         <p role="status" className="text-[12px] text-muted">
-          Chroma key takes out what Blur would blur. Turn it off, or choose Color or Image.
+          Chroma key already takes out what Blur would blur. Choose Color or Image.
         </p>
       )}
       {on && unavailable && (

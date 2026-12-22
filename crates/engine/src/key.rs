@@ -149,8 +149,10 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let trace = clamp(along / size, 0.0, 1.0);
     let on = min(1.0, 2.0 * key.curve.z);
     let everywhere = max(0.0, 2.0 * key.curve.z - 1.0);
-    let spill = on * mix(tint, trace, max(everywhere, min(1.0, 4.0 * (1.0 - a))));
-    let light = GIVE_BACK * spill * a * dot(screen, LUMA);
+    // Hair and skin are warmer than grey, so in a pixel mixed with the screen a little more of it is there than shows.
+    let mixed = smoothstep(0.0, 0.15, share);
+    let spill = on * mix(tint, trace * (1.0 + 0.15 * mixed), max(everywhere, mixed));
+    let light = GIVE_BACK * spill * (1.0 - min(1.0, 4.0 * (1.0 - a))) * dot(screen, LUMA);
     // What is left is the subject's share of the pixel, brought back to the subject's own colour.
     let clean = clamp(
         mix(rgb, (rgb - spill * screen + light) / max(1.0 - share * (1.0 - a), 0.15), on),
