@@ -332,14 +332,18 @@ pub enum EditCmd {
         cues: Option<Vec<Cue>>,
         transform: Option<Transform>,
     },
-    /// Changes a graphic: a new scene keeps the user's values of the inputs it still has, `values` sets inputs by name
-    /// (the others keep theirs), `cues` replaces its cues. Its place, length and transform change as for any clip.
+    /// Changes a graphic: `set` changes parts of its scene, by path from the scene (`three.lights[1].haze`) or from the
+    /// node or object with an id (`#lamp.position`, or `#lamp` for all of it); null takes a part out, `[+]` adds to a
+    /// list. A new `scene` replaces it all. Both keep the user's values of the inputs it still has, `values` sets inputs
+    /// by name (the others keep theirs), `cues` replaces its cues. Its place, length and transform change as for any clip.
     /// In a run the answer lists its findings in `graphics`.
     #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
     UpdateGraphic {
         clip_id: String,
         #[cfg_attr(feature = "ts", ts(optional = nullable, type = "unknown"))]
         scene: Option<serde_json::Value>,
+        #[cfg_attr(feature = "ts", ts(optional = nullable, type = "{ [key in string]: unknown }"))]
+        set: Option<std::collections::BTreeMap<String, serde_json::Value>>,
         values: Option<std::collections::BTreeMap<String, GraphicValue>>,
         cues: Option<Vec<Cue>>,
     },
@@ -1667,6 +1671,12 @@ impl Project {
     /// Ties a graphic's cues to the words they name and checks the graphic.
     fn settle_graphic(&self, clip: &mut Clip) -> Result<()> {
         crate::graphics::settle_cues(self, clip);
+        // A Nuzky from before 3D then says it is too old instead of naming a field it does not know.
+        if crate::graphics::has_three(clip)
+            && let ClipContent::Graphic { scene, .. } = &mut clip.content
+        {
+            scene["api"] = crate::graphics::API.into();
+        }
         let parts = crate::graphics::Parts::of(clip).expect("a graphic");
         crate::graphics::check(self, parts, clip.duration_us).map_err(|why| anyhow!("GRAPHIC_BROKEN: {why}"))
     }
@@ -2092,12 +2102,18 @@ impl Project {
                 out.select.push(clip.id.clone());
                 self.tracks[track].clips.push(clip);
             }
-            EditCmd::UpdateGraphic { clip_id, scene, values, cues } => {
+            EditCmd::UpdateGraphic { clip_id, scene, set, values, cues } => {
                 let (ti, ci) = self.find_clip(&clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
                 let mut clip = self.tracks[ti].clips[ci].clone();
                 let ClipContent::Graphic { scene: was, values: kept, cues: tied, .. } = &mut clip.content else {
                     bail!("Only a graphic has a scene");
                 };
+                let mut scene = scene.or_else(|| set.is_some().then(|| was.clone()));
+                for (path, value) in set.into_iter().flatten() {
+                    let scene = scene.as_mut().expect("the scene to change");
+                    crate::graphics::scene::set(scene, &path, value)
+                        .map_err(|why| anyhow!("GRAPHIC_BROKEN: set \"{path}\": {why}"))?;
+                }
                 if let Some(scene) = scene {
                     kept.retain(|name, value| crate::graphics::scene::takes(&scene, name, value));
                     *was = scene;
@@ -4299,8 +4315,12 @@ impl Editor {
             let mut outcome = EditOutcome::default();
             // Each edit names every clip it left alone, so a long batch would repeat the same ids by the million.
             let mut skipped = std::collections::HashSet::new();
-            for cmd in cmds {
-                let step = self.project.apply(cmd)?;
+            for (k, cmd) in cmds.into_iter().enumerate() {
+                let step = self.project.apply(cmd).map_err(|error| match error.to_string() {
+                    // Whoever wrote the scene finds the place by its path in the batch.
+                    why if why.starts_with("GRAPHIC_BROKEN") => error.context(format!("edits[{k}]")),
+                    _ => error,
+                })?;
                 outcome.select.extend(step.select);
                 outcome.skipped.extend(step.skipped.into_iter().filter(|id| skipped.insert(id.clone())));
             }

@@ -215,7 +215,7 @@ fn a_new_number_keeps_a_chart_in_proportion_and_an_edited_name_keeps_its_place()
     });
     let widths = |values: BTreeMap<String, GraphicValue>| {
         let parts = Parts { scene: &chart, values: &values, cues: &[], scene_us: 3_000_000, offset_us: 0 };
-        let (spec, moves) = spec(parts).unwrap();
+        let (spec, moves) = spec(parts, false).unwrap();
         let laid = layout::lay_out_scene(
             &mut state().fonts,
             &spec,
@@ -236,7 +236,8 @@ fn a_new_number_keeps_a_chart_in_proportion_and_an_edited_name_keeps_its_place()
     let at = frame(&p, clip(&p, &id)).unwrap();
     let values =
         BTreeMap::from([("name".into(), GraphicValue::Text("Dianne Glavaš and the whole creative team".into()))]);
-    p.apply(EditCmd::UpdateGraphic { clip_id: id.clone(), scene: None, values: Some(values), cues: None }).unwrap();
+    p.apply(EditCmd::UpdateGraphic { clip_id: id.clone(), scene: None, set: None, values: Some(values), cues: None })
+        .unwrap();
     let longer = frame(&p, clip(&p, &id)).unwrap();
     let left = |f: Frame| f.centre[0] - f.size.0 / 2.0;
     assert_eq!(left(longer), left(at), "a longer name widens the plate from where it is anchored");
@@ -445,24 +446,32 @@ fn a_new_scene_keeps_the_values_it_still_takes() {
     let mut p = project();
     let id = add(&mut p, lower_third(), 1_000_000, 5_000_000, None);
     let renamed = BTreeMap::from([("name".to_owned(), GraphicValue::Text("Tomáš Mach".into()))]);
-    let rename = EditCmd::UpdateGraphic { clip_id: id.clone(), scene: None, values: Some(renamed.clone()), cues: None };
+    let rename = EditCmd::UpdateGraphic {
+        clip_id: id.clone(),
+        scene: None,
+        set: None,
+        values: Some(renamed.clone()),
+        cues: None,
+    };
     p.apply(rename).unwrap();
 
     let mut rebuilt = lower_third();
     rebuilt["root"]["enter"] = json!("fade");
-    p.apply(EditCmd::UpdateGraphic { clip_id: id.clone(), scene: Some(rebuilt), values: None, cues: None }).unwrap();
+    p.apply(EditCmd::UpdateGraphic { clip_id: id.clone(), scene: Some(rebuilt), set: None, values: None, cues: None })
+        .unwrap();
     assert_eq!(values_of(&p, &id), renamed, "a rebuilt scene keeps the name the user typed");
 
     let mut counter = lower_third();
     counter["root"]["children"] = json!([{"type": "number", "id": "name", "value": 12}]);
-    p.apply(EditCmd::UpdateGraphic { clip_id: id.clone(), scene: Some(counter), values: None, cues: None }).unwrap();
+    p.apply(EditCmd::UpdateGraphic { clip_id: id.clone(), scene: Some(counter), set: None, values: None, cues: None })
+        .unwrap();
     assert!(values_of(&p, &id).is_empty(), "a text cannot set the number that took its input's place");
 }
 
 fn laid(scene: &Value) -> layout::Laid {
     let values = BTreeMap::new();
     let parts = Parts { scene, values: &values, cues: &[], scene_us: 4_000_000, offset_us: 0 };
-    let (spec, moves) = spec(parts).unwrap();
+    let (spec, moves) = spec(parts, false).unwrap();
     layout::lay_out_scene(
         &mut state().fonts,
         &spec,
@@ -572,7 +581,7 @@ fn vertical() -> Project {
 fn laid_on(p: &Project, scene: &Value) -> layout::Laid {
     let values = BTreeMap::new();
     let parts = Parts { scene, values: &values, cues: &[], scene_us: 5_000_000, offset_us: 0 };
-    let (spec, moves) = spec(parts).unwrap();
+    let (spec, moves) = spec(parts, false).unwrap();
     layout::lay_out_scene(&mut state().fonts, &spec, &moves, &p.canvas, &BTreeMap::new(), 5.0, &Default::default())
         .unwrap()
 }
@@ -767,7 +776,7 @@ fn every_bundled_font_draws_its_own_spaces_and_digits_at_every_weight() {
 fn laid_with_pictures(p: &Project, scene: &Value) -> layout::Laid {
     let values = BTreeMap::new();
     let parts = Parts { scene, values: &values, cues: &[], scene_us: 4_000_000, offset_us: 0 };
-    let (spec, moves) = spec(parts).unwrap();
+    let (spec, moves) = spec(parts, false).unwrap();
     let images = image::sizes(p, scene);
     layout::lay_out_scene(&mut state().fonts, &spec, &moves, &p.canvas, &BTreeMap::new(), 4.0, &images).unwrap()
 }
@@ -959,4 +968,16 @@ fn a_shadow_is_a_switch_on_text_and_needs_a_fill_to_take_its_own_look() {
     assert!(path.contains("with a fill"), "{path}");
     let far = refused(json!({"type": "box", "w": 10, "h": 10, "shadow": {"blur": 500}}));
     assert!(far.contains("blur is from 0 to 200"), "{far}");
+}
+
+#[test]
+fn a_set_replaces_or_removes_a_whole_named_object() {
+    let mut scene = json!({"three": {"objects": [{"type": "group", "children": [
+        {"type": "sphere", "id": "sun", "radius": 1}, {"type": "box", "id": "crate"},
+    ]}]}});
+    super::scene::set(&mut scene, "#sun", json!({"type": "sphere", "radius": 3})).unwrap();
+    super::scene::set(&mut scene, "#crate", Value::Null).unwrap();
+    assert_eq!(scene["three"]["objects"][0]["children"], json!([{"type": "sphere", "id": "sun", "radius": 3}]));
+    assert!(super::scene::set(&mut scene, "#crate", Value::Null).is_err());
+    assert!(super::scene::set(&mut scene, "#sun", json!(4)).is_err());
 }

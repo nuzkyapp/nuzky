@@ -55,7 +55,7 @@ pub(crate) fn ensure(needed: &[Model], refused: &Refused, cancel: &AtomicBool, p
 }
 
 /// Finds the person in the frames the project's clip backgrounds show and measures the eyes its clips with eye
-/// contact show, getting the person and face models first.
+/// contact show, getting the person and face models first; a person in a 3D scene does without the subject model.
 pub(crate) fn prepare_mattes(
     project: &Project,
     cache: &Path,
@@ -67,7 +67,11 @@ pub(crate) fn prepare_mattes(
         return Ok(());
     }
     if !nuzky_engine::matte::missing(cache, project).is_empty() {
-        ensure(models::BACKGROUND, refused, cancel, progress)?;
+        let held = nuzky_engine::matte::held_unseen(cache, project);
+        let asked = ensure(if held { models::PERSON } else { models::BACKGROUND }, refused, cancel, progress);
+        if asked.is_err() && !models::missing(models::BACKGROUND, &nuzky_analysis::models_dir()).is_empty() {
+            asked?;
+        }
     }
     if !nuzky_engine::eyes::missing(cache, project).is_empty() {
         ensure(models::EYES, refused, cancel, progress)?;
@@ -101,5 +105,6 @@ pub fn download_models(
         )?;
         before += model.size;
     }
+    nuzky_engine::matte::look_again();
     Ok(())
 }

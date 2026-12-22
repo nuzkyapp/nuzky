@@ -1438,11 +1438,8 @@ fn reframe_stacks_and_fades_a_wide_clip_without_a_model_over_stdio() {
     let state = c.call("get_state", json!({}));
     let video = state["tracks"].as_array().unwrap().iter().filter(|t| t["kind"] == "video").count();
     assert_eq!(video, 1, "the copy is gone: {state}");
-    let transform = &state["tracks"][0]["clips"][0]["content"]["transform"];
-    assert_eq!(
-        (&transform["scale"], &transform["y"], &state["canvas"]["backgroundBlur"]),
-        (&json!(1.0), &json!(0.0), &json!(0.5))
-    );
+    let content = &state["tracks"][0]["clips"][0]["content"];
+    assert_eq!((content.get("transform"), &state["canvas"]["backgroundBlur"]), (None, &json!(0.5)), "{state}");
     c.call("end_run", json!({"run_id":run["run_id"],"action":"keep"}));
     c.finish();
 }
@@ -2066,7 +2063,7 @@ fn a_creator_style_reaches_the_agent_and_without_one_nothing_changes() {
     let rules = plain.init["result"]["instructions"].as_str().unwrap().to_owned();
     assert!(rules.starts_with("# Edit with Nuzky\n") && rules.len() <= 4096 && !rules.contains("\n## "), "{rules}");
     assert!(rules.contains("`begin_run` once per request") && rules.contains("MODEL_DECLINED"), "{rules}");
-    assert!(rules.ends_with("read it with get_guide(topics), several in one call: cut, cut-steps, caption-looks, restore, translate, capcut, footage, clips, cut-list, reframe, cover, reels, chapters, hooks, moment, editors, zoom, titles, transitions, broll, shapes, layout, brand, music, beats, headless, voiceover, edits, plugins, style, template, ask, copy, sound, look, speed, fit-length, asides, speed-through-waits, cold-open, punch-in, choosing-transitions, color-match, frame-screen, sponsor-segue, motion-graphics, visual-plan."), "{rules}");
+    assert!(rules.ends_with("read it with get_guide(topics), several in one call: cut, cut-steps, caption-looks, restore, translate, capcut, footage, clips, cut-list, reframe, cover, reels, chapters, hooks, moment, editors, zoom, titles, transitions, broll, shapes, layout, brand, music, beats, headless, voiceover, edits, plugins, style, template, ask, copy, sound, look, speed, fit-length, asides, speed-through-waits, cold-open, punch-in, choosing-transitions, color-match, frame-screen, sponsor-segue, motion-graphics, graphics-3d, visual-plan."), "{rules}");
     assert_eq!(plain.rpc("resources/list", json!({}))["result"]["resources"].as_array().unwrap().len(), 3);
     assert_eq!(plain.rpc("resources/read", json!({"uri":"nuzky://guide"}))["result"]["contents"][0]["text"], guide);
     assert!(
@@ -2087,7 +2084,7 @@ fn a_creator_style_reaches_the_agent_and_without_one_nothing_changes() {
     assert!(instructions.starts_with("This creator has their own editing style"), "{instructions}");
     assert!(at(&instructions, "read it whole with get_style") < at(&instructions, "# Edit with Nuzky"));
     assert!(
-        at(&instructions, "sponsor-segue, motion-graphics, visual-plan.") < at(&instructions, style)
+        at(&instructions, "sponsor-segue, motion-graphics, graphics-3d, visual-plan.") < at(&instructions, style)
             && at(&instructions, style) < 4096
     );
     assert!(instructions.ends_with(style) && !instructions.contains("\n## "), "{instructions}");
@@ -3343,7 +3340,8 @@ fn an_agent_ramps_and_reverses_a_clip_and_its_words_follow_over_stdio() {
 
     c.call("end_run", json!({"run_id":run,"action":"discard"}));
     let content = c.call("get_state", json!({}))["tracks"][0]["clips"][0]["content"].clone();
-    assert!(content.get("reverse").is_none() && content.get("ramp").is_none() && content["speed"] == 1.0, "{content}");
+    let usual = ["reverse", "ramp", "speed"].iter().all(|field| content.get(field).is_none());
+    assert!(usual, "a clip's usual speed is left out: {content}");
     assert_eq!(starts(&mut c), [200_000, 1_000_000, 1_800_000, 2_600_000]);
     c.finish();
 }
@@ -3599,7 +3597,7 @@ fn emphasis_suggests_and_apply_zooms_punches_in_as_one_undo_over_stdio() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|clip| (clip["startUs"].as_i64().unwrap(), clip["content"]["transform"]["scale"].as_f64().unwrap()))
+        .map(|clip| (clip["startUs"].as_i64().unwrap(), clip["content"]["transform"]["scale"].as_f64().unwrap_or(1.0)))
         .collect();
     assert_eq!(main.iter().map(|m| m.0).collect::<Vec<_>>(), [0, 4_850_000, 7_050_000]);
     assert!((main[1].1 - 1.24).abs() < 1e-6 && main[0].1 == 1.0 && main[2].1 == 1.0, "{main:?}");
@@ -6260,8 +6258,9 @@ fn cut_to_beats_recuts_the_main_track_on_frames_and_undoes_over_stdio() {
     apply["request_id"] = json!("cut");
     let applied = c.call("cut_to_beats", apply.clone());
     assert_eq!(applied["cut_us"], planned["cut_us"]);
-    // A cut on every beat is more clips than the unfiltered state holds: it gives their count, a range gives them.
-    assert_eq!(c.call("get_state", json!({}))["tracks"][0]["clips_omitted"], expected.len());
+    // Without what every clip starts with, the unfiltered state holds a cut on every beat too.
+    let whole = c.call("get_state", json!({}));
+    assert_eq!(whole["tracks"][0]["clips"].as_array().unwrap().len(), expected.len());
     let after = c.call("get_state", json!({"range":{"startUs":0,"endUs":end}}));
     let main = after["tracks"][0]["clips"].as_array().unwrap();
     assert_eq!(
