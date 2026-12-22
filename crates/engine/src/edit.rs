@@ -277,9 +277,9 @@ pub enum EditCmd {
         transform: Option<Transform>,
     },
     /// Changes a graphic: `set` changes parts of its scene, by path from the scene (`three.lights[1].haze`) or from the
-    /// node or object with an id (`#lamp.position`); null takes a part out, `[+]` adds to a list. A new `scene` replaces it
-    /// all. Both keep the user's values of the inputs it still has, `values` sets inputs by name
-    /// (the others keep theirs), `cues` replaces its cues. Its place, length and transform change as for any clip.
+    /// node or object with an id (`#lamp.position`, or `#lamp` for all of it); null takes a part out, `[+]` adds to a
+    /// list. A new `scene` replaces it all. Both keep the user's values of the inputs it still has, `values` sets inputs
+    /// by name (the others keep theirs), `cues` replaces its cues. Its place, length and transform change as for any clip.
     /// In a run the answer lists its findings in `graphics`.
     #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
     UpdateGraphic {

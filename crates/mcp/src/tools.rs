@@ -3048,7 +3048,7 @@ impl Backend {
         ensure!((96..=full).contains(&width), "INVALID_ARGUMENTS: width must be 96..={full}");
         cover_media(&project, thumbnail)?;
         if thumbnail.image.is_none() {
-            self.require_mattes(&project, state)?;
+            self.await_mattes(&project, state)?;
         }
         let mut renderer = Renderer::new().context("Starting frame renderer")?;
         renderer.use_mattes(self.host.cache_dir.clone(), Pending::Fail);

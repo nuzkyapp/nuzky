@@ -356,15 +356,26 @@ pub fn images(scene: &Value) -> std::collections::BTreeSet<String> {
 }
 
 /// Puts `value` at `path` in the scene: keys and list places from its top, `three.lights[1].haze`, or from the node or
-/// object with an id, `#lamp.position`. Null takes the part out; `[+]` adds to a list. The error says where it ends.
+/// object with an id, `#lamp.position`, or that whole object, `#lamp`. Null takes the part out; `[+]` adds to a list.
+/// The error says where it ends.
 pub fn set(scene: &mut Value, path: &str, value: Value) -> Result<(), String> {
     let (mut at, rest) = match path.strip_prefix('#') {
         None => (scene, path),
         Some(named) => {
             let end = named.find(['.', '[']).unwrap_or(named.len());
-            let node =
-                find_id_mut(scene, &named[..end]).ok_or_else(|| format!("nothing has the id \"{}\"", &named[..end]))?;
-            (node, named[end..].trim_start_matches('.'))
+            let (id, rest) = (&named[..end], named[end..].trim_start_matches('.'));
+            let unknown = || format!("nothing has the id \"{id}\"");
+            if rest.is_empty() && value.is_null() {
+                return if remove_id(scene, id) { Ok(()) } else { Err(unknown()) };
+            }
+            let node = find_id_mut(scene, id).ok_or_else(unknown)?;
+            if rest.is_empty() {
+                let Value::Object(mut new) = value else { return Err(format!("\"#{id}\" takes a whole object")) };
+                new.entry("id").or_insert_with(|| id.into());
+                *node = Value::Object(new);
+                return Ok(());
+            }
+            (node, rest)
         }
     };
     let steps: Vec<&str> = rest.split(['.', '[']).map(|s| s.trim_end_matches(']')).filter(|s| !s.is_empty()).collect();
@@ -393,6 +404,21 @@ pub fn set(scene: &mut Value, path: &str, value: Value) -> Result<(), String> {
         _ => return Err(missing(last)),
     }
     Ok(())
+}
+
+/// Takes the member of a list with the id out, and says whether there was one.
+fn remove_id(value: &mut Value, id: &str) -> bool {
+    match value {
+        Value::Object(map) => map.values_mut().any(|v| remove_id(v, id)),
+        Value::Array(list) => match list.iter().position(|v| v.get("id").and_then(Value::as_str) == Some(id)) {
+            Some(k) => {
+                list.remove(k);
+                true
+            }
+            None => list.iter_mut().any(|v| remove_id(v, id)),
+        },
+        _ => false,
+    }
 }
 
 fn find_id_mut<'a>(value: &'a mut Value, id: &str) -> Option<&'a mut Value> {
