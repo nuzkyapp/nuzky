@@ -228,8 +228,8 @@ function usePerson(paths: string[], wanted: boolean) {
       current = false;
     };
   }, [wanted, key, finished]);
-  const some = (files: string[]) => wanted && paths.some((p) => files.includes(p));
-  return { waiting: some(missing), nobody: some(empty) };
+  // A file still being looked through counts as empty until its first person.
+  return { waiting: wanted && paths.some((p) => missing.includes(p)), nobody: wanted && paths.some((p) => empty.includes(p) && !missing.includes(p)) };
 }
 
 /** Whether the person model can run and is installed, and how far its download is; checked again after one and after an export. */

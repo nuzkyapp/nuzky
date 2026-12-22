@@ -37,7 +37,6 @@ export const api = {
   listVersions: (limit: number) => invoke<ProjectVersion[]>("list_versions", { limit }),
   /** Restores a kept version as one undo step. */
   restoreVersion: (index: number, epoch: Epoch) => invoke<Snapshot>("restore_version", { index, expectedEpoch: epoch }),
-  /** Paths of files whose clips with a background still wait for the person to be found. */
   /** The files that wait for their person, and those no person was found in. */
   mattesMissing: () => invoke<[string[], string[]]>("mattes_missing"),
   eyesMissing: () => invoke<string[]>("eyes_missing"),

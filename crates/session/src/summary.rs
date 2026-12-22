@@ -9,6 +9,7 @@ use nuzky_engine::model::{
     language_name,
 };
 use nuzky_engine::recap::duration_text;
+use nuzky_engine::retime::Retime;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -230,12 +231,22 @@ fn mask(clip: &Clip) -> Option<Mask> {
     }
 }
 
-/// The file and the time in it the main track shows at `t_us`, to the millisecond.
-fn shown_source(project: &Project, t_us: i64) -> Option<(&str, i64)> {
+/// The file and the time in it the main track shows at `t_us`.
+fn shown_source(project: &Project, t_us: i64) -> Option<(&str, f64)> {
     let clip = project.tracks.iter().find(|t| t.id == MAIN_TRACK)?.clips.iter().find(|c| c.contains(t_us))?;
-    let (asset, from, to) = source(clip)?;
-    let at = from as f64 + (t_us - clip.start_us) as f64 * (to - from) as f64 / clip.duration_us as f64;
-    Some((asset, (at / 1000.0).round() as i64))
+    let (asset, from, _) = source(clip)?;
+    let at = Retime::of(clip).map_or(from as f64, |map| map.source_at((t_us - clip.start_us) as f64));
+    Some((asset, at))
+}
+
+/// Whether the main track shows the same picture in both, or none in both. A cut moves a ramped clip's times by less
+/// than a frame.
+fn same_picture(a: Option<(&str, f64)>, b: Option<(&str, f64)>) -> bool {
+    match (a, b) {
+        (Some((a, was)), Some((b, now))) => a == b && (was - now).abs() < 5_000.0,
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
@@ -636,7 +647,8 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
         // changes the picture.
         let same = |old: &Thumbnail, new: &Thumbnail| {
             Thumbnail { time_us: new.time_us, ..old.clone() } == *new
-                && (new.image.is_some() || shown_source(before, old.time_us) == shown_source(after, new.time_us))
+                && (new.image.is_some()
+                    || same_picture(shown_source(before, old.time_us), shown_source(after, new.time_us)))
         };
         let verb = match (before.thumbnail(format), after.thumbnail(format)) {
             (None, Some(_)) => "Made",

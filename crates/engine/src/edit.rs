@@ -1329,9 +1329,7 @@ impl Project {
                     self.tracks[ti].clips[ci].duration_us = 0
                 }
                 Some((before, after)) if inside && !before.is_empty() && !after.is_empty() => {
-                    set_words(&mut self.tracks[ti].clips[ci], after);
-                    self.split_clip(ti, ci, range.end_us);
-                    set_words(&mut self.tracks[ti].clips[ci], before);
+                    self.split_words(ti, ci, range.end_us, before);
                 }
                 Some((before, after)) => {
                     let keep_before = !before.is_empty();
@@ -1408,6 +1406,17 @@ impl Project {
         }
     }
 
+    /// Splits a generated caption at `at`: the first part says `before`, the second the words heard from there on.
+    fn split_words(&mut self, ti: usize, ci: usize, at: i64, before: Vec<CaptionWord>) -> usize {
+        let second = self.split_clip(ti, ci, at);
+        let clips = &mut self.tracks[ti].clips;
+        if let Some((_, after)) = heard_sides(&clips[second], 0, 0) {
+            set_words(&mut clips[second], after);
+        }
+        set_words(&mut clips[ci], before);
+        second
+    }
+
     /// Opens `delta` of time at `at` on one track: later clips move along, and a clip across the edge opens there too:
     /// video, sound and a caption split, the caption between its words; other text and images grow rather than
     /// showing twice.
@@ -1434,14 +1443,11 @@ impl Project {
                 }
             }
             sides => {
-                if let Some((_, after)) = &sides {
-                    set_words(clip, after.clone());
-                }
-                let second = self.split_clip(ti, ci, at);
+                let second = match sides {
+                    Some((before, _)) => self.split_words(ti, ci, at, before),
+                    None => self.split_clip(ti, ci, at),
+                };
                 self.tracks[ti].clips[second].start_us += delta;
-                if let Some((before, _)) = sides {
-                    set_words(&mut self.tracks[ti].clips[ci], before);
-                }
             }
         }
     }
@@ -3938,11 +3944,25 @@ fn in_step(clip: &Clip, of: &Clip) -> bool {
         && ts.windows(2).all(|w| gap((w[0] + w[1]) / 2.0) <= 400.0)
 }
 
-/// Makes a generated caption say exactly `kept`; one that keeps all its words keeps its line breaks.
+/// Makes a generated caption say exactly `kept`, some of its words, each still on a line of its own where one began
+/// between it and the one before.
 fn set_words(clip: &mut Clip, kept: Vec<CaptionWord>) {
     if let ClipContent::Text { text, words, .. } = &mut clip.content {
         if word_ranges(text, &kept).is_none() {
-            *text = kept.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+            let ranges = word_ranges(text, words).unwrap_or_default();
+            let at = |word: &CaptionWord| {
+                let same = |w: &CaptionWord| w.start_us == word.start_us && w.text == word.text;
+                words.iter().position(same).and_then(|i| ranges.get(i))
+            };
+            let mut said = String::new();
+            for (i, word) in kept.iter().enumerate() {
+                if i > 0 {
+                    let between = at(&kept[i - 1]).zip(at(word)).and_then(|(a, b)| text.get(a.end..b.start));
+                    said.push(if between.is_some_and(|between| between.contains('\n')) { '\n' } else { ' ' });
+                }
+                said.push_str(&word.text);
+            }
+            *text = said;
         }
         *words = kept;
     }
@@ -7234,7 +7254,7 @@ mod tests {
         (0..5_000_000).step_by(50_000).map(|t| spoken_at(p, t)).collect()
     }
 
-    /// A caption broken by hand into lines is still its words: one cut out leaves it, and a cut beside it keeps the lines.
+    /// A caption broken by hand into lines is still its words: one cut out leaves it, and the lines stay.
     #[test]
     fn a_word_cut_out_leaves_a_caption_with_a_line_break() {
         let (mut p, id) = karaoke();
@@ -7244,11 +7264,11 @@ mod tests {
             _ => unreachable!(),
         };
         let cut = |from: i64, to: i64| serde_json::json!({ "type": "rippleDeleteRanges", "ranges": [{ "startUs": from, "endUs": to }] });
-        edit(&mut p, serde_json::json!({ "type": "updateClip", "clipId": id, "text": "Dneska vám\nukážu jak " }));
+        edit(&mut p, serde_json::json!({ "type": "updateClip", "clipId": id, "text": "Dneska\nvám ukážu jak " }));
         edit(&mut p, cut(0, 500_000));
-        assert_eq!(text(&p), "Dneska vám\nukážu jak ");
-        edit(&mut p, cut(1_000_000, 1_400_000));
-        assert!(!text(&p).contains("vám"), "{}", text(&p));
+        assert_eq!(text(&p), "Dneska\nvám ukážu jak ");
+        edit(&mut p, cut(1_900_000, 2_400_000));
+        assert_eq!(text(&p), "Dneska\nvám");
     }
 
     #[test]

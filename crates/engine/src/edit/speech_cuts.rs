@@ -496,15 +496,15 @@ fn joinable(a: &Clip, b: &Clip) -> bool {
 fn join(a: &mut Clip, b: Clip) {
     let offset = a.duration_us;
     if generated(a) && generated(&b) {
-        let ClipContent::Text { words: later, .. } = b.content else { unreachable!() };
-        if let ClipContent::Text { words, .. } = &a.content {
-            let moved = later.into_iter().map(|w| CaptionWord {
+        let ClipContent::Text { text: rest, words: later, .. } = b.content else { unreachable!() };
+        if let ClipContent::Text { text, words, .. } = &mut a.content {
+            words.extend(later.into_iter().map(|w| CaptionWord {
                 start_us: w.start_us + offset,
                 end_us: w.end_us + offset,
                 ..w
-            });
-            let all = words.iter().cloned().chain(moved).collect();
-            set_words(a, all);
+            }));
+            let parts = [text.trim_matches([' ', '\n']), rest.trim_matches([' ', '\n'])];
+            *text = parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
         }
     } else if let (ClipContent::Media { fade_out_us, .. }, ClipContent::Media { fade_out_us: last, .. }) =
         (&mut a.content, &b.content)
