@@ -48,7 +48,7 @@ const AROUND: usize = 4;
 const CHANGE_EVERY_US: i64 = 8_000_000;
 const MAX_CHANGES: usize = 24;
 /// Titles, graphics and emoji named with their place.
-const MAX_THINGS: usize = 24;
+const MAX_THINGS: usize = 16;
 
 type Quad = [[f32; 2]; 4];
 /// A line of writing with its left, top, width and height in fractions of the picture.
@@ -1668,11 +1668,13 @@ fn timeline_lines(
         .extend(smiles(samples, &shots.of).into_iter().map(|(a, b)| (a, format!("{} smiles or laughs", span((a, b))))));
     let mut text = TextRenderer::new();
     let overlays = Overlays::of(project, &mut text);
-    for (thing, [x, y, w, h]) in overlays.placed(&mut text).into_iter().take(MAX_THINGS) {
+    let shows = |thing: &Clip| thing.start_us < range.1 && range.0 < thing.end_us();
+    let placed = overlays.placed(&mut text).into_iter().filter(|(thing, _)| shows(thing.clip));
+    for (thing, [x, y, w, h]) in placed.take(MAX_THINGS) {
         let ([left, top], [wide, high]) = (percent(project, [x, y]), percent(project, [w, h]));
         let when = span((thing.clip.start_us, thing.clip.end_us()));
         let what = format!("{} \"{}\"", thing.kind, gist(thing.label, 30));
-        moments.push((thing.clip.start_us, format!("{when} {what} lies at {left},{top},{wide},{high}")));
+        moments.push((thing.clip.start_us.max(range.0), format!("{when} {what} lies at {left},{top},{wide},{high}")));
     }
     moments.retain(|(t, _)| inside(*t));
     let mut voice = voice(project, derived, cache);

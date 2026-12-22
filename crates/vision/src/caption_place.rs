@@ -93,9 +93,11 @@ pub fn caption_height(
         shows.min_by_key(|(_, t)| (t - middle).abs()).copied()
     };
     let mut looks: Vec<(&str, i64)> = made.iter().skip(every / 2).step_by(every).copied().collect();
-    looks.extend(overlays.clips().filter(|c| !speech(c)).filter_map(during).take(LOOKS));
-    looks.sort_by_key(|(_, t)| *t);
-    looks.dedup();
+    for look in overlays.things().filter_map(during).take(LOOKS) {
+        if !looks.contains(&look) {
+            looks.push(look);
+        }
+    }
     let mut picture = without_backgrounds(project);
     picture.tracks.retain(|t| t.kind != TrackKind::Text);
     let size = timeline::size(&picture, LOOK_SIDE);

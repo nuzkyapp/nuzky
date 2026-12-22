@@ -213,8 +213,9 @@ impl<'a> Overlays<'a> {
         Self { project, layers }
     }
 
-    pub(crate) fn clips(&self) -> impl Iterator<Item = &Clip> {
-        self.layers.iter().map(|l| l.clip)
+    /// All but the captions.
+    pub(crate) fn things(&self) -> impl Iterator<Item = &Clip> {
+        self.layers.iter().filter(|l| l.kind != CAPTION).map(|l| l.clip)
     }
 
     /// All but the captions, each with the box around it in the middle of its time.
@@ -259,53 +260,72 @@ impl<'a> Overlays<'a> {
         rects
     }
 
-    /// The clips of `changed` that lie on another thing, each pair once and in words, at most `MAX_COLLISIONS`. What is
-    /// there on purpose is left out: a shape marks what is under it, a text whole on a plate or in the set of a graphic
-    /// is its label, and a title behind the speaker lies under a picture as large as the canvas.
-    pub fn collisions(&self, changed: &[&str], text: &mut TextRenderer) -> Vec<String> {
-        let mut found: Vec<String> = Vec::new();
-        let mut on_captions: Vec<&str> = Vec::new();
-        let marks = |l: &Layer| l.kind == SHAPE;
-        for layer in self.layers.iter().filter(|l| changed.contains(&l.clip.id.as_str()) && l.kind != CAPTION) {
-            for other in self.layers.iter().filter(|o| o.clip.id != layer.clip.id) {
-                let (from, to) =
-                    (layer.clip.start_us.max(other.clip.start_us), layer.clip.end_us().min(other.clip.end_us()));
-                let twice = changed.contains(&other.clip.id.as_str()) && other.clip.id < layer.clip.id;
-                let told = other.kind == CAPTION && on_captions.contains(&layer.clip.id.as_str());
-                if marks(layer) || marks(other) || to - from < SHORTEST_COLLISION_US || twice || told {
-                    continue;
+    /// Where the clips of `changed` lie on another thing, each pair once. What is there on purpose is left out: a shape
+    /// marks what is under it, a text whole on a plate or in the set of a graphic is its label, and a title behind the
+    /// speaker lies under a picture as large as the canvas.
+    pub fn collisions(&self, changed: &[&str], text: &mut TextRenderer) -> Vec<Collision> {
+        let mut found = Vec::new();
+        let things = |l: &&Layer| l.kind != CAPTION && l.kind != SHAPE;
+        for layer in self.layers.iter().filter(things).filter(|l| changed.contains(&l.clip.id.as_str())) {
+            let together = |o: &&Layer| {
+                let (from, to) = common(layer.clip, o.clip);
+                o.clip.id != layer.clip.id && to - from >= SHORTEST_COLLISION_US
+            };
+            let twice = |o: &&Layer| changed.contains(&o.clip.id.as_str()) && o.clip.id < layer.clip.id;
+            for other in self.layers.iter().filter(things).filter(together).filter(|o| !twice(o)) {
+                let (from, to) = common(layer.clip, other.clip);
+                if self.meet(layer, other, text) {
+                    let (from, to) = (from as f64 / 1e6, to as f64 / 1e6);
+                    let said = format!("{layer} lies on {other} from {from:.1} to {to:.1} s");
+                    found.push(Collision { clip_id: layer.clip.id.clone(), on: other.clip.id.clone(), said });
                 }
-                let meet = [2, 1, 3].map(|quarter| from + (to - from) * quarter / 4).into_iter().any(|t| {
-                    let bounds = layer_bounds(self.project, t, text);
-                    let rects = |l: &Layer| self.small(self.rects(l, t, &bounds));
-                    let above = |l: &Layer| bounds.iter().position(|(id, ..)| *id == l.clip.id);
-                    let (a, b) = (rects(layer), rects(other));
-                    let (first, second) = if above(layer) > above(other) { (&a, &b) } else { (&b, &a) };
-                    let plate = if above(layer) > above(other) { other } else { layer };
-                    first.iter().any(|p| second.iter().any(|q| meets(*p, *q) && !(plate.kind == GRAPHIC && on(*p, *q))))
-                });
-                if !meet {
-                    continue;
-                }
-                if found.len() == MAX_COLLISIONS {
-                    return found;
-                }
-                let name = |l: &Layer| format!("{} \"{}\" ({})", l.kind, l.label, l.clip.id);
-                let seconds = |t: i64| t as f64 / 1e6;
-                found.push(if other.kind == CAPTION {
-                    on_captions.push(&layer.clip.id);
-                    format!("{} lies on the captions from {:.1} s", name(layer), seconds(from))
-                } else {
-                    let (from, to) = (seconds(from), seconds(to));
-                    format!("{} lies on {} from {from:.1} to {to:.1} s", name(layer), name(other))
-                });
+            }
+            let captions: Vec<&Layer> = self.layers.iter().filter(|l| l.kind == CAPTION).filter(together).collect();
+            let every = captions.len().div_ceil(CAPTIONS_TRIED).max(1);
+            if let Some(other) = captions.into_iter().step_by(every).find(|o| self.meet(layer, o, text)) {
+                let said =
+                    format!("{layer} lies on the captions at {:.1} s", common(layer.clip, other.clip).0 as f64 / 1e6);
+                found.push(Collision { clip_id: layer.clip.id.clone(), on: CAPTION.into(), said });
             }
         }
         found
     }
+
+    fn meet(&self, a: &Layer, b: &Layer, text: &mut TextRenderer) -> bool {
+        let (from, to) = common(a.clip, b.clip);
+        [2, 1, 3].map(|quarter| from + (to - from) * quarter / 4).into_iter().any(|t| {
+            let bounds = layer_bounds(self.project, t, text);
+            let place = |l: &Layer| bounds.iter().position(|(id, ..)| *id == l.clip.id);
+            let (over, under) = if place(a) > place(b) { (a, b) } else { (b, a) };
+            let rects = |l: &Layer| self.small(self.rects(l, t, &bounds));
+            let plates = rects(under);
+            rects(over).iter().any(|p| plates.iter().any(|q| meets(*p, *q) && !(under.kind == GRAPHIC && on(*p, *q))))
+        })
+    }
 }
 
-const MAX_COLLISIONS: usize = 8;
+/// A thing that lies on another, or on the captions.
+pub struct Collision {
+    pub clip_id: String,
+    /// The other one's clip, or `caption`.
+    pub on: String,
+    /// In words, for an agent.
+    pub said: String,
+}
+
+impl std::fmt::Display for Layer<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} \"{}\" ({})", self.kind, self.label, self.clip.id)
+    }
+}
+
+/// When both show.
+fn common(a: &Clip, b: &Clip) -> (i64, i64) {
+    (a.start_us.max(b.start_us), a.end_us().min(b.end_us()))
+}
+
+/// Captions looked at under one thing, spread over its time: they share one place.
+const CAPTIONS_TRIED: usize = 12;
 /// Two things that pass in a shorter time than this are one going as the other comes.
 const SHORTEST_COLLISION_US: i64 = 200_000;
 /// Share of the smaller of two things that must be under the other for them to collide.
@@ -584,7 +604,7 @@ mod tests {
         let mut text = TextRenderer::new();
         let overlays = Overlays::of(&project, &mut text);
         let said = overlays.collisions(&[&title], &mut text);
-        assert!(said.len() == 1 && said[0].contains("\"Another one\"") && said[0].contains(&other), "{said:?}");
+        assert!(said.len() == 1 && said[0].said.contains("\"Another one\"") && said[0].on == other);
         assert_eq!(overlays.collisions(&[&title, &other], &mut text).len(), 1, "each pair once");
         assert!(overlays.collisions(&[&later], &mut text).is_empty(), "nothing else shows then");
         let placed = overlays.placed(&mut text);

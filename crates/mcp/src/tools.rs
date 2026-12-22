@@ -40,6 +40,8 @@ const WHOLE_CALL: std::time::Duration = std::time::Duration::from_secs(50);
 /// apply_edits leaves out clips longer than this: restyling 117 captions once answered 64 thousand characters,
 /// more than the agent could read.
 const MAX_CLIPS_CHARS: usize = 8_000;
+/// Things named that an edit put over others.
+const MAX_LIES_OVER: usize = 8;
 /// Claude Code keeps a text result over 50,000 characters in a file, which an agent with only Nuzky's tools cannot
 /// read, so the unfiltered state and a page of the transcript stay under it.
 const MAX_STATE_CHARS: usize = 45_000;
@@ -402,7 +404,7 @@ impl Backend {
                         error
                     }
                 })?;
-                let lies_over = self.lies_over(&applied);
+                let lies_over = self.lies_over(&state.project, &applied);
                 let mut result = serde_json::to_value(applied)?;
                 if !lies_over.is_empty() {
                     result["lies_over"] = json!(lies_over);
@@ -1419,19 +1421,47 @@ impl Backend {
             "start_us": clip.clip.start_us, "duration_us": clip.clip.duration_us, "transform": transform,
             "sticker": {"key": pick.key, "emoji": pick.emoji, "name": pick.name},
         });
-        let lies_over = self.lies_over(&result);
+        let lies_over = self.lies_over(&state.project, &result);
         if !lies_over.is_empty() {
             answer["lies_over"] = json!(lies_over);
         }
         Ok(answer)
     }
 
-    /// Which clips an edit added or changed now lie over a title, graphic, emoji or the captions, in words.
-    fn lies_over(&self, edited: &nuzky_session::EditResult) -> Vec<String> {
-        let changed: Vec<&str> = edited.clips.iter().map(|c| c.clip.id.as_str()).collect();
-        let Ok(state) = self.host.session.state() else { return Vec::new() };
+    /// Which things an edit added or changed now lie over a title, graphic, emoji or the captions, in words. A pair that
+    /// lay so before and only moved in time, as after a cut, is as someone wanted it.
+    fn lies_over(&self, before: &Project, edited: &nuzky_session::EditResult) -> Vec<String> {
+        let things = edited.clips.iter().filter(|c| {
+            c.track_id != nuzky_engine::edit::MAIN_TRACK
+                && !matches!(c.clip.content, ClipContent::Adjustment { .. } | ClipContent::Shape { .. })
+        });
+        let changed: Vec<&str> = things.map(|c| c.clip.id.as_str()).collect();
+        let Some(state) = (!changed.is_empty()).then(|| self.host.session.state().ok()).flatten() else {
+            return Vec::new();
+        };
         let mut text = nuzky_engine::text::TextRenderer::new();
-        nuzky_vision::covered::Overlays::of(&state.project, &mut text).collisions(&changed, &mut text)
+        let mut now = nuzky_vision::covered::Overlays::of(&state.project, &mut text).collisions(&changed, &mut text);
+        if !now.is_empty() {
+            let was = nuzky_vision::covered::Overlays::of(before, &mut text).collisions(&changed, &mut text);
+            // A cut in the middle of a thing leaves two that look the same, one of them new.
+            let look = |project: &Project, id: &str| {
+                let clip = project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == id);
+                clip.map(|c| {
+                    let mut content = c.content.clone();
+                    if let ClipContent::Media { source_in_us, .. } = &mut content {
+                        *source_in_us = 0;
+                    }
+                    content
+                })
+            };
+            now.retain(|c| {
+                !was.iter().any(|w| {
+                    look(before, &w.clip_id) == look(&state.project, &c.clip_id)
+                        && look(before, &w.on) == look(&state.project, &c.on)
+                })
+            });
+        }
+        now.into_iter().take(MAX_LIES_OVER).map(|c| c.said).collect()
     }
 
     fn analyze(&self, args: Analyze, state: &SessionState) -> Result<Value> {
