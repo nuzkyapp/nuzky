@@ -182,7 +182,7 @@ export default function Editor() {
    * it is closed, so it goes instead of standing on Home. */
   async function leave() {
     await closeVoiceover();
-    if (nothingIn(snapshot!)) await closeProject(true).catch(() => {});
+    if (snapshot && nothingIn(snapshot)) await closeProject(true).catch(() => {});
     else call('pause').catch(() => {});
     router.back();
   }
@@ -333,7 +333,7 @@ export default function Editor() {
       compact={sideways}
       missing={lost.map((a) => a.id)}
       onMissing={() => setSkipped(null)}
-      bottomInset={liquidGlass && !sideways ? covered || dockBottom + DOCK : 0}
+      bottomInset={!liquidGlass ? 0 : !sideways ? covered || dockBottom + DOCK : item || picking ? dockBottom + DOCK : 0}
       onScrubbing={(on) => {
         useEngine.setState({ scrubbing: on });
         if (on && playing) call('pause');
@@ -344,7 +344,7 @@ export default function Editor() {
   const bottom = (
     <Bottom
       project={project}
-      panel={panel}
+      panel={sideways && panel === 'ai' ? null : panel}
       item={item}
       picking={picking}
       sideways={sideways}

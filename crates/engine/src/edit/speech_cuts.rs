@@ -9,7 +9,7 @@ use anyhow::{Result, bail, ensure};
 
 use super::{EditOutcome, SpeechCutRange, TimeRange, heard_sides, new_id, set_words, shift_words, stays_in_place};
 use crate::model::{
-    CaptionWord, Clip, ClipContent, CutEdge, CutKind, CutTrack, MAX_SPEECH_CUTS, Project, SpeechCut, Track,
+    CaptionWord, Clip, ClipContent, CutEdge, CutKind, CutTrack, MAX_SPEECH_CUTS, Project, SpeechCut, Track, word_ranges,
 };
 use crate::retime::Retime;
 
@@ -408,8 +408,7 @@ fn slice(clip: &Clip, range: TimeRange, origin: i64) -> Option<Clip> {
 
 /// A generated caption, or a stretch of one without words: its text is its words.
 fn generated(clip: &Clip) -> bool {
-    matches!(&clip.content, ClipContent::Text { text, words, .. }
-        if words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ") == *text)
+    matches!(&clip.content, ClipContent::Text { text, words, .. } if word_ranges(text, words).is_some())
 }
 
 /// `b` plays on from `a` in the same file, at the same steady speed.

@@ -3903,7 +3903,7 @@ fn retext_words(words: &mut [CaptionWord], new: &str) {
 /// trim left outside the clip are not heard there, so they go.
 fn heard_sides(clip: &Clip, from: i64, to: i64) -> Option<(Vec<CaptionWord>, Vec<CaptionWord>)> {
     let ClipContent::Text { text, words, .. } = &clip.content else { return None };
-    if words.is_empty() || words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ") != *text {
+    if words.is_empty() || word_ranges(text, words).is_none() {
         return None;
     }
     let heard: Vec<_> =
@@ -3938,10 +3938,12 @@ fn in_step(clip: &Clip, of: &Clip) -> bool {
         && ts.windows(2).all(|w| gap((w[0] + w[1]) / 2.0) <= 400.0)
 }
 
-/// Makes a generated caption say exactly `kept`.
+/// Makes a generated caption say exactly `kept`; one that keeps all its words keeps its line breaks.
 fn set_words(clip: &mut Clip, kept: Vec<CaptionWord>) {
     if let ClipContent::Text { text, words, .. } = &mut clip.content {
-        *text = kept.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+        if word_ranges(text, &kept).is_none() {
+            *text = kept.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+        }
         *words = kept;
     }
 }
@@ -7230,6 +7232,23 @@ mod tests {
 
     fn spoken(p: &Project) -> Vec<Option<String>> {
         (0..5_000_000).step_by(50_000).map(|t| spoken_at(p, t)).collect()
+    }
+
+    /// A caption broken by hand into lines is still its words: one cut out leaves it, and a cut beside it keeps the lines.
+    #[test]
+    fn a_word_cut_out_leaves_a_caption_with_a_line_break() {
+        let (mut p, id) = karaoke();
+        let edit = |p: &mut Project, cmd: serde_json::Value| p.apply(serde_json::from_value(cmd).unwrap()).unwrap();
+        let text = |p: &Project| match &p.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == id).unwrap().content {
+            ClipContent::Text { text, .. } => text.clone(),
+            _ => unreachable!(),
+        };
+        let cut = |from: i64, to: i64| serde_json::json!({ "type": "rippleDeleteRanges", "ranges": [{ "startUs": from, "endUs": to }] });
+        edit(&mut p, serde_json::json!({ "type": "updateClip", "clipId": id, "text": "Dneska vám\nukážu jak " }));
+        edit(&mut p, cut(0, 500_000));
+        assert_eq!(text(&p), "Dneska vám\nukážu jak ");
+        edit(&mut p, cut(1_000_000, 1_400_000));
+        assert!(!text(&p).contains("vám"), "{}", text(&p));
     }
 
     #[test]

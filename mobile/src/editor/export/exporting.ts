@@ -11,7 +11,7 @@ import { call, fileUri, message, result, sessionEpoch, startJob, useEngine, wait
 import { outOfSpace } from '../../errors';
 import { fileName, fill, freeName, pickFolder, plainAddress } from '../../files';
 import { say } from '../../Messages';
-import { confirmCellular } from '../../models';
+import { allowExport } from '../../models';
 import { onCellular, setSettings, useSettings } from '../../settings';
 import { gallery, time } from '../../theme';
 import type { Job, Project } from '../../types';
@@ -178,13 +178,6 @@ async function askPhotos() {
   if (useSettings.getState().saveToAlbum) await requestPermissionsAsync(true).catch(() => {});
 }
 
-/** Over mobile data the user agrees to the models an export downloads first. */
-async function allowModels(name: string, epoch: string) {
-  if (!(await onCellular())) return true;
-  const { models } = await result<{ models: ExportModels }>('exportOffers', { name, epoch });
-  return models.sizeMb === 0 || confirmCellular(models.sizeMb * 1e6);
-}
-
 type Written = {
   path: string;
   bytes: number;
@@ -217,7 +210,7 @@ export const exportFile = (request: ExportRequest, sound: string | null) =>
   alone(async (project, epoch) => {
     const name = partName(fileName(project.name), request.range ?? null);
     if (!sound) {
-      if (!(await allowModels(name, epoch))) return;
+      if (!(await allowExport(name, epoch))) return;
       await askPhotos();
     }
     const path = `${newFolder()}/${plainAddress(name)}.${sound ?? 'mp4'}`;
@@ -237,7 +230,7 @@ export const exportFile = (request: ExportRequest, sound: string | null) =>
 
 export const exportRecap = () =>
   alone(async (project, epoch) => {
-    if (!(await allowModels(fileName(project.name), epoch))) return;
+    if (!(await allowExport(fileName(project.name), epoch))) return;
     await askPhotos();
     const { recapEndCard: endCard } = useSettings.getState();
     const args = { path: `${newFolder()}/${plainAddress(fileName(project.name))} recap.mp4`, runId: get().run, endCard };

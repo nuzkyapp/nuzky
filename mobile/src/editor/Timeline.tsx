@@ -549,8 +549,9 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
   const reveal = (row: Row, main?: Row) => {
     const [top, space] = [scrolled.current, room()];
     const [from, to] = span(row);
-    if (to - from > space || (from >= top && to <= top + space)) return;
-    let y = from < top ? from : to - space;
+    if (from >= top && to <= top + space) return;
+    // A lane taller than the room, as over the tools with the phone sideways, shows from its top.
+    let y = from < top || to - from > space ? from : to - space;
     if (main && main !== row) {
       const [lo, hi] = [Math.min(from, span(main)[0]), Math.max(to, span(main)[1])];
       if (hi - lo <= space) y = Math.min(lo, Math.max(hi - space, top));

@@ -42,7 +42,7 @@ import { AI_EDITING, itemsOf, openPanel, select, selected, useEditor } from './e
 import { fileName, plainAddress } from './files';
 import { Import, Stopped } from './importMedia';
 import { say } from './Messages';
-import { confirmCellular, missingBytes, refreshModels, refreshVision, useModels } from './models';
+import { allowExport, confirmCellular, missingBytes, refreshModels, refreshVision, useModels } from './models';
 import { onCellular, setSettings, useSettings, type AiProvider } from './settings';
 import { speechArgs } from './speech';
 import type { Project, Snapshot } from './types';
@@ -929,9 +929,11 @@ export async function exportRecap(runId: string): Promise<AiFile | null> {
   if (useAi.getState().recap || !snapshot) return null;
   set({ recap: { runId, job: null } });
   try {
+    const project = fileName(snapshot.project.name);
+    if (!(await allowExport(project, snapshot.sessionEpoch))) return null;
     const folder = String(Date.now());
     new Directory(Paths.cache, 'nuzky', 'exports', folder).create({ intermediates: true, idempotent: true });
-    const name = `${folder}/${plainAddress(fileName(snapshot.project.name))} recap.mp4`;
+    const name = `${folder}/${plainAddress(project)} recap.mp4`;
     const { recapEndCard: endCard } = useSettings.getState();
     const id = await startJob('exportRecap', { path: exportedPath(name), runId, endCard, epoch: snapshot.sessionEpoch });
     set({ recap: { runId, job: id } });

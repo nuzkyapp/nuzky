@@ -2,10 +2,11 @@ import { Alert } from 'react-native';
 import { create } from 'zustand';
 
 import { SPEECH_LANGUAGES } from '../../src/lib/transcript';
+import type { ExportModels } from '../../src/lib/types';
 import { showActionSheet } from './ActionSheet';
-import { call, message, runJob, startJob, useEngine, waitJob } from './engine';
+import { call, message, result, runJob, startJob, useEngine, waitJob } from './engine';
 import { sayWhy } from './Messages';
-import { setSettings, useSettings } from './settings';
+import { onCellular, setSettings, useSettings } from './settings';
 import type { SpeechModels, VisionModels, VisionSet } from './types';
 import { megabytes } from './ui';
 
@@ -146,6 +147,13 @@ export async function downloadVision(cellular: boolean) {
 }
 
 const gettingVision = () => Object.values(useEngine.getState().jobs).find((job) => job.kind === 'vision-models' && !job.done);
+
+/** Over mobile data the user agrees to the models an export of the project, a recap too, downloads first. */
+export async function allowExport(name: string, epoch: string) {
+  if (!(await onCellular())) return true;
+  const { models } = await result<{ models: ExportModels }>('exportOffers', { name, epoch });
+  return models.sizeMb === 0 || confirmCellular(models.sizeMb * 1e6);
+}
 
 /** Gets the models of `set`, after a download that already runs and asking first over mobile data; resolves whether they
  * are on the phone. */
