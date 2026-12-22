@@ -50,8 +50,8 @@ pub struct Join {
     pub t_us: i64,
     /// Where the face is after the cut, as a transform's offset from the middle of the canvas.
     pub at: Option<[f32; 2]>,
-    /// How far the head jumps, in head sizes (eyes to mouth); none without a face on both sides.
-    pub jump: Option<f32>,
+    /// How far the head jumps, in shares of the picture's width; none without a face on both sides.
+    pub moves: Option<f32>,
     /// How many times larger the face is after the cut.
     pub grows: Option<f32>,
     pub turn: Option<f32>,
@@ -119,13 +119,14 @@ fn grows(height: f32, width: f32) -> f32 {
 /// How the picture changes from `before` to `after`.
 pub(crate) fn compare(t_us: i64, before: &Look, after: &Look) -> Join {
     let faces = before.face.zip(after.face);
+    let distance = faces.map(|(a, b)| (a.at[0] - b.at[0]).hypot(a.at[1] - b.at[1]));
     // Black on both sides is the canvas around the picture.
     let shown = || before.small.iter().zip(&after.small).filter(|(a, b)| a.max(**b) > BLACK);
     let changed = shown().filter(|(a, b)| (*a - *b).abs() > CHANGED).count();
     Join {
         t_us,
         at: after.face.map(|f| [f.at[0] / after.aspect - 0.5, f.at[1] - 0.5]),
-        jump: faces.map(|(a, b)| (a.at[0] - b.at[0]).hypot(a.at[1] - b.at[1]) / ((a.size + b.size) / 2.0)),
+        moves: distance.map(|d| d / after.aspect),
         grows: faces.map(|(a, b)| grows(b.size / a.size, b.width / a.width)),
         turn: faces.map(|(a, b)| (a.yaw - b.yaw).abs()),
         changed: changed as f32 / shown().count().max(1) as f32,

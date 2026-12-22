@@ -27,14 +27,17 @@ const LONGEST_PUNCH_US: i64 = 8_000_000;
 /// quietest moment there, as a noisy room or street never gets quieter.
 const QUIET_DB: f64 = 20.0;
 const ROOM_DB: f64 = 6.0;
+/// A cut this close to the speech around it goes through the voice. The edges are already where it is quietest, so an
+/// agent has nothing to gain from hearing one that is only not silent.
+const VOICE_DB: f64 = 10.0;
 
+// Set on 108 pairs of frames that an editor's eye judged without seeing the numbers (docs/AI-ARCHITECTURE.md).
 /// With this share of the picture changed the camera or the place is another too, which reads as a new shot.
-const OTHER_PICTURE: f32 = 0.55;
-/// The head moved this far, in head sizes from eyes to mouth. A viewer sees less than this too, but a change of framing
-/// would show more than the jump it hides.
-const HEAD: f32 = 0.2;
+const OTHER_PICTURE: f32 = 0.6;
 /// With this share the head may hold still, but the hands or the body jump.
-const MOVED: f32 = 0.2;
+const MOVED: f32 = 0.13;
+/// The head jumps this share of the picture's width.
+const HEAD: f32 = 0.0175;
 
 /// What a cut does to the picture.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,7 +54,7 @@ pub fn look(join: &Join) -> Look {
     let grows = join.grows.map_or(0.0, |g| g.ln().abs());
     if join.changed >= OTHER_PICTURE {
         Look::Shot
-    } else if join.jump.is_some_and(|j| j >= HEAD)
+    } else if join.moves.is_some_and(|m| m >= HEAD)
         || grows >= 0.12
         || join.turn.is_some_and(|t| t >= 0.15)
         || join.changed >= MOVED
@@ -192,15 +195,19 @@ fn sound_ready(project: &Project, cache: &Path) -> bool {
         .all(|a| nuzky_engine::audio::pcm_path(cache, a).exists())
 }
 
-/// The loudest level that is quiet beside `levels`.
-fn quiet_level(levels: &[f64]) -> f64 {
+/// How loud the speech among `levels` is.
+fn loud_level(levels: &[f64]) -> f64 {
     let mut sorted = levels.to_vec();
     sorted.sort_by(f64::total_cmp);
-    let loud = sorted.get(sorted.len().saturating_sub(1) * 95 / 100).copied().unwrap_or(0.0);
-    (loud - QUIET_DB).max(sorted.first().copied().unwrap_or(0.0) + ROOM_DB)
+    sorted.get(sorted.len().saturating_sub(1) * 95 / 100).copied().unwrap_or(0.0)
 }
 
-/// `ranges` with each edge that lies in sound moved to the nearest quiet moment beside it: word times end before a drawn
+/// The loudest level that is quiet beside `levels`.
+fn quiet_level(levels: &[f64]) -> f64 {
+    (loud_level(levels) - QUIET_DB).max(levels.iter().copied().fold(f64::INFINITY, f64::min) + ROOM_DB)
+}
+
+/// `ranges` with each edge that lies in sound moved to the nearest quiet moment beside it, or else the quietest: word times end before a drawn
 /// out word does and start after a breath. An edge stays between the words around it and never reaches one of `words`,
 /// a hesitation of `gone` or the join of two clips.
 pub fn settled(project: &Project, words: &[TimelineWord], gone: &[TimeRange], ranges: Vec<TimeRange>, cache: &Path) -> Vec<TimeRange> {
@@ -225,9 +232,12 @@ pub fn settled(project: &Project, words: &[TimelineWord], gone: &[TimeRange], ra
         if levels.get(here).is_none_or(|l| *l <= limit) {
             return t;
         }
-        (0..levels.len())
-            .filter(|&i| levels[i] <= limit && (low..=high).contains(&at(i)))
+        let reach = || (0..levels.len()).filter(|&i| (low..=high).contains(&at(i)));
+        let quietest = || reach().min_by(|&a, &b| levels[a].total_cmp(&levels[b])).filter(|&i| levels[i] <= levels[here] - 3.0);
+        reach()
+            .filter(|&i| levels[i] <= limit)
             .min_by_key(|&i| i.abs_diff(here))
+            .or_else(quietest)
             .map_or(t, at)
     };
     ranges
@@ -257,7 +267,7 @@ pub fn sound(project: &Project, sources: &HashMap<String, Vec<Word>>, words: &[T
             let (from, to) = ((t - 300_000).max(0), (t + 300_000).min(project.duration_us()));
             let levels = ready.then(|| inputs::speech_levels(project, cache, from, to).ok()).flatten()?;
             let here = (((t - from) / inputs::LEVEL_BLOCK_US) as usize).min(levels.len().checked_sub(1)?);
-            (levels[here] > quiet_level(&levels)).then_some((t, None))
+            (levels[here] > quiet_level(&levels) && levels[here] > loud_level(&levels) - VOICE_DB).then_some((t, None))
         })
         .collect()
 }
@@ -277,8 +287,8 @@ mod tests {
     use super::*;
     use nuzky_engine::speech::map_words;
 
-    fn join(t_us: i64, jump: f32, changed: f32) -> Join {
-        Join { t_us, at: Some([0.1, -0.1]), jump: Some(jump), grows: Some(1.0), turn: Some(0.0), changed, blink: [0.0; 2] }
+    fn join(t_us: i64, moves: f32, changed: f32) -> Join {
+        Join { t_us, at: Some([0.1, -0.1]), moves: Some(moves), grows: Some(1.0), turn: Some(0.0), changed, blink: [0.0; 2] }
     }
 
     /// The fixture's take cut at every second into clips that skip a little of it.
@@ -293,18 +303,18 @@ mod tests {
 
     #[test]
     fn a_jump_changes_the_framing_and_a_smooth_cut_or_another_shot_does_not() {
-        assert_eq!(look(&join(0, 0.05, 0.1)), Look::Smooth);
-        assert_eq!(look(&join(0, 0.5, 0.2)), Look::Jump);
-        assert_eq!(look(&join(0, 0.02, 0.3)), Look::Jump);
-        assert_eq!(look(&join(0, 0.5, 0.8)), Look::Shot);
+        assert_eq!(look(&join(0, 0.005, 0.05)), Look::Smooth);
+        assert_eq!(look(&join(0, 0.05, 0.1)), Look::Jump);
+        assert_eq!(look(&join(0, 0.002, 0.3)), Look::Jump);
+        assert_eq!(look(&join(0, 0.05, 0.8)), Look::Shot);
         let (project, words) = cut();
         let times = picture_cuts(&project);
         assert!(times.len() >= 5, "{times:?}");
         let joins: Vec<Join> = times
             .iter()
-            .zip([0.5, 0.05, 0.5, 0.5, 0.5])
-            .zip([0.2, 0.1, 0.2, 0.2, 0.9])
-            .map(|((t, jump), changed)| join(*t, jump, changed))
+            .zip([0.05, 0.005, 0.05, 0.05, 0.05])
+            .zip([0.1, 0.05, 0.1, 0.1, 0.9])
+            .map(|((t, moves), changed)| join(*t, moves, changed))
             .collect();
         // Closer from the first jump over the smooth cut to the second jump, wide, then closer up to the other shot.
         let closer: Vec<(i64, i64)> = punched(&project, &joins).iter().map(|s| (s.0, s.1)).collect();
@@ -332,8 +342,8 @@ mod tests {
     fn a_plan_without_a_problem_says_only_how_many_cuts_it_has() {
         let (project, words) = cut();
         let cuts = picture_cuts(&project).len();
-        assert_eq!(forecast(&project, vec![], &[join(1_000_000, 0.05, 0.1)], &words, None), json!({"count": cuts}));
-        let kept = forecast(&project, vec![], &[join(1_000_000, 0.5, 0.1)], &words, None);
+        assert_eq!(forecast(&project, vec![], &[join(1_000_000, 0.005, 0.05)], &words, None), json!({"count": cuts}));
+        let kept = forecast(&project, vec![], &[join(1_000_000, 0.05, 0.05)], &words, None);
         assert!(kept["hide_jumps"].is_null() && kept["problems"].is_array(), "a style that never zooms: {kept}");
     }
 }

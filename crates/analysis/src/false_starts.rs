@@ -20,19 +20,24 @@ const BREAK_US: i64 = 200_000;
 /// The speaker starts again within this long.
 const SPAN_US: i64 = 6_000_000;
 
-/// Words no clause ends on.
+/// Words that need another after them, which the word the speaker starts again with cannot be: "to the, to the shop".
 const NEVER_LAST: &[&str] = &[
-    "the", "a", "an", "my", "your", "our", "their", "of", "from", "into", "because", "and", "or", "but", "i", "we",
-    "they", "im", "ive", "id", "ill", "youre", "youve", "youll", "were", "weve", "well", "theyre", "theyve", "theyll",
-    "its", "thats", "theres", "v", "ve", "z", "ze", "s", "k", "ke", "do", "na", "pro", "pri", "od", "bez", "mezi",
-    "pred", "nad", "pod", "pres", "protoze", "ze", "aby", "kdyz", "jestli", "pokud", "ale", "nebo", "i",
+    "the", "a", "an", "my", "your", "our", "their", "i", "we", "they", "im", "ive", "id", "ill", "youre", "youve",
+    "youll", "were", "weve", "well", "theyre", "theyve", "theyll", "its", "thats", "theres",
+];
+/// Words that tie what follows to what was said, which so may start with the same word: "on the fritz or the station",
+/// "the name of the company". Given up only when all of it is said again.
+const LINKS: &[&str] = &[
+    "and", "or", "but", "because", "if", "when", "that", "than", "of", "from", "into", "to", "in", "on", "for", "with",
+    "at", "about", "a", "i", "ale", "nebo", "protoze", "ze", "aby", "kdyz", "jestli", "pokud", "nez", "v", "ve", "z",
+    "s", "k", "ke", "do", "na", "pro", "pri", "od", "bez", "mezi", "pred", "nad", "pod", "pres", "o", "u", "po", "za",
 ];
 /// Words a clause may end on, though more often it goes on: given up only when all of it is said again.
 const SELDOM_LAST: &[&str] = &[
     "is", "are", "was", "be", "have", "has", "had", "does", "did", "can", "could", "will", "would", "should", "must",
-    "to", "in", "on", "for", "with", "at", "about", "that", "this", "it", "you", "he", "she", "jsem", "jsi", "je",
+    "this", "it", "you", "he", "she", "jsem", "jsi", "je",
     "jsme", "jste", "jsou", "byl", "byla", "bylo", "byli", "bych", "bys", "by", "bychom", "byste", "ja", "ty", "on",
-    "ona", "my", "vy", "oni", "to", "ten", "ta", "se", "si", "mi", "me", "o", "u", "po", "za", "co", "jak", "kde",
+    "ona", "my", "vy", "oni", "to", "ten", "ta", "se", "si", "mi", "me", "co", "jak", "kde",
 ];
 /// Words that open a clause with a verb of its own.
 const NEEDS_VERB: &[&str] = &["because", "although", "whether", "protoze", "jelikoz", "ackoli", "jestli", "aby", "ze"];
@@ -96,7 +101,7 @@ fn begun_again(words: &[TimelineWord], said: &[(usize, String)], start: usize, a
     if same < 2 || letters < OPENING_LETTERS || again + same >= said.len() || ends_sentence(word(again + same - 1)) {
         return false;
     }
-    let weak = |t: &str| NEVER_LAST.contains(&t) || SELDOM_LAST.contains(&t);
+    let weak = |t: &str| (NEVER_LAST.contains(&t) || SELDOM_LAST.contains(&t)) && !LINKS.contains(&t);
     let whole = same >= 4 && (same == length || same + 1 == length && weak(&said[again - 1].1));
     let capital = |w: &TimelineWord| w.text.trim_start().starts_with(char::is_uppercase);
     let opens = next.text.trim_start() != "I" && capital(first) && capital(next) && weak(&said[again].1);
@@ -125,7 +130,11 @@ fn given_up(words: &[TimelineWord], said: &[(usize, String)], start: usize, agai
     }
     let tokens: Vec<&str> = said[start..again].iter().map(|(_, t)| t.as_str()).collect();
     let end = tokens[length - 1];
-    if NEVER_LAST.contains(&end) || (same == length && length >= 2 && SELDOM_LAST.contains(&end)) {
+    // The Czech "a" and "i" are links, the English ones an article and a pronoun, told apart by nothing but language.
+    let link = LINKS.contains(&end);
+    if same == length && (link || NEVER_LAST.contains(&end) || length >= 2 && SELDOM_LAST.contains(&end))
+        || NEVER_LAST.contains(&end) && !link
+    {
         return true;
     }
     let opens = start == 0 || stops(word(start - 1), first) || matches!(said[start - 1].1.as_str(), "and" | "a" | "but" | "ale");
@@ -241,6 +250,13 @@ mod tests {
             "I love this city and this city loves me.",
             "The more you know, the more you see.",
             "The best phone is The Best Phone by far.",
+            "Notice how I'm going to change locations and | I'm going to just speak.",
+            "Maybe their radio is on the fritz or, the station has gone offline.",
+            "That is the name of | the company I work for.",
+            "I left because | I was tired of it.",
+            "Já vím, že | já to zvládnu.",
+            "Šel do obchodu a | do kina.",
+            "You can do it now and you can do it now for free.",
         ] {
             assert_eq!(cut(text), Vec::<String>::new(), "{text}");
         }
