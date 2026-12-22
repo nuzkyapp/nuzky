@@ -121,9 +121,11 @@ function newFolder() {
   return path;
 }
 
-/** Why an export failed: a sentence, with a file's name in place of its path. */
+/** Why an export failed: a sentence, with a file's name in place of its path and FFmpeg's reasons in plain words. */
 const reason = (error: string) =>
   message(error)
+    .replace(/Cannot open .*\/([^/]+): No such file or directory$/, '$1 is missing. Find it again in Add media, then try again')
+    .replace(/Cannot open .*\/([^/]+): Invalid data found when processing input$/, '$1 is damaged, so Nuzky cannot read it')
     .replace(/Cannot open .*\/([^/]+): /, 'Cannot open $1: ')
     .replace(/\.?$/, '.');
 
