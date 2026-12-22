@@ -438,7 +438,7 @@ export default function Editor() {
                     <View style={styles.sidePlayback}>
                       <GoToEnds disabled={empty}>
                         <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.sideTime}>
-                          <Timecode /> / {timecode(durationUs, false)}
+                          <Timecode /> / {time(durationUs)}
                         </Text>
                       </GoToEnds>
                       <View style={styles.sidePlay}>

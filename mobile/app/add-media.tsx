@@ -28,7 +28,7 @@ import {
   type Asset,
 } from '../src/editor/panels/Media';
 import { clipKind, select, useEditor, useLock } from '../src/editor/state';
-import { color, font, gallery, timecode } from '../src/theme';
+import { color, font, gallery, time } from '../src/theme';
 import { Button, SheetHeader } from '../src/ui';
 import { useBack } from '../src/useBack';
 
@@ -327,7 +327,7 @@ function Tile({
       <View style={styles.pills}>
         {asset.kind !== 'image' && (
           <View style={styles.pill}>
-            <Text style={styles.pillLabel}>{timecode(asset.durationUs, false)}</Text>
+            <Text style={styles.pillLabel}>{time(asset.durationUs)}</Text>
           </View>
         )}
         {used && (

@@ -158,7 +158,7 @@ function openReels() {
 function Strip({ project }: { project: Project }) {
   const durationUs = projectDuration(project);
   const { fps } = project.canvas;
-  const second = useEngine((s) => Math.floor(s.transport.tUs / 1e6));
+  const second = useEngine((s) => Math.round(s.transport.tUs / 1e6));
   const share = useEngine((s) => Math.round((Math.min(s.transport.tUs, durationUs) / Math.max(1, durationUs)) * 1000) / 10);
   const go = (to: number) => {
     const { playing } = useEngine.getState().transport;

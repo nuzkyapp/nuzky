@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { GlassButton } from '../../ui';
-import { color, font, timecode } from '../../theme';
+import { color, font, time } from '../../theme';
 import type { Asset } from './Media';
 import { Slider } from './Slider';
 
@@ -57,7 +57,7 @@ function Player({ asset, uri }: { asset: Asset; uri: string }) {
         <View style={styles.slider}>
           <Slider
             label="Position"
-            text={timecode(at * 1e6, false)}
+            text={time(at * 1e6)}
             value={at / seconds}
             onChange={(share) => {
               player.pause();
@@ -69,7 +69,7 @@ function Player({ asset, uri }: { asset: Asset; uri: string }) {
             }}
           />
         </View>
-        <Text style={styles.time}>{`${timecode(at * 1e6, false)} / ${timecode(asset.durationUs, false)}`}</Text>
+        <Text style={styles.time}>{`${time(at * 1e6)} / ${time(asset.durationUs)}`}</Text>
       </View>
     </>
   );
