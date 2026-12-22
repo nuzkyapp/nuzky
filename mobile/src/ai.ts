@@ -721,12 +721,14 @@ export function askInstead({ retry }: Extract<ChatItem, { kind: 'error' }>, prov
   set((s) => ({ ...(retry ? giveBack(s, [retry]) : {}), focus: s.focus + 1 }));
 }
 
-/** Stops the answer, or between answers what the AI left running. */
+/** Stops the answer, or between answers what the AI left running, which the thread then says. */
 export async function stop() {
-  const { turn, demo } = useAi.getState();
+  const { turn, demo, chat } = useAi.getState();
   set({ stopping: turn });
   try {
     await call('aiStop', { turn: demo ? null : turn });
+    const { items, chat: open } = useAi.getState();
+    if (!turn && chat && chat === open && items.at(-1)?.kind !== 'stopped') set({ items: [...items, { kind: 'stopped' }] });
   } catch (e) {
     set({ stopping: null });
     throw e;
@@ -852,8 +854,6 @@ function onRun({ epoch, ...run }: RunSummary) {
   set({ items: [...items, { kind: 'run', ...run, stopped: !!s.stopping || (late && ended.stopped) }] });
 }
 
-/** Takes a run back from its card, as one step. */
-export async function undoRun(runId: string) {
 // Undo and Redo in the editor take a run back and make it again too.
 useEngine.subscribe(({ snapshot }, before) => {
   if (!snapshot || snapshot === before.snapshot) return;
@@ -864,6 +864,8 @@ useEngine.subscribe(({ snapshot }, before) => {
   set((s) => ({ items: s.items.map((it) => (it.kind === 'run' && turned(it) ? { ...it, undone: !it.undone } : it)) }));
 });
 
+/** Takes a run back from its card, as one step. */
+export async function undoRun(runId: string) {
   const lock = useEngine.getState().snapshot?.openRunLabel;
   if (lock) return useEngine.setState({ error: AI_EDITING });
   acceptLate(await call<Snapshot>('undoRun', { runId, epoch: sessionEpoch() }));
