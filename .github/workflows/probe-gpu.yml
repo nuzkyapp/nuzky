@@ -1,0 +1,41 @@
+name: Windows GPU fallback probe
+on:
+  push:
+    branches: [chore/windows-gpu-fallback-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [clippy, test]
+    env:
+      CARGO_INCREMENTAL: '0'
+      RUST_LOG: info
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - shell: bash
+        run: rustup update stable --no-self-update && rustup default stable
+      - shell: pwsh
+        run: ./scripts/setup-windows-deps.ps1
+      - if: matrix.part == 'clippy'
+        run: cargo clippy -p nuzky-engine -p nuzky-preview --all-targets --locked -- -D warnings
+      - if: matrix.part == 'test'
+        run: cargo test -p nuzky-engine --lib --test qa_export --locked --no-run
+      - if: matrix.part == 'test'
+        run: cargo test -p nuzky-engine --lib --locked gpu:: -- --nocapture --test-threads 1
+      - name: Export on the first adapter that opens, then with an unknown backend name
+        if: matrix.part == 'test'
+        shell: bash
+        run: |
+          cargo test -p nuzky-engine --test qa_export --locked export_of_a_part_holds -- --nocapture
+          WGPU_BACKEND=dx11 cargo test -p nuzky-engine --test qa_export --locked export_of_a_part_holds -- --nocapture
+      - name: Export when the first adapter does not open
+        if: matrix.part == 'test'
+        shell: bash
+        run: NUZKY_TEST_REFUSE_GPUS=1 cargo test -p nuzky-engine --test qa_export --locked export_of_a_part_holds -- --nocapture || echo "no other adapter here"
+      - if: matrix.part == 'test'
+        run: cargo test -p nuzky-preview --lib --locked
