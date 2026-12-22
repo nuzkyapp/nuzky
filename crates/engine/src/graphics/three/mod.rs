@@ -1313,7 +1313,8 @@ impl Object {
                     at[k] = facing(&at[k], to);
                 }
             }
-            let clear = self.material.opacity.at(&inner[0]) <= 0.002;
+            // Each letter of a text has an opacity of its own.
+            let clear = !matches!(self.kind, Kind::Text(_)) && self.material.opacity.at(&inner[0]) <= 0.002;
             if at.iter().all(flattened) || (clear && self.children.is_empty()) {
                 continue;
             }
@@ -1725,6 +1726,14 @@ mod tests {
         }
         let deep = format!("{}1{}", "max(i,1,2,3,4,5,6,".repeat(8), ")".repeat(8));
         assert!(built(json!({"objects": [{"type": "sphere", "radius": deep}]})).err().unwrap().contains("at once"));
+    }
+
+    #[test]
+    fn letters_fade_one_by_one() {
+        let scene = built(json!({"objects": [{"type": "text", "text": "SPOTLIGHT", "opacity": "i < t*4 ? 0 : 1"}]}));
+        let scene = scene.ok().unwrap();
+        let shown = |t: f64| scene.frame(&mut Fonts::bundled(), t).instances.len();
+        assert_eq!([shown(0.0), shown(0.6), shown(3.0)], [9, 6, 0]);
     }
 
     #[test]
