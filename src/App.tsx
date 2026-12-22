@@ -7,6 +7,7 @@ import { api, errorText, plainError } from "./lib/api";
 import { setLimits } from "./lib/limits";
 import { onFacesJob } from "./lib/faces";
 import { onReframeJob } from "./lib/reframe";
+import { onSplitSoundJob } from "./lib/splitSound";
 import { onFollowJob } from "./lib/follow";
 import { canRetrySpeech, followDefaultModel, loadCutLevel, retrySpeech, useSpeech } from "./lib/speech";
 import { useNames } from "./lib/names";
@@ -204,6 +205,8 @@ function onJob(job: JobEvent) {
   if (job.kind === "reframe") onReframeJob(job);
   if (job.kind === "follow") onFollowJob(job);
   if (job.kind === "faces") onFacesJob(job);
+  if (job.kind === "split-sound") onSplitSoundJob(job);
+  if (job.id.startsWith("split:") && job.status === "done") useEditor.getState().reloadWaveform(job.id.slice("split:".length));
   if (job.kind === "reels") onReelsJob(job);
   if (job.kind === "beats" && job.status === "done") onBeatsFound(job.id.slice("beats:".length));
   if (job.kind === "beats" && job.status === "failed") toast({ kind: "error", text: `The beat could not be found: ${plainError(job.message ?? "")}` });
@@ -259,6 +262,8 @@ function onJob(job: JobEvent) {
       action: { label: "Get set up", run: () => (useSetup.getState().showStep("vision"), useSetup.getState().openSetup()) },
     });
   // The AI went on without it; it asks again with the next message.
+  if (((job.kind === "vision-models" && job.label === "Voice separation model") || job.kind === "separation-model") && job.status === "failed")
+    toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}` });
   if (job.kind === "scene-model" && job.status === "failed") toast({ kind: "error", text: `Scene model failed: ${plainError(job.message ?? "")}` });
   // A cover shows the background once the person behind whom it goes is found, and the eyes once they are measured.
   if ((job.kind === "matte" || job.kind === "eyes") && job.status === "done") useCover.setState((s) => ({ masks: s.masks + 1 }));
@@ -299,6 +304,7 @@ function useBackendEvents() {
     offs.push(listen<ModelQuestion | null>("speech-model-question", (e) => useEditor.setState({ speechModelQuestion: e.payload })));
     offs.push(listen<ModelQuestion | null>("vision-model-question", (e) => useEditor.setState({ visionModelQuestion: e.payload })));
     offs.push(listen<ModelQuestion | null>("scene-model-question", (e) => useEditor.setState({ sceneModelQuestion: e.payload })));
+    offs.push(listen<ModelQuestion | null>("separation-model-question", (e) => useEditor.setState({ separationModelQuestion: e.payload })));
     // Whether Get set up still offers the face and person models.
     void loadVisionModels();
     const offStyle = listenStyle();

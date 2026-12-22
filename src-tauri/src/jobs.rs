@@ -29,7 +29,7 @@ pub struct JobEvent {
     #[cfg_attr(
         test,
         ts(
-            type = r#""audio" | "proxy" | "matte" | "eyes" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats""#
+            type = r#""audio" | "proxy" | "matte" | "eyes" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "split-sound" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats""#
         )
     )]
     pub kind: &'static str,
@@ -52,7 +52,7 @@ pub(crate) struct Reporter {
 
 /// Work the person may leave the computer to, which keeps it awake until the job ends. Speech recognition downloads its
 /// model within its own job.
-const KEEPS_AWAKE: [&str; 3] = ["export", "captions", "transcript"];
+const KEEPS_AWAKE: [&str; 4] = ["export", "captions", "transcript", "split-sound"];
 
 impl Reporter {
     pub(crate) fn new(app: &AppHandle, id: &str, kind: &'static str, label: String) -> Self {
@@ -481,6 +481,7 @@ pub fn start_vision_models(app: AppHandle, repair: Option<bool>, set: Option<Str
         let state = worker_app.state::<AppState>();
         if done && let Ok(open) = state.project() {
             ensure_mattes(&state, &open);
+            ensure_sound(&state, &open);
         }
     });
     if let Err(error) = spawn {
@@ -580,6 +581,39 @@ pub fn start_reframe(
             .to_string(),
         ))
     })
+}
+
+/// Splits the sound of the clips into voice and background, as one undo step once their files are split; the model is
+/// downloaded first when it is missing, which the app asked the user about.
+#[tauri::command]
+pub fn start_split_sound(
+    app: AppHandle,
+    clip_ids: Vec<String>,
+    expected_epoch: Option<String>,
+) -> Result<String, String> {
+    let state = app.state::<AppState>();
+    let (open, view) = {
+        let current = crate::lock_session(&state.session, expected_epoch.as_deref())?;
+        (Opened::of(&app, &current.host), current.host.session.state().map_err(crate::err)?)
+    };
+    nuzky_vision::runtime::require().map_err(crate::err)?;
+    let cache = state.cache_dir.clone();
+    let busy = ("Another sound is being split", "Starting to split the sound");
+    start_job(&app, "split-sound", "Splitting voice and background".into(), busy, move |cancel, report| {
+        let (step, made) = nuzky_core::split::split_sound(&open, &view, &clip_ids, &cache, cancel, report)?;
+        Ok(Some(
+            serde_json::json!({"revision": step.revision, "sessionEpoch": step.session_epoch, "clips": made})
+                .to_string(),
+        ))
+    })
+}
+
+/// Files of the open project whose clips play the voice or the background alone and that are not split here yet.
+#[tauri::command]
+pub async fn stems_missing(app: AppHandle) -> Result<Vec<String>, String> {
+    let state = app.state::<AppState>();
+    let project = state.project()?;
+    Ok(nuzky_engine::stems::missing(&state.cache_dir, &project).into_iter().map(|asset| asset.id.clone()).collect())
 }
 
 /// Follows what the user boxed in a video clip's picture at `at_us` (`region` in fractions of the upright picture)

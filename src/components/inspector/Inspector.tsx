@@ -7,7 +7,7 @@ import { useCover } from "../../lib/cover";
 import { useGallery } from "../../lib/gallery";
 import { usePlugins } from "../../lib/plugins";
 import { adjustmentName } from "../../lib/effects";
-import { findClip, isCaptionTrack, isFreeze, mainCuts, useEditor } from "../../lib/store";
+import { findClip, isCaptionTrack, isFreeze, mainCuts, stemName, useEditor } from "../../lib/store";
 import { formatDuration, formatTime } from "../../lib/time";
 import { fillsFrame, graphicInputs, graphicName, personModels } from "../../lib/graphics";
 import { shapeName } from "../../lib/shapes";
@@ -80,7 +80,7 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
   const tabs = tabsFor(kind, hasSound, freeze, inputs.length > 0, c.type === "graphic" && fillsFrame(c.scene));
   const tab = tabs.find((t) => t.id === chosen[kind])?.id ?? tabs[0].id;
   const layer = adjustmentName(clip);
-  const title = kind === "caption" ? "Caption" : kind === "text" ? "Text" : kind === "adjustment" ? (layer === "Adjustment" ? "Adjustment layer" : layer) : c.type === "shape" ? shapeName(c.kind) : c.type === "graphic" ? graphicName(c.scene) : (asset?.name ?? "Missing media");
+  const title = kind === "caption" ? "Caption" : kind === "text" ? "Text" : kind === "adjustment" ? (layer === "Adjustment" ? "Adjustment layer" : layer) : c.type === "shape" ? shapeName(c.kind) : c.type === "graphic" ? graphicName(c.scene) : [stemName(clip), asset?.name ?? "Missing media"].filter(Boolean).join(" · ");
   // A YouTube video's hidden footage stays hidden: until the clip reaches into it, times count within the part.
   const part = asset?.part;
   const within = !!part && c.type === "media" && c.sourceInUs >= part.startUs && c.sourceInUs + clip.durationUs * c.speed <= part.endUs + 1000;
@@ -134,7 +134,7 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
             <>
               <AudioSection clip={clip} content={c} />
               {music && asset && <BeatsSection clip={clip} asset={asset} />}
-              <VoiceSection clips={[clip]} coalesce={clip.id} />
+              {c.stem !== "background" && <VoiceSection clips={[clip]} coalesce={clip.id} />}
               {kind === "audio" && <SpeedSection clip={clip} content={c} asset={asset} />}
             </>
           )}

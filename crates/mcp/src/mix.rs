@@ -10,7 +10,7 @@ use nuzky_engine::edit::{CopiedClip, EditCmd, Editor, new_id};
 use nuzky_engine::level::{self, Block, integrated_lufs, power_lufs};
 use nuzky_engine::loudness::db_to_gain;
 use nuzky_engine::model::{
-    AnimationKind, Asset, AssetKind, CHANNELS, Clip, ClipContent, Mono, Project, SAMPLE_RATE, Track, TrackKind,
+    AnimationKind, Asset, AssetKind, CHANNELS, Clip, ClipContent, Mono, Project, SAMPLE_RATE, Stem, Track, TrackKind,
     TransitionKind,
 };
 use nuzky_engine::speech::{TimelineWord, is_heard};
@@ -515,7 +515,9 @@ fn voices(project: &Project, asked: Option<&str>, cache: &Path, going: Going) ->
             continue;
         }
         going()?;
-        let pcm = Pcm::open(&pcm_path(cache, asset))?;
+        let voice = |clip: &&Clip| matches!(clip.content, ClipContent::Media { stem: Stem::Voice, .. });
+        let stem = if clips.iter().all(voice) { Stem::Voice } else { Stem::Full };
+        let pcm = Pcm::open(&nuzky_engine::stems::stem_path(cache, asset, stem))?;
         let Some(check) = voice_check(pcm.samples()) else { continue };
         if is_song(asset, asked, cache, going) {
             continue;
@@ -539,7 +541,7 @@ fn voices(project: &Project, asked: Option<&str>, cache: &Path, going: Going) ->
         } else {
             continue;
         };
-        let matched = sounding(project).filter(|(_, clip, _)| asset_of(clip) == voice.asset);
+        let matched = sounding(project).filter(|(_, clip, _)| asset_of(clip) == voice.asset && !is_background(clip));
         if !matched.map(|(_, clip, _)| clip).all(|clip| has(clip, "normalize")) {
             voice.problems.push(why);
             voice.set.insert("normalize".into(), json!(true));
@@ -613,10 +615,16 @@ fn needs(check: &VoiceCheck, only_in: Option<Mono>) -> (Vec<String>, serde_json:
     (problems, set)
 }
 
+/// The music or noise split from a voice, which its voice settings would bring up to the voice's level.
+fn is_background(clip: &Clip) -> bool {
+    matches!(clip.content, ClipContent::Media { stem: Stem::Background, .. })
+}
+
 fn voice_edits(project: &Project, voices: &[Voice]) -> Result<Vec<EditCmd>> {
     let mut edits = Vec::new();
     for voice in voices.iter().filter(|voice| !voice.set.is_empty()) {
-        for (_, clip, _) in sounding(project).filter(|(_, clip, _)| asset_of(clip) == voice.asset && !ducks(clip)) {
+        let speaks = |clip: &Clip| asset_of(clip) == voice.asset && !ducks(clip) && !is_background(clip);
+        for (_, clip, _) in sounding(project).filter(|(_, clip, _)| speaks(clip)) {
             let missing: serde_json::Map<String, Value> =
                 voice.set.iter().filter(|(name, _)| !has(clip, name)).map(|(n, v)| (n.clone(), v.clone())).collect();
             if !missing.is_empty() {

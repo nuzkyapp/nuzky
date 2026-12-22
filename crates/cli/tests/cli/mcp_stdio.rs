@@ -714,7 +714,7 @@ fn initialize_list_state_edit_end_undo_over_stdio() {
     let mut c = Client::new(true);
     let list = c.rpc("tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 63);
+    assert_eq!(tools.len(), 64);
     let styles = tools.iter().find(|t| t["name"] == "text_styles").unwrap();
     assert_eq!(styles["annotations"]["readOnlyHint"], true);
     let beats = tools.iter().find(|t| t["name"] == "cut_to_beats").unwrap();
@@ -2414,7 +2414,22 @@ fn cover_tools_name_missing_models_and_never_download_them() {
         let error = c.error(tool, args);
         assert!(error.contains("MODEL_MISSING") && error.contains("birefnet-lite.onnx"), "{tool}: {error}");
     }
-    assert!(!c.dir.join("cover.png").exists() && !c.dir.join("data/nuzky/models").exists());
+    assert!(!c.dir.join("cover.png").exists());
+    // Splitting sound names its own model, and only a clip with sound gets that far.
+    let still = c.call("get_state", json!({}))["tracks"][0]["clips"][0]["id"].clone();
+    let silent = c.error("split_voice", json!({"run_id":run,"clip_ids":[still]}));
+    assert!(silent.contains("INVALID_ARGUMENTS"), "{silent}");
+    let wav = c.dir.join("tone.wav");
+    let sine = Command::new("ffmpeg").args(["-v", "error", "-f", "lavfi", "-i", "sine=duration=1"]).arg(&wav).status();
+    assert!(sine.unwrap().success());
+    let sound = c.call("import_media", json!({"run_id":run,"paths":[wav]}))["asset_ids"][0].clone();
+    let add = json!([{"type":"addClip","assetId":sound}]);
+    let placed = c.call("apply_edits", json!({"run_id":run,"request_id":"s","edits":add}))["select"][0].clone();
+    let before = c.call("get_state", json!({}))["revision"].clone();
+    let split = c.error("split_voice", json!({"run_id":run,"clip_ids":[placed]}));
+    assert!(split.contains("MODEL_MISSING") && split.contains("nuzky vision-models separation"), "{split}");
+    assert_eq!(c.call("get_state", json!({}))["revision"], before);
+    assert!(!c.dir.join("data/nuzky/models").exists(), "nothing was downloaded");
     c.finish();
 }
 

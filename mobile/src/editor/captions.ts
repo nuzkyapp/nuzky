@@ -45,7 +45,7 @@ export function captionClips(ids: string[]) {
 export function hasSpeech(project: Project, clip: Clip) {
   const { content } = clip;
   const asset = content.type === 'media' ? project.assets.find((a) => a.id === content.assetId) : undefined;
-  return !!asset && speaks(asset);
+  return !!asset && speaks(asset) && !(content.type === 'media' && content.stem === 'background');
 }
 
 /** The captions tracks with captions on them: the speech's, and its translations. */

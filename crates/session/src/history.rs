@@ -330,6 +330,7 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
         EditCmd::ReplaceMainClips { .. } => "Cut to beat",
         EditCmd::PasteAttributes { .. } => "Paste attributes",
         EditCmd::DetachAudio { .. } => "Detach audio",
+        EditCmd::SplitSound { .. } => "Split voice and background",
         EditCmd::UpdateTrack { .. } => "Change track",
         EditCmd::RestyleTrack { style: None, .. } => "Move text",
         EditCmd::RestyleTrack { .. } => "Restyle text",

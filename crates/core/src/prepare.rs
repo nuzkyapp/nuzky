@@ -30,6 +30,9 @@ pub fn sound_to_decode(project: &Project, cache: &Path, failed: &HashSet<PathBuf
 /// The preparation of the sound clips play with their Voice settings, a job per file and kind.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Sound {
+    /// Splits the sound of files whose clips play the voice or the background alone, as in a project from another
+    /// computer or after the cache was cleared; not while the model is missing.
+    Split,
     /// Cleans the voice.
     Voice,
     /// Takes the reverb out, and cleans that when a clip also cleans the voice.
@@ -39,11 +42,12 @@ pub enum Sound {
 }
 
 impl Sound {
-    pub const ALL: [Sound; 3] = [Sound::Voice, Sound::Dereverb, Sound::Level];
+    pub const ALL: [Sound; 4] = [Sound::Split, Sound::Voice, Sound::Dereverb, Sound::Level];
 
     /// The kind of its jobs, which start their ids.
     pub fn kind(self) -> &'static str {
         match self {
+            Sound::Split => "split",
             Sound::Voice => "voice",
             Sound::Dereverb => "dereverb",
             Sound::Level => "level",
@@ -53,6 +57,7 @@ impl Sound {
     /// What its job does, before the file's name.
     pub fn label(self) -> &'static str {
         match self {
+            Sound::Split => "Splitting voice and background",
             Sound::Voice => "Cleaning voice",
             Sound::Dereverb => "Reducing echo",
             Sound::Level => "Measuring loudness",
@@ -66,7 +71,11 @@ impl Sound {
         for clip in project.tracks.iter().flat_map(|t| &t.clips) {
             let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
             let (mut chains, blocks) = chains(clip);
+            if self == Sound::Split {
+                chains = chains.iter().map(|c| Chain { stem: c.stem, dereverb: false, clean_voice: false }).collect();
+            }
             chains.retain(|chain| match self {
+                Sound::Split => !chain.stem.is_full(),
                 Sound::Voice => !chain.dereverb && chain.clean_voice,
                 Sound::Dereverb => chain.dereverb,
                 Sound::Level => blocks,
@@ -75,7 +84,7 @@ impl Sound {
                 continue;
             }
             if self == Sound::Dereverb {
-                chains.insert(0, Chain { dereverb: true, clean_voice: false });
+                chains.insert(0, Chain { clean_voice: false, ..chains[0] });
             }
             let work = wanted.entry(asset_id.clone()).or_default();
             for chain in chains {
@@ -88,7 +97,8 @@ impl Sound {
     }
 
     /// The files of `project` that need it now, each with the steps left and the file each makes, leaving out those
-    /// that `failed`; its jobs of files no clip needs it for any more stop. Measuring waits for the sound it measures.
+    /// that `failed`; its jobs of files no clip needs it for any more stop. Work on the voice or the background waits
+    /// until the file is split, and measuring for the sound it measures.
     pub fn to_prepare(
         self,
         project: &Project,
@@ -98,6 +108,13 @@ impl Sound {
     ) -> Vec<(Asset, Vec<(Chain, PathBuf)>)> {
         let wanted = self.wanted(project);
         jobs.cancel_unwanted(self.kind(), |asset| wanted.contains_key(asset));
+        if self == Sound::Split
+            && (wanted.is_empty()
+                || nuzky_engine::stems::available().is_err()
+                || models::require(models::SEPARATION, &models_dir()).is_err())
+        {
+            return Vec::new();
+        }
         let mut files = Vec::new();
         for asset in project.assets.iter().filter(|a| wanted.contains_key(a.id.as_str()) && has_audio(a)) {
             if !Path::new(&asset.path).is_file() {
@@ -105,6 +122,9 @@ impl Sound {
             }
             let work: Vec<_> = wanted[asset.id.as_str()]
                 .iter()
+                .filter(|chain| {
+                    self == Sound::Split || chain.stem.is_full() || nuzky_engine::stems::split(cache, asset)
+                })
                 .filter_map(|&chain| {
                     let made = chain.path(cache, asset);
                     let path =

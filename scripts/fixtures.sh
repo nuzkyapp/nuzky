@@ -265,6 +265,12 @@ model rvm-mobilenetv3.onnx 88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c38
 model birefnet-lite.onnx 8fd304fd859a8dc999a4a93f1fb58f4c9a6bf575de64d95c2a78027e7964d7be \
   https://github.com/tomasmach/nuzky-models/releases/download/birefnet-lite-1/birefnet-lite.onnx
 # The scene model agents describe clips and follow what words name with, pinned like the app pins it.
+# The model of Split voice and background (tests/e2e/split_sound.py).
+separation=https://huggingface.co/musetric/mel-band-roformer-duality-student-onnx/resolve/741b477ba585290d0a5ca6310ad44230be544c62
+model duality_student_core_t1100.onnx 0198c50e408bf040522aa1b12042628e3218c61c958f06fdc9bb1aad9465a594 \
+  $separation/duality_student_core_t1100.onnx
+model duality_student_core_t1100.onnx.data d7bea7fae93748cbc210208b8b9728dc274e1cc9e0bdad852ad08294ee1c335b \
+  $separation/duality_student_core_t1100.onnx.data
 florence=https://huggingface.co/onnx-community/Florence-2-base-ft/resolve/e88a44eaf3791a35eae0c5a47b3dbcd36e67eb6f
 model florence-2-base-ft-vision-int8.onnx d7876c1ab0f7ec11998942ca189e99a775c5a4a912b813c7745d0f6fa9343487 \
   $florence/onnx/vision_encoder_int8.onnx

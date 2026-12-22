@@ -21,9 +21,20 @@ pub fn kind(id: &str) -> &str {
 const RECOGNITION: [&str; 4] = ["captions", "transcript", "transcribe", "style"];
 
 /// Work on the open project whose result only that project can take: recognition (files recognised by then keep their
-/// transcript), Reframe, following, the face check, picking the cover and finding its person, and making reels.
-const PROJECT_WORK: [&str; 9] =
-    ["captions", "transcript", "transcribe", "reframe", "follow", "faces", "reels", "cover-pick", "cover-mask"];
+/// transcript), Reframe, following, the face check, picking the cover and finding its person, making reels and splitting
+/// sound.
+const PROJECT_WORK: [&str; 10] = [
+    "captions",
+    "transcript",
+    "transcribe",
+    "reframe",
+    "follow",
+    "faces",
+    "reels",
+    "cover-pick",
+    "cover-mask",
+    "split-sound",
+];
 
 /// The jobs running now, by id with the flag that stops each.
 #[derive(Default)]
@@ -109,8 +120,8 @@ fn busy(jobs: &HashMap<String, Arc<AtomicBool>>, id: &str) -> bool {
             _ if RECOGNITION.contains(&kind) => RECOGNITION.contains(&running) && !stopping,
             // The phone shows one sign-in page at a time, whoever's it is.
             "signIn" => running == "signIn",
-            "vision-models" | "scene-model" | "cover-pick" | "cover-mask" | "cover-export" | "reframe" | "follow"
-            | "faces" | "reels" => running == kind && !stopping,
+            "vision-models" | "scene-model" | "separation-model" | "cover-pick" | "cover-mask" | "cover-export"
+            | "reframe" | "follow" | "faces" | "reels" | "split-sound" => running == kind && !stopping,
             // Each one decodes a whole video; the next file waits, so the preview keeps some of the machine.
             "proxy" => running == "proxy",
             "matte" => running == "matte",

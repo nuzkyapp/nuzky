@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_engine::export::{Delivery, ExportOptions, check_source_path, export};
 use nuzky_engine::media::probe;
-use nuzky_engine::model::{AssetKind, ChromaKey, ClipContent, ThumbnailFormat};
+use nuzky_engine::model::{AssetKind, ChromaKey, Clip, ClipContent, Stem, ThumbnailFormat};
 use nuzky_engine::thumbnail::ImageKind;
 use nuzky_engine::{Pending, Project, Renderer, Wait, proxy};
 
@@ -43,6 +43,10 @@ const USAGE: &str = "Usage:
       Nuzky; auto, the default, finds the screen's colour; what is not given stays as the clip has it, 0.5 at first
   nuzky vision-models                     download the face, person and subject models
   nuzky vision-models scene               download the scene model of describe_clip and track_object
+  nuzky vision-models separation          download the model of split-voice
+  nuzky split-voice <project.json> [<clip id>...]
+      splits the sound of the clips, or of every main-track clip, into clips of the voice and the background on audio
+      tracks and saves the project, which must not be open in Nuzky; downloads the model first
   nuzky thumbnail-frames <project.json> [--format 9:16|16:9]
       frames worth a cover, best first, as JSON; downloads missing face models first
   nuzky mask <project.json> <seconds> <out.png>
@@ -216,6 +220,57 @@ fn install_models(models: &[nuzky_vision::models::Model]) -> Result<()> {
     Ok(())
 }
 
+/// Splits the sound of the clips `ids`, or of every main-track clip with sound, in the project file, and prints the new
+/// clips as JSON.
+fn split_voice(path: &Path, ids: &[&str]) -> Result<()> {
+    let session = nuzky_session::ProjectSession::open(path, nuzky_session::Mode::Write, None)
+        .with_context(|| format!("Cannot open {} for writing; close it in Nuzky first", path.display()))?;
+    let project = session.state()?.project;
+    let heard = |clip: &Clip| match &clip.content {
+        ClipContent::Media { asset_id, volume, .. } if *volume > 0.0 => {
+            project.asset(asset_id).filter(|a| nuzky_engine::audio::has_audio(a))
+        }
+        _ => None,
+    };
+    let clips: Vec<&Clip> = match ids {
+        [] => project.tracks[0].clips.iter().filter(|clip| heard(clip).is_some()).collect(),
+        ids => {
+            let find = |id: &&str| project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == **id);
+            ids.iter().map(|id| find(id).with_context(|| format!("Unknown clip {id}"))).collect::<Result<_>>()?
+        }
+    };
+    ensure!(!clips.is_empty(), "No clip on the main track has sound to split");
+    let commands: Vec<_> = clips.iter().map(|clip| EditCmd::SplitSound { clip_id: clip.id.clone() }).collect();
+    let mut after = project.clone();
+    for command in &commands {
+        after.apply(command.clone())?;
+    }
+    install_models(nuzky_vision::models::SEPARATION)?;
+    let files: std::collections::BTreeMap<&str, _> =
+        clips.iter().filter_map(|clip| heard(clip)).map(|asset| (asset.id.as_str(), asset)).collect();
+    for asset in files.values() {
+        let (start, mut shown) = (Instant::now(), 0);
+        nuzky_engine::stems::ensure_stem(&cache_dir(), asset, Stem::Voice, |done| {
+            let pct = (done * 100.0) as u32;
+            if pct >= shown + 10 {
+                shown = pct;
+                eprintln!("{pct}%  Splitting voice and background");
+            }
+            Ok(())
+        })?;
+        let (took, long) = (start.elapsed().as_secs_f64(), asset.duration_us as f64 / 1e6);
+        eprintln!("Split {long:.1} s of {} in {took:.1} s", asset.name);
+    }
+    let edited = session.edit(commands, None, nuzky_session::Expect::default())?;
+    let made = edited.outcome.select.as_chunks::<2>().0;
+    let split: Vec<_> =
+        clips.iter().zip(made).map(|(clip, [voice, background])| serde_json::json!({"clipId": clip.id, "voice": voice, "background": background})).collect();
+    println!("{}", serde_json::to_string_pretty(&split)?);
+    session.flush()?;
+    session.disconnect()?;
+    Ok(())
+}
+
 /// Sets, changes or removes the chroma key of one clip in the project file.
 fn chroma_key(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
     let session = nuzky_session::ProjectSession::open(path, nuzky_session::Mode::Write, None)
@@ -344,6 +399,7 @@ impl<P: PartialEq + Copy + std::fmt::Debug> PhaseClock<P> {
 fn main() -> Result<()> {
     // SAFETY: no other thread exists yet.
     unsafe { nuzky_analysis::keep_vulkan_fp32() };
+    nuzky_vision::separate::install(nuzky_analysis::models_dir);
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["mcp", ..] => nuzky_mcp::bridge::run_args(&args[1..], cache_dir())?,
@@ -482,6 +538,9 @@ fn main() -> Result<()> {
             check_render_output(Path::new(project), Path::new(out))?;
             let project = load(project)?;
             prepare_mattes(&project)?;
+            if !nuzky_engine::stems::missing(&cache_dir(), &project).is_empty() {
+                install_models(nuzky_vision::models::SEPARATION)?;
+            }
             let start = Instant::now();
             let cancel = AtomicBool::new(false);
             let mut last = None;
@@ -503,6 +562,8 @@ fn main() -> Result<()> {
             }
         }
         ["vision-models"] => install_models(&[nuzky_vision::models::BACKGROUND, nuzky_vision::models::ALL].concat())?,
+        ["vision-models", "separation"] => install_models(nuzky_vision::models::SEPARATION)?,
+        ["split-voice", project, clips @ ..] => split_voice(Path::new(project), clips)?,
         ["vision-models", "scene"] => install_models(nuzky_vision::models::SCENE)?,
         ["thumbnail-frames", project, rest @ ..] => {
             let format = match rest {

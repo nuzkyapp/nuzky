@@ -13,9 +13,10 @@ use crate::effects::transition_window;
 use crate::level::{self, Levels};
 use crate::loudness::db_to_gain;
 use crate::media::extract_pcm_with_peaks;
-use crate::model::{Asset, AssetKind, CHANNELS, Clip, ClipContent, Mono, Project, SAMPLE_RATE, Track, TrackKind};
+use crate::model::{Asset, AssetKind, CHANNELS, Clip, ClipContent, Mono, Project, SAMPLE_RATE, Stem, Track, TrackKind};
 use crate::retime::Retime;
 use crate::speech::is_heard;
+use crate::stems::{ensure_stem, stem_path};
 use crate::stretch::Stretch;
 
 /// Short fades at clip edges with nothing to crossfade with, so they do not click.
@@ -172,6 +173,8 @@ pub fn ensure_pcm(cache_dir: &Path, asset: &Asset, mut progress: impl FnMut(f32)
 /// background, with the raw cache's length and every sound on the same sample.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Chain {
+    /// The part of the file's sound the rest works on.
+    pub stem: Stem,
     /// Reduce echo, before Clean voice.
     pub dereverb: bool,
     pub clean_voice: bool,
@@ -180,7 +183,7 @@ pub struct Chain {
 impl Chain {
     /// Where its cache of `asset` is.
     pub fn path(self, cache_dir: &Path, asset: &Asset) -> PathBuf {
-        let mut path = pcm_path(cache_dir, asset);
+        let mut path = stem_path(cache_dir, asset, self.stem);
         if self.dereverb {
             path = crate::dereverb::path_for(cache_dir, &path);
         }
@@ -199,12 +202,12 @@ impl Chain {
         mut progress: impl FnMut(f32) -> Result<()>,
     ) -> Result<PathBuf> {
         match (self.dereverb, self.clean_voice) {
-            (false, false) => ensure_pcm(cache_dir, asset, progress),
-            (false, true) => crate::voice::ensure_voice_pcm(cache_dir, asset, progress),
-            (true, false) => crate::dereverb::ensure_dereverb_pcm(cache_dir, asset, progress),
+            (false, false) => ensure_stem(cache_dir, asset, self.stem, progress),
+            (false, true) => crate::voice::ensure_voice_pcm(cache_dir, asset, self.stem, progress),
+            (true, false) => crate::dereverb::ensure_dereverb_pcm(cache_dir, asset, self.stem, progress),
             (true, true) => {
                 // Cleaning takes about a fifth of the time taking the reverb out does.
-                let echo = crate::dereverb::ensure_dereverb_pcm(cache_dir, asset, |p| progress(p * 0.8))?;
+                let echo = crate::dereverb::ensure_dereverb_pcm(cache_dir, asset, self.stem, |p| progress(p * 0.8))?;
                 crate::voice::ensure_cleaned(cache_dir, asset, &echo, |p| progress(0.8 + p * 0.2))
             }
         }
@@ -214,12 +217,12 @@ impl Chain {
 /// The chains `clip` plays: its sound, cleaned with Clean voice, and with Reduce echo the same without
 /// reverb; and whether their blocks are measured, for Match loudness and Even out volume.
 pub fn chains(clip: &Clip) -> (Vec<Chain>, bool) {
-    let ClipContent::Media { clean_voice, dereverb, normalize, leveler, .. } = &clip.content else {
+    let ClipContent::Media { stem, clean_voice, dereverb, normalize, leveler, .. } = &clip.content else {
         return (Vec::new(), false);
     };
-    let mut chains = vec![Chain { dereverb: false, clean_voice: *clean_voice }];
+    let mut chains = vec![Chain { stem: *stem, dereverb: false, clean_voice: *clean_voice }];
     if *dereverb > 0.0 {
-        chains.push(Chain { dereverb: true, clean_voice: *clean_voice });
+        chains.push(Chain { stem: *stem, dereverb: true, clean_voice: *clean_voice });
     }
     (chains, *normalize || *leveler > 0.0)
 }
@@ -242,17 +245,28 @@ fn levels_of(dry: &Path, wet: Option<&Path>, share: f32, normalize: bool, levele
 /// The gain Match loudness gives `clip` in dB as it plays now, or None without it and until its sound is
 /// measured.
 pub fn match_gain_db(cache_dir: &Path, project: &Project, clip: &Clip) -> Option<f64> {
-    let ClipContent::Media { asset_id, clean_voice, dereverb, normalize: true, leveler, .. } = &clip.content else {
+    let ClipContent::Media { asset_id, stem, clean_voice, dereverb, normalize: true, leveler, .. } = &clip.content
+    else {
         return None;
     };
     let asset = project.asset(asset_id)?;
     // The caches the mixer plays: what is ready of what the clip asks for.
-    let cleaned = Chain { dereverb: false, clean_voice: true }.path(cache_dir, asset);
-    let clean_voice = *clean_voice && cleaned.exists();
-    let dry = Chain { dereverb: false, clean_voice }.path(cache_dir, asset);
-    let wet =
-        Some(Chain { dereverb: true, clean_voice }.path(cache_dir, asset)).filter(|w| *dereverb > 0.0 && w.exists());
-    levels_of(&dry, wet.as_deref(), *dereverb, true, *leveler)?.match_db
+    let dry = played(*stem, *clean_voice).into_iter().find(|chain| chain.path(cache_dir, asset).exists())?;
+    let wet = Some(Chain { dereverb: true, ..dry }.path(cache_dir, asset)).filter(|w| *dereverb > 0.0 && w.exists());
+    levels_of(&dry.path(cache_dir, asset), wet.as_deref(), *dereverb, true, *leveler)?.match_db
+}
+
+/// What a clip playing `stem` sounds as, best first, until what it asks for is ready: without cleaning, and while its
+/// file is not split the voice as the whole sound and the background as none, so together they are never heard twice.
+fn played(stem: Stem, clean_voice: bool) -> Vec<Chain> {
+    let mut chains = vec![Chain { stem, dereverb: false, clean_voice }];
+    if clean_voice {
+        chains.push(Chain { stem, dereverb: false, clean_voice: false });
+    }
+    if stem == Stem::Voice {
+        chains.push(Chain { stem: Stem::Full, dereverb: false, clean_voice: false });
+    }
+    chains
 }
 
 /// A side is heard as missing when it is this much quieter than the other: 30 dB, in power.
@@ -345,21 +359,18 @@ impl Mixer {
         }
     }
 
-    /// The sound `asset` plays with: its cleaned cache for a clip with Clean voice once that is
-    /// ready, otherwise the raw cache. Only cache files change hands here; no processing runs.
-    fn source(&mut self, asset: &Asset, clean_voice: bool) -> Option<(PathBuf, Arc<Pcm>)> {
-        let raw = pcm_path(&self.cache_dir, asset);
-        let cleaned = crate::voice::path_for(&self.cache_dir, &raw);
-        if clean_voice && let Some(pcm) = self.open(cleaned.clone(), asset) {
-            return Some((cleaned, pcm));
-        }
-        self.open(raw.clone(), asset).map(|pcm| (raw, pcm))
+    /// The sound `stem` of `asset` plays with: the best of `played` that is ready. Only cache files change hands
+    /// here; no processing runs.
+    fn source(&mut self, asset: &Asset, stem: Stem, clean_voice: bool) -> Option<(Chain, PathBuf, Arc<Pcm>)> {
+        played(stem, clean_voice).into_iter().find_map(|chain| {
+            let path = chain.path(&self.cache_dir, asset);
+            self.open(path.clone(), asset).map(|pcm| (chain, path, pcm))
+        })
     }
 
     /// With Reduce echo, the sound of `dry` without reverb, once it is ready.
-    fn dereverbed(&mut self, asset: &Asset, dry: &Path) -> Option<(PathBuf, Arc<Pcm>)> {
-        let clean_voice = dry != pcm_path(&self.cache_dir, asset);
-        let path = Chain { dereverb: true, clean_voice }.path(&self.cache_dir, asset);
+    fn dereverbed(&mut self, asset: &Asset, dry: Chain) -> Option<(PathBuf, Arc<Pcm>)> {
+        let path = Chain { dereverb: true, ..dry }.path(&self.cache_dir, asset);
         self.open(path.clone(), asset).map(|pcm| (path, pcm))
     }
 
@@ -434,6 +445,7 @@ impl Mixer {
                     normalize,
                     leveler,
                     mono,
+                    stem,
                     ..
                 } = &clip.content
                 else {
@@ -467,8 +479,8 @@ impl Mixer {
                     continue;
                 }
                 let Some(map) = Retime::of(clip) else { continue };
-                let Some((path, pcm)) = self.source(asset, cleans_voice(clip)) else { continue };
-                let wet = (*dereverb > 0.0).then(|| self.dereverbed(asset, &path)).flatten();
+                let Some((chain, path, pcm)) = self.source(asset, *stem, cleans_voice(clip)) else { continue };
+                let wet = (*dereverb > 0.0).then(|| self.dereverbed(asset, chain)).flatten();
                 let levels = (*normalize || *leveler > 0.0)
                     .then(|| self.levels(&path, wet.as_ref().map(|w| w.0.as_path()), *dereverb, *normalize, *leveler))
                     .flatten();
@@ -647,6 +659,7 @@ fn continues(clip: &Clip, next: &Clip) -> bool {
             dereverb: dereverb_a,
             normalize: normalize_a,
             leveler: leveler_a,
+            stem: stem_a,
             ..
         },
         ClipContent::Media {
@@ -659,6 +672,7 @@ fn continues(clip: &Clip, next: &Clip) -> bool {
             dereverb: dereverb_b,
             normalize: normalize_b,
             leveler: leveler_b,
+            stem: stem_b,
             ..
         },
     ) = (&clip.content, &next.content)
@@ -682,6 +696,7 @@ fn continues(clip: &Clip, next: &Clip) -> bool {
         && volume_a == volume_b
         && duck_a == duck_b
         && mono_a == mono_b
+        && stem_a == stem_b
         && (dereverb_a, normalize_a, leveler_a) == (dereverb_b, normalize_b, leveler_b)
         && cleans_voice(clip) == cleans_voice(next)
         && keeps_pitch(clip) == keeps_pitch(next)
@@ -694,8 +709,20 @@ impl Mixer {
     /// spare on either side keeps the edge ramps.
     fn cut_window(&mut self, project: &Project, before: &Clip, after: &Clip) -> Option<(i64, i64)> {
         let (
-            ClipContent::Media { asset_id: id_before, source_in_us: source_before, speed: speed_before, .. },
-            ClipContent::Media { asset_id: id_after, source_in_us: source_after, speed: speed_after, .. },
+            ClipContent::Media {
+                asset_id: id_before,
+                source_in_us: source_before,
+                speed: speed_before,
+                stem: stem_before,
+                ..
+            },
+            ClipContent::Media {
+                asset_id: id_after,
+                source_in_us: source_after,
+                speed: speed_after,
+                stem: stem_after,
+                ..
+            },
         ) = (&before.content, &after.content)
         else {
             return None;
@@ -712,11 +739,18 @@ impl Mixer {
         let (asset_before, asset_after) = (project.asset(id_before)?, project.asset(id_after)?);
         let (source_after, speed_before, speed_after) = (*source_after, *speed_before as f64, *speed_after as f64);
         let stop = source_before + (before.duration_us as f64 * speed_before).round() as i64;
+        // A cache still being made is measured again once it is there; a picture has none.
+        let mut file = |asset: &Asset, stem: Stem| match has_audio(asset) {
+            true => self.source(asset, stem, false).map(|(_, path, pcm)| (path, Some(pcm))),
+            false => Some((pcm_path(&self.cache_dir, asset), None)),
+        };
+        let (path_before, pcm_before) = file(asset_before, *stem_before)?;
+        let (path_after, pcm_after) = file(asset_after, *stem_after)?;
         let key = (
-            pcm_path(&self.cache_dir, asset_before),
+            path_before,
             stop,
             (speed_before as f32).to_bits(),
-            pcm_path(&self.cache_dir, asset_after),
+            path_after,
             source_after,
             (speed_after as f32).to_bits(),
         );
@@ -726,14 +760,10 @@ impl Mixer {
                 // How much of each file lies past the cut, in its own time.
                 let ahead = ((CUT_FADE_US as f64 * speed_after) as i64).min(source_after).max(0);
                 let behind = ((CUT_FADE_US as f64 * speed_before) as i64).min(asset_before.duration_us - stop).max(0);
-                let early = self.quiet(
-                    asset_after,
-                    (source_after - ahead, source_after),
-                    (source_after, source_after + KEPT_CONTEXT_US),
-                );
-                let late = self.quiet(asset_before, (stop, stop + behind), (stop - KEPT_CONTEXT_US, stop));
-                // A cache still being extracted is measured again once it is there.
-                let (Some(early), Some(late)) = (early, late) else { return None };
+                let kept_after = (source_after, source_after + KEPT_CONTEXT_US);
+                let early = pcm_after.is_some_and(|pcm| quiet(&pcm, (source_after - ahead, source_after), kept_after));
+                let kept_before = (stop - KEPT_CONTEXT_US, stop);
+                let late = pcm_before.is_some_and(|pcm| quiet(&pcm, (stop, stop + behind), kept_before));
                 let reach = (
                     if early && ahead > 0 { (ahead as f64 / speed_after) as i64 } else { 0 },
                     if late && behind > 0 { (behind as f64 / speed_before) as i64 } else { 0 },
@@ -748,29 +778,6 @@ impl Mixer {
         (early + late > 0).then_some((after.start_us - early, after.start_us + late))
     }
 
-    /// Whether `range` of the file is quiet next to the sound kept in `kept` (both in the file's
-    /// own time); None while its cache is not there yet.
-    fn quiet(&mut self, asset: &Asset, range: (i64, i64), kept: (i64, i64)) -> Option<bool> {
-        if !has_audio(asset) {
-            return Some(false);
-        }
-        let (_, pcm) = self.source(asset, false)?;
-        let samples = pcm.samples();
-        let frame = |us: i64| (us_to_samples(us.max(0)) as usize).min(pcm.frames());
-        let rms = |a: usize, b: usize| {
-            let part = &samples[a * CHANNELS..b.max(a) * CHANNELS];
-            (part.iter().map(|s| s * s).sum::<f32>() / part.len().max(1) as f32).sqrt()
-        };
-        let level = rms(frame(range.0), frame(range.1));
-        if level <= QUIET_RMS {
-            return Some(true);
-        }
-        let (from, to) = (frame(kept.0), frame(kept.1));
-        let window = (SAMPLE_RATE / 100) as usize;
-        let loudest = (from..to).step_by(window).map(|a| rms(a, (a + window).min(to))).fold(0.0, f32::max);
-        Some(level <= loudest * QUIET_BELOW_KEPT)
-    }
-
     /// How far ducked clips are down at each frame of `start..end`: 0 at full level, 1 down by their
     /// whole `duck_db`. Speech is heard clips that do not duck themselves; the result depends only on
     /// the timeline, never on where a buffer starts, so playback and export agree.
@@ -782,7 +789,7 @@ impl Mixer {
         for track in &project.tracks {
             for (index, clip) in track.clips.iter().enumerate() {
                 // A clip that lowers itself is never speech.
-                let ClipContent::Media { asset_id, source_in_us, speed, duck_db: 0.0, .. } = &clip.content else {
+                let ClipContent::Media { asset_id, source_in_us, speed, stem, duck_db: 0.0, .. } = &clip.content else {
                     continue;
                 };
                 if !is_heard(project, track, clip) {
@@ -797,8 +804,7 @@ impl Mixer {
                     continue;
                 }
                 let Some(asset) = project.asset(asset_id) else { continue };
-                let path = pcm_path(&self.cache_dir, asset);
-                let Some(pcm) = self.open(path.clone(), asset) else { continue };
+                let Some((_, path, pcm)) = self.source(asset, *stem, false) else { continue };
                 let samples = pcm.samples();
                 let (tells, file) = self.speech.entry(path).or_insert_with(|| {
                     (what_tells_speech(samples), vec![0; pcm.frames().div_ceil(SPEECH_BLOCK as usize)])
@@ -856,6 +862,24 @@ impl Mixer {
             })
             .collect()
     }
+}
+
+/// Whether `range` of the file is quiet next to the sound kept in `kept` (both in the file's own time).
+fn quiet(pcm: &Pcm, range: (i64, i64), kept: (i64, i64)) -> bool {
+    let samples = pcm.samples();
+    let frame = |us: i64| (us_to_samples(us.max(0)) as usize).min(pcm.frames());
+    let rms = |a: usize, b: usize| {
+        let part = &samples[a * CHANNELS..b.max(a) * CHANNELS];
+        (part.iter().map(|s| s * s).sum::<f32>() / part.len().max(1) as f32).sqrt()
+    };
+    let level = rms(frame(range.0), frame(range.1));
+    if level <= QUIET_RMS {
+        return true;
+    }
+    let (from, to) = (frame(kept.0), frame(kept.1));
+    let window = (SAMPLE_RATE / 100) as usize;
+    let loudest = (from..to).step_by(window).map(|a| rms(a, (a + window).min(to))).fold(0.0, f32::max);
+    level <= loudest * QUIET_BELOW_KEPT
 }
 
 /// RMS of the 10 ms block `index` of interleaved `samples`.
@@ -1036,13 +1060,21 @@ impl PeakWriter {
 
 /// Waveform peaks `from..to` (at `PEAKS_PER_SECOND`) of `asset`'s sound, and whether they are final.
 /// While its cache is extracted, only the part decoded so far is there. A cache extracted before peaks
-/// were written gets them from its samples, reading only that part.
-pub fn waveform_peaks(cache_dir: &Path, asset: &Asset, from: usize, to: usize) -> Result<(Vec<u8>, bool)> {
+/// were written, and the voice or the background alone, gets them from its samples, reading only that part. Until the
+/// file is split the voice shows the whole sound and the background none, as they play.
+pub fn waveform_peaks(cache_dir: &Path, asset: &Asset, stem: Stem, from: usize, to: usize) -> Result<(Vec<u8>, bool)> {
     // Nothing will be decoded: no sound, or the file is gone.
     if !has_audio(asset) || !Path::new(&asset.path).is_file() {
         return Ok((Vec::new(), true));
     }
-    let pcm = pcm_path(cache_dir, asset);
+    let pcm = stem_path(cache_dir, asset, stem);
+    if !stem.is_full() && !pcm.exists() {
+        let whole = match stem {
+            Stem::Voice => waveform_peaks(cache_dir, asset, Stem::Full, from, to)?.0,
+            _ => Vec::new(),
+        };
+        return Ok((whole, false));
+    }
     let peaks = peaks_for(&pcm);
     let total = match std::fs::metadata(&pcm) {
         Ok(cache) => (cache.len() as usize / (CHANNELS * 4)).div_ceil(PEAK_FRAMES),
@@ -1287,6 +1319,7 @@ mod tests {
                     background: Default::default(),
                     eye_contact: false,
                     chroma_key: Default::default(),
+                    stem: Default::default(),
                     log: Default::default(),
                     lut: Default::default(),
                     reverse: false,
@@ -1366,6 +1399,7 @@ mod tests {
                     background: Default::default(),
                     eye_contact: false,
                     chroma_key: Default::default(),
+                    stem: Default::default(),
                     log: Default::default(),
                     lut: Default::default(),
                     reverse: false,

@@ -43,6 +43,7 @@ ShapeKind:
 ShapeStyle: strokeColor strokeWidth width
 SpeechCut: durationUs id kind tracks
 SpeedPoint: at speed
+Stem:
 TextAlign:
 TextShadow: angle blur color distance opacity
 TextStyle: color fontSize

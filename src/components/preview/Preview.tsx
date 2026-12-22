@@ -29,6 +29,7 @@ import { RatioMenu } from "./RatioMenu";
 import { SpeedMenu } from "./SpeedMenu";
 import { FacesStatus } from "./FacesStatus";
 import { ReframeStatus } from "./ReframeStatus";
+import { SplitSoundStatus } from "./SplitSoundStatus";
 import { VoiceoverCountdown } from "../panel/VoiceoverPanel";
 import { useKeyLabels } from "../../lib/keys";
 
@@ -333,6 +334,7 @@ export function Preview() {
         {!cover && <FollowStatus />}
         {!cover && <ScreenPickerStatus />}
         {!cover && <FacesStatus />}
+        {!cover && <SplitSoundStatus />}
         {source && (
           <>
             <div className="absolute inset-0 flex flex-col items-center justify-center">

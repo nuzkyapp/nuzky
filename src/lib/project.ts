@@ -149,6 +149,20 @@ export function detachBlocker(project: Project, clip: Clip): string | null {
   return null;
 }
 
+/** Why a clip's sound cannot be split into voice and background, or null when it can. */
+export function splitSoundBlocker(project: Project, clip: Clip): string | null {
+  const c = clip.content;
+  if (c.type !== "media") return "Only clips with sound split into voice and background";
+  if (isFreeze(clip)) return "A freeze frame has no sound";
+  if (!project.assets.find((a) => a.id === c.assetId)?.hasAudio) return "This clip has no sound";
+  if ((c.stem ?? "full") !== "full") return "This sound is already split";
+  if (c.volume <= 0) return findClip(project, clip.id)?.track.kind === "audio" ? "This clip is muted" : "Sound is already on its own track or muted";
+  return null;
+}
+
+/** What a clip that plays a part of its file's sound is called, null for the whole. */
+export const stemName = (clip: Clip) => (clip.content.type !== "media" ? null : clip.content.stem === "voice" ? "Voice" : clip.content.stem === "background" ? "Background" : null);
+
 /** Sound fades move in steps of 0.1 s, in the inspector and on the timeline alike. */
 export const FADE_STEP_US = US / 10;
 

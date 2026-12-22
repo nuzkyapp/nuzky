@@ -12,7 +12,7 @@ import { color, font } from '../../theme';
 import { Progress, megabytes } from '../../ui';
 import { Card, CardButton } from './Cards';
 
-const KINDS: ModelKind[] = ['speech', 'vision', 'scene'];
+const KINDS: ModelKind[] = ['speech', 'vision', 'scene', 'separation'];
 
 const ASK: Record<ModelKind, { Icon: LucideIcon; title: string; text: string; downloading: string }> = {
   speech: {
@@ -32,6 +32,12 @@ const ASK: Record<ModelKind, { Icon: LucideIcon; title: string; text: string; do
     title: 'Download the scene model?',
     text: 'The AI needs it to see what is in your clips and to follow what you name. It runs on this phone. The AI goes on by itself after either answer.',
     downloading: 'Downloading the scene model',
+  },
+  separation: {
+    Icon: AudioLines,
+    title: 'Download the voice separation model?',
+    text: 'The AI needs it to split the voice from the music or noise behind it. The AI goes on by itself after either answer.',
+    downloading: 'Downloading the voice separation model',
   },
 };
 

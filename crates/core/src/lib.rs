@@ -25,6 +25,7 @@ pub mod sample;
 pub mod sounds;
 pub mod source_preview;
 pub mod speech;
+pub mod split;
 pub mod storage;
 pub mod style;
 pub mod sync;

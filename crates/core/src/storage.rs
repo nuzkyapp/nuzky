@@ -10,9 +10,10 @@ use nuzky_engine::model::{Asset, AssetKind};
 use nuzky_session::store;
 use serde::Serialize;
 
-/// The prepared 48 kHz sound with its peaks, loudness blocks, cleaned and echo-free versions, and downloaded sounds
+/// The prepared 48 kHz sound with its peaks, loudness blocks, voice and background, cleaned and
+/// echo-free versions, and downloaded sounds
 /// not added yet.
-const SOUND: &[&str] = &["pcm", "voice", "dereverb", "sounds"];
+const SOUND: &[&str] = &["pcm", "stems", "voice", "dereverb", "sounds"];
 /// Preview copies of heavy video, outlines of the person, measured eyes, cover masks, project cards, pictures sent to
 /// agents and what agents are told the files show.
 const PICTURES: &[&str] = &["proxy", "matte", "eyes", "masks", "posters", "attachments", "looks"];
@@ -174,12 +175,13 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
             "filmstrip",
             "map",
         ],
-        _ => &["audio", "voice", "dereverb", "level"],
+        _ => &["audio", "split", "split-sound", "voice", "dereverb", "level"],
     };
     let never = [
         "speech-model",
         "models",
         "vision-models",
+        "separation-model",
         "screen-recording",
         "voiceover",
         "signIn",
@@ -193,7 +195,7 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
         "export" | "cover-export" => "the export",
         "captions" | "transcript" | "transcription" => "speech recognition",
         "style" => "learning your style",
-        "audio" | "voice" | "dereverb" | "level" => "Nuzky to finish preparing the sound",
+        "audio" | "split" | "split-sound" | "voice" | "dereverb" | "level" => "Nuzky to finish preparing the sound",
         "proxy" => "the preview copy of your video",
         "matte" | "glance" | "cover-mask" | "cover-pick" => "Nuzky to finish finding the person",
         "eyes" => "Nuzky to finish measuring the eyes",

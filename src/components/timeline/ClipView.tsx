@@ -4,7 +4,7 @@ import { retime, type Timing } from "../../lib/retime";
 import { graphicName } from "../../lib/graphics";
 import { shapeName } from "../../lib/shapes";
 import { adjustmentName } from "../../lib/effects";
-import { MAIN_TRACK, isCaptionTrack, useEditor } from "../../lib/store";
+import { MAIN_TRACK, isCaptionTrack, stemName, useEditor, waveformKey } from "../../lib/store";
 import { US, formatDuration } from "../../lib/time";
 import { PEEK_WORDS, type PeekMark } from "../../lib/peek";
 import type { Animation, Asset, Clip, Filmstrip, Project, Track } from "../../lib/types";
@@ -166,7 +166,8 @@ export const ClipView = memo(function ClipView({
   const bg = c.type === "adjustment" ? "bg-clip-adjustment" : c.type === "shape" ? "bg-clip-shape" : c.type === "graphic" ? "bg-clip-graphic" : c.type === "text" ? (isCaption ? (selected ? "bg-clip-captions" : "bg-clip-captions/55 caption-edge") : "bg-clip-title") : sound ? "bg-clip-audio" : asset?.kind === "image" ? "bg-clip-image" : "bg-clip-video";
   const speed = c.type === "media" ? c.speed : 1;
   const Icon = c.type === "adjustment" ? SlidersHorizontal : c.type === "shape" ? Shapes : c.type === "graphic" ? Layers : c.type === "text" ? Type : sound ? AudioLines : asset?.kind === "image" ? ImageIcon : speed === 0 ? Snowflake : Film;
-  const label = c.type === "text" ? c.text : c.type === "adjustment" ? adjustmentName(clip) : c.type === "shape" ? shapeName(c.kind) : c.type === "graphic" ? graphicName(c.scene) : (asset?.name ?? "Missing media");
+  const stem = stemName(clip);
+  const label = c.type === "text" ? c.text : c.type === "adjustment" ? adjustmentName(clip) : c.type === "shape" ? shapeName(c.kind) : c.type === "graphic" ? graphicName(c.scene) : [stem, asset?.name ?? "Missing media"].filter(Boolean).join(" · ");
   // A caption shows the words that fit whole, else a small dot, never a cut word; every caption keeps the same fill and top
   // edge, so the row reads as one band whatever room a block has for its text.
   const captionText = isCaption ? (fitWords(label, width - 8) ?? "") : "";
@@ -212,7 +213,7 @@ export const ClipView = memo(function ClipView({
       {sound && asset && c.type === "media" && (
         // The name gets its own row above the sound, so the bars, beats and fades below it are never covered.
         <div className="pointer-events-none absolute inset-x-0" style={{ top: WAVE_TOP, height: waveH }}>
-          <Waveform assetId={asset.id} sourceInUs={sourceInUs} durationUs={durationUs} speed={speed} reverse={c.reverse} ramp={c.ramp} gain={c.volume} width={width} visible={local} color="#5fd497" className="absolute top-0 h-full" />
+          <Waveform assetId={waveformKey(asset.id, c.stem)} sourceInUs={sourceInUs} durationUs={durationUs} speed={speed} reverse={c.reverse} ramp={c.ramp} gain={c.volume} width={width} visible={local} color="#5fd497" className="absolute top-0 h-full" />
           <BeatTicks path={asset.path} sourceInUs={sourceInUs} speed={speed} reverse={c.reverse} ramp={c.ramp} durationUs={durationUs} zoom={zoom} width={width} height={waveH} visible={local} />
           {(fadeIn > 0 || fadeOut > 0) && (
             // The fades as ramps over the waveform: the shaded corner above the line is how much quieter the sound plays there.
@@ -257,7 +258,13 @@ export const ClipView = memo(function ClipView({
           <span className={`flex min-w-0 items-center gap-1 ${continues && width <= 72 ? "hidden" : ""} ${sound ? "h-3.5" : `h-[17px] rounded-[3px] bg-black/60 ${continues ? "px-1.5" : "pl-[5px] pr-1.5"}`}`}>
             {!continues && <Icon size={11} className="shrink-0" />}
             {/* The name shows whole, or the chip keeps only the length: a file name cut to "The…" says nothing. */}
-            {!continues && labelWidth(label, 500) + (width > 110 ? 76 : 40) <= width && <span className="truncate">{label}</span>}
+            {!continues &&
+              // Two parts of one file sit under each other, so which part it is shows as long as that fits.
+              [label, stem].flatMap((name) => (name && labelWidth(name, 500) + (width > 110 ? 76 : 40) <= width ? [name] : [])).slice(0, 1).map((name) => (
+                <span key={name} className="truncate">
+                  {name}
+                </span>
+              ))}
             {width > 72 && <span className={`tabular shrink-0 font-normal text-fg/80 ${continues ? "" : "pl-0.5"}`}>{formatDuration(durationUs)}</span>}
           </span>
           {c.type === "media" && (speed !== 1 || c.reverse || !!c.ramp?.length) && speed !== 0 && width > 40 && (

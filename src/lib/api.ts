@@ -3,7 +3,7 @@ import type { GalleryPlugin, GalleryState } from "./gallery";
 import type { StorageUsage, StyleSettings, TelemetryStatus } from "./types";
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
 import type { ColorLook, LutInfo } from "./color";
-import type { AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, ExportModels, ExportRequest, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Sound, SoundKind, SoundPage, SoundSettings, StickerCatalog, StyleAction, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplatePreview, TemplateView, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomSuggestions, ZoomsApplied, VoiceoverState } from "./types";
+import type { AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, ExportModels, ExportRequest, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundKind, SoundPage, SoundSettings, StickerCatalog, StyleAction, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplatePreview, TemplateView, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomSuggestions, ZoomsApplied, VoiceoverState } from "./types";
 import { WINDOWS } from "./system";
 
 /**
@@ -55,7 +55,7 @@ export const api = {
   importLut: (path: string) => invoke<LutInfo>("import_lut", { path }),
   removeLut: (id: string) => invoke<void>("remove_lut", { id }),
   /** Waveform peaks `from..to`; while the sound is still being prepared, only the part decoded so far and `complete: false`. */
-  waveform: (assetId: string, from: number, to: number) => invoke<{ peaks: number[]; complete: boolean } | null>("waveform", { assetId, from, to }),
+  waveform: (assetId: string, stem: Stem | undefined, from: number, to: number) => invoke<{ peaks: number[]; complete: boolean } | null>("waveform", { assetId, stem, from, to }),
   /** The gain Match loudness gives the clip in dB, or null until its file's loudness is measured. */
   matchGain: (clipId: string) => invoke<number | null>("match_gain", { clipId }),
   /** The side of the file's sound that has it all when a microphone recorded on one side only, else null; null until its sound is prepared. */
@@ -253,11 +253,15 @@ export const api = {
   answerModelQuestion: (id: string, download: boolean, model?: string) => invoke<void>("answer_model_question", { id, download, model }),
   /** Whether the face and person models covers need, or with "background" the person model of clip backgrounds,
    * can run here, are installed and what is left to download. */
-  visionModels: (set?: "background" | "person" | "eyes") => invoke<VisionModels>("vision_models", { set }),
+  visionModels: (set?: "background" | "person" | "eyes" | "separation") => invoke<VisionModels>("vision_models", { set }),
   /** The person and face models exporting the open project would download first, as its clip backgrounds and eye contact need them. */
   exportModels: (epoch: Epoch) => invoke<ExportModels>("export_models", { expectedEpoch: epoch }),
   /** Downloads the missing cover models (or the "background" set) as a `vision-models` job; `repair` downloads damaged ones again too. */
-  startVisionModels: (repair = false, set?: "background" | "person" | "eyes") => invoke<string>("start_vision_models", { repair, set }),
+  startVisionModels: (repair = false, set?: "background" | "person" | "eyes" | "separation") => invoke<string>("start_vision_models", { repair, set }),
+  /** Splits the sound of the clips into voice and background as a `split-sound` job, getting the model first; its output says which step to undo. */
+  startSplitSound: (clipIds: string[], epoch: Epoch) => invoke<string>("start_split_sound", { clipIds, expectedEpoch: epoch }),
+  /** The files whose clips play the voice or the background alone and that are not split on this computer yet. */
+  stemsMissing: () => invoke<string[]>("stems_missing"),
   /** The cover of `format` `width` pixels wide, drawn as the export draws it, or `draft` in its place; `refreshMask` looks for a mask a job just made. */
   coverView: async (format: ThumbnailFormat, width: number, refreshMask: boolean, draft: Thumbnail | null) => {
     const buffer = await invoke<ArrayBuffer>("cover_view", { format, width: Math.round(width), refreshMask, draft });
@@ -501,6 +505,7 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
   MODEL_IN_USE: (detail) => detail,
   SETTINGS_UNWRITABLE: (detail) => detail,
   EPOCH_CHANGED: "Another project was opened meanwhile, so this did not happen.",
+  SPLIT_UNAVAILABLE: (detail) => detail,
   SYNC_FAILED: "Nuzky couldn't reach your account. Check the connection, then try again.",
   SIGNED_OUT: "Sign in to your Nuzky account in Settings › Account first.",
   NOT_KEPT: "That version is older than 90 days and is no longer kept.",

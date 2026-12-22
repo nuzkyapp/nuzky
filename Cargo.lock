@@ -4114,6 +4114,7 @@ dependencies = [
  "nuzky-engine",
  "ort",
  "png 0.18.1",
+ "realfft",
  "serde",
  "serde_json",
  "sha2 0.11.0",

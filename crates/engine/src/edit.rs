@@ -9,7 +9,7 @@ use crate::model::{
     Adjust, Animation, Asset, AssetKind, Background, CAPTIONS_TRACK, Canvas, CaptionWord, Chapter, ChromaKey, Clip,
     ClipContent, Crop, Cue, CutKind, Ease, Effect, GraphicValue, Keyframe, Keywords, LetterCase, LogProfile,
     LoopAnimation, Lut, MAX_CANVAS_SIDE, MAX_CLIP_EFFECTS, MAX_FPS, MAX_SCRIPT_CHARS, Mono, Project, ProjectTemplate,
-    ReelCandidate, Shape, ShapeKind, ShapeStyle, SpeedPoint, TextAlign, TextShadow, TextStyle, Thumbnail,
+    ReelCandidate, Shape, ShapeKind, ShapeStyle, SpeedPoint, Stem, TextAlign, TextShadow, TextStyle, Thumbnail,
     ThumbnailFormat, Track, TrackKind, Transform, Transition, WordCorrection, word_ranges,
 };
 
@@ -564,6 +564,15 @@ pub enum EditCmd {
     DetachAudio {
         clip_id: String,
     },
+    /// Splits the sound of a clip into two clips on audio tracks: the voice, and the background with everything else,
+    /// such as music or the street. A video clip is silenced, as after `DetachAudio`; a sound clip becomes the voice.
+    /// Together they play as the clip did, but for its Voice settings, which only the voice keeps. Both follow the picture when it is cut or changes speed, and each has its
+    /// own volume. The outcome's `select` is the voice, then the background. Agents split with `split_voice`, which
+    /// first finds the voice in the file.
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    SplitSound {
+        clip_id: String,
+    },
     /// Puts other media in a clip. The clip keeps its id, place, length, speed, size, position, keyframes,
     /// animations and effects, and reads the new media from its start, or from the part the user chose.
     /// A video track takes a video or an image, an audio track a file with sound. Media shorter than the
@@ -1079,6 +1088,7 @@ pub fn media(asset: &Asset, transform: Transform, shape: Option<Shape>) -> ClipC
         background: Default::default(),
         eye_contact: false,
         chroma_key: Default::default(),
+        stem: Default::default(),
         log: Default::default(),
         lut: Default::default(),
         reverse: false,
@@ -1268,6 +1278,43 @@ impl Project {
             },
         );
         at
+    }
+
+    /// Moves the sound of the video clip `clip_id` to an audio track, and answers its clip there.
+    fn detach_audio(&mut self, clip_id: &str) -> Result<String> {
+        let (ti, ci) = self.find_clip(clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
+        let clip = self.tracks[ti].clips[ci].clone();
+        let ClipContent::Media { asset_id, volume, .. } = &clip.content else {
+            bail!("Only video clips have sound to detach")
+        };
+        if self.tracks[ti].kind != TrackKind::Video {
+            bail!("This clip is already sound on its own track");
+        }
+        let asset = self.asset(asset_id).ok_or_else(|| anyhow!("Unknown media"))?;
+        if asset.kind != AssetKind::Video || !asset.has_audio || *volume <= 0.0 {
+            bail!("This clip has no sound to detach");
+        }
+        let mut sound = Clip::new(new_id(), clip.start_us, clip.duration_us, clip.content.clone());
+        if let ClipContent::Media { transform, adjust, shape, background, eye_contact, log, lut, chroma_key, .. } =
+            &mut sound.content
+        {
+            *chroma_key = ChromaKey::None;
+            *eye_contact = false;
+            *transform = Transform::default();
+            *adjust = Adjust::default();
+            *shape = None;
+            *background = Background::None;
+            *log = LogProfile::None;
+            *lut = Lut::None;
+        }
+        if let ClipContent::Media { volume, .. } = &mut self.tracks[ti].clips[ci].content {
+            *volume = 0.0;
+        }
+        // Detached sound is speech: it is cut together with the picture.
+        let target = self.free_track(TrackKind::Audio, clip.start_us, clip.end_us(), false);
+        let id = sound.id.clone();
+        self.tracks[target].clips.push(sound);
+        Ok(id)
     }
 
     /// A track of `kind` free over [start, end) that is kept in place or not, creating one if needed. Pictures go
@@ -1673,6 +1720,44 @@ impl Project {
         Ok(())
     }
 
+    /// Plays the other part of a split sound as `old`, a clip with one part of it, now plays, so the voice and the
+    /// background stay together.
+    fn retime_other_stem(&mut self, old: &Clip) -> Result<()> {
+        let stem_of = |clip: &Clip| match clip.content {
+            ClipContent::Media { stem, .. } => stem,
+            _ => Stem::Full,
+        };
+        let other = match stem_of(old) {
+            Stem::Full => return Ok(()),
+            Stem::Voice => Stem::Background,
+            Stem::Background => Stem::Voice,
+        };
+        let Some((ti, ci)) = self.find_clip(&old.id) else { return Ok(()) };
+        let now = self.tracks[ti].clips[ci].clone();
+        let place = |clip: &Clip| (clip.start_us, clip.duration_us);
+        let beside = self.tracks.iter().enumerate().find_map(|(ti, track)| {
+            let ci =
+                track.clips.iter().position(|c| stem_of(c) == other && place(c) == place(old) && in_step(c, old))?;
+            Some((ti, ci))
+        });
+        let Some((ti, ci)) = beside else { return Ok(()) };
+        let id = self.tracks[ti].clips[ci].id.clone();
+        ensure!(
+            self.is_free(ti, now.start_us, now.end_us(), Some(&id)),
+            "There is no room for the other part of this sound at the new speed"
+        );
+        let clip = &mut self.tracks[ti].clips[ci];
+        if let (
+            ClipContent::Media { source_in_us, speed, ramp, reverse, keep_pitch, .. },
+            ClipContent::Media { source_in_us: src, speed: sp, ramp: rp, reverse: rv, keep_pitch: kp, .. },
+        ) = (now.content, &mut clip.content)
+        {
+            (*src, *sp, *rp, *rv, *kp) = (source_in_us, speed, ramp, reverse, keep_pitch);
+        }
+        clip.duration_us = now.duration_us;
+        Ok(())
+    }
+
     /// Ties a graphic's cues to the words they name and checks the graphic.
     fn settle_graphic(&self, clip: &mut Clip) -> Result<()> {
         crate::graphics::settle_cues(self, clip);
@@ -1763,6 +1848,7 @@ impl Project {
             | EditCmd::UpdateGraphic { .. }
             | EditCmd::AddAdjustment { .. }
             | EditCmd::DetachAudio { .. }
+            | EditCmd::SplitSound { .. }
             | EditCmd::ReplaceClip { .. } => self.apply_media(cmd, &mut out, &mut moved)?,
             EditCmd::RelinkAssets { assets } => {
                 for asset in assets {
@@ -2155,47 +2241,32 @@ impl Project {
                 self.tracks[track].clips.push(clip);
             }
             EditCmd::DetachAudio { clip_id } => {
-                let (ti, ci) = self.find_clip(&clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
-                let clip = self.tracks[ti].clips[ci].clone();
-                let ClipContent::Media { asset_id, volume, .. } = &clip.content else {
-                    bail!("Only video clips have sound to detach")
+                let sound = self.detach_audio(&clip_id)?;
+                out.select.push(sound);
+            }
+            EditCmd::SplitSound { clip_id } => {
+                let (ti, _) = self.find_clip(&clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
+                let voice_id = match self.tracks[ti].kind {
+                    TrackKind::Audio => clip_id,
+                    _ => self.detach_audio(&clip_id)?,
                 };
-                if self.tracks[ti].kind != TrackKind::Video {
-                    bail!("This clip is already sound on its own track");
+                let (ti, ci) = self.find_clip(&voice_id).ok_or_else(|| anyhow!("Unknown clip"))?;
+                let voice = &mut self.tracks[ti].clips[ci];
+                let ClipContent::Media { stem, volume, .. } = &mut voice.content else {
+                    bail!("This clip has no sound to split")
+                };
+                ensure!(stem.is_full(), "This sound is already split");
+                ensure!(*volume > 0.0, "This clip is muted; turn its volume up to split its sound");
+                *stem = Stem::Voice;
+                let (start, end) = (voice.start_us, voice.end_us());
+                let mut rest = Clip::new(new_id(), start, voice.duration_us, voice.content.clone());
+                if let ClipContent::Media { stem, clean_voice, dereverb, normalize, leveler, .. } = &mut rest.content {
+                    *stem = Stem::Background;
+                    (*clean_voice, *dereverb, *normalize, *leveler) = (false, 0.0, false, 0.0);
                 }
-                let asset = self.asset(asset_id).ok_or_else(|| anyhow!("Unknown media"))?;
-                if asset.kind != AssetKind::Video || !asset.has_audio || *volume <= 0.0 {
-                    bail!("This clip has no sound to detach");
-                }
-                let mut sound = Clip::new(new_id(), clip.start_us, clip.duration_us, clip.content.clone());
-                if let ClipContent::Media {
-                    transform,
-                    adjust,
-                    shape,
-                    background,
-                    eye_contact,
-                    log,
-                    lut,
-                    chroma_key,
-                    ..
-                } = &mut sound.content
-                {
-                    *chroma_key = ChromaKey::None;
-                    *eye_contact = false;
-                    *transform = Transform::default();
-                    *adjust = Adjust::default();
-                    *shape = None;
-                    *background = Background::None;
-                    *log = LogProfile::None;
-                    *lut = Lut::None;
-                }
-                if let ClipContent::Media { volume, .. } = &mut self.tracks[ti].clips[ci].content {
-                    *volume = 0.0;
-                }
-                // Detached sound is speech: it is cut together with the picture.
-                let target = self.free_track(TrackKind::Audio, clip.start_us, clip.end_us(), false);
-                out.select.push(sound.id.clone());
-                self.tracks[target].clips.push(sound);
+                let target = self.free_track(TrackKind::Audio, start, end, self.tracks[ti].keep_in_place);
+                out.select.extend([voice_id, rest.id.clone()]);
+                self.tracks[target].clips.push(rest);
             }
             EditCmd::ReplaceClip { clip_id, asset_id } => {
                 let (ti, ci) = self.find_clip(&clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
@@ -2251,6 +2322,7 @@ impl Project {
                     mono,
                     reverse,
                     ramp,
+                    stem,
                     ..
                 } = &mut self.tracks[ti].clips[ci].content
                 {
@@ -2261,6 +2333,7 @@ impl Project {
                         *reverse = false;
                         ramp.clear();
                     }
+                    *stem = Stem::Full;
                     if !sound {
                         *mono = Mono::Off;
                         *clean_voice = false;
@@ -2659,8 +2732,7 @@ impl Project {
                     "Only shape clips have a shape style"
                 );
                 let changes_length = speed.is_some() || ramp.is_some();
-                let retimed =
-                    (changes_length && self.tracks[ti].id == MAIN_TRACK).then(|| self.tracks[ti].clips[ci].clone());
+                let retimed = (changes_length || reverse.is_some()).then(|| self.tracks[ti].clips[ci].clone());
                 ensure!(speed.is_none() || ramp.is_none(), "Set a speed or a speed ramp, not both at once");
                 ensure!(
                     !self.tracks[ti].clips[ci].is_freeze()
@@ -2926,7 +2998,11 @@ impl Project {
                     bail!("There is no room on this track for the clip at the new speed");
                 }
                 if let Some(old) = retimed {
-                    self.retime_others(&old)?;
+                    if self.tracks[ti].id != MAIN_TRACK {
+                        self.retime_other_stem(&old)?;
+                    } else if changes_length {
+                        self.retime_others(&old)?;
+                    }
                 }
             }
             EditCmd::SetAnimation { clip_id, slot, animation } => {
@@ -3832,6 +3908,7 @@ impl Project {
                         leveler: l,
                         duck_db: d,
                         mono: mo,
+                        stem,
                         ..
                     },
                 ) if kind == TrackKind::Audio => {
@@ -3840,7 +3917,10 @@ impl Project {
                     *fo = (*fade_out_us).clamp(0, span / 2);
                     *d = *duck_db;
                     if sound {
-                        (*cv, *dr, *n, *l, *mo) = (*clean_voice, *dereverb, *normalize, *leveler, *mono);
+                        *mo = *mono;
+                    }
+                    if sound && *stem != Stem::Background {
+                        (*cv, *dr, *n, *l) = (*clean_voice, *dereverb, *normalize, *leveler);
                     }
                     pasted += 1;
                     continue;

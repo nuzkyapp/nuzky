@@ -1115,6 +1115,7 @@ impl Sound {
                 background: Background::None,
                 eye_contact: false,
                 chroma_key: Default::default(),
+                stem: Default::default(),
                 log: Default::default(),
                 lut: Default::default(),
                 reverse: false,

@@ -9,7 +9,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::audio::has_audio;
-use crate::model::{Asset, AssetKind, Clip, ClipContent, Project, Track};
+use crate::model::{Asset, AssetKind, Clip, ClipContent, Project, Stem, Track};
 use crate::retime::Retime;
 
 /// A recognised word, timed in its media file.
@@ -49,10 +49,10 @@ pub fn speaks(asset: &Asset) -> bool {
 }
 
 /// The clip plays speech: a file that `speaks` on an unmuted track, not silenced. Detached sound
-/// counts; the silenced video it came from does not.
+/// counts; the silenced video it came from and the background split from a voice do not.
 pub fn is_heard(project: &Project, track: &Track, clip: &Clip) -> bool {
-    let ClipContent::Media { asset_id, volume, .. } = &clip.content else { return false };
-    !track.muted && *volume > 0.0 && project.asset(asset_id).is_some_and(speaks)
+    let ClipContent::Media { asset_id, volume, stem, .. } = &clip.content else { return false };
+    *stem != Stem::Background && !track.muted && *volume > 0.0 && project.asset(asset_id).is_some_and(speaks)
 }
 
 fn heard_clips(project: &Project) -> impl Iterator<Item = &Clip> {

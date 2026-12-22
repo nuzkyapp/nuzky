@@ -412,6 +412,7 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
                 log: lg1,
                 lut: lt1,
                 chroma_key: c1,
+                stem: st1,
                 ..
             },
             ClipContent::Media {
@@ -434,6 +435,7 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
                 log: lg2,
                 lut: lt2,
                 chroma_key: c2,
+                stem: st2,
                 ..
             },
         ) = (&o.content, &clip.content)
@@ -474,6 +476,9 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
                     (true, false) => "Removed the mask of",
                     _ => "Changed the mask of",
                 });
+            }
+            if st1 != st2 {
+                push("Split the voice and the background of");
             }
             if (fi1, fo1) != (fi2, fo2) {
                 push("Changed the sound fades of");

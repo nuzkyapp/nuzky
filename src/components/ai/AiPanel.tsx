@@ -1,5 +1,6 @@
 import { Fragment, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
+  AudioWaveform,
   AlertCircle,
   AlertTriangle,
   ArrowDown,
@@ -814,13 +815,22 @@ const MODELS = {
     downloading: "Downloading the scene model",
     stop: "The AI goes on without it",
   },
+  separation: {
+    icon: AudioWaveform,
+    text: "The AI needs it to split the voice from the music or noise behind it. It runs on this computer, a one-time download.",
+    downloading: "Downloading the voice separation model",
+    stop: "The AI goes on without it",
+  },
 } as const;
 
-/** An agent's job waits for the face and person models or the scene model: Download here, and the agent goes on once they are in. */
-function ModelsQuestion({ kind }: { kind: "vision" | "scene" }) {
-  const question = useEditor((s) => (kind === "vision" ? s.visionModelQuestion : s.sceneModelQuestion));
+const ASKED = { vision: "visionModelQuestion", scene: "sceneModelQuestion", separation: "separationModelQuestion" } as const;
+const GETTING = { vision: "visionModelJob", scene: "sceneModelJob", separation: "separationModelJob" } as const;
+
+/** An agent's job waits for the face and person, the scene or the voice separation model: Download here, and the agent goes on once they are in. */
+function ModelsQuestion({ kind }: { kind: keyof typeof MODELS }) {
+  const question = useEditor((s) => s[ASKED[kind]]);
   const job = useEditor((s) => {
-    const id = kind === "vision" ? s.visionModelJob : s.sceneModelJob;
+    const id = s[GETTING[kind]];
     return id ? s.jobs[id] : undefined;
   });
   const running = job?.status === "running";
@@ -894,6 +904,7 @@ function Conversation() {
   const items = useAgent((s) => s.items);
   const visionQuestion = useEditor((s) => s.visionModelQuestion);
   const sceneQuestion = useEditor((s) => s.sceneModelQuestion);
+  const separationQuestion = useEditor((s) => s.separationModelQuestion);
   // The editor's conversation asks for the face and person models and the scene model; Your style's is about the style.
   const project = useContext(About) === "project";
   useEffect(() => {
@@ -922,7 +933,7 @@ function Conversation() {
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
-  }, [items, visionQuestion, sceneQuestion, working]);
+  }, [items, visionQuestion, sceneQuestion, separationQuestion, working]);
   const member = useAgent((s) => s.member);
   // Another agent's tab opens at what it does now.
   useLayoutEffect(() => {
@@ -951,7 +962,7 @@ function Conversation() {
   const team = items[teamAt]?.kind === "team" ? items[teamAt] : null;
   const askedAt = items.slice(0, Math.max(0, teamAt)).findLastIndex((it) => it.kind === "user");
   const stepRunning = last?.kind === "steps" && last.steps.some((s) => s.status === "running");
-  const asking = project && (!!visionQuestion || !!sceneQuestion);
+  const asking = project && (!!visionQuestion || !!sceneQuestion || !!separationQuestion);
   // A reopened chat says when it was, and when today's part of it starts.
   const sentAt = (from: number) => {
     const user = items.slice(from).find((i) => i.kind === "user");
@@ -997,6 +1008,7 @@ function Conversation() {
         })}
         {project && <ModelsQuestion kind="vision" />}
         {project && <ModelsQuestion kind="scene" />}
+        {project && <ModelsQuestion kind="separation" />}
         {working && !asking && !team && <WorkingRow spinner={!stepRunning} />}
       </div>
       {scrolledUp && (

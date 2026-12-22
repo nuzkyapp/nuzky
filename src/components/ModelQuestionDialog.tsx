@@ -3,6 +3,7 @@ import { api, errorText, plainError } from "../lib/api";
 import { usePreview } from "../lib/preview";
 import { useSpeech } from "../lib/speech";
 import { languageName } from "../lib/transcript";
+import { answerSplitSound, useSplitSound } from "../lib/splitSound";
 import { useEditor } from "../lib/store";
 import type { ModelKind, ModelQuestion } from "../lib/types";
 import { Button, trapTab } from "./ui";
@@ -25,15 +26,20 @@ export const MODEL_QUESTION: Record<ModelKind, { title: string; text: (mb: numbe
     text: (mb) =>
       `The AI needs it to see what is in your clips and to follow what you name in them. It runs on this computer, a one-time download${ofSize(mb)}. Once it is downloaded, the AI goes on by itself; with Not now, it goes on without it.`,
   },
+  separation: {
+    title: "Download the voice separation model?",
+    text: (mb) =>
+      `The AI needs it to split the voice from the music or noise behind it. It runs on this computer, a one-time download${ofSize(mb)}. Once it is downloaded, the AI goes on by itself; with Not now, it goes on without it.`,
+  },
 };
 
 /** The label of the download of the face and person models an agent asked for (src-tauri/src/model_question.rs). */
 export const AGENT_VISION_MODELS = "Face and person models";
 
-const QUESTION = { speech: "speechModelQuestion", vision: "visionModelQuestion", scene: "sceneModelQuestion" } as const;
+const QUESTION = { speech: "speechModelQuestion", vision: "visionModelQuestion", scene: "sceneModelQuestion", separation: "separationModelQuestion" } as const;
 const question = (kind: ModelKind) => QUESTION[kind];
 /** The job of the download the user agreed to, as src-tauri/src/model_question.rs names it. */
-const DOWNLOAD = { vision: ["visionModelJob", "vision-models"], scene: ["sceneModelJob", "scene-model"] } as const;
+const DOWNLOAD = { vision: ["visionModelJob", "vision-models"], scene: ["sceneModelJob", "scene-model"], separation: ["separationModelJob", "separation-model"] } as const;
 
 /** Answers what an agent's job waits for; for the speech model, Download gets `model`. */
 export function answerModelQuestion(kind: ModelKind, download: boolean, model?: string) {
@@ -77,53 +83,74 @@ export function ModelQuestionDialog({ kind }: { kind: ModelKind }) {
   const pending = useEditor((s) => (kind !== "speech" && s.aiChats > 0 && s.view === "editor" && !full ? null : s[question(kind)]));
   const speech = useSpeechQuestion(kind === "speech" ? pending : null);
   const asked: (ModelQuestion & { spoken?: string }) | null = kind === "speech" ? speech : pending;
+  const answer = (download: boolean) => void answerModelQuestion(kind, download, speech?.model);
+  return <DownloadDialog name={kind} asked={asked && { key: asked.id, title: MODEL_QUESTION[kind].title, text: MODEL_QUESTION[kind].text(asked.sizeMb, asked.spoken) }} onAnswer={answer} />;
+}
+
+/** Asks for the model of Split voice and background the first time the user splits a sound. */
+export function SplitSoundDialog() {
+  const asking = useSplitSound((s) => s.asking);
+  const text = asking && {
+    key: asking.clipIds.join(),
+    title: "Download the voice separation model?",
+    text: `Nuzky finds the voice with it on this computer, so your sound stays here. It is a one-time download of ${asking.sizeMb} MB. The sound splits as soon as it is downloaded.`,
+  };
+  return <DownloadDialog name="split-sound" asked={text} onAnswer={answerSplitSound} />;
+}
+
+/** A question whether to download a model, open while `asked` says one. */
+function DownloadDialog({ name, asked, onAnswer }: { name: string; asked: { key: string; title: string; text: string } | null; onAnswer: (download: boolean) => void }) {
   // What it asked stays while it closes, so it fades out whole.
   const [shown, setShown] = useState(asked);
-  if (asked && asked !== shown) setShown(asked);
+  if (asked && (asked.key !== shown?.key || asked.text !== shown.text)) setShown(asked);
   const dialog = useRef<HTMLDialogElement>(null);
+  const open = !!asked;
   useEffect(() => {
     const d = dialog.current;
     if (!d) return;
     // Closing, also when the agent no longer waits, gives focus back to where it was.
-    if (!asked) return void (d.open && d.close());
+    if (!open) return void (d.open && d.close());
     if (d.open) return;
     d.showModal();
-    // It opens unasked, so the dialog takes focus rather than a button: a Space typed meanwhile starts nothing.
+    // An agent's opens unasked, so the dialog takes focus rather than a button: a Space typed meanwhile starts nothing.
     d.focus();
-  }, [asked]);
-  const answer = (download: boolean) => void answerModelQuestion(kind, download, speech?.model);
+  }, [open]);
   return (
     <dialog
       data-exit
       ref={dialog}
       tabIndex={-1}
-      aria-labelledby={`${kind}-model-title`}
-      aria-describedby={`${kind}-model-text`}
+      aria-labelledby={`${name}-model-title`}
+      aria-describedby={`${name}-model-text`}
       onCancel={(e) => {
         e.preventDefault();
-        answer(false);
+        onAnswer(false);
       }}
       onKeyDown={(e) => {
         // The editor's keys (Space plays, Delete removes) wait until it is answered.
         e.stopPropagation();
-        if (e.key === "Enter" && e.target === e.currentTarget) answer(true);
+        if (e.key === "Enter" && e.target === e.currentTarget) {
+          // Closing gives the focus back at once, and the same Enter would press the button it returns to.
+          e.preventDefault();
+          onAnswer(true);
+        }
         trapTab(e);
       }}
       className="dialog-in overlay overlay-solid fixed inset-0 m-auto w-[440px] rounded-[20px] p-6 text-fg outline-none backdrop:bg-black/45"
     >
       {shown && (
         <>
-          <h2 id={`${kind}-model-title`} className="text-[17px] font-semibold leading-[22px] tracking-[-0.025em]">
-            {MODEL_QUESTION[kind].title}
+          <h2 id={`${name}-model-title`} className="text-[17px] font-semibold leading-[22px] tracking-[-0.025em]">
+            {shown.title}
           </h2>
-          <p id={`${kind}-model-text`} className="mt-2 text-[13px] text-fg/85">
-            {MODEL_QUESTION[kind].text(shown.sizeMb, shown.spoken)}
+          <p id={`${name}-model-text`} className="mt-2 text-[13px] text-fg/85">
+            {shown.text}
           </p>
           <div className="mt-6 flex justify-end gap-2">
-            <Button pill onClick={() => answer(false)}>
+            <Button pill onClick={() => onAnswer(false)}>
               Not now
             </Button>
-            <Button pill variant="primary" onClick={() => answer(true)}>
+            <Button pill variant="primary" onClick={() => onAnswer(true)}>
               Download
             </Button>
           </div>

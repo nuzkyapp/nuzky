@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
 /// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
-pub const PROJECT_VERSION: u32 = 6;
+pub const PROJECT_VERSION: u32 = 7;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
@@ -1101,6 +1101,10 @@ pub enum ClipContent {
         /// show through, or the colour or image of `background`, which then needs no person's outline.
         #[serde(default, skip_serializing_if = "ChromaKey::is_none")]
         chroma_key: ChromaKey,
+        /// The part of its file's sound the clip plays (clips on audio tracks): all of it, or after `SplitSound` the
+        /// voice or what is left without it (`crate::stems`). The two add up to the whole sound.
+        #[serde(default, skip_serializing_if = "Stem::is_full")]
+        stem: Stem,
     },
     #[serde(rename_all = "camelCase")]
     Text {
@@ -1151,6 +1155,25 @@ pub enum ClipContent {
         #[serde(default)]
         transform: Transform,
     },
+}
+
+/// A part of a file's sound.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum Stem {
+    #[default]
+    Full,
+    Voice,
+    /// Everything but the voice: music, the street, the room.
+    Background,
+}
+
+impl Stem {
+    pub fn is_full(&self) -> bool {
+        *self == Stem::Full
+    }
 }
 
 /// The value of a graphic's input: a text or a number.
@@ -2005,13 +2028,16 @@ impl Project {
         }
     }
 
-    /// The oldest format that holds the project: 6 while a clip has a chroma key, else 5 while one loops an animation,
+    /// The oldest format that holds the project: 7 while a clip plays the voice or the background alone, else 6 while a clip has a chroma key, else 5 while one loops an animation,
     /// else 4 while it keeps transcript cuts, else 3 while a clip is a layer copy, else 2 once its tracks are unlinked, else 1.
     pub fn format(&self) -> u32 {
         let kept = self.speech_cuts.iter().flat_map(|c| &c.tracks).map(|t| &t.track);
         let clips = || self.tracks.iter().chain(kept.clone()).flat_map(|t| &t.clips);
         let keyed = |c: &Clip| matches!(&c.content, ClipContent::Media { chroma_key, .. } if !chroma_key.is_none());
-        if clips().any(keyed) {
+        let split = |c: &Clip| matches!(&c.content, ClipContent::Media { stem, .. } if !stem.is_full());
+        if clips().any(split) {
+            7
+        } else if clips().any(keyed) {
             6
         } else if clips().any(|c| c.anim_loop.is_some()) {
             5
