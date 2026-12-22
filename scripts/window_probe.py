@@ -49,6 +49,8 @@ check('a second start ends by itself', wait(lambda: second.poll() is not None, 1
 check('one Nuzky runs', nuzkys() == [first.pid], nuzkys())
 check('its window is back', not u.IsIconic(h)); check('and in front', u.GetForegroundWindow() == h)
 check('WM_QUERYENDSESSION without work lets Windows go on', u.SendMessageW(h, 0x11, 0, 0) == 1)
+u.ShowWindow(h, 9); u.SetWindowPos(h, 0, 0, 0, 500, 300, 0x4); time.sleep(2); u.GetWindowRect(h, ctypes.byref(r))
+check('the window goes down to about 800 x 500', 780 <= r.right - r.left <= 840 and 500 <= r.bottom - r.top <= 560, (r.right - r.left, r.bottom - r.top)); shot('1b-small')
 old = webview('renderer')
 for p in old: subprocess.run(['taskkill', '/F', '/PID', str(p)], capture_output=True)
 check('the page loads again', wait(lambda: 'loads again' in log() and webview('renderer') and webview('renderer') != old, 20), f'{old} -> {webview("renderer")}')
