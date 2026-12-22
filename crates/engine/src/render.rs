@@ -1563,9 +1563,8 @@ pub fn on_heads(project: &Project, cache_dir: &Path, times: &[i64]) -> Vec<OnHea
             let (Some(now), Some(soon)) = (words(t_us), words(t_us + 100_000)) else { continue };
             let head = match now.person {
                 Some(at) => at(head),
-                None if crate::graphics::holds_person(clip) || now.panel.is_some_and(|panel| hides(panel, head)) => {
-                    continue;
-                }
+                None if crate::graphics::holds_person(clip) => continue,
+                None if now.panel.is_some_and(|panel| hides(panel, head)) => continue,
                 None => head,
             };
             for (node, r) in now.words {
@@ -1640,7 +1639,8 @@ fn words_and_person(project: &Project, clip: &Clip, t_us: i64) -> Option<OnScene
         })
     });
     let soft = |at_edge: bool, side: f32| if at_edge { 0.0 } else { frame.feather * side };
-    let panel = (frame.background[3] * frame.opacity > 0.95).then(|| {
+    let covers = frame.background[3] * frame.opacity > 0.95 && !crate::graphics::behind_person(clip);
+    let panel = covers.then(|| {
         let (right, bottom) = (left + wide, top + high);
         [
             left + soft(left <= 0.001, wide),
@@ -2733,8 +2733,10 @@ mod tests {
         let clear = serde_json::json!({"view": view, "objects": word});
         assert!(panel(clear).is_none());
         let thin =
-            serde_json::json!({"view": view, "background": "#101418", "background_opacity": 0.5, "objects": word});
+            serde_json::json!({"view": view, "background": "#101418", "backgroundOpacity": 0.5, "objects": word});
         assert!(panel(thin).is_none());
+        let behind = serde_json::json!({"view": view, "background": "#101418", "front": "person", "objects": word});
+        assert!(panel(behind).is_none(), "the speaker stands in front of it");
     }
 
     #[test]
