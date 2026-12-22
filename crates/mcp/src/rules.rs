@@ -44,6 +44,8 @@ pub(crate) const TOOLS: &[Rules] = &[
     // Searching reads catalogues only; adding downloads the one sound, then edits like import_media.
     rules("search_sounds", Always, false, true, false),
     rules("add_sound", Never, false, false, false),
+    // Without a run it only listens; mixing takes the place of the music it laid before.
+    rules("mix_sound", When(|args| args["run_id"].is_null()), true, false, false),
     rules("add_youtube_video", Never, false, false, false),
     rules("import_web_image", Never, false, false, false),
     rules("add_sticker", Never, false, false, false),
@@ -122,8 +124,6 @@ pub(crate) const TOOLS: &[Rules] = &[
     rules("frame_sheet", Always, false, true, false),
     // Only mixes the timeline's speech; preparing missing sound runs as a job.
     rules("quiet_point", Always, false, true, true),
-    // Only reads one file's sound; preparing it runs as a job.
-    rules("audio_spectrum", Always, false, true, true),
     // Only looks at one file's picture, as a job.
     rules("describe_clip", Always, false, true, true),
     rules("track_object", Always, false, true, true),
@@ -153,7 +153,7 @@ pub(crate) const TOOLS: &[Rules] = &[
 
 /// Tools that reach the internet.
 pub(crate) const ONLINE: &[&str] =
-    &["search_sounds", "add_sound", "add_youtube_video", "import_web_image", "measure_template"];
+    &["search_sounds", "add_sound", "mix_sound", "add_youtube_video", "import_web_image", "measure_template"];
 
 pub(crate) fn find(name: &str) -> Option<&'static Rules> {
     TOOLS.iter().find(|rules| rules.name == name)
@@ -207,7 +207,6 @@ mod tests {
                 "clip_metadata",
                 "frame_sheet",
                 "quiet_point",
-                "audio_spectrum",
                 "describe_clip",
                 "track_object"
             ])
@@ -219,6 +218,7 @@ mod tests {
                 "edit_transcript",
                 "choose_take",
                 "rough_cut",
+                "mix_sound",
                 "end_run",
                 "undo_run",
                 "undo_to",
@@ -266,7 +266,6 @@ mod tests {
                 "clip_metadata",
                 "frame_sheet",
                 "quiet_point",
-                "audio_spectrum",
                 "describe_clip",
                 "track_object",
                 "zoom_on_clicks"
@@ -289,7 +288,6 @@ mod tests {
                 "export_thumbnail",
                 "run_plugin",
                 "quiet_point",
-                "audio_spectrum",
                 "describe_clip",
                 "track_object"
             ])
