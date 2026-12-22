@@ -27,6 +27,9 @@ pub fn init() {
         Ok(_) => {}
         Err(error) => eprintln!("Nuzky cannot tell whether it crashed: {error}"),
     }
+    if crashed_before() {
+        nuzky_engine::media::avoid_graphics_card();
+    }
     core::init(&dir, Some(stderr));
 }
 
