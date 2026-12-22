@@ -12,6 +12,7 @@ pub mod follow;
 pub mod frame;
 pub mod framing;
 pub mod joins;
+pub mod looks;
 pub mod mask;
 pub mod matte;
 pub mod models;

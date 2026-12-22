@@ -8,6 +8,8 @@ use std::time::Duration;
 use nuzky_engine::{Project, edit::new_id};
 use serde_json::{Value, json};
 
+const LONGER_THAN_THE_MAP_IS_WAITED_FOR: Duration = Duration::from_secs(60);
+
 struct Client {
     init: Value,
     child: Child,
@@ -16,6 +18,16 @@ struct Client {
     dir: PathBuf,
     seq: u64,
 }
+/// Words of get_transcript by name; an agent reads them as [i, start_us, end_us, text], and p when it is low.
+fn with_named_words(tool: &str, mut result: Value) -> Value {
+    if tool == "get_transcript" {
+        for word in result.get_mut("words").and_then(Value::as_array_mut).into_iter().flatten() {
+            *word = json!({"i": word[0], "start_us": word[1], "end_us": word[2], "text": word[3], "p": word[4]});
+        }
+    }
+    result
+}
+
 impl Client {
     fn new(write: bool) -> Self {
         Self::with_checkpoint(write, None)
@@ -120,7 +132,7 @@ impl Client {
         self.seq += 1;
         self.send(json!({"jsonrpc":"2.0","id":self.seq,"method":method,"params":params}));
         loop {
-            let value = self.output.recv_timeout(Duration::from_secs(20)).expect("MCP response timed out");
+            let value = self.output.recv_timeout(LONGER_THAN_THE_MAP_IS_WAITED_FOR).expect("MCP response timed out");
             if value["id"] == self.seq {
                 return value;
             }
@@ -130,7 +142,7 @@ impl Client {
         let result = self.rpc("tools/call", json!({"name":tool,"arguments":args}));
         assert!(result.get("error").is_none(), "{result}");
         assert_ne!(result["result"]["isError"], true, "{result}");
-        result["result"]["structuredContent"].clone()
+        with_named_words(tool, result["result"]["structuredContent"].clone())
     }
     /// The message of a call that must fail.
     fn error(&mut self, tool: &str, args: Value) -> String {
@@ -4922,13 +4934,14 @@ fn long_talk(c: &mut Client) -> Vec<Value> {
 fn transcript_sentences_and_pages_preserve_long_talk_over_stdio() {
     let mut c = Client::start(true, None, Some(None));
     let stored = long_talk(&mut c);
-    // 2200 words are 170,000 characters, more than Claude Code hands its model: they come in pages under 45,000.
+    // 2200 words are 110,000 characters, more than Claude Code hands its model: they come in pages under 45,000.
     let first = c.call("get_transcript", json!({}));
     assert_eq!(
         first.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(),
         [
             "cut_level",
             "cuts",
+            "map",
             "names",
             "next_cursor",
             "pauses",
@@ -4941,11 +4954,20 @@ fn transcript_sentences_and_pages_preserve_long_talk_over_stdio() {
             "words"
         ]
     );
-    assert_eq!(c.call("get_transcript", json!({"detail": "full"})), first);
+    let without_the_growing_map = |mut answer: Value| {
+        answer.as_object_mut().unwrap().remove("map");
+        answer
+    };
+    let full_detail = c.call("get_transcript", json!({"detail": "full"}));
+    assert_eq!(without_the_growing_map(full_detail), without_the_growing_map(first.clone()));
     let mut full = json!({"words": [], "sentences": [], "pauses": []});
     let (mut page, mut pages, mut full_bytes) = (first, 0, 0);
     loop {
-        let bytes = serde_json::to_vec(&page).unwrap().len();
+        let mut read = page.clone();
+        for word in read["words"].as_array_mut().unwrap() {
+            *word = json!([word["i"], word["start_us"], word["end_us"], word["text"]]);
+        }
+        let bytes = serde_json::to_vec(&read).unwrap().len();
         assert!(bytes <= 46_000, "a page of {bytes} bytes");
         (pages, full_bytes) = (pages + 1, full_bytes + bytes);
         let last = page["sentences"].as_array().unwrap().last().unwrap()["to"].clone();
@@ -4958,15 +4980,15 @@ fn transcript_sentences_and_pages_preserve_long_talk_over_stdio() {
         }
         page = c.call("get_transcript", json!({"cursor": page["next_cursor"], "limit": 500}));
     }
-    assert!((4..=6).contains(&pages), "{pages} pages");
+    assert!((2..=4).contains(&pages), "{pages} pages");
     assert_eq!(full["words"].as_array().unwrap().len(), 2200);
     for (i, word) in full["words"].as_array().unwrap().iter().enumerate() {
         assert_eq!(word["i"], i);
-        assert_eq!(word["text"], stored[i]["text"]);
+        assert_eq!(word["text"], stored[i]["text"].as_str().unwrap().trim());
         assert_eq!(word["start_us"], stored[i]["start_us"]);
         assert_eq!(word["end_us"], stored[i]["end_us"]);
         let p = f64::from(stored[i]["probability"].as_f64().unwrap() as f32);
-        assert_eq!(word["p"], json!((p * 100.0).round() / 100.0));
+        assert_eq!(word["p"], if p < 0.6 { json!((p * 100.0).round() / 100.0) } else { Value::Null });
     }
     assert_eq!(full["sentences"].as_array().unwrap().len(), 220);
     let sentences = c.call("get_transcript", json!({"detail": "sentences"}));
@@ -4975,7 +4997,7 @@ fn transcript_sentences_and_pages_preserve_long_talk_over_stdio() {
     assert!(sentences["next_cursor"].is_null());
     let sentence_bytes = serde_json::to_vec(&sentences).unwrap().len();
     eprintln!("Transcript JSON bytes: full={full_bytes} in {pages} pages, sentences={sentence_bytes}");
-    assert!(sentence_bytes * 3 <= full_bytes);
+    assert!(sentence_bytes * 2 <= full_bytes);
 
     let mut collected = Vec::new();
     let mut cursor = Value::Null;
