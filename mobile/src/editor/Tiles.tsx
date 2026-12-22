@@ -49,7 +49,8 @@ const GAP = 8;
 const AT_ONCE = 4;
 /** The widest strip of a tile's pictures side by side, in pixels: older phones draw no picture wider than 8192. */
 const STRIP_PX = 6000;
-const MOTION_FPS = 15;
+/** The most frames the engine draws of what moves for `us`, by `MOTION_FPS` and `MAX_MOTION_FRAMES` in `crates/core/src/tiles.rs`. */
+const motionFrames = (us: number) => Math.min(60, Math.ceil((us / 1e6) * (us <= 2_000_000 ? 30 : 15)));
 
 /** The size of a tile that shows the whole frame, for what moves in it. */
 export function frameTile({ canvas }: Project): Size {
@@ -78,7 +79,7 @@ function usePictures(tiles: Tile[], width: number, moving: boolean, onScreen: (i
       motion,
       requests: some.map(({ scene }) => {
         const { cmds, atUs, fromUs = atUs, untilUs = atUs } = scene!;
-        const strip = STRIP_PX / Math.max(1, Math.ceil(((untilUs - fromUs) / 1e6) * MOTION_FPS) + 1);
+        const strip = STRIP_PX / Math.max(1, motionFrames(untilUs - fromUs) + 1);
         const [at, from, until] = [atUs, fromUs, untilUs].map(Math.round);
         const px = Math.round(motion ? Math.min((width * 2) / 3, strip) : width);
         return { width: px, scene: { type: 'edits', cmds, atUs: at, fromUs: from, untilUs: until } };

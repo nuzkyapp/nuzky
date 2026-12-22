@@ -91,6 +91,7 @@ const HIT_US = 500_000;
 
 /** The edit that puts `effect` on the whole picture for a moment from `timeUs`, never past the end of the video. */
 export function hitEdit(project: Project, effect: Effect, timeUs: number): Extract<EditCmd, { type: "addAdjustment" }> {
-  const startUs = Math.round(Math.max(0, Math.min(timeUs, projectDuration(project) - HIT_US)));
-  return { type: "addAdjustment", startUs, durationUs: HIT_US, adjust: null, effects: [effect] };
+  const end = projectDuration(project);
+  const startUs = Math.round(Math.max(0, Math.min(timeUs, end - HIT_US)));
+  return { type: "addAdjustment", startUs, durationUs: Math.min(HIT_US, end), adjust: null, effects: [effect] };
 }
