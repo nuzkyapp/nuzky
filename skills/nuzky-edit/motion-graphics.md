@@ -1,6 +1,6 @@
 ## Motion graphics
 
-For a calm, elegant or corporate look read the colour-fields topic instead. This one is for a small animated graphic: a name, a number that counts, a list that ticks, a chart, a quote, a word underlined as it is said. You write it as a **scene**, plain JSON that Nuzky lays out, animates and draws over the footage, the same in the preview and the export. You never place pixels: layout, type roles, the theme and the motion presets decide spacing, hierarchy and timing; your work is the content, the structure and the timing against the speech.
+The graphics of a video start with its idea, in another topic: a lively video, a story or a reel gets graphics-3d, a calm, elegant or corporate one colour-fields. This topic is for small graphics over the footage: a name, a number that counts, a list that ticks, a chart, a quote, a word underlined as it is said. You write it as a **scene**, plain JSON that Nuzky lays out, animates and draws over the footage, the same in the preview and the export. You never place pixels: layout, type roles, the theme and the motion presets decide spacing, hierarchy and timing; your work is the content, the structure and the timing against the speech.
 
 ### Workflow
 
