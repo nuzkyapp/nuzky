@@ -153,12 +153,12 @@ A property is a constant or keyframes: `"y": [{"at": 0, "value": 40}, {"at": 0.6
 | `text_blurred` | a text blurred by 1 u or more while it stands still and shows |
 
 `inspect_frames` with `clip_id` adds:
-- `contrast` of each text against what is behind it, at `time_us` in the middle of the longest time it shows whole, as a WCAG ratio: `contrast`, the median over the pixels behind it, and `lowest`, the ratio the tenth of them that contrast least stay under. Aim for 4.5 or more, 3 for title sizes and up; its shadow is not counted, so a shadowed text over busy footage may read better than its number.
-- `motion` of each node that moves: `enter` and `settle`, the scene seconds its first move starts and comes to rest; `overshoot`, how far past rest it goes in percent of the move (`outBack` about 10, `spring` about 7); `peak_speed` in u/s, `peak_scale` in percent a second, `peak_turn` in degrees a second and `peak_tilt`, the fastest of `tiltX` and `tiltY`, in degrees a second; and at each frame of the sheet `trim` [start, end] of a path, `reveal`, the share of its words or its wipe shown, and `value` of a number.
+- `contrast` of each text against what is behind it, at `time_us` in the middle of the longest time it shows whole, as a WCAG ratio: `contrast`, the median over what is behind it, and `lowest`, for its worst tenth. Aim for 4.5, 3 for title sizes and up; a shadow is not counted.
+- `motion` of each node that moves: `enter` and `settle` in scene seconds, `overshoot` in percent of the move (`outBack` about 10, `spring` about 7), `peak_speed` in u/s, `peak_scale` in percent, `peak_turn` and `peak_tilt` in degrees a second; and at each frame `trim` of a path, `reveal` of words or a wipe and `value` of a number.
 
 ### Examples
 
-A lower third: the plate wipes in, an accent bar grows, the name and role rise from behind the clipped edge one after the other, the plate wipes out.
+A lower third, its name and role rising from behind a clipped edge:
 
 ```json
 {"name": "Lower third", "inputs": {"name": "name", "role": "role"}, "theme": {"text": "#F3EDE2", "muted": "#F3EDE2B8", "accent": "#C8553D", "plate": "#22302CE6"}, "artboard": {"anchor": "bottomLeft"},
@@ -181,10 +181,10 @@ A number that counts on the word that says it, with what it counts under it:
 
 with `"cues": [{"name": "twelve", "timeUs": <start_us of "twelve">}]` in addGraphic.
 
-Three steps above hands at work on a vertical video, one scene over all of them: a cut through what the hands do, one cue and one change for each step. The footage under it, its keyframes cleared, has `transform` `y` 0.21 and a `scale` that fills the lower 58 % and cuts only edges nobody needs. Words keep to the safe area here too, though no finding checks it in 3D.
+Three steps above hands at work on a vertical video, in one scene: a cut through what the hands do, one cue and one change a step. The footage under it, its keyframes cleared, has `transform` `y` 0.21 and a `scale` that fills the lower 58 % and cuts only edges nobody needs. Words keep to the safe area here too, though no finding checks it in 3D.
 
 ```json
-{"name":"Steps","inputs":{"step 1":"s1","step 2":"s2","step 3":"s3"},"three":{"view":[0,0,1,0.42],"background":"#1B1E24","floor":{"at":-3.1,"color":"#23272F","roughness":0.5},
+{"name":"Steps","inputs":{"step 1":"s1","step 2":"s2","step 3":"s3"},"three":{"view":[0,0,1,0.42],"background":"#1F4A4D","wall":{"at":-3.5,"color":"#1F4A4D"},"floor":{"at":-3.1,"color":"#5B3A2A","roughness":0.5},
  "camera":{"position":["0.5*sin(t*0.5)",2.2,"18.7-1.2*inOut(0,end)"],"target":[0,0.6,0]},
  "lights":[{"type":"directional","position":[-5,7,7],"color":"#FFEBD6","soft":1.5},{"type":"directional","position":[6,1,-3],"color":"#9DB8FF","intensity":0.9}],
  "objects":[
@@ -195,15 +195,18 @@ Three steps above hands at work on a vertical video, one scene over all of them:
     {"type":"cylinder","radius":0.42,"height":0.2,"bevel":0.05,"color":"#D9C08A","metalness":1,"roughness":0.25},
     {"type":"cone","radius":0.2,"height":1.7,"position":[0,-0.9,0],"rotation":[180,0,0],"color":"#D9C08A","metalness":1,"roughness":0.3},
     {"type":"torus","count":8,"radius":"0.21-i*0.018","tube":0.035,"position":[0,"-0.25-i*0.17",0],"rotation":[82,0,0],"color":"#F0DCB0","metalness":1,"roughness":0.2}]}]},
+  {"type":"box","size":[6,0.25,1.4],"radius":0.05,"position":[3.4,2.2,-2.6],"color":"#8A5A38","grain":0.4},
+  {"type":"cylinder","count":3,"radius":0.55,"height":"1.1-i*0.2","stand":true,"position":["1.7+i*1.4",2.33,-2.6],"colors":["#D8572A","#E9DCC3","#3E7C8C"],"roughness":0.35},
+  {"type":"torus","radius":0.75,"tube":0.16,"position":[4.4,1.1,-2.6],"color":"#C9A24E","roughness":0.6},
   {"type":"cone","count":7,"radius":0.13,"height":0.9,"position":["0.6+i*0.55+rnd(1)*0.2",-2.95,"0.6+rnd(2)*1.6"],"rotation":[0,"rnd(3)*360",90],"color":"#D9C08A","metalness":1,"roughness":0.3},
-  {"type":"text","id":"s1","text":"1 Clamp it","font":"Montserrat","weight":800,"width":3.2,"depth":0.2,"position":[2.2,0.2,0.4],"scale":"out(clamp,0.3)*(1-in(drill-0.3,0.2))","color":"#F6EFE3","sideColor":"#6E5530"},
-  {"type":"text","id":"s2","text":"2 Drill first","font":"Montserrat","weight":800,"width":3.2,"depth":0.2,"position":[2.2,0.2,0.4],"scale":"out(drill,0.3)*(1-in(drive-0.3,0.2))","color":"#F6EFE3","sideColor":"#6E5530"},
-  {"type":"text","id":"s3","text":"3 Drive it","font":"Montserrat","weight":800,"width":3.2,"depth":0.2,"position":[2.2,0.2,0.4],"scale":"out(drive,0.3)","color":"#F6EFE3","sideColor":"#6E5530"}]}}
+  {"type":"text","id":"s1","text":"1 Clamp it","font":"Montserrat","weight":800,"width":3.2,"depth":0.2,"position":[2.2,-0.4,0.4],"scale":"out(clamp,0.3)*(1-in(drill-0.3,0.2))","color":"#F6EFE3","sideColor":"#6E5530"},
+  {"type":"text","id":"s2","text":"2 Drill first","font":"Montserrat","weight":800,"width":3.2,"depth":0.2,"position":[2.2,-0.4,0.4],"scale":"out(drill,0.3)*(1-in(drive-0.3,0.2))","color":"#F6EFE3","sideColor":"#6E5530"},
+  {"type":"text","id":"s3","text":"3 Drive it","font":"Montserrat","weight":800,"width":3.2,"depth":0.2,"position":[2.2,-0.4,0.4],"scale":"out(drive,0.3)","color":"#F6EFE3","sideColor":"#6E5530"}]}}
 ```
 
 with `cues` `clamp`, `drill` and `drive`, each where its step begins. Build your own thing, never the screw.
 
-A screenshot of a headline as a card: it rises in, pushes in slowly on the headline inside its rounded window, and a highlighter draws itself over the sentence on the word that says it. `inspect_image` showed the sentence at 6 to 70% of the width and 21% of the height; with the bottom 30% cut off, that is 30% of the part shown.
+A screenshot of a headline as a card that pushes in slowly while a highlighter runs over the sentence on its word. `inspect_image` showed the sentence at 6 to 70% of the width and 21% of the height; with the bottom 30% cut off, that is 30% of the part shown.
 
 ```json
 {"name": "Headline", "artboard": {"anchor": "right", "w": 760},
