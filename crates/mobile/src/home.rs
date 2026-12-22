@@ -69,8 +69,18 @@ fn app(method: &str, args: &Args, app: &mut App) -> Option<Result<Value>> {
             let open = app.open.as_ref().map(|open| open.host.clone());
             job(move || {
                 log::info!(target: "action", "delete from the Trash");
-                save(open.as_deref())?;
-                Ok(json!({ "freed": trash::delete(&store::data_dir(), ids.as_deref())? }))
+                let data = store::data_dir();
+                // A full phone cannot save the open project before something is deleted, so what it uses stays.
+                let mut kept = BTreeSet::new();
+                let unsaved = open.filter(|open| save(Some(open)).is_err());
+                if let Some(open) = &unsaved {
+                    kept = trash::named(&data, &serde_json::to_string(&open.session.state()?.project)?);
+                }
+                let freed = trash::delete(&data, ids.as_deref(), &kept)?;
+                if let Err(error) = save(unsaved.as_deref()) {
+                    log::warn!("the open project is still not saved: {error:#}");
+                }
+                Ok(json!({ "freed": freed }))
             })
         }),
         "createCollection" => {
@@ -229,20 +239,20 @@ fn usage(cache: &Path) -> Result<Value> {
 /// Deletes the copied videos in `folders` of `media` that were needed only once, such as those the style was learned
 /// from, unless a project uses one meanwhile.
 fn free_media(args: &Args, app: &App) -> Result<Value> {
-    let folders = args.read("folders")?;
+    let folders: Vec<String> = args.read("folders")?;
     let open = app.open.as_ref().map(|open| open.host.clone());
     job(move || {
         save(open.as_deref())?;
-        trash::free(&store::data_dir(), folders).map(|_| Value::Null)
+        trash::free(&store::data_dir(), folders.iter().map(|f| trash::in_media(f)).collect()).map(|_| Value::Null)
     })
 }
 
-/// The folders of copied videos there were when the app started. What came since may belong to a clip that is not
+/// The copied videos and voiceovers there were when the app started. What came since may belong to a clip that is not
 /// placed or saved yet, so `tidy` never looks at it.
 static MEDIA_AT_START: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
-/// Deletes the projects whose time in the Trash is over, and once a day the copied videos no project names, such as
-/// those of clips that were replaced or of a project that was never made.
+/// Deletes the projects whose time in the Trash is over, and once a day the copied videos and voiceovers no project
+/// names, such as those of clips that were replaced or of a project that was never made.
 fn tidy(cache: &Path) -> Result<()> {
     crate::assistant::forget_exports(cache);
     let data = store::data_dir();
@@ -256,7 +266,7 @@ fn tidy(cache: &Path) -> Result<()> {
         std::fs::write(&done, "")?;
     }
     if freed > 0 {
-        log::info!("freed {freed} bytes of copied videos and deleted projects");
+        log::info!("freed {freed} bytes of copied videos, voiceovers and deleted projects");
     }
     Ok(())
 }
@@ -361,7 +371,7 @@ pub fn in_front(on: bool) {
 
 /// Runs once as the app starts, before anything reads settings or adds media.
 pub fn start(library: &Library) {
-    *MEDIA_AT_START.lock().unwrap() = trash::media_folders(&store::data_dir());
+    *MEDIA_AT_START.lock().unwrap() = trash::owned(&store::data_dir());
     if let Err(error) = follow_data_dir(library) {
         log::warn!("moving the collections: {error:#}");
     }

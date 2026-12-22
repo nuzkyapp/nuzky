@@ -1,7 +1,7 @@
 //! The phone's Trash, since the system has none for an app's own files. A deleted project rests in a folder of its own
 //! under `trash` in Nuzky's data folder, with its versions, its unfinished AI edit and its chats, until the person puts
-//! it back, deletes it for good or `KEPT_DAYS` pass. The videos Nuzky copied into its `media` folder go once no project
-//! names them any more, in the Trash or out of it.
+//! it back, deletes it for good or `KEPT_DAYS` pass. The videos Nuzky copied into its `media` folder and the voiceovers in
+//! `recordings` go once no project names them any more, in the Trash or out of it.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, ensure};
 use nuzky_core::library::{Library, key};
 use nuzky_core::storage::size;
+use nuzky_engine::edit::new_id;
 use nuzky_session::store::{self, sidecar};
 use serde::{Deserialize, Serialize};
 
@@ -18,9 +19,12 @@ use serde::{Deserialize, Serialize};
 const KEPT_DAYS: u64 = 30;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 const NOTE: &str = "trashed.json";
-/// Folders of the data folder whose files never name a video a project needs.
-const NAME_NO_MEDIA: [&str; 9] =
-    ["media", "models", "fonts", "samples", "transcripts", "sounds", "secrets", "style", "luts"];
+/// The folders of the data folder whose entries belong to the projects that name them: a folder of `media` for each
+/// copied video, a file of `recordings` for each voiceover.
+const OWNED: [&str; 2] = ["media", "recordings"];
+/// Folders of the data folder whose files never name one of those.
+const NAME_NO_MEDIA: [&str; 10] =
+    ["media", "recordings", "models", "fonts", "samples", "transcripts", "sounds", "secrets", "style", "luts"];
 
 /// One change at a time: a project on its way into the Trash or out of it must not slip past the look for what projects
 /// name, or its videos would be freed.
@@ -56,9 +60,25 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
-/// The folder of the Trash a project rests in, named as its file without the extension.
+/// The folder of the Trash a project is moved to, named as its file without the extension.
 fn folder(data: &Path, project: &Path) -> Result<PathBuf> {
     Ok(dir(data).join(project.file_stem().context("The project has no name")?))
+}
+
+/// The project in a folder of the Trash.
+fn project_in(folder: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
+    entries.filter(|path| path.is_file()).find(|path| path.extension().is_some_and(|x| x == store::EXTENSION))
+}
+
+/// Gives a project that already rests in `folder` a folder of its own: a reel made again has the name of the one
+/// deleted before it.
+fn make_room(folder: &Path) -> Result<()> {
+    if project_in(folder).is_some() {
+        let name = folder.file_name().unwrap_or_default().to_string_lossy();
+        std::fs::rename(folder, folder.with_file_name(format!("{name}-{}", new_id())))?;
+    }
+    Ok(())
 }
 
 /// Moves a file or folder of `project` into its folder of the Trash; the library calls it for each.
@@ -86,6 +106,7 @@ pub fn put(library: &Library, mut paths: Vec<String>, current: &str) -> Result<(
             duration_us: project.map_or(0, |p| p.duration_us()),
             collection: library.collection_of(path),
         };
+        make_room(&folder)?;
         std::fs::create_dir_all(&folder)?;
         std::fs::write(folder.join(NOTE), serde_json::to_vec(&note)?)?;
         noted.push((path, folder));
@@ -128,10 +149,7 @@ pub fn list(data: &Path) -> Vec<Trashed> {
         .flatten()
         .filter_map(|entry| {
             let id = entry.file_name().to_string_lossy().into_owned();
-            let file = entry.path().join(format!("{id}.{}", store::EXTENSION));
-            if !file.is_file() {
-                return None;
-            }
+            let file = project_in(&entry.path())?;
             let note = std::fs::read(entry.path().join(NOTE)).ok().and_then(|b| serde_json::from_slice(&b).ok());
             let note = note.unwrap_or_else(|| {
                 let project = store::load(&file).ok();
@@ -165,7 +183,8 @@ pub fn restore(library: &Library, ids: &[String]) -> Result<()> {
     let data = store::data_dir();
     for id in ids {
         let folder = resting(&data, id)?;
-        let file = format!("{id}.{}", store::EXTENSION);
+        let resting = project_in(&folder).context("It is no longer in the Trash.")?;
+        let file = resting.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let project = store::projects_dir().join(&file);
         ensure!(!project.exists(), "Another project took its place, so it stays in the Trash.");
         std::fs::create_dir_all(store::projects_dir())?;
@@ -201,9 +220,9 @@ fn resting(data: &Path, id: &str) -> Result<PathBuf> {
     Ok(folder)
 }
 
-/// Deletes projects of the Trash for good, all of them without `ids`, with the videos only they used; answers the bytes
-/// that came free.
-pub fn delete(data: &Path, ids: Option<&[String]>) -> Result<u64> {
+/// Deletes projects of the Trash for good, all of them without `ids`, with the videos and voiceovers only they used;
+/// answers the bytes that came free. What `kept` names stays.
+pub fn delete(data: &Path, ids: Option<&[String]>, kept: &BTreeSet<String>) -> Result<u64> {
     let _changing = CHANGING.lock().unwrap();
     let ids = ids.map_or_else(|| list(data).into_iter().map(|t| t.id).collect(), <[String]>::to_vec);
     let mut media = BTreeSet::new();
@@ -214,13 +233,14 @@ pub fn delete(data: &Path, ids: Option<&[String]>) -> Result<u64> {
         freed += size(&folder);
         std::fs::remove_dir_all(&folder).context("Deleting the project")?;
     }
+    media.retain(|name| !kept.contains(name));
     Ok(freed + free_unnamed(data, media)?)
 }
 
 /// Deletes the projects whose time in the Trash is over.
 pub fn expire(data: &Path) -> Result<u64> {
     let over: Vec<String> = list(data).into_iter().filter(|t| t.days_left == 0).map(|t| t.id).collect();
-    if over.is_empty() { Ok(0) } else { delete(data, Some(&over)) }
+    if over.is_empty() { Ok(0) } else { delete(data, Some(&over), &BTreeSet::new()) }
 }
 
 /// The folders that hold a project's AI chats, in the Trash too.
@@ -234,10 +254,15 @@ pub fn chats(data: &Path) -> Vec<PathBuf> {
 pub fn bytes(data: &Path) -> Result<u64> {
     let trash = dir(data);
     let only_here = unnamed(data, media_of(data, &trash)?, true)?;
-    Ok(size(&trash) + only_here.iter().map(|name| size(&data.join("media").join(name))).sum::<u64>())
+    Ok(size(&trash) + only_here.iter().map(|name| taken(&data.join(name))).sum::<u64>())
 }
 
-/// The folders of `media` the files under `dir` name.
+/// The bytes of a file, or of a folder with all it holds.
+fn taken(path: &Path) -> u64 {
+    std::fs::metadata(path).map_or(0, |meta| if meta.is_dir() { size(path) } else { meta.len() })
+}
+
+/// The entries of `OWNED` the files under `dir` name.
 fn media_of(data: &Path, dir: &Path) -> Result<BTreeSet<String>> {
     let mut media = BTreeSet::new();
     visit(dir, &[], &mut |path| {
@@ -256,70 +281,77 @@ pub fn hold(folders: &[String], on: bool) {
     let mut held = HELD.lock().unwrap();
     let held = held.get_or_insert_default();
     for folder in folders {
-        let count = held.entry(folder.clone()).or_default();
+        let name = in_media(folder);
+        let count = held.entry(name.clone()).or_default();
         *count = if on { *count + 1 } else { count.saturating_sub(1) };
         if *count == 0 {
-            held.remove(folder);
+            held.remove(&name);
         }
     }
 }
 
-/// The folders of `media` there are now.
-pub fn media_folders(data: &Path) -> BTreeSet<String> {
-    let entries = std::fs::read_dir(data.join("media")).into_iter().flatten().flatten();
-    entries.map(|entry| entry.file_name().to_string_lossy().into_owned()).collect()
+/// What `free` and `owned` call a folder of `media`.
+pub fn in_media(folder: &str) -> String {
+    format!("media/{folder}")
 }
 
-/// Removes those of `folders` of `media` that no project names, its versions and unfinished AI edits included, and that
+/// The entries of `OWNED` there are now, each as its path in the data folder.
+pub fn owned(data: &Path) -> BTreeSet<String> {
+    let entries =
+        |dir: &'static str| std::fs::read_dir(data.join(dir)).into_iter().flatten().flatten().map(move |e| (dir, e));
+    OWNED.into_iter().flat_map(entries).map(|(dir, e)| format!("{dir}/{}", e.file_name().to_string_lossy())).collect()
+}
+
+/// Removes those of `entries` of `OWNED` that no project names, its versions and unfinished AI edits included, and that
 /// no project being made holds; answers the bytes that came free. A file that cannot be read stops it, as it may name
 /// any of them.
-pub fn free(data: &Path, folders: BTreeSet<String>) -> Result<u64> {
+pub fn free(data: &Path, entries: BTreeSet<String>) -> Result<u64> {
     let _changing = CHANGING.lock().unwrap();
-    free_unnamed(data, folders)
+    free_unnamed(data, entries)
 }
 
-fn free_unnamed(data: &Path, folders: BTreeSet<String>) -> Result<u64> {
+fn free_unnamed(data: &Path, entries: BTreeSet<String>) -> Result<u64> {
     let held = HELD.lock().unwrap();
     let mut freed = 0;
-    for name in unnamed(data, folders, false)? {
+    for name in unnamed(data, entries, false)? {
         if held.as_ref().is_some_and(|held| held.contains_key(&name)) {
             continue;
         }
-        let folder = data.join("media").join(&name);
-        let bytes = size(&folder);
-        match std::fs::remove_dir_all(&folder) {
+        let path = data.join(&name);
+        let bytes = taken(&path);
+        match if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) } {
             Ok(()) => freed += bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => log::warn!("a copied video stays: {error}"),
+            Err(error) => log::warn!("a file no project uses stays: {error}"),
         }
     }
     Ok(freed)
 }
 
-/// Those of `folders` that nothing in the data folder names, or nothing `outside_trash`. The projects alone name most,
+/// Those of `entries` that nothing in the data folder names, or nothing `outside_trash`. The projects alone name most,
 /// so their versions, which are long, are read only for the rest.
-fn unnamed(data: &Path, mut folders: BTreeSet<String>, outside_trash: bool) -> Result<BTreeSet<String>> {
+fn unnamed(data: &Path, mut entries: BTreeSet<String>, outside_trash: bool) -> Result<BTreeSet<String>> {
     let mut skipped = NAME_NO_MEDIA.to_vec();
     if outside_trash {
         skipped.push("trash");
     }
     for projects in [true, false] {
-        if folders.is_empty() {
+        if entries.is_empty() {
             break;
         }
         visit(data, &skipped, &mut |path| {
             if path.extension().is_some_and(|x| x == store::EXTENSION) == projects {
                 for name in names(data, path)? {
-                    folders.remove(&name);
+                    entries.remove(&name);
                 }
             }
             Ok(())
         })?;
     }
-    Ok(folders)
+    Ok(entries)
 }
 
-/// The folders of `media` the text of the file at `path` names. The app's own folder may have moved since the file was
+/// The entries of `OWNED` the text of the file at `path` names. The app's own folder may have moved since the file was
 /// written, so only the end of the data folder's path is looked for.
 fn names(data: &Path, path: &Path) -> Result<BTreeSet<String>> {
     let bytes = match std::fs::read(path) {
@@ -327,10 +359,21 @@ fn names(data: &Path, path: &Path) -> Result<BTreeSet<String>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
         Err(error) => return Err(error).context("Reading what a project uses"),
     };
-    let marker = format!("/{}/media/", data.file_name().unwrap_or_default().to_string_lossy());
-    let text = String::from_utf8_lossy(&bytes);
-    let after = text.match_indices(&marker).map(|(at, _)| &text[at + marker.len()..]);
-    Ok(after.filter_map(|rest| rest.split_once('/')).map(|(folder, _)| folder.to_owned()).collect())
+    Ok(named(data, &String::from_utf8_lossy(&bytes)))
+}
+
+/// The entries of `OWNED` the text of a project names.
+pub fn named(data: &Path, text: &str) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for dir in OWNED {
+        let marker = format!("/{}/{dir}/", data.file_name().unwrap_or_default().to_string_lossy());
+        for (at, _) in text.match_indices(&marker) {
+            let rest = &text[at + marker.len()..];
+            // The name of a file ends with the text it stands in, whose quote a version escapes.
+            names.extend(rest.split_once(['/', '"', '\\']).map(|(name, _)| format!("{dir}/{name}")));
+        }
+    }
+    names
 }
 
 /// Calls `file` for every file under `dir` but in its folders `skipped`; a folder that is not there has none.
@@ -357,7 +400,6 @@ fn visit(dir: &Path, skipped: &[&str], file: &mut dyn FnMut(&Path) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nuzky_engine::edit::new_id;
 
     fn data() -> PathBuf {
         let data = std::env::temp_dir().join(format!("nuzky-trash-{}", new_id())).join("nuzky");
@@ -372,17 +414,23 @@ mod tests {
         path
     }
 
-    fn text(folder: &str) -> String {
-        format!(r#"{{"assets":[{{"path":"/var/mobile/OLD/Documents/nuzky/media/{folder}/video.mp4"}}]}}"#)
+    fn text(name: &str) -> String {
+        let old = "/var/mobile/OLD/Documents/nuzky";
+        format!(r#"{{"assets":[{{"path":"{old}/media/{name}/video.mp4"}},{{"path":"{old}/recordings/{name}.wav"}}]}}"#)
     }
 
-    /// A video goes only once nothing can bring back a project that shows it: another project, a version of one, an
-    /// unfinished AI edit, the Trash, or a project being made.
+    /// A copied video or a voiceover goes only once nothing can bring back a project that uses it: another project, a
+    /// version of one, an unfinished AI edit, the Trash, or a project being made.
     #[test]
-    fn copied_videos_go_only_when_nothing_names_them() {
+    fn copies_go_only_when_nothing_names_them() {
         let data = data();
-        let all = ["shown", "version", "checkpoint", "trashed", "held", "left"];
-        all.iter().for_each(|folder| drop(video(&data, folder)));
+        let media = ["shown", "version", "checkpoint", "trashed", "held", "left"];
+        media.iter().for_each(|folder| drop(video(&data, folder)));
+        let takes = ["shown", "version", "trashed", "left"];
+        std::fs::create_dir_all(data.join("recordings")).unwrap();
+        takes
+            .iter()
+            .for_each(|take| std::fs::write(data.join("recordings").join(format!("{take}.wav")), [0; 10]).unwrap());
         let projects = data.join("projects");
         std::fs::write(projects.join("a.nuzky"), text("shown")).unwrap();
         // A version holds the project's text as a string of its own.
@@ -391,18 +439,37 @@ mod tests {
         std::fs::write(projects.join("a.nuzky.checkpoint.json"), text("checkpoint")).unwrap();
         std::fs::create_dir_all(data.join("trash/b")).unwrap();
         std::fs::write(data.join("trash/b/b.nuzky"), text("trashed")).unwrap();
+        let all = owned(&data);
+        assert_eq!(all.len(), media.len() + takes.len());
         hold(&["held".into()], true);
-        assert_eq!(free(&data, media_folders(&data)).unwrap(), 100);
-        assert_eq!(
-            media_folders(&data),
-            BTreeSet::from(all.map(String::from)).into_iter().filter(|f| f != "left").collect()
-        );
-        assert_eq!(bytes(&data).unwrap(), 100 + size(&data.join("trash")));
-        delete(&data, None).unwrap();
+        assert_eq!(free(&data, all.clone()).unwrap(), 110);
+        assert_eq!(owned(&data), all.into_iter().filter(|name| !name.contains("left")).collect());
+        assert_eq!(bytes(&data).unwrap(), 110 + size(&data.join("trash")));
+        delete(&data, None, &BTreeSet::from(["recordings/trashed.wav".into()])).unwrap();
+        assert!(data.join("recordings/trashed.wav").exists());
+        assert_eq!(free(&data, owned(&data)).unwrap(), 10);
         assert!(!data.join("media/trashed").exists() && data.join("media/version").exists());
+        assert!(!data.join("recordings/trashed.wav").exists() && data.join("recordings/version.wav").exists());
         hold(&["held".into()], false);
-        assert_eq!(free(&data, media_folders(&data)).unwrap(), 100);
+        assert_eq!(free(&data, owned(&data)).unwrap(), 100);
         assert!(!data.join("media/held").exists());
+        std::fs::remove_dir_all(data.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_project_deleted_after_one_of_the_same_name_leaves_it_in_the_trash() {
+        let data = data();
+        let folder = folder(&data, Path::new("a-reel-1.nuzky")).unwrap();
+        for name in ["first", "second"] {
+            make_room(&folder).unwrap();
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("a-reel-1.nuzky"), "{}").unwrap();
+            let note = Note { name: name.into(), deleted_ms: now_ms(), duration_us: 0, collection: None };
+            std::fs::write(folder.join(NOTE), serde_json::to_vec(&note).unwrap()).unwrap();
+        }
+        let mut names: Vec<String> = list(&data).into_iter().map(|t| t.name).collect();
+        names.sort();
+        assert_eq!(names, ["first", "second"]);
         std::fs::remove_dir_all(data.parent().unwrap()).unwrap();
     }
 

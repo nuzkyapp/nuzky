@@ -89,7 +89,8 @@ private func read(_ json: String) -> [String: Any]? {
 }
 
 /// Apple wants files that can be had again left out of the user's iCloud backup: the models, which download again, and
-/// the videos copied from Photos. A project restored without its video asks for it.
+/// the videos copied from Photos. A project restored without its video asks for it. The file with the user's Freesound
+/// key stays out too; writing it again brings it back in, so this runs each time the app is left.
 private func leaveOutOfBackup() {
   let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
   for folder in ["models", "media"] {
@@ -103,6 +104,10 @@ private func leaveOutOfBackup() {
       NSLog("Nuzky backup: %@ is not left out: %@", folder, String(describing: error))
     }
   }
+  var key = documents.appendingPathComponent("nuzky/sound-library.json")
+  var values = URLResourceValues()
+  values.isExcludedFromBackup = true
+  try? key.setResourceValues(values)
 }
 
 /// Passes on that the phone runs out of memory or gets hot.
@@ -110,6 +115,9 @@ private func watchPhone() {
   let center = NotificationCenter.default
   center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: nil) { _ in
     tell("memoryPressure")
+  }
+  center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { _ in
+    leaveOutOfBackup()
   }
   let heat = { tell("heat", ["level": ProcessInfo.processInfo.thermalState.rawValue]) }
   center.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: nil) { _ in heat() }
