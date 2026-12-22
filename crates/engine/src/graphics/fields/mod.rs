@@ -1618,6 +1618,12 @@ impl Built {
             let filled = (need[0] / w).max(need[1] / h).min(LARGEST);
             let least = filled.max(reach.min(1.0));
             let scale = if faceless { filled } else { (aim.height / height).clamp(least, least.max(1.0)) };
+            // Across, the head goes no further than into the middle third: each step to the side shows footage the edit
+            // cropped away.
+            let middle = (aim.cover[0] + aim.cover[2]) / 2.0;
+            let natural = middle + (cx - self.canvas[0] / 2.0) * scale;
+            let across = natural.clamp(aim.head[0] - 0.12 * need[0], aim.head[0] + 0.12 * need[0]);
+            let aim = if beat.beam { aim } else { Aim { head: [across, aim.head[1]], ..aim } };
             let slide = |head: f32, to: f32, from: [f32; 2], cover: [f32; 2]| {
                 let (low, high) = (cover[1] - from[1] * scale, cover[0] - from[0] * scale);
                 (to - head * scale).clamp(low.min(high), high.max(low))
