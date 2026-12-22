@@ -2150,6 +2150,7 @@ mod tests {
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
             max_lines: None,
+            even_lines: false,
         };
         for (id, start) in [("out", 0), ("in", 1_000_000)] {
             let mut clip = Clip::new(
@@ -2230,6 +2231,7 @@ mod tests {
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
             max_lines: None,
+            even_lines: false,
         };
         let mut text = TextRenderer::new();
         // One line hits the glyph limit at 2160p, two lines the bitmap pixel limit.
@@ -2337,6 +2339,7 @@ mod tests {
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
             max_lines: None,
+            even_lines: false,
         };
         // The longest reel caption, 15 characters, is wider than the safe area at 95 px and wraps.
         let segment =
@@ -2388,6 +2391,7 @@ mod tests {
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
             max_lines: None,
+            even_lines: false,
         };
         // Rasterised at 2x and drawn at 1.3x, so every glyph edge is filtered down.
         let transform = Transform { scale: 1.3, rotation: 7.0, ..Transform::default() };
@@ -2425,6 +2429,7 @@ mod tests {
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
             max_lines: None,
+            even_lines: false,
         };
         let image = text.render("Ahoj světe", &style, 1.0, 972.0).image;
         let clip = Clip::new(
@@ -2498,6 +2503,7 @@ mod tests {
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
             max_lines: None,
+            even_lines: false,
         };
         let word = |text: &str, start: i64, end: i64| CaptionWord {
             text: text.into(),

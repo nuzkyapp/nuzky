@@ -3654,6 +3654,14 @@ fn write_new(out: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 /// get_state's answer, which is also the project a plugin reads.
+fn leave_out_even_lines(track: &mut nuzky_engine::model::Track) {
+    for clip in &mut track.clips {
+        if let ClipContent::Text { style, .. } = &mut clip.content {
+            style.even_lines = false;
+        }
+    }
+}
+
 pub(crate) fn state_value(state: &SessionState, args: State) -> Result<Value> {
     if let Some(range) = args.range {
         ensure!(
@@ -3667,6 +3675,7 @@ pub(crate) fn state_value(state: &SessionState, args: State) -> Result<Value> {
             args.range.is_none_or(|r| clip.start_us < r.end_us && clip.end_us() > r.start_us)
                 && args.clip_ids.as_ref().is_none_or(|ids| ids.contains(&clip.id))
         });
+        leave_out_even_lines(track);
     }
     let mut value = serde_json::to_value(state)?;
     let object = value.as_object_mut().context("Invalid state")?;
@@ -4333,6 +4342,7 @@ mod tests {
             align: nuzky_engine::model::TextAlign::Center,
             box_radius: nuzky_engine::model::BOX_RADIUS,
             max_lines: None,
+            even_lines: false,
         };
         project
             .apply(EditCmd::AddText { start_us: 0, text: "A very long unrelated title".into(), style: style.clone() })
