@@ -279,7 +279,7 @@ fn guide_examples() -> Vec<Value> {
         .split("```json\n")
         .skip(1)
         .filter_map(|block| serde_json::from_str::<Value>(block.split("\n```").next()?).ok())
-        .filter(|scene| scene.get("root").is_some())
+        .filter(|scene| scene.get("root").is_some() || scene.get("three").is_some())
         .collect()
 }
 
@@ -297,21 +297,22 @@ fn the_guide_examples_and_a_lower_third_have_no_findings_and_mistakes_each_have_
     let mut p = project();
     p.apply(EditCmd::AddAssets { assets: vec![picture_asset("headline", (1200, 1100))] }).unwrap();
     let examples = guide_examples();
-    assert_eq!(examples.len(), 6);
-    let six = Cue { name: "six".into(), asset_id: String::new(), source_us: 0, at_us: 0, time_us: Some(7_000_000) };
+    assert_eq!(examples.len(), 4);
     let said = Cue { name: "said".into(), asset_id: String::new(), source_us: 0, at_us: 0, time_us: Some(8_000_000) };
-    let tip = Cue { name: "tip".into(), asset_id: String::new(), source_us: 0, at_us: 0, time_us: Some(7_000_000) };
     for (scene, cues) in [
         (examples[0].clone(), None),
         (examples[1].clone(), Some(vec![twelve(7_120_000)])),
-        (examples[2].clone(), Some(vec![six])),
-        (examples[3].clone(), None),
-        (examples[4].clone(), Some(vec![said])),
-        (examples[5].clone(), Some(vec![tip])),
+        (examples[3].clone(), Some(vec![said])),
     ] {
         let id = add(&mut p, scene, 6_500_000, 5_000_000, cues);
         assert_eq!(check::findings(&p, clip(&p, &id)), vec![]);
     }
+
+    let mut vertical = project();
+    (vertical.canvas.width, vertical.canvas.height) = (1080, 1920);
+    let drive = Cue { name: "drive".into(), asset_id: String::new(), source_us: 0, at_us: 0, time_us: Some(9_000_000) };
+    let id = add(&mut vertical, examples[2].clone(), 6_500_000, 5_000_000, Some(vec![drive]));
+    assert_eq!(check::findings(&vertical, clip(&vertical, &id)), vec![]);
 
     let mut cut = examples[0].clone();
     cut["artboard"]["w"] = 420.into();
