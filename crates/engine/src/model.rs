@@ -1219,13 +1219,15 @@ pub struct CaptionWord {
 /// `src/lib/presets.ts` is the same.
 pub const KEYWORD_COLOR: &str = "#ffd400";
 
-/// Byte ranges in `text` of the words, or `None` when `text` is not the words joined by single spaces or line breaks.
-pub(crate) fn word_ranges(text: &str, words: &[CaptionWord]) -> Option<Vec<std::ops::Range<usize>>> {
-    let mut at = 0;
+/// Byte ranges in `text` of the words, or `None` when `text` is not the words joined by single spaces or line breaks,
+/// with any around them.
+pub fn word_ranges(text: &str, words: &[CaptionWord]) -> Option<Vec<std::ops::Range<usize>>> {
+    let apart = [' ', '\n'];
+    let mut at = text.len() - text.trim_start_matches(apart).len();
     let mut ranges = Vec::with_capacity(words.len());
     for (i, word) in words.iter().enumerate() {
         if i > 0 {
-            at += text.get(at..)?.strip_prefix([' ', '\n']).map(|_| 1)?;
+            at += text.get(at..)?.strip_prefix(apart).map(|_| 1)?;
         }
         let end = at + word.text.len();
         if text.get(at..end)? != word.text {
@@ -1234,7 +1236,7 @@ pub(crate) fn word_ranges(text: &str, words: &[CaptionWord]) -> Option<Vec<std::
         ranges.push(at..end);
         at = end;
     }
-    (at == text.len()).then_some(ranges)
+    text[at..].trim_start_matches(apart).is_empty().then_some(ranges)
 }
 
 /// Byte range in `text` of the word spoken at `t_us` (clip time), or `None` in a gap, outside the

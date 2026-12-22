@@ -2747,7 +2747,7 @@ impl Project {
                             *tr = x;
                         }
                         if let Some(x) = text {
-                            retext_words(words, tx, &x);
+                            retext_words(words, &x);
                             *tx = x;
                         }
                         if let Some(x) = style {
@@ -3871,10 +3871,6 @@ fn keep_marks(old: &[Clip], new: &mut [Clip]) {
     }
 }
 
-/// A caption corrected word for word keeps its timing: when its old text was its words and the new text
-/// has as many words (split at single spaces and line breaks), each word takes its new text and keeps its times. A
-/// corrected word may hold a space ("na pivo"), so each takes as many as it had. Any other edit leaves
-/// the words as they were, so they no longer match and nothing is highlighted.
 fn bounded_lut(lut: Lut) -> Lut {
     match lut {
         Lut::File { id, name, strength } => Lut::File { id, name, strength: strength.clamp(0.0, 1.0) },
@@ -3882,14 +3878,20 @@ fn bounded_lut(lut: Lut) -> Lut {
     }
 }
 
-fn retext_words(words: &mut [CaptionWord], old: &str, new: &str) {
+/// A caption corrected word for word keeps its timing: when the new text has as many words as were heard in it (split
+/// at single spaces and line breaks), each word takes its new text and keeps its times, whatever the text was in
+/// between, as while a word is deleted and typed again. A corrected word may hold a space ("na pivo"), so each takes as
+/// many as it had. Any other edit leaves the words as they were, so they no longer match and nothing is highlighted.
+fn retext_words(words: &mut [CaptionWord], new: &str) {
     let apart = [' ', '\n'];
-    if words.is_empty() || word_ranges(old, words).is_none() || new.split(apart).count() != old.split(apart).count() {
+    let size = |word: &CaptionWord| word.text.split(apart).count();
+    let mut left = new.trim_matches(apart);
+    let typed = left.split(apart);
+    if typed.clone().any(str::is_empty) || typed.count() != words.iter().map(size).sum::<usize>() {
         return;
     }
-    let mut left = new;
     for word in words {
-        let size = word.text.split(apart).count();
+        let size = size(word);
         let end = left.match_indices(apart).nth(size - 1).map_or(left.len(), |(at, _)| at);
         word.text = left[..end].into();
         left = left.get(end + 1..).unwrap_or_default();
@@ -7330,11 +7332,19 @@ mod tests {
         let corrected: Vec<_> =
             before.iter().map(|w| w.as_ref().map(|w| if w == "jak" { "kam".into() } else { w.clone() })).collect();
         assert_eq!(spoken(&p), corrected);
-        // Typing in the inspector passes through a trailing space: still four words, the last one empty for now.
-        p.apply(retext("Dneska vám ukážu ")).unwrap();
-        p.apply(retext("Dneska vám ukážu, jak")).unwrap();
+        // Deleting the last word and typing another passes through three words, and a keyboard may leave a space after it.
+        for typed in ["Dneska vám ukážu ", "Dneska vám ukážu", "Dneska vám ukážu ", "Dneska vám ukážu, jak "]
+        {
+            p.apply(retext(typed)).unwrap();
+        }
         assert_eq!(spoken_at(&p, 2_600_000).as_deref(), Some("ukážu,"));
         assert_eq!(spoken_at(&p, 3_500_000).as_deref(), Some("jak"));
+        // So does clearing the whole text.
+        for typed in ["", "D", "Dnes vám ukážu, jak"] {
+            p.apply(retext(typed)).unwrap();
+        }
+        assert_eq!(spoken_at(&p, 1_200_000).as_deref(), Some("Dnes"));
+        p.apply(retext("Dneska vám ukážu, jak")).unwrap();
         // A word more or less: the words no longer match, so nothing lights up, and nothing guesses.
         p.apply(retext("Dneska vám ukážu, jak na to")).unwrap();
         assert!(spoken(&p).iter().all(Option::is_none));
@@ -7353,18 +7363,18 @@ mod tests {
             marked: None,
         };
         let mut words = vec![timed("na pivo", 0), CaptionWord { key: true, ..timed("teď", 300_000) }];
-        retext_words(&mut words, "na pivo teď", "na pivo hned");
+        retext_words(&mut words, "na pivo hned");
         assert_eq!(words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["na pivo", "hned"]);
         // A corrected key word stays key.
         assert_eq!(words.iter().map(|w| w.key).collect::<Vec<_>>(), [false, true]);
         assert_eq!(crate::model::spoken_word("na pivo hned", &words, 350_000), Some(8..12));
         // A line break parts words as a space does, and a word typed after it is one more.
-        retext_words(&mut words, "na pivo hned", "na pivo\nteď");
+        retext_words(&mut words, "na pivo\nteď");
         assert_eq!(words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["na pivo", "teď"]);
         assert_eq!(crate::model::spoken_word("na pivo\nteď", &words, 350_000), Some(8..12));
-        retext_words(&mut words, "na pivo\nteď", "na\npivo teď");
+        retext_words(&mut words, "na\npivo teď");
         assert_eq!(crate::model::spoken_word("na\npivo teď", &words, 350_000), Some(8..12));
-        retext_words(&mut words, "na\npivo teď", "na pivo teď\nhned");
+        retext_words(&mut words, "na pivo teď\nhned");
         assert_eq!(crate::model::spoken_word("na pivo teď\nhned", &words, 350_000), None);
     }
 

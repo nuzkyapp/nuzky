@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Error, Result};
 use nuzky_core::library::fold;
 use nuzky_core::transcript::explain;
-use nuzky_engine::model::{Clip, ClipContent, Project};
+use nuzky_engine::model::{Clip, ClipContent, Project, word_ranges};
 use nuzky_engine::speech::is_heard;
 use nuzky_engine::text::TextRenderer;
 use nuzky_mcp::transcript::{Derived, UnavailableKind, derive, spoken_language};
@@ -96,8 +96,10 @@ fn reworded(project: &Project, derived: &Derived) -> bool {
         there.peek().is_some() && !there.any(|(.., word)| word.contains(&text))
     };
     project.tracks.iter().filter(|track| track.is_speech_captions()).flat_map(|track| &track.clips).any(|clip| {
-        let ClipContent::Text { words, .. } = &clip.content else { return false };
-        words.iter().any(|word| other(clip.start_us + (word.start_us + word.end_us) / 2, fold(&word.text)))
+        let ClipContent::Text { text, words, .. } = &clip.content else { return false };
+        // Text with a word more or fewer keeps the words it was made with.
+        !words.is_empty() && word_ranges(text, words).is_none()
+            || words.iter().any(|word| other(clip.start_us + (word.start_us + word.end_us) / 2, fold(&word.text)))
     })
 }
 

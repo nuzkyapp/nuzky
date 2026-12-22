@@ -6,8 +6,10 @@ const letters = (w: CaptionWord) => [...w.text].filter((c) => /[\p{Alphabetic}\p
 
 const oneLine = (text: string) => text.replaceAll("\n", " ");
 
-/** The engine colours a caption's words only while its text is them joined by single spaces or line breaks. */
-export const wordsShown = (text: string, words: CaptionWord[]) => words.length > 0 && oneLine(words.map((w) => w.text).join(" ")) === oneLine(text);
+/** The engine colours a caption's words only while its text is them joined by single spaces or line breaks, with any
+ * around them (`word_ranges` in crates/engine/src/model.rs). */
+export const wordsShown = (text: string, words: CaptionWord[]) =>
+  words.length > 0 && oneLine(words.map((w) => w.text).join(" ")) === oneLine(text).replace(/^ +| +$/g, "");
 
 /** Which words of a caption the pick alone makes key, as the engine does (`key_words` in crates/engine/src/model.rs). */
 function picks(words: CaptionWord[], pick: KeywordPick | null | undefined): boolean[] {
