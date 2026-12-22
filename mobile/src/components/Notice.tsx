@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react-native';
-import { StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Glass } from '../Glass';
@@ -28,6 +28,8 @@ type Props = {
  * without one the screen's own way out has to work. */
 export function Notice({ Icon, title, text, action, onAction, more, onClose, asks, bottom }: Props) {
   const insets = useSafeAreaInsets();
+  const window = useWindowDimensions();
+  const above = bottom ?? Math.max(28, insets.bottom - 6);
   useAnnounced(`${title}. ${text}`);
   useBack(() => {
     onClose?.();
@@ -36,16 +38,18 @@ export function Notice({ Icon, title, text, action, onAction, more, onClose, ask
   return (
     <>
       <View pointerEvents={onClose ? 'auto' : 'none'} style={styles.dim} />
-      <View accessibilityViewIsModal style={[styles.wrap, { bottom: bottom ?? Math.max(28, insets.bottom - 6) }]} pointerEvents="box-none">
+      <View accessibilityViewIsModal style={[styles.wrap, { bottom: above }]} pointerEvents="box-none">
         <Glass radius={20} fill style={styles.card}>
-          <View style={styles.inner}>
-            <View style={styles.head}>
-              <View style={[styles.icon, asks && styles.asks]}>
-                <Icon size={18} color={asks ? color.accent : color.danger} />
+          <View style={[styles.inner, { maxHeight: window.height - above - insets.top - EDGE }]}>
+            <ScrollView alwaysBounceVertical={false} style={styles.scroll} contentContainerStyle={styles.words}>
+              <View style={styles.head}>
+                <View style={[styles.icon, asks && styles.asks]}>
+                  <Icon size={18} color={asks ? color.accent : color.danger} />
+                </View>
+                <Text style={styles.title}>{title}</Text>
               </View>
-              <Text style={styles.title}>{title}</Text>
-            </View>
-            <Text style={styles.text}>{text}</Text>
+              <Text style={styles.text}>{text}</Text>
+            </ScrollView>
             <View style={styles.buttons}>
               <Button label={action} onPress={onAction} />
               {more && <Button label={more.label} kind="raised" onPress={more.onPress} />}
@@ -58,11 +62,16 @@ export function Notice({ Icon, title, text, action, onAction, more, onClose, ask
   );
 }
 
+/** The room between the card and the sides of the screen. */
+const EDGE = 12;
+
 const styles = StyleSheet.create({
   dim: { ...StyleSheet.absoluteFill, backgroundColor: '#00000080' },
-  wrap: { position: 'absolute', left: 12, right: 12, alignItems: 'center' },
+  wrap: { position: 'absolute', left: EDGE, right: EDGE, alignItems: 'center' },
   card: { width: '100%', maxWidth: 440 },
   inner: { padding: 20, gap: 14, borderRadius: 20, backgroundColor: '#18181bf0' },
+  scroll: { flexGrow: 0 },
+  words: { gap: 14 },
   head: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   icon: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#ff453a26', alignItems: 'center', justifyContent: 'center' },
   asks: { backgroundColor: '#2997ff26' },
