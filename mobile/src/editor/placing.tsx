@@ -46,6 +46,20 @@ export function nearQuad(p: Pt, q: Pt[], slop: number) {
   return inside || q.some((a, i) => toSegment(p, a, q[(i + 1) % 4]) <= slop);
 }
 
+/** The box `q` with every side moved out by `by`. */
+export function outset(q: Pt[], by: number): Pt[] {
+  const towards = (a: Pt, b: Pt): Pt => {
+    const length = dist(a, b) || 1;
+    return [((b[0] - a[0]) / length) * by, ((b[1] - a[1]) / length) * by];
+  };
+  const [u, v] = [towards(q[0], q[1]), towards(q[0], q[3])];
+  const [along, down] = [
+    [-1, 1, 1, -1],
+    [-1, -1, 1, 1],
+  ];
+  return q.map(([x, y], i): Pt => [x + along[i] * u[0] + down[i] * v[0], y + along[i] * u[1] + down[i] * v[1]]);
+}
+
 /** Where a layer is, as the engine drew it or as the fingers have it: the visible part and the whole of it. */
 export type Shown = { corners: Pt[]; frame: Pt[] };
 

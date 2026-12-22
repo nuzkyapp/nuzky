@@ -33,6 +33,7 @@ import {
   middle,
   near,
   nearQuad,
+  outset,
   toSegment,
   travelled,
   turned,
@@ -46,6 +47,8 @@ const FINGER_PT = 28;
 /** How far from an edge a finger still takes it, while a panel lets the edges be dragged. */
 const EDGE_PT = 24;
 const MASK_SNAP = 0.02;
+/** How far around a shape its frame stands, so it hides neither the outline nor an arrow's head. */
+const SHAPE_GAP = 6;
 
 /** What the fingers change of the selected layer: its place, or while the panel for it is open an edge of its crop or
  * of a shape, or its mask. */
@@ -418,7 +421,8 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
   // The main video is drawn inside the canvas, which cuts what is beyond it; other layers show their frame past it.
   const [dx, dy] = onMain ? [0, 0] : [ox, oy];
   const toScreen = ([x, y]: Pt): Pt => [dx + x * k, dy + y * k];
-  const outline = drawn && (
+  const framed = drawn && outset(drawn.corners.map(toScreen), clip?.content.type === 'shape' && mode !== 'crop' ? SHAPE_GAP : 0);
+  const outline = drawn && framed && (
     <>
       {mode === 'crop' && <Dashed points={drawn.frame.map(toScreen)} />}
       {edged && mode !== 'crop' && (
@@ -427,9 +431,9 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
           within={edged.kind === 'linear' ? drawn.frame.map(toScreen) : undefined}
         />
       )}
-      <Frame corners={drawn.corners.map(toScreen)} plain={mode !== 'place'} />
+      <Frame corners={framed} plain={mode !== 'place'} />
       {(mode === 'crop' || mode === 'stretch') && !lock && (
-        <Bars corners={drawn.corners.map(toScreen)} pin={(p) => toScreen(pin([(p[0] - dx) / k, (p[1] - dy) / k]))} />
+        <Bars corners={framed} pin={(p) => toScreen(pin([(p[0] - dx) / k, (p[1] - dy) / k]))} />
       )}
     </>
   );
