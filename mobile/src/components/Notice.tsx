@@ -6,6 +6,7 @@ import { Glass } from '../Glass';
 import { useAnnounced } from '../phone';
 import { color, font } from '../theme';
 import { Button } from '../ui';
+import { useBack } from '../useBack';
 
 type Props = {
   Icon: LucideIcon;
@@ -23,11 +24,15 @@ type Props = {
 };
 
 /** The short error overlay at the bottom of a screen: what happened and the one thing to do next; or with `asks`, a
- * question that comes by itself. The dimmed screen takes no taps until it is answered; without a Not now the screen's own
- * way out has to work. */
+ * question that comes by itself. The dimmed screen takes no taps until it is answered, and Android's Back is its Not now;
+ * without one the screen's own way out has to work. */
 export function Notice({ Icon, title, text, action, onAction, more, onClose, asks, bottom }: Props) {
   const insets = useSafeAreaInsets();
   useAnnounced(`${title}. ${text}`);
+  useBack(() => {
+    onClose?.();
+    return !!onClose;
+  });
   return (
     <>
       <View pointerEvents={onClose ? 'auto' : 'none'} style={styles.dim} />

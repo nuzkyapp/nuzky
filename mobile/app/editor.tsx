@@ -151,6 +151,7 @@ export default function Editor() {
 
   useBack(() => {
     if (fullScreen) setFullScreen(false);
+    else if (missing && missing.path !== skipped) setSkipped(missing.path);
     else if (panel) openPanel(null);
     else if (selection || picking) select(null);
     else leave();
