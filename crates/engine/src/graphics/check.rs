@@ -1038,7 +1038,11 @@ fn fields_findings(project: &Project, clip: &Clip) -> Vec<Finding> {
     };
     for told in built.told() {
         if told.cut {
-            found("text_cut", told, format!("\"{}\" does not fit its field and ends in an ellipsis; shorten it", told.text));
+            found(
+                "text_cut",
+                told,
+                format!("\"{}\" does not fit its field and ends in an ellipsis; shorten it", told.text),
+            );
         }
         let chars = told.text.chars().count() as f64;
         let needed = (READ_BASE_S + chars / READ_CHARS_PER_S).max(MIN_READ_S);

@@ -1721,8 +1721,7 @@ impl Gpu {
         let whole = self.adjusted_target(*index, cut.width(), cut.height());
         *index += 1;
         let format = self.frame_format();
-        let crown =
-            self.crown.get_or_insert_with(|| crate::graphics::three::crown::Crown::new(&self.device, format));
+        let crown = self.crown.get_or_insert_with(|| crate::graphics::three::crown::Crown::new(&self.device, format));
         crown.draw((&self.device, &self.queue), encoder, &cut, &whole, corner[1]);
         whole
     }

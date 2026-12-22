@@ -225,10 +225,8 @@ fn laid_in(
             .three
             .as_ref()
             .map(|t| three::build(t, &spec.theme, cues, duration, canvas_size(project), &mut state.fonts));
-        let fields = spec
-            .fields
-            .as_ref()
-            .map(|f| fields::build(f, cues, duration, canvas_size(project), &mut state.fonts));
+        let fields =
+            spec.fields.as_ref().map(|f| fields::build(f, cues, duration, canvas_size(project), &mut state.fonts));
         Ok((laid, built.transpose()?, fields.transpose()?))
     });
     if state.layouts.len() >= MAX_LAYOUTS {
@@ -329,6 +327,20 @@ fn canvas_size(project: &Project) -> [f32; 2] {
 
 pub fn has_fields(clip: &Clip) -> bool {
     Parts::of(clip).is_some_and(|parts| parts.scene.get("fields").is_some_and(|f| !f.is_null()))
+}
+
+/// Whether the scene's colour fields do not say where the speaker's head is.
+pub fn wants_head(scene: &Value) -> bool {
+    scene.get("fields").is_some_and(|f| f.is_object() && f.get("head").is_none())
+}
+
+/// Gives colour fields written anew the speaker's head that was measured for the ones before.
+pub(crate) fn keep_head(was: &Value, scene: &mut Value) {
+    if wants_head(scene)
+        && let Some(head) = was.pointer("/fields/head")
+    {
+        scene["fields"]["head"] = head.clone();
+    }
 }
 
 fn fields_of(project: &Project, clip: &Clip) -> Option<Arc<fields::Built>> {

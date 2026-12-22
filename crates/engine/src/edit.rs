@@ -2040,7 +2040,8 @@ impl Project {
                     crate::graphics::scene::set(scene, &path, value)
                         .map_err(|why| anyhow!("GRAPHIC_BROKEN: set \"{path}\": {why}"))?;
                 }
-                if let Some(scene) = scene {
+                if let Some(mut scene) = scene {
+                    crate::graphics::keep_head(was, &mut scene);
                     kept.retain(|name, value| crate::graphics::scene::takes(&scene, name, value));
                     *was = scene;
                 }

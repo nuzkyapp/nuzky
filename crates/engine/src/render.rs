@@ -29,7 +29,7 @@ use crate::worker::{Missed, Patience, STALL, VideoWorker};
 const BACKGROUND_SIZE: f32 = 96.0;
 /// Long side of the footage in the texture of colour fields, and what stands for a blur radius beside those of a
 /// background in the cache of blurred copies.
-const GROUND_SIZE: f32 = 160.0;
+const GROUND_SIZE: f32 = 320.0;
 const GROUND: usize = usize::MAX;
 /// Samples per block side when shrinking a frame for the background blur.
 const BLOCK_SAMPLES: usize = 4;
@@ -934,7 +934,9 @@ impl Renderer {
                     )));
                 }
                 let held = crate::graphics::holds_person(first.clip);
-                let mut person = if (layer.three.is_some() || layer.fields.is_some()) && (held || crate::graphics::behind_person(first.clip)) {
+                let mut person = if (layer.three.is_some() || layer.fields.is_some())
+                    && (held || crate::graphics::behind_person(first.clip))
+                {
                     self.person_in_front(project, held, t_us, k, wait, playing, stop)?
                 } else {
                     None
@@ -945,7 +947,8 @@ impl Renderer {
                     if person.is_none() {
                         fields.without_person();
                     }
-                    fields.ground = self.ground(project, t_us, k, wait, playing, stop, &mut blur_used)?;
+                    let soft = if fields.close > 0.42 { 3 } else { 1 };
+                    fields.ground = self.ground(project, soft, t_us, k, wait, playing, stop, &mut blur_used)?;
                 }
                 if held || layer.fields.is_some() {
                     layer.person = person.take().map(Box::new);
@@ -1166,6 +1169,7 @@ impl Renderer {
     fn ground(
         &mut self,
         project: &Project,
+        soft: usize,
         t_us: i64,
         k: f32,
         wait: Wait,
@@ -1183,10 +1187,10 @@ impl Renderer {
         }
         let visible = VisibleClip { clip: &clip, transition: None };
         let Some(layer) = self.layer_for(project, visible, t_us, k, wait, playing, stop)? else { return Ok(None) };
-        let key = (Arc::as_ptr(&layer.image.data) as usize, GROUND);
+        let key = (Arc::as_ptr(&layer.image.data) as usize, GROUND - soft);
         used.push(key);
         let kept = self.blurred.entry(key).or_insert_with(|| {
-            let small = shrink_blur(&layer.image, GROUND_SIZE, 2, 1.0, None, BLOCK_SAMPLES);
+            let small = shrink_blur(&layer.image, GROUND_SIZE, soft, 1.0, None, BLOCK_SAMPLES);
             let (data, width, height) = orient(&small.data, small.width, small.height, asset);
             (layer.image.clone(), Image::new(width, height, Arc::new(data)))
         });
@@ -1700,7 +1704,17 @@ fn words_and_person(
 
 /// The top of the head of the person in the main footage at `t_us`, as shares of the frame.
 fn head_at(project: &Project, mattes: &mut Mattes, text: &mut TextRenderer, t_us: i64) -> Option<OnFrame> {
-    const DEEP: f32 = 0.11;
+    person_top(project, mattes, text, t_us, 0.11)
+}
+
+/// The box of the uppermost `share` of the footage's height that shows the person.
+fn person_top(
+    project: &Project,
+    mattes: &mut Mattes,
+    text: &mut TextRenderer,
+    t_us: i64,
+    share: f32,
+) -> Option<OnFrame> {
     let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK)?;
     let visible = visible_clips(main, t_us).next().filter(|v| v.transition.is_none())?;
     let clip = visible.clip;
@@ -1715,7 +1729,7 @@ fn head_at(project: &Project, mattes: &mut Mattes, text: &mut TextRenderer, t_us
         Some((of.iter().position(is)?, of.iter().rposition(is)?))
     };
     let top = (0..h).find(|&y| row(y).is_some_and(|(a, b)| b - a >= (w / 100).max(2) as usize))?;
-    let deep = (top + (h as f32 * DEEP) as u32).min(h - 1);
+    let deep = (top + (h as f32 * share) as u32).min(h - 1);
     let (a, b) = (top..=deep).filter_map(row).reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))?;
     let place = placement(project, visible, t_us, 1.0, text)?;
     let [cl, ct, cr, cb] = Crop::visible(place.pose.transform.crop);
@@ -1727,6 +1741,38 @@ fn head_at(project: &Project, mattes: &mut Mattes, text: &mut TextRenderer, t_us
     };
     let ([l, t], [r, b]) = (at(a as f32, top as f32), at(b as f32 + 1.0, deep as f32 + 1.0));
     Some([l.min(r), t.min(b), l.max(r), t.max(b)])
+}
+
+/// The head of the person in the main footage over `times`, before colour fields move it: its middle, its highest top
+/// and its height down to the chin, as shares of the frame; `None` without an outline to tell it from.
+pub fn head_over(project: &Project, cache_dir: &Path, times: &[i64]) -> Option<[f32; 3]> {
+    let mut project = project.clone();
+    for track in &mut project.tracks {
+        track.clips.retain(|clip| !crate::graphics::has_fields(clip));
+    }
+    let (mut mattes, mut text) = (Mattes::new(cache_dir.to_path_buf()), TextRenderer::new());
+    let wide = project.canvas.width as f32 / project.canvas.height.max(1) as f32;
+    let mut heads: Vec<[f32; 3]> = Vec::new();
+    for &t_us in times {
+        // A head is about three quarters as wide as high; its shoulders below make the outline wider than that.
+        let found = (4..=60).find_map(|step| {
+            let deep = step as f32 * 0.01;
+            let [left, top, right, bottom] = person_top(&project, &mut mattes, &mut text, t_us, deep)?;
+            ((right - left) * wide <= 1.25 * (bottom - top)).then_some([
+                (left + right) / 2.0,
+                top,
+                (bottom - top) / 0.6,
+            ])
+        });
+        heads.extend(found);
+    }
+    let middle = |k: usize| {
+        let mut values: Vec<f32> = heads.iter().map(|h| h[k]).collect();
+        values.sort_by(f32::total_cmp);
+        values.get(values.len() / 2).copied()
+    };
+    let top = heads.iter().map(|h| h[1]).reduce(f32::min)?;
+    Some([middle(0)?, top, middle(2)?].map(|v| (v * 1000.0).round() / 1000.0))
 }
 
 fn each_layer(draws: &mut [Draw], change: &mut dyn FnMut(&mut Layer)) {

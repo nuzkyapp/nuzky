@@ -184,7 +184,9 @@ impl Reader<'_> {
             Shape::Circle(nums(circle, 3, 4, "circle is [x, y, radius] or [x, y, radius across, radius down]")?)
         } else if let Some(parts) = &spec.parts {
             let parts = parts.iter().enumerate();
-            Shape::Group(parts.map(|(k, p)| self.part(p, &format!("{path}.parts[{k}]"), depth + 1)).collect::<Result<_, _>>()?)
+            Shape::Group(
+                parts.map(|(k, p)| self.part(p, &format!("{path}.parts[{k}]"), depth + 1)).collect::<Result<_, _>>()?,
+            )
         } else {
             let value = spec.value.as_ref().map(|_| num(&spec.value, 0.0)).transpose()?;
             Shape::Text { text: spec.text.clone().unwrap_or_default(), value, size: num(&spec.size, 30.0)? }
@@ -210,12 +212,7 @@ impl Reader<'_> {
 }
 
 /// Reads what a `draw` says: the name of a drawing, an SVG path or a list of parts.
-pub fn read(
-    spec: &Value,
-    path: &str,
-    clock: &Clock,
-    palette: &dyn Fn(&str) -> Option<Rgb>,
-) -> Result<Drawing, String> {
+pub fn read(spec: &Value, path: &str, clock: &Clock, palette: &dyn Fn(&str) -> Option<Rgb>) -> Result<Drawing, String> {
     let mut reader = Reader { clock, palette, parts: 0 };
     let parts = match spec {
         Value::String(name) if name == "eye" => return Ok(Drawing::Eye),
@@ -239,9 +236,9 @@ fn blend(of: &Mixed<Part>, pick: impl Fn(&Part) -> &Num, vars: &Vars) -> f32 {
 }
 
 fn blend_option(of: &Mixed<Part>, pick: impl Fn(&Part) -> Option<&Num>, or: f32, vars: &Vars) -> Option<f32> {
-    of.iter().any(|(p, _)| pick(p).is_some()).then(|| {
-        of.iter().map(|(part, k)| pick(part).map_or(or, |n| n.at(vars)) * k).sum()
-    })
+    of.iter()
+        .any(|(p, _)| pick(p).is_some())
+        .then(|| of.iter().map(|(part, k)| pick(part).map_or(or, |n| n.at(vars)) * k).sum())
 }
 
 /// The outline between those of several beats when they are drawn with the same commands, else the strongest one's.
@@ -308,12 +305,22 @@ impl Painter<'_> {
         self.parts(&of, vars, world, None, target);
     }
 
-    fn parts(&mut self, of: &[(Vec<&Part>, f32)], vars: &Vars, world: Transform, mask: Option<&Mask>, target: &mut Pixmap) {
+    fn parts(
+        &mut self,
+        of: &[(Vec<&Part>, f32)],
+        vars: &Vars,
+        world: Transform,
+        mask: Option<&Mask>,
+        target: &mut Pixmap,
+    ) {
         let count = of.iter().map(|(parts, _)| parts.len()).max().unwrap_or(0);
         for k in 0..count {
             // A part a beat adds or leaves out grows from nothing and shrinks to it.
-            let there: Vec<(&Part, f32)> =
-                of.iter().filter_map(|(parts, share)| Some((*parts.get(k)?, *share))).filter(|(_, s)| *s > 0.0).collect();
+            let there: Vec<(&Part, f32)> = of
+                .iter()
+                .filter_map(|(parts, share)| Some((*parts.get(k)?, *share)))
+                .filter(|(_, s)| *s > 0.0)
+                .collect();
             let shown: f32 = there.iter().map(|(_, share)| share).sum();
             if shown < 1e-3 {
                 continue;
@@ -331,14 +338,20 @@ impl Painter<'_> {
             });
             let count = mixed.iter().map(|(p, _)| p.count).max().unwrap_or(1);
             for i in 0..count {
-                let vars = if count > 1 { Vars { i: i as f64, n: count as f64, parent: vars.i, ..*vars } } else { *vars };
+                let vars =
+                    if count > 1 { Vars { i: i as f64, n: count as f64, parent: vars.i, ..*vars } } else { *vars };
                 if blend(&mixed, |p| &p.shown, &vars) < 0.5 {
                     continue;
                 }
                 let holder = clip.as_ref().and_then(|holder| {
                     let path = self.outline(holder, &vars)?;
                     let mut mask = Mask::new(target.width(), target.height())?;
-                    mask.fill_path(&path, FillRule::Winding, true, world.pre_concat(local(holder, &vars, 1.0, path.bounds())));
+                    mask.fill_path(
+                        &path,
+                        FillRule::Winding,
+                        true,
+                        world.pre_concat(local(holder, &vars, 1.0, path.bounds())),
+                    );
                     Some(mask)
                 });
                 self.part(&mixed, &vars, world, shown, holder.as_ref().or(mask), target);
@@ -375,7 +388,15 @@ impl Painter<'_> {
         }
     }
 
-    fn part(&mut self, of: &Mixed<Part>, vars: &Vars, world: Transform, shown: f32, mask: Option<&Mask>, target: &mut Pixmap) {
+    fn part(
+        &mut self,
+        of: &Mixed<Part>,
+        vars: &Vars,
+        world: Transform,
+        shown: f32,
+        mask: Option<&Mask>,
+        target: &mut Pixmap,
+    ) {
         let main = of.iter().max_by(|a, b| a.1.total_cmp(&b.1)).expect("a part is in a beat").0;
         let color = of.iter().fold([0.0; 3], |sum, (p, k)| {
             let c = self.tones.of(p.tone);
@@ -386,15 +407,18 @@ impl Painter<'_> {
                 let world = world.pre_concat(local(of, vars, shown, whole()));
                 let groups: Vec<(Vec<&Part>, f32)> = of
                     .iter()
-                    .filter_map(|(p, k)| if let Shape::Group(parts) = &p.shape { Some((parts.iter().collect(), *k)) } else { None })
+                    .filter_map(|(p, k)| {
+                        if let Shape::Group(parts) = &p.shape { Some((parts.iter().collect(), *k)) } else { None }
+                    })
                     .collect();
                 self.parts(&groups, vars, world, mask, target);
             }
             Shape::Text { text, .. } => {
                 let number = |p: &Part| if let Shape::Text { value, .. } = &p.shape { value.clone() } else { None };
-                let value = of.iter().any(|(p, _)| number(p).is_some()).then(|| {
-                    of.iter().map(|(p, k)| number(p).map_or(0.0, |n| n.at(vars)) * k).sum::<f32>().round()
-                });
+                let value = of
+                    .iter()
+                    .any(|(p, _)| number(p).is_some())
+                    .then(|| of.iter().map(|(p, k)| number(p).map_or(0.0, |n| n.at(vars)) * k).sum::<f32>().round());
                 let text = value.map_or(text.clone(), |v| format!("{v:.0}{text}"));
                 let size: f32 = of
                     .iter()
@@ -419,7 +443,8 @@ impl Painter<'_> {
                     let all = length(&path);
                     StrokeDash::new(vec![(all * k).max(0.01), all + 1.0], 0.0)
                 });
-                let stroke = Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, dash, ..Default::default() };
+                let stroke =
+                    Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, dash, ..Default::default() };
                 target.stroke_path(&path, &solid(color), &stroke, world, mask);
             }
         }

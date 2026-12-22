@@ -140,10 +140,10 @@ impl Fields {
             .map(|texture| texture.unwrap_or(from.blank).create_view(&Default::default()));
         let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }];
         entries.extend(
-            views.iter().zip(1..).map(|(v, binding)| wgpu::BindGroupEntry {
-                binding,
-                resource: wgpu::BindingResource::TextureView(v),
-            }),
+            views
+                .iter()
+                .zip(1..)
+                .map(|(v, binding)| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) }),
         );
         entries.push(wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.sampler) });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {

@@ -104,11 +104,13 @@ fn fs(in: Whole) -> @location(0) vec4<f32> {
                 sum += textureSampleLevel(ground, smooth_, at + side * step, 0.0).rgb * 0.25;
             }
             let grey = clamp((dot(sum, vec3<f32>(0.299, 0.587, 0.114)) - 0.5) * 1.5 + 0.5, 0.0, 1.0);
-            color = mix(color, soft_light(color, grey), 0.42 * strength);
+            color = mix(color, soft_light(color, grey), 0.46 * strength);
         }
         let speck = grain(floor(p / unit));
         let mottled = select(1.0 - 2.0 * (1.0 - color) * (1.0 - speck), 2.0 * color * speck, color <= vec3<f32>(0.5));
-        color = mix(color, mottled, min(0.1 * strength, 1.0));
+        // Light fields stay clean, as light does.
+        let bright = dot(color, vec3<f32>(0.299, 0.587, 0.114));
+        color = mix(color, mottled, mix(0.07, 0.025, smoothstep(0.35, 0.75, bright)) * strength);
     }
     let box = scene.over;
     if all(p >= box.xy) && all(p < box.zw) {

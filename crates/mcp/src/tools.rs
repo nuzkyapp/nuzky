@@ -366,6 +366,7 @@ impl Backend {
                 ensure!(a.fix.is_none(), "INVALID_ARGUMENTS: fix maps paths to values");
                 check_new_assets(&a.edits)?;
                 self.find_screens(&mut a.edits)?;
+                self.find_heads(&a.run_id, &mut a.edits)?;
                 let warnings = crate::fonts::warnings(a.edits.iter().flat_map(crate::fonts::edit_families));
                 let expect = Expect { revision: a.expected_revision, speech_layout_key: a.expected_speech_layout_key };
                 let applied = self.host.session.apply_edits(&a.run_id, &a.request_id, a.edits, expect).map_err(|error| {
@@ -3303,6 +3304,63 @@ impl Backend {
                     nuzky_engine::key::has_hue(nuzky_engine::model::parse_color(color)[..3].try_into()?),
                     "INVALID_COLOR: {color} is too grey for a screen; give a green, a blue or another strong colour"
                 );
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes into new colour fields where the speaker's head is, which their layout and their crop of the footage follow.
+    /// Without the person model they keep a usual place for it.
+    fn find_heads(&self, run_id: &str, edits: &mut [EditCmd]) -> Result<()> {
+        const LOOKS: i64 = 3;
+        if !edits.iter().any(|e| matches!(e, EditCmd::AddGraphic { scene, .. } if graphics::wants_head(scene))) {
+            return Ok(());
+        }
+        let state = self.host.session.state()?;
+        let mut project = self.media_project(&state.project);
+        let mut wanted: Vec<(usize, Vec<i64>, Project)> = Vec::new();
+        for (k, edit) in edits.iter().enumerate() {
+            match edit {
+                EditCmd::AddGraphic { start_us, duration_us, scene, .. } if graphics::wants_head(scene) => {
+                    let long = duration_us.unwrap_or(4_000_000);
+                    let looks = (0..LOOKS).map(|n| start_us + long * (2 * n + 1) / (2 * LOOKS)).collect();
+                    wanted.push((k, looks, project.clone()));
+                }
+                // One that cannot be applied fails the batch right after this.
+                edit => drop(project.apply(edit.clone())),
+            }
+        }
+        let cache = self.host.cache_dir.clone();
+        let mut files: Vec<(nuzky_engine::model::Asset, std::collections::BTreeSet<i64>)> = Vec::new();
+        for (asset, chunks) in wanted.iter().flat_map(|(_, looks, p)| nuzky_engine::matte::missing_at(&cache, p, looks)) {
+            match files.iter_mut().find(|(known, _)| known.path == asset.path) {
+                Some((_, all)) => all.extend(chunks),
+                None => files.push((asset, chunks)),
+            }
+        }
+        if !files.is_empty() && vision_models::check(nuzky_vision::models::BACKGROUND, &self.vision_refused).is_ok() {
+            if let Some(job) = self.host.jobs.running_id("matte") {
+                self.host.jobs.wait_for(&self.client.id, &job, MATTES_WITHIN, &self.closed).ok();
+            }
+            let (refused, dir) = (self.vision_refused.clone(), cache.clone());
+            let started = self.host.start_job(&self.client.id, Some(run_id), "matte", state.stamp, move |cancel, progress| {
+                vision_models::ensure(nuzky_vision::models::BACKGROUND, &refused, &cancel, &progress)?;
+                for (asset, chunks) in &files {
+                    let models = nuzky_analysis::models_dir();
+                    let mut told = |part| progress.set("finding_the_person", Some(part));
+                    nuzky_vision::matte::prepare_file(asset, chunks, &dir, &models, &cancel, &mut told)?;
+                }
+                Ok(json!({"prepared": true}))
+            });
+            if let Ok(started) = started {
+                let job = started["job_id"].as_str().unwrap_or_default();
+                self.host.jobs.wait_for(&self.client.id, job, MATTES_WITHIN, &self.closed).ok();
+            }
+        }
+        for (k, looks, project) in wanted {
+            let EditCmd::AddGraphic { scene, .. } = &mut edits[k] else { continue };
+            if let Some(head) = nuzky_engine::render::head_over(&project, &cache, &looks) {
+                scene["fields"]["head"] = json!(head);
             }
         }
         Ok(())

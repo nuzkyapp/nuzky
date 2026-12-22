@@ -310,7 +310,13 @@ impl Counted {
             grouped.push(c);
         }
         let comma = self.suffix.contains("Kč") || self.prefix.is_empty();
-        let point = if rest.is_empty() { "" } else if comma { "," } else { "." };
+        let point = if rest.is_empty() {
+            ""
+        } else if comma {
+            ","
+        } else {
+            "."
+        };
         format!("{}{sign}{grouped}{point}{rest}{}", self.prefix, self.suffix)
     }
 }
@@ -411,6 +417,8 @@ pub struct Frame {
     pub dim: f32,
     pub shade: Rgb,
     pub texture: f32,
+    /// The height of the head as a share of the frame: a large face needs more blur to leave the texture.
+    pub close: f32,
     /// The things and the words, each a picture and where it is in canvas pixels.
     pub over: Option<(Image, Rect)>,
     pub ink: Option<(Image, Rect)>,
@@ -421,11 +429,7 @@ pub struct Frame {
 impl Frame {
     /// Leaves nothing above the room when nobody was cut out of it.
     pub fn without_person(&mut self) {
-        let from = self.room;
         self.room -= self.overhang;
-        for corner in self.video.iter_mut().filter(|c| (c[1] - from).abs() < 1.0) {
-            corner[1] -= self.overhang;
-        }
     }
 }
 
@@ -496,7 +500,8 @@ fn states(beats: &[Value]) -> Vec<Value> {
                 state.remove(key);
             }
             // A thing the beat names again goes on from where it is.
-            let kept: Vec<Value> = beat["things"].as_array().into_iter().flatten().filter_map(|t| t.get("id")).cloned().collect();
+            let kept: Vec<Value> =
+                beat["things"].as_array().into_iter().flatten().filter_map(|t| t.get("id")).cloned().collect();
             if let Some(Value::Array(things)) = state.get_mut("things") {
                 things.retain(|t| t.get("id").is_some_and(|id| kept.contains(id)));
             }
@@ -557,16 +562,8 @@ pub fn build(
         Some(other) => return Err(format!("fields.side is left or right, not \"{other}\"")),
     };
     let palette = Palette::of(&spec.colors)?;
-    let mut maker = Maker {
-        fonts,
-        family,
-        palette,
-        clock: Clock { cues, duration },
-        canvas,
-        head,
-        left,
-        order: Vec::new(),
-    };
+    let mut maker =
+        Maker { fonts, family, palette, clock: Clock { cues, duration }, canvas, head, left, order: Vec::new() };
     let mut beats: Vec<Beat> = vec![maker.open(0.0)];
     for (k, state) in states(&spec.beats).iter().enumerate() {
         let path = format!("fields.beats[{k}]");
@@ -601,9 +598,7 @@ pub fn build(
 fn told(beats: &[Beat], end: f64) -> Vec<Told> {
     let mut out: Vec<Told> = Vec::new();
     for (k, beat) in beats.iter().enumerate() {
-        let until = |same: &dyn Fn(&Beat) -> bool| {
-            beats[k + 1..].iter().find(|b| !same(b)).map_or(end, |b| b.start)
-        };
+        let until = |same: &dyn Fn(&Beat) -> bool| beats[k + 1..].iter().find(|b| !same(b)).map_or(end, |b| b.start);
         let fresh = |same: &dyn Fn(&Beat) -> bool| k == 0 || !same(&beats[k - 1]);
         let mut tell = |name: String, text: &str, from: f64, until: f64, words: &Words, at: [f32; 2]| {
             let wide = words.lines.iter().map(|l| l.w).fold(0.0, f32::max);
@@ -673,7 +668,14 @@ impl Maker<'_> {
     }
 
     /// Lays the beat out, once more for each cell that comes on a word of its own: the video makes room for it then.
-    fn beats(&mut self, spec: &BeatSpec, state: &Value, at: f64, path: &str, out: &mut Vec<Beat>) -> Result<(), String> {
+    fn beats(
+        &mut self,
+        spec: &BeatSpec,
+        state: &Value,
+        at: f64,
+        path: &str,
+        out: &mut Vec<Beat>,
+    ) -> Result<(), String> {
         let cells: Vec<CellSpec> = spec
             .cells
             .iter()
@@ -702,7 +704,7 @@ impl Maker<'_> {
         later.sort_by(f64::total_cmp);
         later.dedup();
         if self.tall() && !later.is_empty() && !beat.beam {
-            let whole = beat.video[0][1];
+            let whole = beat.room;
             let shown = |until: f64| {
                 let open = beat.cells.iter().filter(|c| c.at.is_none_or(|t| t <= until + 1e-6));
                 let floor = beat.cells.iter().map(|c| c.rect[1]).fold(whole, f32::min);
@@ -712,7 +714,7 @@ impl Maker<'_> {
                 std::iter::once((at, shown(at))).chain(later.iter().map(|t| (*t, shown(*t)))).collect();
             for (k, (when, edge)) in steps.into_iter().enumerate() {
                 let mut step = beat.clone_at(if k == 0 { start } else { when - LEAD_S });
-                step.video = quad([-PAST, edge, self.canvas[0] + PAST, self.canvas[1] + PAST]);
+                step.room = edge;
                 step.room = edge;
                 step.aim = self.beside(edge, 0.0);
                 out.push(step);
@@ -730,7 +732,13 @@ impl Maker<'_> {
         Some(Aim { head: [w / 2.0, edge + lift], height: 0.36 * (h - edge), cover: [0.0, edge, w, h] })
     }
 
-    fn lay_out(&mut self, spec: &BeatSpec, cells: &[CellSpec], times: &[Option<f64>], path: &str) -> Result<Beat, String> {
+    fn lay_out(
+        &mut self,
+        spec: &BeatSpec,
+        cells: &[CellSpec],
+        times: &[Option<f64>],
+        path: &str,
+    ) -> Result<Beat, String> {
         let ([w, h], u) = (self.canvas, self.u());
         let base = match &spec.color {
             None => self.palette.dark,
@@ -747,7 +755,9 @@ impl Maker<'_> {
         let shape = spec.video.as_ref();
         if shape.and_then(Value::as_str) == Some("beam") {
             if !cells.is_empty() {
-                return Err(format!("{path}: cells need fields beside the video; leave video out or give it as a share"));
+                return Err(format!(
+                    "{path}: cells need fields beside the video; leave video out or give it as a share"
+                ));
             }
             self.beam(&mut beat, title, note);
             return Ok(beat);
@@ -761,10 +771,18 @@ impl Maker<'_> {
                     .map(|[x, y]| [x.clamp(-1.0, 2.0) * w, y.clamp(-1.0, 2.0) * h]);
                 for corner in &mut corners {
                     for (v, side) in corner.iter_mut().zip([w, h]) {
-                        *v = if *v <= 1.0 { v.min(-PAST) } else if *v >= side - 1.0 { v.max(side + PAST) } else { *v };
+                        *v = if *v <= 1.0 {
+                            v.min(-PAST)
+                        } else if *v >= side - 1.0 {
+                            v.max(side + PAST)
+                        } else {
+                            *v
+                        };
                     }
                 }
-                let cross = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+                let cross = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| {
+                    (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])
+                };
                 if (0..4).any(|k| cross(corners[k], corners[(k + 1) % 4], corners[(k + 2) % 4]) < 0.0) {
                     return Err(format!("{path}.video: 4 corners clockwise from the top left, without a dent"));
                 }
@@ -772,7 +790,9 @@ impl Maker<'_> {
                 None
             }
             Some(other) => {
-                return Err(format!("{path}.video: \"beam\", the share of the picture it keeps, or 4 corners, not {other}"));
+                return Err(format!(
+                    "{path}.video: \"beam\", the share of the picture it keeps, or 4 corners, not {other}"
+                ));
             }
         };
         if shape.is_some_and(Value::is_array) {
@@ -791,7 +811,8 @@ impl Maker<'_> {
             let area = |r: &Rect| (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0);
             let band = bands.into_iter().max_by(|a, b| area(a).total_cmp(&area(b))).expect("four bands");
             let head = (cover[1] + 0.05 * (cover[3] - cover[1])).max(self.head[1].min(cover[1] + 0.1 * h));
-            beat.aim = Some(Aim { head: [(cover[0] + cover[2]) / 2.0, head], height: 0.42 * (cover[3] - cover[1]), cover });
+            beat.aim =
+                Some(Aim { head: [(cover[0] + cover[2]) / 2.0, head], height: 0.42 * (cover[3] - cover[1]), cover });
             self.fill(&mut beat, band, title, note, cells, times, has_things, path)?;
             return Ok(beat);
         }
@@ -804,13 +825,15 @@ impl Maker<'_> {
                 None => {
                     // As much as its words and cells take, and no more.
                     let mut trial = Beat { base, ..self.open(0.0) };
-                    let used = self.fill(&mut trial, [0.0, 0.0, w, most], title, note, cells, times, has_things, path)?;
+                    let used =
+                        self.fill(&mut trial, [0.0, 0.0, w, most], title, note, cells, times, has_things, path)?;
                     used.clamp(0.3 * h, most)
                 }
             };
             let used = self.fill(&mut beat, [0.0, 0.0, w, edge], title, note, cells, times, has_things, path)?;
             let _ = used;
-            beat.video = quad([-PAST, edge, w + PAST, h + PAST]);
+            // The room's edge alone cuts the video off, so a beam opens to the sides before the fields come down.
+            beat.video = quad([-PAST, -PAST, w + PAST, h + PAST]);
             (beat.room, beat.aim) = (edge, self.beside(edge, over));
             if share == Some(1.0) {
                 (beat.video, beat.room, beat.aim) = (quad([-PAST, -PAST, w + PAST, h + PAST]), -PAST, None);
@@ -825,8 +848,11 @@ impl Maker<'_> {
             self.fill(&mut beat, stage, title, note, cells, times, has_things, path)?;
             beat.video = quad(video);
             let cover = [video[0].max(0.0), 0.0, video[2].min(w), h];
-            beat.aim = (wide > 1.0)
-                .then_some(Aim { head: [(cover[0] + cover[2]) / 2.0, self.head[1]], height: 0.44 * h, cover });
+            beat.aim = (wide > 1.0).then_some(Aim {
+                head: [(cover[0] + cover[2]) / 2.0, self.head[1]],
+                height: 0.44 * h,
+                cover,
+            });
         }
         let _ = u;
         Ok(beat)
@@ -862,7 +888,8 @@ impl Maker<'_> {
             let below = room[1] + words.height() + 16.0 * u;
             beat.title = Some((words, [room[0], room[1]]));
             if let Some(note) = note {
-                let words = self.words(note, SMALL_WEIGHT, [(room[2] - room[0]) * 0.4, 100.0 * u], [30.0 * u, 40.0 * u], 2);
+                let words =
+                    self.words(note, SMALL_WEIGHT, [(room[2] - room[0]) * 0.4, 100.0 * u], [30.0 * u, 40.0 * u], 2);
                 beat.note = Some((words, [room[0], below]));
             }
         }
@@ -897,8 +924,20 @@ impl Maker<'_> {
         let (columns, rows) = grid(cells, wide > high);
         let numbers = cells.iter().any(|c| c.value.is_some());
         let drawn = cells.iter().any(|c| c.draw.is_some());
-        let each = u * if drawn { [150.0, 240.0] } else if numbers { [120.0, 190.0] } else { [84.0, 132.0] }[1];
-        let least = u * if drawn { 150.0 } else if numbers { 120.0 } else { 84.0 };
+        let each = u * if drawn {
+            [150.0, 240.0]
+        } else if numbers {
+            [120.0, 190.0]
+        } else {
+            [84.0, 132.0]
+        }[1];
+        let least = u * if drawn {
+            150.0
+        } else if numbers {
+            120.0
+        } else {
+            84.0
+        };
         let inner = bottom - first;
         let wanted = match (cells.is_empty(), title.is_some()) {
             (true, _) => 0.0,
@@ -922,8 +961,13 @@ impl Maker<'_> {
             beat.title = Some((words, [left + margin, y]));
             y += height;
             if let Some(note) = note {
-                let words =
-                    self.words(note, SMALL_WEIGHT, [room[0], 100.0 * u], [30.0 * u, 42.0 * u], if tall { 1 } else { 2 });
+                let words = self.words(
+                    note,
+                    SMALL_WEIGHT,
+                    [room[0], 100.0 * u],
+                    [30.0 * u, 42.0 * u],
+                    if tall { 1 } else { 2 },
+                );
                 y += 14.0 * u;
                 let height = words.height();
                 beat.note = Some((words, [left + margin, y]));
@@ -932,7 +976,13 @@ impl Maker<'_> {
             y += foot;
         }
         if !cells.is_empty() {
-            let from = if title.is_some() { y } else if tall { first } else { top };
+            let from = if title.is_some() {
+                y
+            } else if tall {
+                first
+            } else {
+                top
+            };
             let until = if tall { bottom.min(from + (rows as f32 * each * 1.25).max(wanted)) } else { bottom };
             self.cells(beat, [left, from, right, until], cells, times, (columns, rows), path)?;
             return Ok(until);
@@ -981,7 +1031,8 @@ impl Maker<'_> {
             })?;
             let at = format!("{path}.cells[{k}].draw");
             let palette = self.palette.clone();
-            let draw = spec.draw.as_ref().map(|d| things::read(d, &at, &self.clock, &|n| palette.named(n))).transpose()?;
+            let draw =
+                spec.draw.as_ref().map(|d| things::read(d, &at, &self.clock, &|n| palette.named(n))).transpose()?;
             let share = match (spec.value, spec.of) {
                 (Some(value), Some(of)) if of > 0.0 => Some((value / of).clamp(0.0, 1.0) as f32),
                 (Some(value), None) if measured => Some((value / most) as f32),
@@ -1001,14 +1052,14 @@ impl Maker<'_> {
                 place: [0.0; 3],
                 at: times[k],
             };
-            let side = (inside[1] * 1.02).min(inside[0] * 0.92).max(60.0 * u);
-            cell.place = [rect[2] - 0.56 * side, rect[3] - 0.44 * side, side];
             let mut room = inside;
             let mut from = [rect[0] + pad[0], rect[1] + pad[1]];
             if let Some(value) = spec.value {
                 let mut counted = Counted {
                     value,
-                    decimals: spec.decimals.unwrap_or_else(|| if value.fract().abs() < 1e-9 { 0 } else { decimals(value) }),
+                    decimals: spec
+                        .decimals
+                        .unwrap_or_else(|| if value.fract().abs() < 1e-9 { 0 } else { decimals(value) }),
                     prefix: spec.prefix.clone().unwrap_or_default(),
                     suffix: spec.suffix.clone().unwrap_or_default(),
                     size: 0.0,
@@ -1033,7 +1084,13 @@ impl Maker<'_> {
             }
             if !text.is_empty() {
                 let drawn = cell.draw.is_some();
-                let sizes = if drawn { [30.0 * u, 44.0 * u] } else if spec.value.is_some() { [30.0 * u, 72.0 * u] } else { [34.0 * u, 112.0 * u] };
+                let sizes = if drawn {
+                    [30.0 * u, 44.0 * u]
+                } else if spec.value.is_some() {
+                    [30.0 * u, 72.0 * u]
+                } else {
+                    [34.0 * u, 112.0 * u]
+                };
                 let weight = if drawn { SMALL_WEIGHT } else { WEIGHT };
                 let room = if drawn { [room[0], (room[1] * 0.45).max(48.0 * u)] } else { room };
                 let words = self.words(&text, weight, room, sizes, if drawn { 2 } else { 3 });
@@ -1043,10 +1100,25 @@ impl Maker<'_> {
                 }
                 cell.words = Some((words, from));
             }
+            if cell.draw.is_some() {
+                // Beside its words or under them, wherever it gets larger; the edge of its field may cut it.
+                let said = cell.words.as_ref().map_or([rect[0], rect[1]], |(words, at)| {
+                    let wide = words.lines.iter().map(|l| l.w).fold(0.0, f32::max);
+                    [at[0] + wide + 14.0 * u, at[1] + words.height() + 4.0 * u]
+                });
+                let beside = ((rect[2] - said[0]) * 1.1).min((rect[3] - rect[1]) * 0.96);
+                let under = ((rect[3] - said[1]) * 1.22).min((rect[2] - rect[0]) * 0.86);
+                cell.place = if beside >= under {
+                    [(rect[2] - 0.5 * beside).max(said[0] + 0.5 * beside), rect[3] - 0.46 * beside, beside]
+                } else {
+                    [rect[2] - 0.56 * under, said[1] + 0.5 * under, under]
+                };
+            }
             beat.cells.push(cell);
         }
         // Words of one row of cells read as one list, so they share the smallest size.
-        let sizes: Vec<f32> = beat.cells.iter().filter(|c| c.value.is_none()).filter_map(|c| Some(c.words.as_ref()?.0.size)).collect();
+        let sizes: Vec<f32> =
+            beat.cells.iter().filter(|c| c.value.is_none()).filter_map(|c| Some(c.words.as_ref()?.0.size)).collect();
         if let Some(least) = sizes.iter().copied().reduce(f32::min).filter(|least| sizes.iter().any(|s| s > least)) {
             for cell in beat.cells.iter_mut().filter(|c| c.value.is_none()) {
                 let drawn = cell.draw.is_some();
@@ -1083,16 +1155,23 @@ impl Maker<'_> {
                 Some(spec) => Num::of(spec, &self.clock).map_err(|e| format!("{path}: {e}")),
                 None => Ok(Num::Const(or)),
             };
+            // Where Nuzky puts it, unless it says otherwise.
+            let own = |spec: &Option<NumSpec>, place: &str| {
+                let spec = spec.clone().unwrap_or_else(|| NumSpec::Text(place.into()));
+                Num::of(&spec, &self.clock).map_err(|e| format!("{path}: {e}"))
+            };
             let look = match &thing.look {
                 None => Look::Speaker,
                 Some(Value::String(s)) if s == "speaker" => Look::Speaker,
-                Some(at) => Look::At(<[f32; 2]>::deserialize(at).map_err(|_| format!("{path}.look: \"speaker\" or [x, y]"))?),
+                Some(at) => {
+                    Look::At(<[f32; 2]>::deserialize(at).map_err(|_| format!("{path}.look: \"speaker\" or [x, y]"))?)
+                }
             };
             let made = Thing {
                 draw,
-                x: num(&thing.x, 50.0)?,
-                y: num(&thing.y, 50.0)?,
-                size: num(&thing.size, 80.0)?,
+                x: own(&thing.x, "px")?,
+                y: own(&thing.y, "py")?,
+                size: own(&thing.size, "pw")?,
                 turn: num(&thing.turn, 0.0)?,
                 open: num(&thing.open, 1.0)?,
                 count: thing.count.unwrap_or(1).clamp(1, MAX_COPIES),
@@ -1130,7 +1209,12 @@ impl Beat {
 }
 
 fn decimals(value: f64) -> usize {
-    (1..4).find(|d| { let k = 10f64.powi(*d); ((value * k).round() / k - value).abs() < 1e-9 }).unwrap_or(2) as usize
+    (1..4)
+        .find(|d| {
+            let k = 10f64.powi(*d);
+            ((value * k).round() / k - value).abs() < 1e-9
+        })
+        .unwrap_or(2) as usize
 }
 
 fn grid(cells: &[CellSpec], wide: bool) -> (usize, usize) {
@@ -1213,7 +1297,8 @@ impl Ink {
         let [cl, cr] = [clip[0], clip[2]].map(|v| side(v, self.w));
         let [ct, cb] = [clip[1], clip[3]].map(|v| side(v, self.h));
         let data = drawn.pix.data();
-        let alpha = |x: i64, y: i64| if (0..ph).contains(&y) { data[((y * pw + x) * 4 + 3) as usize] as f32 } else { 0.0 };
+        let alpha =
+            |x: i64, y: i64| if (0..ph).contains(&y) { data[((y * pw + x) * 4 + 3) as usize] as f32 } else { 0.0 };
         for y in y0.max(ct)..(y0 + ph + 1).min(cb) {
             for x in x0.max(cl)..(x0 + pw).min(cr) {
                 let (sx, sy) = (x - x0, y - y0);
@@ -1343,18 +1428,42 @@ impl Built {
         let [overhang] = self.mixed(&shares, |b| [b.aim.map_or(0.0, |aim| (b.room - aim.head[1]).max(0.0))]);
         let base = self.mixed(&shares, |b| b.base);
         let [w, h] = self.canvas;
-        let mut fields =
-            vec![Field { corners: quad([-PAST, -PAST, w + PAST, h + PAST]), color: base, on: self.palette.on(base), lit: false }];
+        let mut fields = vec![Field {
+            corners: quad([-PAST, -PAST, w + PAST, h + PAST]),
+            color: base,
+            on: self.palette.on(base),
+            lit: false,
+        }];
         let mut ink = Ink::new(self.canvas, px);
         let mut over = Pixmap::new(ink.w as u32, ink.h as u32)?;
         self.things(fonts, &shares, t, px, base, &mut over);
+        // The light above the room, between the edges of the beam.
+        let now = self.beats.iter().rposition(|b| b.start <= t).unwrap_or(0);
+        let (beat, before) = (&self.beats[now], &self.beats[now.saturating_sub(1)]);
+        let light = |corners: Quad| {
+            let color = self.palette.light;
+            Field { corners, color, on: self.palette.on(color), lit: true }
+        };
+        if before.beam && !beat.beam && room > 0.0 && t < beat.start + MOVE_S + 0.1 {
+            // It opens to the sides, then the fields come down over it.
+            fields.push(light(video));
+            let foot = beat.cells.iter().map(|c| c.rect[1]).fold(beat.room, f32::min).max(0.0);
+            let down = moving(t, beat.start + 0.08, MOVE_S);
+            if foot * down > 0.5 {
+                let corners = quad([-PAST, -PAST, w + PAST, foot * down]);
+                fields.push(Field { corners, color: beat.base, on: self.palette.on(beat.base), lit: false });
+            }
+        }
         self.cells(fonts, cache, t, px, &mut fields, &mut ink, &mut over);
         self.words(fonts, cache, t, px, &mut ink);
-        // The light above the room, between the edges of the beam.
-        let [beam] = self.mixed(&shares, |b| [f32::from(u8::from(b.beam))]);
-        if beam > 1e-3 && room > 0.0 {
-            let color = self.palette.light;
-            fields.push(Field { corners: video, color, on: self.palette.on(color), lit: true });
+        if beat.beam && room > 0.0 {
+            // Out of fields it opens from a line; out of the whole picture its edges are the video's.
+            let open = if before.beam || before.aim.is_none() { 1.0 } else { moving(t, beat.start, MOVE_S) };
+            let corners: Quad = std::array::from_fn(|k| {
+                let (at, middle) = (beat.video[k], (beat.video[0][0] + beat.video[1][0]) / 2.0);
+                if open < 1.0 { [middle + (at[0] - middle) * open, at[1]] } else { video[k] }
+            });
+            fields.push(light(corners));
         }
         fields.truncate(MAX_FIELDS);
         Some(Frame {
@@ -1367,6 +1476,7 @@ impl Built {
             dim: self.dim(t),
             shade: mix(self.palette.dark, [1.0; 3], 0.12),
             texture: self.texture,
+            close: self.head[2] / h,
             over: cropped(over, px),
             ink: ink.image(),
             ground: None,
@@ -1393,10 +1503,18 @@ impl Built {
             let parts = [(&beat.title, 0.0, true), (&beat.note, 0.22, false)];
             for (part, late, title) in parts {
                 let Some((words, at)) = part else { continue };
-                let pick = |b: &Beat| if title { b.title.as_ref().map(|t| (t.1, t.0.size)) } else { b.note.as_ref().map(|t| (t.1, t.0.size)) };
+                let pick = |b: &Beat| {
+                    if title {
+                        b.title.as_ref().map(|t| (t.1, t.0.size))
+                    } else {
+                        b.note.as_ref().map(|t| (t.1, t.0.size))
+                    }
+                };
                 let same = |b: &Beat| {
                     b.title_text == beat.title_text
-                        && pick(b).is_some_and(|(p, s)| (p[0] - at[0]).abs() + (p[1] - at[1]).abs() + (s - words.size).abs() < 3.0)
+                        && pick(b).is_some_and(|(p, s)| {
+                            (p[0] - at[0]).abs() + (p[1] - at[1]).abs() + (s - words.size).abs() < 3.0
+                        })
                 };
                 if k > 0 && same(&self.beats[k - 1]) {
                     continue;
@@ -1409,7 +1527,19 @@ impl Built {
                 for (n, line) in words.lines.iter().enumerate() {
                     let on = rising(t, from + n as f64 * LINE_S, RISE_S);
                     let off = moving(t, leaves - 0.06 + n as f64 * 0.05, LEAVE_S);
-                    self.line(fonts, cache, line, words, n, *at, on, off, [0.0, 0.0, self.canvas[0], self.canvas[1]], px, ink);
+                    self.line(
+                        fonts,
+                        cache,
+                        line,
+                        words,
+                        n,
+                        *at,
+                        on,
+                        off,
+                        [0.0, 0.0, self.canvas[0], self.canvas[1]],
+                        px,
+                        ink,
+                    );
                 }
             }
         }
@@ -1434,14 +1564,23 @@ impl Built {
             return;
         }
         let base = at[1] + words.baseline(n);
-        let y = base + ((1.0 - on) * 1.25 - off * 1.35) * words.size;
+        let y = base + ((1.0 - on) * 1.25 - off * 1.6) * words.size;
         let own = [clip[0], clip[1].max(base - 1.02 * words.size), clip[2], clip[3].min(base + 0.32 * words.size)];
         let drawn = cache.raster(fonts, line, px);
         ink.line(&drawn, line.baselines.first().copied().unwrap_or(line.h), [at[0], y], own);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn cells(&self, fonts: &mut Fonts, cache: &mut Cache, t: f64, px: f32, fields: &mut Vec<Field>, ink: &mut Ink, over: &mut Pixmap) {
+    fn cells(
+        &self,
+        fonts: &mut Fonts,
+        cache: &mut Cache,
+        t: f64,
+        px: f32,
+        fields: &mut Vec<Field>,
+        ink: &mut Ink,
+        over: &mut Pixmap,
+    ) {
         for (k, beat) in self.beats.iter().enumerate() {
             if beat.cells.is_empty() || (k > 0 && self.beats[k - 1].cell_key == beat.cell_key) {
                 continue;
@@ -1449,12 +1588,14 @@ impl Built {
             let leaves = self.beats[k + 1..].iter().find(|b| b.cell_key != beat.cell_key).map(|b| b.start);
             // The same cells with other numbers go on from the ones before.
             let before = (k > 0).then(|| &self.beats[k - 1].cells).filter(|were| {
-                were.len() == beat.cells.len() && were.iter().zip(&beat.cells).all(|(a, b)| a.text == b.text && a.color == b.color)
+                were.len() == beat.cells.len()
+                    && were.iter().zip(&beat.cells).all(|(a, b)| a.text == b.text && a.color == b.color)
             });
             let columns = beat.cells.iter().filter(|c| (c.rect[1] - beat.cells[0].rect[1]).abs() < 1.0).count();
             for (n, cell) in beat.cells.iter().enumerate() {
                 let late = (n / columns.max(1)) as f64 * 0.12 + (n % columns.max(1)) as f64 * 0.07;
-                let from = cell.at.filter(|at| at - LEAD_S > beat.start).map_or(beat.start + 0.12 + late, |at| at - LEAD_S);
+                let from =
+                    cell.at.filter(|at| at - LEAD_S > beat.start).map_or(beat.start + 0.12 + late, |at| at - LEAD_S);
                 let continued = before.map(|were| &were[n]);
                 let open = if continued.is_some() { moving(t, beat.start, MOVE_S) } else { moving(t, from, MOVE_S) };
                 let gone = leaves.map_or(0.0, |leaves| moving(t, leaves + late, MOVE_S));
@@ -1463,7 +1604,11 @@ impl Built {
                     t >= leaves
                         && self.beats[k + 1..].iter().find(|b| b.cell_key != beat.cell_key).is_some_and(|next| {
                             next.cells.len() == beat.cells.len()
-                                && next.cells.iter().zip(&beat.cells).all(|(a, b)| a.text == b.text && a.color == b.color)
+                                && next
+                                    .cells
+                                    .iter()
+                                    .zip(&beat.cells)
+                                    .all(|(a, b)| a.text == b.text && a.color == b.color)
                         })
                 });
                 if handed || (continued.is_some() && t < beat.start) || open <= 0.0 || gone >= 1.0 {
@@ -1476,7 +1621,8 @@ impl Built {
                 let open = if continued.is_some() { 1.0 } else { open };
                 let wide = rect[2] - rect[0];
                 let shown = [rect[0] + wide * gone, rect[1], rect[0] + wide * open, rect[3]];
-                if shown[2] - shown[0] < 0.5 {
+                // A sliver of a field about to open reads as a mistake.
+                if shown[2] - shown[0] < (0.02 * wide).max(0.5) {
                     continue;
                 }
                 let tones = self.palette.tones(cell.color);
@@ -1485,14 +1631,24 @@ impl Built {
                 let full = [shown[0], shown[1], shown[2] + seam, shown[3] + seam];
                 fields.push(Field { corners: quad(full), color: cell.color, on: tones.text, lit: false });
                 let said = from + LEAD_S;
+                let off = leaves.map_or(0.0, |leaves| moving(t, leaves - 0.2, 0.32));
                 let counted = rising(t, if continued.is_some() { beat.start } else { said - 0.1 }, 1.1);
                 if let Some(share) = cell.share {
                     let was = continued.and_then(|c| c.share).unwrap_or(0.0);
                     let filled = rect[0] + wide * (was + (share - was) * counted);
                     let part = [shown[0], shown[1], filled.min(shown[2]), shown[3] + seam];
                     if part[2] - part[0] > 0.5 {
-                        let accent = if contrast(self.palette.accent, cell.color) < 1.2 { self.palette.dark } else { self.palette.accent };
-                        fields.push(Field { corners: quad(part), color: accent, on: self.palette.on(accent), lit: false });
+                        let accent = if contrast(self.palette.accent, cell.color) < 1.2 {
+                            self.palette.dark
+                        } else {
+                            self.palette.accent
+                        };
+                        fields.push(Field {
+                            corners: quad(part),
+                            color: accent,
+                            on: self.palette.on(accent),
+                            lit: false,
+                        });
                     }
                 }
                 if let Some(Drawing::Parts(_) | Drawing::Eye) = &cell.draw {
@@ -1506,12 +1662,13 @@ impl Built {
                     let line = cache.number(fonts, &self.family, &text, counted_to.size);
                     let words = Words { lines: Vec::new(), size: counted_to.size, cut: false };
                     let on = if continued.is_some() { 1.0 } else { rising(t, said - 0.1, RISE_S) };
-                    self.line(fonts, cache, &line, &words, 0, counted_to.at, on, 0.0, shown, px, ink);
+                    self.line(fonts, cache, &line, &words, 0, counted_to.at, on, off, shown, px, ink);
                 }
                 if let Some((words, at)) = &cell.words {
                     for (n, line) in words.lines.iter().enumerate() {
-                        let on = if continued.is_some() { 1.0 } else { rising(t, said - 0.05 + n as f64 * LINE_S, RISE_S) };
-                        self.line(fonts, cache, line, words, n, *at, on, 0.0, shown, px, ink);
+                        let on =
+                            if continued.is_some() { 1.0 } else { rising(t, said - 0.05 + n as f64 * LINE_S, RISE_S) };
+                        self.line(fonts, cache, line, words, n, *at, on, off, shown, px, ink);
                     }
                 }
             }
@@ -1519,7 +1676,17 @@ impl Built {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn in_cell(&self, fonts: &mut Fonts, cell: &Cell, shown: Rect, tones: Tones, t: f64, up: f32, px: f32, over: &mut Pixmap) {
+    fn in_cell(
+        &self,
+        fonts: &mut Fonts,
+        cell: &Cell,
+        shown: Rect,
+        tones: Tones,
+        t: f64,
+        up: f32,
+        px: f32,
+        over: &mut Pixmap,
+    ) {
         let [left, top, right, bottom] = shown.map(|v| (v * px).round() as i32);
         let (w, h) = (right - left, bottom - top);
         if up <= 0.0 || w <= 0 || h <= 0 {
@@ -1527,7 +1694,7 @@ impl Built {
         }
         let Some(mut part) = Pixmap::new(w as u32, h as u32) else { return };
         let [x, y, side] = cell.place;
-        let y = y + (1.0 - up) * side * 1.15;
+        let y = y + (1.0 - up) * side * 1.3;
         let world = Transform::from_translate(-(left as f32), -(top as f32)).pre_scale(px, px);
         let vars = Vars { t, end: self.end, n: 1.0, ..Default::default() };
         match &cell.draw {
@@ -1552,58 +1719,126 @@ impl Built {
         let jitter = (t as f32 * 1.7 + i * 0.37).floor();
         let off = 0.1 * (rnd(jitter + i * 7.0) - 0.5) * 2.0;
         let p = &self.palette;
-        let lids = [mix(tones.field, tones.text, 0.3), p.main, p.accent];
-        let irises = [p.main, p.accent, p.main, p.accent];
-        let k = i as usize;
+        let deep = p.dark.map(|v| (v * 1.95).min(1.0));
+        let (pale, white) = (p.light, tones.paper);
+        // No two next to or under each other are alike.
+        let kinds = [
+            (pale, p.main, deep),
+            (white, p.accent, p.main),
+            (pale, deep, p.accent),
+            (white, p.main, p.light),
+            (white, p.accent, deep),
+            (pale, p.main, p.accent),
+        ];
+        let (white, iris, lid) = kinds[i as usize % kinds.len()];
         Eye {
             x: at[0],
             y: at[1],
             w,
             open,
             look: [look[0] + off, look[1] + off * 0.5],
-            white: if k % 2 == 0 { mix(p.light, [1.0; 3], 0.2) } else { tones.paper },
-            iris: irises[k % 4],
-            lid: lids[k % 3],
+            white,
+            iris,
+            lid,
             pupil: mix(p.dark, [0.0; 3], 0.55),
         }
+    }
+
+    /// Where copy `i` of `count` goes and how large it is: in rows over its stage, or down both sides of a beam, smaller
+    /// the closer to the speaker's feet it gets.
+    fn spread(&self, beat: &Beat, i: usize, count: usize) -> [f32; 3] {
+        let [w, h] = self.canvas;
+        let [left, mut top, right, bottom] = beat.stage;
+        let rows = |[left, top, right, bottom]: Rect, i: usize, count: usize| {
+            let (wide, high) = ((right - left).max(1.0), (bottom - top).max(1.0));
+            let columns = ((count as f32 * wide / high / 1.3).sqrt().round() as usize).clamp(1, count);
+            let lines = count.div_ceil(columns);
+            let own = if i / columns + 1 == lines { count - (lines - 1) * columns } else { columns };
+            let (across, down) = (wide / own as f32, high / lines as f32);
+            let size = (wide / columns as f32 * 0.86).min(down * if lines == 1 { 0.9 } else { 1.05 });
+            [left + ((i % columns) as f32 + 0.5) * across, top + ((i / columns) as f32 + 0.5) * down, size]
+        };
+        if !beat.beam {
+            return rows([left, top, right, bottom], i, count);
+        }
+        if let Some((words, at)) = beat.title.as_ref() {
+            top = at[1] + words.height() + 0.03 * h;
+        }
+        let edge = |y: f32, k: usize| {
+            let (a, b) = (beat.video[k], beat.video[3 - k]);
+            a[0] + (b[0] - a[0]) * ((y - a[1]) / (b[1] - a[1]))
+        };
+        if w > h {
+            // Beside the speaker, on the side of the title.
+            let low = bottom - 0.06 * h;
+            let margin = 0.033 * w;
+            let near = if beat.video[0][0] > w / 2.0 {
+                [margin, edge(low, 0) - margin]
+            } else {
+                [edge(low, 1) + margin, w - margin]
+            };
+            return rows([near[0], top.max(0.3 * h), near[1], low], i, count);
+        }
+        let lines = count.div_ceil(2);
+        let line = i / 2;
+        top = top.max(0.27 * h);
+        let step = (0.088 * h).min((0.62 * h - top) / lines as f32);
+        let y = top + (line as f32 + 0.5) * step;
+        let size = (0.19 * w - line as f32 * 0.03 * w).max(0.09 * w).min(step * 1.35);
+        // Over the light by a tip at most; the frame's own edge may cut it.
+        let aside = |room: f32| (room * 0.5).min(room + 0.014 * w - size * 0.5);
+        if i % 2 == 0 { [aside(edge(y, 0)), y, size] } else { [w - aside(w - edge(y, 1)), y, size] }
     }
 
     fn things(&self, fonts: &mut Fonts, shares: &[f32], t: f64, px: f32, base: Rgb, over: &mut Pixmap) {
         let tones = self.palette.tones(base);
         let world = Transform::from_scale(px, px);
         for (rank, id) in self.order.iter().enumerate() {
-            let Some(first) = self.beats.iter().position(|b| b.things.contains_key(id)) else { continue };
-            let last = self.beats.iter().rposition(|b| b.things.contains_key(id)).expect("it is in one");
-            let there: Vec<(&Thing, &Beat, f32)> = self
-                .beats
-                .iter()
-                .zip(shares)
-                .filter_map(|(b, s)| Some((b.things.get(id)?, b, *s)))
-                .collect();
-            let whole: f32 = there.iter().map(|x| x.2).sum();
-            let leaves = self.beats.get(last + 1).map_or(self.end, |b| b.start);
-            // Before its beat it is where that beat puts it; after its last beat, where it was.
-            let mixed: Vec<(&Thing, &Beat, f32)> = if whole < 1e-4 {
-                let (thing, beat) = if t < leaves { (0, first) } else { (there.len() - 1, last) };
-                vec![(there[thing].0, &self.beats[beat], 1.0)]
-            } else {
-                there.into_iter().filter(|x| x.2 > 0.0).map(|(a, b, s)| (a, b, s / whole)).collect()
-            };
-            let count = mixed.iter().map(|m| m.0.count).max().unwrap_or(1);
-            let lands = self.beats[first].start + (LEAD_S - 0.3).max(0.0) + rank as f64 * 0.05;
-            for i in 0..count {
-                let vars = Vars { t, end: self.end, i: i as f64, n: count as f64, copy: i as f64, ..Default::default() };
+            let most = self.beats.iter().filter_map(|b| b.things.get(id)).map(|a| a.count).max().unwrap_or(0);
+            for i in 0..most {
+                // A beat with fewer copies sends the others away.
+                let copy = |b: &Beat| b.things.get(id).is_some_and(|a| a.count > i);
+                let Some(first) = self.beats.iter().position(copy) else { continue };
+                let last = self.beats.iter().rposition(copy).expect("it is in one");
+                let there: Vec<(&Thing, &Beat, f32)> = self
+                    .beats
+                    .iter()
+                    .zip(shares)
+                    .filter(|(b, _)| copy(b))
+                    .filter_map(|(b, s)| Some((b.things.get(id)?, b, *s)))
+                    .collect();
+                let whole: f32 = there.iter().map(|x| x.2).sum();
+                let leaves = self.beats.get(last + 1).map_or(self.end, |b| b.start);
+                // Before its beat it is where that beat puts it; after its last beat, where it was.
+                let mixed: Vec<(&Thing, &Beat, f32)> = if whole < 1e-4 {
+                    let (thing, beat) = if t < leaves { (0, first) } else { (there.len() - 1, last) };
+                    vec![(there[thing].0, &self.beats[beat], 1.0)]
+                } else {
+                    there.into_iter().filter(|x| x.2 > 0.0).map(|(a, b, s)| (a, b, s / whole)).collect()
+                };
+                let count = most;
+                let lands = self.beats[first].start + (LEAD_S - 0.3).max(0.0) + rank as f64 * 0.05;
+                let vars =
+                    Vars { t, end: self.end, i: i as f64, n: count as f64, copy: i as f64, ..Default::default() };
                 let gap = (0.09f64).min(0.6 / count as f64);
                 let on = rising(t, lands + i as f64 * gap, 0.9);
                 let off = moving(t, leaves + i as f64 * gap * 0.3, 0.45);
                 if on <= 0.0 || off >= 1.0 {
                     continue;
                 }
-                let sum = |pick: &dyn Fn(&Thing, &Beat) -> f32| mixed.iter().map(|(a, b, s)| pick(a, b) * s).sum::<f32>();
-                let side = |b: &Beat| (b.stage[2] - b.stage[0]).min(b.stage[3] - b.stage[1]);
-                let x = sum(&|a, b| b.stage[0] + a.x.at(&vars) / 100.0 * (b.stage[2] - b.stage[0]));
-                let y = sum(&|a, b| b.stage[1] + a.y.at(&vars) / 100.0 * (b.stage[3] - b.stage[1]));
-                let size = sum(&|a, b| a.size.at(&vars) / 100.0 * side(b));
+                let sum =
+                    |pick: &dyn Fn(&Thing, &Beat) -> f32| mixed.iter().map(|(a, b, s)| pick(a, b) * s).sum::<f32>();
+                let place = |a: &Thing, b: &Beat| -> [f32; 3] {
+                    let s = b.stage;
+                    let (wide, high) = ((s[2] - s[0]).max(1.0), (s[3] - s[1]).max(1.0));
+                    let side = wide.min(high);
+                    let [x, y, size] = self.spread(b, i, a.count);
+                    let point = [(x - s[0]) / wide * 100.0, (y - s[1]) / high * 100.0, 0.0].map(f64::from);
+                    let vars = Vars { point, tile: [f64::from(size / side * 100.0); 2], n: a.count as f64, ..vars };
+                    let [x, y, size] = [&a.x, &a.y, &a.size].map(|n| n.at(&vars) / 100.0);
+                    [s[0] + x * wide, s[1] + y * high, size * side]
+                };
+                let [x, y, size] = [0, 1, 2].map(|k| sum(&|a, b| place(a, b)[k]));
                 if size < 1.0 {
                     continue;
                 }
@@ -1630,6 +1865,9 @@ impl Built {
                         let look = [0, 1].map(|c| idle[c] + (look[c] / far - idle[c]) * turned);
                         let eye = self.eye([x, y], size, open, look, t, i as f32, tones);
                         let flat = rising(t, lands + i as f64 * gap, 0.3) * (1.0 - moving(t, leaves + 0.22, 0.2));
+                        if flat < 0.04 {
+                            continue;
+                        }
                         let world = world.pre_translate(0.0, y).pre_scale(1.0, flat.max(0.001)).pre_translate(0.0, -y);
                         things::eye(&eye, world, over);
                     }
