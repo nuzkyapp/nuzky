@@ -20,13 +20,13 @@ pub(crate) struct Run {
     /// The project when the run began, to tell the user what it changed.
     before: Project,
     /// The user's message the run answers, for an agent of the AI panel.
-    message: Option<Message>,
+    pub(crate) message: Option<Message>,
     awake: Option<Box<dyn Send>>,
 }
 
 /// A message to the AI panel's agent: the conversation it belongs to and its number.
 #[derive(Clone, PartialEq)]
-struct Message {
+pub(crate) struct Message {
     conversation: String,
     number: u64,
 }
@@ -83,7 +83,13 @@ impl ProjectSession {
     /// A run of the AI panel's agent in `conversation`. All it keeps for one message of the user is one undo step,
     /// however many runs it takes, unless the user edits between them.
     pub fn begin_panel_run(&self, label: String, agent: Option<String>, conversation: &str) -> Result<RunResult> {
-        self.begin(label, agent, Some(conversation))
+        self.begin(label, agent, Some((conversation, None)))
+    }
+
+    /// A run of the AI panel that puts in `version`, which `keep_beside` kept. It belongs to the message the version was
+    /// made for, however many came since, so undoing it takes back nothing of a later one.
+    pub fn begin_version_run(&self, label: String, conversation: &str, version: u64) -> Result<RunResult> {
+        self.begin(label, None, Some((conversation, Some(version))))
     }
 
     /// The user sent the AI panel's agent a message: what it changes from now on is an undo step of its own.
@@ -91,7 +97,12 @@ impl ProjectSession {
         self.inner.lock().unwrap().message += 1;
     }
 
-    fn begin(&self, label: String, agent: Option<String>, conversation: Option<&str>) -> Result<RunResult> {
+    fn begin(
+        &self,
+        label: String,
+        agent: Option<String>,
+        conversation: Option<(&str, Option<u64>)>,
+    ) -> Result<RunResult> {
         let awake = self.awake();
         let mut inner = self.inner.lock().unwrap();
         inner.expire()?;
@@ -117,8 +128,19 @@ impl ProjectSession {
             .checkpoint(serde_json::to_value(checkpoint).context("Serializing checkpoint")?)?;
         let info = RunInfo { run_id: run_id.clone(), label, agent };
         let before = inner.editor.project.clone();
-        let number = inner.message;
-        let message = conversation.map(|id| Message { conversation: id.to_owned(), number });
+        let message = conversation.map(|(id, version)| {
+            if let Some(message) = version.and_then(|version| inner.beside.get(&version)) {
+                return message.clone();
+            }
+            if let Some(version) = version {
+                // From an earlier visit: of no message of this one.
+                inner.message += 1;
+                let message = Message { conversation: id.to_owned(), number: inner.message };
+                inner.beside.insert(version, message.clone());
+                return message;
+            }
+            Message { conversation: id.to_owned(), number: inner.message }
+        });
         inner.run = Some(Run { info: info.clone(), touched: Instant::now(), ending: None, before, message, awake });
         log::info!(target: "action", "ai run started");
         inner.emit(SessionEvent::Run(Some(info)));
@@ -172,6 +194,35 @@ impl ProjectSession {
         Ok(result)
     }
 
+    /// Puts `project` in place of the open project as part of the run, such as what agents made on copies of it.
+    pub fn replace_in_run(&self, run_id: &str, project: Project) -> Result<Stamp> {
+        let mut inner = self.inner.lock().unwrap();
+        inner.writable()?;
+        inner.not_stopped(run_id)?;
+        inner.expire()?;
+        inner.owns_run(run_id)?;
+        inner.touch()?;
+        let origin = inner.run_origin()?;
+        let Origin::Run { label, .. } = &origin else { unreachable!("a run has a run's origin") };
+        let label = label.clone();
+        let (key, revision) = (run_key(run_id), inner.editor.revision);
+        if inner.editor.coalescing() != Some(key.as_str()) {
+            inner.record();
+        }
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            inner.editor.replace_project_checked(project, Some(key), validate)
+        }))
+        .map_err(|_| anyhow::anyhow!("EDIT_REJECTED: engine failed while replacing the project; project unchanged"))?
+        .map_err(|error| anyhow::anyhow!("EDIT_REJECTED: {error:#}"))?;
+        if inner.editor.revision != revision {
+            inner.editor.name_step(&label);
+            inner.history.tip = Some(Tip::new(label, Some(run_id.to_owned())));
+            inner.changed(origin);
+        }
+        inner.flush()?;
+        Ok(inner.stamp())
+    }
+
     pub fn end_run(&self, run_id: &str, action: EndAction) -> Result<RunResult> {
         let mut inner = self.inner.lock().unwrap();
         inner.writable()?;
@@ -209,6 +260,20 @@ impl ProjectSession {
             inner.summarize(first.clone(), first.clone(), before);
         }
         Ok(result)
+    }
+
+    /// Takes back what the AI panel's agent changed for the user's last message, when that is the newest undo step.
+    pub fn undo_message(&self) -> Result<()> {
+        let mut inner = self.inner.lock().unwrap();
+        inner.user_editable()?;
+        let Some(first) = inner.answer.as_ref().filter(|a| a.message.number == inner.message).map(|a| a.first.clone())
+        else {
+            return Ok(());
+        };
+        if inner.editor.last_key() == Some(run_key(&first).as_str()) {
+            inner.undo_newest(&first)?;
+        }
+        Ok(())
     }
 
     /// Takes back the undo step that began with the run `run_id`, with every run that joined it, as Undo does.

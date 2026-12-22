@@ -242,6 +242,7 @@ mod tests {
             exe: "opencode".into(),
             session: "ses_a".into(),
             resume: true,
+            fork_of: None,
             model: Some("openai/gpt".into()),
             effort: None,
             prompt: Message { text: "- cut the pauses".into(), images: vec!["/tmp/a b.jpg".into()] },

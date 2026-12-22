@@ -270,6 +270,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                         model: text("model")?,
                         effort: args["effort"].as_str().map(str::to_owned),
                         context: given.read("context")?,
+                        team: given.read("team")?,
                     };
                     ai::send(&open.host, &open.path, &cache, send)
                 }
@@ -341,6 +342,7 @@ fn setup(data: PathBuf, cache: PathBuf, phone: &str) -> Result<Value> {
     platform::hear_sound();
     platform::limit_looking();
     assistant::start();
+    std::thread::spawn(nuzky_core::team::copies::sweep);
     let mut app = APP.lock().unwrap();
     if app.is_none() {
         let library = std::sync::Arc::new(work::library(cache.clone()));
