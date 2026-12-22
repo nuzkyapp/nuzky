@@ -16,6 +16,9 @@ const HANDLE = 10;
 const HANDLE_HIT = 44;
 /** Cuts between clips narrower than this show no marker, except the one at the playhead. */
 const MARKED_CUT = 20;
+/** The marker of a cut, and how far past it a tap still counts. */
+const CUT_SIZE = 16;
+const CUT_SLOP = 14;
 
 export type TrimHandlers = {
   onTrim: (clipId: string, side: 'left' | 'right') => boolean;
@@ -126,6 +129,8 @@ export const Lane = memo(function Lane({
           const on = cut === clip.id || !!clip.transitionIn;
           const narrow = (Math.min(clip.durationUs, clips[i - 1].durationUs) / 1e6) * zoom < MARKED_CUT;
           if (cut !== clip.id && (quiet || (clip.id !== nearest && (!on || narrow)))) return null;
+          // It leaves half of a short clip beside it to a tap on the clip.
+          const beside = (c: Clip) => Math.max(0, Math.min(CUT_SLOP, ((c.durationUs / 1e6) * zoom) / 2 - CUT_SIZE / 2));
           const Icon = TRANSITIONS.find((t) => t.kind === clip.transitionIn?.kind)?.Icon;
           return (
             <Pressable
@@ -133,9 +138,9 @@ export const Lane = memo(function Lane({
               accessibilityRole="button"
               accessibilityLabel="Transition"
               accessibilityState={{ selected: cut === clip.id }}
-              hitSlop={14}
+              hitSlop={{ top: CUT_SLOP, bottom: CUT_SLOP, left: beside(clips[i - 1]), right: beside(clip) }}
               onPress={() => selectCut(clip.id)}
-              style={[styles.cut, { left: at - 9, top: (height - 16) / 2 }, cut === clip.id && styles.cutChosen]}>
+              style={[styles.cut, { left: at - 9, top: (height - CUT_SIZE) / 2 }, cut === clip.id && styles.cutChosen]}>
               {Icon && clip.transitionIn ? <Icon size={11} color="#000" strokeWidth={2.5} /> : <View style={styles.cutMark} />}
             </Pressable>
           );
@@ -292,8 +297,8 @@ const styles = StyleSheet.create({
   grip: { position: 'absolute', width: 2, height: 16, borderRadius: 1, backgroundColor: color.well },
   cut: {
     position: 'absolute',
-    width: 16,
-    height: 16,
+    width: CUT_SIZE,
+    height: CUT_SIZE,
     borderRadius: 4,
     backgroundColor: '#ffffff',
     boxShadow: '0px 0px 4px #00000099',
