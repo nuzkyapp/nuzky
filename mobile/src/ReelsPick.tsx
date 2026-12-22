@@ -22,7 +22,6 @@ import { count as counted } from '../../src/lib/transcript';
 import { aiReady, loadModels, loadStatus, useAi } from './ai';
 import { useLock } from './editor/state';
 import { call, latestJob, message, result, sameProject, useEngine } from './engine';
-import { aspect } from '../app/(tabs)/index';
 import { pickedName } from './importMedia';
 import { damaged, open, refresh } from './library';
 import { say } from './Messages';
@@ -32,6 +31,15 @@ import { setSettings, useOnline, useSettings } from './settings';
 import { color, font, time } from './theme';
 import type { HomeProject } from './types';
 import { Button, GlassButton, Group, NavBar, Progress, Row, ScreenTitle, Segmented, megabytes } from './ui';
+
+const aspect = ({ width, height }: { width: number; height: number }) => {
+  const r = width / height;
+  if (Math.abs(r - 9 / 16) < 0.02) return '9:16';
+  if (Math.abs(r - 16 / 9) < 0.02) return '16:9';
+  if (Math.abs(r - 1) < 0.02) return '1:1';
+  if (Math.abs(r - 4 / 5) < 0.02) return '4:5';
+  return `${width}×${height}`;
+};
 
 /** What a project holds of reels: moments not made yet, and reels made. */
 type Held = { path: string; moments: number; made: number };

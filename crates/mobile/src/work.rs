@@ -20,6 +20,7 @@ use nuzky_session::host::Host;
 use nuzky_session::jobs::wait_turn;
 use nuzky_session::store;
 use nuzky_session::transcripts::TranscriptStore;
+use nuzky_vision::frame::{Frame, exposure, sharpness};
 use serde_json::{Value, json};
 
 use crate::home::shown;
@@ -303,6 +304,49 @@ pub fn frame(project: Project, t_us: i64, (width, height): (u32, u32), cache: &P
     let path = dir.join(format!("{}.png", new_id()));
     write_png(&path, width & !1, height & !1, &rgba)?;
     Ok(json!(path))
+}
+
+const MOMENTS: i64 = 8;
+const MOMENT_SIDE: u32 = 320;
+
+/// The moment of the project at `path` that makes the best large picture: the sharpest and best lit of a few spread
+/// over it.
+pub fn best_moment(path: PathBuf, cache: PathBuf) -> Result<Value> {
+    jobs::spawn("moment", move |cancel, _| {
+        let mut project = store::load(&path)?;
+        nuzky_session::validate(&project)?;
+        if project.tracks.iter().any(|track| track.id == nuzky_engine::edit::MAIN_TRACK && !track.clips.is_empty()) {
+            project.tracks.retain(|track| track.id == nuzky_engine::edit::MAIN_TRACK);
+        }
+        let duration = project.duration_us();
+        let (w, h) = (project.canvas.width, project.canvas.height);
+        let side = |v: u32| (v * MOMENT_SIDE / w.max(h).max(1)).max(16) & !1;
+        let (width, height) = (side(w), side(h));
+        let mut renderer = renderer(&cache)?;
+        let mut drawn = Vec::new();
+        for t in (0..MOMENTS).map(|i| duration * (2 * i + 1) / (2 * MOMENTS)) {
+            jobs::check(cancel)?;
+            let rgba = renderer.render(&project, t, width, height, Wait::Exact, false)?;
+            drawn.push((t, Frame { width, height, rgba }.luma()));
+        }
+        let ever_lit = |i: &usize| drawn.iter().any(|(_, luma)| luma[*i] > 0.02);
+        let without_bars: Vec<usize> = (0..(width * height) as usize).filter(ever_lit).collect();
+        let looks: Vec<_> = drawn
+            .iter()
+            .map(|(t, luma)| {
+                let lit = exposure(&without_bars.iter().map(|&i| luma[i]).collect::<Vec<_>>());
+                (*t, sharpness(luma, width, height, [0.0, 0.0, width as f32, height as f32]), lit)
+            })
+            .collect();
+        Ok(json!(best_look(&looks)))
+    })
+}
+
+/// The time of the best of `looks`, each a time, a sharpness and an exposure; the earliest of equal ones.
+fn best_look(looks: &[(i64, f32, f32)]) -> Option<i64> {
+    let sharpest = looks.iter().map(|look| look.1).fold(1e-3, f32::max);
+    let score = |look: &(i64, f32, f32)| 0.5 * look.1 / sharpest + 0.5 * look.2;
+    looks.iter().rev().max_by(|a, b| score(a).total_cmp(&score(b))).map(|look| look.0)
 }
 
 /// Pictures of `project` spread over its length, or one still a third in, for the timeline and the export screen.
