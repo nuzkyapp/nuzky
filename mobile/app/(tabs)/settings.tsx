@@ -91,7 +91,11 @@ export default function Settings() {
 
   const chooseQuality = () => {
     const labels = QUALITIES.map((q) => q.label);
-    const pick = (i: number) => i < QUALITIES.length && setSettings({ exportResolution: QUALITIES[i].id });
+    // A remembered preset has a resolution of its own, which would win over the one chosen here.
+    const pick = (i: number) => {
+      const exportOptions = { ...useSettings.getState().exportOptions, preset: null };
+      if (i < QUALITIES.length) setSettings({ exportResolution: QUALITIES[i].id, exportOptions });
+    };
     showActionSheet({ options: [...labels, 'Cancel'], cancelButtonIndex: labels.length }, pick);
   };
 

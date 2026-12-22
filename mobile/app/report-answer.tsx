@@ -82,8 +82,9 @@ export default function ReportAnswerScreen() {
           style={styles.input}
         />
         <Text style={styles.note}>
-          Nuzky's author gets the text above, what is wrong with it, the AI's model{model ? ` (${model})` : ''}, Nuzky's version and your
-          phone's model and system. The answer can quote your video, so cut what you don't want to send.
+          Nuzky's author gets the text above, what is wrong with it, the AI's model{model ? ` (${model})` : ''}, Nuzky's version, your
+          phone's model and system and a random number of this installation. The answer can quote your video, so cut what you don't want to
+          send.
         </Text>
       </ScrollView>
       <View style={[styles.footer, { paddingBottom: typing ? 16 : Math.max(insets.bottom, 16) }]}>

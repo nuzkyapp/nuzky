@@ -961,6 +961,12 @@ impl Store {
     }
 
     /// Evidence in the order it was learned.
+    /// The names of the videos the style was learned from, which its lessons keep.
+    pub fn taught_by(&self) -> Vec<String> {
+        let evidence = self.evidence().unwrap_or_default();
+        evidence.into_iter().flat_map(|e| [e.title, e.recording, e.cut]).collect()
+    }
+
     fn evidence(&self) -> Result<Vec<Evidence>> {
         let dir = self.evidence_dir();
         let entries = match fs::read_dir(&dir) {

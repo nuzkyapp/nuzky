@@ -11,7 +11,9 @@ import { endText, lower, noPersonText, projectWork, stoppedOutside } from './wor
 
 export { call, Preview } from '../modules/nuzky-engine';
 
-export const localPath = (uri: string) => decodeURI(uri.replace(/^file:\/\//, ''));
+/** The path of a file the system names by a URI, and the URI of a path, whatever characters its name has. */
+export const localPath = (uri: string) => decodeURIComponent(uri.replace(/^file:\/\//, ''));
+export const fileUri = (path: string) => encodeURI(`file://${path}`).replace(/[?#]/g, encodeURIComponent);
 export const dataDir = () => localPath(Paths.document.uri) + 'nuzky';
 export const cacheDir = () => localPath(Paths.cache.uri) + 'nuzky';
 
@@ -92,6 +94,8 @@ const NO_PROJECT = { snapshot: null, transport: { tUs: 0, playing: false }, save
 
 const set = useEngine.setState;
 const waiting = new Map<string, (job: Job) => void>();
+/** The export screen says itself why one of these stopped. */
+const EXPORTS = new Set(['export', 'exportSound', 'timelineFile']);
 
 /** How near a frame is to the playhead to count as the one there. */
 const AT_PLAYHEAD_US = 100_000;
@@ -138,10 +142,11 @@ export async function startEngine() {
     else if (kind === 'backgroundExpired')
       set((s) => {
         const job = s.jobs[value.id];
-        return { expired: value.id, info: job?.label && job.kind !== 'export' ? stoppedOutside(job) : s.info };
+        const said = job?.label && !EXPORTS.has(job.kind) ? { info: stoppedOutside(job), offer: null, infoStays: false } : {};
+        return { expired: value.id, ...said };
       });
     else if (kind === 'staysOpen') set((s) => ({ jobs: { ...s.jobs, [value.id]: { ...s.jobs[value.id], staysOpen: true } } }));
-    else if (kind === 'hot') set({ info: 'The phone is hot, so Nuzky works slower until it cools down.' });
+    else if (kind === 'hot') set({ info: 'The phone is hot, so Nuzky works slower until it cools down.', offer: null, infoStays: false });
     else if (kind === 'closed') set((s) => (s.snapshot?.sessionEpoch === value.epoch ? NO_PROJECT : {}));
     else if (kind === 'setAside') tellSetAside();
     else if (kind === 'signInClosed') {

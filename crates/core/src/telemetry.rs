@@ -156,6 +156,7 @@ pub fn start(version: String, computer: impl Fn() -> Computer + Send + 'static) 
         .name("telemetry".into())
         .spawn(move || {
             let began = Instant::now();
+            forget_lessons();
             let known = || with(|s| s.booted).unwrap_or(true) && diagnostics::graphics_known();
             while !known() && began.elapsed() < first.min(START_WAIT) {
                 std::thread::sleep(Duration::from_millis(100));
@@ -422,6 +423,12 @@ pub fn forget_names(project: &Project) {
     remember(names_of(project));
 }
 
+/// The names of the videos the style was learned from, which the AI reads with it, kept out of the same.
+fn forget_lessons() {
+    let names = nuzky_mcp::style::Store::default().taught_by();
+    remember(names.iter().flat_map(|name| file_names(Path::new(name))).collect());
+}
+
 /// The name of a video that is in no project, such as one the style is learned from, kept out of the same.
 pub fn forget_file(path: &Path) {
     remember(file_names(path).collect());
@@ -429,6 +436,7 @@ pub fn forget_file(path: &Path) {
 
 fn names_of(project: &Project) -> Vec<String> {
     let mut names = vec![project.name.clone()];
+    names.extend(project.template.iter().flat_map(|template| file_names(Path::new(&template.name))));
     for asset in &project.assets {
         names.push(asset.name.clone());
         names.extend(file_names(Path::new(&asset.path)));

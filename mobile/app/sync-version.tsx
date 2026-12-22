@@ -8,7 +8,7 @@ import { CAPTION_CHANGE, SYNCED_NAME, backAgain, whenChanged, type SyncedKind } 
 import type { CaptionChange, RevisionView } from '../../src/lib/types';
 import { restoreVersion, useAccount } from '../src/account';
 import { StyleDiff } from '../src/components/StyleDiff';
-import { call, message, result } from '../src/engine';
+import { message, result } from '../src/engine';
 import { hourCycle } from '../src/phone';
 import { changeStyle, useStyle } from '../src/style';
 import { color, font } from '../src/theme';
@@ -94,7 +94,7 @@ function Kept({ kind, at, index }: Shown & { index: number }) {
   const load = useCallback(() => {
     let live = true;
     setError(null);
-    call<{ text: string | null }>('styleVersion', { index }).then(
+    result<{ text: string | null }>('styleVersion', { index }).then(
       (then) => live && setThen(then),
       (e) => live && setError(message(e)),
     );

@@ -37,7 +37,7 @@ import { share } from '../../modules/nuzky-engine';
 import { saveCaptions } from '../captionFiles';
 import { BrandIcon } from '../components/BrandIcons';
 import { copyCredits } from '../credits';
-import { message, runJob, useEngine } from '../engine';
+import { fileUri, message, runJob, useEngine } from '../engine';
 import { fill, saveFile, saveToFolder } from '../files';
 import { say } from '../Messages';
 import { useSettings } from '../settings';
@@ -95,7 +95,7 @@ export const exportFacts = (width: number, height: number, durationUs: number, f
 export async function addToPhotos(path: string): Promise<string> {
   const permission = await requestPermissionsAsync(true);
   if (!permission.granted) throw new Error('PHOTOS');
-  return (await Asset.create(encodeURI(`file://${path}`))).id;
+  return (await Asset.create(fileUri(path))).id;
 }
 
 export const photosError = (e: unknown) =>
@@ -136,7 +136,7 @@ const isSound = (path: string) => typeOf(path).startsWith('audio/');
 
 /** Hands a finished file to an app, or to the share sheet. */
 export async function post(target: Target, made: Pick<Made, 'path' | 'photo'>) {
-  const url = Platform.OS === 'android' ? new File(`file://${made.path}`).contentUri : `file://${made.path}`;
+  const url = Platform.OS === 'android' ? new File(fileUri(made.path)).contentUri : fileUri(made.path);
   if (Platform.OS === 'android') return share(url, typeOf(made.path), ANDROID_APPS[target]);
   if (target === 'instagram' && made.photo && (await Linking.canOpenURL('instagram://app'))) {
     return Linking.openURL(`instagram://library?LocalIdentifier=${encodeURIComponent(made.photo)}`);
@@ -145,7 +145,7 @@ export async function post(target: Target, made: Pick<Made, 'path' | 'photo'>) {
 }
 
 const stem = (path: string) => path.replace(/\.\w+$/, '');
-const creditsFile = (path: string) => new File(encodeURI(`file://${stem(path)}.credits.txt`));
+const creditsFile = (path: string) => new File(fileUri(`${stem(path)}.credits.txt`));
 
 /** The credits the engine wrote beside an exported video or sound that uses CC BY sounds or footage. */
 export function creditsOf(path: string) {
@@ -261,7 +261,7 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
     <View style={[styles.hero, { paddingBottom: below }]} onLayout={(e) => setBox(e.nativeEvent.layout)}>
       {card && still && (
         <View style={[styles.card, card]}>
-          <Image resizeMode="cover" source={{ uri: `file://${done.path}` }} style={styles.cardInside} />
+          <Image resizeMode="cover" source={{ uri: fileUri(done.path) }} style={styles.cardInside} />
           <View pointerEvents="none" style={styles.cardRim} />
         </View>
       )}
@@ -303,7 +303,7 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
     </View>
   );
 
-  const lacking = tab === 'video' && result.without && withoutText(result.without, 'was exported');
+  const lacking = tab === 'video' && result.without && withoutText(result.without, 'the video was exported');
   const body = (
     <View style={[styles.body, { paddingBottom: Math.max(insets.bottom, 20) }, sideways && styles.sideBody]}>
       {saved}
@@ -410,7 +410,7 @@ function Player({
   size: { width: number; height: number };
   sound: boolean;
 }) {
-  const player = useVideoPlayer(`file://${path}`, (p) => {
+  const player = useVideoPlayer(fileUri(path), (p) => {
     p.loop = !sound;
     p.timeUpdateEventInterval = 0.1;
   });

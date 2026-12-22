@@ -5,7 +5,7 @@ import { Asset } from 'expo-media-library/next';
 import { Platform } from 'react-native';
 
 import { importMedia as copyIn, listen, pickMedia, stopImport } from '../modules/nuzky-engine';
-import { call, localPath } from './engine';
+import { call, fileUri, localPath } from './engine';
 
 /** A video or photo to copy into Nuzky's folder: one of the library by its id, a file a picker already copied for
  * Nuzky, or on Android a file of another app by its address. */
@@ -42,7 +42,7 @@ export async function keep(source: File, name: string, folder = freshFolder()) {
 /** Moves files an import made into the folder of the first, so a lost file's neighbours are found beside it by their
  * names; one whose name is taken there stays where it is. */
 export async function together(paths: string[]): Promise<string[]> {
-  const fileAt = (path: string) => new File(encodeURI(`file://${path}`));
+  const fileAt = (path: string) => new File(fileUri(path));
   const [first, ...others] = paths;
   const moved = [first];
   for (const path of others) {
@@ -117,7 +117,7 @@ export class Import {
     });
     try {
       const paths = await pickMedia(localPath(media().uri).replace(/\/$/, ''), freshName(), this.token, oneVideo);
-      this.made.push(...paths.map((path) => new File(encodeURI(`file://${path}`)).parentDirectory));
+      this.made.push(...paths.map((path) => new File(fileUri(path)).parentDirectory));
       this.check();
       return paths;
     } catch (e) {

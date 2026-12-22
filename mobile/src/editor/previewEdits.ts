@@ -1,4 +1,9 @@
+import { create } from 'zustand';
+
 import { call, useEngine } from '../engine';
+
+/** Whether the preview shows edits a finger or a control is still making. */
+export const useShowing = create<{ on: boolean }>(() => ({ on: false }));
 
 type Shown = { cmds: object[] | null; tUs?: number; epoch?: string };
 
@@ -25,12 +30,14 @@ async function show() {
  */
 export function showEdits(cmds: object[], tUs?: number) {
   if (useEngine.getState().snapshot?.openRunLabel) return;
+  useShowing.setState({ on: true });
   wanted = { cmds, tUs: tUs === undefined ? undefined : Math.round(tUs), epoch: useEngine.getState().snapshot?.sessionEpoch };
   show();
 }
 
 /** Shows the project as it is again, at the playhead; while the video plays it plays on, as moving there would break its sound. */
 export function endEdits() {
+  useShowing.setState({ on: false });
   const { snapshot, transport } = useEngine.getState();
   if (!snapshot) return void (wanted = null);
   wanted = { cmds: null, tUs: transport.playing ? undefined : Math.round(transport.tUs), epoch: snapshot.sessionEpoch };

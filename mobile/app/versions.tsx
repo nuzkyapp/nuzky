@@ -9,7 +9,7 @@ import type { ProjectVersion } from '../../src/lib/types';
 import { useLock } from '../src/editor/state';
 import { hourCycle } from '../src/phone';
 import { acceptSnapshot, call, isOpen, message, useEngine } from '../src/engine';
-import { sayDone, sayWhy } from '../src/Messages';
+import { say, sayDone, sayWhy } from '../src/Messages';
 import { color, font } from '../src/theme';
 import type { Snapshot } from '../src/types';
 import { SheetHeader } from '../src/ui';
@@ -47,10 +47,12 @@ export default function Versions() {
     if (lock) return sayWhy(lock);
     setBusy(true);
     try {
+      const before = useEngine.getState().snapshot?.revision;
       const snapshot = await call<Snapshot>('restoreVersion', { index: version.index, epoch });
       if (!isOpen(snapshot)) return;
       acceptSnapshot(snapshot);
-      sayDone(`Restored "${version.label}". Undo takes it back.`, snapshot);
+      if (snapshot.revision === before) say(`The project already looks like "${version.label}".`);
+      else sayDone(`Restored "${version.label}". Undo takes it back.`, snapshot);
       router.back();
     } catch (e) {
       useEngine.setState({ error: message(e) });

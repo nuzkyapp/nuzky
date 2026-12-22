@@ -15,6 +15,7 @@ use ff::util::{color, format::Pixel, frame};
 use ffmpeg_next as ff;
 
 use crate::audio::lock_cache;
+use crate::hold;
 use crate::media::{
     VideoDecoder, file_key, is_full_range, is_image_format, matrix, open_input, set_sws_colorspace, sws_colorspace,
     video_stream,
@@ -107,13 +108,16 @@ fn remove_others(path: &Path) {
 }
 
 /// Decodes on the GPU where FFmpeg can, a few parts of the video at once, and in software where it cannot or the
-/// GPU fails on a frame. Both give the same frames.
+/// GPU fails on a frame. Both give the same frames. A GPU a hold took away fails the copy, for `hold::again_after_hold`.
 fn transcode(source: &Path, out: &Path, progress: &mut impl FnMut(f32) -> Result<()>) -> Result<()> {
+    let holds = hold::count();
     let stopped = Cell::new(false);
     let mut report = |p| progress(p).inspect_err(|_| stopped.set(true));
     match on_gpu(source, &mut report) {
         Ok((decoders, starts)) => match encode(decoders, &starts, out, &mut report) {
-            Err(e) if !stopped.get() => log::warn!("Decoding {} in software: {e:#}", source.display()),
+            Err(e) if !stopped.get() && hold::count() == holds => {
+                log::warn!("Decoding {} in software: {e:#}", source.display())
+            }
             done => return done,
         },
         Err(e) if stopped.get() => return Err(e),

@@ -260,7 +260,9 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
     const before = saving.current?.clipId === clipId ? saving.current : null;
     const base = before?.now ?? transformAtPlayhead(found.clip, tUs);
     const from = before?.live ?? at;
-    const every = useCaptionUi.getState().all && isCaptionTrack(found.track) && keyframes.length === 0;
+    // "This one" was chosen for the selected caption alone.
+    const one = !useCaptionUi.getState().all && useEditor.getState().selection?.clipId === clipId;
+    const every = !one && isCaptionTrack(found.track) && keyframes.length === 0;
     return {
       mode,
       grip,

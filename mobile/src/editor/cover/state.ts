@@ -220,9 +220,9 @@ export async function removePart(part: Part) {
   sayWithUndo(image === null ? 'Text removed from the cover' : 'Image removed from the cover', after);
 }
 
-/** Puts an image on the cover in its corner and selects it; one the project does not have yet joins it in the same step. */
-export async function addImage(asset: Asset) {
-  const { format } = useCover.getState();
+/** Puts an image on the cover of `format` in its corner and selects it; one the project does not have yet joins it in the
+ * same step. */
+export async function addImage(asset: Asset, format = useCover.getState().format) {
   const epoch = sessionEpoch();
   try {
     const after = await editNext((project) => {

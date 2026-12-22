@@ -5,7 +5,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 
 import { MAX_OVERLAYS, overlayPlace } from '../../../../src/lib/coverParts';
 import type { Thumbnail } from '../../../../src/lib/types';
-import { sessionEpoch, useEngine } from '../../engine';
+import { fileUri, sessionEpoch, useEngine } from '../../engine';
 import { FIXED_TEXT, color, font } from '../../theme';
 import type { Project } from '../../types';
 import { fail } from '../controls';
@@ -44,7 +44,7 @@ export function ImageTool({ project, cover }: { project: Project; cover: Thumbna
                     onPress={() => choose(imagePart(i))}
                     onLayout={on ? reveal : undefined}
                     style={[styles.tile, on && styles.tileOn]}>
-                    <Image source={{ uri: encodeURI(`file://${image?.path}`) }} contentFit="contain" style={styles.picture} />
+                    <Image source={image && { uri: fileUri(image.path) }} contentFit="contain" style={styles.picture} />
                   </Pressable>
                 );
               })}
@@ -92,9 +92,11 @@ function Sources({ project }: { project: Project }) {
   const bring = (pick: () => Promise<Asset | undefined | null>) => async () => {
     if (busy) return;
     const epoch = sessionEpoch();
+    // The user may switch to the other cover while the picture still downloads.
+    const { format } = useCover.getState();
     try {
       const asset = await pick();
-      if (asset && epoch === sessionEpoch()) await addImage(asset);
+      if (asset && epoch === sessionEpoch()) await addImage(asset, format);
     } catch (e) {
       fail(e);
     }
@@ -117,7 +119,7 @@ function Sources({ project }: { project: Project }) {
               accessibilityLabel={`Add ${image.name}`}
               onPress={() => addImage(image)}
               style={[styles.source, styles.pictured]}>
-              <Image source={{ uri: encodeURI(`file://${image.path}`) }} contentFit="contain" style={styles.picture} />
+              <Image source={{ uri: fileUri(image.path) }} contentFit="contain" style={styles.picture} />
             </Pressable>
           ))}
         </>

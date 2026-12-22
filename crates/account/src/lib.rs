@@ -236,7 +236,7 @@ impl Account {
             Registration::load_or_create(&self.dir)?;
         }
         let listener = Listener::bind()?;
-        let attempt = Attempt::new(listener.redirect_uri()?);
+        let attempt = Attempt::new(listener.redirect_uri());
         let challenge = attempt.challenge();
         let mut query = vec![
             ("response_type", "code"),

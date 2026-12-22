@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router';
 import { Pause, Play, SlidersHorizontal, X } from 'lucide-react-native';
-import { useEffect, useEffectEvent, useMemo, useState } from 'react';
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { Alert, FlatList, Image, PixelRatio, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -20,6 +20,13 @@ const still = (reel: Here, tUs: number, width: number, height: number) =>
   call<string>('projectFrame', { path: reel.path, tUs: Math.round(tUs), width: width & ~1, height: height & ~1 }).then(
     (p) => `file://${p}`,
   );
+
+/** Stops what plays and opens the project at `path` again where another one took its place. */
+function backTo(path: string | undefined) {
+  call('pause').catch(() => {});
+  if (path && !sameProject(useEngine.getState().snapshot?.path, path))
+    openProject(path).catch((e) => message(e) && useEngine.setState({ error: message(e) }));
+}
 
 export default function ReelsReview() {
   const router = useRouter();
@@ -42,6 +49,17 @@ export default function ReelsReview() {
   const [exporting, setExporting] = useState(false);
   const batch = useEngine(latestJob('exportReels'));
   const reel = reels[index];
+
+  // Playing a reel opens its project, so the one that was open comes back as this closes, wherever it was opened from.
+  const [before] = useState(() => useEngine.getState().snapshot?.path);
+  const closed = useRef(false);
+  useEffect(() => {
+    closed.current = false;
+    return () => {
+      closed.current = true;
+      backTo(before);
+    };
+  }, [before]);
   const leftOut = useReels((s) => s.leftOut);
   const without = leftOut[reel?.id ?? ''] ?? [];
   const cardH = Math.max(0, Math.min(area - 56, ((window.width * 262) / 390) * (16 / 9)));
@@ -74,6 +92,7 @@ export default function ReelsReview() {
     try {
       if (live === reel.path) return void (await call(playing ? 'pause' : 'play'));
       if (!sameProject(openPath, reel.path)) await openProject(reel.path);
+      if (closed.current) return backTo(before);
       setLive(reel.path);
       await call('seek', { tUs: 0 });
       await call('play');
@@ -192,6 +211,7 @@ export default function ReelsReview() {
       {reels.some((r) => leftOut[r.id]?.length) && (
         <View style={styles.without}>{without.length > 0 && <Note text={`Left out: ${without.join('; ')}.`} />}</View>
       )}
+      {running?.staysOpen && <Text style={styles.stays}>Keep Nuzky open until the export finishes.</Text>}
       <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 16) + 14 }]}>
         <Button kind="raised" Icon={SlidersHorizontal} label="Edit in editor" disabled={busy} onPress={editInEditor} style={styles.flex} />
         <Button label={exportLabel} disabled={busy} onPress={() => exportSome([reel])} style={styles.flex} />
@@ -226,5 +246,6 @@ const styles = StyleSheet.create({
   dotOn: { width: 18, backgroundColor: color.fg },
   // The same height for every reel, so the cards stay in place while swiping between them.
   without: { height: 60, justifyContent: 'center', paddingHorizontal: 16 },
+  stays: { color: color.muted, fontFamily: font.regular, fontSize: 13, textAlign: 'center' },
   footer: { flexDirection: 'row', gap: 10, paddingTop: 16, paddingHorizontal: 16 },
 });

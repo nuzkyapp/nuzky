@@ -156,7 +156,7 @@ export const FADE_STEP_US = US / 10;
 export const maxFadeUs = (durationUs: number) => Math.min(10 * US, Math.floor(durationUs / 2 / FADE_STEP_US) * FADE_STEP_US);
 
 /** The longest entry or exit animation of a clip: its length, at most 5 s, in whole steps of 0.1 s. */
-export const maxAnimationUs = (durationUs: number) => Math.max(0.1, Math.min(5, Math.floor((durationUs / US) * 10) / 10)) * US;
+export const maxAnimationUs = (durationUs: number) => Math.min(5 * US, Math.max(1, Math.floor(durationUs / (US / 10))) * (US / 10));
 
 /** The kinds of clips a look copied from `clipboard` goes onto: "a text clip or an audio clip". */
 export function lookNames(clipboard: CopiedClip[]): string {

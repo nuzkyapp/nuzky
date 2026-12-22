@@ -9,6 +9,7 @@ import { sayWhy } from '../Messages';
 import { useReducedMotion } from '../phone';
 import { FIXED_TEXT, color, font } from '../theme';
 import type { Project } from '../types';
+import { useLuts } from './looks';
 import { SideRow } from './parts';
 
 /** What a tile shows: the project with `cmds` applied, at `atUs`; a tile that moves plays `fromUs` to `untilUs`. */
@@ -67,7 +68,8 @@ function usePictures(tiles: Tile[], width: number, moving: boolean, onScreen: (i
   const [stills, setStills] = useState<Record<string, TileFrame | null>>({});
   const [motions, setMotions] = useState<Record<string, { key: string; frame: TileFrame | null }>>({});
   const [drawn, setDrawn] = useState('');
-  const key = `${revision} ${width} ${JSON.stringify(tiles.map((t) => t.scene ?? null))}`;
+  const luts = useLuts((s) => s.list);
+  const key = `${revision} ${width} ${luts?.map((lut) => lut.id)} ${JSON.stringify(tiles.map((t) => t.scene ?? null))}`;
   const seen = tiles.filter((_, i) => onScreen(i)).map((t) => t.id);
 
   const ask = (some: Tile[], motion: boolean) =>

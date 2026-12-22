@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use anyhow::{Context, Result, ensure};
-use nuzky_core::export::Export;
+use nuzky_core::export::{Export, Without};
 use nuzky_core::transcript;
 use nuzky_engine::model::ReelStatus;
 use nuzky_mcp::reels::{Finish, Framing};
@@ -118,7 +118,7 @@ struct Exported {
 
 /// Exports the projects `reels` one after another as one job, so the batch goes on after the user leaves, counting
 /// them in its phase. The projects are read as they are now and stay closed. A video that is done stays when a later
-/// one fails or the user stops.
+/// one fails or the user stops. Answers what they were drawn without.
 fn export(app: &App, args: &Args) -> Result<Value> {
     let reels: Vec<Exported> = args.read("reels")?;
     ensure!(!reels.is_empty(), "There is no reel to export.");
@@ -142,15 +142,16 @@ fn export(app: &App, args: &Args) -> Result<Value> {
         let count = exports.len();
         let total = exports.iter().map(|(export, _)| export.project.duration_us()).sum::<i64>().max(1) as f32;
         let mut done = 0;
+        let mut without = Without::default();
         for (index, (export, _)) in exports.into_iter().enumerate() {
             let length = export.project.duration_us();
             let phase = if count > 1 { format!("{} of {count}", index + 1) } else { String::new() };
             let _encoder = encoder(cancel, report)?;
             let report = &mut |part: f32, _: Option<&str>| report((done as f32 + part * length as f32) / total, &phase);
-            export.run(&cache, cancel, report, || {})?;
+            without.add(export.run(&cache, cancel, report, || {})?.without);
             done += length;
         }
-        Ok(Value::Null)
+        Ok(json!(without))
     };
     jobs::spawn_as(format!("export:{id}"), format!("exportReels:{id}"), "exportReels", work, || {})
 }

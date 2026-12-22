@@ -808,7 +808,7 @@ fn chatgpt_cancel_during_the_exchange_stores_no_tokens_but_keeps_the_client() {
 #[test]
 fn chatgpt_listener_drops_a_stalled_connection() {
     let listener = Listener::bind().unwrap();
-    let port = Url::parse(&listener.redirect_uri().unwrap()).unwrap().port().unwrap();
+    let port = Url::parse(&listener.redirect_uri()).unwrap().port().unwrap();
     let stalled = thread::spawn(move || {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         for _ in 0..30 {

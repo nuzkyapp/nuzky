@@ -2,9 +2,11 @@ import { ArrowUpFromLine, Images } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
 
 import { when } from '../../../../src/lib/time';
-import type { ProjectVersion, RecapInfo } from '../../../../src/lib/types';
+import { downloadNote } from '../../../../src/lib/exportOptions';
+import type { ExportModels, ProjectVersion, RecapInfo } from '../../../../src/lib/types';
 import { showActionSheet } from '../../ActionSheet';
 import { call, message, useEngine } from '../../engine';
+import { fileName } from '../../files';
 import { hourCycle } from '../../phone';
 import { setSettings, useSettings } from '../../settings';
 import { gallery } from '../../theme';
@@ -33,6 +35,7 @@ export function RecapExport({ project }: { project: Project }) {
   const [runs, setRuns] = useState<Run[]>([]);
   const { answer, error, asking } = useAnswer<RecapInfo>('recapInfo', { runId: chosen, epoch });
   const info = asking ? null : answer;
+  const models = useAnswer<{ models: ExportModels }>('exportOffers', busy ? null : { name: fileName(project.name), epoch }).answer?.models;
 
   useEffect(() => {
     let live = true;
@@ -94,6 +97,7 @@ export function RecapExport({ project }: { project: Project }) {
           )}
         </>
       }
+      note={models && models.sizeMb > 0 ? downloadNote(models) : null}
       action={{
         label: saveToAlbum ? `Export to ${gallery}` : 'Export',
         Icon: saveToAlbum ? Images : ArrowUpFromLine,

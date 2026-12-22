@@ -2,7 +2,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
 
 import { copyOut, saveDialog } from '../modules/nuzky-engine';
-import { localPath, message } from './engine';
+import { fileUri, localPath, message } from './engine';
 
 /** Saves the file at `path` as `name` where the user chooses in Files. Resolves whether they chose. */
 export async function saveFile(name: string, type: string, path: string): Promise<boolean> {
@@ -49,7 +49,7 @@ export async function saveToFolder(
 /** Copies the file at `path` over `target`. On Android `File.copy` would delete a target in the user's folder first and
  * then have nothing to write to. */
 export const fill = (target: File, path: string) =>
-  Platform.OS === 'android' ? copyOut(path, target.uri) : new File(encodeURI(`file://${path}`)).copy(target, { overwrite: true });
+  Platform.OS === 'android' ? copyOut(path, target.uri) : new File(fileUri(path)).copy(target, { overwrite: true });
 
 /** Android lets no app have the whole of the storage or of Download, where its picker would open. */
 const DOCUMENTS = 'content://com.android.externalstorage.documents/document/primary%3ADocuments';
@@ -75,4 +75,10 @@ export function freeName(folder: Directory, file: string, beside: string[] = [])
 }
 
 /** A name a file can have, from a project's. */
-export const fileName = (name: string) => name.replace(/[\\/:*?"<>|]+/g, '-').trim() || 'Nuzky';
+export function fileName(name: string) {
+  const plain = name.replace(/[\\/:*?"<>|]+/g, '-').trim();
+  return /^\.*$/.test(plain) ? 'Nuzky' : plain;
+}
+
+/** `name` without what would end a file's address or start a code in it, for a file other apps get. */
+export const plainAddress = (name: string) => name.replace(/[#?%]/g, ' ');

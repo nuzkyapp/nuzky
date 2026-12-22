@@ -2039,6 +2039,10 @@ impl Backend {
         });
         if let Some(path) = &args.path {
             ensure!(!state.read_only, "READ_ONLY: --allow-write is required to write a file");
+            ensure!(
+                self.phone.is_none(),
+                "INVALID_ARGUMENTS: the user cannot open files on the phone; leave out path and read every page"
+            );
             let out = self.resolve(path);
             ensure!(
                 out.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("json")),
@@ -2304,10 +2308,9 @@ impl Backend {
         ensure!(!state.read_only, "READ_ONLY: restart with --allow-write");
         ensure!(state.open_run.is_none(), "RUN_ACTIVE: end your run first; rough_cut makes a run of its own");
         ensure!(args.path.is_some() == args.preset.is_some(), "INVALID_ARGUMENTS: give path and preset together");
-        ensure!(
-            args.path.as_ref().is_none_or(|path| !self.resolve(path).exists()),
-            "OUTPUT_EXISTS: choose a new export path"
-        );
+        if let Some(path) = &args.path {
+            ensure!(!self.export_path(path)?.exists(), "OUTPUT_EXISTS: choose a new export path");
+        }
         // The cut's hesitations and the check of its cuts read the sound; prepared before the run, which would otherwise
         // be kept on its own after two quiet minutes of a long file.
         let project = self.media_project(&state.project);

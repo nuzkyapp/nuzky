@@ -7,9 +7,9 @@ import { changeOptions, defaultPart, partName, rememberOptions, startOptions, ty
 import { fileName as nameOf } from '../../../../src/lib/importText';
 import type { ExportModels, ExportRequest, ThumbnailFormat, TimeRange, TimelineFormat } from '../../../../src/lib/types';
 import { exportedPath } from '../../ai';
-import { call, message, result, sessionEpoch, startJob, useEngine, waitJob } from '../../engine';
+import { call, fileUri, message, result, sessionEpoch, startJob, useEngine, waitJob } from '../../engine';
 import { outOfSpace } from '../../errors';
-import { fileName, fill, freeName, pickFolder } from '../../files';
+import { fileName, fill, freeName, pickFolder, plainAddress } from '../../files';
 import { say } from '../../Messages';
 import { confirmCellular } from '../../models';
 import { onCellular, setSettings, useSettings } from '../../settings';
@@ -110,12 +110,9 @@ export function choose(patch: Partial<ExportRequest>) {
   const next = changeOptions(options, patch);
   set({ options: next });
   const { resolution: _, ...exportOptions } = rememberOptions(canvas, next, patch, saved());
-  // Settings names the resolution exports start at, so only picking one changes it.
-  setSettings({ exportOptions, ...(patch.resolution && { exportResolution: patch.resolution }) });
+  // Settings names the resolution exports start at, so only picking one changes it, not a preset that has one.
+  setSettings({ exportOptions, ...(patch.resolution && !patch.preset && { exportResolution: patch.resolution }) });
 }
-
-/** `name` without what would end a file's address or start a code in it. */
-const plainAddress = (name: string) => name.replace(/[#?%]/g, ' ');
 
 /** A new folder for one export, so the file in it, which other apps get, is named after the project alone. */
 function newFolder() {
@@ -240,6 +237,7 @@ export const exportFile = (request: ExportRequest, sound: string | null) =>
 
 export const exportRecap = () =>
   alone(async (project, epoch) => {
+    if (!(await allowModels(fileName(project.name), epoch))) return;
     await askPhotos();
     const { recapEndCard: endCard } = useSettings.getState();
     const args = { path: `${newFolder()}/${plainAddress(fileName(project.name))} recap.mp4`, runId: get().run, endCard };
@@ -254,8 +252,8 @@ type TimelineFiles = { texts: string[]; media: { path: string; name: string }[];
 
 /** Android would add an extension of its own to a file whose type it knows by another. */
 const ANY = 'application/octet-stream';
-const fileOf = (path: string) => new File(encodeURI(`file://${path}`));
-const folderOf = (path: string) => new Directory(encodeURI(`file://${path}`));
+const fileOf = (path: string) => new File(fileUri(path));
+const folderOf = (path: string) => new Directory(fileUri(path));
 
 /** Writes the cut for another editor into a folder the user picks: the timeline, its captions and copies of its media. */
 export const saveTimeline = (format: TimelineFormat, bytes: number) =>

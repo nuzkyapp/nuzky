@@ -6,7 +6,7 @@ import { KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, Share, 
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { share } from '../modules/nuzky-engine';
-import { message, result, useEngine } from '../src/engine';
+import { fileUri, message, result, useEngine } from '../src/engine';
 import { useKeyboardHeight } from '../src/phone';
 import { color, font } from '../src/theme';
 import { Button, GlassButton, NavBar } from '../src/ui';
@@ -37,9 +37,7 @@ export default function Report() {
     }
   };
   const byShare = ({ path }: { path: string }) =>
-    Platform.OS === 'android'
-      ? share(new File(encodeURI(`file://${path}`)).contentUri, 'text/plain')
-      : Share.share({ url: encodeURI(`file://${path}`) });
+    Platform.OS === 'android' ? share(new File(fileUri(path)).contentUri, 'text/plain') : Share.share({ url: fileUri(path) });
 
   const Fold = shown ? ChevronUp : ChevronDown;
   return (

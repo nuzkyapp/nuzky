@@ -18,6 +18,9 @@ const SETTLED_MS = 600;
 /** The tile's picture, and the project's state it shows; it outlives the tile, which goes when it scrolls out of sight. */
 const useDrawn = create<{ epoch?: string; at: string; path: string | null }>(() => ({ at: '', path: null }));
 
+/** Has the picture drawn again, as after the cache it lay in was cleared. */
+export const forgetCoverTile = () => useDrawn.setState({ epoch: undefined, at: '', path: null });
+
 /** The cover as it exports, cut to a square tile at the start of the main track, an empty one until there is a cover, or a
  * warning once its frame was cut out of the video. It opens the cover editor; `why` says why it cannot. */
 export function CoverTile({

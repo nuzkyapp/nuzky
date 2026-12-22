@@ -149,6 +149,21 @@ pub struct Without {
     pub luts: Vec<String>,
 }
 
+impl Without {
+    /// Adds what another video of the same export was drawn without, each name once.
+    pub fn add(&mut self, other: Without) {
+        let kinds =
+            [(&mut self.effects, other.effects), (&mut self.broken, other.broken), (&mut self.luts, other.luts)];
+        for (all, more) in kinds {
+            for name in more {
+                if !all.contains(&name) {
+                    all.push(name);
+                }
+            }
+        }
+    }
+}
+
 /// How an export that ran to its end went out.
 pub struct Exported {
     /// What the video was drawn without, as the finished export says it.

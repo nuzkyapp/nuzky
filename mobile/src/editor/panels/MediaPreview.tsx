@@ -5,6 +5,7 @@ import { Pause, Play } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
+import { fileUri } from '../../engine';
 import { GlassButton } from '../../ui';
 import { color, font, time } from '../../theme';
 import type { Asset } from './Media';
@@ -12,7 +13,7 @@ import { Slider } from './Slider';
 
 /** A video, picture or sound of the project's media, played from its file before it goes on the timeline. */
 export function MediaPreview({ asset }: { asset: Asset }) {
-  const uri = encodeURI(`file://${asset.path}`);
+  const uri = fileUri(asset.path);
   if (asset.kind === 'image') return <Image source={{ uri }} contentFit="contain" style={styles.stage} accessibilityLabel={asset.name} />;
   return <Player key={asset.path} asset={asset} uri={uri} />;
 }

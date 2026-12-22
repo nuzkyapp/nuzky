@@ -3,8 +3,8 @@ import { create } from 'zustand';
 
 import { coverFormat, needsPerson, thumbnailOf } from '../../../../src/lib/coverParts';
 import { showActionSheet } from '../../ActionSheet';
-import { call, latestJob, localPath, message, runJob, sessionEpoch, useEngine } from '../../engine';
-import { fileName } from '../../files';
+import { call, fileUri, latestJob, localPath, message, runJob, sessionEpoch, useEngine } from '../../engine';
+import { fileName, plainAddress } from '../../files';
 import { allowVision } from '../../models';
 import { onCellular } from '../../settings';
 import { fail } from '../controls';
@@ -51,7 +51,7 @@ async function exportCover(kind: 'png' | 'jpg') {
     if (!project || !cover || left()) return;
     if (needsPerson(cover) && !(await allowVision('mask', await onCellular()))) return;
     folder.create({ intermediates: true });
-    const name = `${fileName(project.name)} ${format === 'cover_9x16' ? 'cover' : 'YouTube thumbnail'}.${kind}`;
+    const name = `${plainAddress(fileName(project.name))} ${format === 'cover_9x16' ? 'cover' : 'YouTube thumbnail'}.${kind}`;
     const path = `${localPath(folder.uri).replace(/\/$/, '')}/${name}`;
     const { error, cancelled, result } = await runJob('exportCover', { format, path, epoch });
     if (error && !cancelled && !left()) useEngine.setState({ error: message(error) });
@@ -77,7 +77,7 @@ export function closeExport() {
   turn++;
   if (busy) stopExport();
   if (done) {
-    const folder = new File(encodeURI(`file://${done.path}`)).parentDirectory;
+    const folder = new File(fileUri(done.path)).parentDirectory;
     if (folder.exists) folder.delete();
   }
   useExport.setState({ busy: false, done: null });

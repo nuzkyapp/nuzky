@@ -60,13 +60,19 @@ fn released(stop: &AtomicBool) -> MutexGuard<'static, Gate> {
     gate
 }
 
-/// Runs `work`, and again from its start when it failed while drawing was held: iOS takes the hardware encoder away
-/// for good, so what it was writing cannot go on.
+/// How often drawing was held so far, which tells work that failed whether a hold broke it.
+pub fn count() -> u64 {
+    HOLDS.load(Ordering::Acquire)
+}
+
+/// Runs `work` once drawing is allowed, and again from its start when it failed while drawing was held: iOS takes the
+/// hardware encoder away for good, so what it was writing cannot go on.
 pub fn again_after_hold<T>(stop: &AtomicBool, mut work: impl FnMut() -> Result<T>) -> Result<T> {
     loop {
-        let holds = HOLDS.load(Ordering::Acquire);
+        wait(stop);
+        let holds = count();
         match work() {
-            Err(error) if HOLDS.load(Ordering::Acquire) != holds && wait(stop) => {
+            Err(error) if count() != holds && wait(stop) => {
                 log::warn!("Starting again after the background: {error:#}");
             }
             done => return done,

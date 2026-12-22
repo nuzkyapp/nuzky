@@ -16,10 +16,14 @@ let line = Promise.resolve();
 
 const epochNow = () => useEngine.getState().snapshot?.sessionEpoch;
 
-useEngine.subscribe((now, before) => {
-  if (now.snapshot?.sessionEpoch === before.snapshot?.sessionEpoch) return;
+/** Has the pictures made again when the timeline next shows them, as after the cache they lay in was cleared. */
+export function forgetStrips() {
   asked = new Set();
   useStrips.setState({}, true);
+}
+
+useEngine.subscribe((now, before) => {
+  if (now.snapshot?.sessionEpoch !== before.snapshot?.sessionEpoch) forgetStrips();
 });
 
 /** Gets the pictures of a clip's file once, one file after another, so a project of many files does not decode them all at once. */

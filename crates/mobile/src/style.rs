@@ -24,11 +24,12 @@ fn free(method: &str, args: &Args) -> Option<Result<Value>> {
     Some(match method {
         "styleView" => viewing(|store| store.view()),
         "styleAct" => args.read::<StyleAction>("action").and_then(|action| viewing(move |store| store.act(action))),
-        "styleVersion" => {
-            args.read("index").and_then(|index| Ok(json!({ "text": Store::default().version_text(index)? })))
-        }
-        "templatePreview" => measured(args)
-            .and_then(|(template, leave_out)| Ok(json!(Store::default().adding_template(&template, &leave_out)?))),
+        "styleVersion" => args.read("index").and_then(|index| {
+            jobs::spawn("library", move |_, _| Ok(json!({ "text": Store::default().version_text(index)? })))
+        }),
+        "templatePreview" => measured(args).and_then(|(template, leave_out)| {
+            jobs::spawn("library", move |_, _| Ok(json!(Store::default().adding_template(&template, &leave_out)?)))
+        }),
         "templateAddToStyle" => measured(args).and_then(|(template, leave_out)| {
             let seen = args.read("seen")?;
             viewing(move |store| store.add_template(&template, &leave_out, "", Some(seen)))
@@ -79,10 +80,15 @@ fn learn(args: &Args, cache: PathBuf) -> Result<Value> {
     let job = id.clone();
     let work = move |cancel: &_, report: jobs::Report| {
         let report = &mut |part, phase: Option<&str>| report(part, phase.unwrap_or_default());
-        nuzky_core::style::learn_pairs(&job, &pairs, &hearing, &cache, cancel, report, &mut |ended| {
+        // Every pick of a video is a copy of its own, so its decoded sound would never be found again. One a killed app
+        // left goes first.
+        let scratch = cache.join("learning");
+        std::fs::remove_dir_all(&scratch).ok();
+        let ended = nuzky_core::style::learn_pairs(&job, &pairs, &hearing, &scratch, cancel, report, &mut |ended| {
             emit("stylePair", &json!(ended), &[])
-        })?;
-        Ok(Value::Null)
+        });
+        std::fs::remove_dir_all(&scratch).ok();
+        ended.map(|()| Value::Null)
     };
     jobs::spawn_as(id.clone(), id, "style", work, || {})
 }

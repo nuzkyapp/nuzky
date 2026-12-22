@@ -3,17 +3,16 @@ import { Platform, Share } from 'react-native';
 
 import { share } from '../modules/nuzky-engine';
 import { showActionSheet } from './ActionSheet';
-import { message, result, sessionEpoch, useEngine } from './engine';
+import { fileUri, message, result, sessionEpoch, useEngine } from './engine';
 import { fileName, fill, freeName, saveFile, saveToFolder } from './files';
 import { say } from './Messages';
 
 const SRT = 'application/x-subrip';
 
 const nameOf = (path: string) => path.split('/').pop()!;
-const uriOf = (path: string) => encodeURI(`file://${path}`);
 
 const shareFile = (path: string) =>
-  Platform.OS === 'android' ? share(new File(uriOf(path)).contentUri, SRT) : Share.share({ url: uriOf(path) });
+  Platform.OS === 'android' ? share(new File(fileUri(path)).contentUri, SRT) : Share.share({ url: fileUri(path) });
 
 /** Saves one file where the user chooses, or every one into a folder. */
 async function toFiles([first, ...rest]: string[]) {

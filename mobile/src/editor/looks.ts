@@ -73,14 +73,12 @@ export type Without = { effects: string[]; broken: string[]; luts: string[] };
 
 const listed = (names: string[]) => (names.length < 2 ? names.join() : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
 
-/** What the video is drawn without and why, in a sentence for each reason: "“Teal” isn't on this phone, so the video …". */
-export function withoutText({ effects, broken, luts }: Without, video: string) {
+/** What the video is drawn without and why, in a sentence for each reason: "“Teal” isn't on this phone, so `what`, such as the video plays, without it.". */
+export function withoutText({ effects, broken, luts }: Without, what: string) {
   const lacks = (names: string[], one: string, more: string) =>
     names.length === 0
       ? []
-      : [
-          `${listed(names)} ${names.length === 1 ? one : more} on this phone, so the video ${video} without ${names.length === 1 ? 'it' : 'them'}.`,
-        ];
+      : [`${listed(names)} ${names.length === 1 ? one : more} on this phone, so ${what} without ${names.length === 1 ? 'it' : 'them'}.`];
   return [
     ...lacks([...effects, ...luts.map((name) => `“${name}”`)], "isn't", "aren't"),
     ...lacks(broken, "doesn't work", "don't work"),
@@ -117,7 +115,7 @@ export function useLookIssues() {
         const missing = issues.effects.filter((e) => !e.broken).map((e) => e.name);
         const broken = issues.effects.filter((e) => e.broken).map((e) => e.name);
         const without = { effects: fresh('effect', missing), broken: fresh('broken', broken), luts: fresh('lut', issues.luts) };
-        const text = withoutText(without, 'plays and exports');
+        const text = withoutText(without, 'the video plays and exports');
         if (text) say(text, without.luts.length > 0 ? { label: 'Import LUT', run: () => importLut([]) } : null);
       })
       .catch(() => {});

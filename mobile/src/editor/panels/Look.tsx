@@ -30,7 +30,7 @@ import { changeClips, showChange, type Change } from '../clipActions';
 import { CompareButton, useCompareWhileOpen } from '../Compare';
 import { importLut, loadLuts, removeLut, useIssues, useLuts } from '../looks';
 import { Action, LockNote, Note, PanelFrame, PanelHead, PanelTabs, SideRow, SliderRow } from '../parts';
-import { endEdits } from '../previewEdits';
+import { endEdits, useShowing } from '../previewEdits';
 import { MAIN_TRACK, assetName, itemsOf, mainClips, openPanel, projectDuration, select, useEditor, useLock, type Item } from '../state';
 import { TileRow, type Scene, type Tile } from '../Tiles';
 
@@ -76,9 +76,13 @@ function clipAt(project: Project, tUs: number): Clip | null {
   );
 }
 
-/** The main video's clip under the playhead, which a panel of the dock changes; the timeline marks it meanwhile. */
+/** The main video's clip under the playhead, which a panel of the dock changes; the timeline marks it meanwhile. While a
+ * control is being moved it stays the one the finger began with, though the video plays on to the next. */
 export function useMainItem(project: Project): Item | null {
-  const clipId = useEngine((s) => clipAt(project, s.transport.tUs)?.id ?? null);
+  const at = useEngine((s) => clipAt(project, s.transport.tUs)?.id ?? null);
+  const moving = useShowing((s) => s.on);
+  const [clipId, setClipId] = useState(at);
+  if (!moving && clipId !== at) setClipId(at);
   useEffect(() => {
     useEditor.setState({ marked: clipId });
     return () => useEditor.setState({ marked: null });

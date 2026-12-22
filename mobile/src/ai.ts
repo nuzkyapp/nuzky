@@ -39,7 +39,7 @@ import {
   waitJob,
 } from './engine';
 import { AI_EDITING, itemsOf, openPanel, select, selected, useEditor } from './editor/state';
-import { fileName } from './files';
+import { fileName, plainAddress } from './files';
 import { Import, Stopped } from './importMedia';
 import { say } from './Messages';
 import { confirmCellular, missingBytes, refreshModels, refreshVision, useModels } from './models';
@@ -328,7 +328,8 @@ export function editWith(provider: AiProvider) {
 
 // Another AI does not know the conversation, so it starts a new one; the draft stays.
 useSettings.subscribe((s, before) => {
-  if (providerOf(s.aiModel) !== providerOf(before.aiModel) && !useAi.getState().demo) newChat();
+  const { demo, turn } = useAi.getState();
+  if (providerOf(s.aiModel) !== providerOf(before.aiModel) && !demo && !turn) startAnew();
 });
 
 let asked: ((agreed: boolean) => void) | null = null;
@@ -450,8 +451,9 @@ let reopened: string | null = null;
 export async function reopenLast() {
   const epoch = sessionEpoch();
   const idle = () => {
-    const { chat, items, turn, demo } = useAi.getState();
-    return epoch === sessionEpoch() && !chat && !turn && !demo && items.length === 0;
+    const { chat, items, turn, demo, draft, attachments } = useAi.getState();
+    const untouched = !chat && !turn && !demo && !draft && items.length === 0 && attachments.length === 0;
+    return epoch === sessionEpoch() && untouched;
   };
   if (!epoch || reopened === epoch) return;
   reopened = epoch;
@@ -460,8 +462,10 @@ export async function reopenLast() {
   if (last && idle()) await openChat(last.id);
 }
 
-/** What was typed in each chat of this session, so a draft stays with its own chat. */
+/** What was typed in each chat of this session, so a draft stays with its own chat; one of a new chat, which has no name
+ * yet, under its project's session. */
 const drafts = new Map<string | null, Pick<AiState, 'draft' | 'attachments'>>();
+const draftOf = (chat: string | null) => chat ?? sessionEpoch() ?? null;
 
 /** Opens a chat the project keeps, to read and to go on with; it stops what the current one left running. */
 export async function openChat(id: string) {
@@ -476,7 +480,7 @@ export async function openChat(id: string) {
     if (useAi.getState().turn || epoch !== sessionEpoch()) return;
     const ready = providerReady(opened.agent);
     const { chat, draft, attachments } = useAi.getState();
-    drafts.set(chat, { draft, attachments });
+    drafts.set(draftOf(chat), { draft, attachments });
     if (ready) editWith(opened.agent);
     await call('aiNewChat');
     if (epoch !== sessionEpoch()) return;
@@ -501,10 +505,20 @@ export async function openChat(id: string) {
 }
 
 /** Starts a conversation the AI knows nothing of; the one before stays in Past chats, and what it left running stops. */
-export function newChat() {
-  if (useAi.getState().turn) return;
+function startAnew() {
   if (sessionEpoch()) call('aiNewChat').catch(tell);
   set(NO_CHAT);
+}
+
+/** Starts a new chat; an empty field gets back what was typed for one before another chat was opened. */
+export function newChat() {
+  const { turn, draft, attachments } = useAi.getState();
+  if (turn) return;
+  startAnew();
+  const kept = !draft && attachments.length === 0 && drafts.get(draftOf(null));
+  if (!kept) return;
+  set(kept);
+  drafts.delete(draftOf(null));
 }
 
 /** What a message is about: the open project, or from Your style, how the AI edits every video. */
@@ -751,6 +765,7 @@ export async function stop() {
  */
 function fail(code: AiError, text: string) {
   const s = useAi.getState();
+  ended = { at: Date.now(), stopped: false };
   let items = interrupted(s.items);
   const from = items.findLastIndex((it) => it.kind !== 'user') + 1;
   const unanswered = items.slice(from).filter((it) => it.kind === 'user');
@@ -775,7 +790,7 @@ type AgentEvent = { turn: string } & (
   | { type: 'error'; code: AiError; message: string }
 );
 
-/** When the last answer ended and how: the card of a run that Stop ended may come just after. */
+/** When the last answer ended and how: the card of a run that Stop or an error ended may come just after. */
 let ended = { at: 0, stopped: false };
 const CARD_AFTER_MS = 2000;
 
@@ -874,8 +889,11 @@ function onRun({ epoch, ...run }: RunSummary) {
   }
   const late = !s.turn && Date.now() - ended.at < CARD_AFTER_MS;
   if (!s.turn && !late) return;
-  const items = late && s.items.at(-1)?.kind === 'stopped' ? s.items.slice(0, -1) : s.items;
-  set({ items: [...items, { kind: 'run', ...run, stopped: !!s.stopping || (late && ended.stopped) }] });
+  const last = late ? s.items.at(-1) : undefined;
+  const items = last?.kind === 'stopped' || last?.kind === 'error' ? s.items.slice(0, -1) : s.items;
+  const card: ChatItem = { kind: 'run', ...run, stopped: !!s.stopping || (late && ended.stopped) };
+  // An error stays last, where its card has its buttons.
+  set({ items: last?.kind === 'error' ? [...items, card, last] : [...items, card] });
 }
 
 // Undo and Redo in the editor take a run back and make it again too.
@@ -913,7 +931,7 @@ export async function exportRecap(runId: string): Promise<AiFile | null> {
   try {
     const folder = String(Date.now());
     new Directory(Paths.cache, 'nuzky', 'exports', folder).create({ intermediates: true, idempotent: true });
-    const name = `${folder}/${fileName(snapshot.project.name).replace(/[#?%]/g, ' ')} recap.mp4`;
+    const name = `${folder}/${plainAddress(fileName(snapshot.project.name))} recap.mp4`;
     const { recapEndCard: endCard } = useSettings.getState();
     const id = await startJob('exportRecap', { path: exportedPath(name), runId, endCard, epoch: snapshot.sessionEpoch });
     set({ recap: { runId, job: id } });

@@ -141,7 +141,7 @@ export async function previewStyle(mode: TemplateMode) {
   const leaveOut = leftOut(get(), mode);
   if (!jobId) return;
   try {
-    const preview = await call<TemplatePreview>('templatePreview', { jobId, leaveOut });
+    const preview = await result<TemplatePreview>('templatePreview', { jobId, leaveOut });
     if (get().jobId === jobId) set({ preview: { ...preview, jobId, mode, leaveOut } });
   } catch (e) {
     fail(e);

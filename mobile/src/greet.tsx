@@ -1,6 +1,6 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import { CircleAlert } from 'lucide-react-native';
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import { Notice } from './components/Notice';
 import { message, result, useEngine } from './engine';
@@ -46,11 +46,12 @@ export function CrashNotice({ bottom }: { bottom: number }) {
   const router = useRouter();
   const crashed = useEngine((s) => s.crashed);
   const status = useTelemetry((s) => s.status);
-  const shares = !!status?.problems;
+  const [failed, setFailed] = useState(false);
+  const shares = !!status?.problems && !failed;
   useEffect(() => {
     if (!crashed || !shares || sent) return;
     sent = true;
-    result('sendCrashReport').catch(() => {});
+    result('sendCrashReport').catch(() => setFailed(true));
   }, [crashed, shares]);
   if (!crashed || !status) return null;
 
@@ -75,7 +76,9 @@ export function CrashNotice({ bottom }: { bottom: number }) {
       text={`Your projects are as they were last saved. ${
         shares
           ? 'Nuzky sends its author a report of it.'
-          : "The report tells Nuzky's author about your phone, what you did last and the end of the log, without your name, videos or text."
+          : failed
+            ? 'The report of it could not be sent.'
+            : "The report tells Nuzky's author about your phone, what you did last and the end of the log, without your name, videos or text."
       }`}
       action={shares ? 'Report a problem' : 'Send crash report'}
       onAction={shares ? report : send}

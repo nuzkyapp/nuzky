@@ -4,6 +4,7 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { blocks, inline, linkAddress, localFile, type Block } from '../../../../src/lib/markdown';
 import { exportedPath } from '../../ai';
+import { fileUri } from '../../engine';
 import { color, font } from '../../theme';
 import { openMade } from './made';
 
@@ -110,7 +111,7 @@ function Link({ text, dest }: { text: string; dest: string }) {
       </>
     );
   const path = exportedPath(file.split('/').pop()!);
-  if (!new File(encodeURI(`file://${path}`)).exists) return <Words text={text} />;
+  if (!new File(fileUri(path)).exists) return <Words text={text} />;
   return (
     <Text accessibilityRole="link" onPress={() => openMade({ path })} style={styles.link}>
       {text}

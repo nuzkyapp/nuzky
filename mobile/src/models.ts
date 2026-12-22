@@ -151,7 +151,7 @@ const gettingVision = () => Object.values(useEngine.getState().jobs).find((job) 
  * are on the phone. */
 export async function getVision(set: VisionSet, cellular: boolean) {
   const running = gettingVision();
-  if (running) await waitJob(running.id);
+  if (running && (await waitJob(running.id)).cancelled) return false;
   if (!(await allowVision(set, cellular))) return false;
   if (useModels.getState().vision?.[set].missing === 0) return true;
   const job = await runJob('downloadVisionModels', { set });

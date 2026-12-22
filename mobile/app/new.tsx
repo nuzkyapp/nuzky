@@ -18,7 +18,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { showActionSheet } from '../src/ActionSheet';
 import { ImportProgress } from '../src/components/ProgressRow';
 import { probe } from '../src/editor/panels/Media';
-import { call, closeProject, createProject, leaveWork, message, result, useEngine } from '../src/engine';
+import { call, closeProject, createProject, fileUri, leaveWork, message, result, sameProject, useEngine } from '../src/engine';
 import { Import, Stopped, type Progress, type Source } from '../src/importMedia';
 import { joinShownCollection } from '../src/library';
 import { color, font, gallery, time } from '../src/theme';
@@ -67,7 +67,7 @@ async function picked(asset: Asset): Promise<Pick> {
     asset.kind === 'audio'
       ? null
       : asset.kind === 'image'
-        ? encodeURI(`file://${asset.path}`)
+        ? fileUri(asset.path)
         : await call<string>('assetThumb', { asset }).then(
             (path) => `file://${path}`,
             () => null,
@@ -388,7 +388,7 @@ export default function NewProject() {
 
 /** Takes back a project that was made after New project was closed: nobody saw it, so it does not go to the Trash. */
 async function undoCreate(path: string) {
-  await closeProject();
+  if (sameProject(useEngine.getState().snapshot?.path, path)) await closeProject();
   const { ids } = await result<{ ids: string[] }>('trashProjects', { paths: [path] });
   await result('deleteTrashed', { ids });
 }

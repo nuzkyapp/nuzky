@@ -5,6 +5,8 @@ import { useCallback, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { forgetCoverTile } from '../src/editor/CoverTile';
+import { forgetStrips } from '../src/editor/timeline/strips';
 import { message, result, useEngine } from '../src/engine';
 import { amount } from '../src/errors';
 import { say } from '../src/Messages';
@@ -44,6 +46,8 @@ export default function Storage() {
     setClearing(true);
     try {
       const left = await result<number>('clearCache');
+      forgetStrips();
+      forgetCoverTile();
       say(`Cleared ${amount(Math.max(0, (usage?.cache ?? left) - left))}.`);
     } catch (e) {
       useEngine.setState({ error: message(e) });

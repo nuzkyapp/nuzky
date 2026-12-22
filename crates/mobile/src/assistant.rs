@@ -224,9 +224,12 @@ pub fn run_ended(host: &Arc<Host>, run: RunInfo, changes: Vec<RunChange>) {
     });
 }
 
+/// The folder of `exports` in the cache.
+pub const EXPORTS: &str = "exports";
+
 /// The folder of what the user and the AI exported, in the cache: the user saves or shares what they want to keep.
 fn exports(cache: &Path) -> PathBuf {
-    cache.join("exports")
+    cache.join(EXPORTS)
 }
 
 /// How long an exported file waits for the user.

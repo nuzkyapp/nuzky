@@ -1,4 +1,5 @@
-import { useEffect } from 'react';
+import { useFocusEffect } from 'expo-router';
+import { useCallback } from 'react';
 
 import { SPEEDS, speedLabel } from '../../../src/lib/speeds';
 import { showActionSheet } from '../ActionSheet';
@@ -32,15 +33,19 @@ export function chooseSpeed() {
   );
 }
 
-/** While the editor is open the preview is as loud as chosen; its sound comes back for what plays elsewhere. */
+/** While the editor is in front the preview is as loud as chosen; its sound comes back for what plays on a screen over it,
+ * where a video that still plays would suddenly be heard, so it stops. */
 export function useMutedPreview() {
   const epoch = useEngine((s) => s.snapshot?.sessionEpoch);
   const muted = useSettings((s) => s.previewMuted);
-  useEffect(() => {
-    if (!epoch || !muted) return;
-    call('previewMuted', { on: true, epoch }).catch(() => {});
-    return () => {
-      call('previewMuted', { on: false, epoch }).catch(() => {});
-    };
-  }, [epoch, muted]);
+  useFocusEffect(
+    useCallback(() => {
+      if (!epoch || !muted) return;
+      call('previewMuted', { on: true, epoch }).catch(() => {});
+      return () => {
+        if (useSettings.getState().previewMuted && useEngine.getState().transport.playing) call('pause').catch(() => {});
+        call('previewMuted', { on: false, epoch }).catch(() => {});
+      };
+    }, [epoch, muted]),
+  );
 }

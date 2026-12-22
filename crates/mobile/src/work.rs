@@ -198,7 +198,7 @@ pub fn check_room(files: impl IntoIterator<Item = (PathBuf, u64)>) -> Result<()>
 }
 
 /// Removes what Nuzky can make again from the videos, by the computer's rules: what the `open` project uses, files
-/// still being written, those whose lock another job holds and the log stay, and nothing is removed while the AI edits
+/// still being written, those whose lock another job holds, the log and the AI's exports stay, and nothing is removed while the AI edits
 /// or a job uses the cache.
 pub fn clear_cache(cache: PathBuf, open: Option<Arc<Host>>) -> Result<Value> {
     let state = open.as_ref().map(|host| host.session.state()).transpose()?;
@@ -210,7 +210,7 @@ pub fn clear_cache(cache: PathBuf, open: Option<Arc<Host>>) -> Result<Value> {
     let blocked = storage::blocked(&storage::Busy { editing, jobs: &kinds, downloading_sound, youtube_open: false });
     let keep = state.map(|state| storage::kept(&cache, &state.project.assets)).unwrap_or_default();
     jobs::spawn("library", move |_, _| {
-        storage::clear_whole(&cache, &blocked, &keep).map_err(anyhow::Error::msg)?;
+        storage::clear_whole(&cache, &blocked, &keep, &[crate::assistant::EXPORTS]).map_err(anyhow::Error::msg)?;
         Ok(json!(storage::size(&cache)))
     })
 }

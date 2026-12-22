@@ -126,11 +126,12 @@ export function WordsField({ clip, lock, sample, children }: { clip: Clip; lock:
   const text = clip.content.type === 'text' ? clip.content.text : '';
   const [words, setWords] = useState(text);
   const typing = useRef<{ timer: ReturnType<typeof setTimeout>; words: string } | null>(null);
+  const saving = useRef(0);
   const field = useRef<ComponentRef<typeof TextInput>>(null);
   const [session] = useState(() => `text-words:${clip.id}:${++sessions}`);
 
   useEffect(() => {
-    if (!typing.current) setWords(text);
+    if (!typing.current && saving.current === 0) setWords(text);
   }, [text]);
 
   const keep = () => {
@@ -138,10 +139,13 @@ export function WordsField({ clip, lock, sample, children }: { clip: Clip; lock:
     if (typing.current) clearTimeout(typing.current.timer);
     typing.current = null;
     if (!typed?.trim()) return;
+    saving.current++;
     editNext((project) => {
       const now = findClip(project, clip.id)?.clip.content;
       return now?.type === 'text' && now.text !== typed ? [{ type: 'updateClip', clipId: clip.id, text: typed }] : [];
-    }, session).catch(fail);
+    }, session)
+      .catch(fail)
+      .finally(() => saving.current--);
   };
   const latest = useRef(keep);
   latest.current = keep;

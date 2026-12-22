@@ -44,7 +44,7 @@ import {
 } from '../../ai';
 import { ChatGptMark } from '../../components/AiMarks';
 import { copyCredits } from '../../credits';
-import { call, message, seek, useEngine } from '../../engine';
+import { call, fileUri, message, seek, useEngine } from '../../engine';
 import { say } from '../../Messages';
 import { useReducedMotion } from '../../phone';
 import { useSettings } from '../../settings';
@@ -326,7 +326,7 @@ const FILE_ICON: Record<AiFile['what'], LucideIcon> = { video: Film, cover: Imag
 /** A file the AI exported: a tap opens it, and it goes to Photos or Files or to another app from here. */
 export function FileCard({ file }: { file: AiFile }) {
   const path = exportedPath(file.name);
-  const [here] = useState(() => new File(encodeURI(`file://${path}`)).exists);
+  const [here] = useState(() => new File(fileUri(path)).exists);
   const [credits] = useState(() => (here ? creditsOf(path) : null));
   const [saving, setSaving] = useState<'no' | 'now' | 'done'>('no');
   const Icon = FILE_ICON[file.what];
@@ -357,7 +357,7 @@ export function FileCard({ file }: { file: AiFile }) {
         style={styles.file}>
         <View style={styles.fileIcon}>
           {here && file.what === 'cover' ? (
-            <Image source={{ uri: encodeURI(`file://${path}`) }} style={StyleSheet.absoluteFill} resizeMode="cover" />
+            <Image source={{ uri: fileUri(path) }} style={StyleSheet.absoluteFill} resizeMode="cover" />
           ) : (
             <Icon size={18} color={color.fg} />
           )}

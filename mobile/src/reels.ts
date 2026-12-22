@@ -10,11 +10,13 @@ import type { MadeReel, ReelCandidate, ReelStatus } from '../../src/lib/types';
 import { share } from '../modules/nuzky-engine';
 import { request, stop } from './ai';
 import { offerCredits } from './credits';
+import { withoutText, type Without } from './editor/looks';
 import { mainClips, projectDuration, useLock } from './editor/state';
 import { editNext } from './editor/styles';
 import {
   call,
   createProject,
+  fileUri,
   latestJob,
   leaveWork,
   loadProjects,
@@ -33,7 +35,7 @@ import {
   waitJob,
   type Step,
 } from './engine';
-import { fileName } from './files';
+import { fileName, plainAddress } from './files';
 import { keep } from './importMedia';
 import { say } from './Messages';
 import { onScreen } from './phone';
@@ -102,7 +104,7 @@ export const useReels = create<ReelsState>(() => ({
 
 const set = useReels.setState;
 const fail = (e: unknown) => useEngine.setState({ error: message(e) });
-const fileAt = (path: string) => new File(encodeURI(`file://${path}`));
+const fileAt = (path: string) => new File(fileUri(path));
 
 /** Moments not made yet, in the order they are said. */
 export const moments = (candidates: ReelCandidate[] | undefined) =>
@@ -392,7 +394,7 @@ export async function exportReels(reels: { path: string; title: string }[]): Pro
   const outs = reels.map((reel, i) => {
     const dir = new Directory(Paths.cache, 'exports', String(now + i));
     dir.create({ intermediates: true });
-    return `${localPath(dir.uri)}/${fileName(reel.title).replace(/[#?%]/g, ' ')}.mp4`;
+    return `${localPath(dir.uri)}/${plainAddress(fileName(reel.title))}.mp4`;
   });
   const id = await startJob('exportReels', {
     reels: reels.map((reel, i) => ({ path: reel.path, out: outs[i] })),
@@ -400,6 +402,8 @@ export async function exportReels(reels: { path: string; title: string }[]): Pro
   });
   const job = await waitJob(id);
   const finished = outs.filter((out) => fileAt(out).exists).length;
+  const without: Without | null = job.result;
+  const lacking = without ? withoutText(without, reels.length > 1 ? 'the reels were exported' : 'the reel was exported') : '';
   const credits: string[] = [];
   for (const out of outs) {
     const file = fileAt(out);
@@ -420,8 +424,8 @@ export async function exportReels(reels: { path: string; title: string }[]): Pro
   }
   if (toAlbum && finished > 0) {
     const which = finished < reels.length ? `${finished} of ${counted(reels.length, 'reel')} ` : finished > 1 ? `${finished} reels ` : '';
-    onScreen().then(() => say(`Saved ${which}to ${gallery}.`));
-  }
+    onScreen().then(() => say([`Saved ${which}to ${gallery}.`, lacking].filter(Boolean).join(' ')));
+  } else if (lacking) say(lacking);
   if (credits.length > 0) offerCredits(credits);
   if (!job.error || job.cancelled) return null;
   return job.error.startsWith('NO_SPACE') ? 'The phone is out of space for this.' : message(job.error);
