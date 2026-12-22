@@ -3,7 +3,9 @@
 
 use anyhow::Result;
 use nuzky_analysis::CaptionGrouping;
-use nuzky_engine::edit::{CAPTION_LAYOUTS, CaptionLayouts, CaptionPreset, TransformPatch, caption_layout};
+use nuzky_engine::edit::{
+    CAPTION_LAYOUTS, CaptionLayouts, CaptionPreset, TransformPatch, caption_layout, safe_caption_width,
+};
 use nuzky_engine::model::{Animation, Canvas, Clip, ClipContent, Project, TextStyle};
 
 use crate::params::{Captions, default_look};
@@ -35,7 +37,7 @@ fn kept_look(project: &Project) -> Option<CaptionPreset> {
     let (_, style, anim_in, anim_out) = looks.into_iter().max_by_key(|look| look.0)?;
     let mut style = style.clone();
     let canvas = &project.canvas;
-    let widest = canvas.title_safe().centered_width(canvas.width as f32) / caption_layout(canvas).scale;
+    let widest = usual_width(canvas, caption_layout(canvas).scale);
     style.max_width = style.max_width.filter(|width| *width < widest);
     Some(CaptionPreset { name: String::new(), style, anim_in, anim_out })
 }
@@ -124,9 +126,13 @@ pub(crate) fn choose(args: &Captions, project: &Project, from: &mut Defaults) ->
     Ok(Choices { look, grouping, place })
 }
 
-/// Where `style` wraps on `canvas` with its text drawn `scale` times as large.
+/// Where `style` wraps on `canvas` with its text drawn `scale` times as large, as the renderer wraps it.
 pub(crate) fn wrap_width(style: &TextStyle, canvas: &Canvas, scale: f32) -> f32 {
-    style.max_width.unwrap_or_else(|| canvas.title_safe().centered_width(canvas.width as f32) / scale.max(0.01))
+    style.max_width.unwrap_or_else(|| usual_width(canvas, scale))
+}
+
+fn usual_width(canvas: &Canvas, scale: f32) -> f32 {
+    safe_caption_width(canvas, scale).unwrap_or(canvas.width as f32 * 0.9)
 }
 
 #[cfg(test)]

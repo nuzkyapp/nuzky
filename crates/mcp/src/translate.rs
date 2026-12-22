@@ -133,9 +133,18 @@ pub fn translated_segments(
     segments
 }
 
+/// How far a translation may reach under the title safe area, as a share of the height, before it goes over the speech
+/// captions instead: the area leaves more room than the apps' buttons take.
+const MAY_REACH: f32 = 0.03;
+
+/// As `fonts::text_height`, without the room a shadow takes around the text.
+fn lines_height(text: &str, style: &TextStyle, max_width: f32) -> f32 {
+    crate::fonts::text_height(text, &TextStyle { shadow: None, ..style.clone() }, max_width)
+}
+
 /// The look of new translated captions: the speech captions' own at 70 % of their size, without a highlight or
 /// key words, which need the spoken words, and their place: under the speech captions, by as much as the lowest of
-/// them and the tallest translation draw.
+/// them and the tallest translation draw, or above them where that would leave the title safe area.
 pub fn translated_look(
     source: &Track,
     segments: &[CaptionSegment],
@@ -154,40 +163,37 @@ pub fn translated_look(
     let height = canvas.height.max(1) as f32;
     let place = crate::transcript::placement(source).unwrap_or_default();
     let (x, scale) = (place.x.unwrap_or(0.0), place.scale.unwrap_or(1.0));
-    let speech_bottom = source
-        .clips
-        .iter()
-        .filter(|c| c.keyframes.is_empty())
-        .filter_map(|c| match &c.content {
-            ClipContent::Text { text, style, transform, .. } => Some(
-                (0.5 + transform.y) * height
-                    + crate::fonts::text_height(text, style, wrap(style)) * transform.scale / 2.0,
-            ),
-            ClipContent::Media { .. }
-            | ClipContent::Adjustment { .. }
-            | ClipContent::Shape { .. }
-            | ClipContent::Graphic { .. } => None,
-        })
-        .fold((0.5 + place.y.unwrap_or_else(|| caption_layout(canvas).y)) * height, f32::max);
+    let spans = source.clips.iter().filter(|c| c.keyframes.is_empty()).filter_map(|c| match &c.content {
+        ClipContent::Text { text, style, transform, .. } => {
+            let middle = (0.5 + transform.y) * height;
+            let half = lines_height(text, style, wrap(style)) * transform.scale / 2.0;
+            Some((middle - half, middle + half))
+        }
+        ClipContent::Media { .. }
+        | ClipContent::Adjustment { .. }
+        | ClipContent::Shape { .. }
+        | ClipContent::Graphic { .. } => None,
+    });
+    let middle = (0.5 + place.y.unwrap_or_else(|| caption_layout(canvas).y)) * height;
+    let (speech_top, speech_bottom) =
+        spans.fold((middle, middle), |(top, bottom), (from, to)| (top.min(from), bottom.max(to)));
     style.font_size *= TRANSLATION_SIZE;
     style.stroke_width *= TRANSLATION_SIZE;
     style.highlight = None;
     style.keywords = None;
-    let tallest =
-        segments.iter().map(|s| crate::fonts::text_height(&s.text, &style, wrap(&style)) * scale).fold(0.0, f32::max);
-    let centre = speech_bottom + 0.2 * style.font_size * scale + tallest / 2.0;
+    let tallest = segments.iter().map(|s| lines_height(&s.text, &style, wrap(&style)) * scale).fold(0.0, f32::max);
+    let gap = 0.2 * style.font_size * scale;
+    let under = speech_bottom + gap + tallest / 2.0;
+    let fits = under + tallest / 2.0 <= canvas.title_safe().bottom + MAY_REACH * height;
+    let centre = if fits { under } else { speech_top - gap - tallest / 2.0 };
     let preset = CaptionPreset {
         name: String::new(),
         style,
         anim_in: first.and_then(|c| c.anim_in),
         anim_out: first.and_then(|c| c.anim_out),
     };
-    let transform = TransformPatch {
-        x: Some(x),
-        y: Some((centre / height - 0.5).min(0.42)),
-        scale: Some(scale),
-        ..TransformPatch::default()
-    };
+    let transform =
+        TransformPatch { x: Some(x), y: Some(centre / height - 0.5), scale: Some(scale), ..TransformPatch::default() };
     (preset, transform)
 }
 
@@ -333,5 +339,21 @@ mod tests {
         assert!(segments[1].start_us > 1_900_000 && segments[1].end_us <= 3_000_000, "{:?}", segments[1].start_us);
         assert_eq!((segments[2].start_us, segments[2].end_us), (5_000_000, 6_000_000));
         assert!(segments.iter().all(|s| s.words.is_empty()));
+    }
+
+    #[test]
+    fn a_translation_goes_under_the_speech_or_over_it_where_the_frame_ends() {
+        let canvas = Canvas { width: 1920, height: 1080, ..nuzky_engine::Project::new("translation").canvas };
+        let place = |y: f32, translated: &str| {
+            let mut speech = track(&[(0, 1_000_000, "Ahoj světe")]);
+            if let ClipContent::Text { transform, .. } = &mut speech.clips[0].content {
+                transform.y = y;
+            }
+            let segments =
+                [CaptionSegment { start_us: 0, end_us: 1_000_000, text: translated.into(), words: Vec::new() }];
+            translated_look(&speech, &segments, &canvas).1.y.unwrap()
+        };
+        assert!(place(0.15, "Hello world") > 0.2);
+        assert!(place(0.42, "Hello world") < 0.38, "over the speech at the bottom edge");
     }
 }

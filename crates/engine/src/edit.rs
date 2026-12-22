@@ -67,6 +67,12 @@ pub fn caption_layout(canvas: &Canvas) -> &'static CaptionLayout {
 
 const WIDE_MIN_RATIO: f32 = 1.3;
 
+/// Where captions drawn `scale` times as large wrap so they stay inside the safe area of a vertical video; None on any
+/// other, whose texts wrap at 90 % of its width.
+pub fn safe_caption_width(canvas: &Canvas, scale: f32) -> Option<f32> {
+    canvas.safe_area().map(|area| area.centered_width(canvas.width as f32) / scale.max(0.01))
+}
+
 /// A caption style: its look, a font when it brings its own, the entry and exit animation of every caption
 /// and how it marks key words. The built-in ones are in `assets/presets/captions.json`; the user's own live
 /// beside the projects.
@@ -2980,6 +2986,7 @@ impl Project {
                     self.canvas.quality_chosen = true;
                 }
                 let before = self.canvas.unit();
+                let shape = self.canvas.clone();
                 self.canvas.width = width & !1;
                 self.canvas.height = height & !1;
                 // Another resolution keeps every text, outline and border the same size on the picture.
@@ -3002,6 +3009,7 @@ impl Project {
                         }
                     }
                 }
+                self.lay_captions_out(&shape);
                 if let Some(b) = background {
                     self.canvas.background = b;
                 }
@@ -3825,6 +3833,24 @@ impl Project {
         Ok(())
     }
 
+    /// A wide or square video turned vertical takes the captions its layout put low in the frame up with it, as Reels and
+    /// TikTok cover them there. Captions moved to the upper half or resized stay.
+    fn lay_captions_out(&mut self, before: &Canvas) {
+        if before.safe_area().is_some() || self.canvas.safe_area().is_none() {
+            return;
+        }
+        let (was, now) = (caption_layout(before), caption_layout(&self.canvas));
+        let width = safe_caption_width(&self.canvas, now.scale);
+        for clip in self.tracks.iter_mut().filter(|t| t.is_captions()).flat_map(|t| &mut t.clips) {
+            let ClipContent::Text { style, transform, .. } = &mut clip.content else { continue };
+            if clip.keyframes.is_empty() && transform.y > 0.0 && (transform.scale - was.scale).abs() < 1e-3 {
+                transform.y += now.y - was.y;
+                transform.scale = now.scale;
+                style.max_width = width;
+            }
+        }
+    }
+
     fn restyle_track(
         &mut self,
         track_id: &str,
@@ -3893,7 +3919,7 @@ pub fn merge_ranges(mut ranges: Vec<TimeRange>) -> Vec<TimeRange> {
 
 /// One text clip per segment, sorted and never overlapping: a segment starting inside the
 /// previous one ends it there, and one starting within a frame of it is merged into it.
-/// Captions wrap inside the title safe area, on vertical videos that of Reels and TikTok, unless the style says otherwise.
+/// On vertical videos captions wrap inside the Reels and TikTok safe area unless the style says otherwise.
 fn caption_clips(
     mut segments: Vec<CaptionSegment>,
     style: &TextStyle,
@@ -3909,7 +3935,7 @@ fn caption_clips(
     }
     let mut style = style.clone();
     if style.max_width.is_none() {
-        style.max_width = Some(canvas.title_safe().centered_width(canvas.width as f32) / transform.scale.max(0.01));
+        style.max_width = safe_caption_width(canvas, transform.scale);
     }
     segments.retain(|s| s.end_us > s.start_us && !s.text.trim().is_empty());
     segments.sort_by_key(|s| s.start_us);
@@ -7006,6 +7032,43 @@ mod tests {
         assert!(e.redo());
         assert_eq!(e.project.tracks[0].clips.len(), 3);
         assert_eq!(e.last_key(), Some(run));
+    }
+
+    #[test]
+    fn a_wide_video_turned_vertical_takes_its_captions_out_from_under_the_apps_buttons() {
+        let captioned = |y: Option<f32>| {
+            let mut p = Project::new("ratio");
+            p.canvas = Canvas { width: 1920, height: 1080, ..p.canvas };
+            let segments =
+                vec![CaptionSegment { start_us: 0, end_us: 1_000_000, text: "Ahoj".into(), words: Vec::new() }];
+            let transform = Some(TransformPatch { y, ..Default::default() });
+            let style = caption_presets()[0].style.clone();
+            p.apply(EditCmd::AddCaptions {
+                segments,
+                style,
+                anim_in: None,
+                anim_out: None,
+                transform,
+                translation: None,
+            })
+            .unwrap();
+            p.apply(EditCmd::SetCanvas {
+                width: 1080,
+                height: 1920,
+                background: None,
+                background_blur: None,
+                fps: None,
+            })
+            .unwrap();
+            let clip = &p.tracks.iter().find(|t| t.is_captions()).unwrap().clips[0];
+            let ClipContent::Text { transform, style, .. } = &clip.content else { unreachable!() };
+            (transform.y, transform.scale, style.max_width)
+        };
+        let vertical = CAPTION_LAYOUTS.vertical;
+        let (y, scale, width) = captioned(None);
+        assert!((y - vertical.y).abs() < 1e-3 && scale == vertical.scale, "{y} {scale}");
+        assert_eq!(width, Some(720.0));
+        assert_eq!(captioned(Some(-0.3)).0, -0.3, "captions put at the top stay there");
     }
 
     #[test]
