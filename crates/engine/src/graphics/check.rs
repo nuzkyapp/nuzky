@@ -39,6 +39,8 @@ const MIN_FILLED: f32 = 2.0 / 3.0;
 const MAX_SPARSE_S: f64 = 1.0;
 /// How far past an edge counts, in u.
 const SLACK: f32 = 1.0;
+/// The smallest text a phone shows readably on a vertical video, whatever the role allows elsewhere: 40 of 1080 pixels.
+const MIN_PHONE_U: f32 = 32.0;
 /// A centred graphic this close beside the captions' middle was meant to be over it: on a vertical video the middle of the
 /// safe area is 48 u left of the frame's.
 const MAX_NEAR_MISS_U: f32 = 60.0;
@@ -565,6 +567,9 @@ impl Graphic<'_> {
             moments.iter().map(|t| captions_at(self.project, &caption_ids, self.time_us(*t), laid.u_px)).collect()
         };
         past_edges(&laid.root, (0.0, 0.0), &mut Vec::new(), 0, &mut |n, message| found("past_edge", n, 0.0, message));
+        let vertical = self.project.canvas.height > self.project.canvas.width;
+        let readable =
+            |n: &LNode| text_size(n).map(|(size, min)| (size, if vertical { min.max(MIN_PHONE_U) } else { min }));
         let past_safe = |n: &LNode| {
             let mut past: Option<(f64, f32, &str)> = None;
             for (i, t) in moments.iter().enumerate() {
@@ -598,7 +603,7 @@ impl Graphic<'_> {
                 let mut blurred: Option<(f64, f32)> = None;
                 for (i, t) in moments.iter().enumerate() {
                     let Some(s) = seen[i][n.index] else { continue };
-                    if let Some((size, min)) = text_size(n)
+                    if let Some((size, min)) = readable(n)
                         && small.is_none()
                         && s.opacity >= 0.9 * top
                     {
@@ -624,12 +629,12 @@ impl Graphic<'_> {
                         format!("reaches {by:.0} u past the {edge} edge of the safe area"),
                     );
                 }
-                if let (Some((at, drawn)), Some((_, min))) = (small, text_size(n)) {
+                if let (Some((at, drawn)), Some((_, min))) = (small, readable(n)) {
                     found(
                         "text_small",
                         n,
                         at,
-                        format!("drawn at {drawn:.0} u, under its role's minimum of {min:.0} u"),
+                        format!("drawn at {drawn:.0} u, under the {min:.0} u it needs to be read"),
                     );
                 }
                 if let Some((at, by)) = blurred {

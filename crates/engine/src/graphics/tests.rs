@@ -388,6 +388,18 @@ fn findings_see_the_safe_area_of_a_vertical_video_and_a_pop_overshooting_its_edg
 }
 
 #[test]
+fn a_label_a_phone_cannot_show_readably_is_small_on_a_vertical_video_only() {
+    let label = |size: f32| json!({"artboard": {"anchor": "topLeft"}, "root": {"type": "text", "role": "label", "size": size, "text": "Tip"}});
+    let mut p = project();
+    let id = add(&mut p, label(24.0), 0, 3_000_000, None);
+    assert_eq!(kinds(&p, &id), Vec::<&str>::new());
+    (p.canvas.width, p.canvas.height) = (1080, 1920);
+    assert_eq!(kinds(&p, &id), ["text_small"]);
+    let id = add(&mut p, label(32.0), 4_000_000, 3_000_000, None);
+    assert_eq!(kinds(&p, &id), Vec::<&str>::new());
+}
+
+#[test]
 fn a_centred_graphic_a_little_beside_centred_captions_is_off_centre() {
     let mut p = project();
     (p.canvas.width, p.canvas.height) = (1080, 1920);
