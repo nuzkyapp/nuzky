@@ -65,7 +65,8 @@ def transcript_reopen(r):
         const asset = st.snap.project.assets.find((a) => a.name === 'voice.m4a');
         return st.edit({type: 'addClip', trackId: null, assetId: asset.id, startUs: arguments[0]}); })()""", end)
     r.check('the voice-over plays after the talk', added['ok'], added)
-    r.s.run("window.__nuzky.speech.setState({model: arguments[0], language: 'cs'})", MODEL)
+    r.s.run("localStorage.setItem('nuzky.speechLanguage', 'cs'); localStorage.setItem('nuzky.speechModel', arguments[0]);"
+            "window.__nuzky.speech.setState({model: arguments[0], language: 'cs'})", MODEL)
     r.s.run("window.__nuzky.store.setState({panelTab: 'transcript'})")
     wait(lambda: r.s.run("return !!document.querySelector('[data-transcribe]')"), 20)
     r.s.run("document.querySelector('[data-transcribe]').click()")
