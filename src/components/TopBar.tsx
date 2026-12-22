@@ -355,6 +355,8 @@ export function TopBar() {
   const empty = !snap || projectDuration(snap.project) === 0;
   // Choosing reels makes them, each a project to export on its own; the long video is not exported there.
   const reels = useReels((s) => s.open);
+  // The preview shows a version of the AI's then, and Export would export the project.
+  const comparing = useEditor((s) => s.comparing !== null);
   const buttonsInBar = useWindowButtons((s) => s.inBar);
   const readOnly = !!snap?.readOnly;
   return (
@@ -427,8 +429,8 @@ export function TopBar() {
           </IconButton>
         </div>
         {/* The quality the video exports at sits just before Export; the cover and the reels export their own. */}
-        {!cover && !reels && <QualityChip />}
-        {!reels && (
+        {!cover && !reels && !comparing && <QualityChip />}
+        {!reels && !comparing && (
           <Button
             data-tour="export"
             variant="primary"

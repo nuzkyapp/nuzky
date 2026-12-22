@@ -77,6 +77,8 @@ pub struct TurnRequest {
     /// Antigravity CLI pick their own and report it in `AgentEvent::Session`.
     pub session: String,
     pub resume: bool,
+    /// Claude only: the conversation this turn goes on from in one of its own, `session`, which leaves that one as it is.
+    pub fork_of: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub prompt: Message,
@@ -379,6 +381,18 @@ impl Turn {
         }
         let Some(pid) = self.pid else { return };
         end(self.agent, pid, &self.finished);
+    }
+
+    /// Ends the turn as `stop` does and waits for it, at most the grace a stopped agent gets, for an app that quits.
+    pub fn end(&self) {
+        self.stop();
+        let deadline = std::time::Instant::now() + STOP_GRACE;
+        while self.running() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if let Some(pid) = self.pid.filter(|_| self.running()) {
+            signal(pid, true);
+        }
     }
 
     pub fn running(&self) -> bool {

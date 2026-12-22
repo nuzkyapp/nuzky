@@ -82,6 +82,8 @@ struct Version {
     since: Option<String>,
     /// The project as Nuzky made it from another one (`keep_made`).
     made: bool,
+    /// Kept beside the project, which never was it (`keep_beside`).
+    beside: bool,
     json: Arc<str>,
 }
 
@@ -151,6 +153,8 @@ struct LineOut<'a> {
     since: Option<&'a str>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     made: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    beside: bool,
 }
 
 #[derive(Deserialize)]
@@ -165,6 +169,8 @@ struct Line<'a> {
     since: Option<String>,
     #[serde(default)]
     made: bool,
+    #[serde(default)]
+    beside: bool,
     #[serde(borrow, default)]
     project: Option<&'a RawValue>,
 }
@@ -182,6 +188,7 @@ fn line(version: &Version, with_project: bool) -> String {
         run_id: version.run_id.as_deref(),
         since: version.since.as_deref(),
         made: version.made,
+        beside: version.beside,
     };
     let mut line = serde_json::to_string(&meta).expect("plain fields serialize");
     if with_project {
@@ -404,6 +411,7 @@ impl History {
                 run_id: line.run_id,
                 since: line.since,
                 made: line.made,
+                beside: line.beside,
                 json,
             });
         }
@@ -425,15 +433,24 @@ impl History {
 
     /// Keeps `project` as the newest version unless it already is; returns what the file needs.
     pub(crate) fn push(&mut self, project: &Project, tip: Tip) -> Option<Write> {
+        self.add(project, tip, false)
+    }
+
+    /// The project as it was after its newest step.
+    fn newest(&self) -> Option<&Version> {
+        self.versions.iter().rfind(|v| !v.beside)
+    }
+
+    fn add(&mut self, project: &Project, tip: Tip, beside: bool) -> Option<Write> {
         let json = serde_json::to_string(project).ok()?;
         let hash = sha256(json.as_bytes());
-        if self.versions.last().is_some_and(|v| v.hash == hash) {
+        if !beside && self.newest().is_some_and(|v| v.hash == hash) {
             return None;
         }
         let json = self.versions.iter().find(|v| v.hash == hash).map_or_else(|| Arc::from(json), |v| v.json.clone());
         let label = tip.label.chars().take(200).collect();
         let (at_ms, run_id, since) = (tip.at_ms, tip.run_id, tip.since);
-        self.versions.push(Version { index: self.next, hash, label, at_ms, run_id, since, made: false, json });
+        self.versions.push(Version { index: self.next, hash, label, at_ms, run_id, since, made: false, beside, json });
         self.next += 1;
         self.evict();
         let version = self.versions.last().expect("just pushed");
@@ -474,14 +491,13 @@ impl History {
             .chars()
             .take(SHORT)
             .collect();
-        let tip =
-            tip.filter(|_| self.versions.last().is_none_or(|v| !v.hash.starts_with(&current))).map(|tip| VersionInfo {
-                index: self.next,
-                hash: current.clone(),
-                label: tip.label.clone(),
-                at_ms: tip.at_ms,
-                run_id: tip.run_id.clone(),
-            });
+        let tip = tip.filter(|_| self.newest().is_none_or(|v| !v.hash.starts_with(&current))).map(|tip| VersionInfo {
+            index: self.next,
+            hash: current.clone(),
+            label: tip.label.clone(),
+            at_ms: tip.at_ms,
+            run_id: tip.run_id.clone(),
+        });
         let versions: Vec<_> = tip.into_iter().chain(self.versions.iter().rev().map(Version::info)).collect();
         HistoryList {
             current_hash: current,
@@ -521,7 +537,7 @@ impl History {
                 .and_then(|opened| with_moved_media(&v.json, opened.project, migrations))
                 .with_context(|| format!("HISTORY_CORRUPT: version {} cannot be read", v.index))
         };
-        let before = at.checked_sub(1).map(|i| read(&self.versions[i])).transpose()?;
+        let before = self.versions[..at].iter().rfind(|v| !v.beside).map(read).transpose()?;
         Ok(Some((read(&self.versions[at])?, before)))
     }
 
@@ -543,6 +559,7 @@ pub fn keep_made(path: &Path, project: &Project, label: &str) -> Result<()> {
         run_id: None,
         since: None,
         made: true,
+        beside: false,
         json: Arc::from(json),
     };
     fs::write(storage::sidecar(path, HISTORY_SUFFIX), line(&version, true)).context("Keeping the first version")
@@ -600,7 +617,7 @@ impl ProjectSession {
                 .versions
                 .iter()
                 .rposition(|v| [&v.run_id, &v.since].iter().any(|id| id.as_deref() == Some(run_id)));
-            let before = first.and_then(|i| i.checked_sub(1));
+            let before = first.and_then(|i| history.versions[..i].iter().rposition(|v| !v.beside));
             match (before, last) {
                 (Some(before), Some(after)) => {
                     ((history.versions[before].json.clone(), history.versions[after].json.clone()), inner.migrations)
@@ -646,21 +663,35 @@ impl ProjectSession {
         Ok(assets)
     }
 
+    /// Keeps `project` as a version the project itself never was, such as a look an agent made on a copy, so it can be
+    /// put in later with `begin_version_run` or `undo_to`. The project and its undo steps stay as they are.
+    pub fn keep_beside(&self, project: &Project, label: &str) -> Result<VersionInfo> {
+        validate(project)?;
+        let mut inner = self.inner.lock().unwrap();
+        inner.writable()?;
+        inner.record();
+        let write = inner.history.add(project, Tip::user(label), true).context("SAVE_FAILED: keeping the version")?;
+        if let Some(writer) = &inner.writer {
+            writer.history(write);
+        }
+        let version = inner.history.versions.last().map(Version::info).context("SAVE_FAILED: keeping the version")?;
+        if let Some(message) = inner.run.as_ref().and_then(|run| run.message.clone()) {
+            inner.beside.insert(version.index, message);
+        }
+        Ok(version)
+    }
+
+    /// The project of a kept version.
+    pub fn kept(&self, target: &Target) -> Result<Project> {
+        Ok(self.inner.lock().unwrap().version(target)?.1)
+    }
+
     /// Restores a kept version as a new undo step. The project as it was stays a version too.
     pub fn undo_to(&self, target: Target) -> Result<Restored> {
         let mut inner = self.inner.lock().unwrap();
         inner.user_editable()?;
         inner.record();
-        let version = inner.history.find(&target)?.clone();
-        let opened = format::read_with(version.json.as_bytes(), inner.migrations)
-            .with_context(|| format!("HISTORY_CORRUPT: version {} cannot be read", version.index))?;
-        if opened.newer() {
-            bail!(
-                "NEWER_PROJECT: version {} was saved by a newer Nuzky with what this one doesn't know, which restoring it here would lose. Update Nuzky to restore it.",
-                version.index
-            );
-        }
-        let project = with_moved_media(&version.json, opened.project, inner.migrations)?;
+        let (version, project) = inner.version(&target)?;
         let revision = inner.editor.revision;
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             inner.editor.replace_project_checked(project, None, validate)
@@ -690,6 +721,20 @@ fn with_moved_media(json: &str, project: Project, migrations: &[Migration]) -> R
 }
 
 impl Inner {
+    fn version(&self, target: &Target) -> Result<(Version, Project)> {
+        let version = self.history.find(target)?.clone();
+        let opened = format::read_with(version.json.as_bytes(), self.migrations)
+            .with_context(|| format!("HISTORY_CORRUPT: version {} cannot be read", version.index))?;
+        if opened.newer() {
+            bail!(
+                "NEWER_PROJECT: version {} was saved by a newer Nuzky with what this one doesn't know, which restoring it here would lose. Update Nuzky to restore it.",
+                version.index
+            );
+        }
+        let project = with_moved_media(&version.json, opened.project, self.migrations)?;
+        Ok((version, project))
+    }
+
     /// Keeps the step that made the project as it is now as a version.
     pub(crate) fn record(&mut self) {
         let Some(tip) = self.history.tip.take() else { return };

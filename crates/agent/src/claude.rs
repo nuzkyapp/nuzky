@@ -35,6 +35,9 @@ pub(crate) fn command(req: &TurnRequest) -> Command {
     .args(["--tools", "WebSearch", "--allowedTools", "mcp__nuzky,WebSearch", "--permission-mode", "dontAsk"])
     .args(["--disable-slash-commands", "--append-system-prompt", SYSTEM])
     .args([if req.resume { "--resume" } else { "--session-id" }, &req.session]);
+    if let Some(from) = &req.fork_of {
+        c.args(["--resume", from, "--fork-session"]);
+    }
     if let Some(model) = &req.model {
         c.args(["--model", model]);
     }
@@ -223,6 +226,7 @@ mod tests {
             version: None,
             session: "session".into(),
             resume: false,
+            fork_of: Some("first".into()),
             model: None,
             effort: None,
             prompt: Message::default(),
@@ -236,6 +240,7 @@ mod tests {
             },
         };
         let args: Vec<_> = command(&req).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(args.windows(5).any(|a| a == ["--session-id", "session", "--resume", "first", "--fork-session"]));
         assert!(args.windows(2).any(|a| a == ["--setting-sources", "user"]));
         assert!(args.windows(2).any(|a| a == ["--append-system-prompt", SYSTEM]));
         let settings = args.windows(2).find(|a| a[0] == "--settings").unwrap();

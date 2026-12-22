@@ -159,6 +159,8 @@ def sounds(r):
     r.check('Music offers ideas and sends nothing before the user searches',
             wait(lambda: r.s.run("return [...document.querySelectorAll('button')].some((b) => b.textContent === 'Lofi')"), 5)
             and r.openverse.requests == [], r.openverse.requests)
+    r.check('every built-in song says what it feels like',
+            sorted(x['text'].split(' · ')[0].split()[-1].lower() for x in rows(r)) == ['calm', 'inspiring', 'playful', 'tense', 'upbeat'], rows(r))
     shot(r, 'music-empty')
 
     # Search: one request with the text and the licence filter, and only CC0 and CC BY come back.

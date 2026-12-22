@@ -45,10 +45,18 @@ import { WordsField } from './TextEdit';
 
 /** Words per caption as the desktop's Generate offers them; 0 is whole phrases. */
 const PER_CAPTION = [
+  { id: null, label: 'Auto' },
   { id: 1, label: '1' },
   { id: 2, label: '2' },
   { id: 3, label: '3' },
   { id: 0, label: 'Phrases' },
+];
+
+const LINES = [
+  { id: null, label: 'Auto' },
+  { id: 1, label: '1' },
+  { id: 2, label: '2' },
+  { id: 3, label: '3' },
 ];
 
 /** A selected caption's words, changed as one undo step, and which of them are key words. */
@@ -192,12 +200,13 @@ function Start({ project, busy, children }: { project: Project; busy: boolean; c
   const lock = useLock();
   const { chosen, clipIds } = useChosenClips(project);
   const [style, setStyle] = useState({ name: FIRST_STYLE.name, look: lookOf(FIRST_STYLE) });
-  const [perCaption, setPerCaption] = useState(2);
+  const [perCaption, setPerCaption] = useState<number | null>(null);
+  const [lines, setLines] = useState<number | null>(null);
   const model = `${choiceLabel(settings.speechModel)}${settings.exactTiming ? ' · word timing' : ''}`;
   const make = () => {
     const { name, look } = style;
     const scaled = { ...look, style: scaleStyle(look.style, canvasUnit(project.canvas)) };
-    makeCaptions({ preset: FIRST_STYLE.name, look: { name, ...scaled }, maxWords: perCaption, clipIds });
+    makeCaptions({ preset: FIRST_STYLE.name, look: { name, ...scaled, style: { ...scaled.style, maxLines: lines } }, maxWords: perCaption, clipIds });
   };
   return (
     <PanelFrame>
@@ -215,6 +224,7 @@ function Start({ project, busy, children }: { project: Project; busy: boolean; c
         <Option label="Spoken language" value={languageName(settings.speechLanguage)} onPress={chooseLanguage} />
         <Option label="Recognition" value={model} onPress={() => openModels('Captions')} />
         <ChipRow label="Words" items={PER_CAPTION} current={perCaption} onPick={setPerCaption} />
+        <ChipRow label="Lines" items={LINES} current={lines} onPick={setLines} />
         <ForRow chosen={chosen} clipIds={clipIds} />
       </View>
       {!busy && (
@@ -229,8 +239,8 @@ function Start({ project, busy, children }: { project: Project; busy: boolean; c
 }
 
 const NO_CLIPS: Clip[] = [];
-/** The style new captions start in. */
-const FIRST_STYLE = CAPTION_STYLES.find((p) => p.name === 'Karaoke') ?? CAPTION_STYLES[0];
+/** The style new captions start in, the computer's too. */
+const FIRST_STYLE = CAPTION_STYLES[0];
 
 /** Captions that are there: their languages, how they look, and making those of the speech again. */
 function Made({ project, track, busy, children }: { project: Project; track: Track; busy: boolean; children: ReactNode }) {
@@ -238,18 +248,23 @@ function Made({ project, track, busy, children }: { project: Project; track: Tra
   const { chosen, clipIds } = useChosenClips(project);
   const { language, uncaptioned, reworded } = useCaptionFacts(project);
   const recognised = useRecognised();
-  const [picked, setPicked] = useState<number | null>(null);
+  const [picked, setPicked] = useState<number | null>();
+  const [pickedLines, setPickedLines] = useState<number | null>();
   const model = SPEECH_CHOICES.find((c) => c.id === recognised?.model)?.label;
   const words = track.clips.reduce((n, c) => n + wordCount(c), 0);
-  const made = wordsPer(captionTracks(project).speech?.clips ?? []);
-  const maxWords = picked ?? made;
+  const spoken = captionTracks(project).speech?.clips ?? [];
+  const made = wordsPer(spoken);
+  const maxWords = picked === undefined ? made : picked;
+  const madeLines = sharedLook(spoken)?.style.maxLines ?? null;
+  const maxLines = pickedLines === undefined ? madeLines : pickedLines;
+  const same = maxWords === made && maxLines === madeLines;
   const madeWith = reworded ? 'differ from the transcript' : model && `${model} model`;
   const facts = track.translation ? [count(track.clips.length, 'caption')] : [count(words, 'word'), madeWith];
 
   /** Captions made again in the look most of them share. */
   const request = (over: string[] | null): CaptionRequest => {
     const look = sharedLook(captionTracks(project).speech?.clips ?? []);
-    return { preset: FIRST_STYLE.name, look: look ? { name: 'Custom', ...look } : undefined, maxWords, clipIds: over };
+    return { preset: FIRST_STYLE.name, look: look ? { name: 'Custom', ...look, style: { ...look.style, maxLines } } : undefined, maxWords, clipIds: over };
   };
   const again = () => {
     const replaced = clipIds ? captionsOver(project, clipIds) : track.clips.length;
@@ -264,6 +279,7 @@ function Made({ project, track, busy, children }: { project: Project; track: Tra
     <>
       <ForRow chosen={chosen} clipIds={clipIds} />
       <ChipRow label="Words" items={PER_CAPTION} current={maxWords} onPick={setPicked} />
+      <ChipRow label="Lines" items={LINES} current={maxLines} onPick={setPickedLines} />
       <Option
         label="Recognition"
         value={[model, recognised && languageName(recognised.language)].filter(Boolean).join(' · ')}
@@ -271,14 +287,16 @@ function Made({ project, track, busy, children }: { project: Project; track: Tra
       />
       {!busy && (
         <Button
-          kind={maxWords === made ? 'raised' : 'prominent'}
+          kind={same ? 'raised' : 'prominent'}
           height={44}
           label={
             clipIds && captionsOver(project, clipIds) === 0
               ? `Make captions for ${count(clipIds.length, 'clip')}`
-              : maxWords === made
-                ? 'Regenerate captions'
-                : `Regenerate ${maxWords === 0 ? 'in phrases' : `with ${count(maxWords, 'word')} each`}`
+              : same || !maxWords || maxWords === made
+                ? maxWords === 0 && maxWords !== made
+                  ? 'Regenerate in phrases'
+                  : 'Regenerate captions'
+                : `Regenerate with ${count(maxWords, 'word')} each`
           }
           reason={lock}
           onPress={again}

@@ -25,7 +25,64 @@ pub const MIN_SPEED: f32 = 0.1;
 pub const MAX_SPEED: f32 = 10.0;
 pub const MAX_TRANSITION_US: i64 = 2_000_000;
 pub const MAX_DUCK_DB: f32 = 40.0;
-pub const CAPTION_Y: f32 = 0.15;
+/// How captions are laid out for where a video of one shape is watched when nobody says otherwise: their place, size and
+/// how much one holds. `assets/presets/caption_layouts.json` has one for vertical videos (Reels, TikTok, Shorts), one
+/// for wide ones (YouTube) and one for the feed's square and 4:5.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptionLayout {
+    /// Offset of the captions' centre from the canvas centre, as a fraction of its height.
+    pub y: f32,
+    /// The transform's scale, on top of the style's sizes.
+    pub scale: f32,
+    pub max_words: usize,
+    pub max_chars: usize,
+    /// The most lines a caption is made to wrap into; the style's `maxLines` wins.
+    pub max_lines: u8,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptionLayouts {
+    pub vertical: CaptionLayout,
+    pub wide: CaptionLayout,
+    pub other: CaptionLayout,
+}
+
+pub static CAPTION_LAYOUTS: std::sync::LazyLock<CaptionLayouts> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../assets/presets/caption_layouts.json")).expect("valid caption layouts")
+});
+
+pub fn caption_layout(canvas: &Canvas) -> &'static CaptionLayout {
+    if canvas.safe_area().is_some() {
+        &CAPTION_LAYOUTS.vertical
+    } else if canvas.width as f32 >= canvas.height as f32 * WIDE_MIN_RATIO {
+        &CAPTION_LAYOUTS.wide
+    } else {
+        &CAPTION_LAYOUTS.other
+    }
+}
+
+const WIDE_MIN_RATIO: f32 = 1.3;
+
+/// The rows captions keep to when the frame gets another shape, as y offsets: its middle, the layout's place, the lowest
+/// place whole captions of the layout stay in the title safe area, and its edge.
+fn caption_rows(canvas: &Canvas) -> [f32; 4] {
+    let (layout, height) = (caption_layout(canvas), canvas.height.max(1) as f32);
+    let half = f32::from(layout.max_lines) * CAPTION_LINE / 2.0 * layout.scale * canvas.unit();
+    let lowest = (canvas.title_safe().bottom - half) / height - 0.5;
+    [0.0, layout.y, lowest.clamp(layout.y + 0.01, 0.49), 0.5]
+}
+/// The height of a line in the default caption style.
+const CAPTION_LINE: f32 = 96.0;
+
+/// Where captions drawn `scale` times as large wrap so they stay inside the safe area of a vertical video; None on any
+/// other, whose texts wrap at 90 % of its width.
+pub fn safe_caption_width(canvas: &Canvas, scale: f32) -> Option<f32> {
+    canvas.safe_area().map(|area| area.centered_width(canvas.width as f32) / scale.max(0.01))
+}
 
 /// A caption style: its look, a font when it brings its own, the entry and exit animation of every caption
 /// and how it marks key words. The built-in ones are in `assets/presets/captions.json`; the user's own live
@@ -95,14 +152,13 @@ pub fn text_preset(name: &str) -> Option<&'static TextPreset> {
 
 /// Editing limits the engine enforces, sent to the UI at start so it never copies them.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Serialize)]
+#[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Limits {
     pub min_speed: f32,
     pub max_speed: f32,
     pub max_transition_us: i64,
-    /// Vertical offset of generated captions from the canvas centre, as a fraction of its height.
-    pub caption_y: f32,
+    pub caption_layouts: CaptionLayouts,
     pub max_duck_db: f32,
     pub min_motion_strength: f64,
     pub max_motion_strength: f64,
@@ -110,16 +166,16 @@ pub struct Limits {
     pub max_shape_side: f32,
 }
 
-pub const LIMITS: Limits = Limits {
+pub static LIMITS: std::sync::LazyLock<Limits> = std::sync::LazyLock::new(|| Limits {
     min_speed: MIN_SPEED,
     max_speed: MAX_SPEED,
     max_transition_us: MAX_TRANSITION_US,
-    caption_y: CAPTION_Y,
+    caption_layouts: *CAPTION_LAYOUTS,
     max_duck_db: MAX_DUCK_DB,
     min_motion_strength: *MOTION_STRENGTHS.start(),
     max_motion_strength: *MOTION_STRENGTHS.end(),
     max_shape_side: crate::model::MAX_SHAPE_SIDE,
-};
+});
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -763,6 +819,10 @@ pub struct TextStylePatch {
     pub align: Option<TextAlign>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub box_radius: Option<f32>,
+    #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Option<u8>>"))]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<Option<u8>>"))]
+    pub max_lines: Option<Option<u8>>,
 }
 
 /// The `Transform` fields to change.
@@ -784,9 +844,12 @@ pub struct TransformPatch {
     pub opacity: Option<f32>,
 }
 
-/// Tells a field given as null (`Some(None)`) from one left out (`None`).
+mod caption_color;
 mod speech_cuts;
+mod translation_place;
+pub use translation_place::translation_y;
 
+/// Tells a field given as null (`Some(None)`) from one left out (`None`).
 mod present {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -800,7 +863,7 @@ mod present {
 }
 
 impl TextStylePatch {
-    fn apply(&self, style: &mut TextStyle) {
+    pub fn apply(&self, style: &mut TextStyle) {
         fn set<T: Clone>(field: &mut T, value: &Option<T>) {
             if let Some(value) = value {
                 *field = value.clone();
@@ -826,6 +889,7 @@ impl TextStylePatch {
         set(&mut style.line_spacing, &self.line_spacing);
         set(&mut style.align, &self.align);
         set(&mut style.box_radius, &self.box_radius);
+        set(&mut style.max_lines, &self.max_lines);
     }
 }
 
@@ -1661,6 +1725,13 @@ impl Project {
         let mut out = EditOutcome::default();
         let mut moved: Option<(String, i64)> = None;
         let moving = matches!(cmd, EditCmd::MoveClip { .. });
+        let colours = matches!(
+            cmd,
+            EditCmd::AddCaptions { .. }
+                | EditCmd::ReplaceCaptions { .. }
+                | EditCmd::AddGraphic { .. }
+                | EditCmd::UpdateGraphic { .. }
+        );
         match cmd {
             EditCmd::AddAssets { .. }
             | EditCmd::RemoveAsset { .. }
@@ -1767,6 +1838,9 @@ impl Project {
             && !moving
         {
             self.ripple_others(at, duration, min_duration(self));
+        }
+        if colours {
+            self.match_captions_to_graphics();
         }
         self.tidy();
         self.clamp_timing_windows();
@@ -2925,8 +2999,12 @@ impl Project {
                     self.canvas.quality_chosen = true;
                 }
                 let before = self.canvas.unit();
-                self.canvas.width = width & !1;
-                self.canvas.height = height & !1;
+                let shape = self.canvas.clone();
+                let (width, height) = (width & !1, height & !1);
+                let beside =
+                    ((width, height) != (shape.width, shape.height)).then(|| self.translations_beside_speech());
+                self.canvas.width = width;
+                self.canvas.height = height;
                 // Another resolution keeps every text, outline and border the same size on the picture.
                 let k = self.canvas.unit() / before;
                 if k != 1.0 {
@@ -2946,6 +3024,9 @@ impl Project {
                             | ClipContent::Graphic { .. } => {}
                         }
                     }
+                }
+                if let Some(beside) = beside {
+                    self.lay_captions_out(&shape, &beside);
                 }
                 if let Some(b) = background {
                     self.canvas.background = b;
@@ -3770,6 +3851,68 @@ impl Project {
         Ok(())
     }
 
+    /// A video in another shape takes the captions the layout of the old one placed over to its own: up from under what
+    /// Reels and TikTok cover when it turns vertical, and back low in the frame after. Translations `beside` the speech
+    /// stay beside it, in another resolution too. One the user put elsewhere keeps its place between the rows of the
+    /// frame, or goes beside the speech where another shape would put it over it.
+    fn lay_captions_out(&mut self, before: &Canvas, beside: &[String]) {
+        let (width, height) = (u64::from(self.canvas.width), u64::from(self.canvas.height));
+        if u64::from(before.width) * height != width * u64::from(before.height) {
+            self.move_captions(before, beside);
+            let apart = |t: &Track| t.is_captions() && t.translation.as_ref().is_some_and(|t| !beside.contains(t));
+            if self.tracks.iter().any(apart) {
+                let mut crossing = self.translations_over_speech();
+                crossing.retain(|language| !beside.contains(language));
+                self.place_translations(&crossing);
+            }
+        }
+        self.place_translations(beside);
+    }
+
+    /// Moves captions that lie as the layout of `before` placed them to the rows, scale and width of the present one,
+    /// what transcript cuts keep of them too. Captions moved to the upper half, resized, or in a vertical video given
+    /// another width stay.
+    fn move_captions(&mut self, before: &Canvas, beside: &[String]) {
+        let (was, now) = (caption_layout(before), caption_layout(&self.canvas));
+        let (rows_before, rows) = (caption_rows(before), caption_rows(&self.canvas));
+        let old_width = safe_caption_width(before, was.scale).map(|width| width * self.canvas.unit() / before.unit());
+        let width = safe_caption_width(&self.canvas, now.scale);
+        let usual_width = |style: &TextStyle| match (style.max_width, old_width) {
+            (Some(width), Some(old)) => (width - old).abs() <= old * 0.01,
+            (width, old) => width.is_none() && old.is_none(),
+        };
+        let laid_out = |clip: &Clip| match &clip.content {
+            ClipContent::Text { style, transform, .. } => {
+                clip.keyframes.is_empty()
+                    && (transform.scale - was.scale).abs() < 1e-3
+                    && (old_width.is_none() || usual_width(style))
+            }
+            _ => false,
+        };
+        let low = |clip: &Clip| matches!(&clip.content, ClipContent::Text { transform, .. } if transform.y > 0.0);
+        let mut speech = self.tracks.iter().filter(|t| t.is_speech_captions()).flat_map(|t| &t.clips);
+        let speech_moves = speech.any(|c| laid_out(c) && low(c));
+        let kept = self.speech_cuts.iter_mut().flat_map(|c| &mut c.tracks).map(|t| &mut t.track);
+        for track in self.tracks.iter_mut().chain(kept).filter(|t| t.is_captions()) {
+            let follows = track.translation.as_ref().is_some_and(|language| beside.contains(language));
+            for clip in &mut track.clips {
+                if !laid_out(clip) || !(if follows { speech_moves } else { low(clip) }) {
+                    continue;
+                }
+                let ClipContent::Text { style, transform, .. } = &mut clip.content else { continue };
+                if let Some(row) = (0..3).find(|&row| (rows_before[row]..=rows_before[row + 1]).contains(&transform.y))
+                {
+                    let share = (transform.y - rows_before[row]) / (rows_before[row + 1] - rows_before[row]);
+                    transform.y = rows[row] + share * (rows[row + 1] - rows[row]);
+                }
+                transform.scale = now.scale;
+                if usual_width(style) || width.is_some() {
+                    style.max_width = width;
+                }
+            }
+        }
+    }
+
     fn restyle_track(
         &mut self,
         track_id: &str,
@@ -3847,14 +3990,14 @@ fn caption_clips(
     canvas: &Canvas,
     min: i64,
 ) -> Result<Vec<Clip>> {
-    // Where CapCut puts auto captions on a reel: a bit below the middle.
-    let mut transform = Transform { y: CAPTION_Y, ..Transform::default() };
+    let layout = caption_layout(canvas);
+    let mut transform = Transform { y: layout.y, scale: layout.scale, ..Transform::default() };
     if let Some(place) = place {
         place.apply(&mut transform);
     }
     let mut style = style.clone();
     if style.max_width.is_none() {
-        style.max_width = canvas.safe_area().map(|area| area.centered_width(canvas.width as f32));
+        style.max_width = safe_caption_width(canvas, transform.scale);
     }
     segments.retain(|s| s.end_us > s.start_us && !s.text.trim().is_empty());
     segments.sort_by_key(|s| s.start_us);
@@ -5164,6 +5307,7 @@ mod tests {
             line_spacing: 0.0,
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
+            max_lines: None,
         };
         let seg =
             |start_us, end_us, text: &str| CaptionSegment { start_us, end_us, text: text.into(), words: Vec::new() };
@@ -6953,6 +7097,161 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_video_turned_vertical_takes_its_captions_out_from_under_the_apps_buttons() {
+        let captioned = |y: Option<f32>, back: bool| {
+            let mut p = Project::new("ratio");
+            p.canvas = Canvas { width: 1920, height: 1080, ..p.canvas };
+            let segments =
+                vec![CaptionSegment { start_us: 0, end_us: 1_000_000, text: "Ahoj".into(), words: Vec::new() }];
+            let transform = Some(TransformPatch { y, ..Default::default() });
+            let style = caption_presets()[0].style.clone();
+            p.apply(EditCmd::AddCaptions {
+                segments,
+                style,
+                anim_in: None,
+                anim_out: None,
+                transform,
+                translation: None,
+            })
+            .unwrap();
+            p.apply(EditCmd::SetCanvas {
+                width: 1080,
+                height: 1920,
+                background: None,
+                background_blur: None,
+                fps: None,
+            })
+            .unwrap();
+            if back {
+                let (width, height, background, background_blur, fps) = (1920, 1080, None, None, None);
+                p.apply(EditCmd::SetCanvas { width, height, background, background_blur, fps }).unwrap();
+            }
+            let clip = &p.tracks.iter().find(|t| t.is_captions()).unwrap().clips[0];
+            let ClipContent::Text { transform, style, .. } = &clip.content else { unreachable!() };
+            (transform.y, transform.scale, style.max_width)
+        };
+        let vertical = CAPTION_LAYOUTS.vertical;
+        let (y, scale, width) = captioned(None, false);
+        assert!((y - vertical.y).abs() < 1e-3 && scale == vertical.scale, "{y} {scale}");
+        assert_eq!(width, Some(720.0));
+        assert_eq!(captioned(Some(-0.3), false).0, -0.3, "captions put at the top stay there");
+        for y in [0.05, 0.2, 0.37, 0.41, 0.46] {
+            let (back, scale, width) = captioned(Some(y), true);
+            assert!((back - y).abs() < 1e-3 && scale == CAPTION_LAYOUTS.wide.scale, "{y} comes back as {back} {scale}");
+            assert_eq!(width, None);
+        }
+    }
+
+    #[test]
+    fn a_translation_stays_clear_of_the_speech_in_every_format_and_returns_to_its_place() {
+        const SHAPES: [(u32, u32); 4] = [(1080, 1920), (1080, 1080), (1920, 1080), (1080, 1350)];
+        let long = "Dneska vám ukážu jak natočit celé video";
+        let texts = |p: &Project, speech: bool| -> (String, TextStyle, Transform) {
+            let track = p.tracks.iter().find(|t| t.is_captions() && t.is_speech_captions() == speech).unwrap();
+            let ClipContent::Text { text, style, transform, .. } = &track.clips[0].content else { unreachable!() };
+            (text.clone(), style.clone(), *transform)
+        };
+        let reshape = |p: &mut Project, (width, height): (u32, u32)| {
+            p.apply(EditCmd::SetCanvas { width, height, background: None, background_blur: None, fps: None }).unwrap();
+        };
+        let made = |(width, height): (u32, u32), scale: Option<f32>, translated_y: Option<f32>, size: f32| {
+            let mut p = Project::new("ratio");
+            p.canvas = Canvas { width, height, ..p.canvas };
+            for translation in [None, Some("en".to_owned())] {
+                let mut style = caption_presets()[0].style.clone();
+                style.font_size *= size;
+                let mut y = None;
+                if translation.is_some() {
+                    style.font_size *= 0.7;
+                    let speech = p.tracks.iter().find(|t| t.is_speech_captions()).unwrap();
+                    let scale = texts(&p, true).2.scale;
+                    y = translated_y.or_else(|| Some(translation_y(speech, &[(long, &style, scale)], &p.canvas)));
+                }
+                let scale = if translation.is_some() { Some(texts(&p, true).2.scale) } else { scale };
+                p.apply(EditCmd::AddCaptions {
+                    segments: vec![CaptionSegment {
+                        start_us: 0,
+                        end_us: 1_000_000,
+                        text: long.into(),
+                        words: Vec::new(),
+                    }],
+                    style,
+                    anim_in: None,
+                    anim_out: None,
+                    transform: Some(TransformPatch { y, scale, ..Default::default() }),
+                    translation,
+                })
+                .unwrap();
+            }
+            p
+        };
+        for from in SHAPES {
+            for (scale, size) in [(None, 1.0), (Some(1.0), 1.0), (None, 1.35)] {
+                for to in SHAPES {
+                    let mut p = made(from, scale, None, size);
+                    let (speech_start, start) = (texts(&p, true), texts(&p, false));
+                    reshape(&mut p, to);
+                    let half = |(text, style, transform): &(String, TextStyle, Transform)| {
+                        let usual = p
+                            .canvas
+                            .safe_area()
+                            .map_or(p.canvas.width as f32 * 0.9, |area| area.centered_width(p.canvas.width as f32));
+                        let bare = TextStyle { shadow: None, ..style.clone() };
+                        let wrap = style.max_width.unwrap_or(usual);
+                        crate::text::text_height(text, &bare, wrap) * transform.scale / 2.0
+                    };
+                    let (speech, translated) = (texts(&p, true), texts(&p, false));
+                    let apart = (speech.2.y - translated.2.y).abs() * p.canvas.height as f32;
+                    assert!(apart >= half(&speech) + half(&translated), "{from:?} to {to:?} at {scale:?}: {apart}");
+                    reshape(&mut p, from);
+                    for (speech, was) in [(true, speech_start), (false, start)] {
+                        let (_, style, now) = texts(&p, speech);
+                        let same = (now.y - was.2.y).abs() < 1e-3 && now.scale == was.2.scale;
+                        assert!(same && style == was.1, "{from:?} to {to:?} and back at {scale:?}, speech {speech}");
+                    }
+                }
+            }
+        }
+        for size in [1.0, 1.35] {
+            let from = (1080, 1920);
+            let direct = |to: (u32, u32)| {
+                let mut p = made(from, None, None, size);
+                reshape(&mut p, to);
+                p
+            };
+            let mut p = made(from, None, None, size);
+            for step in [2, 1, 0, 6, 4, 10, 9, 3, 8, 5, 7, 0, 11, 1, 4] {
+                let ((width, height), quality) = (SHAPES[step % 4], [2, 3, 6][step / 4]);
+                let to = (width * quality / 3, height * quality / 3);
+                reshape(&mut p, to);
+                let straight = direct(to);
+                for speech in [true, false] {
+                    let ((_, a, at), (_, b, there)) = (texts(&p, speech), texts(&straight, speech));
+                    let width = |style: &TextStyle| style.max_width.map(|width| (width / p.canvas.unit()).round());
+                    assert!(
+                        (at.y - there.y).abs() < 2e-3 && at.scale == there.scale && width(&a) == width(&b),
+                        "{to:?} by way of other formats, speech {speech}, size {size}: {at:?} and not {there:?}"
+                    );
+                }
+            }
+        }
+        let mut p = made((1080, 1920), None, Some(-0.4), 1.0);
+        reshape(&mut p, (1920, 1080));
+        assert_eq!(texts(&p, false).2.y, -0.4, "a translation put at the top stays");
+        for to in &SHAPES[1..] {
+            let mut p = made((1080, 1920), None, Some(0.4), 1.0);
+            let start = (texts(&p, true), texts(&p, false));
+            reshape(&mut p, *to);
+            reshape(&mut p, (1080, 1920));
+            let end = (texts(&p, true), texts(&p, false));
+            let near = |a: &(String, TextStyle, Transform), b: &(String, TextStyle, Transform)| {
+                a.1 == b.1 && a.2.scale == b.2.scale && (a.2.y - b.2.y).abs() < 1e-3
+            };
+            assert!(near(&end.0, &start.0) && near(&end.1, &start.1), "dragged lower, {to:?} and back: {end:?}");
+        }
+    }
+
+    #[test]
     fn captions_replace_previous_caption_track() {
         let mut p = project();
         let style = TextStyle {
@@ -6973,6 +7272,7 @@ mod tests {
             line_spacing: 0.0,
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
+            max_lines: None,
         };
         let seg = |s, e, t: &str| CaptionSegment { start_us: s, end_us: e, text: t.into(), words: Vec::new() };
         p.apply(EditCmd::AddCaptions {
@@ -7164,6 +7464,7 @@ mod tests {
             line_spacing: 0.0,
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
+            max_lines: None,
         };
         let seg = |s, e, t: &str| CaptionSegment { start_us: s, end_us: e, text: t.into(), words: Vec::new() };
         let clips = caption_clips(
@@ -7217,6 +7518,7 @@ mod tests {
             line_spacing: 0.0,
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
+            max_lines: None,
         };
         p.apply(EditCmd::AddText { start_us: 2_000_000, text: "hi".into(), style }).unwrap();
         let music = p.tracks.iter().find(|t| t.kind == TrackKind::Audio).unwrap().id.clone();
@@ -7269,6 +7571,7 @@ mod tests {
             line_spacing: 0.0,
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
+            max_lines: None,
         };
         let seg = CaptionSegment { start_us: 1_000_000, end_us: 3_000_000, text: "jsem se".into(), words: Vec::new() };
         p.apply(EditCmd::AddCaptions {
@@ -7323,6 +7626,7 @@ mod tests {
                 line_spacing: 0.0,
                 align: TextAlign::Center,
                 box_radius: BOX_RADIUS,
+                max_lines: None,
             };
             p.apply(EditCmd::AddCaptions {
                 segments: vec![CaptionSegment {
@@ -7709,6 +8013,7 @@ mod tests {
             line_spacing: 0.0,
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
+            max_lines: None,
         };
         p.apply(EditCmd::AddText { start_us: 500_000, text: "Title".into(), style }).unwrap();
         let first = p.tracks[0].clips[0].id.clone();

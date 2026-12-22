@@ -9,6 +9,7 @@ import {
   Image as ImageIcon,
   Lock,
   Plus,
+  Users,
   X,
   type LucideIcon,
 } from 'lucide-react-native';
@@ -29,9 +30,11 @@ import {
 } from 'react-native';
 
 import { jobTitle } from '../../../../src/lib/agentSteps';
+import { MODE_NAMES } from '../../../../src/lib/agentTeam';
 import { showActionSheet } from '../../ActionSheet';
-import { CUT_LIKE, MAKE_COVER, attach, chosenClips, detach, providerName, send, steer, stop, useAi, type AiAbout } from '../../ai';
+import { CUT_LIKE, MAKE_COVER, attach, chosenClips, detach, providerName, send, steer, stop, teamBlocked, useAi, type AiAbout } from '../../ai';
 import { message, useEngine } from '../../engine';
+import { say } from '../../Messages';
 import { useReducedMotion } from '../../phone';
 import { useSettings } from '../../settings';
 import { stopUsing } from '../../template';
@@ -40,6 +43,7 @@ import type { ProjectTemplate } from '../../../../src/lib/types';
 import type { Job } from '../../types';
 import { useEditor, useLock } from '../state';
 import { useAsking } from './Questions';
+import { atWork, teamAtWork } from './Team';
 
 const tell = (e: unknown) => useEngine.setState({ error: message(e) });
 
@@ -95,8 +99,33 @@ function Chip({
   );
 }
 
-/** What goes with the next message: what is attached, the clips selected or picked, the playhead and its frame. */
-function Goes({ about }: { about: AiAbout }) {
+/** How many agents the next message goes to; pressed, it opens their sheet. */
+function Agents() {
+  const count = useAi((s) => s.agentCount);
+  const mode = useAi((s) => s.teamMode);
+  const cover = useAi((s) => s.cover);
+  const model = useSettings((s) => s.aiModel);
+  const reason = teamBlocked(model) ?? (cover ? "A cover is one agent's work." : null);
+  const several = !reason && count > 1;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={several ? `${count} agents, ${MODE_NAMES[mode]}` : '1 agent'}
+      accessibilityHint={reason ?? 'Chooses how many agents work on this message'}
+      accessibilityState={{ disabled: !!reason }}
+      hitSlop={6}
+      onPress={() => (reason ? say(reason) : router.push('/ai-agents'))}
+      style={[styles.chip, styles.agents, several && styles.chipOn, !!reason && styles.dim]}>
+      <Users size={14} color={several ? color.accent : color.fg} />
+      <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.chipLabel, several && styles.chipLabelOn]}>
+        {several ? `${count} · ${MODE_NAMES[mode]}` : '1 agent'}
+      </Text>
+    </Pressable>
+  );
+}
+
+/** What goes with the next message: how many agents it goes to, what is attached, the clips selected or picked, the playhead and its frame. */
+function Goes({ about, working }: { about: AiAbout; working: boolean }) {
   const { attachments, attaching, cover, dropSelection, dropPlayhead, frame } = useAi();
   const selection = useEditor((s) => s.selection);
   const picked = useEditor((s) => s.picked);
@@ -115,6 +144,7 @@ function Goes({ about }: { about: AiAbout }) {
       showsHorizontalScrollIndicator={false}
       style={styles.chipsRow}
       contentContainerStyle={styles.chips}>
+      {about === 'project' && !working && <Agents />}
       {attachments.map((a) => (
         <Chip
           key={a.path}
@@ -212,6 +242,8 @@ export function Composer({ about, narrow }: { about: AiAbout; narrow: boolean })
   const started = useAi((s) => s.items.length > 0);
   const focus = useAi((s) => s.focus);
   const name = useSettings((s) => providerName(s.aiModel));
+  const agents = useAi((s) => teamAtWork(s)?.members.length ?? 0);
+  const left = useAi((s) => atWork(s).length);
   const [typing, setTyping] = useState(false);
   const field = useRef<ComponentRef<typeof TextInput>>(null);
   useEffect(() => {
@@ -227,7 +259,11 @@ export function Composer({ about, narrow }: { about: AiAbout; narrow: boolean })
     (working ? steer(about) : send(undefined, about)).catch(tell);
   };
   const placeholder = working
-    ? `Tell ${name} more…`
+    ? agents
+      ? left === agents
+        ? `Tell all ${agents} agents more…`
+        : `Tell the ${left === 1 ? 'agent' : `${left} agents`} still working…`
+      : `Tell ${name} more…`
     : cover
       ? 'Add a wish, such as the hook'
       : about === 'style'
@@ -237,7 +273,7 @@ export function Composer({ about, narrow }: { about: AiAbout; narrow: boolean })
           : 'Tell AI what to change…';
   return (
     <>
-      {(!working || typing || something) && <Goes about={about} />}
+      {(!working || typing || something) && <Goes about={about} working={working} />}
       <View style={styles.composer}>
         <Pressable
           accessibilityRole="button"
@@ -282,6 +318,8 @@ export function Doing() {
   const stopping = useAi((s) => !!s.stopping && s.stopping === s.turn);
   const failed = useAi((s) => s.failedJob);
   const asking = useAsking();
+  const agents = useAi((s) => atWork(s).length);
+  const waiting = useAi((s) => atWork(s).filter((m) => m.state === 'waiting').length);
   const editing = useEngine((s) => !!s.snapshot?.openRunLabel);
   const job = useEngine((s) =>
     Object.values(s.jobs)
@@ -302,13 +340,19 @@ export function Doing() {
     ? 'Stopping…'
     : asking
       ? 'Waiting for your answer'
-      : job
+      : agents
+        ? waiting > 0 && waiting < agents
+          ? `${agents - waiting} working, ${waiting} waiting`
+          : agents === 1
+            ? '1 agent works'
+            : `${agents} agents work`
+        : job
         ? [jobTitle(job.kind), progress && `${Math.round(progress * 100)} %`].filter(Boolean).join(' · ')
         : editing
           ? 'Editing'
           : 'Working';
   return (
-    <Bar label={label} progress={progress} lock={editing} still={asking}>
+    <Bar label={label} progress={agents ? null : progress} lock={editing} still={asking} all={agents > 0}>
       {turn && started && !asking && !stopping && <Elapsed start={started} />}
     </Bar>
   );
@@ -319,12 +363,15 @@ function Bar({
   progress,
   lock,
   still,
+  all,
   children,
 }: {
   label: string;
   progress: Job['progress'] | null;
   lock: boolean;
   still: boolean;
+  /** Stop ends several agents. */
+  all: boolean;
   children: ReactNode;
 }) {
   return (
@@ -343,7 +390,7 @@ function Bar({
           </View>
         )}
       </View>
-      <StopButton height={40} />
+      <StopButton height={40} label={all ? 'Stop all' : 'Stop'} />
     </View>
   );
 }
@@ -363,16 +410,16 @@ function Elapsed({ start }: { start: number }) {
   );
 }
 
-export function StopButton({ height }: { height: number }) {
+export function StopButton({ height, label = 'Stop' }: { height: number; label?: string }) {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel="Stop AI"
+      accessibilityLabel={label === 'Stop' ? 'Stop AI' : 'Stop all agents'}
       hitSlop={(44 - height) / 2}
       onPress={() => stop().catch(tell)}
       style={({ pressed }) => [styles.stopButton, { height, borderRadius: height / 2 }, pressed && styles.pressed]}>
       <View style={styles.stopSquare} />
-      <Text style={styles.stopLabel}>Stop</Text>
+      <Text style={styles.stopLabel}>{label}</Text>
     </Pressable>
   );
 }
@@ -425,6 +472,7 @@ const styles = StyleSheet.create({
   picture: { width: 20, height: 20, borderRadius: 5 },
   remove: { width: 28, height: 32, alignItems: 'center', justifyContent: 'center' },
   adding: { paddingRight: 12 },
+  agents: { paddingRight: 12 },
   camera: { width: 40, paddingLeft: 0, justifyContent: 'center' },
   composer: {
     minHeight: 52,

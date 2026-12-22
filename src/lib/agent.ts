@@ -8,7 +8,9 @@ import { downloadModels, loadModels, useCover } from "./cover";
 import { useDock } from "./dock";
 import { languageName } from "./transcript";
 import { HIDDEN, OFFER, chatTitle, describeContext, jobTitle, offered, settled, toolName, withCall, type Attachment, type ChatSummary as Summary, type Choice, type PromptContext, type RunChange, type Step } from "./agentSteps";
+import { isTeamEvent, teamContext, withTeam, withTeamsEnded, type LooksItem, type TeamAsk, type TeamEvent, type TeamItem, type TeamMode } from "./agentTeam";
 import { useEditor } from "./store";
+import type { Snapshot } from "./types";
 
 export type { Attachment, Choice, PromptContext, RunChange, Step } from "./agentSteps";
 
@@ -34,6 +36,7 @@ export type AgentErrorCode = "NOT_INSTALLED" | "NOT_SIGNED_IN" | "USAGE_LIMIT" |
 export type AgentEvent =
   | { chat: string; type: "text"; text: string }
   | { chat: string; type: "tool"; id: string; name: string; status: "running" | "done" | "failed"; input?: unknown }
+  | ({ chat: string } & TeamEvent)
   | { chat: string; type: "done"; stopped: boolean }
   | { chat: string; type: "error"; code: AgentErrorCode; message: string };
 
@@ -79,6 +82,8 @@ export type ChatItem =
       undone?: boolean;
     }
   | { kind: "stopped" }
+  | TeamItem
+  | LooksItem
   /** `retry`: the message that failed after the agent had begun answering, for Try again, with what was attached to it. */
   | { kind: "error"; code: AgentErrorCode; message: string; retry?: string; retryAttachments?: Attachment[] };
 
@@ -118,6 +123,13 @@ interface AgentState {
   frame: boolean;
   /** Make a thumbnail is in the field: the message asks for a cover and a YouTube thumbnail, the text is an optional note. */
   thumbnail: boolean;
+  /** How many agents the next message goes to, and how they work when it is several. */
+  agentCount: number;
+  teamMode: TeamMode;
+  /** The team the last message asked for. */
+  sentTeam: TeamAsk | null;
+  /** The agent of the team whose work the panel shows. */
+  member: number;
   /** Sent while the agent worked, but it could not take it in that turn: it goes as the next message once the turn ends. `stopped`: Codex stopped for it. */
   next: { text: string; context: PromptContext; stopped: boolean } | null;
   /** The tour's sample: the panel plays a scripted edit instead of running an agent (src/lib/demo.ts). */
@@ -129,6 +141,7 @@ interface AgentState {
 }
 
 const AGENT_KEY = "nuzky.aiAgent";
+const TEAM_KEY = "nuzky.aiTeamMode";
 
 const AGENTS: AgentId[] = ["claude", "codex", "opencode", "chatgpt", "antigravity"];
 const usable = (a: AgentInfo) => !!a.path;
@@ -164,6 +177,10 @@ export const useAgent = create<AgentState>(() => ({
   dropPlayhead: false,
   frame: false,
   thumbnail: false,
+  agentCount: 1,
+  teamMode: localStorage.getItem(TEAM_KEY) === "split" ? "split" : "looks",
+  sentTeam: null,
+  member: 0,
   next: null,
   demo: false,
   demoItems: false,
@@ -172,8 +189,9 @@ export const useAgent = create<AgentState>(() => ({
 
 const agentApi = {
   list: () => invoke<AgentInfo[]>("agent_list"),
-  send: (agent: AgentId, chat: string, turn: string, text: string, context: PromptContext, model: string | null, effort: string | null) =>
-    invoke<void>("agent_send", { agent, chat, turn, text, context, model, effort }),
+  send: (agent: AgentId, chat: string, turn: string, text: string, context: PromptContext, model: string | null, effort: string | null, team: TeamAsk | null) =>
+    invoke<void>("agent_send", { agent, chat, turn, text, context, model, effort, team }),
+  stopMember: (member: number) => invoke<void>("agent_stop_member", { member }),
   stop: (turn: string) => invoke<void>("agent_stop", { turn }),
   /** Whether the working agent took the message in this turn, it goes next, or Codex stopped for it to go next. */
   steer: (turn: string, text: string, context: PromptContext) => invoke<"taken" | "next" | "stopped">("agent_steer", { turn, text, context }),
@@ -189,6 +207,23 @@ export function jobText(job: AgentJob): string {
   if (job.status === "failed") return `${title} failed. ${plainError(job.error ?? "")}`;
   if (job.cancel_requested) return "Stopping…";
   return job.progress === null ? `${title}…` : `${title} ${Math.round(job.progress * 100)}%`;
+}
+
+/** Why several agents cannot work on the next message, or null. Only Claude Code lets another agent go on from what the first one read. */
+export function teamBlocked(agent = useAgent.getState().agent): string | null {
+  return agent === "claude" ? null : `Several agents work only with Claude Code for now, not with ${agentName(agent)}`;
+}
+
+export const chooseCount = (agentCount: number) => useAgent.setState({ agentCount });
+
+export function chooseTeamMode(teamMode: TeamMode) {
+  localStorage.setItem(TEAM_KEY, teamMode);
+  useAgent.setState({ teamMode });
+}
+
+/** Stops one agent of the team; what it did so far stays, and the others go on. */
+export function stopMember(member: number) {
+  void agentApi.stopMember(member).catch((e) => useEditor.getState().toast({ kind: "error", text: plainError(errorText(e)) }));
 }
 
 export async function loadAgents() {
@@ -249,7 +284,7 @@ export async function openChat(id: string) {
     const opened = await agentApi.open(id);
     if (useAgent.getState().status !== "idle" || useEditor.getState().snap?.sessionEpoch !== epoch) return;
     // What was still running when Nuzky closed did not finish.
-    const items = settled(opened.items ?? [], "interrupted");
+    const items = withTeamsEnded(settled(opened.items ?? [], "interrupted"), Date.now(), "interrupted");
     const { chat, draft, attachments } = useAgent.getState();
     drafts.set(chat, { draft, attachments });
     useAgent.setState({ ...endChat(), agent: opened.agent, chat: opened.id, items, pastCount: items.length, draft: "", attachments: [], ...drafts.get(opened.id) });
@@ -360,6 +395,7 @@ export function sendBlocked(thumbnail = useAgent.getState().thumbnail): string |
   } else if (s.agents && !s.agents.find((a) => a.id === s.agent)?.path) return `${agentName(s.agent)} is not installed`;
   if (!seesPictures(s.agent) && s.attachments.length) return `${agentName(s.agent)} can't see pictures here. Remove them to send`;
   if (s.status !== "idle") return "Wait for the answer, or stop it";
+  if (useEditor.getState().comparing !== null) return "Use a version or keep the project as it is first";
   const last = s.items[s.items.length - 1];
   if (last?.kind === "error" && last.code === "SESSION_GONE") return "Start a new chat to send this";
   if (useEditor.getState().aiRun) return "Another agent is editing. Wait for it, or stop it in the top bar";
@@ -428,12 +464,18 @@ export async function send(text = useAgent.getState().draft.trim(), about: AiAbo
   if ((!text && !attached.length && !(s.thumbnail && about === "project")) || sendBlocked()) return;
   const context = promptContext(about, attached);
   const thumbnailOnly = !text && context.thumbnail;
+  // A cover, or a talk about the style, is one agent's work.
+  const team = s.agentCount > 1 && !teamBlocked(s.agent) && about === "project" && !context.thumbnail ? { agents: s.agentCount, mode: s.teamMode } : null;
+  const under = [describeContext(thumbnailOnly ? { ...context, thumbnail: false } : context), team && teamContext(team)].filter(Boolean).join(" · ");
   useAgent.setState({
     // Earlier problems are over once a new message goes; their Try again would send this one.
     items: [
       ...(s.demoItems ? [] : s.items.filter((i) => i.kind !== "error")),
-      { kind: "user", text: thumbnailOnly ? "Make a thumbnail" : text, context: describeContext(thumbnailOnly ? { ...context, thumbnail: false } : context), at: Date.now(), ...(attached.length ? { attachments: attached } : {}) },
+      { kind: "user", text: thumbnailOnly ? "Make a thumbnail" : text, context: under || null, at: Date.now(), ...(attached.length ? { attachments: attached } : {}) },
     ],
+    agentCount: 1,
+    sentTeam: team,
+    member: 0,
     about,
     draft: fromDraft ? "" : s.draft,
     attachments: attachments === undefined && fromDraft ? [] : s.attachments,
@@ -443,7 +485,7 @@ export async function send(text = useAgent.getState().draft.trim(), about: AiAbo
     thumbnail: false,
     demoItems: false,
   });
-  await start(text, context);
+  await start(text, context, team);
 }
 
 /** Why a message cannot go to the agent while it works, or null. */
@@ -494,7 +536,7 @@ export async function steer(text = useAgent.getState().draft.trim()) {
 }
 
 /** Starts a turn for a message the conversation already shows. */
-async function start(text: string, context: PromptContext) {
+async function start(text: string, context: PromptContext, team: TeamAsk | null = null) {
   const s = useAgent.getState();
   // The chat is named here, before sending, so even an agent that fails at once is heard.
   const chat = s.chat ?? crypto.randomUUID();
@@ -502,7 +544,7 @@ async function start(text: string, context: PromptContext) {
   useAgent.setState({ chat, turn, jobs: [], status: "working", startedAt: Date.now() });
   try {
     const { model, effort } = resolved(s.agent);
-    await agentApi.send(s.agent, chat, turn, text, context, model?.slug ?? null, effort);
+    await agentApi.send(s.agent, chat, turn, text, context, model?.slug ?? null, effort, team);
     // Kept from its first message, so a crash during the answer does not lose the chat.
     if (useAgent.getState().chat === chat) void saveChat(chat, useAgent.getState().items);
   } catch (e) {
@@ -540,7 +582,7 @@ export async function stop() {
  */
 function fail(code: AgentErrorCode, message: string) {
   const s = useAgent.getState();
-  let items = settled(s.items, "interrupted");
+  let items = withTeamsEnded(settled(s.items, "interrupted"), Date.now(), "interrupted");
   let draft = s.draft;
   let attachments = s.attachments;
   let retry: string | undefined;
@@ -567,13 +609,40 @@ function fail(code: AgentErrorCode, message: string) {
   if (s.agent === "chatgpt" && (code === "NOT_SIGNED_IN" || code === "PLAN_UNAVAILABLE")) void checkChatGpt(false);
 }
 
+/** A team's last event waits for the news that the project is unlocked. */
+let unlocking = false;
+
+/** Resolves once `panelRunEnded` has heard of the open run's end; news that got lost holds nothing up for long. */
+function lockGone(): Promise<void> {
+  return new Promise((resolve) => {
+    const late = window.setTimeout(done, 3000);
+    const off = useEditor.subscribe((now) => !now.aiRun && done());
+    function done() {
+      window.clearTimeout(late);
+      off();
+      // A snapshot can say so just before the run's own news.
+      window.setTimeout(resolve, 100);
+    }
+  });
+}
+
 function onEvent(e: AgentEvent) {
   const s = useAgent.getState();
   if (e.chat !== s.chat) return;
   if ((e.type === "done" || e.type === "error") && steering) return void steering.then(() => onEvent(e));
+  // The run that kept the project locked for a team ends a moment before its message, but says so on another way here.
+  if ((e.type === "done" || e.type === "error") && useEditor.getState().aiRun && s.sentTeam && !unlocking) {
+    unlocking = true;
+    return void lockGone().then(() => {
+      onEvent(e);
+      unlocking = false;
+    });
+  }
   const items = [...s.items];
   const last = items[items.length - 1];
-  if (e.type === "text") {
+  if (isTeamEvent(e)) {
+    useAgent.setState({ items: withTeam(items, e, Date.now(), (tool) => HIDDEN.has(toolName(tool))) });
+  } else if (e.type === "text") {
     if (last?.kind === "agent" && !last.ended) items[items.length - 1] = { kind: "agent", text: last.text + e.text };
     else items.push({ kind: "agent", text: e.text });
     useAgent.setState({ items });
@@ -600,18 +669,40 @@ function onEvent(e: AgentEvent) {
     const next = s.status === "working" && (!e.stopped || s.next?.stopped) ? s.next : null;
     const stopped = e.stopped && !next;
     // A stopped turn marks the step it was on; one that changed nothing says so.
-    const marked = settled(items, e.stopped ? "stopped" : "done");
+    const marked = withTeamsEnded(settled(items, e.stopped ? "stopped" : "done"), Date.now(), "stopped");
     const turnStart = marked.map((it) => it.kind).lastIndexOf("user") + 1;
     const turn = marked.slice(turnStart);
     // What the turn changed comes last, after the agent's closing words.
     // A run of a stopped turn was stopped, whether by the panel's Stop or Stop and edit in the top bar.
     const runs = turn.filter((it) => it.kind === "run").map((it) => (stopped ? { ...it, stopped: true } : it));
-    const ordered = [...marked.slice(0, turnStart), ...turn.filter((it) => it.kind !== "run"), ...runs];
+    const looks = turn.filter((it) => it.kind === "looks");
+    const ordered = [...marked.slice(0, turnStart), ...turn.filter((it) => it.kind !== "run" && it.kind !== "looks"), ...runs, ...looks];
+    // The first agent asked something before the others started, so the answer goes to as many.
+    const asked = !e.stopped && s.sentTeam && !turn.some((it) => it.kind === "team") && turn.some((it) => it.kind === "options" && it.chosen === null);
     const draft = s.next && !next ? (s.draft ? `${s.next.text}\n${s.draft}` : s.next.text) : s.draft;
     const attachments = s.next && !next ? [...s.next.context.attachments, ...s.attachments] : s.attachments;
-    useAgent.setState({ items: stopped && !runs.length ? [...ordered, { kind: "stopped" }] : ordered, status: "idle", next: null, draft, attachments, translating: null });
+    useAgent.setState({ items: stopped && !runs.length && !looks.length ? [...ordered, { kind: "stopped" }] : ordered, status: "idle", sentTeam: next ? null : s.sentTeam, agentCount: asked ? s.sentTeam!.agents : s.agentCount, next: null, draft, attachments, translating: null });
     if (next) void start(next.text, next.context);
     else void watchJobs();
+  }
+}
+
+/** The version being put in the project now, whose run its card shows once it ends. */
+let puttingIn: number | null = null;
+
+/** Puts a version an agent made in the project, as one undo step; the chat goes on with the agent that made it. */
+export async function putLook(look: { version: number; session: string }): Promise<boolean> {
+  const { chat } = useAgent.getState();
+  if (!chat) return false;
+  puttingIn = look.version;
+  try {
+    const snap = await invoke<Snapshot>("agent_use_look", { chat, version: look.version, session: look.session, expectedEpoch: useEditor.getState().snap?.sessionEpoch });
+    useEditor.getState().setSnap(snap);
+    return true;
+  } catch (e) {
+    puttingIn = null;
+    useEditor.getState().toast({ kind: "error", text: plainError(errorText(e)) });
+    return false;
   }
 }
 
@@ -630,7 +721,15 @@ export function takeRunSummary(): RunSummary | null {
  */
 export function panelRunEnded(label: string, summary: RunSummary | null): boolean {
   const s = useAgent.getState();
+  if (puttingIn !== null) {
+    const used = { version: puttingIn, changes: summary?.changes ?? null, runId: summary?.runId ?? null };
+    puttingIn = null;
+    useAgent.setState({ items: s.items.map((it) => (it.kind === "looks" && it.looks.some((l) => l.version === used.version) ? { ...it, used } : it)) });
+    return true;
+  }
   if (s.status === "idle") return false;
+  // The run that only kept the project locked while the agents worked on copies.
+  if (s.sentTeam && !summary?.changed && s.items.some((it) => it.kind === "team")) return true;
   // Another run for the same message is one undo step with the first, so its card takes the place of the first one's.
   const first = s.items.find((it) => it.kind === "run" && it.runId !== null && it.runId === summary?.runId);
   const run = {
@@ -662,9 +761,14 @@ useEditor.subscribe((s, prev) => {
 // Undo and Redo, wherever pressed, and the agent's own undo take a run back and make it again.
 useEditor.subscribe(({ snap }, prev) => {
   if (!snap || snap === prev.snap) return;
-  const turned = (it: ChatItem) => it.kind === "run" && it.runId !== null && it.runId === (it.undone ? snap.undoRun : snap.redoRun);
-  if (!useAgent.getState().items.some(turned)) return;
-  useAgent.setState((s) => ({ items: s.items.map((it) => (it.kind === "run" && turned(it) ? { ...it, undone: !it.undone } : it)) }));
+  const turned = (it: { runId: string | null; undone?: boolean }) => it.runId !== null && it.runId === (it.undone ? snap.undoRun : snap.redoRun);
+  const { items } = useAgent.getState();
+  const next = items.map((it) => {
+    if (it.kind === "run" && turned(it)) return { ...it, undone: !it.undone };
+    if (it.kind === "looks" && it.used && turned(it.used)) return { ...it, used: { ...it.used, undone: !it.used.undone } };
+    return it;
+  });
+  if (next.some((it, i) => it !== items[i])) useAgent.setState({ items: next });
 });
 
 // Between turns, a change such as a chosen option or an undone run is kept too.
@@ -699,6 +803,13 @@ export function listenAgentEvents() {
     // comes under the first one's id, so what it changed is both news of that card and the next card's.
     pendingSummary = payload;
     const { items } = useAgent.getState();
+    // A version of an agent's joined the first agent's step, so its card says what the message changed, not the first one's.
+    if (puttingIn !== null) return;
+    const version = items.findLastIndex((it) => it.kind === "looks" && it.used?.runId === payload.runId);
+    if (version >= 0) {
+      useAgent.setState({ items: items.map((it, i) => (i === version && it.kind === "looks" && it.used ? { ...it, used: { ...it.used, changes: payload.changes } } : it)) });
+      return;
+    }
     if (!items.some((it) => it.kind === "run" && it.runId === payload.runId)) return;
     const next = items.map((it) => (it.kind === "run" && it.runId === payload.runId ? { ...it, changes: payload.changes, changed: payload.changed, cut: payload.cut } : it));
     useAgent.setState({ items: next });

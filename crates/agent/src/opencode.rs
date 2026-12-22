@@ -438,6 +438,7 @@ mod tests {
             version: Some(version.into()),
             session: "6f1b1f0e-51ab".into(),
             resume: false,
+            fork_of: None,
             model: Some("openai/gpt".into()),
             effort: None,
             prompt: Message { text: "- cut the pauses".into(), images: vec!["/tmp/a b.jpg".into()] },

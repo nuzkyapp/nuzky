@@ -257,6 +257,7 @@ mod tests {
             version: None,
             session: "a1f9edb8-bc56-437d-b2fc-9b65b15c991d".into(),
             resume: true,
+            fork_of: None,
             model: Some("gemini-3.1-pro-high".into()),
             effort: None,
             prompt: Message::default(),

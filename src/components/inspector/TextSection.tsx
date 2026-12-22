@@ -2,12 +2,11 @@ import { useEffect, useState } from "react";
 import { ownTransform } from "../../lib/keyframes";
 import { create } from "zustand";
 import { AlignCenter, AlignLeft, AlignRight, Ban, RotateCcw } from "lucide-react";
-import { LIMITS } from "../../lib/limits";
 import { parseNumber } from "../../lib/numbers";
 import { BOX_RADIUS, KEYWORD_COLOR, KEYWORD_PICKS, TEXT_GROUPS, TEXT_PRESETS, isLook, sameStyle, scaleStyle, weightOf } from "../../lib/presets";
 import { ALL_WEIGHTS, BOX, CASES, DEFAULT_FONT, HIGHLIGHT, SHADOW, WEIGHT_NAMES, across, boxColorPatch, boxOpacity, boxOpacityPatch, builtInStyles, captionLookEdits, forTrack, keyColorPatch, keyPickPatch, markedByHand, nearestWeight, shadowPatch, sizeRange, titleCmds, unlitReason } from "../../lib/textStyle";
 import { languageName } from "../../lib/transcript";
-import { applyCaptionLook, captionLookCmds, editClip, endPreview, isCaptionTrack, markKeyWords, patched, placeCaptions, presetOver, restyleCaptions, showPastEntry, useCanvasUnit, useEditor, useTextScales, type StylePatch } from "../../lib/store";
+import { applyCaptionLook, captionLookCmds, captionPlace, editClip, endPreview, isCaptionTrack, markKeyWords, patched, placeCaptions, presetOver, restyleCaptions, showPastEntry, useCanvasUnit, useEditor, useTextScales, type StylePatch } from "../../lib/store";
 import type { CaptionPreset, Clip, Project, TextAlign, TextPreset, TextShadow, TextStyle, Track, Transform } from "../../lib/types";
 import { FontPicker } from "../FontPicker";
 import { Select } from "../panel/SpeechControls";
@@ -560,7 +559,7 @@ export function CaptionPosition({ clips, trackId, title = "Position", flush }: {
       <Slider label="Position Y" disabled={none} title={why} mixed={y.mixed} value={y.value * 100} min={-100} max={100} step={0.5} unit="%" format={(v) => v.toFixed(1)} onChange={(v) => set({ y: v / 100 }, "y")} />
       <Slider label="Rotation" disabled={none} title={why} mixed={rotation.mixed} value={rotation.value} min={-180} max={180} step={1} unit="°" format={percent} onChange={(v) => set({ rotation: v }, "rotation")} />
       <Slider label="Opacity" disabled={none} title={why} mixed={opacity.mixed} value={opacity.value * 100} min={0} max={100} step={1} unit="%" format={percent} onChange={(v) => set({ opacity: v / 100 }, "opacity")} />
-      <Button variant="ghost" className="h-7 self-start px-2 text-[12px]" disabled={none} disabledReason={why} onClick={() => set({ x: 0, y: LIMITS.captionY, scale: 1, rotation: 0, opacity: 1 }, "reset")}>
+      <Button variant="ghost" className="h-7 self-start px-2 text-[12px]" disabled={none} disabledReason={why} onClick={() => set({ x: 0, ...captionPlace(useEditor.getState().snap!.project.canvas), rotation: 0, opacity: 1 }, "reset")}>
         <RotateCcw size={13} /> Reset
       </Button>
     </Disclosure>

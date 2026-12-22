@@ -43,6 +43,10 @@ stream-json user messages from stdin while it works; Codex and OpenCode read one
              cover's image with the hook GROKBOT in front, as the guide's cover from a generated picture says
   "image"    (Codex) generates an orange PNG into a Codex home of its own (generated_images/<thread>/) as Codex's image_gen does, imports it with
              import_media and shows it as a picture in picture from 0, as Nuzky's instructions ask
+  a message for several agents (Claude): the first cuts 1-3 s out and ends with the plan, whose fence the panel hides; an
+             agent on a copy puts a title named after its version in, looks at it and says so. With "one runs out" in the
+             message the last agent hits its usage limit after its edit; with "take long" each one works until it is stopped, and
+             with "end slowly" the first one keeps a run open in the end until it is stopped
   "signin"   is not signed in (Claude says so after a second);  "limit" has hit its usage limit
   a message with pictures or a video attached says how many it got, with the size of each picture
   anything else is echoed back.
@@ -60,7 +64,7 @@ With FAKE_AGENT_OLD=1, Claude is a version that does not know `--no-session-pers
 `mcp get nuzky` reads the agent's own settings: Codex prints the entry as JSON, Claude really starts the server and
 reports whether it answered; with FAKE_AGENT_MCP=broken it starts it in an empty runtime folder, so it finds no app.
 """
-import base64, json, os, signal, struct, subprocess, sys, threading, queue, tempfile, time, tomllib, uuid
+import base64, json, os, re, signal, struct, subprocess, sys, threading, queue, tempfile, time, tomllib, uuid
 from pathlib import Path
 
 # On Windows the .cmd that runs this names it (windows_stand_in in tests/e2e/harness.py).
@@ -382,9 +386,11 @@ if AGY and resume and not (sessions / session).exists():
     print(json.dumps({'event': 'result', 'result': {'conversation_id': session, 'status': 'ERROR', 'response': '',
                       'error': f'conversation "{session}" not found', 'finished_reason': 'error'}}), flush=True)
     sys.exit(1)
-if resume and not (sessions / session).exists():
+# Claude's --fork-session goes on from the conversation --resume names in a new one, --session-id.
+goes_on = opt('--resume') if '--fork-session' in args else session
+if resume and not (sessions / goes_on).exists():
     print(f'Error: thread/resume: thread/resume failed: no rollout found for thread id {session} (code -32600)'
-          if CODEX else '\x1b[91m\x1b[1mError: \x1b[0mSession not found' if OPENCODE else f'No conversation found with session ID: {session}', file=sys.stderr)
+          if CODEX else '\x1b[91m\x1b[1mError: \x1b[0mSession not found' if OPENCODE else f'No conversation found with session ID: {goes_on}', file=sys.stderr)
     sys.exit(1)
 (sessions / session).write_text(prompt)
 
@@ -625,6 +631,62 @@ def interrupted(*_):
 
 signal.signal(signal.SIGINT, interrupted)
 message = prompt.split('\n\n[Nuzky]')[0].strip().lower()
+
+
+def team():
+    """The turns of several agents on one message, by the lines Nuzky adds for them; false for any other turn."""
+    number = re.search(r'\[Nuzky\] The user wants (\d) (versions|agents)', prompt)
+    if number:
+        clips = call('get_state', {})['tracks'][0]['clips']
+        run = call('begin_run', {'label': 'Shared cut'})['run_id']
+        call('apply_edits', {'run_id': run, 'request_id': 'cut', 'edits': [
+            {'type': 'rippleDeleteRanges', 'ranges': [{'startUs': 1_000_000, 'endUs': 3_000_000}]}]})
+        call('end_run', {'run_id': run, 'action': 'keep'})
+        end = clips[-1]['startUs'] + clips[-1]['durationUs'] - 2_000_000
+        n, looks = int(number[1]), number[2] == 'versions'
+        if 'end slowly' in message:
+            (LOG / 'end-slowly').touch()
+        names = ['Spotlight', 'Magazine', 'Brick wall', 'Paper', 'Neon'][:n]
+        plan = {'looks': [{'name': name, 'about': f'Big {name.lower()} title', 'direction': f'The {name} look'} for name in names]} if looks else {
+            'style': 'Anton, yellow', 'parts': [{'name': f'Part {i + 1}', 'task': f'Titles of part {i + 1}', 'from_us': end * i // n,
+                                                 'to_us': end * (i + 1) // n} for i in range(n)]}
+        say(f'Střih je hotový.\n\n```nuzky-plan\n{json.dumps(plan)}\n```\n')
+        return True
+    member = re.match(r'\[Nuzky\] You are agent (\d) of (\d)[^"]*"([^"]+)"', prompt)
+    if member:
+        first = (sessions / opt('--resume')).read_text()
+        index, count, name = int(member[1]), int(member[2]), member[3]
+        part = re.search(r'Your part is \[(\d+), (\d+)\)', prompt)
+        start = int(part[1]) if part else 1_000_000
+        state = call('get_state', {})
+        run = call('begin_run', {'label': name})['run_id']
+        call('apply_edits', {'run_id': run, 'request_id': 'title', 'edits': [
+            {'type': 'addText', 'startUs': start, 'text': name,
+             'style': {'fontFamily': 'Anton', 'fontSize': 150, 'color': ['#ffd60a', '#ff9fc6', '#ff6a3d', '#7ee0a1', '#8ab4f8'][index - 1]}}]})
+        if 'one runs out' in first and index == count:
+            text = "You've hit your limit · resets 9pm"
+            emit({'type': 'assistant', 'error': 'rate_limit', 'parent_tool_use_id': None, 'message': {'content': [{'type': 'text', 'text': text}]}})
+            emit({'type': 'result', 'subtype': 'success', 'is_error': True, 'result': text})
+            sys.exit(1)
+        call('inspect_frames', {'times_us': [start + 200_000 * i for i in range(1, 9)], 'width': 640})
+        for _ in range(1200 if 'take long' in first else 25 * index):
+            time.sleep(0.1)
+        call('end_run', {'run_id': run, 'action': 'keep'})
+        say(f'{name}: velký titulek přes celou šířku.')
+        return True
+    if prompt.startswith('[Nuzky] The agents are done'):
+        if (LOG / 'end-slowly').exists():
+            run = call('begin_run', {'label': 'Finish'})['run_id']
+            call('apply_edits', {'run_id': run, 'request_id': 'last', 'edits': [{'type': 'addText', 'startUs': 500_000, 'text': 'Last', 'style': {'fontFamily': 'Anton', 'fontSize': 90, 'color': '#ffffff'}}]})
+            time.sleep(120)
+        texts = [c['content']['text'] for t in call('get_state', {})['tracks'] for c in t['clips'] if c['content']['type'] == 'text']
+        say(f'Video má {len(texts)} titulky v jednom stylu.')
+        return True
+    return False
+
+
+if messages is not None and team():
+    finish()
 # The thumbnail prompt carries Nuzky's guide, whose words would pick the other answers.
 thumbnail = message.startswith('make a 9:16 cover')
 if OPENCODE and message.startswith('think first'):
@@ -909,15 +971,15 @@ elif 'what is in the clips' in message:
     meta = call('clip_metadata', {})['assets'][0]
     call('frame_sheet', {'clip_id': clip, 'count': 4})
     quiet = sound('quiet_point', {'time_us': 2_000_000})
-    spectrum = sound('audio_spectrum', {'clip_id': clip})
+    voice = call('mix_sound', {})['voice']
     described = done(call('describe_clip', {'clip_id': clip, 'max_shots': 1}))
     tracked = done(call('track_object', {'clip_id': clip, 'words': 'dog', 'every_us': 2_000_000}))
     with open(LOG / 'inputs.json', 'w') as f:
-        json.dump({'meta': meta, 'quiet': quiet, 'spectrum': spectrum, 'described': described, 'tracked': tracked}, f)
+        json.dump({'meta': meta, 'quiet': quiet, 'voice': voice, 'described': described, 'tracked': tracked}, f)
     place = meta['location']
     say(f"Natočeno {meta['recorded_at'][:10]} na {meta['device']}, {place['latitude']:.2f} N {place['longitude']:.2f} E. "
         f"{described['shots'][0]['description']} Pes je v záběru v {tracked['found'] * 100:.0f} % pohledů, "
-        f"brum {'je' if spectrum['hum'] else 'není'} slyšet.")
+        f"brum {'je' if 'hum' in json.dumps(voice) else 'není'} slyšet.")
 elif 'two runs' in message:
     try:
         call('analyze', {'kind': 'retakes'})

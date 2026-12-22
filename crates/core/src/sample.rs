@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
-use nuzky_analysis::CaptionGrouping;
 use nuzky_engine::edit::new_id;
 use nuzky_engine::model::{Asset, ClipContent};
 use nuzky_mcp::{sample, transcript};
@@ -181,8 +180,13 @@ fn edit(host: &Host, run_id: &str, samples: &[Asset], breath: Duration) -> Resul
         nuzky_analysis::prepared_word_energy(&state.project, &derived.words, &derived.sources, &host.cache_dir)?;
     let keys = nuzky_analysis::key_words(&derived.words, &energy);
     let look = nuzky_engine::edit::caption_presets()[0].clone();
-    let (captions, _) =
-        transcript::caption_edit(&derived.words, &keys, &state.project, look, CaptionGrouping::default())?;
+    let (captions, _) = transcript::caption_edit(
+        &derived.words,
+        &keys,
+        &state.project,
+        look,
+        crate::speech::grouping(&state.project, None, None),
+    )?;
     let expect = Expect { revision: Some(state.stamp.revision), speech_layout_key: None };
     host.session.apply_edits(run_id, &new_id(), vec![captions], expect)?;
     Ok(())
