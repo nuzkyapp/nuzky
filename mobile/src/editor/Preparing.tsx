@@ -9,7 +9,7 @@ import type { Job, Project } from '../types';
 import { projectWork } from '../work';
 
 /** What is prepared for the project's clips in the background, those the user can stop first. */
-const ORDER = ['proxy', 'matte', 'eyes', 'audio'];
+const ORDER = ['proxy', 'matte', 'eyes', 'stabilize', 'audio'];
 
 const running = (s: { jobs: Record<string, Job> }) => {
   let shown: Job | null = null;
@@ -18,8 +18,8 @@ const running = (s: { jobs: Record<string, Job> }) => {
   return shown;
 };
 
-/** Turns off what looks for the person, or for the eyes, in the clips that show the file at `path`. */
-const turnOff = (project: Project, path: string | undefined, off: { background: { type: 'none' } } | { eyeContact: false }) => {
+/** Turns off what looks for the person or the eyes, or measures the camera's motion, in the clips that show the file at `path`. */
+const turnOff = (project: Project, path: string | undefined, off: { background: { type: 'none' } } | { eyeContact: false } | { stabilize: { type: 'none' } }) => {
   const assets = new Set(project.assets.filter((a) => a.path === path).map((a) => a.id));
   const clips = project.tracks.flatMap((t) => t.clips).filter((c) => c.content.type === 'media' && assets.has(c.content.assetId));
   return edit(clips.map((c) => ({ type: 'updateClip', clipId: c.id, ...off })));
@@ -47,6 +47,7 @@ export function Preparing({ project, children }: { project: Project; children: R
         proxy: { label: 'Stop, and play the original file', run: () => call('cancel', { id: job.id }) },
         matte: { label: 'Turn Background off', run: () => turnOff(project, job.subject, { background: { type: 'none' } }) },
         eyes: { label: 'Turn Eye contact off', run: () => turnOff(project, job.subject, { eyeContact: false }) },
+        stabilize: { label: 'Turn Stabilization off', run: () => turnOff(project, job.subject, { stabilize: { type: 'none' } }) },
       }[job.kind];
   const ask = () => {
     if (!stop) return say(`${what} · ${percent}`);

@@ -9,8 +9,8 @@ use crate::model::{
     Adjust, Animation, Asset, AssetKind, Background, CAPTIONS_TRACK, Canvas, CaptionWord, Chapter, ChromaKey, Clip,
     ClipContent, Crop, Cue, CutKind, Ease, Effect, GraphicValue, Keyframe, Keywords, LetterCase, LogProfile,
     LoopAnimation, Lut, MAX_CANVAS_SIDE, MAX_CLIP_EFFECTS, MAX_FPS, MAX_SCRIPT_CHARS, Mono, Project, ProjectTemplate,
-    ReelCandidate, Shape, ShapeKind, ShapeStyle, SpeedPoint, Stem, TextAlign, TextShadow, TextStyle, Thumbnail,
-    ThumbnailFormat, Track, TrackKind, Transform, Transition, WordCorrection, word_ranges,
+    ReelCandidate, Shape, ShapeKind, ShapeStyle, SpeedPoint, Stabilize, Stem, TextAlign, TextShadow, TextStyle,
+    Thumbnail, ThumbnailFormat, Track, TrackKind, Transform, Transition, WordCorrection, word_ranges,
 };
 
 pub const MAIN_TRACK: &str = "main";
@@ -485,6 +485,11 @@ pub enum EditCmd {
         /// the eyes slide sideways towards where they look most of the take, and glances further away, blinks and
         /// head turns stay as recorded. The eyes are measured once per file in the background.
         eye_contact: Option<bool>,
+        /// Video clips: takes the camera's shake out. `{"type": "smooth", "strength": 0.5}` keeps the camera's own
+        /// moves, strength from 0 (only the jitter goes) to 1 (only slow moves stay, with the most cropped); `{"type":
+        /// "tripod"}` holds the picture still; `{"type": "none"}` shows it as recorded. The picture is enlarged as
+        /// little as hides its edges. The camera's motion is measured once per file in the background.
+        stabilize: Option<Stabilize>,
         /// Video and image clips: the log profile the camera recorded in, such as `appleLog` for an iPhone's Apple
         /// Log, turned into normal colour before the LUT and the adjustments; `none` shows the picture as recorded.
         log: Option<LogProfile>,
@@ -1087,6 +1092,7 @@ pub fn media(asset: &Asset, transform: Transform, shape: Option<Shape>) -> ClipC
         mono: Mono::Off,
         background: Default::default(),
         eye_contact: false,
+        stabilize: Default::default(),
         chroma_key: Default::default(),
         stem: Default::default(),
         log: Default::default(),
@@ -1295,11 +1301,22 @@ impl Project {
             bail!("This clip has no sound to detach");
         }
         let mut sound = Clip::new(new_id(), clip.start_us, clip.duration_us, clip.content.clone());
-        if let ClipContent::Media { transform, adjust, shape, background, eye_contact, log, lut, chroma_key, .. } =
-            &mut sound.content
+        if let ClipContent::Media {
+            transform,
+            adjust,
+            shape,
+            background,
+            eye_contact,
+            stabilize,
+            log,
+            lut,
+            chroma_key,
+            ..
+        } = &mut sound.content
         {
             *chroma_key = ChromaKey::None;
             *eye_contact = false;
+            *stabilize = Stabilize::None;
             *transform = Transform::default();
             *adjust = Adjust::default();
             *shape = None;
@@ -2323,13 +2340,15 @@ impl Project {
                     reverse,
                     ramp,
                     stem,
+                    stabilize,
                     ..
                 } = &mut self.tracks[ti].clips[ci].content
                 {
                     *a = asset.id;
                     *source_in_us = source_in;
-                    // A picture has no time to play backwards or on a ramp.
+                    // A picture has no time to play backwards or on a ramp, and no camera that moves.
                     if asset.kind == AssetKind::Image {
+                        *stabilize = Stabilize::None;
                         *reverse = false;
                         ramp.clear();
                     }
@@ -2721,6 +2740,7 @@ impl Project {
                 mono,
                 background,
                 eye_contact,
+                stabilize,
                 log,
                 lut,
                 chroma_key,
@@ -2778,14 +2798,18 @@ impl Project {
                     picture || chroma_key.as_ref().is_none_or(|k| k.is_none()),
                     "Only video and image clips have a screen to remove"
                 );
-                if eye_contact == Some(true) {
+                if eye_contact == Some(true) || stabilize.is_some_and(|s| !s.is_none()) {
                     let video = match &self.tracks[ti].clips[ci].content {
                         ClipContent::Media { asset_id, .. } => {
                             self.asset(asset_id).is_some_and(|a| a.kind == AssetKind::Video)
                         }
                         _ => false,
                     };
-                    ensure!(video, "Only video clips have eye contact");
+                    ensure!(video || eye_contact != Some(true), "Only video clips have eye contact");
+                    ensure!(
+                        (video && picture) || stabilize.is_none_or(|s| s.is_none()),
+                        "Only video clips can be stabilized"
+                    );
                 }
                 if let Some(background) = background.as_ref().filter(|b| !b.is_none()) {
                     ensure!(picture, "Only video and image clips have a background");
@@ -2857,6 +2881,7 @@ impl Project {
                         mono: mo,
                         background: bg,
                         eye_contact: ec,
+                        stabilize: st,
                         log: lg,
                         lut: lt,
                         chroma_key: ck,
@@ -2912,6 +2937,14 @@ impl Project {
                         }
                         if let Some(x) = eye_contact {
                             *ec = x;
+                        }
+                        if let Some(x) = stabilize {
+                            *st = match x {
+                                Stabilize::Smooth { strength } => Stabilize::Smooth {
+                                    strength: if strength.is_finite() { strength.clamp(0.0, 1.0) } else { 0.5 },
+                                },
+                                other => other,
+                            };
                         }
                         if let Some(x) = keep_pitch {
                             *kp = x;
@@ -5608,6 +5641,7 @@ mod tests {
             mono: None,
             background: None,
             eye_contact: None,
+            stabilize: None,
             chroma_key: None,
             log: None,
             lut: None,
@@ -5762,6 +5796,7 @@ mod tests {
             mono: None,
             background: None,
             eye_contact: None,
+            stabilize: None,
             chroma_key: None,
             log: None,
             lut: None,
@@ -5803,6 +5838,7 @@ mod tests {
             mono: None,
             background: None,
             eye_contact: None,
+            stabilize: None,
             chroma_key: None,
             log: None,
             lut: None,
@@ -5965,6 +6001,7 @@ mod tests {
                     mono: None,
                     background: None,
                     eye_contact: None,
+                    stabilize: None,
                     chroma_key: None,
                     log: None,
                     lut: None,

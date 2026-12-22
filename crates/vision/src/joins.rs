@@ -1,11 +1,12 @@
 //! How a cut will look before it is made: the last picture before it against the first one after it, drawn as the
-//! planned project draws them, with their framing. It says how far the speaker's head jumps and how much of the picture
+//! planned project draws them, with their framing but as recorded: without backgrounds, eye contact and stabilization,
+//! which would have to be prepared first. It says how far the speaker's head jumps and how much of the picture
 //! changes.
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result};
-use nuzky_engine::{Project, Renderer};
+use nuzky_engine::{Project, Renderer, matte::without_backgrounds};
 use serde::Serialize;
 
 use crate::frame::Frame;
@@ -137,7 +138,7 @@ pub fn joins(
     progress: &mut dyn FnMut(f32),
 ) -> Result<Vec<Join>> {
     models::require(models::EYES, models_dir)?;
-    let picture = timeline::picture(project);
+    let picture = timeline::picture(&without_backgrounds(project));
     let size = timeline::size(&picture, LOOK_SIDE);
     let end = picture.duration_us();
     in_parallel(

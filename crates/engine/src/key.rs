@@ -243,6 +243,9 @@ pub fn pick_color(cache_dir: &Path, project: &Project, clip_id: &str, t_us: i64,
     }
     let (clip, asset) = clip_of(project, clip_id)?;
     let look = look(cache_dir, clip, asset, t_us)?;
+    // The point is on the picture as it shows, steady when the clip is stabilized.
+    let steady = crate::stabilize::Cameras::new(cache_dir.to_owned()).warp(project, clip, source_time(clip, t_us));
+    let [u, v] = steady.map_or([u, v], |warp| warp.recorded([u, v]));
     let (x, y) = ((u * look.width as f32) as usize, (v * look.height as f32) as usize);
     let (x, y) = (x.min(look.width - 1), y.min(look.height - 1));
     // A patch, as a single pixel is mostly the noise of the camera.

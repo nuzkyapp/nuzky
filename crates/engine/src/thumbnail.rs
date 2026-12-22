@@ -304,6 +304,7 @@ fn layer(image: Image, corners: Quad, opacity: f32, rect: [f32; 4]) -> Layer {
         corners,
         uv_rotation: 0,
         mirror: false,
+        warp: None,
         opacity,
         adjust: Adjust::default(),
         blur: 0.0,

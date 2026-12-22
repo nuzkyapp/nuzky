@@ -358,6 +358,7 @@ mod tests {
                 mono: Default::default(),
                 background: Default::default(),
                 eye_contact: false,
+                stabilize: Default::default(),
                 chroma_key: Default::default(),
                 stem: Default::default(),
                 log: Default::default(),

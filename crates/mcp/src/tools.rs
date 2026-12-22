@@ -136,7 +136,7 @@ impl std::fmt::Display for Outline {
         write!(
             f,
             "MATTE_NOT_READY: finding the person behind whom the clips' backgrounds go and measuring the eyes of clips \
-             with eye contact, as job {}; {how_far}; wait with job action wait until done, then try again",
+             with eye contact and the camera's motion of stabilized ones, as job {}; {how_far}; wait with job action wait until done, then try again",
             self.job
         )
     }
@@ -758,6 +758,10 @@ impl Backend {
         let on_head = nuzky_engine::render::on_heads(&project, &self.host.cache_dir, &times);
         if !on_head.is_empty() {
             info["on_head"] = json!(on_head);
+        }
+        let stabilized = media::stabilized(&project, &self.host.cache_dir);
+        if !stabilized.is_empty() {
+            info["stabilized"] = json!(stabilized);
         }
         Ok(CallToolResult::success(vec![
             ContentBlock::text(info.to_string()),
@@ -1772,6 +1776,7 @@ impl Backend {
         vision_models::check(nuzky_vision::models::REFRAME, &self.vision_refused)?;
         let refused = self.vision_refused.clone();
         let host = Arc::downgrade(&self.host);
+        let cache = self.host.cache_dir.clone();
         let revision = state.stamp.revision;
         let run_id = args.run_id.clone();
         self.host.start_job(
@@ -1786,6 +1791,7 @@ impl Backend {
                     &models,
                     (width, height),
                     args.clip_ids.as_deref(),
+                    &cache,
                     &cancel,
                     &mut |p| progress.set("following_the_face", Some(p)),
                 )?;
@@ -1843,6 +1849,7 @@ impl Backend {
         owns_run(state, &args.run_id)?;
         let project = self.media_project(&state.project);
         let host = Arc::downgrade(&self.host);
+        let cache = self.host.cache_dir.clone();
         let revision = state.stamp.revision;
         let run_id = args.run_id.clone();
         self.host.start_job(
@@ -1856,6 +1863,7 @@ impl Backend {
                     &args.clip_id,
                     args.at_us,
                     args.region,
+                    &cache,
                     &cancel,
                     &mut |p| progress.set("following", Some(p)),
                 )?;
@@ -3689,8 +3697,9 @@ impl Backend {
     /// follow in the background, which the preview and an export wait for.
     fn await_mattes(&self, project: &Project, state: &SessionState, times: &[i64]) -> Result<()> {
         let cache = &self.host.cache_dir;
-        let eyes = !nuzky_engine::eyes::missing(cache, project).is_empty();
-        let whole = || eyes || self.speakers_unmeasured(project);
+        let measuring = !nuzky_engine::eyes::missing(cache, project).is_empty()
+            || !nuzky_engine::stabilize::missing(cache, project).is_empty();
+        let whole = || measuring || self.speakers_unmeasured(project);
         let ready = || !whole() && nuzky_engine::matte::missing_at(cache, project, times).is_empty();
         if ready() {
             return Ok(());
@@ -3781,7 +3790,7 @@ impl Backend {
                     state.stamp.clone(),
                     move |cancel, progress| {
                         vision_models::prepare_mattes(&project, &cache, &refused, &cancel, &progress)?;
-                        Ok(json!({"prepared": true}))
+                        Ok(json!({"prepared": true, "stabilized": media::stabilized(&project, &cache)}))
                     },
                 )?;
                 started["job_id"].as_str().unwrap_or_default().to_owned()
@@ -3880,6 +3889,7 @@ impl Backend {
         ensure!(self.host.jobs.running_id("reframe").is_none(), "another reframe is running");
         let found = Arc::new(Mutex::new(Vec::new()));
         let into = found.clone();
+        let cache = self.host.cache_dir.clone();
         let started =
             self.host.start_job(&self.client.id, Some(run_id), "reframe", state.stamp, move |cancel, progress| {
                 let mut told = |p| progress.set("following_the_face", Some(p));
@@ -3888,6 +3898,7 @@ impl Backend {
                     &models,
                     (width, height),
                     Some(&wide),
+                    &cache,
                     &cancel,
                     &mut told,
                 )?;

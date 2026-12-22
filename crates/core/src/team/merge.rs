@@ -335,7 +335,9 @@ pub fn merge(base: &Project, parts: &[Part]) -> Result<Merged> {
     };
     for part in parts {
         let kept = (merge.project.clone(), merge.changed.clone(), merge.added.clone());
-        if let Err(error) = merge.take(part).and_then(|()| nuzky_session::validate(&merge.project)) {
+        let taken = merge.take(part);
+        merge.project.version = merge.project.format();
+        if let Err(error) = taken.and_then(|()| nuzky_session::validate(&merge.project)) {
             log::warn!("Leaving out the work of {}: {error:#}", part.name);
             (merge.project, merge.changed, merge.added) = kept;
             merge.left_out.push(format!("{}: all of its work, as it did not fit with the others'", part.name));
@@ -379,7 +381,8 @@ mod tests {
         let mut whole = serde_json::to_value(Project::new("t")).unwrap();
         whole["assets"] = json!([vec![asset("talk", "video", "/talk.mp4")], assets].concat());
         whole["tracks"] = json!(tracks);
-        let project = serde_json::from_value(whole).unwrap();
+        let mut project: Project = serde_json::from_value(whole).unwrap();
+        project.version = project.format();
         nuzky_session::validate(&project).unwrap();
         project
     }
@@ -406,7 +409,8 @@ mod tests {
     #[test]
     fn two_halves_and_the_sound_come_together_on_as_few_tracks_as_one_author_would_use() {
         let base = project(vec![], vec![main_track(), captions()]);
-        // The first splits its clip for a zoom, the second restyles a caption of its half.
+        // The first splits its clip for a zoom, the second restyles a caption of its half and steadies its clip, which
+        // raises the format of the project.
         let mut zoomed =
             track("main", "video", vec![footage("a", 0, 8, 0), footage("a2", 8, 12, 8), footage("b", 20, 20, 30)]);
         zoomed["clips"][1]["content"]["transform"] =
@@ -422,10 +426,12 @@ mod tests {
         );
         let mut moved = captions();
         moved["clips"][1]["content"]["text"] = json!("moved");
+        let mut steady = main_track();
+        steady["clips"][1]["content"]["stabilize"] = json!({"type": "tripod"});
         let second = project(
             vec![asset("w2", "audio", "/whoosh.wav")],
             vec![
-                main_track(),
+                steady,
                 moved,
                 track("g2", "text", vec![title("t2", 30, 4)]),
                 track("fx2", "audio", vec![song("s2", "w2", 30, 1)]),
@@ -450,6 +456,8 @@ mod tests {
         assert_eq!(made.assets.len(), 3, "the same whoosh is one asset");
         let text = serde_json::to_value(&made.tracks.iter().find(|t| t.id == "captions").unwrap().clips[1]).unwrap();
         assert_eq!(text["content"]["text"], "moved");
+        let clip = serde_json::to_value(&made.tracks.iter().find(|t| t.id == "main").unwrap().clips[2]).unwrap();
+        assert_eq!(clip["content"]["stabilize"]["type"], "tripod");
     }
 
     #[test]

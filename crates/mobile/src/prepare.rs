@@ -37,7 +37,7 @@ pub fn start(skipped: &Arc<Skipped>, engine: &Arc<Engine>, project: &Project, ca
     decode_sound(skipped, project, cache);
     make_voice(skipped, project, cache);
     copy_heavy(skipped, engine, project, cache);
-    for people in [People::Eyes, People::Mattes] {
+    for people in People::ALL {
         find_people(skipped, engine, project, cache, people);
     }
 }

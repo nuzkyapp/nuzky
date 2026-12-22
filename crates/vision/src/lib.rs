@@ -24,6 +24,7 @@ pub mod runtime;
 pub mod scene;
 pub mod separate;
 pub mod source;
+mod steady;
 pub mod thumbnails;
 mod timeline;
 

@@ -47,7 +47,9 @@ fn a_boxed_thing_crossing_a_wide_picture_stays_whole_in_a_vertical_frame() {
     // Boxed at 3 s, where the pattern is a third of the way across.
     let [x, y] = pattern_at(3.0);
     let region = [x / WIDE[0], y / WIDE[1], SIDE / WIDE[0], SIDE / WIDE[1]];
-    let followed = follow(&project, &clip, 3_000_000, region, &AtomicBool::new(false), &mut |_| {}).unwrap();
+    let followed =
+        follow(&project, &clip, 3_000_000, region, file.parent().unwrap(), &AtomicBool::new(false), &mut |_| {})
+            .unwrap();
     assert_eq!(followed.lost_us, 0, "lost for {} µs", followed.lost_us);
     assert!(followed.keyframes >= 2, "the picture moves with it: {}", followed.keyframes);
     for cmd in followed.commands {

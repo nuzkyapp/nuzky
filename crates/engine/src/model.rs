@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
 /// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
-pub const PROJECT_VERSION: u32 = 7;
+pub const PROJECT_VERSION: u32 = 8;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
@@ -1089,6 +1089,10 @@ pub enum ClipContent {
         /// measured once per file in the background.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         eye_contact: bool,
+        /// Stabilization (video clips): the camera's shake out of the picture (`crate::stabilize`). The camera's motion
+        /// is measured once per file in the background.
+        #[serde(default, skip_serializing_if = "Stabilize::is_none")]
+        stabilize: Stabilize,
         /// The log profile the camera recorded the clip in (video and image clips), turned into normal colour
         /// before the LUT and the adjustments.
         #[serde(default, skip_serializing_if = "LogProfile::is_none")]
@@ -1610,6 +1614,32 @@ impl Background {
     }
 }
 
+/// How a video clip's camera is steadied (`crate::stabilize`). The picture is enlarged as little as keeps its edges out
+/// of sight.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Stabilize {
+    /// The picture as recorded.
+    #[default]
+    None,
+    /// The camera moves as it did, without the shake.
+    Smooth {
+        /// 0 takes only the jitter out, 1 leaves only slow moves and enlarges the picture the most, up to 1.25 times.
+        #[serde(default = "half")]
+        strength: f32,
+    },
+    /// The camera stands still, as on a tripod; where it moved too far for that, it moves as smoothly as at strength 1.
+    Tripod,
+}
+
+impl Stabilize {
+    pub fn is_none(&self) -> bool {
+        *self == Stabilize::None
+    }
+}
+
 /// What a chroma key takes out of a video or image clip (`crate::key`).
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -2028,14 +2058,18 @@ impl Project {
         }
     }
 
-    /// The oldest format that holds the project: 7 while a clip plays the voice or the background alone, else 6 while a clip has a chroma key, else 5 while one loops an animation,
-    /// else 4 while it keeps transcript cuts, else 3 while a clip is a layer copy, else 2 once its tracks are unlinked, else 1.
+    /// The oldest format that holds the project: 8 while a clip is stabilized, else 7 while one plays the voice or the
+    /// background alone, else 6 while one has a chroma key, else 5 while one loops an animation, else 4 while it keeps
+    /// transcript cuts, else 3 while a clip is a layer copy, else 2 once its tracks are unlinked, else 1.
     pub fn format(&self) -> u32 {
         let kept = self.speech_cuts.iter().flat_map(|c| &c.tracks).map(|t| &t.track);
         let clips = || self.tracks.iter().chain(kept.clone()).flat_map(|t| &t.clips);
         let keyed = |c: &Clip| matches!(&c.content, ClipContent::Media { chroma_key, .. } if !chroma_key.is_none());
         let split = |c: &Clip| matches!(&c.content, ClipContent::Media { stem, .. } if !stem.is_full());
-        if clips().any(split) {
+        let steadied = |c: &Clip| matches!(&c.content, ClipContent::Media { stabilize, .. } if !stabilize.is_none());
+        if clips().any(steadied) {
+            8
+        } else if clips().any(split) {
             7
         } else if clips().any(keyed) {
             6

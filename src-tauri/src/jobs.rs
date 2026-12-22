@@ -29,7 +29,7 @@ pub struct JobEvent {
     #[cfg_attr(
         test,
         ts(
-            type = r#""audio" | "proxy" | "matte" | "eyes" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "split-sound" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats""#
+            type = r#""audio" | "proxy" | "matte" | "eyes" | "stabilize" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "split-sound" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats""#
         )
     )]
     pub kind: &'static str,
@@ -171,24 +171,30 @@ pub fn prepare_media(state: &AppState, project: &Project) {
 /// any more stops (the background turned off, the clip deleted, another project opened); what is done stays. Nothing
 /// starts while the person model is missing, and a file that failed is not tried again until the app restarts.
 pub(crate) fn ensure_mattes(state: &AppState, project: &Project) {
-    ensure_people(state, project, People::Eyes);
-    ensure_people(state, project, People::Mattes);
+    for what in People::ALL {
+        ensure_people(state, project, what);
+    }
 }
 
-/// Finds the person or measures the eyes (`People`) in the frames clips show, as `ensure_mattes` says; the eyes the
-/// same way as the person, with the face models.
+/// Finds the person or measures the eyes or the camera's motion (`People`) in the frames clips show, as `ensure_mattes`
+/// says.
 fn ensure_people(state: &AppState, project: &Project, what: People) {
     let app = state.app.clone();
     let failed = match what {
         People::Mattes => &state.matte_failed,
         People::Eyes => &state.eyes_failed,
+        People::Motion => &state.motion_failed,
     };
     let failed = failed.lock().unwrap().clone();
     for (asset, chunks) in what.to_prepare(project, &state.cache_dir, &state.jobs, &failed) {
         let id = format!("{}:{}", what.kind(), asset.path);
         let Some(flag) = register(&app, &id) else { continue };
         let (worker, job, cache) = (app.clone(), id.clone(), state.cache_dir.clone());
-        let thread = if what == People::Mattes { "person-matte" } else { "eye-measure" };
+        let thread = match what {
+            People::Mattes => "person-matte",
+            People::Eyes => "eye-measure",
+            People::Motion => "camera-motion",
+        };
         let spawned = std::thread::Builder::new().name(thread.into()).spawn(move || {
             let (app, id) = (worker, job);
             let mut rep = Reporter::new(&app, &id, what.kind(), what.label(&asset.name));
@@ -206,7 +212,11 @@ fn ensure_people(state: &AppState, project: &Project, what: People) {
             let cancelled = flag.load(Ordering::Relaxed);
             if result.is_err() && !cancelled {
                 let state = app.state::<AppState>();
-                let failed = if what == People::Mattes { &state.matte_failed } else { &state.eyes_failed };
+                let failed = match what {
+                    People::Mattes => &state.matte_failed,
+                    People::Eyes => &state.eyes_failed,
+                    People::Motion => &state.motion_failed,
+                };
                 failed.lock().unwrap().insert(asset.path.clone());
             }
             rep.finish(result.map(|found| (!found).then(|| "nobody".into())), cancelled);
@@ -218,7 +228,7 @@ fn ensure_people(state: &AppState, project: &Project, what: People) {
             if !quitting && let Ok(open) = state.project() {
                 match what {
                     People::Mattes => ensure_mattes(&state, &open),
-                    People::Eyes => ensure_people(&state, &open, People::Eyes),
+                    People::Eyes | People::Motion => ensure_people(&state, &open, what),
                 }
             }
         });

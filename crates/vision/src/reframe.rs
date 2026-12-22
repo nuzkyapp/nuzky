@@ -22,6 +22,7 @@ use crate::clicks;
 use crate::frame::Frame;
 use crate::models;
 use crate::nets::{Yunet, check_cancel};
+use crate::steady::Steadied;
 use crate::thumbnails::in_parallel;
 
 /// One look every half second; a longer timeline is looked at more sparsely instead of for longer.
@@ -61,6 +62,7 @@ pub fn reframe(
     models_dir: &Path,
     (width, height): (u32, u32),
     clip_ids: Option<&[String]>,
+    cache_dir: &Path,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Reframe> {
@@ -119,6 +121,19 @@ pub fn reframe(
             Ok((look, frames))
         },
     )?;
+    // The faces are where the steady picture of a stabilized clip shows them.
+    let mut steadied =
+        Steadied::new(project, &clips.iter().map(|(clip, _)| *clip).collect::<Vec<_>>(), cache_dir, cancel)?;
+    let mut place = |i: usize, u: i64, look: &mut Look| {
+        if let Some(warp) = steadied.warp(clips[i].0, u) {
+            for face in &mut look.faces {
+                let k = warp.zoom();
+                *face = Face { at: warp.shown(face.at), area: face.area * k * k, width: face.width * k };
+            }
+        }
+    };
+    let mut found = found;
+    looks.iter().zip(&mut found).for_each(|(&(i, u, ..), (look, _))| place(i, u, look));
     // Where each cut is between two of the small frames, then to the microsecond.
     let rough: Vec<(usize, i64, i64)> = (0..clips.len())
         .flat_map(|i| {
@@ -159,13 +174,14 @@ pub fn reframe(
                 .collect::<Vec<_>>()
         })
         .collect();
-    let extra_found = in_parallel(
+    let mut extra_found = in_parallel(
         &extra,
         cancel,
         &mut |p| progress(0.97 + p * 0.03),
         || Ok((Renderer::new().context("Starting frame renderer")?, Yunet::load(models_dir)?)),
         |(renderer, yunet), &(i, u), cancel| Ok(look_at(renderer, yunet, &solos[i].0, solos[i].1, u, cancel)?.0),
     )?;
+    extra.iter().zip(&mut extra_found).for_each(|(&(i, u), look)| place(i, u, look));
     let mut out = Reframe {
         commands: [
             (!copies.is_empty()).then_some(EditCmd::DeleteClips { clip_ids: copies }),
@@ -440,11 +456,14 @@ pub(crate) fn solo(project: &Project, clip: &Clip, asset: &Asset, side: u32) -> 
         transition_in: None,
         ..clip.clone()
     };
-    if let ClipContent::Media { transform, shape, background, eye_contact, chroma_key, .. } = &mut clip.content {
+    if let ClipContent::Media { transform, shape, background, eye_contact, stabilize, chroma_key, .. } =
+        &mut clip.content
+    {
         *transform = Transform::default();
         *shape = None;
         *background = Background::None;
         *eye_contact = false;
+        *stabilize = Default::default();
         *chroma_key = Default::default();
     }
     solo.tracks[0].clips = vec![clip];
@@ -638,6 +657,7 @@ pub(crate) fn update(clip_id: &str, transform: Transform) -> EditCmd {
         mono: None,
         background: None,
         eye_contact: None,
+        stabilize: None,
         chroma_key: None,
         log: None,
         lut: None,
@@ -792,7 +812,9 @@ mod tests {
             let first = project.tracks[0].clips[0].id.clone();
             project.apply(EditCmd::SplitClip { clip_id: first, at_us }).unwrap();
         }
-        let reframed = reframe(&project, &models, (1080, 1920), None, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        let reframed =
+            reframe(&project, &models, (1080, 1920), None, &std::env::temp_dir(), &AtomicBool::new(false), &mut |_| {})
+                .unwrap();
         for cmd in reframed.commands.clone() {
             project.apply(cmd).unwrap();
         }

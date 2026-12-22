@@ -413,6 +413,7 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
                 lut: lt1,
                 chroma_key: c1,
                 stem: st1,
+                stabilize: steady1,
                 ..
             },
             ClipContent::Media {
@@ -436,6 +437,7 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
                 lut: lt2,
                 chroma_key: c2,
                 stem: st2,
+                stabilize: steady2,
                 ..
             },
         ) = (&o.content, &clip.content)
@@ -524,6 +526,13 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
                     Background::None => "Removed the background of",
                     Background::Blur { .. } => "Blurred the background of",
                     Background::Color { .. } | Background::Image { .. } => "Replaced the background of",
+                });
+            }
+            if steady1 != steady2 {
+                push(match (steady1.is_none(), steady2.is_none()) {
+                    (true, false) => "Stabilized",
+                    (false, true) => "Turned off Stabilization for",
+                    _ => "Changed the stabilization of",
                 });
             }
             if c1 != c2 {

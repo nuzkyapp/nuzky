@@ -14,9 +14,9 @@ use serde::Serialize;
 /// echo-free versions, and downloaded sounds
 /// not added yet.
 const SOUND: &[&str] = &["pcm", "stems", "voice", "dereverb", "sounds"];
-/// Preview copies of heavy video, outlines of the person, measured eyes, cover masks, project cards, pictures sent to
-/// agents and what agents are told the files show.
-const PICTURES: &[&str] = &["proxy", "matte", "eyes", "masks", "posters", "attachments", "looks"];
+/// Preview copies of heavy video, outlines of the person, measured eyes and camera motion, cover masks, project cards,
+/// pictures sent to agents and what agents are told the files show.
+const PICTURES: &[&str] = &["proxy", "matte", "eyes", "motion", "masks", "posters", "attachments", "looks"];
 const YOUTUBE: &[&str] = &["youtube"];
 /// A file being written is never removed under its writer; one left from a crash goes once it is this old.
 const UNFINISHED_AGE: Duration = Duration::from_secs(24 * 60 * 60);
@@ -164,6 +164,7 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
             "matte",
             "glance",
             "eyes",
+            "stabilize",
             "cover-mask",
             "cover-pick",
             "faces",
@@ -199,6 +200,7 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
         "proxy" => "the preview copy of your video",
         "matte" | "glance" | "cover-mask" | "cover-pick" => "Nuzky to finish finding the person",
         "eyes" => "Nuzky to finish measuring the eyes",
+        "stabilize" => "Nuzky to finish measuring the camera's motion",
         "map" => "Nuzky to finish looking at your videos",
         "posters" | "thumbs" | "still" | "filmstrip" => "Nuzky to finish drawing the pictures",
         _ => "the analysis",

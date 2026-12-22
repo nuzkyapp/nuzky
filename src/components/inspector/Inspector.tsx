@@ -20,6 +20,7 @@ import { AnimationSection } from "./AnimationSection";
 import { BackgroundSection } from "./BackgroundSection";
 import { ChromaKeySection } from "./ChromaKeySection";
 import { EyeContactSection } from "./EyeContactSection";
+import { StabilizeSection } from "./StabilizeSection";
 import { BeatsSection } from "./BeatsSection";
 import { EffectsSection } from "./EffectsSection";
 import { InspectorHeader } from "./Header";
@@ -110,6 +111,7 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
           {(tab === "video" || tab === "transform") && <TransformSection clip={clip} asset={asset} caption={kind === "caption"} fold={tab === "video"} follow={asset?.kind === "video"} />}
           {tab === "video" && c.type === "media" && (
             <>
+              {asset?.kind === "video" && <StabilizeSection clips={[clip]} fold />}
               <ShapeSection clip={clip} content={c} />
               {asset && <MaskSection clip={clip} asset={asset} />}
               <BackgroundSection clips={[clip]} fold />

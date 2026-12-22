@@ -9,8 +9,8 @@ use nuzky_engine::{
         LOOP_ROUND_US, Lut, MAX_BORDER_WIDTH, MAX_CANVAS_SIDE, MAX_CHAPTER_TITLE_CHARS, MAX_CHAPTERS, MAX_CLIP_EFFECTS,
         MAX_CORRECTION_CHARS, MAX_FONT_HEIGHT_RATIO, MAX_LEFT_OUT, MAX_LEFT_OUT_CHARS, MAX_MASK_OFFSET, MAX_MASK_SIZE,
         MAX_REEL_HOOK_CHARS, MAX_REEL_TITLE_CHARS, MAX_REEL_WHY_CHARS, MAX_SCRIPT_CHARS, MAX_SHADOW, MAX_SHAPE_SIDE,
-        MAX_SHAPE_STROKE, MAX_SPEECH_CUTS, MAX_TEXT_WIDTH_RATIO, ReelCandidate, ReelStatus, TextStyle, Thumbnail,
-        TrackKind, Transform, language_name, max_stroke_width, unit_of,
+        MAX_SHAPE_STROKE, MAX_SPEECH_CUTS, MAX_TEXT_WIDTH_RATIO, ReelCandidate, ReelStatus, Stabilize, TextStyle,
+        Thumbnail, TrackKind, Transform, language_name, max_stroke_width, unit_of,
     },
 };
 
@@ -519,6 +519,7 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
             mono,
             background,
             eye_contact,
+            stabilize,
             log,
             lut,
             chroma_key,
@@ -607,6 +608,18 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
                 "INVALID_PROJECT: only video clips have eye contact, not {}",
                 clip.id
             );
+            ensure!(
+                stabilize.is_none() || (kind == TrackKind::Video && asset.kind == AssetKind::Video),
+                "INVALID_PROJECT: only video clips can be stabilized, not {}",
+                clip.id
+            );
+            if let Stabilize::Smooth { strength } = stabilize {
+                ensure!(
+                    (0.0..=1.0).contains(strength),
+                    "INVALID_PROJECT: stabilizing {} needs a strength from 0 to 1",
+                    clip.id
+                );
+            }
             let picture = kind == TrackKind::Video && asset.kind != AssetKind::Audio;
             ensure!(
                 picture || (log.is_none() && lut.is_none()),

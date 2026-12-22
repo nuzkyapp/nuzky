@@ -257,6 +257,7 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
                 mono,
                 background,
                 eye_contact,
+                stabilize,
                 log,
                 lut,
                 chroma_key,
@@ -295,6 +296,7 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
                 (!mono.is_off(), "Mono sound"),
                 (!background.is_none(), "Backgrounds behind the person"),
                 (*eye_contact, "Eye contact"),
+                (!stabilize.is_none(), "Stabilization"),
                 (!chroma_key.is_none(), "Chroma key"),
                 (shape.is_some(), "Rounded corners, borders and shadows"),
             ] {

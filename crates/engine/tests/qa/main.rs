@@ -16,6 +16,7 @@ mod qa_proxy;
 mod qa_recap;
 mod qa_retime;
 mod qa_shapes;
+mod qa_stabilize;
 #[path = "../qa_support/mod.rs"]
 mod qa_support;
 mod qa_three;

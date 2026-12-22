@@ -24,6 +24,7 @@ use crate::model::{
     MAX_CLIP_EFFECTS, Project, Track, TrackKind, Transform, TransitionKind, key_words, parse_color, spoken_word,
 };
 use crate::plugin_effects::{self, Lookup};
+use crate::stabilize::{Cameras, Found as Camera};
 use crate::text::{TextRenderer, TextStats};
 use crate::worker::{Missed, Patience, STALL, VideoWorker};
 
@@ -120,6 +121,8 @@ pub struct Renderer {
     /// Each frame with its eyes moved, by the frame as decoded, which the entry keeps, and by how far they moved, which
     /// a trim elsewhere in the take can change, while the frame is drawn.
     eye_fixed: HashMap<(usize, [u32; 2]), [RgbaFrame; 2]>,
+    /// The steady cameras of stabilized clips (`crate::stabilize`), read beside the mattes.
+    cameras: Option<Cameras>,
     /// Background images, upright, by the file as it is now (`media::file_key`), so an image saved again is read again.
     pictures: HashMap<String, Image>,
     pub late_layers: u64,
@@ -568,7 +571,15 @@ fn placement_quad(project: &Project, place: &Placement, k: f32) -> Quad {
     quad(&transform, size, cw, ch, k)
 }
 
-fn decode_resolution(project: &Project, clip: &Clip, asset: &Asset, k: f32, max_side: u32) -> (u32, u32) {
+/// `steadied`: how much stabilizing enlarges the clip's picture.
+fn decode_resolution(
+    project: &Project,
+    clip: &Clip,
+    asset: &Asset,
+    k: f32,
+    max_side: u32,
+    steadied: f32,
+) -> (u32, u32) {
     let base = match clip.content {
         ClipContent::Media { transform, .. }
         | ClipContent::Text { transform, .. }
@@ -578,6 +589,8 @@ fn decode_resolution(project: &Project, clip: &Clip, asset: &Asset, k: f32, max_
     };
     let mut scale = clip.keyframes.iter().map(|key| key.transform.scale).reduce(f32::max).unwrap_or(base);
     scale *= max_animation_scale(clip) * headroom(project, clip, asset);
+    // In steps, so moving the strength does not start the decoder over each time.
+    scale *= (steadied * 10.0 - 1e-3).ceil() / 10.0;
     if project.tracks.iter().filter(|t| t.id == crate::edit::MAIN_TRACK).any(|t| {
         t.clips.windows(2).any(|pair| {
             let Some(t) = pair[1].transition_in else { return false };
@@ -623,6 +636,7 @@ impl Renderer {
             behind: HashMap::new(),
             eyes: None,
             eye_fixed: HashMap::new(),
+            cameras: None,
             pictures: HashMap::new(),
             late_layers: 0,
             plugins: plugin_effects::plugins_dir(),
@@ -858,10 +872,11 @@ impl Renderer {
         Ok(())
     }
 
-    /// Reads person mattes and measured eyes from `cache_dir`. Without it a clip with a background fails with
-    /// `MATTE_MISSING`, and one with eye contact with `EYES_MISSING`.
+    /// Reads person mattes, measured eyes and camera motion from `cache_dir`. Without it a clip with a background fails
+    /// with `MATTE_MISSING`, one with eye contact with `EYES_MISSING` and a stabilized one with `MOTION_MISSING`.
     pub fn use_mattes(&mut self, cache_dir: PathBuf, pending: Pending) {
         self.eyes = Some(Eyes::new(cache_dir.clone()));
+        self.cameras = Some(Cameras::new(cache_dir.clone()));
         self.mattes = Some((Mattes::new(cache_dir), pending));
     }
 
@@ -1138,6 +1153,7 @@ impl Renderer {
             corners: quad(&offset, size, w as f32, h as f32, 1.0),
             uv_rotation: layer.uv_rotation,
             mirror: layer.mirror,
+            warp: layer.warp,
             opacity: layer.opacity * uncovered,
             adjust: layer.adjust,
             blur: 0.0,
@@ -1166,7 +1182,8 @@ impl Renderer {
             else {
                 continue;
             };
-            let size = decode_resolution(project, clip, asset, k, self.gpu.max_texture_dimension());
+            let steadied = self.camera(project, clip).map_or(1.0, |camera| camera.zoom());
+            let size = decode_resolution(project, clip, asset, k, self.gpu.max_texture_dimension(), steadied);
             let backward = crate::retime::Retime::of(clip).is_some_and(|map| map.reverse()) != reverse;
             self.worker(&clip.id, &asset.path, false)
                 .get(source_time(clip, first).min((asset.duration_us - 1).max(0)), size, false, None, backward)
@@ -1318,6 +1335,7 @@ impl Renderer {
         let mut corners = placement_quad(project, &place, k);
         let Placement { pose: Pose { transform, blur, .. }, size, text } = place;
         let mut matte = None;
+        let mut warp = None;
         let mut effects = Vec::new();
         let mut color = ClipColor::default();
         let mut vector = None;
@@ -1328,7 +1346,9 @@ impl Renderer {
             ClipContent::Media { asset_id, adjust, background, eye_contact, log, lut, chroma_key, .. } => {
                 let Some(asset) = project.asset(asset_id) else { return Ok(None) };
                 // A stable conversion size avoids flushing the decoder queue on every animation frame.
-                let decoded = decode_resolution(project, clip, asset, k, self.gpu.max_texture_dimension());
+                let camera = self.camera(project, clip);
+                let steadied = camera.as_ref().map_or(1.0, Camera::zoom);
+                let decoded = decode_resolution(project, clip, asset, k, self.gpu.max_texture_dimension(), steadied);
                 let source_t = if asset.kind == AssetKind::Image {
                     0
                 } else {
@@ -1369,6 +1389,13 @@ impl Renderer {
                     self.late_layers += 1;
                 }
                 let Some(mut frame) = frame else { return Ok(None) };
+                match &camera {
+                    Some(Camera::Missing) if !matches!(self.mattes, Some((_, Pending::Original))) => {
+                        bail!("MOTION_MISSING: the camera motion in {} is not measured yet", asset.name)
+                    }
+                    Some(camera) => warp = camera.warp(frame.t_us),
+                    None => {}
+                }
                 if *eye_contact && asset.kind == AssetKind::Video {
                     frame = self.eyes_for(project, asset, source_t, frame)?;
                 }
@@ -1463,6 +1490,7 @@ impl Renderer {
             corners,
             uv_rotation: rotation,
             mirror,
+            warp,
             opacity: transform.opacity,
             adjust,
             blur: 0.0,
@@ -1515,6 +1543,14 @@ impl Renderer {
             }
         };
         loaded.map(|lut| (lut, strength.clamp(0.0, 1.0)))
+    }
+
+    /// The steady camera of a stabilized clip; `None` for one shown as recorded.
+    fn camera(&mut self, project: &Project, clip: &Clip) -> Option<Camera> {
+        match &mut self.cameras {
+            Some(cameras) => cameras.find(project, clip),
+            None => crate::stabilize::is_on(clip).then_some(Camera::Missing),
+        }
     }
 
     /// `frame` with its eyes turned back towards the lens (`crate::eyes`); as recorded while they are not measured,
@@ -2130,6 +2166,7 @@ pub(crate) fn solid(image: &Image, w: u32, h: u32) -> Layer {
         corners: [[0.0, 0.0], [w as f32, 0.0], [w as f32, h as f32], [0.0, h as f32]],
         uv_rotation: 0,
         mirror: false,
+        warp: None,
         opacity: 1.0,
         adjust: Adjust::default(),
         blur: 0.0,
@@ -2578,6 +2615,7 @@ mod tests {
                     mono: Default::default(),
                     background: Default::default(),
                     eye_contact: false,
+                    stabilize: Default::default(),
                     chroma_key: Default::default(),
                     stem: Default::default(),
                     log: Default::default(),
