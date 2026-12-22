@@ -81,7 +81,7 @@ struct Inner {
     /// Counts the messages the user sent to the AI panel's agent.
     message: u64,
     /// The message each version kept beside the project was made for.
-    beside: HashMap<u64, u64>,
+    beside: HashMap<u64, run::Message>,
     answer: Option<Answer>,
     history: History,
     stopped_runs: HashSet<String>,

@@ -664,7 +664,7 @@ impl ProjectSession {
     }
 
     /// Keeps `project` as a version the project itself never was, such as a look an agent made on a copy, so it can be
-    /// put in later with `put_version` or `undo_to`. The project and its undo steps stay as they are.
+    /// put in later with `begin_version_run` or `undo_to`. The project and its undo steps stay as they are.
     pub fn keep_beside(&self, project: &Project, label: &str) -> Result<VersionInfo> {
         validate(project)?;
         let mut inner = self.inner.lock().unwrap();
@@ -675,8 +675,9 @@ impl ProjectSession {
             writer.history(write);
         }
         let version = inner.history.versions.last().map(Version::info).context("SAVE_FAILED: keeping the version")?;
-        let message = inner.message;
-        inner.beside.insert(version.index, message);
+        if let Some(message) = inner.run.as_ref().and_then(|run| run.message.clone()) {
+            inner.beside.insert(version.index, message);
+        }
         Ok(version)
     }
 

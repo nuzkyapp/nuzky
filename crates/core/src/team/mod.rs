@@ -202,9 +202,6 @@ pub struct Team {
     /// Held while the work ends, so a stop that comes meanwhile returns once the project is unlocked.
     ending: Mutex<()>,
     stopped: AtomicBool,
-    /// The stop takes back what the message changed; the project is the open one.
-    discard: AtomicBool,
-    project: Mutex<Weak<Host>>,
     reader: Mutex<plan::Reader>,
     /// The first agent asked the user something, which comes before any other agent starts.
     asked: AtomicBool,
@@ -229,8 +226,6 @@ impl Team {
             work: Mutex::default(),
             ending: Mutex::default(),
             stopped: AtomicBool::new(false),
-            discard: AtomicBool::new(false),
-            project: Mutex::default(),
             reader: Mutex::default(),
             asked: AtomicBool::new(false),
             together: AtomicBool::new(false),
@@ -308,7 +303,6 @@ impl Team {
         first: &str,
         written: Option<&str>,
     ) -> anyhow::Result<()> {
-        *self.project.lock().unwrap() = Arc::downgrade(&host);
         if self.stopped.load(Ordering::Acquire) {
             return self.ended_stopped();
         }
@@ -439,18 +433,9 @@ impl Team {
     }
 
     fn ended_stopped(&self) -> anyhow::Result<()> {
-        self.take_back();
         self.over();
         self.shell.end(AgentEvent::Done { stopped: true });
         Ok(())
-    }
-
-    /// Takes back what the message changed, once, when the user stopped it so.
-    fn take_back(&self) {
-        let host = self.project.lock().unwrap().upgrade().filter(|_| self.discard.load(Ordering::Acquire));
-        if let Some(Err(error)) = host.map(|host| host.session.undo_message()) {
-            log::info!(target: "agent", "Taking back what the agents made: {error:#}");
-        }
     }
 
     fn start(self: &Arc<Self>, i: usize, mut start: Start, tell: &mpsc::Sender<(usize, AgentEvent)>) {
@@ -570,26 +555,23 @@ impl Team {
         }
     }
 
-    /// Stops them all. When this returns the project is unlocked, with what they did so far in it or among its versions,
-    /// or with `Discard` as it was before the message. False when the agents do not work on copies now.
-    pub fn stop(&self, action: EndAction) -> bool {
+    /// Stops them all. What they did so far is in the project, or among its versions, when this returns, and the
+    /// project is unlocked. False when the agents do not work on copies now.
+    pub fn stop(&self) -> bool {
         {
             let phase = self.phase.lock().unwrap();
-            // Opening the other project stops it once more, without a word on the changes.
-            self.discard.fetch_or(matches!(action, EndAction::Discard), Ordering::AcqRel);
             self.stopped.store(true, Ordering::Release);
             if *phase != Phase::Copies {
                 return false;
             }
         }
         self.finish();
-        self.take_back();
         true
     }
 
     /// As `stop`, and waits until nothing of the team is left on this computer, for an app that quits.
     pub fn quit(&self) {
-        self.stop(EndAction::Keep);
+        self.stop();
         let leaving = self.leaving.lock().unwrap().take();
         if let Some(leaving) = leaving {
             leaving.join().ok();
@@ -625,13 +607,11 @@ impl Team {
             // Its late calls are refused, so what is read below is all it did.
             member.host.stop_run().ok();
         }
-        let discard = self.discard.load(Ordering::Acquire);
-        let finished = if discard { Finished::default() } else { work.collect(self.ask.mode) };
+        let finished = work.collect(self.ask.mode);
         if let Err(error) = work.host.session.end_run(&work.run, EndAction::Keep) {
             log::info!(target: "agent", "The agents' run had ended: {error:#}");
         }
         match self.ask.mode {
-            _ if discard => {}
             Mode::Looks if !work.looks.is_empty() => self.shell.emit(TeamEvent::Looks { looks: work.looks.clone() }),
             Mode::Split if finished.made > 0 => self.shell.emit(TeamEvent::Together),
             _ => {}

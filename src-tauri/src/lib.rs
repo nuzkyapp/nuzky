@@ -686,11 +686,17 @@ fn stop_run(
 ) -> CmdResult<Snapshot> {
     // The AI panel's agent stops too, so it does not go on editing; before the session lock, never inside it.
     let action = if discard == Some(true) { nuzky_session::EndAction::Discard } else { nuzky_session::EndAction::Keep };
-    // Several agents of the panel end their run themselves.
-    let ended = panel.stop_with(action);
+    let several = panel.team_works();
+    panel.stop();
     let current = lock_session(&state.session, expected_epoch.as_deref())?;
-    if !ended {
-        current.host.end_open_run(action).map_err(err)?;
+    match current.host.end_open_run(action) {
+        // Several agents end their run themselves, with what they made until now.
+        Err(error) if several && error.to_string().starts_with("INVALID_RUN") => {}
+        ended => drop(ended.map_err(err)?),
+    }
+    // Their message takes several runs, of which only the last may be open.
+    if several && discard == Some(true) {
+        current.host.session.undo_message().map_err(err)?;
     }
     current.snapshot(Vec::new())
 }

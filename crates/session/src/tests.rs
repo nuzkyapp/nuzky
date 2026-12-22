@@ -1512,14 +1512,16 @@ fn a_version_kept_beside_the_project_goes_in_later_and_one_undo_takes_the_messag
     let first = s.begin_panel_run("Cut".into(), None, "chat").unwrap().run_id;
     apply(&s, &first, "Cut");
     s.end_run(&first, EndAction::Keep).unwrap();
+    let lock = s.begin_panel_run("Making 2 versions".into(), None, "chat").unwrap().run_id;
     let looks: Vec<_> = ["Neon", "Paper"]
         .map(|name| s.keep_beside(&Project { name: name.into(), ..f.disk() }, &format!("Version {name}")).unwrap())
         .into();
+    s.end_run(&lock, EndAction::Keep).unwrap();
     assert_eq!(f.disk().name, "Cut", "keeping versions leaves the project alone");
     assert_eq!(s.run_versions().unwrap().unwrap().1.unwrap().name, "Original");
 
     let use_look = |index| {
-        let run = s.begin_version_run("Version".into(), "chat", index).unwrap().run_id;
+        let run = s.begin_version_run("Version".into(), "after Stop all", index).unwrap().run_id;
         s.replace_in_run(&run, s.kept(&Target::Index(index)).unwrap()).unwrap();
         s.end_run(&run, EndAction::Keep).unwrap();
     };

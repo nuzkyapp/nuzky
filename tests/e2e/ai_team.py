@@ -180,6 +180,12 @@ def ai_team_split(r):
     r.check('undoing the changes before another project opens takes back all the message did', wait(lambda: idle(r) and r.state()['tracks'] == kept, 10),
             [agent(r), r.s.run(TITLES)])
     r.check('and leaves nothing of the agents', wait(lambda: left(r) == [], 15), left(r))
+    choose(r, 2, 'Split the work')
+    r.key('Escape')
+    send(r, 'Make it nice and end slowly')
+    r.check('the first agent finishes the parts that came together', wait(lambda: 'Last' in r.s.run(TITLES), 60) and 'Part 1' in r.s.run(TITLES), [r.s.run(TITLES), panel(r)['text'][-400:]])
+    r.s.run("const s = window.__nuzky.store.getState(); window.__nuzky.api.stopRun(s.snap.sessionEpoch, true).then((snap) => s.setSnap(snap))")
+    r.check('undoing the changes then takes back the parts too', wait(lambda: idle(r) and r.state()['tracks'] == kept, 10), [agent(r), r.s.run(TITLES)])
 
     choose(r, 5, 'Different looks')
     r.key('Escape')

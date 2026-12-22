@@ -20,13 +20,13 @@ pub(crate) struct Run {
     /// The project when the run began, to tell the user what it changed.
     before: Project,
     /// The user's message the run answers, for an agent of the AI panel.
-    message: Option<Message>,
+    pub(crate) message: Option<Message>,
     awake: Option<Box<dyn Send>>,
 }
 
 /// A message to the AI panel's agent: the conversation it belongs to and its number.
 #[derive(Clone, PartialEq)]
-struct Message {
+pub(crate) struct Message {
     conversation: String,
     number: u64,
 }
@@ -129,18 +129,17 @@ impl ProjectSession {
         let info = RunInfo { run_id: run_id.clone(), label, agent };
         let before = inner.editor.project.clone();
         let message = conversation.map(|(id, version)| {
-            let number = match version {
+            if let Some(message) = version.and_then(|version| inner.beside.get(&version)) {
+                return message.clone();
+            }
+            if let Some(version) = version {
                 // From an earlier visit: of no message of this one.
-                Some(version) if !inner.beside.contains_key(&version) => {
-                    inner.message += 1;
-                    let number = inner.message;
-                    inner.beside.insert(version, number);
-                    number
-                }
-                Some(version) => inner.beside[&version],
-                None => inner.message,
-            };
-            Message { conversation: id.to_owned(), number }
+                inner.message += 1;
+                let message = Message { conversation: id.to_owned(), number: inner.message };
+                inner.beside.insert(version, message.clone());
+                return message;
+            }
+            Message { conversation: id.to_owned(), number: inner.message }
         });
         inner.run = Some(Run { info: info.clone(), touched: Instant::now(), ending: None, before, message, awake });
         log::info!(target: "action", "ai run started");
