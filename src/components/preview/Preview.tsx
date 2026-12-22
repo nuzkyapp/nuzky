@@ -5,6 +5,7 @@ import { glowFade, makeGlow, type GlowLayout } from "../../lib/glow";
 import { AudioLines, Maximize, Minimize, Pause, Play, SkipBack, SkipForward, ScreenShare, Smartphone, SquareSplitHorizontal, Volume2, VolumeX, X } from "lucide-react";
 import { api } from "../../lib/api";
 import { useCover } from "../../lib/cover";
+import { stopPickingScreen, useKey } from "../../lib/chromaKey";
 import { stopPicking, useFollow } from "../../lib/follow";
 import { toggleCompare, toggleFullPreview, toggleMuted, usePreview } from "../../lib/preview";
 import { NO_ADJUST, sameAdjust } from "../../lib/presets";
@@ -23,6 +24,7 @@ import { KindIcon } from "../panel/assets";
 import { FollowPicker, FollowStatus } from "./FollowPicker";
 import { LayerOverlay } from "./LayerOverlay";
 import { PreviewDrop } from "./PreviewDrop";
+import { ScreenPicker, ScreenPickerStatus } from "./ScreenPicker";
 import { RatioMenu } from "./RatioMenu";
 import { SpeedMenu } from "./SpeedMenu";
 import { FacesStatus } from "./FacesStatus";
@@ -181,6 +183,7 @@ export function Preview() {
   const { muted, full, compare } = usePreview();
   const windowOpen = usePreviewWindow((s) => s.open);
   const picking = useFollow((s) => !!s.picking);
+  const pickingScreen = useKey((s) => !!s.picking);
   const { togglePlay, seek } = useEditor.getState();
   const sectionRef = useRef<HTMLElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -231,8 +234,11 @@ export function Preview() {
   // Another view or project takes the comparison away rather than bringing it back on return.
   useEffect(() => {
     if (cover || reels || source || home) usePreview.setState({ compare: null });
-    // Choosing what to follow needs the timeline's picture.
-    if (cover || reels || source || home || compare !== null) stopPicking();
+    // Choosing what to follow and picking a screen's colour need the timeline's picture.
+    if (cover || reels || source || home || compare !== null) {
+      stopPicking();
+      stopPickingScreen();
+    }
   }, [cover, reels, source, home, compare]);
   const deviceBox = useRef({ w: 0, h: 0 });
   useEffect(() => {
@@ -328,6 +334,7 @@ export function Preview() {
         {cover && box.w > 0 && <CoverStage format={cover} box={box} />}
         {!cover && <ReframeStatus />}
         {!cover && <FollowStatus />}
+        {!cover && <ScreenPickerStatus />}
         {!cover && <FacesStatus />}
         {source && (
           <>
@@ -377,7 +384,8 @@ export function Preview() {
             </div>
             {/* Outside the clipped frame so handles of a layer larger than the canvas stay reachable. */}
             {!empty && !engineError && canvas && fit.w > 0 && !reels && compare === null && !cover && picking && <FollowPicker width={fit.w} height={fit.h} />}
-            {!empty && !engineError && canvas && fit.w > 0 && !reels && compare === null && !picking && <LayerOverlay width={fit.w} height={fit.h} bleed={{ x: (box.w - fit.w) / 2, y: (box.h - fit.h) / 2 }} />}
+            {!empty && !engineError && canvas && fit.w > 0 && !reels && compare === null && !cover && pickingScreen && <ScreenPicker width={fit.w} height={fit.h} />}
+            {!empty && !engineError && canvas && fit.w > 0 && !reels && compare === null && !picking && !pickingScreen && <LayerOverlay width={fit.w} height={fit.h} bleed={{ x: (box.w - fit.w) / 2, y: (box.h - fit.h) / 2 }} />}
             {!empty && !engineError && canvas && !reels && !cover && <PreviewDrop canvas={canvas} />}
             {compare !== null && !empty && !engineError && !reels && !cover && !source && fit.w > 0 && <CompareDivider width={fit.w} />}
             <VoiceoverCountdown />

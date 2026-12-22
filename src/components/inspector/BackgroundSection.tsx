@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AlertTriangle, ChevronDown } from "lucide-react";
 import { api, errorText, plainError } from "../../lib/api";
+import { isKeyed } from "../../lib/chromaKey";
 import { aiLocked, setBackground, useEditor, useJobs } from "../../lib/store";
 import type { Background, Clip } from "../../lib/types";
 import { IMAGE_EXTENSIONS, importPaths } from "../panel/assets";
@@ -35,12 +36,14 @@ export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold
   // A picture is not put behind itself.
   const images = project.assets.filter((a) => a.kind === "image" && !own.has(a.id));
   const paths = clips.flatMap((c) => {
-    if (c.content.type !== "media" || backgroundOf(c).type === "none") return [];
+    if (c.content.type !== "media" || backgroundOf(c).type === "none" || isKeyed(c)) return [];
     const assetId = c.content.assetId;
     return project.assets.filter((a) => a.id === assetId).map((a) => a.path);
   });
   const job = useJobs("matte", paths);
-  const on = backgrounds.some((b) => b.type !== "none");
+  // A chroma key cuts the subject out itself: a colour or image fills where its screen was, without the person model.
+  const on = clips.some((c) => backgroundOf(c).type !== "none" && !isKeyed(c));
+  const blurGone = clips.some((c) => backgroundOf(c).type === "blur" && isKeyed(c));
   const models = usePersonModel();
   const waiting = useWaiting(paths, on && !!models?.downloaded && !job);
   const [menu, setMenu] = useState<{ x: number; y: number; keyboard: boolean } | null>(null);
@@ -87,7 +90,7 @@ export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold
               ? "waiting"
               : null;
   const said = kind === null ? "Mixed" : first.type === "blur" && kind === "blur" ? `Blur ${Math.round(first.strength * 100)} %` : NAMES[kind];
-  const folding = useFold("background", [said, finding].filter(Boolean).join(" · "), on);
+  const folding = useFold("background", [said, finding].filter(Boolean).join(" · "), backgrounds.some((b) => b.type !== "none"));
 
   return (
     <Section title="Background" fold={fold ? folding : undefined}>
@@ -95,7 +98,7 @@ export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold
         label="Background"
         value={kind}
         onChange={choose}
-        disabled={!!unavailable && !on}
+        disabled={!!unavailable && !on && !clips.every(isKeyed)}
         disabledReason={unavailable ?? undefined}
         options={[
           { id: "none", label: "None", title: "The picture as recorded" },
@@ -160,6 +163,11 @@ export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold
             { label: "Import image…", run: () => void importImage() },
           ]}
         />
+      )}
+      {blurGone && (
+        <p role="status" className="text-[12px] text-muted">
+          Chroma key already takes out what Blur would blur. Choose Color or Image.
+        </p>
       )}
       {on && unavailable && (
         <p role="status" className="flex items-start gap-1.5 text-[12px] text-muted">

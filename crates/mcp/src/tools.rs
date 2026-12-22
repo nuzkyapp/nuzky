@@ -299,8 +299,9 @@ impl Backend {
                 Ok(serde_json::to_value(self.host.session.resolve_recovery(action)?)?)
             }
             "apply_edits" => {
-                let a: Apply = parse(arguments)?;
+                let mut a: Apply = parse(arguments)?;
                 check_new_assets(&a.edits)?;
+                self.find_screens(&mut a.edits)?;
                 let warnings = crate::fonts::warnings(a.edits.iter().flat_map(crate::fonts::edit_families));
                 let mut result = serde_json::to_value(self.host.session.apply_edits(
                     &a.run_id,
@@ -3134,6 +3135,30 @@ impl Backend {
     fn resolve(&self, path: &str) -> PathBuf {
         let path = PathBuf::from(path);
         if path.is_absolute() { path } else { self.project_dir.join(path) }
+    }
+
+    /// Puts the colour of the clip's screen in place of `auto` in chroma keys.
+    fn find_screens(&self, edits: &mut [EditCmd]) -> Result<()> {
+        for edit in edits {
+            let EditCmd::UpdateClip { clip_id, chroma_key: Some(key), .. } = edit else { continue };
+            let nuzky_engine::model::ChromaKey::Color { color, .. } = &mut **key else { continue };
+            if color == "auto" {
+                let project = self.media_project(&self.host.session.state()?.project);
+                *color =
+                    nuzky_engine::key::find_screen(&self.host.cache_dir, &project, clip_id)?.with_context(|| {
+                        format!(
+                            "SCREEN_NOT_FOUND: no green or blue screen fills enough of {clip_id}; look at it with \
+                         inspect_frames and give the screen's colour as #rrggbb, or use background to cut out a person"
+                        )
+                    })?;
+            } else {
+                ensure!(
+                    nuzky_engine::key::has_hue(nuzky_engine::model::parse_color(color)[..3].try_into()?),
+                    "INVALID_COLOR: {color} is too grey for a screen; give a green, a blue or another strong colour"
+                );
+            }
+        }
+        Ok(())
     }
 
     fn media_project(&self, project: &Project) -> Project {

@@ -6,11 +6,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::layout::{DEFAULT_BACKGROUND_BLUR, Layout};
 use crate::model::{
-    Adjust, Animation, Asset, AssetKind, Background, CAPTIONS_TRACK, Canvas, CaptionWord, Chapter, Clip, ClipContent,
-    Crop, Cue, CutKind, Ease, Effect, GraphicValue, Keyframe, Keywords, LetterCase, LogProfile, LoopAnimation, Lut,
-    MAX_CANVAS_SIDE, MAX_CLIP_EFFECTS, MAX_FPS, MAX_SCRIPT_CHARS, Mono, Project, ProjectTemplate, ReelCandidate, Shape,
-    ShapeKind, ShapeStyle, SpeedPoint, TextAlign, TextShadow, TextStyle, Thumbnail, ThumbnailFormat, Track, TrackKind,
-    Transform, Transition, WordCorrection, word_ranges,
+    Adjust, Animation, Asset, AssetKind, Background, CAPTIONS_TRACK, Canvas, CaptionWord, Chapter, ChromaKey, Clip,
+    ClipContent, Crop, Cue, CutKind, Ease, Effect, GraphicValue, Keyframe, Keywords, LetterCase, LogProfile,
+    LoopAnimation, Lut, MAX_CANVAS_SIDE, MAX_CLIP_EFFECTS, MAX_FPS, MAX_SCRIPT_CHARS, Mono, Project, ProjectTemplate,
+    ReelCandidate, Shape, ShapeKind, ShapeStyle, SpeedPoint, TextAlign, TextShadow, TextStyle, Thumbnail,
+    ThumbnailFormat, Track, TrackKind, Transform, Transition, WordCorrection, word_ranges,
 };
 
 pub const MAIN_TRACK: &str = "main";
@@ -430,6 +430,10 @@ pub enum EditCmd {
         /// Video, image and adjustment clips: `{"type": "file", id, name, strength}` puts a LUT from the user's LUT
         /// library over the clip at a strength from 0 to 1; `{"type": "none"}` removes it.
         lut: Option<Lut>,
+        /// Video and image clips: takes a green or blue screen out, `{"type": "color", "color": "#rrggbb"}`, or
+        /// `"color": "auto"` to find the screen's colour in the footage; `{"type": "none"}` shows the picture as
+        /// recorded. Send the whole key to change one of its values.
+        chroma_key: Option<Box<ChromaKey>>,
         /// Shape clips: their size, fill, outline and corners, all at once.
         shape_style: Option<ShapeStyle>,
     },
@@ -999,6 +1003,7 @@ pub fn media(asset: &Asset, transform: Transform, shape: Option<Shape>) -> ClipC
         mono: Mono::Off,
         background: Default::default(),
         eye_contact: false,
+        chroma_key: Default::default(),
         log: Default::default(),
         lut: Default::default(),
         reverse: false,
@@ -2004,9 +2009,19 @@ impl Project {
                     bail!("This clip has no sound to detach");
                 }
                 let mut sound = Clip::new(new_id(), clip.start_us, clip.duration_us, clip.content.clone());
-                if let ClipContent::Media { transform, adjust, shape, background, eye_contact, log, lut, .. } =
-                    &mut sound.content
+                if let ClipContent::Media {
+                    transform,
+                    adjust,
+                    shape,
+                    background,
+                    eye_contact,
+                    log,
+                    lut,
+                    chroma_key,
+                    ..
+                } = &mut sound.content
                 {
+                    *chroma_key = ChromaKey::None;
                     *eye_contact = false;
                     *transform = Transform::default();
                     *adjust = Adjust::default();
@@ -2482,6 +2497,7 @@ impl Project {
                 eye_contact,
                 log,
                 lut,
+                chroma_key,
                 shape_style,
             } => {
                 let (ti, ci) = self.find_clip(&clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
@@ -2533,6 +2549,10 @@ impl Project {
                     ensure!(crate::color::is_lut_id(id), "That LUT isn't one of Nuzky's: its id is 16 hex digits");
                     ensure!(strength.is_finite(), "A LUT's strength is a number from 0 to 1");
                 }
+                ensure!(
+                    picture || chroma_key.as_ref().is_none_or(|k| k.is_none()),
+                    "Only video and image clips have a screen to remove"
+                );
                 if eye_contact == Some(true) {
                     let video = match &self.tracks[ti].clips[ci].content {
                         ClipContent::Media { asset_id, .. } => {
@@ -2614,6 +2634,7 @@ impl Project {
                         eye_contact: ec,
                         log: lg,
                         lut: lt,
+                        chroma_key: ck,
                         ..
                     } => {
                         if let Some(x) = transform {
@@ -2624,6 +2645,9 @@ impl Project {
                         }
                         if let Some(x) = lut {
                             *lt = bounded_lut(x);
+                        }
+                        if let Some(x) = chroma_key {
+                            *ck = bounded_key(*x);
                         }
                         if let Some(x) = shape {
                             *sh = Some(x).filter(|x| *x != Shape::default());
@@ -3594,10 +3618,20 @@ impl Project {
                     clip.keyframes = from.keyframes.iter().map(|k| Keyframe { t_us: stretch(k.t_us), ..*k }).collect();
                 }
                 (
-                    ClipContent::Media { adjust, background, shape, transform, log, lut, .. },
-                    ClipContent::Media { adjust: a, background: b, shape: sh, transform: t, log: lg, lut: lt, .. },
+                    ClipContent::Media { adjust, background, shape, transform, log, lut, chroma_key, .. },
+                    ClipContent::Media {
+                        adjust: a,
+                        background: b,
+                        shape: sh,
+                        transform: t,
+                        log: lg,
+                        lut: lt,
+                        chroma_key: ck,
+                        ..
+                    },
                 ) if kind == TrackKind::Video => {
                     *a = *adjust;
+                    *ck = chroma_key.clone();
                     (*lg, *lt) = (*log, lut.clone());
                     *b = background.clone();
                     *sh = shape.clone();
@@ -3846,6 +3880,16 @@ fn keep_marks(old: &[Clip], new: &mut [Clip]) {
             let span = start + word.start_us..start + word.end_us;
             let text = plain(&word.text);
             word.marked = marks.iter().find(|(middle, said, _)| span.contains(middle) && *said == text).map(|m| m.2);
+        }
+    }
+}
+
+fn bounded_key(key: ChromaKey) -> ChromaKey {
+    match key {
+        ChromaKey::None => ChromaKey::None,
+        ChromaKey::Color { color, strength, softness, spill } => {
+            let share = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.5 };
+            ChromaKey::Color { color, strength: share(strength), softness: share(softness), spill: share(spill) }
         }
     }
 }
@@ -6101,6 +6145,7 @@ mod tests {
             mono: None,
             background: None,
             eye_contact: None,
+            chroma_key: None,
             log: None,
             lut: None,
             shape_style: None,
@@ -6244,6 +6289,7 @@ mod tests {
             mono: None,
             background: None,
             eye_contact: None,
+            chroma_key: None,
             log: None,
             lut: None,
             shape_style: None,
@@ -6461,6 +6507,7 @@ mod tests {
             mono: None,
             background: None,
             eye_contact: None,
+            chroma_key: None,
             log: None,
             lut: None,
             shape_style: None,
@@ -6501,6 +6548,7 @@ mod tests {
             mono: None,
             background: None,
             eye_contact: None,
+            chroma_key: None,
             log: None,
             lut: None,
             shape_style: None,
@@ -6680,6 +6728,7 @@ mod tests {
                     mono: None,
                     background: None,
                     eye_contact: None,
+                    chroma_key: None,
                     log: None,
                     lut: None,
                     shape_style: None,

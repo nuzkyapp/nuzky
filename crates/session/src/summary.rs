@@ -400,6 +400,7 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
                 background: b1,
                 log: lg1,
                 lut: lt1,
+                chroma_key: c1,
                 ..
             },
             ClipContent::Media {
@@ -421,6 +422,7 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
                 background: b2,
                 log: lg2,
                 lut: lt2,
+                chroma_key: c2,
                 ..
             },
         ) = (&o.content, &clip.content)
@@ -506,6 +508,13 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
                     Background::None => "Removed the background of",
                     Background::Blur { .. } => "Blurred the background of",
                     Background::Color { .. } | Background::Image { .. } => "Replaced the background of",
+                });
+            }
+            if c1 != c2 {
+                push(match (c1.is_none(), c2.is_none()) {
+                    (true, false) => "Removed the green or blue screen of",
+                    (false, true) => "Brought back the green or blue screen of",
+                    _ => "Changed how the green or blue screen is removed from",
                 });
             }
         }

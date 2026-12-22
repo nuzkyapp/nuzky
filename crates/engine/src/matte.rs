@@ -20,6 +20,7 @@ use anyhow::{Context as _, Result, bail};
 use crate::audio::lock_cache;
 use crate::effects::{source_time, transition_window};
 use crate::gpu::{Image, texture_uv};
+use crate::key::Key;
 use crate::media::{VideoDecoder, file_key};
 use crate::model::{Asset, AssetKind, ClipContent, Project, TrackKind};
 use ffmpeg_next as ff;
@@ -52,7 +53,11 @@ fn chunk_path(dir: &Path, key: &str, chunk: i64) -> PathBuf {
 pub fn needed(project: &Project) -> Vec<(Asset, BTreeSet<i64>)> {
     shown_chunks(
         project,
-        |content, _| matches!(content, ClipContent::Media { background, .. } if !background.is_none()),
+        // A chroma key cuts the subject out itself.
+        |content, _| {
+            matches!(content, ClipContent::Media { background, chroma_key, .. }
+                if !background.is_none() && Key::of(chroma_key).is_none())
+        },
     )
 }
 

@@ -177,6 +177,7 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
                 eye_contact,
                 log,
                 lut,
+                chroma_key,
                 ..
             } = &clip.content
             else {
@@ -202,6 +203,7 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
                 (!mono.is_off(), "Mono sound"),
                 (!background.is_none(), "Backgrounds behind the person"),
                 (*eye_contact, "Eye contact"),
+                (!chroma_key.is_none(), "Chroma key"),
                 (shape.is_some(), "Rounded corners, borders and shadows"),
             ] {
                 if on {
