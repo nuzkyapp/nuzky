@@ -17,6 +17,7 @@ use super::scene::At;
 use super::text::{Fonts, Run, TextLayout, TextRaster, TextStyle, lay_out, raster};
 use super::three::expr::{Num, NumSpec, Vars};
 use crate::gpu::Image;
+use crate::model::GraphicValue;
 use things::{Drawing, Eye, Painter, Rgb, Tones, mix};
 
 /// How long fields, video and things take to their next place, and how long before its word a beat starts, so that most
@@ -525,6 +526,38 @@ fn states(beats: &[Value]) -> Vec<Value> {
         out.push(state);
     }
     out
+}
+
+/// The word or number of the beats an input names: `title 2` and `note 2` of the second beat, `text 2.1` and
+/// `number 2.1` of its first cell. The interface names them the same way (`fieldInputs` in `src/lib/graphics.ts`).
+fn input_mut<'a>(fields: &'a mut Value, name: &str) -> Option<(&'a mut Value, bool)> {
+    let (kind, place) = name.split_once(' ')?;
+    let mut place = place.split('.').map(|n| n.parse::<usize>().ok()?.checked_sub(1));
+    let beat = fields.get_mut("beats")?.get_mut(place.next()??)?;
+    match kind {
+        "title" | "note" => Some((beat.get_mut(kind).filter(|v| v.is_string())?, false)),
+        "text" => Some((beat.get_mut("cells")?.get_mut(place.next()??)?.get_mut("text")?, false)),
+        "number" => Some((beat.get_mut("cells")?.get_mut(place.next()??)?.get_mut("value")?, true)),
+        _ => None,
+    }
+}
+
+/// Whether the beats have the word or number `name` that takes `value`.
+pub fn takes(fields: &Value, name: &str, value: &GraphicValue) -> bool {
+    input_mut(&mut fields.clone(), name).is_some_and(|(_, number)| number == matches!(value, GraphicValue::Number(_)))
+}
+
+/// Puts the user's words and numbers into the beats.
+pub fn apply_values(fields: &mut Value, values: &BTreeMap<String, GraphicValue>) -> Result<(), String> {
+    for (name, value) in values {
+        let (at, number) = input_mut(fields, name).ok_or_else(|| format!("the scene has no input \"{name}\""))?;
+        *at = match value {
+            GraphicValue::Text(text) if !number => text.clone().into(),
+            GraphicValue::Number(n) if number => (*n).into(),
+            _ => return Err(format!("input \"{name}\" needs a {}", if number { "number" } else { "text" })),
+        };
+    }
+    Ok(())
 }
 
 struct Maker<'a> {

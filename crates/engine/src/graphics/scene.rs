@@ -326,6 +326,9 @@ fn find_node<'a>(v: &'a Value, id: &str) -> Option<&'a Value> {
 
 /// Whether `scene` has an input `name` that takes `value`: a number for a number node, a text for a text node.
 pub fn takes(scene: &Value, name: &str, value: &GraphicValue) -> bool {
+    if let Some(fields) = scene.get("fields") {
+        return super::fields::takes(fields, name, value);
+    }
     let Some(id) = scene.get("inputs").and_then(|i| i.get(name)).and_then(Value::as_str) else { return false };
     if let Some(objects) = scene.pointer("/three/objects")
         && let Some(object) = find_object_mut(&mut objects.clone(), id)

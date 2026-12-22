@@ -32,7 +32,9 @@ use crate::model::{Clip, ClipContent, Cue, GraphicValue, Project};
 use crate::retime::Retime;
 
 /// The scene format this Nuzky draws; a scene with a higher `api` draws nothing and says so.
-pub const API: u32 = 2;
+pub const API: u32 = 3;
+/// The first format with a 3D part.
+pub(crate) const THREE_API: u32 = 2;
 /// The largest scene, as JSON.
 pub const MAX_SCENE_BYTES: usize = 64 << 10;
 pub const MAX_CUES: usize = 32;
@@ -185,6 +187,10 @@ fn spec(parts: Parts, vertical: bool) -> Result<(scene::SceneSpec, scene::SpanMo
             (&mut spec.three, spec.portrait.as_mut().and_then(|p| p.three.take()))
     {
         three.extend(own);
+    }
+    if let Some(fields) = &mut spec.fields {
+        fields::apply_values(fields, parts.values)?;
+        return Ok((spec, scene::SpanMoves::new()));
     }
     let left = spec.three.as_mut().map(|three| scene::apply_to_three(three, &spec.inputs, parts.values)).transpose()?;
     let values = left.as_ref().unwrap_or(parts.values);

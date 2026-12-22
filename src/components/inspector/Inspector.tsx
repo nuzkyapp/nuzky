@@ -9,7 +9,7 @@ import { usePlugins } from "../../lib/plugins";
 import { adjustmentName } from "../../lib/effects";
 import { findClip, isCaptionTrack, isFreeze, mainCuts, useEditor } from "../../lib/store";
 import { formatDuration, formatTime } from "../../lib/time";
-import { graphicInputs, graphicName, holdsPerson } from "../../lib/graphics";
+import { graphicInputs, graphicName, personModels } from "../../lib/graphics";
 import { shapeName } from "../../lib/shapes";
 import { isRecordedVoiceover } from "../../lib/soundPlace";
 import type { Asset, Clip } from "../../lib/types";
@@ -92,12 +92,14 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
         : ` · ${freeze ? "freeze frame at" : "from"} ${formatDuration(c.sourceInUs - origin)} of ${formatDuration(length)}`
       : "");
 
+  const person = c.type === "graphic" ? personModels(c.scene) : null;
+
   return (
     <>
       <InspectorHeader icon={KIND_ICON[kind]} title={title} detail={detail} tone={kind} />
-      {c.type === "graphic" && holdsPerson(c.scene) && (
+      {person && (
         <AiLock>
-          <PersonNeeds />
+          <PersonNeeds set={person} />
         </AiLock>
       )}
       <TabBar group="clip" label="Clip settings" className="mx-3 mb-1" tabs={tabs} value={tab} onChange={(id) => onChoose({ ...chosen, [kind]: id })} />
