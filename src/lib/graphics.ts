@@ -60,9 +60,9 @@ export function graphicInputs(content: { scene: unknown; values?: Record<string,
 export const LARGEST_INPUT = 1e15 - 1;
 const GROUPED_THOUSANDS = /^\s*-?\d{1,3}([,\s]\d{3})+\s*$/;
 
-/** An input's name as its label: `jobTitle` and `job_title` read "Job title". */
+/** An input's name as its label: `jobTitle` and `job_title` read "Job title", `item2` reads "Item 2". */
 export function inputLabel(name: string) {
-  const words = name.replace(/[_-]+/g, " ").replace(/([a-z\d])([A-Z])(?=[a-z])/g, (_, end: string, start: string) => `${end} ${start.toLowerCase()}`);
+  const words = name.replace(/([a-z])(\d+)$/, "$1 $2").replace(/[_-]+/g, " ").replace(/([a-z\d])([A-Z])(?=[a-z])/g, (_, end: string, start: string) => `${end} ${start.toLowerCase()}`);
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 

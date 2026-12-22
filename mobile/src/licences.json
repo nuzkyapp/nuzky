@@ -100,6 +100,24 @@
      ]
     },
     {
+     "name": "Archivo",
+     "version": null,
+     "licence": "OFL-1.1",
+     "url": null,
+     "texts": [
+      {
+       "by": [
+        "Copyright 2020 The Archivo Project Authors (https://github.com/Omnibus-Type/Archivo)",
+        "copyright statement(s).",
+        "Copyright Holder. This restriction only applies to the primary font name as",
+        "Copyright Holder(s) and the Author(s) or with their explicit written",
+        "COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,"
+       ],
+       "text": 0
+      }
+     ]
+    },
+    {
      "name": "Bebas Neue",
      "version": null,
      "licence": "OFL-1.1",
@@ -168,6 +186,24 @@
         "COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,"
        ],
        "text": 2
+      }
+     ]
+    },
+    {
+     "name": "Newsreader Display",
+     "version": null,
+     "licence": "OFL-1.1",
+     "url": null,
+     "texts": [
+      {
+       "by": [
+        "Copyright 2020 The Newsreader Project Authors (http://github.com/productiontype/Newsreader)",
+        "copyright statement(s).",
+        "Copyright Holder. This restriction only applies to the primary font name as",
+        "Copyright Holder(s) and the Author(s) or with their explicit written",
+        "COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,"
+       ],
+       "text": 0
       }
      ]
     },
@@ -279,6 +315,20 @@
       {
        "by": [],
        "text": 12
+      }
+     ]
+    },
+    {
+     "name": "Phosphor Icons",
+     "version": null,
+     "licence": "MIT",
+     "url": "https://phosphoricons.com",
+     "texts": [
+      {
+       "by": [
+        "Copyright (c) 2023 Phosphor Icons"
+       ],
+       "text": 7
       }
      ]
     },

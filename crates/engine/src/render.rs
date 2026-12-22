@@ -154,6 +154,15 @@ pub enum Pending {
     Original,
 }
 
+/// A person's outline drawn in by the half of its soft edge that still holds what was behind them, which shows as a rim
+/// on another ground.
+fn trimmed(alpha: &Image) -> Image {
+    const FROM: f32 = 96.0;
+    let data =
+        alpha.data.iter().map(|&a| ((a as f32 - FROM) / (255.0 - FROM) * 255.0).clamp(0.0, 255.0) as u8).collect();
+    Image { texels: alpha.texels, ..Image::new(alpha.width, alpha.height, Arc::new(data)) }
+}
+
 struct Placement {
     /// Its transform's crop is what shows, the pose's `window` included.
     pose: Pose,
@@ -245,7 +254,11 @@ fn placement(
             // A power of two keeps the raster through a scale animation. A small preview gets a small raster too:
             // shrinking text more than twice skips pixels and leaves jagged edges.
             let scale = 2.0_f32.powf((k * transform.scale * zoom).clamp(1.0 / 64.0, MAX_TEXT_SCALE).log2().ceil());
-            let wrap = style.max_width.unwrap_or(canvas.width as f32 * 0.9);
+            let mut wrap = style.max_width.unwrap_or(canvas.width as f32 * 0.9);
+            if let Some((shift, room)) = crate::graphics::caption_aside(project, clip, t_us) {
+                transform.x += shift / canvas.width.max(1) as f32;
+                wrap = wrap.min(room * 0.9 / transform.scale.max(0.01));
+            }
             // Karaoke: the word being said, by its place in the whole text, which a typewriter reveals from the start.
             let spoken = style.highlight.as_ref().and_then(|_| spoken_word(text, words, t_us - clip.start_us));
             let keys = key_words(text, words, style.keywords.as_ref().and_then(|k| k.pick));
@@ -950,7 +963,12 @@ impl Renderer {
         }
         let visible = VisibleClip { clip: &clip, transition: None };
         let layer = self.layer_for(project, visible, t_us, k, wait, playing, stop)?;
-        Ok(layer.filter(|layer| layer.matte.is_some() || layer.key.is_some()))
+        Ok(layer.filter(|layer| layer.matte.is_some() || layer.key.is_some()).map(|mut layer| {
+            if let Some(alpha) = layer.matte.as_mut().and_then(|matte| matte.alpha.as_mut()) {
+                *alpha = trimmed(alpha);
+            }
+            layer
+        }))
     }
 
     /// The blurred copy of `layer` behind it, of the part of it `rect` its own crop leaves. An entry or exit that uncovers

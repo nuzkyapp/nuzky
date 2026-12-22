@@ -66,6 +66,8 @@ pub struct Style {
     pub alive: bool,
     /// How large pictures are for what the others show them at.
     pub pictures: f32,
+    /// Whether its things stand in a place of hills and sky.
+    pub world: bool,
 }
 
 const fn cut(family: &'static str, digit: f32, weight: u16, tracking: f32, leading: f32) -> Type {
@@ -93,6 +95,7 @@ impl Look {
                 block: 0.055,
                 alive: true,
                 pictures: 1.0,
+                world: true,
             },
             Look::Shot => Style {
                 ground: Ground::Shot,
@@ -103,6 +106,7 @@ impl Look {
                 block: 0.045,
                 alive: true,
                 pictures: 0.9,
+                world: false,
             },
             Look::Clean => Style {
                 ground: Ground::Field,
@@ -113,6 +117,7 @@ impl Look {
                 block: 0.0,
                 alive: false,
                 pictures: 0.62,
+                world: false,
             },
             Look::Paper => Style {
                 ground: Ground::Sheet,
@@ -123,6 +128,7 @@ impl Look {
                 block: 0.0,
                 alive: false,
                 pictures: 0.9,
+                world: false,
             },
         }
     }
@@ -176,8 +182,45 @@ pub struct Palette {
     pub side: String,
     /// Pictures and bars that stand back.
     pub faint: String,
+    /// Whether type reads on the accent, so a mark goes behind the words and not under them.
+    pub marks_behind: bool,
+    /// Whether type needs a soft shadow to stand out from the footage.
+    pub shadow: bool,
     /// What the lesser pictures of a scene are filled with.
     pub ground_light: String,
+    /// The other accent, for what acts on a picture.
+    pub second: String,
+    /// Type on the accent.
+    pub accent_ink: String,
+    /// The layers of a place, from the sky's print to the floor, and type on the floor.
+    pub shade: String,
+    pub sun: String,
+    pub far: String,
+    pub near: String,
+    pub floor: String,
+    pub floor_ink: String,
+}
+
+/// `c` with its hue turned by `degrees`, at `saturation` and `value`.
+fn turned(c: Rgb, degrees: f32, saturation: f32, value: f32) -> Rgb {
+    let (max, min) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+    let d = (max - min).max(1e-6);
+    let hue = if max == c[0] {
+        (c[1] - c[2]) / d
+    } else if max == c[1] {
+        (c[2] - c[0]) / d + 2.0
+    } else {
+        (c[0] - c[1]) / d + 4.0
+    };
+    let hue = (hue * 60.0 + degrees).rem_euclid(360.0) / 60.0;
+    [5.0, 3.0, 1.0].map(|n: f32| {
+        let k = (n + hue).rem_euclid(6.0);
+        value - value * saturation * k.min(4.0 - k).clamp(0.0, 1.0)
+    })
+}
+
+fn ink_on(ground: Rgb) -> Rgb {
+    if contrast(ground, DARK) >= contrast(ground, PALE) { DARK } else { PALE }
 }
 
 /// Colours for a video whose agent named none: which of them is the footage's, so videos do not all look alike.
@@ -204,16 +247,29 @@ pub fn palette(style: &Style, color: &str, accent: Option<&str>) -> Result<Palet
         Ground::Field | Ground::Shot => color,
     };
     if style.ground == Ground::Shot {
-        // Pale letters with a thick dark side read over any footage.
+        // The colour is the lettering's own, as nothing is behind it; its thick side stands out from it either way.
+        let pale = light(color) > 0.18;
+        let side = if pale { DARK } else { PALE };
+        let fill = accent.map(read).transpose()?.unwrap_or(mix(color, side, if pale { 0.62 } else { 0.8 }));
         return Ok(Palette {
             ground: write(color),
             field: write(color),
-            edge: write(DARK),
-            ink: write(PALE),
-            accent: accent.map(read).transpose()?.map_or(write(color), write),
-            side: write(DARK),
-            faint: write(mix(DARK, PALE, 0.45)),
-            ground_light: write(mix(color, PALE, 0.5)),
+            edge: write(side),
+            ink: write(color),
+            accent: write(fill),
+            side: write(side),
+            faint: write(mix(color, side, 0.5)),
+            marks_behind: contrast(color, fill) >= 3.0,
+            shadow: pale,
+            ground_light: write(mix(fill, side, 0.4)),
+            second: write(turned(color, 165.0, 0.62, 0.78)),
+            accent_ink: write(ink_on(fill)),
+            shade: write(mix(color, [0.0; 3], 0.13)),
+            sun: write(mix(color, fill, 0.6)),
+            far: write(mix(color, [0.0; 3], 0.2)),
+            near: write(mix(color, [0.0; 3], 0.38)),
+            floor: write(mix(color, [0.0; 3], 0.6)),
+            floor_ink: write(ink_on(mix(color, [0.0; 3], 0.6))),
         });
     }
     let ink = if contrast(ground, DARK) >= contrast(ground, PALE) { DARK } else { PALE };
@@ -232,7 +288,17 @@ pub fn palette(style: &Style, color: &str, accent: Option<&str>) -> Result<Palet
         accent: write(accent),
         side: write(deeper),
         faint: write(mix(ground, ink, 0.28)),
+        marks_behind: contrast(ink, accent) >= 3.0,
+        shadow: false,
         ground_light: write(if light(ground) > 0.35 { mix(ground, [1.0; 3], 0.55) } else { mix(ground, PALE, 0.42) }),
+        second: write(turned(ground, 165.0, 0.62, 0.78)),
+        accent_ink: write(ink_on(accent)),
+        shade: write(mix(ground, [0.0; 3], 0.13)),
+        sun: write(mix(ground, accent, 0.6)),
+        far: write(mix(ground, [0.0; 3], 0.2)),
+        near: write(mix(ground, [0.0; 3], 0.38)),
+        floor: write(mix(ground, [0.0; 3], 0.6)),
+        floor_ink: write(ink_on(mix(ground, [0.0; 3], 0.6))),
     })
 }
 

@@ -50,10 +50,10 @@ pub fn role(name: &str) -> Option<Role> {
 pub const VERTICAL_SCALE: f32 = 1.25;
 
 /// Bounds a scene from any file stays within, so it cannot hang a frame or ask for unbounded memory.
-const MAX_NODES: usize = 200;
+const MAX_NODES: usize = 400;
 const MAX_DEPTH: usize = 8;
 const MAX_TEXT_CHARS: usize = 2000;
-const MAX_PATH_BYTES: usize = 8192;
+const MAX_PATH_BYTES: usize = 32 << 10;
 const MAX_KEYS: usize = 64;
 const MAX_STROKE: f32 = 100.0;
 const MAX_SIDE: f32 = 4000.0;

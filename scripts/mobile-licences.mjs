@@ -151,6 +151,7 @@ const groups = [
       ...fonts,
       fromFiles({ name: 'JetBrains Mono', licence: 'OFL-1.1' }, [path.join(mobile, 'node_modules/@expo-google-fonts/jetbrains-mono/LICENSE_FONT')]),
       fromFiles({ name: 'Emoji and stickers', licence: 'Apache-2.0, CC0-1.0 and Unicode-3.0' }, stickers.map((name) => assets('stickers', name))),
+      fromFiles({ name: 'Phosphor Icons', licence: 'MIT', url: 'https://phosphoricons.com' }, [assets('icons', 'LICENSE.txt')]),
       fromFiles({ name: 'Sample video', licence: 'CC-BY-3.0', url: 'https://www.youtube.com/watch?v=SfmKRW_bSHI' }, [
         assets('sample', 'ATTRIBUTION.txt'),
         assets('sample', 'CC-BY-3.0.txt'),

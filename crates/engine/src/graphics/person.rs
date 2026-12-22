@@ -8,7 +8,11 @@ use super::scene::NodeSpec;
 const HEAD: (f64, f64, f64) = (128.0, 92.0, 62.0);
 const LOOK: f64 = 13.0;
 
-/// The nodes a person is drawn with: `name` is "person" and any of happy, sad, worried, angry, surprised, asleep, left,
+/// What a person's name may say about them.
+pub const WORDS: [&str; 10] =
+    ["happy", "sad", "worried", "angry", "surprised", "asleep", "left", "right", "up", "down"];
+
+/// The nodes a person is drawn with: `name` is "person", with "woman" for long hair, and any of happy, sad, worried, angry, surprised, asleep, left,
 /// right, up and down, in any order.
 pub fn nodes(spec: &NodeSpec, w: f32, seed: usize) -> Value {
     let name = spec.name.as_deref().unwrap_or("person").to_lowercase();
@@ -82,7 +86,37 @@ pub fn nodes(spec: &NodeSpec, w: f32, seed: usize) -> Value {
         }
         node
     };
-    let mut children = vec![part(body, &fill), part(head, &fill)];
+    let mut children = Vec::new();
+    if is("woman") {
+        // Long hair behind the head, in the colour of the lines.
+        let hair = format!(
+            "M{} {} C{} {} {} {} {} {} C{} {} {} {} {} {} L{} {} C{} {} {} {} {} {} Z",
+            pct(46.0),
+            pct(176.0),
+            pct(38.0),
+            pct(120.0),
+            pct(40.0),
+            pct(14.0),
+            pct(128.0),
+            pct(14.0),
+            pct(216.0),
+            pct(14.0),
+            pct(218.0),
+            pct(120.0),
+            pct(210.0),
+            pct(176.0),
+            pct(196.0),
+            pct(190.0),
+            pct(160.0),
+            pct(178.0),
+            pct(96.0),
+            pct(178.0),
+            pct(60.0),
+            pct(190.0),
+        );
+        children.push(part(hair, &line));
+    }
+    children.extend([part(body, &fill), part(head, &fill)]);
     let eye = |x: f64, i: usize| {
         let (ew, eh) = if is("surprised") { (17.0, 21.0) } else { (14.0, 18.0) };
         let mut eye = json!({"type": "ellipse", "w": ew * k, "h": eh * k, "fill": line,

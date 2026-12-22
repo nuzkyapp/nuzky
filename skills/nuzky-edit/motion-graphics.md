@@ -18,10 +18,10 @@ Inside a run: `{"type":"addGraphic","startUs":…,"scene":{"kind":"list","title"
 | `proof` | a picture of the project, with the part that matters marked | `assetId`, `crop`, `mark` `[left, top, right, bottom]` in shares of the picture, `title`, `note` |
 
 - `at`: the timeline time of the word it comes in on, on an item or on the whole graphic (its number, its mark). Give one to everything that is said. Start the graphic 0.6 to 1 s before its first `at`.
-- `icon`: what it shows, in English, one or two words: `piggy-bank`, `house`, `hourglass`, `airplane`. People are `person` with a mood and where they look: `person happy`, `person worried left`, `person asleep`, `person surprised up`.
+- `icon`: what it shows, in English, one or two words: `piggy-bank`, `house`, `hourglass`, `airplane`. People are `person`, `man` or `woman` with a mood and where they look: `person happy`, `person worried left`, `woman asleep`, `man surprised up`.
 - `*Words*` between asterisks in `title` are marked as with a highlighter. Keep a title under 40 characters and an item under 20.
 - `color`: the ground, `#RRGGBB`. Take it from the footage or the subject, bold enough to stand against the picture: the plant, the jacket, the lamp, the brand. `accent`: what pictures are filled with. `font`: a bundled family, for a brand.
-- `look`: `poster` (a field of colour, thick printed pictures), `shot` (large, straight in the picture), `clean` (quiet, for a company), `paper` (a printed sheet).
+- `look`: `poster` (a field of colour, thick printed pictures), `shot` (large, straight in the picture; `color` is then the letters', so pick one that stands out from the footage), `clean` (quiet, for a company), `paper` (a printed sheet).
 - `side`: `left` or `right`, away from what the shot shows. `"size"`: `full` covers the picture, for an idea or the end; `set` puts the speaker, cut out, into the graphic, the pictures of a `scene` around them, for the one or two strongest moments: `inspect_frames` then names a job to wait for.
 
 `color`, `accent`, `font` and `look` hold for the whole video: give them once, the next graphics take them over.

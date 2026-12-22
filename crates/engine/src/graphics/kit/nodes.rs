@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value, json};
 
-use super::look::{Palette, Style, Type};
+use super::look::{Ground, Palette, Style, Type};
 
 /// `more` laid over the fields of `node`.
 pub fn with(mut node: Value, more: Value) -> Value {
@@ -39,15 +39,15 @@ pub struct Pen<'a> {
 impl Pen<'_> {
     fn lettering(&self, id: &str, cut: Type, family: Option<&str>, size: f32) -> Value {
         // The role decides how small a long text may get; the size is the design's.
-        let role = if size >= 88.0 {
+        let role = if size >= 104.0 {
             "display"
-        } else if size >= 48.0 {
+        } else if size >= 52.0 {
             "title"
         } else {
             "body"
         };
         json!({"id": id, "role": role, "size": size, "font": family.unwrap_or(cut.family), "weight": cut.weight,
-            "tracking": cut.tracking, "lineHeight": cut.leading, "color": self.colors.ink, "shadow": false, "case": "none"})
+            "tracking": cut.tracking, "lineHeight": cut.leading, "color": self.colors.ink, "shadow": self.colors.shadow, "case": "none"})
     }
 
     /// Words, those between asterisks underlined as with a thick marker once the rest has come in.
@@ -71,10 +71,11 @@ impl Pen<'_> {
         if !marked.iter().any(|(_, m)| *m) {
             return with(node, json!({"text": text.replace('*', "")}));
         }
+        let behind = self.colors.marks_behind;
         let spans: Vec<Value> = marked.iter().map(|(t, _)| json!({"text": t})).collect();
         let lines = marked.iter().enumerate().filter(|(_, (_, m))| *m).map(|(i, _)| {
-            json!({"type": "path", "on": format!("{id}#{i}"), "d": "M-4 90 L104 84", "cap": "butt",
-                "stroke": self.colors.accent, "strokeWidth": size * 0.3, "enter": {"preset": "draw", "at": later(at, 0.45), "dur": 0.5}})
+            json!({"type": "path", "on": format!("{id}#{i}"), "d": if behind { "M-4 90 L104 84" } else { "M-2 121 L102 117" }, "cap": "butt",
+                "stroke": self.colors.accent, "strokeWidth": size * if behind { 0.3 } else { 0.11 }, "enter": {"preset": "draw", "at": later(at, 0.45), "dur": 0.5}})
         });
         json!({"type": "group", "children": lines.chain([with(node, json!({"spans": spans}))]).collect::<Vec<_>>()})
     }
@@ -84,7 +85,7 @@ impl Pen<'_> {
         tidy(with(
             self.lettering(id, self.style.display, None, size),
             json!({"type": "number", "value": value, "decimals": decimals, "separator": " ",
-                "block": (depth > 0.0).then(|| json!({"depth": depth, "color": self.colors.accent})),
+                "block": (depth > 0.0).then(|| json!({"depth": depth, "color": if self.style.ground == Ground::Shot { &self.colors.side } else { &self.colors.accent }})),
                 "enter": {"preset": "roll", "at": at}, "exit": {"preset": "fade", "dur": 0.3}}),
         ))
     }
@@ -94,9 +95,22 @@ impl Pen<'_> {
         let size = size * self.style.pictures;
         let depth = (size * self.style.block).round().min(40.0);
         let lower = name.to_lowercase();
-        let people =
-            lower.split([' ', '-']).any(|w| matches!(w, "user" | "users" | "people" | "man" | "woman" | "human"));
-        let (name, lower) = if people { ("person", "person".to_owned()) } else { (name, lower) };
+        let people = lower
+            .split([' ', '-'])
+            .any(|w| matches!(w, "user" | "users" | "people" | "man" | "woman" | "human" | "male" | "female"));
+        let named;
+        let (name, lower) = if people {
+            let woman = ["woman", "female"].iter().any(|w| lower.split([' ', '-']).any(|part| part == *w));
+            let mood = lower
+                .split([' ', '-'])
+                .filter(|w| super::super::person::WORDS.contains(w))
+                .collect::<Vec<_>>()
+                .join(" ");
+            named = format!("person {} {mood}", if woman { "woman" } else { "" });
+            (named.as_str(), "person".to_owned())
+        } else {
+            (name, lower)
+        };
         let person =
             lower.split([' ', '-']).next() == Some("person") && !lower.contains("simple") && !lower.contains("arms");
         tidy(

@@ -4,9 +4,12 @@
 //! changes its words and numbers as in any graphic. The scene keeps what it was made from in `kit`, so an agent changes
 //! one value of it by sending that value alone.
 
+mod actor;
 mod kinds;
 mod look;
 mod nodes;
+mod poster;
+mod world;
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -14,12 +17,15 @@ use serde_json::{Map, Value, json};
 use super::Parts;
 use crate::model::{Clip, ClipContent, Cue, Project};
 
+pub use actor::Act;
 pub use look::Look;
 
 /// The most items a list, a comparison or a chart holds, so each stays large enough to read on a phone.
 const MAX_ITEMS: usize = 6;
 /// How long a graphic stays after its last word is said, before it has been read, and how it leaves.
 const HOLD_S: f64 = 1.6;
+/// How long after its word what happens to a picture is over.
+const ACT_S: f64 = 2.7;
 const READ_CHARS_PER_S: f64 = 15.0;
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +83,9 @@ pub struct Item {
     pub text: String,
     /// What its picture shows, in English.
     pub icon: Option<String>,
+    /// What happens to it, and the other thing in that.
+    pub act: Option<Act>,
+    pub with: Option<String>,
     pub value: Option<f64>,
     /// Crossed out once it has been read.
     pub no: bool,
@@ -114,6 +123,10 @@ pub struct Spec {
     #[serde(default)]
     pub icon: Option<String>,
     #[serde(default)]
+    pub act: Option<Act>,
+    #[serde(default)]
+    pub with: Option<String>,
+    #[serde(default)]
     pub layout: Option<Layout>,
     #[serde(default)]
     pub size: Option<Size>,
@@ -150,6 +163,8 @@ fn cue_name(i: Option<usize>) -> String {
 pub(super) struct Times {
     pub at: String,
     pub items: Vec<String>,
+    /// The least time one item has before the next, in seconds.
+    pub pace: f64,
     /// How long after the graphic starts its ground comes in, so it never stands empty before its first picture.
     pub wait: f64,
     /// The last of them in seconds from the graphic's start.
@@ -176,17 +191,19 @@ fn times(spec: &Spec, start_us: i64) -> (Times, Vec<Cue>) {
     let mut last = own;
     let mut first = if spec.at.is_some() { own } else { f64::MAX };
     let mut items = Vec::new();
+    let mut pace = f64::MAX;
     for (i, item) in spec.items.iter().enumerate() {
         let next = if i == 0 { own } else { last + EACH_S };
         let (name, time) = place(item.at, Some(i), next);
         items.push(name);
         first = first.min(time);
+        pace = if i == 0 { pace } else { pace.min(time - last) };
         last = last.max(time);
     }
     // A title or a picture of its own shows at once; without one the ground waits for the first word.
     let shows = spec.title.is_some() && spec.kind != Kind::Title && spec.kind != Kind::Quote || spec.icon.is_some();
     let wait = if shows || first == f64::MAX { 0.0 } else { (first - GROUND_S).max(0.0) };
-    (Times { at, items, wait, last }, cues)
+    (Times { at, items, pace, wait, last }, cues)
 }
 
 /// The kit graphic that decides how the next one looks: the one before `start_us` nearest it, else the first after.
@@ -240,14 +257,16 @@ pub fn make(
     let color = spec.color.as_deref().unwrap_or(own_color);
     let accent = spec.accent.as_deref().or(spec.color.is_none().then_some(own_accent));
     let colors = look::palette(&style, color, accent)?;
-    let tall =
-        (project.canvas.width as f32) < project.canvas.height as f32 * 1.4 && project.canvas.safe_area().is_none();
+    // The canvas in u; a vertical one has a layout of its own, beside the one for a wide picture.
+    let (width, height) = (project.canvas.width.max(1) as f32, project.canvas.height.max(1) as f32);
+    let short = width.min(height) / 1080.0;
+    let canvas = if project.canvas.safe_area().is_some() { (1920.0, 1080.0) } else { (width / short, height / short) };
     let shot = spec.asset_id.as_deref().and_then(|id| project.asset(id)).filter(|a| a.width > 0 && a.height > 0);
     let shot = shot.map(|asset| {
         let [l, t, r, b] = spec.crop.unwrap_or([0.0; 4]);
         asset.width as f32 * (1.0 - l - r).max(0.05) / (asset.height as f32 * (1.0 - t - b).max(0.05))
     });
-    let mut scene = kinds::scene(&spec, &style, &colors, &times, (tall, shot))?;
+    let mut scene = kinds::scene(&spec, &style, &colors, &times, (canvas, shot))?;
     let fields = kit.as_object_mut().expect("read above");
     fields.insert("look".into(), json!(look.name()));
     fields.entry("color").or_insert_with(|| json!(color));
@@ -260,8 +279,19 @@ pub fn make(
     let longest =
         spec.items.iter().map(|i| &i.text).chain(&spec.title).chain(&spec.note).map(|t| t.chars().count()).max();
     let settle = 1.1 + longest.unwrap_or(0) as f64 / READ_CHARS_PER_S;
-    let natural = (times.last + settle.max(HOLD_S)).max(FIRST_S + read) + look::LEAVE_S;
-    Ok(Made { scene, cues, duration_us: duration_us.unwrap_or((natural * 1e6) as i64) })
+    // What happens to a picture takes its time after its word.
+    let acts = spec.act.is_some() || spec.items.last().is_some_and(|item| item.act.is_some());
+    let needed = (times.last + settle.max(if acts { ACT_S } else { 0.0 })).max(FIRST_S + read) + look::LEAVE_S;
+    let natural = needed.max(times.last + HOLD_S + look::LEAVE_S);
+    // One asked for shorter than it takes to read lasts that long, up to the next graphic.
+    let next = project.tracks.iter().flat_map(|t| &t.clips).filter(|c| Some(c.id.as_str()) != clip);
+    let next = next
+        .filter(|c| matches!(c.content, ClipContent::Graphic { .. }) && c.start_us > start_us)
+        .map(|c| c.start_us)
+        .min();
+    let asked = duration_us.map_or(natural, |d| (d as f64 / 1e6).max(needed));
+    let room = next.map_or(f64::MAX, |next| (next - start_us) as f64 / 1e6).max(duration_us.unwrap_or(0) as f64 / 1e6);
+    Ok(Made { scene, cues, duration_us: (asked.min(room) * 1e6) as i64 })
 }
 
 fn characters(spec: &Spec) -> usize {
@@ -373,16 +403,22 @@ mod tests {
 
     #[test]
     fn every_kind_reads_in_every_look_on_every_canvas() {
+        let mut wrong = Vec::new();
         for size in [(1920, 1080), (1080, 1920), (1080, 1080), (1080, 1350)] {
             for look in LOOKS {
                 for mut scene in kinds() {
                     scene["look"] = json!(look);
                     let mut project = project(size);
                     let clip = add(&mut project, scene.clone());
-                    assert_eq!(findings(&project, &clip), [], "{size:?} {scene}");
+                    let found = findings(&project, &clip).into_iter();
+                    let named = |f: crate::graphics::check::Finding| {
+                        format!("{size:?} {look} {} {}: {} {}", scene["kind"], scene["layout"], f.node, f.message)
+                    };
+                    wrong.extend(found.map(named));
                 }
             }
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]

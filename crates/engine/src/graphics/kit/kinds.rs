@@ -11,7 +11,7 @@ use super::{Kind, Layout, Side, Size, Spec, Times};
 const COME_S: f64 = 0.8;
 const EDGE_S: f64 = 0.06;
 /// The edge of a field that stays in view beside it, in u.
-const EDGE: f32 = 14.0;
+pub const EDGE: f32 = 14.0;
 /// How far down who speaks stands on a vertical set, so there is room over their head, and how high the counter in
 /// front of them is.
 const SET_DOWN: f32 = 330.0;
@@ -22,15 +22,17 @@ const TITLE_S: f64 = 0.4;
 /// The room a graphic has, in u: its size, what to keep free at its top, right, bottom and left, and whether it is
 /// wider than high.
 #[derive(Clone, Copy)]
-struct Room {
-    w: f32,
-    h: f32,
-    pad: [f32; 4],
-    wide: bool,
+pub struct Room {
+    pub w: f32,
+    pub h: f32,
+    pub pad: [f32; 4],
+    pub wide: bool,
+    /// Whether a strip of the ground's edge shows beside it.
+    pub edged: bool,
 }
 
 impl Room {
-    fn inner(&self) -> (f32, f32) {
+    pub fn inner(&self) -> (f32, f32) {
         (self.w - self.pad[1] - self.pad[3], self.h - self.pad[0] - self.pad[2])
     }
 }
@@ -48,59 +50,71 @@ struct Place {
     set: Option<(f32, f32)>,
 }
 
-fn place(spec: &Spec, style: &Style, vertical: bool, tall: bool) -> Place {
+fn place(spec: &Spec, style: &Style, vertical: bool, canvas: (f32, f32)) -> Place {
     let left = spec.side.unwrap_or_default() == Side::Left;
     // Lettering in the shot has nothing behind it, so it stays beside who speaks.
     let full = spec.size == Some(Size::Full) && style.ground != Ground::Shot;
-    let (cw, ch) = if vertical { (864.0, 1536.0) } else { (1920.0, 1080.0) };
+    let (cw, ch) = if vertical { (864.0, 1536.0) } else { canvas };
+    let tall = cw < ch * 1.4;
     if spec.size == Some(Size::Set) {
         // Who speaks stands in the middle of a scene around them, else beside what the graphic says.
         let around = spec.kind == Kind::Scene && spec.layout.unwrap_or(Layout::Around) == Layout::Around;
         let set = Some((cw, ch));
         if around {
-            let room = Room { w: cw, h: ch, pad: [0.0; 4], wide: !vertical };
+            let room = Room { w: cw, h: ch, pad: [0.0; 4], wide: !tall, edged: false };
             return Place {
                 room,
                 anchor: "center",
                 from: -1.0,
-                down: vertical,
+                down: tall,
                 push: if vertical { SET_DOWN } else { 0.0 },
                 set,
             };
         }
-        if vertical {
-            let room = Room { w: cw, h: 640.0, pad: [190.0, 56.0, 40.0, 56.0], wide: true };
-            return Place { room, anchor: "top", from: -1.0, down: true, push: SET_DOWN, set };
+        if tall {
+            let (h, top, push) = if vertical { (640.0, 190.0, SET_DOWN) } else { (460.0, 54.0, 240.0) };
+            let room = Room { w: cw, h, pad: [top, 56.0, 40.0, 56.0], wide: true, edged: false };
+            return Place { room, anchor: "top", from: -1.0, down: true, push, set };
         }
         let pad = if left { [84.0, 30.0, 84.0, 96.0] } else { [84.0, 96.0, 84.0, 30.0] };
-        let room = Room { w: 900.0, h: ch, pad, wide: false };
+        let room = Room { w: 900.0, h: ch, pad, wide: false, edged: false };
         let (anchor, from) = if left { ("left", -1.0) } else { ("right", 1.0) };
         return Place { room, anchor, from, down: false, push: 400.0, set };
     }
     if full {
         // Captions keep their band at the bottom.
-        let pad = if vertical { [210.0, 96.0, 640.0, 56.0] } else { [84.0, 110.0, 210.0, 110.0] };
+        let pad = match (vertical, tall) {
+            (true, _) => [210.0, 96.0, 640.0, 56.0],
+            (_, true) => [84.0, 72.0, 210.0, 72.0],
+            _ => [84.0, 110.0, 210.0, 110.0],
+        };
         return Place {
-            room: Room { w: cw, h: ch, pad, wide: !vertical },
+            room: Room { w: cw, h: ch, pad, wide: !tall, edged: false },
             anchor: "center",
             from: -1.0,
-            down: vertical,
+            down: tall,
             push: 0.0,
             set: None,
         };
     }
-    if vertical || tall {
-        let h = if vertical { 640.0 } else { 520.0 };
-        let w = if vertical { 864.0 } else { 1080.0 };
+    if tall {
+        let (w, h) = (cw, if vertical { 640.0 } else { 520.0 });
         let pad = [if vertical { 72.0 } else { 56.0 }, 56.0, 44.0, 56.0];
         let push = if style.ground == Ground::Shot { 0.0 } else { h * 0.84 };
-        return Place { room: Room { w, h, pad, wide: true }, anchor: "top", from: -1.0, down: true, push, set: None };
+        return Place {
+            room: Room { w, h, pad, wide: true, edged: true },
+            anchor: "top",
+            from: -1.0,
+            down: true,
+            push,
+            set: None,
+        };
     }
     // A page has to be read, so it gets more of the picture.
     let w = if spec.kind == Kind::Proof { 1060.0 } else { 760.0 };
     let (near, away) = (96.0, 64.0);
     let pad = if left { [84.0, away, 84.0, near] } else { [84.0, near, 84.0, away] };
-    let room = Room { w, h: ch, pad, wide: false };
+    let room = Room { w, h: ch, pad, wide: false, edged: true };
     let push = if style.ground == Ground::Shot { 120.0 } else { w * 0.5 };
     let (anchor, from) = if left { ("left", -1.0) } else { ("right", 1.0) };
     Place { room, anchor, from, down: false, push, set: None }
@@ -184,19 +198,18 @@ fn counter(colors: &Palette, wait: f64) -> Value {
     )
 }
 
-/// The whole scene of `spec`, laid out for the canvas it is added to, `tall` when that is about as high as wide, and for
-/// a vertical one; `shot` is how wide its picture of the project is for its height.
+/// The whole scene of `spec`, laid out for `canvas`, a wide or square one, and for a vertical one; `shot` is how wide its picture of the project is for its height.
 pub fn scene(
     spec: &Spec,
     style: &Style,
     colors: &Palette,
     times: &Times,
-    (tall, shot): (bool, Option<f32>),
+    (canvas, shot): ((f32, f32), Option<f32>),
 ) -> Result<Value, String> {
     let kind = Drawn { spec, shot, style, pen: Pen { style, colors }, colors, times };
     let mut built = Vec::new();
     for vertical in [false, true] {
-        let place = place(spec, style, vertical, tall);
+        let place = place(spec, style, vertical, canvas);
         built.push(stand(&place, style, colors, times.wait, kind.content(place.room)?));
     }
     let (portrait_board, portrait_root, portrait_push) = built.pop().expect("two were built");
@@ -233,17 +246,22 @@ fn holds(node: &Value, id: &str) -> bool {
         || node.get("children").and_then(Value::as_array).is_some_and(|c| c.iter().any(|n| holds(n, id)))
 }
 
-struct Drawn<'a> {
-    spec: &'a Spec,
+pub struct Drawn<'a> {
+    pub spec: &'a Spec,
     shot: Option<f32>,
-    style: &'a Style,
-    pen: Pen<'a>,
-    colors: &'a Palette,
-    times: &'a Times,
+    pub style: &'a Style,
+    pub pen: Pen<'a>,
+    pub colors: &'a Palette,
+    pub times: &'a Times,
 }
 
 impl Drawn<'_> {
     fn content(&self, room: Room) -> Result<Vec<Value>, String> {
+        if self.style.world
+            && let Some(own) = self.poster(room)
+        {
+            return own;
+        }
         match self.spec.kind {
             Kind::Number => self.number(room),
             Kind::Compare => self.compare(room),
@@ -265,7 +283,7 @@ impl Drawn<'_> {
     }
 
     /// The time `after` seconds from when the ground starts to come in.
-    fn soon(&self, after: f64) -> String {
+    pub fn soon(&self, after: f64) -> String {
         format!("{:.2}", self.times.wait + after)
     }
 
@@ -505,6 +523,34 @@ impl Drawn<'_> {
                 "enter": {"preset": "draw", "at": later(&self.times.items[i], 0.95), "dur": 0.35}});
             json!({"type": "group", "children": [text, strike]})
         };
+        if room.wide
+            && pictured
+            && self.times.pace < 1.0 + items.iter().map(|i| i.text.chars().count()).max().unwrap_or(0) as f64 / 17.0
+        {
+            // Said too quickly to read one at a time, so each stays beside the next.
+            let n = items.len() as f32;
+            let each = (iw - 24.0 * (n - 1.0)) / n;
+            let side = each.min(ih * 0.5);
+            let columns = (0..items.len())
+                .map(|i| {
+                    let icon = items[i].icon.as_deref().unwrap_or("circle");
+                    let picture = with(
+                        self.pen.picture(icon, side, &self.colors.accent),
+                        json!({"enter": {"preset": "pop", "at": self.times.items[i], "dur": 0.6}}),
+                    );
+                    let size = (each / 4.0).clamp(46.0, 80.0);
+                    let words = with(word(i, size, 2), json!({"textAlign": "center"}));
+                    with(stack(14.0, vec![picture, words]), json!({"w": each, "align": "center"}))
+                })
+                .collect();
+            let stage = with(row(24.0, columns), json!({"align": "start"}));
+            return Ok(vec![self.filled(
+                room,
+                "between",
+                12.0,
+                self.heading(46.0, 2).into_iter().chain([stage]).collect(),
+            )]);
+        }
         if room.wide && pictured {
             // One at a time: its picture and its words, large.
             let side = ih * 0.56;
@@ -530,7 +576,7 @@ impl Drawn<'_> {
         }
         let n = items.len() as f32;
         let size =
-            if pictured { (ih * 0.36 / n / 1.25).clamp(48.0, 92.0) } else { (ih * 0.72 / n / 1.6).clamp(48.0, 116.0) };
+            if pictured { (ih * 0.42 / n / 1.2).clamp(52.0, 104.0) } else { (ih * 0.72 / n / 1.6).clamp(48.0, 116.0) };
         let words: Vec<Value> = (0..items.len())
             .map(|i| {
                 let text = word(i, size, if pictured { 1 } else { 2 });
@@ -594,7 +640,8 @@ impl Drawn<'_> {
         let title = self.spec.title.as_deref().ok_or("a quote needs its words in \"title\"")?;
         let (iw, ih) = room.inner();
         let chars = title.chars().count() as f32;
-        let size = (iw * ih * 0.62 / chars.max(12.0) / 0.5).sqrt().clamp(48.0, 130.0);
+        let digit = self.style.display.digit;
+        let size = (iw * (ih - 190.0) * 0.72 / chars.max(12.0) / digit).sqrt().clamp(40.0, 130.0);
         let mark = json!({"type": "icon", "name": "quotes", "w": if room.wide { 130 } else { 200 }, "color": self.colors.accent, "fill": self.colors.accent,
             "enter": {"preset": "pop", "at": 0.35}});
         let mut under = Vec::new();
@@ -638,6 +685,13 @@ impl Drawn<'_> {
         out.push(card);
         out.extend(self.spec.note.as_deref().map(|n| self.pen.words("note", n, self.style.text, 34.0, 2, "0.8")));
         Ok(vec![self.filled(room, "between", 26.0, out)])
+    }
+
+    /// How high the words under a picture `size` u wide are in `width` u.
+    fn label_height(&self, text: &str, size: f32, width: f32) -> f32 {
+        let letters = (size * 0.24).clamp(46.0, 84.0);
+        let long = text.chars().count() as f32 * letters * self.style.display.digit > width;
+        letters * if long { 2.1 } else { 1.0 } + 10.0
     }
 
     /// Pictures under each other in a high room, each with its words beside it and a line to the next.
@@ -721,7 +775,7 @@ impl Drawn<'_> {
                 whole.push(with(text, json!({"textAlign": "center"})));
             }
             let node = with(stack(10.0, whole), json!({"align": "center", "w": size.max(iw / 3.4)}));
-            let label = if labelled { (size * 0.24).clamp(46.0, 84.0) } else { 0.0 };
+            let label = if labelled { self.label_height(&item.text, size, size.max(iw / 3.4)) } else { 0.0 };
             nodes.push(with(
                 node,
                 json!({"x": cx - size.max(iw / 3.4) / 2.0, "y": cy - (size + label) / 2.0,
@@ -742,7 +796,8 @@ impl Drawn<'_> {
                         0.5
                     };
                 let small = if room.wide { h * 0.36 } else { w * 0.34 };
-                let (rx, ry) = ((w - small) / 2.0, (h - small) / 2.0 * 0.92);
+                let words = if items.iter().all(|i| i.text.is_empty()) { 0.0 } else { iw / 3.4 };
+                let (rx, ry) = ((w - small.max(words)) / 2.0, (h - small) / 2.0 * 0.92);
                 // In a wide room they stand at both sides, so nothing is over or under the one in the middle.
                 const SIDES: [[(f32, f32); 5]; 5] = [
                     [(1.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)],
@@ -777,13 +832,17 @@ impl Drawn<'_> {
             }
             Layout::Crowd => {
                 // The first is the one it is about; the others stand behind on both sides, smaller the farther they are.
-                let hero = (h * if room.wide { 0.8 } else { 0.42 }).min(w * 0.56);
+                let hero = (h * if room.wide { 0.62 } else { 0.42 }).min(w * 0.56);
                 for i in (1..n).rev() {
                     let step = i.div_ceil(2) as f32;
                     let side = if i % 2 == 1 { -1.0 } else { 1.0 };
                     let size = hero * (0.72 - 0.1 * step);
                     let x = w / 2.0 + side * step * (w / 2.0 - size * 0.35) / (n / 2) as f32;
-                    let label = if items[0].text.is_empty() { 0.0 } else { (hero * 0.24).clamp(46.0, 84.0) };
+                    let label = if items[0].text.is_empty() {
+                        0.0
+                    } else {
+                        self.label_height(&items[0].text, hero, hero.max(iw / 3.4))
+                    };
                     put(i, x, h / 2.0 + (hero - label) / 2.0 - size / 2.0 - step * 14.0, size);
                 }
                 put(0, w / 2.0, h / 2.0, hero);

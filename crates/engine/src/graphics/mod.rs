@@ -36,7 +36,7 @@ use crate::retime::Retime;
 /// The scene format this Nuzky draws; a scene with a higher `api` draws nothing and says so.
 pub const API: u32 = 2;
 /// The largest scene, as JSON.
-pub const MAX_SCENE_BYTES: usize = 64 << 10;
+pub const MAX_SCENE_BYTES: usize = 192 << 10;
 pub const MAX_CUES: usize = 32;
 const MAX_PICTURE_BYTES: usize = 128 << 20;
 const MAX_LAYOUTS: usize = 64;
@@ -308,25 +308,60 @@ pub fn front(clip: &Clip) -> Option<Clip> {
     Some(front)
 }
 
-/// How far the graphics shown at `t_us` above `clip` move it aside, in canvas pixels, and how large they draw it: a panel that takes a part of the
-/// picture pushes the video, so who speaks stays in the middle of what is left.
+fn pushes(clip: &Clip) -> bool {
+    matches!(&clip.content, ClipContent::Graphic { scene, .. } if scene.get("push").is_some())
+}
+
+/// How far `graphic` moves the video at `t_us`, in canvas pixels, and how large it draws it; at its most without a time.
+fn push_of(project: &Project, graphic: &Clip, t_us: Option<i64>) -> Option<[f32; 3]> {
+    let parts = Parts::of(graphic)?;
+    let cues = cue_times(project, graphic);
+    let (_, laid) = laid_in(&mut state(), project, parts, &cues);
+    let laid = laid.as_ref().as_ref().ok()?;
+    let push = laid.push.as_ref()?;
+    let at = |i: usize| match t_us {
+        Some(t) => push[i].at(scene_time(graphic, parts.offset_us, t)),
+        None => push[i].values().into_iter().max_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap_or(0.0),
+    } as f32;
+    Some([at(0) * laid.u_px, at(1) * laid.u_px, at(2).clamp(0.05, 10.0)])
+}
+
+/// How far the graphics shown at `t_us` above `clip` move it aside, in canvas pixels, and how large they draw it: a
+/// panel that takes a part of the picture pushes the video, so who speaks stays in the middle of what is left.
 pub fn pushed(project: &Project, clip: &Clip, t_us: i64) -> [f32; 3] {
-    let moves = |c: &Clip| matches!(&c.content, ClipContent::Graphic { scene, .. } if scene.get("push").is_some());
-    let mut above = project.tracks.iter().skip_while(|track| !track.clips.iter().any(|c| c.id == clip.id)).skip(1);
-    let mut out = [0.0, 0.0, 1.0];
-    for graphic in above.by_ref().filter(|t| !t.hidden).flat_map(|t| &t.clips).filter(|c| c.contains(t_us) && moves(c))
-    {
-        let Some(parts) = Parts::of(graphic) else { continue };
-        let cues = cue_times(project, graphic);
-        let (_, laid) = laid_in(&mut state(), project, parts, &cues);
-        let Ok(laid) = laid.as_ref() else { continue };
-        let Some(push) = &laid.push else { continue };
-        let t = scene_time(graphic, parts.offset_us, t_us);
-        out[0] += push[0].at(t) as f32 * laid.u_px;
-        out[1] += push[1].at(t) as f32 * laid.u_px;
-        out[2] *= (push[2].at(t) as f32).clamp(0.05, 10.0);
+    let above = project.tracks.iter().skip_while(|track| !track.clips.iter().any(|c| c.id == clip.id)).skip(1);
+    let graphics = above.filter(|t| !t.hidden).flat_map(|t| &t.clips).filter(|c| c.contains(t_us) && pushes(c));
+    graphics
+        .filter_map(|graphic| push_of(project, graphic, Some(t_us)))
+        .fold([0.0, 0.0, 1.0], |[x, y, scale], by| [x + by[0], y + by[1], scale * by[2]])
+}
+
+/// How far to the side the caption `clip` goes with the video at `t_us`, and how wide it may be then, in canvas pixels:
+/// centred on the whole picture it would run under the panel. `None` for another text, and while nothing moves aside.
+pub fn caption_aside(project: &Project, clip: &Clip, t_us: i64) -> Option<(f32, f32)> {
+    let mut graphics = project
+        .tracks
+        .iter()
+        .filter(|t| !t.hidden)
+        .flat_map(|t| &t.clips)
+        .filter(|c| pushes(c) && c.start_us < clip.end_us() && clip.start_us < c.end_us())
+        .peekable();
+    graphics.peek()?;
+    if !project.tracks.iter().any(|t| t.is_captions() && t.clips.iter().any(|c| c.id == clip.id)) {
+        return None;
     }
-    out
+    let (mut shift, mut most) = (0.0, 0.0f32);
+    for graphic in graphics {
+        if graphic.contains(t_us) {
+            shift += push_of(project, graphic, Some(t_us))?[0];
+        }
+        // The lines break once for the whole caption, by where it is for most of its time.
+        let shared = graphic.end_us().min(clip.end_us()) - graphic.start_us.max(clip.start_us);
+        if shared * 2 > clip.duration_us {
+            most = most.max(push_of(project, graphic, None)?[0].abs());
+        }
+    }
+    Some((shift, project.canvas.width as f32 - 2.0 * most))
 }
 
 /// Takes out of `scene` everything it draws and leaves how it moves the video; false when it does not move it.
