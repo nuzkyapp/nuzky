@@ -4949,7 +4949,12 @@ fn transcript_sentences_and_pages_preserve_long_talk_over_stdio() {
             "words"
         ]
     );
-    assert_eq!(c.call("get_transcript", json!({"detail": "full"})), first);
+    let without_the_growing_map = |mut answer: Value| {
+        answer.as_object_mut().unwrap().remove("map");
+        answer
+    };
+    let full_detail = c.call("get_transcript", json!({"detail": "full"}));
+    assert_eq!(without_the_growing_map(full_detail), without_the_growing_map(first.clone()));
     let mut full = json!({"words": [], "sentences": [], "pauses": []});
     let (mut page, mut pages, mut full_bytes) = (first, 0, 0);
     loop {
