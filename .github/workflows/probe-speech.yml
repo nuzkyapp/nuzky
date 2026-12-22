@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [clippy, test]
+        part: [clippy, test, marker]
     env:
       CARGO_INCREMENTAL: '0'
     steps:
@@ -19,7 +19,11 @@ jobs:
       - shell: bash
         run: rustup update stable --no-self-update && rustup default stable
       - shell: pwsh
+        if: matrix.part != 'marker'
         run: ./scripts/setup-windows-deps.ps1
+      - if: matrix.part == 'marker'
+        shell: bash
+        run: cd probe-shim && cargo test -- --nocapture
       - if: matrix.part == 'clippy'
         run: cargo clippy -p nuzky-analysis -p nuzky-core -p nuzky-cli --all-targets --locked -- -D warnings
       - if: matrix.part == 'test'
@@ -27,7 +31,7 @@ jobs:
       - if: matrix.part == 'test'
         run: cargo test -p nuzky-analysis --features gpu --lib --locked card -- --nocapture
       - name: Recognise after a crash, a failed state and a failed recognition
-        if: matrix.part == 'test'
+        if: matrix.part == 'test' && !cancelled()
         shell: pwsh
         run: |
           $env:NUZKY_DATA_DIR = Join-Path $env:RUNNER_TEMP 'nuzky-data'
