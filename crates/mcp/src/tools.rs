@@ -3372,8 +3372,7 @@ impl Backend {
     }
 
     /// Writes into new colour fields where the speaker's head is, which their layout and their crop of the footage follow.
-    /// Without the person model they keep a usual place for it. The outlines of the whole graphics are made by the same
-    /// job, those the heads are told from first, so nothing waits twice.
+    /// Without the person model they keep a usual place for it. The outlines are made here, so inspect_frames finds them.
     fn find_heads(&self, run_id: &str, edits: &mut [EditCmd]) -> Result<()> {
         /// How long an answer waits for the heads.
         const HEADS_WITHIN: std::time::Duration = std::time::Duration::from_secs(120);
@@ -3383,34 +3382,28 @@ impl Backend {
         }
         let state = self.host.session.state()?;
         let mut project = self.media_project(&state.project);
-        let mut wanted: Vec<(usize, [i64; 2])> = Vec::new();
+        let mut wanted: Vec<(usize, (i64, i64))> = Vec::new();
         for (k, edit) in edits.iter().enumerate() {
             if let EditCmd::AddGraphic { start_us, duration_us, .. } = edit
                 && wants(edit)
             {
                 let long = duration_us.unwrap_or(4_000_000);
-                wanted.push((k, [start_us + long * 3 / 10, start_us + long * 7 / 10]));
+                wanted.push((k, (*start_us, start_us + long)));
             }
             // An edit that cannot be applied fails the batch right after this.
             project.apply(edit.clone()).ok();
         }
         let cache = self.host.cache_dir.clone();
-        let looks: Vec<i64> = wanted.iter().flat_map(|(_, looks)| *looks).collect();
-        let missing = || nuzky_engine::matte::missing_at(&cache, &project, &looks);
-        let first = missing();
-        if !first.is_empty() && vision_models::check(nuzky_vision::models::BACKGROUND, &self.vision_refused).is_ok() {
+        let ranges: Vec<(i64, i64)> = wanted.iter().map(|(_, range)| *range).collect();
+        let missing = || nuzky_engine::matte::missing_in(&cache, &project, &ranges);
+        if !missing().is_empty() && vision_models::check(nuzky_vision::models::BACKGROUND, &self.vision_refused).is_ok()
+        {
             if let Some(job) = self.host.jobs.running_id("matte") {
                 self.host.jobs.wait_for(&self.client.id, &job, MATTES_WITHIN, &self.closed).ok();
             }
             let (refused, dir, whole) = (self.vision_refused.clone(), cache.clone(), project.clone());
             let started =
                 self.host.start_job(&self.client.id, Some(run_id), "matte", state.stamp, move |cancel, progress| {
-                    vision_models::ensure(nuzky_vision::models::BACKGROUND, &refused, &cancel, &progress)?;
-                    for (asset, chunks) in &first {
-                        let mut told = |part| progress.set("finding_the_person", Some(part));
-                        let models = nuzky_analysis::models_dir();
-                        nuzky_vision::matte::prepare_file(asset, chunks, &dir, &models, &cancel, &mut told)?;
-                    }
                     vision_models::prepare_mattes(&whole, &dir, &refused, &cancel, &progress)?;
                     Ok(json!({"prepared": true}))
                 });
@@ -3424,11 +3417,12 @@ impl Backend {
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
         }
-        for (k, looks) in wanted {
+        for (k, range) in wanted {
             let EditCmd::AddGraphic { scene, .. } = &mut edits[k] else { continue };
-            if let Some(head) = nuzky_engine::render::head_over(&project, &cache, &looks) {
-                scene["fields"]["head"] = json!(head);
-            }
+            graphics::fields::keep_shots(
+                &mut scene["fields"],
+                &nuzky_engine::render::shots_over(&project, &cache, &[range]),
+            );
         }
         Ok(())
     }

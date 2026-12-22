@@ -46,6 +46,7 @@ struct Spec {
     colors: Vec<String>,
     font: Option<String>,
     head: Option<Vec<f32>>,
+    shots: Vec<ShotSpec>,
     side: Option<String>,
     texture: Option<f32>,
     beats: Vec<Value>,
@@ -353,6 +354,66 @@ enum Look {
     At([f32; 2]),
 }
 
+/// The speaker's head in a picture that nothing has moved: its middle, its top and its height down to the chin as shares
+/// of the frame, and how small the footage may be drawn and still be as wide as it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Head {
+    pub x: f32,
+    pub top: f32,
+    pub height: f32,
+    pub least: f32,
+}
+
+impl Head {
+    /// The one head of several looks at a shot: its usual place and its highest top.
+    pub(crate) fn of(looks: &[Option<Head>]) -> Option<Head> {
+        let heads: Vec<Head> = looks.iter().flatten().copied().collect();
+        let middle = |pick: fn(&Head) -> f32| {
+            let mut values: Vec<f32> = heads.iter().map(pick).collect();
+            values.sort_by(f32::total_cmp);
+            values.get(values.len() / 2).copied()
+        };
+        let top = heads.iter().map(|h| h.top).reduce(f32::min)?;
+        Some(Head { x: middle(|h| h.x)?, top, height: middle(|h| h.height)?, least: middle(|h| h.least)? })
+    }
+}
+
+/// A shot of the footage from a moment of its file on, and the speaker's head in it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shot {
+    pub asset_id: String,
+    pub source_us: i64,
+    pub head: Option<Head>,
+    pub long_us: i64,
+}
+
+/// Writes the shots into the scene's fields: the head seen longest, which the layout follows, and where it is in each.
+pub fn keep_shots(fields: &mut Value, shots: &[Shot]) {
+    let short = |v: f32| (v as f64 * 1000.0).round() / 1000.0;
+    let told = |h: &Head| serde_json::json!([short(h.x), short(h.top), short(h.height), short(h.least)]);
+    let Some(map) = fields.as_object_mut() else { return };
+    map.remove("shots");
+    let main = shots.iter().filter(|s| s.head.is_some()).max_by_key(|s| s.long_us);
+    if let Some(head) = main.and_then(|s| s.head.as_ref()) {
+        map.insert("head".into(), told(head));
+    }
+    if shots.iter().any(|s| s.head != shots[0].head) || main.is_none() && !shots.is_empty() {
+        let shots = shots.iter().map(|s| match &s.head {
+            Some(head) => serde_json::json!({"asset": s.asset_id, "us": s.source_us, "head": told(head)}),
+            None => serde_json::json!({"asset": s.asset_id, "us": s.source_us}),
+        });
+        map.insert("shots".into(), Value::Array(shots.collect()));
+    }
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+struct ShotSpec {
+    asset: String,
+    us: i64,
+    head: Option<[f32; 4]>,
+}
+
 /// One beat laid out, in canvas pixels.
 struct Beat {
     /// When it starts to move and when it is there.
@@ -392,6 +453,7 @@ pub struct Built {
     palette: Palette,
     texture: f32,
     head: [f32; 3],
+    shots: Vec<ShotSpec>,
     beats: Vec<Beat>,
     order: Vec<String>,
     end: f64,
@@ -435,6 +497,8 @@ pub struct Frame {
     pub texture: f32,
     /// The height of the head as a share of the frame: a large face needs more blur to leave the texture.
     pub close: f32,
+    /// The shot has no head to stand over the edge.
+    pub faceless: bool,
     /// The things and the words, each a picture and where it is in canvas pixels.
     pub over: Option<(Image, Rect)>,
     pub ink: Option<(Image, Rect)>,
@@ -594,7 +658,12 @@ pub fn build(
     canvas: [f32; 2],
     fonts: &mut Fonts,
 ) -> Result<Built, String> {
-    let spec = Spec::deserialize(value).map_err(|e| format!("fields: {e}"))?;
+    let spec = Spec::deserialize(value).map_err(|e| {
+        // Where the speaker is comes from Nuzky, so it is not named as something to set.
+        let why = e.to_string();
+        let why = why.split_once(", expected one of").map_or(why.as_str(), |(why, _)| why);
+        format!("fields: {why} (they take colors, font, side and beats)")
+    })?;
     if spec.beats.is_empty() || spec.beats.len() > MAX_BEATS {
         return Err(format!("fields.beats takes 1 to {MAX_BEATS} beats"));
     }
@@ -617,7 +686,8 @@ pub fn build(
         Some(other) => return Err(format!("fields.side is left or right, not \"{other}\"")),
     };
     let palette = Palette::of(&spec.colors)?;
-    let smallest = (head[2] * least).max(head[2].min(0.2 * canvas[1]));
+    // Under the fields the footage has to reach from the head to the foot of the frame.
+    let smallest = (head[2] * least.max(0.62)).max(head[2].min(0.2 * canvas[1]));
     let mut maker = Maker {
         fonts,
         family,
@@ -651,6 +721,7 @@ pub fn build(
         canvas,
         family: maker.cut(WEIGHT),
         palette: maker.palette.clone(),
+        shots: spec.shots,
         texture: spec.texture.unwrap_or(1.0).clamp(0.0, 1.5),
         head,
         order: std::mem::take(&mut maker.order),
@@ -1504,8 +1575,14 @@ impl Built {
 
     /// How far the video moves, in canvas pixels, and how large it is drawn, for footage that covers `shown` of the
     /// canvas on its own.
-    pub fn push(&self, t: f64, shown: Rect) -> [f32; 3] {
-        let [cx, top, height] = self.head;
+    pub fn push(&self, t: f64, shown: Rect, shot: Option<Option<[f32; 3]>>) -> [f32; 3] {
+        // A shot without a head shows its middle.
+        let faceless = shot == Some(None);
+        let [cx, top, height] = match shot {
+            Some(Some(head)) => head,
+            None => self.head,
+            Some(None) => [(shown[0] + shown[2]) / 2.0, shown[1], 0.0],
+        };
         let shares = self.shares(t);
         self.mixed(&shares, |beat| {
             let Some(aim) = beat.aim else { return [0.0, 0.0, 1.0] };
@@ -1514,10 +1591,20 @@ impl Built {
             // Large enough to reach the foot of the frame from where the head goes.
             let reach = (aim.cover[3] - aim.head[1]) / (shown[3] - top).max(1.0);
             let least = (need[0] / w).max(need[1] / h).max(reach).min(1.0);
-            let scale = (aim.height / height).clamp(least, 1.0);
+            let scale = if faceless {
+                (need[0] / w).max(need[1] / h).min(1.0)
+            } else {
+                (aim.height / height).clamp(least, 1.0)
+            };
             let slide = |head: f32, to: f32, from: [f32; 2], cover: [f32; 2]| {
                 let (low, high) = (cover[1] - from[1] * scale, cover[0] - from[0] * scale);
                 (to - head * scale).clamp(low.min(high), high.max(low))
+            };
+            let aim = if faceless {
+                let middle = [(aim.cover[0] + aim.cover[2]) / 2.0, (aim.cover[1] + aim.cover[3] - h * scale) / 2.0];
+                Aim { head: middle, ..aim }
+            } else {
+                aim
             };
             [
                 slide(cx, aim.head[0], [shown[0], shown[2]], [aim.cover[0], aim.cover[2]]),
@@ -1525,6 +1612,14 @@ impl Built {
                 scale,
             ]
         })
+    }
+
+    /// The head in the shot of the file `asset_id` at `source_us`, in canvas pixels: `Some(None)` in one without a head, and
+    /// `None` where the shots were not told apart.
+    pub fn shot(&self, asset_id: &str, source_us: i64) -> Option<Option<[f32; 3]>> {
+        let of = self.shots.iter().filter(|s| s.asset == asset_id && s.us <= source_us + 1);
+        let [w, h] = self.canvas;
+        of.max_by_key(|s| s.us).map(|s| s.head.map(|[x, top, high, _]| [x * w, top * h, high * h]))
     }
 
     /// How far to the side the middle of the video is from the middle of the picture, and how wide the video is.
@@ -1611,6 +1706,7 @@ impl Built {
             shade: mix(self.palette.dark, [1.0; 3], 0.12),
             texture: self.texture,
             close: self.head[2] / h,
+            faceless: false,
             over: cropped(over, px),
             ink: ink.image(),
             ground: None,
@@ -2129,7 +2225,7 @@ mod tests {
             let built = made(story(beats.clone()), canvas);
             for frame in 0..300 {
                 let t = frame as f64 / 30.0;
-                let [x, y, scale] = built.push(t, [0.0, 0.0, canvas[0], canvas[1]]);
+                let [x, y, scale] = built.push(t, [0.0, 0.0, canvas[0], canvas[1]], None);
                 let own = [x, y, x + canvas[0] * scale, y + canvas[1] * scale];
                 let shares = built.shares(t);
                 let video = built.mixed::<8>(&shares, |b| b.video.as_flattened().try_into().unwrap());

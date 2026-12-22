@@ -15,6 +15,7 @@ use crate::effects::{
 };
 use crate::eyes::{Eyes, Found};
 use crate::gpu::{ClipColor, Draw, EffectPass, Fill, Gpu, GpuFault, Image, Layer, Mask, Matte, Reveal, Texels, Vector};
+use crate::graphics::fields::{Head, Shot};
 use crate::key::Key;
 use crate::matte::Mattes;
 use crate::media::{RgbaFrame, Transfer, VideoDecoder, decode_size, file_key, orient};
@@ -954,7 +955,9 @@ impl Renderer {
                 let mut layer = layer;
                 if let Some(fields) = &mut layer.fields {
                     let fields = Arc::make_mut(fields);
-                    if person.is_none() {
+                    if fields.faceless {
+                        person = None;
+                    } else if person.is_none() {
                         fields.without_person();
                     }
                     let soft = if fields.close > 0.42 { 3 } else { 1 };
@@ -1754,46 +1757,125 @@ fn person_top(
     Some([l.min(r), t.min(b), l.max(r), t.max(b)])
 }
 
-/// The head of the person in the main footage over `times`, before colour fields move it: its middle, its highest top
-/// and its height down to the chin, as shares of the frame, and how small the footage may be drawn and still cover it;
-/// `None` without an outline to tell it from.
-pub fn head_over(project: &Project, cache_dir: &Path, times: &[i64]) -> Option<[f32; 4]> {
+/// How close two looks at a head are to be of one shot: its place as shares of the frame, and its size.
+const SHOT_MOVE: f32 = 0.06;
+const SHOT_GROWTH: f32 = 1.35;
+/// How often a shot is looked for.
+const SHOT_LOOK_US: i64 = 500_000;
+
+/// The shots of the main footage in the parts of the timeline `ranges`, each with the speaker's head in it before colour
+/// fields move it, as far as the outlines in `cache_dir` tell.
+pub fn shots_over(project: &Project, cache_dir: &Path, ranges: &[(i64, i64)]) -> Vec<Shot> {
     let mut project = project.clone();
     for track in &mut project.tracks {
         track.clips.retain(|clip| !crate::graphics::has_fields(clip));
     }
     let (mut mattes, mut text) = (Mattes::new(cache_dir.to_path_buf()), TextRenderer::new());
-    let wide = project.canvas.width as f32 / project.canvas.height.max(1) as f32;
-    let mut heads: Vec<[f32; 3]> = Vec::new();
-    for &t_us in times {
-        // A head is about three quarters as wide as high; its shoulders below make the outline wider than that.
-        let found = (4..=60).find_map(|step| {
-            let deep = step as f32 * 0.01;
-            let [left, top, right, bottom] = person_top(&project, &mut mattes, &mut text, t_us, deep)?;
-            ((right - left) * wide <= 1.25 * (bottom - top)).then_some([
-                (left + right) / 2.0,
-                top,
-                (bottom - top) / 0.6,
-            ])
-        });
-        heads.extend(found);
-    }
-    let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK)?;
-    let (w, h) = (project.canvas.width as f32, project.canvas.height as f32);
-    let least = times.iter().filter_map(|&t_us| {
-        let place = placement(&project, visible_clips(main, t_us).next()?, t_us, 1.0, &mut text)?;
-        let scale = place.pose.transform.scale;
-        Some((w / (place.size.0 * scale)).max(h / (place.size.1 * scale)).min(1.0))
-    });
-    let least = least.fold(0.0, f32::max);
-    let least = if least > 0.0 { least } else { 1.0 };
-    let middle = |k: usize| {
-        let mut values: Vec<f32> = heads.iter().map(|h| h[k]).collect();
-        values.sort_by(f32::total_cmp);
-        values.get(values.len() / 2).copied()
+    let alike = |a: &Option<Head>, b: &Option<Head>| match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            (a.x - b.x).abs() < SHOT_MOVE
+                && (a.top - b.top).abs() < SHOT_MOVE
+                && (a.height / b.height).max(b.height / a.height) < SHOT_GROWTH
+        }
+        _ => false,
     };
-    let top = heads.iter().map(|h| h[1]).reduce(f32::min)?;
-    Some([middle(0)?, top, middle(2)?, least].map(|v| (v * 1000.0).round() / 1000.0))
+    let Some(main) = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK) else { return Vec::new() };
+    let frame = (project.frame_duration_us().ceil() as i64).max(1);
+    let mut shots = Vec::new();
+    for clip in &main.clips {
+        let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
+        for (from, to) in ranges.iter().map(|r| (r.0.max(clip.start_us), r.1.min(clip.end_us()))) {
+            let mut look = |t_us: i64| head_in(&project, &mut mattes, &mut text, t_us);
+            // The start of the shot, its looks and the time of the last of them.
+            let mut now: Option<(i64, Vec<Option<Head>>, i64)> = None;
+            let mut close = |(start, looks, end): (i64, Vec<Option<Head>>, i64)| {
+                let source_us = crate::retime::source_time(clip, start);
+                shots.push(Shot {
+                    asset_id: asset_id.clone(),
+                    source_us,
+                    head: Head::of(&looks),
+                    long_us: end - start,
+                });
+            };
+            for t in (from..to).step_by(SHOT_LOOK_US as usize) {
+                let Some(seen) = look(t) else { continue };
+                match &mut now {
+                    None => now = Some((from, vec![seen], t)),
+                    Some((_, looks, last)) => {
+                        let known = *looks.last().expect("a shot has a look");
+                        let cut = (!alike(&known, &seen)).then(|| {
+                            // The cut is at the first frame unlike the shot before it.
+                            let (mut low, mut high) = (*last, t);
+                            while high - low > frame {
+                                let middle = (low + high) / 2;
+                                if look(middle).is_none_or(|seen| alike(&known, &seen)) {
+                                    low = middle;
+                                } else {
+                                    high = middle;
+                                }
+                            }
+                            // Where one frame is much like the next, it was the head that moved.
+                            let sides = look(low).zip(look(high));
+                            sides.is_some_and(|(a, b)| !alike(&a, &b)).then_some(high)
+                        });
+                        match cut.flatten() {
+                            None => {
+                                looks.push(seen);
+                                *last = t;
+                            }
+                            Some(start) => {
+                                if let Some(done) = now.replace((start, vec![seen], t)) {
+                                    close(done);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(done) = now {
+                close(done);
+            }
+        }
+    }
+    shots
+}
+
+/// The speaker's head at `t_us`, `Some(None)` in a shot without one and `None` while the outline is not made.
+fn head_in(project: &Project, mattes: &mut Mattes, text: &mut TextRenderer, t_us: i64) -> Option<Option<Head>> {
+    let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK)?;
+    let visible = visible_clips(main, t_us).next()?;
+    let ClipContent::Media { asset_id, .. } = &visible.clip.content else { return None };
+    let asset = project.asset(asset_id)?;
+    let source_t =
+        if asset.kind == AssetKind::Image { 0 } else { source_time(visible.clip, t_us).min(asset.duration_us - 1) };
+    if mattes.nobody(&asset.path) {
+        return Some(None);
+    }
+    mattes.alpha(&asset.path, source_t, source_t)?;
+    let wide = project.canvas.width as f32 / project.canvas.height.max(1) as f32;
+    let crown = person_top(project, mattes, text, t_us, 0.01);
+    // A head is about three quarters as wide as high; its shoulders below make the outline wider than that.
+    let found = (4..=60).find_map(|step| {
+        let deep = step as f32 * 0.01;
+        let [left, top, right, bottom] = person_top(project, mattes, text, t_us, deep)?;
+        // A body cut off by the frame's edge is as wide at its top as below, a head is round.
+        let round = crown.is_some_and(|c| c[2] - c[0] < 0.8 * (right - left));
+        ((right - left) * wide <= 1.25 * (bottom - top) && round).then_some([left, top, right, bottom])
+    });
+    // Someone the frame leaves out, or a scrap of an outline, is no speaker.
+    let found = found.filter(|[left, top, right, bottom]| {
+        (0.0..=1.0).contains(&((left + right) / 2.0)) && (bottom - top) / 0.6 > 0.12
+    });
+    let place = placement(project, visible, t_us, 1.0, text)?;
+    let scale = place.pose.transform.scale;
+    let least = (project.canvas.width as f32 / (place.size.0 * scale)).min(1.0);
+    Some(found.map(|[left, top, right, bottom]| Head {
+        x: (left + right) / 2.0,
+        top,
+        height: (bottom - top) / 0.6,
+        least,
+    }))
 }
 
 fn each_layer(draws: &mut [Draw], change: &mut dyn FnMut(&mut Layer)) {

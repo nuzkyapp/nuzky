@@ -335,17 +335,21 @@ pub fn has_fields(clip: &Clip) -> bool {
     Parts::of(clip).is_some_and(|parts| parts.scene.get("fields").is_some_and(|f| !f.is_null()))
 }
 
-/// Whether the scene's colour fields do not say where the speaker's head is.
+/// Whether the scene has colour fields, which are laid out by where the speaker's head is.
 pub fn wants_head(scene: &Value) -> bool {
-    scene.get("fields").is_some_and(|f| f.is_object() && f.get("head").is_none())
+    scene.get("fields").is_some_and(Value::is_object)
 }
 
 /// Gives colour fields written anew the speaker's head that was measured for the ones before.
 pub(crate) fn keep_head(was: &Value, scene: &mut Value) {
     if wants_head(scene)
-        && let Some(head) = was.pointer("/fields/head")
+        && let Some(were) = was.get("fields")
     {
-        scene["fields"]["head"] = head.clone();
+        for key in ["head", "shots"] {
+            if let Some(kept) = were.get(key) {
+                scene["fields"][key] = kept.clone();
+            }
+        }
     }
 }
 
@@ -364,7 +368,17 @@ pub fn fields_at(project: &Project, clip: &Clip, t_us: i64, px: f32) -> Option<f
     let t = scene_time(clip, Parts::of(clip)?.offset_us, t_us);
     let mut state = state();
     let State { fonts, words, .. } = &mut *state;
-    built.frame(fonts, words, t, px)
+    let mut frame = built.frame(fonts, words, t, px)?;
+    let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK);
+    let shown = main.and_then(|t| t.clips.iter().find(|c| c.contains(t_us)));
+    frame.faceless = shown.is_some_and(|clip| shot_of(&built, clip, t_us) == Some(None));
+    Some(frame)
+}
+
+/// The speaker's head in the shot `clip` shows at `t_us`, as `fields::Built::shot` tells it.
+fn shot_of(built: &fields::Built, clip: &Clip, t_us: i64) -> Option<Option<[f32; 3]>> {
+    let ClipContent::Media { asset_id, .. } = &clip.content else { return None };
+    built.shot(asset_id, crate::retime::source_time(clip, t_us))
 }
 
 /// The graphics with colour fields shown at `t_us` on the tracks above the one of `clip`.
@@ -378,7 +392,8 @@ fn fields_above<'a>(project: &'a Project, clip: &'a Clip, t_us: i64) -> impl Ite
 pub fn pushed(project: &Project, clip: &Clip, t_us: i64, shown: [f32; 4]) -> Option<[f32; 3]> {
     fields_above(project, clip, t_us).next().and_then(|graphic| {
         let built = fields_of(project, graphic)?;
-        Some(built.push(scene_time(graphic, Parts::of(graphic)?.offset_us, t_us), shown))
+        let t = scene_time(graphic, Parts::of(graphic)?.offset_us, t_us);
+        Some(built.push(t, shown, shot_of(&built, clip, t_us)))
     })
 }
 
