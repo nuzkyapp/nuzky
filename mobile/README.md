@@ -123,7 +123,7 @@ The phone edits as the desktop does, through the same `EditCmd`s, each gesture o
 - Memory and heat: when the phone runs short of memory, Nuzky drops the renderers it keeps between pictures. While the phone is hot, jobs other than downloads rest between their steps and a message says so. The Large captions model needs a phone with 6 GB of memory and says so on others.
 - Large text: text grows with the system's size, up to 1.2 times in places of a fixed height (`FIXED_TEXT` in `src/theme.ts`): bars, tabs, chips, the Continue card, the dock and the timeline, and up to 1.6 times in the titles of screens and the names in tiles (`LARGE_TEXT`), which have only their width. With text that large the projects stand two in a row.
 - Screen readers: a swipe up or down moves a slider by its step and a trim handle by a frame. Swipes in a row on a slider row, Volume, Crop or a trim handle are one undo step; on Speed and a transition's length each is one. With Reduce Motion the loops stand still.
-- Layout: left to right on every phone, as Nuzky is in English only.
+- Layout: left to right on every phone, as Nuzky is in English only. The editor turns with the phone unless the system's rotation lock is on; the other screens stay upright.
 
 ## Export
 
