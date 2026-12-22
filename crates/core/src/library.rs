@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail, ensure};
 use base64::Engine as _;
@@ -27,6 +27,8 @@ use unicode_normalization::UnicodeNormalization;
 pub use nuzky_engine::model::UNTITLED_PROJECT as UNTITLED;
 /// Undo in the toast brings a project back until it really goes to the Trash.
 const TRASH_DELAY: Duration = Duration::from_secs(30);
+/// A project closed a moment ago keeps its lock until its listener for agents and its last work end.
+const CLOSING: Duration = Duration::from_secs(2);
 /// Longest side of a poster in pixels: sharp on a 2× screen at the size of a card.
 const POSTER_SIDE: u32 = 360;
 /// A new value makes every cached poster render again.
@@ -542,10 +544,12 @@ impl Library {
 
     /// Takes projects nobody has open out of the list until they are in the Trash.
     fn hide(&self, paths: &[String], current: &str) -> Result<u64> {
+        let closed_by = Instant::now() + CLOSING;
         for path in paths {
             ensure!(path != current, "This project is open. Open another project first, then move it to the Trash.");
-            if busy(Path::new(path)) {
-                bail!(store::BUSY);
+            while busy(Path::new(path)) {
+                ensure!(Instant::now() < closed_by, store::BUSY);
+                std::thread::sleep(Duration::from_millis(20));
             }
         }
         let move_id = self.trash_moves.fetch_add(1, Ordering::Relaxed);
@@ -1148,6 +1152,33 @@ mod tests {
         assert!(!library.remove_pristine(&emptied));
         assert!(!library.remove_pristine(&older));
         assert!(emptied.exists() && older.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_project_still_closing_goes_to_the_trash_and_one_open_elsewhere_stays() {
+        let dir = std::env::temp_dir().join(format!("library-closing-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("talk.nuzky");
+        store::create(&path, &Project::new("Talk")).unwrap();
+        let library = Library::new(Shell {
+            cache: dir.join("cache"),
+            chats_dir: None,
+            to_trash: |_, _| bail!("no Trash in tests"),
+            remove_empty: false,
+            forget_names: |_| {},
+        });
+        let paths = [path.to_string_lossy().into_owned()];
+        let open = nuzky_session::lock_project(&path, true).unwrap();
+        assert_eq!(library.hide(&paths, "").unwrap_err().to_string(), store::BUSY);
+        assert!(library.pending_trash.lock().unwrap().is_empty());
+        let closing = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(open);
+        });
+        library.hide(&paths, "").unwrap();
+        assert!(library.pending_trash.lock().unwrap().contains_key(&paths[0]));
+        closing.join().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
 
