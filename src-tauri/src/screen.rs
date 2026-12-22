@@ -4,9 +4,8 @@
 //! kept beside the recording (`nuzky_engine::pointer`), for zooms on the clicks. Nothing is recorded on other systems
 //! yet.
 use std::collections::HashMap;
-use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -55,7 +54,6 @@ pub struct ScreenRecording {
 
 struct Recording {
     child: Child,
-    stdin: Option<ChildStdin>,
     path: PathBuf,
     shown: ScreenRecording,
     /// How often each window was in front, for naming a recording of the whole screen after what it showed.
@@ -198,14 +196,12 @@ pub fn screen_record_start(app: AppHandle, window: Option<ScreenWindow>) -> CmdR
     let started_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64() * 1000.0;
     let shown = ScreenRecording { started_ms, window, ended: false };
     let (seen, done) = (Arc::new(Mutex::new(HashMap::new())), Arc::new(AtomicBool::new(false)));
-    let stdin = child.stdin.take();
     let pointer = {
         let (app, done, window) = (app.clone(), done.clone(), shown.window.as_ref().map(|w| w.id));
         std::thread::spawn(move || follow_pointer(&app, first_frame, window, &done))
     };
     *current = Some(Recording {
         child,
-        stdin,
         path,
         shown: shown.clone(),
         seen: seen.clone(),
@@ -255,34 +251,26 @@ fn follow_pointer(app: &AppHandle, first_frame: Instant, window: Option<u32>, do
     }
 }
 
-/// Ends `screencapture` so it finishes the file: a key on its input, then Ctrl+C, then it is killed. Returns the file
-/// and the pointer kept while it recorded.
+/// Ends `screencapture` with Ctrl+C so it finishes the file, or kills it when it does not. Returns the file and the
+/// pointer kept while it recorded. On macOS 27 a key on its input no longer ends it, and it records on.
 fn finish(mut recording: Recording) -> (PathBuf, Pointer) {
     recording.done.store(true, Ordering::Release);
-    let pointer = recording.pointer.take().and_then(|thread| thread.join().ok()).unwrap_or_default();
-    if let Some(mut stdin) = recording.stdin.take() {
-        stdin.write_all(b"q\n").ok();
-    }
-    let wait = |child: &mut Child, for_: Duration| {
-        let deadline = Instant::now() + for_;
-        while Instant::now() < deadline {
-            if !matches!(child.try_wait(), Ok(None)) {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        false
-    };
-    if !wait(&mut recording.child, Duration::from_secs(15)) {
-        #[cfg(unix)]
+    #[cfg(unix)]
+    if matches!(recording.child.try_wait(), Ok(None)) {
         unsafe {
             libc::kill(recording.child.id() as i32, libc::SIGINT);
         }
-        if !wait(&mut recording.child, Duration::from_secs(5)) {
+    }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while matches!(recording.child.try_wait(), Ok(None)) {
+        if Instant::now() >= deadline {
             recording.child.kill().ok();
             recording.child.wait().ok();
+            break;
         }
+        std::thread::sleep(Duration::from_millis(50));
     }
+    let pointer = recording.pointer.take().and_then(|thread| thread.join().ok()).unwrap_or_default();
     (recording.path, pointer)
 }
 
