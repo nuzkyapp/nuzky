@@ -295,6 +295,7 @@ const ORDER = [
   'soundReplace',
   'captionClip',
   'background',
+  'chromaKey',
   'animation',
   'motion',
   'keyframes',

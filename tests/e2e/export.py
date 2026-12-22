@@ -106,7 +106,7 @@ def youtube(r, start_export):
                'fps': int(r.s.run(PRESSED, 'Frame rate')), 'quality': 'recommended',
                'preset': json.loads(r.s.run("return localStorage.getItem('nuzky.export')"))['preset']}
     r.check('YouTube 1080p sets 1920x1080 with -14 LUFS and keeps 25 fps, ready to export',
-            'YouTube 1080p' in dialog and '1920×1080' in dialog and 'Loudness −14 LUFS' in dialog
+            'YouTube 1080p' in dialog and '1920×1080' in dialog and 'Loudness up to −14 LUFS' in dialog
             and options == {'resolution': 1080, 'fps': 25, 'quality': 'recommended', 'preset': 'youtube_1080p'}
             and r.s.run("return [...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent === 'Export…')"
                         ".getAttribute('aria-disabled') !== 'true'"), [options, dialog[:300]])

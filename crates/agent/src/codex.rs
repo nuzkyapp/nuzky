@@ -2,6 +2,7 @@
 
 use crate::event::{AgentEvent, ErrorCode, ToolStatus, web_search_input};
 use crate::turn::{SYSTEM, Step, TurnRequest};
+use crate::user_env::user_command;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Command;
@@ -65,11 +66,11 @@ fn start(exe: &Path) -> Command {
         && !script(&real)
     {
         use std::os::unix::process::CommandExt;
-        let mut c = Command::new(real);
+        let mut c = user_command(real);
         c.arg0(exe);
         return c;
     }
-    Command::new(exe)
+    user_command(exe)
 }
 
 #[cfg(unix)]

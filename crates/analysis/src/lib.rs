@@ -14,6 +14,7 @@ mod retakes;
 mod scenes;
 mod spectrum;
 mod speech;
+mod still;
 pub mod style;
 mod wav2vec2;
 
@@ -37,6 +38,7 @@ pub use speech::{
     AudioSource, Segment, Transcript, Word, hold_recognition, keep_vulkan_fp32, transcribe_by_region,
     transcribe_with_regions, transcribe_words, transcribe_words_cancellable, use_gpu,
 };
+pub use still::{STILL_US, still_ranges_cancellable};
 
 use serde::{Deserialize, Serialize};
 

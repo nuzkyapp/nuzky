@@ -7,7 +7,7 @@ Decided on 6 Oct 2026 after two independent proposals and a cross-critique, and 
 ## Principles
 
 - **One editing authority.** Every change, from the UI, an agent or the CLI, goes through `ProjectSession` and the existing `EditCmd` validation. Agents never write the project JSON directly.
-- **Live, reversible runs.** An agent's changes appear in the app as they happen. A whole run is one undo step. Review is available but never required to finish a run.
+- **Live, reversible runs.** An agent's changes appear in the app as they happen. A whole run is one undo step, and in the AI panel so is all the agent did for one message. Review is available but never required to finish a run.
 - **Deterministic primitives, creative agents.** Timing-critical work (ripple cuts, caption timing, transcripts) is done by engine tools; the agent decides what to do and checks rendered frames.
 - **Local first.** Editing, analysis, transcription and export run on the machine. A cloud model only sees what Nuzky sends it: prompts, tool results, transcripts and frames. The panel's agents may search the web only with their provider's own search, which runs on the provider's servers, with queries of the few words a request needs (AI panel, Web search).
 
@@ -33,6 +33,7 @@ Claude Code / Codex / Gemini / Cursor ──stdio──▶ nuzky-app mcp --proje
 A run groups one agent turn. There is one linear history: a run is one entry in it, between the user's own edits.
 
 - `begin_run(label)` seals the history, writes `<project>.checkpoint.json` and returns `run_id`. Mutations are only accepted from the run that owns the session. Manual edits, Undo and Redo in the UI are blocked; the toast offers "Stop and edit", so stopping the AI is always deliberate.
+- The AI panel's agent often needs more than one run for a message: `rough_cut` is a run by itself, and a fix after it another. `begin_panel_run` gives such a run the message it answers (`new_message` counts them), and keeping it joins its undo step to the one before when both answer the same message and nothing came between (`Editor::join_last`). Each run stays a version of its own, and `undo_run` still takes back only the agent's last run. A client outside the panel gets one undo step per run, as Nuzky does not know where its messages begin.
 - `apply_edits(run_id, request_id, edits[])` applies a batch atomically to the live project under the run's coalesce key `run:<id>`, so the whole run merges into one undo entry. A repeated `request_id` with the same content returns the stored result; with different content it is an error. The result lists created, changed and removed clip ids and, in `clips`, the created and changed clips in full with their real times after magnetic repacking. It is returned only once the project is on disk.
 - Text in a font this computer does not have is drawn in Inter, and the project keeps the name.
 - `end_run(run_id, keep | discard)`: keep seals the entry; discard drops it without a redo entry. A run also ends with keep when its client disconnects or after 2 minutes without calls from that client; reads by the UI or other clients do not keep it open.
@@ -123,7 +124,7 @@ Decided on 4 Dec 2026, after Scarlet's editing skills. The guide's sections say 
 | Skill | Where it belongs |
 |---|---|
 | `fit-length`, `asides`, `choosing-transitions`, `punch-in`, `clean-voice`, `music-under-speech`, `color-match` | A skill. The user's request decides each case; numbers a creator always wants, such as how often they zoom, are in their style |
-| `speed-through-waits` | A skill, for a wait that is one main-track clip with its own sound or none and nothing over it but text and music kept in place; elsewhere edit_transcript cuts it like any pause and the agent says so. A tool that speeds up a range together with what plays over it would lift that limit |
+| `speed-through-waits` | A skill, for a wait that is one main-track clip with its own sound or none and nothing over it but text and music kept in place; elsewhere edit_transcript cuts it like any pause and the agent says so. A recording without speech is cut by `analyze(kind: "still")`, which compares the whole file at 960 px and lists where nothing moves: from sampled frames alone an agent cut a message out of a 10-minute recording without seeing it. A tool that speeds up a range together with what plays over it would lift that limit |
 | `cold-open`, `sponsor-segue` | A skill, with `suggest_options` for the hook the user picks and `pasteClips` and `deleteClips` for the copy or the move, only where nothing else plays across the edges of the moment. A tool that copies or moves a range with everything over it would lift that limit |
 | `frame-screen` | A skill, with `follow_object` keeping the boxed part of the screen in view. A recording made with Record screen keeps its pointer and clicks beside the file (`nuzky_engine::pointer`), so `zoom_on_clicks` and `reframe` place it from where the user clicked without looking at the picture |
 | `motion-graphics` | A skill for the scene an agent writes, drawn by `addGraphic`; its findings and motion numbers tell the agent what a person would see |

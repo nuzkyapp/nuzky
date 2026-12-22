@@ -318,7 +318,8 @@ impl AgentPanel {
         Ok(stops)
     }
 
-    /// The chat `chat` with `agent` on the project at `path`, new when it was with another agent. `in_app` says
+    /// The chat `chat` with `agent` on the project at `path` for the user's next message, new when it was with another
+    /// agent. `in_app` says
     /// Nuzky keeps the conversation, whose reasoning goes back only to the model that wrote it.
     pub fn conversation(
         &self,
@@ -329,6 +330,7 @@ impl AgentPanel {
         model: Option<&str>,
         in_app: bool,
     ) -> Conversation {
+        host.session.new_message();
         let owner = self.job_owner(host);
         let mut chats = self.chats.lock().unwrap();
         if chats.get(chat).is_some_and(|c| c.agent != agent) {
@@ -411,6 +413,7 @@ impl AgentPanel {
             None => return Ok("next"),
             Some((_, started)) => {
                 if started.steer(prompt) {
+                    host.session.new_message();
                     return Ok("taken");
                 }
                 started.resumable()
