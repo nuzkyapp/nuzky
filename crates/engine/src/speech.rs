@@ -252,6 +252,7 @@ mod tests {
             line_spacing: 0.0,
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
+            max_lines: None,
         };
         p.apply(EditCmd::AddText { start_us: 0, text: "Title".into(), style }).unwrap();
         let video = main_id(&p, 0);

@@ -705,6 +705,10 @@ mod tests {
         broken.style.color = "#€".into();
         let (merged, mine) = merge(&[], &[], &[value(&broken), value(&style("Reel", "#ffffff"))]);
         assert_eq!(merged.len(), 2);
-        assert!(mine.is_empty(), "an invalid colour and a built-in name stay out: {mine:?}");
+        assert_eq!(
+            mine.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            ["Reel"],
+            "an invalid colour stays out, a name a built-in style has too does not"
+        );
     }
 }

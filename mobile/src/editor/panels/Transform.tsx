@@ -66,7 +66,7 @@ function TransformPanel({ project, item }: { project: Project; item: Item }) {
       right={
         <View style={styles.head}>
           <HeadButton label="Rotate 90°" Icon={RotateCwSquare} onPress={() => rotateClips(ids).catch(fail)} />
-          <HeadButton label="Reset" onPress={() => edit(resetEdits(clip, track, playhead())).catch(fail)} />
+          <HeadButton label="Reset" onPress={() => edit(resetEdits(clip, track, playhead(), project.canvas)).catch(fail)} />
         </View>
       }>
       {asset && (

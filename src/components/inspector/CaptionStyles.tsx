@@ -3,7 +3,7 @@ import { Check, Ellipsis, Plus } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { api, errorText, plainError } from "../../lib/api";
-import { captionLimits, useSpeech } from "../../lib/speech";
+import { maxCaptionWords, useSpeech } from "../../lib/speech";
 import type { CaptionLook } from "../../lib/textStyle";
 import { previewHandlers, useEditor, type EditInput } from "../../lib/store";
 import type { CaptionPreset, Clip, EditCmd, Project } from "../../lib/types";
@@ -32,10 +32,10 @@ export function useGenerateSource(clipIds: string[] | null): (look: CaptionLook)
   const stored = useSpeech((s) => s.stored);
   const words = useSpeech((s) => s.captionWords);
   const atUs = usePausedPlayhead();
-  const { maxWords, maxChars } = captionLimits(words);
+  const maxWords = maxCaptionWords(words);
   return (look) => ({
     key: `generate ${epoch} ${revision} ${stored} ${atUs} ${maxWords} ${clipIds?.join(" ")} ${JSON.stringify(look)}`,
-    scene: () => ({ type: "captions", look, atUs, maxWords, maxChars, clipIds }),
+    scene: () => ({ type: "captions", look, atUs, maxWords, clipIds }),
   });
 }
 

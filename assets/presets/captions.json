@@ -1,5 +1,28 @@
 [
   {
+    "name": "Nuzky",
+    "style": {
+      "fontSize": 80,
+      "color": "#ffffff",
+      "bold": true,
+      "fontWeight": 800,
+      "strokeWidth": 5,
+      "strokeColor": "#000000",
+      "background": null,
+      "shadow": {
+        "color": "#000000",
+        "opacity": 0.7,
+        "blur": 30,
+        "distance": 4,
+        "angle": -90
+      },
+      "keywords": {
+        "color": "#ffd60a",
+        "pick": "emphasis"
+      }
+    }
+  },
+  {
     "name": "Reel",
     "style": {
       "fontSize": 95,
