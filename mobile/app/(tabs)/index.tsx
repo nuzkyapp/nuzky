@@ -5,6 +5,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Image, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { transformAtPlayhead } from '../../../src/lib/keyframes';
+import { posterTime } from '../../../src/lib/time';
 import { showActionSheet } from '../../src/ActionSheet';
 import { StopWork, WorkLine, useWorking } from '../../src/components/WorkLine';
 import { call, sameProject, useEngine } from '../../src/engine';
@@ -67,14 +69,15 @@ type Box = { width: number; height: number };
 
 const WHOLE: Area = { x: 0, y: 0, width: 1, height: 1 };
 
-async function pictured(path: string): Promise<Area> {
+/** The part of the frame that the main video's clip at `tUs` covers. */
+async function pictured(path: string, tUs: number): Promise<Area> {
   const project = JSON.parse(await new File(`file://${path}`).text()) as Project;
   const { width: cw, height: ch } = project.canvas;
-  const clip = project.tracks.find((t) => t.id === 'main')?.clips.find((c) => c.startUs <= 0 && c.startUs + c.durationUs > 0);
+  const clip = project.tracks.find((t) => t.id === 'main')?.clips.find((c) => c.startUs <= tUs && c.startUs + c.durationUs > tUs);
   if (clip?.content.type !== 'media') return WHOLE;
   const content = clip.content;
   const asset = project.assets.find((a) => a.id === content.assetId);
-  const t = clip.keyframes[0]?.transform ?? content.transform;
+  const t = transformAtPlayhead(clip, tUs);
   if (!asset?.width || !asset.height || t.rotation % 360 !== 0) return WHOLE;
   const fit = Math.min(cw / asset.width, ch / asset.height) * t.scale;
   const [w, h] = [asset.width * fit, asset.height * fit];
@@ -104,7 +107,7 @@ const pictures = new Map<string, { area: Area; uri?: string }>();
 
 function usePicture(project: HomeProject | undefined, box: Box) {
   const path = project?.path;
-  const [pw, ph] = [project?.width ?? 0, project?.height ?? 0];
+  const [pw, ph, durationUs] = [project?.width ?? 0, project?.height ?? 0, project?.durationUs ?? 0];
   const key = `${path}:${project?.modifiedMs}:${box.width}x${box.height}`;
   /** The picture of its card, when that is a cover or when a file is gone and the frame itself could be black. */
   const still = project && (project.cover || project.missing) ? project.poster : null;
@@ -114,14 +117,15 @@ function usePicture(project: HomeProject | undefined, box: Box) {
     if (!wanted || !path || still || pictures.has(key)) return;
     let live = true;
     (async () => {
-      const area = await pictured(path).catch(() => WHOLE);
+      const tUs = posterTime(durationUs);
+      const area = await pictured(path, tUs).catch(() => WHOLE);
       pictures.set(key, { area });
       if (live) redraw((n) => n + 1);
       const shown = covering(area, pw / ph, box);
       const scale = Math.min((shown.width / pw) * PixelRatio.get(), LONGEST / Math.max(pw, ph));
       const frame = await call<string>('projectFrame', {
         path,
-        tUs: 0,
+        tUs,
         width: Math.round(pw * scale) & ~1,
         height: Math.round(ph * scale) & ~1,
       });
@@ -131,7 +135,7 @@ function usePicture(project: HomeProject | undefined, box: Box) {
     return () => {
       live = false;
     };
-  }, [key, wanted, still, path, pw, ph, box]);
+  }, [key, wanted, still, path, pw, ph, durationUs, box]);
   // The file is gone once the cache was cleared: it is drawn again.
   const onError = () => {
     if (pictures.delete(key)) redraw((n) => n + 1);

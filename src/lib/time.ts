@@ -16,6 +16,9 @@ export function stepFrame(us: number, dir: 1 | -1, fps: number): number {
 /** The start of the last frame not past `endUs`, so the playhead stays on a frame at the video's end. */
 export const lastFrame = (endUs: number, fps: number) => stepFrame(endUs + 1, -1, fps);
 
+/** The moment a picture of a whole video shows, just after its start and past a fade in, as the engine's `poster_time`. */
+export const posterTime = (durationUs: number) => Math.min(1_500_000, Math.floor(durationUs / 10));
+
 /** The seconds between two labels of a ruler `zoom` pixels per second, at least 72 px apart. */
 export function tickStep(zoom: number): number {
   for (const s of [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600]) if (s * zoom >= 72) return s;

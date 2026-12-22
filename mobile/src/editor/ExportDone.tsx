@@ -46,6 +46,7 @@ import { useBack } from '../useBack';
 import { fileSize, fit } from './export/size';
 import { withoutText, type Without } from './looks';
 import { Note } from './parts';
+import { US, posterTime } from '../../../src/lib/time';
 import type { ThumbnailFormat } from '../../../src/lib/types';
 
 type Target = 'tiktok' | 'instagram' | 'shorts' | 'more';
@@ -389,7 +390,8 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
   );
 }
 
-/** Plays the finished video, or the sound alone behind its icon. */
+/** Plays the finished video, or the sound alone behind its icon. Until it is played, the video shows a moment past a fade
+ * in, as its project's card does. */
 function Player({
   path,
   durationUs,
@@ -412,6 +414,18 @@ function Player({
     bufferedPosition: 0,
   });
   const { isPlaying } = useEvent(player, 'playingChange', { isPlaying: false });
+  const { status } = useEvent(player, 'statusChange', { status: player.status });
+  const waits = useRef<'load' | 'play' | null>(sound ? null : 'load');
+  useEffect(() => {
+    if (status !== 'readyToPlay' || waits.current !== 'load') return;
+    waits.current = 'play';
+    player.currentTime = posterTime(player.duration * US) / US;
+  }, [status, player]);
+  const play = () => {
+    if (waits.current === 'play' || (sound && played >= 0.99)) player.currentTime = 0;
+    waits.current = null;
+    player.play();
+  };
   const length = durationUs ?? player.duration * 1e6;
   const played = player.duration > 0 ? Math.min(1, currentTime / player.duration) : 0;
   return (
@@ -419,7 +433,7 @@ function Player({
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={isPlaying ? 'Pause' : 'Play'}
-        onPress={() => (isPlaying ? player.pause() : player.play())}
+        onPress={() => (isPlaying ? player.pause() : play())}
         style={styles.cardInside}>
         {sound ? (
           <View style={styles.soundIcon}>
@@ -445,11 +459,7 @@ function Player({
             label={isPlaying ? 'Pause' : 'Play'}
             size={56}
             iconSize={24}
-            onPress={() => {
-              if (isPlaying) return player.pause();
-              if (sound && played >= 0.99) player.currentTime = 0;
-              player.play();
-            }}
+            onPress={() => (isPlaying ? player.pause() : play())}
           />
         </View>
       )}

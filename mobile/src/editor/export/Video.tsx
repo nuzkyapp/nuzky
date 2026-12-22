@@ -17,7 +17,7 @@ import {
   presetOptions,
   presetSize,
 } from '../../../../src/lib/exportOptions';
-import { US, clock } from '../../../../src/lib/time';
+import { US, clock, posterTime } from '../../../../src/lib/time';
 import type { ExportModels, ExportRequest, TimeRange } from '../../../../src/lib/types';
 import { showActionSheet } from '../../ActionSheet';
 import { useEngine } from '../../engine';
@@ -239,7 +239,7 @@ export function VideoExport({ project, page, setPage }: PageProps) {
   };
 
   const clips = mainClips(project).length;
-  const at = range ? (shown ?? range.startUs) : playhead;
+  const at = range ? (shown ?? range.startUs) : playhead || posterTime(length);
   const size = estimate && `About ${fileSize((estimate.bytesPerSecond[options.quality] * length) / US)}`;
   return (
     <Frame
