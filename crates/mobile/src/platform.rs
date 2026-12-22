@@ -27,6 +27,7 @@ fn free(method: &str, args: &Args) -> Option<Result<Value>> {
             Ok(Value::Null)
         }
         "memoryPressure" => {
+            *SHORT_OF_MEMORY.lock().unwrap() = Some(Instant::now());
             work::forget_renderer();
             look::forget_renderer();
             cover::forget_renderer();
@@ -147,6 +148,22 @@ fn memory() -> Option<u64> {
 pub fn lacks_memory(bytes: u64) -> Option<u64> {
     const LARGE: u64 = 400_000_000;
     (bytes > LARGE && memory().is_some_and(|memory| memory < 5_000_000_000)).then_some(6)
+}
+
+/// When the system last said that memory runs short.
+static SHORT_OF_MEMORY: Mutex<Option<Instant>> = Mutex::new(None);
+const SHORT_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// Looking at the videos for the AI rests while the phone is hot, as jobs do, and puts pictures in words only on a phone
+/// with the memory for the scene model beside the editor, not within ten minutes of running short of it.
+pub fn limit_looking() {
+    nuzky_vision::looks::limit(nuzky_vision::looks::Limits {
+        rest: |worked| Rest { worked, rests: true }.take(),
+        words: || {
+            let short = SHORT_OF_MEMORY.lock().unwrap().is_some_and(|at| at.elapsed() < SHORT_FOR);
+            !short && memory().is_some_and(|memory| memory >= 5_000_000_000)
+        },
+    });
 }
 
 /// Hands the sound output to the shell, which takes the system's sound for it while something plays.

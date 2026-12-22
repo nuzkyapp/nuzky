@@ -360,7 +360,15 @@ pub fn use_look(host: &Arc<Host>, chat: &str, version: u64, session: Option<&str
 /// The answer to the message `turn` ended. A job it left running, such as an export, goes on, and to the system the AI's
 /// work ends with the last of those, as the user may leave the phone to it too.
 fn ended(turn: String, stopped: bool) {
-    let left = || PANEL.jobs().into_iter().find(|job| job["status"] == "running").filter(|_| !PANEL.working());
+    // Looking at the videos helps only an answer; what it saw is kept, and the next message goes on from there.
+    PANEL.stop_kind(nuzky_session::jobs::MAP);
+    let left = || {
+        PANEL
+            .jobs()
+            .into_iter()
+            .find(|job| job["status"] == "running" && job["kind"] != nuzky_session::jobs::MAP)
+            .filter(|_| !PANEL.working())
+    };
     if stopped || left().is_none() {
         return jobs::ai_ended(&turn, stopped);
     }
