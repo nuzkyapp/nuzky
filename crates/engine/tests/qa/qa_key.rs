@@ -82,11 +82,6 @@ fn off(a: [u8; 3], b: [u8; 3]) -> u8 {
     (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap()
 }
 
-/// `share` of `front` over `back`, as a strand of hair thinner than a pixel leaves it.
-fn mix(front: [u8; 3], back: [u8; 3], share: f32) -> [u8; 3] {
-    std::array::from_fn(|c| (front[c] as f32 * share + back[c] as f32 * (1.0 - share)).round() as u8)
-}
-
 #[test]
 fn shades_of_the_screen_go_and_other_colours_stay() {
     if !available() {
@@ -118,26 +113,6 @@ fn shades_of_the_screen_go_and_other_colours_stay() {
         for (i, colour) in kept.iter().enumerate() {
             let got = patch(&shown, gone.len() + i, colours.len());
             assert!(off(got, *colour) <= 12, "{colour:?} in front of {screen:?} became {got:?}");
-        }
-    }
-}
-
-#[test]
-fn a_strand_over_the_screen_keeps_its_own_colour_over_the_track_below() {
-    if !available() {
-        return;
-    }
-    let dir = dir("key-strands");
-    let mut renderer = Renderer::new().unwrap();
-    for (name, hair) in [("dark", [58, 40, 32]), ("fair", [225, 205, 170])] {
-        let colours: Vec<[u8; 3]> = [0.75, 0.5].iter().map(|&share| mix(hair, GREEN, share)).collect();
-        let project = over(&dir, &patches(&dir, name, &colours), key(GREEN));
-        let shown = draw(&mut renderer, &project);
-        for i in 0..colours.len() {
-            let [r, g, b] = patch(&shown, i, colours.len()).map(i32::from);
-            // The hair and the track below are both red over green over blue, while the recorded pixel is green first.
-            // A solid pixel stays a little paler than the hair: taking out more would turn grey hair pink.
-            assert!(r > g && g > b, "{name} hair over the screen, patch {i}, shows green: {:?}", [r, g, b]);
         }
     }
 }

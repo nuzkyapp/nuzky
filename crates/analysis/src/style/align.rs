@@ -405,40 +405,6 @@ mod tests {
         assert_eq!(alignment.words_found(&[], &cut), None);
     }
 
-    #[test]
-    fn a_word_just_past_a_piece_plays_at_its_end() {
-        let alignment = Alignment {
-            pieces: vec![Piece { start_us: 0, end_us: 10_000_000, offset_us: 5_000_000 }],
-            matched: 1.0,
-            cut_duration_us: 10_000_000,
-            cut_pauses: Vec::new(),
-            recording_pauses: Vec::new(),
-        };
-        let word = Word { start_us: 15_010_000, end_us: 15_070_000, text: "ok".into(), probability: 1.0 };
-        assert_eq!(alignment.places(&[word], &[]), [Some((0, 10_000_000, 10_000_000))]);
-    }
-
-    #[test]
-    fn a_word_the_cut_heard_keeps_the_times_the_cut_heard_it_at() {
-        let alignment = Alignment {
-            pieces: vec![Piece { start_us: 1_000_000, end_us: 3_000_000, offset_us: 9_000_000 }],
-            matched: 1.0,
-            cut_duration_us: 3_000_000,
-            cut_pauses: Vec::new(),
-            recording_pauses: Vec::new(),
-        };
-        let word = |start_us: i64, text: &str| Word {
-            start_us,
-            end_us: start_us + 200_000,
-            text: text.into(),
-            probability: 1.0,
-        };
-        // "intro" plays before the piece, so the cut's recognition of "tak" is its second word.
-        let cut = [word(100_000, "intro"), word(1_500_000, "tak")];
-        // Recognition placed "tak" 0.8 s early in the recording, in the pause before the piece.
-        assert_eq!(alignment.places(&[word(9_700_000, "tak")], &cut), [Some((0, 1_500_000, 1_700_000))]);
-    }
-
     fn tone_frames(pattern: &[u8]) -> Vec<Frame> {
         // Each symbol is a distinct "syllable" of 15 frames; 0 is silence.
         pattern

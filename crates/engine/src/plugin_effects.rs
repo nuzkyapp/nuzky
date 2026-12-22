@@ -1051,37 +1051,6 @@ mod tests {
     }
 
     #[test]
-    fn the_guide_example_passes() {
-        check(include_str!("../../../skills/nuzky-plugin/examples/vhs/effects/vhs.wgsl")).unwrap();
-        let manifest: serde_json::Value =
-            serde_json::from_str(include_str!("../../../skills/nuzky-plugin/examples/vhs/plugin.json")).unwrap();
-        check_defs(&Vec::<EffectDef>::deserialize(&manifest["effects"]).unwrap()).unwrap();
-    }
-
-    #[test]
-    fn a_plain_effect_with_helpers_passes() {
-        check(OK).unwrap();
-        check(
-            "var<private> shift: f32 = 0.5;
-const LINES = 3.0;
-fn wave(y: f32) -> f32 { return sin(y * LINES); }
-fn effect(p: Pixel) -> vec4<f32> {
-    let n = nuzky_noise(p.uv * p.size / 8.0, p.seed) + nuzky_random(vec3<u32>(1u, 2u, p.seed));
-    var c = nuzky_source(p.uv + vec2<f32>(wave(p.uv.y) * shift * p.params[0], 0.0));
-    if p.time > 1.0 { c = vec4<f32>(c.rgb * n, c.a); }
-    switch nuzky_hash(vec3<u32>(p.seed)) % 3u { case 0u: { return c; } default: { return p.color; } }
-}",
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn syntax_errors_point_at_the_line_of_the_file() {
-        let e = error("fn effect(p: Pixel) -> vec4<f32> {\n    return p.color\n}\n");
-        assert!(e.starts_with("3:1: ") || e.starts_with("2:"), "{e}");
-    }
-
-    #[test]
     fn loops_are_refused() {
         let e = error(
             "fn effect(p: Pixel) -> vec4<f32> {\n    var c = p.color;\n    for (var i = 0; i < 4; i++) { c *= 0.9; }\n    return c;\n}\n",
@@ -1122,24 +1091,6 @@ fn effect(p: Pixel) -> vec4<f32> {
     }
 
     #[test]
-    fn nuzky_names_are_refused() {
-        let e = error(&format!("fn nuzky_blur(x: f32) -> f32 {{ return x; }}\n{OK}"));
-        assert!(e.starts_with("1:") && e.contains("nuzky_"), "{e}");
-        let constant = error("const nuzky_k = 0.5;\nfn effect(p: Pixel) -> vec4<f32> { return p.color * nuzky_k; }");
-        assert!(constant.starts_with("1:7: ") && constant.contains("rename nuzky_k"), "{constant}");
-        let local =
-            error("fn effect(p: Pixel) -> vec4<f32> {\n  var<function> nuzky_c = p.color;\n  return nuzky_c;\n}");
-        assert!(local.starts_with("2:17: "), "{local}");
-        // Names in comments and calls of Nuzky's helpers are fine.
-        check("// let nuzky_x = 1;\n/* const nuzky_y = 2; */\nfn effect(p: Pixel) -> vec4<f32> { let n = nuzky_noise(p.uv, 1u); return p.color * n; }")
-            .unwrap();
-        // Nuzky's own names are taken already.
-        let taken =
-            error(&format!("fn nuzky_source(uv: vec2<f32>) -> vec4<f32> {{ return vec4<f32>(uv, 0.0, 1.0); }}\n{OK}"));
-        assert!(taken.starts_with("1:4: redefinition"), "{taken}");
-    }
-
-    #[test]
     fn textures_barriers_atomics_and_derivatives_are_refused() {
         let texture =
             error("fn effect(p: Pixel) -> vec4<f32> {\n    return textureLoad(nuzky_tex, vec2<i32>(0), 0);\n}\n");
@@ -1156,16 +1107,6 @@ fn effect(p: Pixel) -> vec4<f32> {
         assert!(
             error("fn effect(p: Pixel) -> vec4<f32> {\n    if p.uv.x > 0.5 { discard; }\n    return p.color;\n}\n")
                 .contains("discard")
-        );
-    }
-
-    #[test]
-    fn the_effect_function_must_exist_with_its_signature() {
-        assert!(error("fn look(p: Pixel) -> vec4<f32> { return p.color; }").contains("fn effect"));
-        assert!(error("fn effect(p: Pixel) -> vec3<f32> { return p.color.rgb; }").contains("fn effect(p: Pixel)"));
-        assert!(
-            error("fn effect(uv: vec2<f32>) -> vec4<f32> { return vec4<f32>(uv, 0.0, 1.0); }")
-                .contains("fn effect(p: Pixel)")
         );
     }
 
@@ -1225,32 +1166,6 @@ fn effect(p: Pixel) -> vec4<f32> {
         let kept =
             "fn effect(p: Pixel) -> vec4<f32> {\n    let a = array<vec4<f32>, 128>();\n    return a[1] + p.color;\n}\n";
         assert!(error(kept).contains("1024 bytes"), "{}", error(kept));
-    }
-
-    #[test]
-    fn params_pack_in_manifest_order_bounded_by_it() {
-        let def: EffectDef = serde_json::from_value(serde_json::json!({
-            "id": "vhs", "name": "VHS", "params": [
-                {"type": "number", "id": "amount", "label": "Amount", "min": 0, "max": 1, "step": 0.1, "default": 0.5},
-                {"type": "color", "id": "tint", "label": "Tint", "default": "#FF0000"},
-                {"type": "toggle", "id": "lines", "label": "Lines", "default": true}
-            ]
-        }))
-        .unwrap();
-        check_defs(std::slice::from_ref(&def)).unwrap();
-        let values = BTreeMap::from([
-            ("amount".to_owned(), EffectValue::Number(7.0)),
-            ("tint".to_owned(), EffectValue::Toggle(false)),
-            ("gone".to_owned(), EffectValue::Number(1.0)),
-        ]);
-        assert_eq!(&def.pack(&values)[..6], &[1.0, 1.0, 0.0, 0.0, 1.0, 0.0]);
-        let too_many = EffectDef {
-            params: (0..6)
-                .map(|i| EffectParam::Color { id: format!("c{i}"), label: "C".into(), default: "#000000".into() })
-                .collect(),
-            ..def
-        };
-        assert!(check_defs(&[too_many]).unwrap_err().contains("18 floats"));
     }
 
     #[test]

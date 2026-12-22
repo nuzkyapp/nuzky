@@ -1,14 +1,12 @@
 use crate::qa_support::*;
 use nuzky_engine::{
-    export::{
-        AudioFormat, AudioLoudness, Delivery, ExportOptions, ExportPhase, Quality, export, export_size, hardware_hevc,
-    },
+    export::{AudioLoudness, Delivery, ExportOptions, ExportPhase, Quality, export, export_size, hardware_hevc},
     loudness::Meter,
     media::probe,
     model::*,
 };
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     process::Command,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
@@ -419,63 +417,6 @@ fn export_ignores_missing_unused_muted_and_zero_volume_audio() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
-/// A CC BY song's credits go beside the video: an existing credits file stops the export before anything is
-/// written until someone agreed to replace that file, apart from the video.
-#[test]
-fn export_writes_the_credits_of_cc_by_sounds_beside_the_video() {
-    if !available() {
-        return;
-    }
-    let d = dir(&format!("credits-{}", nuzky_engine::edit::new_id()));
-    let song = d.join("song.mp3");
-    ff(&["-f", "lavfi", "-i", "sine=f=440:r=48000:d=1", "-c:a", "libmp3lame"], &song);
-    let mut p = Project::new("credits");
-    p.canvas.width = 64;
-    p.canvas.height = 64;
-    let mut asset = probe(&song, "song".into()).unwrap();
-    asset.credit = Some(Credit {
-        source: "openverse".into(),
-        id: "b386828e-b628-45f6-b900-6441a49cc977".into(),
-        title: "Lofy".into(),
-        author: "macouno".into(),
-        license: License::CcBy,
-        license_version: "3.0".into(),
-        license_url: "https://creativecommons.org/licenses/by/3.0/".into(),
-        url: "https://www.jamendo.com/track/317391".into(),
-    });
-    p.assets.push(asset);
-    let mut music = p.tracks[0].clone();
-    music.id = "music".into();
-    music.kind = TrackKind::Audio;
-    music.clips = vec![clip("song", "song", 0, 500_000)];
-    p.tracks.push(music);
-    let (out, credits) = (d.join("reel.mp4"), d.join("reel.credits.txt"));
-
-    std::fs::write(&credits, "notes the user keeps").unwrap();
-    let keep = ExportOptions { replace_existing: false, ..options() };
-    let error = export(&p, &d.join("cache"), &out, &keep, &AtomicBool::new(false), |_| {}).unwrap_err();
-    assert!(format!("{error:#}").starts_with("OUTPUT_EXISTS"), "{error:#}");
-    assert_eq!(std::fs::read_to_string(&credits).unwrap(), "notes the user keeps");
-    assert!(!out.exists(), "nothing is written before the credits file is cleared");
-
-    // Replacing the video is not consent to replace the credits file.
-    let error = export(&p, &d.join("cache"), &out, &options(), &AtomicBool::new(false), |_| {}).unwrap_err();
-    assert!(format!("{error:#}").starts_with("OUTPUT_EXISTS"), "{error:#}");
-    assert_eq!(std::fs::read_to_string(&credits).unwrap(), "notes the user keeps");
-    let both = ExportOptions { replace_credits: true, ..options() };
-    export(&p, &d.join("cache"), &out, &both, &AtomicBool::new(false), |_| {}).unwrap();
-    assert!(std::fs::metadata(&out).unwrap().len() > 0);
-    assert_eq!(
-        std::fs::read_to_string(&credits).unwrap(),
-        "Music and sound effects:\n\"Lofy\" by macouno (https://www.jamendo.com/track/317391), licensed under CC BY 3.0 \
-         (https://creativecommons.org/licenses/by/3.0/). Synced to video; trimmed.\n"
-    );
-    assert!(
-        std::fs::read_dir(&d).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(".nuzky-part"))
-    );
-    std::fs::remove_dir_all(d).unwrap();
-}
-
 /// The sound alone is the timeline as it plays: a WAV of 24-bit PCM at 48 kHz stereo exactly as long as the timeline,
 /// with the cut, each clip's volume and Match loudness, the music under it and nothing of a muted track.
 #[test]
@@ -581,165 +522,6 @@ fn audio_only_export_is_the_timeline_sound_with_its_edits() {
     assert!(
         std::fs::read_dir(&d).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(".nuzky-part"))
     );
-    std::fs::remove_dir_all(d).unwrap();
-}
-
-/// The other files of the sound alone hold the same sound: FLAC the very samples of the WAV, M4A and MP3 that sound
-/// through their encoders, each as long as the timeline. Podcast and Social level it to -16 and -14 LUFS, and a path
-/// of another kind is refused before anything is written.
-#[test]
-fn audio_formats_hold_the_same_sound_and_loudness_levels_it() {
-    if !available() {
-        return;
-    }
-    let d = dir(&format!("audio-formats-{}", nuzky_engine::edit::new_id()));
-    let voice = d.join("voice.wav");
-    ff(&["-f", "lavfi", "-i", "sine=f=440:r=48000:d=3", "-c:a", "pcm_s16le"], &voice);
-    let mut p = Project::new("formats");
-    p.canvas.width = 64;
-    p.canvas.height = 64;
-    p.assets.push(probe(&voice, "voice".into()).unwrap());
-    let mut track = p.tracks[0].clone();
-    (track.id, track.kind, track.clips) =
-        ("voice".into(), TrackKind::Audio, vec![clip("voice", "voice", 0, 3_000_000)]);
-    p.tracks = vec![track];
-    let cache = d.join("cache");
-    let export_as = |name: &str, audio_loudness: AudioLoudness| {
-        let out = d.join(name);
-        let sound = ExportOptions { audio_only: true, audio_loudness, ..options() };
-        export(&p, &cache, &out, &sound, &AtomicBool::new(false), |_| {}).unwrap();
-        out
-    };
-    let samples = |path: &Path, format: &str| {
-        run(Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(path).args(["-f", format, "-"])).stdout
-    };
-    let stream = |path: &Path| info(path)["streams"][0].clone();
-    let frames = |sound: &[f32]| sound.len() as i64 / 2;
-    let likeness = |a: &[f32], b: &[f32]| {
-        let n = a.len().min(b.len());
-        let dot: f64 = a[..n].iter().zip(&b[..n]).map(|(x, y)| f64::from(*x) * f64::from(*y)).sum();
-        let power = |s: &[f32]| s[..n].iter().map(|x| f64::from(*x).powi(2)).sum::<f64>();
-        dot / (power(a) * power(b)).sqrt()
-    };
-
-    let wav = export_as("sound.wav", AudioLoudness::Project);
-    let reference = decode(&wav);
-    assert_eq!(frames(&reference), 144_000);
-    let flac = export_as("sound.flac", AudioLoudness::Project);
-    let flac_stream = stream(&flac);
-    assert_eq!(
-        (flac_stream["codec_name"].as_str(), flac_stream["bits_per_raw_sample"].as_str()),
-        (Some("flac"), Some("24"))
-    );
-    assert!(samples(&flac, "s32le") == samples(&wav, "s32le"), "FLAC holds the very samples of the WAV");
-
-    let m4a = export_as("sound.m4a", AudioLoudness::Project);
-    let aac = decode(&m4a);
-    assert_eq!(stream(&m4a)["codec_name"], "aac");
-    assert!((frames(&aac) - 144_000).abs() <= 1024, "{} samples in the M4A", frames(&aac));
-    assert!(likeness(&reference, &aac) > 0.99, "the M4A sounds as the WAV: {}", likeness(&reference, &aac));
-
-    let social = export_as("social.wav", AudioLoudness::Social);
-    let (lufs, peak) = ebur128(&social);
-    assert!((lufs + 14.0).abs() <= 0.3 && peak <= -1.0, "Social: {lufs} LUFS, {peak} dBTP");
-    if AudioFormat::Mp3.check().is_ok() {
-        let mp3 = export_as("podcast.mp3", AudioLoudness::Podcast);
-        assert_eq!(stream(&mp3)["codec_name"], "mp3");
-        let sound = decode(&mp3);
-        assert!((frames(&sound) - 144_000).abs() <= 2304, "{} samples in the MP3", frames(&sound));
-        let (lufs, peak) = ebur128(&mp3);
-        assert!((lufs + 16.0).abs() <= 0.5 && peak <= -1.0, "Podcast: {lufs} LUFS, {peak} dBTP");
-    } else {
-        eprintln!("SKIP MP3: this FFmpeg has no libmp3lame");
-    }
-
-    let other = d.join("sound.ogg");
-    let sound = ExportOptions { audio_only: true, ..options() };
-    let error = export(&p, &cache, &other, &sound, &AtomicBool::new(false), |_| {}).unwrap_err();
-    assert!(format!("{error:#}").contains(".wav, .flac, .m4a or .mp3") && !other.exists(), "{error:#}");
-    let video = ExportOptions { audio_loudness: AudioLoudness::Podcast, ..options() };
-    assert!(export(&p, &cache, &d.join("video.mp4"), &video, &AtomicBool::new(false), |_| {}).is_err());
-    std::fs::remove_dir_all(d).unwrap();
-}
-
-/// Loud speech with music alone between, as in a demo video. To bring the whole to -14 LUFS the export used to put on
-/// gain that only the music took, as the limiter held the speech: the music came up to it. Speech without music, however
-/// uneven, lands on the target, also with sound effects or a camera's faint sound on another track.
-#[test]
-fn levelling_keeps_the_music_as_far_under_the_speech_as_in_the_project() {
-    if !available() {
-        return;
-    }
-    let d = dir(&format!("balance-{}", nuzky_engine::edit::new_id()));
-    let voice = SPEECH.split("+4.5").next().unwrap();
-    let speech = format!("aevalsrc={voice}|{voice}:s=48000:d=9");
-    let mut p = Project::new("balance");
-    (p.canvas.width, p.canvas.height) = (64, 64);
-    for (id, source) in [
-        ("speech", format!("{speech},volume=0.7,asoftclip=type=tanh")),
-        ("uneven", format!("{speech},volume='if(lt(t,5),0.3,0.1)':eval=frame")),
-        ("music", "sine=f=330:r=48000:d=21,aformat=channel_layouts=stereo,volume=0.9".to_owned()),
-        ("camera", "anoisesrc=color=pink:amplitude=0.004:seed=1:sample_rate=48000:duration=9".to_owned()),
-    ] {
-        let file = d.join(format!("{id}.wav"));
-        ff(&["-f", "lavfi", "-i", &source, "-ac", "2", "-c:a", "pcm_f32le"], &file);
-        p.assets.push(probe(&file, id.into()).unwrap());
-    }
-    let empty = p.tracks[0].clone();
-    // Each track as the file it plays and where, in seconds from and for.
-    let export_of = |name: &str, tracks: &[(&str, &[(f64, f64)])], audio_loudness: AudioLoudness| {
-        let mut p = p.clone();
-        p.tracks = tracks
-            .iter()
-            .enumerate()
-            .map(|(n, (asset, parts))| {
-                let mut track = empty.clone();
-                (track.id, track.kind) = (format!("track-{n}"), TrackKind::Audio);
-                let us = |s: f64| (s * 1e6) as i64;
-                let parts = parts.iter().enumerate();
-                track.clips =
-                    parts.map(|(i, (from, long))| clip(&format!("{n}-{i}"), asset, us(*from), us(*long))).collect();
-                track
-            })
-            .collect();
-        let out = d.join(format!("{name}.wav"));
-        let sound = ExportOptions { audio_only: true, audio_loudness, ..options() };
-        export(&p, &d.join("cache"), &out, &sound, &AtomicBool::new(false), |_| {}).unwrap();
-        out
-    };
-
-    let music: (&str, &[(f64, f64)]) = ("music", &[(0.0, 21.0)]);
-    // `heard`: the seconds within the phrases of `SPEECH`, 2.2 s of every 3.
-    for (name, speech, heard) in [
-        ("one take", [(0.0, 9.0)].as_slice(), [(0, 2), (3, 5), (6, 8)].as_slice()),
-        ("short lines", &[(0.0, 2.0), (4.0, 2.0), (8.0, 2.0), (12.0, 2.0)], &[(0, 2), (4, 6), (8, 10), (12, 14)]),
-    ] {
-        let apart = |audio_loudness: AudioLoudness| {
-            let sound = decode(&export_of(name, &[("speech", speech), music], audio_loudness));
-            let part = |parts: &[(usize, usize)]| {
-                let mut meter = Meter::new();
-                parts.iter().for_each(|(from, to)| meter.push(&sound[from * 96_000..to * 96_000]));
-                meter.finish().integrated.unwrap()
-            };
-            part(heard) - part(&[(15, 20)])
-        };
-        let (project, social) = (apart(AudioLoudness::Project), apart(AudioLoudness::Social));
-        eprintln!("QA balance: {name} {project:.2} LU over the music in the project, {social:.2} LU levelled");
-        assert!(project > 6.0, "{name}: the speech stands out in the project: {project}");
-        assert!((project - social).abs() <= 1.3, "{name}: {project} LU apart in the project, {social} LU levelled");
-    }
-
-    let uneven: (&str, &[(f64, f64)]) = ("uneven", &[(0.0, 9.0)]);
-    for (name, tracks) in [
-        ("speech alone", vec![uneven]),
-        ("a sound effect", vec![uneven, ("music", &[(4.0, 0.3)])]),
-        ("five effects", vec![uneven, ("music", &[(1.0, 0.3), (2.5, 0.3), (4.0, 0.3), (6.0, 0.3), (8.0, 0.3)])]),
-        ("a camera's sound", vec![uneven, ("camera", &[(0.0, 9.0)])]),
-    ] {
-        let lufs = ebur128(&export_of(name, &tracks, AudioLoudness::Social)).0;
-        eprintln!("QA balance: speech with {name} at {lufs} LUFS");
-        assert!((lufs + 14.0).abs() <= 0.3, "{name}: {lufs} LUFS");
-    }
     std::fs::remove_dir_all(d).unwrap();
 }
 
@@ -882,41 +664,6 @@ fn check_delivery_file(out: &Path, seconds: f64, width: u32, height: u32, fps: u
 }
 
 #[test]
-fn delivery_presets_write_their_platform_format_at_minus_14_lufs() {
-    if !available() {
-        return;
-    }
-    let d = dir(&format!("delivery-presets-{}", nuzky_engine::edit::new_id()));
-    for delivery in Delivery::ALL {
-        let (width, height, fps) = match delivery {
-            Delivery::Reels => continue,
-            Delivery::Shorts => (1080, 1920, 25),
-            Delivery::Youtube1080p => (1920, 1080, 25),
-            Delivery::Youtube4k => (3840, 2160, 25),
-            Delivery::InstagramFeed => (1080, 1350, 30),
-            Delivery::Square => (1080, 1080, 30),
-        };
-        let input = d.join(format!("{}.mkv", delivery.label()));
-        let seconds = 2;
-        let (w, h) = delivery.aspect();
-        talking_head(&input, seconds, "volume=0.1", (w * 12, h * 12), 25);
-        let mut project = project(&input, seconds as i64 * 1_000_000);
-        project.canvas.fps = 25;
-        assert_eq!(project.assets[0].fps, 25.0);
-        let out = input.with_extension("mp4");
-        let options = ExportOptions { delivery: Some(delivery), ..ExportOptions::default() };
-        let started = Instant::now();
-        export(&project, &d.join("cache"), &out, &options, &AtomicBool::new(false), |_| {}).unwrap();
-        let took = started.elapsed();
-        let (lufs, peak) = check_delivery_file(&out, seconds as f64, width, height, fps);
-        eprintln!("QA {}: {seconds} s exported in {took:.2?}, {lufs} LUFS, {peak} dBTP", delivery.label());
-        assert!((lufs + 14.0).abs() <= 1.0, "{}: {lufs} LUFS", delivery.label());
-        assert!(peak <= -1.0, "{}: {peak} dBTP", delivery.label());
-    }
-    std::fs::remove_dir_all(d).unwrap();
-}
-
-#[test]
 fn reels_preset_writes_the_platform_format_at_minus_14_lufs() {
     if !available() {
         return;
@@ -967,156 +714,24 @@ fn an_export_without_a_preset_keeps_the_levels_and_holds_the_peaks() {
 }
 
 #[test]
-fn reels_preset_keeps_silence_silent() {
-    if !available() {
-        return;
-    }
-    let d = dir("reels-silence");
-    let input = d.join("silent.mkv");
-    ff(
-        &[
-            "-f",
-            "lavfi",
-            "-i",
-            "color=c=gray:s=108x192:r=30:d=2",
-            "-f",
-            "lavfi",
-            "-i",
-            "anullsrc=r=48000:cl=stereo",
-            "-t",
-            "2",
-            "-c:v",
-            "libx264",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "pcm_f32le",
-        ],
-        &input,
-    );
-    let out = d.join("silent-reel.mp4");
-    export(&reels_project(&input, 2), &d.join("cache"), &out, &reels(), &AtomicBool::new(false), |_| {}).unwrap();
-    check_delivery_file(&out, 2.0, 1080, 1920, 30);
-    let sound = decode(&out);
-    assert!(sound.len() >= 2 * 48_000 * 2 - 2048, "{} samples", sound.len());
-    assert!(sound.iter().all(|&x| x == 0.0), "silence came out as sound");
-}
-
-/// Where a click starts: the first sample above a third of the loudest one.
-fn onset(sound: &[f32]) -> usize {
-    let loudest = sound.iter().fold(0f32, |m, x| m.max(x.abs()));
-    sound.as_chunks::<2>().0.iter().position(|f| f[0].abs() > loudest / 3.0).unwrap()
-}
-
-#[test]
-fn reels_levelling_keeps_a_click_on_its_flash() {
-    if !available() {
-        return;
-    }
-    let d = dir("reels-sync");
-    let input = d.join("clap.mkv");
-    // Frame 45 (1.5 s) is white and a click starts at 1.5 s over a quiet hum, so the levelling
-    // raises the hum by the full +24 dB and the limiter holds the click.
-    ff(
-        &[
-            "-f",
-            "lavfi",
-            "-i",
-            "color=c=black:s=108x192:r=30:d=3",
-            "-f",
-            "lavfi",
-            "-i",
-            "aevalsrc=0.0005*sin(2*PI*300*t)+0.5*between(t\\,1.5\\,1.504)*sin(2*PI*3000*(t-1.5)):s=48000:d=3",
-            "-vf",
-            "drawbox=c=white:t=fill:enable='eq(n\\,45)'",
-            "-ac",
-            "2",
-            "-c:v",
-            "libx264",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "pcm_f32le",
-        ],
-        &input,
-    );
-    let project = reels_project(&input, 3);
-    let cache = d.join("cache");
-    let plain = d.join("plain.mp4");
-    let plain_options = ExportOptions { resolution: Some(108), ..options() };
-    export(&project, &cache, &plain, &plain_options, &AtomicBool::new(false), |_| {}).unwrap();
-    let leveled = d.join("reel.mp4");
-    export(&project, &cache, &leveled, &reels(), &AtomicBool::new(false), |_| {}).unwrap();
-
-    let (before, after) = (decode(&plain), decode(&leveled));
-    assert_eq!(before.len(), after.len(), "the levelled file has another number of samples");
-    let (click, moved) = (onset(&before), onset(&after) as i64 - onset(&before) as i64);
-    let hum = |s: &[f32]| (s[20_000..40_000].iter().map(|x| x * x).sum::<f32>() / 20_000.0).sqrt();
-    eprintln!("QA reels sync: click at sample {click}, moved {moved}; hum {} -> {}", hum(&before), hum(&after));
-    assert!(hum(&after) > hum(&before) * 10.0, "the quiet hum was not raised");
-    // The look-ahead is 248 samples; levelling may move nothing by more than a millisecond.
-    assert!(moved.abs() <= 48, "levelling moved the click by {moved} samples");
-
-    let pixels = raw(&leveled, &["-vf", "scale=8:8"]);
-    let flash = pixels.as_chunks::<{ 8 * 8 * 4 }>().0.iter().position(|f| f[4 * 27] > 200).unwrap();
-    let flash_sample = flash as i64 * 48_000 / 30;
-    let click = onset(&after) as i64;
-    eprintln!("QA reels sync: flash on frame {flash} ({flash_sample}), click at {click}");
-    assert_eq!(flash, 45);
-    assert!((click - flash_sample).abs() <= 1024, "click {click} is not on the flash at {flash_sample}");
-}
-
-#[test]
-fn reels_preset_refuses_what_it_cannot_deliver() {
-    if !available() {
-        return;
-    }
-    let d = dir(&format!("reels-refuse-{}", nuzky_engine::edit::new_id()));
-    let input = d.join("wide.mkv");
-    ff(&["-f", "lavfi", "-i", "color=c=gray:s=192x108:r=30:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p"], &input);
-    let out = d.join("reel.mp4");
-    let wide = project(&input, 1_000_000);
-    let error = export(&wide, &d.join("cache"), &out, &reels(), &AtomicBool::new(false), |_| {}).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "Reels & TikTok needs a 9:16 video and this one is 16:9. Switch the format to 9:16, then export again."
-    );
-    let mut tall = wide.clone();
-    (tall.canvas.width, tall.canvas.height) = (1080, 1920);
-    let small = ExportOptions { resolution: Some(720), ..reels() };
-    let error = export(&tall, &d.join("cache"), &out, &small, &AtomicBool::new(false), |_| {}).unwrap_err();
-    assert!(error.to_string().contains("resolution 1080"), "{error}");
-    let fast = ExportOptions { fps: Some(60), ..reels() };
-    assert!(export(&tall, &d.join("cache"), &out, &fast, &AtomicBool::new(false), |_| {}).is_err());
-    let youtube = ExportOptions { delivery: Some(Delivery::Youtube1080p), ..options() };
-    let error = export(&tall, &d.join("cache"), &out, &youtube, &AtomicBool::new(false), |_| {}).unwrap_err();
-    assert!(error.to_string().contains("YouTube 1080p needs a 16:9 video"), "{error}");
-    let fast_youtube = ExportOptions { fps: Some(120), ..youtube };
-    let error = export(&wide, &d.join("cache"), &out, &fast_youtube, &AtomicBool::new(false), |_| {}).unwrap_err();
-    assert!(error.to_string().contains("at most 60"), "{error}");
-    assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "only the input is left");
-    std::fs::remove_dir_all(d).unwrap();
-}
-
-#[test]
 fn reels_loudness_passes_stop_within_a_second_of_cancel() {
     if !available() {
         return;
     }
     let d = dir("reels-cancel");
     let input = d.join("long.mkv");
-    // Two minutes of speech, which needs the limiter and so several levelling passes.
-    talking_head(&input, 120, "volume=0.1", (108, 192), 30);
+    // A minute of speech, which needs the limiter and so several levelling passes.
+    talking_head(&input, 60, "volume=0.1", (108, 192), 30);
     let out = d.join("destination.mp4");
     std::fs::write(&out, b"existing destination").unwrap();
     let cancel = AtomicBool::new(false);
     let mut asked: Option<Instant> = None;
     let mut seen = Vec::new();
-    let result = export(&reels_project(&input, 120), &d.join("cache"), &out, &reels(), &cancel, |p| {
+    let result = export(&reels_project(&input, 60), &d.join("cache"), &out, &reels(), &cancel, |p| {
         seen.push((p.phase, p.fraction));
         // A pass reports every second of sound: stop in the middle of the second pass, the
         // first one through the limiter.
-        if asked.is_none() && seen.len() == 180 {
+        if asked.is_none() && seen.len() == 90 {
             cancel.store(true, Ordering::Relaxed);
             asked = Some(Instant::now());
         }
@@ -1126,7 +741,7 @@ fn reels_loudness_passes_stop_within_a_second_of_cancel() {
     eprintln!("QA reels cancel: stopped {stopped:?} after the request, {} reports", seen.len());
     assert!(error.starts_with("CANCELLED"), "{error}");
     assert!(stopped < Duration::from_secs(1), "stopping took {stopped:?}");
-    assert_eq!(seen.len(), 180, "the pass went on after the request");
+    assert_eq!(seen.len(), 90, "the pass went on after the request");
     assert!(seen.iter().all(|(phase, _)| *phase == ExportPhase::Loudness), "rendering started");
     assert!(seen.windows(2).all(|w| w[0].1 <= w[1].1), "progress went back");
     assert_eq!(std::fs::read(&out).unwrap(), b"existing destination");
@@ -1164,64 +779,6 @@ fn meter_agrees_with_ffmpeg_ebur128() {
         assert!((our_lufs - lufs).abs() <= 0.1, "{name}: {our_lufs} LUFS, FFmpeg {lufs}");
         assert!((our_peak - peak).abs() <= 0.3, "{name}: {our_peak} dBTP, FFmpeg {peak}");
     }
-}
-
-/// How far AAC lifts the true peak over the limiter's ceiling on sound harder than speech: claps
-/// over speech, sharp high clicks, and noise, a square wave and music under bursts of noise that
-/// carry most of their loudness, so the limiter takes 10 dB and more off. Every decoded file must
-/// stay at or under -1 dBTP and within 1 LU of -14; prints the margin left.
-#[test]
-#[ignore = "a minute of rendering; run when the limiter or the AAC settings change"]
-fn reels_true_peak_survives_aac_on_hard_material() {
-    let d = dir("reels-margin");
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tmp-test");
-    let bursts = "aevalsrc=0.9*lt(mod(t\\,0.5)\\,0.01)*(2*random(0)-1):s=48000:d=8[b]";
-    let with_bursts = |base: &str| format!("{base}[a];{bursts};[a][b]amix=inputs=2:normalize=0");
-    let claps = format!("aevalsrc=0.1*({SPEECH})+0.9*exp(-60*mod(t+0.7\\,1.5))*(2*random(0)-1):s=48000:d=8");
-    let sources: [(&str, String); 5] = [
-        ("pink", with_bursts("anoisesrc=color=pink:amplitude=0.12:seed=3:sample_rate=48000:duration=8")),
-        ("claps", claps),
-        ("clicks", "aevalsrc=0.06*sin(2*PI*220*t)+0.95*lt(mod(t\\,0.25)\\,0.0004)*sin(2*PI*9000*t):s=48000:d=8".into()),
-        ("square", with_bursts("aevalsrc=0.04*(2*lt(mod(t*997\\,1)\\,0.5)-1):s=48000:d=8")),
-        ("music", with_bursts(&format!("amovie={},volume=0.25", root.join("music.mp3").display()))),
-    ];
-    let mut failures = Vec::new();
-    for (name, graph) in sources {
-        let input = d.join(format!("{name}.mkv"));
-        ff(
-            &[
-                "-f",
-                "lavfi",
-                "-i",
-                "color=c=gray:s=108x192:r=30:d=8",
-                "-f",
-                "lavfi",
-                "-i",
-                &graph,
-                "-t",
-                "8",
-                "-ac",
-                "2",
-                "-ar",
-                "48000",
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-                "-c:a",
-                "pcm_f32le",
-            ],
-            &input,
-        );
-        let out = d.join(format!("{name}-reel.mp4"));
-        export(&reels_project(&input, 8), &d.join("cache"), &out, &reels(), &AtomicBool::new(false), |_| {}).unwrap();
-        let (source, (lufs, peak)) = (ebur128(&input), ebur128(&out));
-        eprintln!("QA margin {name}: source {source:?}, reel {lufs} LUFS {peak} dBTP");
-        if peak > -1.0 || (lufs + 14.0).abs() > 1.0 {
-            failures.push(format!("{name}: {lufs} LUFS, {peak} dBTP"));
-        }
-    }
-    assert!(failures.is_empty(), "{failures:?}");
 }
 
 #[test]

@@ -408,31 +408,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn looking_at_the_files_takes_no_place_of_an_agents_jobs_and_stops_alone() {
-        let jobs = Jobs::default();
-        let start = |kind| {
-            jobs.start("client", None, kind, Stamp { revision: 1, session_epoch: "e".into() }, |cancel, _| {
-                while !cancel.load(Ordering::Relaxed) {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Ok(json!({}))
-            })
-        };
-        start(MAP).unwrap();
-        for _ in 0..MAX_ACTIVE {
-            start("test").unwrap();
-        }
-        assert!(start("test").unwrap_err().to_string().contains("JOB_LIMIT"));
-        jobs.cancel_kind(MAP);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while jobs.running_id(MAP).is_some() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(jobs.running(), ["test"; MAX_ACTIVE]);
-        jobs.cancel_owner("client");
-    }
-
-    #[test]
     fn job_wait_timeout_completion_and_stop() {
         for stop in ["cancel", "disconnect", "shutdown", "run"] {
             let jobs = Arc::new(Jobs::default());

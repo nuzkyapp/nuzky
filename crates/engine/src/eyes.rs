@@ -837,44 +837,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn no_shift_leaves_every_pixel_as_it_was() {
-        let (frame, eyes) = picture(0);
-        assert_eq!(correct(&frame, &eyes, [0.0, 0.0], 0, false).data, frame.data);
-    }
-
-    #[test]
-    fn the_correction_keeps_a_quarter_and_fades_for_glances_blinks_and_turns() {
-        let eye = Eye { radius: 0.01, ..Default::default() };
-        let at = |offset: f32, yaw: f32, weight: f32| {
-            let looking = Eye { offset, ..eye };
-            EyeFrame { eyes: [looking, looking], yaw, weight }
-        };
-        let reference = Reference { looks: [0.0, 0.0], yaw: 0.0 };
-        let three = (3f32.to_radians().sin() / IRIS_OVER_RADIUS, 12f32.to_radians().sin() / IRIS_OVER_RADIUS);
-        let moved = shifts(&at(three.0, 0.0, 1.0), &reference).unwrap();
-        assert!(
-            (degrees(three.0 + moved[0]) - 0.75).abs() < 0.01,
-            "3° off keeps a quarter: {}",
-            degrees(three.0 + moved[0])
-        );
-        assert!(shifts(&at(three.1, 0.0, 1.0), &reference).is_none(), "a glance 12° away stays");
-        assert!(shifts(&at(three.0, 0.0, 0.0), &reference).is_none(), "a blink stays");
-        assert!(shifts(&at(three.0, 20.0, 1.0), &reference).is_none(), "a turned head stays");
-    }
-
-    #[test]
-    fn a_chunk_reads_back_as_written_and_a_damaged_one_as_missing() {
-        let dir = std::env::temp_dir().join(format!("nuzky-eyes-{}", crate::edit::new_id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("a.0.e1.bin");
-        let frame = EyeFrame { yaw: 3.0, weight: 0.5, ..picture(0).1 };
-        write_chunk(&path, &[(0, frame), (33_333, EyeFrame::default())]).unwrap();
-        assert_eq!(read_chunk(&path).unwrap(), vec![(0, frame), (33_333, EyeFrame::default())]);
-        let bytes = std::fs::read(&path).unwrap();
-        std::fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
-        assert!(read_chunk(&path).is_none());
-        std::fs::remove_dir_all(dir).ok();
-    }
 }

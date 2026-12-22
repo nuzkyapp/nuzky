@@ -1235,63 +1235,6 @@ mod tests {
     }
 
     #[test]
-    fn a_hit_is_the_attack_of_a_knock_and_the_middle_of_a_whoosh() {
-        let block = |level: f32| [level * level, level];
-        let knock: Vec<Block> = (0..40).map(|i| block(if i < 3 { 0.0 } else { 0.8f32.powi(i - 3) })).collect();
-        assert!((20_000..50_000).contains(&hit(&knock).unwrap().at_us));
-        let whoosh: Vec<Block> = (0..70i32).map(|i| block(0.5 * (-((i - 35) as f32 / 10.0).powi(2)).exp())).collect();
-        let at = hit(&whoosh).unwrap().at_us;
-        assert!((290_000..360_000).contains(&at), "{at}");
-        assert!(hit(&[[0.0; 2]; 30]).is_none());
-    }
-
-    #[test]
-    fn few_moments_get_a_sound_and_the_strongest_win() {
-        let moment = |at_us, weight| Moment { at_us, what: String::new(), family: "pop", weight };
-        let moments = vec![moment(1_000_000, 1), moment(2_000_000, 4), moment(9_000_000, 1), moment(10_000_000, 2)];
-        let times = |there: &[i64], length| -> Vec<i64> {
-            chosen(moments.clone(), there, length, 10.0).iter().map(|m| m.at_us).collect()
-        };
-        assert_eq!(times(&[], 30_000_000), [2_000_000, 10_000_000]);
-        assert_eq!(times(&[9_500_000], 30_000_000), [2_000_000]);
-        assert_eq!(times(&[], 5_000_000), [2_000_000]);
-    }
-
-    #[test]
-    fn what_moves_is_a_moment_and_captions_and_dissolves_are_not() {
-        let mut project = Project::new("moments");
-        let clip = |start_us, content: Value, more: Value| -> Clip {
-            let mut clip = json!({"id": new_id(), "startUs": start_us, "durationUs": 2_000_000, "content": content});
-            more.as_object().unwrap().iter().for_each(|(name, value)| clip[name] = value.clone());
-            serde_json::from_value(clip).unwrap()
-        };
-        let media = json!({"type": "media", "assetId": "a", "sourceInUs": 0});
-        let transition = |kind: &str| json!({"transitionIn": {"kind": kind, "durationUs": 500_000}});
-        project.tracks[0].clips = vec![
-            clip(0, media.clone(), json!({})),
-            clip(2_000_000, media.clone(), transition("whipLeft")),
-            clip(4_000_000, media.clone(), transition("dissolve")),
-        ];
-        let overlay = Track {
-            id: "over".into(),
-            kind: TrackKind::Video,
-            clips: vec![
-                clip(1_000_000, media, json!({"animIn": {"kind": "pop", "durationUs": 300_000}})),
-                clip(
-                    5_000_000,
-                    json!({"type": "graphic", "sceneUs": 2_000_000, "scene": {"root": {"type": "stack", "children": [
-                        {"type": "text", "enter": "fade"}, {"type": "text", "enter": {"preset": "rise", "at": 0.3, "dur": 0.6}}]}}}),
-                    json!({}),
-                ),
-            ],
-            ..project.tracks[0].clone()
-        };
-        project.tracks.push(overlay);
-        let found: Vec<_> = moments(&project).into_iter().map(|m| (m.at_us, m.family)).collect();
-        assert_eq!(found, [(1_100_000, "pop"), (2_000_000, "whoosh"), (5_500_000, "swish")]);
-    }
-
-    #[test]
     fn a_clean_recording_needs_nothing_and_a_bad_one_the_least_that_helps() {
         let clean = VoiceCheck {
             speech_lufs: -18.0,

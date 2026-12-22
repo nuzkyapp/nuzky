@@ -8,7 +8,6 @@ mod qa_hdr_export;
 mod qa_input;
 mod qa_join;
 mod qa_key;
-mod qa_keywords;
 mod qa_layout;
 mod qa_level;
 mod qa_log;

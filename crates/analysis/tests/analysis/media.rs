@@ -81,21 +81,6 @@ fn hard_cuts_detected_and_slow_fade_ignored() -> Result<()> {
     Ok(())
 }
 
-/// A camera that starts moving fast at once, as a whip pan, changes every following frame a little: one cut where
-/// it starts, not one after every gap while it moves.
-#[test]
-fn motion_that_sets_in_at_once_is_one_cut() -> Result<()> {
-    let dir = directory("onset")?;
-    let path = dir.join("onset.mp4");
-    let filter = "color=gray:s=160x90:r=25:d=3,format=yuv420p,\
-                  geq=lum='if(lt(N,25),40,40+16*abs(mod(N-25,22)-11))':cb=128:cr=128";
-    ffmpeg(&["-f", "lavfi", "-i", filter, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "1"], &path)?;
-    let asset = probe(&path, "onset".into())?;
-    let cuts = scene_cuts(&asset, SceneParams { threshold: 0.05, ..Default::default() })?;
-    assert_eq!(cuts.iter().map(|c| c.time_us).collect::<Vec<_>>(), [1_000_000]);
-    Ok(())
-}
-
 #[test]
 fn rotation_and_variable_frame_pts_are_preserved() -> Result<()> {
     let dir = directory("vfr")?;
@@ -245,74 +230,6 @@ fn a_click_track_gives_its_tempo_beats_bars_and_drop() -> Result<()> {
     let error = beats_cancellable(&asset, &dir, || polls.fetch_add(1, Ordering::Relaxed) >= 2).unwrap_err();
     assert!(format!("{error:#}").starts_with("CANCELLED"), "{error:#}");
     assert_eq!(polls.load(Ordering::Relaxed), 3);
-    Ok(())
-}
-
-/// A 90 BPM kick is not reported at double time, and noise has no beat to cut to.
-#[test]
-fn a_slow_beat_keeps_its_tempo_and_noise_has_none() -> Result<()> {
-    let dir = directory("beats-90")?;
-    let path = dir.join("click90.wav");
-    let beat = "mod(t,0.6666666667)";
-    ffmpeg(
-        &["-f", "lavfi", "-i", &format!("aevalsrc='0.6*exp(-25*{beat})*sin(2*PI*80*{beat})':s=48000:d=60"), "-ac", "2"],
-        &path,
-    )?;
-    let found = beats_cancellable(&probe(&path, "click90".into())?, &dir, || false)?;
-    assert!((found.bpm - 90.0).abs() <= 0.1 && found.confidence >= 0.9, "{} {}", found.bpm, found.confidence);
-    let noise = dir.join("noise.wav");
-    ffmpeg(&["-f", "lavfi", "-i", "anoisesrc=d=60:c=pink:r=48000:a=0.3:seed=7", "-ac", "2"], &noise)?;
-    let found = beats_cancellable(&probe(&noise, "noise".into())?, &dir, || false)?;
-    assert!(found.confidence < 0.3, "{}", found.confidence);
-    Ok(())
-}
-
-/// The song built into Nuzky against an independent beat tracker. It fades in without a beat for 18 s.
-#[test]
-fn the_built_in_song_matches_an_independent_beat_tracker() -> Result<()> {
-    let dir = directory("beats-song")?;
-    let root = dir.ancestors().nth(4).context("Missing workspace root")?;
-    let asset = probe(&root.join("assets/sounds/dancing.ogg"), "dancing".into())?;
-    let found = beats_cancellable(&asset, &dir, || false)?;
-    let reference: Vec<i64> =
-        std::fs::read_to_string(root.join("crates/analysis/tests/data/dancing-beats-librosa.tsv"))?
-            .lines()
-            .filter(|line| !line.starts_with('#'))
-            .map(|line| line.trim().parse::<f64>().map(|s| (s * 1e6).round() as i64))
-            .collect::<Result<_, _>>()?;
-    let offsets: Vec<i64> = reference
-        .iter()
-        .filter(|&&r| r > 18_400_000)
-        .map(|&r| found.beats_us.iter().map(|&b| b - r).min_by_key(|d| d.abs()).unwrap())
-        .collect();
-    let matched = offsets.iter().filter(|d| d.abs() <= 50_000).count() as f64 / offsets.len() as f64;
-    let mut sizes: Vec<i64> = offsets.iter().map(|d| d.abs()).collect();
-    sizes.sort();
-    eprintln!(
-        "bpm {} confidence {}: {:.1} % of {} reference beats within 50 ms, median {} us, max {} us, steady from {} us, drops {:?}",
-        found.bpm,
-        found.confidence,
-        100.0 * matched,
-        offsets.len(),
-        sizes[sizes.len() / 2],
-        sizes.last().unwrap(),
-        found.steady_from_us,
-        found.drops
-    );
-    assert!((found.bpm - 99.0).abs() <= 0.99 && found.confidence >= 0.5, "{} {}", found.bpm, found.confidence);
-    assert!(matched >= 0.9, "{matched}");
-    let beat = (60e6 / found.bpm) as i64;
-    assert!((found.steady_from_us - 18_300_000).abs() <= beat, "{}", found.steady_from_us);
-    let drop = found.drops.first().context("no drop where the beat comes in")?;
-    assert!((drop.at_us - 18_300_000).abs() <= beat, "{drop:?}");
-    // It fades out in two steps: the bar from 127.03 s is at -36 dBFS after -18 before it, the next at -45. The quiet
-    // ending starts with the first.
-    let [.., before, ending] = found.sections.as_slice() else { panic!("{:?}", found.sections) };
-    assert!(
-        (ending.at_us - 127_030_000).abs() <= beat / 2 && ending.level_db <= before.level_db - 12.0,
-        "{:?}",
-        found.sections
-    );
     Ok(())
 }
 

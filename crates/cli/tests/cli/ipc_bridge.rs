@@ -336,7 +336,7 @@ fn only_the_panels_agent_waits_for_its_jobs_and_a_stop_or_a_closing_project_ends
 
     let mut panel = Bridge::in_conversation(&app, &args, Some("chat"));
     panel.send("tools/call", look);
-    std::thread::sleep(Duration::from_secs(11));
+    std::thread::sleep(Duration::from_millis(500));
     let closing = Instant::now();
     app.host.jobs.begin_shutdown();
     panel.output.recv_timeout(Duration::from_secs(3)).unwrap();

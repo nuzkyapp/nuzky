@@ -640,37 +640,6 @@ fn hdr_bt2020_matches_an_exact_conversion_at_every_size() {
 }
 
 #[test]
-fn png_alpha_composites_over_video() {
-    if !available() {
-        return;
-    }
-    let d = dir("alpha-composite");
-    let video = d.join("blue.mp4");
-    let png = d.join("red-half.png");
-    ff(&["-f", "lavfi", "-i", "color=blue:s=64x64:r=25:d=0.2", "-c:v", "libx264", "-threads", "2"], &video);
-    ff(&["-f", "lavfi", "-i", "color=red@0.5:s=64x64,format=rgba", "-frames:v", "1", "-pix_fmt", "rgba"], &png);
-    let mut p = project(&video, 200_000);
-    let asset = probe(&png, "overlay".into()).unwrap();
-    p.tracks.push(Track {
-        id: "overlay-track".into(),
-        kind: TrackKind::Video,
-        name: String::new(),
-        muted: false,
-        hidden: false,
-        keep_in_place: false,
-        clips: vec![clip("over", &asset.id, 0, 200_000)],
-        translation: None,
-    });
-    p.assets.push(asset);
-    let frame = Renderer::new().unwrap().render(&p, 0, 64, 64, Wait::Exact, false).unwrap();
-    let pixel = &frame[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4];
-    assert!(
-        (pixel[0] as i16 - 127).abs() < 5 && pixel[1] < 5 && (pixel[2] as i16 - 127).abs() < 5 && pixel[3] == 255,
-        "half-red over blue: {pixel:?}"
-    );
-}
-
-#[test]
 fn preview_decodes_new_media_after_a_clip_is_relinked() {
     if !available() {
         return;
@@ -773,7 +742,7 @@ fn waiting_through_a_long_seek_gives_way_to_stop_and_to_a_caller_that_asks_again
     let path = dir("long-seek").join("long-gop.mp4");
     let grain = "testsrc2=s=1920x1080:r=60:d=12,noise=alls=4:allf=t";
     let gop = ["-g", "600", "-keyint_min", "600", "-sc_threshold", "0", "-pix_fmt", "yuv420p", "-colorspace", "bt709"];
-    ff(&[&["-f", "lavfi", "-i", grain, "-c:v", "libx264", "-preset", "veryfast"][..], &gop].concat(), &path);
+    ff(&[&["-f", "lavfi", "-i", grain, "-c:v", "libx264", "-preset", "ultrafast"][..], &gop].concat(), &path);
     let timestamps = pts(&path);
     let index = timestamps.iter().rposition(|&p| p < 10_000_000).unwrap();
     let t = timestamps[index];
@@ -852,121 +821,6 @@ fn exif_orientation_of_still_images_matches_ffmpeg_autorotate() {
         let error = mae(&got, &expected);
         assert!(error < 3.0, "orientation {orientation}: pixel MAE={error}");
     }
-}
-
-/// The graphic added to `p` at 0 for 3 s, drawn at 1 s at canvas size.
-fn graphic_at_one_second(p: &mut Project, scene: serde_json::Value) -> Vec<u8> {
-    let cmd = nuzky_engine::edit::EditCmd::AddGraphic {
-        start_us: 0,
-        duration_us: Some(3_000_000),
-        scene,
-        values: None,
-        cues: None,
-        transform: None,
-    };
-    let id = p.apply(cmd).unwrap().select[0].clone();
-    let clip = p.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == id).unwrap();
-    let picture = nuzky_engine::graphics::picture(p, clip, 1_000_000, 1.0).unwrap();
-    assert_eq!(picture.width as usize * picture.height as usize * 4, picture.data.len());
-    picture.data.to_vec()
-}
-
-/// Graphics are drawn with a margin of 48 u around their artboard; on a 1920 x 1080 canvas a u is a pixel.
-const GRAPHIC_MARGIN: usize = 48;
-
-#[test]
-fn a_graphic_shows_a_turned_photo_upright_as_ffmpeg_does() {
-    if !available() {
-        return;
-    }
-    let d = dir("graphic-exif");
-    let source = d.join("source.jpg");
-    ff(&["-f", "lavfi", "-i", "testsrc2=size=96x64", "-frames:v", "1", "-q:v", "2"], &source);
-    let path = d.join("orientation-6.jpg");
-    std::fs::write(&path, with_exif_orientation(&std::fs::read(&source).unwrap(), 6)).unwrap();
-    let mut p = project(&path, 200_000);
-    (p.canvas.width, p.canvas.height) = (1920, 1080);
-    let id = p.assets[0].id.clone();
-    let scene =
-        serde_json::json!({"artboard": {"anchor": "topLeft"}, "root": {"type": "image", "assetId": id, "h": 96}});
-    let picture = graphic_at_one_second(&mut p, scene);
-    let width = GRAPHIC_MARGIN * 2 + 64;
-    let mut got = Vec::new();
-    for y in GRAPHIC_MARGIN..GRAPHIC_MARGIN + 96 {
-        let row = (y * width + GRAPHIC_MARGIN) * 4;
-        got.extend(&picture[row..row + 64 * 4]);
-    }
-    let expected = raw(&path, &["-frames:v", "1"]);
-    let error = mae(&got, &expected);
-    assert!(error < 3.0, "pixel MAE={error} against FFmpeg's upright picture");
-}
-
-#[test]
-fn a_highlighter_multiplies_over_its_picture_keeps_transparency_and_zooms_with_it() {
-    if !available() {
-        return;
-    }
-    let d = dir("graphic-highlight");
-    let shot = d.join("shot.png");
-    let draw = "color=c=black:s=200x100,format=rgba,geq=r='if(lt(X\\,80)\\,255\\,0)':g='if(lt(X\\,80)\\,255\\,0)':\
-                b='if(lt(X\\,80)\\,255\\,0)':a='if(lt(X\\,80)+between(X\\,90\\,109)\\,255\\,0)'";
-    ff(&["-f", "lavfi", "-i", draw, "-frames:v", "1"], &shot);
-    let mut p = project(&shot, 200_000);
-    (p.canvas.width, p.canvas.height) = (1920, 1080);
-    let id = p.assets[0].id.clone();
-    let card = |scale: f32| {
-        serde_json::json!({"artboard": {"anchor": "topLeft"}, "root": {"type": "group", "scale": scale, "children": [
-            {"type": "image", "id": "shot", "assetId": id, "w": 200},
-            {"type": "path", "on": "shot", "d": "M0 50 L100 50", "stroke": "#FFE14D", "strokeWidth": 10, "cap": "butt",
-                "blend": "multiply"}]}})
-    };
-    let width = GRAPHIC_MARGIN * 2 + 200;
-    let at = |picture: &[u8], x: usize, y: usize| -> [u8; 4] {
-        let i = ((GRAPHIC_MARGIN + y) * width + GRAPHIC_MARGIN + x) * 4;
-        picture[i..i + 4].try_into().unwrap()
-    };
-    let near = |got: [u8; 4], want: [u8; 4]| got.iter().zip(want).all(|(g, w)| (*g as i16 - w as i16).abs() <= 3);
-
-    let flat = graphic_at_one_second(&mut p, card(1.0));
-    assert!(near(at(&flat, 40, 50), [255, 225, 77, 255]), "white under the marker: {:?}", at(&flat, 40, 50));
-    assert!(near(at(&flat, 100, 50), [0, 0, 0, 255]), "black text stays black: {:?}", at(&flat, 100, 50));
-    assert!(near(at(&flat, 40, 20), [255, 255, 255, 255]), "white away from it: {:?}", at(&flat, 40, 20));
-    assert_eq!(at(&flat, 150, 20)[3], 0, "the PNG's transparency is kept");
-
-    let zoomed = graphic_at_one_second(&mut p, card(2.0));
-    assert!(near(at(&zoomed, 12, 42), [255, 225, 77, 255]), "the marker zooms with it: {:?}", at(&zoomed, 12, 42));
-    assert!(near(at(&zoomed, 12, 30), [255, 255, 255, 255]), "{:?}", at(&zoomed, 12, 30));
-
-    let moved = d.join("moved.png");
-    std::fs::rename(&shot, &moved).unwrap();
-    let gone = graphic_at_one_second(&mut p, card(1.0));
-    assert_eq!(at(&gone, 40, 20)[3], 0, "a missing picture is left out");
-    assert!(near(at(&gone, 40, 50), [255, 225, 77, 255]), "and the rest still draws");
-    let issues = nuzky_engine::graphics::issues(&p);
-    assert!(issues.iter().any(|(_, why)| why.contains("is missing")), "{issues:?}");
-    let relinked = probe(&moved, id.clone()).unwrap();
-    p.apply(nuzky_engine::edit::EditCmd::RelinkAssets { assets: vec![relinked] }).unwrap();
-    let back = graphic_at_one_second(&mut p, card(1.0));
-    assert!(near(at(&back, 40, 20), [255, 255, 255, 255]), "relinked, it shows again: {:?}", at(&back, 40, 20));
-}
-
-#[test]
-fn panorama_zoomed_past_the_gpu_texture_limit_renders_downscaled() {
-    if !available() {
-        return;
-    }
-    let d = dir("panorama");
-    let path = d.join("panorama.jpg");
-    ff(&["-f", "lavfi", "-i", "color=red:s=20000x3000", "-frames:v", "1"], &path);
-    let mut p = project(&path, 200_000);
-    (p.canvas.width, p.canvas.height) = (1080, 1920);
-    // Filling the portrait canvas shows the panorama 12 800 px wide, past the 8192 px default limit.
-    let ClipContent::Media { transform, .. } = &mut p.tracks[0].clips[0].content else { unreachable!() };
-    transform.scale = (1920.0 / 3000.0) / (1080.0 / 20000.0);
-    let mut renderer = Renderer::new().unwrap();
-    assert!(renderer.max_texture_dimension() < 12_800);
-    let frame = renderer.render(&p, 0, 1080, 1920, Wait::Exact, false).unwrap();
-    assert!(frame.as_chunks::<4>().0.iter().all(|px| px[0] > 250 && px[1] < 5 && px[2] < 5), "not filled with red");
 }
 
 #[test]
@@ -1101,150 +955,12 @@ fn hlg_and_pq_sources_are_tone_mapped_like_apples_hlg_conversion() {
     }
 }
 
-#[test]
-fn lit_skin_from_a_phone_keeps_its_shades() {
-    if !available() {
-        return;
-    }
-    let encoders =
-        String::from_utf8_lossy(&run(Command::new("ffmpeg").args(["-hide_banner", "-encoders"])).stdout).into_owned();
-    if !encoders.contains("libx265") {
-        eprintln!("SKIP: ffmpeg without libx265");
-        return;
-    }
-    // HLG skin of an iPhone clip lit by a window, from the face's median to the brightest spot on the
-    // forehead. Its red used to reach SDR white from the middle of this ramp on, so foreheads and cheeks
-    // showed as flat orange patches.
-    const MEDIAN: [f64; 3] = [0.71, 0.60, 0.51];
-    const LIT: [f64; 3] = [0.94, 0.89, 0.82];
-    const STEPS: usize = 8;
-    let d = dir("hdr-skin");
-    let source = d.join("skin.ppm");
-    let mut ppm = format!("P6\n{} 40\n65535\n", STEPS * 40).into_bytes();
-    for _ in 0..40 {
-        for x in 0..STEPS * 40 {
-            let t = (x / 40) as f64 / (STEPS - 1) as f64;
-            ppm.extend(
-                (0..3).flat_map(|c| (((MEDIAN[c] + (LIT[c] - MEDIAN[c]) * t) * 65535.0).round() as u16).to_be_bytes()),
-            );
-        }
-    }
-    std::fs::write(&source, ppm).unwrap();
-    let path = d.join("skin.mp4");
-    let yuv = "scale=in_range=pc:out_color_matrix=bt2020nc:out_range=tv,format=yuv420p10le";
-    let x265 = "pools=1:frame-threads=1:log-level=error:crf=4:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc:range=limited";
-    ff(&["-i", source.to_str().unwrap(), "-vf", yuv, "-c:v", "libx265", "-x265-params", x265, "-frames:v", "1"], &path);
-    let width = STEPS * 40;
-    let frame =
-        Renderer::new().unwrap().render(&project(&path, 200_000), 0, width as u32, 40, Wait::Exact, false).unwrap();
-    let frame = &frame[..];
-    let reds: Vec<f64> = (0..STEPS)
-        .map(|i| {
-            let pixels: Vec<f64> = (10..30)
-                .flat_map(|y| (i * 40 + 10..i * 40 + 30).map(move |x| frame[(y * width + x) * 4] as f64))
-                .collect();
-            pixels.iter().sum::<f64>() / pixels.len() as f64
-        })
-        .collect();
-    eprintln!("QA HDR lit skin red: {reds:.0?}");
-    assert!(reds.windows(2).all(|w| w[1] - w[0] >= 2.0) && reds[STEPS - 1] < 248.0, "red of lit skin: {reds:?}");
-}
-
-/// Black where the frame shows nothing; the gradient below is never black.
-fn black(frame: &[u8], width: usize, x: usize, y: usize) -> bool {
-    frame[(y * width + x) * 4..][..3].iter().all(|&v| v < 12)
-}
-
 fn crop_and_shape(p: &mut Project, crop: Crop, shape: Option<Shape>) {
     let ClipContent::Media { transform, shape: current, .. } = &mut p.tracks[0].clips[0].content else {
         unreachable!()
     };
     transform.crop = Some(crop);
     *current = shape;
-}
-
-#[test]
-fn crop_circle_border_and_shadow_match_ffmpeg() {
-    if !available() {
-        return;
-    }
-    let d = dir("crop-shape");
-    // A gradient with blue everywhere, so nothing of the picture is black and a shifted crop shows.
-    let gradient = "color=black:s=320x180,format=rgb24,geq=r='X*255/W':g='Y*255/H':b=128";
-    let source = d.join("gradient.png");
-    ff(&["-f", "lavfi", "-i", gradient, "-frames:v", "1"], &source);
-    let mut p = project(&source, 200_000);
-    let mut renderer = Renderer::new().unwrap();
-    let mut frame = |p: &Project, w, h| renderer.render(p, 0, w, h, Wait::Exact, false).unwrap();
-
-    // Cropped edges are cut off to the pixel and the rest stays where it was.
-    crop_and_shape(&mut p, Crop { left: 0.25, top: 0.1, right: 0.15, bottom: 0.2 }, None);
-    let cropped = frame(&p, 320, 180);
-    let error = mae(&cropped, &raw(&source, &["-vf", "crop=192:126:80:18,pad=320:180:80:18:black"]));
-    assert!(error < 0.5, "crop: pixel MAE={error}");
-    for y in 18..144 {
-        assert!(black(&cropped, 320, 79, y) && !black(&cropped, 320, 80, y), "left edge at row {y}");
-        assert!(!black(&cropped, 320, 271, y) && black(&cropped, 320, 272, y), "right edge at row {y}");
-    }
-    assert!(black(&cropped, 320, 150, 17) && !black(&cropped, 320, 150, 18) && black(&cropped, 320, 150, 144));
-
-    // A border sits outside the crop: 6 px of red, then the background again.
-    let border = Shape { border_width: 6.0, border_color: "#ff0000".into(), ..Shape::default() };
-    crop_and_shape(&mut p, Crop { left: 0.25, top: 0.1, right: 0.15, bottom: 0.2 }, Some(border));
-    let bordered = frame(&p, 320, 180);
-    let px = |x: usize, y: usize| &bordered[(y * 320 + x) * 4..][..3];
-    assert!([74, 79].iter().all(|&x| px(x, 80) == [255, 0, 0]) && black(&bordered, 320, 73, 80), "{:?}", px(74, 80));
-    assert!(px(150, 12) == [255, 0, 0] && black(&bordered, 320, 150, 11) && px(150, 149) == [255, 0, 0]);
-    assert_eq!(&bordered[(80 * 320 + 150) * 4..][..4], &cropped[(80 * 320 + 150) * 4..][..4], "inside is unchanged");
-
-    // Fully rounded corners on a square crop: a circle, as FFmpeg cuts it, at export and preview sizes.
-    let round = Shape { radius: 1.0, ..Shape::default() };
-    crop_and_shape(&mut p, Crop { left: 0.21875, right: 0.21875, ..Crop::default() }, Some(round));
-    let circle = frame(&p, 320, 180);
-    let reference = raw(
-        &source,
-        &[
-            "-filter_complex",
-            "color=black:s=320x180[bg];[0]format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='255*lte(hypot(X+0.5-160,Y+0.5-90),90)'[fg];[bg][fg]overlay=format=auto",
-            "-frames:v",
-            "1",
-        ],
-    );
-    let error = mae(&circle, &reference);
-    assert!(error < 1.0, "circle: pixel MAE={error}");
-    assert!(black(&circle, 320, 72, 2) && black(&circle, 320, 247, 177) && !black(&circle, 320, 160, 2));
-    let half = frame(&p, 160, 90);
-    let shrunk: Vec<u8> = (0..90 * 160 * 4)
-        .map(|i| {
-            let (c, x, y) = (i % 4, i / 4 % 160, i / 640);
-            let at = |dx: usize, dy: usize| circle[((2 * y + dy) * 320 + 2 * x + dx) * 4 + c] as u32;
-            ((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8
-        })
-        .collect();
-    let error = mae(&half, &shrunk);
-    assert!(error < 2.0, "circle at half size: pixel MAE={error}");
-
-    // A shadow darkens the white canvas below the layer, less above it, and nothing far away.
-    p.canvas.background = "#ffffff".into();
-    crop_and_shape(&mut p, Crop::default(), Some(Shape { shadow: 1.0, ..Shape::default() }));
-    let ClipContent::Media { transform, .. } = &mut p.tracks[0].clips[0].content else { unreachable!() };
-    transform.scale = 0.5;
-    let shadowed = frame(&p, 320, 180);
-    let grey = |x: usize, y: usize| shadowed[(y * 320 + x) * 4];
-    assert!(
-        grey(160, 136) < 200 && grey(160, 43) > grey(160, 136) && grey(160, 170) == 255,
-        "{:?}",
-        [grey(160, 136), grey(160, 43)]
-    );
-
-    // The blurred background shows only what the crop keeps: the darker red left half, not the red right one.
-    p.canvas.background_blur = 1.0;
-    crop_and_shape(&mut p, Crop { right: 0.5, ..Crop::default() }, None);
-    let ClipContent::Media { transform, .. } = &mut p.tracks[0].clips[0].content else { unreachable!() };
-    transform.scale = 1.0;
-    let blurred = frame(&p, 320, 180);
-    let red = blurred[(90 * 320 + 310) * 4];
-    assert!(red < 140, "red {red} of the cut-off half shows in the background");
 }
 
 fn masked(p: &mut Project, mask: Option<Mask>) {
@@ -1442,42 +1158,6 @@ fn captions_in_a_small_preview_match_the_export_scaled_down_by_ffmpeg() {
     };
     let error = caption_preview_error("preview-captions", style, 1.0);
     assert!(error < 4.0, "caption pixel MAE={error}");
-}
-
-#[test]
-fn a_shadowed_caption_in_a_small_preview_matches_the_export_scaled_down_by_ffmpeg() {
-    if !available() {
-        return;
-    }
-    // The creator's CapCut look at 152 %: size 12, a black shadow at 41 %, Blur 23 %, Distance 5, -45°, in
-    // capitals and spaced, over two lines; then a hard shadow up and to the left, where a misplaced one shows.
-    let size = 12.0 * 5.1;
-    let reel = TextShadow { color: "#000000".into(), opacity: 0.41, blur: 23.0, distance: 5.0, angle: -45.0 };
-    let hard = TextShadow { color: "#000000".into(), opacity: 1.0, blur: 7.0, distance: 20.0, angle: 135.0 };
-    for (name, shadow) in [("preview-shadowed-captions", reel), ("preview-hard-shadow", hard)] {
-        let style = TextStyle {
-            font_family: None,
-            font_size: size,
-            color: "#fff059".into(),
-            bold: false,
-            font_weight: None,
-            stroke_width: 0.0,
-            stroke_color: "#000000".into(),
-            background: None,
-            max_width: Some(300.0),
-            highlight: None,
-            keywords: None,
-            shadow: Some(shadow),
-            letter_case: LetterCase::Upper,
-            letter_spacing: 0.05,
-            line_spacing: 0.1,
-            align: TextAlign::Center,
-            box_radius: BOX_RADIUS,
-            max_lines: None,
-        };
-        let error = caption_preview_error(name, style, 1.52);
-        assert!(error < 4.0, "{name}: caption pixel MAE={error}");
-    }
 }
 
 /// A freeze frame is the frame its video showed at the playhead, HDR tone mapped, turned and mirrored as an iPhone

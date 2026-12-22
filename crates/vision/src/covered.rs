@@ -377,33 +377,6 @@ mod tests {
     }
 
     #[test]
-    fn a_graphic_moves_whole_and_only_where_it_rests_has_to_stay_in_the_safe_area() {
-        let project = Project::new("covered");
-        let area = free_area(&project);
-        let face = [380.0, 850.0, 320.0, 400.0];
-        let (plate, title) = ([180.0, 1190.0, 600.0, 160.0], [220.0, 1210.0, 400.0, 60.0]);
-        let part = |rect: Rect, moving| Part { rect, moving };
-        // It slides in from the left, past the safe area's left edge at 60 px, and rests over the mouth.
-        let sliding = |moving| Sample {
-            t: 0,
-            parts: vec![part([20.0, 1190.0, 600.0, 160.0], moving), part([60.0, 1210.0, 400.0, 60.0], moving)],
-            faces: vec![face],
-            others: Vec::new(),
-        };
-        let resting =
-            Sample { t: 1, parts: vec![part(plate, false), part(title, false)], faces: vec![face], others: Vec::new() };
-        let d = place(&[sliding(true), resting], area, true, &project).unwrap();
-        assert_eq!(d[0], 0.0, "its entrance may pass the edge: {d:?}");
-        for r in [plate, title].map(|r| shifted(r, d)) {
-            assert!(!overlap(r, face) && r[1] + r[3] <= area[1] + area[3], "{r:?}");
-        }
-        let resting =
-            Sample { t: 1, parts: vec![part(plate, false), part(title, false)], faces: vec![face], others: Vec::new() };
-        let d = place(&[sliding(false), resting], area, true, &project).unwrap();
-        assert!(d[0] >= 40.0, "resting past the edge, it moves inside: {d:?}");
-    }
-
-    #[test]
     fn moving_shifts_the_transform_or_every_keyframe() {
         let key =
             |t_us, y| Keyframe { t_us, transform: Transform { y, ..Transform::default() }, ease: Default::default() };

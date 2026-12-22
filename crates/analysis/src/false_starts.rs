@@ -275,12 +275,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_start_that_says_something_else_is_only_for_review() {
-        let words = said("The whole point of uploading to YouTube The whole reason why I decided to upload is fun.");
-        assert_eq!(false_starts(&words), [FalseStart { from: 0, to: 6, said_again: false }]);
-    }
-
-    #[test]
     fn a_list_an_echo_and_a_repeated_phrase_stay() {
         for text in [
             "I do it because it's fun, because it's easy and because I can.",

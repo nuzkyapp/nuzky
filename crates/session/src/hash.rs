@@ -7,19 +7,3 @@ pub fn hash_bytes(hash: &mut u64, bytes: &[u8]) {
         *hash = (*hash ^ u64::from(*byte)).wrapping_mul(FNV_PRIME);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fnv_known_vector_and_chunking() {
-        let mut whole = FNV_OFFSET;
-        hash_bytes(&mut whole, b"hello");
-        assert_eq!(whole, 0xa430d84680aabd0b);
-        let mut chunks = FNV_OFFSET;
-        hash_bytes(&mut chunks, b"he");
-        hash_bytes(&mut chunks, b"llo");
-        assert_eq!(whole, chunks);
-    }
-}

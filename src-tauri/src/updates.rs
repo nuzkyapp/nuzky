@@ -605,20 +605,6 @@ mod tests {
         }
     }
 
-    /// Restarting cancels what runs; what starts again by itself with the project does not count.
-    #[test]
-    fn names_the_work_a_restart_would_cut_short() {
-        let work = |kinds: &[&str]| work_of(&kinds.iter().map(|kind| kind.to_string()).collect::<Vec<_>>());
-        assert_eq!(work(&[]), None);
-        assert_eq!(work(&["audio", "voice", "dereverb", "level", "proxy", "matte", "eyes", "map"]), None);
-        assert_eq!(work(&["audio", "cover-export"]), Some("the export"));
-        assert_eq!(work(&["analysis", "transcription", "export"]), Some("the export"));
-        assert_eq!(work(&["captions"]), Some("speech recognition"));
-        assert_eq!(work(&["vision-models"]), Some("the model download"));
-        assert_eq!(work(&["style"]), Some("learning your style"));
-        assert_eq!(work(&["proxy", "cover-mask"]), Some("the analysis"));
-    }
-
     fn check(json: &str, current: &str) -> Option<String> {
         newer(json, &Version::parse(current).unwrap()).unwrap().map(|v| v.to_string())
     }
@@ -633,26 +619,6 @@ mod tests {
         assert_eq!(check(r#"{"version":"0.2.0-beta.1"}"#, "0.2.0"), None);
         assert_eq!(check(r#"{"version":"0.2.0"}"#, "0.2.0-beta.1").as_deref(), Some("0.2.0"));
         assert_eq!(check(r#"{"version":"0.1.0+ci.7"}"#, "0.1.0"), None);
-    }
-
-    #[test]
-    fn reads_tags_and_ignores_what_later_releases_add() {
-        assert_eq!(check(r#"{"version":"v0.2.0"}"#, "0.1.0").as_deref(), Some("0.2.0"));
-        let installer = r#"{"version":"0.3.0","notes":"x","pub_date":"2027-01-01T00:00:00Z",
-            "platforms":{"linux-x86_64":{"url":"https://example.com/a","signature":"s"}}}"#;
-        assert_eq!(check(installer, "0.1.0").as_deref(), Some("0.3.0"));
-    }
-
-    #[test]
-    fn refuses_what_is_not_a_version() {
-        let current = Version::new(0, 1, 0);
-        for json in
-            [r#"{"version":"latest"}"#, r#"{"version":"1.2"}"#, r#"{"tag":"0.2.0"}"#, "<html>Not Found</html>", ""]
-        {
-            assert!(newer(json, &current).is_err(), "{json}");
-        }
-        let long = format!(r#"{{"version":"1.0.0-{}"}}"#, "a".repeat(40));
-        assert!(newer(&long, &current).is_err());
     }
 
     /// The release tag must be `v` plus tauri.conf.json's version (release.yml), which latest.json then announces

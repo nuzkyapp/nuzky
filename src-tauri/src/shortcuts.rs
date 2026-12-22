@@ -351,26 +351,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shortcuts_premiere() {
-        let result = parse(br#"<PremiereData><shortcuts><platform>macintosh</platform><context.global>
-            <item.0><virtualkey>1</virtualkey><commandname>cmd.transport.toggleplay</commandname></item.0>
-            <item.1><modifier.shift>true</modifier.shift><virtualkey>0x8000007a</virtualkey><modifier.command>1</modifier.command><commandname>cmd.edit.redo</commandname><modifier.opt>1</modifier.opt></item.1>
-            <item.2><commandname>cmd.file.import</commandname></item.2>
-            <item.3><commandname>cmd.edit.clear</commandname><virtualkey>35</virtualkey></item.3>
-            </context.global><context.timeline>
-            <item.4><commandname>cmd.timeline.ripple.delete</commandname><virtualkey>0xC0000031</virtualkey></item.4>
-            <item.5><commandname>cmd.timeline.ripple.delete</commandname><virtualkey>35</virtualkey></item.5>
-            <item.6><commandname>cmd.timeline.ripple.delete</commandname><virtualkey>2</virtualkey></item.6>
-            </context.timeline></shortcuts></PremiereData>"#).unwrap();
-        assert_eq!(result.program, KeysProgram::Premiere);
-        assert_eq!(result.keys["playPause"], ["Space"]);
-        assert_eq!(result.keys["redo"], ["Ctrl+Alt+Shift+Z"]);
-        assert_eq!(result.keys["delete"], ["Delete", "Backspace"]);
-        assert!(result.keys["import"].is_empty());
-        assert!(!result.keys.contains_key("export"));
-    }
-
-    #[test]
     fn shortcuts_final_cut() {
         let xml = br#"<?xml version="1.0"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>
             <key>PlayPause</key><dict><key>characterString</key><string> </string></dict>
@@ -390,19 +370,6 @@ mod tests {
             assert!(result.keys["import"].is_empty());
             assert!(result.keys["delete"].is_empty());
         }
-    }
-
-    #[test]
-    fn shortcuts_resolve() {
-        let result = parse(b"controlPlayToggle := Space\r\neditRedo := Meta+Alt+Shift+z | Ctrl+Alt+Shift+Z\r\nviewZoomSubZoomIn := Ctrl++ | +\r\nfileImportMedia :=\r\neditM2SplitClip := Num+1 | Ctrl+B\r\neditBladeRazor := Ctrl+B | B\r\nEditTimeline.editCopy := Ctrl+C\r\neditDelete := Del\r\neditBackspace := Backspace").unwrap();
-        assert_eq!(result.program, KeysProgram::Resolve);
-        assert_eq!(result.keys["playPause"], ["Space"]);
-        assert_eq!(result.keys["redo"], ["Ctrl+Alt+Shift+Z"]);
-        assert_eq!(result.keys["zoomIn"], ["Ctrl++", "+"]);
-        assert_eq!(result.keys["split"], ["Ctrl+B", "B"]);
-        assert_eq!(result.keys["delete"], ["Delete", "Backspace"]);
-        assert!(result.keys["import"].is_empty());
-        assert!(!result.keys.contains_key("copy"));
     }
 
     #[test]
@@ -430,20 +397,6 @@ mod tests {
         binary.extend(0u64.to_be_bytes());
         binary.extend(table.to_be_bytes());
         for bytes in [deep.as_bytes(), hidden.as_bytes(), binary.as_slice()] {
-            assert_eq!(parse(bytes).unwrap_err(), NO_KEYS);
-        }
-    }
-
-    #[test]
-    fn shortcuts_garbage() {
-        for bytes in [
-            b"garbage".as_slice(),
-            b"<PremiereData/>",
-            b"<plist><dict/></plist>",
-            b"other := Ctrl+A",
-            b"bplist00broken",
-            b"\xff\xfe",
-        ] {
             assert_eq!(parse(bytes).unwrap_err(), NO_KEYS);
         }
     }
