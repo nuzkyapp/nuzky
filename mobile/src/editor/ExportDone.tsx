@@ -37,7 +37,7 @@ import { saveCaptions } from '../captionFiles';
 import { BrandIcon } from '../components/BrandIcons';
 import { copyCredits } from '../credits';
 import { message, runJob, useEngine } from '../engine';
-import { freeName, saveToFolder } from '../files';
+import { fill, freeName, saveFile, saveToFolder } from '../files';
 import { useSettings } from '../settings';
 import { color, font, gallery, time } from '../theme';
 import { useChapterList } from '../transcript';
@@ -152,18 +152,19 @@ export function creditsOf(path: string) {
   return file.exists ? file.textSync() : null;
 }
 
-/** Copies a finished file into a folder the user picks, and the captions, chapters and credits with it under its name. */
+/** Copies a finished file where the user picks, and into a folder with the captions, chapters and credits under its name. */
 export function saveToFiles({ path, beside }: Pick<Made, 'path' | 'beside'>): Promise<boolean> {
   const file = path
     .split('/')
     .pop()!
     .replace(/ \d{13}(?=( cover| recap)?\.\w+$)/, '');
+  const texts = beside ?? (creditsFile(path).exists ? [`${stem(path)}.credits.txt`] : []);
+  if (texts.length === 0) return saveFile(file, typeOf(path), path);
   return saveToFolder(file, typeOf(path), async (target, folder, name) => {
-    await new File(`file://${path}`).copy(target, { overwrite: true });
-    const texts = beside ?? (creditsFile(path).exists ? [`${stem(path)}.credits.txt`] : []);
+    await fill(target, path);
     for (const text of texts) {
       const beside = freeName(folder, stem(name) + text.slice(stem(path).length));
-      folder.createFile(beside, typeOf(text)).write(new File(encodeURI(`file://${text}`)).textSync());
+      await fill(folder.createFile(beside, typeOf(text)), text);
     }
   });
 }

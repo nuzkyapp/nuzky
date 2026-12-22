@@ -10,7 +10,7 @@ import { prompt } from '../../ActionSheet';
 import { aiReady, loadStatus, useAi } from '../../ai';
 import { suggestChapters, useChapters } from '../../chapters';
 import { edit, message, seek, useEngine } from '../../engine';
-import { fileName, saveToFolder } from '../../files';
+import { fileName, saveText } from '../../files';
 import { say, sayWhy } from '../../Messages';
 import { useOnline } from '../../settings';
 import { color, font } from '../../theme';
@@ -52,8 +52,7 @@ export function ChaptersTab({ project }: { project: Project }) {
         : (lock ?? (answering ? 'Wait until the AI has answered.' : null));
   const problem = list ? list.problem : 'Wait until the chapters are timed.';
   const save = async () => {
-    const saved = await saveToFolder(`${fileName(project.name)}.chapters.txt`, 'text/plain', (file) => file.write(`${list!.text}\n`));
-    if (saved) say('Saved the chapters');
+    if (await saveText(`${fileName(project.name)}.chapters.txt`, `${list!.text}\n`)) say('Saved the chapters');
   };
   const rename = (i: number) => {
     if (lock) return sayWhy(lock);

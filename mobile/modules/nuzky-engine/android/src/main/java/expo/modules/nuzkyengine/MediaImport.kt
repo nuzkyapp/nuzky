@@ -2,6 +2,7 @@ package expo.modules.nuzkyengine
 
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import java.io.File
 import java.io.FileNotFoundException
@@ -9,7 +10,8 @@ import java.io.IOException
 import java.util.Collections
 
 /** Copies videos and photos from the library or another app into Nuzky's folder, with how far each is. A copy has
- * another name until it is whole, so a stopped one is never taken for a finished one. */
+ * another name until it is whole, so a stopped one is never taken for a finished one. What Nuzky made goes out to a file
+ * the user chose. */
 object MediaImport {
   private const val CHUNK = 1 shl 20
   private val stopped: MutableSet<String> = Collections.synchronizedSet(HashSet())
@@ -55,6 +57,19 @@ object MediaImport {
     } finally {
       part.delete()
       stopped.remove(token)
+    }
+  }
+
+  /** Writes `source` over the file at `target`, which goes when that fails. */
+  fun copyOut(context: Context, source: File, target: Uri) {
+    val resolver = context.contentResolver
+    try {
+      // Since Android 10 "w" alone leaves the end of a longer file that was there.
+      val output = resolver.openOutputStream(target, "wt") ?: throw FileNotFoundException("It is no longer there.")
+      output.use { copy -> source.inputStream().use { it.copyTo(copy, CHUNK) } }
+    } catch (e: Exception) {
+      runCatching { DocumentsContract.deleteDocument(resolver, target) }
+      throw e
     }
   }
 }

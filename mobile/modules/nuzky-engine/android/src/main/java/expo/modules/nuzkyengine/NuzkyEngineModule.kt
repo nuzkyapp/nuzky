@@ -125,6 +125,21 @@ class NuzkyEngineModule : Module() {
       activity.startActivityForResult(Intent.createChooser(send, null), SHARE)
     }.runOnQueue(Queues.MAIN)
 
+    AsyncFunction("saveDialog") { name: String, type: String, promise: Promise ->
+      val activity = appContext.currentActivity ?: return@AsyncFunction promise.reject("NO_ACTIVITY", "Nuzky is not open", null)
+      val ask = Intent(Intent.ACTION_CREATE_DOCUMENT)
+        .addCategory(Intent.CATEGORY_OPENABLE)
+        .setType(type)
+        .putExtra(Intent.EXTRA_TITLE, name)
+      activity.startActivityForResult(ask, SAVE)
+      saving?.resolve(null)
+      saving = promise
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("copyOut") Coroutine { path: String, uri: String ->
+      withContext(Dispatchers.IO) { MediaImport.copyOut(Engine.context, File(path), Uri.parse(uri)) }
+    }
+
     AsyncFunction("copyText") { text: String ->
       Engine.context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Nuzky", text))
     }
@@ -152,6 +167,10 @@ class NuzkyEngineModule : Module() {
         share?.resolve(null)
         share = null
       }
+      if (payload.requestCode == SAVE) {
+        saving?.resolve(payload.data?.data?.takeIf { payload.resultCode == Activity.RESULT_OK }?.toString())
+        saving = null
+      }
     }
 
     View(PreviewView::class) {
@@ -164,6 +183,8 @@ class NuzkyEngineModule : Module() {
     @Volatile var sounding = false
     private const val SHARE = 0x4e53
     private var share: Promise? = null
+    private const val SAVE = 0x4e54
+    private var saving: Promise? = null
     private var watched = false
     private var asked = false
 

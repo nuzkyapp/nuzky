@@ -7,6 +7,8 @@ type EngineEvent = { kind: string; json: string };
 const native = requireNativeModule<{
   call(method: string, args: string): Promise<string>;
   share(uri: string, type: string, apps: string[]): Promise<void>;
+  saveDialog(name: string, type: string): Promise<string | null>;
+  copyOut(path: string, uri: string): Promise<void>;
   copyText(text: string): Promise<void>;
   clock24(): boolean;
   microphone(on: boolean): Promise<{ granted: boolean; name?: string } | null>;
@@ -25,6 +27,12 @@ export async function call<T = unknown>(method: string, args: object = {}): Prom
 /** Android: hands a content URI to the first of `apps` that is installed, else to the share sheet; resolves when the
  * user comes back. */
 export const share = (uri: string, type: string, apps: string[] = []) => native.share(uri, type, apps);
+
+/** Android: asks in the system's save dialog where a file goes; answers the address of the empty file, or null. */
+export const saveDialog = (name: string, type: string) => native.saveDialog(name, type);
+
+/** Android: writes a file of Nuzky's over the one at a content URI, which is deleted when that fails. */
+export const copyOut = (path: string, uri: string) => native.copyOut(path, uri);
 
 export const copyText = (text: string) => native.copyText(text);
 

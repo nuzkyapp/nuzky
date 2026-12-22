@@ -44,7 +44,7 @@ import { prompt, showActionSheet } from '../../ActionSheet';
 import { useSpeechDownload } from '../../components/SpeechDownload';
 import { SpeechProgress, WaitingForModel } from '../../components/SpeechRun';
 import { call, result, edit, message, seek, sessionEpoch, useEngine } from '../../engine';
-import { fileName, saveToFolder } from '../../files';
+import { fileName, saveText } from '../../files';
 import { say, sayWhy } from '../../Messages';
 import { choiceLabel, chooseLanguage } from '../../models';
 import { loadNames, saveName, useNames } from '../../names';
@@ -202,8 +202,7 @@ function More({ project }: { project: Project }) {
   const text = (timed: boolean) => result<string>('transcriptText', { timed, epoch: sessionEpoch() });
   const save = async (timed: boolean) => {
     const words = await text(timed);
-    const saved = await saveToFolder(`${fileName(project.name)} transcript.txt`, 'text/plain', (file) => file.write(words));
-    if (saved) say('Saved the transcript');
+    if (await saveText(`${fileName(project.name)} transcript.txt`, words)) say('Saved the transcript');
   };
   const actions: [string, () => Promise<unknown> | void][] = [
     ['Share text', async () => Share.share({ message: await text(false) })],
