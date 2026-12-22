@@ -169,6 +169,16 @@ fn a_key_works_with_everything_else_on_the_clip() {
     assert!(off(patch(&shown, 0, 3), BELOW) <= 3 && off(patch(&shown, 1, 3), skin) <= 3);
     background(&mut project, Background::None);
 
+    // A shadow around the clip does not darken what shows through.
+    let shadow = |project: &mut Project, value: Option<Shape>| {
+        let ClipContent::Media { shape, .. } = &mut project.tracks[1].clips[0].content else { panic!() };
+        *shape = value;
+    };
+    shadow(&mut project, Some(Shape { shadow: 0.8, ..Shape::default() }));
+    let shown = draw(&mut renderer, &project);
+    assert!(off(patch(&shown, 0, 3), BELOW) <= 3, "{:?} is darker than the track below", patch(&shown, 0, 3));
+    shadow(&mut project, None);
+
     // Adjust changes the subject, not what shows through.
     let ClipContent::Media { adjust, .. } = &mut project.tracks[1].clips[0].content else { panic!() };
     adjust.saturation = -1.0;

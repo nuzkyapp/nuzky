@@ -40,6 +40,9 @@ export function ScreenPicker({ width, height }: { width: number; height: number 
   const [color, setColor] = useState<string | null>(null);
   const [frame, setFrame] = useState<Pt[] | null>(null);
 
+  // The keyboard moves the ring from here on; ending the picking gives the focus back to the eyedropper.
+  useEffect(() => ref.current?.focus(), []);
+
   useEffect(() => {
     void api.setPreviewUnkeyed(clipId);
     return () => void api.setPreviewUnkeyed(null);
@@ -97,7 +100,10 @@ export function ScreenPicker({ width, height }: { width: number; height: number 
     <div
       ref={ref}
       data-testid="screen-picker"
-      className="absolute inset-0 cursor-crosshair touch-none"
+      tabIndex={-1}
+      role="application"
+      aria-label="Pick the screen's color: arrow keys move the ring, Enter takes the color, Escape cancels"
+      className="absolute inset-0 cursor-crosshair touch-none outline-none"
       onPointerMove={(e) => move(at(e))}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
@@ -114,7 +120,7 @@ export function ScreenPicker({ width, height }: { width: number; height: number 
   );
 }
 
-/** What to do while the screen's colour is picked, with Pick and Cancel; it ends when the clip is no longer selected, the video plays or an agent edits. */
+/** What to do while the screen's colour is picked, with Cancel; it ends when the clip is no longer selected, the video plays or an agent edits. */
 export function ScreenPickerStatus() {
   const picking = useKey((s) => s.picking);
   const clipId = picking?.clipId ?? null;

@@ -1178,6 +1178,13 @@ impl Renderer {
             vector,
             key,
         };
+        // Under the picture, a shadow would darken the track below wherever the key took the screen out.
+        if layer.key.is_some()
+            && layer.matte.is_none()
+            && let Some(mask) = &mut layer.mask
+        {
+            mask.shadow = 0.0;
+        }
         // A shape is drawn, not sampled, so there is no picture to blur and it only fades.
         if layer.vector.is_none() {
             layer.blur = blur * long_side(&layer);

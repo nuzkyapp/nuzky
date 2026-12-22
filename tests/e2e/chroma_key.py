@@ -193,9 +193,17 @@ def picks(r, clip):
             picked and 0.45 < shade < 0.65 and {**picked, 'color': 0} == {**before, 'color': 0}, picked)
     r.check('and closes the eyedropper', wait(lambda: not r.s.run(PICKER), 5))
 
-    r.s.run(open_picker)
+    # By keyboard alone: Enter on the eyedropper, arrows, Enter.
+    focused = "return document.activeElement?.hasAttribute('data-pick-screen')"
+    r.check('the focus is back on the eyedropper', wait(lambda: r.s.run(focused), 5))
+    press('Return')
     wait(lambda: r.s.run(PICKER), 5)
-    r.s.run('document.activeElement?.blur()')
+    time.sleep(0.5)
+    ring = "return document.querySelector('[data-testid=screen-picker] > div').getBoundingClientRect().left"
+    start, playhead = r.s.run(ring), r.s.run(f'return {STORE}.timeUs')
+    press('Right')
+    r.check('the right arrow moves the ring and not the playhead',
+            wait(lambda: r.s.run(ring) == start + 1, 5) and r.s.run(f'return {STORE}.timeUs') == playhead, r.s.run(ring) - start)
     press('Return')
     keyed = wait(lambda: (k := key_of(r, clip)) != picked and k, 5)
     r.check('Enter takes the colour under the ring', keyed and int(keyed['color'][3:5], 16) / GREEN[1] > 0.85, keyed)

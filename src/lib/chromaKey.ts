@@ -71,9 +71,10 @@ export function turnOff(ids: string[]) {
   return editClips(ids, (clip) => (keyOf(clip) ? { type: "updateClip", clipId: clip.id, chromaKey: { type: "none" } } : null));
 }
 
-/** Finds the screen of each clip and takes it out, as one undo step. */
-export async function turnOn(ids: string[]) {
+/** Finds the screen of each clip without a key and takes it out, as one undo step. A key already set stays as it is. */
+export async function turnOn(clips: Clip[]) {
   if (aiLocked()) return;
+  const ids = clips.filter((clip) => !keyOf(clip)).map((clip) => clip.id);
   useKey.setState((s) => ({ finding: [...without(s.finding, ids), ...ids] }));
   // Edits made just before, such as a trim, are part of what is looked at.
   await whenIdle();
@@ -86,7 +87,7 @@ export async function turnOn(ids: string[]) {
     const found = new Map(ids.map((id, i) => [id, colors[i]]));
     useKey.setState((s) => ({ notFound: [...without(s.notFound, ids), ...ids.filter((id) => !found.get(id))] }));
     await editClips(ids, (clip) =>
-      clip.content.type === "media" ? { type: "updateClip", clipId: clip.id, chromaKey: { type: "color", ...START, ...keyOf(clip), color: found.get(clip.id) ?? COMMON_GREEN } } : null,
+      clip.content.type === "media" ? { type: "updateClip", clipId: clip.id, chromaKey: { type: "color", ...START, color: found.get(clip.id) ?? COMMON_GREEN } } : null,
     );
   } catch (e) {
     if (current()) useEditor.getState().toast({ kind: "error", text: `The screen's color could not be found: ${plainError(errorText(e))}` });

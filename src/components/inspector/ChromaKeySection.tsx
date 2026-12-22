@@ -35,7 +35,7 @@ export function ChromaKeySection({ clips, fold = false }: { clips: Clip[]; fold?
     <Section title="Chroma key" fold={fold ? folding : undefined}>
       <div className="flex items-center justify-between gap-2">
         <span className="text-[12px] text-muted">Remove the green or blue screen</span>
-        <Switch label="Chroma key" checked={on || finding} onChange={(v) => void (v ? turnOn(ids) : turnOff(ids))} />
+        <Switch label="Chroma key" checked={on || finding} onChange={(v) => void (v ? turnOn(clips) : turnOff(ids))} />
       </div>
       {finding && (
         <p role="status" className="text-[12px] text-muted">
