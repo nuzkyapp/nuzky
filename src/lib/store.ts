@@ -3,11 +3,11 @@ import { useShallow } from "zustand/react/shallow";
 import { api, errorText, plainError } from "./api";
 import { closeSource, sourceOpen, toggleSourcePlay } from "./source";
 import { transformAtPlayhead } from "./keyframes";
-import { DEFAULT_TRANSITION_US, canvasUnit, scaleStyle } from "./presets";
+import { DEFAULT_TRANSITION_US, canvasUnit, scaleStyle, NO_ADJUST, sameAdjust } from "./presets";
 import { cutsToMatch, mainCuts, onAllCuts, type Cut } from "./transitions";
 import { soundStart } from "./soundPlace";
 import { clipAssets } from "./usage";
-import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, ModelQuestion, TextStyle, Track, Transform, TransitionKind, ZoomsApplied } from "./types";
+import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Effect, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, ModelQuestion, TextStyle, Track, Transform, TransitionKind, ZoomsApplied } from "./types";
 import type { CaptionLook } from "./speech";
 import { keysOf } from "./keys";
 import { allClips, attributeTargets, copiesOf, duplicateEdits, findClip, isCaptionTrack, isFreeze, lookNames, mainClips, MIN_ZOOM, onVideoTrack, perProject, projectDuration, rotateEdits, sideEdits, splitBlocker, splitEdits, splitTargets, transformEdit, type TransformPatch } from "./project";
@@ -36,7 +36,7 @@ export interface AssetDrag {
   y: number;
 }
 
-export type PanelTab = "media" | "audio" | "text" | "captions" | "transcript" | "transitions" | "filters" | "plugins";
+export type PanelTab = "media" | "audio" | "text" | "captions" | "transcript" | "transitions" | "effects" | "filters" | "plugins";
 
 interface EditorState {
   snap: Snapshot | null;
@@ -710,6 +710,17 @@ export function transitionTarget(project: Project, selection: string[], cut: str
   return cuts.reduce((best, c) => (Math.abs(c.atUs - timeUs) < Math.abs(best.atUs - timeUs) ? c : best));
 }
 
+/**
+ * The clip Whole clip in the Effects tab works on: the one selected video or picture, else the main-track clip at
+ * `timeUs`, else the last one before it. Never an adjustment layer: one just added as a hit is selected, and the next
+ * look is meant for the video.
+ */
+export function effectTarget(project: Project, selection: string[], timeUs: number): Clip | null {
+  const own = selection.length === 1 ? findClip(project, selection[0]) : null;
+  if (own?.clip.content.type === "media" && own.track.kind !== "audio") return own.clip;
+  return mainClips(project).findLast((c) => c.startUs <= timeUs) ?? null;
+}
+
 /** Selects the cut before `clipId` and opens the Transitions tab on it. */
 export function openCut(clipId: string) {
   useEditor.getState().selectCut(clipId);
@@ -1027,6 +1038,21 @@ export function addShape(kind: ShapeKind) {
 export function addAdjustmentLayer() {
   const { edit, timeUs } = useEditor.getState();
   return edit({ type: "addAdjustment", startUs: Math.round(timeUs), durationUs: null, adjust: null });
+}
+
+/** What an adjustment layer is called: its effects when they are all it does, as a hit is, else Adjustment. */
+export function adjustmentName({ content: c, effects }: Clip): string {
+  const only = c.type === "adjustment" && !!effects?.length && sameAdjust(c.adjust, NO_ADJUST) && c.lut?.type !== "file";
+  return only ? effects.map((e) => e.name).join(", ") : "Adjustment";
+}
+
+/** How long a hit added from the Effects tab lasts. */
+const HIT_US = 500_000;
+
+/** The edit that puts `effect` on the whole picture for a moment from `timeUs`, never past the end of the video. */
+export function hitEdit(project: Project, effect: Effect, timeUs: number): Extract<EditCmd, { type: "addAdjustment" }> {
+  const startUs = Math.round(Math.max(0, Math.min(timeUs, projectDuration(project) - HIT_US)));
+  return { type: "addAdjustment", startUs, durationUs: HIT_US, adjust: null, effects: [effect] };
 }
 
 /** Turns the selected pictures and texts a quarter turn clockwise, keyframes by the same angle, as one undo step. */
