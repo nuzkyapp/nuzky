@@ -158,6 +158,7 @@ pub(crate) const ONLINE: &[&str] =
 /// What an agent on a copy of the project may not do: what it would leave outside the copy, or with the project the
 /// user has open. The copies' work comes together in that project, and exporting it comes after.
 pub(crate) const NOT_ON_A_COPY: &[&str] = &[
+    "rough_cut",
     "export_video",
     "export_timeline",
     "export_thumbnail",
@@ -168,7 +169,8 @@ pub(crate) const NOT_ON_A_COPY: &[&str] = &[
     "suggest_options",
 ];
 
-/// Tools that render, decode or listen while the agent waits, which on copies take turns. Jobs take theirs themselves.
+/// Tools that render, decode or listen while the agent waits, which on copies take turns. Jobs take theirs themselves, as
+/// the one does in which mix_sound prepares the voices.
 pub(crate) const HEAVY: &[&str] = &[
     "inspect_frames",
     "inspect_thumbnail",
@@ -177,7 +179,6 @@ pub(crate) const HEAVY: &[&str] = &[
     "frame_sheet",
     "describe_clip",
     "track_object",
-    "audio_spectrum",
     "zoom_on_clicks",
 ];
 

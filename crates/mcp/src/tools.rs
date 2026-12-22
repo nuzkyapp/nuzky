@@ -218,14 +218,13 @@ impl Backend {
         let _turn = match self.host.jobs.turns() {
             Some(turns) => {
                 ensure!(
-                    !crate::rules::NOT_ON_A_COPY.contains(&name)
-                        && !(name == "rough_cut" && arguments["path"].is_string()),
+                    !crate::rules::NOT_ON_A_COPY.contains(&name),
                     "NOT_ON_A_COPY: you work on your own copy of the project, so {name} is not for you; Nuzky puts your work together with the others' and the user exports it"
                 );
                 match crate::rules::HEAVY.contains(&name) {
                     true => Some(
                         turns
-                            .take(|| self.closed.load(Ordering::Acquire))
+                            .hold(|| self.closed.load(Ordering::Acquire))
                             .context("CLIENT_CLOSED: client disconnected")?,
                     ),
                     false => None,

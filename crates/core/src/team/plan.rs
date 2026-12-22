@@ -279,7 +279,7 @@ pub fn share_prompt(ask: Ask, plan: &Plan, index: usize) -> String {
                     range.start_us, range.end_us
                 ),
                 None => {
-                    "Your part goes over the whole video: the captions' look and the music. Restyle captions in place with restyleTrack rather than build them again, as the others may move single ones, and leave the picture and the titles alone.".into()
+                    "Your part goes over the whole video: the captions' look and the music. Lay the music with mix_sound with voice: [] and without effects, as the others' graphics are not in your copy and the sound is mixed once all is together. Restyle captions in place with restyleTrack rather than build them again, as the others may move single ones, and leave the picture and the titles alone.".into()
                 }
             };
             let style = if plan.style.is_empty() {
@@ -310,7 +310,7 @@ pub fn last_prompt(done: &[(String, String)], left_out: &[String], told: &[Messa
         let shown: Vec<_> = left_out.iter().take(12).map(|line| format!("- {line}")).collect();
         out.push_str(&format!("\n\nNuzky left out, as it did not fit:\n{}", shown.join("\n")));
     }
-    out.push_str("\n\nLook over the whole video once, with inspect_frames where two parts meet and at each graphic. Fix only what shows it had several authors: things over each other, said twice, in another typeface or colour, a gap where something is missing. Then do what is left of the user's message, such as the export. Tell the user in two or three sentences what the video has now, as one piece of work, not as agents' parts.");
+    out.push_str("\n\nLook over the whole video once, with inspect_frames where two parts meet and at each graphic. Fix only what shows it had several authors: things over each other, said twice, in another typeface or colour, a gap where something is missing. When the user wants music, effects or better sound, then call mix_sound in your run, which now hears everything: it sets the voice and leaves the music and effects that are there. Then do what is left of the user's message, such as the export. Tell the user in two or three sentences what the video has now, as one piece of work, not as agents' parts.");
     let mut prompt = Message::from(out.as_str());
     add_told(&mut prompt, told);
     prompt

@@ -7,7 +7,8 @@ use std::sync::{
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::{SessionEvent, Stamp, turns::Turns};
+use crate::turns::{self, Turns};
+use crate::{SessionEvent, Stamp};
 use anyhow::{Context, Result, ensure};
 use nuzky_engine::edit::new_id;
 use serde_json::{Value, json};
@@ -263,6 +264,10 @@ impl Jobs {
 
     /// `closed`: the waiting connection ended. A conversation's jobs outlive it, but its open run must not wait.
     pub fn wait_for(&self, client: &str, id: &str, timeout: Duration, closed: &AtomicBool) -> Result<Value> {
+        turns::let_go(|| closed.load(Ordering::Acquire), || self.wait(client, id, timeout, closed))
+    }
+
+    fn wait(&self, client: &str, id: &str, timeout: Duration, closed: &AtomicBool) -> Result<Value> {
         let deadline = Instant::now() + timeout;
         loop {
             let ended = self.lifecycle.lock().unwrap().closing || closed.load(Ordering::Acquire);

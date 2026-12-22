@@ -1,5 +1,6 @@
 //! Agents that work on copies of one project at the same time take turns with what loads the computer: rendering
 //! frames, recognising speech, looking for faces and exporting.
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -46,9 +47,42 @@ impl Drop for Turn {
     }
 }
 
+thread_local! {
+    /// The turn the work on this thread holds, for `let_go`.
+    static HELD: RefCell<Option<(Turns, Turn)>> = const { RefCell::new(None) };
+}
+
+/// This thread has its turn, until this is dropped.
+pub struct Holding(());
+
+impl Drop for Holding {
+    fn drop(&mut self) {
+        HELD.take();
+    }
+}
+
+/// Runs `wait`, which waits for work that may need a turn itself, without the turn this thread holds, and waits for
+/// another one after it. Work that held its turn meanwhile would wait for what stands in line behind it.
+pub fn let_go<T>(stopped: impl Fn() -> bool, wait: impl FnOnce() -> T) -> T {
+    let Some((turns, turn)) = HELD.take() else { return wait() };
+    drop(turn);
+    let waited = wait();
+    if let Some(turn) = turns.take(stopped) {
+        HELD.set(Some((turns, turn)));
+    }
+    waited
+}
+
 impl Turns {
     pub fn new(queue: Arc<Queue>, on_wait: impl Fn(bool) + Send + Sync + 'static) -> Self {
         Self { queue, on_wait: Arc::new(on_wait) }
+    }
+
+    /// As `take`, for work on this thread, which `let_go` frees while it waits.
+    pub fn hold(&self, stopped: impl Fn() -> bool) -> Option<Holding> {
+        let turn = self.take(stopped)?;
+        HELD.set(Some((self.clone(), turn)));
+        Some(Holding(()))
     }
 
     /// Waits for a turn; None once `stopped` says the work is no longer wanted.
@@ -131,5 +165,18 @@ mod tests {
         assert_eq!(*waits.lock().unwrap(), [true, false]);
         drop(held);
         assert!(turns.take(|| false).is_some(), "the one that left does not hold up the line");
+    }
+
+    #[test]
+    fn work_that_waits_for_a_job_of_its_own_lets_the_job_have_its_turn() {
+        let turns = Turns::new(Queue::new(1), |_| {});
+        let holding = turns.hold(|| false).unwrap();
+        let job = turns.clone();
+        let done = let_go(|| false, || std::thread::spawn(move || job.take(|| false).is_some()).join().unwrap());
+        assert!(done);
+        let line = || turns.queue.line.lock().unwrap().busy;
+        assert_eq!(line(), 1, "it has its turn again");
+        drop(holding);
+        assert_eq!(line(), 0);
     }
 }
