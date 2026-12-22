@@ -23,6 +23,8 @@ mod jobs;
 mod library;
 mod luts;
 mod model_question;
+#[cfg(windows)]
+mod one_window;
 mod plugins;
 mod preview_server;
 mod preview_window;
@@ -31,6 +33,8 @@ mod reels;
 mod remote;
 mod sample;
 mod screen;
+#[cfg(windows)]
+mod session_end;
 mod shortcuts;
 mod sounds;
 mod source_preview;
@@ -48,6 +52,8 @@ mod transcripts;
 mod typescript;
 mod updates;
 mod voiceover;
+#[cfg(windows)]
+mod webview_recovery;
 mod youtube_videos;
 mod zooms;
 
@@ -1378,6 +1384,8 @@ fn lowercase_first(text: &str) -> String {
 }
 
 pub fn run() {
+    #[cfg(windows)]
+    let Some(running) = one_window::claim() else { return };
     diagnostics::init();
     // Toasts say which settings files were kept aside, so they may be.
     nuzky_session::show_set_aside();
@@ -1404,7 +1412,28 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(updates::Updates::default())
-        .setup(|app| {
+        .setup(move |app| {
+            #[cfg(windows)]
+            {
+                let handle = app.handle().clone();
+                let listening = running.and_then(|running| {
+                    running.listen(move |shown| {
+                        let app = handle.clone();
+                        let asked = handle.run_on_main_thread(move || {
+                            let Some(window) = app.get_webview_window("main") else { return };
+                            window.unminimize().and_then(|()| window.set_focus()).ok();
+                            log::info!("Another start brought the window to the front");
+                            shown.answer();
+                        });
+                        if let Err(error) = asked {
+                            log::warn!("Cannot bring the window to the front: {error}");
+                        }
+                    })
+                });
+                if let Err(error) = listening {
+                    log::warn!("A second start opens a second Nuzky: {error}");
+                }
+            }
             // GTK has set the process's locale from the system, so on a Czech or German system C code reads numbers
             // with a decimal comma. ONNX Runtime read its operators' default values that way when the first model
             // loaded, and the person model then saw nobody (clip backgrounds, cover framing). Numbers stay C; the
@@ -1493,7 +1522,10 @@ pub fn run() {
             plugins::watch(app.handle().clone());
             telemetry::start(app.handle());
             #[cfg(windows)]
-            diagnostics::watch_webview(app.handle());
+            {
+                diagnostics::watch_webview(app.handle());
+                session_end::watch(app.handle());
+            }
             app.emit("ready", ()).ok();
             #[cfg(target_os = "macos")]
             if let Err(error) = file_dialogs::watch(app) {
@@ -1831,6 +1863,10 @@ pub fn run() {
                 }
             }
             tauri::RunEvent::Exit => {
+                #[cfg(windows)]
+                if session_end::ending() {
+                    diagnostics::quit();
+                }
                 // The panel's agent runs in its own process group, so it would outlive the app.
                 app.state::<agent_panel::AgentPanel>().quit();
                 app.state::<AppState>().screen.quit();

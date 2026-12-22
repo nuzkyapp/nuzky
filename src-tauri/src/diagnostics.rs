@@ -53,6 +53,11 @@ fn quit_on_signals(path: &std::path::Path) {
     }
 }
 
+/// DBG_TERMINATE_PROCESS, the exit code Windows gives what it ends when the person signs out or shuts down. Windows may
+/// end Nuzky too before it can quit, which is no crash.
+#[cfg(windows)]
+const ENDED_WITH_THE_SESSION: i32 = 0x4001_0004;
+
 /// A WebView2 process that ends leaves the window empty or unresponsive while Nuzky runs on, so the log says which
 /// one ended and why; a person who then ends Nuzky from Task Manager leaves no crash record of its own.
 #[cfg(windows)]
@@ -62,8 +67,9 @@ pub fn watch_webview(app: &AppHandle) {
     };
     use windows_core::Interface;
     let Some(window) = app.get_webview_window("main") else { return };
-    let watched = window.with_webview(|webview| {
-        let handler = webview2_com::ProcessFailedEventHandler::create(Box::new(|_, args| {
+    let app = app.clone();
+    let watched = window.with_webview(move |webview| {
+        let handler = webview2_com::ProcessFailedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
             let (mut kind, mut reason, mut code) =
                 (COREWEBVIEW2_PROCESS_FAILED_KIND::default(), COREWEBVIEW2_PROCESS_FAILED_REASON(-1), 0);
@@ -74,6 +80,11 @@ pub fn watch_webview(app: &AppHandle) {
                     more.Reason(&mut reason).ok();
                     more.ExitCode(&mut code).ok();
                 }
+            }
+            if kind.0 == 0 && code == ENDED_WITH_THE_SESSION {
+                log::info!("Windows ended WebView2 with the session");
+                quit();
+                return Ok(());
             }
             let process = match kind.0 {
                 0 => "browser process",
@@ -94,6 +105,11 @@ pub fn watch_webview(app: &AppHandle) {
                 _ => "ended",
             };
             log::error!(target: "webview", "WebView2's {process} {why} (exit code {code:#x})");
+            match kind.0 {
+                0 => crate::webview_recovery::browser_ended(&app),
+                1 => crate::webview_recovery::page_ended(&app),
+                _ => {}
+            }
             Ok(())
         }));
         let mut token = 0;
