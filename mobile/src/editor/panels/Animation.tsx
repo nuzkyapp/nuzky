@@ -4,7 +4,7 @@ import { maxAnimationUs } from '../../../../src/lib/project';
 import type { AnimationKind } from '../../../../src/lib/types';
 import { edit } from '../../engine';
 import type { Clip, Project } from '../../types';
-import { Slide, fail } from '../controls';
+import { Slide, fail, useInView } from '../controls';
 import { PanelTabs } from '../parts';
 import type { Item } from '../state';
 import { passEntry } from '../steps';
@@ -17,11 +17,14 @@ const SLOTS = [
   { id: 'out', label: 'Out' },
 ] as const;
 
-export const AnimationPanel = ({ project, item }: { project: Project; item: Item }) => (
-  <ToolPanel title="Animation">
-    <Animations project={project} clip={item.clip} />
-  </ToolPanel>
-);
+export function AnimationPanel({ project, item }: { project: Project; item: Item }) {
+  useInView(item.clip);
+  return (
+    <ToolPanel title="Animation">
+      <Animations project={project} clip={item.clip} />
+    </ToolPanel>
+  );
+}
 
 /** How a clip comes in and goes out, each kind playing on the clip itself, and how long it takes. */
 export function Animations({ project, clip }: { project: Project; clip: Clip }) {

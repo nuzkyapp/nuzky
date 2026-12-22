@@ -1,16 +1,18 @@
 import type { LucideIcon } from 'lucide-react-native';
-import type { ReactNode } from 'react';
+import { useEffect, useEffectEvent, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 
 import { message, useEngine } from '../engine';
 import { sayWhy } from '../Messages';
 import { FIXED_TEXT, color, font } from '../theme';
+import type { Clip } from '../types';
 import { Toggle } from '../ui';
 import { changeClips, showChange, type Change } from './clipActions';
 import { SliderRow } from './parts';
 import { endEdits } from './previewEdits';
 import { useLock } from './state';
+import { showClips } from './steps';
 
 /** The rows and buttons of the panels that change one clip or several, each change one undo step. */
 
@@ -22,6 +24,12 @@ export const playhead = () => useEngine.getState().transport.tUs;
 /** What `read` tells of the playhead's moment, as plain values; while the video plays it is read ten times a second. */
 export const useReadout = <T,>(read: (tUs: number) => T) =>
   useEngine(useShallow(({ transport: { tUs, playing } }) => read(playing ? Math.floor(tUs / 1e5) * 1e5 : tUs)));
+
+/** Has a clip whose panel opens show in the preview, moving a playhead that is not on it. */
+export function useInView(clip: Clip) {
+  const opened = useEffectEvent(() => showClips([clip]));
+  useEffect(() => opened(), [clip.id]);
+}
 
 export const differ = (values: number[]) => values.some((v) => Math.abs(v - values[0]) > 1e-4);
 

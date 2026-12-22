@@ -30,7 +30,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View, type ScrollViewInstance 
 import { canSplitClip, onVideoTrack } from '../../../../src/lib/project';
 import { formatDuration } from '../../../../src/lib/time';
 import { askAi } from '../../ai';
-import { edit, message, seek, useEngine } from '../../engine';
+import { edit, message, useEngine } from '../../engine';
 import { sayWhy } from '../../Messages';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
@@ -51,6 +51,7 @@ import {
 } from '../clipActions';
 import { captionClips, hasSpeech } from '../captions';
 import { itemsOf, openPanel, select, useEditor, useLock, type Item } from '../state';
+import { showClips } from '../steps';
 import { filling } from '../tools';
 import { framed } from './Format';
 import { SeveralLayout, canSplit } from './Layouts';
@@ -156,10 +157,7 @@ export function PickToolbar({ project, active }: { project: Project; active: str
   useEffect(reveal, [active, room]);
   /** Opens a panel with one of the pictures it changes in the preview. */
   const openPicked = (id: string) => {
-    const { tUs } = useEngine.getState().transport;
-    const seen = items.filter(({ kind }) => kind !== 'audio').map(({ clip }) => clip);
-    const under = (c: Clip) => c.startUs <= tUs && tUs < c.startUs + c.durationUs;
-    if (seen.length > 0 && !seen.some(under)) seek(Math.min(...seen.map((c) => c.startUs)));
+    showClips(items.filter(({ kind }) => kind !== 'audio').map(({ clip }) => clip));
     openPanel(id);
   };
   const press = async (tool: Tool) => {
