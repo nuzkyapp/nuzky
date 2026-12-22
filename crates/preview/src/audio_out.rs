@@ -126,14 +126,16 @@ impl AudioOut {
             out[audible..].fill(0.0);
             n / CHANNELS
         });
-        let failed = stream.is_none() && cpal::default_host().default_output_device().is_some();
+        // ALSA names a default output on a computer that has none.
+        let has_output = !cfg!(target_os = "linux") && cpal::default_host().default_output_device().is_some();
+        let failed = stream.is_none() && has_output;
         if stream.is_none() {
             log::warn!("No audio output; playback runs silent on the system clock");
         }
         Self { failed, stream, clock, stop, mixer, start_us, rate, started }
     }
 
-    /// Whether the computer has a sound output that did not open.
+    /// Whether the computer has a sound output that did not open; never on Linux, which does not tell.
     pub fn failed(&self) -> bool {
         self.failed
     }

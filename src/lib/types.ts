@@ -2149,6 +2149,14 @@ export type Snapshot = {
   recovery: boolean,
   canUndo: boolean,
   canRedo: boolean,
+  /**
+   * The first AI run of the step Undo would take back, when a run made it.
+   */
+  undoRun: string | null,
+  /**
+   * The first AI run of the step Redo would make again, when a run made it.
+   */
+  redoRun: string | null,
   path: string,
   select: Array<string>,
   /**
@@ -2294,6 +2302,15 @@ export type SpeechSetup = {
    * Recognition runs on the GPU: Metal on macOS, Vulkan on Linux and Windows.
    */
   gpu: boolean,
+  /**
+   * That card has little memory, so a smaller model is recommended, as on the processor.
+   */
+  smallCard: boolean,
+  /**
+   * The graphics card crashed Nuzky while it recognised speech, so the processor does until the person asks for the
+   * card again.
+   */
+  cardFailed: boolean,
   /**
    * None when the language has no word timing model, so its word times are estimates.
    */

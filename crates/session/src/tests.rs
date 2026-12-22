@@ -761,10 +761,23 @@ fn all_the_runs_for_one_message_are_one_undo_step() {
     assert!(s.undo_run(&cut).unwrap_err().to_string().contains("UNDO_UNAVAILABLE"));
     s.undo_run(&fixed).unwrap();
     assert_eq!(name(), "Captioned");
+    // The first run's card then tells of what stays.
+    let summary = || {
+        rx.try_iter()
+            .filter_map(|e| {
+                if let SessionEvent::RunSummary { step, changed, .. } = e { Some((step, changed)) } else { None }
+            })
+            .last()
+    };
+    assert_eq!(summary(), Some((cut.clone(), true)));
+    assert_eq!(names(&cut), ("User".into(), "Captioned".into()));
+    // A discarded run left nothing to undo, so its card offers none, and the first run's Undo stays.
     let discarded = s.begin_panel_run("Try".into(), None, "chat").unwrap().run_id;
     apply(&s, &discarded, "Tried");
     s.end_run(&discarded, EndAction::Discard).unwrap();
     assert_eq!(name(), "Captioned");
+    assert_eq!(summary(), Some((discarded, false)));
+    assert_eq!(s.next_run(false), Some(cut.clone()));
     run("Fix again", &["Fixed again"]);
     assert_eq!(names(&cut), ("User".into(), "Fixed again".into()));
     s.undo_answer(&cut).unwrap();
@@ -915,7 +928,7 @@ fn user_autosave_debounces_and_events_follow_commits_with_origins() {
     assert!(matches!(rx.recv().unwrap(), SessionEvent::Saved { revision: 3, error: None }));
     // What the run changed comes just before the run ends, so the UI can show it with the run.
     assert!(
-        matches!(rx.recv().unwrap(), SessionEvent::RunSummary { run_id, changes, step } if run_id == run && step == run && !changes.is_empty())
+        matches!(rx.recv().unwrap(), SessionEvent::RunSummary { run_id, changes, step, changed: true } if run_id == run && step == run && !changes.is_empty())
     );
     assert!(matches!(rx.recv().unwrap(), SessionEvent::Run(None)));
     s.undo_run(&run).unwrap();

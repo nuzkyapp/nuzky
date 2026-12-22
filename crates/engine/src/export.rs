@@ -17,7 +17,7 @@ use crate::loudness::{Limiter, Meter, balance_change, db_to_gain};
 use crate::media::{Scaler, init};
 use crate::model::{AssetKind, CHANNELS, Clip, ClipContent, Project, SAMPLE_RATE, Track, TrackKind};
 use crate::render::{Pending, Renderer, Wait};
-use crate::replace::{in_use, replace};
+use crate::replace::{in_use, remove, replace};
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
@@ -340,10 +340,7 @@ pub fn export(
     if let Some((path, _)) = captions.chain(chapters).find(|(path, _)| path.symlink_metadata().is_ok()) {
         bail!("OUTPUT_EXISTS: {} already exists; choose a new export path", path.display());
     }
-    if options.replace_existing && in_use(out) {
-        return Err(destination_in_use(out));
-    }
-    check_writable(out)?;
+    check_writable(out, options.replace_existing)?;
     remove_abandoned_parts(out);
     prepare_sound(project, cache_dir, cancel)?;
     let measured = if let Some(format) = sound {
@@ -484,9 +481,16 @@ fn reserve(out: &Path, ext: &str) -> Result<PathBuf> {
     }
 }
 
-/// Fails when `out`'s folder does not take new files, so an export finds out before its work.
-pub fn check_writable(out: &Path) -> Result<()> {
-    std::fs::remove_file(reserve(out, "tmp")?).context("Removing the file that tried the export folder")
+/// Fails when `out`'s folder does not take new files or a program holds the file to replace, so an export finds out
+/// before its work.
+pub fn check_writable(out: &Path, replace_existing: bool) -> Result<()> {
+    if replace_existing && in_use(out) {
+        return Err(destination_in_use(out));
+    }
+    if let Err(error) = remove(&reserve(out, "tmp")?, std::time::Duration::from_millis(200)) {
+        log::warn!("Cannot remove the file that tried the export folder: {error}");
+    }
+    Ok(())
 }
 
 const PART: &str = ".nuzky-part-";
@@ -675,8 +679,7 @@ pub fn check_source_path(project: &Project, path: &Path) -> Result<()> {
 const HELD_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn destination_in_use(out: &Path) -> anyhow::Error {
-    let name = out.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    anyhow!("DESTINATION_IN_USE: {name}")
+    anyhow!("DESTINATION_IN_USE: {}", out.display())
 }
 
 pub(crate) fn publish(tmp: &Path, out: &Path, replace_existing: bool, cancel: &AtomicBool) -> Result<()> {
@@ -1549,7 +1552,7 @@ mod tests {
             }
         }
         remove_abandoned_parts(&dir.join("new.mp4"));
-        check_writable(&dir.join("new.mp4")).unwrap();
+        check_writable(&dir.join("new.mp4"), false).unwrap();
         let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|file| file.unwrap().file_name()).collect();
         left.sort();
         assert_eq!(left, [".nuzky-part-b.mp4", "holiday.mp4"]);

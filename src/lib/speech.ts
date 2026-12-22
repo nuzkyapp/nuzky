@@ -47,7 +47,7 @@ export function setSpeechModel(model: string) {
 /** The model used until one is picked: the most accurate already downloaded, as agents use, else the recommended one. */
 export function defaultSpeechModel(setup: SpeechSetup, language: string) {
   const downloaded = SPEECH_MODEL_IDS.filter((id) => setup.models.find((m) => m.id === id)?.missingMb === 0).at(-1);
-  return downloaded ?? recommendSpeechModel(language, setup.gpu);
+  return downloaded ?? recommendSpeechModel(language, setup);
 }
 
 /**

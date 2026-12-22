@@ -1586,6 +1586,67 @@ def ai_panel_two_runs(r):
     r.check('no error toast', not r.errors(), r.errors())
 
 
+CARDS = """return [...document.querySelectorAll('aside[aria-label=AI] [data-run-card]')].map((card) => {
+    const undo = [...card.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Undo');
+    return {text: card.innerText, undo: undo ? (undo.disabled || undo.getAttribute('aria-disabled') === 'true' ? 'off' : 'on') : null};
+});"""
+
+
+@flow('ai_panel_taken_back', 'A run the agent takes back itself offers no Undo and says so, and the Undo of another card '
+      "takes back only that card's changes, never the user's own edit", before=setup)
+def ai_panel_taken_back(r):
+    tracks = lambda: r.state()['tracks']
+    cards = lambda: r.s.run(CARDS)
+    undo = lambda: r.s.run("[...document.querySelectorAll('aside[aria-label=AI] [data-run-card] button')].filter((b) => b.textContent.trim() === 'Undo').at(-1)?.click()")
+
+    def ask(text):
+        send(r, text)
+        wait(lambda: agent(r)['status'] == 'working', 10)
+        idle(r)
+        time.sleep(0.5)
+    r.s.run('document.body.focus()')
+    r.key('j', ctrlKey=True)
+    wait(lambda: panel(r) and r.s.run('return window.__nuzky.agent.getState().agents'), 10)
+    whole = tracks()
+    r.s.run("const s = window.__nuzky.store.getState(); s.edit({type: 'splitClip', clipId: s.snap.project.tracks.find((t) => t.id === 'main').clips[0].id, atUs: 4000000})")
+    wait(lambda: len(r.track()) == 2, 10)
+    mine = tracks()
+
+    ask('Try something and discard it')
+    r.check("a discarded run's card says that nothing changed and offers no Undo",
+            [c['undo'] for c in cards()] == [None] and 'Nothing in the project changed.' in cards()[0]['text'], cards())
+    r.shot('discarded')
+    undo()
+    time.sleep(0.5)
+    r.check("the user's own edit stays", tracks() == mine, tracks())
+
+    ask('Now keep one, discard one')
+    r.check('after a kept and a discarded run, only the card of the kept one offers Undo',
+            [c['undo'] for c in cards()] == [None, 'on', None], cards())
+    r.shot('kept-and-discarded')
+    undo()
+    r.check('which takes back the kept run and nothing else', wait(lambda: tracks() == mine, 10), tracks())
+    r.check('and its card says it was undone', wait(lambda: 'Undone: Add a caption' in cards()[1]['text'], 5) and cards()[1]['undo'] is None, cards())
+
+    ask('Add a caption and take it back')
+    r.check('a run the agent took back after keeping it reads as undone, without Undo',
+            'Undone: Add a caption' in cards()[-1]['text'] and cards()[-1]['undo'] is None and tracks() == mine, cards())
+
+    ask('Cut, fix, then take it back')
+    r.check('when it takes back only its last run, the card lists what stays',
+            'Cut out 1 passage' in cards()[-1]['text'] and 'caption' not in cards()[-1]['text'] and cards()[-1]['undo'] == 'on', cards())
+    r.shot('taken-back')
+    undo()
+    r.check('and its Undo takes back just that', wait(lambda: tracks() == mine, 10), tracks())
+    r.s.run('window.__nuzky.store.getState().redo()')
+    r.check('after Redo the card offers Undo again', wait(lambda: cards()[-1]['undo'] == 'on', 5), cards())
+    r.s.run('window.__nuzky.store.getState().undo()')
+    wait(lambda: tracks() == mine, 10)
+    r.s.run('window.__nuzky.store.getState().undo()')
+    r.check("the next Undo in the toolbar is the user's edit", wait(lambda: tracks() == whole, 10), tracks())
+    r.check('no error toast', not r.errors(), r.errors())
+
+
 @flow('ai_panel_links', "A file the agent links in its answer shows as the link's text, which shows the file in its folder, "
       'and a missing one says so', before=setup)
 def ai_panel_links(r):

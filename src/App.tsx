@@ -23,7 +23,7 @@ import { importLutPaths, useLuts } from "./lib/color";
 import { MEDIA_EXTENSIONS, importPaths, mediaKind, refreshMissing, resolveDrop } from "./components/panel/assets";
 import { Toasts } from "./components/Toasts";
 import { Tour } from "./components/Tour";
-import { listenAgentEvents, panelRunEnded, useAgent } from "./lib/agent";
+import { listenAgentEvents, panelRunEnded, takeRunSummary, useAgent } from "./lib/agent";
 import { agentUsed, useAgentCursor } from "./lib/agentCursor";
 import { listenRemote, useRemote } from "./lib/remote";
 import { listenPreviewWindow, usePreviewWindow } from "./lib/previewWindow";
@@ -308,18 +308,13 @@ function useBackendEvents() {
     let several = false;
     // The run seen last, also one already open at boot; a snapshot can clear `aiRun` before this event.
     let lastRun: string | null = useEditor.getState().aiRun;
-    // The revision the run started from, unknown for a run already open at boot.
-    let runStart: number | null = null;
     const unwatch = useEditor.subscribe((s, prev) => {
       // A change to the timeline, choosing a clip on it or an AI run shows the timeline, so no edit happens unseen;
       // going home stops the media item, which would play on with no transport.
       if ((s.aiRun && !prev.aiRun) || s.snap?.revision !== prev.snap?.revision || (s.selection !== prev.selection && s.selection.length > 0) || (s.view === "home" && prev.view !== "home")) closeSource();
       if (s.aiRun) lastRun = s.aiRun;
-      if (s.aiRun && !prev.aiRun) {
-        runStart = prev.snap ? (s.snap?.revision ?? null) : null;
-        // A new run has nothing taken back yet, even if taking back an earlier one found no run.
-        runWasDiscarded();
-      }
+      // A new run has nothing taken back yet, even if taking back an earlier one found no run.
+      if (s.aiRun && !prev.aiRun) runWasDiscarded();
     });
     offs.push(
       listen<string | null>("run-changed", (e) => {
@@ -328,16 +323,15 @@ function useBackendEvents() {
         lastRun = e.payload;
         useEditor.setState({ aiRun: e.payload });
         // The run's last change arrived before this event, so Undo here removes the whole run; a run
-        // that changed nothing offers none, as it would undo the step before it.
-        const changed = !!snap && snap.revision !== runStart;
+        // that changed nothing, or whose changes were taken back, offers none, as it would undo the step before it.
+        const summary = takeRunSummary();
         // A plugin run from the Plugins tab says how it went itself; an agent's run of the same name does not.
         if (aiRun && !e.payload && !(aiRun.startsWith(PLUGIN_RUN) && usePlugins.getState().running)) {
           const discarded = runWasDiscarded();
           // A run the AI panel's agent made shows there, with what it changed and Undo; others get a toast.
-          // A run the user took back offers no Undo: it would take back the change before it.
-          if (!panelRunEnded(aiRun, snap && changed && !discarded ? snap : null)) {
+          if (!panelRunEnded(aiRun, summary)) {
             if (discarded) toast({ kind: "info", text: `Undid the AI edit: ${aiRun}` });
-            else toast({ kind: "success", text: `AI edit done: ${aiRun}`, action: snap && changed ? undoAction(snap) : undefined });
+            else toast({ kind: "success", text: `AI edit done: ${aiRun}`, action: snap && summary?.changed ? undoAction(snap) : undefined });
           }
         }
       }),
@@ -521,6 +515,7 @@ async function startEditor() {
   startTelemetry(boot.telemetry);
   void checkYtdlp();
   void followDefaultModel();
+  void sayCardFailed();
   // A warning stays until dismissed, so the reason a different project opened is not missed.
   // Once per launch: StrictMode and Try again can start the editor more than once.
   if (boot.startupNotice && !startupNoticeShown) {
@@ -540,6 +535,16 @@ async function startEditor() {
       action: sends ? { label: "Report a bug…", run: reportBug } : { label: "Send crash report", run: () => void sendReport() },
     });
   }
+}
+
+/** Says once that a crash on the graphics card moved speech recognition to the processor, in this Nuzky, the CLI or an agent's server. */
+async function sayCardFailed() {
+  if (!(await api.speechCardNotice().catch(() => false))) return;
+  useEditor.getState().toast({
+    kind: "warning",
+    text: "Your graphics card closed Nuzky while it recognised speech, so the processor recognises it now, which takes longer. After you update the graphics driver, you can use the card again.",
+    action: { label: "Open Settings", run: () => openSettings("models", "speech") },
+  });
 }
 
 let startupNoticeShown = false;
