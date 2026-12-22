@@ -137,6 +137,8 @@ pub const SCENE: &[Model] = &[FLORENCE_VISION, FLORENCE_EMBED, FLORENCE_ENCODER,
 pub const FRAMES: &[Model] = &[YUNET, FACE_MESH, BLENDSHAPES, SELFIE];
 /// What cutting the person out of every frame for a clip's background reads.
 pub const BACKGROUND: &[Model] = &[MATTING];
+/// What putting the person of the footage, with what they hold, into a 3D scene reads.
+pub const PERSON: &[Model] = &[MATTING, YUNET, BIREFNET];
 /// What measuring the eyes for a clip's eye contact reads.
 pub const EYES: &[Model] = &[YUNET, FACE_MESH];
 /// What following a face to reframe clips reads.

@@ -226,6 +226,12 @@ function onJob(job: JobEvent) {
       text: `${job.label} failed: ${plainError(job.message ?? "")}`,
       action: { label: "Try again", run: () => api.startVisionModels(false, "background").catch((e) => toast({ kind: "error", text: plainError(errorText(e)) })) },
     });
+  if (job.kind === "vision-models" && job.label === "Person models" && job.status === "failed")
+    toast({
+      kind: "error",
+      text: `${job.label} failed: ${plainError(job.message ?? "")}`,
+      action: { label: "Try again", run: () => api.startVisionModels(false, "person").catch((e) => toast({ kind: "error", text: plainError(errorText(e)) })) },
+    });
   if (job.kind === "vision-models" && job.label === "Face models" && job.status === "failed")
     toast({
       kind: "error",

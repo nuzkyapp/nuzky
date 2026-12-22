@@ -2,7 +2,7 @@
 //! backgrounds before an export, Reframe, following what the user boxed and the face check.
 
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use nuzky_analysis::models_dir;
 use nuzky_engine::model::Project;
@@ -36,11 +36,12 @@ pub struct VisionModels {
     pub unavailable: Option<String>,
 }
 
-/// The models of a set: "background" for a clip's background, "eyes" for its eye contact, otherwise every model,
-/// which covers need.
+/// The models of a set: "background" for a clip's background, "person" for a person in a 3D scene, "eyes" for eye
+/// contact, otherwise every model, which covers need.
 pub fn set(set: Option<&str>) -> &'static [Model] {
     match set {
         Some("background") => vision::BACKGROUND,
+        Some("person") => vision::PERSON,
         Some("eyes") => vision::EYES,
         _ => vision::ALL,
     }
@@ -50,6 +51,7 @@ pub fn set(set: Option<&str>) -> &'static [Model] {
 pub fn set_label(set: Option<&str>) -> (&'static str, &'static str) {
     match set {
         Some("background") => ("Person model", "Downloading the person model"),
+        Some("person") => ("Person models", "Downloading the person models"),
         Some("eyes") => ("Face models", "Downloading the face models"),
         _ => ("Cover models", "Downloading cover models"),
     }
@@ -83,31 +85,46 @@ fn models_to_get(project: &Project, cache: &Path) -> Vec<(&'static [Model], &'st
     let dir = models_dir();
     let mattes = !nuzky_engine::matte::missing(cache, project).is_empty();
     let eyes = !nuzky_engine::eyes::missing(cache, project).is_empty();
-    [(mattes, vision::BACKGROUND, "person model"), (eyes, vision::EYES, "face models")]
-        .into_iter()
-        .filter(|&(needed, set, _)| needed && !vision::missing(set, &dir).is_empty())
-        .map(|(_, set, what)| (set, what))
-        .collect()
+    let held = nuzky_engine::matte::held_unseen(cache, project);
+    [
+        (mattes, vision::BACKGROUND, "person model"),
+        (held, vision::MASK, "subject model"),
+        (eyes, vision::EYES, "face models"),
+    ]
+    .into_iter()
+    .filter(|&(needed, set, _)| needed && !vision::missing(set, &dir).is_empty())
+    .map(|(_, set, what)| (set, what))
+    .collect()
 }
 
 /// Finds the person behind whom the project's clip backgrounds go and measures the eyes of its clips with eye
 /// contact, downloading the person and face models first when they need them, so an export or a cover has them as
-/// the preview shows them.
+/// the preview shows them. A person in a 3D scene does without what they hold when the subject model cannot be had.
 pub fn prepare_mattes(project: &Project, cache: &Path, cancel: &AtomicBool, report: Report) -> anyhow::Result<()> {
-    if nuzky_engine::matte::prepared(cache, project) {
+    if nuzky_engine::matte::prepared(cache, project) && !nuzky_engine::matte::held_unseen(cache, project) {
         return Ok(());
     }
-    let sets = models_to_get(project, cache);
+    let mut sets = models_to_get(project, cache);
     // Models that could not run are not worth downloading.
-    if !sets.is_empty() {
-        nuzky_vision::runtime::require()?;
+    if !sets.is_empty()
+        && let Err(error) = nuzky_vision::runtime::require()
+    {
+        sets.retain(|(set, _)| *set != vision::MASK);
+        if !sets.is_empty() {
+            return Err(error);
+        }
     }
     for (set, what) in sets {
         let phase = format!("Downloading the {what}");
-        nuzky_mcp::vision_models::download_models(set, false, &phase, cancel, |value, phase| {
+        let got = nuzky_mcp::vision_models::download_models(set, false, &phase, cancel, |value, phase| {
             report(value, Some(phase))
-        })
-        .map_err(|error| download_failed(error, what))?;
+        });
+        match got {
+            Err(error) if set == vision::MASK && !cancel.load(Ordering::Relaxed) => {
+                log::warn!("Going on without the subject model: {error:#}");
+            }
+            got => got.map_err(|error| download_failed(error, what))?,
+        }
     }
     nuzky_vision::matte::prepare(project, cache, &models_dir(), cancel, &mut |p| report(p, Some("Finding the person")))
 }
@@ -121,7 +138,7 @@ pub fn export_models(project: &Project, cache: &Path) -> ExportModels {
     let dir = models_dir();
     let bytes: u64 = sets.iter().flat_map(|(set, _)| vision::missing(set, &dir)).map(|m| m.size).sum();
     ExportModels {
-        background: sets.iter().any(|(set, _)| *set == vision::BACKGROUND),
+        background: sets.iter().any(|(set, _)| *set == vision::BACKGROUND || *set == vision::MASK),
         eyes: sets.iter().any(|(set, _)| *set == vision::EYES),
         size_mb: bytes.div_ceil(1_000_000),
     }

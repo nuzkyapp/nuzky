@@ -60,6 +60,13 @@ export function graphicInputs(content: { scene: unknown; values?: Record<string,
   return found.sort((a, b) => a.at - b.at).map((f) => f.input);
 }
 
+/** Whether the graphic's 3D part puts the person of the footage in its scene. */
+export function holdsPerson(scene: unknown) {
+  const nodes: Node[] = [];
+  if (isNode(scene) && isNode(scene.three) && Array.isArray(scene.three.objects)) for (const object of scene.three.objects) walk(object, nodes);
+  return nodes.some((n) => n.type === "person");
+}
+
 /** The largest number the engine takes for an input. */
 export const LARGEST_INPUT = 1e15 - 1;
 const GROUPED_THOUSANDS = /^\s*-?\d{1,3}([,\s]\d{3})+\s*$/;

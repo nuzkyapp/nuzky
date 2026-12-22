@@ -284,6 +284,11 @@ fn prepare_mattes(project: &Project) -> Result<()> {
     if !missing.is_empty() {
         install_models(nuzky_vision::models::BACKGROUND)?;
     }
+    if nuzky_engine::matte::held_unseen(&cache_dir(), project)
+        && let Err(error) = install_models(nuzky_vision::models::MASK)
+    {
+        eprintln!("The person in the 3D scene is drawn without what they hold: {error:#}");
+    }
     if !eyes.is_empty() {
         install_models(nuzky_vision::models::EYES)?;
     }
