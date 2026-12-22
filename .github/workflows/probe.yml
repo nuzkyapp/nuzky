@@ -1,0 +1,30 @@
+name: Windows agent probe
+on:
+  push:
+    branches: [chore/windows-agent-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { agent: codex, package: '@openai/codex' }
+          - { agent: opencode, package: opencode-ai }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - run: npm install -g ${{ matrix.package }}
+      - run: cargo build -p nuzky-agent --example probe
+      - shell: bash
+        env:
+          CODEX_API_KEY: dummy
+        run: |
+          which -a ${{ matrix.agent }} ${{ matrix.agent }}.cmd ${{ matrix.agent }}.exe || true
+          ${{ matrix.agent }} --version || true
+          target/debug/examples/probe ${{ matrix.agent }} || true
