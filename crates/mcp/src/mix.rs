@@ -120,6 +120,8 @@ pub fn plan(
     }
     let speakers: Vec<String> = voices.iter().map(|voice| voice.asset.clone()).collect();
     let speakers: Vec<&str> = speakers.iter().map(String::as_str).collect();
+    let transcribed = speakers.iter().all(|speaker| words.iter().any(|word| word.asset_id == *speaker));
+    let speakers_words = if transcribed { words } else { &[] };
     let mut answer = json!({});
     let listen = |trial: &Trial| -> Result<(Heard, Option<Voiced>)> {
         let speech = Heard::of(&only(&trial.project, &speakers, true), cache, length, going)?;
@@ -127,7 +129,7 @@ pub fn plan(
         let around = (place.len() > speakers.len())
             .then(|| Heard::of(&only(&trial.project, &place, true), cache, length, going))
             .transpose()?;
-        let voiced = Voiced::of(&speech.blocks, &around.as_ref().unwrap_or(&speech).blocks, words);
+        let voiced = Voiced::of(&speech.blocks, &around.as_ref().unwrap_or(&speech).blocks, speakers_words);
         Ok((speech, voiced.filter(|_| !speakers.is_empty())))
     };
     let fix = |trial: &mut Trial, voices: &[Voice]| -> Result<bool> {
@@ -217,7 +219,7 @@ struct Voiced {
 }
 
 impl Voiced {
-    /// With a transcript its words say when somebody speaks, however loud the place is.
+    /// `words` of every speaker say when somebody speaks, however loud the place is; none leave it to the level.
     fn of(speech: &[Block], around: &[Block], words: &[TimelineWord]) -> Option<Self> {
         let lufs = integrated_lufs(speech)?;
         let (said, between) = apart(speech.len(), words);
