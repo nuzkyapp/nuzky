@@ -731,7 +731,7 @@ pub struct RoughCut {
     pub captions: Option<bool>,
     /// A short title of the video in its language, at most 80 characters, as build_captions takes it.
     pub project_name: Option<String>,
-    /// Mixes the sound too, as mix_sound does: "voice" for the voice alone, or the music to put under it.
+    /// Mixes the sound too, as mix_sound does, only when the user asked for it: "voice" for the voice alone, or the music.
     pub sound: Option<String>,
     /// A NEW file to export to once the run is kept, with preset; relative paths resolve beside the project.
     pub path: Option<String>,

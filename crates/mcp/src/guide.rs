@@ -54,11 +54,7 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic("shapes", "Boxes, circles, arrows and lines", "a box, circle, arrow or line over the video"),
     topic("layout", "Split screen and one look over several clips", "split screen, one grade over many clips"),
     topic("brand", "A brand's logo and its colours", "a brand's logo, captions in its colours"),
-    topic(
-        "music",
-        "Music and sound effects",
-        "music, sound effects, better sound, a finished or livelier video, a YouTube link",
-    ),
+    topic("music", "Music and sound effects", "music, sound effects, better sound, a livelier video, a YouTube link"),
     topic("beats", "Beat cuts", "cutting to the beat"),
     topic("headless", "Without the app", "no app open, AGENT_ACCESS_OFF, APP_NOT_RUNNING, APP_CLOSED"),
     topic("voiceover", "A script for a voiceover", "a script to read over the video"),

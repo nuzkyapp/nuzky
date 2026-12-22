@@ -228,7 +228,7 @@ For a brand deal ("put in the logo of the company I talk about, and captions in 
 
 ## Music and sound effects
 
-When the user wants a finished or livelier video, or asks for music, sound effects or better sound, `mix_sound` does all of it in one call. Asked only to cut, add no music and no effects.
+When the user asks for music, sound effects or better sound, or wants the video livelier or more worked on, `mix_sound` does all of it in one call. Cuts, captions and an export, also as "a finished video", are no such request: leave the sound as it is and do not call it.
 
 1. Make the picture first: cuts, captions, graphics. rough_cut takes `sound` and mixes in the same call.
 2. `mix_sound(run_id, music: "calm" | "inspiring" | "playful" | "tense" | "upbeat", auto_effects: 10)`. Take the mood from what is said, and `auto_effects` only when something moves in the picture; add `effects: [{at_us, sound}]` for a moment only the words tell, such as a price or a joke. There is no one right mix: what the user says now decides, then their style, and only the rest is Nuzky's usual. Pass each wish as its own argument and leave out what nobody asked about: loud music `music_under_db: 2`, barely heard 15; music that never dips `duck_db: 0`; music only in the intro `music_range_us`; many effects `auto_effects: 25`, none leaves it out, only some `effect_kinds`; an unprocessed voice `voice: []`.

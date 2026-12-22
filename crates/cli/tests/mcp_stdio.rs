@@ -6676,6 +6676,20 @@ fn an_agent_mixes_the_sound_of_a_whole_video_in_one_call() {
         (&json!("clean, nothing to set"), &json!("every word is clear")),
         "{heard}"
     );
+    // A song somebody cut to an intro stays one, also with the volume it came with.
+    let intro = c.call("add_sound", json!({"run_id":run,"id":"nuzky:into-the-mist","at_us":0}))["clip_id"].clone();
+    c.call(
+        "apply_edits",
+        json!({"run_id":run,"request_id":"intro","edits":[
+            {"type":"trimClip","clipId":intro,"startUs":0,"durationUs":6_000_000},
+            {"type":"updateClip","clipId":intro,"fadeOutUs":2_000_000}]}),
+    );
+    let kept = c.call("mix_sound", json!({"run_id":run}))["music"].clone();
+    assert_eq!((&kept["kept"], &kept["range_us"]), (&json!(true), &json!([0, 6_000_000])), "{kept}");
+    c.call(
+        "apply_edits",
+        json!({"run_id":run,"request_id":"no-intro","edits":[{"type":"deleteClips","clipIds":[intro]}]}),
+    );
     let revision = c.call("get_state", json!({}))["revision"].as_i64().unwrap();
     let asked = json!({"run_id":run,"music":"upbeat","auto_effects":10,"effects":[{"at_us":14_000_000,"sound":"pop"}]});
     let mixed = c.call("mix_sound", asked);

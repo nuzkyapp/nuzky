@@ -131,7 +131,7 @@ pub fn plan(
     if changing {
         let there: Vec<Clip> = songs(&trial.project, &speakers).into_iter().map(|(clip, _)| clip.clone()).collect();
         let usual = ask.music_under_db.is_none() && ask.duck_db.is_none();
-        if stays(&there, ask, asked.as_deref()) {
+        if stays(&trial.project, &there, ask, asked.as_deref()) {
             free.music = usual && there.iter().all(untouched);
             answer["music"] = keep_music(&mut trial, &there, ask, length, voice_lufs, cache, going)?;
         } else if let Some(song) = song(&trial.project, ask, asked, &there, cache, going)? {
@@ -536,16 +536,22 @@ fn asked_song(project: &Project, ask: &MixSound) -> Option<String> {
     Some(sounds::existing(&project.assets, &id).map_or(id, |asset| asset.id.clone()))
 }
 
-/// Whether the music on the timeline stays where it is, with its cuts, its gaps and the part of the song it plays. It
-/// is laid anew for another song or another range, and when add_sound only just placed it whole at the start.
-fn stays(there: &[Clip], ask: &MixSound, asked: Option<&str>) -> bool {
+/// Whether the music on the timeline stays where it is, with its cuts, its gaps, its fades and the part of the song it
+/// plays. It is laid anew for another song or another range, and when it is still just as add_sound places it.
+fn stays(project: &Project, there: &[Clip], ask: &MixSound, asked: Option<&str>) -> bool {
     let another = asked.is_some_and(|asked| there.iter().any(|clip| asset_of(clip) != asked));
-    let placed = |clip: &Clip| {
-        clip.start_us == 0
-            && untouched(clip)
-            && matches!(clip.content, ClipContent::Media { source_in_us: 0, speed: 1.0, .. })
-    };
-    !there.is_empty() && !another && ask.music_range_us.is_none() && !(there.len() == 1 && placed(&there[0]))
+    let as_added = matches!(there, [clip] if added(project, asset_of(clip))
+        .is_some_and(|new| (clip.start_us, clip.duration_us, &clip.content) == (0, new.duration_us, &new.content)));
+    !there.is_empty() && !another && ask.music_range_us.is_none() && !as_added
+}
+
+/// The clip add_sound makes of a sound of the project.
+fn added(project: &Project, asset_id: &str) -> Option<Clip> {
+    let asset = project.asset(asset_id)?.clone();
+    let mut editor = Editor::new(Project::new(""));
+    let place = EditCmd::AddClip { asset_id: asset.id.clone(), start_us: Some(0), track_id: None };
+    editor.apply_batch(vec![EditCmd::AddAssets { assets: vec![asset] }, place], None).ok()?;
+    editor.project.tracks.into_iter().flat_map(|track| track.clips).next()
 }
 
 /// Levels the music on the timeline where nobody has yet or the user asks to, clip by clip, and ends it with the video.
@@ -578,7 +584,12 @@ fn keep_music(
             titles.push(asset.name);
         }
     }
-    let past: Vec<String> = there.iter().filter(|clip| clip.start_us >= length).map(|clip| clip.id.clone()).collect();
+    // Pieces of a song that already plays under the video go with the end that was cut; a song that only starts past
+    // the picture is somebody's ending and stays.
+    let goes_on = |clip: &&Clip| {
+        clip.start_us >= length && there.iter().any(|o| o.start_us < length && asset_of(o) == asset_of(clip))
+    };
+    let past: Vec<String> = there.iter().filter(goes_on).map(|clip| clip.id.clone()).collect();
     let mut edits = Vec::new();
     for clip in there.iter().filter(|clip| clip.start_us < length && clip.end_us() > length) {
         let duration_us = length - clip.start_us;
@@ -596,8 +607,13 @@ fn keep_music(
     if !edits.is_empty() {
         trial.apply(edits)?;
     }
-    let from = there.iter().map(|clip| clip.start_us).min().unwrap_or(0);
-    let to = there.iter().map(Clip::end_us).max().unwrap_or(length).min(length);
+    let left: Vec<Clip> = songs(&trial.project, &[])
+        .into_iter()
+        .filter(|(clip, _)| there.iter().any(|o| o.id == clip.id))
+        .map(|(clip, _)| clip.clone())
+        .collect();
+    let from = left.iter().map(|clip| clip.start_us).min().unwrap_or(0);
+    let to = left.iter().map(Clip::end_us).max().unwrap_or(length);
     let mut said = json!({"title": titles.join(", "), "range_us": [from, to], "kept": true});
     if let Some(under) = under {
         said["under_db"] = json!(under);
