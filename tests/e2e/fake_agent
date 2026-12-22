@@ -62,6 +62,8 @@ from pathlib import Path
 NAME = os.environ.get('FAKE_AGENT_AS') or Path(sys.argv[0]).name
 CODEX = NAME == 'fake_codex'
 OPENCODE = NAME == 'fake_opencode'
+# The flow updates OpenCode to version 2 between two messages.
+OPENCODE2 = OPENCODE and (Path(os.environ.get('NUZKY_FAKE_AGENT_LOG', '/tmp/fake-agent')) / 'opencode2').exists()
 AGY = NAME in ('fake_agy', 'agy')
 if len(sys.argv) > 1 and sys.argv[1] == '--version':
     if (Path(os.environ.get('NUZKY_FAKE_AGENT_LOG', '/tmp/fake-agent')) / 'vanish').exists():
@@ -72,7 +74,7 @@ if len(sys.argv) > 1 and sys.argv[1] == '--version':
             os.remove(os.environ['FAKE_AGENT_LAUNCHER'])
         else:
             os.chmod(sys.argv[0], 0o644)
-    print('1.18.34' if OPENCODE else '1.5.21' if AGY else 'codex-cli 0.162.1' if CODEX else '2.1.292 (Claude Code)')
+    print('opencode v2.6.6' if OPENCODE2 else '1.18.34' if OPENCODE else '1.5.21' if AGY else 'codex-cli 0.162.1' if CODEX else '2.1.292 (Claude Code)')
     sys.exit(0)
 
 args = sys.argv[1:]
@@ -85,13 +87,20 @@ if AGY and args == ['models']:
         time.sleep(60)
     print('Fetching available models...\ngemini-test-pro\tGemini Test Pro (High)\ngemini-test-flash\tGemini Test Flash (Low)')
     sys.exit(0)
-if OPENCODE and args == ['models', '--pure']:
+if OPENCODE and args == ['models', '--standalone' if OPENCODE2 else '--pure']:
     if not os.environ.get('PWD') or not os.environ.get('XDG_CONFIG_HOME') == os.environ.get('OPENCODE_TEST_HOME') == os.environ['PWD'] \
             or os.environ.get('OPENCODE_DISABLE_PROJECT_CONFIG') != 'true':
         print('fake agent: Nuzky left out the panel folder as XDG_CONFIG_HOME, OPENCODE_TEST_HOME and PWD, or OPENCODE_DISABLE_PROJECT_CONFIG', file=sys.stderr)
         sys.exit(2)
     print('openai/test-first\nanthropic/test-second')
     sys.exit(0)
+if OPENCODE2 and args[:2] == ['session', 'export'] and args[3:] == ['--standalone']:
+    # Nuzky asks whether OpenCode still has the chat it is about to resume.
+    if (Path(os.environ['NUZKY_FAKE_AGENT_LOG']) / 'sessions' / args[2]).exists():
+        print('{}')
+        sys.exit(0)
+    print(f'Session not found: {args[2]}', file=sys.stderr)
+    sys.exit(1)
 if CODEX and args[:2] == ['debug', 'models']:
     print(json.dumps({'models': [
         {'slug': 'test-second', 'display_name': 'Test Second', 'visibility': 'list', 'priority': 2,
@@ -211,17 +220,34 @@ REQUIRED = {'-p': None, '--input-format': 'stream-json', '--output-format': 'str
             '--disable-slash-commands': None}
 if OPENCODE:
     settings = json.loads(os.environ.get('OPENCODE_CONFIG_CONTENT', '{}'))
-    server = settings.get('mcp', {}).get('nuzky', {})
-    missing = [k for k, v in {'permission': {'*': 'deny', 'nuzky_*': 'allow'}, 'share': 'disabled', 'autoupdate': False}.items()
-               if settings.get(k) != v]
-    if set(settings.get('mcp', {})) != {'nuzky'} or server.get('type') != 'local' or server.get('enabled') is not True \
-            or not server.get('command') or not server.get('environment', {}).get('XDG_RUNTIME_DIR'):
-        missing.append('mcp.nuzky local command, enabled and environment')
-    panel_agent = settings.get('agent', {}).get('nuzky-panel', {})
-    if settings.get('agent') != {'nuzky-panel': {'mode': 'primary', 'prompt': panel_agent.get('prompt'),
-                                               'permission': {'*': 'deny', 'nuzky_*': 'allow'}}} \
-            or not panel_agent.get('prompt', '').startswith('You are the AI panel inside Nuzky, a video editor.'):
-        missing.append('agent.nuzky-panel mode, prompt and permission')
+    if OPENCODE2:
+        server = settings.get('mcp', {}).get('servers', {}).get('nuzky', {})
+        deny = {'action': '*', 'resource': '*', 'effect': 'deny'}
+        panel_agent = settings.get('agents', {}).get('nuzky-panel', {})
+        missing = [k for k, v in {'permissions': [deny], 'share': 'disabled', 'update': 'disable', 'automations': False,
+                                  'default_agent': None}.items() if settings.get(k) != v]
+        missing += [f'policies: {action}' for action in ('mcp.use', 'skill.use', 'plugin.use', 'websearch.use')
+                    if {'action': action, 'resource': '*', 'effect': 'deny'} not in settings.get('policies', [])]
+        if set(settings.get('mcp', {}).get('servers', {})) != {'nuzky'} or server.get('type') != 'local' \
+                or server.get('codemode') is not False or not server.get('command') \
+                or not server.get('environment', {}).get('XDG_RUNTIME_DIR'):
+            missing.append('mcp.servers.nuzky local command outside Code Mode and environment')
+        if set(settings.get('agents', {})) != {'nuzky-panel'} or panel_agent.get('mode') != 'primary' \
+                or panel_agent.get('permissions') != [deny, {'action': 'nuzky_*', 'resource': '*', 'effect': 'allow'}] \
+                or not panel_agent.get('system', '').startswith('You are the AI panel inside Nuzky, a video editor.'):
+            missing.append('agents.nuzky-panel mode, system and permissions')
+    else:
+        server = settings.get('mcp', {}).get('nuzky', {})
+        missing = [k for k, v in {'permission': {'*': 'deny', 'nuzky_*': 'allow'}, 'share': 'disabled', 'autoupdate': False}.items()
+                   if settings.get(k) != v]
+        if set(settings.get('mcp', {})) != {'nuzky'} or server.get('type') != 'local' or server.get('enabled') is not True \
+                or not server.get('command') or not server.get('environment', {}).get('XDG_RUNTIME_DIR'):
+            missing.append('mcp.nuzky local command, enabled and environment')
+        panel_agent = settings.get('agent', {}).get('nuzky-panel', {})
+        if settings.get('agent') != {'nuzky-panel': {'mode': 'primary', 'prompt': panel_agent.get('prompt'),
+                                                   'permission': {'*': 'deny', 'nuzky_*': 'allow'}}} \
+                or not panel_agent.get('prompt', '').startswith('You are the AI panel inside Nuzky, a video editor.'):
+            missing.append('agent.nuzky-panel mode, prompt and permission')
     # getcwd() resolves symlinks, and on macOS the panel folder is under /tmp, a link to /private/tmp.
     missing += [k for k in ('XDG_CONFIG_HOME', 'PWD', 'OPENCODE_TEST_HOME')
                 if not os.environ.get(k) or os.path.realpath(os.environ[k]) != os.getcwd()]
@@ -229,16 +255,19 @@ if OPENCODE:
                  'OPENCODE_DISABLE_CLAUDE_CODE': 'true', 'OPENCODE_DISABLE_AUTOUPDATE': 'true'}.items():
         if os.environ.get(k) != v:
             missing.append(k)
-    missing += [k for k in ('OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'OPENCODE_PERMISSION') if k in os.environ]
-    remaining = args[6:]
+    missing += [k for k in ('OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'OPENCODE_PERMISSION', 'OPENCODE_FLAGS') if k in os.environ]
+    start = ['run', '--format', 'json', *(['--standalone'] if OPENCODE2 else ['--pure', '--print-logs', '--log-level', 'ERROR']),
+             '--agent', 'nuzky-panel']
+    remaining = args[len(start):]
     for name in ('--session', '--model'):
         if remaining[:1] == [name] and len(remaining) > 1 and remaining[1] and not remaining[1].startswith('-'):
             remaining = remaining[2:]
-    if args[:6] != ['run', '--format', 'json', '--pure', '--agent', 'nuzky-panel'] \
+    if args[:len(start)] != start \
             or any(not a.startswith('--file=') or not a[7:] for a in remaining):
-        missing.append('run --format json --pure --agent nuzky-panel without a positional message')
-    resume = '--session' in args
+        missing.append(' '.join(start) + ' without a positional message')
     session = opt('--session') or f'ses_{uuid.uuid4().hex}'
+    # OpenCode 2 starts a new conversation under the id it is given.
+    resume = '--session' in args and (not OPENCODE2 or (LOG / 'sessions' / session).exists())
 elif AGY:
     # The agent Nuzky wrote for this turn: front matter whose values are JSON, then its prompt.
     agent_file = Path('.agents/agents/nuzky-panel/agent.md')
@@ -381,7 +410,11 @@ class Mcp:
 
 
 if OPENCODE:
+    if OPENCODE2:
+        print(time.strftime('timestamp=%Y-%m-%dT%H:%M:%S.000Z level=INFO message="location services booted"'), file=sys.stderr, flush=True)
     mcp = Mcp({'command': server['command'][0], 'args': server['command'][1:], 'env': server['environment']})
+    if OPENCODE2:
+        print(time.strftime('timestamp=%Y-%m-%dT%H:%M:%S.500Z level=INFO message="mcp connected" server=nuzky tools=9'), file=sys.stderr, flush=True)
 elif AGY:
     mcp = Mcp(server)
 elif CODEX:
@@ -474,7 +507,7 @@ def call(tool, arguments, text=False):
         state = {'status': 'error' if result.get('isError') else 'completed', 'input': arguments,
                  'error' if result.get('isError') else 'output': output, 'metadata': {'truncated': False},
                  'title': '', 'time': {'start': 1, 'end': 2}}
-        emit({'type': 'tool_use', 'part': {'type': 'tool', 'tool': f'nuzky_{tool}', 'callID': item_id(), 'state': state}})
+        emit({'type': 'tool_use', 'part': {'type': 'tool', 'tool': f'nuzky_{tool}', 'id' if OPENCODE2 else 'callID': item_id(), 'state': state}})
         emit({'type': 'step_finish', 'part': {'type': 'step-finish', 'reason': 'tool-calls', 'cost': 0,
               'tokens': {'input': 0, 'output': 0, 'reasoning': 0, 'cache': {'write': 0, 'read': 0}}}})
         if result.get('isError'):
@@ -597,6 +630,9 @@ if CODEX and message.startswith('think first'):
     time.sleep(2)
 
 if 'signin' in message and not thumbnail:
+    if OPENCODE2:
+        emit({'type': 'error', 'error': {'type': 'provider.no-route', 'message': f'No model is available for session {session}'}})
+        sys.exit(1)
     if OPENCODE:
         emit({'type': 'error', 'error': {'name': 'APIError', 'data': {'statusCode': 403, 'isRetryable': False,
               'message': "OpenCode's free tier can only be used from within OpenCode. Download it at https://opencode.ai and keep building."}}})

@@ -70,6 +70,8 @@ impl Message {
 pub struct TurnRequest {
     pub agent: AgentId,
     pub exe: PathBuf,
+    /// What `find` read from it. OpenCode 1 and 2 take different flags and config.
+    pub version: Option<String>,
     /// The conversation a later turn resumes. Claude also starts a new one under this id; Codex, OpenCode and
     /// Antigravity CLI pick their own and report it in `AgentEvent::Session`.
     pub session: String,
@@ -115,7 +117,7 @@ impl Parser {
         match self {
             Parser::Claude(_, id) => matches!(end, AgentEvent::Done { .. }).then(|| id.clone()),
             Parser::Codex(p) => p.session(),
-            Parser::OpenCode(p) => p.session(),
+            Parser::OpenCode(p) => p.session_after(end),
             Parser::Antigravity(p) => p.session(),
         }
     }
@@ -139,6 +141,7 @@ pub(crate) enum Inbox {
 pub struct Turn {
     /// The CLI's process group, on Windows its process tree; None for ChatGPT, whose turn ends itself once it sees `stopping`.
     pub(crate) pid: Option<u32>,
+    pub(crate) agent: AgentId,
     pub(crate) stopping: Arc<AtomicBool>,
     pub(crate) finished: Arc<AtomicBool>,
     pub(crate) inbox: Inbox,
@@ -187,7 +190,7 @@ impl Turn {
         }
         let (mut cmd, cwd) = match req.agent {
             AgentId::Claude => (claude::command(&req), req.cwd.clone()),
-            AgentId::Opencode => (opencode::command(&req), req.cwd.clone()),
+            AgentId::Opencode => (opencode::command(&req)?, req.cwd.clone()),
             AgentId::Codex => (codex::command(&req), req.cwd.clone()),
             AgentId::ChatGpt => bail!("ChatGPT runs in Nuzky, not as a process"),
             AgentId::Antigravity => (antigravity::command(&req), antigravity::workspace(&req)?),
@@ -230,13 +233,24 @@ impl Turn {
         let stderr = child.stderr.take().context("Agent errors")?;
         let errors = tail.clone();
         let signed_out = Arc::new(AtomicBool::new(false));
-        let (signing_in, antigravity) = (signed_out.clone(), req.agent == AgentId::Antigravity);
-        let opencode = req.agent == AgentId::Opencode;
+        let (signing_in, agent) = (signed_out.clone(), req.agent);
+        // What an agent that is not signed in writes while it waits for something nobody can finish here.
+        let wants_sign_in: fn(&str) -> bool = match agent {
+            AgentId::Antigravity => antigravity::wants_sign_in,
+            AgentId::Opencode => opencode::wants_sign_in,
+            _ => |_| false,
+        };
+        let gone = finished.clone();
+        let bridge = Arc::new(Mutex::new(opencode::Bridge::default()));
+        let bridge_log = bridge.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(stderr).lines().map_while(std::result::Result::ok) {
-                // It would wait for a Google sign-in nobody can finish here.
-                if antigravity && antigravity::wants_sign_in(&line) && !signing_in.swap(true, Ordering::AcqRel) {
-                    signal(pid, false);
+                if wants_sign_in(&line) && !signing_in.swap(true, Ordering::AcqRel) {
+                    end(agent, pid, &gone);
+                }
+                if agent == AgentId::Opencode && opencode::log_line(&line) {
+                    bridge_log.lock().unwrap().line(&line);
+                    continue;
                 }
                 let mut tail = errors.lock().unwrap();
                 if tail.len() == 8 {
@@ -249,7 +263,7 @@ impl Turn {
         let (stop_flag, done_flag) = (stopping.clone(), finished.clone());
         let mut parser = match req.agent {
             AgentId::Claude => Parser::Claude(claude::Parser::default(), req.session),
-            AgentId::Opencode => Parser::OpenCode(opencode::Parser::new()),
+            AgentId::Opencode => Parser::OpenCode(opencode::Parser::new(&req)),
             AgentId::Codex => Parser::Codex(codex::Parser::new(pid)),
             AgentId::Antigravity => Parser::Antigravity(antigravity::Parser::new(pid, &req)),
             AgentId::ChatGpt => unreachable!("refused above"),
@@ -270,7 +284,7 @@ impl Turn {
                         Step::Event(e) if failed.is_none() => emit(e),
                         Step::Fail(code, message) if failed.is_none() => {
                             failed = Some((code, message));
-                            signal(pid, false);
+                            end(agent, pid, &done_flag);
                         }
                         Step::ResultError(message) if failed.is_none() && !stop_flag.load(Ordering::Acquire) => {
                             failed = Some((ErrorCode::AgentFailed, message));
@@ -291,30 +305,30 @@ impl Turn {
                 }
             }
             let status = child.wait();
-            if antigravity {
+            if agent == AgentId::Antigravity {
                 antigravity::clean(&cwd);
             }
             done_flag.store(true, Ordering::Release);
             let end = if signed_out.load(Ordering::Acquire) {
-                AgentEvent::Error { code: ErrorCode::NotSignedIn, message: antigravity::SIGNED_OUT.into() }
+                let message = if agent == AgentId::Opencode { opencode::SIGNED_OUT } else { antigravity::SIGNED_OUT };
+                AgentEvent::Error { code: ErrorCode::NotSignedIn, message: message.into() }
             } else if let Some((code, message)) = failed {
                 AgentEvent::Error { code, message }
             } else if stop_flag.load(Ordering::Acquire) {
                 AgentEvent::Done { stopped: true }
             } else if status.as_ref().is_ok_and(|s| s.success()) {
-                AgentEvent::Done { stopped: false }
+                match &parser {
+                    Parser::OpenCode(p) if p.without_tools(&bridge.lock().unwrap()) => {
+                        AgentEvent::Error { code: ErrorCode::AgentFailed, message: opencode::NO_TOOLS.into() }
+                    }
+                    _ => AgentEvent::Done { stopped: false },
+                }
             } else {
                 let tail = tail.lock().unwrap().iter().cloned().collect::<Vec<_>>().join("\n");
                 let code = status.ok().and_then(|s| s.code()).map_or("a signal".to_owned(), |c| format!("code {c}"));
                 AgentEvent::Error {
                     code: ErrorCode::AgentFailed,
-                    message: if opencode && opencode::unsupported(&tail) {
-                        opencode::UNSUPPORTED.into()
-                    } else if tail.trim().is_empty() {
-                        format!("The agent exited with {code}.")
-                    } else {
-                        tail
-                    },
+                    message: if tail.trim().is_empty() { format!("The agent exited with {code}.") } else { tail },
                 }
             };
             let end = match end {
@@ -329,7 +343,7 @@ impl Turn {
             emit(end);
         });
         let inbox = if req.agent == AgentId::Claude { Inbox::Claude(inbox) } else { Inbox::Codex(kept) };
-        Ok(Turn { pid: Some(pid), stopping, finished, inbox })
+        Ok(Turn { pid: Some(pid), agent, stopping, finished, inbox })
     }
 
     /// Gives the working agent another message, which it takes at its next step. False when it cannot
@@ -363,14 +377,7 @@ impl Turn {
             drop(stdin.lock().unwrap().take());
         }
         let Some(pid) = self.pid else { return };
-        signal(pid, false);
-        let finished = self.finished.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(STOP_GRACE);
-            if !finished.load(Ordering::Acquire) {
-                signal(pid, true);
-            }
-        });
+        end(self.agent, pid, &self.finished);
     }
 
     pub fn running(&self) -> bool {
@@ -382,6 +389,39 @@ impl Drop for Turn {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// Asks the agent to end, and kills what is left of it after a short grace.
+fn end(agent: AgentId, pid: u32, finished: &Arc<AtomicBool>) {
+    // OpenCode 2 starts its private server, and that Nuzky's bridge, each in a process group of its own, which a
+    // signal to OpenCode's group misses. Found now, as they can no longer be once OpenCode is gone.
+    #[cfg(unix)]
+    let mut own = if agent == AgentId::Opencode { crate::discover::process_groups(pid) } else { Vec::new() };
+    // Its own group too: a bridge can outlive the OpenCode that started it.
+    #[cfg(unix)]
+    if agent == AgentId::Opencode {
+        own.push(pid as i32);
+    }
+    #[cfg(windows)]
+    let _ = agent;
+    signal(pid, false);
+    let finished = finished.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(STOP_GRACE);
+        let running = !finished.load(Ordering::Acquire);
+        #[cfg(unix)]
+        {
+            if running && agent == AgentId::Opencode {
+                own.extend(crate::discover::process_groups(pid));
+            }
+            for group in own {
+                unsafe { libc::kill(-group, libc::SIGKILL) };
+            }
+        }
+        if running {
+            signal(pid, true);
+        }
+    });
 }
 
 /// SIGINT lets the agent record the interrupted turn so the next one can resume; SIGKILL is the fallback.
