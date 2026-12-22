@@ -78,10 +78,14 @@ pub struct TileFrame {
 }
 
 /// The longest side a tile's picture is drawn at.
-const MAX_SIDE: u32 = 480;
-/// The longest a tile plays, and about how many pictures a second it plays.
+const MAX_SIDE: u32 = 960;
+/// The longest side of each picture a tile plays: up to `MAX_MOTION_FRAMES` of them make one image.
+const MAX_MOTION_SIDE: u32 = 480;
+/// The longest a tile plays, and about how many pictures a second: as many as the smoothest of these that fits
+/// `MAX_MOTION_FRAMES`, so a short move plays smoothly and a long one still draws quickly.
 const MAX_MOTION_US: i64 = 4_000_000;
-const MOTION_FPS: u32 = 15;
+const MOTION_FPS: [u32; 2] = [30, 15];
+const MAX_MOTION_FRAMES: i64 = 60;
 /// How long a caption style tile plays: a caption and those after it.
 const CAPTIONS_MOTION_US: i64 = 3_000_000;
 /// Where the sample video's tile is: "spotlight effect", the first words long enough to show a style.
@@ -278,7 +282,7 @@ impl Worker {
 
     /// The tile's picture, drawn unless one of the same shot at this size is kept.
     fn picture(&mut self, shot: &Shot, width: u32, motion: bool, cache: &Path) -> Result<TileFrame> {
-        let (w, h) = size(&shot.project, width);
+        let (w, h) = size(&shot.project, width, if motion { MAX_MOTION_SIDE } else { MAX_SIDE });
         let key = hash(&(shot.key, w, h, motion));
         if let Some(kept) = self.kept.get(&key) {
             return Ok(kept.clone());
@@ -324,7 +328,8 @@ impl Worker {
         // Many small pictures side by side take a lower quality than one picture alone.
         let quality = if motion { 6 } else { 3 };
         let jpeg = nuzky_engine::thumbnail::jpeg(&sprite, w * count, h, quality)?;
-        let fps = if motion { project.canvas.fps.max(1) as f32 / step(project) as f32 } else { 0.0 };
+        let step = step(project, shot.until_us - shot.from_us);
+        let fps = if motion { project.canvas.fps.max(1) as f32 / step as f32 } else { 0.0 };
         Ok(TileFrame {
             url: format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(jpeg)),
             at_us: shot.at_us,
@@ -355,10 +360,11 @@ fn hash(value: &impl Hash) -> u64 {
     hasher.finish()
 }
 
-/// The picture's size for a tile `width` pixels across, in the canvas's shape, both even.
-fn size(project: &Project, width: u32) -> (u32, u32) {
+/// The picture's size for a tile `width` pixels across, in the canvas's shape, at most `side` on its longer side, both
+/// even.
+fn size(project: &Project, width: u32, side: u32) -> (u32, u32) {
     let (cw, ch) = (project.canvas.width.max(1) as f32, project.canvas.height.max(1) as f32);
-    let w = (width.clamp(32, MAX_SIDE) as f32).min(MAX_SIDE as f32 * cw / ch);
+    let w = (width.clamp(32, side) as f32).min(side as f32 * cw / ch);
     let even = |v: f32| ((v / 2.0).round() as u32 * 2).max(16);
     (even(w), even(w * ch / cw))
 }
@@ -378,9 +384,12 @@ fn on_frame(project: &Project, t_us: i64) -> i64 {
     if end > 0 && t >= end { frame_time_us(frame_from(end, fps).saturating_sub(1), fps) } else { t }
 }
 
-/// How many of the project's frames a tile's motion steps over, so it plays about `MOTION_FPS` pictures a second.
-fn step(project: &Project) -> u64 {
-    (project.canvas.fps.max(1) as u64).div_ceil(MOTION_FPS as u64).max(1)
+/// How many of the project's frames a tile's motion of `length_us` steps over (`MOTION_FPS`).
+fn step(project: &Project, length_us: i64) -> u64 {
+    let length_us = length_us.clamp(0, MAX_MOTION_US);
+    let fits = |fps: &&u32| length_us * i64::from(**fps) <= MAX_MOTION_FRAMES * 1_000_000;
+    let fps = MOTION_FPS.iter().find(fits).unwrap_or(&MOTION_FPS[1]);
+    u64::from(project.canvas.fps.max(1).div_ceil(*fps))
 }
 
 /// The export's frames a tile plays from `from_us` to `until_us`, at most `MAX_MOTION_US` of them.
@@ -390,8 +399,11 @@ fn motion_times(project: &Project, from_us: i64, until_us: i64) -> Vec<i64> {
     let from = from_us.clamp(0, end - 1);
     let until = until_us.clamp(from, (from + MAX_MOTION_US).min(end));
     let first = frame_from(from, fps);
-    let times: Vec<i64> =
-        (first..).step_by(step(project) as usize).map(|n| frame_time_us(n, fps)).take_while(|&t| t < until).collect();
+    let times: Vec<i64> = (first..)
+        .step_by(step(project, until_us - from_us) as usize)
+        .map(|n| frame_time_us(n, fps))
+        .take_while(|&t| t < until)
+        .collect();
     if times.is_empty() { vec![on_frame(project, from)] } else { times }
 }
 
@@ -534,7 +546,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn motion_plays_export_frames_at_about_fifteen_a_second() {
+    fn motion_plays_export_frames_smoothly_when_short_and_about_fifteen_a_second_when_long() {
         let mut project = Project::new("tiles");
         project.canvas.fps = 30;
         let text: EditCmd = serde_json::from_value(serde_json::json!({
@@ -544,11 +556,11 @@ mod tests {
         project.apply(text).unwrap();
         let end = project.duration_us();
         let times = motion_times(&project, 0, 1_000_000.min(end));
-        assert_eq!(step(&project), 2);
         assert!(times.iter().all(|&t| t < end));
-        assert_eq!(times[..3], [frame_time_us(0, 30), frame_time_us(2, 30), frame_time_us(4, 30)]);
+        assert_eq!(times[..3], [frame_time_us(0, 30), frame_time_us(1, 30), frame_time_us(2, 30)]);
+        assert_eq!((step(&project, 2_000_000), step(&project, 2_000_001), step(&project, 9_000_000)), (1, 2, 2));
         project.canvas.fps = 60;
-        assert_eq!(step(&project), 4);
+        assert_eq!((step(&project, 2_000_000), step(&project, 3_000_000)), (2, 4));
         assert_eq!(
             motion_times(&project, 0, 10_000_000).len() as i64,
             (end.min(MAX_MOTION_US) * 15 + 999_999) / 1_000_000
@@ -577,12 +589,13 @@ mod tests {
     #[test]
     fn a_tile_is_in_the_canvas_shape_and_never_larger_than_its_limit() {
         let mut project = Project::new("tiles");
-        assert_eq!(size(&project, 184), (184, 328));
+        assert_eq!(size(&project, 184, MAX_SIDE), (184, 328));
         project.canvas.width = 1920;
         project.canvas.height = 1080;
-        assert_eq!(size(&project, 2000), (480, 270));
+        assert_eq!(size(&project, 2000, MAX_SIDE), (960, 540));
         project.canvas.width = 1080;
         project.canvas.height = 1920;
-        assert_eq!(size(&project, 2000), (270, 480));
+        assert_eq!(size(&project, 2000, MAX_SIDE), (540, 960));
+        assert_eq!(size(&project, 2000, MAX_MOTION_SIDE), (270, 480));
     }
 }
