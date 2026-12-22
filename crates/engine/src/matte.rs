@@ -35,6 +35,9 @@ pub(crate) const CHUNK_US: i64 = 2_000_000;
 const CONTEXT_US: i64 = 300_000;
 /// Most frames a chunk can hold: 2 s at 240 fps, with room for odd timestamps.
 const MAX_FRAMES: usize = 1024;
+/// The share of a frame a person covers at least: one an eighth as tall as the frame covers 1.3 %, and the specks the
+/// model sees in pictures without people came to 0.2 % at most.
+const PERSON_SHARE: f32 = 0.005;
 const MAGIC: &[u8; 4] = b"NZM1";
 /// Chunks a renderer keeps read, each a second or two of mattes.
 const KEPT_CHUNKS: usize = 8;
@@ -46,6 +49,24 @@ pub(crate) fn chunk_of(t_us: i64) -> i64 {
 /// Names are `<size>-<time>-<path hash>.<chunk>.<version>.bin`, after the file as it is now.
 fn chunk_path(dir: &Path, key: &str, chunk: i64) -> PathBuf {
     dir.join("matte").join(format!("{key}.{chunk}.{MATTE_VERSION}.bin"))
+}
+
+/// Stands beside the chunks of a file until a person is seen in one of them; its clips show as recorded meanwhile.
+fn nobody_path(dir: &Path, key: &str) -> PathBuf {
+    dir.join("matte").join(format!("{key}.nobody.{MATTE_VERSION}.bin"))
+}
+
+/// Whether no person was seen in the frames of the file at `source` looked at so far, so a background would leave
+/// nothing of it.
+pub fn nobody(cache_dir: &Path, source: &str) -> bool {
+    nobody_path(cache_dir, &file_key(source)).exists()
+}
+
+/// Whether a chunk of the file, or the mark that nobody is in them, was made before.
+fn looked_at(cache_dir: &Path, key: &str) -> bool {
+    let (start, end) = (format!("{key}."), format!(".{MATTE_VERSION}.bin"));
+    let names = std::fs::read_dir(cache_dir.join("matte")).into_iter().flatten().flatten().map(|e| e.file_name());
+    names.map(|n| n.to_string_lossy().into_owned()).any(|n| n.starts_with(&start) && n.ends_with(&end))
 }
 
 /// Each file a drawn clip with a background shows, with the chunks of it that clips show. Hidden tracks
@@ -135,6 +156,12 @@ pub fn prepare(
     }
     let source = Path::new(&asset.path);
     let mut decoder = VideoDecoder::open(source)?;
+    let nobody = nobody_path(cache_dir, &key);
+    if !looked_at(cache_dir, &key) {
+        std::fs::write(&nobody, []).context("CACHE_UNAVAILABLE: writing the person's outline")?;
+        remove_others(&nobody);
+    }
+    let mut seen = false;
     // Runs of consecutive chunks decode in one pass.
     let mut runs: Vec<(i64, i64)> = Vec::new();
     for c in todo {
@@ -186,6 +213,10 @@ pub fn prepare(
             let person = segment(&picture, upright, fresh)?;
             fresh = false;
             anyhow::ensure!(person.len() == shown.len(), "The person model gave {} pixels", person.len());
+            if !seen && person.iter().filter(|&&p| p > 0.5).count() as f32 >= PERSON_SHARE * person.len() as f32 {
+                seen = true;
+                std::fs::remove_file(&nobody).ok();
+            }
             let mut alpha = vec![0; shown.len()];
             for (&i, &p) in shown.iter().zip(&person) {
                 alpha[i] = (p * 255.0).round().clamp(0.0, 255.0) as u8;
@@ -368,6 +399,11 @@ pub(crate) struct Mattes {
 impl Mattes {
     pub(crate) fn new(dir: PathBuf) -> Self {
         Self { dir, chunks: HashMap::new(), last: HashMap::new() }
+    }
+
+    /// Whether the clips of `source` show as recorded, as nobody is in them.
+    pub(crate) fn nobody(&self, source: &str) -> bool {
+        nobody(&self.dir, source)
     }
 
     /// The matte of the frame of `source` the decoder gave at `t_us` for source time `at_us`, white RGBA with the

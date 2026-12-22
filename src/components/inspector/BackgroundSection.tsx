@@ -45,7 +45,7 @@ export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold
   const on = clips.some((c) => backgroundOf(c).type !== "none" && !isKeyed(c));
   const blurGone = clips.some((c) => backgroundOf(c).type === "blur" && isKeyed(c));
   const models = usePersonModel();
-  const waiting = useWaiting(paths, on && !!models?.downloaded && !job);
+  const { waiting, nobody } = usePerson(paths, on && !!models?.downloaded && !job);
   const [menu, setMenu] = useState<{ x: number; y: number; keyboard: boolean } | null>(null);
   const picker = useRef<HTMLButtonElement>(null);
 
@@ -203,6 +203,12 @@ export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold
           Waiting to find the person
         </p>
       )}
+      {!job && nobody && (
+        <p role="status" className="flex items-start gap-1.5 text-[12px] text-muted">
+          <AlertTriangle size={14} className="mt-px shrink-0 text-warn" />
+          No person was found, so the clip shows and exports as recorded.
+        </p>
+      )}
       {job?.failed != null && (
         <p role="status" className="flex items-start gap-1.5 text-[12px] text-muted">
           <AlertTriangle size={14} className="mt-px shrink-0 text-danger" />
@@ -213,9 +219,10 @@ export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold
   );
 }
 
-/** Whether these files wait for the person to be found while no job runs for them yet, as when another file is first. */
-function useWaiting(paths: string[], wanted: boolean) {
-  const [missing, setMissing] = useState<string[]>([]);
+/** Whether these files wait for the person to be found while no job runs for them yet, as when another file is first, and
+ * whether one of them was found to have nobody in it. */
+function usePerson(paths: string[], wanted: boolean) {
+  const [[missing, empty], setFound] = useState<[string[], string[]]>([[], []]);
   const finished = useEditor((s) => Object.values(s.jobs).filter((j) => j.kind === "matte" && j.status !== "running").length);
   const key = paths.join("\n");
   useEffect(() => {
@@ -223,13 +230,14 @@ function useWaiting(paths: string[], wanted: boolean) {
     let current = true;
     api
       .mattesMissing()
-      .then((m) => current && setMissing(m))
-      .catch(() => current && setMissing([]));
+      .then((found) => current && setFound(found))
+      .catch(() => current && setFound([[], []]));
     return () => {
       current = false;
     };
   }, [wanted, key, finished]);
-  return wanted && paths.some((p) => missing.includes(p));
+  // A file still being looked through counts as empty until its first person.
+  return { waiting: wanted && paths.some((p) => missing.includes(p)), nobody: wanted && paths.some((p) => empty.includes(p) && !missing.includes(p)) };
 }
 
 /** Whether the person model can run and is installed, and how far its download is; checked again after one and after an export. */

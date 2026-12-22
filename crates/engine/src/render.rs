@@ -1242,7 +1242,7 @@ impl Renderer {
     }
 
     /// The person of `frame` and what shows behind them, for a layer of upright `size`; `None` draws the frame as
-    /// recorded while its matte is not made, when the renderer may.
+    /// recorded, when no person is in the file, or while its matte is not made, when the renderer may.
     fn matte_for(
         &mut self,
         project: &Project,
@@ -1252,6 +1252,9 @@ impl Renderer {
         background: &Background,
         size: (f32, f32),
     ) -> Result<Option<Box<Matte>>> {
+        if self.mattes.as_ref().is_some_and(|(mattes, _)| mattes.nobody(&asset.path)) {
+            return Ok(None);
+        }
         let original = matches!(self.mattes, Some((_, Pending::Original)));
         let alpha = self.mattes.as_mut().and_then(|(mattes, _)| mattes.alpha(&asset.path, source_t, frame.t_us));
         let Some(alpha) = alpha else {
@@ -2358,15 +2361,16 @@ mod tests {
     fn karaoke_turns_off_when_the_text_gains_or_loses_words() {
         let (w, h) = KARAOKE_SIZE;
         let mut renderer = Renderer::new().unwrap();
-        for text in ["Kůň úpěl", "Kůň úpěl ódy navíc", "Kůň úpěl  ódy", "Kůň\núpěl ódy", " Kůň úpěl ódy", ""]
-        {
+        // A line break between the words and spaces around them are no words of their own.
+        let same = ["Kůň\núpěl ódy", " Kůň úpěl ódy"];
+        for text in ["Kůň úpěl", "Kůň úpěl ódy navíc", "Kůň úpěl  ódy", ""].into_iter().chain(same) {
             let mut project = karaoke_project(Some("#ffe14d"));
             let id = project.tracks[1].clips[0].id.clone();
             let edit = serde_json::from_value(serde_json::json!({"type": "updateClip", "clipId": id, "text": text}));
             project.apply(edit.unwrap()).unwrap();
             for t in [200_000, 550_000, 850_000] {
                 let frame = renderer.render(&project, KARAOKE_START + t, w, h, Wait::Exact, false).unwrap();
-                assert!(karaoke_pixels(&frame).0.is_empty(), "{text:?} at {t}");
+                assert_eq!(karaoke_pixels(&frame).0.is_empty(), !same.contains(&text), "{text:?} at {t}");
             }
         }
     }

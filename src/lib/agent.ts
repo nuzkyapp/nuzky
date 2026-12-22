@@ -6,10 +6,12 @@ import { check as checkChatGpt, planReady, useChatGpt } from "./chatgpt";
 import { forgetChatGptModels, loadModels as loadAgentModels, resolved, useModels } from "./models";
 import { downloadModels, loadModels, useCover } from "./cover";
 import { useDock } from "./dock";
-import { languageName } from "./speech";
-import { formatTime } from "./time";
+import { languageName } from "./transcript";
+import { HIDDEN, OFFER, chatTitle, describeContext, jobTitle, offered, stepDetail, stepStatus, stepTitle, toolName, type Attachment, type ChatSummary as Summary, type Choice, type PromptContext, type RunChange, type Step } from "./agentSteps";
 import { useEditor } from "./store";
 import type { Snapshot } from "./types";
+
+export type { Attachment, Choice, PromptContext, RunChange, Step } from "./agentSteps";
 
 /**
  * An agent the panel can run: the user's own installed Claude Code, Codex, OpenCode or Gemini (Google's Antigravity CLI, `antigravity`), or ChatGPT
@@ -36,28 +38,12 @@ export type AgentEvent =
   | { chat: string; type: "done"; stopped: boolean }
   | { chat: string; type: "error"; code: AgentErrorCode; message: string };
 
-/** One line of what a run changed, from comparing the project before and after it. */
-export interface RunChange {
-  text: string;
-  /** Clips the line is about, to select them. */
-  clipIds: string[];
-  /** Where on the timeline to look. */
-  atUs: number | null;
-}
-
 /** What a run that ended changed: sent just before it ends, and again with what the cut removed once counted. */
 interface RunSummary {
   runId: string;
   changes: RunChange[];
   /** It cut something out of the video, so a recap can show it. */
   cut: boolean;
-}
-
-export interface Step {
-  id: string;
-  title: string;
-  status: "running" | "done" | "failed" | "stopped" | "interrupted";
-  detail: string | null;
 }
 
 /** A job the agent started that runs on after its turn, as the backend reports it. */
@@ -68,20 +54,6 @@ export interface AgentJob {
   progress: number | null;
   cancel_requested: boolean;
   error: string | null;
-}
-
-export interface Choice {
-  label: string;
-  detail: string | null;
-}
-
-/** A picture or video the user attached to a message; the panel's own copy when it was pasted. */
-export interface Attachment {
-  path: string;
-  kind: "image" | "video";
-  name: string;
-  /** A small PNG data URL. */
-  preview: string | null;
 }
 
 export type ChatItem =
@@ -107,24 +79,7 @@ export type ChatItem =
   | { kind: "error"; code: AgentErrorCode; message: string; retry?: string; retryAttachments?: Attachment[] };
 
 /** A chat this project keeps, as the list of past chats shows it. */
-export interface ChatSummary {
-  id: string;
-  agent: AgentId;
-  title: string;
-  updatedMs: number;
-}
-
-export interface PromptContext {
-  /** Selected clips at send time, or null when the user removed the chip or nothing is selected. */
-  selection: string[] | null;
-  playheadUs: number | null;
-  frame: boolean;
-  /** Sent from the Your style page: about the creator's style, not the open project. */
-  style: boolean;
-  /** Make a thumbnail: the agent gets the MCP prompt `thumbnail`, with the text as the user's wishes. */
-  thumbnail: boolean;
-  attachments: Attachment[];
-}
+export type ChatSummary = Summary<AgentId>;
 
 /** What the panel is about: the open project, or the creator's style on the Your style page. */
 export type AiAbout = "project" | "style";
@@ -224,119 +179,12 @@ const agentApi = {
   save: (chat: string, title: string, items: ChatItem[]) => invoke<void>("agent_chat_save", { chat, title, items }),
 };
 
-/** Tool names as the agent reports them: `mcp__nuzky__get_state` (Claude) or `nuzky.get_state` (Codex, OpenCode and Gemini). */
-const toolName = (raw: string) => raw.replace(/^mcp__nuzky__/, "").replace(/^nuzky[./]/, "");
-
-/** Bookkeeping calls the user does not need to see as steps. */
-const HIDDEN = new Set(["begin_run", "end_run", "job"]);
-/** The tool an agent offers choices with; the panel shows them as buttons, not as a step. */
-const OFFER = "suggest_options";
-export const SEARCHING = "Searching the web";
-
-const TITLES: Record<string, string> = {
-  get_guide: "Reading the guide",
-  get_state: "Read the project",
-  get_transcript: "Read the transcript",
-  get_cuts: "Read the cuts",
-  transcribe: "Transcribing",
-  apply_edits: "Editing",
-  edit_transcript: "Cutting by the transcript",
-  rough_cut: "Making the rough cut",
-  correct_words: "Correcting words",
-  apply_zooms: "Adding zooms",
-  apply_motion: "Adding motion",
-  cut_to_beats: "Cutting to the beat",
-  build_captions: "Adding captions",
-  text_styles: "Looking through text styles",
-  translate_captions: "Translating the captions",
-  get_chapters: "Reading the chapters",
-  propose_chapters: "Suggesting chapters",
-  inspect_frames: "Checking frames",
-  activity: "Scanning picture and sound",
-  import_media: "Importing media",
-  relink_media: "Relinking missing media",
-  add_sticker: "Adding a sticker",
-  export_video: "Exporting",
-  undo_run: "Undoing its changes",
-  web_search: SEARCHING,
-  import_web_image: "Getting a picture from the web",
-  inspect_image: "Looking at a picture",
-  clip_metadata: "Reading when and where clips were shot",
-  frame_sheet: "Looking through a clip",
-  quiet_point: "Finding a quiet spot to cut",
-  audio_spectrum: "Listening for hum and whine",
-  describe_clip: "Describing a clip",
-  track_object: "Following an object",
-};
-
-const ANALYSES: Record<string, string> = {
-  silences: "Finding pauses",
-  loudness: "Measuring loudness",
-  scenes: "Finding scene changes",
-  fillers: "Finding filler words",
-  retakes: "Finding retakes",
-  emphasis: "Finding sentences to zoom",
-  beats: "Finding the beat",
-};
-
-const JOBS: Record<string, string> = {
-  transcription: "Transcribing",
-  export: "Exporting",
-  activity: "Scanning picture and sound",
-  analysis: "Analysing",
-  reframe: "Following the face",
-  matte: "Finding the person",
-  segment: "Finding the person",
-  describe: "Describing a clip",
-  track: "Following an object",
-};
-
 /** What a job the agent left running is doing, with its percentage once known, or why it failed. */
 export function jobText(job: AgentJob): string {
-  const title = JOBS[job.kind] ?? "Working";
+  const title = jobTitle(job.kind);
   if (job.status === "failed") return `${title} failed. ${plainError(job.error ?? "")}`;
   if (job.cancel_requested) return "Stopping…";
   return job.progress === null ? `${title}…` : `${title} ${Math.round(job.progress * 100)}%`;
-}
-
-const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" ? (v as Record<string, unknown>) : {});
-
-/** A short step title for a tool call, from what it was asked; tools from elsewhere keep their own name. */
-function stepTitle(raw: string, input?: unknown): string {
-  const name = toolName(raw);
-  if (name === "analyze") return ANALYSES[String(obj(input).kind)] ?? "Analysing the sound";
-  return TITLES[name] ?? name;
-}
-
-const host = (url: unknown): string | null => {
-  try {
-    return new URL(String(url)).host || null;
-  } catch {
-    return null;
-  }
-};
-
-/** The detail worth showing next to a step: which frames, which file, what it searched for. */
-function stepDetail(raw: string, input?: unknown): string | null {
-  const args = obj(input);
-  const name = toolName(raw);
-  if (name === "web_search") return typeof args.query === "string" ? args.query : host(args.url);
-  if (name === "import_web_image") return host(args.url);
-  if (name === "track_object" && typeof args.words === "string") return args.words;
-  if (name === "inspect_frames" && Array.isArray(args.times_us)) return args.times_us.slice(0, 4).map((t) => formatTime(Number(t), false)).join(" · ") + (args.times_us.length > 4 ? " …" : "");
-  if (name === "export_video" && typeof args.path === "string") return args.path.split(/[\\/]/).pop() ?? null;
-  if (name === "apply_edits" && Array.isArray(args.edits)) return args.edits.length === 1 ? "1 change" : `${args.edits.length} changes`;
-  if (name === "import_media" && Array.isArray(args.paths)) return args.paths.length === 1 ? String(args.paths[0]).split(/[\\/]/).pop()! : `${args.paths.length} files`;
-  return null;
-}
-
-function offered(input: unknown): Omit<Extract<ChatItem, { kind: "options" }>, "id" | "kind" | "chosen"> | null {
-  const args = obj(input);
-  if (!Array.isArray(args.options)) return null;
-  const options = args.options
-    .map((o) => (typeof o === "string" ? { label: o, detail: null } : { label: String(obj(o).label ?? ""), detail: typeof obj(o).detail === "string" ? (obj(o).detail as string) : null }))
-    .filter((o) => o.label.trim());
-  return options.length ? { question: typeof args.question === "string" ? args.question : null, options } : null;
 }
 
 export async function loadAgents() {
@@ -426,7 +274,7 @@ async function saveChat(chat: string, items: ChatItem[]) {
     .map((it) => (it.kind === "run" ? { ...it, snap: null } : it));
   const first = kept.find((i) => i.kind === "user");
   if (first?.kind !== "user") return;
-  const title = (first.text || (first.attachments ?? []).map((a) => a.name).join(", ")).replace(/\s+/g, " ").trim().slice(0, 120);
+  const title = chatTitle(first);
   try {
     await agentApi.save(chat, title, kept);
   } catch (e) {
@@ -499,14 +347,6 @@ export async function attach(files: (string | File)[]) {
 
 export function detach(path: string) {
   useAgent.setState((s) => ({ attachments: s.attachments.filter((a) => a.path !== path) }));
-}
-
-function describeContext(c: PromptContext): string | null {
-  if (c.style) return "Your style";
-  const parts: string[] = c.thumbnail ? ["Make a thumbnail"] : [];
-  if (c.selection) parts.push(c.selection.length === 1 ? "1 clip" : `${c.selection.length} clips`);
-  if (c.playheadUs !== null) parts.push(`${c.frame ? "Frame" : "Playhead"} ${formatTime(c.playheadUs, false)}`);
-  return parts.length ? parts.join(" · ") : null;
 }
 
 /** Why a message cannot be sent right now, or null; `thumbnail`: whether it asks for one. */
@@ -757,11 +597,11 @@ function onEvent(e: AgentEvent) {
       if (offer && !items.some((it) => it.kind === "options" && it.id === e.id)) useAgent.setState({ items: [...items, { kind: "options", id: e.id, chosen: null, ...offer }] });
       return;
     }
-    const step: Step = { id: e.id, title: stepTitle(e.name, e.input), status: e.status, detail: stepDetail(e.name, e.input) };
+    const step: Step = { id: e.id, title: stepTitle(e.name, e.input), status: stepStatus(e.status, s.status === "stopping"), detail: stepDetail(e.name, e.input) };
     if (last?.kind === "steps") {
       const known = last.steps.find((x) => x.id === e.id);
       // Updates may come without the input; keep what the first one said.
-      const steps = known ? last.steps.map((x) => (x.id === e.id ? { ...x, status: e.status, detail: step.detail ?? x.detail } : x)) : [...last.steps, step];
+      const steps = known ? last.steps.map((x) => (x.id === e.id ? { ...x, status: step.status, detail: step.detail ?? x.detail } : x)) : [...last.steps, step];
       items[items.length - 1] = { kind: "steps", steps };
     } else items.push({ kind: "steps", steps: [step] });
     useAgent.setState({ items });

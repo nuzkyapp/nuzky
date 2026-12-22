@@ -211,8 +211,8 @@ pub struct Shell {
     /// The folder of a project's AI chats, which keep an empty project and go to the Trash with the project; `None`
     /// when the app keeps no chats.
     pub chats_dir: Option<fn(&Path) -> PathBuf>,
-    /// Moves a file or folder to the system Trash.
-    pub to_trash: fn(&Path) -> Result<()>,
+    /// Moves a file or folder of the project at the first path, the project itself first, to the Trash.
+    pub to_trash: fn(&Path, &Path) -> Result<()>,
     /// Whether listing removes the empty untitled projects nobody has open.
     pub remove_empty: bool,
     /// Keeps a project's names out of what the app logs or sends, before a poster is drawn.
@@ -519,14 +519,7 @@ impl Library {
         current: &str,
         failed: impl Fn(String) + Send + 'static,
     ) -> Result<()> {
-        for path in &paths {
-            ensure!(path != current, "This project is open. Open another project first, then move it to the Trash.");
-            if busy(Path::new(path)) {
-                bail!(store::BUSY);
-            }
-        }
-        let move_id = self.trash_moves.fetch_add(1, Ordering::Relaxed);
-        self.pending_trash.lock().unwrap().extend(paths.iter().map(|p| (p.clone(), Some(move_id))));
+        let move_id = self.hide(&paths, current)?;
         let library = self.clone();
         std::thread::Builder::new()
             .name("nuzky-trash".into())
@@ -538,6 +531,26 @@ impl Library {
             })
             .context("Starting the Trash timer")?;
         Ok(())
+    }
+
+    /// Moves the projects to a Trash the app itself brings them back from, so nothing waits for Undo; returns what
+    /// failed, in words.
+    pub fn trash_now(&self, paths: &[String], current: &str) -> Result<Vec<String>> {
+        let move_id = self.hide(paths, current)?;
+        Ok(self.commit_trash(paths, Some(move_id)))
+    }
+
+    /// Takes projects nobody has open out of the list until they are in the Trash.
+    fn hide(&self, paths: &[String], current: &str) -> Result<u64> {
+        for path in paths {
+            ensure!(path != current, "This project is open. Open another project first, then move it to the Trash.");
+            if busy(Path::new(path)) {
+                bail!(store::BUSY);
+            }
+        }
+        let move_id = self.trash_moves.fetch_add(1, Ordering::Relaxed);
+        self.pending_trash.lock().unwrap().extend(paths.iter().map(|p| (p.clone(), Some(move_id))));
+        Ok(move_id)
     }
 
     pub fn restore(&self, paths: &[String]) -> Result<()> {
@@ -590,18 +603,18 @@ impl Library {
         // Named by the project's canonical path, which is gone once the project is in the Trash.
         let chats = self.shell.chats_dir.map(|chats_dir| chats_dir(path));
         let to_trash = self.shell.to_trash;
-        to_trash(path).context("Moving the project to the Trash")?;
+        to_trash(path, path).context("Moving the project to the Trash")?;
         let checkpoint = sidecar(path, ".checkpoint.json");
         if checkpoint.exists() {
-            to_trash(&checkpoint).context("Moving the unfinished AI edit to the Trash")?;
+            to_trash(path, &checkpoint).context("Moving the unfinished AI edit to the Trash")?;
         }
         let versions = sidecar(path, nuzky_session::HISTORY_SUFFIX);
         if versions.exists() {
-            to_trash(&versions).context("Moving the project's versions to the Trash")?;
+            to_trash(path, &versions).context("Moving the project's versions to the Trash")?;
         }
         // A project saved at this path later must not reopen these chats.
         if let Some(chats) = chats.filter(|chats| chats.exists()) {
-            to_trash(&chats).context("Moving the project's AI chats to the Trash")?;
+            to_trash(path, &chats).context("Moving the project's AI chats to the Trash")?;
         }
         drop(lock);
         let _ = std::fs::remove_file(sidecar(path, ".lock"));
@@ -666,6 +679,31 @@ impl Library {
                     Some(id) => index.members.insert(path.clone(), id.to_owned()),
                     None => index.members.remove(path),
                 };
+            }
+            Ok(())
+        })
+    }
+
+    /// The collection of the project at `path`, if it is in one.
+    pub fn collection_of(&self, path: &str) -> Option<String> {
+        self.shown_index().0.members.remove(path)
+    }
+
+    /// Points the collections at projects that were moved: `moved` answers a project's new path, or none where it
+    /// stays. An index that is not valid is left for `list`, which says so.
+    pub fn relocate(&self, moved: impl Fn(&str) -> Option<String>) -> Result<()> {
+        let index = std::fs::read(index_path()).ok().and_then(|bytes| serde_json::from_slice::<Index>(&bytes).ok());
+        let Some(index) = index else { return Ok(()) };
+        if !index.members.keys().chain(&index.external).any(|path| moved(path).is_some()) {
+            return Ok(());
+        }
+        self.update(|index| {
+            let members = std::mem::take(&mut index.members);
+            index.members = members.into_iter().map(|(path, id)| (moved(&path).unwrap_or(path), id)).collect();
+            for path in &mut index.external {
+                if let Some(now) = moved(path) {
+                    *path = now;
+                }
             }
             Ok(())
         })
@@ -994,11 +1032,14 @@ fn poster_size(width: u32, height: u32) -> (u32, u32) {
     (side(width), side(height))
 }
 
+/// The moment a poster without a cover shows: just after the start, past a fade in, still the opening shot.
+pub fn poster_time(project: &Project) -> i64 {
+    (project.duration_us() / 10).min(1_500_000)
+}
+
 fn draw_frame(renderer: &mut Renderer, project: &Project) -> Result<Vec<u8>> {
     let (width, height) = poster_size(project.canvas.width, project.canvas.height);
-    // Just after the start: past a fade in, still the opening shot.
-    let t = (project.duration_us() / 10).min(1_500_000);
-    let rgba = renderer.render(project, t, width, height, Wait::Exact, false)?;
+    let rgba = renderer.render(project, poster_time(project), width, height, Wait::Exact, false)?;
     let mut png = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut png, width, height);
@@ -1098,7 +1139,7 @@ mod tests {
         let library = Library::new(Shell {
             cache: dir.join("cache"),
             chats_dir: None,
-            to_trash: |_| bail!("no Trash in tests"),
+            to_trash: |_, _| bail!("no Trash in tests"),
             remove_empty: true,
             forget_names: |_| {},
         });

@@ -2,10 +2,16 @@ import { createContext, useContext } from 'react';
 import { useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { create } from 'zustand';
 
+import { canvasUnit } from '../../../src/lib/presets';
+import { MAIN_TRACK, displayTracks, findClip, isCaptionTrack, mainClips, projectDuration } from '../../../src/lib/project';
+import type { CopiedClip } from '../../../src/lib/types';
 import { useEngine } from '../engine';
 import type { Clip, Project, Track } from '../types';
 
-export const MAIN_TRACK = 'main';
+export { MAIN_TRACK, displayTracks, isCaptionTrack, mainClips, projectDuration };
+
+/** How many points a second of the timeline takes when a project opens. */
+export const DEFAULT_ZOOM = 64;
 
 /** How wide the editor's middle is when it does not fill the screen, as with the phone held sideways. */
 export const EditorWidth = createContext<number | null>(null);
@@ -24,6 +30,9 @@ export type Selection = { trackId: string; clipId: string };
 /** A selected clip with its track and kind. */
 export type Item = { track: Track; clip: Clip; kind: ClipKind };
 
+/** The tabs of the Transcript panel. */
+export type TranscriptTab = 'words' | 'chapters' | 'broll';
+
 type EditorState = {
   /** The dock tool whose panel is open, or the item tool open over the item toolbar. */
   panel: string | null;
@@ -36,18 +45,50 @@ type EditorState = {
   picked: string[] | null;
   /** The clip an open dock panel changes while nothing is selected, shown framed on the timeline. */
   marked: string | null;
+  /** Points per second of the timeline. */
+  zoom: number;
+  /** Whether clips, trims and the playhead stop at edges near them. */
+  snapping: boolean;
+  /** Clips copied or cut in the open project, whose media belongs to it. */
+  clipboard: CopiedClip[] | null;
+  transcriptTab: TranscriptTab;
 };
 
-export const useEditor = create<EditorState>(() => ({ covered: 0, panel: null, selection: null, cut: null, picked: null, marked: null }));
+export const useEditor = create<EditorState>(() => ({
+  covered: 0,
+  panel: null,
+  selection: null,
+  cut: null,
+  picked: null,
+  marked: null,
+  zoom: DEFAULT_ZOOM,
+  snapping: true,
+  clipboard: null,
+  transcriptTab: 'words',
+}));
+
+useEngine.subscribe(({ snapshot: now }, { snapshot: before }) => {
+  if (now === before) return;
+  if (now?.sessionEpoch !== before?.sessionEpoch) useEditor.setState({ zoom: DEFAULT_ZOOM, clipboard: null, picked: null });
+  else if (now && before && canvasUnit(now.project.canvas) !== canvasUnit(before.project.canvas)) useEditor.setState({ clipboard: null });
+});
 
 /** The panel a selected text opens with: its words with the keyboard up, font, style and the rest. */
 export const TEXT_EDIT = 'textEdit';
+
+/** The panel with a selected caption's words. */
+export const CAPTION_EDIT = 'captionText';
+/** The panel of a motion graphic's words and numbers, also typed with the keyboard up. */
+export const GRAPHIC_EDIT = 'graphicEdit';
 
 /** Reports the height of what sits over the screen's bottom, `offset` above it. */
 export const coverBottom = (offset: number) => (e: LayoutChangeEvent) =>
   useEditor.setState({ covered: Math.round(e.nativeEvent.layout.height + offset) });
 
 export const openPanel = (panel: string | null) => useEditor.setState(panel ? { panel } : { panel, cut: null });
+
+export const openTranscript = (transcriptTab: TranscriptTab) =>
+  useEditor.setState({ transcriptTab, panel: 'transcript', selection: null, cut: null, picked: null });
 
 /** Selects a clip, which swaps the dock for its toolbar; `null` goes back to the dock. */
 export const select = (selection: Selection | null) => useEditor.setState({ selection, panel: null, cut: null, picked: null });
@@ -59,18 +100,10 @@ export const AI_EDITING = 'AI is editing. Stop it to edit yourself.';
 /** Why editing is off, or null: an AI run holds the project. */
 export const useLock = () => useEngine((s) => (s.snapshot?.openRunLabel ? AI_EDITING : null));
 
-export const isCaptionTrack = (track: Track) => track.kind === 'text' && track.name === 'Captions';
-
 export function clipKind(track: Track): ClipKind {
   if (track.kind === 'audio') return 'audio';
   if (track.kind === 'text') return isCaptionTrack(track) ? 'caption' : 'text';
   return track.id === MAIN_TRACK ? 'video' : 'overlay';
-}
-
-/** Tracks from top to bottom as the timeline shows them: captions, pictures over the video, the main track, sound, text. */
-export function displayTracks(project: Project): Track[] {
-  const of = (kind: ClipKind) => project.tracks.filter((t) => clipKind(t) === kind).reverse();
-  return [...of('text'), ...of('caption'), ...of('overlay'), ...of('video'), ...project.tracks.filter((t) => t.kind === 'audio')];
 }
 
 export function selected(project: Project | null, selection: Selection | null): { track: Track; clip: Clip; kind: ClipKind } | null {
@@ -79,18 +112,15 @@ export function selected(project: Project | null, selection: Selection | null): 
   return track && clip ? { track, clip, kind: clipKind(track) } : null;
 }
 
-export const projectDuration = (project: Project) =>
-  Math.max(0, ...project.tracks.flatMap((t) => t.clips.map((c) => c.startUs + c.durationUs)));
-
-export const mainClips = (project: Project) => project.tracks.find((t) => t.id === MAIN_TRACK)?.clips ?? [];
+/** The clips of the project among `ids`, each with its track and kind. */
+export const itemsOf = (project: Project, ids: string[]): Item[] =>
+  ids.flatMap((id) => {
+    const found = findClip(project, id);
+    return found ? [{ ...found, kind: clipKind(found.track) }] : [];
+  });
 
 export const assetName = (project: Project, clip: Clip) => {
   const content = clip.content;
   if (content.type !== 'media') return '';
-  return (
-    project.assets
-      .find((a) => a.id === content.assetId)
-      ?.path.split('/')
-      .pop() ?? ''
-  );
+  return project.assets.find((a) => a.id === content.assetId)?.name ?? '';
 };

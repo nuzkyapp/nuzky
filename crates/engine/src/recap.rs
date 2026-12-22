@@ -25,7 +25,8 @@ use crate::model::{
     Adjust, Asset, BOX_RADIUS, Background, CHANNELS, Canvas, Clip, ClipContent, Project, TextAlign, TextStyle, Track,
     TrackKind, Transform, parse_color,
 };
-use crate::render::{Pending, Renderer, WHOLE, Wait};
+use crate::render::{Pending, Renderer, WHOLE, Wait, layer_bounds};
+use crate::text::TextRenderer;
 
 /// What a recap shows. `cuts` and `words` are on the timeline of `before`.
 #[derive(Clone, Debug)]
@@ -367,6 +368,9 @@ const TEXT_OUT_US: i64 = 200_000;
 /// The finished cut shows its bar this long, then the bar fades.
 const AFTER_BAR_US: i64 = 2_000_000;
 const FADE_US: i64 = 400_000;
+/// The finished cut's thin bar, where its texts leave the place free.
+const AFTER_BAR_Y: f32 = 1352.0;
+const AFTER_BAR_H: f32 = 14.0;
 /// Swishes closer than this to the one before are left out, so none plays over the last.
 const SWISH_GAP_US: i64 = 150_000;
 /// A swish starts this long after its piece starts to snap shut, so it peaks as the piece closes fastest.
@@ -608,6 +612,34 @@ fn outline(x: f32, y: f32, w: f32, h: f32, width: f32, color: &str) -> Draw {
     draw
 }
 
+/// The top and bottom in the recap of each text the finished cut shows while its bar does.
+fn texts_beside_bar(after: &Project, text: &mut TextRenderer) -> Vec<(f32, f32)> {
+    let (w, h) = fit(&after.canvas);
+    let (scale, top) = (w as f32 / after.canvas.width.max(1) as f32, (HEIGHT as f32 - h as f32) / 2.0);
+    let mut texts = Vec::new();
+    for clip in after.tracks.iter().flat_map(|track| &track.clips) {
+        let end = clip.end_us().min(AFTER_BAR_US + FADE_US);
+        if !matches!(clip.content, ClipContent::Text { .. }) || clip.start_us >= end {
+            continue;
+        }
+        for (id, corners, _) in layer_bounds(after, (clip.start_us + end) / 2, text) {
+            if id == clip.id {
+                let ys = corners.map(|[_, y]| top + y * scale);
+                texts.push((ys.into_iter().fold(f32::MAX, f32::min), ys.into_iter().fold(f32::MIN, f32::max)));
+            }
+        }
+    }
+    texts
+}
+
+/// Where the finished cut's bar and the length over it touch none of `texts`: in their own place, else as near under it or
+/// over it as the safe area lets them, else in their own place all the same.
+fn after_bar_y(texts: &[(f32, f32)]) -> f32 {
+    let free = |y: &f32| texts.iter().all(|(top, bottom)| *bottom < y - 90.0 || *top > y + 44.0);
+    let own = AFTER_BAR_Y as i32;
+    (own..=1396).chain((340..own).rev()).map(|y| y as f32).find(free).unwrap_or(AFTER_BAR_Y)
+}
+
 struct Painter<'a> {
     recap: &'a Recap,
     renderer: Renderer,
@@ -619,14 +651,27 @@ struct Painter<'a> {
     pages: Vec<Range<usize>>,
     /// The caption page on screen and when it came up.
     shown: Option<(usize, i64)>,
-    /// The last picture drawn: of the finished cut or not, at which time, and its pixels.
-    last: Option<(bool, i64, Image)>,
+    /// The finished cut without its texts, under the end card's own.
+    bare: Project,
+    /// Where the finished cut's bar goes, clear of its texts.
+    after_bar_y: f32,
+    /// The last picture drawn: what of, at which time, and its pixels.
+    last: Option<(Shot, i64, Image)>,
+}
+
+/// What a picture of the recap is taken from.
+#[derive(Clone, Copy, PartialEq)]
+enum Shot {
+    Recording,
+    Cut,
+    BareCut,
 }
 
 impl<'a> Painter<'a> {
     fn new(recap: &'a Recap, cache_dir: &Path, sections: [i64; 5], cancel: &'a AtomicBool) -> Result<Self> {
         let mut renderer = Renderer::new()?;
         renderer.use_mattes(cache_dir.to_path_buf(), Pending::Fail);
+        let after_bar_y = after_bar_y(&texts_beside_bar(&recap.after, &mut renderer.text));
         Ok(Self {
             recap,
             renderer,
@@ -637,6 +682,8 @@ impl<'a> Painter<'a> {
             race: Race::new(recap),
             pages: pages(&recap.words),
             shown: None,
+            bare: crate::thumbnail::picture(&recap.after),
+            after_bar_y,
             last: None,
         })
     }
@@ -697,15 +744,20 @@ impl<'a> Painter<'a> {
 
     /// The recording or the finished cut at `time`, fitted into the recap. `back` steps it back into a dim card, as
     /// a cut plays; `zoom` pushes it in.
-    fn picture(&mut self, after: bool, time: i64, back: f32, zoom: f32, exposure: f32) -> Result<Draw> {
-        let project = if after { &self.recap.after } else { &self.recording };
+    fn picture(&mut self, shot: Shot, time: i64, back: f32, zoom: f32, exposure: f32) -> Result<Draw> {
+        let project = match shot {
+            Shot::Recording => &self.recording,
+            Shot::Cut => &self.recap.after,
+            Shot::BareCut => &self.bare,
+        };
         let (w, h) = fit(&project.canvas);
         let image = match &self.last {
-            Some((was_after, at, image)) if *was_after == after && *at == time => image.clone(),
+            Some((was, at, image)) if *was == shot && *at == time => image.clone(),
             _ => {
-                let rgba = self.renderer.render_until(project, time, w, h, Wait::Exact, after, self.cancel)?;
+                let playing = shot != Shot::Recording;
+                let rgba = self.renderer.render_until(project, time, w, h, Wait::Exact, playing, self.cancel)?;
                 let image = Image::new(w, h, Arc::new(rgba));
-                self.last = Some((after, time, image.clone()));
+                self.last = Some((shot, time, image.clone()));
                 image
             }
         };
@@ -745,7 +797,7 @@ impl<'a> Painter<'a> {
 
     /// The recording's first picture under the whole bar, drawn left to right, its cuts popping in red.
     fn opening(&mut self, draws: &mut Vec<Draw>, t: i64) -> Result<()> {
-        draws.push(self.picture(false, 0, 0.0, 1.0, -0.3)?);
+        draws.push(self.picture(Shot::Recording, 0, 0.0, 1.0, -0.3)?);
         draws.push(scrim(860.0, 1480.0, 1.0));
         // A third of the bar is there from the first frame, which a platform may show as the video's picture.
         let drawn = lerp(0.35, 1.0, ease_out(progress(t, 450_000)));
@@ -774,7 +826,7 @@ impl<'a> Painter<'a> {
             shot = self.race.at(into - into % 100_000).0.max(kept_from.map_or(0, |(_, p)| p.end_us)).min(at);
         }
         let back = self.race.recede(into);
-        draws.push(self.picture(false, shot, back, 1.0, 0.0)?);
+        draws.push(self.picture(Shot::Recording, shot, back, 1.0, 0.0)?);
         draws.push(scrim(860.0, 1480.0, 1.0));
         // The caption leaves while a pause plays, so the chip alone says what goes, and with the speed as the race ends.
         let ending = 1.0 - progress(into - (self.race.length - TEXT_OUT_US), TEXT_OUT_US);
@@ -813,7 +865,7 @@ impl<'a> Painter<'a> {
     fn landing(&mut self, draws: &mut Vec<Draw>, u: i64) -> Result<()> {
         let before = self.recap.before.duration_us();
         let dark = ease_out(progress(u, 300_000)) * (1.0 - ease_in_out(progress(u - (LANDING_US - 300_000), 300_000)));
-        draws.push(self.picture(false, before - 1, 0.0, 1.0, -1.4 * dark)?);
+        draws.push(self.picture(Shot::Recording, before - 1, 0.0, 1.0, -1.4 * dark)?);
         let leaving = 1.0 - progress(u - (LANDING_US - TEXT_OUT_US), TEXT_OUT_US);
         let rise = ease_in_out(progress(u, 500_000));
         let (y, h) = (lerp(BAR_Y, 1000.0, rise), lerp(BAR_H, 56.0, rise));
@@ -848,26 +900,27 @@ impl<'a> Painter<'a> {
 
     /// The finished cut, with a thin bar of its length playing along under it for a few seconds.
     fn finished(&mut self, draws: &mut Vec<Draw>, into: i64) -> Result<()> {
-        draws.push(self.picture(true, into, 0.0, 1.0, 0.0)?);
+        draws.push(self.picture(Shot::Cut, into, 0.0, 1.0, 0.0)?);
         let opacity = progress(into, TEXT_OUT_US) * (1.0 - progress(into - AFTER_BAR_US, FADE_US));
         if opacity <= 0.0 {
             return Ok(());
         }
-        let mut bar = vec![scrim(1100.0, 1500.0, 0.57)];
+        let y = self.after_bar_y;
+        let mut bar = vec![scrim(y - 252.0, y + 148.0, 0.57)];
         let ones = vec![1.0; self.race.pieces.len()];
-        let end = self.bar(&mut bar, 1352.0, 14.0, &ones, Some(self.recorded(into)), 1.0, &ones);
+        let end = self.bar(&mut bar, y, AFTER_BAR_H, &ones, Some(self.recorded(into)), 1.0, &ones);
         let length = self.text(&duration_text(self.totals.after_us), &style(60.0, FG, true, 0.0));
-        bar.push(length.at((end - length.ink()).max(LEFT), 1352.0 - 26.0));
+        bar.push(length.at((end - length.ink()).max(LEFT), y - 26.0));
         draws.extend(bar.into_iter().map(|d| faded(d, opacity)));
         Ok(())
     }
 
-    /// The last picture of the finished cut, dark and pushing in, under the name and the bar as it ended.
+    /// The last picture of the finished cut without its texts, dark and pushing in, under the name and the bar as it ended.
     fn end_card(&mut self, draws: &mut Vec<Draw>, u: i64) -> Result<()> {
         let last = (self.sections[3] - frame_time_us(1, FPS)).max(0);
         let zoom = 1.0 + 0.04 * progress(u, END_CARD_US);
         let shown = ease_out(progress(u, 300_000));
-        draws.push(self.picture(true, last, 0.0, zoom, -1.8 * shown)?);
+        draws.push(self.picture(Shot::BareCut, last, 0.0, zoom, -1.8 * shown)?);
         let mut card = Vec::new();
         let name = self.text("Cut in Nuzky", &style(100.0, FG, true, 0.0));
         card.push(name.at(LEFT, 876.0));
@@ -1310,6 +1363,19 @@ mod tests {
         let race = Race::new(&short);
         assert_eq!(race.pieces.len(), 2);
         assert_eq!((race.pieces[1].start_us, race.pieces[1].end_us, race.pieces[1].cuts), (10_000_000, 13_000_000, 2));
+    }
+
+    #[test]
+    fn the_finished_cuts_bar_stays_clear_of_its_captions() {
+        assert_eq!(after_bar_y(&[]), AFTER_BAR_Y);
+        assert_eq!(after_bar_y(&[(700.0, 800.0)]), AFTER_BAR_Y);
+        let one_line = (1190.0, 1300.0);
+        let under = after_bar_y(&[one_line]);
+        assert!(under > AFTER_BAR_Y && under - 90.0 > one_line.1, "{under}");
+        let two_lines = (1130.0, 1366.0);
+        let over = after_bar_y(&[one_line, two_lines]);
+        assert!(over + 44.0 < two_lines.0, "{over}");
+        assert_eq!(after_bar_y(&[(0.0, 1920.0)]), AFTER_BAR_Y);
     }
 
     #[test]

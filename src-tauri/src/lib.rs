@@ -66,6 +66,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use engine::{Engine, Msg, Transport};
 use nuzky_core::thumbs::{self, Filmstrip};
+use nuzky_core::timeline::{self, LayerBounds, ProjectVersion};
 use preview_server::PreviewServer;
 use store::ProjectSummary;
 
@@ -361,28 +362,10 @@ impl OpenSession {
                         // never holding up the end of the run.
                         let (host, app) = (current.host.clone(), app.clone());
                         std::thread::spawn(move || {
-                            let recap = host
-                                .session
-                                .run_pair(&run_id)
-                                .and_then(|(before, after)| nuzky_mcp::recap::recap(before, after, &host.transcripts));
-                            let (recap, _) = match recap {
-                                Ok(recap) => recap,
+                            let (changes, cut) = match nuzky_core::recap::run_changes(&host, &run_id, changes) {
+                                Ok(counted) => counted,
                                 Err(error) => return log::warn!("Cannot count what run {run_id} cut: {error:#}"),
                             };
-                            let mut changes = changes;
-                            if let Some(text) = nuzky_mcp::recap::line(&recap.totals()) {
-                                let after = |prefixes: &[&str]| {
-                                    changes.iter().position(|c| prefixes.iter().any(|p| c.text.starts_with(p)))
-                                };
-                                let at = after(&["Cut out "])
-                                    .or_else(|| after(&["Shortened the video ", "Lengthened the video "]))
-                                    .map_or(0, |i| i + 1);
-                                changes.insert(
-                                    at,
-                                    nuzky_session::summary::RunChange { text, clip_ids: Vec::new(), at_us: None },
-                                );
-                            }
-                            let cut = !recap.cuts.is_empty();
                             // Another project opened meanwhile has its own runs.
                             if !Arc::ptr_eq(&host, &app.state::<AppState>().session.lock().unwrap().host) {
                                 return;
@@ -624,16 +607,7 @@ fn preview_edits(
     }
     *last = id;
     let project = current.host.session.state().map_err(err)?.project;
-    let shown = cmds
-        .and_then(|cmds| {
-            let mut preview = project.clone();
-            let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                cmds.into_iter().try_for_each(|cmd| preview.apply(cmd).map(drop))?;
-                nuzky_session::validate(&preview)
-            }));
-            matches!(applied, Ok(Ok(()))).then_some(preview)
-        })
-        .unwrap_or(project);
+    let shown = cmds.and_then(|cmds| timeline::with_edits(&project, cmds)).unwrap_or(project);
     state.engine.send(Msg::Project(Arc::new(shown)));
     Ok(())
 }
@@ -682,44 +656,10 @@ fn peek_history(
     }))
 }
 
-/// A kept version of the open project, for the list of versions in the top bar.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectVersion {
-    /// Stays with the version across restarts.
-    index: u64,
-    label: String,
-    /// Unix time in milliseconds.
-    at_ms: u64,
-    /// The AI agent's run that made it; none for the user's own steps.
-    #[cfg_attr(test, ts(optional = nullable))]
-    run_id: Option<String>,
-    /// The project is this version now; only the newest version with its contents says so.
-    current: bool,
-}
-
 /// The newest `limit` versions, newest first.
 #[tauri::command]
 fn list_versions(state: State<'_, AppState>, limit: usize) -> CmdResult<Vec<ProjectVersion>> {
-    let current = state.session.lock().unwrap();
-    let list = current.host.session.list_history(limit.clamp(1, nuzky_session::MAX_VERSIONS)).map_err(err)?;
-    let mut found = false;
-    Ok(list
-        .versions
-        .into_iter()
-        .map(|version| {
-            let current = !found && version.hash == list.current_hash;
-            found |= current;
-            ProjectVersion {
-                index: version.index,
-                label: version.label,
-                at_ms: version.at_ms,
-                run_id: version.run_id,
-                current,
-            }
-        })
-        .collect())
+    timeline::versions(&state.session.lock().unwrap().host.session, limit).map_err(err)
 }
 
 /// Restores a kept version as one undo step.
@@ -1261,19 +1201,6 @@ async fn export_hdr_unavailable(app: AppHandle) -> CmdResult<Option<String>> {
     .map_err(err)?
 }
 
-/// Where a visual layer sits on the canvas at a given time, for selecting and dragging
-/// layers directly in the preview.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LayerBounds {
-    clip_id: String,
-    /// Top-left, top-right, bottom-right, bottom-left of the visible part in canvas pixels.
-    corners: [[f32; 2]; 4],
-    /// The same corners of the whole layer, before its crop.
-    frame: [[f32; 2]; 4],
-}
-
 /// Layers visible at `t_us`, bottom to top, with animations and keyframes applied.
 #[tauri::command]
 async fn layer_bounds(app: AppHandle, t_us: i64) -> CmdResult<Vec<LayerBounds>> {
@@ -1282,10 +1209,7 @@ async fn layer_bounds(app: AppHandle, t_us: i64) -> CmdResult<Vec<LayerBounds>> 
         let state = app.state::<AppState>();
         let mut text = state.bounds_text.lock().unwrap();
         let text = text.get_or_insert_with(nuzky_engine::text::TextRenderer::new);
-        nuzky_engine::render::layer_bounds(&project, t_us, text)
-            .into_iter()
-            .map(|(clip_id, corners, frame)| LayerBounds { clip_id, corners, frame })
-            .collect()
+        timeline::layers(&project, t_us, text)
     })
     .await
     .map_err(err)
@@ -1347,11 +1271,16 @@ async fn filmstrip(app: AppHandle, asset_id: String) -> CmdResult<Option<Filmstr
     .map_err(err)?
 }
 
-/// Files of the open project whose clips with a background still wait for the person to be found in them.
+/// Files of the open project with a background: those that still wait for the person to be found in them, and those no
+/// person was found in.
 #[tauri::command]
-fn mattes_missing(state: State<'_, AppState>) -> CmdResult<Vec<String>> {
+fn mattes_missing(state: State<'_, AppState>) -> CmdResult<(Vec<String>, Vec<String>)> {
     let project = state.project()?;
-    Ok(nuzky_engine::matte::missing(&state.cache_dir, &project).into_iter().map(|(asset, _)| asset.path).collect())
+    let missing = nuzky_engine::matte::missing(&state.cache_dir, &project);
+    let mut nobody = nuzky_engine::matte::needed(&project);
+    nobody.retain(|(asset, _)| nuzky_engine::matte::nobody(&state.cache_dir, &asset.path));
+    let paths = |files: Vec<(nuzky_engine::model::Asset, _)>| files.into_iter().map(|(asset, _)| asset.path).collect();
+    Ok((paths(missing), paths(nobody)))
 }
 
 /// Files of the open project whose clips with eye contact still wait for their eyes to be measured.

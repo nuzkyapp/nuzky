@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { AlertTriangle, Check, ChevronDown } from "lucide-react";
-import { DEFAULT_FONT, fontCss, useFontFamilies } from "../lib/fonts";
+import { fontCss, useFontFamilies } from "../lib/fonts";
+import { DEFAULT_FONT } from "../lib/textStyle";
 import { useLockReason } from "./ui";
 
 const MENU_W = 260;

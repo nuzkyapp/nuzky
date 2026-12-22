@@ -9,6 +9,7 @@ use nuzky_engine::model::{
     language_name,
 };
 use nuzky_engine::recap::duration_text;
+use nuzky_engine::retime::Retime;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -230,12 +231,22 @@ fn mask(clip: &Clip) -> Option<Mask> {
     }
 }
 
-/// The file and the time in it the main track shows at `t_us`, to the millisecond.
-fn shown_source(project: &Project, t_us: i64) -> Option<(&str, i64)> {
+/// The file and the time in it the main track shows at `t_us`.
+fn shown_source(project: &Project, t_us: i64) -> Option<(&str, f64)> {
     let clip = project.tracks.iter().find(|t| t.id == MAIN_TRACK)?.clips.iter().find(|c| c.contains(t_us))?;
-    let (asset, from, to) = source(clip)?;
-    let at = from as f64 + (t_us - clip.start_us) as f64 * (to - from) as f64 / clip.duration_us as f64;
-    Some((asset, (at / 1000.0).round() as i64))
+    let (asset, from, _) = source(clip)?;
+    let at = Retime::of(clip).map_or(from as f64, |map| map.source_at((t_us - clip.start_us) as f64));
+    Some((asset, at))
+}
+
+/// Whether the main track shows the same picture in both, or none in both. A cut moves a ramped clip's times by less
+/// than a frame.
+fn same_picture(a: Option<(&str, f64)>, b: Option<(&str, f64)>) -> bool {
+    match (a, b) {
+        (Some((a, was)), Some((b, now))) => a == b && (was - now).abs() < 5_000.0,
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
@@ -641,17 +652,18 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
             ThumbnailFormat::Cover9x16 => "the 9:16 cover",
             ThumbnailFormat::Youtube16x9 => "the YouTube thumbnail",
         };
-        // Cuts before its frame move the frame's time with the picture; showing the same moment, it is the same cover.
-        let moved_with_cut = |old: &Thumbnail, new: &Thumbnail| {
+        // Cuts before its frame move the frame's time with the picture; showing the same moment, or none as before once
+        // the frame was cut out of the video, it is the same cover. A cut that starts at its frame leaves the time and
+        // changes the picture.
+        let same = |old: &Thumbnail, new: &Thumbnail| {
             Thumbnail { time_us: new.time_us, ..old.clone() } == *new
                 && (new.image.is_some()
-                    || shown_source(before, old.time_us)
-                        .is_some_and(|shown| Some(shown) == shown_source(after, new.time_us)))
+                    || same_picture(shown_source(before, old.time_us), shown_source(after, new.time_us)))
         };
         let verb = match (before.thumbnail(format), after.thumbnail(format)) {
             (None, Some(_)) => "Made",
             (Some(_), None) => "Removed",
-            (Some(old), Some(new)) if old != new && !moved_with_cut(old, new) => "Changed",
+            (Some(old), Some(new)) if !same(old, new) => "Changed",
             _ => continue,
         };
         out.push(RunChange { text: format!("{verb} {name}"), clip_ids: Vec::new(), at_us: None });
@@ -839,6 +851,19 @@ mod tests {
             texts(&summarize(&before, &e.project)),
             ["Shortened the video from 20.0 s to 19.0 s", "Cut out 1 passage, 1.0 s in total"]
         );
+        // Nor when the frame was cut out of the video before.
+        let mut gone = Editor::new(before.clone());
+        apply(&mut gone, cover(20_000_000, 0.0));
+        let broken = gone.project.clone();
+        apply(&mut gone, cut.clone());
+        assert_ne!(gone.project.thumbnails[0].time_us, 20_000_000);
+        assert_eq!(texts(&summarize(&broken, &gone.project)).len(), 2);
+        // A cut that starts at the frame leaves its time and shows the picture after it.
+        let mut next = Editor::new(before.clone());
+        let at_frame = json!({"type": "rippleDeleteRanges", "ranges": [{"startUs": 8_000_000, "endUs": 9_000_000}]});
+        apply(&mut next, at_frame);
+        assert_eq!(next.project.thumbnails[0].time_us, 8_000_000);
+        assert!(texts(&summarize(&before, &next.project)).contains(&"Changed the 9:16 cover"));
         // A cut together with a frame chosen elsewhere is a change.
         let mut other = Editor::new(before.clone());
         apply(&mut other, cut);

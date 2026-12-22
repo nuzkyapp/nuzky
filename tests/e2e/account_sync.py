@@ -120,8 +120,8 @@ def account_sync(r):
         click(r, 'Sync now')
         r.check("Sync now brings the other computer's style into EDIT.md", wait(lambda: edit_md(r) == THEIRS, 15), edit_md(r))
         versions = answer(r, 'window.__nuzky.api.styleView()')['versions']
-        r.check('the style it replaced stays in Versions under the one from another computer',
-                [v['label'] for v in versions[:2]] == ['From another computer', 'Edited by hand'], versions[:3])
+        r.check('the style it replaced stays in Versions under the one from another device',
+                [v['label'] for v in versions[:2]] == ['From another device', 'Edited by hand'], versions[:3])
         r.check("and the other computer's caption style joins this computer's", wait(lambda: mine(r) == ['Mine', 'Team yellow'], 10), mine(r))
         close_settings(r)
         r.s.run("[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.trim() === 'Captions')?.click()")

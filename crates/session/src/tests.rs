@@ -1110,6 +1110,27 @@ fn versions_stay_bounded_and_a_tampered_one_is_refused() {
     assert_eq!(s.state().unwrap().project.name, "Name 100");
 }
 
+#[test]
+fn media_in_a_data_folder_that_moved_is_found_and_other_media_stays() {
+    let root = std::env::temp_dir().join(format!("nuzky-moved-{}", new_id()));
+    let data = root.join("new/Documents/nuzky");
+    fs::create_dir_all(data.join("media")).unwrap();
+    fs::write(data.join("media/a.mov"), "a").unwrap();
+    let here = format!("{}/", data.display());
+    let project = |path: String| {
+        let mut project = Project::new("Trip");
+        project.assets.push(Asset { path, ..asset() });
+        project
+    };
+    let before = format!("{}/old/Documents/nuzky/", root.display());
+    let moved = |path: String| store::moved_into(&project(path), &data);
+    assert_eq!(moved(format!("{before}media/a.mov")), Some((before.clone(), here.clone())));
+    assert_eq!(moved(format!("{before}media/gone.mov")), None, "it is not in the folder now either");
+    assert_eq!(moved(format!("{here}media/a.mov")), None);
+    assert_eq!(moved("/elsewhere/a.mov".into()), None);
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// The first save event with `revision` (or any, with None), and its error.
 fn saved(rx: &std::sync::mpsc::Receiver<SessionEvent>, revision: Option<u64>) -> Option<String> {
     loop {

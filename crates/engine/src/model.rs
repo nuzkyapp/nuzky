@@ -602,7 +602,7 @@ pub struct Track {
 pub const CAPTIONS_TRACK: &str = "Captions";
 
 /// The languages captions can be translated into, the ones speech is recognised in (`SPEECH_LANGUAGES` in
-/// `src/lib/speech.ts`).
+/// `src/lib/transcript.ts`).
 pub const CAPTION_LANGUAGES: [(&str, &str); 9] = [
     ("cs", "Czech"),
     ("sk", "Slovak"),
@@ -1109,8 +1109,8 @@ pub enum ClipContent {
         #[serde(default)]
         transform: Transform,
         /// The spoken words of a generated caption, in order, so `style.highlight` can mark the one
-        /// being said. They count only while `text` is exactly their texts joined by single spaces;
-        /// after a manual edit of the text nothing is highlighted.
+        /// being said. They count only while `text` is exactly their texts joined by single spaces
+        /// or line breaks; after a manual edit of the text nothing is highlighted.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         words: Vec<CaptionWord>,
     },
@@ -1367,13 +1367,15 @@ pub struct CaptionWord {
 /// `src/lib/presets.ts` is the same.
 pub const KEYWORD_COLOR: &str = "#ffd400";
 
-/// Byte ranges in `text` of the words, or `None` when `text` is not the words joined by single spaces.
-pub(crate) fn word_ranges(text: &str, words: &[CaptionWord]) -> Option<Vec<std::ops::Range<usize>>> {
-    let mut at = 0;
+/// Byte ranges in `text` of the words, or `None` when `text` is not the words joined by single spaces or line breaks,
+/// with any around them.
+pub fn word_ranges(text: &str, words: &[CaptionWord]) -> Option<Vec<std::ops::Range<usize>>> {
+    let apart = [' ', '\n'];
+    let mut at = text.len() - text.trim_start_matches(apart).len();
     let mut ranges = Vec::with_capacity(words.len());
     for (i, word) in words.iter().enumerate() {
         if i > 0 {
-            at += text.get(at..)?.strip_prefix(' ').map(|_| 1)?;
+            at += text.get(at..)?.strip_prefix(apart).map(|_| 1)?;
         }
         let end = at + word.text.len();
         if text.get(at..end)? != word.text {
@@ -1382,19 +1384,19 @@ pub(crate) fn word_ranges(text: &str, words: &[CaptionWord]) -> Option<Vec<std::
         ranges.push(at..end);
         at = end;
     }
-    (at == text.len()).then_some(ranges)
+    text[at..].trim_start_matches(apart).is_empty().then_some(ranges)
 }
 
 /// Byte range in `text` of the word spoken at `t_us` (clip time), or `None` in a gap, outside the
-/// words, for zero-length words and when `text` is not the words joined by single spaces.
+/// words, for zero-length words and when `text` is not the words joined as `word_ranges` takes them.
 pub fn spoken_word(text: &str, words: &[CaptionWord], t_us: i64) -> Option<std::ops::Range<usize>> {
     let ranges = word_ranges(text, words)?;
     words.iter().zip(ranges).rev().find(|(w, _)| w.start_us <= t_us && t_us < w.end_us).map(|(_, range)| range)
 }
 
 /// Byte ranges in `text` of the key words: those `pick` marks (none without a pick) and those marked by
-/// hand, less those unmarked by hand. None when `text` is not the words joined by single spaces, so a
-/// caption edited by hand colours nothing.
+/// hand, less those unmarked by hand. None when `text` is not the words joined as `word_ranges` takes them,
+/// so a caption edited by hand colours nothing.
 pub fn key_words(text: &str, words: &[CaptionWord], pick: Option<KeywordPick>) -> Vec<std::ops::Range<usize>> {
     let Some(ranges) = word_ranges(text, words) else { return Vec::new() };
     let letters = |w: &CaptionWord| w.text.chars().filter(|c| c.is_alphanumeric()).count();

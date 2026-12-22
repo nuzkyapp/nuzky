@@ -1,10 +1,9 @@
 import { useRef, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ChevronDown, ChevronLeft, ChevronRight, Diamond, Maximize, Minimize, RotateCcw } from "lucide-react";
-import { clipOffset, cropAndMask, curveIndex, keyframeIndexAt, keyframeTolerance, ownTransform, transformAt, upsertKeyframe } from "../../lib/keyframes";
-import { LIMITS } from "../../lib/limits";
-import { DEFAULT_TRANSFORM } from "../../lib/presets";
-import { editClip, isCaptionTrack, readoutTime, setClipTransform, transformAtPlayhead, useEditor } from "../../lib/store";
+import { fillScale, framingOf } from "../../lib/framing";
+import { EASES, clipOffset, curveIndex, keyframeIndexAt, keyframeTolerance, noCurve, ownTransform, transformAt, upsertKeyframe, withEase } from "../../lib/keyframes";
+import { editClip, readoutTime, resetEdits, setClipTransform, useEditor } from "../../lib/store";
 import type { Asset, Clip, Ease, EditCmd, Transform } from "../../lib/types";
 import { Button, IconButton, Menu, Section, Segmented, Slider } from "../ui";
 import { FollowButton } from "./FollowButton";
@@ -52,13 +51,6 @@ function KeyframeControls({ clip, at }: { clip: Clip; at: AtPlayhead }) {
   );
 }
 
-const CURVES: { id: Ease; label: string }[] = [
-  { id: "linear", label: "Linear" },
-  { id: "easeIn", label: "Ease in" },
-  { id: "easeOut", label: "Ease out" },
-  { id: "smooth", label: "Smooth" },
-];
-
 /**
  * How the values move from the keyframe at or before the playhead on to the next one: a menu that names the two
  * keyframes, so it is clear which part of the clip it changes.
@@ -70,13 +62,12 @@ function CurveMenu({ clip, index: at, last }: { clip: Clip; index: number; /** T
   // Built from the latest confirmed keyframes, as the diamond is.
   const set = (ease: Ease, tUs: number) =>
     editClip(clip.id, (c) => {
-      const i = c.keyframes.findIndex((k) => k.tUs === tUs);
-      return i < 0 || i >= c.keyframes.length - 1 ? null : { type: "setKeyframes", clipId: c.id, keyframes: c.keyframes.map((k, j) => (j === i ? { ...k, ease } : k)) };
+      const keyframes = withEase(c, tUs, ease);
+      return keyframes && { type: "setKeyframes", clipId: c.id, keyframes };
     });
   // While the menu is open it stays on the keyframes it was opened for, though the playhead may move on.
   const index = menu ? clip.keyframes.findIndex((k) => k.tUs === menu.tUs) : at;
-  const ease = index >= 0 ? CURVES.find((c) => c.id === clip.keyframes[index].ease) : undefined;
-  const why = last ? "No keyframe after this one to curve to" : "Move the playhead to a keyframe or between two";
+  const ease = index >= 0 ? EASES.find((c) => c.id === clip.keyframes[index].ease) : undefined;
   return (
     <>
       <Button
@@ -86,7 +77,7 @@ function CurveMenu({ clip, index: at, last }: { clip: Clip; index: number; /** T
         aria-label={ease ? `Curve from keyframe ${index + 1} to ${index + 2}: ${ease.label}` : "Curve to next keyframe"}
         title={ease ? `How the picture moves from keyframe ${index + 1} to ${index + 2}` : undefined}
         disabled={index < 0}
-        disabledReason={why}
+        disabledReason={noCurve(last)}
         className="-mr-1.5 h-6 gap-1 px-1.5 text-[12px]"
         onClick={(e) => {
           button.current = e.currentTarget;
@@ -108,7 +99,7 @@ function CurveMenu({ clip, index: at, last }: { clip: Clip; index: number; /** T
             setMenu(null);
             requestAnimationFrame(() => button.current?.focus());
           }}
-          items={CURVES.map((c) => ({ label: c.label, checked: c.id === ease?.id, run: () => set(c.id, menu.tUs) }))}
+          items={EASES.map((c) => ({ label: c.label, checked: c.id === ease?.id, run: () => set(c.id, menu.tUs) }))}
         />
       )}
     </>
@@ -169,30 +160,12 @@ export function TransformSection({ clip, asset, caption = false, fold = false, f
   const { atIndex } = at;
   const transform = at;
   const set = (patch: Partial<Transform>, key: string) => setClipTransform(clip.id, patch, `${clip.id}:${key}`);
-  // Scale that makes the media cover the whole canvas instead of fitting inside it.
-  const fill =
-    asset && asset.width > 0
-      ? Math.max(canvas.width / asset.width, canvas.height / asset.height) / Math.min(canvas.width / asset.width, canvas.height / asset.height)
-      : 1;
   const keyed = clip.keyframes.length > 0;
-  const fillScale = Math.round(fill * 1000) / 1000;
-  // Which of the two the clip shows now, so the segmented control marks it; any other framing marks neither.
-  const centred = Math.abs(transform.x) < 1e-4 && Math.abs(transform.y) < 1e-4;
-  const framing = !centred ? null : Math.abs(transform.scale - 1) < 1e-4 ? "fit" : Math.abs(transform.scale - fillScale) < 1e-4 ? "fill" : null;
+  const fill = fillScale(asset, canvas);
   const said = summary(transform, clip.keyframes.length);
   const folding = useFold("transform", said, said !== "None");
 
-  // New text is centred; captions sit low in the frame, where the engine puts them.
-  // The crop at the playhead stays: it has its own section and reset.
-  const reset = () =>
-    editClip(clip.id, (c, track) => [
-      {
-        type: "updateClip",
-        clipId: c.id,
-        transform: { ...DEFAULT_TRANSFORM, y: isCaptionTrack(track) ? LIMITS.captionY : 0, ...cropAndMask(transformAtPlayhead(c, useEditor.getState().timeUs)) },
-      },
-      { type: "setKeyframes", clipId: c.id, keyframes: [] },
-    ]);
+  const reset = () => editClip(clip.id, (c, track) => resetEdits(c, track, useEditor.getState().timeUs));
 
   return (
     <Section
@@ -223,8 +196,8 @@ export function TransformSection({ clip, asset, caption = false, fold = false, f
       {asset && asset.kind !== "audio" && (
         <Segmented
           label="Fit or fill"
-          value={framing}
-          onChange={(id) => (id === "fit" ? set({ scale: 1, x: 0, y: 0 }, "fit") : set({ scale: fillScale, x: 0, y: 0 }, "fill"))}
+          value={framingOf(transform, fill)}
+          onChange={(id) => (id === "fit" ? set({ scale: 1, x: 0, y: 0 }, "fit") : set({ scale: fill, x: 0, y: 0 }, "fill"))}
           options={[
             { id: "fit", label: <SegLabel icon={<Minimize size={13} />}>Fit</SegLabel> },
             { id: "fill", label: <SegLabel icon={<Maximize size={13} />}>Fill</SegLabel> },

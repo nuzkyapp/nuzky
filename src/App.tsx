@@ -216,6 +216,7 @@ function onJob(job: JobEvent) {
     toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}. The preview plays the original file, which can stutter.` });
   if (job.kind === "matte" && job.status === "failed")
     toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}. The clip shows as recorded; choose None for its background to export it.` });
+  if (job.kind === "matte" && job.output === "nobody") toast({ kind: "info", text: `No person was found in ${job.label.replace("Finding the person in ", "")}, so it shows and exports as recorded.` });
   if (job.kind === "eyes" && job.status === "failed")
     toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}. The clip shows as recorded; turn Eye contact off to export it.` });
   // The cover editor reports its own model downloads.

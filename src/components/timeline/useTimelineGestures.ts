@@ -2,11 +2,11 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent, type RefOb
 import { api } from "../../lib/api";
 import { followPointer } from "../../lib/drag";
 import { closeSource } from "../../lib/source";
-import { isRetimed, retime } from "../../lib/retime";
+import { blockLead, blockLength, blockFloor, blockSpan, blockStart, liftBlock, mainSlot, moveBlock, packs, snap, trimEdge, trimEdit, trimLimits, trimResult, type Moving, type TrimLimits } from "../../lib/moves";
 import { FADE_STEP_US, MAIN_TRACK, clipEdges, findClip, isCaptionTrack, mainClips, maxFadeUs, projectDuration, endPreview, showEdit, useEditor, type EditInput } from "../../lib/store";
-import { US, lastFrame, nearestFrame, stepFrame } from "../../lib/time";
-import type { Clip, EditCmd, Project, Snapshot, Track } from "../../lib/types";
-import { clipAsset, trimZone } from "./ClipView";
+import { US, lastFrame, nearestFrame } from "../../lib/time";
+import type { Clip, Project, Snapshot, Track } from "../../lib/types";
+import { trimZone } from "./ClipView";
 
 export const SNAP_PX = 8;
 // How near the line between two tracks the pointer drops a clip on a new track there.
@@ -18,9 +18,7 @@ type Mode = "move" | "trimL" | "trimR" | "fadeIn" | "fadeOut";
 
 export const isFade = (mode: Mode) => mode === "fadeIn" || mode === "fadeOut";
 
-export interface Drag {
-  clip: Clip;
-  trackId: string;
+export interface Drag extends Moving, TrimLimits {
   mode: Mode;
   startX: number;
   startY: number;
@@ -28,137 +26,20 @@ export interface Drag {
   startScroll: number;
   moved: boolean;
   toggle: boolean;
-  dxUs: number;
-  /** undefined: same track, null: a new track, string: another track, `below`: a new track right below that one. */
-  target: string | null | { below: string } | undefined;
   /** Over the empty lane above the main track, which takes a video clip onto a new track right above it. */
   onLane?: boolean;
   snapUs: number | null;
   candidates: number[];
-  maxDurUs: number | null;
-  /** How far left of its start the left edge may go, for a clip played backwards or on a ramp. */
-  minLeftUs: number | null;
-  /** Where the clip before it on its track ends and the one after it starts, which a trim stops at. */
-  floorUs: number;
-  ceilUs: number;
-  sourceInUs: number | null;
-  speed: number;
   /** A fade drag: the sound fade at that end when it started, and the longest it may get. */
   fadeUs: number;
   maxFadeUs: number;
-  /** Set when a selected clip moves the selection: the selected clips on the other tracks off the main track, which
-   * it takes along by the same time on their tracks. Grabbed off the main track, selected main-track clips stay, as
-   * they sit back to back. */
-  group: Clip[] | null;
-  /** Set when a selected clip moves the selection: the selected clips of its track in their order, the grabbed one
-   * among them. They go onto `target` together keeping the time between them; without one, main-track clips go in
-   * together where the first of them lands and other clips move along their track like `group`. */
-  block: Clip[] | null;
 }
 
-/** Where the engine puts a clip moved or added to the magnetic main track: before the first other clip whose middle is later. */
-export function mainInsertIndex(others: Clip[], startUs: number) {
-  const i = others.findIndex((c) => c.startUs + c.durationUs / 2 > startUs);
-  return i < 0 ? others.length : i;
-}
-
-/**
- * Where main-track clips moved to `startUs` go in: before `others[at]`, the clips that stay, from `slotUs` on, and
- * not before `fromUs`.
- */
-export function mainSlot(main: Clip[], moving: ReadonlySet<string>, startUs: number, fromUs = 0) {
-  const others = main.filter((c) => !moving.has(c.id));
-  let at = mainInsertIndex(others, startUs);
-  let slotUs = others.slice(0, at).reduce((t, c) => t + c.durationUs, 0);
-  for (; slotUs < fromUs && at < others.length; at++) slotUs += others[at].durationUs;
-  return { others, at, slotUs };
-}
-
-/** Whether a drag of several clips puts the selected main-track clips back in together where the first of them lands. */
-export const packs = (d: Drag): d is Drag & { block: Clip[] } => !!d.block && d.target === undefined && d.trackId === MAIN_TRACK;
-
-/** How early the selected main-track clips may go in so the selected clips that follow them stop at the start no sooner. */
-export const blockFloor = (d: Drag & { block: Clip[] }) => (d.group?.length ? d.block[0].startUs - Math.min(...d.group.map((c) => c.startUs)) : 0);
-
-export const blockLength = (block: Clip[]) => block.reduce((t, c) => t + c.durationUs, 0);
-
-/** From the start of the first of the clips to the end of the last, as they keep the time between them. */
-export const blockSpan = (block: Clip[]) => block[block.length - 1].startUs + block[block.length - 1].durationUs - block[0].startUs;
-
-/** Where the selected main-track clips would start put back to back around the grabbed one, which stays in place. */
-export const blockLead = (block: Clip[], grabbed: Clip) => grabbed.startUs - blockLength(block.slice(0, Math.max(0, block.findIndex((c) => c.id === grabbed.id))));
-
-/** Where a drag of several main-track clips has the first of them, back to back with the others. */
-export const blockStart = (d: Drag & { block: Clip[] }) => Math.max(0, blockLead(d.block, d.clip) + d.dxUs);
-
-/**
- * The edits that put the main-track clips `ids` together, in their order, right before the main-track clip
- * `before` (at the end without one), and move the clips `along` off the main track by the time the first of them
- * moves. The engine puts each moved clip before the first other clip whose middle is later and packs the track
- * after every move, so each clip goes in at the start `before` has by then. Every move also shortens transitions to
- * the clips before them for the moment, so the transitions are set again once the clips are in place; the first clip
- * cannot take one, so clips at the start that are already in place do not move. Null when nothing would change.
- */
-export function moveBlock(project: Project, ids: string[], before: string | null, along: string[]): EditCmd[] | null {
-  let order = mainClips(project);
-  const block = order.filter((c) => ids.includes(c.id));
-  const rest = order.filter((c) => !ids.includes(c.id));
-  const at = before === null ? rest.length : rest.findIndex((c) => c.id === before);
-  if (block.length === 0 || at < 0) return null;
-  const placed = [...rest.slice(0, at), ...block, ...rest.slice(at)];
-  const kept = placed.findIndex((c, i) => c.id !== order[i].id);
-  if (kept < 0) return null;
-  const shiftUs = rest.slice(0, at).reduce((t, c) => t + c.durationUs, 0) - block[0].startUs;
-  const cmds: EditCmd[] = [];
-  for (const clip of block.filter((c) => !placed.slice(0, kept).includes(c))) {
-    const startUs = before === null ? Math.max(...order.map((c) => c.startUs + c.durationUs)) : order.find((c) => c.id === before)!.startUs;
-    cmds.push({ type: "moveClip", clipId: clip.id, trackId: MAIN_TRACK, startUs });
-    const next = order.filter((c) => c.id !== clip.id);
-    next.splice(before === null ? next.length : next.findIndex((c) => c.id === before), 0, clip);
-    let t = 0;
-    order = next.map((c) => ({ ...c, startUs: (t += c.durationUs) - c.durationUs }));
-  }
-  for (const c of order.slice(1)) if (c.transitionIn) cmds.push({ type: "setTransition", clipId: c.id, transition: c.transitionIn });
-  const others = along.filter((id) => (findClip(project, id)?.track.id ?? MAIN_TRACK) !== MAIN_TRACK);
-  if (others.length > 0 && shiftUs !== 0) cmds.push({ type: "moveClips", clipIds: others, offsetUs: shiftUs });
-  return cmds;
-}
-
-function newTrackFor(project: Project, from: Track) {
-  if (from.kind === "video") return { trackId: from.id, newTrack: "above" as const };
-  const kin = project.tracks.filter((t) => (t.kind === "audio") === (from.kind === "audio"));
-  return { trackId: kin[kin.length - 1].id, newTrack: from.kind === "audio" ? ("below" as const) : ("above" as const) };
-}
-
-/**
- * The edits that take the clips `ids` of the track `from` onto `target` by `offsetUs`, keeping the time between
- * them, and move the clips `along` on other tracks by the same time.
- */
-export function liftBlock(project: Project, from: Track, ids: string[], along: string[], offsetUs: number, target: Exclude<Drag["target"], undefined>): EditCmd[] {
-  const onto = target === null ? newTrackFor(project, from) : typeof target === "object" ? { trackId: target.below, newTrack: "below" as const } : { trackId: target };
-  const cmds: EditCmd[] = along.length > 0 && offsetUs !== 0 ? [{ type: "moveClips", clipIds: along, offsetUs }] : [];
-  return [...cmds, { type: "moveClips", clipIds: ids, offsetUs, ...onto }];
-}
-
-/**
- * Clip timing while a drag is in progress. Every value is whole microseconds (the engine takes
- * integers), rounded towards the inside of the source the same way the engine clamps a trim.
- */
+/** Clip timing while a drag is in progress. */
 export function dragResult(d: Drag, minUs: number): { startUs: number; durationUs: number; sourceInUs?: number } {
   const { clip } = d;
   if (d.mode === "move") return { startUs: Math.max(0, clip.startUs + d.dxUs), durationUs: clip.durationUs };
-  if (d.mode === "trimL") {
-    // The left edge stops where the source starts, at this clip's speed.
-    const lower = d.minLeftUs ?? (d.sourceInUs !== null ? Math.ceil(-d.sourceInUs / d.speed) : -clip.startUs);
-    const delta = Math.min(Math.max(d.dxUs, lower, d.floorUs - clip.startUs), clip.durationUs - minUs);
-    const speed = Math.fround(d.speed);
-    const rounded = Math.round(delta * speed);
-    const shift = d.floorUs > 0 && clip.startUs + roundAway(rounded / speed) < d.floorUs ? Math.ceil(delta * speed) : rounded;
-    const sourceInUs = d.sourceInUs !== null ? Math.max(0, d.sourceInUs + shift) : undefined;
-    return { startUs: clip.startUs + delta, durationUs: clip.durationUs - delta, sourceInUs };
-  }
-  const dur = Math.max(minUs, Math.min(clip.durationUs + d.dxUs, d.maxDurUs ?? Infinity, d.ceilUs - clip.startUs));
-  return { startUs: clip.startUs, durationUs: dur };
+  return trimResult(clip, d, d.mode === "trimL" ? "left" : "right", d.dxUs, minUs);
 }
 
 /**
@@ -171,22 +52,6 @@ export function keepSelection(done: Promise<Snapshot | null>) {
     const { selection, select } = useEditor.getState();
     if (snap && selection.join() === snap.select.join()) select(kept.filter((id) => findClip(snap.project, id)));
   });
-}
-
-const trimCmd = (d: Drag, r: ReturnType<typeof dragResult>): EditCmd => ({ type: "trimClip", clipId: d.clip.id, startUs: r.startUs, durationUs: r.durationUs, sourceInUs: r.sourceInUs ?? null });
-
-/** Rounds half away from zero, as Rust's `f64::round` in the engine, which keeps a clip's speed as an `f32`. */
-const roundAway = (v: number) => Math.sign(v) * Math.round(Math.abs(v));
-
-/**
- * Where the preview shows a trim's edge: the clip's first frame, where the main track packs it or where the engine
- * puts the start from the new source start, or its last frame.
- */
-function trimEdge(d: Drag, r: ReturnType<typeof dragResult>, fps: number): number {
-  if (d.mode === "trimR") return Math.max(r.startUs, stepFrame(r.startUs + r.durationUs, -1, fps));
-  if (d.trackId === MAIN_TRACK) return d.clip.startUs;
-  if (d.sourceInUs === null || r.sourceInUs === undefined) return r.startUs;
-  return Math.max(0, d.clip.startUs + roundAway((r.sourceInUs - d.sourceInUs) / Math.fround(d.speed)));
 }
 
 /** The fade a fade drag sets: the fade-in handle lengthens it to the right, the fade-out handle to the left. */
@@ -223,12 +88,6 @@ function edgeScroll(el: HTMLElement, x: number, y: number, lanesAt: { left: numb
   el.scrollLeft = dx > 0 ? Math.max(left, Math.min(left + dx, maxLeft)) : left + dx;
   if (vertical) el.scrollTop += speed(r.top + el.clientHeight - y) - speed(y - r.top - lanesAt.top);
   return el.scrollLeft !== left || el.scrollTop !== top;
-}
-
-export function snap(value: number, candidates: number[], thr: number): number | null {
-  let best: number | null = null;
-  for (const c of candidates) if (Math.abs(c - value) <= thr && (best === null || Math.abs(c - value) < Math.abs(best - value))) best = c;
-  return best;
 }
 
 /**
@@ -373,7 +232,7 @@ export function useTimelineGestures({
         edit({ type: "moveClip", clipId: d.clip.id, trackId, startUs: r.startUs });
       }
     } else {
-      edit(trimCmd(d, r));
+      edit(trimEdit(d.clip, r));
     }
     select([d.clip.id]);
   };
@@ -392,21 +251,7 @@ export function useTimelineGestures({
       // The fade handles sit over the top of the trim zones.
       const fade = (e.target as HTMLElement).closest<HTMLElement>("[data-fade]")?.dataset.fade;
       const mode: Mode = fade === "in" ? "fadeIn" : fade === "out" ? "fadeOut" : x <= edge ? "trimL" : x >= rect.width - edge ? "trimR" : "move";
-      const asset = clipAsset(project, clip);
       const media = clip.content.type === "media" ? clip.content : null;
-      const timed = media && asset && asset.kind !== "image" && media.speed !== 0 ? media : null;
-      // Played backwards or on a ramp, the edges stop where the clip's way through its file reaches the file's ends;
-      // the engine works out the source start, from the edge's time.
-      const map = timed && isRetimed(timed) ? retime(timed, clip.durationUs) : null;
-      const ends = map && asset ? [map.offsetOf(0), map.offsetOf(asset.durationUs)] : null;
-      const sourceInUs = timed && !ends ? timed.sourceInUs : null;
-      // The right edge stops where the source ends, at this clip's speed (floored like the engine).
-      const maxDurUs = ends ? Math.floor(Math.max(...ends)) : sourceInUs !== null && asset && media ? Math.floor((asset.durationUs - sourceInUs) / media.speed) : null;
-      const minLeftUs = ends ? Math.ceil(Math.min(...ends)) : null;
-      const neighbours = track.id === MAIN_TRACK ? [] : track.clips.filter((c) => c.id !== clip.id);
-      const floorUs = Math.max(0, ...neighbours.filter((c) => c.startUs < clip.startUs).map((c) => c.startUs + c.durationUs));
-      const pushes = media?.speed === 0;
-      const ceilUs = pushes ? Infinity : Math.min(Infinity, ...neighbours.filter((c) => c.startUs > clip.startUs).map((c) => c.startUs));
       const selection = useEditor.getState().selection;
       const grouped = mode === "move" && selection.length > 1 && selection.includes(clip.id);
       const group = grouped ? project.tracks.flatMap((t) => (t.id === MAIN_TRACK || t.id === track.id ? [] : t.clips.filter((c) => selection.includes(c.id)))) : null;
@@ -419,7 +264,7 @@ export function useTimelineGestures({
       const locked = !!useEditor.getState().aiRun;
       const el = scroller.current;
       const maxLeft = el ? el.scrollWidth - el.clientWidth : 0;
-      let d: Drag = { clip, trackId: track.id, mode, startX: e.clientX, startY: e.clientY, startScroll: el?.scrollLeft ?? 0, moved: false, toggle: e.shiftKey || (MAC ? e.metaKey : e.ctrlKey), dxUs: 0, target: undefined, snapUs: null, candidates, maxDurUs, minLeftUs, floorUs, ceilUs, sourceInUs, speed: media?.speed ?? 1, fadeUs: (mode === "fadeIn" ? media?.fadeInUs : media?.fadeOutUs) ?? 0, maxFadeUs: maxFadeUs(clip.durationUs), group, block };
+      let d: Drag = { clip, trackId: track.id, mode, startX: e.clientX, startY: e.clientY, startScroll: el?.scrollLeft ?? 0, moved: false, toggle: e.shiftKey || (MAC ? e.metaKey : e.ctrlKey), dxUs: 0, target: undefined, snapUs: null, candidates, ...trimLimits(project, track, clip), fadeUs: (mode === "fadeIn" ? media?.fadeInUs : media?.fadeOutUs) ?? 0, maxFadeUs: maxFadeUs(clip.durationUs), group, block };
       setDrag(d);
 
       // Pointer moves are handled once per display frame: a fast mouse sends several per frame, and each
@@ -438,9 +283,9 @@ export function useTimelineGestures({
         if (key === shown) return;
         if (shown === null) playheadUs = timeUs;
         shown = key;
-        showEdit([trimCmd(d, r)]);
+        showEdit([trimEdit(clip, r)]);
         closeSource();
-        api.seek(trimEdge(d, r, snap.project.canvas.fps)).catch((e) => console.error("seek", e));
+        api.seek(trimEdge(clip, d, d.mode === "trimL" ? "left" : "right", track.id === MAIN_TRACK, r, snap.project.canvas.fps)).catch((e) => console.error("seek", e));
       };
       const apply = (scroll: boolean) => {
         frame = 0;

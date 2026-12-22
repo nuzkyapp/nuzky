@@ -5,10 +5,8 @@ import { useAgent } from "./agent";
 import { useDock } from "./dock";
 import { changeStyle, loadStyle, useStyle } from "./style";
 import { undoAction, useEditor } from "./store";
+import { leftOut, type TemplateMode } from "./styleText";
 import type { JobEvent, TemplatePreview, TemplateView } from "./types";
-
-/** Where the panel was opened: the editor, for the open project and the style, or Your style, for the style alone. */
-export type TemplateMode = "project" | "style";
 
 type TemplateState = {
   /** The editor's Cut like a video dialog. */
@@ -99,14 +97,6 @@ export async function installYtdlp() {
 
 export function chooseAnother() {
   useTemplate.setState({ jobId: null, view: null, source: null, error: null, preview: null, leaveOut: { project: null, style: null }, added: null });
-}
-
-/** One video's length is no rule for every video, so on Your style it starts turned off. */
-const FIRST_LEFT_OUT: Record<TemplateMode, string[]> = { project: [], style: ["Format and length"] };
-
-/** The rules turned off in the panel opened in `mode`: the user's choice there, else where that panel starts. */
-export function leftOut(state: Pick<TemplateState, "leaveOut" | "view">, mode: TemplateMode): string[] {
-  return state.leaveOut[mode] ?? FIRST_LEFT_OUT[mode].filter((title) => state.view?.rules.some((r) => r.title === title));
 }
 
 export function toggleRule(title: string, on: boolean, mode: TemplateMode) {

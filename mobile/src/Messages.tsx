@@ -1,0 +1,149 @@
+import { CircleAlert, Info, X } from 'lucide-react-native';
+import { useEffect } from 'react';
+import { Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { FullWindowOverlay } from 'react-native-screens';
+
+import { useEngine, type Offer } from './engine';
+import { color, font } from './theme';
+import type { Snapshot } from './types';
+
+const SHOWN_MS = 5000;
+/** With something to press, long enough to read it and decide. */
+const OFFERED_MS = 10_000;
+/** How far messages stay from the screen's sides, and the widest one. */
+const SIDE = 16;
+const WIDEST = 440;
+
+/** Tells the user what happened or why something cannot happen now, over any screen or sheet, with what can be done
+ * about it, such as Undo. */
+export const say = (text: string, offer: Offer | null = null) => useEngine.setState({ info: text, offer, infoStays: false });
+
+const forget = () => useEngine.setState({ info: null, offer: null, infoStays: false });
+
+let screens = 1;
+
+/** Told how many screens lie over one another. An Undo goes as another screen opens over the one it was offered on, where
+ * it would lie over that screen's own controls. */
+export function screensOpen(count: number) {
+  if (count > screens && useEngine.getState().offer?.label === 'Undo') forget();
+  screens = count;
+}
+
+type Snapshots = { snapshot: Snapshot | null };
+
+/** Lets the message `text` go once `over` says so. */
+function forgetOnce(text: string, over: (now: Snapshots, before: Snapshots) => boolean) {
+  const stop = useEngine.subscribe((now, before) => {
+    if (now.info !== text) return stop();
+    if (over(now, before)) forget();
+  });
+}
+
+/** Says why something cannot happen now, until the project changes, as it may be possible then. */
+export function sayWhy(why: string) {
+  say(why);
+  forgetOnce(why, ({ snapshot }, before) => snapshot !== before.snapshot && !snapshot?.openRunLabel);
+}
+
+/** Says what an edit did, until the project is no longer as the edit left it (`done`): Undo or another edit may have made
+ * it untrue. */
+export function sayDone(text: string, done: Pick<Snapshot, 'revision' | 'sessionEpoch'>, offer: Offer | null = null) {
+  say(text, offer);
+  forgetOnce(text, ({ snapshot }) => snapshot?.sessionEpoch !== done.sessionEpoch || snapshot.revision > done.revision);
+}
+
+/** The app's messages, over every screen and sheet: they go by themselves unless they tell of a state that lasts. */
+export function MessageHost() {
+  const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  const error = useEngine((s) => s.error);
+  const info = useEngine((s) => s.info);
+  const offer = useEngine((s) => s.offer);
+  const stays = useEngine((s) => s.infoStays);
+  const lasting = useEngine((s) => s.saveFailed || (!!s.error && s.error === s.previewError));
+  useEffect(() => {
+    if (!error || lasting) return;
+    const timer = setTimeout(() => useEngine.setState((s) => (s.error === error ? { error: null } : {})), SHOWN_MS);
+    return () => clearTimeout(timer);
+  }, [error, lasting]);
+  useEffect(() => {
+    if (!info || stays) return;
+    const timer = setTimeout(forget, offer ? OFFERED_MS : SHOWN_MS);
+    return () => clearTimeout(timer);
+  }, [info, offer, stays]);
+  if (!error && !info) return null;
+  // Yoga measures a centred row by its own limit alone, so the limit is the room there is.
+  const maxWidth = Math.min(WIDEST, width - insets.left - insets.right - 2 * SIDE);
+  const messages = (
+    <View pointerEvents="box-none" style={[styles.host, { top: insets.top + 50, left: insets.left + SIDE, right: insets.right + SIDE }]}>
+      {error && <Message key={error} text={error} maxWidth={maxWidth} failed onClose={() => useEngine.setState({ error: null })} />}
+      {info && <Message key={info} text={info} maxWidth={maxWidth} offer={offer} onClose={forget} />}
+    </View>
+  );
+  if (Platform.OS !== 'ios') return messages;
+  return (
+    <FullWindowOverlay unstable_accessibilityContainerViewIsModal={false}>
+      <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
+        {messages}
+      </View>
+    </FullWindowOverlay>
+  );
+}
+
+function Message({
+  text,
+  maxWidth,
+  failed,
+  offer,
+  onClose,
+}: {
+  text: string;
+  maxWidth: number;
+  failed?: boolean;
+  offer?: Offer | null;
+  onClose: () => void;
+}) {
+  const Icon = failed ? CircleAlert : Info;
+  return (
+    <View style={[styles.message, { maxWidth }]}>
+      <Pressable
+        accessibilityRole="alert"
+        accessibilityLiveRegion="polite"
+        accessibilityHint="Dismisses the message"
+        onPress={onClose}
+        style={styles.body}>
+        <Icon size={18} color={failed ? color.danger : color.accent} />
+        <Text style={styles.text}>{text}</Text>
+        {!offer && <X size={16} color={color.muted} />}
+      </Pressable>
+      {offer && (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            onClose();
+            offer.run();
+          }}
+          style={styles.offer}>
+          <Text style={styles.offerLabel}>{offer.label}</Text>
+        </Pressable>
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  host: { position: 'absolute', alignItems: 'center', gap: 8 },
+  message: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: color.rim,
+    backgroundColor: color.raised,
+  },
+  body: { flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12 },
+  text: { flexShrink: 1, color: color.fg, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
+  offer: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 14 },
+  offerLabel: { color: color.accent, fontFamily: font.semibold, fontSize: 14 },
+});

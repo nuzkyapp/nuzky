@@ -15,6 +15,7 @@ use ff::util::{color, format::Pixel, frame};
 use ffmpeg_next as ff;
 
 use crate::audio::lock_cache;
+use crate::hold;
 use crate::media::{
     VideoDecoder, file_key, is_full_range, is_image_format, matrix, open_input, set_sws_colorspace, sws_colorspace,
     video_stream,
@@ -22,8 +23,12 @@ use crate::media::{
 
 /// Raised whenever proxies are made differently, so ones made before are made again.
 pub const PROXY_VERSION: &str = "v2";
-/// Proxies are at most 1080p: the preview is at most 1280 px on its longer side.
-const SHORT_SIDE: u32 = 1080;
+const PHONE: bool = cfg!(any(target_os = "ios", target_os = "android"));
+/// Proxies are at most 1080p: the preview is at most 1280 px on its longer side. A phone's are 720p, which is that
+/// size, as they take its space and battery.
+const SHORT_SIDE: u32 = if PHONE { 720 } else { 1080 };
+/// H.264 up to this size plays from the file itself.
+const LIGHT_SIDE: u32 = 1080;
 /// A keyframe every 15 frames, so a jump decodes at most 14 frames before the one it shows.
 const GOP: u32 = 15;
 /// Frame times in microseconds, the unit `VideoDecoder` reports them in.
@@ -52,7 +57,7 @@ pub fn open_decoder(cache_dir: &Path, source: &Path) -> Result<VideoDecoder> {
 pub fn wanted(path: &Path) -> Result<bool> {
     let input = open_input(path)?;
     let Some(stream) = video_stream(&input).filter(|_| !is_image_format(&input)) else { return Ok(false) };
-    if ff::encoder::find_by_name("libx264").is_none() {
+    if encoder().is_none() {
         return Ok(false);
     }
     let heavy = matches!(stream.parameters().id(), ff::codec::Id::HEVC | ff::codec::Id::AV1 | ff::codec::Id::VP9);
@@ -61,7 +66,12 @@ pub fn wanted(path: &Path) -> Result<bool> {
         .format()
         .descriptor()
         .is_some_and(|d| unsafe { (*d.as_ptr()).flags } & ff::ffi::AV_PIX_FMT_FLAG_ALPHA as u64 != 0);
-    Ok(!alpha && (heavy || decoder.width().min(decoder.height()) > SHORT_SIDE))
+    Ok(!alpha && (heavy || decoder.width().min(decoder.height()) > LIGHT_SIDE))
+}
+
+/// libx264, or a phone's own H.264 encoder: the phone's FFmpeg has no libx264.
+fn encoder() -> Option<ff::Codec> {
+    ["libx264", "h264_videotoolbox", "h264_mediacodec"].into_iter().find_map(ff::encoder::find_by_name)
 }
 
 /// Makes the proxy of `source` unless it exists. Concurrent callers wait for one of them. An error from
@@ -98,13 +108,16 @@ fn remove_others(path: &Path) {
 }
 
 /// Decodes on the GPU where FFmpeg can, a few parts of the video at once, and in software where it cannot or the
-/// GPU fails on a frame. Both give the same frames.
+/// GPU fails on a frame. Both give the same frames. A GPU a hold took away fails the copy, for `hold::again_after_hold`.
 fn transcode(source: &Path, out: &Path, progress: &mut impl FnMut(f32) -> Result<()>) -> Result<()> {
+    let holds = hold::count();
     let stopped = Cell::new(false);
     let mut report = |p| progress(p).inspect_err(|_| stopped.set(true));
     match on_gpu(source, &mut report) {
         Ok((decoders, starts)) => match encode(decoders, &starts, out, &mut report) {
-            Err(e) if !stopped.get() => log::warn!("Decoding {} in software: {e:#}", source.display()),
+            Err(e) if !stopped.get() && hold::count() == holds => {
+                log::warn!("Decoding {} in software: {e:#}", source.display())
+            }
             done => return done,
         },
         Err(e) if stopped.get() => return Err(e),
@@ -126,6 +139,10 @@ const PARTS_AHEAD: usize = 4;
 /// GPU decoders for the parts of the video, and where the parts start.
 fn on_gpu(source: &Path, progress: &mut impl FnMut(f32) -> Result<()>) -> Result<(Vec<VideoDecoder>, Vec<i64>)> {
     let first = VideoDecoder::open_hardware(source)?;
+    // A phone has one decoder for 4K, so its video is one part.
+    if PHONE {
+        return Ok((vec![first], vec![i64::MIN]));
+    }
     let starts = part_starts(source, progress)?;
     let mut decoders = vec![first];
     for _ in 1..PARTS_AT_ONCE.min(starts.len()) {
@@ -176,7 +193,7 @@ fn encode(
     out: &Path,
     progress: &mut impl FnMut(f32) -> Result<()>,
 ) -> Result<()> {
-    let codec = ff::encoder::find_by_name("libx264").context("Preview proxies need the libx264 encoder")?;
+    let codec = encoder().context("Preview proxies need an H.264 encoder")?;
     let duration = decoders[0].duration_us().max(1);
     let frame_us = decoders[0].frame_duration_us;
     let mut octx = ff::format::output_as(out, "mp4").with_context(|| format!("Cannot create {}", out.display()))?;
@@ -425,16 +442,25 @@ fn open_encoder(
         (*ctx).color_primaries = f.color_primaries().into();
         (*ctx).color_trc = f.color_transfer_characteristic().into();
     }
-    // MP4 keeps the stream headers once, not before every keyframe.
-    enc.set_flags(ff::codec::Flags::GLOBAL_HEADER);
+    // MP4 keeps the stream headers once, not before every keyframe. FFmpeg's MediaCodec encoder has none to give before
+    // it encodes; MP4 takes them from its first packet.
+    if codec.name() != "h264_mediacodec" {
+        enc.set_flags(ff::codec::Flags::GLOBAL_HEADER);
+    }
     let mut options = ff::Dictionary::new();
-    options.set("preset", "veryfast");
-    options.set("tune", "fastdecode");
-    options.set("crf", "20");
-    // Four threads, eight cores for the two parts at once: 10 minutes of 1080p phone HEVC on an M4 Pro take 40 s
-    // instead of 58 s with two (docs/PERFORMANCE.md). Decoding the original for the preview meanwhile takes about a
-    // quarter of a core.
-    options.set("threads", "4");
+    if codec.name() == "libx264" {
+        options.set("preset", "veryfast");
+        options.set("tune", "fastdecode");
+        options.set("crf", "20");
+        // Four threads, eight cores for the two parts at once: 10 minutes of 1080p phone HEVC on an M4 Pro take 40 s
+        // instead of 58 s with two (docs/PERFORMANCE.md). Decoding the original for the preview meanwhile takes about
+        // a quarter of a core.
+        options.set("threads", "4");
+    } else {
+        // A phone's encoder takes a bit rate in place of a quality.
+        let pixels = f64::from(w) * f64::from(h) * 1e6 / frame_us.max(1) as f64;
+        enc.set_bit_rate((pixels * crate::export::hardware_bits_per_pixel(20, false)) as usize);
+    }
     let enc = enc.open_with(options).context("Opening the H.264 encoder for the preview proxy failed")?;
     let mut scaler =
         scaling::Context::get(f.format(), f.width(), f.height(), Pixel::YUV420P, w, h, scaling::Flags::BICUBIC)?;

@@ -214,6 +214,11 @@ impl Download {
         }
     }
 
+    /// The face and person models, or the scene model, it downloads; none for the speech model.
+    pub fn models(&self) -> &[Model] {
+        &self.vision
+    }
+
     /// Downloads the models the question was about, for the speech model the one the app named.
     pub fn run(&self, report: Report) -> anyhow::Result<()> {
         let progress = |value: f32, phase: &str| report(value, Some(phase));

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { Check, Ellipsis } from "lucide-react";
-import { blocked, renameProject, useLibrary, whenLabel } from "../../lib/library";
+import { blocked, renameProject, useLibrary } from "../../lib/library";
+import { whenLabel } from "../../lib/time";
 import { formatLabel } from "../../lib/presets";
 import { useEditor } from "../../lib/store";
 import type { LibraryProject } from "../../lib/types";

@@ -1,129 +1,457 @@
-import { Check, ChevronDown, Pause, PenLine, Scissors, Sparkles, type LucideIcon } from 'lucide-react-native';
-import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  CircleCheck,
+  Clapperboard,
+  Ellipsis,
+  Gauge,
+  Highlighter,
+  PenLine,
+  RotateCcw,
+  Scissors,
+  TextSelect,
+} from 'lucide-react-native';
+import { router } from 'expo-router';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ActivityIndicator, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 
+import { captionWordsIn, keyWordEdits } from '../../../../src/lib/keywords';
+import { isCaptionTrack } from '../../../../src/lib/project';
+import { offersReels } from '../../../../src/lib/reelRules';
+import { formatDuration, lastFrame, nearestFrame } from '../../../../src/lib/time';
+import {
+  CUT_KINDS,
+  CUT_LEVEL_NAMES,
+  MIN_CHAPTERS_VIDEO_US,
+  PAUSE_SPEEDS,
+  count,
+  cutCount,
+  cutsText,
+  distinctCuts,
+  languageName,
+  missingClips,
+  nameToSave,
+  sameShape,
+  sentenceAt,
+  speechBlocker,
+  tokenCounts,
+  tokenize,
+  type Token,
+} from '../../../../src/lib/transcript';
+import type { TranscriptCutView, UnavailableKind, UnavailableTranscript } from '../../../../src/lib/types';
 import { prompt, showActionSheet } from '../../ActionSheet';
-import { acceptSnapshot, call, message, useEngine } from '../../engine';
+import { useSpeechDownload } from '../../components/SpeechDownload';
+import { SpeechProgress, WaitingForModel } from '../../components/SpeechRun';
+import { call, result, edit, message, seek, sessionEpoch, useEngine } from '../../engine';
+import { fileName, saveText } from '../../files';
+import { say, sayWhy } from '../../Messages';
+import { choiceLabel, chooseLanguage } from '../../models';
+import { loadNames, saveName, useNames } from '../../names';
+import { chooseOpen } from '../../reels';
+import { setSettings, useSettings } from '../../settings';
+import { askAgain, openModels, speechMessage, startSpeech, useSpeechFailure, useWaitingSpeech } from '../../speech';
 import { color, font, time } from '../../theme';
-import type { Clip, Project, Snapshot } from '../../types';
-import { mainClips, openPanel, projectDuration, useLock } from '../state';
-import { CUT_LEVEL_NAMES, SelectionBar, cutLevel, cutSpeech, seconds, setCutLevel, type TranscriptView } from './Edit';
+import {
+  chooseTake,
+  correctWord,
+  cutPauses,
+  cutWords,
+  removePauses,
+  removeRetakes,
+  setCutLevel,
+  useCutLevel,
+  useTranscript,
+} from '../../transcript';
+import type { Clip, Project, TranscriptView } from '../../types';
+import { Button } from '../../ui';
+import { Action, Actions, ChipRow, LockNote, Note, Option, PanelTabs } from '../parts';
+import { findLost, lostKind } from '../missing';
+import { editNext } from '../styles';
+import { mainClips, openPanel, projectDuration, useEditor, useLock, type TranscriptTab } from '../state';
+import { BrollTab, hasRecordings } from './Broll';
+import { ChaptersTab } from './Chapters';
+import { SelectionBar } from './Edit';
+import { Slider } from './Slider';
+import { Words } from './Words';
 
-/** The transcript with what removing retakes would cut: earlier attempts of restarted sentences and filler words. */
-type Speech = TranscriptView & { retakes: number; fillers: number };
+const TABS: { id: TranscriptTab; label: string }[] = [
+  { id: 'words', label: 'Words' },
+  { id: 'chapters', label: 'Chapters' },
+  { id: 'broll', label: 'B-roll' },
+];
+
+const LEVELS = CUT_LEVEL_NAMES.map((label, i) => ({ id: i + 1, label }));
+const SPEEDS = [{ id: 0, label: 'Cut' }, ...PAUSE_SPEEDS.map((speed) => ({ id: speed, label: `${speed}x` }))];
 
 const isImage = (project: Project, clip: Clip) => {
   const content = clip.content;
   return content.type === 'media' && project.assets.find((a) => a.id === content.assetId)?.kind === 'image';
 };
 
-const count = (n: number, one: string) => (n > 0 ? `${n} ${one}${n === 1 ? '' : 's'}` : null);
+/** Why nothing can be cut while the words of a file do not show. */
+const UNAVAILABLE: Record<UnavailableKind, string> = {
+  missing: 'Find the missing file first.',
+  unreadable: "A file's words can't be read, see why above.",
+  changed: 'Transcribe the remaining clips first.',
+};
 
-/** What removing retakes cuts, "2 retakes, 3 filler words and pauses", or null without retakes and filler words. */
-function retakeParts(view: Speech) {
-  if (view.retakes + view.fillers === 0) return null;
-  const parts = [count(view.retakes, 'retake'), count(view.fillers, 'filler word'), view.pauses.length > 0 ? 'pauses' : null].filter(
-    (p) => p !== null,
-  );
-  return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0];
-}
+const COUNTING = 'Wait until the cuts are counted.';
 
-type Cut = { snapshot: Snapshot; startUs: number; removedUs: number };
-
-/** Cuts every retake, filler word and hesitation, and every pause the view's step cuts, as one undo step. */
-async function removeRetakes(view: Speech, what: string) {
-  const done = await call<Cut>('removeRetakes', { key: view.key, level: view.level, epoch: useEngine.getState().snapshot?.sessionEpoch });
-  acceptSnapshot(done.snapshot);
-  useEngine.setState((s) => ({ transport: { ...s.transport, tUs: done.startUs } }));
-  call('seek', { tUs: done.startUs }).catch(() => {});
-  return `Removed ${what} · ${seconds(done.removedUs)}`;
-}
-
-/** Corrects how word `i` reads, in the transcript and in the captions that show it, as one undo step. */
-async function correctWord(view: Speech, i: number, text: string) {
-  const shown = view.words[i].text;
-  const epoch = useEngine.getState().snapshot?.sessionEpoch;
-  const done = await call<{ snapshot: Snapshot; captions: number }>('correctWords', { key: view.key, i, text, expected: shown, epoch });
-  acceptSnapshot(done.snapshot);
-  const captions = done.captions > 0 ? `, also in ${done.captions === 1 ? 'its caption' : `${done.captions} captions`}` : '';
-  return `Corrected “${shown}” to “${text}”${captions}`;
-}
-
-type Picked = { from: number; to: number } | { pause: number } | null;
-
-/** The words in reading order, with each pause before the word it comes before. */
-function lines(view: TranscriptView) {
-  const items: ({ word: number } | { pause: number })[] = [];
-  let p = 0;
-  view.words.forEach((word, i) => {
-    while (p < view.pauses.length && view.pauses[p].startUs < word.startUs) items.push({ pause: p++ });
-    items.push({ word: i });
-  });
-  while (p < view.pauses.length) items.push({ pause: p++ });
-  return items;
-}
-
+/** Cutting by words: the timeline's speech as text, its chapters, and recordings to show over what is said. */
 export function TranscriptTool({ project }: { project: Project }) {
-  const lock = useLock();
-  const snapshot = useEngine((s) => s.snapshot);
-  const tUs = useEngine((s) => s.transport.tUs);
-  const [view, setView] = useState<Speech | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [picked, setPicked] = useState<Picked>(null);
-  const [busy, setBusy] = useState(false);
-  const [level, setLevel] = useState<number | null>(null);
-  const [said, setSaid] = useState<string | null>(null);
+  const tab = useEditor((s) => s.transcriptTab);
+  const offered: Record<TranscriptTab, boolean> = {
+    words: true,
+    chapters: projectDuration(project) >= MIN_CHAPTERS_VIDEO_US || !!project.chapters?.length,
+    broll: hasRecordings(project),
+  };
+  const tabs = TABS.filter(({ id }) => offered[id]);
+  const shown = offered[tab] ? tab : 'words';
+  const { view, error, stale } = useTranscript();
+  const words = view?.words.length ?? 0;
+  return (
+    <View style={styles.screen}>
+      <Strip project={project} />
+      <View style={styles.sheet}>
+        <View style={styles.head}>
+          <Text accessibilityRole="header" style={styles.title}>
+            Transcript
+          </Text>
+          <Text style={styles.detail}>{words > 0 && count(words, 'word')}</Text>
+          {offersReels(project) && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Reels from this video"
+              hitSlop={7}
+              onPress={openReels}
+              style={styles.reels}>
+              <Clapperboard size={14} color={color.accent} />
+              <Text style={styles.reelsLabel}>Reels</Text>
+            </Pressable>
+          )}
+          {words > 0 && <More project={project} />}
+          <Pressable accessibilityRole="button" accessibilityLabel="Done" hitSlop={7} onPress={() => openPanel(null)} style={styles.check}>
+            <Check size={16} color="#000" strokeWidth={3} />
+          </Pressable>
+        </View>
+        {tabs.length > 1 && (
+          <PanelTabs tabs={tabs} value={shown} onChange={(id) => useEditor.setState({ transcriptTab: id })} label="Transcript" />
+        )}
+        {shown === 'chapters' && <ChaptersTab project={project} />}
+        {shown === 'broll' && <BrollTab project={project} />}
+        {shown === 'words' && <WordsTab project={project} view={view} error={error} stale={stale} />}
+      </View>
+    </View>
+  );
+}
 
+/** Finds reels in the open video, or comes back to those found in it. */
+function openReels() {
+  call('pause').catch(() => {});
+  chooseOpen();
+  router.push({ pathname: '/reels-from-video', params: { from: 'editor' } });
+}
+
+/** The main track as a thin strip with the playhead, which a finger moves, on its own so a played frame redraws nothing
+ * else. */
+function Strip({ project }: { project: Project }) {
+  const durationUs = projectDuration(project);
+  const { fps } = project.canvas;
+  const second = useEngine((s) => Math.round(s.transport.tUs / 1e6));
+  const share = useEngine((s) => Math.round((Math.min(s.transport.tUs, durationUs) / Math.max(1, durationUs)) * 1000) / 10);
+  const go = (to: number) => {
+    const { playing } = useEngine.getState().transport;
+    if (playing) call('pause').catch(() => {});
+    seek(Math.max(0, Math.min(nearestFrame(to * durationUs, fps), lastFrame(durationUs, fps))));
+  };
+  return (
+    <View style={styles.strip}>
+      <Text style={styles.stripTime}>{time(second * 1e6)}</Text>
+      <View style={styles.film}>
+        {mainClips(project).map((clip) => (
+          <View key={clip.id} style={{ flex: clip.durationUs, backgroundColor: isImage(project, clip) ? color.image : color.video }} />
+        ))}
+        <View style={[styles.stripHead, { left: `${share}%` }]} />
+        <View style={StyleSheet.absoluteFill}>
+          <Slider
+            bare
+            label="Playhead"
+            knob={20}
+            value={share / 100}
+            text={time(second * 1e6)}
+            onChange={(to) => {
+              useEngine.setState({ scrubbing: true });
+              go(to);
+            }}
+            onDone={(to) => {
+              go(to);
+              useEngine.setState({ scrubbing: false });
+            }}
+          />
+        </View>
+      </View>
+      <Text style={styles.stripTime}>{time(durationUs)}</Text>
+    </View>
+  );
+}
+
+/** Taking the words out of Nuzky, and recognising them again. */
+function More({ project }: { project: Project }) {
+  const running = useEngine((s) => !!speechJob(s));
+  const text = (timed: boolean) => result<string>('transcriptText', { timed, epoch: sessionEpoch() });
+  const save = async (timed: boolean) => {
+    const words = await text(timed);
+    if (await saveText(`${fileName(project.name)} transcript.txt`, words)) say('Saved the transcript');
+  };
+  const actions: [string, () => Promise<unknown> | void][] = [
+    ['Share text', async () => Share.share({ message: await text(false) })],
+    ['Save as text', () => save(false)],
+    ['Save with times', () => save(true)],
+    ['Transcribe again', () => (running ? sayWhy('Wait for speech recognition to finish.') : askAgain({}, 'Transcript'))],
+  ];
+  const open = () =>
+    showActionSheet(
+      { options: [...actions.map(([label]) => label), 'Cancel'], cancelButtonIndex: actions.length, userInterfaceStyle: 'dark' },
+      (i) => {
+        const done = actions[i]?.[1]();
+        if (done) done.catch((e) => useEngine.setState({ error: message(e) }));
+      },
+    );
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Share, save or transcribe again"
+      hitSlop={7}
+      onPress={open}
+      style={styles.more}>
+      <Ellipsis size={18} color={color.fg} />
+    </Pressable>
+  );
+}
+
+/** The recognition that runs now, for the words or for captions: they share one slot. */
+const speechJob = (s: ReturnType<typeof useEngine.getState>) =>
+  Object.values(s.jobs).find((job) => (job.kind === 'transcribe' || job.kind === 'captions') && !job.done);
+
+function WordsTab({
+  project,
+  view,
+  error,
+  stale,
+}: {
+  project: Project;
+  view: TranscriptView | null;
+  error: string | null;
+  stale: boolean;
+}) {
+  const running = useEngine(speechJob);
+  const failure = useSpeechFailure('transcribe');
+  const download = useSpeechDownload();
+  const waiting = useWaitingSpeech((s) => !!s.request && !s.request.captions);
+  if (download.running && waiting) return <WaitingForModel what="Transcribing starts" onChange={() => openModels('Transcript')} />;
+  if (error) return <Note text={error} />;
+  if (!view) return <ActivityIndicator color={color.muted} style={styles.loading} />;
+  const recognition = running ? <SpeechProgress job={running} /> : failure && <Note text={failure} />;
+  if (view.words.length === 0 && view.cuts.length === 0)
+    return (
+      <Start project={project} view={view} running={!!running}>
+        {recognition}
+      </Start>
+    );
+  return (
+    <WordsEditor project={project} view={view} stale={stale} running={!!running}>
+      {recognition}
+    </WordsEditor>
+  );
+}
+
+const transcribe = (refresh = false) => startSpeech({ refresh }).catch((e) => useEngine.setState({ error: speechMessage(e) }));
+
+/** The files whose words do not show and the clips not transcribed yet, each with what brings its words; `first` before
+ * there are any words, when Transcribe itself stands under it. */
+function Missing({ project, view, running, first }: { project: Project; view: TranscriptView; running: boolean; first?: boolean }) {
+  const note = (u: UnavailableTranscript) => {
+    const asset = project.assets.find((a) => a.id === u.assetId);
+    const lost = u.kind === 'missing' ? asset : undefined;
+    const again = u.kind === 'changed' && !running && !first;
+    return (
+      <Note
+        key={u.assetId}
+        text={speechMessage(u.reason)}
+        action={lost ? `Find ${lostKind(lost)}` : again ? 'Transcribe' : undefined}
+        onAction={() => (lost ? findLost(lost) : transcribe())}
+      />
+    );
+  };
+  const clips = untranscribed(project, view);
+  return (
+    <>
+      {view.unavailable.map(note)}
+      {clips > 0 && !first && (
+        <Note text={`${count(clips, 'clip')} not transcribed`} action={running ? undefined : 'Transcribe'} onAction={() => transcribe()} />
+      )}
+    </>
+  );
+}
+
+/** Clips that can be transcribed and are not yet. */
+const untranscribed = (project: Project, view: TranscriptView) =>
+  missingClips(
+    project,
+    view.untranscribed.filter((id) => !view.unavailable.some((u) => u.assetId === id)),
+  );
+
+/** Without words yet: the language, the model and Transcribe. */
+function Start({ project, view, running, children }: { project: Project; view: TranscriptView; running: boolean; children: ReactNode }) {
+  const { speechModel, speechLanguage } = useSettings();
+  const lost = view.unavailable.filter((u) => u.kind !== 'changed');
+  const stuck = view.untranscribed.length > 0 && view.untranscribed.every((id) => lost.some((u) => u.assetId === id));
+  const blocker = speechBlocker(project);
+  const silent = !blocker && view.untranscribed.length === 0;
+  return (
+    <View style={styles.start}>
+      <Option label="Spoken language" value={languageName(speechLanguage)} onPress={chooseLanguage} />
+      <Option label="Recognition" value={choiceLabel(speechModel)} onPress={() => openModels('Transcript')} />
+      <Missing project={project} view={view} running={running} first />
+      {children}
+      {silent && !running && <Note text="No words were recognised." />}
+      {!running && (
+        <Button
+          label={silent ? 'Transcribe again' : 'Transcribe'}
+          reason={blocker ? `${blocker}.` : stuck ? UNAVAILABLE[lost[0].kind] : null}
+          onPress={() => transcribe(silent)}
+        />
+      )}
+    </View>
+  );
+}
+
+type Selection = { anchor: number; focus: number };
+
+/** What is said, ready to be cut, corrected and brought back. */
+function WordsEditor({
+  project,
+  view,
+  stale,
+  running,
+  children,
+}: {
+  project: Project;
+  view: TranscriptView;
+  /** The text is being read again, after an edit or another step of how tight cuts are. */
+  stale: boolean;
+  running: boolean;
+  children: ReactNode;
+}) {
+  const lock = useLock();
+  const showCuts = useSettings((s) => s.showCuts);
+  const speed = useSettings((s) => s.pauseSpeed);
+  const level = useCutLevel((s) => s.level) ?? view.level;
+  const preparing = useEngine((s) => Object.values(s.jobs).some((job) => job.kind === 'audio' && !job.done));
+  const names = useNames((s) => s.names);
+  const [picked, setPicked] = useState<Selection | null>(null);
+  const [tight, setTight] = useState(false);
+  const [busy, setBusy] = useState(false);
+  /** A word corrected last that would make a name to save, or null. */
+  const [name, setName] = useState<string | null>(null);
+  const acting = useRef(false);
+
+  const tokens = useMemo(() => tokenize(view, showCuts), [view, showCuts]);
+  const shown = useRef(tokens);
   useEffect(() => {
-    cutLevel().then(setLevel);
+    if (!sameShape(shown.current, tokens)) setPicked(null);
+    shown.current = tokens;
+  }, [tokens]);
+  useEffect(() => {
+    loadNames();
   }, []);
 
-  useEffect(() => {
-    if (level === null) return;
-    let current = true;
-    call<Speech>('transcript', { level })
-      .then((next) => {
-        if (!current) return;
-        setView((before) => {
-          if (before?.key !== next.key || before.pauses.length !== next.pauses.length) setPicked(null);
-          return next;
-        });
-        setError(null);
-      })
-      .catch((e) => current && setError(message(e)));
-    return () => {
-      current = false;
-    };
-  }, [snapshot?.revision, snapshot?.sessionEpoch, level]);
+  const live = picked && Math.max(picked.anchor, picked.focus) < tokens.length ? picked : null;
+  const selection = useMemo(() => live && { lo: Math.min(live.anchor, live.focus), hi: Math.max(live.anchor, live.focus) }, [live]);
+  const chosen = selection ? tokens.slice(selection.lo, selection.hi + 1) : [];
+  const struck = distinctCuts(chosen.filter((t) => t.kind === 'cut'));
+  const uncut = chosen.filter((t) => t.kind !== 'cut');
+  const kinds = new Set(struck.map((t) => t.cut.kind));
+  const single = chosen.length === 1 && chosen[0].kind === 'word' ? chosen[0] : null;
 
-  const run = async (work: () => Promise<unknown>) => {
-    if (lock) return useEngine.setState({ error: lock });
+  // The caption words said in each token, and the colour of those that are key words.
+  const { tracks } = project;
+  const captioned = tracks.some((t) => isCaptionTrack(t) && t.clips.length > 0);
+  const shownIn = useMemo(() => {
+    const nowhere = { startUs: 0, endUs: 0 };
+    return captioned
+      ? captionWordsIn(
+          tracks,
+          tokens.map((t) => (t.kind === 'word' ? t : nowhere)),
+        )
+      : [];
+  }, [captioned, tracks, tokens]);
+  const keys = useMemo(() => shownIn.map((refs) => refs.find((r) => r.key)?.color ?? null), [shownIn]);
+  const under = selection ? shownIn.slice(selection.lo, selection.hi + 1).flat() : [];
+  const allKey = under.length > 0 && under.every((r) => r.key);
+  const said = chosen.some((t) => t.kind === 'word');
+
+  const cutWhy = view.unavailable.length
+    ? UNAVAILABLE[view.unavailable[0].kind]
+    : untranscribed(project, view) > 0
+      ? 'Transcribe the remaining clips first.'
+      : stale
+        ? COUNTING
+        : null;
+  const roughWhy = cutWhy ?? (preparing ? 'Wait until the sound is prepared.' : (view.roughCutError ?? null));
+  const pauses = view.pauses.length;
+  const pauseUs = view.pauses.reduce((sum, p) => sum + p.endUs - p.startUs, 0);
+
+  /** Runs one edit at a time and says what it did, unless another project opened meanwhile. */
+  const act = async (work: () => Promise<string>) => {
+    if (lock) return sayWhy(lock);
+    if (acting.current) return;
+    acting.current = true;
     setBusy(true);
+    setName(null);
+    const epoch = sessionEpoch();
     try {
       const done = await work();
-      setSaid(typeof done === 'string' ? done : null);
+      if (epoch === sessionEpoch()) say(done);
       setPicked(null);
     } catch (e) {
-      useEngine.setState({ error: message(e) });
+      if (epoch === sessionEpoch()) useEngine.setState({ error: message(e) });
     } finally {
+      acting.current = false;
       setBusy(false);
     }
   };
 
-  const tap = (i: number) => {
-    call('seek', { tUs: view!.words[i].startUs }).catch(() => {});
-    useEngine.setState((s) => ({ transport: { ...s.transport, tUs: view!.words[i].startUs } }));
+  const press = (i: number) => {
+    seek(tokens[i].startUs);
     setPicked((p) => {
-      if (p && 'from' in p && p.from === p.to && p.from !== i) return { from: Math.min(p.from, i), to: Math.max(p.from, i) };
-      if (p && 'from' in p && p.from === i && p.to === i) return null;
-      return { from: i, to: i };
+      const one = p && p.anchor === p.focus ? p.anchor : null;
+      if (one === i) return null;
+      return one === null ? { anchor: i, focus: i } : { anchor: one, focus: i };
     });
   };
-
+  const cut = () =>
+    act(async () => {
+      const words = uncut.filter((t) => t.kind === 'word');
+      const of = (kind: Token['kind']) => uncut.filter((t) => t.kind === kind).map((t) => t.i);
+      const done = words.length
+        ? await cutWords(view, [words[0].i, words[words.length - 1].i], of('hesitation'))
+        : await cutPauses(view, of('pause'), of('hesitation'), of('sped'));
+      return `Removed ${tokenCounts(uncut)} (${formatDuration(done.removedUs)})`;
+    });
+  const restore = (cuts: TranscriptCutView[]) => {
+    if (stale) return sayWhy(COUNTING);
+    const of = new Set(cuts.map((c) => c.kind));
+    return act(async () => {
+      await edit([{ type: 'restoreSpeechCuts', ids: cuts.map((c) => c.id) }]);
+      return `Restored ${cutsText(cuts, of.size === 1 ? cuts[0].kind : null)}`;
+    });
+  };
   const correct = (i: number) => {
-    if (!view || busy) return;
-    if (lock) return useEngine.setState({ error: lock });
-    const shown = view.words[i].text;
+    const token = tokens[i];
+    if (token?.kind !== 'word' || acting.current) return;
+    if (lock) return sayWhy(lock);
     prompt(
       'Correct the word',
       'It changes in the captions that show it too.',
@@ -133,175 +461,158 @@ export function TranscriptTool({ project }: { project: Project }) {
           text: 'Correct',
           isPreferred: true,
           onPress: (typed?: string) => {
-            const text = typed?.trim();
-            if (text && text !== shown) run(() => correctWord(view, i, text));
+            const text = (typed ?? '').replace(/\s+/g, ' ').trim();
+            if (!text || text === token.text) return;
+            act(async () => {
+              const done = await correctWord(view, token.i, text);
+              setName(nameToSave(text, token.text, names ?? []));
+              return done;
+            });
           },
         },
       ],
-      shown,
+      token.text,
     );
   };
-
-  const chooseLevel = () =>
-    showActionSheet(
-      {
-        title: 'How tight cuts are',
-        options: [...CUT_LEVEL_NAMES, 'Cancel'],
-        cancelButtonIndex: CUT_LEVEL_NAMES.length,
-        userInterfaceStyle: 'dark',
-      },
-      (i) => {
-        if (i >= CUT_LEVEL_NAMES.length) return;
-        setCutLevel(i + 1)
-          .then(() => setLevel(i + 1))
-          .catch((e) => useEngine.setState({ error: message(e) }));
-      },
-    );
-
-  const words = view?.words ?? [];
-  const durationUs = projectDuration(project);
-  const now = words.findIndex((w) => w.startUs <= tUs && tUs < w.endUs);
-  const isPicked = (i: number) => !!picked && 'from' in picked && picked.from <= i && i <= picked.to;
-  const cut = () => {
-    if (!view || !picked) return;
-    if ('from' in picked) return run(() => cutSpeech('cutWords', { key: view.key, level: view.level, delete: [[picked.from, picked.to]] }));
-    return run(() => cutSpeech('removePauses', { key: view.key, level: view.level, only: [picked.pause] }));
+  const keepName = async (word: string) => {
+    setName(null);
+    const saved = await saveName(word);
+    if (saved) say(`Saved “${saved}”. Transcripts made from now on are likelier to spell it this way.`);
   };
-  const removePauses = async (view: Speech) => {
-    const n = view.pauses.length;
-    const done = await cutSpeech('removePauses', { key: view.key, level: view.level });
-    return `Removed ${n} ${n === 1 ? 'pause' : 'pauses'} · ${seconds(done.removedUs)}`;
+  const chooseCuts = () => {
+    const kinds = CUT_KINDS.map((kind) => view.cuts.filter((c) => c.kind === kind)).filter((of) => of.length > 0);
+    const rows: [string, () => void][] = kinds.map((of) => [`Restore ${cutsText(of, of[0].kind)}`, () => restore(of)]);
+    if (kinds.length > 1) rows.push([`Restore all ${cutsText(view.cuts, null)}`, () => restore(view.cuts)]);
+    rows.push([showCuts ? 'Hide cut words' : 'Show cut words', () => setSettings({ showCuts: !showCuts })]);
+    const options = [...rows.map(([label]) => label), 'Cancel'];
+    showActionSheet({ options, cancelButtonIndex: rows.length, userInterfaceStyle: 'dark' }, (i) => rows[i]?.[1]());
   };
-  const picks = picked && 'from' in picked ? picked.to - picked.from + 1 : 0;
-  const retakes = view ? retakeParts(view) : null;
 
   return (
-    <View style={styles.screen}>
-      <View style={styles.strip}>
-        <Text style={styles.stripTime}>{time(tUs)}</Text>
-        <View style={styles.film}>
-          {mainClips(project).map((clip) => (
-            <View key={clip.id} style={{ flex: clip.durationUs, backgroundColor: isImage(project, clip) ? '#43468e' : color.video }} />
-          ))}
-          <View style={[styles.stripHead, { left: `${(Math.min(tUs, durationUs) / Math.max(1, durationUs)) * 100}%` }]} />
+    <>
+      <Missing project={project} view={view} running={running} />
+      {children}
+      <Actions>
+        {name && <Action label={`Save “${name}” as a name`} Icon={PenLine} onPress={() => keepName(name)} />}
+        {single && selection && (
+          <>
+            <Action label="Correct word" Icon={PenLine} why={lock} busy={busy} onPress={() => correct(selection.lo)} />
+            <Action
+              label="Select sentence"
+              Icon={TextSelect}
+              onPress={() => {
+                const [anchor, focus] = sentenceAt(tokens, selection.lo);
+                setPicked({ anchor, focus });
+              }}
+            />
+          </>
+        )}
+        {captioned && said && (
+          <Action
+            label={allKey ? 'Make plain' : 'Key word'}
+            Icon={Highlighter}
+            why={lock ?? (under.length === 0 ? 'No caption shows these words. Regenerate the captions first.' : null)}
+            onPress={() => editNext(() => keyWordEdits(under, !allKey)).catch((e) => useEngine.setState({ error: message(e) }))}
+          />
+        )}
+        {view.cuts.length > 0 && (
+          <Action
+            label={`${cutCount(view.cuts.length, null)}${showCuts ? '' : ' hidden'}`}
+            Icon={ChevronDown}
+            trailing
+            onPress={chooseCuts}
+          />
+        )}
+        {view.roughCutUs > 0 || roughWhy ? (
+          <Action
+            main
+            label={speed ? 'Remove retakes, speed up pauses' : 'Remove retakes and pauses'}
+            detail={
+              roughWhy
+                ? undefined
+                : [count(view.roughCuts, 'cut'), count(view.roughPauses, 'pause'), formatDuration(view.roughCutUs)]
+                    .filter(Boolean)
+                    .join(' · ')
+            }
+            Icon={Scissors}
+            why={lock ?? roughWhy}
+            busy={busy}
+            onPress={() => act(() => removeRetakes(view))}
+          />
+        ) : (
+          <View style={styles.nothing}>
+            <CircleCheck size={14} color={color.ok} />
+            <Text style={styles.nothingLabel}>Nothing left to cut</Text>
+          </View>
+        )}
+        <Action
+          label={CUT_LEVEL_NAMES[level - 1]}
+          detail={tight ? `pauses over ${formatDuration(view.tightness.pauseUs)}, ${speed ? `${speed}x` : 'cut'}` : undefined}
+          Icon={tight ? ChevronUp : ChevronDown}
+          trailing
+          expanded={tight}
+          onPress={() => setTight(!tight)}
+        />
+      </Actions>
+      {tight && (
+        <View style={styles.tight}>
+          <ChipRow label="Cuts" items={LEVELS} current={level} onPick={setCutLevel} />
+          <ChipRow label="Pauses" items={SPEEDS} current={speed ?? 0} onPick={(x) => setSettings({ pauseSpeed: x || null })} />
+          <View style={styles.pauses}>
+            <Action
+              label={`${speed ? 'Speed up' : 'Remove'} ${count(pauses, 'pause') ?? 'pauses'}${speed ? ` ${speed}x` : ''}`}
+              detail={pauses > 0 ? formatDuration(speed ? pauseUs - pauseUs / speed : pauseUs) : undefined}
+              Icon={speed ? Gauge : Scissors}
+              why={lock ?? cutWhy ?? (pauses === 0 ? `No pauses longer than ${formatDuration(view.tightness.pauseUs)}.` : null)}
+              busy={busy}
+              onPress={() => act(() => removePauses(view))}
+            />
+          </View>
         </View>
-        <Text style={styles.stripTime}>{time(durationUs)}</Text>
-      </View>
-      <View style={styles.sheet}>
-        <View style={styles.head}>
-          <Text style={styles.title}>Transcript</Text>
-          <View style={styles.spacer} />
-          <Pressable accessibilityRole="button" accessibilityLabel="Done" onPress={() => openPanel(null)} style={styles.check}>
-            <Check size={16} color="#000" strokeWidth={3} />
-          </Pressable>
-        </View>
-        {view && words.length > 0 && (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.actionRow} contentContainerStyle={styles.actions}>
-            <Action label={`Pauses over ${seconds(view.tightness.pauseUs)}`} Icon={ChevronDown} trailing onPress={chooseLevel} />
-            {picks === 1 && picked && 'from' in picked && (
-              <Action label="Correct word" Icon={PenLine} off={!!lock || busy} onPress={() => correct(picked.from)} />
-            )}
-            {view.pauses.length > 0 && (
-              <Action
-                label={`Remove ${view.pauses.length} ${view.pauses.length === 1 ? 'pause' : 'pauses'}`}
-                Icon={Sparkles}
-                off={!!lock || busy}
-                onPress={() => run(() => removePauses(view))}
-              />
-            )}
-            {retakes && (
-              <Action
-                label={view.pauses.length > 0 ? 'Remove retakes and pauses' : 'Remove retakes'}
-                Icon={Scissors}
-                off={!!lock || busy}
-                onPress={() => run(() => removeRetakes(view, retakes))}
-              />
-            )}
-          </ScrollView>
-        )}
-        {lock && <Text style={styles.lock}>{lock}</Text>}
-        {said && !lock && <Text style={styles.said}>{said}</Text>}
-        {!view && !error && <ActivityIndicator color={color.muted} style={styles.loading} />}
-        {(error || (view && words.length === 0)) && (
-          <Text style={styles.empty}>{error ?? 'No words yet. Make captions first, so Nuzky knows the words.'}</Text>
-        )}
-        {view && words.length > 0 && (
-          <ScrollView contentContainerStyle={styles.words} showsVerticalScrollIndicator={false}>
-            {lines(view).map((item) => {
-              if ('pause' in item) {
-                const on = !!picked && 'pause' in picked && picked.pause === item.pause;
-                return (
-                  <View key={`p${item.pause}`} style={styles.pauseLine}>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: on }}
-                      onPress={() => setPicked(on ? null : { pause: item.pause })}
-                      style={[styles.pause, on && styles.pauseOn]}>
-                      <Pause size={11} color={color.warn} />
-                      <Text style={styles.pauseLabel}>pause {seconds(view.pauses[item.pause].gapUs)}</Text>
-                    </Pressable>
-                  </View>
-                );
-              }
-              const i = item.word;
-              const word = words[i];
-              const current = i === now;
-              return (
-                <Pressable
-                  key={i}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: isPicked(i) }}
-                  accessibilityActions={[{ name: 'correct', label: 'Correct the word' }]}
-                  onAccessibilityAction={() => correct(i)}
-                  onPress={() => tap(i)}
-                  onLongPress={() => correct(i)}
-                  style={[styles.word, current && styles.wordNow, isPicked(i) && (current ? styles.wordPickedNow : styles.wordPicked)]}>
-                  <Text style={[styles.wordText, { color: current ? '#000' : word.startUs < tUs ? color.fg : color.muted }]}>
-                    {word.text}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
-        )}
-      </View>
-      {picked && view && (
+      )}
+      <LockNote reason={lock} />
+      <Words
+        tokens={tokens}
+        takes={view.takes}
+        keys={keys}
+        selection={selection}
+        chooseWhy={lock ?? cutWhy}
+        onPress={press}
+        onHold={correct}
+        onChoose={(group, take) => act(() => chooseTake(view, group, take))}
+      />
+      {selection && (
         <SelectionBar
-          title={'from' in picked ? `${picks} ${picks === 1 ? 'word' : 'words'} selected` : 'Pause selected'}
-          detail={seconds('from' in picked ? words[picked.to].endUs - words[picked.from].startUs : view.pauses[picked.pause].gapUs)}
-          action={busy ? undefined : 'Cut'}
+          title={[
+            uncut.length > 0 && tokenCounts(uncut),
+            struck.length > 0 && cutCount(struck.length, kinds.size === 1 ? struck[0].cut.kind : null),
+          ]
+            .filter(Boolean)
+            .join(', ')}
+          detail={formatDuration(
+            uncut.length > 0 ? uncut[uncut.length - 1].endUs - uncut[0].startUs : struck.reduce((sum, t) => sum + t.cut.durationUs, 0),
+          )}
+          before={
+            struck.length > 0 && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityHint={lock ?? undefined}
+                accessibilityState={{ disabled: !!lock || busy }}
+                hitSlop={{ top: 2, bottom: 2 }}
+                onPress={() => restore(struck.map((t) => t.cut))}
+                style={[styles.restore, !!lock && styles.off]}>
+                <RotateCcw size={16} color={color.fg} />
+                <Text style={styles.restoreLabel}>Restore</Text>
+              </Pressable>
+            )
+          }
+          action={uncut.length > 0 ? 'Cut' : undefined}
+          why={cutWhy}
           Icon={Scissors}
           onAction={cut}
         />
       )}
-    </View>
-  );
-}
-
-function Action({
-  label,
-  Icon,
-  trailing,
-  off,
-  onPress,
-}: {
-  label: string;
-  Icon: LucideIcon;
-  trailing?: boolean;
-  off?: boolean;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ disabled: off }}
-      disabled={off}
-      onPress={onPress}
-      style={[styles.action, off && styles.off]}>
-      {!trailing && <Icon size={14} color={color.accent} />}
-      <Text style={styles.actionLabel}>{label}</Text>
-      {trailing && <Icon size={14} color={color.muted} />}
-    </Pressable>
+    </>
   );
 }
 
@@ -311,13 +622,11 @@ const styles = StyleSheet.create({
   stripTime: { color: color.muted, fontFamily: font.regular, fontSize: 11, fontVariant: ['tabular-nums'] },
   film: { flex: 1, height: 24, borderRadius: 5, overflow: 'hidden', flexDirection: 'row', gap: 2 },
   stripHead: { position: 'absolute', top: 0, bottom: 0, width: 2, marginLeft: -1, backgroundColor: color.fg },
-  sheet: { flex: 1, paddingTop: 18, paddingHorizontal: 20, gap: 14 },
-  head: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  sheet: { flex: 1, paddingTop: 14, paddingHorizontal: 20, gap: 12 },
+  head: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   title: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
-  spacer: { flex: 1 },
-  actionRow: { flexGrow: 0, flexShrink: 0, marginHorizontal: -20 },
-  actions: { gap: 8, paddingHorizontal: 20 },
-  action: {
+  detail: { flex: 1, color: color.muted, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
+  reels: {
     height: 30,
     borderRadius: 15,
     paddingHorizontal: 12,
@@ -326,31 +635,24 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     backgroundColor: color.raised,
   },
-  actionLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
+  reelsLabel: { color: color.fg, fontFamily: font.medium, fontSize: 13 },
+  more: { width: 30, height: 30, borderRadius: 15, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
   check: { width: 30, height: 30, borderRadius: 15, backgroundColor: color.fg, alignItems: 'center', justifyContent: 'center' },
-  lock: { color: color.warn, fontFamily: font.regular, fontSize: 12 },
-  said: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
   loading: { marginTop: 24 },
-  empty: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
-  words: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 5, rowGap: 6, paddingBottom: 120 },
-  word: { borderRadius: 4, borderWidth: 1.5, borderColor: 'transparent', paddingHorizontal: 2 },
-  wordPicked: { backgroundColor: '#2997ff33', borderColor: color.accent },
-  wordPickedNow: { borderColor: color.fg },
-  wordNow: { backgroundColor: color.accent },
-  wordText: { fontFamily: font.regular, fontSize: 17, lineHeight: 24 },
-  pauseLine: { width: '100%', flexDirection: 'row' },
-  pause: {
-    height: 22,
-    borderRadius: 11,
-    borderWidth: 1,
-    borderStyle: 'dashed',
-    borderColor: color.warn,
-    paddingHorizontal: 8,
-    gap: 5,
+  start: { gap: 12 },
+  nothing: { height: 32, flexDirection: 'row', alignItems: 'center', gap: 6, paddingRight: 4 },
+  nothingLabel: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
+  tight: { gap: 8 },
+  pauses: { flexDirection: 'row', justifyContent: 'flex-end' },
+  restore: {
+    height: 40,
+    borderRadius: 20,
+    paddingHorizontal: 14,
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 6,
+    backgroundColor: color.raised,
   },
-  pauseOn: { backgroundColor: '#ff9f0a26' },
-  pauseLabel: { color: color.warn, fontFamily: font.medium, fontSize: 11 },
+  restoreLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },
   off: { opacity: 0.4 },
 });

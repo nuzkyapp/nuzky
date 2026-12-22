@@ -5,14 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use nuzky_engine::edit::TimeRange;
-use nuzky_engine::export::{
-    AudioLoudness, Delivery, ExportOptions, Quality, VideoEncoderFailed, check_options, export, export_size,
-    hardware_hevc_failed,
-};
+use nuzky_engine::export::{AudioLoudness, Delivery, ExportOptions, Quality, check_options, export_again};
 use nuzky_engine::model::Project;
 use nuzky_mcp::style::{Moment, Store};
 use nuzky_session::{host::Host, transcripts::TranscriptStore};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::jobs::Report;
 
@@ -143,10 +140,35 @@ pub struct Export {
     transcripts: TranscriptStore,
 }
 
+/// What a video was drawn without, by name: effects that are not installed, effects that failed to draw, and LUTs that
+/// are not in the library.
+#[derive(Default, Serialize)]
+pub struct Without {
+    pub effects: Vec<String>,
+    pub broken: Vec<String>,
+    pub luts: Vec<String>,
+}
+
+impl Without {
+    /// Adds what another video of the same export was drawn without, each name once.
+    pub fn add(&mut self, other: Without) {
+        let kinds =
+            [(&mut self.effects, other.effects), (&mut self.broken, other.broken), (&mut self.luts, other.luts)];
+        for (all, more) in kinds {
+            for name in more {
+                if !all.contains(&name) {
+                    all.push(name);
+                }
+            }
+        }
+    }
+}
+
 /// How an export that ran to its end went out.
 pub struct Exported {
     /// What the video was drawn without, as the finished export says it.
     pub note: Option<String>,
+    pub without: Without,
     /// The options it was written with: H.264 after the phone's HEVC encoder failed partway.
     pub options: ExportOptions,
 }
@@ -193,8 +215,8 @@ pub fn prepare(host: &Host, out: PathBuf, options: ExportOptions, srt: bool, cha
 impl Export {
     /// Renders the export: clips with a background need the person found in every frame they show first, and the
     /// model that finds them (`mattes` runs after that, also when it stopped partway). A hardware HEVC encoder that
-    /// fails partway is not used again and the video is written in H.264. Once it is out and not stopped, the style
-    /// learns from the cut.
+    /// fails partway is not used again and the video is written in H.264; one the system took away while drawing was
+    /// held (`nuzky_engine::hold`) starts again. Once it is out and not stopped, the style learns from the cut.
     pub fn run(
         self,
         cache: &Path,
@@ -202,39 +224,33 @@ impl Export {
         report: Report,
         mattes: impl FnOnce(),
     ) -> anyhow::Result<Exported> {
-        let Export { project, out, mut options, moment, transcripts } = self;
+        let Export { project, out, options, moment, transcripts } = self;
         if !options.audio_only && !nuzky_engine::matte::prepared(cache, &project) {
             let prepared = crate::vision::prepare_mattes(&project, cache, cancel, &mut *report);
             mattes();
             prepared?;
         }
-        let mut render = |options: &ExportOptions| {
-            export(&project, cache, &out, options, cancel, |p| report(p.fraction, Some(p.phase.label())))
-        };
-        let measured = match render(&options) {
-            Err(error) if options.hevc && error.downcast_ref::<VideoEncoderFailed>().is_some() => {
-                log::warn!("HEVC export failed partway, writing H.264 instead: {error:#}");
-                let (w, h) = export_size(&project, &options)?;
-                hardware_hevc_failed((w, h, options.fps.unwrap_or(project.canvas.fps)));
-                options.hevc = false;
-                render(&options)?
-            }
-            rendered => rendered?,
-        };
+        let (measured, options) =
+            export_again(&project, cache, &out, options, cancel, |p| report(p.fraction, Some(p.phase.label())))?;
         let mut notes = Vec::new();
+        let mut without = Without::default();
         if !measured.drawn_without.is_empty() {
             let issues = nuzky_engine::plugin_effects::issues(&project);
             notes.push(nuzky_engine::plugin_effects::exported_without(&measured.drawn_without, &issues));
+            let missing = |name: &String| issues.iter().any(|i| i.name == *name && i.broken.is_none());
+            (without.effects, without.broken) = measured.drawn_without.into_iter().partition(missing);
         }
-        let luts = nuzky_engine::color::missing_luts(&project, nuzky_engine::color::luts_dir().as_deref());
-        if !options.audio_only && !luts.is_empty() {
-            notes.push(nuzky_engine::color::exported_without_luts(&luts));
+        if !options.audio_only {
+            without.luts = nuzky_engine::color::missing_luts(&project, nuzky_engine::color::luts_dir().as_deref());
+        }
+        if !without.luts.is_empty() {
+            notes.push(nuzky_engine::color::exported_without_luts(&without.luts));
         }
         // Learned on its own thread, so it never holds the export up.
         if !cancel.load(Ordering::Relaxed) {
             learn(moment, transcripts);
         }
-        Ok(Exported { note: (!notes.is_empty()).then(|| notes.join(" ")), options })
+        Ok(Exported { note: (!notes.is_empty()).then(|| notes.join(" ")), without, options })
     }
 }
 

@@ -4,8 +4,8 @@
 //! turn itself and passes its events through `AgentPanel::on_event`.
 
 use crate::attachments::{Attachment, AttachmentKind, model_image};
-use nuzky_agent::{AgentEvent, AgentId, Message, Tools, Turn};
-use nuzky_mcp::{Access, Backend, Client};
+use nuzky_agent::{AgentEvent, AgentId, Message, Tools, Turn, forget_thinking};
+use nuzky_mcp::{Access, Backend, Client, phone::Phone};
 use nuzky_session::host::Host;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -26,6 +26,8 @@ struct Chat {
     /// The conversation of an agent that runs in Nuzky, which Nuzky keeps, and the model it was last with.
     history: Arc<Mutex<Vec<Value>>>,
     model: Option<String>,
+    /// What the last turn went out with before the conversation, by its hash.
+    guide: Option<u64>,
     project: PathBuf,
 }
 
@@ -74,6 +76,8 @@ pub struct OpenedChat {
     id: String,
     agent: AgentId,
     items: Value,
+    /// Whether the agent has something to go on from: what it said before Nuzky ended it, or a session of its own.
+    remembered: bool,
 }
 
 /// Refuses a chat id that could name a file outside the project's chats.
@@ -84,25 +88,61 @@ pub fn validate_chat_id(chat: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The project's chats, in Nuzky's own data rather than beside the project, which may be shared.
+/// The project's chats, in Nuzky's own data rather than beside the project, which may be shared. The folder of a project
+/// in the data folder is named by its place there, as iOS moves the data folder with every update of the app; one made
+/// before it was, by the project's whole path, is still its folder.
 pub fn chats_dir(project: &Path) -> PathBuf {
     use nuzky_session::hash::{FNV_OFFSET, hash_bytes};
-    let mut hash = FNV_OFFSET;
-    hash_bytes(&mut hash, crate::library::key(project).as_bytes());
-    nuzky_session::store::data_dir().join("chats").join(format!("{hash:016x}"))
+    let data = nuzky_session::store::data_dir();
+    let named = |by: &str| {
+        let mut hash = FNV_OFFSET;
+        hash_bytes(&mut hash, by.as_bytes());
+        data.join("chats").join(format!("{hash:016x}"))
+    };
+    let whole = crate::library::key(project);
+    let by_path = named(&whole);
+    match Path::new(&whole).strip_prefix(crate::library::key(&data)) {
+        Ok(place) if !by_path.exists() => named(&place.to_string_lossy()),
+        _ => by_path,
+    }
 }
 
-/// Pictures stay in the live conversation, but never in its saved copy.
+/// Pictures stay in the live conversation, but never in its saved copy: ChatGPT's and Claude's each become a line in
+/// their own shape.
 fn strip_images(value: &mut Value) {
-    if value.get("type").and_then(Value::as_str) == Some("input_image") {
-        *value = serde_json::json!({"type": "input_text", "text": "[A picture you saw earlier; it is not kept.]"});
-    } else {
-        match value {
-            Value::Array(values) => values.iter_mut().for_each(strip_images),
-            Value::Object(values) => values.values_mut().for_each(strip_images),
-            _ => {}
+    const GONE: &str = "[A picture you saw earlier; it is not kept.]";
+    let text = match value.get("type").and_then(Value::as_str) {
+        Some("input_image") => Some("input_text"),
+        Some("image") if value["source"].is_object() => Some("text"),
+        _ => None,
+    };
+    if let Some(kind) = text {
+        *value = serde_json::json!({"type": kind, "text": GONE});
+        return;
+    }
+    match value {
+        Value::Array(values) => values.iter_mut().for_each(strip_images),
+        Value::Object(values) => values.values_mut().for_each(strip_images),
+        _ => {}
+    }
+}
+
+/// Empties what the saved chats with `agent` in `folders`, each the chats of one project, sent and heard, so none of it
+/// is sent on under another account. What they show stays to read.
+pub fn forget_saved(folders: impl IntoIterator<Item = PathBuf>, agent: AgentId) -> anyhow::Result<()> {
+    for folder in folders {
+        for path in std::fs::read_dir(folder)?.flatten().map(|entry| entry.path()) {
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let Ok(mut saved) = serde_json::from_slice::<SavedChat>(&std::fs::read(&path)?) else { continue };
+            if saved.agent == agent && !saved.history.is_empty() {
+                saved.history.clear();
+                nuzky_session::write_json_atomic(&path, &saved)?;
+            }
         }
     }
+    Ok(())
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -152,10 +192,20 @@ impl Tools for InApp {
     }
 }
 
-/// Nuzky's tools on the project at `path` for an agent that runs in the app, its jobs under `owner`.
-pub fn in_app_tools(host: Arc<Host>, path: &Path, owner: String) -> anyhow::Result<Arc<dyn Tools>> {
+/// Nuzky's tools on the project at `path` for an agent that runs in the app, its jobs under `owner`; `phone` says what
+/// is otherwise on one.
+pub fn in_app_tools(
+    host: Arc<Host>,
+    path: &Path,
+    owner: String,
+    phone: Option<Phone>,
+) -> anyhow::Result<Arc<dyn Tools>> {
     let client = Client { id: owner, access: Access::Write };
-    Ok(Arc::new(InApp(Backend::shared(host, path, client)?.answering_jobs())))
+    let backend = Backend::shared(host, path, client)?.answering_jobs();
+    Ok(Arc::new(InApp(match phone {
+        Some(phone) => backend.on_a_phone(phone),
+        None => backend,
+    })))
 }
 
 /// The project an agent may edit now: refused while another agent's run is open, saying the user can stop it
@@ -290,6 +340,7 @@ impl AgentPanel {
             resumable: false,
             history: Arc::default(),
             model: None,
+            guide: None,
             project: path.to_owned(),
         });
         if in_app && chat.model.as_deref() != model {
@@ -297,6 +348,19 @@ impl AgentPanel {
             chat.model = model.map(str::to_owned);
         }
         Conversation { owner, session: chat.session.clone(), resumable: chat.resumable, history: chat.history.clone() }
+    }
+
+    /// Says what the next turn of `chat` goes out with before the conversation. When that changed, as after a change of
+    /// the creator's style, Claude's reasoning in the conversation is forgotten: Anthropic signed it for the old one.
+    pub fn guided(&self, chat: &str, guide: &str) {
+        use nuzky_session::hash::{FNV_OFFSET, hash_bytes};
+        let mut hash = FNV_OFFSET;
+        hash_bytes(&mut hash, guide.as_bytes());
+        if let Some(chat) = self.chats.lock().unwrap().get_mut(chat)
+            && chat.guide.replace(hash).is_some_and(|before| before != hash)
+        {
+            forget_thinking(&mut chat.history.lock().unwrap());
+        }
     }
 
     /// Whether the user stopped the message `turn` while it was still starting.
@@ -419,24 +483,28 @@ impl AgentPanel {
         })?;
         let saved: SavedChat = serde_json::from_reader(std::io::BufReader::new(file)).map_err(err)?;
         // Its file may predate a turn another project's opening cut short.
-        self.chats.lock().unwrap().entry(chat.clone()).or_insert_with(|| Chat {
+        let mut chats = self.chats.lock().unwrap();
+        let live = chats.entry(chat.clone()).or_insert_with(|| Chat {
             agent: saved.agent,
             session: saved.session,
             resumable: saved.resumable,
             history: Arc::new(Mutex::new(saved.history)),
             model: saved.model,
+            guide: None,
             project,
         });
-        Ok(OpenedChat { id: chat, agent: saved.agent, items: saved.items })
+        let remembered = live.resumable || !live.history.lock().unwrap().is_empty();
+        Ok(OpenedChat { id: chat, agent: live.agent, items: saved.items, remembered })
     }
 
-    /// Saves the chat with its title and what the panel shows, without the pictures it saw.
+    /// Saves the chat with its title and what the panel shows, without the pictures it saw and the reasoning Claude
+    /// signed for them. A project that is gone, such as one deleted meanwhile, keeps none.
     pub fn save_chat(&self, chat: &str, title: String, items: Value) -> Result<(), String> {
         validate_chat_id(chat)?;
         let _save = self.save.lock().unwrap();
         let (project, mut saved) = {
             let chats = self.chats.lock().unwrap();
-            let Some(chat) = chats.get(chat) else { return Ok(()) };
+            let Some(chat) = chats.get(chat).filter(|chat| chat.project.exists()) else { return Ok(()) };
             (
                 chat.project.clone(),
                 SavedChat {
@@ -453,6 +521,7 @@ impl AgentPanel {
             )
         };
         saved.history.iter_mut().for_each(strip_images);
+        forget_thinking(&mut saved.history);
         let dir = chats_dir(&project);
         let mut builder = std::fs::DirBuilder::new();
         builder.recursive(true);
@@ -677,6 +746,13 @@ mod tests {
             "text": "[A picture you saw earlier; it is not kept.]"})
         );
         assert_eq!(history[0]["output"][1]["type"], "input_image");
+        let mut claude = serde_json::json!([{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+            "content": [{"type": "image", "source": {"type": "base64", "data": "private"}}]}]}]);
+        strip_images(&mut claude);
+        assert_eq!(
+            claude[0]["content"][0]["content"][0],
+            serde_json::json!({"type": "text", "text": "[A picture you saw earlier; it is not kept.]"})
+        );
         let defaults: SavedChat = serde_json::from_str("{}").unwrap();
         assert!(defaults.history.is_empty() && !defaults.resumable && defaults.items.is_null());
         let mut summary: ChatSummary =

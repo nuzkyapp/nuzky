@@ -1,11 +1,11 @@
-//! Keeps Your style and My caption styles the same on every computer signed in to the same Nuzky
-//! account. A computer sends its change to the account a few seconds after it, and looks for the
-//! others' changes when Nuzky starts, when its window comes to the front, when Settings › Account
-//! shows and every five minutes. When both changed the style meanwhile the newer change wins, and
-//! the older one stays in Versions on the computer it was made on. Caption styles merge by name:
-//! one added, changed or deleted on either side stays so, and when both changed the same style
-//! this computer's wins. The account keeps every revision with the computer it came from, which
-//! the History dialog lists and restores.
+//! Keeps Your style and My caption styles the same on every computer and phone signed in to the same Nuzky
+//! account; what is said of a computer here holds for a phone too. A computer sends its change to the account a few
+//! seconds after it, and looks for the others' changes when Nuzky starts, when its window comes to the front, when
+//! Settings › Account shows and every five minutes. A phone rests in the background (`rest`). When both changed the
+//! style meanwhile the newer change wins, and the older one stays in Versions on the computer it was made on. Caption
+//! styles merge by name: one added, changed or deleted on either side stays so, and when both changed the same style
+//! this computer's wins. The account keeps every revision with the computer it came from, which the History dialog
+//! lists and restores.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -272,6 +272,7 @@ pub fn start(window: impl Window, account: impl Fn() -> Account + Send + 'static
                 *guard = false;
             }
             std::thread::sleep(SETTLE);
+            crate::rest::wait();
             *NUDGED.0.lock().unwrap() = false;
             run(&window, &account());
         }
@@ -322,10 +323,10 @@ fn run(window: &impl Window, account: &Account) {
 fn words(error: &str) -> String {
     let (code, rest) = error.split_once(": ").unwrap_or(("", error));
     match code {
-        "NEWER_NUZKY" => "Another computer synced with a newer Nuzky. Update Nuzky to keep syncing.".into(),
+        "NEWER_NUZKY" => "Another device synced with a newer Nuzky. Update Nuzky to keep syncing.".into(),
         "TOO_LARGE" => "Your style is larger than the 256 KB your account keeps. Shorten EDIT.md to sync it.".into(),
         "STORE_UNREADABLE" => {
-            "Nuzky can't read your caption styles on this computer, so it doesn't sync them. Save a caption style to replace the file.".into()
+            "Nuzky can't read the file with your caption styles, so it doesn't sync them. Save a caption style to replace the file.".into()
         }
         "SYNC_FAILED" | "SIGNED_OUT" => "Nuzky couldn't reach your account. It tries again in a few minutes.".into(),
         _ => format!("Syncing stopped: {}. Nuzky tries again in a few minutes.", if code.is_empty() { rest } else { error }),
@@ -416,6 +417,9 @@ fn store(account: &Account, subject: &str, kind: &str, revision: u64, body: &Val
 /// This computer's name as the user sees it, which the history shows beside each change.
 fn computer() -> &'static str {
     static NAME: OnceLock<String> = OnceLock::new();
+    if let Some(phone) = crate::account::phone() {
+        return phone;
+    }
     NAME.get_or_init(|| {
         #[cfg(target_os = "macos")]
         let name = std::process::Command::new("scutil")
@@ -456,7 +460,7 @@ fn sync_style(account: &Account, subject: &str, kept: &mut Option<Kept<Shared>>,
         };
         match take {
             Some(theirs) => {
-                if styles.take_shared(&theirs, &local, "From another computer")? {
+                if styles.take_shared(&theirs, &local, "From another device")? {
                     *kept = Some(Kept { revision: remote.revision, content: theirs });
                     return Ok(());
                 }

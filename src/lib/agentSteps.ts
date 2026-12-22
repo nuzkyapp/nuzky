@@ -1,0 +1,232 @@
+/** What the AI panel says of an agent's work: its steps, choices, jobs and answers. The phone app shares it, so it imports nothing of Tauri, the store or the DOM. */
+import { formatTime } from "./time";
+
+/** One line of what a run changed, from comparing the project before and after it. */
+export interface RunChange {
+  text: string;
+  /** Clips the line is about, to select them. */
+  clipIds: string[];
+  /** Where on the timeline to look. */
+  atUs: number | null;
+}
+
+export interface Step {
+  id: string;
+  title: string;
+  status: "running" | "done" | "failed" | "stopped" | "interrupted";
+  detail: string | null;
+}
+
+export interface Choice {
+  label: string;
+  detail: string | null;
+}
+
+/** A picture or video the user attached to a message; the panel's own copy when it was pasted. */
+export interface Attachment {
+  path: string;
+  kind: "image" | "video";
+  name: string;
+  /** A small PNG data URL. */
+  preview: string | null;
+}
+
+/** A chat a project keeps, as the list of past chats shows it. */
+export interface ChatSummary<Agent extends string = string> {
+  id: string;
+  agent: Agent;
+  title: string;
+  updatedMs: number;
+}
+
+export interface PromptContext {
+  /** Selected clips at send time, or null when the user removed the chip or nothing is selected. */
+  selection: string[] | null;
+  playheadUs: number | null;
+  frame: boolean;
+  /** Sent from the Your style page: about the creator's style, not the open project. */
+  style: boolean;
+  /** Make a thumbnail: the agent gets the MCP prompt `thumbnail`, with the text as the user's wishes. */
+  thumbnail: boolean;
+  attachments: Attachment[];
+}
+
+/** Tool names as the agent reports them: `mcp__nuzky__get_state` (Claude) or `nuzky.get_state` (Codex, OpenCode and Gemini). */
+export const toolName = (raw: string) => raw.replace(/^mcp__nuzky__/, "").replace(/^nuzky[./]/, "");
+
+/** Bookkeeping calls the user does not need to see as steps. */
+export const HIDDEN = new Set(["begin_run", "end_run", "job"]);
+/** The tool an agent offers choices with; the panel shows them as buttons, not as a step. */
+export const OFFER = "suggest_options";
+export const SEARCHING = "Searching the web";
+
+const TITLES: Record<string, string> = {
+  get_guide: "Reading the guide",
+  get_style: "Reading your style",
+  get_state: "Read the project",
+  get_transcript: "Read the transcript",
+  get_cuts: "Read the cuts",
+  transcribe: "Transcribing",
+  apply_edits: "Editing",
+  edit_transcript: "Cutting by the transcript",
+  rough_cut: "Making the rough cut",
+  correct_words: "Correcting words",
+  apply_zooms: "Adding zooms",
+  apply_motion: "Adding motion",
+  cut_to_beats: "Cutting to the beat",
+  build_captions: "Adding captions",
+  text_styles: "Looking through text styles",
+  translate_captions: "Translating the captions",
+  get_chapters: "Reading the chapters",
+  propose_chapters: "Suggesting chapters",
+  inspect_frames: "Checking frames",
+  activity: "Scanning picture and sound",
+  import_media: "Importing media",
+  relink_media: "Relinking missing media",
+  add_sticker: "Adding a sticker",
+  export_video: "Exporting",
+  export_thumbnail: "Exporting the cover",
+  undo_run: "Undoing its changes",
+  web_search: SEARCHING,
+  import_web_image: "Getting a picture from the web",
+  inspect_image: "Looking at a picture",
+  clip_metadata: "Reading when and where clips were shot",
+  frame_sheet: "Looking through a clip",
+  quiet_point: "Finding a quiet spot to cut",
+  audio_spectrum: "Listening for hum and whine",
+  describe_clip: "Describing a clip",
+  track_object: "Following an object",
+  search_sounds: "Looking for sounds",
+  add_sound: "Adding a sound",
+  reframe: "Following the face",
+  get_waveform: "Listening to the sound",
+};
+
+const ANALYSES: Record<string, string> = {
+  silences: "Finding pauses",
+  loudness: "Measuring loudness",
+  scenes: "Finding scene changes",
+  fillers: "Finding filler words",
+  retakes: "Finding retakes",
+  emphasis: "Finding sentences to zoom",
+  beats: "Finding the beat",
+};
+
+const JOBS: Record<string, string> = {
+  transcription: "Transcribing",
+  export: "Exporting",
+  activity: "Scanning picture and sound",
+  analysis: "Analysing",
+  reframe: "Following the face",
+  matte: "Finding the person",
+  segment: "Finding the person",
+  describe: "Describing a clip",
+  track: "Following an object",
+};
+
+/** What a job of `kind` an agent started does. */
+export const jobTitle = (kind: string) => JOBS[kind] ?? "Working";
+
+const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" ? (v as Record<string, unknown>) : {});
+
+/** A short step title for a tool call, from what it was asked; tools from elsewhere keep their own name. */
+export function stepTitle(raw: string, input?: unknown): string {
+  const name = toolName(raw);
+  if (name === "analyze") return ANALYSES[String(obj(input).kind)] ?? "Analysing the sound";
+  return TITLES[name] ?? name;
+}
+
+const host = (url: unknown): string | null => {
+  try {
+    return new URL(String(url)).host || null;
+  } catch {
+    return null;
+  }
+};
+
+const baseName = (path: unknown) => String(path).split(/[\\/]/).pop()!;
+
+/** The detail worth showing next to a step: which frames, which file, what it searched for. */
+export function stepDetail(raw: string, input?: unknown): string | null {
+  const args = obj(input);
+  const name = toolName(raw);
+  if (name === "web_search") return typeof args.query === "string" ? args.query : host(args.url);
+  if (name === "import_web_image") return host(args.url);
+  if (name === "track_object" && typeof args.words === "string") return args.words;
+  if (name === "inspect_frames" && Array.isArray(args.times_us)) return args.times_us.slice(0, 4).map((t) => formatTime(Number(t), false)).join(" · ") + (args.times_us.length > 4 ? " …" : "");
+  if ((name === "export_video" || name === "export_thumbnail") && typeof args.path === "string") return baseName(args.path);
+  if (name === "apply_edits" && Array.isArray(args.edits)) return args.edits.length === 1 ? "1 change" : `${args.edits.length} changes`;
+  if (name === "import_media" && Array.isArray(args.paths)) return args.paths.length === 1 ? baseName(args.paths[0]) : `${args.paths.length} files`;
+  return null;
+}
+
+/** A step's status as the agent reports it, but one that ends once Stop was pressed was cut short: its job stops first and answers as if it were done. */
+export const stepStatus = (status: "running" | "done" | "failed", stopping: boolean): Step["status"] => (stopping && status !== "running" ? "stopped" : status);
+
+/** The steps as rows: the same step several times in a row is one that says how many times; a failed one keeps its own. */
+export function grouped(steps: Step[]): (Step & { times: number })[] {
+  const rows: (Step & { times: number })[] = [];
+  for (const s of steps) {
+    const last = rows[rows.length - 1];
+    // Every search shows what it searched for, so only a repeat of the same search joins its row.
+    const searches = s.title === SEARCHING && last?.detail !== s.detail;
+    if (last && last.title === s.title && last.status !== "failed" && s.status !== "failed" && !searches) {
+      // Calls can run side by side, so the row runs until every one of them is done.
+      const status = [last.status, s.status].includes("running") ? "running" : [last.status, s.status].includes("stopped") ? "stopped" : [last.status, s.status].includes("interrupted") ? "interrupted" : s.status;
+      rows[rows.length - 1] = { ...s, id: last.id, status, times: last.times + 1 };
+    } else rows.push({ ...s, times: 1 });
+  }
+  return rows;
+}
+
+/** What a row of `grouped` says beside its title. */
+export const rowDetail = (s: Step & { times: number }) => (s.status === "stopped" ? "Stopped" : s.status === "interrupted" ? "Interrupted" : s.times > 1 ? `${s.times} times` : s.detail);
+
+export function offered(input: unknown): { question: string | null; options: Choice[] } | null {
+  const args = obj(input);
+  if (!Array.isArray(args.options)) return null;
+  const options = args.options
+    .map((o) => (typeof o === "string" ? { label: o, detail: null } : { label: String(obj(o).label ?? ""), detail: typeof obj(o).detail === "string" ? (obj(o).detail as string) : null }))
+    .filter((o) => o.label.trim());
+  return options.length ? { question: typeof args.question === "string" ? args.question : null, options } : null;
+}
+
+/** An item of a conversation, as far as copying the agent's replies needs it. */
+type Said = { kind: "agent"; text: string } | { kind: "options"; question: string | null; options: Choice[] } | { kind: "user" | "run" | "stopped" | "steps" | "error" | "file" };
+
+/** Where Copy stands after each of the agent's finished replies, by the item it follows, with all the agent wrote there as Markdown. */
+export function replies(items: Said[]): Map<number, string> {
+  const found = new Map<number, string>();
+  let turn: string[] = [];
+  let copyAt = -1;
+  const endTurn = () => {
+    if (copyAt >= 0) found.set(copyAt, turn.join("\n\n"));
+    turn = [];
+    copyAt = -1;
+  };
+  items.forEach((item, i) => {
+    if (item.kind === "user") endTurn();
+    else if (item.kind === "agent") {
+      turn.push(item.text);
+      copyAt = i;
+    } else if (item.kind === "options") {
+      turn.push([item.question, ...item.options.map((o) => `- ${o.label}${o.detail ? `: ${o.detail}` : ""}`)].filter(Boolean).join("\n"));
+      copyAt = i;
+    } else if ((item.kind === "run" || item.kind === "stopped" || item.kind === "file") && copyAt >= 0) copyAt = i;
+  });
+  endTurn();
+  return found;
+}
+
+/** A chat's title: its first message, or the names of what was attached to it. */
+export const chatTitle = (first: { text: string; attachments?: Attachment[] }) =>
+  (first.text || (first.attachments ?? []).map((a) => a.name).join(", ")).replace(/\s+/g, " ").trim().slice(0, 120);
+
+/** What went with a message, in the words under it; `thumbnail` names the request for a cover. */
+export function describeContext(c: PromptContext, thumbnail = "Make a thumbnail"): string | null {
+  if (c.style) return "Your style";
+  const parts: string[] = c.thumbnail ? [thumbnail] : [];
+  if (c.selection) parts.push(c.selection.length === 1 ? "1 clip" : `${c.selection.length} clips`);
+  if (c.playheadUs !== null) parts.push(`${c.frame ? "Frame" : "Playhead"} ${formatTime(c.playheadUs, false)}`);
+  return parts.length ? parts.join(" · ") : null;
+}

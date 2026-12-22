@@ -1,23 +1,25 @@
 import { getDocumentAsync } from 'expo-document-picker';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { create } from 'zustand';
 
-import { call, localPath, message, useEngine } from '../engine';
-import type { Project } from '../types';
-import type { Animation, CaptionPreset, TextPreset, TextStyle } from '../../../src/lib/types';
+import { ALL_WEIGHTS, textScale, type StylePatch } from '../../../src/lib/textStyle';
+import type { CaptionPreset, TextPreset, TextStyle } from '../../../src/lib/types';
+import { call, edit, localPath, message, sessionEpoch, undo, useEngine } from '../engine';
+import { sayDone } from '../Messages';
+import type { Clip, EditCmd, Project, Snapshot } from '../types';
+import { endEdits, showEdits } from './previewEdits';
 
-export type { Animation, CaptionPreset, TextPreset, TextStyle };
+export { ANIMATIONS, canvasUnit, scaleStyle } from '../../../src/lib/presets';
+export { AI_EDITING, useLock } from './state';
+export type { CaptionPreset, TextPreset, TextStyle };
 
-export const AI_EDITING = 'AI is editing. Stop it to edit yourself.';
+type Presets = { texts: TextPreset[]; captions: CaptionPreset[] };
 
-/** Why editing is off now: an AI run holds the project. */
-export const useLock = () => useEngine((s) => (s.snapshot?.openRunLabel ? AI_EDITING : null));
-
-export type CoverPreset = { name: string; behind: boolean; style: TextStyle };
-
-type Presets = { texts: TextPreset[]; captions: CaptionPreset[]; covers: CoverPreset[] };
-
-const usePresetStore = create<{ presets: Presets | null; fonts: string[] | null }>(() => ({ presets: null, fonts: null }));
+const usePresetStore = create<{ presets: Presets | null; fonts: string[] | null; weights: Record<string, number[]> }>(() => ({
+  presets: null,
+  fonts: null,
+  weights: {},
+}));
 
 /** The engine's text and caption styles, loaded once. */
 export function usePresets() {
@@ -45,6 +47,20 @@ export function useFonts() {
   return fonts;
 }
 
+/** The weights a text in `family` can pick, every one while they are not known; null draws Nuzky's own font. */
+export function useFontWeights(family: string | null | undefined): number[] {
+  const key = family ?? '';
+  const weights = usePresetStore((s) => s.weights[key]);
+  useEffect(() => {
+    if (!weights)
+      call<number[]>('fontWeights', { family: key || null }).then(
+        (list) => usePresetStore.setState((s) => ({ weights: { ...s.weights, [key]: list } })),
+        () => {},
+      );
+  }, [key, weights]);
+  return weights ?? ALL_WEIGHTS;
+}
+
 /** Lets the user choose a font file and keeps it for the engine; resolves with why it did not work, or null. */
 export async function addFont(): Promise<string | null> {
   const picked = await getDocumentAsync({ type: '*/*', copyToCacheDirectory: true });
@@ -55,7 +71,7 @@ export async function addFont(): Promise<string | null> {
   } catch (e) {
     return message(e);
   }
-  usePresetStore.setState({ fonts: null });
+  usePresetStore.setState({ fonts: null, weights: {} });
   return null;
 }
 
@@ -78,42 +94,97 @@ export function useSamples(items: [string, TextStyle][] | null, px: number, spok
   return uris;
 }
 
-/** Canvas pixels per pixel of a preset, as the engine's `Canvas::unit`: 1 on 1080p, 2 on 4K. */
-export const canvasUnit = (canvas: { width: number; height: number }) => Math.min(canvas.width, canvas.height) / 1080;
+/** Where captions sit that nobody moved, a little below the middle, as the engine places new ones. */
+export const CAPTION_Y = 0.15;
 
-export function scaleStyle(style: TextStyle, k: number): TextStyle {
-  if (k === 1) return style;
-  return {
-    ...style,
-    fontSize: style.fontSize * k,
-    strokeWidth: style.strokeWidth * k,
-    maxWidth: style.maxWidth == null ? style.maxWidth : style.maxWidth * k,
-  };
-}
-
-/** `preset` over `style`, as the desktop applies it: a preset without a font or case keeps the text's, and where it wraps. */
-export function presetOver(preset: TextStyle, style: TextStyle, unit: number): TextStyle {
-  return {
-    ...scaleStyle(preset, unit),
-    fontFamily: preset.fontFamily ?? style.fontFamily,
-    letterCase: preset.letterCase ?? style.letterCase,
-    maxWidth: style.maxWidth,
-  };
-}
-
-export const ANIMATIONS: { kind: Animation['kind']; label: string; textOnly?: boolean }[] = [
-  { kind: 'fade', label: 'Fade' },
-  { kind: 'zoomIn', label: 'Zoom in' },
-  { kind: 'zoomOut', label: 'Zoom out' },
-  { kind: 'slideUp', label: 'Slide up' },
-  { kind: 'slideDown', label: 'Slide down' },
-  { kind: 'slideLeft', label: 'Slide left' },
-  { kind: 'slideRight', label: 'Slide right' },
-  { kind: 'pop', label: 'Pop' },
-  { kind: 'typewriter', label: 'Typewriter', textOnly: true },
-];
-
+/** How long an animation lasts when it is turned on. */
 export const ANIMATION_US = 500_000;
 
 /** Draws `project` in the preview while a control moves, before its edit; without one, the project as it is. */
 export const peek = (project?: Project) => call('peek', { project: project ?? null }).catch(() => {});
+
+const fail = (e: unknown) => useEngine.setState({ error: message(e) });
+
+let last: Promise<unknown> = Promise.resolve();
+
+/**
+ * Makes an edit from the project as the one before it left it, so two quick changes to one style never undo each other.
+ * It is dropped when another project opened meanwhile, and resolves to null when there was nothing to change.
+ */
+export function editNext(build: (project: Project) => EditCmd[], key?: string): Promise<Snapshot | null> {
+  const epoch = sessionEpoch();
+  const next = last.then(async () => {
+    const { snapshot } = useEngine.getState();
+    const cmds = snapshot && snapshot.sessionEpoch === epoch ? build(snapshot.project) : [];
+    return cmds.length > 0 ? edit(cmds, key) : null;
+  });
+  last = next.catch(() => {});
+  return next;
+}
+
+/** What a control does with a new value: shows it while the finger moves, then keeps it, all with one `key` as one undo step. */
+export type Change<T> = { onMove: (value: T) => void; onChange: (value: T, key?: string) => void };
+
+let showing = false;
+
+/** The change of a control whose value makes the edits `build` gives, each time from the project as it is then; `moving` is
+ * a value only shown, at the playhead `timeUs`. */
+export const changing = <T>(build: (project: Project, value: T, timeUs: number, moving: boolean) => EditCmd[]): Change<T> => {
+  const at = () => Math.round(useEngine.getState().transport.tUs);
+  return {
+    onMove: (value) => {
+      const project = useEngine.getState().snapshot?.project;
+      if (!project) return;
+      showing = true;
+      showEdits(build(project, value, at(), true));
+    },
+    onChange: (value, key) => {
+      editNext((project) => build(project, value, at(), false), key)
+        .catch(fail)
+        .finally(() => {
+          if (!showing) return;
+          showing = false;
+          endEdits();
+        });
+    },
+  };
+};
+
+export type Restyle = Change<StylePatch>;
+
+/** Says what an edit did and offers to take it back while it is the newest one. */
+export function sayWithUndo(text: string, done: Snapshot) {
+  const run = () => {
+    const now = useEngine.getState().snapshot;
+    if (now?.sessionEpoch === done.sessionEpoch && now.revision === done.revision) undo().catch(fail);
+    else fail('The project changed since. Undo in the editor takes back its last step.');
+  };
+  sayDone(text, done, { label: 'Undo', run });
+}
+
+/** A text's style, and how many times larger than its font size it is drawn. */
+export type DrawnText = { style: TextStyle; scale: number };
+
+/** Each value of `all` once, in order. */
+export function distinct<T>(all: T[]): T[] {
+  const seen = new Set<string>();
+  return all.filter((value) => {
+    const key = JSON.stringify(value);
+    return !seen.has(key) && !!seen.add(key);
+  });
+}
+
+/** How the texts among `clips` are drawn at the playhead, each way once, that of `shown` first. */
+export function useDrawnTexts(clips: Clip[], shown: Clip | undefined = clips[0]): DrawnText[] {
+  const keyed = useMemo(() => clips.some((c) => c.keyframes.length > 0), [clips]);
+  const timeUs = useEngine((s) => (keyed && !s.transport.playing ? s.transport.tUs : 0));
+  return useMemo(
+    () =>
+      distinct(
+        [...(shown ? [shown] : []), ...clips].flatMap((c) =>
+          c.content.type === 'text' ? [{ style: c.content.style, scale: textScale(c, timeUs) }] : [],
+        ),
+      ),
+    [clips, shown, timeUs],
+  );
+}

@@ -4,7 +4,7 @@ import { pickScreen, stopPickingScreen, useKey } from "../../lib/chromaKey";
 import { useFollow } from "../../lib/follow";
 import { useReframe } from "../../lib/reframe";
 import { findClip, useEditor } from "../../lib/store";
-import { alongQuad } from "./LayerOverlay";
+import { alongQuad } from "../../lib/hit";
 import { CHIP, ChipButton } from "./ReframeStatus";
 
 type Pt = [number, number];
