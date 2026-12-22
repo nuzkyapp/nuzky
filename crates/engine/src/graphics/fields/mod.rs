@@ -886,11 +886,13 @@ impl Maker<'_> {
             };
             let steps: Vec<(f64, f32)> =
                 std::iter::once((at, shown(at))).chain(later.iter().map(|t| (*t, shown(*t)))).collect();
+            let over = beat.aim.map_or(0.0, |aim| (whole - aim.head[1]).max(0.0));
             for (k, (when, edge)) in steps.into_iter().enumerate() {
+                let edge = (edge + over).min(whole);
                 let mut step = beat.clone_at(if k == 0 { start } else { when - LEAD_S });
                 step.room = edge;
                 step.room = edge;
-                step.aim = self.beside(edge, 0.0);
+                step.aim = self.beside(edge, over);
                 out.push(step);
             }
             return Ok(());
@@ -1009,9 +1011,9 @@ impl Maker<'_> {
         }
         if self.tall() {
             let head = self.smallest;
-            // Room for the top of the head under the words; less of it before things, none before cells.
+            // Room for the top of the head under the words; less of it before things and cells.
             let above = match (cells.is_empty(), has_things) {
-                (false, _) => 0.0,
+                (false, _) => 0.12,
                 (true, true) => 0.14,
                 (true, false) => 0.28,
             };
@@ -1028,9 +1030,10 @@ impl Maker<'_> {
                 }
             };
             self.fill(&mut beat, [0.0, 0.0, w, edge - over], title, note, cells, times, has_things, path)?;
-            // The field of the things goes on behind the head.
-            if let Some(ground) = beat.cells.first_mut().filter(|_| cells.is_empty()) {
-                ground.rect[3] = edge;
+            // The lowest fields go on behind the head.
+            let low = beat.cells.iter().map(|c| c.rect[3]).fold(0.0, f32::max);
+            for cell in beat.cells.iter_mut().filter(|c| c.rect[3] > low - 1.0) {
+                cell.rect[3] = edge;
             }
             // The room's edge alone cuts the video off, so a beam opens to the sides before the fields come down.
             beat.video = quad([-PAST, -PAST, w + PAST, h + PAST]);
@@ -1089,7 +1092,7 @@ impl Maker<'_> {
             beat.title = Some((words, [room[0], room[1]]));
             if let Some(note) = note {
                 let words =
-                    self.words(note, SMALL_WEIGHT, [(room[2] - room[0]) * 0.4, 100.0 * u], [30.0 * u, 40.0 * u], 2);
+                    self.words(note, SMALL_WEIGHT, [(room[2] - room[0]) * 0.4, 100.0 * u], [38.0 * u, 46.0 * u], 2);
                 beat.note = Some((words, [room[0], below]));
             }
         }
@@ -1166,7 +1169,7 @@ impl Maker<'_> {
                     note,
                     SMALL_WEIGHT,
                     [room[0], 100.0 * u],
-                    [30.0 * u, 42.0 * u],
+                    [38.0 * u, 46.0 * u],
                     if tall { 1 } else { 2 },
                 );
                 y += 14.0 * u;
@@ -1310,7 +1313,7 @@ impl Maker<'_> {
                 let sizes = if row {
                     [36.0 * u, 84.0 * u]
                 } else if drawn {
-                    [30.0 * u, 44.0 * u]
+                    [38.0 * u, 48.0 * u]
                 } else if spec.value.is_some() {
                     [30.0 * u, 72.0 * u]
                 } else {
