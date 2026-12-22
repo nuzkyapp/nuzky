@@ -23,6 +23,7 @@ import { aiReady, loadModels, loadStatus, useAi } from './ai';
 import { useLock } from './editor/state';
 import { call, latestJob, message, result, sameProject, useEngine } from './engine';
 import { aspect } from '../app/(tabs)/index';
+import { pickedName } from './importMedia';
 import { damaged, open, refresh } from './library';
 import { say } from './Messages';
 import { cancelFinding, chooseOpen, chooseSource, findMoments, moments, transcribe, useReels } from './reels';
@@ -102,7 +103,7 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
     if (picked.canceled || !asset) return;
     setChoosing(true);
     try {
-      await chooseSource(asset.uri, asset.fileName ?? asset.uri.split('/').pop() ?? 'Video.mov');
+      await chooseSource(asset.uri, (await pickedName(asset)) ?? asset.uri.split('/').pop() ?? 'Video.mov');
     } catch (e) {
       if (message(e)) Alert.alert("Couldn't open the video", message(e));
       return;
