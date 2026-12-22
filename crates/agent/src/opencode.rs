@@ -321,7 +321,9 @@ fn code(error: &Value, message: &str) -> ErrorCode {
     let kind = error["type"].as_str().or(error["name"].as_str()).unwrap_or("");
     // Without a model of its own choice OpenCode 2 has no provider to ask.
     let no_provider = kind == "provider.no-route" && message.starts_with("No model is available");
-    if matches!(kind, "ProviderAuthError" | "provider.auth" | "provider.free-limit")
+    // OpenCode 2 calls a refused model `provider.auth` too, where signing in again changes nothing.
+    let refused = kind == "provider.auth" && status == Some(403);
+    if (matches!(kind, "ProviderAuthError" | "provider.auth" | "provider.free-limit") && !refused)
         || status == Some(401)
         || no_provider
         || free_model_refused(message)
@@ -636,6 +638,8 @@ mod tests {
         };
         let auth = error(r#"{"type":"provider.auth","message":"Incorrect API key provided","status":401}"#);
         assert_eq!(auth, (ErrorCode::NotSignedIn, "Incorrect API key provided".into()));
+        let refused = error(r#"{"type":"provider.auth","message":"Model not allowed","status":403}"#);
+        assert_eq!(refused, (ErrorCode::AgentFailed, "Model not allowed".into()));
         for signed_out in [
             r#"{"type":"provider.no-route","message":"No model is available for session ses_d6"}"#,
             r#"{"type":"provider.free-limit","message":"Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.","status":429}"#,
