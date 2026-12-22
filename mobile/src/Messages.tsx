@@ -1,6 +1,6 @@
 import { CircleAlert, Info, X } from 'lucide-react-native';
 import { useEffect } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FullWindowOverlay } from 'react-native-screens';
 
@@ -10,6 +10,9 @@ import { color, font } from './theme';
 const SHOWN_MS = 5000;
 /** With something to press, long enough to read it and decide. */
 const OFFERED_MS = 10_000;
+/** How far messages stay from the screen's sides, and the widest one. */
+const SIDE = 16;
+const WIDEST = 440;
 
 /** Tells the user what happened or why something cannot happen now, over any screen or sheet, with what can be done
  * about it, such as Undo. */
@@ -20,6 +23,7 @@ const forget = () => useEngine.setState({ info: null, offer: null, infoStays: fa
 /** The app's messages, over every screen and sheet: they go by themselves unless they tell of a state that lasts. */
 export function MessageHost() {
   const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
   const error = useEngine((s) => s.error);
   const info = useEngine((s) => s.info);
   const offer = useEngine((s) => s.offer);
@@ -36,10 +40,12 @@ export function MessageHost() {
     return () => clearTimeout(timer);
   }, [info, offer, stays]);
   if (!error && !info) return null;
+  // Yoga measures a centred row by its own limit alone, so the limit is the room there is.
+  const maxWidth = Math.min(WIDEST, width - insets.left - insets.right - 2 * SIDE);
   const messages = (
-    <View pointerEvents="box-none" style={[styles.host, { top: insets.top + 50, left: insets.left + 16, right: insets.right + 16 }]}>
-      {error && <Message key={error} text={error} failed onClose={() => useEngine.setState({ error: null })} />}
-      {info && <Message key={info} text={info} offer={offer} onClose={forget} />}
+    <View pointerEvents="box-none" style={[styles.host, { top: insets.top + 50, left: insets.left + SIDE, right: insets.right + SIDE }]}>
+      {error && <Message key={error} text={error} maxWidth={maxWidth} failed onClose={() => useEngine.setState({ error: null })} />}
+      {info && <Message key={info} text={info} maxWidth={maxWidth} offer={offer} onClose={forget} />}
     </View>
   );
   if (Platform.OS !== 'ios') return messages;
@@ -52,10 +58,22 @@ export function MessageHost() {
   );
 }
 
-function Message({ text, failed, offer, onClose }: { text: string; failed?: boolean; offer?: Offer | null; onClose: () => void }) {
+function Message({
+  text,
+  maxWidth,
+  failed,
+  offer,
+  onClose,
+}: {
+  text: string;
+  maxWidth: number;
+  failed?: boolean;
+  offer?: Offer | null;
+  onClose: () => void;
+}) {
   const Icon = failed ? CircleAlert : Info;
   return (
-    <View style={styles.message}>
+    <View style={[styles.message, { maxWidth }]}>
       <Pressable
         accessibilityRole="alert"
         accessibilityLiveRegion="polite"
@@ -84,7 +102,6 @@ function Message({ text, failed, offer, onClose }: { text: string; failed?: bool
 const styles = StyleSheet.create({
   host: { position: 'absolute', alignItems: 'center', gap: 8 },
   message: {
-    maxWidth: 440,
     flexDirection: 'row',
     alignItems: 'center',
     borderRadius: 12,
