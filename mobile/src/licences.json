@@ -3288,6 +3288,20 @@
      ]
     },
     {
+     "name": "earcut",
+     "version": "0.4.12",
+     "licence": "MIT OR Apache-2.0",
+     "url": "https://github.com/georust/earcut",
+     "texts": [
+      {
+       "by": [
+        "Copyright (c) 2026 The GeoRust Project Developers"
+       ],
+       "text": 24
+      }
+     ]
+    },
+    {
      "name": "easyfft",
      "version": "0.4.2",
      "licence": "MIT OR Apache-2.0",
@@ -4013,6 +4027,62 @@
         "Copyright (c) 2022-2026 The RustCrypto Project Developers"
        ],
        "text": 24
+      }
+     ]
+    },
+    {
+     "name": "i_float",
+     "version": "5.0.0",
+     "licence": "MIT",
+     "url": "https://github.com/iShape-Rust/iFloat",
+     "texts": [
+      {
+       "by": [
+        "Copyright (c) 2023 iShape-Rust"
+       ],
+       "text": 7
+      }
+     ]
+    },
+    {
+     "name": "i_key_sort",
+     "version": "0.12.0",
+     "licence": "MIT",
+     "url": "https://github.com/iShape-Rust/iKeySort",
+     "texts": []
+    },
+    {
+     "name": "i_overlay",
+     "version": "9.4.0",
+     "licence": "MIT OR Apache-2.0",
+     "url": "https://github.com/iShape-Rust/iOverlay",
+     "texts": []
+    },
+    {
+     "name": "i_shape",
+     "version": "5.0.0",
+     "licence": "MIT",
+     "url": "https://github.com/iShape-Rust/i_shape",
+     "texts": [
+      {
+       "by": [
+        "Copyright (c) 2023 iShape-Rust"
+       ],
+       "text": 7
+      }
+     ]
+    },
+    {
+     "name": "i_tree",
+     "version": "0.20.0",
+     "licence": "MIT",
+     "url": "https://github.com/iShape-Rust/iTree",
+     "texts": [
+      {
+       "by": [
+        "Copyright (c) 2024 iShape-Rust"
+       ],
+       "text": 7
       }
      ]
     },

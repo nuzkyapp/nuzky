@@ -1,10 +1,9 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use nuzky_engine::Project;
 use nuzky_engine::edit::EditCmd;
-use nuzky_mcp::{Access, Backend, Client};
-use serde_json::{Value, json};
+use nuzky_mcp::Backend;
+use serde_json::json;
 
 fn project(dir: &Path) -> PathBuf {
     let video = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sample/spotlight-effect.mp4");
@@ -22,25 +21,14 @@ fn project(dir: &Path) -> PathBuf {
     path
 }
 
-/// The panel's agent sees a set with its speaker in one call; any other client is told which job to wait for.
+/// An agent sees a set with its speaker on the first call, without being sent to wait for a job.
 #[test]
 #[ignore = "needs ffmpeg, a GPU and the person model from scripts/fixtures.sh; run with scripts/isolated.sh"]
-fn looking_at_a_set_waits_for_its_speaker_in_the_panel() {
+fn looking_at_a_set_waits_for_its_speaker() {
     let dir = std::env::temp_dir().join(format!("nuzky-outline-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = project(&dir);
-    let look = |backend: &Backend| backend.answer("inspect_frames", json!({"times_us": [1_500_000], "width": 320}));
-    let text = |answer: &rmcp::model::CallToolResult| -> String {
-        let value: Value = serde_json::to_value(answer).unwrap();
-        value["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str()).collect()
-    };
-    let panel = Backend::open(&path, false, dir.join("panel")).unwrap().answering_jobs();
-    let seen = look(&panel);
-    assert_ne!(seen.is_error, Some(true), "{}", text(&seen));
-    let host = Arc::clone(&Backend::open(&path, false, dir.join("client")).unwrap().host);
-    let client = Backend::shared(host, &path, Client { id: "client".into(), access: Access::ReadOnly }).unwrap();
-    let told = look(&client);
-    assert!(text(&told).contains("MATTE_NOT_READY"), "{}", text(&told));
-    client.close();
+    let agent = Backend::open(&project(&dir), false, dir.join("cache")).unwrap();
+    let seen = agent.answer("inspect_frames", json!({"times_us": [1_500_000], "width": 320}));
+    assert_ne!(seen.is_error, Some(true), "{seen:?}");
     std::fs::remove_dir_all(&dir).unwrap();
 }

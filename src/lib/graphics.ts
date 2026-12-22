@@ -28,6 +28,7 @@ function shownText(node: Node) {
 function finalNumber(node: Node) {
   const v = node.value;
   if (typeof v === "number") return v;
+  if (typeof v === "string") return Number(v);
   const last = Array.isArray(v) ? v[v.length - 1] : undefined;
   return isNode(last) && typeof last.value === "number" ? last.value : 0;
 }
@@ -54,7 +55,7 @@ export function graphicDesign({ scene }: { scene: unknown }): GraphicDesign | nu
 
 /**
  * The inputs of a graphic's scene that the user can change, in the order their nodes appear: a text node's input
- * takes a text, a number node's a number. Each starts at the clip's value for it, else at what the scene says. None
+ * takes a text, a number node's a number; a 3D text with a value takes a number. Each starts at the clip's value for it, else at what the scene says. None
  * for a scene from a newer Nuzky or one whose inputs cannot be read.
  */
 export function graphicInputs(content: { scene: unknown; values?: Record<string, GraphicValue> }): GraphicInput[] {
@@ -62,17 +63,18 @@ export function graphicInputs(content: { scene: unknown; values?: Record<string,
   if (!isNode(scene) || !isNode(scene.inputs)) return [];
   if (scene.api != null && (typeof scene.api !== "number" || scene.api > ENGINE_SCENE_API)) return [];
   const nodes: Node[] = [];
+  if (isNode(scene.three) && Array.isArray(scene.three.objects)) for (const object of scene.three.objects) walk(object, nodes);
+  const flat = nodes.length;
   walk(scene.root, nodes);
-  if (isNode(scene.three)) walk({ children: scene.three.objects }, nodes);
   const found: { at: number; input: GraphicInput }[] = [];
   for (const [name, id] of Object.entries(scene.inputs)) {
     if (typeof id !== "string") return [];
     const at = nodes.findIndex((n) => n.id === id);
     const node = nodes[at];
     const own = values?.[name];
-    const counts = node?.type === "number" || (node?.type === "text" && node.value != null);
+    const counts = node?.type === "number" || (at < flat && node?.type === "text" && node.value != null);
     if (node?.type === "text" && !counts) found.push({ at, input: { name, kind: "text", value: typeof own === "string" ? own : shownText(node) } });
-    else if (node && counts)
+    else if (node && counts && Number.isFinite(finalNumber(node)))
       found.push({ at, input: { name, kind: "number", value: typeof own === "number" ? own : finalNumber(node), decimals: typeof node.decimals === "number" ? Math.min(6, Math.max(0, node.decimals)) : 0 } });
   }
   return found.sort((a, b) => a.at - b.at).map((f) => f.input);

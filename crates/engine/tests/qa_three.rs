@@ -1,9 +1,7 @@
 //! A 3D scene of a motion graphic as the renderer draws it: over the footage where it is clear, alike in a small preview
 //! and a full export and while playing, in the light of an HDR export, bending the footage through glass, and left out
 //! without losing the graphic's flat part when it cannot be drawn.
-mod qa_support;
 use nuzky_engine::{Renderer, Wait, edit::EditCmd, model::*};
-use qa_support::*;
 use serde_json::{Value, json};
 
 const LENGTH_US: i64 = 4_000_000;

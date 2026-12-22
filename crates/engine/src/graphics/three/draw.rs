@@ -45,10 +45,8 @@ fn inverse(m: &Mat4) -> Mat4 {
         let by = if a[k][k].abs() < 1e-30 { 1e-30 } else { a[k][k] };
         a[k].iter_mut().for_each(|v| *v /= by);
         for r in (0..4).filter(|&r| r != k) {
-            let by = a[r][k];
-            for c in 0..8 {
-                a[r][c] -= by * a[k][c];
-            }
+            let (by, row) = (a[r][k], a[k]);
+            a[r].iter_mut().zip(row).for_each(|(v, w)| *v -= by * w);
         }
     }
     std::array::from_fn(|c| std::array::from_fn(|r| a[r][c + 4] as f32))
@@ -954,7 +952,7 @@ impl Three {
             background: frame.background,
             mood: [frame.dim, frame.feather, frame.glow / GLOW_LEVELS as f32, frame.opacity],
             overlay: overlay.as_ref().map_or([0.0; 4], |(_, rect)| *rect),
-            step: [frame.seconds, 0.0, 0.0, 0.0],
+            step: [frame.seconds, 0.0, frame.vignette, 0.0],
         };
         let over = overlay.as_ref().map_or(blank, |(view, _)| view);
         let group = self.post_group(device, queue, &uniform, [&targets.sum, &targets.light, &targets.up[0], over]);

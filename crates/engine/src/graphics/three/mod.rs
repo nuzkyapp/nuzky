@@ -281,6 +281,7 @@ pub struct Built {
     background_turns: Option<([f32; 4], Num)>,
     dim: Num,
     glow: Num,
+    vignette: f32,
     opacity: Num,
     view: [f32; 4],
     feather: f32,
@@ -389,6 +390,8 @@ pub struct Frame {
     pub background: [f32; 4],
     pub dim: f32,
     pub glow: f32,
+    /// How much the corners of a scene with a background of its own darken.
+    pub vignette: f32,
     pub opacity: f32,
     pub view: [f32; 4],
     /// What of the picture stands in for a person who is not cut out, 0..1.
@@ -1109,6 +1112,7 @@ pub fn build(
         background_turns: m.turns(&spec.background_to, &spec.background_mix).map_err(named("background"))?,
         dim: m.num(&spec.dim, 0.0).map_err(named("dim"))?,
         glow: m.num(&spec.glow, 0.35).map_err(named("glow"))?,
+        vignette: spec.vignette.unwrap_or(0.35).clamp(0.0, 1.0),
         opacity: m.num(&spec.opacity, 1.0).map_err(named("opacity"))?,
         view,
         feather: spec.feather.unwrap_or(0.0).clamp(0.0, 0.5),
@@ -1240,6 +1244,7 @@ impl Built {
             }),
             dim: self.dim.at(&opens).clamp(0.0, 1.0),
             glow: self.glow.at(&opens).clamp(0.0, 4.0),
+            vignette: self.vignette,
             opacity: self.opacity.at(&opens).clamp(0.0, 1.0),
             view: self.view,
             uncut: self.uncut,
@@ -1411,10 +1416,7 @@ impl Object {
                 for z in [0, 1] {
                     let side = |k: usize, c: usize| mesh.bounds[k][c] + if k == 0 { -pull[c] } else { pull[c] };
                     let p = apply(&at[0], [side(x, 0), side(y, 1), side(z, 2)]);
-                    for k in 0..3 {
-                        g.low[k] = g.low[k].min(p[k]);
-                        g.high[k] = g.high[k].max(p[k]);
-                    }
+                    (g.low, g.high) = (mesh::least(g.low, p), mesh::most(g.high, p));
                 }
             }
         }
@@ -1535,11 +1537,7 @@ pub fn shift_expressions(value: &mut serde_json::Value, shift: &impl Fn(f64) -> 
             }
         }
         serde_json::Value::Array(items) => items.iter_mut().for_each(|v| shift_expressions(v, shift)),
-        serde_json::Value::String(text) => {
-            if text.contains('(') {
-                *text = expr::shift_times(text, shift);
-            }
-        }
+        serde_json::Value::String(text) if text.contains('(') => *text = expr::shift_times(text, shift),
         _ => {}
     }
 }

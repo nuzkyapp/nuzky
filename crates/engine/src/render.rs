@@ -1126,7 +1126,8 @@ impl Renderer {
     }
 
     /// The person of the main footage cut out of it, to draw again over a graphic they stand in front of; `None`
-    /// where nobody was found, and while their outline is not made, when the renderer may.
+    /// during a transition, where nobody was found, and while their outline is not made, when the renderer may.
+    #[allow(clippy::too_many_arguments)]
     fn person_in_front(
         &mut self,
         project: &Project,

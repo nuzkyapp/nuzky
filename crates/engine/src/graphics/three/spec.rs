@@ -79,6 +79,7 @@ pub struct ThreeSpec {
     pub background_opacity: Option<NumSpec>,
     pub dim: Option<NumSpec>,
     pub glow: Option<NumSpec>,
+    pub vignette: Option<f32>,
     pub opacity: Option<NumSpec>,
     pub view: Option<[f32; 4]>,
     /// Who stays in front of the scene: the person in the main footage.

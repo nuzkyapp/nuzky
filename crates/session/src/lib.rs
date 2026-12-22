@@ -50,7 +50,7 @@ use history::{History, Tip};
 use run::Run;
 use writer::Writer;
 
-pub const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// Save user edits after 800 ms without another edit; explicit flushes and agent edits save immediately.
 pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(800);
 /// Continuous editing still saves this long after the oldest unsaved edit.

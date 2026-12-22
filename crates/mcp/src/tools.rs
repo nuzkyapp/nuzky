@@ -43,6 +43,8 @@ const MAX_CLIPS_CHARS: usize = 8_000;
 const MAX_STATE_CHARS: usize = 45_000;
 const MAX_TRANSCRIPT_CHARS: usize = 45_000;
 const MAX_CUTS_CHARS: usize = 45_000;
+/// How long a tool that answers with a picture waits for a person's outline.
+const MATTES_WITHIN: std::time::Duration = std::time::Duration::from_secs(45);
 /// inspect_frames of a graphic shows this many frames across it unless times_us gives them.
 const GRAPHIC_FRAMES: usize = 12;
 /// Width of the frames the contrast of a graphic's texts is measured on.
@@ -241,10 +243,27 @@ impl Backend {
         }
         ensure!(read || self.client.access == Access::Write, "READ_ONLY: this client cannot mutate");
         if let Some(run) = arguments.get("run_id").and_then(Value::as_str) {
-            ensure!(mine(run), "INVALID_RUN: run belongs to another client");
-            if name != "undo_run" {
-                self.host.session.check_run(run)?;
+            // A batch that comes after its run ended is kept too, so a new run takes it without its edits sent again.
+            let late = name == "apply_edits" && arguments.get("edits").is_some_and(|edits| !edits.is_null());
+            if late {
+                *self.rejected.lock().unwrap() = arguments.get("edits").cloned();
             }
+            let open = if !mine(run) {
+                Err(anyhow!("INVALID_RUN: run belongs to another client"))
+            } else if name != "undo_run" {
+                self.host.session.check_run(run)
+            } else {
+                Ok(())
+            };
+            open.map_err(|error| {
+                if late {
+                    anyhow!(
+                        "{error:#}. The batch is kept: begin_run, then apply_edits with the new run_id and fix {{}}"
+                    )
+                } else {
+                    error
+                }
+            })?;
         }
         state.read_only |= self.client.access == Access::ReadOnly;
         if name == "inspect_frames" {
@@ -359,10 +378,11 @@ impl Backend {
                 // A speaker standing in a 3D scene is found now, not when a frame of it is asked for.
                 if result["graphics"].as_array().is_some_and(|graphics| !graphics.is_empty())
                     && let Ok(now) = self.host.session.state()
-                    && let Ok(Some(job)) = self.start_mattes(&self.media_project(&now.project), &now)
+                    && self.require_mattes(&self.media_project(&now.project), &now).is_err()
+                    && let Some(job) = self.host.jobs.running_id("matte")
                 {
                     result["preparing"] =
-                        json!({"job_id": job, "what": "the speaker's outline; wait for it before inspect_frames"});
+                        json!({"job_id": job, "what": "the speaker's outline; inspect_frames waits for it"});
                 }
                 graphic_answers::without_scenes(&mut result["clips"]);
                 if result["clips"].to_string().len() > MAX_CLIPS_CHARS
@@ -582,7 +602,7 @@ impl Backend {
                 found.times
             }
         };
-        self.require_mattes(&project, state)?;
+        self.await_mattes(&project, state)?;
         let bytes = media::contact_sheet(&project, &times, args.width, args.safe_area, &self.host.cache_dir)?;
         info["times_us"] = json!(times);
         Ok(CallToolResult::success(vec![
@@ -621,7 +641,7 @@ impl Backend {
             let why = graphics::issues(&project).into_iter().find(|(id, _)| id == clip_id).map(|(_, why)| why);
             format!("GRAPHIC_BROKEN: {}", why.unwrap_or_else(|| "the graphic draws nothing".into()))
         })?;
-        self.require_mattes(&project, state)?;
+        self.await_mattes(&project, state)?;
         let bytes = media::contact_sheet(&project, &times, args.width, args.safe_area, &self.host.cache_dir)?;
         let mut hidden = project.clone();
         if let Some(ClipContent::Graphic { scene, .. }) = hidden
@@ -3201,28 +3221,21 @@ impl Backend {
         )
     }
 
+    /// `require_mattes` for a tool whose answer is a picture: waits a while for the outlines, so an agent that asked for
+    /// several pictures at once gets them instead of an error for each.
+    fn await_mattes(&self, project: &Project, state: &SessionState) -> Result<()> {
+        let Err(error) = self.require_mattes(project, state) else { return Ok(()) };
+        let Some(job) = self.host.jobs.running_id("matte") else { return Err(error) };
+        self.host.jobs.wait_for(&self.client.id, &job, MATTES_WITHIN, &self.closed).ok();
+        self.require_mattes(project, state)
+    }
+
     /// Fails with `MATTE_NOT_READY` naming a job that finds the person in the frames the project's backgrounds
     /// show, when some are not found yet; a running one is named again instead of starting the work twice.
     fn require_mattes(&self, project: &Project, state: &SessionState) -> Result<()> {
-        let Some(job) = self.start_mattes(project, state)? else { return Ok(()) };
-        // Finding somebody takes about as long as the graphics they stand in play, and the agent has nothing else to
-        // look at meanwhile, so it is waited for longer than other jobs.
-        if let Some(within) = self.answer_within
-            && let Ok(ended) = self.host.jobs.wait_for(&self.client.id, &job, within * 6, &self.closed)
-            && ended["status"] == "done"
-        {
-            return Ok(());
-        }
-        anyhow::bail!(
-            "MATTE_NOT_READY: finding the person behind whom the clips' backgrounds go and measuring the eyes of clips with eye contact, as job {job}; wait with job action wait until done, then try again"
-        )
-    }
-
-    /// Starts finding the person where they are not found yet; the job that does it, or `None` when nothing is missing.
-    fn start_mattes(&self, project: &Project, state: &SessionState) -> Result<Option<String>> {
         let cache = self.host.cache_dir.clone();
         if nuzky_engine::matte::prepared(&cache, project) {
-            return Ok(None);
+            return Ok(());
         }
         if !nuzky_engine::matte::missing(&cache, project).is_empty() {
             vision_models::check(nuzky_vision::models::BACKGROUND, &self.vision_refused)?;
@@ -3248,7 +3261,9 @@ impl Backend {
                 started["job_id"].as_str().unwrap_or_default().to_owned()
             }
         };
-        Ok(Some(job))
+        anyhow::bail!(
+            "MATTE_NOT_READY: finding the person behind whom the clips' backgrounds go and measuring the eyes of clips with eye contact, as job {job}; wait with job action wait until done, then try again"
+        )
     }
 
     /// Where a video or a picture the agent exports goes.
@@ -3862,6 +3877,12 @@ mod tests {
         let done = apply(json!({"request_id":"a","fix":fix})).unwrap();
         assert_eq!(done["created"].as_array().unwrap().len(), 2);
         assert!(apply(json!({"request_id":"b","fix":{"edits[0]":null}})).is_err(), "nothing refused is left");
+
+        let whole = json!([{"type":"addShape","startUs":0,"kind":"rectangle"}]);
+        let late = json!({"run_id":"gone","request_id":"d","edits":whole});
+        let error = format!("{:#}", backend.call("apply_edits", late).unwrap_err());
+        assert!(error.starts_with("INVALID_RUN") && error.contains("fix {}"), "{error}");
+        assert_eq!(apply(json!({"request_id":"d","fix":{}})).unwrap()["created"].as_array().unwrap().len(), 1);
 
         let clip = done["created"][1].as_str().unwrap();
         let set = json!([{"type":"updateGraphic","clipId":clip,"set":{"#small.radius":0.4}}]);

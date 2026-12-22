@@ -379,6 +379,10 @@ fn nuzky_surface(in: nuzky_vertex) -> Surface {
 // edge of their outline turns away from the eye as a round body's does, so a lamp beside or behind them catches it.
 fn nuzky_person(in: nuzky_vertex) -> vec4<f32> {
     var c = nuzky_sample_picture(in.uv, dpdx(in.uv), dpdy(in.uv));
+    // The outline a little inside the one that was found, and its edge darker: what is left there of the room they were
+    // filmed in would shine around them.
+    let tight = smoothstep(0.45, 0.97, c.a);
+    c = vec4<f32>(c.rgb * mix(0.5, 1.0, tight), tight);
     // What is kept of the room around them fades into the scene at its edges.
     let fade = vec2<f32>(0.05, 0.03);
     // Where in the frame, whose picture lies in the middle of the person's larger one.

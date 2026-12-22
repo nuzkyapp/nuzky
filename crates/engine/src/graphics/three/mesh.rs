@@ -40,10 +40,7 @@ impl Mesh {
     fn new(vertices: Vec<Vertex>, indices: Vec<u32>) -> Mesh {
         let mut bounds = [[f32::MAX; 3], [f32::MIN; 3]];
         for v in &vertices {
-            for k in 0..3 {
-                bounds[0][k] = bounds[0][k].min(v.pos[k]);
-                bounds[1][k] = bounds[1][k].max(v.pos[k]);
-            }
+            bounds = [least(bounds[0], v.pos), most(bounds[1], v.pos)];
         }
         if vertices.is_empty() {
             bounds = [[0.0; 3]; 2];
@@ -54,6 +51,14 @@ impl Mesh {
     pub fn bytes(&self) -> usize {
         self.vertices.len() * std::mem::size_of::<Vertex>() + self.indices.len() * 4
     }
+}
+
+pub fn least(a: P3, b: P3) -> P3 {
+    std::array::from_fn(|k| a[k].min(b[k]))
+}
+
+pub fn most(a: P3, b: P3) -> P3 {
+    std::array::from_fn(|k| a[k].max(b[k]))
 }
 
 pub fn sub(a: P3, b: P3) -> P3 {
