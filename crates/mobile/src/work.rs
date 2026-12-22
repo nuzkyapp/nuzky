@@ -290,46 +290,56 @@ pub fn forget_renderer() {
     }
 }
 
-fn draw(project: &Project, t_us: i64, (width, height): (u32, u32), cache: &Path) -> Result<Vec<u8>> {
-    let mut renderer = RENDERER.lock().unwrap();
-    if renderer.is_none() {
-        *renderer = Some(self::renderer(cache)?);
-    }
-    renderer.as_mut().context("renderer")?.render(project, t_us, width, height, Wait::Exact, false)
-}
-
 /// One picture of `project`, or of a changed copy of it the editor wants to show before applying, at `t_us`.
 pub fn frame(project: Project, t_us: i64, (width, height): (u32, u32), cache: &Path) -> Result<Value> {
     nuzky_session::validate(&project)?;
     let dir = cache.join("frames");
     std::fs::create_dir_all(&dir)?;
-    let size = (width & !1, height & !1);
-    let rgba = draw(&project, t_us, size, cache)?;
+    let mut renderer = RENDERER.lock().unwrap();
+    if renderer.is_none() {
+        *renderer = Some(self::renderer(cache)?);
+    }
+    let rgba =
+        renderer.as_mut().context("renderer")?.render(&project, t_us, width & !1, height & !1, Wait::Exact, false)?;
     let path = dir.join(format!("{}.png", new_id()));
-    write_png(&path, size.0, size.1, &rgba)?;
+    write_png(&path, width & !1, height & !1, &rgba)?;
     Ok(json!(path))
 }
 
 const MOMENTS: i64 = 8;
 const MOMENT_SIDE: u32 = 320;
 
-/// The moment of `project` that makes the best large picture: the sharpest and best lit of a few spread over it. Drawn
-/// one at a time, so other pictures get their turn between them.
-pub fn best_moment(mut project: Project, cache: &Path) -> Result<Value> {
-    nuzky_session::validate(&project)?;
-    let duration = project.duration_us();
-    if project.tracks.iter().any(|track| track.id == nuzky_engine::edit::MAIN_TRACK && !track.clips.is_empty()) {
-        project.tracks.retain(|track| track.id == nuzky_engine::edit::MAIN_TRACK);
-    }
-    let (w, h) = (project.canvas.width, project.canvas.height);
-    let side = |v: u32| (v * MOMENT_SIDE / w.max(h).max(1)).max(16) & !1;
-    let size = (side(w), side(h));
-    let mut looks = Vec::new();
-    for t in (0..MOMENTS).map(|i| duration * (2 * i + 1) / (2 * MOMENTS)) {
-        let luma = Frame { width: size.0, height: size.1, rgba: draw(&project, t, size, cache)? }.luma();
-        looks.push((t, sharpness(&luma, size.0, size.1, [0.0, 0.0, size.0 as f32, size.1 as f32]), exposure(&luma)));
-    }
-    Ok(json!(best_look(&looks)))
+/// The moment of the project at `path` that makes the best large picture: the sharpest and best lit of a few spread
+/// over it.
+pub fn best_moment(path: PathBuf, cache: PathBuf) -> Result<Value> {
+    jobs::spawn("moment", move |cancel, _| {
+        let mut project = store::load(&path)?;
+        nuzky_session::validate(&project)?;
+        if project.tracks.iter().any(|track| track.id == nuzky_engine::edit::MAIN_TRACK && !track.clips.is_empty()) {
+            project.tracks.retain(|track| track.id == nuzky_engine::edit::MAIN_TRACK);
+        }
+        let duration = project.duration_us();
+        let (w, h) = (project.canvas.width, project.canvas.height);
+        let side = |v: u32| (v * MOMENT_SIDE / w.max(h).max(1)).max(16) & !1;
+        let (width, height) = (side(w), side(h));
+        let mut renderer = renderer(&cache)?;
+        let mut drawn = Vec::new();
+        for t in (0..MOMENTS).map(|i| duration * (2 * i + 1) / (2 * MOMENTS)) {
+            jobs::check(cancel)?;
+            let rgba = renderer.render(&project, t, width, height, Wait::Exact, false)?;
+            drawn.push((t, Frame { width, height, rgba }.luma()));
+        }
+        let ever_lit = |i: &usize| drawn.iter().any(|(_, luma)| luma[*i] > 0.02);
+        let without_bars: Vec<usize> = (0..(width * height) as usize).filter(ever_lit).collect();
+        let looks: Vec<_> = drawn
+            .iter()
+            .map(|(t, luma)| {
+                let lit = exposure(&without_bars.iter().map(|&i| luma[i]).collect::<Vec<_>>());
+                (*t, sharpness(luma, width, height, [0.0, 0.0, width as f32, height as f32]), lit)
+            })
+            .collect();
+        Ok(json!(best_look(&looks)))
+    })
 }
 
 /// The time of the best of `looks`, each a time, a sharpness and an exposure; the earliest of equal ones.

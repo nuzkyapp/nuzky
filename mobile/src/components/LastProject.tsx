@@ -1,12 +1,13 @@
 import { File } from 'expo-file-system';
+import { useFocusEffect } from 'expo-router';
 import { Ellipsis, FileX } from 'lucide-react-native';
-import { useEffect, useRef, useState } from 'react';
-import { Animated, PixelRatio, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { useCallback, useRef, useState } from 'react';
+import { Animated, Image, PixelRatio, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { transformAtPlayhead } from '../../../src/lib/keyframes';
 import { posterTime } from '../../../src/lib/time';
-import { call } from '../engine';
+import { call, startJob, waitJob } from '../engine';
 import { projectMenu } from '../library';
 import { FIXED_TEXT, LARGE_TEXT, color, font, time } from '../theme';
 import type { HomeProject, Project } from '../types';
@@ -71,50 +72,82 @@ function boxOf(area: Area, ratio: number, window: Box, top: number): Box & { top
   return { width: window.width, height: bottom - start, top: start };
 }
 
-const pictures = new Map<string, { area: Area; uri?: string }>();
+/** The last picture drawn of each project by its path, and what of the project it was drawn for. Without a `uri` only the
+ * part its poster is to show is known. */
+const pictures = new Map<string, { area: Area; drawnFor?: string; uri?: string }>();
 
 function usePicture(project: HomeProject) {
   const window = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const { path, width: pw, height: ph, durationUs } = project;
-  const key = `${path}:${project.modifiedMs}:${window.width}x${window.height}`;
+  const key = `${project.modifiedMs}:${window.width}x${window.height}`;
   /** The picture of its card, when that is a cover or when a file is gone and the frame itself could be black. */
   const still = project.cover || project.missing ? project.poster : null;
   const wanted = durationUs > 0 && (!project.missing || !!still);
   const [, redraw] = useState(0);
-  useEffect(() => {
-    if (!wanted || still || pictures.has(key)) return;
-    let live = true;
-    (async () => {
-      const tUs = (await call<number | null>('projectMoment', { path }).catch(() => null)) ?? posterTime(durationUs);
-      const area = await pictured(path, tUs).catch(() => WHOLE);
-      const shown = covering(area, pw / ph, boxOf(area, pw / ph, window, insets.top));
-      const scale = Math.min((shown.width / pw) * PixelRatio.get(), LONGEST / Math.max(pw, ph));
-      const frame = await call<string>('projectFrame', {
-        path,
-        tUs,
-        width: Math.round(pw * scale) & ~1,
-        height: Math.round(ph * scale) & ~1,
-      }).catch(() => null);
-      pictures.set(key, { area, uri: frame ? `file://${frame}` : undefined });
-      if (live) redraw((n) => n + 1);
-    })();
-    return () => {
-      live = false;
-    };
-  }, [key, wanted, still, path, pw, ph, durationUs, window, insets.top]);
-  // The file is gone once the cache was cleared: it is drawn again.
+  useFocusEffect(
+    useCallback(() => {
+      if (!wanted || still || pictures.get(path)?.drawnFor === key) return;
+      let live = true;
+      let job: string | undefined;
+      const stop = () => {
+        if (job) call('cancel', { id: job }).catch(() => {});
+      };
+      const keep = (picture: { area: Area; drawnFor?: string; uri?: string }) => {
+        pictures.set(path, picture);
+        redraw((n) => n + 1);
+      };
+      (async () => {
+        if (!pictures.has(path)) {
+          const area = await pictured(path, posterTime(durationUs)).catch(() => WHOLE);
+          if (!live) return;
+          keep({ area });
+        }
+        job = await startJob('projectMoment', { path }).catch(() => undefined);
+        if (!live) return stop();
+        const best = job && (await waitJob(job)).result;
+        if (!live) return;
+        const tUs: number = best ?? posterTime(durationUs);
+        const area = await pictured(path, tUs).catch(() => WHOLE);
+        if (!live) return;
+        const shown = covering(area, pw / ph, boxOf(area, pw / ph, window, insets.top));
+        const scale = Math.min((shown.width / pw) * PixelRatio.get(), LONGEST / Math.max(pw, ph));
+        const frame = await call<string>('projectFrame', {
+          path,
+          tUs,
+          width: Math.round(pw * scale) & ~1,
+          height: Math.round(ph * scale) & ~1,
+        }).catch(() => null);
+        if (live) keep({ area, drawnFor: key, uri: frame ? `file://${frame}` : undefined });
+      })();
+      return () => {
+        live = false;
+        stop();
+      };
+    }, [key, wanted, still, path, pw, ph, durationUs, window, insets.top]),
+  );
+  // The file is gone once the cache was cleared: the poster shows until it is drawn again.
   const onError = () => {
-    if (pictures.get(key)?.uri && pictures.delete(key)) redraw((n) => n + 1);
+    const known = pictures.get(path);
+    if (still || !known?.uri) return;
+    pictures.set(path, { area: known.area });
+    redraw((n) => n + 1);
   };
-  const known = still ? undefined : pictures.get(key);
+  const known = still ? undefined : pictures.get(path);
   const coverRatio = project.cover === 'cover_9x16' ? 9 / 16 : 16 / 9;
   const ratio = still && project.cover ? coverRatio : pw / ph;
   const area = known?.area ?? WHOLE;
   const box = boxOf(area, ratio, window, insets.top);
-  const file = still ?? (known && !known.uri ? project.poster : null);
-  const uri = file ? `file://${file}` : known?.uri;
-  return { wanted, box, uri, style: covering(area, ratio, box), onError };
+  const file = (uri: string | null | undefined) => (uri ? `file://${uri}` : undefined);
+  return {
+    wanted,
+    box,
+    /** Under the picture until it has faded in. */
+    poster: known && file(project.poster),
+    uri: still ? file(still) : known?.uri,
+    style: covering(area, ratio, box),
+    onError,
+  };
 }
 
 /** How tall the last project's picture is until the projects are known. */
@@ -139,16 +172,15 @@ export function LastProject({
   onMore: () => void;
 }) {
   const insets = useSafeAreaInsets();
-  const { wanted, box, uri, style, onError } = usePicture(project);
+  const { wanted, box, poster, uri, style, onError } = usePicture(project);
   const large = useWindowDimensions().fontScale >= LARGE_TEXT;
   const stacked = large && !working;
   const grows = large ? LARGE_TEXT : FIXED_TEXT;
   const [seen] = useState(() => new Animated.Value(0));
-  const shown = useRef<string | undefined>(undefined);
+  const shown = useRef(false);
   const appear = () => {
-    if (shown.current === uri) return;
-    shown.current = uri;
-    seen.setValue(0);
+    if (shown.current) return;
+    shown.current = true;
     Animated.timing(seen, { toValue: 1, duration: 250, useNativeDriver: true }).start();
   };
   const h = box.top + box.height;
@@ -174,7 +206,8 @@ export function LastProject({
             {wanted && (
               <Animated.View style={[styles.picture, { height: h, transform: pulled }]}>
                 <View style={[styles.frame, box]}>
-                  {uri && <Animated.Image source={{ uri }} onLoad={appear} onError={onError} style={[styles.image, style, { opacity: seen }]} />}
+                  {poster && <Image source={{ uri: poster }} fadeDuration={0} style={[styles.image, style]} />}
+                  {uri && <Animated.Image source={{ uri }} fadeDuration={0} onLoad={appear} onError={onError} style={[styles.image, style, { opacity: seen }]} />}
                   {box.top > 0 && <View style={styles.fadeIn} />}
                 </View>
               </Animated.View>
