@@ -61,8 +61,7 @@ pub fn prepare_file(
             Ok(())
         })?;
     }
-    // Without the subject model, which only covers need, the person comes without what they hold.
-    let able = models::require(models::MASK, models_dir).is_ok();
+    let able = models::require(models::MASK, models_dir).is_ok() && crate::runtime::room_for_the_subject_model();
     for (k, &look) in held.iter().enumerate() {
         check_cancel(cancel)?;
         let mut subject = |rgba: &[u8], size| {
