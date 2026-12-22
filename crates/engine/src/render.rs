@@ -313,8 +313,12 @@ fn push(project: &Project, clip: &Clip, t_us: i64, transform: &mut Transform, si
     let place = Transform { rotation: 0.0, ..*transform };
     let own = quad(&place, (size.0 * place.scale, size.1 * place.scale), w, h, 1.0);
     let [corner, _, far, _] = sub_quad(&own, Crop::visible(place.crop));
-    // What shows round smaller footage, the canvas or its blurred copy, counts as covered.
-    let shown = [corner[0].min(0.0), corner[1].min(0.0), far[0].max(w), far[1].max(h)];
+    // Footage smaller than the canvas grows into its field, unless it is blurred behind itself.
+    let shown = if project.canvas.background_blur > 0.0 {
+        [corner[0].min(0.0), corner[1].min(0.0), far[0].max(w), far[1].max(h)]
+    } else {
+        [corner[0], corner[1], far[0], far[1]]
+    };
     if let Some([x, y, scale]) = crate::graphics::pushed(project, clip, t_us, shown) {
         transform.scale *= scale;
         transform.x = ((0.5 + transform.x) * w * scale + x) / w - 0.5;
@@ -1864,11 +1868,12 @@ fn head_in(project: &Project, mattes: &mut Mattes, text: &mut TextRenderer, t_us
         ((right - left) * wide <= 1.25 * (bottom - top) && round).then_some([left, top, right, bottom])
     });
     // Someone the frame leaves out, or a scrap of an outline, is no speaker.
-    let found = found.filter(|[left, top, right, bottom]| {
-        (0.0..=1.0).contains(&((left + right) / 2.0)) && (bottom - top) / 0.6 > 0.12
-    });
     let place = placement(project, visible, t_us, 1.0, text)?;
     let scale = place.pose.transform.scale;
+    let own = place.size.1 * scale / project.canvas.height.max(1) as f32;
+    let found = found.filter(|[left, top, right, bottom]| {
+        (0.0..=1.0).contains(&((left + right) / 2.0)) && (bottom - top) / 0.6 > 0.12 * own.min(1.0)
+    });
     let least = (project.canvas.width as f32 / (place.size.0 * scale)).min(1.0);
     Some(found.map(|[left, top, right, bottom]| Head {
         x: (left + right) / 2.0,

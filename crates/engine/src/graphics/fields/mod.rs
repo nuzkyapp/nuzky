@@ -37,6 +37,8 @@ const MAX_BEATS: usize = 16;
 const MAX_CELLS: usize = 12;
 const MAX_THINGS: usize = 24;
 const MAX_COPIES: usize = 60;
+/// How many times larger footage with bars round it may be drawn to fill its field.
+const LARGEST: f32 = 2.5;
 /// The least contrast between a field and its words.
 const CONTRAST: f32 = 4.5;
 
@@ -346,6 +348,8 @@ struct Thing {
     open: Num,
     count: usize,
     look: Look,
+    /// Its first place among all the things Nuzky places, and how many places there are.
+    slot: (usize, usize),
 }
 
 #[derive(Clone, Copy)]
@@ -1338,6 +1342,7 @@ impl Maker<'_> {
 
     fn things(&mut self, spec: &BeatSpec, path: &str) -> Result<BTreeMap<String, Thing>, String> {
         let mut out = BTreeMap::new();
+        let (mut ours, mut taken) = (Vec::new(), 0);
         let list = spec.things.as_deref().unwrap_or_default();
         if list.len() > MAX_THINGS {
             return Err(format!("{path}: at most {MAX_THINGS} things; use count for copies"));
@@ -1373,12 +1378,24 @@ impl Maker<'_> {
                 open: num(&thing.open, 1.0)?,
                 count: thing.count.unwrap_or(1).clamp(1, MAX_COPIES),
                 look,
+                slot: (0, 1),
             };
             let id = thing.id.unwrap_or_else(|| format!("{}#{k}", value));
             if !self.order.contains(&id) {
                 self.order.push(id.clone());
             }
+            // Things without a place of their own stand next to each other.
+            let placed = thing.x.is_none() && thing.y.is_none();
+            let first = taken;
+            if placed {
+                taken += made.count;
+            }
+            ours.push((id.clone(), placed.then_some(first)));
             out.insert(id, made);
+        }
+        for (id, first) in ours {
+            let made: &mut Thing = out.get_mut(&id).expect("just read");
+            made.slot = first.map_or((0, made.count), |first| (first, taken));
         }
         Ok(out)
     }
@@ -1590,12 +1607,9 @@ impl Built {
             let need = [aim.cover[2] - aim.cover[0], aim.cover[3] - aim.cover[1]];
             // Large enough to reach the foot of the frame from where the head goes.
             let reach = (aim.cover[3] - aim.head[1]) / (shown[3] - top).max(1.0);
-            let least = (need[0] / w).max(need[1] / h).max(reach).min(1.0);
-            let scale = if faceless {
-                (need[0] / w).max(need[1] / h).min(1.0)
-            } else {
-                (aim.height / height).clamp(least, 1.0)
-            };
+            let filled = (need[0] / w).max(need[1] / h).min(LARGEST);
+            let least = filled.max(reach.min(1.0));
+            let scale = if faceless { filled } else { (aim.height / height).clamp(least, least.max(1.0)) };
             let slide = |head: f32, to: f32, from: [f32; 2], cover: [f32; 2]| {
                 let (low, high) = (cover[1] - from[1] * scale, cover[0] - from[0] * scale);
                 (to - head * scale).clamp(low.min(high), high.max(low))
@@ -2062,7 +2076,7 @@ impl Built {
                     let s = b.stage;
                     let (wide, high) = ((s[2] - s[0]).max(1.0), (s[3] - s[1]).max(1.0));
                     let side = wide.min(high);
-                    let [x, y, size] = self.spread(b, i, a.count);
+                    let [x, y, size] = self.spread(b, a.slot.0 + i, a.slot.1);
                     let point = [(x - s[0]) / wide * 100.0, (y - s[1]) / high * 100.0, 0.0].map(f64::from);
                     let vars = Vars { point, tile: [f64::from(size / side * 100.0); 2], n: a.count as f64, ..vars };
                     let [x, y, size] = [&a.x, &a.y, &a.size].map(|n| n.at(&vars) / 100.0);

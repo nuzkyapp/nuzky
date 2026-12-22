@@ -52,8 +52,9 @@ struct PartSpec {
     scale: Option<NumSpec>,
     scale_x: Option<NumSpec>,
     scale_y: Option<NumSpec>,
-    pivot: Option<[f32; 2]>,
+    pivot: Option<Vec<NumSpec>>,
     count: Option<usize>,
+    opacity: Option<NumSpec>,
     inside: Option<String>,
     #[serde(rename = "if")]
     shown: Option<NumSpec>,
@@ -91,7 +92,7 @@ struct Part {
     scale: Num,
     scale_x: Num,
     scale_y: Num,
-    pivot: Option<[f32; 2]>,
+    pivot: Option<Vec<Num>>,
     count: usize,
     inside: Option<String>,
     shown: Num,
@@ -202,10 +203,11 @@ impl Reader<'_> {
             scale: num(&spec.scale, 1.0)?,
             scale_x: num(&spec.scale_x, 1.0)?,
             scale_y: num(&spec.scale_y, 1.0)?,
-            pivot: spec.pivot,
+            pivot: spec.pivot.as_deref().map(|p| nums(p, 2, 2, "pivot is [x, y]")).transpose()?,
             count: spec.count.unwrap_or(1).clamp(1, MAX_COPIES),
             inside: spec.inside,
-            shown: num(&spec.shown, 1.0)?,
+            // Nothing here is see-through: a part shows or does not.
+            shown: if spec.shown.is_some() { num(&spec.shown, 1.0)? } else { num(&spec.opacity, 1.0)? },
             id: spec.id,
         })
     }
@@ -477,7 +479,7 @@ fn whole() -> tiny_skia::Rect {
 fn local(of: &Mixed<Part>, vars: &Vars, shown: f32, bounds: tiny_skia::Rect) -> Transform {
     let own = [bounds.x() + bounds.width() / 2.0, bounds.y() + bounds.height() / 2.0];
     let pivot = of.iter().fold([0.0; 2], |sum, (p, k)| {
-        let at = p.pivot.unwrap_or(own);
+        let at = p.pivot.as_ref().map_or(own, |p| [p[0].at(vars), p[1].at(vars)]);
         [sum[0] + at[0] * k, sum[1] + at[1] * k]
     });
     let scale = blend(of, |p| &p.scale, vars) * shown;

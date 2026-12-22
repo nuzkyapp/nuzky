@@ -4,7 +4,7 @@ The calm look: the picture is divided into a few large flat fields of colour and
 
 ### One idea that changes
 
-Before writing, finish this sentence for the passage: "at first you see ___, then ___ happens to it". What happens to the picture has to be what the sentence claims: nine sheets become two, a gap closes, one brick carries the wall. A row of different icons that illustrate words one after another is the failure to avoid; so is a title that repeats the captions. Two or three such graphics of 6 to 15 s in a minute, with the plain footage between them, beat one on every sentence. A true number that takes its share of a field, or six words set large, is often the better picture.
+Before writing, finish this sentence for the passage: "at first you see ___, then ___ happens to it". What happens to the picture has to be what the sentence claims: nine sheets become two, a gap closes, one brick carries the wall. A row of different icons that illustrate words one after another is the failure to avoid; so is a title that repeats the captions. Two or three such graphics of 6 to 15 s in a minute, with the plain footage between them, beat one on every sentence; let each run 2 s past its last word. A true number that takes its share of a field, or six words set large, is often the better picture.
 
 ### Writing it
 

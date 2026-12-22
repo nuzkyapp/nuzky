@@ -371,11 +371,13 @@ impl Backend {
                 self.find_heads(&a.run_id, &mut a.edits)?;
                 let warnings = crate::fonts::warnings(a.edits.iter().flat_map(crate::fonts::edit_families));
                 let expect = Expect { revision: a.expected_revision, speech_layout_key: a.expected_speech_layout_key };
+                let asked = a.edits.clone();
                 let applied = self.host.session.apply_edits(&a.run_id, &a.request_id, a.edits, expect).map_err(|error| {
                     let why = format!("{error:#}");
                     if why.contains("GRAPHIC_BROKEN") {
+                        let others = self.broken_graphics(&asked, &why);
                         anyhow!(
-                            "{why}. Nothing was applied and the batch is kept: call apply_edits with the same run_id and \
+                            "{why}{others}. Nothing was applied and the batch is kept: call apply_edits with the same run_id and \
                              request_id, no edits and fix {{\"edits[…].scene.three.…\": the right value}}, each path as \
                              above after edits[…].scene"
                         )
@@ -3564,6 +3566,19 @@ impl Backend {
             );
         }
         Ok(())
+    }
+
+    /// What is wrong with the other new graphics of a batch refused for `first`, so they are all fixed in one answer.
+    fn broken_graphics(&self, edits: &[EditCmd], first: &str) -> String {
+        let Ok(state) = self.host.session.state() else { return String::new() };
+        let wrong = edits.iter().enumerate().filter(|(_, e)| matches!(e, EditCmd::AddGraphic { .. })).filter_map(
+            |(k, edit)| {
+                let why = format!("{:#}", state.project.clone().apply(edit.clone()).err()?);
+                let why = why.split_once("GRAPHIC_BROKEN: ")?.1.to_owned();
+                (!first.contains(&why)).then(|| format!("; edits[{k}]: {why}"))
+            },
+        );
+        wrong.collect()
     }
 
     fn media_project(&self, project: &Project) -> Project {
