@@ -11,7 +11,7 @@ FAKE = Path(__file__).resolve().parent / 'fake_agent'
 VISION = ('yunet-2026may.onnx', 'face-landmarks-v2.onnx', 'face-blendshapes-v2.onnx', 'selfie-segmenter.onnx',
           'birefnet-lite.onnx')
 CLICK = """const scope = arguments[1] ? document.querySelector(arguments[1]) : document;
-const all = [...scope.querySelectorAll('button, [role=option]')];
+const all = [...(scope?.querySelectorAll('button, [role=option]') ?? [])];
 const b = all.find((b) => b.textContent.trim() === arguments[0] || b.getAttribute('aria-label') === arguments[0] || b.title === arguments[0])
   ?? all.find((b) => b.textContent.trim().startsWith(arguments[0]));
 if (!b) return null; b.click(); return b.getAttribute('aria-disabled') ?? 'false';"""
@@ -59,7 +59,7 @@ def setup(r):
 
 
 def click(r, label, scope=None):
-    return r.s.run(CLICK, label, scope)
+    return wait(lambda: r.s.run(CLICK, label, scope), 5)
 
 
 def cover(r, fmt='cover_9x16'):
