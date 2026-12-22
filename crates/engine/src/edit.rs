@@ -3001,8 +3001,8 @@ impl Project {
                 let before = self.canvas.unit();
                 let shape = self.canvas.clone();
                 let (width, height) = (width & !1, height & !1);
-                let reshaped = u64::from(width) * u64::from(shape.height) != u64::from(shape.width) * u64::from(height);
-                let beside = reshaped.then(|| self.translations_beside_speech());
+                let beside =
+                    ((width, height) != (shape.width, shape.height)).then(|| self.translations_beside_speech());
                 self.canvas.width = width;
                 self.canvas.height = height;
                 // Another resolution keeps every text, outline and border the same size on the picture.
@@ -3851,28 +3851,21 @@ impl Project {
         Ok(())
     }
 
-    /// A video whose shape has another caption layout takes the captions the old one placed over to it: up from under
-    /// what Reels and TikTok cover when it turns vertical, and back low in the frame after. Translations `beside` the
-    /// speech stay beside it. One the user put elsewhere keeps its place between the rows of the frame. If that puts it
-    /// over the speech, captions stay as they were unless the video turns vertical, and it goes beside the speech if it
-    /// is over it still.
+    /// A video in another shape takes the captions the layout of the old one placed over to its own: up from under what
+    /// Reels and TikTok cover when it turns vertical, and back low in the frame after. Translations `beside` the speech
+    /// stay beside it, in another resolution too. One the user put elsewhere keeps its place between the rows of the
+    /// frame, or goes beside the speech where another shape would put it over it.
     fn lay_captions_out(&mut self, before: &Canvas, beside: &[String]) {
-        let apart = |t: &Track| t.is_captions() && t.translation.as_ref().is_some_and(|t| !beside.contains(t));
-        let any_apart = self.tracks.iter().any(apart);
-        let crossing = |project: &Self| {
-            let mut crossing = if any_apart { project.translations_over_speech() } else { Vec::new() };
-            crossing.retain(|language| !beside.contains(language));
-            crossing
-        };
-        if !std::ptr::eq(caption_layout(before), caption_layout(&self.canvas)) {
-            let may_stay = any_apart && self.canvas.safe_area().is_none();
-            let stayed = may_stay.then(|| (self.tracks.clone(), self.speech_cuts.clone()));
+        let (width, height) = (u64::from(self.canvas.width), u64::from(self.canvas.height));
+        if u64::from(before.width) * height != width * u64::from(before.height) {
             self.move_captions(before, beside);
-            if let Some(stayed) = stayed.filter(|_| !crossing(self).is_empty()) {
-                (self.tracks, self.speech_cuts) = stayed;
+            let apart = |t: &Track| t.is_captions() && t.translation.as_ref().is_some_and(|t| !beside.contains(t));
+            if self.tracks.iter().any(apart) {
+                let mut crossing = self.translations_over_speech();
+                crossing.retain(|language| !beside.contains(language));
+                self.place_translations(&crossing);
             }
         }
-        self.place_translations(&crossing(self));
         self.place_translations(beside);
     }
 
@@ -7216,6 +7209,29 @@ mod tests {
                         let same = (now.y - was.2.y).abs() < 1e-3 && now.scale == was.2.scale;
                         assert!(same && style == was.1, "{from:?} to {to:?} and back at {scale:?}, speech {speech}");
                     }
+                }
+            }
+        }
+        for size in [1.0, 1.35] {
+            let from = (1080, 1920);
+            let direct = |to: (u32, u32)| {
+                let mut p = made(from, None, None, size);
+                reshape(&mut p, to);
+                p
+            };
+            let mut p = made(from, None, None, size);
+            for step in [2, 1, 0, 6, 4, 10, 9, 3, 8, 5, 7, 0, 11, 1, 4] {
+                let ((width, height), quality) = (SHAPES[step % 4], [2, 3, 6][step / 4]);
+                let to = (width * quality / 3, height * quality / 3);
+                reshape(&mut p, to);
+                let straight = direct(to);
+                for speech in [true, false] {
+                    let ((_, a, at), (_, b, there)) = (texts(&p, speech), texts(&straight, speech));
+                    let width = |style: &TextStyle| style.max_width.map(|width| (width / p.canvas.unit()).round());
+                    assert!(
+                        (at.y - there.y).abs() < 2e-3 && at.scale == there.scale && width(&a) == width(&b),
+                        "{to:?} by way of other formats, speech {speech}, size {size}: {at:?} and not {there:?}"
+                    );
                 }
             }
         }
