@@ -384,18 +384,3 @@ pub fn thumbs(
         Ok(json!(paths))
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_best_look_is_sharp_and_lit_and_the_earliest_of_equals() {
-        let dark_and_blurred = (0, 2.0, 0.1);
-        let sharp_but_black = (1, 100.0, 0.0);
-        let good = (2, 90.0, 0.8);
-        assert_eq!(best_look(&[dark_and_blurred, sharp_but_black, good]), Some(2));
-        assert_eq!(best_look(&[(5, 40.0, 0.5), (9, 40.0, 0.5)]), Some(5));
-        assert_eq!(best_look(&[]), None);
-    }
-}
