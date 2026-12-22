@@ -36,6 +36,8 @@ mod screen;
 #[cfg(windows)]
 mod session_end;
 mod shortcuts;
+#[cfg(windows)]
+mod small_window;
 mod sounds;
 mod source_preview;
 mod stickers;
@@ -1407,8 +1409,10 @@ pub fn run() {
     let (builder, context) = (tauri::Builder::default(), tauri::generate_context!());
     #[cfg(all(target_os = "macos", debug_assertions))]
     let (builder, context) = test_bridge::prepare(builder, context);
-    #[cfg(all(windows, debug_assertions))]
+    #[cfg(windows)]
     let mut context = context;
+    #[cfg(windows)]
+    small_window::allow(context.config_mut());
     // Edge WebDriver opens the webview's debugging port through this variable, which the arguments wry always
     // sets would otherwise override; these are wry's own, with the variable's added. Only for the UI flows, whose
     // pixels are the page's at any display scale, as under gamescope on Linux and test_bridge.rs on macOS.
@@ -1538,6 +1542,9 @@ pub fn run() {
             {
                 diagnostics::watch_webview(app.handle());
                 session_end::watch(app.handle());
+                if let Some(window) = app.get_webview_window("main") {
+                    small_window::fit(&window);
+                }
             }
             app.emit("ready", ()).ok();
             #[cfg(target_os = "macos")]
@@ -1818,6 +1825,16 @@ pub fn run() {
             },
             tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Focused(true), .. } if label == "main" => {
                 sync::came_to_front()
+            }
+            #[cfg(windows)]
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. },
+                ..
+            } if label == "main" => {
+                if let Some(window) = app.get_webview_window(&label) {
+                    small_window::fit(&window);
+                }
             }
             tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main" => {
                 preview_window::editor_closed(app)
