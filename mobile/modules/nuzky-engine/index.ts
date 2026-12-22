@@ -7,7 +7,10 @@ type EngineEvent = { kind: string; json: string };
 const native = requireNativeModule<{
   call(method: string, args: string): Promise<string>;
   share(uri: string, type: string, apps: string[]): Promise<void>;
+  saveDialog(name: string, type: string): Promise<string | null>;
+  copyOut(path: string, uri: string): Promise<void>;
   copyText(text: string): Promise<void>;
+  holdSides(top: number, bottom: number): Promise<void>;
   clock24(): boolean;
   microphone(on: boolean): Promise<{ granted: boolean; name?: string } | null>;
   importMedia(id: string, folder: string, token: string): Promise<string>;
@@ -26,7 +29,17 @@ export async function call<T = unknown>(method: string, args: object = {}): Prom
  * user comes back. */
 export const share = (uri: string, type: string, apps: string[] = []) => native.share(uri, type, apps);
 
+/** Android: asks in the system's save dialog where a file goes; answers the address of the empty file, or null. */
+export const saveDialog = (name: string, type: string) => native.saveDialog(name, type);
+
+/** Android: writes a file of Nuzky's over the one at a content URI, which is deleted when that breaks off. */
+export const copyOut = (path: string, uri: string) => native.copyOut(path, uri);
+
 export const copyText = (text: string) => native.copyText(text);
+
+/** Android: a swipe from either side of the screen between `top` and `bottom` is Nuzky's and not the system's Back, until
+ * both are 0. The system grants no more than 200 points of a side. */
+export const holdSides = (top: number, bottom: number) => native.holdSides(top, bottom);
 
 /** Whether the phone shows the time of day as 23:33 rather than 11:33 PM, which its language does not tell. */
 export const clock24 = () => native.clock24();

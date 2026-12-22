@@ -517,7 +517,7 @@ const styles = StyleSheet.create({
     right: 0,
     top: 96,
     bottom: 0,
-    backgroundImage: 'linear-gradient(180deg, #00000000 0%, #000000b8 100%)',
+    backgroundImage: 'linear-gradient(180deg, #00000000 0%, #000000a6 40%, #000000d9 100%)',
   },
   resumeInfo: {
     position: 'absolute',

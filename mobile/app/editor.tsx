@@ -12,7 +12,7 @@ import {
   StepForward,
   Undo2,
 } from 'lucide-react-native';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { AccessibilityInfo, Alert, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -153,6 +153,7 @@ export default function Editor() {
 
   useBack(() => {
     if (fullScreen) setFullScreen(false);
+    else if (missing && missing.path !== skipped) setSkipped(missing.path);
     else if (panel) openPanel(null);
     else if (selection || picking) select(null);
     else leave();
@@ -691,6 +692,7 @@ function Bottom({
   safeBottom: number;
 }) {
   const locked = useEngine((s) => !!s.snapshot?.openRunLabel);
+  const dockAt = useRef(0);
   if ((item || picking) && panel !== 'ai') {
     return (
       <View
@@ -709,7 +711,7 @@ function Bottom({
       onLayout={coverBottom(liquidGlass ? dockBottom : 0)}
       style={liquidGlass ? [styles.floatingPanel, { bottom: dockBottom }] : { paddingBottom: safeBottom, backgroundColor: color.panel }}>
       <Bar floating={liquidGlass}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.dockItems}>
+        <DockScroll at={dockAt}>
           {DOCK_TOOLS.filter((t) => !t.hidden).map(({ id, label, Icon, open, always }) => {
             const off = locked && !always;
             return (
@@ -727,9 +729,25 @@ function Bottom({
               </Pressable>
             );
           })}
-        </ScrollView>
+        </DockScroll>
       </Bar>
     </View>
+  );
+}
+
+/** The dock's tools in a row, which is where it was left when it comes back after a clip's toolbar. */
+function DockScroll({ at, children }: { at: RefObject<number>; children: ReactNode }) {
+  const [from] = useState({ x: at.current, y: 0 });
+  return (
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      contentOffset={from}
+      scrollEventThrottle={16}
+      onScroll={(e) => (at.current = e.nativeEvent.contentOffset.x)}
+      contentContainerStyle={styles.dockItems}>
+      {children}
+    </ScrollView>
   );
 }
 

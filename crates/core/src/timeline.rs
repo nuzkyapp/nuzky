@@ -31,9 +31,9 @@ pub struct LayerBounds {
     frame: [[f32; 2]; 4],
 }
 
-/// Layers visible at `t_us`, bottom to top, with animations and keyframes applied.
+/// Layers the preview shows at `t_us`, bottom to top, with animations and keyframes applied.
 pub fn layers(project: &Project, t_us: i64, text: &mut TextRenderer) -> Vec<LayerBounds> {
-    nuzky_engine::render::layer_bounds(project, t_us, text)
+    nuzky_engine::render::layer_bounds(project, nuzky_preview::last_frame_at_end(project, t_us), text)
         .into_iter()
         .map(|(clip_id, corners, frame)| LayerBounds { clip_id, corners, frame })
         .collect()

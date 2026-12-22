@@ -9,7 +9,7 @@ import type { ExportModels, ExportRequest, ThumbnailFormat, TimeRange, TimelineF
 import { exportedPath } from '../../ai';
 import { call, message, result, sessionEpoch, startJob, useEngine, waitJob } from '../../engine';
 import { outOfSpace } from '../../errors';
-import { fileName, freeName, pickFolder } from '../../files';
+import { fileName, fill, freeName, pickFolder } from '../../files';
 import { say } from '../../Messages';
 import { confirmCellular } from '../../models';
 import { onCellular, setSettings, useSettings } from '../../settings';
@@ -266,11 +266,11 @@ export const saveTimeline = (format: TimelineFormat, bytes: number) =>
     set({ job: null, copying: { done: 0, of: made.media.length } });
     const target = folder.createDirectory(freeName(folder, name));
     try {
-      for (const path of made.texts) await fileOf(path).copy(target.createFile(nameOf(path), ANY), { overwrite: true });
+      for (const path of made.texts) await fill(target.createFile(nameOf(path), ANY), path);
       const media = target.createDirectory(made.mediaDir);
       for (const [i, file] of made.media.entries()) {
         if (!get().copying) break;
-        await fileOf(file.path).copy(media.createFile(file.name, ANY), { overwrite: true });
+        await fill(media.createFile(file.name, ANY), file.path);
         if (get().copying) set({ copying: { done: i + 1, of: made.media.length } });
       }
       if (get().copying) say('Saved the timeline, its captions and its media to Files.');

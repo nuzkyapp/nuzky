@@ -143,7 +143,7 @@ export const ClipView = memo(function ClipView({
   const height = (compact ? COMPACT : HEIGHT)[kind];
   const content = clip.content.type === 'media' ? clip.content : null;
   const asset = assetOf(project, clip);
-  const pictured = !missing && !compact && !!asset && (kind === 'video' || kind === 'overlay');
+  const pictured = !missing && !!asset && (kind === 'video' || (kind === 'overlay' && !compact));
   const strip = useStrips((s) => (pictured ? s[asset.path] : undefined));
   useEffect(() => {
     if (pictured) loadStrip(asset);
@@ -315,7 +315,7 @@ function Filmstrip({
     const uri = pictureAt(strip, map.sourceAt((((i + 0.5) * pitch) / zoom) * 1e6));
     tiles.push(<Image key={i} fadeDuration={0} source={{ uri }} style={[styles.tile, { left: i * pitch - from, width: pitch - 1 }]} />);
   }
-  return tiles;
+  return <View style={styles.strip}>{tiles}</View>;
 }
 
 /** A sound's fades as shaded corners over its waveform: the part above the line is how much quieter it plays there. */
@@ -396,6 +396,7 @@ const styles = StyleSheet.create({
   off: { opacity: 0.4 },
   lifted: { opacity: 0.35 },
   picked: { borderColor: '#ffffff' },
+  strip: { ...StyleSheet.absoluteFill, backgroundColor: color.well },
   tile: { position: 'absolute', top: 0, bottom: 0 },
   soundStrip: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: '#00000080' },
   animation: { position: 'absolute', top: 0, height: 3, backgroundColor: '#ffffffcc' },

@@ -227,6 +227,12 @@ fn action_summary_omits_private_text_and_limits_fields_and_commands() {
     assert_eq!(action(&[]), "");
 }
 
+/// Whether the file is a voiceover Nuzky recorded, as `nuzky_core::voiceover` names it.
+fn is_take(path: &Path) -> bool {
+    path.parent().is_some_and(|dir| dir.ends_with("recordings"))
+        && path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("voiceover-"))
+}
+
 /// What a batch of the user's edits did, named by its first command.
 pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
     let Some(cmd) = cmds.first() else { return "Edit" };
@@ -245,6 +251,13 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
     // A cut to the beat first keeps the song's track in place.
     if cmds.iter().any(|c| matches!(c, EditCmd::ReplaceMainClips { .. })) {
         return "Cut to beat";
+    }
+    // A recorded take goes on the timeline together with its file.
+    if let [EditCmd::AddAssets { assets }, EditCmd::AddClip { .. }] = cmds
+        && let [asset] = &assets[..]
+        && is_take(Path::new(&asset.path))
+    {
+        return "Voiceover";
     }
     // Choosing a take brings back the cuts holding it and cuts the other takes.
     if matches!(cmd, EditCmd::RestoreSpeechCuts { .. }) && cmds.iter().any(|c| matches!(c, EditCmd::CutSpeech { .. })) {

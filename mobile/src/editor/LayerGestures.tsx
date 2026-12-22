@@ -1,15 +1,16 @@
 import * as Haptics from 'expo-haptics';
-import { useMemo, useRef, useState } from 'react';
-import { PanResponder, StyleSheet, View, type GestureResponderEvent } from 'react-native';
+import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { PanResponder, Platform, StyleSheet, View, type GestureResponderEvent } from 'react-native';
 import Svg, { ClipPath, Defs, Polygon } from 'react-native-svg';
 
 import { alongQuad, onLayer, shapeHit, type Pt } from '../../../src/lib/hit';
 import { transformAtPlayhead } from '../../../src/lib/keyframes';
-import { EDGE_CORNERS, cropDrag, stretchDrag, type Edge, type Guides, type ShapeSize } from '../../../src/lib/layerBox';
+import { EDGE_CORNERS, centreOf, cropDrag, stretchDrag, type Edge, type Guides, type ShapeSize } from '../../../src/lib/layerBox';
 import { maskOutline } from '../../../src/lib/mask';
 import { findClip, transformEdit } from '../../../src/lib/project';
 import { isLine } from '../../../src/lib/shapes';
 import type { EditCmd, LayerBounds, Mask, Transform } from '../../../src/lib/types';
+import { holdSides } from '../../modules/nuzky-engine';
 import { call, edit, useEngine } from '../engine';
 import { sayWhy } from '../Messages';
 import { color } from '../theme';
@@ -41,13 +42,27 @@ import {
   type Shown,
 } from './placing';
 import { endEdits, showEdits } from './previewEdits';
-import { CAPTION_EDIT, MAIN_TRACK, TEXT_EDIT, clipKind, isCaptionTrack, openPanel, select, useEditor, useLock, type Item } from './state';
+import {
+  CAPTION_EDIT,
+  MAIN_TRACK,
+  TEXT_EDIT,
+  clipKind,
+  isCaptionTrack,
+  openPanel,
+  projectDuration,
+  select,
+  useEditor,
+  useLock,
+  type Item,
+} from './state';
 
 /** A line or an arrow thinner than this still catches a finger this wide. */
 const FINGER_PT = 28;
 /** How far from an edge a finger still takes it, while a panel lets the edges be dragged. */
 const EDGE_PT = 24;
 const MASK_SNAP = 0.02;
+/** How much of each side of the screen, around a bar in its middle, Android gives up its Back for. */
+const HELD_PT = 200;
 /** How far around a shape its frame stands, so it hides neither the outline nor an arrow's head. */
 const SHAPE_GAP = 6;
 
@@ -162,7 +177,9 @@ export function LayerGestures({ project, item, box }: { project: Project; item: 
 
 function Layers({ project, item, box }: { project: Project; item: Item | null; box: Box }) {
   const lock = useLock();
-  const tUs = useEngine((s) => (s.transport.playing ? null : s.transport.tUs));
+  // At the very end, where no clip plays, the preview keeps the last frame.
+  const lastUs = projectDuration(project) - 1;
+  const tUs = useEngine((s) => (s.transport.playing ? null : Math.min(s.transport.tUs, lastUs)));
   const scrubbing = useEngine((s) => s.scrubbing);
   const panel = useEditor((s) => s.panel);
   const free = panel === null;
@@ -191,6 +208,16 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
   const gesture = useRef<Gesture | null>(null);
   /** The gesture whose edit is on its way; the next one on the same layer goes on from where it left it. */
   const saving = useRef<Gesture | null>(null);
+
+  const area = useRef<ComponentRef<typeof View>>(null);
+  /** How far down the preview the bars of the left and right edge are, while they can be dragged. */
+  const barsAt =
+    shown && layer && !lock && (mode === 'crop' || mode === 'stretch') ? Math.round(oy + k * pin(centreOf(layer.corners))[1]) : null;
+  useEffect(() => {
+    if (Platform.OS !== 'android' || barsAt === null) return;
+    area.current?.measureInWindow((_, y) => holdSides(y + barsAt - HELD_PT / 2, y + barsAt + HELD_PT / 2).catch(() => {}));
+    return () => void holdSides(0, 0).catch(() => {});
+  }, [barsAt, box.width, box.height]);
 
   const touchesOf = (e: GestureResponderEvent) => e.nativeEvent.touches.map((t): Pt => [t.pageX, t.pageY]);
   const canvasPoint = (e: GestureResponderEvent): Pt => {
@@ -371,12 +398,12 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
     return { x: [], y: [] };
   };
 
-  const end = (e: GestureResponderEvent | null) => {
+  const end = () => {
     const p = press.current;
     const g = gesture.current;
     press.current = gesture.current = null;
     if (p) {
-      if (e && (now.current.free || useEditor.getState().picked)) tapLayer(now.current.project, p.hit);
+      if (now.current.free || useEditor.getState().picked) tapLayer(now.current.project, p.hit);
       return;
     }
     if (!g?.moved) return setLive(null);
@@ -398,6 +425,15 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
       });
   };
 
+  /** The system took the finger, as for Back or a call: the layer is as it was before. */
+  const cancel = () => {
+    const moved = gesture.current?.moved;
+    press.current = gesture.current = null;
+    if (!moved) return;
+    setLive(null);
+    endEdits();
+  };
+
   const responder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: (e) => {
@@ -413,7 +449,7 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
       onPanResponderGrant: begin,
       onPanResponderMove: move,
       onPanResponderRelease: end,
-      onPanResponderTerminate: () => end(null),
+      onPanResponderTerminate: cancel,
     }),
   ).current;
 
@@ -439,7 +475,7 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
     </>
   );
   return (
-    <View style={[StyleSheet.absoluteFill, styles.area]} {...responder.panHandlers}>
+    <View ref={area} style={[StyleSheet.absoluteFill, styles.area]} {...responder.panHandlers}>
       {onMain ? (
         <View pointerEvents="none" style={[styles.canvas, { left: ox, top: oy, width: cw * k, height: ch * k }]}>
           {outline}

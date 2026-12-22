@@ -1,6 +1,17 @@
 const { mkdirSync, copyFileSync, rmSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
-const { withAndroidManifest, withAndroidStyles, withAndroidColors, withDangerousMod } = require('expo/config-plugins');
+const { withAndroidManifest, withAndroidStyles, withAndroidColors, withDangerousMod, withMainApplication } = require('expo/config-plugins');
+
+/** The system's questions look as Nuzky's own dialog (`ActionSheetHost`): `panel`, 20 dp corners and `accent` buttons. */
+const DIALOG_BUTTON = 'DialogButton';
+const DIALOG = {
+  colorAccent: '#2997ff',
+  colorBackgroundFloating: '#18181b',
+  dialogCornerRadius: '20dp',
+  buttonBarButtonStyle: `@style/${DIALOG_BUTTON}`,
+};
+
+const NIGHT = 'AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_YES)';
 
 /**
  * What Expo's Android template leaves for the app to say: Nuzky is dark whatever the phone's theme is, opens on its own
@@ -25,8 +36,30 @@ module.exports = function android(config) {
   });
 
   config = withAndroidStyles(config, (mod) => {
-    const app = mod.modResults.resources.style.find((style) => style.$.name === 'AppTheme');
+    const { resources } = mod.modResults;
+    const app = resources.style.find((style) => style.$.name === 'AppTheme');
     app.$.parent = 'Theme.AppCompat.NoActionBar';
+    const items = (values) => Object.entries(values).map(([name, _]) => ({ $: { name }, _ }));
+    app.item = [...(app.item ?? []).filter(({ $ }) => !($.name in DIALOG)), ...items(DIALOG)];
+    resources.style = [
+      ...resources.style.filter((style) => style.$.name !== DIALOG_BUTTON),
+      {
+        $: { name: DIALOG_BUTTON, parent: 'Widget.AppCompat.Button.ButtonBar.AlertDialog' },
+        item: items({ 'android:textAllCaps': 'false', textAllCaps: 'false' }),
+      },
+    ];
+    return mod;
+  });
+
+  // The theme colours only Nuzky's own views: what Android draws for it, as the bar with Back and the menu of a misspelt
+  // word, asks whether the app is in dark mode.
+  config = withMainApplication(config, (mod) => {
+    const { contents } = mod.modResults;
+    if (contents.includes(NIGHT)) return mod;
+    mod.modResults.contents = contents
+      .replace('import android.content.res.Configuration\n', '$&import androidx.appcompat.app.AppCompatDelegate\n')
+      .replace('    super.onCreate()\n', `$&    ${NIGHT}\n`);
+    if (!mod.modResults.contents.includes(NIGHT)) throw new Error("Expo's MainApplication changed: plugins/android.js finds no onCreate");
     return mod;
   });
 

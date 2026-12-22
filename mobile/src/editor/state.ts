@@ -122,10 +122,5 @@ export const itemsOf = (project: Project, ids: string[]): Item[] =>
 export const assetName = (project: Project, clip: Clip) => {
   const content = clip.content;
   if (content.type !== 'media') return '';
-  return (
-    project.assets
-      .find((a) => a.id === content.assetId)
-      ?.path.split('/')
-      .pop() ?? ''
-  );
+  return project.assets.find((a) => a.id === content.assetId)?.name ?? '';
 };

@@ -1,6 +1,7 @@
 import { getDocumentAsync } from 'expo-document-picker';
 import { Directory, File, Paths } from 'expo-file-system';
-import { launchImageLibraryAsync } from 'expo-image-picker';
+import { launchImageLibraryAsync, type ImagePickerAsset } from 'expo-image-picker';
+import { Asset } from 'expo-media-library/next';
 import { Platform } from 'react-native';
 
 import { importMedia as copyIn, listen, pickMedia, stopImport } from '../modules/nuzky-engine';
@@ -53,6 +54,19 @@ export async function together(paths: string[]): Promise<string[]> {
   return moved;
 }
 
+/** What a picked item is called. Android's photo picker names it by its number in the library, which knows the real name
+ * and tells it where the user let Nuzky see the item. */
+export async function pickedName({ fileName, type }: ImagePickerAsset): Promise<string | null | undefined> {
+  const [, id, ending] = (Platform.OS === 'android' && /^(\d+)(\.\w+)$/.exec(fileName ?? '')) || [];
+  if (!id) return fileName;
+  const video = type === 'video';
+  const item = new Asset(`content://media/external/${video ? 'video' : 'images'}/media/${id}`);
+  return item.getFilename().catch(() => (video ? 'Video' : 'Photo') + ending);
+}
+
+const picked = (items: ImagePickerAsset[] | null) =>
+  Promise.all((items ?? []).map(async (item) => ({ uri: item.uri, name: await pickedName(item) })));
+
 const inLibrary = (uri: string) => uri.startsWith('ph://') || uri.startsWith('content://media/');
 
 /** One import of several files, in order. The folders of library items are named by the item, so a video used in two
@@ -91,15 +105,12 @@ export class Import {
    */
   async pickPhotos(onProgress: (progress: Progress) => void, oneVideo = false): Promise<string[]> {
     if (Platform.OS === 'android') {
-      const picked = await launchImageLibraryAsync(
+      const { assets } = await launchImageLibraryAsync(
         oneVideo
           ? { mediaTypes: ['videos'] }
           : { mediaTypes: ['images', 'videos'], allowsMultipleSelection: true, selectionLimit: 0, orderedSelection: true },
       );
-      return this.run(
-        (picked.assets ?? []).map((item) => ({ uri: item.uri, name: item.fileName })),
-        onProgress,
-      );
+      return this.run(await picked(assets), onProgress);
     }
     const hearing = listen((kind, value) => {
       if (kind === 'import' && value.token === this.token) onProgress({ index: value.index, of: value.of, part: value.progress });
@@ -118,22 +129,19 @@ export class Import {
 
   /** Copies one picture chosen in the system's picker. */
   async pickPicture(onProgress: (progress: Progress) => void): Promise<string[]> {
-    const picked = await launchImageLibraryAsync({ mediaTypes: ['images'] });
-    return this.run(
-      (picked.assets ?? []).map((item) => ({ uri: item.uri, name: item.fileName })),
-      onProgress,
-    );
+    const { assets } = await launchImageLibraryAsync({ mediaTypes: ['images'] });
+    return this.run(await picked(assets), onProgress);
   }
 
   /** Copies the videos, pictures and sounds chosen in Files, any number of them unless `multiple` is off. Android hands
    * over only their addresses, as a copy made by its picker would show no progress. */
   async pickFiles(onProgress: (progress: Progress) => void, type = ['video/*', 'image/*', 'audio/*'], multiple = true): Promise<string[]> {
-    const picked = await getDocumentAsync({ type, multiple, copyToCacheDirectory: Platform.OS === 'ios' }).catch((e) => {
+    const { assets } = await getDocumentAsync({ type, multiple, copyToCacheDirectory: Platform.OS === 'ios' }).catch((e) => {
       // iOS now and then names a file it did not hand over.
       throw /no such file/.test(String(e)) ? new Error('Files did not hand over what you picked. Pick it again.') : e;
     });
     return this.run(
-      (picked.assets ?? []).map((item) => ({ uri: item.uri, name: item.name })),
+      (assets ?? []).map((item) => ({ uri: item.uri, name: item.name })),
       onProgress,
     );
   }

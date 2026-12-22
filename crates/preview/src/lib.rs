@@ -536,7 +536,7 @@ fn play(st: &mut State, rate: f64, cache_dir: &std::path::Path, muted: &Arc<Atom
 }
 
 /// The playhead may rest on the very end, where no clip plays; the preview then keeps the last frame.
-fn last_frame_at_end(project: &Project, t_us: i64) -> i64 {
+pub fn last_frame_at_end(project: &Project, t_us: i64) -> i64 {
     let end = project.duration_us();
     if end > 0 && t_us >= end { end - 1 } else { t_us }
 }
