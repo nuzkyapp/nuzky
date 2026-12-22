@@ -4,6 +4,7 @@ import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRe
 import {
   Animated,
   PanResponder,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -78,6 +79,9 @@ const FIT_ROOM = 16;
 const DOUBLE_TAP_MS = 300;
 /** The room kept around a selected clip's track when the lanes scroll to it. */
 const REVEAL_MARGIN = 8;
+/** Android drops a smooth scroll back to where the lanes still stand while an earlier one is on its way, as when a new
+ * title is selected right after its track came, so there they jump. */
+const GLIDES = Platform.OS === 'ios';
 const TOP_PAD = 10;
 const RULER = 25;
 /** The room of the chapters' band under the ruler. */
@@ -546,7 +550,7 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
     }
     if (Math.max(to, main ? span(main)[1] : 0) <= space) y = 0;
     scrolled.current = Math.max(0, y);
-    lanes.current?.scrollTo({ y: scrolled.current, animated: true });
+    lanes.current?.scrollTo({ y: scrolled.current, animated: GLIDES });
   };
   const placeNow = useEffectEvent(place);
   useEffect(() => placeNow(), [selection?.trackId, selection?.clipId, layout, captionsPanel, translation]);
