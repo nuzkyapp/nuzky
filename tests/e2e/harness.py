@@ -52,17 +52,19 @@ DEBUG_PORT = 4445  # The webview's on Windows, which Edge WebDriver attaches to.
 DRIVER_PORT = int(os.environ.get('NUZKY_REPRO_DRIVER_PORT', '4444'))
 
 
-def flow(name, description, before=None, home=False, first_launch=False, reuse_transcripts=False, needs=None, manual=False):
+def flow(name, description, before=None, home=False, first_launch=False, reuse_transcripts=False, needs=None, manual=False, alone=False):
     """`home`: the flow starts on the home screen; others start in the editor of the restored project.
     `first_launch`: a fresh profile's first project asks which editor's keys to use; other flows start without it.
     `reuse_transcripts`: the flow only reads what was said, so it starts with what an earlier run recognised in the same
     media with the same model (`transcript_pool`); a flow that checks recognition itself must not set it.
     `needs`: what of this machine the flow needs, as a function that returns what is missing in plain words, or None;
     scripts/repro.py asks before it builds anything.
-    `manual`: only run when named, never by --all, as a flow that measures speed for many minutes."""
+    `manual`: only run when named, never by --all, as a flow that measures speed for many minutes.
+    `alone`: run after the flows side by side, as one that measures how evenly frames come."""
     def register(fn):
         fn.home = home
         fn.manual = manual
+        fn.alone = alone
         fn.first_launch = first_launch
         fn.reuse_transcripts = reuse_transcripts
         fn.needs = needs

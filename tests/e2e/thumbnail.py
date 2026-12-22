@@ -176,7 +176,8 @@ def thumbnail(r):
     text = (cover(r) or {}).get('texts', [{}])[0]
     r.check('Add text adds an Outlined hook in front, low on the cover, selects it and focuses its selected words', added
             and text.get('text') == 'YOUR HOOK' and not text['behind'] and text['style']['fontFamily'] == 'Anton'
-            and text['style']['fontSize'] == 170 and text['style']['strokeWidth'] == 14 and text['transform']['y'] > 0, text)
+            and text['style']['fontSize'] == 170 and text['style']['strokeWidth'] == 14 and text['transform']['y'] > 0,
+            {'text': text, 'focused': r.s.run('return document.activeElement?.outerHTML.slice(0, 120)')})
     r.s.run(TYPE, '[data-cover-text]', 'I QUIT SUGAR')
     r.s.run(TYPE, 'input[type=color][aria-label=Color]', '#00ff00')
     text = wait(lambda: (t := (cover(r) or {}).get('texts', [{}])[0]) and t.get('text') == 'I QUIT SUGAR'
@@ -234,6 +235,7 @@ def thumbnail(r):
         cover(r, 'youtube_16x9') and r.s.run("""return [...document.querySelectorAll('[role=dialog] h2')].some((h) => h.textContent === 'Export cover')
           && document.querySelector('[role=dialog] [aria-label="Cover format"] button[aria-pressed=true]')?.textContent === '16:9 YouTube';"""), 5))
     r.key('Escape')
+    wait(lambda: not r.s.run("return !!document.querySelector('[role=dialog]')"), 5)
     r.key('z', ctrlKey=True)
     unsaved = wait(lambda: cover(r, 'youtube_16x9') is None, 5)
     # The hook of the draft sits beside the person, a sixth right of the middle and a tenth above it.

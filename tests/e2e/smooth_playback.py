@@ -15,7 +15,7 @@ STOP = "__paints.on = false; __paintsSeen.disconnect(); return JSON.stringify(__
 
 @flow('smooth_playback', 'A phone video cut into many pieces under an adjustment layer plays in the preview with every frame '
       'painted once and each one on screen equally long: two refreshes of a 60 Hz display for 30 fps, however unevenly '
-      'the frames took to draw')
+      'the frames took to draw', alone=True)
 def smooth_playback(r):
     path = r.work / 'talk.mp4'
     subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=1080x1920:r=30', '-f', 'lavfi', '-i',
