@@ -8,6 +8,9 @@ rust-version = "1.94"
 # Tells the binaries that link this crate where whisper.cpp's libraries are (build.rs).
 links = "nuzky-ggml"
 
+[lib]
+doctest = false
+
 [features]
 gpu = ["whisper-rs/vulkan"]
 

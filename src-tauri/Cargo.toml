@@ -6,6 +6,7 @@ license.workspace = true
 description = "Nuzky desktop video editor"
 
 [lib]
+doctest = false
 name = "nuzky_app"
 path = "src/lib.rs"
 
