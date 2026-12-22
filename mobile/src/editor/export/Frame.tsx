@@ -124,7 +124,7 @@ function Progress() {
         ? saves
           ? `Saving to ${gallery}`
           : 'Finishing'
-        : [phase, left].filter(Boolean).join(' · ');
+        : phase;
   const stops = !!copying || (!!job && !job.done);
   const percent = Math.round(part * 100);
   return (
@@ -133,14 +133,21 @@ function Progress() {
         <View
           accessible
           accessibilityRole="progressbar"
-          accessibilityLabel={says}
+          accessibilityLabel={left ? `${says}, ${left}` : says}
           accessibilityValue={{ min: 0, max: 100, now: percent }}
           style={styles.progress}>
           <View style={[styles.progressFill, { width: `${percent}%` }]} />
           <View style={styles.progressText}>
-            <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.progressLabel}>
-              {says}
-            </Text>
+            <View style={styles.progressWords}>
+              <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.progressLabel}>
+                {says}
+              </Text>
+              {left && (
+                <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.progressLeft}>
+                  {left}
+                </Text>
+              )}
+            </View>
             <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.progressLabel}>
               {percent}%
             </Text>
@@ -167,9 +174,9 @@ function useTimeLeft(id: string | null, progress: number): string | null {
   const started = useRef<{ id: string | null; at: number }>({ id: null, at: 0 });
   if (started.current.id !== id) started.current = { id, at: Date.now() };
   const elapsed = (Date.now() - started.current.at) / 1000;
-  if (!id || progress < 0.03 || elapsed < 3) return null;
+  if (!id || progress < 0.03 || progress >= 1 || elapsed < 3) return null;
   const seconds = (elapsed * (1 - progress)) / progress;
-  return seconds < 60 ? `about ${Math.max(5, Math.round(seconds / 5) * 5)} s left` : `about ${Math.round(seconds / 60)} min left`;
+  return seconds < 60 ? `About ${Math.max(5, Math.round(seconds / 5) * 5)} s left` : `About ${Math.round(seconds / 60)} min left`;
 }
 
 /** Settings behind a row, in the place of the rows until its check closes them. */
@@ -300,7 +307,9 @@ export const styles = StyleSheet.create({
   // React Native takes a percentage of a box from inside its padding, so the padding is the labels' own.
   progressFill: { position: 'absolute', left: 0, top: 0, bottom: 0, backgroundColor: color.accentStrong },
   progressText: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingHorizontal: 20 },
-  progressLabel: { flexShrink: 1, color: '#fff', fontFamily: font.semibold, fontSize: 16, fontVariant: ['tabular-nums'] },
+  progressWords: { flex: 1 },
+  progressLabel: { color: '#fff', fontFamily: font.semibold, fontSize: 16, fontVariant: ['tabular-nums'] },
+  progressLeft: { color: '#ffffffcc', fontFamily: font.medium, fontSize: 12, fontVariant: ['tabular-nums'] },
   cancel: { height: 52, borderRadius: 26, paddingHorizontal: 20, backgroundColor: color.raised, justifyContent: 'center' },
   cancelLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 16 },
   sideways: { flex: 1, flexDirection: 'row' },
