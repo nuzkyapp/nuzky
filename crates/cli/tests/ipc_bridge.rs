@@ -117,8 +117,14 @@ impl Bridge {
         Self::with(app, &args)
     }
     fn with(app: &App, args: &[&str]) -> Self {
+        Self::in_conversation(app, args, None)
+    }
+    fn in_conversation(app: &App, args: &[&str], conversation: Option<&str>) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_nuzky"));
         command.arg("mcp").args(args).env("XDG_RUNTIME_DIR", &app.dir);
+        if let Some(conversation) = conversation {
+            command.env(nuzky_mcp::bridge::CONVERSATION_VAR, conversation);
+        }
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
         let input = child.stdin.take();
         let stdout = child.stdout.take().unwrap();
@@ -299,6 +305,48 @@ fn real_bridge_shares_app_and_preserves_access_runs_images_and_disconnect() {
 /// while Agent access is on. Off, its calls are refused but it keeps running, so turning access on
 /// or opening a project is enough; turning access off drops it and keeps its run. It never edits a
 /// project headless.
+/// Drawing is held, so a job that looks at the picture runs until the test lets it end.
+#[test]
+fn only_the_panels_agent_waits_for_its_jobs_and_a_stop_or_a_closing_project_ends_the_wait() {
+    let app = App::new();
+    app.host.jobs.begin_conversation("chat");
+    let project = app.path.to_string_lossy().into_owned();
+    let args = ["--project", project.as_str(), "--allow-write"];
+    let look = json!({"name":"activity","arguments":{}});
+    let mut answers = Vec::new();
+    nuzky_engine::hold::hold(true);
+    let mut panel = Bridge::in_conversation(&app, &args, Some("chat"));
+    let mut unknown = Bridge::in_conversation(&app, &args, Some("someone else's"));
+    let mut terminal = Bridge::with(&app, &args);
+    for bridge in [&mut panel, &mut unknown, &mut terminal] {
+        bridge.send("tools/call", look.clone());
+    }
+    for bridge in [&unknown, &terminal] {
+        let answer = bridge.output.recv_timeout(Duration::from_secs(15)).unwrap();
+        answers.push(answer["result"]["structuredContent"]["status"].clone());
+    }
+    assert_eq!(answers, ["running", "running"]);
+    assert!(panel.output.recv_timeout(Duration::from_secs(1)).is_err(), "the panel's agent still waits");
+    nuzky_engine::hold::hold(false);
+    let done = panel.output.recv_timeout(Duration::from_secs(8)).unwrap();
+    assert_eq!(done["result"]["structuredContent"]["status"], "done", "{done}");
+    assert!(done["result"]["structuredContent"]["result"]["peaks"].is_object(), "{done}");
+
+    nuzky_engine::hold::hold(true);
+    panel.send("tools/call", look.clone());
+    std::thread::sleep(Duration::from_millis(500));
+    panel.finish();
+
+    let mut panel = Bridge::in_conversation(&app, &args, Some("chat"));
+    panel.send("tools/call", look);
+    std::thread::sleep(Duration::from_secs(11));
+    let closing = Instant::now();
+    app.host.jobs.begin_shutdown();
+    panel.output.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(closing.elapsed() < Duration::from_secs(1), "{:?}", closing.elapsed());
+    nuzky_engine::hold::hold(false);
+}
+
 #[test]
 fn current_attaches_while_agent_access_is_on_and_never_headless() {
     let mut app = App::new();

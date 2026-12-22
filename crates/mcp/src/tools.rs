@@ -35,6 +35,8 @@ use crate::{
 };
 
 const PREVIEW_CHARS: usize = 400;
+/// How long rough_cut may take with the wait for its export: MCP clients commonly give a tool 60 s.
+const WHOLE_CALL: std::time::Duration = std::time::Duration::from_secs(50);
 /// apply_edits leaves out clips longer than this: restyling 117 captions once answered 64 thousand characters,
 /// more than the agent could read.
 const MAX_CLIPS_CHARS: usize = 8_000;
@@ -967,7 +969,7 @@ impl Backend {
             match job["status"].as_str() {
                 Some("done") => return Ok(job["result"].clone()),
                 Some("failed") => anyhow::bail!("{}", job["error"].as_str().unwrap_or("JOB_FAILED")),
-                Some("running") if std::time::Instant::now() < deadline => {
+                Some("running") if std::time::Instant::now() < deadline && !self.closed.load(Ordering::Acquire) => {
                     std::thread::sleep(std::time::Duration::from_millis(20))
                 }
                 _ => return Ok(job),
@@ -1753,6 +1755,20 @@ impl Backend {
         let refused = self.model_refused.clone();
         let language = args.language.or(speech.map(|speech| speech().language)).unwrap_or_else(|| "auto".into());
         let store = self.host.transcripts.clone();
+        let mut unchanged = Vec::new();
+        if !args.again && model_paths.is_some() {
+            assets.retain(|asset| match store.get(asset) {
+                Ok(Some(record)) if transcript::same_again(&store, asset, &record, &name, &language) => {
+                    unchanged
+                        .push(json!({"asset_id": asset.id, "words": record.words.len(), "language": record.language}));
+                    false
+                }
+                _ => true,
+            });
+        }
+        if assets.is_empty() && !unchanged.is_empty() {
+            return Ok(json!({"status": "done", "unchanged": unchanged, "note": transcript::SAME_AGAIN}));
+        }
         let cache = self.host.cache_dir.clone();
         self.host.start_job(
             &self.client.id,
@@ -1809,7 +1825,12 @@ impl Backend {
                         "word_times": if record.alignment.is_some() { "measured" } else { "estimated" },
                     }));
                 }
-                Ok(json!({"assets":recognised,"skipped":skipped}))
+                let mut result = json!({"assets":recognised,"skipped":skipped});
+                if !unchanged.is_empty() {
+                    result["unchanged"] = json!(unchanged);
+                    result["note"] = json!(transcript::SAME_AGAIN);
+                }
+                Ok(result)
             },
         )
     }
@@ -2345,6 +2366,7 @@ impl Backend {
     /// The rough cut of the cut topic in one call, in a run of its own, so one undo step takes it back: cuts what the agent
     /// decided, reframes, captions and keeps the run, then exports. A step that fails discards the run.
     fn rough_cut(&self, args: RoughCut, state: &SessionState) -> Result<Value> {
+        let started = std::time::Instant::now();
         ensure!(!state.read_only, "READ_ONLY: restart with --allow-write");
         ensure!(state.open_run.is_none(), "RUN_ACTIVE: end your run first; rough_cut makes a run of its own");
         ensure!(args.path.is_some() == args.preset.is_some(), "INVALID_ARGUMENTS: give path and preset together");
@@ -2374,7 +2396,8 @@ impl Backend {
                 Ok(mut job) => {
                     // The whole call waits anyway, so the export of a short video comes back done.
                     if let (Some(within), Some(id)) = (self.answer_within, job["job_id"].as_str().map(str::to_owned)) {
-                        job = self.host.jobs.wait_for(&self.client.id, &id, within * 3, &self.closed)?;
+                        let within = within.max(WHOLE_CALL.saturating_sub(started.elapsed()));
+                        job = self.host.jobs.wait_for(&self.client.id, &id, within, &self.closed)?;
                     }
                     answer["export"] = job;
                 }

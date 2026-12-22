@@ -218,6 +218,16 @@ pub fn best_model() -> &'static str {
 type AskForModel = dyn Fn(&AtomicBool, &nuzky_session::jobs::Progress) -> Result<()> + Send + Sync;
 static ASK_FOR_MODEL: std::sync::OnceLock<Box<AskForModel>> = std::sync::OnceLock::new();
 
+/// Whether recognising `asset` with `model` in `language` would only make the transcript `record` again: the same model
+/// hears the same words, unless the names it is given changed since or the word timing model has yet to measure them.
+pub(crate) fn same_again(store: &TranscriptStore, asset: &Asset, record: &Record, model: &str, language: &str) -> bool {
+    let measured = record.alignment.is_some() || nuzky_analysis::align_model(&record.language).is_none();
+    let names_since = crate::glossary::changed_at().zip(store.stored_at(asset)).is_some_and(|(names, at)| names > at);
+    record.model == model && (language == "auto" || language == record.language) && measured && !names_since
+}
+
+pub(crate) const SAME_AGAIN: &str = "This model already recognised these files in this language and would give the same words and times, so nothing ran; read get_transcript. Correct a misheard word with correct_words. When a word's time looks off at a cut, hear it with get_waveform and move the edge with trimClip to a quiet_point. Another model or language recognises them anew; pass again: true only when the user asks for it.";
+
 /// How the app gets the speech model an agent's transcription needs: it asks the user and downloads it when they
 /// agree, blocking until it is installed, and fails with what the agent should do when they do not. Without it,
 /// as in a headless bridge where nobody can be asked, `transcribe` answers MODEL_MISSING.
@@ -3205,6 +3215,36 @@ pub(crate) mod tests {
         assert_eq!(record.words, before);
         assert_eq!((record.version, record.alignment.as_deref()), (VERSION, None));
         assert_eq!(store.get(&asset).unwrap(), Some(record));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn recognising_again_is_the_same_only_with_the_model_language_and_timing_there_was() {
+        let dir = std::env::temp_dir().join(format!("nuzky-same-{}", nuzky_engine::edit::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("talk.mp4");
+        std::fs::write(&path, vec![7; 1024]).unwrap();
+        let asset: Asset = serde_json::from_value(json!({"id": "a", "name": "talk.mp4", "path": path, "kind": "video",
+            "durationUs": 1_000_000, "width": 1, "height": 1, "fps": 30.0, "hasAudio": true}))
+        .unwrap();
+        let store = TranscriptStore::at(dir.join("store")).unwrap();
+        let mut record = Record {
+            version: VERSION,
+            fingerprint: store.fingerprint(&asset).unwrap(),
+            duration_us: 1_000_000,
+            model: "small".into(),
+            language: "cs".into(),
+            words: Vec::new(),
+            segments: Vec::new(),
+            alignment: Some("cs".into()),
+        };
+        let same = |record: &Record, model, language| same_again(&store, &asset, record, model, language);
+        assert!(same(&record, "small", "auto") && same(&record, "small", "cs"));
+        assert!(!same(&record, "large-v3-turbo-q5_0", "auto") && !same(&record, "small", "en"));
+        record.alignment = None;
+        assert!(!same(&record, "small", "cs"), "the word timing model has yet to measure these words");
+        record.language = "de".into();
+        assert!(same(&record, "small", "de"), "German has no word timing model");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -433,6 +433,9 @@ pub struct Transcribe {
     pub language: Option<String>,
     /// Installed model name or absolute local .bin path. Defaults to best installed.
     pub model: Option<String>,
+    /// Recognise again with the same model and language, which gives the same; only when the user asks for it.
+    #[serde(default)]
+    pub again: bool,
 }
 #[derive(Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
