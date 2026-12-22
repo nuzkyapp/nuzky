@@ -35,18 +35,67 @@ const LINKS: &[&str] = &[
 /// Words a clause may end on, though more often it goes on: given up only when all of it is said again.
 const SELDOM_LAST: &[&str] = &[
     "is", "are", "was", "be", "have", "has", "had", "does", "did", "can", "could", "will", "would", "should", "must",
-    "this", "it", "you", "he", "she", "jsem", "jsi", "je",
-    "jsme", "jste", "jsou", "byl", "byla", "bylo", "byli", "bych", "bys", "by", "bychom", "byste", "ja", "ty", "on",
-    "ona", "my", "vy", "oni", "to", "ten", "ta", "se", "si", "mi", "me", "co", "jak", "kde",
+    "this", "it", "you", "he", "she", "jsem", "jsi", "je", "jsme", "jste", "jsou", "byl", "byla", "bylo", "byli",
+    "bych", "bys", "by", "bychom", "byste", "ja", "ty", "on", "ona", "my", "vy", "oni", "to", "ten", "ta", "se", "si",
+    "mi", "me", "co", "jak", "kde",
 ];
 /// Words that open a clause with a verb of its own.
 const NEEDS_VERB: &[&str] = &["because", "although", "whether", "protoze", "jelikoz", "ackoli", "jestli", "aby", "ze"];
 /// Besides these, only a preposition with its noun can stand in a clause that has not come to its verb yet.
 const NO_VERB: &[&str] = &[
-    "i", "you", "he", "she", "it", "we", "they", "this", "these", "those", "the", "a", "an", "my", "your", "our",
-    "their", "actually", "basically", "really", "maybe", "also", "just", "always", "often", "ja", "ty", "on", "ona",
-    "ono", "my", "vy", "oni", "to", "ten", "ta", "ti", "se", "si", "mi", "me", "mu", "vlastne", "proste", "jakoby",
-    "treba", "taky", "tady", "ted", "potom", "vzdycky", "casto", "vetsinou",
+    "i",
+    "you",
+    "he",
+    "she",
+    "it",
+    "we",
+    "they",
+    "this",
+    "these",
+    "those",
+    "the",
+    "a",
+    "an",
+    "my",
+    "your",
+    "our",
+    "their",
+    "actually",
+    "basically",
+    "really",
+    "maybe",
+    "also",
+    "just",
+    "always",
+    "often",
+    "ja",
+    "ty",
+    "on",
+    "ona",
+    "ono",
+    "my",
+    "vy",
+    "oni",
+    "to",
+    "ten",
+    "ta",
+    "ti",
+    "se",
+    "si",
+    "mi",
+    "me",
+    "mu",
+    "vlastne",
+    "proste",
+    "jakoby",
+    "treba",
+    "taky",
+    "tady",
+    "ted",
+    "potom",
+    "vzdycky",
+    "casto",
+    "vetsinou",
 ];
 const PREPOSITIONS: &[&str] = &[
     "in", "on", "at", "for", "with", "from", "after", "before", "during", "without", "v", "ve", "na", "do", "z", "ze",
@@ -77,8 +126,9 @@ pub(crate) fn false_starts(words: &[TimelineWord]) -> Vec<FalseStart> {
     for again in 1..said.len() {
         let free = found.last().map_or(0, |f| said.partition_point(|(i, _)| *i <= f.to));
         // The longest stretch given up wins: "and because in, and because of".
-        let start = (free.max(again.saturating_sub(OPENING_WORDS))..again)
-            .find(|&k| begun_again(words, &said, k, again) || again - k <= GIVEN_UP_WORDS && given_up(words, &said, k, again));
+        let start = (free.max(again.saturating_sub(OPENING_WORDS))..again).find(|&k| {
+            begun_again(words, &said, k, again) || again - k <= GIVEN_UP_WORDS && given_up(words, &said, k, again)
+        });
         if let Some(k) = start {
             found.push(FalseStart { from: said[k].0, to: said[again].0 - 1 });
         }
@@ -139,7 +189,9 @@ fn given_up(words: &[TimelineWord], said: &[(usize, String)], start: usize, agai
     {
         return true;
     }
-    let opens = start == 0 || stops(word(start - 1), first) || matches!(said[start - 1].1.as_str(), "and" | "a" | "but" | "ale");
+    let opens = start == 0
+        || stops(word(start - 1), first)
+        || matches!(said[start - 1].1.as_str(), "and" | "a" | "but" | "ale");
     opens && NEEDS_VERB.contains(&tokens[0]) && length >= 2 && verbless(&tokens[1..])
 }
 

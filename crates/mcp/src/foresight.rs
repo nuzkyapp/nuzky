@@ -119,13 +119,23 @@ pub fn hide_jumps(project: &Project, joins: &[Join], scale: f64) -> Vec<EditCmd>
     let Some(main) = project.tracks.iter().find(|t| t.id == MAIN_TRACK) else { return Vec::new() };
     let stretches = punched(project, joins);
     let inside = |clip: &Clip| stretches.iter().find(|(a, b, _)| *a <= clip.start_us && clip.end_us() <= *b);
-    main.clips.iter().filter_map(|clip| Some((clip, inside(clip)?.2))).flat_map(|(clip, at)| closer(clip, at, scale)).collect()
+    main.clips
+        .iter()
+        .filter_map(|clip| Some((clip, inside(clip)?.2)))
+        .flat_map(|(clip, at)| closer(clip, at, scale))
+        .collect()
 }
 
 /// What an agent reads about the cuts of a plan: how many there are and only those with a problem. `words` are the
 /// planned timeline's, which `hide_jumps` counts by; it offers those zooms at `punch`, or none for a style that never
 /// zooms.
-pub fn forecast(project: &Project, sound: Vec<(i64, Option<String>)>, joins: &[Join], words: &[TimelineWord], punch: Option<f64>) -> Value {
+pub fn forecast(
+    project: &Project,
+    sound: Vec<(i64, Option<String>)>,
+    joins: &[Join],
+    words: &[TimelineWord],
+    punch: Option<f64>,
+) -> Value {
     let running: Vec<String> = sound.iter().filter(|(_, what)| what.is_none()).map(|(t, _)| seconds(*t)).collect();
     let mut problems: Vec<String> =
         sound.into_iter().filter_map(|(t, what)| Some(format!("{} s {}", seconds(t), what?))).collect();
@@ -133,7 +143,11 @@ pub fn forecast(project: &Project, sound: Vec<(i64, Option<String>)>, joins: &[J
         problems.push(format!("sound runs through the cut at {} s; hear it", running.join(", ")));
     }
     let jumps: Vec<String> = joins.iter().filter(|j| look(j) == Look::Jump).map(|j| seconds(j.t_us)).collect();
-    let mut answer = json!({"count": picture_cuts(project).len()});
+    let count = picture_cuts(project).len();
+    let mut answer = json!({"count": count});
+    if !joins.is_empty() && joins.len() < count {
+        answer["looked_at_first"] = json!(joins.len());
+    }
     if !jumps.is_empty() {
         problems.push(format!("the speaker jumps at {} s", jumps.join(", ")));
         let zooms: Vec<Value> = punched(project, joins)
@@ -166,7 +180,7 @@ fn closer(clip: &Clip, at: [f32; 2], scale: f64) -> Vec<EditCmd> {
         x: at[0] + (t.x - at[0]) * scale as f32,
         y: at[1] + (t.y - at[1]) * scale as f32,
         scale: t.scale * scale as f32,
-        ..t.clone()
+        ..*t
     };
     let update = json!({"type": "updateClip", "clipId": clip.id, "transform": zoomed(transform)});
     let mut edits: Vec<EditCmd> = serde_json::from_value(update).into_iter().collect();
@@ -210,12 +224,20 @@ fn quiet_level(levels: &[f64]) -> f64 {
 /// `ranges` with each edge that lies in sound moved to the nearest quiet moment beside it, or else the quietest: word times end before a drawn
 /// out word does and start after a breath. An edge stays between the words around it and never reaches one of `words`,
 /// a hesitation of `gone` or the join of two clips.
-pub fn settled(project: &Project, words: &[TimelineWord], gone: &[TimeRange], ranges: Vec<TimeRange>, cache: &Path) -> Vec<TimeRange> {
+pub fn settled(
+    project: &Project,
+    words: &[TimelineWord],
+    gone: &[TimeRange],
+    ranges: Vec<TimeRange>,
+    cache: &Path,
+) -> Vec<TimeRange> {
     if !sound_ready(project, cache) {
         return ranges;
     }
     let end = project.duration_us();
-    let joined = |t: i64| t <= 0 || t >= end || project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.start_us == t || c.end_us() == t);
+    let joined = |t: i64| {
+        t <= 0 || t >= end || project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.start_us == t || c.end_us() == t)
+    };
     let said: Vec<(i64, i64)> =
         words.iter().map(|w| (w.start_us, w.end_us)).chain(gone.iter().map(|g| (g.start_us, g.end_us))).collect();
     let quiet = |t: i64| {
@@ -233,12 +255,9 @@ pub fn settled(project: &Project, words: &[TimelineWord], gone: &[TimeRange], ra
             return t;
         }
         let reach = || (0..levels.len()).filter(|&i| (low..=high).contains(&at(i)));
-        let quietest = || reach().min_by(|&a, &b| levels[a].total_cmp(&levels[b])).filter(|&i| levels[i] <= levels[here] - 3.0);
-        reach()
-            .filter(|&i| levels[i] <= limit)
-            .min_by_key(|&i| i.abs_diff(here))
-            .or_else(quietest)
-            .map_or(t, at)
+        let quietest =
+            || reach().min_by(|&a, &b| levels[a].total_cmp(&levels[b])).filter(|&i| levels[i] <= levels[here] - 3.0);
+        reach().filter(|&i| levels[i] <= limit).min_by_key(|&i| i.abs_diff(here)).or_else(quietest).map_or(t, at)
     };
     ranges
         .into_iter()
@@ -250,9 +269,20 @@ pub fn settled(project: &Project, words: &[TimelineWord], gone: &[TimeRange], ra
 }
 
 /// The cuts of `project` that take part of a word, with what fixes them, or have sound running through them.
-pub fn sound(project: &Project, sources: &HashMap<String, Vec<Word>>, words: &[TimelineWord], cache: &Path) -> Vec<(i64, Option<String>)> {
+pub fn sound(
+    project: &Project,
+    sources: &HashMap<String, Vec<Word>>,
+    words: &[TimelineWord],
+    cache: &Path,
+) -> Vec<(i64, Option<String>)> {
     let listed = |v: &Value| {
-        v.as_array().into_iter().flatten().filter_map(|w| w.as_str()).map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(", ")
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|w| w.as_str())
+            .map(|w| format!("\"{w}\""))
+            .collect::<Vec<_>>()
+            .join(", ")
     };
     let ready = sound_ready(project, cache);
     waveform::split_words(project, sources, words)
@@ -272,11 +302,15 @@ pub fn sound(project: &Project, sources: &HashMap<String, Vec<Word>>, words: &[T
         .collect()
 }
 
-/// How the main track's cuts look, or none when the face models are not there: the sound is foreseen without them.
+/// The picture of at most this many cuts is looked at, about 20 s of work, so a client never gives up on an hour's cut.
+pub const MOST_PICTURES: usize = 240;
+
+/// How the first `MOST_PICTURES` cuts of the main track look, or none when the face models are not there: the sound is foreseen without them.
 pub fn picture(project: &Project, cancel: &AtomicBool) -> Result<Vec<Join>> {
-    let times = picture_cuts(project);
+    let mut times = picture_cuts(project);
+    times.truncate(MOST_PICTURES);
     let models = nuzky_analysis::models_dir();
-    if times.is_empty() || nuzky_vision::models::require(nuzky_vision::models::FACES, &models).is_err() {
+    if times.is_empty() || nuzky_vision::models::require(nuzky_vision::models::EYES, &models).is_err() {
         return Ok(Vec::new());
     }
     nuzky_vision::joins::joins(project, &times, &models, cancel, &mut |_| {})
@@ -288,13 +322,14 @@ mod tests {
     use nuzky_engine::speech::map_words;
 
     fn join(t_us: i64, moves: f32, changed: f32) -> Join {
-        Join { t_us, at: Some([0.1, -0.1]), moves: Some(moves), grows: Some(1.0), turn: Some(0.0), changed, blink: [0.0; 2] }
+        Join { t_us, at: Some([0.1, -0.1]), moves: Some(moves), grows: Some(1.0), turn: Some(0.0), changed }
     }
 
     /// The fixture's take cut at every second into clips that skip a little of it.
     fn cut() -> (Project, Vec<TimelineWord>) {
         let (mut project, sources) = crate::transcript::tests::fixture();
-        let ranges = (1..8).map(|k| json!({"startUs": k * 1_000_000, "endUs": k * 1_000_000 + 50_000})).collect::<Vec<_>>();
+        let ranges =
+            (1..8).map(|k| json!({"startUs": k * 1_000_000, "endUs": k * 1_000_000 + 50_000})).collect::<Vec<_>>();
         let edit = json!({"type": "rippleDeleteRanges", "ranges": ranges});
         project.apply(serde_json::from_value(edit).unwrap()).unwrap();
         let words = map_words(&project, &sources);

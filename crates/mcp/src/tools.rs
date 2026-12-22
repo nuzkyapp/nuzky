@@ -30,7 +30,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::{
-    activity, chapters, cuts, foresight, inputs, media, pacing, params::*, phone, reels, transcript, translate, vision_models, waveform,
+    activity, chapters, cuts, foresight, inputs, media, pacing, params::*, phone, reels, transcript, translate,
+    vision_models, waveform,
 };
 
 const PREVIEW_CHARS: usize = 400;
@@ -2189,14 +2190,11 @@ impl Backend {
         let pauses = match (args.shorten_pauses_us, paced) {
             (Some(us), _) => transcript::PauseCut::worth_a_cut(us),
             (None, Some((pauses, _))) => pauses,
-            (None, None) => {
-                pacing::by_meaning(from.pause_us().unwrap_or_else(|| pacing::default_us(&state.project)))
-            }
+            (None, None) => pacing::by_meaning(from.pause_us().unwrap_or_else(|| pacing::default_us(&state.project))),
         };
         let pause = pauses.keep_us;
         let margins = paced.map(|(_, margins)| margins);
-        let keep_before =
-            args.keep_before_word_us.or(margins.map(|m| m[0])).or_else(|| from.keep_before_word_us());
+        let keep_before = args.keep_before_word_us.or(margins.map(|m| m[0])).or_else(|| from.keep_before_word_us());
         let keep_after = args.keep_after_word_us.or(margins.map(|m| m[1])).or_else(|| from.keep_after_word_us());
         ensure!(
             keep_before.into_iter().chain(keep_after).all(|us| (0..=1_000_000).contains(&us)),
@@ -2217,8 +2215,7 @@ impl Backend {
             &hesitations,
             [keep_before, keep_after],
         )?;
-        let gone: Vec<_> =
-            hesitations.iter().map(|h| TimeRange { start_us: h.start_us, end_us: h.end_us }).collect();
+        let gone: Vec<_> = hesitations.iter().map(|h| TimeRange { start_us: h.start_us, end_us: h.end_us }).collect();
         let media = self.media_project(&state.project);
         let ranges = foresight::settled(&media, &derived.words, &gone, ranges, &self.host.cache_dir);
         let mut edits = Vec::new();

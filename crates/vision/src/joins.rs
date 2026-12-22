@@ -1,6 +1,6 @@
 //! How a cut will look before it is made: the last picture before it against the first one after it, drawn as the
-//! planned project draws them, with their framing. It says how far the speaker's head jumps, how much of the picture
-//! changes and whether the eyes are shut on either side.
+//! planned project draws them, with their framing. It says how far the speaker's head jumps and how much of the picture
+//! changes.
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use crate::frame::Frame;
 use crate::models;
-use crate::nets::{Blendshapes, Detection, FaceMesh, Yunet};
+use crate::nets::{Detection, FaceMesh, Yunet};
 use crate::thumbnails::in_parallel;
 use crate::timeline;
 
@@ -31,8 +31,6 @@ pub struct Face {
     pub size: f32,
     /// From the outer corner of one eye to that of the other.
     pub width: f32,
-    /// 0 open to 1 shut, of the more closed eye.
-    pub blink: f32,
     /// Head turn, 0 to the camera.
     pub yaw: f32,
 }
@@ -57,15 +55,12 @@ pub struct Join {
     pub turn: Option<f32>,
     /// Share of the picture that changes, black bars around it left out.
     pub changed: f32,
-    /// How shut the eyes are before and after the cut.
-    pub blink: [f32; 2],
 }
 
 pub(crate) struct Looker {
     renderer: Renderer,
     yunet: Yunet,
     mesh: FaceMesh,
-    blend: Blendshapes,
 }
 
 impl Looker {
@@ -74,13 +69,16 @@ impl Looker {
             renderer: Renderer::new().context("Starting frame renderer")?,
             yunet: Yunet::load(models_dir)?,
             mesh: FaceMesh::load(models_dir)?,
-            blend: Blendshapes::load(models_dir)?,
         })
     }
 
     pub(crate) fn look(&mut self, project: &Project, t: i64, size: (u32, u32), cancel: &AtomicBool) -> Result<Look> {
         let frame = timeline::render(&mut self.renderer, project, t, size, cancel)?;
-        Ok(Look { face: self.face(&frame, cancel)?, small: frame.fit(COMPARE_SIDE).luma(), aspect: size.0 as f32 / size.1 as f32 })
+        Ok(Look {
+            face: self.face(&frame, cancel)?,
+            small: frame.fit(COMPARE_SIDE).luma(),
+            aspect: size.0 as f32 / size.1 as f32,
+        })
     }
 
     fn face(&mut self, frame: &Frame, cancel: &AtomicBool) -> Result<Option<Face>> {
@@ -88,11 +86,9 @@ impl Looker {
         let faces = self.yunet.detect(frame, cancel)?;
         let Some(face) = faces.iter().max_by(|a, b| area(a).total_cmp(&area(b))) else { return Ok(None) };
         let Some(found) = self.mesh.landmarks(frame, face, cancel)? else { return Ok(None) };
-        let expression = self.blend.expression(&found, cancel)?;
         // Outer eye corners and mouth corners: they hold still while the speaker blinks and talks.
-        let middle = |a: usize, b: usize| {
-            [0, 1].map(|k| (found.points[a][k] + found.points[b][k]) / 2.0 / frame.height as f32)
-        };
+        let middle =
+            |a: usize, b: usize| [0, 1].map(|k| (found.points[a][k] + found.points[b][k]) / 2.0 / frame.height as f32);
         let (eyes, mouth) = (middle(33, 263), middle(61, 291));
         Ok(Some(Face {
             at: eyes,
@@ -100,8 +96,7 @@ impl Looker {
             width: ((found.points[33][0] - found.points[263][0]).hypot(found.points[33][1] - found.points[263][1])
                 / frame.height as f32)
                 .max(1e-3),
-            blink: expression.blink,
-            yaw: expression.yaw,
+            yaw: found.yaw(),
         }))
     }
 }
@@ -130,7 +125,6 @@ pub(crate) fn compare(t_us: i64, before: &Look, after: &Look) -> Join {
         grows: faces.map(|(a, b)| grows(b.size / a.size, b.width / a.width)),
         turn: faces.map(|(a, b)| (a.yaw - b.yaw).abs()),
         changed: changed as f32 / shown().count().max(1) as f32,
-        blink: [before, after].map(|look| look.face.map_or(0.0, |f| f.blink)),
     }
 }
 
@@ -142,7 +136,7 @@ pub fn joins(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Vec<Join>> {
-    models::require(models::FACES, models_dir)?;
+    models::require(models::EYES, models_dir)?;
     let picture = timeline::picture(project);
     let size = timeline::size(&picture, LOOK_SIDE);
     let end = picture.duration_us();

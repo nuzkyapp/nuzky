@@ -314,7 +314,8 @@ pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> R
     let mut groups = across_fragments(&sentences[..said], groups, words);
     groups.sort_by_key(|members| members[0]);
     pairs.retain(|(a, b, _)| {
-        let whole = |k: usize| if k < said { k } else { sentences[..said].partition_point(|s| s.to < sentences[k].from) };
+        let whole =
+            |k: usize| if k < said { k } else { sentences[..said].partition_point(|s| s.to < sentences[k].from) };
         !groups.iter().any(|g| g.contains(&whole(*a)) && g.contains(&whole(*b)))
     });
     let mut groups: Vec<RetakeGroup> = groups
