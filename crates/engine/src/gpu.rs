@@ -740,6 +740,8 @@ pub struct EffectPass {
     /// The clip's length on the timeline in seconds.
     pub duration: f32,
     pub seed: u32,
+    /// The part of the layer the canvas shows, upright: left, top, width and height, 0..1.
+    pub frame: [f32; 4],
     pub params: [f32; 16],
 }
 
@@ -777,6 +779,7 @@ struct EffectUniform {
     /// The clip's length on the timeline in seconds; the other three are unused.
     clip: [f32; 4],
     seed: [u32; 4],
+    frame: [f32; 4],
     params: [[f32; 4]; 4],
 }
 
@@ -1604,6 +1607,7 @@ impl Gpu {
                 info: [effect.size[0], effect.size[1], effect.time, transfer],
                 clip: [effect.duration, 0.0, 0.0, 0.0],
                 seed: [effect.seed, 0, 0, 0],
+                frame: effect.frame,
                 params: std::array::from_fn(|row| std::array::from_fn(|column| p[row * 4 + column])),
             };
             let target = &passes[i % 2];
@@ -2095,6 +2099,7 @@ mod tests {
             time: 0.0,
             duration: 1.0,
             seed: 0,
+            frame: [0.0, 0.0, 1.0, 1.0],
             params: [0.0; 16],
         }];
         let with = gpu.render(2, 2, [0.0, 0.0, 0.0, 1.0], &[Draw::Layer(layer)]).unwrap();
