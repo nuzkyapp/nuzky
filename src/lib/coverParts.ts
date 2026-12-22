@@ -171,7 +171,7 @@ export function overlayPlace(format: ThumbnailFormat, asset: Asset, scale?: numb
 export const goodFrames = <T extends { score: number }>(picks: T[]): T[] => picks.filter((c) => c.score >= (picks[0]?.score ?? 0) * 0.4);
 
 const PART_WORDS: [string, string, number][] = [
-  ["eyes_open", "Eyes open", 0.8],
+  ["eyes_open", "eyes open", 0.8],
   ["smile", "smiling", 0.5],
   ["facing", "facing you", 0.75],
   ["sharpness", "sharp", 0.6],
