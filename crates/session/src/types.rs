@@ -124,13 +124,16 @@ pub enum SessionEvent {
     Tool {
         name: String,
     },
-    /// What the run that is ending changed, sent just before `Run(None)`.
+    /// What the run that is ending changed, sent just before `Run(None)`, and again for the runs left in a step once
+    /// the agent took back the last of them.
     RunSummary {
         run_id: String,
         changes: Vec<crate::summary::RunChange>,
         /// The first run of the undo step it is part of, itself unless it joined an earlier run for the same message:
         /// `changes` count from there.
         step: String,
+        /// The project differs from what it was before that step, so there is something to undo.
+        changed: bool,
     },
     Saved {
         revision: u64,

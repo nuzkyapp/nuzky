@@ -20,6 +20,10 @@ pub struct Snapshot {
     recovery: bool,
     can_undo: bool,
     can_redo: bool,
+    /// The first AI run of the step Undo would take back, when a run made it.
+    undo_run: Option<String>,
+    /// The first AI run of the step Redo would make again, when a run made it.
+    redo_run: Option<String>,
     path: String,
     select: Vec<String>,
     /// Set when agents cannot attach to this project live; editing works without them.
@@ -53,6 +57,8 @@ impl ProjectSession {
             recovery: state.recovery_checkpoint.is_some() && !state.read_only,
             can_undo,
             can_redo,
+            undo_run: self.next_run(false),
+            redo_run: self.next_run(true),
             path: self.path().to_string_lossy().into_owned(),
             select,
             agent_bridge_error,
