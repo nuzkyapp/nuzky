@@ -23,7 +23,7 @@ import { showActionSheet } from '../../ActionSheet';
 import { useEngine } from '../../engine';
 import { fileName } from '../../files';
 import { setSettings, useSettings } from '../../settings';
-import { color, gallery, time } from '../../theme';
+import { LARGE_TEXT, color, gallery, time } from '../../theme';
 import { useChapterList } from '../../transcript';
 import type { Project } from '../../types';
 import { Group, Row, Segmented } from '../../ui';
@@ -100,11 +100,17 @@ export function SizeLine({ size, facts }: { size: string | null; facts?: string 
   const [free] = useState(freeSpace);
   return (
     <>
-      <Text style={styles.lineMain}>{size ?? ' '}</Text>
-      <Text numberOfLines={1} style={styles.lineMore}>
+      <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.lineMain}>
+        {size ?? ' '}
+      </Text>
+      <Text numberOfLines={1} maxFontSizeMultiplier={LARGE_TEXT} style={styles.lineMore}>
         {facts}
       </Text>
-      {free !== null && <Text style={styles.lineEnd}>{fileSize(free)} free</Text>}
+      {free !== null && (
+        <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.lineEnd}>
+          {fileSize(free)} free
+        </Text>
+      )}
     </>
   );
 }

@@ -57,24 +57,24 @@ export function Frame({ stage, settings, line, note, action, second }: Props) {
       />
     </View>
   );
-  const rest = (
-    <>
-      <View style={styles.settings}>
-        {settings}
-        {line && <View style={[styles.line, busy && styles.dimmed]}>{line}</View>}
-      </View>
-      <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
-        {!busy && !!note && <Text style={styles.note}>{note}</Text>}
-        {busy ? (
-          <Progress />
-        ) : (
-          <View style={styles.buttons}>
-            <Button label={action.label} Icon={action.Icon} reason={action.why} onPress={action.onPress} style={styles.main} />
-            {second && <Button kind="raised" label={second.label} Icon={second.Icon} reason={second.why} onPress={second.onPress} />}
-          </View>
-        )}
-      </View>
-    </>
+  const rows = (
+    <View style={styles.settings}>
+      {settings}
+      {line && <View style={[styles.line, busy && styles.dimmed]}>{line}</View>}
+    </View>
+  );
+  const footer = (
+    <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+      {!busy && !!note && <Text style={styles.note}>{note}</Text>}
+      {busy ? (
+        <Progress />
+      ) : (
+        <View style={styles.buttons}>
+          <Button label={action.label} Icon={action.Icon} reason={action.why} onPress={action.onPress} style={styles.main} />
+          {second && <Button kind="raised" label={second.label} Icon={second.Icon} reason={second.why} onPress={second.onPress} />}
+        </View>
+      )}
+    </View>
   );
   return (
     <View
@@ -88,16 +88,22 @@ export function Frame({ stage, settings, line, note, action, second }: Props) {
       {window.width > window.height ? (
         <View style={styles.sideways}>
           <View style={styles.stage}>{stage}</View>
-          <ScrollView style={styles.side} contentContainerStyle={styles.sideContent}>
-            {tabs}
-            {rest}
-          </ScrollView>
+          <View style={styles.side}>
+            <ScrollView alwaysBounceVertical={false} style={styles.scroll} contentContainerStyle={styles.sideContent}>
+              {tabs}
+              {rows}
+            </ScrollView>
+            {footer}
+          </View>
         </View>
       ) : (
         <>
           {tabs}
           <View style={styles.stage}>{stage}</View>
-          {rest}
+          <ScrollView alwaysBounceVertical={false} style={styles.scroll}>
+            {rows}
+          </ScrollView>
+          {footer}
         </>
       )}
     </View>
@@ -274,7 +280,8 @@ export const styles = StyleSheet.create({
   nav: { height: 48, paddingTop: 4 },
   tabs: { paddingHorizontal: 16, paddingTop: 8 },
   tab: { minHeight: 38 },
-  stage: { flex: 1, paddingTop: 12, paddingBottom: 12, gap: 10 },
+  stage: { flex: 1, paddingTop: 12, paddingBottom: 12, gap: 10, overflow: 'hidden' },
+  scroll: { flexGrow: 0 },
   box: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   card: { borderRadius: 20, backgroundColor: color.raised, boxShadow: '0px 16px 40px #00000099' },
   cardInside: { flex: 1, borderRadius: 20, overflow: 'hidden', padding: 10, justifyContent: 'flex-end', alignItems: 'flex-start' },
@@ -313,6 +320,6 @@ export const styles = StyleSheet.create({
   cancel: { height: 52, borderRadius: 26, paddingHorizontal: 20, backgroundColor: color.raised, justifyContent: 'center' },
   cancelLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 16 },
   sideways: { flex: 1, flexDirection: 'row' },
-  side: { width: 390, flexGrow: 0 },
+  side: { width: 390 },
   sideContent: { gap: 12 },
 });

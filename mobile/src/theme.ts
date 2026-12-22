@@ -40,7 +40,8 @@ export const liquidGlass = Platform.OS === 'ios' && parseInt(String(Platform.Ver
  * elsewhere grows as far as the system asks. */
 export const FIXED_TEXT = 1.2;
 
-/** How far a screen's title and the names in tiles grow, which have only the width of the screen or of their tile. */
+/** How far a screen's title and the names in tiles grow, which have only the width of the screen or of their tile. From
+ * this size on a row's value stands under its label. */
 export const LARGE_TEXT = 1.6;
 
 /** What the phone calls the place exports are saved to. */

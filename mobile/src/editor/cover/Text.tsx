@@ -269,6 +269,7 @@ function WordsField({
       }}
       selectTextOnFocus={text === NEW_TEXT}
       multiline
+      maxFontSizeMultiplier={FIXED_TEXT}
       maxLength={MAX_CHARS}
       keyboardAppearance="dark"
       selectionColor={color.accent}
