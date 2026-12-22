@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { when } from '../../src/lib/time';
 import { message, result, useEngine } from '../src/engine';
+import { hourCycle } from '../src/phone';
 import { color, font } from '../src/theme';
 import { GlassButton, NavBar } from '../src/ui';
 
@@ -26,6 +27,7 @@ const KINDS: Record<string, string> = {
 export default function SentScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const clock = hourCycle();
   const [events, setEvents] = useState<Sent[] | null>(null);
   useEffect(() => {
     let live = true;
@@ -56,7 +58,7 @@ export default function SentScreen() {
             <View style={styles.event}>
               <Text style={styles.title}>
                 {KINDS[item.kind] ?? item.kind}
-                <Text style={styles.when}>{`  ${when(Date.parse(item.at))}`}</Text>
+                <Text style={styles.when}>{`  ${when(Date.parse(item.at), clock)}`}</Text>
               </Text>
               <Text selectable style={styles.data}>
                 {JSON.stringify(item.data, null, 2)}

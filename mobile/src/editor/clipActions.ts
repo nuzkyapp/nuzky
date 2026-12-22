@@ -1,4 +1,5 @@
 import {
+  allClips,
   attributeTargets,
   copiesOf,
   detachBlocker,
@@ -14,7 +15,7 @@ import { edit, isOpen, message, undo, useEngine, seek, type Offer } from '../eng
 import { say } from '../Messages';
 import type { EditCmd, Project, Snapshot } from '../types';
 import { showEdits } from './previewEdits';
-import { itemsOf, select, useEditor, type Item } from './state';
+import { clipKind, itemsOf, select, useEditor, type Item } from './state';
 
 const playhead = () => Math.round(useEngine.getState().transport.tUs);
 
@@ -44,14 +45,33 @@ export function copyClips(ids: string[]) {
   say(copied.length === 1 ? 'Clip copied' : `${copied.length} clips copied`);
 }
 
+/** What an edit took besides the clips `ids`, as the sound and captions over a main-track clip go with its time: "1 sound
+ * and 4 captions"; null when nothing. A clip it cut the start off goes on as a new one. */
+function alsoGone(before: Project, after: Project, ids: string[]): string | null {
+  const [had, has] = [before, after].map((project) => new Set(allClips(project).map((c) => c.id)));
+  const gone = { sound: 0, caption: 0, 'other clip': 0 };
+  for (const track of before.tracks) {
+    const kind = clipKind(track);
+    const went = track.clips.filter((c) => !has.has(c.id) && !ids.includes(c.id)).length;
+    const cut = after.tracks.find((t) => t.id === track.id)?.clips.filter((c) => !had.has(c.id)).length ?? 0;
+    gone[kind === 'audio' ? 'sound' : kind === 'caption' ? 'caption' : 'other clip'] += Math.max(0, went - cut);
+  }
+  const named = Object.entries(gone).flatMap(([name, n]) => (n > 0 ? [`${n} ${name}${n === 1 ? '' : 's'}`] : []));
+  return named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named.at(-1)}` : (named[0] ?? null);
+}
+
 export async function cutClips(ids: string[]) {
-  const copied = copiesOf(latest(), ids);
+  const before = latest();
+  const copied = copiesOf(before, ids);
   if (copied.length === 0) return;
   const done = await edit([{ type: 'deleteClips', clipIds: copied.map((c) => c.clip.id) }]);
   if (!isOpen(done)) return;
   useEditor.setState({ clipboard: copied });
   select(null);
-  say(copied.length === 1 ? 'Clip cut' : `${copied.length} clips cut`);
+  const what = copied.length === 1 ? 'Clip cut' : `${copied.length} clips cut`;
+  const also = alsoGone(before, done.project, ids);
+  if (also) say(`${what}. ${also} over the same time went too, which Paste does not bring back.`, undoOffer(done));
+  else say(what);
 }
 
 export const NOTHING_COPIED = 'Nothing to paste. Select a clip and copy it first.';
@@ -80,8 +100,10 @@ export async function pasteLook(ids: string[]) {
   const why = lookBlocker(project, ids);
   if (why) throw new Error(why);
   const groups = attributeTargets(project, ids, useEditor.getState().clipboard);
-  await edit(groups.map(({ source, clipIds }) => ({ type: 'pasteAttributes', source, clipIds })));
+  const was = useEngine.getState().snapshot?.revision;
+  const done = await edit(groups.map(({ source, clipIds }) => ({ type: 'pasteAttributes', source, clipIds })));
   const pasted = groups.reduce((n, g) => n + g.clipIds.length, 0);
+  if (done.revision === was) return say(pasted === 1 ? 'The clip already looks like that' : 'The clips already look like that');
   const left = ids.length - pasted;
   say(
     `Look pasted to ${clips(pasted)}${left > 0 ? `; ${clips(left)} of another kind left as ${left === 1 ? 'it was' : 'they were'}` : ''}`,

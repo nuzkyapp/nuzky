@@ -24,14 +24,15 @@ import {
   WandSparkles,
   type LucideIcon,
 } from 'lucide-react-native';
-import { useEffect, type ComponentType } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useRef, useState, type ComponentType } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from 'react-native';
 
 import { canSplitClip, onVideoTrack } from '../../../../src/lib/project';
+import { formatDuration } from '../../../../src/lib/time';
 import { askAi } from '../../ai';
-import { edit, message, useEngine } from '../../engine';
-import { color, font, time } from '../../theme';
-import type { Project } from '../../types';
+import { edit, message, seek, useEngine } from '../../engine';
+import { color, font } from '../../theme';
+import type { Clip, Project } from '../../types';
 import {
   canRotate,
   copyClips,
@@ -49,6 +50,7 @@ import {
 } from '../clipActions';
 import { captionClips, hasSpeech } from '../captions';
 import { itemsOf, openPanel, select, useEditor, useLock, type Item } from '../state';
+import { filling } from '../tools';
 import { framed } from './Format';
 import { SeveralLayout, canSplit } from './Layouts';
 import { BackgroundPanel, EyeContactPanel } from './Background';
@@ -96,6 +98,10 @@ export function PickPanel({ project, id }: { project: Project; id: string | null
 export function PickToolbar({ project, active }: { project: Project; active: string | null }) {
   const lock = useLock();
   const picked = useEditor((s) => s.picked);
+  const scroll = useRef<ScrollViewInstance>(null);
+  const view = useRef({ x: 0, tools: new Map<string, { x: number; width: number }>() });
+  const [room, setRoom] = useState(0);
+  const [labels, setLabels] = useState<Record<string, number>>({});
   useEditor((s) => s.clipboard);
   const items = usePicked(project);
   const ids = items.map((i) => i.clip.id);
@@ -133,8 +139,30 @@ export function PickToolbar({ project, active }: { project: Project; active: str
     lookBlocker(project, ids) === null && { id: 'pasteLook', label: 'Paste look', Icon: Paintbrush, run: () => pasteLook(ids) },
     { id: 'all', label: 'All on track', Icon: ListChecks, always: true, run: () => pickTracks(project, ids) },
   ];
+  const shown = tools.filter((tool) => !!tool);
+  const natural = (id: string) => (labels[id] === undefined ? undefined : Math.max(TOOL, labels[id] + 2 * TOOL_PAD));
+  const fill = filling(
+    shown.map((tool) => natural(tool.id)),
+    room,
+  );
+  const reveal = () => {
+    const { x, tools } = view.current;
+    const at = active ? tools.get(active) : undefined;
+    if (!at || !room) return;
+    if (at.x < x) scroll.current?.scrollTo({ x: at.x, animated: true });
+    else if (at.x + at.width > x + room) scroll.current?.scrollTo({ x: at.x + at.width - room, animated: true });
+  };
+  useEffect(reveal, [active, room]);
+  /** Opens a panel with one of the pictures it changes in the preview. */
+  const openPicked = (id: string) => {
+    const { tUs } = useEngine.getState().transport;
+    const seen = items.filter(({ kind }) => kind !== 'audio').map(({ clip }) => clip);
+    const under = (c: Clip) => c.startUs <= tUs && tUs < c.startUs + c.durationUs;
+    if (seen.length > 0 && !seen.some(under)) seek(Math.min(...seen.map((c) => c.startUs)));
+    openPanel(id);
+  };
   const press = async (tool: Tool) => {
-    if (!tool.run) return openPanel(active === tool.id ? null : tool.id);
+    if (!tool.run) return active === tool.id ? openPanel(null) : openPicked(tool.id);
     const why = (!tool.always && lock) || tool.why;
     if (why) return useEngine.setState({ error: why });
     try {
@@ -149,11 +177,12 @@ export function PickToolbar({ project, active }: { project: Project; active: str
     Icon: Trash2,
     run: () => edit([{ type: 'deleteClips', clipIds: ids }]).then(() => useEditor.setState({ picked: [], panel: null })),
   };
-  const button = (tool: Tool) => {
+  const button = (tool: Tool, extra = 0) => {
     const { id, label, Icon, run, always } = tool;
     const why = run ? (!always && lock) || tool.why || null : null;
     const open = active === id;
     const tint = tool === remove ? color.danger : open ? color.accent : color.fg;
+    const width = natural(id);
     return (
       <Pressable
         key={id}
@@ -161,11 +190,22 @@ export function PickToolbar({ project, active }: { project: Project; active: str
         accessibilityState={{ selected: open, disabled: !!why }}
         accessibilityHint={why ?? undefined}
         onPress={() => press(tool)}
-        style={[styles.tool, open && styles.toolOpen, !!why && styles.off]}>
-        <Icon size={21} color={tint} />
-        <Text numberOfLines={1} style={[styles.label, open && styles.labelOpen, { color: tint }]}>
-          {label}
-        </Text>
+        onLayout={(e) => {
+          view.current.tools.set(id, e.nativeEvent.layout);
+          if (open) reveal();
+        }}
+        style={[styles.tool, width !== undefined && { width: width + extra }, open && styles.toolOpen, !!why && styles.off]}>
+        <View
+          onLayout={(e) => {
+            const wide = Math.ceil(e.nativeEvent.layout.width);
+            setLabels((all) => (all[id] === wide ? all : { ...all, [id]: wide }));
+          }}
+          style={styles.toolContent}>
+          <Icon size={21} color={tint} />
+          <Text numberOfLines={1} style={[styles.label, open && styles.labelOpen, { color: tint }]}>
+            {label}
+          </Text>
+        </View>
       </Pressable>
     );
   };
@@ -178,13 +218,20 @@ export function PickToolbar({ project, active }: { project: Project; active: str
         <Text numberOfLines={1} style={styles.count}>
           {count === 0 ? 'Tap clips to select them' : `${count} ${count === 1 ? 'clip' : 'clips'}`}
         </Text>
-        {count > 0 && <Text style={styles.length}>{time(length, true)}</Text>}
+        {count > 0 && <Text style={styles.length}>{formatDuration(length)}</Text>}
       </View>
       {count > 0 && (
         <>
           <View style={styles.divider} />
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.scroll}>
-            {tools.filter((tool) => !!tool).map(button)}
+          <ScrollView
+            ref={scroll}
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            scrollEventThrottle={64}
+            onLayout={(e) => setRoom(e.nativeEvent.layout.width)}
+            onScroll={(e) => (view.current.x = e.nativeEvent.contentOffset.x)}
+            style={styles.scroll}>
+            {shown.map((tool, i) => button(tool, i < fill.count ? fill.extra : 0))}
           </ScrollView>
           <View style={styles.divider} />
           {button(remove)}
@@ -193,6 +240,10 @@ export function PickToolbar({ project, active }: { project: Project; active: str
     </View>
   );
 }
+
+const TOOL = 56;
+/** The room at each side of a label; half of it is the button's own padding, so the open tool's bolder label still fits. */
+const TOOL_PAD = 8;
 
 const styles = StyleSheet.create({
   toolbar: { height: 62, paddingHorizontal: 6, flexDirection: 'row', alignItems: 'center' },
@@ -203,7 +254,15 @@ const styles = StyleSheet.create({
   length: { color: color.muted, fontFamily: font.mono, fontSize: 11 },
   divider: { width: 1, height: 28, backgroundColor: '#ffffff1f' },
   scroll: { flex: 1 },
-  tool: { minWidth: 56, height: 50, borderRadius: 22, paddingHorizontal: 8, gap: 4, alignItems: 'center', justifyContent: 'center' },
+  tool: {
+    minWidth: TOOL,
+    height: 50,
+    borderRadius: 22,
+    paddingHorizontal: TOOL_PAD / 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  toolContent: { alignItems: 'center', gap: 4 },
   toolOpen: { backgroundColor: '#2997ff24' },
   off: { opacity: 0.35 },
   label: { fontFamily: font.medium, fontSize: 11 },

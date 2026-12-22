@@ -3,13 +3,26 @@ import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { byPart, partsOf, placeCmds, refusal, type SavedLayout } from '../../../../src/lib/layoutParts';
-import { UNDER_ALL, corner, cornerUnder, isPip, placedIn, rotated, splitsFor, topDown, type Split } from '../../../../src/lib/splitScreen';
+import {
+  UNDER_ALL,
+  corner,
+  cornerUnder,
+  isPip,
+  placedIn,
+  playTogether,
+  rotated,
+  splitsFor,
+  topDown,
+  type Split,
+} from '../../../../src/lib/splitScreen';
 import { clipFacts } from '../../../../src/lib/project';
 import { prompt, showActionSheet } from '../../ActionSheet';
 import { edit, message, useEngine } from '../../engine';
+import { say } from '../../Messages';
 import { setSettings, useSettings } from '../../settings';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
+import { undoOffer } from '../clipActions';
 import { PanelTabs, SideRow } from '../parts';
 import { useLock, type Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
@@ -17,6 +30,18 @@ import { Framing, framed } from './Format';
 import { LayoutTile, type Cell } from './LayoutTile';
 
 const fail = (e: unknown) => useEngine.setState({ error: message(e) });
+
+/** Puts the clips in a layout, and says when they never show in it together. */
+const share = (clips: Clip[], cmds: object[]) =>
+  edit(cmds)
+    .then((done) => {
+      if (playTogether(clips)) return;
+      say(
+        'These clips never play at the same time, so the rest of the frame stays empty. Put them over each other first.',
+        undoOffer(done),
+      );
+    })
+    .catch(fail);
 
 const sentence = (text: string) => `${text[0].toUpperCase()}${text.slice(1)}.`;
 
@@ -51,7 +76,8 @@ export function MyLayouts({ project, clips }: { project: Project; clips: Clip[] 
     for (let n = 1; ; n++) if (!all.some((l) => l.name.toLowerCase() === `my layout ${n}`)) return `My layout ${n}`;
   };
   const save = () =>
-    ask('Save layout', free(), (name) => {
+    ask('Save layout', '', (typed) => {
+      const name = typed || free();
       const parts = partsOf(project, clips, useEngine.getState().transport.tUs);
       if (!parts) return 'Bring every selected clip into the frame to save their layout.';
       const why = refusal(useSettings.getState().layouts, name, null);
@@ -87,7 +113,7 @@ export function MyLayouts({ project, clips }: { project: Project; clips: Clip[] 
                   on={on}
                   why={lock}
                   fixed
-                  onPress={() => edit(placeCmds(project, clips, layout.parts)).catch(fail)}
+                  onPress={() => share(clips, placeCmds(project, clips, layout.parts))}
                   onLongPress={() => change(layout.name)}
                 />
               </View>
@@ -137,7 +163,7 @@ export function SeveralLayout({ project, items }: { project: Project; items: Ite
   const placed = current && placedIn(project, current, clips);
   const next = placed && rotated(placed);
   const apply = (layout: Split, order: Clip[]) =>
-    edit([{ type: 'splitScreen', clipIds: order.map((c) => c.id), layout: layout.layout }]).catch(fail);
+    share(order, [{ type: 'splitScreen', clipIds: order.map((c) => c.id), layout: layout.layout }]);
   const swapWhy = !current || !next ? 'Choose a split screen first.' : cornerUnder(project, current, next) ? sentence(UNDER_ALL) : null;
   const pictures = framed(project, items);
   const [chosen, setChosen] = useState<'split' | 'each'>('split');

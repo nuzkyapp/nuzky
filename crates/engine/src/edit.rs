@@ -302,7 +302,8 @@ pub enum EditCmd {
     /// usually play at the same time on tracks of their own; nothing about their time changes. `pictureInPicture` puts
     /// the first clip where and as `addPictureInPicture` does, keeping its border, and moves it onto a video track right
     /// above the second when it is lower; the second covers the canvas without rounded corners or shadow. A main-track
-    /// clip shows under every other track, so it can only be the second.
+    /// clip shows under every other track, so it can only be the second. The window's corners and shadow go when it
+    /// takes a cell of another layout.
     SplitScreen {
         clip_ids: Vec<String>,
         layout: SplitLayout,
@@ -494,7 +495,8 @@ pub enum EditCmd {
     /// Puts other media in a clip. The clip keeps its id, place, length, speed, size, position, keyframes,
     /// animations and effects, and reads the new media from its start, or from the part the user chose.
     /// A video track takes a video or an image, an audio track a file with sound. Media shorter than the
-    /// clip at its speed is refused. Sound settings drop off when the new media has no sound.
+    /// clip at its speed is refused, except a sound that lasts until the video ends: the clip then ends with it.
+    /// Sound settings drop off when the new media has no sound.
     ReplaceClip {
         clip_id: String,
         asset_id: String,
@@ -1024,6 +1026,10 @@ fn picture_in_picture(canvas: &Canvas, asset: &Asset) -> Transform {
     }
 }
 
+fn is_pip_window(shape: &Option<Shape>) -> bool {
+    shape.as_ref().is_some_and(|s| (s.radius, s.shadow) == (PIP_RADIUS, PIP_SHADOW))
+}
+
 /// The rounded corners and soft shadow of a picture in picture on its window, or plain edges on the clip under it;
 /// a border stays as it was.
 fn pip_shape(shape: Option<Shape>, window: bool) -> Option<Shape> {
@@ -1334,6 +1340,25 @@ impl Project {
         clips.retain(|c| !(c.start_us >= range.start_us && c.end_us() <= range.end_us) && c.duration_us >= min);
         for c in clips.iter_mut().filter(|c| c.start_us >= range.end_us) {
             c.start_us -= length;
+        }
+    }
+
+    fn delete_clips(&mut self, gone: impl Fn(&Clip) -> bool, min: i64) {
+        let cuts: Vec<(i64, i64)> = self
+            .track_index(MAIN_TRACK)
+            .map(|ti| &self.tracks[ti].clips)
+            .into_iter()
+            .flatten()
+            .filter(|c| gone(c))
+            .map(|c| (c.start_us, c.duration_us))
+            .collect();
+        for t in &mut self.tracks {
+            t.clips.retain(|c| !gone(c));
+        }
+        // The main track closes the gap, so the other tracks lose that time too and captions and
+        // overlays stay over the same picture, as when trimming. Later cuts first keep earlier ones valid.
+        for (start, duration) in cuts.into_iter().rev() {
+            self.ripple_others(start, -duration, min);
         }
     }
 
@@ -1795,11 +1820,15 @@ impl Project {
             }
             EditCmd::RemoveAsset { asset_id } => {
                 self.assets.retain(|a| a.id != asset_id);
+                self.delete_clips(
+                    |c| match &c.content {
+                        ClipContent::Media { asset_id: a, .. } => *a == asset_id,
+                        ClipContent::Graphic { scene, .. } => crate::graphics::scene::images(scene).contains(&asset_id),
+                        _ => false,
+                    },
+                    min,
+                );
                 for t in &mut self.tracks {
-                    t.clips.retain(|c| !matches!(&c.content, ClipContent::Media { asset_id: a, .. } if *a == asset_id));
-                    t.clips.retain(
-                        |c| !matches!(&c.content, ClipContent::Graphic { scene, .. } if crate::graphics::scene::images(scene).contains(&asset_id)),
-                    );
                     // An image behind a person goes with the image; the person stays.
                     for c in &mut t.clips {
                         if let ClipContent::Media { background, .. } = &mut c.content
@@ -2029,13 +2058,20 @@ impl Project {
                     ),
                     _ => ensure!(crate::audio::has_audio(&asset), "This media has no sound for an audio clip"),
                 }
-                let needed = (clip.duration_us as f64 * speed as f64).round() as i64;
+                let plays = |duration_us: i64| (duration_us as f64 * speed as f64).round() as i64;
+                let available = asset.duration_us;
+                let reaches = |needed: i64| needed as f64 <= available as f64 + min as f64 * speed as f64;
+                let mut needed = plays(clip.duration_us);
+                // Music past the end of the video is not heard, so a shorter song may end there too.
+                let shorter = self.tracks[ti].kind == TrackKind::Audio && !reaches(needed);
+                if shorter {
+                    needed = plays((self.duration_us() - clip.start_us).clamp(min, clip.duration_us));
+                }
                 let source_in = if asset.kind == AssetKind::Image {
                     0
                 } else {
-                    let available = asset.duration_us;
                     ensure!(
-                        needed as f64 <= available as f64 + min as f64 * speed as f64,
+                        reaches(needed),
                         "This media is {:.1} s and the clip needs {:.1} s{}. Pick longer media or shorten the clip first.",
                         available as f64 / 1e6,
                         needed as f64 / 1e6,
@@ -2043,6 +2079,10 @@ impl Project {
                     );
                     source_span(&asset).0.min(available - needed).max(0)
                 };
+                if shorter {
+                    let left = ((available - source_in) as f64 / speed as f64).floor() as i64;
+                    self.tracks[ti].clips[ci].duration_us = left.max(min);
+                }
                 let sound = crate::audio::has_audio(&asset);
                 if let ClipContent::Media {
                     asset_id: a,
@@ -2373,24 +2413,7 @@ impl Project {
                 }
                 self.tracks[ti].clips.push(still);
             }
-            EditCmd::DeleteClips { clip_ids } => {
-                let cuts: Vec<(i64, i64)> = self
-                    .track_index(MAIN_TRACK)
-                    .map(|ti| &self.tracks[ti].clips)
-                    .into_iter()
-                    .flatten()
-                    .filter(|c| clip_ids.contains(&c.id))
-                    .map(|c| (c.start_us, c.duration_us))
-                    .collect();
-                for t in &mut self.tracks {
-                    t.clips.retain(|c| !clip_ids.contains(&c.id));
-                }
-                // The main track closes the gap, so the other tracks lose that time too and captions and
-                // overlays stay over the same picture, as when trimming. Later cuts first keep earlier ones valid.
-                for (start, duration) in cuts.into_iter().rev() {
-                    self.ripple_others(start, -duration, min);
-                }
-            }
+            EditCmd::DeleteClips { clip_ids } => self.delete_clips(|c| clip_ids.contains(&c.id), min),
             EditCmd::DuplicateClip { clip_id } => {
                 let (ti, ci) = self.find_clip(&clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
                 let mut copy = self.tracks[ti].clips[ci].clone();
@@ -3327,8 +3350,8 @@ impl Project {
             let clip = &mut self.tracks[ti].clips[ci];
             if let ClipContent::Media { transform, shape, .. } = &mut clip.content {
                 *transform = placed;
-                if pip {
-                    *shape = pip_shape(shape.take(), i == 0);
+                if pip || is_pip_window(shape) {
+                    *shape = pip_shape(shape.take(), pip && i == 0);
                 }
             }
             clip.keyframes.clear();
@@ -4383,8 +4406,12 @@ mod tests {
         p.tracks[1].muted = true;
         p.apply(pip([&screen, &camera])).unwrap();
         let corner = picture_in_picture(&p.canvas, p.asset("wide").unwrap());
-        assert_eq!(media(&p, &screen), (2, corner, Some(rounded), 0), "the window goes above the clip it sits over");
-        assert_eq!(media(&p, &camera), (1, Transform { opacity: 0.8, ..whole(&p, "b") }, Some(plain), 0));
+        assert_eq!(
+            media(&p, &screen),
+            (2, corner, Some(rounded.clone()), 0),
+            "the window goes above the clip it sits over"
+        );
+        assert_eq!(media(&p, &camera), (1, Transform { opacity: 0.8, ..whole(&p, "b") }, Some(plain.clone()), 0));
         assert_eq!(p.tracks.len(), 3, "the window's old track goes once it is empty");
         assert!(
             p.tracks[2].muted && !p.tracks[1].muted,
@@ -4397,6 +4424,32 @@ mod tests {
         assert_eq!(p, before);
         p.apply(pip([&camera, &main])).unwrap();
         assert_eq!(media(&p, &main), (0, whole(&p, "a"), None, 0));
+        assert_eq!(media(&p, &camera).2, Some(rounded));
+        let halves = EditCmd::SplitScreen { clip_ids: vec![camera.clone(), main], layout: SplitLayout::TopAndBottom };
+        p.apply(halves).unwrap();
+        assert_eq!(media(&p, &camera).2, Some(plain), "the window's corners and shadow stay in the corner");
+    }
+
+    #[test]
+    fn a_shorter_song_replaces_one_that_runs_past_the_video() {
+        let mut p = project();
+        p.apply(EditCmd::AddAssets {
+            assets: vec![asset("song", AssetKind::Audio, 12), asset("jingle", AssetKind::Audio, 4)],
+        })
+        .unwrap();
+        p.apply(EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None }).unwrap();
+        let add = EditCmd::AddClip { asset_id: "m".into(), start_us: Some(0), track_id: None };
+        let music = p.apply(add).unwrap().select[0].clone();
+        let replace = |id: &str| EditCmd::ReplaceClip { clip_id: music.clone(), asset_id: id.into() };
+        let too_short = p.clone().apply(replace("jingle")).unwrap_err().to_string();
+        assert!(too_short.contains("is 4.0 s and the clip needs 5.0 s"), "{too_short}");
+        p.apply(replace("song")).unwrap();
+        let clip = &p.tracks[1].clips[0];
+        assert_eq!((clip.start_us, clip.duration_us), (0, 12_000_000));
+        // Sound alone is the whole project, so all of it is needed.
+        let main = p.tracks[0].clips[0].id.clone();
+        p.apply(EditCmd::DeleteClips { clip_ids: vec![main] }).unwrap();
+        assert!(p.apply(replace("jingle")).is_err());
     }
 
     fn project() -> Project {
@@ -4989,8 +5042,11 @@ mod tests {
         .unwrap();
         let first = p.tracks[0].clips[0].id.clone();
         let cut = copied(&p, &first);
+        let mut without_file = p.clone();
         p.apply(EditCmd::DeleteClips { clip_ids: vec![first] }).unwrap();
         assert_eq!(main_layout(&p), vec![(0, 3000)]);
+        without_file.apply(EditCmd::RemoveAsset { asset_id: "a".into() }).unwrap();
+        assert_eq!(without_file.tracks, p.tracks, "removing its file moves the captions as deleting the clip does");
         // The caption over the deleted clip goes and the next one moves with its picture; kept music stays.
         let spans = |p: &Project| -> Vec<_> {
             let captions = p.tracks.iter().find(|t| t.is_captions()).unwrap();

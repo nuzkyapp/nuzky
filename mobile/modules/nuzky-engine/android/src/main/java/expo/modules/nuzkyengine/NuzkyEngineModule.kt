@@ -18,6 +18,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.format.DateFormat
 import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
@@ -127,6 +128,8 @@ class NuzkyEngineModule : Module() {
     AsyncFunction("copyText") { text: String ->
       Engine.context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Nuzky", text))
     }
+
+    Function("clock24") { DateFormat.is24HourFormat(Engine.context) }
 
     AsyncFunction("microphone") { on: Boolean, promise: Promise ->
       if (!on) return@AsyncFunction promise.resolve(null)

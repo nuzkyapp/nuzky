@@ -2,6 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, AppState, Keyboard, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { clock24 } from '../modules/nuzky-engine';
+
+/** The clock the phone's status bar shows, which its settings choose apart from the language. */
+export const hourCycle = () => (clock24() ? 'h23' : 'h12');
+
 /** How much of the window's bottom the keyboard covers. React Native tells of it before it moves on iOS only, and on
  * Android leaves out the navigation bar under it. */
 export function useKeyboardHeight() {

@@ -68,10 +68,10 @@ export function parseClock(text: string) {
 /** 0.03 s under a second, 4.0 s under a minute, 1:30 from there. */
 export const lengthText = (us: number) => (us < 60 * US ? `${(us / US).toFixed(us < US ? 2 : 1)} s` : formatLength(us));
 
-/** The time of day, with the date when it was not today. */
-export function when(ms: number) {
+/** The time of day, as the language writes it or on the given clock, with the date when it was not today. */
+export function when(ms: number, hourCycle?: "h12" | "h23") {
   const at = new Date(ms);
-  const time = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const time = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle });
   return at.toDateString() === new Date().toDateString() ? time : `${at.toLocaleDateString([], { day: "numeric", month: "short" })} ${time}`;
 }
 

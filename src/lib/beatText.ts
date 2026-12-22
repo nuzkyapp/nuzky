@@ -1,4 +1,4 @@
-import { US, formatTime } from "./time";
+import { US, formatLength, formatTime } from "./time";
 import type { BeatPlans, PastEnd, Rhythm, RhythmPlan } from "./types";
 
 export const RHYTHMS: { id: Rhythm; label: string; does: string }[] = [
@@ -65,6 +65,7 @@ export function consequences(plan: RhythmPlan, plans: BeatPlans, song: string, k
   ].filter((d): d is string => !!d);
   const warnings = [
     shorter && `${song} is shorter. ${runsOn ? "The cut ends" : "The video ends"} with it on the bar at ${formatTime(plan.endUs)}, ${seconds(plans.footageEndUs - plan.endUs)} shorter.`,
+    !shorter && plan.endUs - plans.footageEndUs >= US && `The video grows with the song from ${formatLength(plans.footageEndUs)} to ${formatLength(plan.endUs)}. Trim the song first for a shorter video.`,
     runsOn && `${layers(plan.pastEnd)} ${past === 1 ? "runs" : "run"} past the cut until ${formatTime(plan.projectEndUs)}, so the video ends there, ${seconds(plan.projectEndUs - plan.endUs)} after the last clip.`,
     plans.videos + plans.pictures === 1 && plan.clips > 1
       ? "Only one video, so each clip goes on where the last stopped and the cuts hardly show."

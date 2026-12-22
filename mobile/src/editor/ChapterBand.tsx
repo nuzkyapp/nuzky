@@ -5,6 +5,7 @@ import { seek, useEngine } from '../engine';
 import { color, font } from '../theme';
 import { useChapterList } from '../transcript';
 import { openTranscript } from './state';
+import { Sticky } from './timeline/ClipView';
 
 const BAND = 18;
 
@@ -28,6 +29,7 @@ export function ChapterBand({ x, durationUs }: { x: (us: number) => number; dura
     <View style={styles.band}>
       {listed.map((chapter, i) => {
         const left = x(chapter.startUs);
+        const width = x(listed[i + 1]?.startUs ?? durationUs) - left - 2;
         return (
           <Pressable
             key={i}
@@ -39,10 +41,12 @@ export function ChapterBand({ x, durationUs }: { x: (us: number) => number; dura
             hitSlop={{ top: 20, bottom: 6 }}
             onPress={() => seek(chapter.startUs)}
             onLongPress={open}
-            style={[styles.segment, i === current && styles.current, { left, width: x(listed[i + 1]?.startUs ?? durationUs) - left - 2 }]}>
-            <Text numberOfLines={1} style={[styles.label, i === current && styles.labelNow]}>
-              {chapter.title}
-            </Text>
+            style={[styles.segment, i === current && styles.current, { left, width }]}>
+            <Sticky left={left} width={width} inset={6} style={styles.name}>
+              <Text numberOfLines={1} style={[styles.label, i === current && styles.labelNow, { maxWidth: width - 12 }]}>
+                {chapter.title}
+              </Text>
+            </Sticky>
           </Pressable>
         );
       })}
@@ -70,11 +74,11 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
     borderRadius: 4,
-    paddingHorizontal: 6,
-    justifyContent: 'center',
+    overflow: 'hidden',
     backgroundColor: '#ffffff14',
   },
   current: { backgroundColor: '#2997ff38' },
+  name: { top: 0, bottom: 0, justifyContent: 'center' },
   label: { color: color.muted, fontFamily: font.medium, fontSize: 11 },
   labelNow: { color: color.fg },
   mark: {

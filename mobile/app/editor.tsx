@@ -168,7 +168,7 @@ export default function Editor() {
     if (lost.length === 0) return openExport();
     const kinds = [...new Set(lost.map(lostKind))];
     const title =
-      lost.length === 1 ? `${fileName(lost[0].path)} is missing` : `${lost.length} ${kinds.length === 1 ? kinds[0] : 'file'}s are missing`;
+      lost.length === 1 ? `${lost[0].name} is missing` : `${lost.length} ${kinds.length === 1 ? kinds[0] : 'file'}s are missing`;
     const find = { text: `Find ${lostKind(lost[0])}`, isPreferred: true, onPress: () => findLost(lost[0]) };
     const it = lost.length === 1 ? 'it' : 'them';
     Alert.alert(title, `Nuzky needs ${it} to export the video. Find ${it} first.`, [{ text: 'Cancel', style: 'cancel' }, find]);
@@ -564,7 +564,7 @@ export default function Editor() {
         <Notice
           Icon={FileX}
           title={`A ${lostKind(missing)} is missing`}
-          text={`${fileName(missing.path)} was moved or deleted. Pick the same ${lostKind(missing)} again to put the clip back.`}
+          text={`${missing.name} was moved or deleted. Pick the same ${lostKind(missing)} again to put the clip back.`}
           action={finding ? 'Finding…' : `Find ${lostKind(missing)}`}
           onAction={() => findLost(missing)}
           onClose={() => setSkipped(missing.path)}
@@ -600,7 +600,7 @@ function MissingFrame({
     <View pointerEvents="box-none" style={styles.missing}>
       <FileX size={22} color={color.danger} />
       <Text numberOfLines={2} style={styles.missingLabel}>
-        {fileName(lost.path)} is missing
+        {lost.name} is missing
       </Text>
       <Pressable accessibilityRole="button" onPress={() => onFind(lost)} style={styles.missingButton}>
         <Text style={styles.missingButtonLabel}>{finding ? 'Finding…' : `Find ${lostKind(lost)}`}</Text>

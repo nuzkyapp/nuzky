@@ -1,6 +1,6 @@
 import { Mic, Plus, Square, TriangleAlert } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
-import { Keyboard, Linking, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Keyboard, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { MIC_ADVICE } from '../../../../src/lib/soundPlace';
 import { edit, message, useEngine, useMic } from '../../engine';
@@ -98,10 +98,9 @@ function Script({ script, locked, onTyping }: { script: string; locked: boolean;
 export function VoiceoverTool({ project }: { project: Project }) {
   const lock = useLock();
   const state = useVoiceover();
-  const { phase, microphone, error, denied, startUs, unsaved } = state;
+  const { phase, microphone, error, denied, startUs, unsaved, typing } = state;
   const tUs = useEngine((s) => s.transport.tUs);
   const recordedUs = useMic((s) => s.level?.recordedUs ?? 0);
-  const [typing, setTyping] = useState(false);
   const recording = phase === 'recording' || phase === 'stopping';
   const reading = recording || phase === 'countdown';
   const stopping = phase === 'stopping';
@@ -165,7 +164,7 @@ export function VoiceoverTool({ project }: { project: Project }) {
           <Text style={[styles.read, !script && styles.empty]}>{script || 'No script. Say what you like while the video plays.'}</Text>
         </ScrollView>
       ) : (
-        <Script script={script} locked={!!lock} onTyping={setTyping} />
+        <Script script={script} locked={!!lock} onTyping={(on) => useVoiceover.setState({ typing: on })} />
       )}
       {!typing && footer}
       <KeyboardRoom />
@@ -174,11 +173,14 @@ export function VoiceoverTool({ project }: { project: Project }) {
 }
 
 /** While the countdown and the take run nothing but the voiceover's panel can be touched, as a moved playhead or clip
- * would put the voice out of time; it shows 3, 2, 1 over the video, or with `quiet` only guards. */
+ * would put the voice out of time; it shows 3, 2, 1 over the video, or with `quiet` only guards. While the script is
+ * typed, a tap beside the panel closes the keyboard, which covers Record. */
 export function VoiceoverGuard({ quiet }: { quiet?: boolean }) {
   const phase = useVoiceover((s) => s.phase);
   const count = useVoiceover((s) => s.count);
   const covered = useEditor((s) => s.covered);
+  const typing = useVoiceover((s) => s.typing);
+  if (typing) return <Pressable accessibilityLabel="Close the keyboard" onPress={Keyboard.dismiss} style={styles.guard} />;
   if (phase !== 'countdown' && phase !== 'recording' && phase !== 'stopping') return null;
   return (
     <View onStartShouldSetResponder={() => true} style={[styles.guard, { paddingBottom: covered }]}>

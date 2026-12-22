@@ -277,6 +277,12 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
         EditCmd::SplitClip { .. } => "Split",
         EditCmd::FreezeFrame { .. } => "Freeze frame",
         EditCmd::DeleteClips { .. } => "Delete",
+        EditCmd::UpdateClip { speed, keep_pitch, reverse, ramp, .. }
+            if speed.is_some() || keep_pitch.is_some() || reverse.is_some() || ramp.is_some() =>
+        {
+            "Speed"
+        }
+        EditCmd::UpdateClip { volume: Some(_), .. } => "Volume",
         EditCmd::UpdateClip { .. } => "Change clip",
         EditCmd::SetAnimation { .. } => "Animation",
         EditCmd::SetTransition { .. } => "Transition",
@@ -289,6 +295,7 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
         EditCmd::PasteAttributes { .. } => "Paste attributes",
         EditCmd::DetachAudio { .. } => "Detach audio",
         EditCmd::UpdateTrack { .. } => "Change track",
+        EditCmd::RestyleTrack { style: None, .. } => "Move text",
         EditCmd::RestyleTrack { .. } => "Restyle text",
         EditCmd::SetCanvas { fps: Some(_), .. } => "Change quality",
         EditCmd::SetCanvas { .. } => "Change format",

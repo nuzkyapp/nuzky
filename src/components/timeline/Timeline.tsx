@@ -29,6 +29,7 @@ import {
   useEditor,
 } from "../../lib/store";
 import { blockFloor, blockLength, blockSpan, blockStart, mainInsertIndex, mainSlot, packs, snap } from "../../lib/moves";
+import { heardUs } from "../../lib/soundPlace";
 import { US, formatDuration, formatTime, tickStep } from "../../lib/time";
 import type { Clip, EditCmd, Project, Track } from "../../lib/types";
 import { candidateReason, thumbnailOf, useCandidates, useCover } from "../../lib/cover";
@@ -436,7 +437,8 @@ export function Timeline({ height }: { height: number }) {
       if (!found || c?.type !== "media" || c.speed === 0 || x < r.left + end || x > r.right - end) return null;
       const fits = found.track.kind === "video" ? media.kind !== "audio" : found.track.kind === "audio" && media.kind !== "image" && media.hasAudio !== false;
       // The engine's tolerance: one frame of the clip's source.
-      const short = media.kind !== "image" && media.durationUs !== undefined && media.durationUs + minUs * c.speed < found.clip.durationUs * c.speed;
+      const neededUs = found.track.kind === "audio" ? heardUs(project, found.clip) : found.clip.durationUs;
+      const short = media.kind !== "image" && media.durationUs !== undefined && media.durationUs + minUs * c.speed < neededUs * c.speed;
       return fits ? { clipId: found.clip.id, short } : null;
     },
     [project, peeking, minUs],

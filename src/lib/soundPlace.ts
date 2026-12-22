@@ -1,5 +1,6 @@
+import { projectDuration } from "./project";
 import { US, lastFrame } from "./time";
-import type { Asset, MicWarning, Project } from "./types";
+import type { Asset, Clip, MicWarning, Project } from "./types";
 
 /** Where the last picture or text ends; sound after it is not exported. */
 export const pictureEndUs = (project: Project) => project.tracks.filter((t) => t.kind !== "audio").reduce((m, t) => t.clips.reduce((n, c) => Math.max(n, c.startUs + c.durationUs), m), 0);
@@ -9,6 +10,9 @@ export function soundStart(project: Project, timeUs: number): number {
   const end = pictureEndUs(project);
   return end > 0 && timeUs >= lastFrame(end, project.canvas.fps) ? 0 : timeUs;
 }
+
+/** How long a sound taking the place of the sound clip has to be: up to the end of the video, past which nothing is heard. */
+export const heardUs = (project: Project, clip: Clip) => Math.min(clip.durationUs, Math.max(0, projectDuration(project) - clip.startUs));
 
 /** In the last frame of the picture; a timeline of sound alone has no picture to end. */
 export function atPictureEnd(project: Project, timeUs: number) {

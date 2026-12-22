@@ -16,10 +16,23 @@ import {
   WifiOff,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  ActivityIndicator,
+  FlatList,
+  Keyboard,
+  Linking,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type TextInputInstance,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { soundStart } from '../../src/lib/soundPlace';
+import { heardUs, soundStart } from '../../src/lib/soundPlace';
+import { formatDuration } from '../../src/lib/time';
 import type { Sound, SoundPage, SoundSettings } from '../../src/lib/types';
 import { creditsNeeded } from '../../src/lib/usage';
 import { showActionSheet } from '../src/ActionSheet';
@@ -69,6 +82,10 @@ const SHORT = 'Under 1 min';
 /** Each search counts against the service's limit, so typing waits for a pause. */
 const PAUSE_MS = 600;
 
+/** Sounds under this length show it in tenths of a second, as most effects would all say 0:01. */
+const SHORT_US = 10e6;
+const lengthOf = (us: number) => (us < SHORT_US ? formatDuration(us) : time(Math.ceil(us / 1e6) * 1e6));
+
 const isMood = (word: string) => MOODS.some((m) => m.toLowerCase() === word);
 
 function projectSounds(project: Project, missing: string[]): Row[] {
@@ -114,6 +131,7 @@ export default function Sounds() {
   const searches = useRef(0);
   const asked = useRef('');
   const typing = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const field = useRef<TextInputInstance>(null);
   const freesound = useRef<boolean | null>(null);
   // What is imported and added in one visit is one undo step.
   const [step] = useState(() => `sounds:${++visits}`);
@@ -220,6 +238,7 @@ export default function Sounds() {
   };
 
   const play = async (row: Row) => {
+    Keyboard.dismiss();
     if (playing?.id === row.id) {
       setPlaying(null);
       return stopSound();
@@ -258,7 +277,7 @@ export default function Sounds() {
   const add = async (row: Row) => {
     if (lock) return useEngine.setState({ error: lock });
     if (adding) return useEngine.setState({ error: 'Another sound is being added. Stop it first.' });
-    const neededUs = target?.content.type === 'media' ? target.durationUs * target.content.speed : 0;
+    const neededUs = target?.content.type === 'media' ? heardUs(project, target) * target.content.speed : 0;
     if (row.durationUs > 0 && row.durationUs < neededUs - 1e5)
       return useEngine.setState({
         error: `${row.title} is ${(row.durationUs / 1e6).toFixed(1)} s and the clip needs ${(neededUs / 1e6).toFixed(1)} s. Pick a longer sound or shorten the clip first.`,
@@ -339,6 +358,7 @@ export default function Sounds() {
           <View style={styles.search}>
             <Search size={16} color={color.subtle} />
             <TextInput
+              ref={field}
               value={query}
               onChangeText={type}
               onSubmitEditing={() => search(query)}
@@ -388,6 +408,7 @@ export default function Sounds() {
         style={styles.fill}
         keyExtractor={(r) => r.id}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         contentContainerStyle={[styles.list, { paddingBottom: credits ? 16 : insets.bottom + 16 }]}
         ListHeaderComponent={
           tab === 'project' ? (
@@ -425,6 +446,10 @@ export default function Sounds() {
                   data can be wrong, so check a sound's page before you publish.
                 </Text>
               )}
+            </View>
+          ) : tab === 'music' && online && !typed ? (
+            <View style={styles.footer}>
+              <Button Icon={Search} label="Search online" kind="raised" height={44} onPress={() => field.current?.focus()} />
             </View>
           ) : undefined
         }
@@ -509,7 +534,7 @@ function SoundRow({
 }) {
   const licence = row.license === 'by' ? 'CC BY' : row.license === 'cc0' ? 'CC0' : '';
   const byline = row.missing ? 'Missing' : [licence, row.author].filter(Boolean).join(' · ');
-  const length = row.durationUs > 0 ? time(Math.ceil(row.durationUs / 1e6) * 1e6) : '';
+  const length = row.durationUs > 0 ? lengthOf(row.durationUs) : '';
   const Icon = action === 'Add' ? Plus : Replace;
   const { url } = row;
   return (
@@ -596,7 +621,7 @@ function SoundRow({
         )}
       </View>
       {playing && <Playback row={row} progress={progress} />}
-      {(playing || chosen) && !!url?.startsWith('https://') && (
+      {(playing || chosen) && row.online && !!url?.startsWith('https://') && (
         <Pressable
           accessibilityRole="link"
           accessibilityLabel={`${licence}, open ${row.title} at ${row.provider}`}
@@ -650,8 +675,10 @@ function Playback({ row, progress }: { row: Row; progress: number }) {
         {width > 0 && <View style={[styles.position, { left: Math.min(width - 2, progress * width) }]} />}
       </View>
       <View style={styles.times}>
-        <Text style={styles.elapsed}>{time(progress * row.durationUs)}</Text>
-        <Text style={styles.total}>{time(Math.ceil(row.durationUs / 1e6) * 1e6)}</Text>
+        <Text style={styles.elapsed}>
+          {row.durationUs < SHORT_US ? formatDuration(progress * row.durationUs) : time(progress * row.durationUs)}
+        </Text>
+        <Text style={styles.total}>{lengthOf(row.durationUs)}</Text>
       </View>
     </View>
   );
