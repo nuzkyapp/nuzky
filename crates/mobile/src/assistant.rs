@@ -14,7 +14,6 @@ use nuzky_engine::media;
 use nuzky_engine::model::AssetKind;
 use nuzky_mcp::phone::{Phone, Speech};
 use nuzky_mcp::transcript::{Timing, best_model};
-use nuzky_session::RunInfo;
 use nuzky_session::host::Host;
 use nuzky_session::store;
 use nuzky_session::summary::RunChange;
@@ -116,10 +115,10 @@ fn steer(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
     Ok(json!(PANEL.steer(&open.host, &args.text("turn")?, &prompt).map_err(Error::msg)?))
 }
 
-/// Takes back the whole run, while nothing came after it.
+/// Takes back all of a card, the runs for one message, while nothing came after it.
 fn undo(args: &Args, open: &Open) -> Result<Value> {
     open.check_epoch(args.epoch())?;
-    open.host.session.undo_run(&args.text("runId")?)?;
+    open.host.session.undo_answer(&args.text("runId")?)?;
     open.snapshot()
 }
 
@@ -197,30 +196,27 @@ fn has_room(download: &Download, speech: Option<&str>) -> Result<()> {
 
 /// Tells the shell what the run that ends now changed, and again with what its cut removed once that is counted, which
 /// reads the history and the transcripts. `changed` says whether Undo has something to take back.
-pub fn run_ended(host: &Arc<Host>, run: RunInfo, changes: Vec<RunChange>) {
+pub fn run_ended(host: &Arc<Host>, id: String, label: Option<String>, changes: Vec<RunChange>, changed: bool) {
     let stamp = host.session.stamp();
-    let tell = move |changes: &[RunChange], changed: bool, cut: bool| {
+    let run = id.clone();
+    let tell = move |changes: &[RunChange], cut: bool| {
         let summary = json!({
-            "epoch": stamp.session_epoch, "runId": run.run_id, "label": run.label, "changes": changes,
-            "changed": changed, "cut": cut,
+            "epoch": stamp.session_epoch, "runId": run, "label": label, "changes": changes, "changed": changed,
+            "cut": cut,
         });
         emit("runSummary", &summary, &[]);
-        run.run_id.clone()
     };
-    let id = tell(&changes, !changes.is_empty(), false);
+    tell(&changes, false);
     let host = host.clone();
     std::thread::spawn(move || {
-        let counted = nuzky_core::recap::run_changes(&host, &id, changes.clone());
+        let counted = nuzky_core::recap::run_changes(&host, &id, changes);
         if !crate::is_open(&host) {
             return;
         }
         match counted {
-            Ok((counted, cut)) => tell(&counted, true, cut),
-            Err(error) => {
-                log::info!("nothing to count in run {id}: {error:#}");
-                tell(&changes, false, false)
-            }
-        };
+            Ok((counted, cut)) => tell(&counted, cut),
+            Err(error) => log::info!("nothing to count in run {id}: {error:#}"),
+        }
     });
 }
 

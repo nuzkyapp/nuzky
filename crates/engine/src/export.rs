@@ -13,10 +13,11 @@ use ffmpeg_next as ff;
 use crate::audio::{Chain, Mixer, chains, has_audio};
 use crate::check::{Measured, Watch};
 use crate::edit::TimeRange;
-use crate::loudness::{Limiter, Meter, db_to_gain};
+use crate::loudness::{Limiter, Meter, balance_change, db_to_gain};
 use crate::media::{Scaler, init};
-use crate::model::{AssetKind, CHANNELS, Clip, ClipContent, Project, SAMPLE_RATE, TrackKind};
+use crate::model::{AssetKind, CHANNELS, Clip, ClipContent, Project, SAMPLE_RATE, Track, TrackKind};
 use crate::render::{Pending, Renderer, Wait};
+use crate::replace::{in_use, remove, replace};
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
@@ -104,7 +105,8 @@ impl Delivery {
     }
 
     /// Integrated loudness of the file in LUFS, where YouTube, Instagram and TikTok all normalise
-    /// playback. Its true peak stays under -1 dBTP, which `LIMITER_CEILING_DB` keeps for every preset.
+    /// playback, or the most it is raised to (`BALANCE_LU`). Its true peak stays under -1 dBTP, which
+    /// `LIMITER_CEILING_DB` keeps for every preset.
     pub fn loudness(self) -> f64 {
         -14.0
     }
@@ -338,6 +340,8 @@ pub fn export(
     if let Some((path, _)) = captions.chain(chapters).find(|(path, _)| path.symlink_metadata().is_ok()) {
         bail!("OUTPUT_EXISTS: {} already exists; choose a new export path", path.display());
     }
+    check_writable(out, options.replace_existing)?;
+    remove_abandoned_parts(out);
     prepare_sound(project, cache_dir, cancel)?;
     let measured = if let Some(format) = sound {
         write_beside_as(out, format.ext(), options.replace_existing, cancel, |tmp| {
@@ -444,22 +448,7 @@ fn write_beside_as<T>(
     cancel: &AtomicBool,
     write: impl FnOnce(&Path) -> Result<T>,
 ) -> Result<T> {
-    let tmp = loop {
-        let path = out.with_file_name(format!(".nuzky-part-{}.{ext}", uuid::Uuid::new_v4()));
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(_) => break path,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                use std::io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem};
-                let why = if matches!(e.kind(), PermissionDenied | ReadOnlyFilesystem) {
-                    "NOT_WRITABLE: cannot write to the export folder"
-                } else {
-                    "Cannot reserve temporary export file"
-                };
-                return Err(e).context(why);
-            }
-        }
-    };
+    let tmp = reserve(out, ext)?;
     let result = write(&tmp).and_then(|written| publish(&tmp, out, replace_existing, cancel).map(|()| written));
     if result.is_err() {
         // Report why the export failed, not a secondary cleanup problem.
@@ -468,6 +457,57 @@ fn write_beside_as<T>(
         }
     }
     result
+}
+
+/// An empty file beside `out` under a name of its own.
+fn reserve(out: &Path, ext: &str) -> Result<PathBuf> {
+    loop {
+        let path = out.with_file_name(format!("{PART}{}.{ext}", uuid::Uuid::new_v4()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                use std::io::ErrorKind::{NotFound, PermissionDenied, ReadOnlyFilesystem};
+                // Windows' Controlled Folder Access answers that the file is not found.
+                let protected = cfg!(windows) && e.kind() == NotFound && out.parent().is_some_and(Path::is_dir);
+                let why = if protected || matches!(e.kind(), PermissionDenied | ReadOnlyFilesystem) {
+                    "NOT_WRITABLE: cannot write to the export folder"
+                } else {
+                    "Cannot reserve temporary export file"
+                };
+                return Err(e).context(why);
+            }
+        }
+    }
+}
+
+/// Fails when `out`'s folder does not take new files or a program holds the file to replace, so an export finds out
+/// before its work.
+pub fn check_writable(out: &Path, replace_existing: bool) -> Result<()> {
+    if replace_existing && in_use(out) {
+        return Err(destination_in_use(out));
+    }
+    if let Err(error) = remove(&reserve(out, "tmp")?, std::time::Duration::from_millis(200)) {
+        log::warn!("Cannot remove the file that tried the export folder: {error}");
+    }
+    Ok(())
+}
+
+const PART: &str = ".nuzky-part-";
+const PART_ABANDONED: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Removes what exports that crashed or lost power left in `out`'s folder a week ago or longer.
+fn remove_abandoned_parts(out: &Path) {
+    let files = out.parent().and_then(|folder| std::fs::read_dir(folder).ok()).into_iter().flatten().flatten();
+    for file in files.filter(|file| file.file_name().to_string_lossy().starts_with(PART)) {
+        let age =
+            file.metadata().ok().filter(|meta| meta.is_file()).and_then(|meta| meta.modified().ok()?.elapsed().ok());
+        if age.is_some_and(|age| age > PART_ABANDONED)
+            && let Err(error) = std::fs::remove_file(file.path())
+        {
+            log::warn!("Cannot remove an abandoned export: {error}");
+        }
+    }
 }
 
 /// Media clips whose sound is in the export: on a heard track, above zero volume, inside the timeline.
@@ -636,6 +676,12 @@ pub fn check_source_path(project: &Project, path: &Path) -> Result<()> {
     Ok(())
 }
 
+const HELD_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn destination_in_use(out: &Path) -> anyhow::Error {
+    anyhow!("DESTINATION_IN_USE: {}", out.display())
+}
+
 pub(crate) fn publish(tmp: &Path, out: &Path, replace_existing: bool, cancel: &AtomicBool) -> Result<()> {
     publish_with(tmp, out, replace_existing, cancel, |from, to| std::fs::hard_link(from, to))
 }
@@ -653,7 +699,8 @@ fn publish_with(
     }
     let cannot_write = |error: std::io::Error| anyhow!(error).context(format!("Cannot write {}", out.display()));
     if replace_existing {
-        return std::fs::rename(tmp, out).map_err(cannot_write);
+        return replace(tmp, out, HELD_PATIENCE)
+            .map_err(|error| if in_use(out) { destination_in_use(out) } else { cannot_write(error) });
     }
     let exists = || anyhow!("OUTPUT_EXISTS: choose a new export path");
     // Linking on the same filesystem atomically refuses an existing destination.
@@ -1260,6 +1307,10 @@ pub(crate) const LIMITER_CEILING_DB: f64 = -3.0;
 const MAX_GAIN_DB: f64 = 24.0;
 /// Close enough to the target to stop measuring; AAC moves the level by about as much.
 const TOLERANCE_LU: f64 = 0.1;
+/// The most the limiter may move the tracks of the mix against each other, such as speech and the music between it. A
+/// mix whose loudest track has no room up to the target stays under it: more gain would only bring the rest up to it.
+/// Nobody hears 1 dB.
+const BALANCE_LU: f64 = 1.0;
 /// Levelled passes at most after the first measurement. Speech lands in one or two; sound
 /// whose loudness sits in the peaks the limiter holds takes more.
 const LEVELLING_PASSES: usize = 6;
@@ -1335,13 +1386,13 @@ impl Leveled {
     }
 }
 
-/// Loudness of the timeline frames `samples`, read in one-second chunks from `fill`.
+/// Loudness of the timeline frames `samples` and of their blocks, read in one-second chunks from `fill`.
 fn measure(
     samples: std::ops::Range<i64>,
     cancel: &AtomicBool,
     mut fill: impl FnMut(i64, &mut [f32]),
     mut report: impl FnMut(f32),
-) -> Result<crate::loudness::Loudness> {
+) -> Result<(crate::loudness::Loudness, Vec<f64>)> {
     let mut meter = Meter::new();
     let mut chunk = vec![0f32; MEASURE_CHUNK * CHANNELS];
     let total = samples.end - samples.start;
@@ -1355,12 +1406,44 @@ fn measure(
         pos += frames as i64;
         report((pos - samples.start) as f32 / total as f32);
     }
-    Ok(meter.finish())
+    Ok(meter.finish_with_blocks())
 }
 
-/// Gain in dB that brings the timeline frames `samples` to `target` LUFS once the limiter has held its peaks,
-/// from audio-only passes: the mix as it plays, then the levelled mix until it lands on the
-/// target. Silence stays silence: with nothing above the -70 LUFS gate there is no gain.
+/// The blocks of each track that sounds in the timeline frames `samples`, by itself as it plays in the mix; none for a
+/// single track, whose levels are no balance anybody set, so the limiter may even them out.
+fn tracks_alone(
+    project: &Project,
+    cache_dir: &Path,
+    samples: &std::ops::Range<i64>,
+    cancel: &AtomicBool,
+) -> Result<Vec<Vec<f64>>> {
+    let heard: std::collections::HashSet<&str> = heard_clips(project).map(|clip| clip.id.as_str()).collect();
+    let sounds = |track: &Track| track.clips.iter().any(|clip| heard.contains(clip.id.as_str()));
+    let places: Vec<usize> = (0..project.tracks.len()).filter(|&place| sounds(&project.tracks[place])).collect();
+    if places.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let mut mixer = Mixer::new(cache_dir.to_path_buf());
+    places
+        .into_iter()
+        .map(|place| {
+            mixer.only = Some(place);
+            Ok(measure(samples.clone(), cancel, |pos, out| mixer.mix(project, pos, out), |_| {})?.1)
+        })
+        .collect()
+}
+
+/// A gain tried for the mix, and how far under the target loudness and the balance's limit it left it.
+struct Pass {
+    gain: f64,
+    loudness: f64,
+    balance: f64,
+}
+
+/// Gain in dB that brings the timeline frames `samples` to `target` LUFS once the limiter has held its peaks, or as near
+/// as it gets without changing the balance of the mix by more than `BALANCE_LU`, from audio-only passes: the mix as it
+/// plays, then the levelled mix until it lands there. Silence stays silence: with nothing above the -70 LUFS gate
+/// there is no gain.
 fn plan_gain(
     project: &Project,
     cache_dir: &Path,
@@ -1371,7 +1454,8 @@ fn plan_gain(
 ) -> Result<f64> {
     let passes = (1 + LEVELLING_PASSES) as f32;
     let mut mixer = Mixer::new(cache_dir.to_path_buf());
-    let source = measure(samples.clone(), cancel, |pos, out| mixer.mix(project, pos, out), |f| report(f / passes))?;
+    let (source, blocks) =
+        measure(samples.clone(), cancel, |pos, out| mixer.mix(project, pos, out), |f| report(f / passes))?;
     let Some(lufs) = source.integrated else {
         log::info!("Loudness: nothing above -70 LUFS, exported as it is");
         return Ok(0.0);
@@ -1382,40 +1466,56 @@ fn plan_gain(
         // The limiter has nothing to hold, so the gain lands exactly.
         return Ok(gain);
     }
-    // The limiter takes away part of every step up, more the harder it works. The loudness still
-    // only grows with the gain, so the passes close in on the target from both sides.
-    let mut best = (f64::INFINITY, gain);
-    // Passes as (gain, loudness): the latest under and over the target, and the one before this.
-    type Pass = Option<(f64, f64)>;
-    let (mut below, mut above, mut previous): (Pass, Pass, Pass) = (None, None, None);
+    // The limiter takes away part of every step up, more the harder it works, and more of the loud passages. The
+    // loudness still only grows with the gain, and so does the change of the balance, so the passes close in on the
+    // most gain both have room for from both sides. The limiter holds nothing yet at the gain that takes the peaks to
+    // its ceiling.
+    let tracks = tracks_alone(project, cache_dir, &samples, cancel)?;
+    let free = LIMITER_CEILING_DB - source.true_peak_db();
+    let mut tried = vec![Pass { gain: free, loudness: target - lufs - free, balance: BALANCE_LU }];
+    let mut best = gain;
     for pass in 1..=LEVELLING_PASSES {
         let mut leveled = Leveled::new(cache_dir, project, gain, samples.start);
         let at = pass as f32;
-        let result =
+        let (result, held) =
             measure(samples.clone(), cancel, |_, out| leveled.fill(project, out), |f| report((at + f) / passes))?;
         let Some(got) = result.integrated else { break };
-        let error = target - got;
-        log::info!("Loudness pass {pass}: gain {gain:+.2} dB gives {got:.2} LUFS, {:.2} dBTP", result.true_peak_db());
-        if error.abs() < best.0 {
-            best = (error.abs(), gain);
-        }
-        if error.abs() <= TOLERANCE_LU || (error > 0.0 && gain >= MAX_GAIN_DB) {
+        let balance = BALANCE_LU - balance_change(&blocks, &held, gain, &tracks);
+        log::info!(
+            "Loudness pass {pass}: gain {gain:+.2} dB gives {got:.2} LUFS, {:.2} dBTP, balance {:.2} LU off",
+            result.true_peak_db(),
+            BALANCE_LU - balance
+        );
+        let previous = tried.len() - 1;
+        tried.push(Pass { gain, loudness: target - got, balance });
+        // The balance counts only once a pass changed it too much; until then the loudness leads.
+        let unbalanced = tried.iter().any(|pass| pass.balance < 0.0);
+        let room = |pass: &Pass| if unbalanced { pass.loudness.min(pass.balance) } else { pass.loudness };
+        let closest = tried[1..].iter().min_by(|a, b| room(a).abs().total_cmp(&room(b).abs()));
+        best = closest.map_or(gain, |pass| pass.gain);
+        let left = room(&tried[previous + 1]);
+        if left.abs() <= TOLERANCE_LU || (left > 0.0 && gain >= MAX_GAIN_DB) {
             break;
         }
-        *(if error > 0.0 { &mut below } else { &mut above }) = Some((gain, got));
-        let slope = previous
-            .filter(|&(g, l)| (gain - g).abs() > 1e-6 && got != l)
-            .map_or(1.0, |(g, l)| ((got - l) / (gain - g)).clamp(0.1, 1.0));
-        previous = Some((gain, got));
-        gain += error / slope;
-        if let (Some(lo), Some(hi)) = (below, above)
-            && !(lo.0 < gain && gain < hi.0)
+        let nearest = |over: bool| {
+            let side = tried.iter().filter(|pass| (room(pass) <= 0.0) == over);
+            side.min_by(|a, b| room(a).abs().total_cmp(&room(b).abs()))
+        };
+        let last = &tried[previous];
+        let slope = if (gain - last.gain).abs() > 1e-6 && room(last) != left {
+            ((room(last) - left) / (gain - last.gain)).clamp(0.1, 1.0)
+        } else {
+            1.0
+        };
+        let mut next = gain + left / slope;
+        if let (Some(under), Some(over)) = (nearest(false), nearest(true))
+            && !(under.gain < next && next < over.gain)
         {
-            gain = lo.0 + (target - lo.1) * (hi.0 - lo.0) / (hi.1 - lo.1);
+            next = under.gain + room(under) * (over.gain - under.gain) / (room(under) - room(over));
         }
-        gain = gain.min(MAX_GAIN_DB);
+        gain = next.min(MAX_GAIN_DB);
     }
-    Ok(best.1)
+    Ok(best)
 }
 
 fn encode_audio(enc: &mut ff::encoder::Audio, pos: i64, mix: &[f32], frame_size: usize) -> Result<()> {
@@ -1439,6 +1539,25 @@ fn encode_audio(enc: &mut ff::encoder::Audio, pos: i64, mix: &[f32], frame_size:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_export_removes_parts_left_long_ago_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("nuzky-parts-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::time::SystemTime::now() - PART_ABANDONED - std::time::Duration::from_secs(60);
+        for (name, age) in [(".nuzky-part-a.mp4", Some(old)), (".nuzky-part-b.mp4", None), ("holiday.mp4", Some(old))] {
+            let file = std::fs::File::create(dir.join(name)).unwrap();
+            if let Some(age) = age {
+                file.set_modified(age).unwrap();
+            }
+        }
+        remove_abandoned_parts(&dir.join("new.mp4"));
+        check_writable(&dir.join("new.mp4"), false).unwrap();
+        let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|file| file.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, [".nuzky-part-b.mp4", "holiday.mp4"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn hardware_bit_rates_grow_with_the_quality_and_hevc_takes_fewer() {

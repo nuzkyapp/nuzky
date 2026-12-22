@@ -84,7 +84,7 @@ fn state_project(current: &crate::OpenSession) -> CmdResult<Project> {
     current.host.session.state().map(|s| s.project).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn trash_projects(app: AppHandle, state: State<'_, AppState>, paths: Vec<String>) -> CmdResult<()> {
     let current = current_path(&state);
     let failed = move |message| {

@@ -7,9 +7,8 @@ import { forgetChatGptModels, loadModels as loadAgentModels, resolved, useModels
 import { downloadModels, loadModels, useCover } from "./cover";
 import { useDock } from "./dock";
 import { languageName } from "./transcript";
-import { HIDDEN, OFFER, chatTitle, describeContext, jobTitle, offered, stepDetail, stepStatus, stepTitle, toolName, type Attachment, type ChatSummary as Summary, type Choice, type PromptContext, type RunChange, type Step } from "./agentSteps";
+import { HIDDEN, OFFER, chatTitle, describeContext, jobTitle, offered, settled, toolName, withCall, type Attachment, type ChatSummary as Summary, type Choice, type PromptContext, type RunChange, type Step } from "./agentSteps";
 import { useEditor } from "./store";
-import type { Snapshot } from "./types";
 
 export type { Attachment, Choice, PromptContext, RunChange, Step } from "./agentSteps";
 
@@ -38,10 +37,13 @@ export type AgentEvent =
   | { chat: string; type: "done"; stopped: boolean }
   | { chat: string; type: "error"; code: AgentErrorCode; message: string };
 
-/** What a run that ended changed: sent just before it ends, and again with what the cut removed once counted. */
+/** What a run that ended changed: sent just before it ends, and again with what the cut removed once counted or once the agent took back part of it. */
 interface RunSummary {
+  /** The run, or the first one that answered the same message, whose undo step it joined; `changes` count them all. */
   runId: string;
   changes: RunChange[];
+  /** The project differs from before that step, so Undo has something to take back. */
+  changed: boolean;
   /** It cut something out of the video, so a recap can show it. */
   cut: boolean;
 }
@@ -66,12 +68,14 @@ export type ChatItem =
   | {
       kind: "run";
       label: string;
-      snap: Snapshot | null;
+      /** It changed the project, so Undo has something to take back. */
+      changed: boolean;
       stopped: boolean;
       changes: RunChange[] | null;
       runId: string | null;
       /** It cut something a recap can show. */
       cut: boolean;
+      /** It was taken back, here, with the editor's Undo or by the agent, and not made again since. */
       undone?: boolean;
     }
   | { kind: "stopped" }
@@ -236,9 +240,6 @@ export async function loadChats() {
 /** What was typed in each chat of this session, so a draft stays with its own chat. */
 const drafts = new Map<string | null, { draft: string; attachments: Attachment[] }>();
 
-const interrupted = (items: ChatItem[]) =>
-  items.map((it): ChatItem => (it.kind === "steps" ? { ...it, steps: it.steps.map((x) => (x.status === "running" ? { ...x, status: "interrupted" } : x)) } : it));
-
 /** Opens a chat the project keeps, to read and continue it; it stops what the current one left running. */
 export async function openChat(id: string) {
   const s = useAgent.getState();
@@ -248,7 +249,7 @@ export async function openChat(id: string) {
     const opened = await agentApi.open(id);
     if (useAgent.getState().status !== "idle" || useEditor.getState().snap?.sessionEpoch !== epoch) return;
     // What was still running when Nuzky closed did not finish.
-    const items = interrupted(opened.items ?? []);
+    const items = settled(opened.items ?? [], "interrupted");
     const { chat, draft, attachments } = useAgent.getState();
     drafts.set(chat, { draft, attachments });
     useAgent.setState({ ...endChat(), agent: opened.agent, chat: opened.id, items, pastCount: items.length, draft: "", attachments: [], ...drafts.get(opened.id) });
@@ -262,16 +263,13 @@ export async function openChat(id: string) {
 
 /** Keeps the chat with its project: after each turn, and when something in it changes between turns. */
 async function saveChat(chat: string, items: ChatItem[]) {
-  // A run's snapshot is the whole project, and only undoes it while this session lasts. A problem is about that moment:
-  // reopened, its Try again or "Your message is still here" would no longer be true. What was said on the Your style
-  // page, which shares the conversation, is about every project.
+  // A problem is about that moment: reopened, its Try again or "Your message is still here" would no longer be true.
+  // What was said on the Your style page, which shares the conversation, is about every project.
   let style = false;
-  const kept = items
-    .filter((it) => {
-      if (it.kind === "user") style = it.context === "Your style";
-      return !style && it.kind !== "error";
-    })
-    .map((it) => (it.kind === "run" ? { ...it, snap: null } : it));
+  const kept = items.filter((it) => {
+    if (it.kind === "user") style = it.context === "Your style";
+    return !style && it.kind !== "error";
+  });
   const first = kept.find((i) => i.kind === "user");
   if (first?.kind !== "user") return;
   const title = chatTitle(first);
@@ -514,11 +512,6 @@ async function start(text: string, context: PromptContext) {
   }
 }
 
-/** The run card's own Undo ran and undid the run: it says so instead of offering Undo again. */
-export function markUndone(index: number) {
-  useAgent.setState((s) => ({ items: s.items.map((it, i) => (i === index && it.kind === "run" ? { ...it, undone: true } : it)) }));
-}
-
 /** Answers the agent's question with the option picked. */
 export function choose(id: string, label: string) {
   if (sendBlocked()) return;
@@ -546,7 +539,7 @@ export async function stop() {
  */
 function fail(code: AgentErrorCode, message: string) {
   const s = useAgent.getState();
-  let items = interrupted(s.items);
+  let items = settled(s.items, "interrupted");
   let draft = s.draft;
   let attachments = s.attachments;
   let retry: string | undefined;
@@ -597,14 +590,7 @@ function onEvent(e: AgentEvent) {
       if (offer && !items.some((it) => it.kind === "options" && it.id === e.id)) useAgent.setState({ items: [...items, { kind: "options", id: e.id, chosen: null, ...offer }] });
       return;
     }
-    const step: Step = { id: e.id, title: stepTitle(e.name, e.input), status: stepStatus(e.status, s.status === "stopping"), detail: stepDetail(e.name, e.input) };
-    if (last?.kind === "steps") {
-      const known = last.steps.find((x) => x.id === e.id);
-      // Updates may come without the input; keep what the first one said.
-      const steps = known ? last.steps.map((x) => (x.id === e.id ? { ...x, status: step.status, detail: step.detail ?? x.detail } : x)) : [...last.steps, step];
-      items[items.length - 1] = { kind: "steps", steps };
-    } else items.push({ kind: "steps", steps: [step] });
-    useAgent.setState({ items });
+    useAgent.setState({ items: withCall(items, e, s.status === "stopping") });
   } else if (e.type === "error") {
     fail(e.code, e.message);
     void watchJobs();
@@ -613,7 +599,7 @@ function onEvent(e: AgentEvent) {
     const next = s.status === "working" && (!e.stopped || s.next?.stopped) ? s.next : null;
     const stopped = e.stopped && !next;
     // A stopped turn marks the step it was on; one that changed nothing says so.
-    const marked = items.map((it) => (it.kind === "steps" ? { ...it, steps: it.steps.map((x) => (x.status === "running" ? { ...x, status: e.stopped ? ("stopped" as const) : ("done" as const) } : x)) } : it));
+    const marked = settled(items, e.stopped ? "stopped" : "done");
     const turnStart = marked.map((it) => it.kind).lastIndexOf("user") + 1;
     const turn = marked.slice(turnStart);
     // What the turn changed comes last, after the agent's closing words.
@@ -631,25 +617,31 @@ function onEvent(e: AgentEvent) {
 /** What the run ending next changed; it arrives just before the run ends. */
 let pendingSummary: RunSummary | null = null;
 
+export function takeRunSummary(): RunSummary | null {
+  const summary = pendingSummary;
+  pendingSummary = null;
+  return summary;
+}
+
 /**
  * The run the panel's agent opened has ended. Returns true when the panel shows it (with Undo),
  * so the editor does not also toast it; a run from an agent in a terminal is not the panel's.
  */
-export function panelRunEnded(label: string, snap: Snapshot | null): boolean {
+export function panelRunEnded(label: string, summary: RunSummary | null): boolean {
   const s = useAgent.getState();
-  const summary = pendingSummary;
-  pendingSummary = null;
   if (s.status === "idle") return false;
+  // Another run for the same message is one undo step with the first, so its card takes the place of the first one's.
+  const first = s.items.find((it) => it.kind === "run" && it.runId !== null && it.runId === summary?.runId);
   const run = {
     kind: "run" as const,
-    label,
-    snap,
+    label: first?.kind === "run" ? first.label : label,
+    changed: summary?.changed ?? false,
     stopped: s.status === "stopping",
     changes: summary?.changes ?? null,
     runId: summary?.runId ?? null,
     cut: summary?.cut ?? false,
   };
-  useAgent.setState({ items: [...s.items, run] });
+  useAgent.setState({ items: [...s.items.filter((it) => it !== first), run] });
   return true;
 }
 
@@ -664,6 +656,14 @@ useEditor.subscribe((s, prev) => {
     const { chats, chat, items, status } = useAgent.getState();
     if (chats?.length && chat === null && !items.length && status === "idle") void openChat(chats[0].id);
   });
+});
+
+// Undo and Redo, wherever pressed, and the agent's own undo take a run back and make it again.
+useEditor.subscribe(({ snap }, prev) => {
+  if (!snap || snap === prev.snap) return;
+  const turned = (it: ChatItem) => it.kind === "run" && it.runId !== null && it.runId === (it.undone ? snap.undoRun : snap.redoRun);
+  if (!useAgent.getState().items.some(turned)) return;
+  useAgent.setState((s) => ({ items: s.items.map((it) => (it.kind === "run" && turned(it) ? { ...it, undone: !it.undone } : it)) }));
 });
 
 // Between turns, a change such as a chosen option or an undone run is kept too.
@@ -694,10 +694,12 @@ export function listenAgentEvents() {
   listening = true;
   void listen<AgentEvent>("agent", (e) => onEvent(e.payload));
   void listen<RunSummary>("run-summary", ({ payload }) => {
-    // The counts arrive after the run's card when they took longer than ending the run.
+    // The counts arrive after the run's card when they took longer than ending the run. Another run for the same message
+    // comes under the first one's id, so what it changed is both news of that card and the next card's.
+    pendingSummary = payload;
     const { items } = useAgent.getState();
-    if (!items.some((it) => it.kind === "run" && it.runId === payload.runId)) return void (pendingSummary = payload);
-    const next = items.map((it) => (it.kind === "run" && it.runId === payload.runId ? { ...it, changes: payload.changes, cut: payload.cut } : it));
+    if (!items.some((it) => it.kind === "run" && it.runId === payload.runId)) return;
+    const next = items.map((it) => (it.kind === "run" && it.runId === payload.runId ? { ...it, changes: payload.changes, changed: payload.changed, cut: payload.cut } : it));
     useAgent.setState({ items: next });
   });
 }

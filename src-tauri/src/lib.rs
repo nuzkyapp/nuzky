@@ -23,6 +23,8 @@ mod jobs;
 mod library;
 mod luts;
 mod model_question;
+#[cfg(windows)]
+mod one_window;
 mod plugins;
 mod preview_server;
 mod preview_window;
@@ -31,7 +33,11 @@ mod reels;
 mod remote;
 mod sample;
 mod screen;
+#[cfg(windows)]
+mod session_end;
 mod shortcuts;
+#[cfg(windows)]
+mod small_window;
 mod sounds;
 mod source_preview;
 mod stickers;
@@ -48,6 +54,8 @@ mod transcripts;
 mod typescript;
 mod updates;
 mod voiceover;
+#[cfg(windows)]
+mod webview_recovery;
 mod youtube_videos;
 mod zooms;
 
@@ -352,10 +360,10 @@ impl OpenSession {
                     SessionEvent::Saved { revision, error } => {
                         app.emit("saved", store::SavedEvent { revision, error }).ok();
                     }
-                    SessionEvent::RunSummary { run_id, changes } => {
+                    SessionEvent::RunSummary { changes, step: run_id, changed, .. } => {
                         app.emit(
                             "run-summary",
-                            serde_json::json!({ "runId": run_id, "changes": changes, "cut": false }),
+                            serde_json::json!({ "runId": run_id, "changes": changes, "changed": changed, "cut": false }),
                         )
                         .ok();
                         // What the cut removed reads the history and the transcripts, so it follows a moment later,
@@ -372,7 +380,7 @@ impl OpenSession {
                             }
                             app.emit(
                                 "run-summary",
-                                serde_json::json!({ "runId": run_id, "changes": changes, "cut": cut }),
+                                serde_json::json!({ "runId": run_id, "changes": changes, "changed": changed, "cut": cut }),
                             )
                             .ok();
                         });
@@ -1368,6 +1376,8 @@ fn lowercase_first(text: &str) -> String {
 }
 
 pub fn run() {
+    #[cfg(windows)]
+    let Some(running) = one_window::claim() else { return };
     diagnostics::init();
     // Toasts say which settings files were kept aside, so they may be.
     nuzky_session::show_set_aside();
@@ -1375,8 +1385,10 @@ pub fn run() {
     let (builder, context) = (tauri::Builder::default(), tauri::generate_context!());
     #[cfg(all(target_os = "macos", debug_assertions))]
     let (builder, context) = test_bridge::prepare(builder, context);
-    #[cfg(all(windows, debug_assertions))]
+    #[cfg(windows)]
     let mut context = context;
+    #[cfg(windows)]
+    small_window::allow(context.config_mut());
     // Edge WebDriver opens the webview's debugging port through this variable, which the arguments wry always
     // sets would otherwise override; these are wry's own, with the variable's added. Only for the UI flows, whose
     // pixels are the page's at any display scale, as under gamescope on Linux and test_bridge.rs on macOS.
@@ -1394,7 +1406,34 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(updates::Updates::default())
-        .setup(|app| {
+        .setup(move |app| {
+            #[cfg(windows)]
+            {
+                let handle = app.handle().clone();
+                let listening = running.and_then(|running| {
+                    let running = Arc::new(running);
+                    app.manage(running.clone());
+                    running.listen(move |shown| {
+                        let app = handle.clone();
+                        let asked = handle.run_on_main_thread(move || {
+                            let Some(window) = app.get_webview_window("main") else { return };
+                            // Tauri still lists a window that just closed; a start then waits until this Nuzky is gone.
+                            if window.is_minimized().is_err() {
+                                return;
+                            }
+                            window.unminimize().and_then(|()| window.set_focus()).ok();
+                            log::info!("Another start brought the window to the front");
+                            shown.answer();
+                        });
+                        if let Err(error) = asked {
+                            log::warn!("Cannot bring the window to the front: {error}");
+                        }
+                    })
+                });
+                if let Err(error) = listening {
+                    log::warn!("A second start opens a second Nuzky: {error}");
+                }
+            }
             // GTK has set the process's locale from the system, so on a Czech or German system C code reads numbers
             // with a decimal comma. ONNX Runtime read its operators' default values that way when the first model
             // loaded, and the person model then saw nobody (clip backgrounds, cover framing). Numbers stay C; the
@@ -1482,7 +1521,13 @@ pub fn run() {
             plugins::watch(app.handle().clone());
             telemetry::start(app.handle());
             #[cfg(windows)]
-            diagnostics::watch_webview(app.handle());
+            {
+                diagnostics::watch_webview(app.handle());
+                session_end::watch(app.handle());
+                if let Some(window) = app.get_webview_window("main") {
+                    small_window::fit(&window);
+                }
+            }
             app.emit("ready", ()).ok();
             #[cfg(target_os = "macos")]
             if let Err(error) = file_dialogs::watch(app) {
@@ -1632,6 +1677,8 @@ pub fn run() {
             jobs::speech_models,
             jobs::remove_speech_model,
             jobs::speech_setup,
+            jobs::speech_card_notice,
+            jobs::use_speech_card,
             jobs::start_speech_setup,
             model_question::answer_model_question,
             jobs::vision_models,
@@ -1766,6 +1813,16 @@ pub fn run() {
             tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Focused(true), .. } if label == "main" => {
                 sync::came_to_front()
             }
+            #[cfg(windows)]
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. },
+                ..
+            } if label == "main" => {
+                if let Some(window) = app.get_webview_window(&label) {
+                    small_window::fit(&window);
+                }
+            }
             tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main" => {
                 preview_window::editor_closed(app)
             }
@@ -1815,7 +1872,17 @@ pub fn run() {
                     log::error!("UI flow bridge: {error:#}");
                 }
             }
+            #[cfg(windows)]
+            tauri::RunEvent::Ready => {
+                if let Some(running) = app.try_state::<Arc<one_window::Running>>() {
+                    running.started();
+                }
+            }
             tauri::RunEvent::Exit => {
+                #[cfg(windows)]
+                if session_end::ending() {
+                    diagnostics::quit();
+                }
                 // The panel's agent runs in its own process group, so it would outlive the app.
                 app.state::<agent_panel::AgentPanel>().stop();
                 app.state::<AppState>().screen.quit();

@@ -297,6 +297,12 @@ pub fn report(host: Option<&Host>, cache: &Path) -> diagnostics::Report {
     diagnostics::report(&diagnostics::about(VERSION, &computer()), &project, cache)
 }
 
+#[cfg(windows)]
+fn memory_gb() -> Option<u64> {
+    None
+}
+
+#[cfg(not(windows))]
 fn memory_gb() -> Option<u64> {
     // SAFETY: sysconf only reads the system's constants.
     let (pages, size) = unsafe { (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };

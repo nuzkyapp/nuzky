@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail, ensure};
 use base64::Engine as _;
@@ -25,8 +25,12 @@ use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
 pub use nuzky_engine::model::UNTITLED_PROJECT as UNTITLED;
+/// What the system calls the place deleted files go to.
+pub const TRASH: &str = if cfg!(windows) { "Recycle Bin" } else { "Trash" };
 /// Undo in the toast brings a project back until it really goes to the Trash.
 const TRASH_DELAY: Duration = Duration::from_secs(30);
+/// A project closed a moment ago keeps its lock until its listener for agents and its last work end.
+const CLOSING: Duration = Duration::from_secs(2);
 /// Longest side of a poster in pixels: sharp on a 2× screen at the size of a card.
 const POSTER_SIDE: u32 = 360;
 /// A new value makes every cached poster render again.
@@ -542,10 +546,12 @@ impl Library {
 
     /// Takes projects nobody has open out of the list until they are in the Trash.
     fn hide(&self, paths: &[String], current: &str) -> Result<u64> {
+        let closed_by = Instant::now() + CLOSING;
         for path in paths {
-            ensure!(path != current, "This project is open. Open another project first, then move it to the Trash.");
-            if busy(Path::new(path)) {
-                bail!(store::BUSY);
+            ensure!(path != current, "This project is open. Open another project first, then move it to the {TRASH}.");
+            while busy(Path::new(path)) {
+                ensure!(Instant::now() < closed_by, store::BUSY);
+                std::thread::sleep(Duration::from_millis(20));
             }
         }
         let move_id = self.trash_moves.fetch_add(1, Ordering::Relaxed);
@@ -557,7 +563,7 @@ impl Library {
         let mut pending = self.pending_trash.lock().unwrap();
         ensure!(
             paths.iter().all(|p| pending.get(p).is_some_and(Option::is_some)),
-            "It is already in the Trash. Put it back from there, then open it with Open file."
+            "It is already in the {TRASH}. Put it back from there, then open it with Open file."
         );
         for path in paths {
             pending.remove(path);
@@ -588,9 +594,9 @@ impl Library {
                 log::error!("Cannot move {path} to the Trash: {error:#}");
                 let name = store::load(Path::new(path)).map(|p| p.name).unwrap_or_else(|_| "A project".into());
                 failed.push(if error.to_string().starts_with("PROJECT_BUSY") {
-                    format!("“{name}” was opened in another Nuzky window or by an AI agent, so it was not moved to the Trash.")
+                    format!("“{name}” was opened in another Nuzky window or by an AI agent, so it was not moved to the {TRASH}.")
                 } else {
-                    format!("“{name}” could not be moved to the Trash ({error:#}). It is back in your projects.")
+                    format!("“{name}” could not be moved to the {TRASH} ({error:#}). It is back in your projects.")
                 });
             }
         }
@@ -603,18 +609,18 @@ impl Library {
         // Named by the project's canonical path, which is gone once the project is in the Trash.
         let chats = self.shell.chats_dir.map(|chats_dir| chats_dir(path));
         let to_trash = self.shell.to_trash;
-        to_trash(path, path).context("Moving the project to the Trash")?;
+        to_trash(path, path).with_context(|| format!("Moving the project to the {TRASH}"))?;
         let checkpoint = sidecar(path, ".checkpoint.json");
         if checkpoint.exists() {
-            to_trash(path, &checkpoint).context("Moving the unfinished AI edit to the Trash")?;
+            to_trash(path, &checkpoint).with_context(|| format!("Moving the unfinished AI edit to the {TRASH}"))?;
         }
         let versions = sidecar(path, nuzky_session::HISTORY_SUFFIX);
         if versions.exists() {
-            to_trash(path, &versions).context("Moving the project's versions to the Trash")?;
+            to_trash(path, &versions).with_context(|| format!("Moving the project's versions to the {TRASH}"))?;
         }
         // A project saved at this path later must not reopen these chats.
         if let Some(chats) = chats.filter(|chats| chats.exists()) {
-            to_trash(path, &chats).context("Moving the project's AI chats to the Trash")?;
+            to_trash(path, &chats).with_context(|| format!("Moving the project's AI chats to the {TRASH}"))?;
         }
         drop(lock);
         let _ = std::fs::remove_file(sidecar(path, ".lock"));
@@ -1148,6 +1154,33 @@ mod tests {
         assert!(!library.remove_pristine(&emptied));
         assert!(!library.remove_pristine(&older));
         assert!(emptied.exists() && older.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_project_still_closing_goes_to_the_trash_and_one_open_elsewhere_stays() {
+        let dir = std::env::temp_dir().join(format!("library-closing-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("talk.nuzky");
+        store::create(&path, &Project::new("Talk")).unwrap();
+        let library = Library::new(Shell {
+            cache: dir.join("cache"),
+            chats_dir: None,
+            to_trash: |_, _| bail!("no Trash in tests"),
+            remove_empty: false,
+            forget_names: |_| {},
+        });
+        let paths = [path.to_string_lossy().into_owned()];
+        let open = nuzky_session::lock_project(&path, true).unwrap();
+        assert_eq!(library.hide(&paths, "").unwrap_err().to_string(), store::BUSY);
+        assert!(library.pending_trash.lock().unwrap().is_empty());
+        let closing = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(open);
+        });
+        library.hide(&paths, "").unwrap();
+        assert!(library.pending_trash.lock().unwrap().contains_key(&paths[0]));
+        closing.join().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
 

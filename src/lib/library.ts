@@ -3,10 +3,12 @@ import { create } from "zustand";
 import { open as pickFiles } from "@tauri-apps/plugin-dialog";
 import { api, errorText, plainError } from "./api";
 import { runAutomatically } from "./plugins";
+import { pickedFormat } from "./screen";
 import { allClips, blobUrl, stopAiRun, switchProject, useEditor } from "./store";
 import { daysAgo } from "./time";
 import type { Collection, Library, LibraryProject, Project, Said, Snapshot } from "./types";
 import { MEDIA_EXTENSIONS, VIDEO_EXTENSIONS, toastImport } from "../components/panel/assets";
+import { TRASH } from "./system";
 
 type Sort = "opened" | "name";
 const SORT_KEY = "nuzky.homeSort";
@@ -319,10 +321,11 @@ export function newProject(width: number, height: number) {
   if (snap && !aiRun && !snap.readOnly && pristine(snap.project)) {
     const filter = useLibrary.getState().filter;
     void edit({ type: "setCanvas", width, height });
+    pickedFormat();
     if (filter !== "all") void api.setCollection([snap.path], filter).then(() => refreshLibrary(), failed);
     return showEditor();
   }
-  switchTo({ what: "start a new project", verb: "start", run: () => api.newProject(width, height) });
+  switchTo({ what: "start a new project", verb: "start", run: () => api.newProject(width, height), then: pickedFormat });
 }
 
 /** A project of these videos, in this order, in the format of the first one. */
@@ -404,7 +407,7 @@ export async function duplicateProject(p: LibraryProject) {
 /** Why these projects cannot go to the Trash now. */
 export function trashBlocked(paths: string[]): string | null {
   const { snap, aiRun } = useEditor.getState();
-  return aiRun && paths.includes(snap?.path ?? "") ? "The AI is editing this project. Stop it first, then move it to the Trash." : null;
+  return aiRun && paths.includes(snap?.path ?? "") ? `The AI is editing this project. Stop it first, then move it to the ${TRASH}.` : null;
 }
 
 /** The open project is about to go: the most recent other one that opens takes its place, or a new empty one. */
@@ -430,7 +433,7 @@ export async function trashProjects(paths: string[]) {
   const reason = trashBlocked(paths);
   if (reason) return toast({ kind: "info", text: reason });
   const text =
-    paths.length === 1 ? `Moved “${projectName(paths[0])}” to the Trash. Your videos stay where they are.` : `Moved ${paths.length} projects to the Trash. Your videos stay where they are.`;
+    paths.length === 1 ? `Moved “${projectName(paths[0])}” to the ${TRASH}. Your videos stay where they are.` : `Moved ${paths.length} projects to the ${TRASH}. Your videos stay where they are.`;
   try {
     if (paths.includes(useEditor.getState().snap?.path ?? "")) await leaveOpen(paths);
     await api.trashProjects(paths);

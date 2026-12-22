@@ -47,7 +47,7 @@ use serde_json::Value;
 
 use changes::changes;
 use history::{History, Tip};
-use run::Run;
+use run::{Answer, Run};
 use writer::Writer;
 
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -55,6 +55,8 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(800);
 /// Continuous editing still saves this long after the oldest unsaved edit.
 pub const SAVE_MAX_WAIT: Duration = Duration::from_secs(3);
+/// A save that failed is tried again this often, also without another edit.
+pub const SAVE_RETRY: Duration = Duration::from_secs(5);
 
 struct Request {
     content: Value,
@@ -77,6 +79,9 @@ struct Inner {
     editor: Editor,
     epoch: String,
     run: Option<Run>,
+    /// Counts the messages the user sent to the AI panel's agent.
+    message: u64,
+    answer: Option<Answer>,
     history: History,
     stopped_runs: HashSet<String>,
     requests: HashMap<(String, String), Request>,
@@ -167,6 +172,8 @@ impl ProjectSession {
             editor,
             epoch: format!("{}{}", new_id(), new_id()),
             run: None,
+            message: 0,
+            answer: None,
             history,
             stopped_runs: HashSet::new(),
             requests: HashMap::new(),
@@ -196,7 +203,7 @@ impl ProjectSession {
             recovery_checkpoint: inner.recovery.clone(),
             selection: inner.ui.selection.clone(),
             playhead_us: inner.ui.playhead_us,
-            undo_run_id: inner.editor.last_key().and_then(|key| key.strip_prefix("run:")).map(str::to_owned),
+            undo_run_id: inner.newest_run().map(str::to_owned),
             read_only: inner.mode == Mode::ReadOnly,
         })
     }

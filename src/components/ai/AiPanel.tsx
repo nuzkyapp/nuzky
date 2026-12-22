@@ -26,7 +26,9 @@ import {
   MessagesSquare,
   MessageSquareText,
   Plus,
+  Minus,
   RefreshCw,
+  RotateCw,
   ScanEye,
   ScanFace,
   Scissors,
@@ -44,7 +46,6 @@ import {
   chooseAgent,
   seesPictures,
   jobText,
-  markUndone,
   loadAgents,
   loadChats,
   makeThumbnail,
@@ -74,7 +75,7 @@ import { FINISH_DRAFT } from "../../lib/capcut";
 import { downloadModels, useCover } from "../../lib/cover";
 import { chose } from "../../lib/exit";
 import { openSettings } from "../../lib/settings";
-import { AI_EDITING, openRecap, undoAction, undoStep, useAiLocked, useEditor } from "../../lib/store";
+import { AI_EDITING, openRecap, undoRun, useAiLocked, useEditor } from "../../lib/store";
 import { formatLength, formatTime, whenLabel } from "../../lib/time";
 import { Button, IconButton, LockReason, ProgressBar, Segmented, lockedProps } from "../ui";
 import { MODEL_QUESTION, answerModelQuestion } from "../ModelQuestionDialog";
@@ -328,6 +329,8 @@ function AgentMenu() {
 const STEP_ICON: Record<Step["status"], ReactNode> = {
   running: <Loader2 size={14} className="animate-spin text-accent" />,
   done: <Check size={14} className="text-ok" />,
+  retrying: <RotateCw size={14} className="text-muted" />,
+  skipped: <Minus size={14} className="text-muted" />,
   failed: <AlertCircle size={14} className="text-danger" />,
   stopped: <CircleStop size={14} className="text-muted" />,
   interrupted: <CircleStop size={14} className="text-muted" />,
@@ -427,12 +430,9 @@ function ChangeRow({ change, undone, past }: { change: RunChange; undone: boolea
 }
 
 /** `past`: from an earlier visit, which this session's Undo cannot take back; Versions can. */
-function RunCard({ item, index, past }: { item: Extract<ChatItem, { kind: "run" }>; index: number; past: boolean }) {
-  // Undo is checked each render, so it turns off once later changes are on top of the run.
-  useEditor((s) => `${s.snap?.sessionEpoch}:${s.snap?.revision}`);
+function RunCard({ item, past }: { item: Extract<ChatItem, { kind: "run" }>; past: boolean }) {
+  const newest = useEditor((s) => s.snap?.undoRun === item.runId);
   const locked = useEditor((s) => !!s.aiRun);
-  const undo = item.snap && !item.undone ? undoAction(item.snap) : null;
-  const valid = !!undo && (undo.valid?.() ?? true) && !locked;
   const label = item.undone ? `Undone: ${item.label}` : item.stopped ? `Stopped: ${item.label}` : item.label;
   return (
     <div data-run-card className="flex flex-col gap-1.5 rounded-[10px] bg-raised p-3">
@@ -447,13 +447,13 @@ function RunCard({ item, index, past }: { item: Extract<ChatItem, { kind: "run" 
         <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-fg" title={label}>
           {label}
         </span>
-        {undo && (
+        {item.changed && !item.undone && !past && (
           <Button
             className="h-7 shrink-0 px-2.5 text-[12px]"
-            disabled={!valid}
-            disabledReason={locked ? "AI is editing. Wait for it, or stop it." : "Later changes are on top of this run. Undo them first."}
-            title="Undo everything this run did"
-            onClick={() => void undoStep(item.snap!).then((done) => done && markUndone(index))}
+            disabled={!newest || locked}
+            disabledReason={locked ? "AI is editing. Wait for it, or stop it." : "Later changes are on top of this. Undo them first."}
+            title="Undo everything the AI did for this message"
+            onClick={() => undoRun(item.runId!)}
           >
             <Undo2 size={13} /> Undo
           </Button>
@@ -466,7 +466,7 @@ function RunCard({ item, index, past }: { item: Extract<ChatItem, { kind: "run" 
           ))}
         </ul>
       ) : (
-        !item.snap && !past && <p className="text-[12px] text-muted">Nothing in the project changed.</p>
+        !item.changed && !past && <p className="text-[12px] text-muted">Nothing in the project changed.</p>
       )}
       {item.runId && item.cut && !item.undone && (
         <Button
@@ -666,14 +666,14 @@ function Empty() {
   const draft = useEditor((s) => !!s.snap?.project.imported) && about === "project";
   // The tour's request is already in the field, and no agent runs, so nothing here asks for one.
   const demo = useAgent((s) => s.demo) && about === "project";
-  if (demo) return <p className="mt-auto mb-2 px-2 text-[12px] text-muted">Edits show up live. One Undo takes back a whole run.</p>;
+  if (demo) return <p className="mt-auto mb-2 px-2 text-[12px] text-muted">Edits show up live. One Undo takes back all it did for a message, unless you edit in between.</p>;
   if (error) return <div className="mt-auto"><ErrorNotice code="AGENT_FAILED" message={error} /></div>;
   if (agents === null) return <p className="mt-auto px-1 text-[12px] text-muted">Looking for your AI…</p>;
   if (agent === "chatgpt" && !chatgptReady) return <ChatGptSignIn />;
   return (
     <div className="mt-auto flex flex-col gap-0.5">
       <p className="mb-2 px-2 text-[12px] text-muted">
-        {about === "style" ? "Tell the AI how you edit. Once you agree, your style changes here at once, with Undo." : "Edits show up live. One Undo takes back a whole run."}
+        {about === "style" ? "Tell the AI how you edit. Once you agree, your style changes here at once, with Undo." : "Edits show up live. One Undo takes back all it did for a message, unless you edit in between."}
       </p>
       {(about === "style" ? STYLE_STARTERS : draft ? [DRAFT_STARTER, ...STARTERS] : STARTERS).map(([icon, text]) => (
         <button
@@ -762,7 +762,7 @@ function UserMessage({ text, context, attachments }: { text: string; context: st
   );
 }
 
-function Item({ item, index, collapsed, past, last }: { item: ChatItem; index: number; collapsed: boolean; past: boolean; last: boolean }) {
+function Item({ item, collapsed, past, last }: { item: ChatItem; collapsed: boolean; past: boolean; last: boolean }) {
   switch (item.kind) {
     case "user":
       return <UserMessage text={item.text} context={item.context} attachments={item.attachments} />;
@@ -777,7 +777,7 @@ function Item({ item, index, collapsed, past, last }: { item: ChatItem; index: n
     case "options":
       return <Options item={item} past={past} />;
     case "run":
-      return <RunCard item={item} index={index} past={past} />;
+      return <RunCard item={item} past={past} />;
     case "stopped":
       return (
         <div className="flex items-center gap-2 rounded-[10px] bg-raised p-3 text-[12px]">
@@ -965,7 +965,7 @@ function Conversation() {
               </Separator>
             )}
             {demoItems && i === 0 && <Separator>Tour demo · no AI ran</Separator>}
-            <Item item={item} index={i} last={i === items.length - 1} past={pastCount !== null && i < pastCount} collapsed={item.kind === "steps" && (i < lastUser || (!working && items.slice(i + 1).some((x) => x.kind === "agent")))} />
+            <Item item={item} last={i === items.length - 1} past={pastCount !== null && i < pastCount} collapsed={item.kind === "steps" && (i < lastUser || (!working && items.slice(i + 1).some((x) => x.kind === "agent")))} />
             {turnReplies.has(i) && <CopyButton text={turnReplies.get(i)!} label="Copy reply" shown className="-ml-1 -mt-1.5" />}
           </Fragment>
         ))}

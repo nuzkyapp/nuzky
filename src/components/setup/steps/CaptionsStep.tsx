@@ -82,7 +82,7 @@ function Step({ manage }: { manage: boolean }) {
     };
   }, [language, downloads]);
 
-  const recommended = setup && recommendSpeechModel(language, setup.gpu);
+  const recommended = setup && recommendSpeechModel(language, setup);
   // Until a model is picked anywhere, the step starts on the one Captions and Transcript use.
   useEffect(() => {
     if (setup && !speechModelPicked()) setSpeechModel(defaultSpeechModel(setup, language));
@@ -124,7 +124,7 @@ function Step({ manage }: { manage: boolean }) {
   // On the processor the recommendation depends on the language; a model picked over it stays, and so does a downloaded
   // one at least as big, since a bigger model gets fewer words wrong in every language in WER.
   const changeLanguage = (next: string) => {
-    const to = recommendSpeechModel(next, setup.gpu);
+    const to = recommendSpeechModel(next, setup);
     if (model === recommended && !(downloaded && SPEECH_MODEL_IDS.indexOf(model) >= SPEECH_MODEL_IDS.indexOf(to))) setSpeechModel(to);
     setSpeechLanguage(next);
   };
@@ -133,6 +133,17 @@ function Step({ manage }: { manage: boolean }) {
     try {
       setModels(await api.removeSpeechModel(m.id));
       setSetup(await api.speechSetup(language));
+    } catch (e) {
+      asked = { model, language };
+      setError(plainError(errorText(e)));
+    }
+  };
+  const returnToCard = async () => {
+    setError(null);
+    try {
+      await api.useSpeechCard();
+      setSetup(await api.speechSetup(language));
+      document.querySelector<HTMLElement>("input[name=captions-model]:checked")?.focus();
     } catch (e) {
       asked = { model, language };
       setError(plainError(errorText(e)));
@@ -229,9 +240,24 @@ function Step({ manage }: { manage: boolean }) {
             );
           })}
         </div>
-        <p className="text-[12px] text-muted">
-          {setup.gpu ? "This computer recognises speech on its graphics card." : "This computer recognises speech on its processor, so smaller models are much quicker."}
-        </p>
+        {setup.cardFailed ? (
+          <div className="flex items-center gap-3">
+            <p className="min-w-0 flex-1 text-[12px] text-muted">
+              The graphics card closed Nuzky while it recognised speech, so the processor does it now and smaller models are much quicker. Update the graphics driver before you use the card again.
+            </p>
+            <Button disabled={!!(lock ?? busy)} disabledReason={lock ?? busy ?? undefined} onClick={() => void returnToCard()} className="shrink-0">
+              Use the graphics card
+            </Button>
+          </div>
+        ) : (
+          <p className="text-[12px] text-muted">
+            {!setup.gpu
+              ? "This computer recognises speech on its processor, so smaller models are much quicker."
+              : setup.smallCard
+                ? "This computer recognises speech on its graphics card, which has little memory for the largest model."
+                : "This computer recognises speech on its graphics card."}
+          </p>
+        )}
       </div>
       {running ? (
         <LockReason.Provider value={null}>

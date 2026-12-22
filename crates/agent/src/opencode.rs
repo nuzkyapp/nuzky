@@ -5,6 +5,7 @@
 use crate::discover::agent_path;
 use crate::event::{AgentEvent, ErrorCode, ToolStatus};
 use crate::turn::{SYSTEM, Step, TurnRequest};
+use crate::user_env::user_command;
 use serde_json::{Value, json};
 use std::process::Command;
 
@@ -39,7 +40,7 @@ fn tool_name(raw: &str) -> String {
 /// The message goes on stdin, which `run` reads to its end: as an argument it would be read twice, once from
 /// each, and one starting with `-` would be taken for a flag.
 pub(crate) fn command(req: &TurnRequest) -> Command {
-    let mut c = Command::new(&req.exe);
+    let mut c = user_command(&req.exe);
     for own in ["OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_PERMISSION"] {
         c.env_remove(own);
     }
@@ -75,6 +76,14 @@ pub(crate) fn command(req: &TurnRequest) -> Command {
     }
     c
 }
+
+/// OpenCode 2 has other flags and another config, so it ends at once with its help on Nuzky's.
+pub(crate) fn unsupported(errors: &str) -> bool {
+    errors.contains("Unrecognized flag: --pure")
+}
+
+pub(crate) const UNSUPPORTED: &str = "Nuzky doesn't work with OpenCode 2 yet. Install OpenCode 1 with \
+npm install -g opencode-ai, or choose another agent.";
 
 pub(crate) struct Parser {
     /// The conversation a later turn resumes, from the lines' `sessionID`.

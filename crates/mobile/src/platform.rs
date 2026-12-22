@@ -133,7 +133,11 @@ fn memory() -> Option<u64> {
         };
         (read == 0).then_some(bytes)
     }
-    #[cfg(not(target_vendor = "apple"))]
+    #[cfg(windows)]
+    {
+        None
+    }
+    #[cfg(not(any(target_vendor = "apple", windows)))]
     {
         // SAFETY: sysconf only reads.
         let (pages, size) = unsafe { (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };

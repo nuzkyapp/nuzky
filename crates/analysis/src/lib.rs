@@ -5,6 +5,7 @@ mod audio;
 mod beats;
 mod boundaries;
 mod captions;
+mod card;
 mod emphasis;
 mod fillers;
 mod ggml;
@@ -13,6 +14,7 @@ mod retakes;
 mod scenes;
 mod spectrum;
 mod speech;
+mod still;
 pub mod style;
 mod wav2vec2;
 
@@ -24,6 +26,7 @@ pub use audio::{
 pub use beats::{BeatDrop, Beats, Section, beats_cancellable, beats_in};
 pub use boundaries::{align_to_sound, align_words};
 pub use captions::{CaptionGrouping, group_words};
+pub use card::{card_failed, small_card, tell_card_failed, use_card_again};
 pub use emphasis::{Energy, Punch, Zoom, emphasis, emphasis_paced, key_words, prepared_word_energy, word_energy};
 pub use fillers::{HESITATION_US, filler_words, hesitations};
 pub use ggml::{check_language, on_abort};
@@ -35,6 +38,7 @@ pub use speech::{
     AudioSource, Segment, Transcript, Word, hold_recognition, keep_vulkan_fp32, transcribe_by_region,
     transcribe_with_regions, transcribe_words, transcribe_words_cancellable, use_gpu,
 };
+pub use still::{STILL_US, still_ranges_cancellable};
 
 use serde::{Deserialize, Serialize};
 

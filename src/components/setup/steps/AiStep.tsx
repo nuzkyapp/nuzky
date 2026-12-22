@@ -8,7 +8,8 @@ import { BrowserFailed, openWebPage } from "../../WebPage";
 import type { AgentKind, AgentStatus } from "../../../lib/types";
 import { Button } from "../../ui";
 import { StepActions } from "../StepActions";
-import { AskGemini, Command, ConnectRows, GUIDE, INSTALL, MAC, PASTE, RETURN, TERMINAL, connectAgent, type Run } from "../agentConnect";
+import { AskGemini, Command, ConnectRows, GUIDE, INSTALL, PASTE, RETURN, TERMINAL, connectAgent, type Run } from "../agentConnect";
+import { MAC } from "../../../lib/system";
 
 const AGENTS: AgentKind[] = ["claudeCode", "codex", "antigravity"];
 /** Gemini runs in Google's Antigravity CLI, `agy`, which is what gets installed and connected. */

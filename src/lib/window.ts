@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { appWindow } from "./preview";
+import { MAC } from "./system";
 
-const MAC = navigator.userAgent.includes("Mac");
 
 /**
  * On macOS the window's own buttons sit in the top bar (`titleBarStyle: Overlay` in tauri.conf.json), so the bar starts

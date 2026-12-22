@@ -5,6 +5,7 @@ import { openPlugin, usePlugins } from "../../lib/plugins";
 import { PluginMark } from "../panel/PluginsTab";
 import { UpdateNuzkyButton } from "../Updates";
 import { Button, IconButton, ProgressBar, Section } from "../ui";
+import { TRASH } from "../../lib/system";
 
 /** The plugin whose button the user just used, so the button that takes its place also takes the focus. */
 let refocus: string | null = null;
@@ -91,7 +92,7 @@ function Action({ plugin: p }: { plugin: GalleryPlugin }) {
         {confirming ? (
           <>
             <p className="text-[12px] text-fg" role="alert">
-              {clash ? `Your plugin “${own}” goes to the Trash. You can put it back from there.` : "Your edited copy goes to the Trash, with your changes."}
+              {clash ? `Your plugin “${own}” goes to the ${TRASH}. You can put it back from there.` : `Your edited copy goes to the ${TRASH}, with your changes.`}
             </p>
             <div ref={choice} className="flex gap-2" onKeyDown={onKeyDown}>
               <Button pill className="h-8 flex-1" onClick={cancel}>

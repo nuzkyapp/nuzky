@@ -200,8 +200,6 @@ fn snapshot(host: &Host, shared: &Shared) -> Result<Value> {
     let mut value = serde_json::to_value(host.session.snapshot(Vec::new(), None)?)?;
     let revision = value["revision"].as_u64().unwrap_or(0);
     value["saved"] = json!(revision <= shared.saved.load(Ordering::Acquire));
-    value["undoRun"] = json!(host.session.next_run(false));
-    value["redoRun"] = json!(host.session.next_run(true));
     Ok(value)
 }
 
@@ -283,10 +281,10 @@ fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, share
                 }
                 SessionEvent::TranscriptsChanged => emit("transcripts", &Value::Null, &[]),
                 SessionEvent::Tool { name } => emit("tool", &json!({ "name": name }), &[]),
-                SessionEvent::RunSummary { run_id, changes } => {
-                    if let Some(run) = run.take_if(|run| run.run_id == run_id) {
-                        assistant::run_ended(&host, run, changes);
-                    }
+                SessionEvent::RunSummary { run_id, changes, step, changed } => {
+                    // None for a card already shown, whose last run the agent took back.
+                    let label = run.take_if(|run| run.run_id == run_id).map(|run| run.label);
+                    assistant::run_ended(&host, step, label, changes, changed);
                 }
             }
         }

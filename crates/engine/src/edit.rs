@@ -4251,6 +4251,23 @@ impl Editor {
         true
     }
 
+    /// Makes the newest undo step, made with `key`, part of the one before it, made with `onto`, so one undo takes
+    /// both back. Gives the project between the two; None when they are not the newest two.
+    pub fn join_last(&mut self, onto: &str, key: &str) -> Option<Project> {
+        let [.., before, last] = self.undo.as_slice() else { return None };
+        if before.key.as_deref() != Some(onto) || last.key.as_deref() != Some(key) {
+            return None;
+        }
+        self.coalesce = None;
+        self.undo.pop().map(|step| step.project)
+    }
+
+    /// Takes apart what `join_last` joined: the changes since `between` are a step of their own again, made with `key`.
+    pub fn split_last(&mut self, between: Project, key: &str, label: &str) {
+        self.undo.push(Step { project: between, key: Some(key.into()), label: label.into() });
+        self.coalesce = None;
+    }
+
     /// Names the newest undo step; the label stays with it through undo and redo.
     pub fn name_step(&mut self, label: &str) {
         if let Some(step) = self.undo.last_mut() {

@@ -724,6 +724,77 @@ fn user_run_user_share_history_and_redo_restores_whole_run() {
     assert_eq!(s.state().unwrap().project.name, "User after");
 }
 
+/// As when an agent makes a rough cut, which is a run by itself, and then corrects a caption in another.
+#[test]
+fn all_the_runs_for_one_message_are_one_undo_step() {
+    let f = Fixture::new();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let s = ProjectSession::open(&f.0, Mode::Write, Some(tx)).unwrap();
+    s.edit(rename("User"), None, Expect::default()).unwrap();
+    let run = |label: &str, names: &[&str]| {
+        let run = s.begin_panel_run(label.into(), None, "chat").unwrap().run_id;
+        names.iter().for_each(|name| apply(&s, &run, name));
+        s.end_run(&run, EndAction::Keep).unwrap();
+        run
+    };
+    let name = || s.state().unwrap().project.name;
+    s.new_message();
+    let cut = run("Rough cut", &["Cut", "Captioned"]);
+    let looked = run("Look", &[]);
+    let fixed = run("Capitalise caption", &["Fixed"]);
+    let steps: Vec<_> = rx
+        .try_iter()
+        .filter_map(|e| if let SessionEvent::RunSummary { run_id, step, .. } = e { Some((run_id, step)) } else { None })
+        .collect();
+    assert_eq!(steps, [(cut.clone(), cut.clone()), (looked.clone(), looked), (fixed.clone(), cut.clone())]);
+    // A recap of the first shows all of the step; of the second, what that one did.
+    let names = |run: &str| s.run_pair(run).map(|(before, after)| (before.name, after.name)).unwrap();
+    assert_eq!(names(&cut), ("User".into(), "Fixed".into()));
+    assert_eq!(names(&fixed), ("Captioned".into(), "Fixed".into()));
+    s.undo().unwrap();
+    assert_eq!(name(), "User");
+    s.redo().unwrap();
+    assert_eq!(name(), "Fixed");
+
+    // The agent can still take back only its last run, and what it makes instead joins the rest again.
+    assert_eq!(s.state().unwrap().undo_run_id, Some(fixed.clone()));
+    assert!(s.undo_run(&cut).unwrap_err().to_string().contains("UNDO_UNAVAILABLE"));
+    s.undo_run(&fixed).unwrap();
+    assert_eq!(name(), "Captioned");
+    // The first run's card then tells of what stays.
+    let summary = || {
+        rx.try_iter()
+            .filter_map(|e| {
+                if let SessionEvent::RunSummary { step, changed, .. } = e { Some((step, changed)) } else { None }
+            })
+            .last()
+    };
+    assert_eq!(summary(), Some((cut.clone(), true)));
+    assert_eq!(names(&cut), ("User".into(), "Captioned".into()));
+    // A discarded run left nothing to undo, so its card offers none, and the first run's Undo stays.
+    let discarded = s.begin_panel_run("Try".into(), None, "chat").unwrap().run_id;
+    apply(&s, &discarded, "Tried");
+    s.end_run(&discarded, EndAction::Discard).unwrap();
+    assert_eq!(name(), "Captioned");
+    assert_eq!(summary(), Some((discarded, false)));
+    assert_eq!(s.next_run(false), Some(cut.clone()));
+    run("Fix again", &["Fixed again"]);
+    assert_eq!(names(&cut), ("User".into(), "Fixed again".into()));
+    s.undo_answer(&cut).unwrap();
+    assert_eq!(name(), "User");
+    s.redo().unwrap();
+
+    // The user's next message is another step, and so is what follows an edit of their own.
+    s.new_message();
+    run("Zoom", &["Zoomed"]);
+    s.edit(rename("User between"), None, Expect::default()).unwrap();
+    run("Music", &["Music added"]);
+    for expected in ["User between", "Zoomed", "Fixed again", "User", "Original"] {
+        s.undo().unwrap();
+        assert_eq!(name(), expected);
+    }
+}
+
 #[test]
 fn discard_preserves_user_history_and_has_no_redo() {
     let f = Fixture::new();
@@ -857,7 +928,7 @@ fn user_autosave_debounces_and_events_follow_commits_with_origins() {
     assert!(matches!(rx.recv().unwrap(), SessionEvent::Saved { revision: 3, error: None }));
     // What the run changed comes just before the run ends, so the UI can show it with the run.
     assert!(
-        matches!(rx.recv().unwrap(), SessionEvent::RunSummary { run_id, changes } if run_id == run && !changes.is_empty())
+        matches!(rx.recv().unwrap(), SessionEvent::RunSummary { run_id, changes, step, changed: true } if run_id == run && step == run && !changes.is_empty())
     );
     assert!(matches!(rx.recv().unwrap(), SessionEvent::Run(None)));
     s.undo_run(&run).unwrap();
@@ -909,6 +980,23 @@ fn autosave_failure_emits_error_and_next_change_retries() {
         rx.recv_timeout(SAVE_DEBOUNCE + Duration::from_secs(2)).unwrap(),
         SessionEvent::Saved { revision: 2, error: None }
     ));
+    assert_eq!(f.disk(), s.state().unwrap().project);
+}
+
+#[test]
+fn a_failed_autosave_is_tried_again_without_another_edit() {
+    let f = Fixture::new();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let s = ProjectSession::open(&f.0, Mode::Write, Some(tx)).unwrap();
+    fs::remove_file(&f.0).unwrap();
+    fs::create_dir(&f.0).unwrap();
+    s.edit(rename("First"), None, Expect::default()).unwrap();
+    assert!(matches!(rx.recv().unwrap(), SessionEvent::Changed { .. }));
+    let failed = rx.recv_timeout(SAVE_DEBOUNCE + Duration::from_secs(2)).unwrap();
+    assert!(matches!(failed, SessionEvent::Saved { revision: 1, error: Some(_) }));
+    fs::remove_dir(&f.0).unwrap();
+    let saved = rx.recv_timeout(SAVE_RETRY + Duration::from_secs(2)).unwrap();
+    assert!(matches!(saved, SessionEvent::Saved { revision: 1, error: None }));
     assert_eq!(f.disk(), s.state().unwrap().project);
 }
 

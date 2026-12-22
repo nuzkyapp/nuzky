@@ -5,9 +5,8 @@ import { copyText } from "../../lib/clipboard";
 import { useEditor } from "../../lib/store";
 import type { AgentKind } from "../../lib/types";
 import { IconButton } from "../ui";
+import { MAC, WINDOWS } from "../../lib/system";
 
-export const MAC = navigator.userAgent.includes("Mac");
-const WINDOWS = navigator.userAgent.includes("Windows");
 /** On Windows the commands below are PowerShell's. */
 export const TERMINAL = MAC ? "Terminal" : WINDOWS ? "PowerShell" : "a terminal";
 export const RETURN = MAC ? "Return" : "Enter";
