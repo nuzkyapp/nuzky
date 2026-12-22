@@ -42,6 +42,8 @@ const MAX_CLIPS_CHARS: usize = 8_000;
 const MAX_STATE_CHARS: usize = 45_000;
 const MAX_TRANSCRIPT_CHARS: usize = 45_000;
 const MAX_CUTS_CHARS: usize = 45_000;
+/// How long a tool that answers with a picture waits for a person's outline.
+const MATTES_WITHIN: std::time::Duration = std::time::Duration::from_secs(45);
 /// inspect_frames of a graphic shows this many frames across it unless times_us gives them.
 const GRAPHIC_FRAMES: usize = 12;
 /// Width of the frames the contrast of a graphic's texts is measured on.
@@ -378,7 +380,7 @@ impl Backend {
                     && let Some(job) = self.host.jobs.running_id("matte")
                 {
                     result["preparing"] =
-                        json!({"job_id": job, "what": "the speaker's outline; wait for it before inspect_frames"});
+                        json!({"job_id": job, "what": "the speaker's outline; inspect_frames waits for it"});
                 }
                 result["clips"].as_array_mut().into_iter().flatten().for_each(name_scene);
                 if result["clips"].to_string().len() > MAX_CLIPS_CHARS
@@ -598,7 +600,7 @@ impl Backend {
                 found.times
             }
         };
-        self.require_mattes(&project, state)?;
+        self.await_mattes(&project, state)?;
         let bytes = media::contact_sheet(&project, &times, args.width, args.safe_area, &self.host.cache_dir)?;
         info["times_us"] = json!(times);
         Ok(CallToolResult::success(vec![
@@ -637,7 +639,7 @@ impl Backend {
             let why = graphics::issues(&project).into_iter().find(|(id, _)| id == clip_id).map(|(_, why)| why);
             format!("GRAPHIC_BROKEN: {}", why.unwrap_or_else(|| "the graphic draws nothing".into()))
         })?;
-        self.require_mattes(&project, state)?;
+        self.await_mattes(&project, state)?;
         let bytes = media::contact_sheet(&project, &times, args.width, args.safe_area, &self.host.cache_dir)?;
         let mut hidden = project.clone();
         if let Some(ClipContent::Graphic { scene, .. }) = hidden
@@ -3211,6 +3213,15 @@ impl Backend {
                     "bytes": bytes.len(), "texts": texts(&thumbnail, &rendered.hidden)}))
             },
         )
+    }
+
+    /// `require_mattes` for a tool whose answer is a picture: waits a while for the outlines, so an agent that asked for
+    /// several pictures at once gets them instead of an error for each.
+    fn await_mattes(&self, project: &Project, state: &SessionState) -> Result<()> {
+        let Err(error) = self.require_mattes(project, state) else { return Ok(()) };
+        let Some(job) = self.host.jobs.running_id("matte") else { return Err(error) };
+        self.host.jobs.wait_for(&self.client.id, &job, MATTES_WITHIN, &self.closed).ok();
+        self.require_mattes(project, state)
     }
 
     /// Fails with `MATTE_NOT_READY` naming a job that finds the person in the frames the project's backgrounds
