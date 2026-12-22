@@ -34,21 +34,22 @@ pub async fn style_version(index: u64) -> CmdResult<Option<String>> {
     tauri::async_runtime::spawn_blocking(move || Store::default().version_text(index)).await.map_err(err)?.map_err(err)
 }
 
+/// Whether the style is one an older Nuzky wrote, for `rewrite_style`.
+#[tauri::command]
+pub async fn style_is_old() -> CmdResult<bool> {
+    let old = tauri::async_runtime::spawn_blocking(|| Store::default().to_rewrite()).await.map_err(err)?;
+    old.map(|old| old.is_some()).map_err(err)
+}
+
 /// Brings a style an older Nuzky wrote into today's form (`nuzky_core::style_form`), the creator's own rules with the
 /// agent and model chosen in the AI panel. The style's own change event shows it.
 #[tauri::command]
 pub async fn rewrite_style(agent: AgentId, model: Option<String>) -> CmdResult<End> {
     validate_model_effort(model.as_deref(), None)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        // Whether an AI is there is looked up only for a style that needs one.
-        if Store::default().to_rewrite()?.is_none() {
-            return Ok(End::Nothing);
-        }
-        style_form::rewrite(crate::agent_panel::asked(agent, model).as_ref())
-    })
-    .await
-    .map_err(err)?
-    .map_err(err)
+    tauri::async_runtime::spawn_blocking(move || style_form::rewrite(crate::agent_panel::asked(agent, model).as_ref()))
+        .await
+        .map_err(err)?
+        .map_err(err)
 }
 
 #[tauri::command]

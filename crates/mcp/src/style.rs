@@ -518,8 +518,7 @@ impl Shared {
         self.frozen.contains_key(FORM)
     }
 
-    /// Whether the last change of the style was only Nuzky rewriting it into today's form, so no change of the
-    /// creator's is lost with it.
+    /// Whether the last change of the style was Nuzky rewriting it into today's form.
     pub fn only_rewritten(&self) -> bool {
         self.label == REWRITTEN || self.label == REARRANGED
     }
@@ -866,7 +865,9 @@ impl Store {
                 let takes = Defaults::takes(name, value);
                 ensure!(takes.is_some(), "INVALID_ARGUMENTS: no value {name}; the values are {}", VALUES.join(", "));
                 ensure!(value.is_empty() || takes == Some(true), "INVALID_ARGUMENTS: {name} cannot be {value:?}");
-                rearrange(&mut doc, &mut accepted, &frozen);
+                if !frozen.contains_key(FORM) {
+                    rearrange(&mut doc, &mut accepted, &frozen);
+                }
                 let before = doc.settings();
                 doc.set_value(name, (!value.is_empty()).then_some(value));
                 ensure!(doc.settings() != before, "INVALID_ARGUMENTS: {name} already is that");
@@ -943,6 +944,21 @@ impl Store {
             at_ms: current.at_ms,
             label: current.label,
         })
+    }
+
+    /// The style as it was before Nuzky rewrote it by itself, none when its last change is another.
+    pub fn before_rewriting(&self) -> Result<Option<Shared>> {
+        let _lock = self.lock()?;
+        let versions = self.synced()?;
+        let by_nuzky = |v: &Version| v.label == REWRITTEN || v.label == REARRANGED;
+        let before = versions.iter().rfind(|v| !by_nuzky(v)).filter(|_| versions.last().is_some_and(by_nuzky));
+        Ok(before.cloned().map(|v| Shared {
+            text: v.text,
+            accepted: v.accepted,
+            frozen: v.frozen,
+            at_ms: v.at_ms,
+            label: v.label,
+        }))
     }
 
     /// Makes `shared`, a style from the account, the style, as a version called `label`, but only
@@ -1668,7 +1684,7 @@ fn tidy(doc: &mut Doc, frozen: &BTreeMap<String, Frozen>) {
         doc.remove(RARE);
     }
     if !frozen.contains_key("header") {
-        doc.remove_evidence();
+        doc.remove_evidence(|name| !frozen.contains_key(name));
     }
     if !frozen.contains_key("header") && doc.preamble_is_ours() {
         doc.set_preamble(if doc.blocks.len() > 1 { doc::PREAMBLE.to_owned() } else { String::new() });
@@ -2915,7 +2931,7 @@ mod tests {
         assert!(place("Always keep my intro.") < place("## Your rules"), "what the creator added stays: {text}");
         assert!(place("## Your rules") < place("## Pauses") && place("## Pauses") < place("## Settings"));
         assert!(place("## Settings") < place("## Evidence") && place("## Evidence") < place("165 ms in the cut"));
-        assert!(text.contains("| Punch in | 1.20x, 4.0 per minute |") && !text.contains("| Cuts per minute"), "{text}");
+        assert!(text.contains("| Punch in | 1.20x, 4.0 per minute |") && !text.contains("| Base framing"), "{text}");
         assert!(text.contains("| nortwint | Northwind | 3 |") && !text.contains("| gpt |") && !text.contains("| it |"));
         assert!(text.contains("Never more than six a minute, says me."), "a rule changed by hand stays: {text}");
         assert!(text.contains("- Covers for Northwind: logo at the top.\n") && text.contains("### Podcasts"), "{text}");
@@ -2947,7 +2963,7 @@ mod tests {
             view.own,
             ["**Captions:** On one line.", "**Covers, only for Northwind:** Put the logo at the top."]
         );
-        assert_eq!(view.rewritten, Some(Rewritten { version: view.version, before: 7 }));
+        assert_eq!(view.rewritten, Some(Rewritten { version: view.version, before: version }));
         assert!(store.to_rewrite().unwrap().is_none() && store.shared().unwrap().in_form());
         let agent = store.for_agent().unwrap();
         assert!(agent.covers.contains("logo") && !agent.own.contains("logo"), "{agent:?}");

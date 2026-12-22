@@ -1875,6 +1875,7 @@ pub fn run() {
             style::style_act,
             style::style_version,
             style::rewrite_style,
+            style::style_is_old,
             style::style_settings,
             style::set_style_settings,
             storage::storage_usage,

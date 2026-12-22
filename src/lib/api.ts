@@ -458,6 +458,8 @@ export const api = {
   styleView: () => invoke<StyleView>("style_view"),
   /** EDIT.md as version `index` has it; null for one without a style. */
   styleVersion: (index: number) => invoke<string | null>("style_version", { index }),
+  /** Whether the style is one an older Nuzky wrote, which `rewriteStyle` brings into today's form. */
+  styleIsOld: () => invoke<boolean>("style_is_old"),
   /** Brings a style an older Nuzky wrote into today's form, with the agent the creator edits with; says how it ended. */
   rewriteStyle: (agent: AgentId, model: string | null) => invoke<StyleFormEnd>("rewrite_style", { agent, model }),
   styleAct: (action: StyleAction) => invoke<StyleView>("style_act", { action }),

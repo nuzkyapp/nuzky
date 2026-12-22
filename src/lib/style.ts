@@ -200,6 +200,7 @@ async function rewriteOld() {
   if (rewriting) return;
   rewriting = true;
   try {
+    if (!(await api.styleIsOld())) return;
     // Which agents are here decides who the panel's is, when the creator never chose one.
     if (!useAgent.getState().agents) await loadAgents();
     const { agent } = useAgent.getState();

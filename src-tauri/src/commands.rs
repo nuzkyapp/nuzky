@@ -220,6 +220,7 @@ pub const COMMANDS: &[&str] = &[
     "storage_usage",
     "style_act",
     "style_capcut_drafts",
+    "style_is_old",
     "style_read_timelines",
     "style_settings",
     "style_use_learned",

@@ -234,10 +234,11 @@ impl Doc {
         }
     }
 
-    /// Removes all that only goes with learned rules; the creator's own sections in it stay.
-    pub fn remove_evidence(&mut self) {
+    /// Removes all that only goes with learned rules, but what `ours` says the creator wrote; their own sections in it
+    /// stay.
+    pub fn remove_evidence(&mut self, ours: impl Fn(&str) -> bool) {
         let evidence: Vec<&str> = self.blocks.iter().filter_map(|b| b.heading.filter(|h| is_evidence(h))).collect();
-        evidence.into_iter().filter(|h| *h != RARE).for_each(|heading| self.remove(heading));
+        evidence.into_iter().filter(|h| *h != RARE && ours(title(h))).for_each(|heading| self.remove(heading));
     }
 
     /// Sets the rules `learned` says learning wrote apart from their evidence, as `split` does, and puts every block

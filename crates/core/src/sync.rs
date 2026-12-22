@@ -463,7 +463,7 @@ fn sync_style(account: &Account, subject: &str, kept: &mut Option<Kept<Shared>>,
                 return Ok(());
             }
             (Some(theirs), false, true) => Some(theirs.clone()),
-            (Some(theirs), true, true) if newer(theirs, &local) => Some(theirs.clone()),
+            (Some(theirs), true, true) if newer(theirs, &local, sent(&styles, kept)?) => Some(theirs.clone()),
             _ => None,
         };
         match take {
@@ -487,11 +487,17 @@ fn sync_style(account: &Account, subject: &str, kept: &mut Option<Kept<Shared>>,
     bail!("SYNC_FAILED: your style kept changing while it synced")
 }
 
+/// Whether all the creator changed here is in the account: since the last sync only Nuzky rewrote the style.
+fn sent(styles: &Store, kept: &Option<Kept<Shared>>) -> Result<bool> {
+    let Some(kept) = kept else { return Ok(false) };
+    Ok(styles.before_rewriting()?.is_some_and(|before| before.same(&kept.content)))
+}
+
 /// Whether the account's style wins over this computer's when both changed: the newer change does. Nuzky rewriting an
-/// older style by itself is no change of the creator's, so what the account has wins over that, unless there it is the
-/// same style with less of it rewritten.
-fn newer(theirs: &Shared, local: &Shared) -> bool {
-    if local.only_rewritten() {
+/// older style by itself is no change of the creator's, so once theirs are `sent` what the account has wins over it,
+/// unless there it is the same style with less of it rewritten.
+fn newer(theirs: &Shared, local: &Shared, sent: bool) -> bool {
+    if sent {
         return !theirs.only_rewritten() || theirs.in_form() || !local.in_form();
     }
     theirs.at_ms > local.at_ms
@@ -689,12 +695,12 @@ mod tests {
         let (by_ai, by_code) = ("AI: Rewrote your rules so they read better", "Rewrote the file so it reads better");
         // This computer took the style later than the other one, which says nothing of whose is newer.
         let here = style(90, by_ai, true);
-        assert!(newer(&style(11, by_ai, true), &here));
-        assert!(!newer(&style(11, by_code, false), &here), "what an AI rewrote is not rewritten again");
-        assert!(newer(&style(50, "Edited by hand", false), &here), "a change of the creator's is never lost to it");
-        // The creator's own change here stays the newer one.
-        let changed = style(50, "Added your rule", true);
-        assert!(!newer(&style(11, by_ai, true), &changed) && newer(&style(60, "Edited by hand", false), &changed));
+        assert!(newer(&style(11, by_ai, true), &here, true));
+        assert!(!newer(&style(11, by_code, false), &here, true), "what an AI rewrote is not rewritten again");
+        assert!(newer(&style(50, "Edited by hand", false), &here, true), "a change there is never lost to it");
+        // A change made here before it was rewritten, which the account never got, is newer than an old style there.
+        assert!(!newer(&style(50, "Edited by hand", false), &here, false));
+        assert!(newer(&style(95, "Edited by hand", false), &here, false));
     }
 
     #[test]
