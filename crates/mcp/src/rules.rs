@@ -169,18 +169,10 @@ pub(crate) const NOT_ON_A_COPY: &[&str] = &[
     "suggest_options",
 ];
 
-/// Tools that render, decode or listen while the agent waits, which on copies take turns. Jobs take theirs themselves, as
-/// the one does in which mix_sound prepares the voices.
-pub(crate) const HEAVY: &[&str] = &[
-    "inspect_frames",
-    "inspect_thumbnail",
-    "activity",
-    "get_waveform",
-    "frame_sheet",
-    "describe_clip",
-    "track_object",
-    "zoom_on_clicks",
-];
+/// Tools that render or decode themselves while the agent waits, which on copies take turns. Jobs take theirs too, so a
+/// tool whose work is a job, such as activity, describe_clip or track_object, takes none beside it.
+pub(crate) const HEAVY: &[&str] =
+    &["inspect_frames", "inspect_thumbnail", "get_waveform", "frame_sheet", "zoom_on_clicks"];
 
 pub(crate) fn find(name: &str) -> Option<&'static Rules> {
     TOOLS.iter().find(|rules| rules.name == name)
