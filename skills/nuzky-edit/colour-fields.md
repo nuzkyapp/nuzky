@@ -37,8 +37,7 @@ Nuzky frames the footage for its field and follows the head: no `reframe`, zooms
 
 ```json
 {"name":"Nine forms to two","fields":{"colors":["#14213A","#2E6A78","#E0A13A"],"font":"Montserrat","beats":[
- {"title":"Nine forms for one signature","things":[{"id":"form","count":9,"draw":[
-   {"d":"M12 2H66L88 24V98H12Z"},{"d":"M66 2L88 24H66Z","tone":2},{"rect":[24,"40+i*13","52-i*11",5],"count":3,"tone":3}]}]},
+ {"title":"Nine forms for one signature","things":[{"id":"form","count":9,"draw":[{"d":"M12 2H66L88 24V98H12Z"},{"rect":[24,"40+i*13","52-i*11",5],"count":3,"tone":3}]}]},
  {"at":"two","title":"Now two","things":[{"id":"form","count":2}]},
  {"at":"saved","clear":true,"title":"The rest is time for clients","cells":[{"value":6,"of":8,"suffix":" h","text":"back every day"}]}]}}
 ```

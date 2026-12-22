@@ -619,7 +619,8 @@ mod tests {
         assert!(overlays.collisions(&[&label], &mut text).is_empty(), "a label on purpose");
         let edge = add_at(&mut project, 43_200_000, bottom);
         let overlays = Overlays::of(&project, &mut text);
-        assert_eq!(overlays.collisions(&[&edge], &mut text).len(), 1, "half in and half out");
+        let on: Vec<String> = overlays.collisions(&[&edge], &mut text).into_iter().map(|c| c.on).collect();
+        assert_eq!(on, [plate, label], "half off the plate, and over its label");
         let scene = serde_json::json!({"type": "addGraphic", "startUs": 60_000_000, "durationUs": 4_000_000, "scene": {
             "name": "Set", "three": {"view": [0.0, 0.0, 1.0, 0.42], "background": "#101018",
                 "objects": [{"type": "sphere", "color": "#ff5040"}]}}});

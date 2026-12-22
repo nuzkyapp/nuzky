@@ -1,47 +1,38 @@
 ## Motion graphics
 
-Graphics that belong to this video and no other. You write each as a **scene**, plain JSON that Nuzky lays out, animates and draws over the footage, the same in the preview and the export. First decide what this video needs:
+You write each graphic as a **scene**, plain JSON that Nuzky lays out, animates and draws over the footage, the same in the preview and the export. First decide what this video needs:
 
 - **It explains or tells something to the camera**, an idea, a number, a story: one 3D scene that shows it carries the video. One place, the speaker in it, and a thing that stands for the claim, which arrives, grows, turns or breaks on its words and is there again, changed, when the thought comes back; not a card for each sentence. A number is things to count or compare, to scale, with its figure on them.
-- **The footage itself shows the main thing**, hands at work, a product, a place, a screen: keep what they do in view, nothing over it, and add the picture it cannot give: what the hand hides, the inside, the path, the amount, built in 3D from the footage's own materials and light and doing on its word what the hand does. On 9:16 wide footage takes the lower 58 % and that picture the room above (the step under Examples); elsewhere it stands in a calm corner. One set for all steps, the thing in it going on from where the last step left it; not a card with a number.
+- **The footage itself shows the main thing**, hands at work, a product, a place, a screen: keep what they do in view, nothing over it, and add the picture it cannot give: what the hand hides, the inside, the path, the amount, built in 3D from the footage's own materials and light and doing on its word what the hand does. On 9:16 wide footage takes the lower 58 % and that picture the room above (the steps under Examples); elsewhere it stands in a calm corner. One set for all steps, with one cue and one change to the thing in it for each: the state the step ends in, never the hand's every move, nor a card with a number. When the user asked for neither graphics nor steps, show it only at the two or three moments the footage does not explain.
 - **The user, their style or a brand wants it calm or plain**: a how-to in steps gets flat graphics, below; someone who explains a few ideas gets the colour-fields topic instead, as does anyone who asks for colour fields.
 - **It is only a name, a source or an end card**: a flat graphic, below.
 
-A 3D scene is an `addGraphic` with `three` in place of `root`; read the graphics-3d topic before you write one.
+A 3D scene is an `addGraphic` with `three` in place of `root`; read graphics-3d before you write one.
 
 ### Workflow
 
 1. Read get_transcript. A graphic belongs to a moment: the words it supports, their `start_us`.
 2. `inspect_frames` where it goes, on the video's canvas: where faces, hands and what a screen recording shows are, and how bright the background is.
-   For a screenshot as evidence, find with `inspect_image` where in it the sentence they read out sits.
 3. Inside a run, `apply_edits` `{"type":"addGraphic","startUs":…,"durationUs":…,"scene":{…},"cues":[{"name":"price","timeUs":<start_us of the word>}]}`. The result names the new clip in `select` and lists its `findings` in `graphics` (below). A scene Nuzky cannot draw is refused with `GRAPHIC_BROKEN` and the node's path; fix it and send it again.
-4. `inspect_frames` with `clip_id` of the graphic, and `safe_area: true` on a vertical video: a contact sheet across the whole graphic over its footage, or at your `times_us`, with its findings, the contrast of each text and how each node moves (below). Judge spacing, alignment, what it covers and whether its text reads. Stills hide easing, so read the motion numbers too. On a vertical video, also run `analyze(kind: "covered_faces")`, as the reframe topic says.
+4. `inspect_frames` with `clip_id` of the graphic, and `safe_area: true` on a vertical video: a contact sheet over its footage, or at your `times_us`, with findings, contrast and motion (below). Judge spacing, alignment, what it covers and whether its text reads. Read the motion numbers. On a vertical video, also run `analyze(kind: "covered_faces")`, as the reframe topic says.
 5. Fix every finding, sending only what changes: `{"type":"updateGraphic","clipId":…,"set":{"theme.accent":"#C8553D"}}`, then inspect it again. `get_state` lists in `graphic_issues` a graphic that draws nothing, a text cut short because it does not fit and a cue whose word was cut.
 
-The user may later change its inputs, trim it, cut words under it or switch the video between 16:9 and 9:16; cues follow their words. Make it survive a name twice as long and a number with three more digits.
+The user may later change its inputs, trim it, cut words under it or switch the video between 16:9 and 9:16; cues follow their words.
 
 ### Units, canvas, safe area
 
 - Sizes are in **u**: 1/1080 of the canvas's shorter side on 16:9 and square videos. On vertical videos a graphic is drawn 1.25 times larger, so it reads on a phone: a u there is 1.25/1080 of the width.
 - The graphic stays in the **safe area**. On 16:9 that is 5% in from every edge (x 96 to 1824 u, y 54 to 1026 u). On 9:16 it leaves room for the Reels and TikTok interface: x 48 to 720 u, y 200 to 1136 u, 672 u wide.
-- Keep gaps and paddings on an 8 u grid (8, 16, 24, 32, 48). Text sizes come from roles.
+- Keep gaps and paddings on an 8 u grid.
 
 ### Scene
 
-```json
-{
-  "name": "Lower third",
-  "inputs": { "name": "nameNode" },
-  "theme": { "text": "#F3EDE2", "accent": "#C8553D", "plate": "#22302CE6" },
-  "artboard": { "anchor": "bottomLeft", "w": 800, "offset": [0, -16] },
-  "root": { "type": "plate", "children": [ … ] }
-}
-```
+`{"name", "inputs", "theme", "artboard", "root"}`, as in the examples below.
 
 - `name` shows on the timeline. `inputs` maps an input name to the id of a text or number node; the user changes them later without you in the inspector, so name inputs as a person reads them (`name`, `role`, `count`, not `t1`); `values` in addGraphic or updateGraphic sets them. Make the name, the title, the numbers and the list items inputs.
 - Times are seconds from the graphic's start. Anywhere a time goes you can write a number, a cue's name, `"price+0.3"`, `"price-0.2"`, `"end-0.5"` or `"start+1"`. A **cue** is a word of the speech: give `timeUs`, the word's `start_us` from get_transcript, and Nuzky ties the cue to that moment of the recording, so it stays on the word after later cuts.
 - `theme` (all optional): `font` (bundled only: Inter, Montserrat, Oswald, Bebas Neue, Anton, Lexend, Poppins, Roboto; default Inter), colours `text`, `muted`, `accent`, `plate`, `ink` (#0C0C0E, text on accent or light plates), `radius` (14 u, a plate's corners), `shadow` (true: a soft shadow under text that is not on a plate), `separator` ("," between thousands). Always set `text`, `muted`, `accent` and `plate`: the creator's, when their style or the captions they made have some, else read them off the frames, 3 to 5 for the whole video: a wall, clothes, a tool, and one that stands out from them. What you leave out is white, yellow and black.
-- `artboard`: `anchor` is a corner, edge or the centre of the safe area (`topLeft`, `top`, `topRight`, `left`, `center`, `right`, `bottomLeft`, `bottom`, `bottomRight`). `w` and `h` (u) are optional; without them it hugs its content. It is never larger than the safe area: what does not fit is drawn smaller. `offset` [x, y] nudges it in u. The clip's transform moves it from there.
+- `artboard`: `anchor` is a corner, edge or the centre of the safe area (`topLeft`, `top`, `topRight`, `left`, `center`, `right`, `bottomLeft`, `bottom`, `bottomRight`). `w` and `h` (u) are optional; without them it hugs its content. It is never larger than the safe area: what does not fit is drawn smaller. `offset` [x, y] nudges it in u.
 - `portrait` (optional) `{ "artboard": {…}, "root": {…} }` replaces either on vertical videos, when the graphic needs another layout there.
 - Colours: a theme name (`text`, `muted`, `accent`, `plate`, `ink`, `white`, `black`, `transparent`) or `#RGB`, `#RRGGBB`, `#RRGGBBAA`.
 
@@ -60,7 +51,6 @@ Every node has `type` and optionally `id` (for inputs, `on` targets and sizes). 
   | `label` | 24 | 650 | 20 | 1 | a small kicker or unit, uppercase and tracked |
 
 - Optional: `color` (default `text`), `size` (u, near the role's), `weight` (100 to 900; a font without it draws its nearest one), `font`, `case` (`upper`, `none`), `tracking` (em), `lineHeight`, `textAlign` (`left`, `center`, `right`), `maxLines`, `shadow`. Text wraps up to its lines, then shrinks to its role's minimum, then ends in an ellipsis; `maxLines: 1` keeps a name on one line. Lines are balanced. Texts and numbers that read as one list share the smallest size any of them needs. A row too narrow for its items shares its width. A number shrinks to its role's minimum but is never cut.
-- A text's box runs from the cap height of its first line to the baseline of its last, so gaps between texts are optical.
 
 **Number** `{"type": "number", "value": 12400, "prefix": "$", "suffix": "%", "decimals": 1, "separator": " "}`: tabular figures. Role `display` by default. Animate it with the `count` preset or `value` keyframes; an input sets its final value.
 
@@ -123,16 +113,13 @@ A property is a constant or keyframes: `"y": [{"at": 0, "value": 40}, {"at": 0.6
 - One accent colour, for the one thing that matters: the number, the key word, the tick.
 - Calm is still designed: a drawing made for this moment, depth from a shadow or a tilt, a colour or a material of the footage, motion that follows what happens there. A measure or a name is a thin line drawn on its word from the thing to its label.
 - Draw things, with `path` or in a 3D scene; an emoji is a sign from a chat, not a drawing.
-- Choose the look from the creator's style and the footage, not from habit. Over sky, a wall, a desk or an empty corner, start without a plate; then read each text's `contrast` against its size (4.5, or 3 for title sizes and up) and add a darker colour, a shadow or a plate where it falls short. Ten graphics on the same dark plate read as a template.
+- Choose the look from the creator's style and the footage, not from habit. Over sky, a wall, a desk or an empty corner, start without a plate; then read each text's `contrast` against its size (4.5, or 3 for title sizes and up) and add a darker colour, a shadow or a plate where it falls short.
 - Plan for longer inputs: give `maxLines: 1` only to a name that must stay on one line. Others keep two or more lines, so a longer value wraps. Text beside a face gets an artboard `w` that ends before the face.
 - Plan for the other orientation: a graphic beside a face on 16:9 lands on it on 9:16. Give it a `portrait` artboard, and root when it needs another layout, with the same ids for its inputs.
-- Centre a graphic on centred captions. On 9:16 the safe area's middle is 48 u left of the frame's, so with captions at `x` 0 `top`, `center` and `bottom` need `"offset": [48, …]` and at most 576 u of width. Inside it, align everything to one edge or the centre; keep inner spacing on the 8 u grid; let a plate's padding come from its text.
+- Centre a graphic on centred captions. On 9:16 the safe area's middle is 48 u left of the frame's, so with captions at `x` 0 `top`, `center` and `bottom` need `"offset": [48, …]` and at most 576 u of width. Inside it, align everything to one edge or the centre; let a plate's padding come from its text.
 - Never over a head, or what the viewer is meant to see. A lower third goes bottom left, or bottom right when the person is on the left.
 - Enter on or just before the word (`"price-0.1"`), leave when the idea is over. A figure never shows its value before it is said: it comes in and counts from its word. Entrances 300 to 600 ms with ease-out or a gentle spring, exits 200 to 400 ms with ease-in, 80 to 120 ms between items, never linear for a move. Hold it for its `reading_time` (below).
-- Two or three kinds of motion per graphic. A plate enters with its content, never empty before it.
 - Depth sparingly. A card may `flip` or `focus` in; at rest it is flat or tilted 8° at most, so its text reads. Blur only in motion, never on a text that is there to be read.
-- Lists and charts come in item by item on their words.
-- A screenshot as evidence is a card, not a sticker: rounded corners, a slow push in on the part that matters, and a highlighter drawn over the one sentence on the word that says it.
 
 ### Findings and motion numbers
 
@@ -156,26 +143,32 @@ A lower third:
        {"type": "text", "id": "role", "role": "label", "text": "Founder", "color": "muted"}]}]}]}}
 ```
 
-A step above hands at work on a vertical video: a cut through what they do, the screw going in as the hand turns it. The footage under it, its keyframes cleared, has `transform` `y` 0.21 and a `scale` that fills the lower 58 % and cuts only edges nobody needs. Words keep to the safe area here too, though no finding checks it in 3D.
+Three steps above hands at work on a vertical video, in one scene: a cut through what the hands do, one cue and one change a step. The footage under it, its keyframes cleared, has `transform` `y` 0.21 and a `scale` that fills the lower 58 % and cuts only edges nobody needs. Words keep to the safe area here too, though no finding checks it in 3D.
 
 ```json
-{"name":"Step 2","inputs":{"step":"step","what":"what"},"three":{"view":[0,0,1,0.42],"background":"#1B1E24","floor":{"at":-3.1,"color":"#23272F","roughness":0.5},
+{"name":"Steps","inputs":{"step 1":"s1","step 2":"s2","step 3":"s3"},"three":{"view":[0,0,1,0.42],"background":"#1F4A4D","wall":{"at":-3.5,"color":"#1F4A4D"},"floor":{"at":-2.4,"color":"#5B3A2A","roughness":0.5},
  "camera":{"position":["0.5*sin(t*0.5)",2.2,"18.7-1.2*inOut(0,end)"],"target":[0,0.6,0]},
  "lights":[{"type":"directional","position":[-5,7,7],"color":"#FFEBD6","soft":1.5},{"type":"directional","position":[6,1,-3],"color":"#9DB8FF","intensity":0.9}],
  "objects":[
-  {"type":"group","scale":1.35,"position":["-2.6-8*(1-outBack(0,0.6))",0,0],"rotation":[0,"-28+4*sin(t*0.8)",0],"children":[
-   {"type":"box","count":2,"size":[3.4,0.8,1.6],"radius":0.06,"position":[0,"-0.5-i*(1.34-0.5*inOut(drive+1,0.5))",-0.1],"color":"#B98252","vary":0.3,"roughness":0.8,"grain":0.5,"grainSize":0.12},
-   {"type":"group","position":[0,"1.9-1.75*inOut(drive,1.5)",0.72],"rotation":[0,"-1440*inOut(drive,1.5)",0],"children":[
+  {"type":"group","scale":1.35,"position":[-2.6,0,0],"rotation":[0,"-28+4*sin(t*0.8)",0],"children":[
+   {"type":"box","count":2,"size":[3.4,0.8,1.6],"radius":0.06,"position":[0,"-0.5-i*0.84+(i<1?0.5*(1-inOut(press,0.5)):0)",-0.1],"color":"#B98252","vary":0.3,"roughness":0.8,"grain":0.5,"grainSize":0.12},
+   {"type":"cylinder","if":"t>drill","radius":0.12,"height":3,"position":[0,"7-6.2*inOut(drill,0.8)+6.2*inOut(drive-1.2,0.6)",0.72],"color":"#8FA0B5","metalness":1,"roughness":0.25},
+   {"type":"group","if":"t>drive-0.6","position":[0,"7-5.1*inOut(drive-0.6,0.6)-1.75*inOut(drive,1.5)",0.72],"rotation":[0,"-1440*inOut(drive,1.5)",0],"children":[
     {"type":"cylinder","radius":0.42,"height":0.2,"bevel":0.05,"color":"#D9C08A","metalness":1,"roughness":0.25},
     {"type":"cone","radius":0.2,"height":1.7,"position":[0,-0.9,0],"rotation":[180,0,0],"color":"#D9C08A","metalness":1,"roughness":0.3},
     {"type":"torus","count":8,"radius":"0.21-i*0.018","tube":0.035,"position":[0,"-0.25-i*0.17",0],"rotation":[82,0,0],"color":"#F0DCB0","metalness":1,"roughness":0.2}]}]},
-  {"type":"text","id":"step","text":"2","font":"Montserrat","weight":900,"size":1.3,"depth":0.2,"position":[1.1,0.5,0.4],"scale":"outBack(0.2,0.5)","color":"#D9C08A","sideColor":"#6E5530"},
-  {"type":"text","id":"what","text":"Drive it flush","font":"Montserrat","weight":800,"width":3.4,"depth":0.15,"position":[2.3,-0.7,0.4],"scale":"out(drive,0.3)","color":"#F6EFE3","sideColor":"#6E5530"}]}}
+  {"type":"box","size":[6,0.25,1.4],"radius":0.05,"position":[3.4,2.2,-2.6],"color":"#8A5A38","grain":0.4},
+  {"type":"cylinder","count":3,"radius":0.55,"height":"1.1-i*0.2","stand":true,"position":["1.7+i*1.4",2.33,-2.6],"colors":["#D8572A","#E9DCC3","#3E7C8C"],"roughness":0.35},
+  {"type":"torus","radius":0.75,"tube":0.16,"position":[4.4,1.1,-2.6],"color":"#C9A24E","roughness":0.6},
+  {"type":"cone","count":7,"radius":0.13,"height":0.9,"position":["0.6+i*0.55+rnd(1)*0.2",-2.27,"0.6+rnd(2)*1.6"],"rotation":[0,"rnd(3)*360",90],"color":"#D9C08A","metalness":1,"roughness":0.3},
+  {"type":"text","id":"s1","text":"1 Press them","font":"Montserrat","weight":800,"width":3.2,"depth":0.2,"position":[2.2,-0.4,0.4],"scale":"out(press,0.3)*(1-in(drill-0.3,0.2))","color":"#F6EFE3","sideColor":"#6E5530"},
+  {"type":"text","id":"s2","text":"2 Drill first","font":"Montserrat","weight":800,"width":3.2,"depth":0.2,"position":[2.2,-0.4,0.4],"scale":"out(drill,0.3)*(1-in(drive-0.3,0.2))","color":"#F6EFE3","sideColor":"#6E5530"},
+  {"type":"text","id":"s3","text":"3 Drive it","font":"Montserrat","weight":800,"width":3.2,"depth":0.2,"position":[2.2,-0.4,0.4],"scale":"out(drive,0.3)","color":"#F6EFE3","sideColor":"#6E5530"}]}}
 ```
 
-with `"cues": [{"name": "drive", "timeUs": <when the hand starts>}]` in addGraphic. Build your own thing, never the screw.
+with `cues` `press`, `drill` and `drive`, each where its step begins. Build your own, never the screw.
 
-A headline as a card, with a slow push in and a highlighter over the sentence `inspect_image` showed at 6 to 70% of the width and 21% of the height; with the bottom 30% cut off, that is 30% of the part shown.
+A screenshot as evidence: a card, with a slow push in and a highlighter over the sentence `inspect_image` showed at 6 to 70% of the width and 21% of the height; with the bottom 30% cut off, that is 30% of the part shown.
 
 ```json
 {"name": "Headline", "artboard": {"anchor": "right", "w": 760},

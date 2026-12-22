@@ -283,7 +283,15 @@ fn guide_examples() -> Vec<Value> {
         .collect()
 }
 
-/// The counter example's cue on the word said at timeline time `time_us`.
+/// A number that counts on the word that says it, with what it counts under it.
+fn counter() -> Value {
+    json!({"name": "Customers", "inputs": {"count": "count", "label": "label"}, "theme": {"text": "#1D2A3A", "muted": "#1D2A3AB8", "accent": "#1F6F78", "plate": "#E9EEF0F2"}, "artboard": {"anchor": "center"},
+ "root": {"type": "plate", "enter": {"preset": "rise", "at": "twelve-0.3"}, "children": [
+   {"type": "number", "id": "count", "value": 12400, "color": "accent", "enter": {"preset": "count", "at": "twelve"}},
+   {"type": "text", "id": "label", "role": "label", "text": "customers in a year", "color": "muted"}]}})
+}
+
+/// The counter's cue on the word said at timeline time `time_us`.
 fn twelve(time_us: i64) -> Cue {
     Cue { name: "twelve".into(), asset_id: String::new(), source_us: 0, at_us: 0, time_us: Some(time_us) }
 }
@@ -297,12 +305,12 @@ fn the_guide_examples_and_a_lower_third_have_no_findings_and_mistakes_each_have_
     let mut p = project();
     p.apply(EditCmd::AddAssets { assets: vec![picture_asset("headline", (1200, 1100))] }).unwrap();
     let examples = guide_examples();
-    assert_eq!(examples.len(), 4);
+    assert_eq!(examples.len(), 3);
     let said = Cue { name: "said".into(), asset_id: String::new(), source_us: 0, at_us: 0, time_us: Some(8_000_000) };
     for (scene, cues) in [
         (examples[0].clone(), None),
-        (examples[1].clone(), Some(vec![twelve(7_120_000)])),
-        (examples[3].clone(), Some(vec![said])),
+        (counter(), Some(vec![twelve(7_120_000)])),
+        (examples[2].clone(), Some(vec![said])),
     ] {
         let id = add(&mut p, scene, 6_500_000, 5_000_000, cues);
         assert_eq!(check::findings(&p, clip(&p, &id)), vec![]);
@@ -310,8 +318,14 @@ fn the_guide_examples_and_a_lower_third_have_no_findings_and_mistakes_each_have_
 
     let mut vertical = project();
     (vertical.canvas.width, vertical.canvas.height) = (1080, 1920);
-    let drive = Cue { name: "drive".into(), asset_id: String::new(), source_us: 0, at_us: 0, time_us: Some(9_000_000) };
-    let id = add(&mut vertical, examples[2].clone(), 6_500_000, 5_000_000, Some(vec![drive]));
+    let steps = [("press", 7_500_000), ("drill", 9_000_000), ("drive", 10_500_000)].map(|(name, at)| Cue {
+        name: name.into(),
+        asset_id: String::new(),
+        source_us: 0,
+        at_us: 0,
+        time_us: Some(at),
+    });
+    let id = add(&mut vertical, examples[1].clone(), 6_500_000, 6_000_000, Some(steps.into()));
     assert_eq!(check::findings(&vertical, clip(&vertical, &id)), vec![]);
 
     let mut cut = examples[0].clone();
@@ -410,7 +424,6 @@ fn a_graphic_hides_its_texts_and_filled_plates_and_says_which_still_move() {
 #[test]
 fn a_wipe_settles_when_it_ends_and_numbers_show_their_progress_at_each_frame() {
     let mut p = project();
-    let examples = guide_examples();
     let lower = add(&mut p, lower_third(), 1_000_000, 5_000_000, None);
     let times = [1_000_000, 1_300_000, 1_600_000, 3_000_000];
     let seen = check::inspect(&p, clip(&p, &lower), &times).unwrap();
@@ -422,7 +435,7 @@ fn a_wipe_settles_when_it_ends_and_numbers_show_their_progress_at_each_frame() {
     assert_eq!(texts, ["name"]);
     assert!(seen.without_texts["root"]["children"][0]["opacity"] == 0, "{}", seen.without_texts);
 
-    let counter = add(&mut p, examples[1].clone(), 1_000_000, 5_000_000, Some(vec![twelve(2_000_000)]));
+    let counter = add(&mut p, counter(), 1_000_000, 5_000_000, Some(vec![twelve(2_000_000)]));
     let seen = check::inspect(&p, clip(&p, &counter), &[1_000_000, 2_000_000, 5_000_000]).unwrap();
     let count = seen.motion.iter().find(|m| m.node == "count").unwrap();
     assert_eq!(count.value.as_deref(), Some(&[0.0, 0.0, 12400.0][..]));
