@@ -3,7 +3,7 @@ import json, wave
 from pathlib import Path
 
 
-from e2e.ai_panel import CHIPS, agent, click, idle, panel, runs, send, setup
+from e2e.ai_panel import CHIPS, agent, click, idle, new_chat, panel, runs, send, setup
 from e2e.harness import FIXTURES, flow, wait
 
 # The file dialog answers with the video, as a picked file; multiple: false answers one path.
@@ -110,7 +110,7 @@ def ai_attachments(r):
     idle(r)
 
     # A draft's attachment stays with the chat it was added in, as its text does.
-    click(r, 'New chat')
+    new_chat(r)
     send(r, 'Hello there')
     idle(r)
     paste(r, 64, 64, 'ForThisChat.png')

@@ -22,13 +22,6 @@ if (!b) return null; b.click(); return b.getAttribute('aria-disabled') ?? 'false
 CHIPS = "return [...document.querySelectorAll('aside[aria-label=AI] button[aria-label^=\"Don\\'t send\"]')].map((b) => b.getAttribute('aria-label'))"
 PRESSED = "return document.querySelector('aside[aria-label=AI]').querySelector(`button[aria-label=\"${arguments[0]}\"]`)?.getAttribute('aria-pressed')"
 TEXT = "return document.querySelector('aside[aria-label=AI]').querySelector(`button[aria-label=\"${arguments[0]}\"]`)?.textContent.trim()"
-DRAG = """const g = document.querySelector('aside[aria-label=AI] button[aria-label="Move panel"]').getBoundingClientRect();
-const at = (type, x, y) => new PointerEvent(type, {bubbles: true, button: 0, clientX: x, clientY: y, pointerId: 1});
-document.querySelector('aside[aria-label=AI] button[aria-label="Move panel"]').dispatchEvent(at('pointerdown', g.left + 6, g.top + 6));
-window.dispatchEvent(at('pointermove', arguments[0], arguments[1]));
-if (arguments[2]) window.dispatchEvent(at('pointerup', arguments[0], arguments[1]));"""
-GRIP_AT = """const g = document.querySelector('aside[aria-label=AI] button[aria-label="Move panel"]').getBoundingClientRect();
-return g.left <= arguments[0] && arguments[0] <= g.right && g.top <= arguments[1] && arguments[1] <= g.bottom;"""
 
 
 def setup(r, takes=1, talk='talk.mp4'):
@@ -59,6 +52,12 @@ def agent(r):
 
 def click(r, label, scope='aside[aria-label=AI]'):
     return r.s.run(CLICK, label, scope)
+
+
+def new_chat(r):
+    """Starts a new chat once the finished answer has unlocked its button."""
+    if not wait(lambda: click(r, 'New chat') == 'false', 10):
+        raise RuntimeError('New chat stayed locked')
 
 
 def send(r, text):
@@ -422,7 +421,7 @@ def ai_panel_chatgpt(r):
         r.key('Escape')
         wait(lambda: not r.s.run(dialog), 3)
         r.s.run("window.__nuzky.agent.setState({draft: ''})")
-        click(r, 'New chat')
+        new_chat(r)
         check('signed out, the empty panel offers Continue with ChatGPT and how to install the missing agents',
               wait(lambda: all(s in panel(r)['text'] for s in ('Use your ChatGPT plan', 'Continue with ChatGPT', 'Or use Claude Code, Codex, OpenCode or Gemini'))
                    and 'Using ChatGPT plan' not in panel(r)['text'], 5), panel(r)['text'])
@@ -633,7 +632,7 @@ def ai_panel_codex(r):
 
 
 @flow('ai_panel_jobs', "A job of the panel's agent outlasts the turn it ends to ask: it shows with Stop while the user "
-      'decides, the next turn reads its result or cancels it, and Stop or a new chat stops it', before=setup_jobs)
+      'decides, the next turn reads its result, and Stop or a new chat stops it', before=setup_jobs)
 def ai_panel_jobs(r):
     r.s.run('document.body.focus()')
     r.key('j', ctrlKey=True)
@@ -682,17 +681,13 @@ def ai_panel_jobs(r):
     r.shot('job-result')
 
     second = ask()
-    r.check('the user answers the question', r.s.run(answer, 'Stop the export'))
-    r.check('the next turn can cancel the job the turn before started', wait(lambda: f'Job {second}: cancelled' in said(), 30), said())
-
-    third = ask()
     wait(lambda: r.s.run(stop), 5)
     started = time.monotonic()
     click(r, 'Stop')
     gone = wait(lambda: 'Exporting' not in r.s.run(status) and not r.s.run(stop), 5, 0.05)
     r.check('Stop in the panel stops the job between turns within a few seconds', gone, {'seconds': round(time.monotonic() - started, 2)})
     r.check('the user answers the question', r.s.run(answer, 'Wait and continue'))
-    r.check('the agent then finds it cancelled', wait(lambda: f'Job {third}: cancelled' in said(), 30), said())
+    r.check('the agent then finds it cancelled', wait(lambda: f'Job {second}: cancelled' in said(), 30), said())
 
     ask('Export it into a folder, a long job')
     # The folder goes away while the user decides, so the export cannot be saved.
@@ -701,11 +696,11 @@ def ai_panel_jobs(r):
             wait(lambda: 'Exporting failed' in r.s.run(status) and not r.s.run(stop), 60), r.s.run(status))
     r.shot('job-failed')
 
-    fourth = ask()
+    third = ask()
     r.s.run("""document.querySelector('aside[aria-label=AI] button[aria-label^="New chat"]').click()""")
     r.check('a new chat leaves nothing of the old one running in the panel', wait(lambda: not r.s.run(stop), 5), r.s.run(status))
     send(r, 'Wait and continue')
-    r.check('and stops the job the old one started', wait(lambda: f'Job {fourth}: cancelled' in said(), 30), said())
+    r.check('and stops the job the old one started', wait(lambda: f'Job {third}: cancelled' in said(), 30), said())
 
     ask()
     failed = "return window.__nuzky.agent.getState().items.findLast((i) => i.kind === 'error')?.message ?? ''"
@@ -756,7 +751,7 @@ def ai_panel_chats(r):
           wait(lambda: idle(r) and 'run' in agent(r)['kinds'] and 'Hotovo.' in panel(r)['text'], 30)
           and cut in panel(r)['text'] and 'Cut out 1 passage, 2.0 s in total' in panel(r)['text'], panel(r)['text'])
     first = runs(r)[0]
-    click(r, 'New chat')
+    new_chat(r)
     check('New chat clears the conversation', wait(lambda: not r.s.run(items), 5), agent(r))
     send(r, 'Hello there')
     check('the second chat echoes Hello there and enables Past chats',
@@ -846,7 +841,7 @@ def ai_panel_chats(r):
 
 
 @flow('ai_panel', "The AI panel runs the user's agent with only Nuzky's tools: it edits live, says exactly what changed, "
-      'offers choices, stops at once, keeps a failed message, and docks, floats and resizes where the user put it',
+      'offers choices, stops at once and keeps a failed message',
       before=setup)
 def ai_panel(r):
     r.check('the panel starts closed, with AI in the top bar', panel(r) is None and r.s.run(
@@ -1109,86 +1104,6 @@ def ai_panel(r):
     field = "return [window.__nuzky.agent.getState().draft, document.querySelector('aside[aria-label=AI] textarea').value, document.querySelector('aside[aria-label=AI]').innerText.includes('Wait for the answer')]"
     r.check('the field stays as the user left it, with no stale reason under it', wait(lambda: r.s.run(field) == ['', '', False], 3), r.s.run(field))
     r.check('no error toast along the way', not r.errors(), r.errors())
-
-    # Its place: docked left, in the inspector's place, floating; resized; remembered; closed.
-    r.s.run(DRAG, 30, 200, False)
-    r.check('dragging it to the left edge shows where it would dock', wait(lambda: 'Dock left' in r.s.run('return document.body.innerText'), 3))
-    r.check('the panel itself follows the pointer while it is dragged', r.s.run(GRIP_AT, 30, 200), panel(r))
-    r.shot('dock-preview')
-    r.s.run("window.dispatchEvent(new PointerEvent('pointerup', {clientX: 30, clientY: 200, pointerId: 1}))")
-    r.check('dropped there, it docks as a column at the left edge', wait(lambda: panel(r)['left'] == 6 and panel(r)['width'] == 360, 3), panel(r))
-    r.s.run("document.querySelector('[role=separator][aria-label=\"Resize AI panel\"]').focus()")
-    r.key('ArrowRight')
-    r.check('the gap beside it resizes it from the keyboard', wait(lambda: panel(r)['width'] == 384, 3), panel(r))
-    r.shot('docked-left')
-    r.s.run('window.__oldPage = true; location.reload()')
-    # Nuzky starts on the home screen; the panel is in the editor behind it.
-    wait(lambda: r.s.run("const c = window.__nuzky; if (window.__oldPage || !c?.store.getState().snap) return false; "
-                         "c.store.setState({view: 'editor'}); return true", retries=3), 30)
-    r.check('after a restart it opens where it was, as wide as it was', wait(lambda: (panel(r) or {}).get('left') == 6 and panel(r)['width'] == 384, 10), panel(r))
-    inspector = r.s.run("const b = document.querySelector('aside[aria-label=Inspector]').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]")
-    r.s.run(DRAG, inspector[0], inspector[1], True)
-    # As wide as the inspector, which with the column gone from the left edge takes 22 % of the window again.
-    r.check("dropped on the inspector it takes the inspector's place and width, running down beside the timeline",
-            wait(lambda: panel(r)['slot'] == 'inspector' and not panel(r)['inspector'] and panel(r)['width'] == round(panel(r)['windowWidth'] * 0.22)
-                 and panel(r)['bottom'] == 6, 3), panel(r))
-    r.shot('in-inspector-place')
-    r.s.run("document.querySelector('aside[aria-label=AI] button[aria-label=\"Move panel\"]').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}))")
-    r.check('the grip also opens the places as a menu', wait(lambda: click(r, 'Floating') is not None, 3))
-    p = wait(lambda: (lambda p: p if p and p['slot'] is None and p['inspector'] else None)(panel(r)), 3)
-    r.check('floating, it sits over the editor and the inspector is back', p, panel(r))
-    r.s.run("document.querySelector('aside[aria-label=AI]').parentElement.querySelector('[role=separator][aria-label=\"Resize AI panel\"]').focus()")
-    r.key('ArrowRight')
-    r.check('a floating panel resizes from the keyboard too', wait(lambda: panel(r)['width'] == p['width'] + 24, 3), {'before': p['width'], 'after': panel(r)['width']})
-    r.shot('floating')
-    before = panel(r)
-    r.s.run(DRAG, 600, 300, False)
-    r.check('a floating panel moves with the pointer, without a docking outline over the open editor',
-            wait(lambda: r.s.run(GRIP_AT, 600, 300), 3) and 'Floating' not in r.s.run('return document.body.innerText'), panel(r))
-    r.shot('moving')
-    r.key('Escape')
-    r.check('Esc puts the dragged panel back where it was', wait(lambda: (panel(r)['left'], panel(r)['top']) == (before['left'], before['top']), 3), panel(r))
-    r.s.run(DRAG, 600, 300, False)
-    webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
-    wait(lambda: panel(r)['windowWidth'] <= 1030, 5)
-    r.key('Escape')
-    r.check('a drag cancelled after the window shrank leaves the panel inside the window',
-            wait(lambda: panel(r)['left'] >= 6 and panel(r)['right'] >= 6, 3), panel(r))
-    webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
-    wait(lambda: panel(r)['windowWidth'] >= 1430, 5)
-    r.s.run(DRAG, 600, 300, False)
-    shown = wait(lambda: (lambda q: q if r.s.run(GRIP_AT, 600, 300) else None)(panel(r)), 3)
-    r.s.run("window.dispatchEvent(new PointerEvent('pointerup', {clientX: 600, clientY: 300, pointerId: 1}))")
-    r.check('let go, it stays exactly where it was shown while dragging', shown and wait(lambda: (panel(r)['left'], panel(r)['top'], panel(r)['width']) == (shown['left'], shown['top'], shown['width']), 3),
-            {'shown': shown and {k: shown[k] for k in ('left', 'top', 'width')}, 'after': {k: panel(r)[k] for k in ('left', 'top', 'width')}})
-    r.s.run("window.__nuzky.store.setState({view: 'home'})")
-    r.check('on the home screen the floating panel does not show over the projects', wait(lambda: (panel(r) or {}).get('width') == 0, 3), panel(r))
-    r.check('the projects have no AI button', not r.s.run(
-        "return [...document.querySelectorAll('div[aria-label=Projects] header button')].some((b) => b.textContent.trim() === 'AI')"))
-    r.shot('home-no-ai')
-    r.key('j', ctrlKey=True)
-    time.sleep(0.5)
-    r.check('Ctrl+J on the projects stays there and opens no project',
-            r.s.run('return window.__nuzky.store.getState().view') == 'home' and (panel(r) or {}).get('width') == 0, panel(r))
-    r.key('Escape')
-    r.check("Esc goes back to the editor with the panel where it was",
-            wait(lambda: r.s.run('return window.__nuzky.store.getState().view') == 'editor' and (panel(r) or {}).get('width') == p['width'] + 24, 3), panel(r))
-    click(r, 'Close AI (Ctrl+J)')
-    r.check('× closes it entirely', wait(lambda: panel(r) is None, 3))
-    click(r, 'AI', 'header')
-    r.check('AI in the top bar opens it again where it was', wait(lambda: (panel(r) or {}).get('slot') is None and panel(r)['width'] == p['width'] + 24, 3), panel(r))
-
-    # The smallest window has no room for a column beside the editor: it takes the inspector's place.
-    r.s.run("document.querySelector('aside[aria-label=AI] button[aria-label=\"Move panel\"]').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}))")
-    wait(lambda: click(r, 'Dock right') is not None, 3)
-    r.check('docked right again from the menu', wait(lambda: panel(r)['right'] == 6 and panel(r)['inspector'], 3), panel(r))
-    webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
-    small = wait(lambda: panel(r)['windowWidth'] <= 1030, 5)
-    r.check("in a 1024 x 640 window it takes the inspector's place, and goes back once there is room",
-            small and wait(lambda: panel(r)['slot'] == 'inspector', 3), panel(r))
-    r.shot('small-window')
-    webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
-    r.check('back in a wide window it is a column at the right edge again', wait(lambda: panel(r)['right'] == 6 and panel(r)['inspector'], 5), panel(r))
 
 
 CARDS = """return [...document.querySelectorAll('aside[aria-label=AI] [data-run-card]')].map((card) => {

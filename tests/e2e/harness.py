@@ -204,7 +204,7 @@ target.dispatchEvent(new KeyboardEvent('keydown', Object.assign({key: arguments[
 
 class Run:
     def __init__(self, name, runtime):
-        self.name, self.work = name, OUT / name
+        self.name, self.work, self.began = name, OUT / name, time.monotonic()
         shutil.rmtree(self.work, ignore_errors=True)
         (self.work / 'data/nuzky/projects').mkdir(parents=True)
         # Nor is it asked whether Nuzky may send its author anything; tests/e2e/telemetry.py asks.
@@ -277,7 +277,7 @@ class Run:
         return env
 
     def check(self, name, ok, detail=None):
-        self.checks.append({'check': name, 'ok': bool(ok), 'detail': detail})
+        self.checks.append({'check': name, 'ok': bool(ok), 'detail': detail, 'at': round(time.monotonic() - self.began, 1)})
         print(f"  {'ok  ' if ok else 'FAIL'} {name}" + ('' if ok or detail is None else f': {detail}'), flush=True)
         return bool(ok)
 
