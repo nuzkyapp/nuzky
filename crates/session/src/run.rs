@@ -202,9 +202,13 @@ impl ProjectSession {
     pub fn undo_run(&self, run_id: &str) -> Result<RunResult> {
         let mut inner = self.inner.lock().unwrap();
         inner.user_editable()?;
-        inner.split_answer(run_id);
+        let joined = inner.split_answer(run_id);
         ensure!(inner.newest_run() == Some(run_id), "UNDO_UNAVAILABLE: run is not the last history entry");
-        inner.undo_newest(run_id)
+        let result = inner.undo_newest(run_id)?;
+        if joined && let Some(Answer { first, before, .. }) = &inner.answer {
+            inner.summarize(first.clone(), first.clone(), before);
+        }
+        Ok(result)
     }
 
     /// Takes back the undo step that began with the run `run_id`, with every run that joined it, as Undo does.
@@ -294,15 +298,25 @@ impl Inner {
         Some(joined.map_or(run, |(id, _)| id))
     }
 
-    /// The newest run of an answer is a step of its own again, so its agent can undo it alone.
-    fn split_answer(&mut self, run_id: &str) {
-        let Some(answer) = &mut self.answer else { return };
+    /// The newest run of an answer is a step of its own again, so its agent can undo it alone. False when it was not
+    /// joined to an earlier one.
+    fn split_answer(&mut self, run_id: &str) -> bool {
+        let Some(answer) = &mut self.answer else { return false };
         if self.editor.last_key() == Some(run_key(&answer.first).as_str())
             && let Some((_, between)) = answer.joined.pop_if(|(id, _)| id == run_id)
         {
             let label = self.history.run_label(run_id).unwrap_or_default().to_owned();
             self.editor.split_last(between, &run_key(run_id), &label);
+            self.history.split(run_id);
+            return true;
         }
+        false
+    }
+
+    fn summarize(&self, run_id: String, step: String, before: &Project) {
+        let project = &self.editor.project;
+        let changes = crate::summary::summarize(before, project);
+        self.emit(SessionEvent::RunSummary { run_id, changes, step, changed: before != project });
     }
 
     pub(super) fn finish(&mut self, action: EndAction) -> Result<()> {
@@ -328,11 +342,7 @@ impl Inner {
         fs::remove_file(storage::sidecar(&self.path, ".checkpoint.json")).context("Removing run checkpoint")?;
         let run = self.run.take().context("INVALID_RUN: no open run")?;
         self.requests.clear();
-        self.emit(SessionEvent::RunSummary {
-            run_id: run.info.run_id,
-            changes: crate::summary::summarize(&before, &self.editor.project),
-            step,
-        });
+        self.summarize(run.info.run_id, step, &before);
         log::info!(target: "action", "ai run {}", if matches!(action, EndAction::Keep) { "kept" } else { "discarded" });
         self.emit(SessionEvent::Run(None));
         Ok(())

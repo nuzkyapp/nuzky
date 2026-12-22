@@ -9,7 +9,6 @@ import { useDock } from "./dock";
 import { languageName } from "./transcript";
 import { HIDDEN, OFFER, chatTitle, describeContext, jobTitle, offered, settled, toolName, withCall, type Attachment, type ChatSummary as Summary, type Choice, type PromptContext, type RunChange, type Step } from "./agentSteps";
 import { useEditor } from "./store";
-import type { Snapshot } from "./types";
 
 export type { Attachment, Choice, PromptContext, RunChange, Step } from "./agentSteps";
 
@@ -38,11 +37,13 @@ export type AgentEvent =
   | { chat: string; type: "done"; stopped: boolean }
   | { chat: string; type: "error"; code: AgentErrorCode; message: string };
 
-/** What a run that ended changed: sent just before it ends, and again with what the cut removed once counted. */
+/** What a run that ended changed: sent just before it ends, and again with what the cut removed once counted or once the agent took back part of it. */
 interface RunSummary {
   /** The run, or the first one that answered the same message, whose undo step it joined; `changes` count them all. */
   runId: string;
   changes: RunChange[];
+  /** The project differs from before that step, so Undo has something to take back. */
+  changed: boolean;
   /** It cut something out of the video, so a recap can show it. */
   cut: boolean;
 }
@@ -67,12 +68,14 @@ export type ChatItem =
   | {
       kind: "run";
       label: string;
-      snap: Snapshot | null;
+      /** It changed the project, so Undo has something to take back. */
+      changed: boolean;
       stopped: boolean;
       changes: RunChange[] | null;
       runId: string | null;
       /** It cut something a recap can show. */
       cut: boolean;
+      /** It was taken back, here, with the editor's Undo or by the agent, and not made again since. */
       undone?: boolean;
     }
   | { kind: "stopped" }
@@ -260,16 +263,13 @@ export async function openChat(id: string) {
 
 /** Keeps the chat with its project: after each turn, and when something in it changes between turns. */
 async function saveChat(chat: string, items: ChatItem[]) {
-  // A run's snapshot is the whole project, and only undoes it while this session lasts. A problem is about that moment:
-  // reopened, its Try again or "Your message is still here" would no longer be true. What was said on the Your style
-  // page, which shares the conversation, is about every project.
+  // A problem is about that moment: reopened, its Try again or "Your message is still here" would no longer be true.
+  // What was said on the Your style page, which shares the conversation, is about every project.
   let style = false;
-  const kept = items
-    .filter((it) => {
-      if (it.kind === "user") style = it.context === "Your style";
-      return !style && it.kind !== "error";
-    })
-    .map((it) => (it.kind === "run" ? { ...it, snap: null } : it));
+  const kept = items.filter((it) => {
+    if (it.kind === "user") style = it.context === "Your style";
+    return !style && it.kind !== "error";
+  });
   const first = kept.find((i) => i.kind === "user");
   if (first?.kind !== "user") return;
   const title = chatTitle(first);
@@ -512,11 +512,6 @@ async function start(text: string, context: PromptContext) {
   }
 }
 
-/** The run card's own Undo ran and undid the run: it says so instead of offering Undo again. */
-export function markUndone(index: number) {
-  useAgent.setState((s) => ({ items: s.items.map((it, i) => (i === index && it.kind === "run" ? { ...it, undone: true } : it)) }));
-}
-
 /** Answers the agent's question with the option picked. */
 export function choose(id: string, label: string) {
   if (sendBlocked()) return;
@@ -622,21 +617,25 @@ function onEvent(e: AgentEvent) {
 /** What the run ending next changed; it arrives just before the run ends. */
 let pendingSummary: RunSummary | null = null;
 
+export function takeRunSummary(): RunSummary | null {
+  const summary = pendingSummary;
+  pendingSummary = null;
+  return summary;
+}
+
 /**
  * The run the panel's agent opened has ended. Returns true when the panel shows it (with Undo),
  * so the editor does not also toast it; a run from an agent in a terminal is not the panel's.
  */
-export function panelRunEnded(label: string, snap: Snapshot | null): boolean {
+export function panelRunEnded(label: string, summary: RunSummary | null): boolean {
   const s = useAgent.getState();
-  const summary = pendingSummary;
-  pendingSummary = null;
   if (s.status === "idle") return false;
   // Another run for the same message is one undo step with the first, so its card takes the place of the first one's.
   const first = s.items.find((it) => it.kind === "run" && it.runId !== null && it.runId === summary?.runId);
   const run = {
     kind: "run" as const,
     label: first?.kind === "run" ? first.label : label,
-    snap,
+    changed: summary?.changed ?? false,
     stopped: s.status === "stopping",
     changes: summary?.changes ?? null,
     runId: summary?.runId ?? null,
@@ -657,6 +656,14 @@ useEditor.subscribe((s, prev) => {
     const { chats, chat, items, status } = useAgent.getState();
     if (chats?.length && chat === null && !items.length && status === "idle") void openChat(chats[0].id);
   });
+});
+
+// Undo and Redo, wherever pressed, and the agent's own undo take a run back and make it again.
+useEditor.subscribe(({ snap }, prev) => {
+  if (!snap || snap === prev.snap) return;
+  const turned = (it: ChatItem) => it.kind === "run" && it.runId !== null && it.runId === (it.undone ? snap.undoRun : snap.redoRun);
+  if (!useAgent.getState().items.some(turned)) return;
+  useAgent.setState((s) => ({ items: s.items.map((it) => (it.kind === "run" && turned(it) ? { ...it, undone: !it.undone } : it)) }));
 });
 
 // Between turns, a change such as a chosen option or an undone run is kept too.
@@ -692,7 +699,7 @@ export function listenAgentEvents() {
     pendingSummary = payload;
     const { items } = useAgent.getState();
     if (!items.some((it) => it.kind === "run" && it.runId === payload.runId)) return;
-    const next = items.map((it) => (it.kind === "run" && it.runId === payload.runId ? { ...it, changes: payload.changes, cut: payload.cut } : it));
+    const next = items.map((it) => (it.kind === "run" && it.runId === payload.runId ? { ...it, changes: payload.changes, changed: payload.changed, cut: payload.cut } : it));
     useAgent.setState({ items: next });
   });
 }
