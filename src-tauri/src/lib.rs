@@ -1435,6 +1435,8 @@ pub fn run() {
             {
                 let handle = app.handle().clone();
                 let listening = running.and_then(|running| {
+                    let running = Arc::new(running);
+                    app.manage(running.clone());
                     running.listen(move |shown| {
                         let app = handle.clone();
                         let asked = handle.run_on_main_thread(move || {
@@ -1883,6 +1885,12 @@ pub fn run() {
             tauri::RunEvent::Ready => {
                 if let Err(error) = test_bridge::ready(app) {
                     log::error!("UI flow bridge: {error:#}");
+                }
+            }
+            #[cfg(windows)]
+            tauri::RunEvent::Ready => {
+                if let Some(running) = app.try_state::<Arc<one_window::Running>>() {
+                    running.started();
                 }
             }
             tauri::RunEvent::Exit => {
