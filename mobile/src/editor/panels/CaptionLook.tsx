@@ -357,7 +357,7 @@ export function StyleTiles({
       },
     );
   return (
-    <SideRow inset={PANEL_PAD} fade>
+    <SideRow fade>
       {(reveal) => (
         <>
           {tiles.map(({ preset, label, own }, i) => {

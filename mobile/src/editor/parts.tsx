@@ -1,5 +1,15 @@
 import { Check, ChevronRight, TriangleAlert, type LucideIcon } from 'lucide-react-native';
-import { Children, useEffect, useRef, useState, type ComponentProps, type ComponentRef, type ReactNode } from 'react';
+import {
+  Children,
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ComponentRef,
+  type ReactNode,
+} from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -27,6 +37,11 @@ import { coverBottom, openPanel, useEditorWidth } from './state';
 export const PREVIEW_SIDEWAYS = 130;
 /** The head of a panel in the dock's place, and the edges around it and its controls. */
 const HEAD_AND_EDGES = 66;
+/** The sides of a panel over the item toolbar, and of one in the dock's place. */
+const EDGE = 16;
+const DOCK_EDGE = 14;
+/** The sides of the panel around, which its rows run out under. */
+const PanelEdge = createContext(EDGE);
 
 /** A tool's panel: floating glass on iOS 26, a solid sheet elsewhere. It takes the dock's place, or with `above` sits
  * over the selected item's toolbar. In the dock's place with the phone held sideways, what is under its head scrolls, so
@@ -37,7 +52,7 @@ export function PanelFrame({ children, above, gap = above ? 8 : 10 }: { children
   const window = useWindowDimensions();
   const [head, ...rest] = Children.toArray(children);
   const low = !above && window.width > window.height;
-  const content = (
+  const inside = (
     <View style={[above ? styles.content : styles.dockContent, { gap }, liquidGlass && { width: width - 24 }]}>
       {low ? (
         <>
@@ -56,6 +71,7 @@ export function PanelFrame({ children, above, gap = above ? 8 : 10 }: { children
       )}
     </View>
   );
+  const content = <PanelEdge value={above ? EDGE : DOCK_EDGE}>{inside}</PanelEdge>;
   if (liquidGlass) {
     if (above)
       return (
@@ -197,7 +213,7 @@ export function Chip({
  */
 export function SideRow({
   label,
-  inset = EDGE,
+  inset: own,
   fade,
   onView,
   children,
@@ -209,6 +225,8 @@ export function SideRow({
   onView?: (from: number, to: number) => void;
   children: (reveal: (e: LayoutChangeEvent) => void) => ReactNode;
 }) {
+  const edge = useContext(PanelEdge);
+  const inset = own ?? edge;
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const seen = useRef({ width: 0, end: 0, done: false });
   const show = () => {
@@ -609,13 +627,14 @@ export function SliderChoice({ sliders }: { sliders: ComponentProps<typeof Slide
  * other parts, leaves too little room for it. */
 export function PanelBody({ rest, children }: { rest: number; children: ReactNode }) {
   const { height } = useWindowDimensions();
+  const edge = useContext(PanelEdge);
   return (
     <ScrollView
       bounces={false}
       keyboardShouldPersistTaps="handled"
       showsVerticalScrollIndicator={false}
-      style={[styles.panelBody, { maxHeight: Math.max(BODY_MIN, height - rest) }]}
-      contentContainerStyle={styles.panelBodyContent}>
+      style={[styles.panelBody, { marginHorizontal: -edge, maxHeight: Math.max(BODY_MIN, height - rest) }]}
+      contentContainerStyle={[styles.panelBodyContent, { paddingHorizontal: edge }]}>
       {children}
     </ScrollView>
   );
@@ -637,7 +656,6 @@ export function KeyboardRoom() {
   return <View ref={ref} style={{ height: below === null ? 0 : Math.max(0, keyboard - below) }} />;
 }
 
-const EDGE = 16;
 /** Three rows of a panel. */
 const BODY_MIN = 116;
 /** The sides of a full panel, which takes the timeline's place too. */
@@ -653,18 +671,18 @@ const PANEL_FILL = liquidGlass ? '#19191b' : color.panel;
 const styles = StyleSheet.create({
   floating: { position: 'absolute', left: 12, right: 12 },
   above: { width: '100%' },
-  low: { flexGrow: 0, marginHorizontal: -14 },
-  lowContent: { paddingHorizontal: 14 },
+  low: { flexGrow: 0, marginHorizontal: -DOCK_EDGE },
+  lowContent: { paddingHorizontal: DOCK_EDGE },
   solid: { backgroundColor: color.panel, borderTopColor: color.hairline, borderTopWidth: 1 },
   content: { paddingVertical: 12, paddingHorizontal: EDGE },
-  dockContent: { paddingTop: 12, paddingHorizontal: 14, paddingBottom: 14 },
+  dockContent: { paddingTop: 12, paddingHorizontal: DOCK_EDGE, paddingBottom: 14 },
   head: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 30 },
   title: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   detail: { flex: 1, color: color.muted, fontFamily: font.regular, fontSize: 12 },
   detailMono: { fontFamily: font.mono },
   detailEnd: { textAlign: 'right' },
-  panelBody: { flexGrow: 0, marginHorizontal: -EDGE },
-  panelBodyContent: { gap: 10, paddingHorizontal: EDGE },
+  panelBody: { flexGrow: 0 },
+  panelBodyContent: { gap: 10 },
   check: { width: 30, height: 30, borderRadius: 15, backgroundColor: '#ffffff', alignItems: 'center', justifyContent: 'center' },
   tabs: { minHeight: 32, flexDirection: 'row', backgroundColor: '#ffffff0d', borderRadius: 9, padding: 2, gap: 2 },
   tab: { flex: 1, borderRadius: 7, borderTopWidth: 1, borderColor: 'transparent', alignItems: 'center', justifyContent: 'center' },
