@@ -43,6 +43,10 @@ def assets(r):
     return r.s.run('return window.__nuzky.store.getState().snap.project.assets', retries=3)
 
 
+def canvas(r):
+    return r.s.run('const c = window.__nuzky.store.getState().snap.project.canvas; return [c.width, c.height]', retries=3)
+
+
 def open_menu(r):
     r.s.run("document.querySelector('[data-record-screen]').click()")
     return wait(lambda: r.s.run(f"const m = {MENU}; return m && [...m.querySelectorAll('[role=menuitem]')].map((i) => i.textContent)"), 10)
@@ -84,6 +88,8 @@ def record_screen(r):
     r.check('Stop ends the recording at once', took < 5, f'{took} s')
     r.check('Stop adds the recording to Media as a silent video', added and added['kind'] == 'video' and not added['hasAudio']
             and Path(added['path']).resolve() == target.resolve() and target.is_file(), added)
+    r.check('the first recording gives the empty project its shape, and the toast says so', canvas(r) == [1920, 1080]
+            and r.s.run("return document.body.textContent.includes('is in Media, and the project has its shape')"), canvas(r))
     r.check('it is named after what it showed', added and added['name'].strip() != '', added and added['name'])
     r.check('the top bar no longer shows a recording', wait(lambda: not r.s.run(f'return !!{INDICATOR}'), 5))
     r.check('nothing is placed on the timeline', all(not t['clips'] for t in r.state()['tracks']), r.state()['tracks'])
@@ -91,7 +97,18 @@ def record_screen(r):
     r.shot('added')
     small_window(r, 'added-1024')
     r.key('z', ctrlKey=True)
-    r.check('one undo takes it out of Media', wait(lambda: len(assets(r)) == count, 5), [a['name'] for a in assets(r)])
+    r.check('one undo takes it out of Media and the shape back', wait(lambda: len(assets(r)) == count and canvas(r) == [1080, 1920], 5),
+            [[a['name'] for a in assets(r)], canvas(r)])
+
+    # A format picked in Ratio, also the one the project has, stays.
+    r.s.run("[...document.querySelectorAll('button')].find((b) => b.title === 'Canvas ratio').click()")
+    wait(lambda: r.s.run("const i = [...document.querySelectorAll('[role=menuitemradio]')].find((b) => b.textContent.startsWith('9:16')); i?.click(); return !!i"), 5)
+    open_menu(r)
+    choose(r, 0)
+    r.s.run(f"[...{INDICATOR}.querySelectorAll('button')].find((b) => b.textContent === 'Stop').click()")
+    r.check('a format the user picked stays', wait(lambda: len(assets(r)) == count + 1, 20) and canvas(r) == [1080, 1920], canvas(r))
+    r.key('z', ctrlKey=True)
+    wait(lambda: len(assets(r)) == count, 5)
 
     # A window, then Discard: nothing is added and the file is gone.
     items = open_menu(r)
