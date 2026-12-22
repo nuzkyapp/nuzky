@@ -166,7 +166,7 @@ impl Assets {
 }
 
 fn key(path: &Path) -> PathBuf {
-    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    nuzky_engine::media::real_path(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Reads each local file the timeline plays. A file that is not on this computer, or that Nuzky

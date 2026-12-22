@@ -14,6 +14,7 @@ from pathlib import Path
 
 MACOS, WINDOWS = sys.platform == 'darwin', sys.platform == 'win32'
 LINUX = not (MACOS or WINDOWS)
+TRASH = 'Recycle Bin' if WINDOWS else 'Trash'
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / 'tmp-test'
 MODELS = FIXTURES / 'xdg/data/nuzky/models'

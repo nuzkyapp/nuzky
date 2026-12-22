@@ -3,10 +3,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use nuzky_engine::{Project, format::Saved};
+use nuzky_engine::{Project, format::Saved, replace::replace};
 use serde::{Serialize, de::DeserializeOwned};
+
+const HELD_PATIENCE: Duration = Duration::from_secs(1);
 
 pub(crate) fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
@@ -38,32 +41,14 @@ pub(crate) fn save_bytes(path: &Path, bytes: &[u8], wait: bool) -> Result<()> {
             .with_context(|| format!("Creating {}", tmp.display()))?;
         file.write_all(bytes).context("Writing project state")?;
         file.sync_all().context("Syncing project state")?;
-        replace(&tmp, path, wait).with_context(|| format!("Saving {}", path.display()))?;
+        let patience = if wait { HELD_PATIENCE } else { Duration::ZERO };
+        replace(&tmp, path, patience).with_context(|| format!("Saving {}", path.display()))?;
         Ok(())
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     result
-}
-
-/// Windows refuses to replace a file another program holds open without sharing its deletion, as a virus scan,
-/// a backup or a file preview does for a moment, so a save that may `wait` waits a second for it to let go.
-fn replace(from: &Path, to: &Path, wait: bool) -> std::io::Result<()> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-    loop {
-        match fs::rename(from, to) {
-            Err(error)
-                if wait
-                    && cfg!(windows)
-                    && error.kind() == std::io::ErrorKind::PermissionDenied
-                    && std::time::Instant::now() < deadline =>
-            {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            result => return result,
-        }
-    }
 }
 
 /// Writes a new project file without ever replacing one, also one created since the caller looked.

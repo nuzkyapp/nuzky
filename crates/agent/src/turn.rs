@@ -234,6 +234,7 @@ impl Turn {
         let errors = tail.clone();
         let signed_out = Arc::new(AtomicBool::new(false));
         let (signing_in, antigravity) = (signed_out.clone(), req.agent == AgentId::Antigravity);
+        let opencode = req.agent == AgentId::Opencode;
         std::thread::spawn(move || {
             for line in BufReader::new(stderr).lines().map_while(std::result::Result::ok) {
                 // It would wait for a Google sign-in nobody can finish here.
@@ -310,7 +311,13 @@ impl Turn {
                 let code = status.ok().and_then(|s| s.code()).map_or("a signal".to_owned(), |c| format!("code {c}"));
                 AgentEvent::Error {
                     code: ErrorCode::AgentFailed,
-                    message: if tail.trim().is_empty() { format!("The agent exited with {code}.") } else { tail },
+                    message: if opencode && opencode::unsupported(&tail) {
+                        opencode::UNSUPPORTED.into()
+                    } else if tail.trim().is_empty() {
+                        format!("The agent exited with {code}.")
+                    } else {
+                        tail
+                    },
                 }
             };
             let end = match end {

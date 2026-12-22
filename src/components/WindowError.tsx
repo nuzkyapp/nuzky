@@ -7,7 +7,12 @@ import { Button } from "./ui";
 
 const log = (message: string) => void api.logUiError(message).catch(() => {});
 
-window.addEventListener("error", (e) => log(`${e.message} at ${e.filename}:${e.lineno}:${e.colno}`));
+/** The browser finishing a resize one frame later, which Chromium reports as an error of the page. */
+const isResizeNotice = (e: ErrorEvent) => e.message.startsWith("ResizeObserver loop");
+
+window.addEventListener("error", (e) => {
+  if (!isResizeNotice(e)) log(`${e.message} at ${e.filename}:${e.lineno}:${e.colno}`);
+});
 window.addEventListener("unhandledrejection", (e) => log(`Unhandled rejection: ${e.reason instanceof Error ? (e.reason.stack ?? e.reason.message) : String(e.reason)}`));
 
 /** A bug while drawing the interface shows this instead of an empty window; the project lives in Rust and stays saved. */

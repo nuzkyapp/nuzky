@@ -7,6 +7,7 @@ import { addAdjustmentLayer, findClip, mainClips, useEditor } from "../../lib/st
 import type { Adjust, LogProfile, Lut } from "../../lib/types";
 import { BeforeAfter, Button, LockReason, Menu, PresetTile, lockedProps, useLockReason } from "../ui";
 import { ImportTile } from "./assets";
+import { TRASH } from "../../lib/system";
 
 // Shown when the clip has no thumbnail yet: a sky, a horizon and grass reveal colour shifts.
 const SCENE = "linear-gradient(180deg, #7fb2e5 0%, #d9c7a3 52%, #4f7d3f 53%, #2c4a25 100%)";
@@ -267,7 +268,7 @@ function Luts({ target }: { target: Target }) {
           at={menu.at}
           keyboard={menu.keyboard}
           onClose={() => setMenu(null)}
-          items={[{ label: "Move to Trash", danger: true, run: () => void removeLut(menu.lut) }]}
+          items={[{ label: `Move to ${TRASH}`, danger: true, run: () => void removeLut(menu.lut) }]}
         />
       )}
     </section>

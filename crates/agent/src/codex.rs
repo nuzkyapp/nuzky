@@ -10,10 +10,6 @@ use std::process::Command;
 /// Everything that would give Codex a tool besides Nuzky's, its image generation and its web search. `-c` rather
 /// than `--disable`, since Codex refuses to start on a feature name it no longer knows but only warns about a setting.
 const OFF: &[&str] = &[
-    // Reads only what Codex itself needs and writes nothing, so image generation cannot take a user's
-    // file as a reference and send it to OpenAI; a read-only sandbox would still read every file.
-    "default_permissions=\"nuzky\"",
-    "permissions.nuzky.filesystem={\":minimal\"=\"read\"}",
     "approval_policy=\"never\"",
     // Searches OpenAI's index on OpenAI's servers; "live" would fetch pages as the search goes.
     "web_search=\"cached\"",
@@ -24,9 +20,6 @@ const OFF: &[&str] = &[
     "features.plugins=false",
     "features.hooks=false",
     "features.multi_agent=false",
-    // Offered only with a paid ChatGPT login. It saves the image under Codex's home without the sandbox
-    // and reports at most a step without the image in --json, so the panel shows only the import that follows.
-    "features.image_generation=true",
     "features.view_image=false",
     "features.tool_suggest=false",
     "features.sleep_tool=false",
@@ -37,6 +30,22 @@ const OFF: &[&str] = &[
     // offered directly, every Nuzky call shows in the panel.
     "features.code_mode.direct_only_tool_namespaces=[\"mcp__nuzky\"]",
 ];
+
+/// Reads only what Codex itself needs and writes nothing, so image generation cannot take a user's file as a
+/// reference and send it to OpenAI. The generation is offered only with a paid ChatGPT login. It saves the image under
+/// Codex's home without the sandbox and reports at most a step without the image in --json, so the panel shows only
+/// the import that follows.
+const MINIMAL_READS: &[&str] = &[
+    "default_permissions=\"nuzky\"",
+    "permissions.nuzky.filesystem={\":minimal\"=\"read\"}",
+    "features.image_generation=true",
+];
+
+/// Codex's Windows sandbox cannot limit what is read and refuses to start with `MINIMAL_READS`. A read-only sandbox
+/// reads every file, so image generation, the one tool that could send a file away, stays off.
+const READ_ONLY: &[&str] = &["sandbox_mode=\"read-only\"", "features.image_generation=false"];
+
+const LIMITS_READS: bool = !cfg!(windows);
 
 const IMAGES: &str = "When the user asks for a picture that is not in the project, such as a background, a sticker or a \
 cover, you may make it with image_gen.imagegen. Then import the PNG at the path it gives with import_media and place it.";
@@ -81,13 +90,15 @@ pub(crate) fn command(req: &TurnRequest) -> Command {
     // The login and panel-selected model stay; config.toml, with its MCP servers, plugins and rules, does not.
     // Codex still loads global AGENTS.md: neither ignore flag nor project_doc_max_bytes disables it.
     c.args(["--json", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check"]);
-    let mut settings: Vec<String> = OFF.iter().map(|s| s.to_string()).collect();
+    let sandbox = if LIMITS_READS { MINIMAL_READS } else { READ_ONLY };
+    let mut settings: Vec<String> = OFF.iter().chain(sandbox).map(|s| s.to_string()).collect();
     settings.push(format!("mcp_servers.nuzky.command={}", string(&req.mcp.command.to_string_lossy())));
     settings.push(format!("mcp_servers.nuzky.args={}", Value::from(req.mcp.args.clone())));
     settings.extend(req.mcp.env.iter().map(|(k, v)| format!("mcp_servers.nuzky.env.{k}={}", string(v))));
     settings.push("mcp_servers.nuzky.required=true".into());
     settings.push("mcp_servers.nuzky.default_tools_approval_mode=\"approve\"".into());
-    settings.push(format!("developer_instructions={}", string(&format!("{SYSTEM} {IMAGES}"))));
+    let instructions = if LIMITS_READS { format!("{SYSTEM} {IMAGES}") } else { SYSTEM.to_owned() };
+    settings.push(format!("developer_instructions={}", string(&instructions)));
     for setting in &settings {
         c.args(["-c", setting]);
     }
@@ -328,7 +339,7 @@ mod tests {
         assert_eq!(args[..3], ["exec", "resume", "--json"]);
         assert_eq!(args[args.len() - 3..], ["--image=/tmp/a b.jpg", "01a12779-e1a0-7391-8130-1242bc8fb459", "-"]);
         assert!(args.contains(&"--ignore-user-config".into()) && args.contains(&"features.shell_tool=false".into()));
-        assert!(!args.iter().any(|a| a.starts_with("sandbox_mode=")));
+        assert_eq!(args.iter().any(|a| a.starts_with("sandbox_mode=")), cfg!(windows));
         // Each setting is TOML that reads back as what Nuzky meant, as Codex parses it.
         let setting = |key: &str| {
             let value = args.iter().find_map(|a| a.strip_prefix(&format!("{key}="))).unwrap();
@@ -337,10 +348,15 @@ mod tests {
         assert_eq!(setting("mcp_servers.nuzky.command"), json!("/opt/Nuzky \"app\""));
         assert_eq!(setting("mcp_servers.nuzky.args"), json!(["mcp", "--project", "/home/u/a b.nuzky"]));
         assert_eq!(setting("mcp_servers.nuzky.env.XDG_RUNTIME_DIR"), json!("/run/user/1000"));
-        assert_eq!(setting("developer_instructions"), json!(format!("{SYSTEM} {IMAGES}")));
-        assert_eq!(setting("features.image_generation"), json!(true));
+        assert_eq!(setting("features.image_generation"), json!(!cfg!(windows)));
         assert_eq!(setting("web_search"), json!("cached"));
-        assert_eq!(setting("default_permissions"), json!("nuzky"));
-        assert_eq!(setting("permissions.nuzky.filesystem"), json!({":minimal": "read"}));
+        if cfg!(windows) {
+            assert_eq!(setting("developer_instructions"), json!(SYSTEM));
+            assert_eq!(setting("sandbox_mode"), json!("read-only"));
+        } else {
+            assert_eq!(setting("developer_instructions"), json!(format!("{SYSTEM} {IMAGES}")));
+            assert_eq!(setting("default_permissions"), json!("nuzky"));
+            assert_eq!(setting("permissions.nuzky.filesystem"), json!({":minimal": "read"}));
+        }
     }
 }
