@@ -37,12 +37,12 @@ const MUSIC_UNDER_LU: f64 = 8.0;
 const DUCK_DB: f32 = 12.0;
 /// Music that starts or ends inside the video fades in this long.
 const FADE_IN_US: i64 = 500_000;
-/// Music that ends this near the end of the video, or after it, was meant to end with it.
-const ENDS_WITH_US: i64 = 1_000_000;
 const DUCK_STEP_DB: f32 = 3.0;
 const MOST_DUCK_DB: f32 = 21.0;
 /// Loudness of the music of a video in which nobody speaks, which the export then levels.
 const ALONE_LUFS: f64 = -16.0;
+/// The beat of a song is this sure; speech stays under 0.05, with music under it about 0.3.
+const SONG_BEAT: f64 = 0.5;
 /// A sound this long is music; a shorter one is an effect.
 const SONG_US: i64 = 20_000_000;
 const FADE_OUT_US: (i64, i64) = (1_500_000, 4_000_000);
@@ -107,7 +107,8 @@ pub fn plan(
     let mut trial = Trial { project: project.clone(), edits: Vec::new() };
     let changing = ask.run_id.is_some();
     ready(missing(&trial.project, cache))?;
-    let mut voices = voices(&trial.project, cache, going)?;
+    let asked = asked_song(&trial.project, ask);
+    let mut voices = voices(&trial.project, asked.as_deref(), cache, going)?;
     if let Some(wanted) = &ask.voice {
         let wanted: Vec<String> = wanted.iter().map(name).collect();
         voices.iter_mut().for_each(|voice| voice.set.retain(|setting, _| wanted.contains(setting)));
@@ -128,14 +129,20 @@ pub fn plan(
     // A level the user chose is theirs: what it covers is only said.
     let mut free = Free { music: false, effects: ask.effects_db.is_none() };
     if changing {
-        if let Some(song) = song(&trial.project, ask, length, &speakers, cache, going)? {
-            free.music = song.was.is_none() && ask.music_under_db.is_none() && ask.duck_db.is_none();
+        let there: Vec<Clip> = songs(&trial.project, &speakers).into_iter().map(|(clip, _)| clip.clone()).collect();
+        let usual = ask.music_under_db.is_none() && ask.duck_db.is_none();
+        if stays(&there, ask, asked.as_deref()) {
+            free.music = usual && there.iter().all(untouched);
+            answer["music"] = keep_music(&mut trial, &there, ask, length, voice_lufs, cache, going)?;
+        } else if let Some(song) = song(&trial.project, ask, asked, &there, cache, going)? {
+            free.music = usual && song.was.is_none();
             let until = last_word(words, length);
             answer["music"] = place_music(&mut trial, &song, ask, (length, until), voice_lufs, cache, going)?;
         }
-        effects = place_effects(&mut trial, ask, length, voice_lufs, cache, going)?;
-        if !effects.is_empty() {
-            answer["effects"] = json!(effects.iter().map(|effect| &effect.said).collect::<Vec<_>>());
+        let already;
+        (effects, already) = place_effects(&mut trial, ask, length, voice_lufs, cache, going)?;
+        if !effects.is_empty() || !already.is_empty() {
+            answer["effects"] = json!(effects.iter().map(|effect| &effect.said).chain(&already).collect::<Vec<_>>());
         }
     }
     if voice_lufs.is_some() {
@@ -253,6 +260,10 @@ fn ducks(clip: &Clip) -> bool {
     ducking(clip) > 0.0
 }
 
+fn volume_of(clip: &Clip) -> f32 {
+    if let ClipContent::Media { volume, .. } = clip.content { volume } else { 1.0 }
+}
+
 fn ducking(clip: &Clip) -> f32 {
     if let ClipContent::Media { duck_db, .. } = clip.content { duck_db } else { 0.0 }
 }
@@ -317,8 +328,18 @@ pub fn make(missing: &[Missing], cache: &Path, going: Going, progress: impl Fn(f
 
 // ---------- The voice ----------
 
-fn voices(project: &Project, cache: &Path, going: Going) -> Result<Vec<Voice>> {
+/// Whether a sound file is a song, also one somebody sings in, which the voice check takes for speech.
+fn is_song(asset: &Asset, asked: Option<&str>, cache: &Path, going: Going) -> bool {
+    asset.kind == AssetKind::Audio
+        && asset.duration_us >= SONG_US
+        && (asked == Some(&asset.id)
+            || nuzky_analysis::beats_cancellable(asset, cache, || going().is_err())
+                .is_ok_and(|beats| beats.confidence >= SONG_BEAT))
+}
+
+fn voices(project: &Project, asked: Option<&str>, cache: &Path, going: Going) -> Result<Vec<Voice>> {
     let mut voices: Vec<Voice> = Vec::new();
+    let mut leveled_by_hand = false;
     for asset in &project.assets {
         let clips: Vec<&Clip> = project
             .tracks
@@ -333,6 +354,10 @@ fn voices(project: &Project, cache: &Path, going: Going) -> Result<Vec<Voice>> {
         going()?;
         let pcm = Pcm::open(&pcm_path(cache, asset))?;
         let Some(check) = voice_check(pcm.samples()) else { continue };
+        if is_song(asset, asked, cache, going) {
+            continue;
+        }
+        leveled_by_hand |= clips.iter().any(|clip| volume_of(clip) != 1.0);
         let (problems, set) = needs(&check, sound_only_in(cache, asset));
         let set = set.into_iter().filter(|(name, _)| !clips.iter().all(|clip| has(clip, name))).collect();
         voices.push(Voice { asset: asset.id.clone(), name: asset.name.clone(), problems, set, check });
@@ -342,7 +367,8 @@ fn voices(project: &Project, cache: &Path, going: Going) -> Result<Vec<Voice>> {
         .iter()
         .map(level)
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), lufs| (low.min(lufs), high.max(lufs)));
-    for voice in &mut voices {
+    // Volumes set by hand are the balance somebody chose; measured from the files, matching them would undo it.
+    for voice in voices.iter_mut().filter(|_| !leveled_by_hand) {
         let why = if loudest - quietest >= TAKES_LU {
             format!("{:.0} LUFS, takes differ by {:.0} LU", level(voice), loudest - quietest)
         } else if level(voice) < FAINT_LUFS {
@@ -453,14 +479,12 @@ fn said_voices(voices: &[Voice]) -> Value {
 
 // ---------- Music ----------
 
-/// A song to lay under the whole video, and the clips it takes the place of.
+/// A song to lay under the video, and the clips it takes the place of.
 struct Song {
     asset: Asset,
     new: bool,
     replaces: Vec<String>,
-    /// Clips of a song placed by hand somewhere in the video keep their place and get only their level.
-    keeps: bool,
-    /// The levels and fades somebody already chose for it, which stay unless asked otherwise.
+    /// The levels and fades somebody already chose for this song, which stay unless asked otherwise.
     was: Option<Was>,
 }
 
@@ -473,11 +497,22 @@ struct Was {
 }
 
 impl Was {
-    /// None for a clip as add_sound places it.
-    fn of(first: &Clip, last: &Clip) -> Option<Self> {
+    fn of(there: &[Clip]) -> Option<Self> {
+        let first = there.iter().min_by_key(|clip| clip.start_us).filter(|_| !there.iter().all(untouched))?;
         let ClipContent::Media { volume, duck_db, fade_in_us, .. } = first.content else { return None };
-        let ClipContent::Media { fade_out_us, .. } = last.content else { return None };
-        (volume != 1.0 || duck_db != 0.0).then_some(Self { volume, duck_db, fade_in_us, fade_out_us })
+        Some(Self { volume, duck_db, fade_in_us, fade_out_us: last_fade(there) })
+    }
+}
+
+/// Whether nobody has set the levels of a song's clip yet, as add_sound places it.
+fn untouched(clip: &Clip) -> bool {
+    volume_of(clip) == 1.0 && !ducks(clip)
+}
+
+fn last_fade(there: &[Clip]) -> i64 {
+    match there.iter().max_by_key(|clip| clip.end_us()).map(|clip| &clip.content) {
+        Some(ClipContent::Media { fade_out_us, .. }) => *fade_out_us,
+        _ => 0,
     }
 }
 
@@ -494,37 +529,108 @@ fn songs<'a>(project: &'a Project, speakers: &[&str]) -> Vec<(&'a Clip, &'a Asse
         .collect()
 }
 
+/// The asset or library id of the song asked for.
+fn asked_song(project: &Project, ask: &MixSound) -> Option<String> {
+    let asked = ask.music.as_deref().map(str::trim).filter(|asked| !asked.is_empty())?;
+    let id = sounds::of_mood(asked).unwrap_or_else(|| asked.to_owned());
+    Some(sounds::existing(&project.assets, &id).map_or(id, |asset| asset.id.clone()))
+}
+
+/// Whether the music on the timeline stays where it is, with its cuts, its gaps and the part of the song it plays. It
+/// is laid anew for another song or another range, and when add_sound only just placed it whole at the start.
+fn stays(there: &[Clip], ask: &MixSound, asked: Option<&str>) -> bool {
+    let another = asked.is_some_and(|asked| there.iter().any(|clip| asset_of(clip) != asked));
+    let placed = |clip: &Clip| {
+        clip.start_us == 0
+            && untouched(clip)
+            && matches!(clip.content, ClipContent::Media { source_in_us: 0, speed: 1.0, .. })
+    };
+    !there.is_empty() && !another && ask.music_range_us.is_none() && !(there.len() == 1 && placed(&there[0]))
+}
+
+/// Levels the music on the timeline where nobody has yet or the user asks to, clip by clip, and ends it with the video.
+fn keep_music(
+    trial: &mut Trial,
+    there: &[Clip],
+    ask: &MixSound,
+    length: i64,
+    voice_lufs: Option<f64>,
+    cache: &Path,
+    going: Going,
+) -> Result<Value> {
+    let fresh = there.iter().all(untouched);
+    let full = voice_lufs.unwrap_or(ALONE_LUFS);
+    let (usual_under, usual_duck) = if voice_lufs.is_some() { (MUSIC_UNDER_LU, DUCK_DB) } else { (0.0, 0.0) };
+    let under = ask.music_under_db.or(fresh.then_some(usual_under));
+    let duck = ask.duck_db.or(fresh.then_some(usual_duck));
+    let mut titles: Vec<String> = Vec::new();
+    for clip in there {
+        let asset = trial.project.asset(asset_of(clip)).context("MISSING_ASSET: a song's file")?.clone();
+        if let Some(under) = under {
+            let loud = loud_passages(&blocks(&pcm_path(cache, &asset), going)?).unwrap_or(ALONE_LUFS);
+            let volume = db_to_gain((full - under - loud).clamp(-60.0, 12.0));
+            trial.set(|other| other.id == clip.id, |v, _| *v = volume)?;
+        }
+        if let Some(duck) = duck {
+            trial.set(|other| other.id == clip.id, |_, d| *d = duck)?;
+        }
+        if !titles.contains(&asset.name) {
+            titles.push(asset.name);
+        }
+    }
+    let past: Vec<String> = there.iter().filter(|clip| clip.start_us >= length).map(|clip| clip.id.clone()).collect();
+    let mut edits = Vec::new();
+    for clip in there.iter().filter(|clip| clip.start_us < length && clip.end_us() > length) {
+        let duration_us = length - clip.start_us;
+        edits.push(EditCmd::TrimClip {
+            clip_id: clip.id.clone(),
+            start_us: clip.start_us,
+            duration_us,
+            source_in_us: None,
+        });
+        edits.push(update(&clip.id, &json!({"fadeOutUs": last_fade(there).min(duration_us)}))?);
+    }
+    if !past.is_empty() {
+        edits.push(EditCmd::DeleteClips { clip_ids: past });
+    }
+    if !edits.is_empty() {
+        trial.apply(edits)?;
+    }
+    let from = there.iter().map(|clip| clip.start_us).min().unwrap_or(0);
+    let to = there.iter().map(Clip::end_us).max().unwrap_or(length).min(length);
+    let mut said = json!({"title": titles.join(", "), "range_us": [from, to], "kept": true});
+    if let Some(under) = under {
+        said["under_db"] = json!(under);
+    }
+    if let Some(duck) = duck {
+        said["duck_db"] = json!(duck);
+    }
+    Ok(said)
+}
+
 fn song(
     project: &Project,
     ask: &MixSound,
-    length: i64,
-    speakers: &[&str],
+    asked: Option<String>,
+    there: &[Clip],
     cache: &Path,
     going: Going,
 ) -> Result<Option<Song>> {
-    let there = songs(project, speakers);
-    let replaces = there.iter().map(|(clip, _)| clip.id.clone()).collect();
-    let Some(asked) = ask.music.as_deref().map(str::trim).filter(|asked| !asked.is_empty()) else {
-        let Some((first, asset)) = there.first() else { return Ok(None) };
-        let last = there.iter().map(|(clip, _)| *clip).max_by_key(|clip| clip.end_us()).unwrap_or(first);
-        let whole = first.start_us == 0
-            && last.end_us() >= length - ENDS_WITH_US
-            && there.iter().all(|(_, other)| other.id == asset.id);
-        let keeps = !whole && ask.music_range_us.is_none();
-        return Ok(Some(Song { asset: (*asset).clone(), new: false, replaces, keeps, was: Was::of(first, last) }));
-    };
-    let id = sounds::of_mood(asked).unwrap_or_else(|| asked.to_owned());
-    if let Some(asset) = project.asset(&id).or_else(|| sounds::existing(&project.assets, &id)) {
+    let replaces = there.iter().map(|clip| clip.id.clone()).collect();
+    let Some(id) = asked.or_else(|| there.first().map(|clip| asset_of(clip).to_owned())) else { return Ok(None) };
+    if let Some(asset) = project.asset(&id) {
         ensure!(has_audio(asset), "NO_SOUND: {} has no sound", asset.name);
-        return Ok(Some(Song { asset: asset.clone(), new: false, replaces, keeps: false, was: None }));
+        let was = Was::of(there).filter(|_| there.iter().all(|clip| asset_of(clip) == id));
+        return Ok(Some(Song { asset: asset.clone(), new: false, replaces, was }));
     }
     ensure!(
         id.contains(':'),
-        "MUSIC_UNKNOWN: music is one of {}, a sound id from search_sounds or an asset id",
+        "MUSIC_UNKNOWN: {:?} is none of {}, nor a sound id from search_sounds or an asset id",
+        ask.music.as_deref().unwrap_or_default(),
         sounds::moods().join(", ")
     );
     let asset = sounds::asset(&id, cache, || going().is_err(), |_| {})?;
-    Ok(Some(Song { asset, new: true, replaces, keeps: false, was: None }))
+    Ok(Some(Song { asset, new: true, replaces, was: None }))
 }
 
 /// A stretch of a song on one of two lanes, which overlap where one piece fades into the next.
@@ -615,11 +721,6 @@ fn place_music(
     let mut said = json!({
         "title": asset.name, "under_db": (full - loud - 20.0 * f64::from(volume).log10()).round() + 0.0, "duck_db": duck,
     });
-    if song.keeps {
-        trial.set(|clip| song.replaces.contains(&clip.id), |v, d| (*v, *d) = (volume, duck))?;
-        said["kept_place"] = json!(true);
-        return Ok(said);
-    }
     let mut gone: Vec<String> = sounding(&trial.project)
         .filter(|(_, clip, other)| song.replaces.contains(&clip.id) && other.id != asset.id)
         .map(|(_, _, other)| other.name.clone())
@@ -749,6 +850,8 @@ fn moments(project: &Project) -> Vec<Moment> {
             }
         }
     }
+    let length = length_us(project);
+    found.retain(|moment| moment.at_us < length);
     found.sort_by_key(|moment| moment.at_us);
     found
 }
@@ -772,7 +875,7 @@ fn transition_family(kind: TransitionKind) -> Option<&'static str> {
 fn entrance(clip: &Clip) -> Option<Moment> {
     use AnimationKind::*;
     if let ClipContent::Graphic { scene, offset_us: 0, .. } = &clip.content {
-        let (family, at_us) = graphic_entrance(scene)?;
+        let (family, at_us) = graphic_entrance(scene).filter(|(_, at_us)| *at_us < clip.duration_us)?;
         return Some(Moment { at_us: clip.start_us + at_us, what: "graphic comes in".into(), family, weight: 2 });
     }
     let animation = clip.anim_in?;
@@ -836,7 +939,7 @@ fn place_effects(
     voice_lufs: Option<f64>,
     cache: &Path,
     going: Going,
-) -> Result<Vec<Placed>> {
+) -> Result<(Vec<Placed>, Vec<Value>)> {
     let moments = moments(&trial.project);
     let mut wanted: Vec<(Moment, String)> = Vec::new();
     for effect in &ask.effects {
@@ -865,6 +968,7 @@ fn place_effects(
     let reference = voice_lufs.unwrap_or(ALONE_LUFS - 4.0);
     let lane = new_id();
     let (mut assets, mut clips, mut placed) = (Vec::<Asset>::new(), Vec::new(), Vec::new());
+    let mut already = Vec::new();
     let mut used = std::collections::HashMap::<&str, usize>::new();
     for (moment, sound) in &wanted {
         going()?;
@@ -877,6 +981,26 @@ fn place_effects(
             }
             None => sound.clone(),
         };
+        let over_db = ask.effects_db.unwrap_or(0.0);
+        let same: Vec<String> = match family {
+            Some(family) => family.sounds.iter().map(|sound| format!("nuzky:{sound}")).collect(),
+            None => vec![id.clone()],
+        };
+        let same: Vec<&str> =
+            same.iter().filter_map(|id| Some(sounds::existing(&trial.project.assets, id)?.id.as_str())).collect();
+        let there = sounding(&trial.project).find(|(track, clip, asset)| {
+            track.kind == TrackKind::Audio
+                && same.contains(&asset.id.as_str())
+                && (clip.start_us..clip.end_us()).contains(&moment.at_us)
+        });
+        if let Some((clip_id, asset)) = there.map(|(_, clip, asset)| (clip.id.clone(), asset.clone())) {
+            if ask.effects_db.is_some() {
+                let volume = effect_volume(&asset, family, reference, over_db, cache, going)?.map(|(volume, _)| volume);
+                trial.set(|clip| clip.id == clip_id, |v, _| *v = volume.unwrap_or(*v))?;
+            }
+            already.push(json!({"at_us": moment.at_us, "sound": asset.name, "already_there": true}));
+            continue;
+        }
         let known = sounds::existing(&trial.project.assets, &id).or_else(|| sounds::existing(&assets, &id)).cloned();
         let asset = match known {
             Some(asset) => asset,
@@ -891,9 +1015,7 @@ fn place_effects(
                 asset
             }
         };
-        let pcm = nuzky_engine::audio::ensure_pcm(cache, &asset, |_| going())?;
-        let blocks = blocks(&pcm, going)?;
-        let Some(hit) = hit(&blocks) else { continue };
+        let Some((volume, hit)) = effect_volume(&asset, family, reference, over_db, cache, going)? else { continue };
         let start = moment.at_us - hit.at_us;
         let piece = Piece {
             lane: 0,
@@ -903,8 +1025,6 @@ fn place_effects(
             fade_in_us: 0,
             fade_out_us: 0,
         };
-        let over = family.map_or(OTHER_OVER_VOICE_LU, |family| family.over_voice_lu) + ask.effects_db.unwrap_or(0.0);
-        let volume = db_to_gain(reference + over - hit.lufs).min(0.7 / hit.peak.max(0.01)).min(4.0);
         let mut said = json!({"at_us": moment.at_us, "sound": asset.name});
         if !moment.what.is_empty() {
             said["on"] = json!(moment.what);
@@ -924,7 +1044,22 @@ fn place_effects(
         edits.push(EditCmd::PasteClips { clips, at_us });
         trial.apply(edits)?;
     }
-    Ok(placed)
+    Ok((placed, already))
+}
+
+/// How loud to play an effect so that it hits as loud against the voice as its family does, and where it hits.
+fn effect_volume(
+    asset: &Asset,
+    family: Option<&Family>,
+    reference: f64,
+    over_db: f64,
+    cache: &Path,
+    going: Going,
+) -> Result<Option<(f32, Hit)>> {
+    let pcm = nuzky_engine::audio::ensure_pcm(cache, asset, |_| going())?;
+    let over = family.map_or(OTHER_OVER_VOICE_LU, |family| family.over_voice_lu) + over_db;
+    let volume = |hit: &Hit| db_to_gain(reference + over - hit.lufs).min(0.7 / hit.peak.max(0.01)).min(4.0);
+    Ok(hit(&blocks(&pcm, going)?).map(|hit| (volume(&hit), hit)))
 }
 
 struct Hit {

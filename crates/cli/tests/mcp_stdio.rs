@@ -6697,13 +6697,29 @@ fn an_agent_mixes_the_sound_of_a_whole_video_in_one_call() {
     let end = |clip: &Value| clip["startUs"].as_i64().unwrap() + clip["durationUs"].as_i64().unwrap();
     assert_eq!(songs.iter().map(|clip| end(clip)).max(), Some(length), "{state}");
     assert!(hits.len() == 2 && hits[0]["startUs"].as_i64().unwrap() < cut, "a whoosh starts before its hit: {state}");
-    // Music louder than the voice is what the user asked for: it stays so, also mixed again, and the answer warns.
+    // Music louder than the voice is what the user asked for: it stays so when the sound is mixed again, and the answer
+    // warns; the effects already there are not laid a second time.
+    let sounds = |c: &mut Client| -> Vec<Value> {
+        let state = c.call("get_state", json!({}));
+        let tracks = state["tracks"].as_array().unwrap().iter().filter(|track| track["kind"] == "audio");
+        tracks.flat_map(|track| track["clips"].as_array().unwrap().clone()).collect()
+    };
     let loud = c.call("mix_sound", json!({"run_id":run,"voice":[],"music_under_db":-10,"duck_db":0}));
-    let again = c.call("mix_sound", json!({"run_id":run}));
-    for mixed in [&loud, &again] {
-        assert_eq!((&mixed["music"]["under_db"], &mixed["music"]["duck_db"]), (&json!(-10.0), &json!(0.0)), "{mixed}");
-        assert!(mixed["speech"]["hard_to_understand"].is_array(), "{mixed}");
-    }
+    assert_eq!((&loud["music"]["under_db"], &loud["music"]["duck_db"]), (&json!(-10.0), &json!(0.0)), "{loud}");
+    let before = sounds(&mut c);
+    let effects = json!([{"at_us":14_000_000,"sound":"pop"}]);
+    let again = c.call("mix_sound", json!({"run_id":run,"auto_effects":10,"effects":effects}));
+    assert_eq!(sounds(&mut c), before, "{again}");
+    assert!([&loud, &again].iter().all(|mixed| mixed["speech"]["hard_to_understand"].is_array()), "{loud} {again}");
+    // A passage the music was cut out of stays bare.
+    let song = before.iter().find(|clip| clip["startUs"] == 0).unwrap()["id"].clone();
+    c.call(
+        "apply_edits",
+        json!({"run_id":run,"request_id":"bare","edits":[{"type":"trimClip","clipId":song,"startUs":0,"durationUs":5_000_000}]}),
+    );
+    let bare = sounds(&mut c);
+    assert_eq!(c.call("mix_sound", json!({"run_id":run}))["music"]["kept"], true);
+    assert_eq!(sounds(&mut c), bare);
     let unknown = c.error("mix_sound", json!({"run_id":run,"music":"loud"}));
     assert!(unknown.contains("MUSIC_UNKNOWN") && unknown.contains("calm"), "{unknown}");
     c.finish();
