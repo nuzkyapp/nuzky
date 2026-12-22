@@ -144,33 +144,39 @@ impl Meter {
     }
 }
 
-/// Blocks in the 3 s over which a passage's loudness is judged, as EBU Tech 3342 does.
-const PASSAGE: usize = 30;
-pub(crate) const PASSAGE_FRAMES: i64 = (PASSAGE * STEP) as i64;
-/// Passages this far under the programme are background, as in EBU Tech 3342.
-const PASSAGE_GATE_LU: f64 = -20.0;
+/// Blocks a track leads the mix for in a row, about a second of sound, before they count: a few words do, a sound
+/// effect does not.
+const LINE: usize = 10;
+/// Blocks a track leads in all, 3 s, before its level does.
+const HEARD: usize = 30;
+/// Tracks this far under the loudest are background, as the passages EBU Tech 3342 leaves out.
+const TRACK_GATE_LU: f64 = -20.0;
 
-/// Blocks of a passage left out of the comparison, those a limiter took the most from: a single clap fills five.
-const CLAP: usize = 6;
-
-/// How much more a limiter took from one passage than from another, in LU, going by the blocks before and after it;
-/// `gain_db` was put on in between. That is how far it moved speech and the music between it against each other.
-pub(crate) fn balance_change(before: &[f64], after: &[f64], gain_db: f64) -> f64 {
-    let Some(programme) = gated(before) else { return 0.0 };
-    let gate = (programme + PASSAGE_GATE_LU).max(ABSOLUTE_GATE_LUFS);
-    let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
-    for (before, after) in before.as_chunks::<PASSAGE>().0.iter().zip(after.as_chunks::<PASSAGE>().0) {
-        if lufs(before.iter().sum::<f64>() / PASSAGE as f64) < gate {
-            continue;
-        }
-        let mut blocks: Vec<(f64, f64)> = before.iter().copied().zip(after.iter().copied()).collect();
-        blocks.sort_by(|a, b| (a.1 / a.0.max(1e-12)).total_cmp(&(b.1 / b.0.max(1e-12))));
-        let (was, is) = blocks[CLAP..].iter().fold((0.0, 0.0), |(was, is), (b, a)| (was + b, is + a));
-        if was > 0.0 && is > 0.0 {
-            let taken = lufs(was) + gain_db - lufs(is);
-            (least, most) = (least.min(taken), most.max(taken));
+/// How much more a limiter took from one track than from another, in LU: how far it moved them, such as speech and the
+/// music between it, against each other. Each track counts where it is the loudest. `before` and `after` are the blocks
+/// of the mix, with `gain_db` put on in between, and `tracks` those of each track by itself.
+pub(crate) fn balance_change(before: &[f64], after: &[f64], gain_db: f64, tracks: &[Vec<f64>]) -> f64 {
+    let leader = |block: usize| (0..tracks.len()).max_by(|&a, &b| tracks[a][block].total_cmp(&tracks[b][block]));
+    let leaders: Vec<_> = (0..before.len()).map(leader).collect();
+    // How many blocks each track leads, and their power before and after.
+    let mut led = vec![(0, 0.0, 0.0); tracks.len()];
+    let mut at = 0;
+    for line in leaders.chunk_by(|a, b| a == b) {
+        let blocks = at..at + line.len();
+        at = blocks.end;
+        if let (Some(track), true) = (line[0], line.len() >= LINE) {
+            let (count, was, is) = &mut led[track];
+            *count += line.len();
+            *was += before[blocks.clone()].iter().sum::<f64>();
+            *is += after[blocks].iter().sum::<f64>();
         }
     }
+    led.retain(|&(count, was, is)| count >= HEARD && was > 0.0 && is > 0.0);
+    let level = |&(count, was, _): &(usize, f64, f64)| lufs(was / count as f64);
+    let gate = led.iter().map(level).fold(ABSOLUTE_GATE_LUFS - TRACK_GATE_LU, f64::max) + TRACK_GATE_LU;
+    let taken = led.iter().filter(|track| level(track) > gate).map(|(_, was, is)| lufs(*was) + gain_db - lufs(*is));
+    let (least, most) =
+        taken.fold((f64::INFINITY, f64::NEG_INFINITY), |(least, most), lu| (least.min(lu), most.max(lu)));
     (most - least).max(0.0)
 }
 
@@ -422,19 +428,28 @@ mod tests {
     }
 
     #[test]
-    fn balance_counts_what_the_limiter_takes_from_one_passage_and_not_from_another() {
+    fn balance_counts_what_the_limiter_takes_from_one_track_and_not_from_another() {
         let blocks = |parts: &[(f64, usize)]| -> Vec<f64> {
             parts.iter().flat_map(|&(db, n)| std::iter::repeat_n(10f64.powf((db + 0.691) / 10.0), n)).collect()
         };
-        let mix = blocks(&[(-14.0, 60), (-26.0, 60), (-60.0, 60)]);
-        // 9 dB more, of which the limiter took 7 from the speech; the room's noise is no passage of the mix.
-        let held = blocks(&[(-12.0, 60), (-17.0, 60), (-51.0, 60)]);
-        assert!((balance_change(&mix, &held, 9.0) - 7.0).abs() < 1e-6);
-        // Taken from everything alike, or only from a clap, it leaves the balance as it was.
-        assert!(balance_change(&mix, &blocks(&[(-8.0, 60), (-20.0, 60), (-54.0, 60)]), 9.0) < 1e-6);
-        let clap = blocks(&[(-14.0, 40), (-3.0, 5), (-14.0, 15), (-26.0, 60)]);
-        assert!(balance_change(&clap, &blocks(&[(-14.0, 40), (-9.0, 5), (-14.0, 15), (-26.0, 60)]), 0.0) < 1e-6);
-        assert_eq!(balance_change(&[], &[], 0.0), 0.0);
+        let change = |tracks: &[Vec<f64>], after: &[(f64, usize)]| {
+            let mix: Vec<f64> = (0..tracks[0].len()).map(|i| tracks.iter().map(|track| track[i]).sum()).collect();
+            balance_change(&mix, &blocks(after), 9.0, tracks)
+        };
+        let none = f64::NEG_INFINITY;
+        // Lines of 1.5 s with music between them: of 9 dB more, the limiter took 7 from the speech.
+        let speech = blocks(&[(-14.0, 15), (none, 45), (-14.0, 15), (none, 45)]);
+        let music = blocks(&[(none, 15), (-26.0, 45), (none, 15), (-26.0, 45)]);
+        let held = [(-12.0, 15), (-17.0, 45), (-12.0, 15), (-17.0, 45)];
+        assert!((change(&[speech, music], &held) - 7.0).abs() < 1e-6);
+        // Uneven speech is one track, whatever the limiter takes from its loud half; neither a short effect over it nor
+        // the faint sound of a camera makes a mix of it.
+        let uneven = blocks(&[(-14.0, 60), (-26.0, 60)]);
+        let held = [(-12.0, 60), (-17.0, 60)];
+        assert_eq!(change(std::slice::from_ref(&uneven), &held), 0.0);
+        let click = blocks(&[(none, 70), (-20.0, 6), (none, 44)]);
+        let camera = blocks(&[(-45.0, 120)]);
+        assert_eq!(change(&[uneven, click, camera], &held), 0.0);
     }
 
     fn limit(samples: &[f32], ceiling_db: f64) -> Vec<f32> {

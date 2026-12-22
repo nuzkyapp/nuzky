@@ -13,7 +13,7 @@ use ffmpeg_next as ff;
 use crate::audio::{Chain, Mixer, chains, has_audio};
 use crate::check::{Measured, Watch};
 use crate::edit::TimeRange;
-use crate::loudness::{Limiter, Meter, PASSAGE_FRAMES, balance_change, db_to_gain};
+use crate::loudness::{Limiter, Meter, balance_change, db_to_gain};
 use crate::media::{Scaler, init};
 use crate::model::{AssetKind, CHANNELS, Clip, ClipContent, Project, SAMPLE_RATE, Track, TrackKind};
 use crate::render::{Pending, Renderer, Wait};
@@ -1261,10 +1261,10 @@ pub(crate) const LIMITER_CEILING_DB: f64 = -3.0;
 const MAX_GAIN_DB: f64 = 24.0;
 /// Close enough to the target to stop measuring; AAC moves the level by about as much.
 const TOLERANCE_LU: f64 = 0.1;
-/// The most the limiter may move passages of the mix against each other, such as speech and the music between it. A mix
-/// whose loudest passages have no room up to the target stays under it: more gain would only bring the rest up to them.
-/// Over a whole passage, with the blocks `balance_change` leaves out, it comes to about 1 dB, which nobody hears.
-const BALANCE_LU: f64 = 0.7;
+/// The most the limiter may move the tracks of the mix against each other, such as speech and the music between it. A
+/// mix whose loudest track has no room up to the target stays under it: more gain would only bring the rest up to it.
+/// Nobody hears 1 dB.
+const BALANCE_LU: f64 = 1.0;
 /// Levelled passes at most after the first measurement. Speech lands in one or two; sound
 /// whose loudness sits in the peaks the limiter holds takes more.
 const LEVELLING_PASSES: usize = 6;
@@ -1363,28 +1363,28 @@ fn measure(
     Ok(meter.finish_with_blocks())
 }
 
-/// Whether sounds of several tracks play in the timeline frames `samples`, such as speech and music, each for a passage
-/// or longer without a break. The levels within one recording are no balance anybody set, so the limiter may even them
-/// out, also when a short sound effect plays over it.
-fn mixed(project: &Project, samples: &std::ops::Range<i64>) -> bool {
+/// The blocks of each track that sounds in the timeline frames `samples`, by itself as it plays in the mix; none for a
+/// single track, whose levels are no balance anybody set, so the limiter may even them out.
+fn tracks_alone(
+    project: &Project,
+    cache_dir: &Path,
+    samples: &std::ops::Range<i64>,
+    cancel: &AtomicBool,
+) -> Result<Vec<Vec<f64>>> {
     let heard: std::collections::HashSet<&str> = heard_clips(project).map(|clip| clip.id.as_str()).collect();
-    let lasts = |track: &&Track| {
-        let (mut from, mut to) = (i64::MIN, i64::MIN);
-        track.clips.iter().any(|clip| {
-            let ClipContent::Media { asset_id, .. } = &clip.content else { return false };
-            if !heard.contains(clip.id.as_str()) || !project.asset(asset_id).is_some_and(has_audio) {
-                return false;
-            }
-            let start = crate::audio::us_to_samples(clip.start_us).max(samples.start);
-            // Clips that follow one another go on as one sound.
-            if start > to {
-                from = start;
-            }
-            to = to.max(crate::audio::us_to_samples(clip.end_us()).min(samples.end));
-            to - from >= PASSAGE_FRAMES
+    let sounds = |track: &Track| track.clips.iter().any(|clip| heard.contains(clip.id.as_str()));
+    let places: Vec<usize> = (0..project.tracks.len()).filter(|&place| sounds(&project.tracks[place])).collect();
+    if places.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let mut mixer = Mixer::new(cache_dir.to_path_buf());
+    places
+        .into_iter()
+        .map(|place| {
+            mixer.only = Some(place);
+            Ok(measure(samples.clone(), cancel, |pos, out| mixer.mix(project, pos, out), |_| {})?.1)
         })
-    };
-    project.tracks.iter().filter(lasts).count() > 1
+        .collect()
 }
 
 /// A gain tried for the mix, and how far under the target loudness and the balance's limit it left it.
@@ -1424,7 +1424,7 @@ fn plan_gain(
     // loudness still only grows with the gain, and so does the change of the balance, so the passes close in on the
     // most gain both have room for from both sides. The limiter holds nothing yet at the gain that takes the peaks to
     // its ceiling.
-    let mixed = mixed(project, &samples);
+    let tracks = tracks_alone(project, cache_dir, &samples, cancel)?;
     let free = LIMITER_CEILING_DB - source.true_peak_db();
     let mut tried = vec![Pass { gain: free, loudness: target - lufs - free, balance: BALANCE_LU }];
     let mut best = gain;
@@ -1434,7 +1434,7 @@ fn plan_gain(
         let (result, held) =
             measure(samples.clone(), cancel, |_, out| leveled.fill(project, out), |f| report((at + f) / passes))?;
         let Some(got) = result.integrated else { break };
-        let balance = BALANCE_LU - if mixed { balance_change(&blocks, &held, gain) } else { 0.0 };
+        let balance = BALANCE_LU - balance_change(&blocks, &held, gain, &tracks);
         log::info!(
             "Loudness pass {pass}: gain {gain:+.2} dB gives {got:.2} LUFS, {:.2} dBTP, balance {:.2} LU off",
             result.true_peak_db(),
