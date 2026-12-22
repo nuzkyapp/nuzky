@@ -1560,15 +1560,19 @@ pub fn on_heads(project: &Project, cache_dir: &Path, times: &[i64]) -> Vec<OnHea
         let Some(head) = head_at(project, &mut mattes, &mut text, t_us) else { continue };
         for clip in scenes {
             let words = |t_us: i64| words_and_person(project, clip, t_us);
-            let (Some((now, person)), Some((soon, _))) = (words(t_us), words(t_us + 100_000)) else { continue };
-            let head = match person {
+            let (Some(now), Some(soon)) = (words(t_us), words(t_us + 100_000)) else { continue };
+            let head = match now.person {
                 Some(at) => at(head),
-                None if crate::graphics::holds_person(clip) => continue,
+                None if crate::graphics::holds_person(clip) || now.panel.is_some_and(|panel| hides(panel, head)) => {
+                    continue;
+                }
                 None => head,
             };
-            for (node, r) in now {
-                let still =
-                    soon.iter().any(|(name, s)| *name == node && r.iter().zip(s).all(|(a, b)| (a - b).abs() < 0.01));
+            for (node, r) in now.words {
+                let still = soon
+                    .words
+                    .iter()
+                    .any(|(name, s)| *name == node && r.iter().zip(s).all(|(a, b)| (a - b).abs() < 0.01));
                 let near = ((r[3] - r[1]) * 0.35).clamp(0.008, 0.03);
                 let across = r[2].min(head[2]) - r[0].max(head[0]);
                 let into = r[3] + near - head[1];
@@ -1596,14 +1600,22 @@ pub fn on_heads(project: &Project, cache_dir: &Path, times: &[i64]) -> Vec<OnHea
 
 type OnFrame = [f32; 4];
 
-/// The boxes of a scene's words on the frame, as shares of it, and where the scene shows a box of the footage's frame
-/// when the speaker stands in it.
-#[allow(clippy::type_complexity)]
-fn words_and_person(
-    project: &Project,
-    clip: &Clip,
-    t_us: i64,
-) -> Option<(Vec<(String, OnFrame)>, Option<impl Fn(OnFrame) -> OnFrame + use<>>)> {
+/// Whether `panel` covers all of `head` that is on the frame.
+fn hides(panel: OnFrame, head: OnFrame) -> bool {
+    let head = head.map(|v| v.clamp(0.0, 1.0));
+    panel[0] <= head[0] && panel[1] <= head[1] && panel[2] >= head[2] && panel[3] >= head[3]
+}
+
+/// Where a scene shows its words and the speaker, as shares of the frame.
+struct OnScene<P> {
+    words: Vec<(String, OnFrame)>,
+    /// Where the scene shows a box of the footage's frame when the speaker stands in it.
+    person: Option<P>,
+    /// The part of the frame whose footage the scene's own background hides.
+    panel: Option<OnFrame>,
+}
+
+fn words_and_person(project: &Project, clip: &Clip, t_us: i64) -> Option<OnScene<impl Fn(OnFrame) -> OnFrame + use<>>> {
     let frame = crate::graphics::three_at(project, clip, t_us, 0.05, 1)?;
     let [left, top, wide, high] = frame.view;
     let aspect = project.canvas.width as f32 * wide / (project.canvas.height as f32 * high);
@@ -1627,7 +1639,17 @@ fn words_and_person(
             [l.min(r), t.min(b), l.max(r), t.max(b)]
         })
     });
-    Some((words, person))
+    let soft = |at_edge: bool, side: f32| if at_edge { 0.0 } else { frame.feather * side };
+    let panel = (frame.background[3] * frame.opacity > 0.95).then(|| {
+        let (right, bottom) = (left + wide, top + high);
+        [
+            left + soft(left <= 0.001, wide),
+            top + soft(top <= 0.001, high),
+            right - soft(right >= 0.999, wide),
+            bottom - soft(bottom >= 0.999, high),
+        ]
+    });
+    Some(OnScene { words, person, panel })
 }
 
 /// The top of the head of the person in the main footage at `t_us`, as shares of the frame.
@@ -2683,6 +2705,36 @@ mod tests {
                 assert_eq!(karaoke_pixels(&frame).0.is_empty(), !same.contains(&text), "{text:?} at {t}");
             }
         }
+    }
+
+    /// A panel with its own background hides the head of the footage under it; a clear scene does not.
+    #[test]
+    fn a_scene_hides_the_head_only_where_its_own_background_covers_it() {
+        let panel = |three: serde_json::Value| {
+            let mut project = Project::new("Panel");
+            let scene = serde_json::json!({"three": three});
+            let add = EditCmd::AddGraphic {
+                start_us: 0,
+                duration_us: Some(2_000_000),
+                scene,
+                values: None,
+                cues: None,
+                transform: None,
+            };
+            project.apply(add).unwrap();
+            let clip = project.tracks.iter().flat_map(|t| &t.clips).next().unwrap();
+            words_and_person(&project, clip, 1_000_000).unwrap().panel
+        };
+        let view = [0.0, 0.0, 1.0, 0.5];
+        let word = serde_json::json!([{"type": "text", "text": "Word"}]);
+        let top = panel(serde_json::json!({"view": view, "background": "#101418", "objects": word})).unwrap();
+        assert!(hides(top, [0.4, 0.2, 0.6, 0.3]) && hides(top, [0.4, -0.1, 0.6, 0.1]), "{top:?}");
+        assert!(!hides(top, [0.4, 0.45, 0.6, 0.55]), "{top:?}");
+        let clear = serde_json::json!({"view": view, "objects": word});
+        assert!(panel(clear).is_none());
+        let thin =
+            serde_json::json!({"view": view, "background": "#101418", "background_opacity": 0.5, "objects": word});
+        assert!(panel(thin).is_none());
     }
 
     #[test]
