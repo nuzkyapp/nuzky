@@ -25,10 +25,11 @@ const turnOff = (project: Project, path: string | undefined, off: { background: 
   return edit(clips.map((c) => ({ type: 'updateClip', clipId: c.id, ...off })));
 };
 
-/** What the user started that goes on with its panel closed, such as captions. The AI says so itself. */
+/** What the user started that goes on with its panel closed, such as captions or measuring a video to cut like. The AI says
+ * so itself. */
 const started = (s: { jobs: Record<string, Job> }) => {
-  const job = projectWork(s);
-  return job?.kind === 'ai' ? null : job;
+  const job = projectWork(s) ?? Object.values(s.jobs).findLast((job) => job.kind === 'template' && job.lasting && !job.done);
+  return !job || job.kind === 'ai' ? null : job;
 };
 
 /** What the user started or Nuzky prepares, of which file and how far, and its Stop on a tap; `children` when nothing
