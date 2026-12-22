@@ -1257,8 +1257,8 @@ fn to_yuv(w: u32, h: u32, yuv: Pixel) -> Result<Scaler> {
 
 /// Ceiling in dBTP the limiter holds the levelled mix under. The AAC encoder adds peaks of its
 /// own: decoded files measured 0.2 to 0.4 dB over the ceiling for speech, 0.8 dB for music and
-/// up to 1.6 dB for limited bursts of broadband noise such as claps, so -3
-/// keeps all of them under -1 dBTP.
+/// up to 1.6 dB for limited bursts of broadband noise such as claps, so -3 keeps
+/// all of them under -1 dBTP.
 pub(crate) const LIMITER_CEILING_DB: f64 = -3.0;
 /// Ceiling in dBTP of an export that keeps the project's levels: only peaks a lossy encoder would lift over full scale
 /// are held, such as those of a recording that is overdriven already.

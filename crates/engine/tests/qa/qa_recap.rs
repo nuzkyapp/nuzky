@@ -18,7 +18,6 @@ fn sound(id: &str) -> Asset {
 }
 
 /// A 20 s vertical talking-head take with a 440 Hz tone, cut at 2–4 s and 10–12.5 s, with the built-in swish.
-/// With `music`, an 880 Hz tone from 5 s on an audio track ducks under it, as music does.
 fn recap(dir: &Path) -> Recap {
     let take = dir.join("take.mp4");
     if !take.exists() {
