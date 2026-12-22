@@ -219,6 +219,7 @@ mod tests {
         let req = TurnRequest {
             agent: crate::AgentId::Claude,
             exe: "claude".into(),
+            version: None,
             session: "session".into(),
             resume: false,
             model: None,

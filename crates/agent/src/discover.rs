@@ -137,9 +137,10 @@ fn locate(id: AgentId) -> Option<PathBuf> {
         .find(|p| executable(p))
 }
 
-/// The first version-looking word of `--version`: "2.1.292 (Claude Code)", "codex-cli 0.160.1".
+/// The first version-looking word of `--version`: "2.1.292 (Claude Code)", "codex-cli 0.160.1", "opencode v2.6.6".
 fn version_of(text: &str) -> Option<String> {
     text.split_whitespace()
+        .map(|w| w.strip_prefix('v').unwrap_or(w))
         .find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit()) && w.contains('.'))
         .map(str::to_owned)
 }
@@ -191,15 +192,19 @@ fn run_in(
         }
         None => {}
     }
-    command
-        .args(args)
-        .envs(env.iter().copied())
-        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    command.args(args).envs(env.iter().copied());
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
+    finish(command, input, timeout)
+}
+
+/// Runs `command` to its end like `run`.
+pub(crate) fn finish(mut command: Command, input: Option<&[u8]>, timeout: Duration) -> std::io::Result<Option<Output>> {
+    command
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     #[cfg(windows)]
@@ -290,6 +295,57 @@ impl Job {
     }
 }
 
+/// The process groups, other than its own, of everything `pid` started, directly or through another process.
+#[cfg(unix)]
+pub(crate) fn process_groups(pid: u32) -> Vec<i32> {
+    let processes = processes();
+    let (mut tree, mut groups) = (vec![pid as i32], Vec::new());
+    let mut next = 0;
+    while let Some(&parent) = tree.get(next) {
+        next += 1;
+        for &(child, _, group) in processes.iter().filter(|(child, of, _)| *of == parent && *child != parent) {
+            if !tree.contains(&child) {
+                tree.push(child);
+            }
+            if group > 1 && group != pid as i32 && !groups.contains(&group) {
+                groups.push(group);
+            }
+        }
+    }
+    // A group led from outside the tree, such as Nuzky's own, is not the agent's to end.
+    groups.retain(|group| tree.contains(group));
+    groups
+}
+
+/// Every process as its id, its parent's and its group's.
+#[cfg(target_os = "linux")]
+fn processes() -> Vec<(i32, i32, i32)> {
+    let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
+    entries
+        .filter_map(|entry| {
+            let pid = entry.ok()?.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            // The program's name, in brackets, may hold spaces and brackets of its own.
+            let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(1);
+            Some((pid, fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+        })
+        .collect()
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn processes() -> Vec<(i32, i32, i32)> {
+    let Ok(output) = Command::new("/bin/ps").args(["-axo", "pid=,ppid=,pgid="]).stdin(Stdio::null()).output() else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace().map(|field| field.parse().ok());
+            Some((fields.next()??, fields.next()??, fields.next()??))
+        })
+        .collect()
+}
+
 /// Ends a process with everything it started, as killing its process group does on Unix.
 #[cfg(windows)]
 pub fn kill_tree(pid: u32) {
@@ -353,7 +409,32 @@ mod tests {
         assert_eq!(version_of("2.1.292 (Claude Code)\n").as_deref(), Some("2.1.292"));
         assert_eq!(version_of("codex-cli 0.160.1\n").as_deref(), Some("0.160.1"));
         assert_eq!(version_of("1.4.3\n").as_deref(), Some("1.4.3"));
+        assert_eq!(version_of("opencode v2.6.6\n").as_deref(), Some("2.6.6"));
         assert_eq!(version_of("unknown"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_in_a_group_of_its_own_is_found_through_what_started_it() {
+        use std::os::unix::process::CommandExt;
+        // As OpenCode 2 starts its server and that the bridge: `set -m` gives each background job its own group.
+        let mut agent = Command::new("sh")
+            .args(["-c", "set -m; sh -c 'set -m; sleep 30 & echo $!; wait' & echo $!; wait"])
+            .process_group(0)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let lines = std::io::BufRead::lines(std::io::BufReader::new(agent.stdout.take().unwrap()));
+        let mut started: Vec<i32> = lines.take(2).map(|line| line.unwrap().parse().unwrap()).collect();
+        let mut groups = process_groups(agent.id());
+        for group in groups.iter().copied().chain([agent.id() as i32]) {
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+        }
+        agent.wait().unwrap();
+        started.sort_unstable();
+        groups.sort_unstable();
+        assert_eq!(groups, started);
     }
 
     #[cfg(windows)]

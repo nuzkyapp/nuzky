@@ -411,6 +411,7 @@ mod tests {
         let req = TurnRequest {
             agent: crate::AgentId::Codex,
             exe: "codex".into(),
+            version: None,
             session: "01a12779-e1a0-7391-8130-1242bc8fb459".into(),
             resume: true,
             model: None,

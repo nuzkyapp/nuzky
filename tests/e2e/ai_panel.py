@@ -565,7 +565,7 @@ def ai_panel_web_search(r):
         (r.work / 'requests.json').write_text(json.dumps(server.requests, indent=2) + '\n')
 
 
-@flow('ai_panel_opencode', 'OpenCode edits live with undo, lists models, resumes after steering and Stop, and explains sign-in',
+@flow('ai_panel_opencode', 'OpenCode 1 and 2 edit live with undo, list models, resume after steering and Stop, and explain sign-in',
       before=setup_opencode)
 def ai_panel_opencode(r):
     r.s.run('document.body.focus()')
@@ -604,7 +604,7 @@ def ai_panel_opencode(r):
     first = runs(r)[0]
     r.check('the first turn is isolated, has no positional message or model, and reads the message exactly once on stdin',
             not first['missing'] and not Path(first['cwd']).is_relative_to(Path(r.env['HOME'])) and not first['resume']
-            and first['argv'] == ['run', '--format', 'json', '--pure', '--agent', 'nuzky-panel']
+            and first['argv'] == ['run', '--format', 'json', '--pure', '--print-logs', '--log-level', 'ERROR', '--agent', 'nuzky-panel']
             and first['prompt'].split('\n\n[Nuzky]')[0] == message and first['prompt'].count(message) == 1, first)
     r.shot('opencode-run-done')
     click(r, 'Undo')
@@ -674,6 +674,26 @@ def ai_panel_opencode(r):
     r.check('the free-tier refusal shows the sign-in command and returns the message to the field',
             wait(lambda: "OpenCode isn't signed in." in panel(r)['text'] and 'opencode auth login' in panel(r)['text']
                  and agent(r)['draft'] == 'signin please', 10), panel(r)['text'])
+
+    # The user updates to OpenCode 2, which takes other flags and another config.
+    (r.work / 'fake/opencode2').touch()
+    click(r, 'New chat')
+    send(r, message)
+    r.check('OpenCode 2 gets its own command and config, and a session id of Nuzky\'s',
+            wait(lambda: len(runs(r)) == 10, 10) and not runs(r)[9]['missing'] and not runs(r)[9]['resume']
+            and runs(r)[9]['session'].startswith('ses_') and not runs(r)[9]['session'].startswith('ses_ses')
+            and runs(r)[9]['argv'] == ['run', '--format', 'json', '--standalone', '--agent', 'nuzky-panel',
+                                       '--session', runs(r)[9]['session'], '--model', 'anthropic/test-second'], runs(r)[-1])
+    r.check('its edits finish with the run card', wait(lambda: agent(r)['status'] == 'idle' and 'run' in agent(r)['kinds'], 30)
+            and 'Cut out 1 passage, 2.0 s in total' in panel(r)['text'], panel(r)['text'])
+    second = runs(r)[9]['session']
+    send(r, 'hello again')
+    r.check('the next message resumes the session', wait(lambda: len(runs(r)) == 11, 10) and runs(r)[10]['resume']
+            and runs(r)[10]['session'] == second and wait(lambda: 'Rozumím: hello again' in panel(r)['text'], 10), runs(r)[-1])
+    idle(r)
+    send(r, 'signin please')
+    r.check('OpenCode 2 without a provider shows the sign-in command',
+            wait(lambda: "OpenCode isn't signed in." in panel(r)['text'] and agent(r)['draft'] == 'signin please', 10), panel(r)['text'])
     r.check('no error toast along the way', not r.errors(), r.errors())
 
 
