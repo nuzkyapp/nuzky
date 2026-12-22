@@ -7,6 +7,7 @@ import type { Clip, Project } from '../../types';
 import { Slide, fail } from '../controls';
 import { PanelTabs } from '../parts';
 import type { Item } from '../state';
+import { passEntry } from '../steps';
 import { ANIMATION_US } from '../styles';
 import { ToolPanel } from '../ToolPanel';
 import { AnimationTiles } from './AnimationTiles';
@@ -30,7 +31,9 @@ export function Animations({ project, clip }: { project: Project; clip: Clip }) 
   const longest = maxAnimationUs(clip.durationUs);
   const durationUs = Math.min(set?.durationUs ?? ANIMATION_US, longest);
   const pick = (kind: AnimationKind | null) =>
-    edit([{ type: 'setAnimation', clipId: clip.id, slot, animation: kind && { kind, durationUs } }]).catch(fail);
+    edit([{ type: 'setAnimation', clipId: clip.id, slot, animation: kind && { kind, durationUs } }])
+      .then((done) => slot === 'in' && passEntry(done, [clip.id]))
+      .catch(fail);
   return (
     <>
       <PanelTabs label="Animation" value={slot} onChange={setSlot} tabs={[...SLOTS]} />

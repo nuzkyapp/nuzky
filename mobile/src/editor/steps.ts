@@ -1,9 +1,9 @@
 import { describePeek } from '../../../src/lib/peek';
-import { clipEdges, edgeBeside, projectDuration } from '../../../src/lib/project';
+import { allClips, clipEdges, edgeBeside, projectDuration } from '../../../src/lib/project';
 import { lastFrame, stepFrame } from '../../../src/lib/time';
 import { call, message, useEngine, type Step, seek } from '../engine';
 import { say } from '../Messages';
-import type { Project } from '../types';
+import type { Clip, Project, Snapshot } from '../types';
 
 const pauseFirst = () => {
   if (useEngine.getState().transport.playing) call('pause').catch(() => {});
@@ -33,6 +33,14 @@ export function goToEdge(dir: 1 | -1) {
   pauseFirst();
   const edge = edgeBeside(snapshot.project, transport.tUs, dir);
   seek(edge ?? (dir < 0 ? 0 : (clipEdges(snapshot.project).at(-1) ?? 0)));
+}
+
+/** Moves a playhead that rests in the entry animation of one of the clips `ids` past it, where the clip shows. */
+export function passEntry({ project }: Snapshot, ids: string[]) {
+  const { tUs, playing } = useEngine.getState().transport;
+  const entering = ({ id, startUs, animIn }: Clip) => ids.includes(id) && animIn && tUs >= startUs && tUs < startUs + animIn.durationUs;
+  const clip = playing ? undefined : allClips(project).find(entering);
+  if (clip) seek(Math.min(clip.startUs + clip.animIn!.durationUs, lastFrame(clip.startUs + clip.durationUs - 1, project.canvas.fps)));
 }
 
 /** Says what Undo, or Redo, would take back or make again and how that changes the video, without doing it. */

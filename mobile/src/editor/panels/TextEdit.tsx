@@ -6,12 +6,13 @@ import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } fr
 import { sameStyle } from '../../../../src/lib/presets';
 import { findClip } from '../../../../src/lib/project';
 import { restyleClip, titleCmds, type StylePatch } from '../../../../src/lib/textStyle';
-import { edit, message, seek, useEngine } from '../../engine';
+import { edit, message, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
 import { FIXED_TEXT, color, font, liquidGlass } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { KeyboardRoom, LockNote, PanelBody } from '../parts';
 import { openPanel, useEditorWidth, type Item } from '../state';
+import { passEntry } from '../steps';
 import { canvasUnit, changing, editNext, useDrawnTexts, useLock, usePresets, useSamples, type TextPreset, type TextStyle } from '../styles';
 import { Animations } from './Animation';
 import { PlaceRows, placingClip, useKeyedWhy, usePlace, type Place } from './TextPlace';
@@ -197,10 +198,7 @@ function Styles({ project, clip, style }: { project: Project; clip: Clip; style:
       const text = findClip(now, clip.id)?.clip;
       return text?.content.type === 'text' ? titleCmds(preset, text, text.content.style, canvasUnit(now.canvas)) : [];
     });
-    const { tUs } = useEngine.getState().transport;
-    // Inside the entry animation the text would not show yet.
-    if (done && preset.animIn && tUs >= clip.startUs && tUs < clip.startUs + preset.animIn.durationUs)
-      seek(clip.startUs + preset.animIn.durationUs);
+    if (done && preset.animIn) passEntry(done, [clip.id]);
   };
   return (
     <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} contentContainerStyle={styles.list}>

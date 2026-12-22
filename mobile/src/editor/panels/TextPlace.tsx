@@ -6,6 +6,7 @@ import { allClips, findClip, transformEdit } from '../../../../src/lib/project';
 import type { Animation, AnimationKind, Clip, Project, Transform } from '../../../../src/lib/types';
 import { message, useEngine } from '../../engine';
 import { Action, Chip, ChipRow, SideRow, SliderChoice, SliderRow } from '../parts';
+import { passEntry } from '../steps';
 import { ANIMATIONS, ANIMATION_US, changing, distinct, editNext, type Change } from '../styles';
 
 const PLACE = ['x', 'y', 'scale', 'rotation', 'opacity'] as const;
@@ -109,7 +110,9 @@ export function AnimationRows({ clips }: { clips: Clip[] }) {
           ids.has(clip.id) ? [{ type: 'setAnimation' as const, clipId: clip.id, slot, animation: to(clip, animationOf(clip, slot)) }] : [],
         ),
       key,
-    ).catch((e) => useEngine.setState({ error: message(e) }));
+    )
+      .then((done) => done && slot === 'in' && passEntry(done, [...ids]))
+      .catch((e) => useEngine.setState({ error: message(e) }));
   const pick = (slot: Slot, kind: Kind) =>
     change(slot, (clip, now) => {
       const half = Math.max(SHORTEST_US, Math.floor(clip.durationUs / 2));

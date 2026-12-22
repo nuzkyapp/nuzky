@@ -13,6 +13,7 @@ import type { Project, Snapshot } from '../../types';
 import { selectMade } from '../clipActions';
 import { KeyboardRoom, LockNote, PanelFrame, PanelHead, PanelTabs } from '../parts';
 import { TEXT_EDIT, openPanel, select } from '../state';
+import { passEntry } from '../steps';
 import { canvasUnit, scaleStyle, useLock, usePresets, useSamples, type TextPreset } from '../styles';
 import { ShapeGrid } from './Shape';
 
@@ -67,8 +68,9 @@ async function addText(preset: TextPreset, project: Project) {
   const added = await edit([{ type: 'addText', startUs: playhead(), text: preset.text, style }], key);
   const clipId = added.select[0];
   if (!clipId) return;
+  let done = added;
   if (preset.animIn || preset.animOut) {
-    await edit(
+    done = await edit(
       [
         { type: 'setAnimation', clipId, slot: 'in', animation: preset.animIn ?? null },
         { type: 'setAnimation', clipId, slot: 'out', animation: preset.animOut ?? null },
@@ -80,6 +82,7 @@ async function addText(preset: TextPreset, project: Project) {
   if (!track) return;
   select({ trackId: track.id, clipId });
   openPanel(TEXT_EDIT);
+  passEntry(done, [clipId]);
 }
 
 let adding = false;
