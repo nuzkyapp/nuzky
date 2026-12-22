@@ -131,6 +131,8 @@ fn finish(in: Whole) -> @location(0) vec4<f32> {
     let e = smoothstep(vec4<f32>(0.0), vec4<f32>(1.0), open);
     let edge = e.x * e.y * e.z * e.w;
     let shown = edge * post.mood.w;
+    let aside = (p - 0.5) * 2.0;
+    let corner = 1.0 - post.step.z * smoothstep(0.5, 1.7, dot(aside, aside)) * smoothstep(0.0, 1.0, post.background.a);
     let c = textureSampleLevel(one, smooth_, p, 0.0);
     let beams = textureSampleLevel(two, smooth_, p, 0.0).rgb;
     let halo = 1.0 - exp(-textureSampleLevel(three, smooth_, p, 0.0).rgb * post.mood.z);
@@ -142,6 +144,7 @@ fn finish(in: Whole) -> @location(0) vec4<f32> {
     let glow = encode(light);
     let much = max(glow.r, max(glow.g, glow.b));
     out = vec4<f32>(out.rgb + glow * (1.0 - out.rgb), out.a + much * (1.0 - out.a));
+    out = vec4<f32>(out.rgb * corner, out.a);
     // A trace of noise keeps soft gradients from showing steps in 8 bits.
     let n = fract(52.9829189 * fract(dot(in.clip.xy, vec2<f32>(0.06711056, 0.00583715)))) - 0.5;
     // And a little moving grain, as footage has, so the scene does not look cleaner than what it stands in.
