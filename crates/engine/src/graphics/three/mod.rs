@@ -131,6 +131,8 @@ struct Object {
     points: Option<Vec<P3>>,
     stand: bool,
     shadow: bool,
+    /// How much the shades of its copies differ.
+    vary: Option<f64>,
     children: Vec<Object>,
 }
 
@@ -195,6 +197,8 @@ pub struct Env {
     pub top: [f32; 4],
     pub side: [f32; 4],
     pub bottom: [f32; 4],
+    /// Light along the edges of bodies, and its strength.
+    pub rim: [f32; 4],
     pub intensity: Num,
     pub footage: f32,
     pub shade: f32,
@@ -474,6 +478,8 @@ impl Maker<'_> {
             points: spec.points.as_ref().map(|p| self.points(p, count)).transpose()?,
             stand: spec.stand.unwrap_or(false),
             shadow: spec.shadow.unwrap_or(true),
+            // A crowd in one shade reads as a stamp.
+            vary: spec.vary.map(|v| v.clamp(0.0, 1.0)).or((count >= 20).then_some(0.4)),
             children: self.objects(&spec.children, &format!("{path}.children"), depth + 1)?,
         })
     }
@@ -713,6 +719,10 @@ impl Maker<'_> {
             top: color(&spec.top, "#8E98A8")?,
             side: color(&spec.side, "#4A4E58")?,
             bottom: color(&spec.bottom, "#2A2622")?,
+            rim: {
+                let [r, g, b, _] = color(&spec.rim, "#DCE6FF")?;
+                [r, g, b, spec.rim_intensity.unwrap_or(0.7).clamp(0.0, 10.0)]
+            },
             intensity: self.num(&spec.intensity, 1.0)?,
             footage: spec.footage.unwrap_or(0.45).clamp(0.0, 1.0),
             shade: spec.shade.unwrap_or(0.85).clamp(0.0, 1.0),
@@ -1037,7 +1047,10 @@ impl Object {
                 return;
             }
             let point = self.points.as_ref().map_or([0.0; 3], |p| p[i].map(f64::from));
-            let inner = vars.map(|v| Vars { i: i as f64, n: self.count as f64, parent: v.i, point, ..v });
+            let inner = vars.map(|v| {
+                let (vary, copy) = self.vary.map_or((v.vary, v.copy), |vary| (vary, i as f64));
+                Vars { i: i as f64, n: self.count as f64, parent: v.i, point, vary, copy, ..v }
+            });
             let mut at = [0, 1].map(|k| compose(parents[k], &self.motion.at(&inner[k])));
             if self.stand {
                 let low = match &self.kind {
@@ -1093,8 +1106,13 @@ impl Object {
         {
             return;
         }
-        let base = m.colors[i % m.colors.len()];
-        let edge = m.edge.unwrap_or(base);
+        let shade = |[r, g, b, a]: [f32; 4]| {
+            let own = |k: f64| (expr::hash(vars.copy, k, 91.0) - 0.5) as f32 * 2.0 * vars.vary as f32;
+            let (light, warm) = (1.0 + own(1.0) * 0.6, own(2.0) * 0.3);
+            [r * light * (1.0 + warm), g * light, b * light * (1.0 - warm), a]
+        };
+        let base = shade(m.colors[i % m.colors.len()]);
+        let edge = m.edge.map_or(base, shade);
         let glass = m.glass.at(vars).clamp(0.0, 1.0);
         let instance = Instance {
             opens: at[0],

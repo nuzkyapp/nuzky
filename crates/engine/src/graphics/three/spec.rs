@@ -19,6 +19,12 @@ pub enum Size {
     Each(Vec<f32>),
 }
 
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Front {
+    Person,
+}
+
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct ThreeSpec {
@@ -34,6 +40,8 @@ pub struct ThreeSpec {
     pub glow: Option<NumSpec>,
     pub opacity: Option<NumSpec>,
     pub view: Option<[f32; 4]>,
+    /// Who stays in front of the scene: the person in the main footage.
+    pub front: Option<Front>,
     pub feather: Option<f32>,
 }
 
@@ -73,6 +81,8 @@ pub struct EnvSpec {
     pub top: Option<String>,
     pub side: Option<String>,
     pub bottom: Option<String>,
+    pub rim: Option<String>,
+    pub rim_intensity: Option<f32>,
     pub intensity: Option<NumSpec>,
     pub footage: Option<f32>,
     pub shade: Option<f32>,
@@ -159,6 +169,7 @@ pub struct ObjectSpec {
     pub points: Option<Points>,
     pub stand: Option<bool>,
     pub shadow: Option<bool>,
+    pub vary: Option<f64>,
     pub children: Vec<ObjectSpec>,
 
     pub text: Option<String>,

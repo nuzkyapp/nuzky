@@ -22,6 +22,9 @@ pub struct Vars {
     /// Where on a surface, 0..1.
     pub u: f64,
     pub v: f64,
+    /// How much copies differ in shade, and which copy this belongs to.
+    pub vary: f64,
+    pub copy: f64,
 }
 
 const NAMES: [&str; 12] = ["t", "end", "i", "n", "I", "px", "py", "pz", "u", "v", "pi", "tau"];
@@ -207,7 +210,7 @@ fn power(a: f64, b: f64) -> f64 {
     if v.is_nan() { -(-a).powf(b) } else { v }
 }
 
-fn hash(a: f64, b: f64, c: f64) -> f64 {
+pub fn hash(a: f64, b: f64, c: f64) -> f64 {
     let mut h = 0x9e37_79b9_7f4a_7c15u64;
     for v in [a, b, c] {
         h ^= (v * 1024.0).round() as i64 as u64;

@@ -36,6 +36,8 @@ struct nuzky_globals {
     wall: vec4<f32>,
     wall_color: vec4<f32>,
     centre: vec4<f32>, // of what the scene holds, and its radius
+    rim: vec4<f32>, // the light along edges, which lifts a body off what is behind it; its strength
+    lens: vec4<f32>, // how far in pixels a point blurs per sample, one over the focus distance
     lights: array<nuzky_light, 6>,
     boxes: array<nuzky_box, 6>,
 };
@@ -276,6 +278,12 @@ fn nuzky_shade(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, metal:
             c += light * coat * min(nuzky_ggx(n, v, l.xyz, 0.01, vec3<f32>(0.04)), vec3<f32>(24.0)) * 1.4;
         }
     }
+    let edge = pow(1.0 - nv, 2.5) * smoothstep(-0.3, 0.8, n.y * 0.6 + 0.4) * nuzky.rim.w * open;
+    var rim = nuzky.rim.rgb;
+    if nuzky.offset.z > 0.5 {
+        rim = mix(rim, nuzky_footage(n * 0.7, 1.0) * 1.6, nuzky.side.w);
+    }
+    c += rim * edge * (0.2 + base);
     if coat > 0.0 {
         c = c * (1.0 - coated) + nuzky_surroundings(around, 0.03) * coated * mix(1.0, open, 0.75);
     }
@@ -513,6 +521,13 @@ fn nuzky_haze(in: nuzky_whole) -> @location(0) vec4<f32> {
         let far = l.misc.z * 1.7;
         let m = dot(l.pos.xyz - start, d);
         let off = length(l.pos.xyz - start - d * m);
+        // The lamp itself, where it is in the picture: a hot core with a halo, stronger seen from the front.
+        if m > 0.0 && m < reach {
+            let r = l.misc.z * 0.03;
+            let seen = 0.35 + 0.65 * max(dot(-d, l.dir.xyz), 0.0);
+            let core = r * r / (off * off + r * r);
+            sum += l.color.rgb * min(l.misc.y, 1.5) * seen * (core * core * 3.0 + core * 0.12);
+        }
         if off >= far {
             continue;
         }
@@ -546,10 +561,40 @@ fn nuzky_haze(in: nuzky_whole) -> @location(0) vec4<f32> {
             let t = nuzky.size.z;
             let dust = 0.55 + 0.9 * nuzky_noise3(p * 0.9 + vec3<f32>(t * 0.15, -t * 0.08, t * 0.05)) * nuzky_noise3(p * 2.7 - vec3<f32>(t * 0.1, t * 0.12, 0.0));
             let fall = 1.0 - smoothstep(l.misc.z * 0.9, far, away);
-            beam += on * dust * fall / (0.35 + away / l.misc.z);
+            // Brightest at the lamp and along the beam's middle.
+            beam += on * dust * fall / (0.12 + away / l.misc.z);
         }
-        sum += l.color.rgb * l.misc.y * beam * step / l.misc.z * 0.45;
+        sum += l.color.rgb * l.misc.y * beam * step / l.misc.z * 0.6;
     }
     // Bounded for each sample, so one that sees a beam through a gap cannot outshine the others.
     return nuzky_finite(vec4<f32>(1.0 - exp(-sum), 0.0));
+}
+
+// One sample blurred by as much as separates it from its neighbours on the lens, so out-of-focus bodies come out
+// smooth and not as copies of themselves. A pixel takes in what reaches it: a blurred neighbour, not a sharp one.
+@fragment
+fn nuzky_lens(in: nuzky_whole) -> @location(0) vec4<f32> {
+    let px = vec2<i32>(in.clip.xy);
+    let most = vec2<i32>(nuzky.size.xy) - 1;
+    let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
+    var sum = textureLoad(nuzky_solid, px, 0);
+    var weight = 1.0;
+    let own = nuzky_blur(textureLoad(nuzky_depth, px, 0), ndc);
+    for (var ring = 1; ring <= 2; ring += 1) {
+        let r = nuzky.lens.z * f32(ring) * 0.5;
+        for (var k = 0; k < 8; k += 1) {
+            let a = (f32(k) + 0.5 * f32(ring)) * 0.785398;
+            let at = clamp(px + vec2<i32>(round(vec2<f32>(cos(a), sin(a)) * r)), vec2<i32>(0), most);
+            let depth = textureLoad(nuzky_depth, at, 0);
+            let w = smoothstep(r * 0.6, r * 1.1 + 0.5, max(nuzky_blur(depth, ndc), min(own, r)));
+            sum += textureLoad(nuzky_solid, at, 0) * w;
+            weight += w;
+        }
+    }
+    return sum / weight;
+}
+
+fn nuzky_blur(depth: f32, ndc: vec2<f32>) -> f32 {
+    let h = nuzky.inv * vec4<f32>(ndc, min(depth, 0.99999), 1.0);
+    return min(nuzky.lens.x * abs(h.w - nuzky.lens.y), nuzky.lens.z);
 }

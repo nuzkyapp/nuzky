@@ -87,6 +87,15 @@ fn disc(k: u32, n: u32, turn: f32) -> [f32; 2] {
     [r * cos, r * sin]
 }
 
+/// How many pixels a point out of focus blurs in one of `n` samples per unit of 1/distance, 1/focus, and the most
+/// it may.
+fn lens(frame: &Frame, size: [f32; 2], n: u32) -> [f32; 4] {
+    let eye = frame.eyes[0];
+    let pixels = size[0].min(size[1]) / 2.0 / (eye.fov / 2.0).to_radians().tan();
+    let gap = 1.3 * eye.aperture / 2.0 * pixels / (n as f32).sqrt();
+    [gap, 1.0 / eye.focus, (gap * 0.5).clamp(1.0, size[0].min(size[1]) * 0.02), 0.0]
+}
+
 /// The camera of one sample: its matrix and where it stands.
 fn look(frame: &Frame, aspect: f32, size: [f32; 2], s: u32, n: u32) -> (Mat4, P3, f32) {
     let shutter = (((s * 5 + 2) % n) as f32 + 0.5) / n as f32;
@@ -154,6 +163,8 @@ struct Globals {
     wall: [f32; 4],
     wall_color: [f32; 4],
     centre: [f32; 4],
+    rim: [f32; 4],
+    lens: [f32; 4],
     lights: [LightUniform; MAX_LIGHTS],
     boxes: [[[f32; 4]; 4]; MAX_BOXES],
 }
@@ -257,6 +268,7 @@ pub struct Three {
     shadow: wgpu::RenderPipeline,
     planes: wgpu::RenderPipeline,
     haze: wgpu::RenderPipeline,
+    lens: wgpu::RenderPipeline,
     passes: PostPipelines,
     smooth: wgpu::Sampler,
     compare: wgpu::Sampler,
@@ -550,6 +562,7 @@ impl Three {
         );
         Three {
             planes: pipeline(device, &[&globals], &scene, ["nuzky_plane_vs", "nuzky_plane_fs"], &[], over, Some(false)),
+            lens: pipeline(device, &[&globals, &depth], &scene, ["nuzky_whole_vs", "nuzky_lens"], &[], sum, None),
             haze: pipeline(device, &[&globals, &depth], &scene, ["nuzky_whole_vs", "nuzky_haze"], &[], sum, None),
             passes: PostPipelines {
                 around: whole("around", None),
@@ -788,12 +801,19 @@ impl Three {
                 drop(pass);
                 shown = &targets.whole;
             }
-            let copy =
-                self.post_group(device, queue, &PostUniform::default(), [shown, &self.blank, &self.blank, &self.blank]);
+            let blurred = frame.eyes.iter().any(|e| e.aperture > 0.0);
+            let source = if blurred {
+                group(shown)
+            } else {
+                self.post_group(device, queue, &PostUniform::default(), [shown, &self.blank, &self.blank, &self.blank])
+            };
             let mut pass = begin(encoder, Some(Attach { view: &targets.sum, resolve: None, clear: s == 0 }), None);
-            pass.set_pipeline(&self.passes.copy);
+            pass.set_pipeline(if blurred { &self.lens } else { &self.passes.copy });
             pass.set_blend_constant(weight);
-            pass.set_bind_group(0, &copy, &[]);
+            pass.set_bind_group(0, &source, &[]);
+            if blurred {
+                pass.set_bind_group(1, &depth_group, &[]);
+            }
             pass.draw(0..3, 0..1);
             drop(pass);
             if s == 0 || hazy {
@@ -1062,6 +1082,8 @@ impl Three {
             wall,
             wall_color,
             centre: [centre[0], centre[1], centre[2], radius],
+            rim: env.rim,
+            lens: lens(frame, pixels, n),
             lights,
             boxes,
         };

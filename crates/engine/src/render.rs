@@ -848,7 +848,13 @@ impl Renderer {
                         &mut blur_used,
                     )));
                 }
+                let person = if layer.three.is_some() && crate::graphics::behind_person(first.clip) {
+                    self.person_in_front(project, t_us, k, wait, playing, stop)?
+                } else {
+                    None
+                };
                 draws.push(Draw::Layer(layer));
+                draws.extend(person.map(Draw::Layer));
             }
         }
         // The decoders of this frame stay in use however long another of its layers took to decode.
@@ -1056,6 +1062,28 @@ impl Renderer {
         Some(layer)
     }
 
+    /// The person of the main footage cut out of it, to draw again over a 3D scene they stand in front of; `None`
+    /// during a transition, where nobody was found, and while their outline is not made, when the renderer may.
+    fn person_in_front(
+        &mut self,
+        project: &Project,
+        t_us: i64,
+        k: f32,
+        wait: Wait,
+        playing: bool,
+        stop: &AtomicBool,
+    ) -> Result<Option<Layer>> {
+        let Some(main) = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK) else { return Ok(None) };
+        let Some(shown) = visible_clips(main, t_us).next().filter(|v| v.transition.is_none()) else { return Ok(None) };
+        let mut clip = shown.clip.clone();
+        let ClipContent::Media { background, chroma_key, .. } = &mut clip.content else { return Ok(None) };
+        if Key::of(chroma_key).is_none() {
+            *background = Background::Color { color: "#00000000".into() };
+        }
+        let layer = self.layer_for(project, VisibleClip { clip: &clip, transition: None }, t_us, k, wait, playing, stop)?;
+        Ok(layer.filter(|layer| layer.matte.is_some() || layer.key.is_some()))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn layer_for(
         &mut self,
@@ -1169,7 +1197,6 @@ impl Renderer {
                             self.solids[0].clone()
                         }
                         Err(why) => {
-                            eprintln!("DEBUG3D {why}");
                             plugin_effects::mark_broken(key, &why);
                             self.skip(name);
                             // The flat part still says what the graphic is about.

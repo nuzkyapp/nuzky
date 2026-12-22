@@ -22,7 +22,7 @@ use crate::effects::{source_time, transition_window};
 use crate::gpu::{Image, texture_uv};
 use crate::key::Key;
 use crate::media::{VideoDecoder, file_key};
-use crate::model::{Asset, AssetKind, ClipContent, Project, TrackKind};
+use crate::model::{Asset, AssetKind, Clip, ClipContent, Project, TrackKind};
 use ffmpeg_next as ff;
 
 /// Raised whenever mattes are made differently, so ones made before are made again.
@@ -72,43 +72,70 @@ fn looked_at(cache_dir: &Path, key: &str) -> bool {
 /// Each file a drawn clip with a background shows, with the chunks of it that clips show. Hidden tracks
 /// are left out, as the preview and export leave them out.
 pub fn needed(project: &Project) -> Vec<(Asset, BTreeSet<i64>)> {
-    shown_chunks(
-        project,
+    let fronts: Vec<(i64, i64)> = project
+        .tracks
+        .iter()
+        .filter(|t| !t.hidden)
+        .flat_map(|t| &t.clips)
+        .filter(|c| crate::graphics::behind_person(c))
+        .map(|c| (c.start_us, c.end_us()))
+        .collect();
+    let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK);
+    shown_chunks(project, |clip, _| {
+        let ClipContent::Media { background, chroma_key, .. } = &clip.content else { return Vec::new() };
         // A chroma key cuts the subject out itself.
-        |content, _| {
-            matches!(content, ClipContent::Media { background, chroma_key, .. }
-                if !background.is_none() && Key::of(chroma_key).is_none())
-        },
-    )
+        if Key::of(chroma_key).is_some() {
+            Vec::new()
+        } else if !background.is_none() {
+            WHOLE_CLIP.to_vec()
+        } else if main.is_some_and(|t| t.clips.iter().any(|c| c.id == clip.id)) {
+            fronts.clone()
+        } else {
+            Vec::new()
+        }
+    })
 }
 
-/// Each file the drawn clips that `wants` show, with the chunks of it that they show.
+/// The part of the timeline `shown_chunks` takes for all a clip shows.
+pub(crate) const WHOLE_CLIP: [(i64, i64); 1] = [(i64::MIN, i64::MAX)];
+
+/// Each file the drawn clips show, with the chunks of it that they show in the parts of the timeline `wants` gives.
 pub(crate) fn shown_chunks(
     project: &Project,
-    wants: impl Fn(&ClipContent, &Asset) -> bool,
+    wants: impl Fn(&Clip, &Asset) -> Vec<(i64, i64)>,
 ) -> Vec<(Asset, BTreeSet<i64>)> {
     let mut files: Vec<(Asset, BTreeSet<i64>)> = Vec::new();
     for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Video && !t.hidden) {
         for (i, clip) in track.clips.iter().enumerate() {
             let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
             let Some(asset) = project.asset(asset_id).filter(|a| a.kind != AssetKind::Audio) else { continue };
-            if !wants(&clip.content, asset) {
+            let parts = wants(clip, asset);
+            if parts.is_empty() {
                 continue;
             }
-            let chunks = if asset.kind == AssetKind::Image {
-                0..=0
+            let mut chunks = BTreeSet::new();
+            if asset.kind == AssetKind::Image {
+                chunks.insert(0);
             } else {
                 // The outgoing clip of a transition plays on past its end, the incoming one holds its first frame.
                 let next = track.clips.get(i + 1).filter(|_| track.id == crate::edit::MAIN_TRACK);
                 let end = next.and_then(transition_window).map_or(clip.end_us(), |w| w.1.max(clip.end_us()));
                 let last = (asset.duration_us - 1).max(0);
-                // Played backwards, the clip starts at the end of its part of the file.
-                let (a, b) = (source_time(clip, clip.start_us).clamp(0, last), source_time(clip, end).clamp(0, last));
-                chunk_of(a.min(b))..=chunk_of(a.max(b))
-            };
+                for (from, to) in parts.into_iter().map(|(a, b)| (a.max(clip.start_us), b.min(end))) {
+                    if from >= to {
+                        continue;
+                    }
+                    // Played backwards, the clip starts at the end of its part of the file.
+                    let (a, b) = (source_time(clip, from).clamp(0, last), source_time(clip, to).clamp(0, last));
+                    chunks.extend(chunk_of(a.min(b))..=chunk_of(a.max(b)));
+                }
+            }
+            if chunks.is_empty() {
+                continue;
+            }
             match files.iter_mut().find(|(a, _)| a.path == asset.path) {
                 Some((_, set)) => set.extend(chunks),
-                None => files.push((asset.clone(), chunks.collect())),
+                None => files.push((asset.clone(), chunks)),
             }
         }
     }
@@ -452,6 +479,11 @@ pub fn without_backgrounds(project: &Project) -> Project {
         if let ClipContent::Media { background, eye_contact, .. } = &mut clip.content {
             *background = crate::model::Background::None;
             *eye_contact = false;
+        }
+        if let ClipContent::Graphic { scene, .. } = &mut clip.content
+            && let Some(three) = scene.get_mut("three").and_then(serde_json::Value::as_object_mut)
+        {
+            three.remove("front");
         }
     }
     plain
