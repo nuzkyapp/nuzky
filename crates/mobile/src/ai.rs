@@ -196,6 +196,7 @@ pub fn send(host: &Arc<Host>, path: &Path, cache: &Path, send: Send) -> Result<V
                 turn: send.turn.clone(),
                 owner: conversation.owner.clone(),
                 using: using.clone(),
+                stops,
             };
             Some(Team::new(ask, Box::new(pocket)).map_err(anyhow::Error::msg)?)
         }
@@ -298,6 +299,8 @@ struct Pocket {
     turn: String,
     owner: String,
     using: Using,
+    /// The stops before the message: one that came at any time since stops the first agent as it goes on.
+    stops: u64,
 }
 
 impl team::Shell for Pocket {
@@ -317,7 +320,6 @@ impl team::Shell for Pocket {
     }
 
     fn go_on(&self, prompt: Message) -> Result<(), String> {
-        let stops = PANEL.stops();
         let host = self.host.upgrade().filter(crate::is_open).ok_or("Another project is open.")?;
         let now = PANEL.conversation_now(&self.chat, &self.owner).ok_or("The chat is gone.")?;
         let (chat, turn) = (self.chat.clone(), self.turn.clone());
@@ -329,7 +331,7 @@ impl team::Shell for Pocket {
         };
         let run = in_app_tools(host, &self.path, now.owner, Some(assistant::phone(&self.cache)));
         let started = run.and_then(|run| self.using.start(prompt, now.history, run, emit));
-        PANEL.started(self.turn.clone(), started.map_err(|error| format!("{error:#}"))?, stops);
+        PANEL.started(self.turn.clone(), started.map_err(|error| format!("{error:#}"))?, self.stops);
         Ok(())
     }
 

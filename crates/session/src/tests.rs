@@ -1519,7 +1519,7 @@ fn a_version_kept_beside_the_project_goes_in_later_and_one_undo_takes_the_messag
     assert_eq!(s.run_versions().unwrap().unwrap().1.unwrap().name, "Original");
 
     let use_look = |index| {
-        let run = s.begin_panel_run("Version".into(), None, "chat").unwrap().run_id;
+        let run = s.begin_version_run("Version".into(), "chat", index).unwrap().run_id;
         s.replace_in_run(&run, s.kept(&Target::Index(index)).unwrap()).unwrap();
         s.end_run(&run, EndAction::Keep).unwrap();
     };
@@ -1533,6 +1533,20 @@ fn a_version_kept_beside_the_project_goes_in_later_and_one_undo_takes_the_messag
     s.redo().unwrap();
     use_look(looks[0].index);
     assert_eq!(f.disk().name, "Neon", "the others are still there");
+
+    s.new_message();
+    let later = s.begin_panel_run("Later".into(), None, "chat").unwrap().run_id;
+    apply(&s, &later, "Later");
+    s.end_run(&later, EndAction::Keep).unwrap();
+    s.undo_message().unwrap();
+    assert_eq!(f.disk().name, "Neon", "the last message alone is taken back");
+    s.undo_message().unwrap();
+    assert_eq!(f.disk().name, "Neon", "and nothing before it");
+    s.redo().unwrap();
+    use_look(looks[1].index);
+    s.undo().unwrap();
+    s.flush().unwrap();
+    assert_eq!(f.disk().name, "Later", "a version of an earlier message is a step of its own");
     drop(s);
     let s = f.open();
     assert_eq!(s.kept(&Target::Index(looks[1].index)).unwrap().name, "Paper", "also after a restart");

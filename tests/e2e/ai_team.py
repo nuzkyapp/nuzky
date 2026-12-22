@@ -114,8 +114,23 @@ def ai_team_looks(r):
     wait(lambda: r.s.run(TITLES) == ['Magazine'], 10)
     send(r, 'numbered list')
     wait(lambda: idle(r), 20)
-    r.check('the chat goes on with the agent whose version is in the project', runs(r)[-1]['argv'][runs(r)[-1]['argv'].index('--resume') + 1] == forks[1]['session'], runs(r)[-1]['argv'])
+    r.check('the chat goes on with the agent whose version is in the project', runs(r)[-1]['argv'][runs(r)[-1]['argv'].index('--resume') + 1]
+            == next(f['session'] for f in forks if '"Magazine"' in f['prompt']), runs(r)[-1]['argv'])
     r.check('the next message goes to one agent again', '[Nuzky] The user wants' not in runs(r)[-1]['prompt'] and '--fork-session' not in runs(r)[-1]['argv'], runs(r)[-1]['prompt'])
+
+    send(r, 'Now keep one, discard one')
+    wait(lambda: idle(r), 20)
+    later = r.state()['tracks']
+    click(r, 'Compare')
+    wait(lambda: len(r.s.run(CARDS)) == 3, 10)
+    r.s.run("document.querySelectorAll('[data-look]')[0].click()")
+    wait(lambda: r.s.run(CARDS)[0]['chosen'], 5)
+    r.s.run("[...document.querySelectorAll('section[aria-label=Versions] button')].find((b) => b.textContent.trim() === 'Use Spotlight').click()")
+    wait(lambda: 'Spotlight' in r.s.run(TITLES), 10)
+    r.check('a version put in after a later message leaves the card of that one', 'Add a caption' in panel(r)['text'], panel(r)['text'])
+    r.s.run('document.activeElement?.blur()')
+    r.key('z', ctrlKey=True)
+    r.check('and Undo takes back the version alone', wait(lambda: r.state()['tracks'] == later, 10), r.s.run(TITLES))
     r.check('no error toast', not r.errors(), r.errors())
 
 
@@ -153,6 +168,18 @@ def ai_team_split(r):
             and r.s.run(TITLES) == ['Part 1', 'Part 2', 'Part 3'], [agent(r), r.s.run(TITLES)])
     r.check('nothing of them is left', wait(lambda: left(r) == [], 15), left(r))
     r.shot('stopped')
+
+    kept = r.state()['tracks']
+    choose(r, 3, 'Split the work')
+    r.key('Escape')
+    send(r, 'This will take long')
+    wait(lambda: (t := r.s.run(TEAM)) and not t['ended'] and len(t['members']) == 3 and all('steps' in m['items'] for m in t['members']), 40)
+    time.sleep(3)
+    # What "Undo changes and open" asks for before it opens the other project.
+    r.s.run("const s = window.__nuzky.store.getState(); window.__nuzky.api.stopRun(s.snap.sessionEpoch, true).then((snap) => s.setSnap(snap))")
+    r.check('undoing the changes before another project opens takes back all the message did', wait(lambda: idle(r) and r.state()['tracks'] == kept, 10),
+            [agent(r), r.s.run(TITLES)])
+    r.check('and leaves nothing of the agents', wait(lambda: left(r) == [], 15), left(r))
 
     choose(r, 5, 'Different looks')
     r.key('Escape')

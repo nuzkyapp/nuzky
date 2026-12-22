@@ -352,6 +352,7 @@ fn send(
                 owner: conversation.owner.clone(),
                 model: model.clone(),
                 effort: effort.clone(),
+                stops,
             };
             Some(Team::new(ask, Box::new(desk))?)
         }
@@ -501,6 +502,8 @@ struct Desk {
     owner: String,
     model: Option<String>,
     effort: Option<String>,
+    /// The stops before the message: one that came at any time since stops the first agent as it goes on.
+    stops: u64,
 }
 
 #[derive(Serialize, Clone)]
@@ -522,8 +525,6 @@ impl team::Shell for Desk {
 
     fn go_on(&self, prompt: Message) -> Result<(), String> {
         let panel = self.app.state::<AgentPanel>();
-        // Another project opening meanwhile must stop it, as it does a message that starts.
-        let stops = panel.stops();
         let host = self.app.state::<AppState>().session.lock().unwrap().host.clone();
         if !self.host.ptr_eq(&std::sync::Arc::downgrade(&host)) {
             return Err("Another project is open.".into());
@@ -541,7 +542,7 @@ impl team::Shell for Desk {
             show(&app, &chat, &event);
         };
         let turn = Turn::start(request, emit).map_err(|error| start_reason(&error))?;
-        panel.started(self.turn.clone(), turn, stops);
+        panel.started(self.turn.clone(), turn, self.stops);
         Ok(())
     }
 

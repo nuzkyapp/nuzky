@@ -91,13 +91,13 @@ pub enum TeamEvent {
 }
 
 /// Puts the kept version `version` in place of the open project. It joins the undo step of what the first agent did for
-/// the same message while nothing came between, so one undo takes back all the message did.
+/// the message the version was made for while nothing came between, so one undo takes back all that message did.
 pub fn use_look(host: &Arc<Host>, panel: &AgentPanel, version: u64) -> anyhow::Result<()> {
     let target = Target::Index(version);
     let project = host.session.kept(&target)?;
     let label = host.session.list_history(usize::MAX)?.versions.into_iter().find(|v| v.index == version);
     let label = label.map_or_else(|| format!("Version {version}"), |version| version.label);
-    let run = host.session.begin_panel_run(label, None, &panel.owner(host))?.run_id;
+    let run = host.session.begin_version_run(label, &panel.owner(host), version)?.run_id;
     let replaced = host.session.replace_in_run(&run, project);
     host.session.end_run(&run, if replaced.is_ok() { EndAction::Keep } else { EndAction::Discard })?;
     replaced.map(drop)
@@ -180,6 +180,8 @@ struct Work {
     members: Vec<Member>,
     looks: Vec<Look>,
     copies: Copies,
+    /// What the user wrote while the agents worked, for those that start later and for the first one after them all.
+    told: Vec<Message>,
     /// Why what an agent made could not be kept, so the user hears of it.
     lost: Option<String>,
 }
@@ -197,7 +199,12 @@ pub struct Team {
     shell: Box<dyn Shell>,
     phase: Mutex<Phase>,
     work: Mutex<Option<Work>>,
+    /// Held while the work ends, so a stop that comes meanwhile returns once the project is unlocked.
+    ending: Mutex<()>,
     stopped: AtomicBool,
+    /// The stop takes back what the message changed; the project is the open one.
+    discard: AtomicBool,
+    project: Mutex<Weak<Host>>,
     reader: Mutex<plan::Reader>,
     /// The first agent asked the user something, which comes before any other agent starts.
     asked: AtomicBool,
@@ -220,7 +227,10 @@ impl Team {
             shell,
             phase: Mutex::new(Phase::First),
             work: Mutex::default(),
+            ending: Mutex::default(),
             stopped: AtomicBool::new(false),
+            discard: AtomicBool::new(false),
+            project: Mutex::default(),
             reader: Mutex::default(),
             asked: AtomicBool::new(false),
             together: AtomicBool::new(false),
@@ -260,10 +270,15 @@ impl Team {
                 let (held, plan) = self.reader.lock().unwrap().finish();
                 let mut shown: Vec<_> =
                     (!held.is_empty()).then_some(AgentEvent::Text { text: held }).into_iter().collect();
-                if (self.asked.load(Ordering::Acquire) && plan.is_none()) || self.stopped.load(Ordering::Acquire) {
-                    self.over();
-                    shown.push(AgentEvent::Done { stopped: self.stopped.load(Ordering::Acquire) });
+                let mut phase = self.phase.lock().unwrap();
+                let stopped = self.stopped.load(Ordering::Acquire);
+                if (self.asked.load(Ordering::Acquire) && plan.is_none()) || stopped {
+                    *phase = Phase::Over;
+                    shown.push(AgentEvent::Done { stopped });
                 } else {
+                    // From here Stop is the team's, also before the first of the others starts.
+                    *phase = Phase::Copies;
+                    drop(phase);
                     copies(plan);
                 }
                 shown
@@ -293,7 +308,10 @@ impl Team {
         first: &str,
         written: Option<&str>,
     ) -> anyhow::Result<()> {
-        *self.phase.lock().unwrap() = Phase::Copies;
+        *self.project.lock().unwrap() = Arc::downgrade(&host);
+        if self.stopped.load(Ordering::Acquire) {
+            return self.ended_stopped();
+        }
         let label = match self.ask.mode {
             Mode::Split => format!("{} agents share the work", self.ask.agents),
             Mode::Looks => format!("Making {} versions", self.ask.agents),
@@ -316,6 +334,7 @@ impl Team {
                 members,
                 looks: Vec::new(),
                 copies,
+                told: Vec::new(),
                 lost: None,
             })
         });
@@ -380,13 +399,10 @@ impl Team {
             }
             self.member_ended(i, &event);
         }
-        if self.stopped.load(Ordering::Acquire) {
-            self.finish();
-            self.over();
-            self.shell.end(AgentEvent::Done { stopped: true });
-            return Ok(());
-        }
-        let Some(done) = self.finish() else { return Ok(()) };
+        let done = self.finish();
+        let Some(done) = done.filter(|_| !self.stopped.load(Ordering::Acquire)) else {
+            return self.ended_stopped();
+        };
         let lost = done.lost.is_some();
         if let Some(message) = done.lost {
             failed = Some(AgentEvent::Error { code: ErrorCode::AgentFailed, message });
@@ -403,10 +419,17 @@ impl Team {
                 self.shell.end(failed.filter(|_| lost).unwrap_or(AgentEvent::Done { stopped: false }));
             }
             Mode::Split => {
-                self.together.store(true, Ordering::Release);
-                *self.phase.lock().unwrap() = Phase::First;
-                let prompt = plan::last_prompt(&done.said, &done.left_out);
-                if let Err(message) = self.shell.go_on(Message::from(prompt.as_str())) {
+                {
+                    // A Stop until now is seen here; a later one finds the message in the first agent's hands.
+                    let mut phase = self.phase.lock().unwrap();
+                    if self.stopped.load(Ordering::Acquire) {
+                        drop(phase);
+                        return self.ended_stopped();
+                    }
+                    self.together.store(true, Ordering::Release);
+                    *phase = Phase::First;
+                }
+                if let Err(message) = self.shell.go_on(plan::last_prompt(&done.said, &done.left_out, &done.told)) {
                     self.over();
                     self.shell.end(AgentEvent::Error { code: ErrorCode::AgentFailed, message });
                 }
@@ -415,12 +438,33 @@ impl Team {
         Ok(())
     }
 
-    fn start(self: &Arc<Self>, i: usize, start: Start, tell: &mpsc::Sender<(usize, AgentEvent)>) {
-        // Stopped before it began.
-        if self.work.lock().unwrap().as_ref().is_none_or(|work| work.members[i].ended.is_some()) {
-            tell.send((i, AgentEvent::Done { stopped: true })).ok();
-            return;
+    fn ended_stopped(&self) -> anyhow::Result<()> {
+        self.take_back();
+        self.over();
+        self.shell.end(AgentEvent::Done { stopped: true });
+        Ok(())
+    }
+
+    /// Takes back what the message changed, once, when the user stopped it so.
+    fn take_back(&self) {
+        let host = self.project.lock().unwrap().upgrade().filter(|_| self.discard.load(Ordering::Acquire));
+        if let Some(Err(error)) = host.map(|host| host.session.undo_message()) {
+            log::info!(target: "agent", "Taking back what the agents made: {error:#}");
         }
+    }
+
+    fn start(self: &Arc<Self>, i: usize, mut start: Start, tell: &mpsc::Sender<(usize, AgentEvent)>) {
+        let heard = match self.work.lock().unwrap().as_ref() {
+            Some(work) if work.members[i].ended.is_none() => {
+                plan::add_told(&mut start.prompt, &work.told);
+                work.told.len()
+            }
+            // Stopped before it began.
+            _ => {
+                tell.send((i, AgentEvent::Done { stopped: true })).ok();
+                return;
+            }
+        };
         self.shell.emit(TeamEvent::MemberState { member: i, state: State::Working, message: None });
         let (team, ended) = (Arc::downgrade(self), tell.clone());
         let emit = Box::new(move |event: AgentEvent| {
@@ -433,7 +477,13 @@ impl Team {
         });
         match self.shell.start(start, emit) {
             Ok(started) => match self.work.lock().unwrap().as_mut() {
-                Some(work) if work.members[i].ended.is_none() => work.members[i].started = Some(started),
+                Some(work) if work.members[i].ended.is_none() => {
+                    // Sent while it started.
+                    for message in &work.told[heard..] {
+                        started.turn.steer(message);
+                    }
+                    work.members[i].started = Some(started);
+                }
                 _ => started.turn.stop(),
             },
             Err(message) => {
@@ -520,32 +570,53 @@ impl Team {
         }
     }
 
-    /// Stops them all. What they did so far is in the project, or among its versions, when this returns, and the
-    /// project is unlocked.
-    pub fn stop(&self) {
-        self.stopped.store(true, Ordering::Release);
+    /// Stops them all. When this returns the project is unlocked, with what they did so far in it or among its versions,
+    /// or with `Discard` as it was before the message. False when the agents do not work on copies now.
+    pub fn stop(&self, action: EndAction) -> bool {
+        {
+            let phase = self.phase.lock().unwrap();
+            // Opening the other project stops it once more, without a word on the changes.
+            self.discard.fetch_or(matches!(action, EndAction::Discard), Ordering::AcqRel);
+            self.stopped.store(true, Ordering::Release);
+            if *phase != Phase::Copies {
+                return false;
+            }
+        }
         self.finish();
+        self.take_back();
+        true
     }
 
     /// As `stop`, and waits until nothing of the team is left on this computer, for an app that quits.
     pub fn quit(&self) {
-        self.stop();
+        self.stop(EndAction::Keep);
         let leaving = self.leaving.lock().unwrap().take();
         if let Some(leaving) = leaving {
             leaving.join().ok();
         }
     }
 
-    /// A message the user sends while the agents work goes to each of them; false when none can take it.
+    /// A message the user sends while the agents work goes to each of them, also to those that start later; false when
+    /// none can take it.
     pub fn steer(&self, prompt: &Message) -> bool {
-        let work = self.work.lock().unwrap();
-        let turns = work.iter().flat_map(|work| &work.members).filter_map(|member| member.started.as_ref());
-        // Counted, so every one of them gets it, not only the first that takes it.
-        turns.filter(|started| started.turn.steer(prompt)).count() > 0
+        let mut work = self.work.lock().unwrap();
+        let Some(work) = work.as_mut() else { return false };
+        let mut taken = false;
+        for member in &work.members {
+            taken |= match &member.started {
+                Some(started) => started.turn.steer(prompt),
+                None => member.ended.is_none(),
+            };
+        }
+        if taken {
+            work.told.push(prompt.clone());
+        }
+        taken
     }
 
     /// Ends the work on copies, once: stops who still works, puts together what there is and unlocks the project.
     fn finish(&self) -> Option<Finished> {
+        let _ending = self.ending.lock().unwrap();
         let mut work = self.work.lock().unwrap().take()?;
         for member in &mut work.members {
             if let Some(started) = &member.started {
@@ -554,11 +625,13 @@ impl Team {
             // Its late calls are refused, so what is read below is all it did.
             member.host.stop_run().ok();
         }
-        let finished = work.collect(self.ask.mode);
+        let discard = self.discard.load(Ordering::Acquire);
+        let finished = if discard { Finished::default() } else { work.collect(self.ask.mode) };
         if let Err(error) = work.host.session.end_run(&work.run, EndAction::Keep) {
             log::info!(target: "agent", "The agents' run had ended: {error:#}");
         }
         match self.ask.mode {
+            _ if discard => {}
             Mode::Looks if !work.looks.is_empty() => self.shell.emit(TeamEvent::Looks { looks: work.looks.clone() }),
             Mode::Split if finished.made > 0 => self.shell.emit(TeamEvent::Together),
             _ => {}
@@ -575,6 +648,7 @@ struct Finished {
     made: usize,
     said: Vec<(String, String)>,
     left_out: Vec<String>,
+    told: Vec<Message>,
     lost: Option<String>,
 }
 
@@ -633,6 +707,7 @@ impl Work {
                     .map(|member| (member.share.name.clone(), member.said.clone()))
                     .collect(),
                 left_out,
+                told: std::mem::take(&mut self.told),
                 lost: None,
             },
             Err(error) => {

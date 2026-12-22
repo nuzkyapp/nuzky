@@ -12,6 +12,7 @@ import {
 } from '../../../../src/lib/agentTeam';
 import { stopMember, undoRun, useAi, type ChatItem } from '../../ai';
 import { message, sessionEpoch, useEngine } from '../../engine';
+import { say } from '../../Messages';
 import { FIXED_TEXT, color, font } from '../../theme';
 import { useLock } from '../state';
 import { Answer } from './Answer';
@@ -26,6 +27,9 @@ export const teamAtWork = (s: { items: ChatItem[]; turn: string | null }): TeamI
   const team = s.items.findLast((it) => it.kind === 'team');
   return team?.kind === 'team' && team.endedAt === null ? team : null;
 };
+
+/** Those of the team that still work or wait. */
+export const atWork = (s: Parameters<typeof teamAtWork>[0]) => teamAtWork(s)?.members.filter((m) => AT_WORK.has(m.state)) ?? [];
 
 function StateIcon({ state, size = 14 }: { state: MemberState; size?: number }) {
   if (state === 'working') return <Spinner size={size} />;
@@ -194,13 +198,13 @@ export function TeamDone({ team }: { team: TeamItem }) {
 }
 
 /** A picture of a version in the video's shape, `height` tall; an empty frame until it is drawn. */
-export function Still({ version, height, dim }: { version: number; height: number; dim?: boolean }) {
+export function Still({ version, height }: { version: number; height: number }) {
   const canvas = useEngine((s) => s.snapshot?.project.canvas);
   const uri = useVersions((s) => s.stills[stillKey(version)]);
   const ratio = canvas ? canvas.width / canvas.height : 9 / 16;
   const size = ratio <= 1 ? { height, width: height * ratio } : { height: (height * 0.9) / ratio, width: height * 0.9 };
   return (
-    <View style={[styles.still, size, dim && styles.dim]}>
+    <View style={[styles.still, size]}>
       {uri && <Image source={{ uri }} resizeMode="cover" style={StyleSheet.absoluteFill} />}
     </View>
   );
@@ -226,18 +230,21 @@ export function LooksCard({ item, past }: { item: LooksItem; past: boolean }) {
     setUndoing(false);
   };
   const others = looks.length - 1;
+  const ready = looks.filter((l) => l.finished).length;
+  const cut = looks.filter((l) => !l.finished).map((l) => l.name);
+  const blocked = compareBlocked({ working, lock });
   const compare = (
     <CardButton
       prominent={!chosen}
       label={looks.length === 1 ? 'Watch' : 'Compare'}
-      reason={compareBlocked({ working, lock })}
-      onPress={() => openVersions(looks, used?.version)}
+      reason={blocked}
+      onPress={() => openVersions(looks, used?.version ?? null)}
     />
   );
   return (
     <Card
-      icon={<Check size={16} color={color.ok} strokeWidth={2.5} />}
-      title={chosen ? chosen.name : looks.length === 1 ? '1 version is ready' : `${looks.length} versions are ready`}
+      icon={chosen || ready ? <Check size={16} color={color.ok} strokeWidth={2.5} /> : <CircleStop size={16} color={color.muted} />}
+      title={chosen ? chosen.name : ready ? versions(ready, 'ready') : versions(looks.length, 'not finished')}
       right={
         chosen && runId && !past ? (
           <CardButton
@@ -257,33 +264,35 @@ export function LooksCard({ item, past }: { item: LooksItem; past: boolean }) {
               {others === 1 ? 'The other one is still here' : `The other ${others} are still here`}
             </Text>
           ) : (
-            <View accessible accessibilityLabel={looks.map(lookLine).join('. ')} style={styles.stills}>
+            <View style={styles.stills}>
               {looks.map((l) => (
-                <Still key={l.version} version={l.version} height={looks.length > 3 ? 56 : 72} />
+                <Pressable
+                  key={l.version}
+                  accessibilityRole="button"
+                  accessibilityLabel={lookLine(l)}
+                  accessibilityHint={blocked ?? 'Plays it'}
+                  hitSlop={3}
+                  onPress={() => (blocked ? say(blocked) : openVersions(looks, null, l.version))}>
+                  <Still version={l.version} height={looks.length > 3 ? 56 : 72} />
+                </Pressable>
               ))}
             </View>
           )}
           {compare}
         </View>
       )}
-      {!chosen && looks.some((l) => !l.finished) && (
-        <Text style={styles.muted}>
-          {`${looks
-            .filter((l) => !l.finished)
-            .map((l) => l.name)
-            .join(', ')} did not finish`}
-        </Text>
-      )}
+      {!chosen && ready > 0 && cut.length > 0 && <Text style={styles.muted}>{`Not finished: ${cut.join(', ')}`}</Text>}
     </Card>
   );
 }
 
-const lookLine = ({ name, about, finished }: LooksItem['looks'][number]) =>
+const versions = (n: number, how: string) => (n === 1 ? `1 version is ${how}` : `${n} versions are ${how}`);
+
+export const lookLine = ({ name, about, finished }: LooksItem['looks'][number]) =>
   [name, about, !finished && 'not finished'].filter(Boolean).join(', ');
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  dim: { opacity: 0.4 },
   muted: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   tabs: { flexDirection: 'row', gap: 2, marginHorizontal: 16, marginTop: 6, padding: 3, borderRadius: 14, backgroundColor: '#ffffff0f' },
   tabsNarrow: { marginHorizontal: 14 },

@@ -1,6 +1,7 @@
 //! What the first agent hands over to the others. It works in the open project as the panel's agent always does, makes
 //! what all of them share, and ends its reply with a plan in a fenced block, which the panel never shows.
 
+use nuzky_agent::Message;
 use nuzky_engine::Project;
 use nuzky_engine::edit::{MAIN_TRACK, TimeRange};
 use serde::{Deserialize, Serialize};
@@ -299,7 +300,7 @@ pub fn share_prompt(ask: Ask, plan: &Plan, index: usize) -> String {
 }
 
 /// The message that has the first agent look over what the others made together.
-pub fn last_prompt(done: &[(String, String)], left_out: &[String]) -> String {
+pub fn last_prompt(done: &[(String, String)], left_out: &[String], told: &[Message]) -> Message {
     let work: Vec<String> = done.iter().map(|(name, what)| format!("- {name}: {}", short(what, 300))).collect();
     let mut out = format!(
         "[Nuzky] The agents are done and their work is in the open project together; revisions and run ids changed, so call get_state first. What they made:\n{}",
@@ -310,7 +311,18 @@ pub fn last_prompt(done: &[(String, String)], left_out: &[String]) -> String {
         out.push_str(&format!("\n\nNuzky left out, as it did not fit:\n{}", shown.join("\n")));
     }
     out.push_str("\n\nLook over the whole video once, with inspect_frames where two parts meet and at each graphic. Fix only what shows it had several authors: things over each other, said twice, in another typeface or colour, a gap where something is missing. Then do what is left of the user's message, such as the export. Tell the user in two or three sentences what the video has now, as one piece of work, not as agents' parts.");
-    out
+    let mut prompt = Message::from(out.as_str());
+    add_told(&mut prompt, told);
+    prompt
+}
+
+/// Adds what the user wrote while other agents worked, which this one has not heard.
+pub fn add_told(prompt: &mut Message, told: &[Message]) {
+    for message in told {
+        prompt.text.push_str("\n\n[Nuzky] While the agents worked, the user also wrote to all of them:\n");
+        prompt.text.push_str(&message.text);
+        prompt.images.extend(message.images.iter().cloned());
+    }
 }
 
 #[cfg(test)]

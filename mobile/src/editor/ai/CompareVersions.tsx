@@ -12,7 +12,7 @@ import type { Project } from '../../types';
 import { Button } from '../../ui';
 import { Slider } from '../panels/Slider';
 import { togglePlay } from '../playback';
-import { Still } from './Team';
+import { Still, lookLine } from './Team';
 import { closeVersions, showVersion, stillKey, takeVersion, useVersions } from './versions';
 
 /** Between the version that plays and the ones beside it, of which an edge shows. */
@@ -35,11 +35,13 @@ export function CompareVersions({ project, looks }: { project: Project; looks: L
   const sideways = window.width > window.height;
   const shown = useVersions((s) => s.shown);
   const using = useVersions((s) => s.using);
+  const used = useVersions((s) => s.used);
   const at = Math.max(
     0,
     looks.findIndex((l) => l.version === shown),
   );
   const look = looks[at];
+  const inUse = look.version === used;
   useEffect(() => {
     useAi.setState({ covered: true });
     return () => useAi.setState({ covered: false });
@@ -65,14 +67,21 @@ export function CompareVersions({ project, looks }: { project: Project; looks: L
     } else await showing;
     busy.current = false;
   };
-  const place = looks.length > 1 ? `${at + 1} of ${looks.length} · swipe to switch` : look.about;
+  const several = looks.length > 1;
+  const place = [
+    several && `${at + 1} of ${looks.length}`,
+    !look.finished && 'not finished',
+    // With the pictures under it the line has room for one of the two.
+    several && (look.finished || sideways) && 'swipe to switch',
+    !several && look.finished && look.about,
+  ].filter(Boolean);
   return (
     <View accessibilityViewIsModal style={[styles.screen, { paddingTop: insets.top + 6, paddingBottom: Math.max(insets.bottom, 12) }]}>
       <View style={[styles.top, { paddingLeft: insets.left + 16, paddingRight: insets.right + 16 }]}>
         <View style={styles.side}>
           <Pressable accessibilityRole="button" accessibilityHint="The versions stay in the chat" hitSlop={8} onPress={closeVersions}>
             <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.none}>
-              {looks.length > 1 ? 'Use none' : "Don't use"}
+              {used !== null ? 'Close' : several ? 'Use none' : "Don't use"}
             </Text>
           </Pressable>
         </View>
@@ -88,11 +97,11 @@ export function CompareVersions({ project, looks }: { project: Project; looks: L
             {look.name}
           </Text>
           <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.place}>
-            {look.finished ? place : `Not finished · ${at + 1} of ${looks.length}`}
+            {place.join(' · ')}
           </Text>
         </View>
         <View style={[styles.side, styles.sideEnd]}>
-          <Button label={using ? 'Using…' : 'Use'} height={44} disabled={using} onPress={takeVersion} />
+          <Button label={inUse ? 'In use' : using ? 'Using…' : 'Use'} height={44} disabled={using || inUse} onPress={takeVersion} />
         </View>
       </View>
       <Stage
@@ -107,7 +116,7 @@ export function CompareVersions({ project, looks }: { project: Project; looks: L
         }}
       />
       <Transport left={insets.left} right={insets.right} />
-      {!sideways && looks.length > 1 && (
+      {!sideways && several && (
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -118,12 +127,12 @@ export function CompareVersions({ project, looks }: { project: Project; looks: L
             <Pressable
               key={l.version}
               accessibilityRole="radio"
-              accessibilityLabel={[l.name, l.about, !l.finished && 'not finished'].filter(Boolean).join(', ')}
+              accessibilityLabel={lookLine(l)}
               accessibilityState={{ selected: i === at }}
               onPress={() => go(i)}
               style={styles.version}>
               <View style={[styles.ring, i === at && styles.ringOn]}>
-                <Still version={l.version} height={84} dim={i !== at} />
+                <Still version={l.version} height={84} />
               </View>
               <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.name, i === at && styles.nameOn]}>
                 {l.name}
@@ -205,9 +214,13 @@ function Stage({
           {[-1, 1].map(
             (side) =>
               looks[at + side] && (
-                <View key={side} pointerEvents="none" style={[styles.beside, frame, { left: side * (width + GAP) }]}>
+                <Pressable
+                  key={side}
+                  accessible={false}
+                  onPress={() => onStep(at + side)}
+                  style={[styles.beside, frame, { left: side * (width + GAP) }]}>
                   <Picture version={looks[at + side].version} />
-                </View>
+                </Pressable>
               ),
           )}
         </Animated.View>
@@ -269,7 +282,7 @@ function Transport({ left, right }: { left: number; right: number }) {
 const styles = StyleSheet.create({
   screen: { ...StyleSheet.absoluteFill, backgroundColor: '#000' },
   top: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  side: { width: 88, alignItems: 'flex-start' },
+  side: { width: 92, alignItems: 'flex-start' },
   sideEnd: { alignItems: 'flex-end' },
   none: { color: color.accent, fontFamily: font.regular, fontSize: 16 },
   titles: { flex: 1, alignItems: 'center', gap: 1 },

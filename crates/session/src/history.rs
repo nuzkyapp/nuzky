@@ -674,7 +674,10 @@ impl ProjectSession {
         if let Some(writer) = &inner.writer {
             writer.history(write);
         }
-        inner.history.versions.last().map(Version::info).context("SAVE_FAILED: keeping the version")
+        let version = inner.history.versions.last().map(Version::info).context("SAVE_FAILED: keeping the version")?;
+        let message = inner.message;
+        inner.beside.insert(version.index, message);
+        Ok(version)
     }
 
     /// The project of a kept version.

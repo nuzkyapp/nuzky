@@ -30,7 +30,7 @@ import {
 } from 'react-native';
 
 import { jobTitle } from '../../../../src/lib/agentSteps';
-import { AT_WORK, MODE_NAMES } from '../../../../src/lib/agentTeam';
+import { MODE_NAMES } from '../../../../src/lib/agentTeam';
 import { showActionSheet } from '../../ActionSheet';
 import { CUT_LIKE, MAKE_COVER, attach, chosenClips, detach, providerName, send, steer, stop, teamBlocked, useAi, type AiAbout } from '../../ai';
 import { message, useEngine } from '../../engine';
@@ -43,7 +43,7 @@ import type { ProjectTemplate } from '../../../../src/lib/types';
 import type { Job } from '../../types';
 import { useEditor, useLock } from '../state';
 import { useAsking } from './Questions';
-import { teamAtWork } from './Team';
+import { atWork, teamAtWork } from './Team';
 
 const tell = (e: unknown) => useEngine.setState({ error: message(e) });
 
@@ -118,7 +118,7 @@ function Agents() {
       style={[styles.chip, styles.agents, several && styles.chipOn, !!reason && styles.dim]}>
       <Users size={14} color={several ? color.accent : color.fg} />
       <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.chipLabel, several && styles.chipLabelOn]}>
-        {several ? `${count} · ${MODE_NAMES[mode]}` : '1'}
+        {several ? `${count} · ${MODE_NAMES[mode]}` : '1 agent'}
       </Text>
     </Pressable>
   );
@@ -243,6 +243,7 @@ export function Composer({ about, narrow }: { about: AiAbout; narrow: boolean })
   const focus = useAi((s) => s.focus);
   const name = useSettings((s) => providerName(s.aiModel));
   const agents = useAi((s) => teamAtWork(s)?.members.length ?? 0);
+  const left = useAi((s) => atWork(s).length);
   const [typing, setTyping] = useState(false);
   const field = useRef<ComponentRef<typeof TextInput>>(null);
   useEffect(() => {
@@ -259,7 +260,9 @@ export function Composer({ about, narrow }: { about: AiAbout; narrow: boolean })
   };
   const placeholder = working
     ? agents
-      ? `Tell all ${agents} agents more…`
+      ? left === agents
+        ? `Tell all ${agents} agents more…`
+        : `Tell the ${left === 1 ? 'agent' : `${left} agents`} still working…`
       : `Tell ${name} more…`
     : cover
       ? 'Add a wish, such as the hook'
@@ -315,7 +318,8 @@ export function Doing() {
   const stopping = useAi((s) => !!s.stopping && s.stopping === s.turn);
   const failed = useAi((s) => s.failedJob);
   const asking = useAsking();
-  const agents = useAi((s) => teamAtWork(s)?.members.filter((m) => AT_WORK.has(m.state)).length ?? 0);
+  const agents = useAi((s) => atWork(s).length);
+  const waiting = useAi((s) => atWork(s).filter((m) => m.state === 'waiting').length);
   const editing = useEngine((s) => !!s.snapshot?.openRunLabel);
   const job = useEngine((s) =>
     Object.values(s.jobs)
@@ -337,9 +341,11 @@ export function Doing() {
     : asking
       ? 'Waiting for your answer'
       : agents
-        ? agents === 1
-          ? '1 agent works'
-          : `${agents} agents work`
+        ? waiting > 0 && waiting < agents
+          ? `${agents - waiting} working, ${waiting} waiting`
+          : agents === 1
+            ? '1 agent works'
+            : `${agents} agents work`
         : job
         ? [jobTitle(job.kind), progress && `${Math.round(progress * 100)} %`].filter(Boolean).join(' · ')
         : editing

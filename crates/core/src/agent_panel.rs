@@ -7,6 +7,7 @@ use crate::attachments::{Attachment, AttachmentKind, model_image};
 use crate::team::Team;
 use nuzky_agent::{AgentEvent, AgentId, Message, Tools, Turn, forget_thinking};
 use nuzky_mcp::{Access, Backend, Client, phone::Phone};
+use nuzky_session::EndAction;
 use nuzky_session::host::Host;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -331,15 +332,20 @@ impl AgentPanel {
     /// Stops the panel's agent, e.g. for Stop and edit in the top bar or when another project opens,
     /// also one whose message is still starting.
     pub fn stop(&self) {
+        self.stop_with(EndAction::Keep);
+    }
+
+    /// As `stop`; `Discard` also takes back what several agents changed for the message. True when they ended the
+    /// project's run themselves.
+    pub fn stop_with(&self, action: EndAction) -> bool {
         self.stops.fetch_add(1, Ordering::AcqRel);
-        if let Some(team) = self.team() {
-            team.stop();
-        }
+        let ended = self.team().is_some_and(|team| team.stop(action));
         if let Some((_, turn)) = self.active.lock().unwrap().as_ref().filter(|(_, turn)| turn.running()) {
             turn.stop();
             // Between turns Stop and edit is about another agent, so what the panel's agent left running stays.
             self.stop_jobs();
         }
+        ended
     }
 
     /// Whether the agent is working on a message.
@@ -383,11 +389,6 @@ impl AgentPanel {
             return Err(BUSY.into());
         }
         Ok(stops)
-    }
-
-    /// The count of stops so far, as `begin` gives it, for the first agent going on after the others.
-    pub fn stops(&self) -> u64 {
-        self.stops.load(Ordering::Acquire)
     }
 
     /// The owner of the conversation's jobs, whose runs for one message are one undo step.
@@ -517,8 +518,7 @@ impl AgentPanel {
     /// which is how a new conversation ends the old one's.
     pub fn stop_turn(&self, host: impl FnOnce() -> Arc<Host>, turn: Option<&str>) -> Result<(), String> {
         self.stop_jobs();
-        if let Some(team) = self.team().filter(|team| team.on_copies()) {
-            team.stop();
+        if self.team().filter(|team| team.on_copies()).is_some_and(|team| team.stop(EndAction::Keep)) {
             return Ok(());
         }
         {

@@ -14,13 +14,15 @@ type VersionsState = {
   looks: Look[] | null;
   /** The version the preview plays, and how long it is. */
   shown: number | null;
+  /** The version the project has already. */
+  used: number | null;
   durationUs: number;
   /** A telling frame of each version by `stillKey`, as a data URL; null for one that could not be drawn. */
   stills: Record<string, string | null>;
   using: boolean;
 };
 
-const CLOSED = { looks: null, shown: null, durationUs: 0, using: false };
+const CLOSED = { looks: null, shown: null, used: null, durationUs: 0, using: false };
 
 export const useVersions = create<VersionsState>(() => ({ ...CLOSED, stills: {} }));
 
@@ -63,7 +65,8 @@ export async function showVersion(version: number): Promise<boolean> {
   }
 }
 
-export async function openVersions(looks: Look[], first = looks[0].version) {
+/** Compares `looks`, starting with `first`; `used` is the one in the project. */
+export async function openVersions(looks: Look[], used: number | null, first = used ?? looks[0].version) {
   const blocked = compareBlocked({
     working: !!useAi.getState().turn,
     lock: useEngine.getState().snapshot?.openRunLabel ? AI_EDITING : null,
@@ -71,7 +74,7 @@ export async function openVersions(looks: Look[], first = looks[0].version) {
   if (blocked) return say(blocked);
   if (useVersions.getState().looks) return;
   loadStills(looks, sessionEpoch());
-  if (await showVersion(first)) useVersions.setState({ looks });
+  if (await showVersion(first)) useVersions.setState({ looks, used });
 }
 
 /** Back to the project as it is. */

@@ -80,6 +80,8 @@ struct Inner {
     run: Option<Run>,
     /// Counts the messages the user sent to the AI panel's agent.
     message: u64,
+    /// The message each version kept beside the project was made for.
+    beside: HashMap<u64, u64>,
     answer: Option<Answer>,
     history: History,
     stopped_runs: HashSet<String>,
@@ -179,6 +181,7 @@ impl ProjectSession {
             epoch: format!("{}{}", new_id(), new_id()),
             run: None,
             message: 0,
+            beside: HashMap::new(),
             answer: None,
             history,
             stopped_runs: HashSet::new(),
