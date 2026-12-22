@@ -642,9 +642,6 @@ fn recovery_keep_preserves_file_and_restore_validates_and_saves() {
         assert!(!path.exists());
         assert!(s.begin_run("unblocked".into()).is_ok());
     }
-    let f = Fixture::new();
-    checkpoint(&f, &f.disk());
-    assert_eq!(f.open().resolve_recovery(RecoveryAction::Restore).unwrap().revision, 0);
 }
 
 #[test]
@@ -1506,4 +1503,78 @@ fn flush_saves_edits_without_ending_the_open_run() {
     s.flush().unwrap();
     assert_eq!(f.disk().name, "Still open");
     assert_eq!(s.state().unwrap().open_run.unwrap().run_id, run.run_id);
+}
+
+#[test]
+fn a_version_kept_beside_the_project_goes_in_later_and_one_undo_takes_the_message_back() {
+    let f = Fixture::new();
+    let s = f.open();
+    let first = s.begin_panel_run("Cut".into(), None, "chat").unwrap().run_id;
+    apply(&s, &first, "Cut");
+    s.end_run(&first, EndAction::Keep).unwrap();
+    let lock = s.begin_panel_run("Making 2 versions".into(), None, "chat").unwrap().run_id;
+    let looks: Vec<_> = ["Neon", "Paper"]
+        .map(|name| s.keep_beside(&Project { name: name.into(), ..f.disk() }, &format!("Version {name}")).unwrap())
+        .into();
+    s.end_run(&lock, EndAction::Keep).unwrap();
+    assert_eq!(f.disk().name, "Cut", "keeping versions leaves the project alone");
+    assert_eq!(s.run_versions().unwrap().unwrap().1.unwrap().name, "Original");
+
+    let use_look = |index| {
+        let run = s.begin_version_run("Version".into(), "after Stop all", index).unwrap().run_id;
+        s.replace_in_run(&run, s.kept(&Target::Index(index)).unwrap()).unwrap();
+        s.end_run(&run, EndAction::Keep).unwrap();
+    };
+    use_look(looks[1].index);
+    assert_eq!(f.disk().name, "Paper");
+    let (before, after) = s.run_pair(&first).unwrap();
+    assert_eq!((before.name.as_str(), after.name.as_str()), ("Original", "Paper"));
+    s.undo().unwrap();
+    s.flush().unwrap();
+    assert_eq!(f.disk().name, "Original", "one undo takes back the cut and the version");
+    s.redo().unwrap();
+    use_look(looks[0].index);
+    assert_eq!(f.disk().name, "Neon", "the others are still there");
+
+    s.new_message();
+    let later = s.begin_panel_run("Later".into(), None, "chat").unwrap().run_id;
+    apply(&s, &later, "Later");
+    s.end_run(&later, EndAction::Keep).unwrap();
+    s.undo_message().unwrap();
+    assert_eq!(f.disk().name, "Neon", "the last message alone is taken back");
+    s.undo_message().unwrap();
+    assert_eq!(f.disk().name, "Neon", "and nothing before it");
+    s.redo().unwrap();
+    use_look(looks[1].index);
+    s.undo().unwrap();
+    s.flush().unwrap();
+    assert_eq!(f.disk().name, "Later", "a version of an earlier message is a step of its own");
+    drop(s);
+    let s = f.open();
+    assert_eq!(s.kept(&Target::Index(looks[1].index)).unwrap().name, "Paper", "also after a restart");
+    let (put_in, before) = s.run_versions().unwrap().unwrap();
+    assert_eq!((put_in.name.as_str(), before.unwrap().name.as_str()), ("Paper", "Later"));
+}
+
+#[test]
+fn a_run_that_changed_nothing_before_a_crash_asks_nothing() {
+    let f = Fixture::new();
+    let path = checkpoint(&f, &f.disk());
+    let s = f.open();
+    assert!(s.state().unwrap().recovery_checkpoint.is_none() && !path.exists());
+}
+
+#[test]
+fn a_replaced_project_must_be_valid_and_the_run_must_own_it() {
+    let f = Fixture::new();
+    let s = f.open();
+    let run = s.begin_run("AI".into()).unwrap().run_id;
+    let mut invalid = f.disk();
+    invalid.canvas.fps = 0;
+    assert!(s.replace_in_run(&run, invalid).unwrap_err().to_string().contains("EDIT_REJECTED"));
+    assert!(s.replace_in_run("other", f.disk()).unwrap_err().to_string().starts_with("INVALID_RUN"));
+    s.replace_in_run(&run, Project { name: "New".into(), ..f.disk() }).unwrap();
+    assert_eq!(f.disk().name, "New");
+    s.stop_run().unwrap();
+    assert!(s.replace_in_run(&run, f.disk()).unwrap_err().to_string().starts_with("RUN_STOPPED"));
 }

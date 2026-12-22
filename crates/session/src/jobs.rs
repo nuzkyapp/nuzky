@@ -7,12 +7,15 @@ use std::sync::{
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::turns::{self, Turns};
 use crate::{SessionEvent, Stamp};
 use anyhow::{Context, Result, ensure};
 use nuzky_engine::edit::new_id;
 use serde_json::{Value, json};
 
 const MAX_ACTIVE: usize = 4;
+/// Looking at the files for the agent, which starts by itself beside the jobs an agent asks for.
+pub const MAP: &str = "map";
 /// Results of the most recent finished jobs stay readable; older ones are forgotten.
 const MAX_FINISHED: usize = 32;
 
@@ -114,9 +117,21 @@ pub struct Jobs {
     workers: Mutex<Vec<JoinHandle<()>>>,
     started: AtomicU64,
     events: Option<Sender<SessionEvent>>,
+    turns: Option<Turns>,
 }
 
 impl Jobs {
+    /// The jobs of a copy one of several agents works on, which take turns with the other copies' work.
+    pub fn taking_turns(mut self, turns: Turns) -> Self {
+        self.turns = Some(turns);
+        self
+    }
+
+    /// The line this copy's heavy work waits in; none for a project that is not such a copy.
+    pub fn turns(&self) -> Option<&Turns> {
+        self.turns.as_ref()
+    }
+
     pub fn with_events(mut self, events: Option<Sender<SessionEvent>>) -> Self {
         self.events = events;
         self
@@ -139,7 +154,13 @@ impl Jobs {
         );
         let mut entries = self.entries.lock().unwrap();
         ensure!(
-            entries.values().filter(|j| j.lock().unwrap().status == "running").count() < MAX_ACTIVE,
+            kind == MAP
+                || entries
+                    .values()
+                    .map(|j| j.lock().unwrap())
+                    .filter(|j| j.status == "running" && j.kind != MAP)
+                    .count()
+                    < MAX_ACTIVE,
             "JOB_LIMIT: wait for or cancel an active job"
         );
         let mut finished: Vec<_> = entries
@@ -179,12 +200,21 @@ impl Jobs {
             state.json()
         };
         let owned = state.clone();
+        let turns = self.turns.clone();
         let worker = std::thread::Builder::new()
             .name(format!("nuzky-{kind}"))
             .spawn(move || {
                 let cancel = owned.lock().unwrap().cancel.clone();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    work(cancel.clone(), Progress(owned.clone()))
+                    let progress = Progress(owned.clone());
+                    let _turn = match &turns {
+                        Some(turns) => {
+                            progress.set("waiting_for_other_agents", None);
+                            Some(turns.take(|| cancel.load(Ordering::Relaxed)).context("CANCELLED: job cancelled")?)
+                        }
+                        None => None,
+                    };
+                    work(cancel.clone(), progress)
                 }));
                 let result = result.unwrap_or_else(|_| Err(anyhow::anyhow!("JOB_FAILED: worker panicked")));
                 let mut state = owned.lock().unwrap();
@@ -242,6 +272,10 @@ impl Jobs {
 
     /// `closed`: the waiting connection ended. A conversation's jobs outlive it, but its open run must not wait.
     pub fn wait_for(&self, client: &str, id: &str, timeout: Duration, closed: &AtomicBool) -> Result<Value> {
+        turns::let_go(|| closed.load(Ordering::Acquire), || self.wait(client, id, timeout, closed))
+    }
+
+    fn wait(&self, client: &str, id: &str, timeout: Duration, closed: &AtomicBool) -> Result<Value> {
         let deadline = Instant::now() + timeout;
         loop {
             let ended = self.lifecycle.lock().unwrap().closing || closed.load(Ordering::Acquire);
@@ -262,6 +296,16 @@ impl Jobs {
             .map(|state| state.lock().unwrap())
             .find(|s| s.status == "running" && s.kind == kind)
             .map(|s| s.id.clone())
+    }
+
+    /// Stops the running jobs of `kind`, whoever started them.
+    pub fn cancel_kind(&self, kind: &str) {
+        for state in self.entries.lock().unwrap().values() {
+            let state = state.lock().unwrap();
+            if state.kind == kind && state.status == "running" {
+                state.cancel.store(true, Ordering::Relaxed);
+            }
+        }
     }
 
     /// Kinds of the jobs that are still running.
@@ -362,6 +406,31 @@ pub fn check_cancel(cancel: &AtomicBool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn looking_at_the_files_takes_no_place_of_an_agents_jobs_and_stops_alone() {
+        let jobs = Jobs::default();
+        let start = |kind| {
+            jobs.start("client", None, kind, Stamp { revision: 1, session_epoch: "e".into() }, |cancel, _| {
+                while !cancel.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Ok(json!({}))
+            })
+        };
+        start(MAP).unwrap();
+        for _ in 0..MAX_ACTIVE {
+            start("test").unwrap();
+        }
+        assert!(start("test").unwrap_err().to_string().contains("JOB_LIMIT"));
+        jobs.cancel_kind(MAP);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while jobs.running_id(MAP).is_some() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(jobs.running(), ["test"; MAX_ACTIVE]);
+        jobs.cancel_owner("client");
+    }
 
     #[test]
     fn job_wait_timeout_completion_and_stop() {

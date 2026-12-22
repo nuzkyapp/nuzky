@@ -313,6 +313,7 @@ impl OpenSession {
                             "analysis" => "Analysing media",
                             "segment" | "matte" => "Finding the person",
                             "reframe" => "Reframing",
+                            "map" => "Looking at your videos",
                             "plugin" => "Running a plugin",
                             _ => "Working",
                         };
@@ -685,10 +686,19 @@ fn stop_run(
     discard: Option<bool>,
 ) -> CmdResult<Snapshot> {
     // The AI panel's agent stops too, so it does not go on editing; before the session lock, never inside it.
+    let action = if discard == Some(true) { nuzky_session::EndAction::Discard } else { nuzky_session::EndAction::Keep };
+    let several = panel.team_works();
     panel.stop();
     let current = lock_session(&state.session, expected_epoch.as_deref())?;
-    let action = if discard == Some(true) { nuzky_session::EndAction::Discard } else { nuzky_session::EndAction::Keep };
-    current.host.end_open_run(action).map_err(err)?;
+    match current.host.end_open_run(action) {
+        // Several agents end their run themselves, with what they made until now.
+        Err(error) if several && error.to_string().starts_with("INVALID_RUN") => {}
+        ended => drop(ended.map_err(err)?),
+    }
+    // Their message takes several runs, of which only the last may be open.
+    if several && discard == Some(true) {
+        current.host.session.undo_message().map_err(err)?;
+    }
     current.snapshot(Vec::new())
 }
 
@@ -1474,6 +1484,7 @@ pub fn run() {
             // Jobs look the state up from their threads, so it must be managed first.
             app.manage(state);
             app.manage(agent_panel::AgentPanel::default());
+            std::thread::spawn(nuzky_core::team::copies::sweep);
             app.manage(remote::Remote::default());
             app.state::<AppState>().session.lock().unwrap().start_pump(app.handle().clone(), events);
             jobs::prepare_media(&app.state::<AppState>(), &project);
@@ -1676,6 +1687,10 @@ pub fn run() {
             agent_panel::agent_chat_open,
             agent_panel::agent_chat_save,
             agent_panel::agent_stop,
+            agent_panel::agent_stop_member,
+            agent_panel::agent_use_look,
+            agent_panel::agent_show_look,
+            agent_panel::agent_look_still,
             agent_panel::agent_steer,
             agent_panel::agent_jobs,
             attachments::agent_attach_file,
@@ -1817,7 +1832,7 @@ pub fn run() {
             }
             tauri::RunEvent::Exit => {
                 // The panel's agent runs in its own process group, so it would outlive the app.
-                app.state::<agent_panel::AgentPanel>().stop();
+                app.state::<agent_panel::AgentPanel>().quit();
                 app.state::<AppState>().screen.quit();
                 app.state::<AppState>().voiceover.quit();
                 app.state::<AppState>().quit();
@@ -1883,7 +1898,7 @@ fn quit_question(kinds: &[String]) -> Option<&'static str> {
         Some("A screen recording is not in the project yet. Quitting deletes it.")
     } else if kinds.iter().any(|kind| kind == "voiceover") {
         Some("A voiceover is not in the project yet. Quitting deletes it.")
-    } else if kinds.iter().any(|kind| !matches!(kind.as_str(), "audio" | "proxy" | "matte" | "eyes")) {
+    } else if kinds.iter().any(|kind| !matches!(kind.as_str(), "audio" | "proxy" | "matte" | "eyes" | "map")) {
         Some("Speech recognition or analysis is still running. Quitting cancels it.")
     } else {
         None

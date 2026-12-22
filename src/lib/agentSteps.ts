@@ -314,7 +314,7 @@ export function offered(input: unknown): { question: string | null; options: Cho
 }
 
 /** An item of a conversation, as far as copying the agent's replies needs it. */
-type Said = { kind: "agent"; text: string } | { kind: "options"; question: string | null; options: Choice[] } | { kind: "user" | "run" | "stopped" | "steps" | "error" | "file" };
+type Said = { kind: "agent"; text: string } | { kind: "options"; question: string | null; options: Choice[] } | { kind: "user" | "run" | "stopped" | "steps" | "error" | "file" | "team" | "looks" };
 
 /** Where Copy stands after each of the agent's finished replies, by the item it follows, with all the agent wrote there as Markdown. */
 export function replies(items: Said[]): Map<number, string> {

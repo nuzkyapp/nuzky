@@ -178,7 +178,17 @@ impl Listener {
         Self::at(host, path, agent_access)
     }
 
+    /// For a copy only the app's own agent works on: `--current` keeps naming the project the user has open.
+    pub fn for_copy(host: Arc<Host>) -> Result<Self> {
+        let path = socket_path(&host.session.locked_path()?)?;
+        Self::listen(host, path, Arc::default(), false)
+    }
+
     pub fn at(host: Arc<Host>, path: PathBuf, agent_access: Arc<AtomicBool>) -> Result<Self> {
+        Self::listen(host, path, agent_access, true)
+    }
+
+    fn listen(host: Arc<Host>, path: PathBuf, agent_access: Arc<AtomicBool>, current: bool) -> Result<Self> {
         let project = host.session.locked_path()?;
         private_directory(path.parent().context("IPC_UNAVAILABLE: no socket directory")?)?;
         remove(&path)?;
@@ -204,7 +214,7 @@ impl Listener {
         // On Windows the socket takes the private folder's access list.
         #[cfg(unix)]
         fs::set_permissions(&owner.path, Permissions::from_mode(0o600))?;
-        if let Some(directory) = owner.path.parent() {
+        if let Some(directory) = owner.path.parent().filter(|_| current) {
             // Agents still attach by project path when the name cannot be written.
             if let Err(error) = write_current(directory, &owner.project) {
                 eprintln!("{error:#}");
@@ -344,8 +354,11 @@ fn connection(
         return send(&mut stream, &json!({"ok":true}));
     }
     // Only a conversation the app began: any other client's jobs end with its connection.
-    let id = hello.conversation.filter(|id| host.jobs.in_conversation(id)).unwrap_or_else(new_id);
-    let backend = Arc::new(Backend::shared(host, project, Client { id, access: hello.access })?);
+    let conversation = hello.conversation.filter(|id| host.jobs.in_conversation(id));
+    let of_the_panel = conversation.is_some();
+    let id = conversation.unwrap_or_else(new_id);
+    let backend = Backend::shared(host, project, Client { id, access: hello.access })?;
+    let backend = Arc::new(if of_the_panel { backend.answering_jobs() } else { backend });
     send(&mut stream, &json!({"ok":true,"session_epoch":backend.host.session.stamp().session_epoch}))?;
     // On the copy that reads: on Windows each copy of a socket keeps its own timeout.
     reader.get_ref().set_read_timeout(None)?;
@@ -454,6 +467,7 @@ pub struct Remote {
     writer: Mutex<UnixStream>,
     pending: Pending,
     closed: Arc<AtomicBool>,
+    hung_up: AtomicBool,
     sequence: AtomicU64,
     reader: Option<JoinHandle<()>>,
 }
@@ -490,18 +504,25 @@ impl Remote {
             writer: Mutex::new(stream),
             pending,
             closed,
+            hung_up: AtomicBool::new(false),
             sequence: AtomicU64::new(0),
             reader: Some(worker),
         }))
     }
 
     pub fn close(&self) {
+        self.hung_up.store(true, Ordering::Release);
         let _ = self.writer.lock().unwrap().shutdown(Shutdown::Both);
     }
 
     /// The app closed the connection: it closed the project, quit, or turned Agent access off.
     pub fn closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
+    }
+
+    /// This side closed the connection, as when its agent is done.
+    pub fn hung_up(&self) -> bool {
+        self.hung_up.load(Ordering::Acquire)
     }
 
     pub fn call(&self, tool: String, args: Value) -> Result<CallToolResult> {

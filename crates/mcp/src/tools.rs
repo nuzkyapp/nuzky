@@ -31,10 +31,12 @@ use serde_json::{Value, json};
 
 use crate::{
     activity, chapters, cuts, foresight, inputs, media, mix, pacing, params::*, phone, reels, transcript, translate,
-    vision_models, waveform,
+    video_map, vision_models, waveform,
 };
 
 const PREVIEW_CHARS: usize = 400;
+/// How long rough_cut may take with the wait for its export: MCP clients commonly give a tool 60 s.
+const WHOLE_CALL: std::time::Duration = std::time::Duration::from_secs(50);
 /// apply_edits leaves out clips longer than this: restyling 117 captions once answered 64 thousand characters,
 /// more than the agent could read.
 const MAX_CLIPS_CHARS: usize = 8_000;
@@ -220,6 +222,23 @@ impl Backend {
         if name == "get_guide" {
             return guide_text(arguments);
         }
+        let _turn = match self.host.jobs.turns() {
+            Some(turns) => {
+                ensure!(
+                    !crate::rules::NOT_ON_A_COPY.contains(&name),
+                    "NOT_ON_A_COPY: you work on your own copy of the project, so {name} is not for you; Nuzky puts your work together with the others' and the user exports it"
+                );
+                match crate::rules::HEAVY.contains(&name) {
+                    true => Some(
+                        turns
+                            .hold(|| self.closed.load(Ordering::Acquire))
+                            .context("CLIENT_CLOSED: client disconnected")?,
+                    ),
+                    false => None,
+                }
+            }
+            None => None,
+        };
         let rules = crate::rules::find(name);
         let read = rules.is_some_and(|rules| rules.reads(&arguments));
         let mut runs = (!read).then(|| self.runs.lock().unwrap());
@@ -345,6 +364,7 @@ impl Backend {
                 }
                 if unfiltered {
                     omit_clips_over(&mut value, MAX_STATE_CHARS);
+                    video_map::start(&self.host, &self.client.id, &self.media_project(&state.project), state);
                 }
                 Ok(value)
             }
@@ -1097,7 +1117,7 @@ impl Backend {
             match job["status"].as_str() {
                 Some("done") => return Ok(job["result"].clone()),
                 Some("failed") => anyhow::bail!("{}", job["error"].as_str().unwrap_or("JOB_FAILED")),
-                Some("running") if std::time::Instant::now() < deadline => {
+                Some("running") if std::time::Instant::now() < deadline && !self.closed.load(Ordering::Acquire) => {
                     std::thread::sleep(std::time::Duration::from_millis(20))
                 }
                 _ => return Ok(job),
@@ -1886,6 +1906,20 @@ impl Backend {
         let refused = self.model_refused.clone();
         let language = args.language.or(speech.map(|speech| speech().language)).unwrap_or_else(|| "auto".into());
         let store = self.host.transcripts.clone();
+        let mut unchanged = Vec::new();
+        if !args.again && model_paths.is_some() {
+            assets.retain(|asset| match store.get(asset) {
+                Ok(Some(record)) if transcript::same_again(&store, asset, &record, &name, &language) => {
+                    unchanged
+                        .push(json!({"asset_id": asset.id, "words": record.words.len(), "language": record.language}));
+                    false
+                }
+                _ => true,
+            });
+        }
+        if assets.is_empty() && !unchanged.is_empty() {
+            return Ok(json!({"status": "done", "unchanged": unchanged, "note": transcript::SAME_AGAIN}));
+        }
         let cache = self.host.cache_dir.clone();
         self.host.start_job(
             &self.client.id,
@@ -1942,7 +1976,12 @@ impl Backend {
                         "word_times": if record.alignment.is_some() { "measured" } else { "estimated" },
                     }));
                 }
-                Ok(json!({"assets":recognised,"skipped":skipped}))
+                let mut result = json!({"assets":recognised,"skipped":skipped});
+                if !unchanged.is_empty() {
+                    result["unchanged"] = json!(unchanged);
+                    result["note"] = json!(transcript::SAME_AGAIN);
+                }
+                Ok(result)
             },
         )
     }
@@ -2108,11 +2147,13 @@ impl Backend {
             }
         }
         let full = !matches!(args.detail, Some(TranscriptDetail::Sentences));
-        for word in result["words"].as_array_mut().unwrap() {
-            if let Some(p) = word["p"].as_f64() {
-                word["p"] = json!((p * 100.0).round() / 100.0);
-            }
-        }
+        transcript::compact_words(result["words"].as_array_mut().unwrap());
+        let project = self.media_project(&state.project);
+        let map = args.cursor.is_none().then(|| {
+            video_map::answer(&self.host, &self.client.id, &project, state, &derived, args.range_us, &self.closed)
+        });
+        let map = map.flatten();
+        let room = MAX_TRANSCRIPT_CHARS - map.as_ref().map_or(0, String::len).min(MAX_TRANSCRIPT_CHARS / 2);
         let from = match &args.cursor {
             Some(cursor) => {
                 let (word, cursor_key) = cursor
@@ -2128,11 +2169,12 @@ impl Backend {
             None => 0,
         };
         let index = |entry: &Value, field: &str| entry[field].as_u64().unwrap();
+        let word = |entry: &Value| entry.get(0).unwrap_or(&entry["after_word"]).as_u64().unwrap();
         let mut sizes = std::collections::BTreeMap::new();
         if full {
-            for (field, number) in [("words", "i"), ("pauses", "after_word")] {
+            for field in ["words", "pauses"] {
                 for entry in result[field].as_array().unwrap() {
-                    *sizes.entry(index(entry, number)).or_insert(0) += entry.to_string().len() + 1;
+                    *sizes.entry(word(entry)).or_insert(0) += entry.to_string().len() + 1;
                 }
             }
         }
@@ -2142,7 +2184,7 @@ impl Backend {
         for sentence in sentences.iter() {
             size += sentence.to_string().len() + 1;
             size += sizes.range(index(sentence, "from")..=index(sentence, "to")).map(|(_, size)| size).sum::<usize>();
-            if fits > 0 && size > MAX_TRANSCRIPT_CHARS {
+            if fits > 0 && size > room {
                 break;
             }
             fits += 1;
@@ -2160,11 +2202,11 @@ impl Backend {
             sentences.truncate(count);
             let span =
                 sentences.first().zip(sentences.last()).map(|(first, last)| (index(first, "from"), index(last, "to")));
-            for (field, number) in [("words", "i"), ("pauses", "after_word")] {
+            for field in ["words", "pauses"] {
                 result[field]
                     .as_array_mut()
                     .unwrap()
-                    .retain(|entry| span.is_some_and(|(a, b)| (a..=b).contains(&index(entry, number))));
+                    .retain(|entry| span.is_some_and(|(a, b)| (a..=b).contains(&word(entry))));
             }
         }
         result["next_cursor"] = json!(next);
@@ -2188,6 +2230,9 @@ impl Backend {
                 result["names"] = json!([]);
                 result["names_error"] = json!(format!("{error:#}"));
             }
+        }
+        if let Some(map) = map {
+            result["map"] = json!(map);
         }
         Ok(result)
     }
@@ -2515,6 +2560,7 @@ impl Backend {
     /// The rough cut of the cut topic in one call, in a run of its own, so one undo step takes it back: cuts what the agent
     /// decided, reframes, captions and keeps the run, then exports. A step that fails discards the run.
     fn rough_cut(&self, args: RoughCut, state: &SessionState) -> Result<Value> {
+        let started = std::time::Instant::now();
         ensure!(!state.read_only, "READ_ONLY: restart with --allow-write");
         ensure!(state.open_run.is_none(), "RUN_ACTIVE: end your run first; rough_cut makes a run of its own");
         ensure!(args.path.is_some() == args.preset.is_some(), "INVALID_ARGUMENTS: give path and preset together");
@@ -2549,8 +2595,9 @@ impl Backend {
             match self.export(parse(json!({"path": path, "preset": args.preset}))?, &self.host.session.state()?) {
                 Ok(mut job) => {
                     // The whole call waits anyway, so the export of a short video comes back done.
-                    if let (Some(within), Some(id)) = (self.answer_within, job["job_id"].as_str().map(str::to_owned)) {
-                        job = self.host.jobs.wait_for(&self.client.id, &id, within * 3, &self.closed)?;
+                    if let (Some(_), Some(id)) = (self.answer_within, job["job_id"].as_str().map(str::to_owned)) {
+                        let within = WHOLE_CALL.saturating_sub(started.elapsed());
+                        job = self.host.jobs.wait_for(&self.client.id, &id, within, &self.closed)?;
                     }
                     answer["export"] = job;
                 }
@@ -4797,7 +4844,7 @@ mod transcript_tests {
         let shown = caption(&backend);
         assert!(shown.contains("fixed") && !shown.contains("word3"), "{shown}");
         let after = call("get_transcript", json!({})).unwrap();
-        assert_eq!(after["words"][3]["text"], "fixed");
+        assert_eq!(after["words"][3][3], "fixed");
         assert_eq!(after["transcript_key"], fixed["transcript_key"]);
         // The old key numbers words that read differently now.
         let stale = json!({"run_id": run_id, "transcript_key": key, "corrections": [{"i": 4, "text": "x"}]});
