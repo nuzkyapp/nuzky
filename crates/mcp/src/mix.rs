@@ -34,7 +34,7 @@ const FAINT_LUFS: f64 = -21.0;
 
 /// Where nobody speaks the music plays this far under the voice, and under the speech further down by its ducking.
 const MUSIC_UNDER_LU: f64 = 8.0;
-const DUCK_DB: f32 = 12.0;
+const DUCK_DB: f32 = 10.0;
 /// Music that starts or ends inside the video fades in this long.
 const FADE_IN_US: i64 = 500_000;
 /// In a loud place music plays this far over it between the words, and at most this far under it below them.
