@@ -1083,8 +1083,9 @@ mod tests {
         let recording = |voice: f32, room: f32| -> Vec<f32> {
             (0..SAMPLE_RATE as usize * 8 * CHANNELS)
                 .map(|i| {
-                    let level = if i / (SAMPLE_RATE as usize * CHANNELS / 2) % 2 == 0 { voice } else { room };
-                    if i / CHANNELS % 2 == 0 { level } else { -level }
+                    let level =
+                        if (i / (SAMPLE_RATE as usize * CHANNELS / 2)).is_multiple_of(2) { voice } else { room };
+                    if (i / CHANNELS).is_multiple_of(2) { level } else { -level }
                 })
                 .collect()
         };

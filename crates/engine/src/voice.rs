@@ -157,7 +157,9 @@ pub fn speech_likelihood(input: &[f32]) -> Vec<f32> {
     let mut denoise = DenoiseState::new();
     let (mut frame, mut ignored) = ([0f32; FRAME], [0f32; FRAME]);
     input
-        .chunks_exact(FRAME * CHANNELS)
+        .as_chunks::<{ FRAME * CHANNELS }>()
+        .0
+        .iter()
         .map(|block| {
             for (mono, pair) in frame.iter_mut().zip(block.as_chunks::<CHANNELS>().0) {
                 let sum: f32 = pair.iter().filter(|s| s.is_finite()).sum();
