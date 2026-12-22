@@ -90,7 +90,7 @@ pub fn rewrite(who: Option<&Asked>) -> Result<End> {
     if FAILED.load(Ordering::Relaxed) {
         return Ok(End::NeedsAi);
     }
-    let may_ask = store.tries(version) < TRIES && edits_with_ai(&store)?;
+    let may_ask = store.tries(&own) < TRIES && edits_with_ai(&store)?;
     let Some(who) = who.filter(|_| may_ask) else {
         store.rewrite(version, None)?;
         return Ok(End::NeedsAi);
@@ -99,7 +99,7 @@ pub fn rewrite(who: Option<&Asked>) -> Result<End> {
     if let Err(error) = &rules {
         log::warn!("{} could not rewrite the style: {error:#}", who.name());
         FAILED.store(true, Ordering::Relaxed);
-        store.tried(version)?;
+        store.tried(&own)?;
     }
     match store.rewrite(version, Some(&rules?)) {
         // Changed by the creator or another computer meanwhile: that one is looked at anew.
@@ -108,8 +108,8 @@ pub fn rewrite(who: Option<&Asked>) -> Result<End> {
     }
 }
 
-/// Whether an AI has read this style before: the creator talked to one in Nuzky, or one changed the style for them.
-/// An agent only installed on the computer is never sent the style unasked.
+/// Whether the creator edits with AI in Nuzky, which reads the style each time: they talked to one, or one changed the
+/// style for them. An agent only installed on the computer is never sent the style unasked.
 fn edits_with_ai(store: &Store) -> Result<bool> {
     let chats = std::fs::read_dir(nuzky_session::store::data_dir().join("chats"));
     Ok(chats.is_ok_and(|mut chats| chats.next().is_some())
@@ -122,22 +122,25 @@ fn tidy(own: &[String], mut ask: impl FnMut(&str) -> Result<String>) -> Result<V
     let question = json!({ "rules": rules }).to_string();
     let first = ask(&question)?;
     let wrong = match read(own, &first) {
-        Ok(rules) => return Ok(rules),
+        Ok((rules, doubts)) if doubts.is_empty() => return Ok(rules),
+        Ok((_, doubts)) => doubts,
         Err(wrong) => wrong,
     };
     log::info!("The rewritten rules are asked for again: {} things were wrong", wrong.len());
     let again = format!(
-        "{question}\n\nYou answered:\n{first}\n\nThat answer is wrong, so give the whole corrected one:\n- {}",
+        "{question}\n\nYou answered:\n{first}\n\nCheck it against this and give the whole answer again, corrected where it is wrong:\n- {}",
         wrong.join("\n- ")
     );
-    read(own, &ask(&again)?).map_err(|wrong| {
+    // Asked about a doubt, the AI has decided it knowingly.
+    read(own, &ask(&again)?).map(|(rules, _)| rules).map_err(|wrong| {
         // What was wrong quotes the creator's rules, which stay out of the log.
         anyhow::anyhow!("REWRITE_REFUSED: the AI's rewritten rules lost or added {} things", wrong.len())
     })
 }
 
-/// The rules an answer holds, or everything that is wrong with it, in words for the AI.
-fn read(own: &[String], answer: &str) -> std::result::Result<Vec<String>, Vec<String>> {
+/// The rules an answer holds with what is in doubt about them, or everything that is wrong with it, in words for the AI.
+fn read(own: &[String], answer: &str) -> std::result::Result<(Vec<String>, Vec<String>), Vec<String>> {
+    let mut doubts = Vec::new();
     let object = answer.find('{').zip(answer.rfind('}')).filter(|(from, to)| from < to);
     let parsed = object
         .context("no JSON object")
@@ -162,6 +165,13 @@ fn read(own: &[String], answer: &str) -> std::result::Result<Vec<String>, Vec<St
                 wrong.push(format!("{} of rule {index} is gone", fact.said()));
             }
         }
+        if let Some(lead) = lead(rule)
+            && !says_all(&format!("{now} {}", kept.iter().map(|r| format!("{:?} ", r.topic)).collect::<String>()), lead)
+        {
+            doubts.push(format!(
+                "rule {index} starts with {lead:?}, which its new rules do not say: when it is what the rule is only for, put it in only_for; when it is only its topic, leave it out"
+            ));
+        }
         if now.chars().count() * 5 < rule.chars().count() * 2 {
             wrong.push(format!("rule {index} lost most of what it says"));
         }
@@ -171,10 +181,15 @@ fn read(own: &[String], answer: &str) -> std::result::Result<Vec<String>, Vec<St
         let sources: Vec<&str> = rule.from.iter().filter_map(|&i| own.get(i)).map(String::as_str).collect();
         let source = sources.join("\n");
         let had = facts(&source);
-        for fact in facts(&whole(rule)) {
-            if !had.contains(&fact) && !fact.in_text(&source) {
+        for fact in facts(rule.only_for.as_deref().unwrap_or_default()).union(&facts(&rule.text)) {
+            if !had.contains(fact) && !fact.in_text(&source) {
                 wrong.push(format!("{} of new rule {at} is in none of the rules it comes from", fact.said()));
             }
+        }
+        if let Some(only) = &rule.only_for
+            && !says_all(&source, only)
+        {
+            wrong.push(format!("only_for {only:?} of new rule {at} is said in none of the rules it comes from"));
         }
         let label = Label {
             topic: rule.topic,
@@ -186,7 +201,24 @@ fn read(own: &[String], answer: &str) -> std::result::Result<Vec<String>, Vec<St
         }
         out.push(line);
     }
-    if wrong.is_empty() { Ok(out) } else { Err(wrong) }
+    if wrong.is_empty() { Ok((out, doubts)) } else { Err(wrong) }
+}
+
+/// What a rule names before it says anything, a client or a topic: "Northwind" of "Northwind: logo at the top", and
+/// the heading it stood under.
+fn lead(rule: &str) -> Option<&str> {
+    let heading = rule.strip_prefix('(').and_then(|rest| rest.split_once(") ")).map(|(heading, _)| heading);
+    heading.or_else(|| rule.split_once(": ").map(|(lead, _)| lead).filter(|lead| lead.split_whitespace().count() <= 4))
+}
+
+/// Whether `text` has every longer word of `words`, by how it starts, since its ending changes with the sentence.
+fn says_all(text: &str, words: &str) -> bool {
+    let text = plain(text);
+    // A short word says nothing, such as "for", but a short name in capitals does.
+    let tells =
+        |word: &&str| word.chars().count() >= 4 || word.chars().count() > 1 && word.chars().all(char::is_uppercase);
+    let words = words.split(|c: char| !c.is_alphanumeric()).filter(tells);
+    words.map(|word| word.to_lowercase().chars().take(4).collect::<String>()).all(|start| text.contains(&start))
 }
 
 fn one_line(text: &str) -> String {
@@ -219,7 +251,15 @@ impl Fact {
     /// Whether `text` says it, though in other words around it: a name at the start of a sentence is no name to `facts`.
     fn in_text(&self, text: &str) -> bool {
         match self {
-            Self::Exact(value) => plain(text).contains(value.as_str()),
+            Self::Exact(value) => {
+                // A whole number or name, so "2" is not found in "28".
+                let text = plain(text);
+                let part = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+                text.match_indices(value.as_str()).any(|(at, found)| {
+                    !part(text[..at].chars().next_back()) && !part(text[at + found.len()..].chars().next())
+                        || !value.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ','))
+                })
+            }
             Self::Name(start) => plain(text).contains(start.as_str()),
             Self::Quote(quote) => plain(text).contains(quote.as_str()),
         }
@@ -244,6 +284,10 @@ fn facts(text: &str) -> BTreeSet<Fact> {
         out.insert(Fact::Quote(quote.trim_end_matches(['.', ',']).to_owned()));
     }
     let mut starts = true;
+    // Where every noun is capitalised, as in German, a capital says nothing of a name.
+    let words = || text.split_whitespace().filter(|word| word.chars().count() > 2);
+    let capitals = words().filter(|word| word.starts_with(char::is_uppercase)).count();
+    let names = capitals * 4 <= words().count().max(8);
     for word in text.split_whitespace() {
         let outside = |c: char| !c.is_alphanumeric() && !matches!(c, '#' | '%' | '_' | '-' | '/');
         let bare = word.trim_matches(outside).trim_end_matches(['/', '-']);
@@ -259,7 +303,7 @@ fn facts(text: &str) -> BTreeSet<Fact> {
             }
         } else if inner || cased {
             out.insert(Fact::Exact(plain(bare)));
-        } else if !starts && bare.chars().next().is_some_and(char::is_uppercase) && bare.chars().count() > 1 {
+        } else if names && !starts && bare.chars().next().is_some_and(char::is_uppercase) && bare.chars().count() > 1 {
             out.insert(Fact::Name(bare.to_lowercase().chars().take(4).collect()));
         }
         starts = word.ends_with(['.', '!', '?', ':', ')']);
@@ -296,6 +340,8 @@ mod tests {
             (good.replace("DAY ONE", "DAY TWO"), "day one"),
             (good.replace("\"from\":[1]", "\"from\":[2]"), "rule 1 is in no from"),
             (good.replace("on one line", "on one line of 20 letters"), "20"),
+            (good.replace("\"only_for\":null", "\"only_for\":\"Northwind\""), "only_for \"Northwind\" of new rule 1"),
+            (good.replace("159 px high", "1590 px high"), "159"),
         ] {
             let error = read(&own(), &wrong).unwrap_err().join("\n");
             assert!(error.contains(why), "{why}: {error}");
@@ -309,6 +355,15 @@ mod tests {
             Ok(if asked.len() == 1 { bad.clone() } else { good.to_owned() })
         });
         assert!(rules.is_ok() && asked.len() == 2 && asked[1].contains("\"159\" of rule 2 is gone"), "{asked:?}");
+        // A client a rule starts with is no sentence's first word: dropped, it is asked about.
+        assert!(read(&own(), good).unwrap().1.is_empty(), "a topic and a client apart are both still said");
+        let client = ["Northwind: logo at the top right.".to_owned()];
+        let lost =
+            r#"{"rules":[{"from":[0],"topic":"covers","only_for":null,"text":"Put the logo at the top right."}]}"#;
+        let found = lost.replace("null", "\"Northwind\"");
+        assert!(read(&client, lost).unwrap().1[0].contains("starts with \"Northwind\""));
+        assert!(read(&client, &found).unwrap().1.is_empty());
+
         let refused = tidy(&own(), |_| Ok(bad.clone())).unwrap_err().to_string();
         assert!(refused.starts_with("REWRITE_REFUSED") && !refused.contains("Northwind"), "{refused}");
     }

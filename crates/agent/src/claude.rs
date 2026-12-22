@@ -29,7 +29,15 @@ fn system(instructions: &str) -> String {
     }
 }
 
+/// Whether `exe` is the script npm installs on Windows. cmd.exe runs it, which ends a command at its first line break
+/// and takes no more than 8,191 characters.
+fn by_cmd(exe: &std::path::Path) -> bool {
+    exe.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+}
+
 pub(crate) fn command(req: &TurnRequest) -> Command {
+    // There the instructions come from the MCP server alone, which start with the creator's own rules.
+    let system = if by_cmd(&req.exe) { SYSTEM.to_owned() } else { system(&req.mcp.instructions) };
     let env: Map<String, Value> = req.mcp.env.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
     let mcp = json!({"mcpServers": {"nuzky": {"type": "stdio", "command": req.mcp.command, "args": req.mcp.args, "env": env}}});
     let mut c = user_command(&req.exe);
@@ -49,7 +57,7 @@ pub(crate) fn command(req: &TurnRequest) -> Command {
     .args(["--strict-mcp-config", "--mcp-config", &mcp.to_string()])
     // No shell, files or page fetching: only Nuzky's tools and Claude's own web search, allowed without asking.
     .args(["--tools", "WebSearch", "--allowedTools", "mcp__nuzky,WebSearch", "--permission-mode", "dontAsk"])
-    .args(["--disable-slash-commands", "--append-system-prompt", &system(&req.mcp.instructions)])
+    .args(["--disable-slash-commands", "--append-system-prompt", &system])
     .args([if req.resume { "--resume" } else { "--session-id" }, &req.session]);
     if let Some(from) = &req.fork_of {
         c.args(["--resume", from, "--fork-session"]);
@@ -63,17 +71,24 @@ pub(crate) fn command(req: &TurnRequest) -> Command {
     c
 }
 
-/// The command that answers one question on stdin without tools, settings of a project or a kept session.
-pub(crate) fn question(exe: &std::path::Path, model: Option<&str>, system: &str) -> Command {
+/// The command that answers one question on stdin without tools, settings of a project or a kept session, and what goes
+/// on its stdin for `text`.
+pub(crate) fn question(exe: &std::path::Path, model: Option<&str>, system: &str, text: &str) -> (Command, String) {
     let mut c = user_command(exe);
     c.env("PATH", crate::discover::agent_path());
     c.args(["-p", "--output-format", "stream-json", "--verbose", "--no-session-persistence"])
         .args(["--setting-sources", "user", "--settings", &settings().to_string()])
-        .args(["--strict-mcp-config", "--tools", "", "--disable-slash-commands", "--system-prompt", system]);
+        .args(["--strict-mcp-config", "--tools", "", "--disable-slash-commands"]);
+    let input = if by_cmd(exe) {
+        format!("{system}\n\n{text}")
+    } else {
+        c.args(["--system-prompt", system]);
+        text.to_owned()
+    };
     if let Some(model) = model {
         c.args(["--model", model]);
     }
-    c
+    (c, input)
 }
 
 /// Reads the answer to a `question`, which has no tools to check.

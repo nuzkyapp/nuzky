@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::Word;
 
 use super::doc::{
-    Doc, EVIDENCE, OVERVIEW, PREAMBLE, RARE, SETTINGS_HEADING, SETTINGS_INTRO, evidence_block, overview_block, title,
+    Doc, EVIDENCE, OVERVIEW, PREAMBLE, RARE, SETTINGS_HEADING, SETTINGS_INTRO, evidence_block, evidence_name,
+    overview_block, title,
 };
 use super::form::{MIN_CORRECTIONS, spelled, split, visible};
 use super::{Alignment, Caption, CaptionLook, Picture, Place, token};
@@ -267,7 +268,7 @@ impl Learned {
     pub fn document(&self) -> String {
         let mut doc = Doc::parse("");
         self.around(&mut doc, |_| true);
-        self.rules.iter().for_each(|rule| doc.set_rule(rule));
+        self.rules.iter().for_each(|rule| doc.set_rule(rule, |_| true));
         doc.text()
     }
 
@@ -277,12 +278,14 @@ impl Learned {
         if ours("header") && doc.preamble_is_ours() {
             doc.set_preamble(PREAMBLE.to_owned());
         }
-        if ours("header") {
+        if ours("header") && ours(title(EVIDENCE)) {
             doc.set(EVIDENCE, evidence_block(&self.recordings));
         }
         if ours("overview") {
             doc.set(OVERVIEW, overview_block());
-            doc.set_evidence(title(OVERVIEW), Some(&self.overview));
+            if ours(&evidence_name(title(OVERVIEW))) {
+                doc.set_evidence(title(OVERVIEW), Some(&self.overview));
+            }
         }
         if ours("rare") {
             match &self.rare {

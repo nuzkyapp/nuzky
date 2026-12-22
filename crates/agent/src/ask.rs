@@ -123,7 +123,10 @@ fn installed(
             let workspace = antigravity::question_workspace(cwd, system)?;
             (antigravity::question(&exe, model), antigravity::message(text), Some(workspace))
         }
-        _ => (claude::question(&exe, model, system), text.to_owned(), None),
+        _ => {
+            let (command, input) = claude::question(&exe, model, system, text);
+            (command, input, None)
+        }
     };
     command.current_dir(workspace.as_deref().unwrap_or(cwd));
     drop_parent_session(&mut command);

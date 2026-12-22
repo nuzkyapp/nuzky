@@ -74,6 +74,11 @@ fn headings() -> impl Iterator<Item = &'static str> {
         .chain([RARE])
 }
 
+/// What `edited` calls the evidence of the rule named `title`.
+pub fn evidence_name(title: &str) -> String {
+    format!("Evidence: {title}")
+}
+
 /// Whether the block only shows where rules come from.
 fn is_evidence(heading: &str) -> bool {
     heading == EVIDENCE || heading == RARE || EVIDENCE_OF.iter().any(|(_, evidence)| evidence == heading)
@@ -143,10 +148,20 @@ impl Doc {
             || preamble.starts_with(OLD_LEARNED)
     }
 
+    /// The table of recordings in a preamble an older Nuzky wrote; any other table there is the creator's.
+    fn recordings(&self) -> String {
+        let lines = self.preamble().split_inclusive('\n');
+        lines
+            .skip_while(|line| !line.starts_with("| Recording | Language | Length |"))
+            .take_while(|line| line.starts_with('|'))
+            .collect()
+    }
+
     /// What the creator added to a preamble Nuzky wrote, with an empty line after it.
     fn added_to_preamble(&self) -> String {
+        let table = self.recordings();
         let ours = |line: &str| {
-            line.starts_with('|')
+            table.contains(line) && line.starts_with('|')
                 || [PREAMBLE, OLD_PREAMBLE, OLD_LEARNED]
                     .iter()
                     .flat_map(|text| text.lines())
@@ -185,10 +200,13 @@ impl Doc {
         self.blocks[at - 1].text.push_str(&block.text[foreign(&block.text)..]);
     }
 
-    /// Writes a learned rule, its settings and what it was learned from.
-    pub fn set_rule(&mut self, rule: &Rule) {
+    /// Writes a learned rule, its settings and what it was learned from, unless `ours` says that the creator wrote
+    /// there themselves.
+    pub fn set_rule(&mut self, rule: &Rule, ours: impl Fn(&str) -> bool) {
         self.set(rule_heading(rule.title).expect("learned rules have headings"), rule.text.clone());
-        self.set_evidence(rule.title, rule.evidence.as_deref());
+        if ours(&evidence_name(rule.title)) {
+            self.set_evidence(rule.title, rule.evidence.as_deref());
+        }
         self.rebuild_settings(Some((rule.title, &rule.settings)));
     }
 
@@ -206,12 +224,14 @@ impl Doc {
         }
     }
 
-    /// Removes a rule with its settings and what it was learned from.
-    pub fn remove_rule(&mut self, title: &str) {
+    /// Removes a rule with its settings and what it was learned from, unless `ours` says that the creator wrote there.
+    pub fn remove_rule(&mut self, title: &str, ours: impl Fn(&str) -> bool) {
         let Some(heading) = rule_heading(title) else { return };
         self.rebuild_settings(Some((title, &[])));
         self.remove(heading);
-        self.set_evidence(title, None);
+        if ours(&evidence_name(title)) {
+            self.set_evidence(title, None);
+        }
     }
 
     /// Removes all that only goes with learned rules; the creator's own sections in it stay.
@@ -246,7 +266,7 @@ impl Doc {
                     }
                 }
                 None => {
-                    self.remove_rule(title);
+                    self.remove_rule(title, |_| true);
                     changed.push((title, None));
                 }
             }
@@ -259,7 +279,7 @@ impl Doc {
     /// recordings, and how much the cuts kept. `header` and `overview` say whether they are Nuzky's to write.
     pub fn arrange_around(&mut self, header: bool, overview: bool) {
         if header && self.preamble_is_ours() && self.preamble() != PREAMBLE {
-            let table: String = self.preamble().split_inclusive('\n').filter(|line| line.starts_with('|')).collect();
+            let table = self.recordings();
             self.blocks[0].text = PREAMBLE.to_owned() + &self.added_to_preamble();
             if !table.is_empty() {
                 self.set(EVIDENCE, evidence_block(&table));
@@ -472,8 +492,8 @@ impl Doc {
         }
     }
 
-    /// What an agent follows, without the evidence.
-    pub fn for_agent(&self) -> ForAgent {
+    /// What an agent follows, without the evidence but where `written` says that the creator wrote there themselves.
+    pub fn for_agent(&self, written: impl Fn(&str) -> bool) -> ForAgent {
         let mut out = ForAgent::default();
         out.learned.push_str(&self.added_to_preamble());
         for block in &self.blocks {
@@ -492,6 +512,8 @@ impl Doc {
                         if covers { &mut out.covers } else { &mut out.own }.push_str(line);
                     }
                 }
+                Some(RARE) if written("rare") => out.learned.push_str(&block.text),
+                Some(heading) if is_evidence(heading) && written(title(heading)) => out.learned.push_str(&block.text),
                 Some(heading) if is_evidence(heading) => out.learned.push_str(&block.text[foreign(&block.text)..]),
                 Some(_) => out.learned.push_str(&block.text),
                 None => {}
@@ -625,6 +647,14 @@ pub fn edited(old: &Doc, new: &Doc) -> BTreeSet<String> {
             out.insert(name.to_owned());
         }
     }
+    for (_, heading) in EVIDENCE_OF.iter() {
+        if old.get(heading) != new.get(heading) {
+            out.insert(title(heading).to_owned());
+        }
+    }
+    if old.get(EVIDENCE) != new.get(EVIDENCE) {
+        out.insert(title(EVIDENCE).to_owned());
+    }
     for heading in RULES {
         if old.get(heading) != new.get(heading) {
             out.insert(title(heading).to_owned());
@@ -674,9 +704,7 @@ mod tests {
             text.contains("| Cuts per minute | 7.0 |\n\nKeep the brand name.\n\n## Brand\n\nAlways say Nuzky.\n"),
             "{text}"
         );
-        doc.remove_rule("Restarted sentences");
-        doc.remove_rule("Pauses");
-        doc.remove_rule("Cuts");
+        ["Restarted sentences", "Pauses", "Cuts"].iter().for_each(|title| doc.remove_rule(title, |_| true));
         let text = doc.text();
         assert!(text.contains("Kept 80%.\n\n## My notes\n\nMine.\n\n## Zoom"), "{text}");
         assert!(

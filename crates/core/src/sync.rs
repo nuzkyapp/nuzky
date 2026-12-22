@@ -487,10 +487,14 @@ fn sync_style(account: &Account, subject: &str, kept: &mut Option<Kept<Shared>>,
     bail!("SYNC_FAILED: your style kept changing while it synced")
 }
 
-/// Whether the account's style wins over this computer's when both changed. Two computers that rewrote the same style
-/// after an update made it equally old: the one the account has stays, so the other does not replace it.
+/// Whether the account's style wins over this computer's when both changed: the newer change does. Nuzky rewriting an
+/// older style by itself is no change of the creator's, so what the account has wins over that, unless there it is the
+/// same style with less of it rewritten.
 fn newer(theirs: &Shared, local: &Shared) -> bool {
-    theirs.at_ms > local.at_ms || theirs.at_ms == local.at_ms && (theirs.in_form() || !local.in_form())
+    if local.only_rewritten() {
+        return !theirs.only_rewritten() || theirs.in_form() || !local.in_form();
+    }
+    theirs.at_ms > local.at_ms
 }
 
 /// True when this computer's caption styles changed.
@@ -678,15 +682,19 @@ mod tests {
 
     #[test]
     fn of_two_computers_that_rewrote_the_same_style_the_accounts_stays() {
-        let style = |at_ms: u64, text: &str, rewritten: bool| -> Shared {
+        let style = |at_ms: u64, label: &str, rewritten: bool| -> Shared {
             let frozen = if rewritten { json!({"form-2": "edited"}) } else { json!({}) };
-            serde_json::from_value(json!({"text": text, "frozen": frozen, "atMs": at_ms})).unwrap()
+            serde_json::from_value(json!({"text": label, "frozen": frozen, "atMs": at_ms, "label": label})).unwrap()
         };
-        let here = style(11, "Rewritten here", true);
-        assert!(newer(&style(11, "Rewritten there", true), &here));
-        assert!(!newer(&style(11, "Rewritten there without an AI", false), &here));
-        assert!(newer(&style(12, "Changed there since", false), &here));
-        assert!(!newer(&style(10, "Older", true), &here));
+        let (by_ai, by_code) = ("AI: Rewrote your rules so they read better", "Rewrote the file so it reads better");
+        // This computer took the style later than the other one, which says nothing of whose is newer.
+        let here = style(90, by_ai, true);
+        assert!(newer(&style(11, by_ai, true), &here));
+        assert!(!newer(&style(11, by_code, false), &here), "what an AI rewrote is not rewritten again");
+        assert!(newer(&style(50, "Edited by hand", false), &here), "a change of the creator's is never lost to it");
+        // The creator's own change here stays the newer one.
+        let changed = style(50, "Added your rule", true);
+        assert!(!newer(&style(11, by_ai, true), &changed) && newer(&style(60, "Edited by hand", false), &changed));
     }
 
     #[test]

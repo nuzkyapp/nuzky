@@ -1,11 +1,11 @@
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
-import { useAgent } from "./agent";
+import { loadAgents, useAgent } from "./agent";
 import { api, errorText, plainError } from "./api";
 import { plural } from "./beatText";
 import { listDrafts, rememberDraftFolder } from "./capcut";
 import { showHome, useLibrary } from "./library";
-import { resolved } from "./models";
+import { loadModels, resolved, useModels } from "./models";
 import { useEditor } from "./store";
 import { aiNews, learnedNews, learnedText } from "./styleText";
 import type { CapCutDraft, JobEvent, StyleAction, StylePair, StylePairResult, StyleTimelineResult, StyleView, SyncStatus, TimelinePlan } from "./types";
@@ -200,7 +200,10 @@ async function rewriteOld() {
   if (rewriting) return;
   rewriting = true;
   try {
+    // Which agents are here decides who the panel's is, when the creator never chose one.
+    if (!useAgent.getState().agents) await loadAgents();
     const { agent } = useAgent.getState();
+    if (agent !== "chatgpt" && !useModels.getState().lists[agent]) await loadModels(agent);
     await api.rewriteStyle(agent, resolved(agent).model?.slug ?? null);
   } catch (e) {
     // The style stays as it was and works as before; Nuzky tries again when it starts anew.
