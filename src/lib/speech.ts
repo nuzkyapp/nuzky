@@ -12,9 +12,6 @@ import { formatDuration } from "./time";
 import type { CaptionLook } from "./textStyle";
 import type { CutLevelSource, SpeechSetup, TakeChosen, TranscriptCut, TranscriptView, WordsCorrected } from "./types";
 
-/** Characters per caption when captions show 1–3 words, like reels. */
-export const SHORT_CAPTION_CHARS = 15;
-
 const LANGUAGE_KEY = "nuzky.speechLanguage";
 
 /** The language picked last, else the computer's language when it is offered, else detection. */
@@ -65,8 +62,10 @@ interface SpeechState {
   /** Shared by Captions and Transcript, so both use the same recognition. */
   model: string;
   language: string;
-  /** 1–3 words per caption, or 0 for whole phrases. */
+  /** 1 to 3 words per caption, `PHRASE_WORDS` for whole phrases, or 0 for what suits the video. */
   captionWords: number;
+  /** The most lines new captions wrap into, 0 for what suits the video; null keeps the look's. */
+  captionLines: number | null;
   /** Look of new captions while none are on the timeline, font included. */
   captionLook: CaptionLook;
   /** The step of the slider from Natural (1) to Aggressive (5) the transcript's pauses and cuts follow; null until read. */
@@ -104,8 +103,9 @@ export function setShowCuts(show: boolean) {
 export const useSpeech = create<SpeechState>(() => ({
   model: speechModelPicked() ? localStorage.getItem(MODEL_KEY)! : "large-v3-turbo-q5_0",
   language: initialLanguage(),
-  captionWords: 2,
-  captionLook: { style: { ...CAPTION_STYLES[0].style, fontFamily: null }, animIn: null, animOut: null },
+  captionWords: 0,
+  captionLines: null,
+  captionLook: { style: { ...CAPTION_STYLES[0].style, fontFamily: null }, animIn: CAPTION_STYLES[0].animIn ?? null, animOut: CAPTION_STYLES[0].animOut ?? null },
   cutLevel: null,
   cutLevelSource: null,
   stored: 0,
@@ -195,11 +195,11 @@ export function useTranscriptView(): { view: TranscriptView | null; error: strin
 /** What each transcript or captions job was asked for and in which project, so Try again repeats that job there. */
 const asked = new Map<string, { captions: CaptionLook | null; refresh: boolean; clipIds: string[] | null; epoch: string | undefined }>();
 
-/** How many words and characters Generate puts in a caption for Words per caption `words`; null for whole phrases. */
-export function captionLimits(words: number) {
-  const maxWords = words || null;
-  return { maxWords, maxChars: maxWords ? SHORT_CAPTION_CHARS : null };
-}
+/** Words per caption for whole phrases. */
+export const PHRASE_WORDS = 12;
+
+/** The most words Generate puts in a caption for Words per caption `words`; null for what suits the video. */
+export const maxCaptionWords = (words: number) => words || null;
 
 /**
  * Starts recognition for the transcript, of every heard file with `refresh`, or for captions in `captions`, only over
@@ -215,9 +215,8 @@ export async function startSpeech(captions: CaptionLook | null, refresh = false,
   // The backend transcribes the project as it is when the job starts; wait for queued edits.
   await whenIdle();
   try {
-    const { maxWords, maxChars } = captionLimits(captionWords);
     const job = captions
-      ? await api.startCaptions(model, language, captions, maxWords, maxChars, clipIds, epoch)
+      ? await api.startCaptions(model, language, captions, maxCaptionWords(captionWords), clipIds, epoch)
       : await api.startTranscript(model, language, refresh, epoch);
     asked.set(job, { captions, refresh, clipIds, epoch });
   } catch (e) {

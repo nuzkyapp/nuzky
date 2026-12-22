@@ -1020,7 +1020,7 @@ fn initialize_list_state_edit_end_undo_over_stdio() {
     let captions = tools.iter().find(|t| t["name"] == "build_captions").unwrap();
     assert!(!captions["inputSchema"]["required"].as_array().unwrap().contains(&json!("style")));
     assert!(captions["inputSchema"]["properties"]["style_preset"].is_object());
-    assert!(captions["description"].as_str().unwrap().contains("karaoke"));
+    assert!(captions["inputSchema"]["properties"]["style_preset"].to_string().contains("karaoke"));
     let recovery = tools.iter().find(|t| t["name"] == "resolve_recovery").unwrap();
     assert!(recovery["description"].as_str().unwrap().contains("Ask the user"));
     let before = c.call("get_state", json!({}));
@@ -1745,12 +1745,15 @@ fn restyle_track_changes_every_caption_in_place_over_stdio() {
     let run = c.call("begin_run", json!({"label": "captions"}));
     let place = json!([{"type": "addAssets", "assets": [asset]}, {"type": "addClip", "assetId": "take"}]);
     c.call("apply_edits", json!({"run_id": run["run_id"], "request_id": "place", "edits": place}));
-    c.call("build_captions", json!({"run_id": run["run_id"], "transform": {"y": 0.25, "scale": 1.25}}));
+    c.call(
+        "build_captions",
+        json!({"run_id": run["run_id"], "max_words": 2, "transform": {"y": 0.125, "scale": 1.25}}),
+    );
     let built = captions(&mut c);
     assert!(built["clips"].as_array().unwrap().len() > 1, "{built}");
     for clip in built["clips"].as_array().unwrap() {
         let transform = &clip["content"]["transform"];
-        assert_eq!((&transform["x"], &transform["y"], &transform["scale"]), (&json!(0.0), &json!(0.25), &json!(1.25)));
+        assert_eq!((&transform["x"], &transform["y"], &transform["scale"]), (&json!(0.0), &json!(0.125), &json!(1.25)));
     }
     let first = built["clips"][0]["id"].clone();
     let last = built["clips"].as_array().unwrap().last().unwrap()["id"].clone();
@@ -1791,7 +1794,7 @@ fn restyle_track_changes_every_caption_in_place_over_stdio() {
         assert_eq!((&now["text"], &now["words"], &new["keyframes"]), (&was["text"], &was["words"], &old["keyframes"]));
         assert_eq!((&now["style"]["fontSize"], &now["style"]["background"]), (&json!(140.0), &json!("#000000aa")));
         assert_eq!(now["style"]["color"], was["style"]["color"]);
-        let y = if new["id"] == last { 0.25 } else { -0.25 };
+        let y = if new["id"] == last { 0.125 } else { -0.25 };
         assert_eq!((&now["transform"]["y"], &now["transform"]["scale"]), (&json!(y), &json!(1.25)));
     }
     assert_eq!(new[0]["content"]["text"], "Keep 450");
@@ -2538,16 +2541,18 @@ fn caption_style_packages_over_stdio() {
     let mut own = caption_preset("neon_blue").unwrap().clone();
     own.name = "My neon".into();
     own.anim_out = own.anim_in;
-    std::fs::write(c.dir.join("data/nuzky/caption-styles.json"), serde_json::to_vec(&vec![&own]).unwrap()).unwrap();
+    let same_name = nuzky_engine::edit::CaptionPreset { name: "Nuzky".into(), ..own.clone() };
+    let saved = serde_json::to_vec(&vec![&own, &same_name]).unwrap();
+    std::fs::write(c.dir.join("data/nuzky/caption-styles.json"), saved).unwrap();
     let run = c.call("begin_run", json!({"label": "caption packages"}));
     c.call(
         "apply_edits",
         json!({"run_id": run["run_id"], "request_id": "place",
         "edits": [{"type": "addAssets", "assets": [asset]}, {"type": "addClip", "assetId": "take"}]}),
     );
-    for (name, preset) in [("hormozi", caption_preset("hormozi").unwrap()), ("MY-NEON", &own)] {
+    for (name, preset) in [("hormozi", caption_preset("hormozi").unwrap()), ("MY-NEON", &own), ("nuzky", &same_name)] {
         let made = c.call("build_captions", json!({"run_id": run["run_id"], "style_preset": name}));
-        assert!(made["caption_count"].as_u64().unwrap() > 1);
+        assert!(made["caption_count"].as_u64().unwrap() > 0);
         let state = c.call("get_state", json!({"range":{"startUs":0,"endUs":i64::MAX}}));
         let clips = state["tracks"].as_array().unwrap().iter().find(|t| t["name"] == "Captions").unwrap()["clips"]
             .as_array()
@@ -2704,7 +2709,7 @@ fn captions_and_reels_name_fonts_this_computer_lacks_over_stdio() {
     let inter = c.call("build_captions", json!({"run_id": run, "style": font_style("Inter")}));
     assert!(inter.get("warnings").is_none(), "{inter}");
     let captions = c.call("build_captions", json!({"run_id": run, "style": font_style(MISSING_FONT)}));
-    assert!(captions["caption_count"].as_u64().unwrap() > 1);
+    assert!(captions["caption_count"].as_u64().unwrap() > 0);
     assert_eq!(captions["warnings"], missing_font_warning());
 
     let key = c.call("get_transcript", json!({"detail": "sentences"}))["transcript_key"].clone();
@@ -2899,9 +2904,9 @@ fn captions_of(tracks: &Value) -> Vec<(String, Value)> {
 }
 
 /// Whether a caption has the Reel preset's 95 px, which is for a 1080 px short side, scaled to the canvas.
-fn reel_size(state: &Value, style: &Value) -> bool {
+fn sized(state: &Value, style: &Value, size: f64) -> bool {
     let (width, height) = (state["canvas"]["width"].as_f64().unwrap(), state["canvas"]["height"].as_f64().unwrap());
-    (style["fontSize"].as_f64().unwrap() - 95.0 * width.min(height) / 1080.0).abs() < 0.01
+    (style["fontSize"].as_f64().unwrap() - size * width.min(height) / 1080.0).abs() < 0.01
 }
 
 fn most_words(captions: &[(String, Value)]) -> usize {
@@ -2931,11 +2936,14 @@ fn the_creators_settings_fill_in_what_an_agent_leaves_out_over_stdio() {
     let built = plain.call("build_captions", json!({"run_id": plain_run}));
     let mut fields: Vec<&String> = built.as_object().unwrap().keys().collect();
     fields.sort();
-    assert_eq!(fields, ["caption_count", "created", "removed", "revision", "session_epoch"]);
+    assert_eq!(fields, ["caption_count", "captions", "revision", "session_epoch"]);
     let state = plain.call("get_state", json!({}));
     let captions = captions_of(&state["tracks"]);
-    assert_eq!((most_words(&captions), most_chars(&captions) <= 15), (2, true), "{captions:?}");
-    assert!(captions.iter().all(|(_, style)| reel_size(&state, style) && style["color"] == "#ffffff"), "{captions:?}");
+    assert_eq!((most_words(&captions), most_chars(&captions) <= 26), (3, true), "{captions:?}");
+    assert!(
+        captions.iter().all(|(_, style)| sized(&state, style, 80.0) && style["color"] == "#ffffff"),
+        "{captions:?}"
+    );
     plain.call("end_run", json!({"run_id": plain_run, "action": "keep"}));
     plain.finish();
 
@@ -2973,8 +2981,11 @@ fn the_creators_settings_fill_in_what_an_agent_leaves_out_over_stdio() {
     assert!(warnings.contains("build_captions max_words") && warnings.contains("build_captions style"), "{warnings}");
     let state = styled.call("get_state", json!({}));
     let captions = captions_of(&state["tracks"]);
-    assert_eq!(most_words(&captions), 2, "{captions:?}");
-    assert!(captions.iter().all(|(_, style)| reel_size(&state, style) && style["color"] == "#ffffff"), "{captions:?}");
+    assert_eq!(most_words(&captions), 3, "{captions:?}");
+    assert!(
+        captions.iter().all(|(_, style)| sized(&state, style, 80.0) && style["color"] == "#ffffff"),
+        "{captions:?}"
+    );
     // An EDIT.md that is there but cannot be read gives the defaults with a warning, and only when they are used.
     std::fs::write(&edit_md, b"\xff\xfe").unwrap();
     let mut unreadable = plan_cut(&mut styled, None);
@@ -2990,10 +3001,18 @@ fn the_creators_settings_fill_in_what_an_agent_leaves_out_over_stdio() {
     let captions = captions_of(&state["tracks"]);
     assert_eq!((most_words(&captions), most_chars(&captions)), (3, 14), "{captions:?}");
     assert!(
-        captions.iter().all(|(_, style)| reel_size(&state, style) && style["highlight"] == "#ffe14d"),
+        captions.iter().all(|(_, style)| sized(&state, style, 95.0) && style["highlight"] == "#ffe14d"),
         "{captions:?}"
     );
 
+    let again = styled.call("build_captions", json!({"run_id": run}));
+    assert!(again["from_style"].get("style").is_none(), "{again}");
+    let state = styled.call("get_state", json!({}));
+    assert!(captions_of(&state["tracks"]).iter().all(|(_, style)| style["highlight"] == "#ffe14d"));
+    let track = state["tracks"].as_array().unwrap().iter().find(|t| t["name"] == "Captions").unwrap();
+    let ids: Vec<&Value> = track["clips"].as_array().unwrap().iter().map(|c| &c["id"]).collect();
+    let gone = json!([{"type": "deleteClips", "clipIds": ids}]);
+    styled.call("apply_edits", json!({"run_id": run, "request_id": "no-captions", "edits": gone}));
     let built = styled.call("build_captions", json!({"run_id": run}));
     assert_eq!((&built["from_style"]["max_words"], &built["from_style"]["max_chars"]), (&json!(3), &json!(30)));
     assert_eq!(built["from_style"]["style"]["fontSize"], 80.0, "120 px for 1080 across is 80 px for 720");
@@ -3195,7 +3214,7 @@ fn captions_translate_into_a_track_of_their_own_over_stdio() {
     let texts = |track: &Value| -> Vec<String> {
         track["clips"].as_array().unwrap().iter().map(|c| c["content"]["text"].as_str().unwrap().to_owned()).collect()
     };
-    assert_eq!(texts(&en), ["Today I want to", "show you.", "Captions."]);
+    assert_eq!(texts(&en), ["Today", "I want to show you.", "Captions."]);
     let first = &read["sentences"][0];
     let clips = en["clips"].as_array().unwrap();
     assert_eq!(clips[0]["startUs"], first["start_us"]);
@@ -3402,13 +3421,13 @@ fn a_correction_with_more_words_than_a_caption_splits_and_its_parts_follow_corre
     assert_eq!(transcript["words"][1]["text"], "Vzal bys ji?");
 
     assert_eq!(correct(&mut c, "Vzala bys jí?"), 2);
-    assert_eq!(caption_texts(&mut c), ["Tak", "Vzala bys", "jí?", "nebo", "ne."]);
+    assert_eq!(caption_texts(&mut c), ["Tak", "Vzala bys", "jí?", "nebo ne."]);
     let captions = caption_clips(&mut c);
     assert!(captions.iter().all(|(.., timed)| *timed), "{captions:?}");
     correct(&mut c, "Vzal by sis ji?");
-    assert_eq!(caption_texts(&mut c), ["Tak", "Vzal by", "sis ji?", "nebo", "ne."]);
+    assert_eq!(caption_texts(&mut c), ["Tak", "Vzal by", "sis ji?", "nebo ne."]);
     correct(&mut c, "Vzalbysji");
-    assert_eq!(caption_texts(&mut c), ["Tak", "Vzalbysji", "nebo", "ne."]);
+    assert_eq!(caption_texts(&mut c), ["Tak", "Vzalbysji", "nebo ne."]);
     c.call("end_run", json!({"run_id":run["run_id"],"action":"keep"}));
     c.finish();
     let disk: Value = serde_json::from_slice(&std::fs::read(c.dir.join("project.nuzky")).unwrap()).unwrap();
@@ -3429,7 +3448,7 @@ fn split_word_over_two_captions(c: &mut Client) -> (Value, Vec<String>) {
     place_transcribed_take(c, &["Tak", "vzalbysi", "nebo", "ne."], &run["run_id"]);
     correct_second_word(c, &run, "Vzal bys ji?");
     c.call("build_captions", json!({"run_id":run["run_id"],"max_words":2}));
-    assert_eq!(caption_texts(c), ["Tak", "Vzal bys", "ji?", "nebo", "ne."]);
+    assert_eq!(caption_texts(c), ["Tak", "Vzal bys", "ji?", "nebo ne."]);
     (run, caption_clips(c).into_iter().map(|(id, ..)| id).collect())
 }
 
@@ -3460,7 +3479,7 @@ fn a_deleted_part_leaves_the_others_as_they_are_over_stdio() {
     assert_eq!(fixed["captions_changed"], json!([]));
     assert_eq!(fixed["captions_kept"], json!([built[1]]));
     assert!(fixed["note"].as_str().unwrap().contains("build_captions"), "{fixed}");
-    assert_eq!(caption_texts(&mut c), ["Tak", "Vzal bys", "nebo", "ne."]);
+    assert_eq!(caption_texts(&mut c), ["Tak", "Vzal bys", "nebo ne."]);
     assert_eq!(c.call("get_transcript", json!({}))["words"][1]["text"], "Vzala bys jí?");
     c.call("end_run", json!({"run_id":run["run_id"],"action":"keep"}));
     c.finish();
@@ -3477,7 +3496,7 @@ fn a_part_typed_over_by_hand_is_never_overwritten_over_stdio() {
     let mut kept = vec![built[1].clone(), built[2].clone()];
     kept.sort();
     assert_eq!(fixed["captions_kept"], json!(kept));
-    assert_eq!(caption_texts(&mut c), ["Tak", "Vzal bys", "JI!!!", "nebo", "ne."]);
+    assert_eq!(caption_texts(&mut c), ["Tak", "Vzal bys", "JI!!!", "nebo ne."]);
     c.call("end_run", json!({"run_id":run["run_id"],"action":"keep"}));
     c.finish();
 }

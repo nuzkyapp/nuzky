@@ -129,6 +129,7 @@ fn title(start: i64, duration: i64) -> Clip {
         line_spacing: 0.0,
         align: TextAlign::Center,
         box_radius: BOX_RADIUS,
+        max_lines: None,
     };
     let transform = Transform { y: 0.3, ..Transform::default() };
     Clip::new(
