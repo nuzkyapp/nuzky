@@ -12,7 +12,7 @@ import { FrameTool, useStrip } from '../src/editor/cover/Frame';
 import { ImageTool } from '../src/editor/cover/Images';
 import { useCutOut, useDrawnCover } from '../src/editor/cover/picture';
 import { CoverStage, StatusChip } from '../src/editor/cover/Stage';
-import { addText, openCover, openTool, showFormat, useCover, useShownCover, type Tool } from '../src/editor/cover/state';
+import { openCover, openTool, showFormat, useCover, useShownCover, type Tool } from '../src/editor/cover/state';
 import { TextTool, keepTyped } from '../src/editor/cover/Text';
 import { ExportDone } from '../src/editor/ExportDone';
 import { RunPill } from '../src/editor/panels/Ai';
@@ -103,13 +103,12 @@ function Editor({ project, onBack }: { project: Project; onBack: () => void }) {
         <View accessibilityRole="tablist" style={[styles.toolbar, { paddingBottom: Math.max(insets.bottom, 8) }]}>
           {TOOLS.map(({ id, label, Icon }) => {
             const on = id === tool;
-            const adds = id === 'text' && cover.texts.length === 0 && !lock;
             return (
               <Pressable
                 key={id}
                 accessibilityRole="tab"
                 accessibilityState={{ selected: on }}
-                onPress={() => (adds ? addText() : openTool(id, cover))}
+                onPress={() => openTool(id, cover)}
                 style={styles.tool}>
                 <Icon size={22} color={on ? color.accent : color.fg} />
                 <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.toolLabel, on && styles.toolLabelOn]}>
