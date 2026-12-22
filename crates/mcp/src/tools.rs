@@ -80,6 +80,40 @@ pub struct Client {
     pub access: Access,
 }
 
+/// A person's outline a picture waits for: the job that finds it and how much of it is done, in percent; none while the
+/// app asks the user for the models.
+#[derive(Debug)]
+pub(crate) struct Outline {
+    pub job: String,
+    pub done: Option<u32>,
+}
+
+impl std::error::Error for Outline {}
+
+impl std::fmt::Display for Outline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let how_far = match self.done {
+            Some(done) => format!("{done} % done"),
+            None => "the app is asking the user to download the models it needs".into(),
+        };
+        write!(
+            f,
+            "MATTE_NOT_READY: finding the person behind whom the clips' backgrounds go and measuring the eyes of clips \
+             with eye contact, as job {}; {how_far}; wait with job action wait until done, then try again",
+            self.job
+        )
+    }
+}
+
+impl Outline {
+    /// Reads it back from the answer to a refused call.
+    pub(crate) fn read(answer: &str) -> Option<Self> {
+        let (_, after) = answer.split_once("MATTE_NOT_READY")?;
+        let (job, rest) = after.split_once("as job ")?.1.split_once("; ")?;
+        Some(Self { job: job.to_owned(), done: rest.split_once(" % done;").and_then(|(done, _)| done.parse().ok()) })
+    }
+}
+
 pub struct Backend {
     pub host: Arc<Host>,
     client: Client,
@@ -408,10 +442,10 @@ impl Backend {
                 if result["graphics"].as_array().is_some_and(|graphics| !graphics.is_empty())
                     && let Ok(now) = self.host.session.state()
                     && self.require_mattes(&self.media_project(&now.project), &now).is_err()
-                    && let Some(job) = self.host.jobs.running_id("matte")
+                    && self.host.jobs.running_id("matte").is_some()
                 {
                     result["preparing"] =
-                        json!({"job_id": job, "what": "the speaker's outline; inspect_frames waits for it"});
+                        json!("the speaker's outline; inspect_frames waits for it, so do not wait first");
                 }
                 result["clips"].as_array_mut().into_iter().flatten().for_each(name_scene);
                 if result["clips"].to_string().len() > MAX_CLIPS_CHARS
@@ -3524,9 +3558,10 @@ impl Backend {
                 started["job_id"].as_str().unwrap_or_default().to_owned()
             }
         };
-        anyhow::bail!(
-            "MATTE_NOT_READY: finding the person behind whom the clips' backgrounds go and measuring the eyes of clips with eye contact, as job {job}; wait with job action wait until done, then try again"
-        )
+        let now = self.host.jobs.get_for(None, &job, false).unwrap_or_default();
+        let asking = now["phase"] == "waiting_for_user";
+        let done = (!asking).then(|| (now["progress"].as_f64().unwrap_or(0.0) * 100.0) as u32);
+        Err(Outline { job, done }.into())
     }
 
     /// Where a video or a picture the agent exports goes.
@@ -4065,6 +4100,15 @@ fn check_export(project: &Project, measured: &check::Measured, cancel: &AtomicBo
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_refused_picture_says_which_outline_it_waits_for() {
+        for done in [Some(42), None] {
+            let read = Outline::read(&Outline { job: "job-7".into(), done }.to_string()).unwrap();
+            assert_eq!((read.job.as_str(), read.done), ("job-7", done));
+        }
+        assert!(Outline::read("AUDIO_NOT_READY: preparing the sound as job job-7; wait").is_none());
+    }
+
     #[test]
     fn inspect_frames_reports_deleted_image_name() {
         let dir = std::env::temp_dir().join(format!("inspect-missing-{}", new_id()));
