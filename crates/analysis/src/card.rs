@@ -242,7 +242,7 @@ mod platform {
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn SetUnhandledExceptionFilter(filter: Option<Filter>) -> Option<Filter>;
+        pub fn SetUnhandledExceptionFilter(filter: Option<Filter>) -> Option<Filter>;
         fn WriteFile(file: isize, bytes: *const u8, count: u32, written: *mut u32, overlapped: *mut c_void) -> i32;
     }
 
@@ -339,13 +339,7 @@ mod tests {
             unsafe extern "system" fn quit(_: *const std::ffi::c_void) -> i32 {
                 unsafe { _exit(77) }
             }
-            #[link(name = "kernel32")]
-            unsafe extern "system" {
-                fn SetUnhandledExceptionFilter(
-                    filter: unsafe extern "system" fn(*const std::ffi::c_void) -> i32,
-                ) -> *mut std::ffi::c_void;
-            }
-            SetUnhandledExceptionFilter(quit);
+            platform::SetUnhandledExceptionFilter(Some(quit));
         }
         let watch = Watch::start(Path::new(&dir)).unwrap();
         std::thread::spawn(move || {
