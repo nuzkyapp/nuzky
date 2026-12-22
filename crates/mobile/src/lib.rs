@@ -270,6 +270,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                         model: text("model")?,
                         effort: args["effort"].as_str().map(str::to_owned),
                         context: given.read("context")?,
+                        team: given.read("team")?,
                     };
                     ai::send(&open.host, &open.path, &cache, send)
                 }
@@ -340,6 +341,7 @@ fn setup(data: PathBuf, cache: PathBuf, phone: &str) -> Result<Value> {
     nuzky_core::diagnostics::init(&cache, None);
     platform::hear_sound();
     assistant::start();
+    std::thread::spawn(nuzky_core::team::copies::sweep);
     let mut app = APP.lock().unwrap();
     if app.is_none() {
         let library = std::sync::Arc::new(work::library(cache.clone()));
@@ -348,5 +350,5 @@ fn setup(data: PathBuf, cache: PathBuf, phone: &str) -> Result<Value> {
         account::start();
     }
     home::started();
-    Ok(json!({ "dataDir": data, "version": env!("CARGO_PKG_VERSION"), "limits": nuzky_engine::edit::LIMITS }))
+    Ok(json!({ "dataDir": data, "version": env!("CARGO_PKG_VERSION"), "limits": *nuzky_engine::edit::LIMITS }))
 }

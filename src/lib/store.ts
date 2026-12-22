@@ -62,6 +62,8 @@ interface EditorState {
   toastLift: number;
   /** Label of the AI run editing the project right now, or null. */
   aiRun: string | null;
+  /** The version of the AI's the preview shows in place of the project, which takes no edits meanwhile. */
+  comparing: { version: number; durationUs: number } | null;
   /** Whether the lock of `aiRun` shows; a plugin's run shows it only once it takes a moment. */
   lockShown: boolean;
   saveState: "saved" | "saving" | "error";
@@ -340,6 +342,9 @@ export async function restoreVersion(version: ProjectVersion) {
 /** Why editing is locked while an agent's run is open. */
 export const AI_EDITING = "AI is editing. Stop it to edit yourself.";
 
+/** Why nothing can be edited while versions are compared: the preview shows one of them, not the project. */
+export const COMPARING = "Use a version or keep the project as it is, then edit.";
+
 /** Why a project a newer Nuzky saved, open to look at, takes no edits. */
 export const READ_ONLY = "This project is open to look at only. Edit a copy to change it.";
 
@@ -357,6 +362,10 @@ export function aiLocked(): boolean {
   const { aiRun, toasts, toast, snap } = useEditor.getState();
   if (snap?.readOnly) {
     if (!toasts.some((t) => t.text === READ_ONLY)) toast({ kind: "info", text: READ_ONLY });
+    return true;
+  }
+  if (useEditor.getState().comparing !== null) {
+    if (!toasts.some((t) => t.text === COMPARING)) toast({ kind: "info", text: COMPARING });
     return true;
   }
   if (!aiRun) return false;
@@ -469,6 +478,7 @@ export const useEditor = create<EditorState>((set, get) => ({
   toasts: [],
   toastLift: 0,
   aiRun: null,
+  comparing: null,
   lockShown: false,
   saveState: "saved",
   engineError: null,
@@ -561,7 +571,7 @@ export const useEditor = create<EditorState>((set, get) => ({
 
   seek: (tUs) => {
     const snap = get().snap;
-    const end = snap ? projectDuration(snap.project) : 0;
+    const end = get().comparing?.durationUs ?? (snap ? projectDuration(snap.project) : 0);
     const t = Math.max(0, Math.min(end, tUs));
     // Moving the playhead shows the timeline again.
     closeSource();
@@ -674,7 +684,7 @@ useEditor.subscribe((s, prev) => {
 /** The open canvas's `canvasUnit`. */
 export const useCanvasUnit = () => useEditor((s) => (s.snap ? canvasUnit(s.snap.project.canvas) : 1));
 /** While an agent's run is open the editing controls are locked. */
-export const useAiLocked = () => useEditor((s) => s.aiRun !== null && s.lockShown);
+export const useAiLocked = () => useEditor((s) => (s.aiRun !== null && s.lockShown) || s.comparing !== null);
 
 /**
  * The playhead for readouts that follow it, such as keyframed values in the inspector: in 0.1 s steps while

@@ -79,6 +79,7 @@ import { AI_EDITING, openRecap, undoRun, useAiLocked, useEditor } from "../../li
 import { formatLength, formatTime, whenLabel } from "../../lib/time";
 import { Button, IconButton, LockReason, ProgressBar, Segmented, lockedProps } from "../ui";
 import { MODEL_QUESTION, answerModelQuestion } from "../ModelQuestionDialog";
+import { LooksCard, MemberView, SharedPart, TeamDone, TeamMenu, TeamTabs } from "./Team";
 import { Markdown } from "./Markdown";
 import { IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from "../panel/assets";
 import { ChatGptLogo } from "../ChatGptLogo";
@@ -93,11 +94,12 @@ const INSTALL: Record<CliAgentId, WebPage> = { claude: "claudeCodeSetup", codex:
 const COMMAND: Record<CliAgentId, string> = { claude: "claude", codex: "codex", opencode: "opencode", antigravity: "agy" };
 
 /** A small menu under a trigger (`up`: above it): ↑/↓ move, Esc closes back to the trigger, no key reaches the editor. */
-function Menu({
+export function Menu({
   label,
   up = false,
   width = "w-72",
   place = "left-0",
+  row = false,
   shrink = false,
   trigger,
   children,
@@ -107,6 +109,8 @@ function Menu({
   width?: string;
   /** Where the menu starts against its button, e.g. at the field's edge instead. */
   place?: string;
+  /** `place` counts from the row of buttons the menu's own is in, wherever in it that is. */
+  row?: boolean;
   /** The button may get narrower than its label, which it truncates. */
   shrink?: boolean;
   trigger: (p: { open: boolean; toggle: () => void; ref: React.RefObject<HTMLButtonElement | null> }) => ReactNode;
@@ -146,7 +150,7 @@ function Menu({
   };
   return (
     <div
-      className={shrink ? "relative min-w-0" : "relative"}
+      className={`${row ? "" : "relative"} ${shrink ? "min-w-0" : ""}`}
       ref={ref}
       onBlur={(e) => e.relatedTarget && !e.currentTarget.contains(e.relatedTarget) && setOpen(false)}
     >
@@ -169,7 +173,8 @@ function Menu({
 /** Where a menu grows from: the corner at its button. */
 const ORIGIN: Record<string, string> = { "top-left": "origin-top-left", "top-right": "origin-top-right", "bottom-left": "origin-bottom-left", "bottom-right": "origin-bottom-right" };
 
-function MenuItem({ checked, disabled, reason, onClick, children }: { checked?: boolean; disabled?: boolean; reason?: string; onClick: () => void; children: ReactNode }) {
+/** `tall`: it has a second line, so it takes the height it needs. */
+export function MenuItem({ checked, disabled, reason, tall = false, onClick, children }: { checked?: boolean; disabled?: boolean; reason?: string; tall?: boolean; onClick: () => void; children: ReactNode }) {
   return (
     <button
       type="button"
@@ -185,7 +190,7 @@ function MenuItem({ checked, disabled, reason, onClick, children }: { checked?: 
               onClick();
             }
       }
-      className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-fg hover:bg-white/[.08] aria-disabled:cursor-not-allowed aria-disabled:text-muted aria-disabled:hover:bg-transparent"
+      className={`flex w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-fg hover:bg-white/[.08] ${tall ? "" : "h-8"} aria-disabled:cursor-not-allowed aria-disabled:text-muted aria-disabled:hover:bg-transparent`}
     >
       <span className="flex w-4 shrink-0 justify-center">{checked && <Check size={14} className="text-accent" />}</span>
       {children}
@@ -336,9 +341,9 @@ const STEP_ICON: Record<Step["status"], ReactNode> = {
   interrupted: <CircleStop size={14} className="text-muted" />,
 };
 
-const STEP_ROW = "grid min-h-[24px] grid-cols-[18px_auto_minmax(0,1fr)] items-center gap-x-1.5";
+export const STEP_ROW = "grid min-h-[24px] grid-cols-[18px_auto_minmax(0,1fr)] items-center gap-x-1.5";
 
-function Steps({ steps, collapsed }: { steps: Step[]; collapsed: boolean }) {
+export function Steps({ steps, collapsed }: { steps: Step[]; collapsed: boolean }) {
   const [open, setOpen] = useState(!collapsed);
   useEffect(() => setOpen(!collapsed), [collapsed]);
   const rows = grouped(steps);
@@ -396,7 +401,7 @@ function Options({ item, past }: { item: Extract<ChatItem, { kind: "options" }>;
   );
 }
 
-function ChangeRow({ change, undone, past }: { change: RunChange; undone: boolean; past: boolean }) {
+export function ChangeRow({ change, undone, past }: { change: RunChange; undone: boolean; past: boolean }) {
   // Recomputed when the project changes, never with the playhead while playing.
   const project = useEditor((s) => s.snap?.project);
   const ids = useMemo(() => {
@@ -432,7 +437,7 @@ function ChangeRow({ change, undone, past }: { change: RunChange; undone: boolea
 /** `past`: from an earlier visit, which this session's Undo cannot take back; Versions can. */
 function RunCard({ item, past }: { item: Extract<ChatItem, { kind: "run" }>; past: boolean }) {
   const newest = useEditor((s) => s.snap?.undoRun === item.runId);
-  const locked = useEditor((s) => !!s.aiRun);
+  const locked = useEditor((s) => !!s.aiRun || s.comparing !== null);
   const label = item.undone ? `Undone: ${item.label}` : item.stopped ? `Stopped: ${item.label}` : item.label;
   return (
     <div data-run-card className="flex flex-col gap-1.5 rounded-[10px] bg-raised p-3">
@@ -451,7 +456,7 @@ function RunCard({ item, past }: { item: Extract<ChatItem, { kind: "run" }>; pas
           <Button
             className="h-7 shrink-0 px-2.5 text-[12px]"
             disabled={!newest || locked}
-            disabledReason={locked ? "AI is editing. Wait for it, or stop it." : "Later changes are on top of this. Undo them first."}
+            disabledReason={locked ? "Finish what is open first." : "Later changes are on top of this. Undo them first."}
             title="Undo everything the AI did for this message"
             onClick={() => undoRun(item.runId!)}
           >
@@ -762,7 +767,7 @@ function UserMessage({ text, context, attachments }: { text: string; context: st
   );
 }
 
-function Item({ item, collapsed, past, last }: { item: ChatItem; collapsed: boolean; past: boolean; last: boolean }) {
+export function Item({ item, collapsed, past, last }: { item: ChatItem; collapsed: boolean; past: boolean; last: boolean }) {
   switch (item.kind) {
     case "user":
       return <UserMessage text={item.text} context={item.context} attachments={item.attachments} />;
@@ -776,6 +781,10 @@ function Item({ item, collapsed, past, last }: { item: ChatItem; collapsed: bool
       return <Steps steps={item.steps} collapsed={collapsed} />;
     case "options":
       return <Options item={item} past={past} />;
+    case "team":
+      return <TeamDone team={item} />;
+    case "looks":
+      return <LooksCard item={item} past={past} />;
     case "run":
       return <RunCard item={item} past={past} />;
     case "stopped":
@@ -914,6 +923,12 @@ function Conversation() {
     const el = scroller.current;
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
   }, [items, visionQuestion, sceneQuestion, working]);
+  const member = useAgent((s) => s.member);
+  // Another agent's tab opens at what it does now.
+  useLayoutEffect(() => {
+    pinned.current = true;
+    if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
+  }, [member]);
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
@@ -931,6 +946,10 @@ function Conversation() {
   const answering = working ? Math.max(0, items.findLastIndex((it) => it.kind === "user" && (it.at ?? 0) <= (startedAt ?? Infinity))) : items.length;
   const turnReplies = replies(items.slice(0, answering));
   const last = items.at(-1);
+  // A message sent to the agents meanwhile comes after them.
+  const teamAt = working ? items.findLastIndex((it) => it.kind === "team" && it.endedAt === null) : -1;
+  const team = items[teamAt]?.kind === "team" ? items[teamAt] : null;
+  const askedAt = items.slice(0, Math.max(0, teamAt)).findLastIndex((it) => it.kind === "user");
   const stepRunning = last?.kind === "steps" && last.steps.some((s) => s.status === "running");
   const asking = project && (!!visionQuestion || !!sceneQuestion);
   // A reopened chat says when it was, and when today's part of it starts.
@@ -947,6 +966,7 @@ function Conversation() {
   }
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
+      {team && <TeamTabs team={team} />}
       <div
         ref={scroller}
         onScroll={(e) => {
@@ -957,7 +977,12 @@ function Conversation() {
         className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3.5 pb-2 pt-3.5 text-[13px]"
       >
         {items.length === 0 ? <Empty /> : <div className="mt-auto" />}
-        {items.map((item, i) => (
+        {items.map((item, i) => {
+          // While agents work, the open one's work comes first: what the first one made for all is one row.
+          if (team && i > askedAt && i < teamAt) return i === askedAt + 1 ? <SharedPart key={i} items={items.slice(i, teamAt)} /> : null;
+          // A version in the project says what the whole message changed.
+          if (item.kind === "run" && item.runId && items.some((it) => it.kind === "looks" && it.used?.runId === item.runId && !it.used.undone)) return null;
+          return (
           <Fragment key={i}>
             {lines.has(i) && (
               <Separator>
@@ -965,13 +990,14 @@ function Conversation() {
               </Separator>
             )}
             {demoItems && i === 0 && <Separator>Tour demo · no AI ran</Separator>}
-            <Item item={item} last={i === items.length - 1} past={pastCount !== null && i < pastCount} collapsed={item.kind === "steps" && (i < lastUser || (!working && items.slice(i + 1).some((x) => x.kind === "agent")))} />
+            {item === team ? <MemberView team={team} /> : <Item item={item} last={i === items.length - 1} past={pastCount !== null && i < pastCount} collapsed={item.kind === "steps" && (i < lastUser || (!working && items.slice(i + 1).some((x) => x.kind === "agent" || x.kind === "team")))} />}
             {turnReplies.has(i) && <CopyButton text={turnReplies.get(i)!} label="Copy reply" shown className="-ml-1 -mt-1.5" />}
           </Fragment>
-        ))}
+          );
+        })}
         {project && <ModelsQuestion kind="vision" />}
         {project && <ModelsQuestion kind="scene" />}
-        {working && !asking && <WorkingRow spinner={!stepRunning} />}
+        {working && !asking && !team && <WorkingRow spinner={!stepRunning} />}
       </div>
       {scrolledUp && (
         <button
@@ -1022,7 +1048,7 @@ function Chip({ icon, children, onRemove, label }: { icon: ReactNode; children: 
   );
 }
 
-function Elapsed() {
+export function Elapsed() {
   // The start lives in the store, so moving the panel during a run does not restart the count.
   const start = useAgent((s) => s.startedAt) ?? Date.now();
   const [, tick] = useState(0);
@@ -1100,6 +1126,10 @@ function Composer() {
   const plan = useChatGpt((s) => agent === "chatgpt" && planReady(s.status));
   const installed = agent !== "chatgpt" && !!agents?.find((a) => a.id === agent)?.path;
   const working = status !== "idle";
+  const several = useAgent((s) => {
+    const team = s.status === "idle" ? undefined : s.items.findLast((it) => it.kind === "team" && it.endedAt === null);
+    return team?.kind === "team" ? team.members.length : 0;
+  });
   // The tour's scripted turn: its request is sent as written, by no agent, so nothing names or configures one.
   const demo = useAgent((s) => s.demo) && about === "project";
   const blocked = demo ? demoBlocked() : working ? steerBlocked() : sendBlocked();
@@ -1282,7 +1312,7 @@ function Composer() {
           value={draft}
           readOnly={demo}
           aria-label={demo ? "Request to the AI demo" : `Message to ${name}`}
-          placeholder={demo ? (working ? "" : "After the tour, ask your own AI here") : working ? `Tell ${name} more while it works…` : blocked === "Start a new chat to send this" ? `${name} can't continue this chat` : reopened ? `Continue with ${name}` : agent === "chatgpt" && !plan ? "Sign in to ChatGPT to start" : thumbnail ? "Add a note, e.g. the hook (optional)" : about === "style" ? "What should change in how you edit?" : hasItems ? "Ask for changes…" : `Ask ${name} to edit…`}
+          placeholder={demo ? (working ? "" : "After the tour, ask your own AI here") : several ? `Tell all ${several} agents more…` : working ? `Tell ${name} more while it works…` : blocked === "Start a new chat to send this" ? `${name} can't continue this chat` : reopened ? `Continue with ${name}` : agent === "chatgpt" && !plan ? "Sign in to ChatGPT to start" : thumbnail ? "Add a note, e.g. the hook (optional)" : about === "style" ? "What should change in how you edit?" : hasItems ? "Ask for changes…" : `Ask ${name} to edit…`}
           onChange={(e) => useAgent.setState({ draft: e.target.value })}
           onPaste={(e) => {
             // A screenshot, or a file copied in Finder; text pastes as usual.
@@ -1304,7 +1334,7 @@ function Composer() {
           }}
           className="block max-h-40 w-full resize-none bg-transparent text-[13px] leading-[19px] text-fg outline-none placeholder:text-muted"
         />
-        <div className="mt-1 flex items-center gap-2">
+        <div className="relative mt-1 flex items-center gap-2">
           {!demo && (
             <IconButton
               label={pictures ? "Attach pictures or videos. You can also paste them into the field." : `${name} can't see pictures here`}
@@ -1328,6 +1358,7 @@ function Composer() {
           </IconButton>
           )}
           {(plan || installed) && !working && !demo && <ModelMenu />}
+          {(plan || installed) && !working && !demo && about === "project" && <TeamMenu />}
           <span className="flex-1" />
           {why && (
             <span className="min-w-0 truncate text-[12px] text-fg/85" role="status">
@@ -1336,8 +1367,8 @@ function Composer() {
           )}
           {working ? (
             <>
-              <Button className="h-7 px-2.5 text-[12px]" disabled={status === "stopping"} title="Stop the agent. What it did so far stays, and Undo takes it back." onClick={() => (demo ? stopDemo() : void stop())}>
-                <CircleStop size={13} /> Stop
+              <Button className="h-7 px-2.5 text-[12px]" disabled={status === "stopping"} title={several ? "Stop all agents. What they did so far stays, and Undo takes it back." : "Stop the agent. What it did so far stays, and Undo takes it back."} onClick={() => (demo ? stopDemo() : void stop())}>
+                <CircleStop size={13} /> {several ? "Stop all" : "Stop"}
               </Button>
               {(draft.trim() || attachments.length > 0) && sendButton}
             </>

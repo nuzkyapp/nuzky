@@ -414,6 +414,7 @@ mod tests {
             exe: "codex".into(),
             session: "01a12779-e1a0-7391-8130-1242bc8fb459".into(),
             resume: true,
+            fork_of: None,
             model: None,
             effort: None,
             prompt: Message { text: String::new(), images: vec!["/tmp/a b.jpg".into()] },

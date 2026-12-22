@@ -94,6 +94,7 @@ const TITLES: Record<string, string> = {
   add_sticker: "Adding a sticker",
   search_sounds: "Looking for sounds",
   add_sound: "Adding a sound",
+  mix_sound: "Mixing the sound",
   find_broll: "Looking for B-roll",
   add_youtube_video: "Getting a video from YouTube",
   export_video: "Exporting",
@@ -110,7 +111,6 @@ const TITLES: Record<string, string> = {
   clip_metadata: "Reading when and where clips were shot",
   frame_sheet: "Looking through a clip",
   quiet_point: "Finding a quiet spot to cut",
-  audio_spectrum: "Listening for hum and whine",
   describe_clip: "Describing a clip",
   track_object: "Following an object",
   follow_object: "Keeping something in the frame",
@@ -151,7 +151,6 @@ const LOOKS = new Set([
   "get_style",
   "get_waveform",
   "quiet_point",
-  "audio_spectrum",
   "inspect_frames",
   "inspect_image",
   "inspect_thumbnail",
@@ -315,7 +314,7 @@ export function offered(input: unknown): { question: string | null; options: Cho
 }
 
 /** An item of a conversation, as far as copying the agent's replies needs it. */
-type Said = { kind: "agent"; text: string } | { kind: "options"; question: string | null; options: Choice[] } | { kind: "user" | "run" | "stopped" | "steps" | "error" | "file" };
+type Said = { kind: "agent"; text: string } | { kind: "options"; question: string | null; options: Choice[] } | { kind: "user" | "run" | "stopped" | "steps" | "error" | "file" | "team" | "looks" };
 
 /** Where Copy stands after each of the agent's finished replies, by the item it follows, with all the agent wrote there as Markdown. */
 export function replies(items: Said[]): Map<number, string> {

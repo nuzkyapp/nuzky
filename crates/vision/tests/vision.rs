@@ -53,6 +53,23 @@ fn summary(candidates: &[Candidate]) -> String {
     candidates.iter().map(|c| format!("{} {:.3} {:?}\n", c.time_us, c.score, c.parts)).collect()
 }
 
+/// The same take played on over a cut, then with the second piece moved a tenth of the canvas to the right.
+#[test]
+#[ignore = "Requires scripts/fixtures.sh media and models; run with scripts/isolated.sh"]
+fn a_join_says_how_far_the_head_jumps() {
+    let mut project = timeline(&[("close-head.mp4", 0, 2_000_000), ("close-head.mp4", 2_000_000, 4_000_000)]);
+    let join = |project: &Project| {
+        nuzky_vision::joins::joins(project, &[2_000_000], &models(), &AtomicBool::new(false), &mut |_| {}).unwrap()[0]
+            .clone()
+    };
+    let played_on = join(&project);
+    assert!(played_on.moves.unwrap() < 0.01 && played_on.changed < 0.1, "{played_on:?}");
+    let ClipContent::Media { transform, .. } = &mut project.tracks[0].clips[1].content else { panic!() };
+    transform.x = 0.1;
+    let moved = join(&project);
+    assert!((moved.moves.unwrap() - 0.1).abs() < 0.015, "{moved:?}");
+}
+
 #[test]
 #[ignore = "Requires scripts/fixtures.sh media and models; run with scripts/isolated.sh"]
 fn open_eyes_win_over_a_blink_and_a_blur() {

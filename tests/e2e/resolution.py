@@ -116,8 +116,8 @@ def resolution(r):
             and remembered['quality'] == 'high', [picked, remembered])
 
 
-@flow('resolution-captions', 'Captions generated from the Captions tab on a 4K canvas come out at twice the Reel '
-      'style\'s 1080p size, wrap inside the 4K safe area, and Reel stays marked as their style', before=link_models)
+@flow('resolution-captions', 'Captions generated from the Captions tab on a 4K canvas come out at twice the default '
+      'style\'s 1080p size, wrap inside the 4K safe area, and Nuzky stays marked as their style', before=link_models)
 def resolution_captions(r):
     r.import_media(FIXTURES / 'talk.mp4')
     r.add_clip('talk.mp4')
@@ -131,12 +131,12 @@ def resolution_captions(r):
     r.check('captions finish', job and job['status'] == 'done', job)
     styles = r.s.run(TEXTS)
     sizes = {(s['fontSize'], s['strokeWidth']) for s in styles}
-    r.check('every caption is Reel at 4K: 190 px with a 15 px outline', styles and sizes == {(190, 15)}, sizes)
+    r.check('every caption is Nuzky at 4K: 160 px with a 10 px outline', styles and sizes == {(160, 10)}, sizes)
     # The safe area leaves 720 px of a 1080 px wide vertical canvas for a centred caption.
     r.check('they wrap inside the 4K safe area: 1440 px, twice 720', {s['maxWidth'] for s in styles} == {1440},
             {s['maxWidth'] for s in styles})
-    reel = wait(lambda: r.s.run("return document.querySelector('[data-caption-look]')?.textContent") == 'Reel', 5)
-    r.check('the Captions tab names Reel as their style', reel)
+    clear = wait(lambda: r.s.run("return document.querySelector('[data-caption-look]')?.textContent") == 'Nuzky', 5)
+    r.check('the Captions tab names Nuzky as their style', clear)
     track = next(t for t in r.s.run(PROJECT)['tracks'] if t['kind'] == 'text')
     caption = max(track['clips'], key=lambda c: c['durationUs'])
     r.s.run('window.__nuzky.store.getState().select([])')

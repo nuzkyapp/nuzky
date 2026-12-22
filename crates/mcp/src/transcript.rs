@@ -5,11 +5,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, ensure};
-use nuzky_analysis::{AudioSource, CaptionGrouping, HESITATION_US, group_words};
+use nuzky_analysis::{AudioSource, CaptionGrouping, HESITATION_US, Language, Wrap, group_words};
 use nuzky_engine::{
     Project,
     audio::prepared_peaks,
-    edit::{CaptionPreset, EditCmd, SpeechCutRange, TimeRange, TransformPatch, merge_ranges, stays_in_place},
+    edit::{
+        CaptionPreset, EditCmd, SpeechCutRange, TimeRange, TransformPatch, caption_layout, merge_ranges, stays_in_place,
+    },
     effects::source_time,
     model::{Asset, Clip, ClipContent, CutKind, MAX_CORRECTION_CHARS, SpeechCut, Track, WordCorrection},
     retime::Retime,
@@ -103,6 +105,9 @@ pub const DEFAULT_PAUSE_US: i64 = 300_000;
 /// shorten one only when that takes out at least this much silence.
 pub const MIN_PAUSE_CUT_US: i64 = 250_000;
 
+/// The silence an agent's cut keeps after the last word of the video.
+const END_US: i64 = 350_000;
+
 /// Pauses longer than `keep_us` lose their middle down to it, except a pause between two words of
 /// one clip that would lose less than `min_cut_us`. A pause after a word that ends a sentence keeps
 /// up to `sentence_us`, when that is longer.
@@ -111,17 +116,30 @@ pub struct PauseCut {
     pub keep_us: i64,
     pub min_cut_us: i64,
     pub sentence_us: i64,
+    /// Around `keep_us`, each pause keeps what its place in the sentence asks for (`pacing::keep_us`).
+    pub by_meaning: bool,
 }
 
 impl PauseCut {
     /// Every pause longer than `keep_us`, as the transcript tab shortens them.
     pub fn every(keep_us: i64) -> Self {
-        Self { keep_us, min_cut_us: 0, sentence_us: keep_us }
+        Self { keep_us, min_cut_us: 0, sentence_us: keep_us, by_meaning: false }
     }
 
     /// The pauses worth a jump cut, as agents and reels shorten them.
     pub fn worth_a_cut(keep_us: i64) -> Self {
-        Self { keep_us, min_cut_us: MIN_PAUSE_CUT_US, sentence_us: keep_us }
+        Self { min_cut_us: MIN_PAUSE_CUT_US, ..Self::every(keep_us) }
+    }
+
+    /// What stays of the pause after word `a`.
+    fn keep(&self, words: &[TimelineWord], a: usize) -> i64 {
+        if self.by_meaning {
+            crate::pacing::keep_us(words, a, self.keep_us)
+        } else if ends_sentence(&words[a].text) {
+            self.keep_us.max(self.sentence_us)
+        } else {
+            self.keep_us
+        }
     }
 }
 
@@ -1018,6 +1036,24 @@ pub(crate) fn speech_cut(
     shaped_cut(project, derived, delete, keep, pause, hesitations, padding, SHAPE)
 }
 
+/// As `speech_cut`, keeping `margins` before and after a word beside a cut, which unlike `padding` limit no pause.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paced_cut(
+    project: &Project,
+    derived: &Derived,
+    delete: Option<&[[usize; 2]]>,
+    keep: Option<&[[usize; 2]]>,
+    pause: Option<PauseCut>,
+    hesitations: &[Hesitation],
+    padding: [Option<i64>; 2],
+    margins: [i64; 2],
+) -> Result<Vec<TimeRange>> {
+    // Half of the longest pause kept lies on each side of its cut, and is no clip of its own beside a join.
+    let longest = pause.map_or(0, |p| if p.by_meaning { p.keep_us * 2 } else { p.keep_us.max(p.sentence_us) });
+    let shape = Shape { margins, sliver_us: SLIVER_US.max(longest - longest / 2 + 1) };
+    Ok(shaped_cut(project, derived, delete, keep, pause, hesitations, padding, shape)?.0)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn shaped_cut(
     project: &Project,
@@ -1417,7 +1453,6 @@ fn deletion_ranges_with_padding(
     let after = keep_after.unwrap_or(margin_after);
     let pause = pause_cut.map(|p| p.keep_us);
     let min_cut = pause_cut.map_or(0, |p| p.min_cut_us);
-    let sentence_pause = pause_cut.map_or(0, |p| p.sentence_us);
     ensure!(delete.is_none() || keep.is_none(), "INVALID_SELECTION: use delete OR keep");
     ensure!(pause.is_none_or(|p| p >= 0), "INVALID_PAUSE: shorten_pauses_us must be nonnegative");
     let (Some(first_span), Some(last_span)) = (speech.first(), speech.last()) else {
@@ -1465,7 +1500,7 @@ fn deletion_ranges_with_padding(
             let after = after.min((gone_start - gap_start).max(0) / 2);
             let before = before.min((gap_end - gone_end).max(0) / 2);
             add(gap_start + after, gap_end - before);
-        } else if let Some(pause) = pause.map(|p| if ends_sentence(&words[a].text) { p.max(sentence_pause) } else { p })
+        } else if let Some(pause) = pause_cut.map(|p| p.keep(words, a))
             && gap_end - gap_start > pause
             && !sped_in(gap_start, gap_end)
         {
@@ -1476,6 +1511,9 @@ fn deletion_ranges_with_padding(
             }
         }
     }
+    // The last word rings out before the video ends.
+    let rings_out = keep_after.is_none() && pause_cut.is_some_and(|p| p.by_meaning);
+    let after = if rings_out { after.max(END_US) } else { after };
     if last + 1 < words.len() {
         let (gone_start, _) = gone(&words[last + 1..], words[last].end_us, end).unwrap_or_default();
         add(words[last].end_us + after.min((gone_start - words[last].end_us).max(0) / 2), end);
@@ -1483,7 +1521,7 @@ fn deletion_ranges_with_padding(
         && (end - words[last].end_us > p || keep_after.is_some_and(|k| end - words[last].end_us > k))
         && !sped_in(words[last].end_us, end)
     {
-        add(words[last].end_us + after.min(pause.unwrap_or(after)), end);
+        add(words[last].end_us + if rings_out { after } else { after.min(p) }, end);
     }
     let ranges: Vec<_> = ranges
         .into_iter()
@@ -1903,7 +1941,7 @@ pub fn caption_edit(
     look: CaptionPreset,
     grouping: CaptionGrouping,
 ) -> Result<(EditCmd, usize)> {
-    caption_edit_in(words, keys, project, look, grouping, None)
+    caption_edit_in(words, keys, project, look, grouping, None, TransformPatch::default())
 }
 
 /// The time the clips `ids` take on the timeline, the clips captions are made for.
@@ -1945,8 +1983,23 @@ pub fn heard_assets_in(project: &Project, ranges: &[TimeRange]) -> HashSet<Strin
         .collect()
 }
 
+/// Whether `next` goes on with the speech of `clip`: right after it from later in the same file, as a cut pause leaves
+/// it, so a caption may run over the cut between them.
+fn speaks_on(clip: &Clip, next: &Clip, frame_us: i64) -> bool {
+    let (
+        ClipContent::Media { asset_id, source_in_us, speed, reverse: false, .. },
+        ClipContent::Media { asset_id: next_asset, source_in_us: next_in, reverse: false, .. },
+    ) = (&clip.content, &next.content)
+    else {
+        return false;
+    };
+    let source_end = *source_in_us + (clip.duration_us as f64 * f64::from(*speed)) as i64;
+    asset_id == next_asset && next.start_us - clip.end_us() < frame_us && *next_in + frame_us >= source_end
+}
+
 /// As `caption_edit`, only for the words starting in `scope` when given: the captions starting there are replaced
-/// and the others kept, so new captions end with their range and leave room for a kept caption that reaches in.
+/// and the others kept, so new captions end with their range and leave room for a kept caption that reaches in. What
+/// `place` leaves out is where the captions they replace were moved to, else the layout of the canvas.
 pub fn caption_edit_in(
     words: &[TimelineWord],
     keys: &[bool],
@@ -1954,9 +2007,11 @@ pub fn caption_edit_in(
     look: CaptionPreset,
     grouping: CaptionGrouping,
     scope: Option<&[TimeRange]>,
+    place: TransformPatch,
 ) -> Result<(EditCmd, usize)> {
     ensure!(grouping.max_words > 0 && grouping.max_chars > 0, "INVALID_GROUPING: caption limits must be positive");
     let range_of = |t: i64| scope.map(|ranges| ranges.iter().find(|r| r.start_us <= t && t < r.end_us));
+    let language = Language::of(words.iter().map(|w| w.text.as_str()));
     let (words, keys): (Vec<TimelineWord>, Vec<bool>) = words
         .iter()
         .zip(keys.iter().copied().chain(std::iter::repeat(false)))
@@ -1968,29 +2023,58 @@ pub fn caption_edit_in(
     let min_caption_us = project.frame_duration_us().ceil() as i64;
     let keyed: HashSet<(&str, i64)> =
         words.iter().zip(keys).filter(|(_, key)| **key).map(|(w, _)| (w.clip_id.as_str(), w.start_us)).collect();
-    let mut by_clip: HashMap<&str, Vec<Word>> = HashMap::new();
+    let place = placed(place, project, scope);
+    let layout = caption_layout(&project.canvas);
+    let max_width =
+        crate::caption_choices::wrap_width(&look.style, &project.canvas, place.scale.unwrap_or(layout.scale));
+    let max_lines = look.style.max_lines.or(grouping.max_lines).map_or(usize::MAX, usize::from);
+    let mut widths: HashMap<String, f32> = HashMap::new();
+    let mut by_clip: HashMap<&str, Vec<&TimelineWord>> = HashMap::new();
     for word in words {
-        by_clip.entry(&word.clip_id).or_default().push(Word {
-            start_us: word.start_us,
-            end_us: word.end_us,
-            text: word.text.clone(),
-            probability: word.probability,
-        });
+        by_clip.entry(&word.clip_id).or_default().push(word);
     }
-    for clip in project.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.duration_us >= min_caption_us) {
-        let Some(clip_words) = by_clip.get(clip.id.as_str()) else { continue };
+    for clips in project.tracks.iter().flat_map(|t| t.clips.chunk_by(|a, b| speaks_on(a, b, min_caption_us))) {
+        let said: Vec<&TimelineWord> = clips
+            .iter()
+            .filter(|c| c.duration_us >= min_caption_us)
+            .filter_map(|c| by_clip.get(c.id.as_str()))
+            .flatten()
+            .copied()
+            .collect();
+        let (Some(first), Some(last)) = (clips.first(), clips.last()) else { continue };
+        let cuts: Vec<i64> = clips[1..].iter().map(|c| c.start_us).collect();
         // Each range of the scope is captioned on its own, so no caption runs from one into the next.
-        for part in clip_words.chunk_by(|a, b| range_of(a.start_us) == range_of(b.start_us)) {
+        for part in said.chunk_by(|a, b| range_of(a.start_us) == range_of(b.start_us)) {
             let (from, to) = match range_of(part[0].start_us) {
-                Some(Some(r)) => (r.start_us.max(clip.start_us), r.end_us.min(clip.end_us())),
-                _ => (clip.start_us, clip.end_us()),
+                Some(Some(r)) => (r.start_us.max(first.start_us), r.end_us.min(last.end_us())),
+                _ => (first.start_us, last.end_us()),
             };
-            let mut grouped = group_words(part, grouping, min_caption_us);
+            let spoken: Vec<Word> = part
+                .iter()
+                .map(|w| Word {
+                    start_us: w.start_us,
+                    end_us: w.end_us,
+                    text: w.text.clone(),
+                    probability: w.probability,
+                })
+                .collect();
+            let mut grouped = {
+                let width = &mut |text: &str| match widths.get(text) {
+                    Some(width) => *width,
+                    None => {
+                        let width = crate::fonts::line_width(text, &look.style);
+                        widths.insert(text.to_owned(), width);
+                        width
+                    }
+                };
+                let wrap = Wrap { width, max_width, max_lines };
+                group_words(&spoken, &cuts, grouping, language, min_caption_us, Some(wrap))
+            };
             for segment in &mut grouped {
                 for word in &mut segment.words {
                     // A part of a word split over captions starts inside that word.
                     let said = part.partition_point(|w| w.start_us <= word.start_us).saturating_sub(1);
-                    word.key = keyed.contains(&(clip.id.as_str(), part[said].start_us));
+                    word.key = keyed.contains(&(part[said].clip_id.as_str(), part[said].start_us));
                 }
                 segment.end_us = segment.end_us.min(to);
                 // The engine enforces a one-frame minimum; borrow time before a short tail word.
@@ -2023,6 +2107,7 @@ pub fn caption_edit_in(
     let count = segments.len();
     ensure!(count > 0, "NO_CAPTIONS: no transcript words in retained media");
     let CaptionPreset { style, anim_in, anim_out, .. } = look;
+    let transform = (place != TransformPatch::default()).then_some(place);
     let edit = match tracks.first() {
         Some(track) => EditCmd::ReplaceCaptions {
             track_id: track.id.clone(),
@@ -2030,12 +2115,32 @@ pub fn caption_edit_in(
             style,
             anim_in,
             anim_out,
-            transform: placement(track),
+            transform,
             ranges: scope.map(<[TimeRange]>::to_vec),
         },
-        None => EditCmd::AddCaptions { segments, style, anim_in, anim_out, transform: None, translation: None },
+        None => EditCmd::AddCaptions { segments, style, anim_in, anim_out, transform, translation: None },
     };
     Ok((edit, count))
+}
+
+/// `place` with what it leaves out from the captions of the speech there, when they were moved off their layout or some
+/// of them stay beside the ones made for `scope`, so all of them share one place.
+fn placed(place: TransformPatch, project: &Project, scope: Option<&[TimeRange]>) -> TransformPatch {
+    let Some(track) = project.tracks.iter().find(|t| t.is_speech_captions()) else { return place };
+    let some_stay = scope.is_some_and(|ranges| {
+        track.clips.iter().any(|c| !ranges.iter().any(|r| r.start_us <= c.start_us && c.start_us < r.end_us))
+    });
+    let Some(was) = placement(track).filter(|was| some_stay || !crate::caption_choices::unmoved(was, &project.canvas))
+    else {
+        return place;
+    };
+    TransformPatch {
+        x: place.x.or(was.x),
+        y: place.y.or(was.y),
+        scale: place.scale.or(was.scale),
+        rotation: place.rotation.or(was.rotation),
+        opacity: place.opacity.or(was.opacity),
+    }
 }
 
 /// Where the captions of `track` sit, so captions made again land there: the place most of its captions without
@@ -2071,6 +2176,57 @@ fn most_common<T: PartialEq + Copy>(values: impl Iterator<Item = T>) -> Option<T
     values.iter().rev().max_by_key(|value| values.iter().filter(|other| other == value).count()).copied()
 }
 
+/// Captions without a height of their own go where they hide no face, no text in the picture and none of the project's
+/// titles; those `asked` for a place are moved into the title safe area when they reach out of it, which it answers.
+/// Looking is a help, not a condition: when it fails or takes too long, they go to the usual place.
+pub(crate) fn keep_clear(edit: &mut EditCmd, project: &Project, asked: bool, cancel: &AtomicBool) -> bool {
+    let place = |edit: &EditCmd| match edit {
+        EditCmd::AddCaptions { transform, .. } | EditCmd::ReplaceCaptions { transform, .. } => {
+            transform.unwrap_or_default()
+        }
+        _ => TransformPatch::default(),
+    };
+    let put = |edit: &mut EditCmd, place: TransformPatch| {
+        if let EditCmd::AddCaptions { transform, .. } | EditCmd::ReplaceCaptions { transform, .. } = edit {
+            *transform = Some(place);
+        }
+    };
+    let was = place(edit);
+    if was.y.is_none() {
+        let models = nuzky_analysis::models_dir();
+        match nuzky_vision::caption_place::caption_height(project, edit, &models, PLACE_WITHIN, cancel) {
+            Ok(Some(y)) => put(edit, TransformPatch { y: Some(y), ..was }),
+            Ok(None) => {}
+            Err(error) => log::warn!("captions go to the usual place: {error:#}"),
+        }
+    } else if asked && let Ok(Some([x, y])) = nuzky_vision::caption_place::inside(project, edit) {
+        put(edit, TransformPatch { x: Some(x), y: Some(y), ..was });
+        return true;
+    }
+    false
+}
+
+/// The texts of the captions `edit` makes, one after another, so an agent need not read the project to see them; the
+/// start of them when they are long.
+pub(crate) fn caption_texts(edit: &EditCmd) -> String {
+    let (EditCmd::AddCaptions { segments, .. } | EditCmd::ReplaceCaptions { segments, .. }) = edit else {
+        return String::new();
+    };
+    let mut texts = String::new();
+    for segment in segments {
+        if texts.len() + segment.text.len() > MOST_TEXT {
+            return texts + " | …";
+        }
+        texts += if texts.is_empty() { "" } else { " | " };
+        texts += &segment.text;
+    }
+    texts
+}
+
+const MOST_TEXT: usize = 2_000;
+
+const PLACE_WITHIN: std::time::Duration = std::time::Duration::from_secs(6);
+
 pub fn prepare_captions(
     view: &nuzky_session::SessionState,
     derived: &Derived,
@@ -2078,10 +2234,14 @@ pub fn prepare_captions(
     grouping: CaptionGrouping,
     ranges: Option<&[TimeRange]>,
     cache: &Path,
+    cancel: &AtomicBool,
 ) -> Result<(EditCmd, usize)> {
     let energy = nuzky_analysis::prepared_word_energy(&view.project, &derived.words, &derived.sources, cache)?;
     let keys = nuzky_analysis::key_words(&derived.words, &energy);
-    caption_edit_in(&derived.words, &keys, &view.project, look, grouping, ranges)
+    let (mut edit, count) =
+        caption_edit_in(&derived.words, &keys, &view.project, look, grouping, ranges, TransformPatch::default())?;
+    keep_clear(&mut edit, &view.project, false, cancel);
+    Ok((edit, count))
 }
 
 pub fn apply_captions(session: &nuzky_session::ProjectSession, cmd: EditCmd, speech_layout_key: String) -> Result<()> {
@@ -2458,7 +2618,7 @@ pub(crate) mod tests {
         project
             .apply(EditCmd::AddCaptions {
                 segments: vec![segment],
-                style: crate::params::reel_style(),
+                style: crate::params::default_style(),
                 anim_in: None,
                 anim_out: None,
                 transform: None,
@@ -2567,7 +2727,7 @@ pub(crate) mod tests {
             &words,
             &[],
             &project,
-            crate::params::reel(),
+            crate::params::default_look(),
             CaptionGrouping { max_words: 100, max_chars: 1000, ..CaptionGrouping::default() },
         )
         .unwrap();
@@ -2595,7 +2755,8 @@ pub(crate) mod tests {
         project.apply(serde_json::from_value(json!({"type":"updateClip","clipId":id,"speed":1.5})).unwrap()).unwrap();
         let words = map_words(&project, &sources);
         let style = nuzky_engine::edit::caption_preset("karaoke").unwrap().style.clone();
-        let grouping = CaptionGrouping { max_words: 3, max_chars: 30, break_gap_us: 1_000_000 };
+        let grouping =
+            CaptionGrouping { max_words: 3, max_chars: 30, break_gap_us: 1_000_000, ..CaptionGrouping::default() };
         let (edit, _) = caption_edit(
             &words,
             &[],
@@ -2682,7 +2843,8 @@ pub(crate) mod tests {
         sources.get_mut("talk").unwrap()[0].end_us = 5_000_000;
         sources.get_mut("talk").unwrap().truncate(1);
         let words = map_words(&project, &sources);
-        let (edit, _) = caption_edit(&words, &[], &project, crate::params::reel(), CaptionGrouping::default()).unwrap();
+        let (edit, _) =
+            caption_edit(&words, &[], &project, crate::params::default_look(), CaptionGrouping::default()).unwrap();
         project.apply(edit).unwrap();
         let caption = &project.tracks.iter().find(|t| t.name == "Captions").unwrap().clips[0];
         assert_eq!(caption.end_us(), 5_000_000);
@@ -2698,10 +2860,20 @@ pub(crate) mod tests {
         let grouping = CaptionGrouping { max_words: 2, ..CaptionGrouping::default() };
         let make = |project: &Project, clips: &[String]| {
             let scope = clip_ranges(project, clips).unwrap();
-            caption_edit_in(&words, &[], project, crate::params::reel(), grouping, Some(&scope)).unwrap().0
+            caption_edit_in(
+                &words,
+                &[],
+                project,
+                crate::params::default_look(),
+                grouping,
+                Some(&scope),
+                TransformPatch::default(),
+            )
+            .unwrap()
+            .0
         };
         let captions = |p: &Project| p.tracks.iter().find(|t| t.is_captions()).unwrap().clips.clone();
-        project.apply(caption_edit(&words, &[], &project, crate::params::reel(), grouping).unwrap().0).unwrap();
+        project.apply(caption_edit(&words, &[], &project, crate::params::default_look(), grouping).unwrap().0).unwrap();
         // The first clip's captions, one edited by hand and the last one reaching into the second clip.
         let mine: Vec<_> = captions(&project).into_iter().filter(|c| c.start_us < 4_000_000).collect();
         let theirs: Vec<_> =
@@ -2748,7 +2920,16 @@ pub(crate) mod tests {
         let words = map_words(&project, &sources);
         let grouping = CaptionGrouping { max_words: 2, ..CaptionGrouping::default() };
         let scope = [TimeRange { start_us: 0, end_us: 920_000 }, TimeRange { start_us: 940_000, end_us: 3_000_000 }];
-        let (edit, _) = caption_edit_in(&words, &[], &project, crate::params::reel(), grouping, Some(&scope)).unwrap();
+        let (edit, _) = caption_edit_in(
+            &words,
+            &[],
+            &project,
+            crate::params::default_look(),
+            grouping,
+            Some(&scope),
+            TransformPatch::default(),
+        )
+        .unwrap();
         let EditCmd::AddCaptions { segments, .. } = edit else { panic!("{edit:?}") };
         let texts: Vec<_> = segments.iter().map(|s| (s.text.as_str(), s.start_us, s.end_us)).collect();
         assert_eq!(texts.iter().map(|t| t.0).collect::<Vec<_>>(), ["word0", "word1", "word2."], "{texts:?}");
@@ -2760,7 +2941,7 @@ pub(crate) mod tests {
         let (mut project, sources) = fixture();
         let words = map_words(&project, &sources);
         let make = |project: &Project| {
-            caption_edit(&words, &[], project, crate::params::reel(), CaptionGrouping::default()).unwrap().0
+            caption_edit(&words, &[], project, crate::params::default_look(), CaptionGrouping::default()).unwrap().0
         };
         project.apply(make(&project)).unwrap();
         let track = project.tracks.iter().find(|t| t.is_captions()).unwrap().id.clone();
@@ -2788,7 +2969,7 @@ pub(crate) mod tests {
         let (mut project, sources) = fixture();
         let words = map_words(&project, &sources);
         let make = |project: &Project| {
-            caption_edit(&words, &[], project, crate::params::reel(), CaptionGrouping::default()).unwrap().0
+            caption_edit(&words, &[], project, crate::params::default_look(), CaptionGrouping::default()).unwrap().0
         };
         project.apply(make(&project)).unwrap();
         let captions = project.tracks.iter().position(|t| t.is_captions()).unwrap();
@@ -2831,7 +3012,7 @@ pub(crate) mod tests {
             })
             .collect();
         let (edit, count) =
-            caption_edit(&words, &[], &project, crate::params::reel(), CaptionGrouping::default()).unwrap();
+            caption_edit(&words, &[], &project, crate::params::default_look(), CaptionGrouping::default()).unwrap();
         assert_eq!(count, 1);
         let EditCmd::AddCaptions { segments, .. } = &edit else { panic!() };
         assert_eq!(segments[0].text, words[1].text);
@@ -2841,7 +3022,7 @@ pub(crate) mod tests {
         assert_eq!(captions.len(), 1);
         assert!(captions[0].start_us >= 10_000);
         assert!(
-            caption_edit(&words[..1], &[], &project, crate::params::reel(), CaptionGrouping::default())
+            caption_edit(&words[..1], &[], &project, crate::params::default_look(), CaptionGrouping::default())
                 .unwrap_err()
                 .to_string()
                 .contains("NO_CAPTIONS")
@@ -2953,7 +3134,7 @@ pub(crate) mod tests {
         project
             .apply(EditCmd::AddCaptions {
                 segments,
-                style: crate::params::reel_style(),
+                style: crate::params::default_style(),
                 anim_in: None,
                 anim_out: None,
                 transform: None,
@@ -3061,14 +3242,19 @@ pub(crate) mod tests {
     #[test]
     fn regenerated_captions_keep_the_correction() {
         let (mut project, sources) = fixture();
-        let grouping = CaptionGrouping { max_words: 3, max_chars: 100, break_gap_us: 2_000_000 };
+        let grouping =
+            CaptionGrouping { max_words: 3, max_chars: 100, break_gap_us: 2_000_000, ..CaptionGrouping::default() };
         let derived = Derived::new(&project, sources.clone(), vec![]);
-        project.apply(caption_edit(&derived.words, &[], &project, crate::params::reel(), grouping).unwrap().0).unwrap();
+        project
+            .apply(caption_edit(&derived.words, &[], &project, crate::params::default_look(), grouping).unwrap().0)
+            .unwrap();
         correct(&mut project, &sources, &[(3, "fixed")]).unwrap();
         let shown = caption_texts(&project);
         assert!(shown.iter().any(|t| t.split(' ').any(|w| w == "fixed")), "{shown:?}");
         let derived = Derived::new(&project, sources.clone(), vec![]);
-        project.apply(caption_edit(&derived.words, &[], &project, crate::params::reel(), grouping).unwrap().0).unwrap();
+        project
+            .apply(caption_edit(&derived.words, &[], &project, crate::params::default_look(), grouping).unwrap().0)
+            .unwrap();
         assert_eq!(caption_texts(&project), shown);
     }
 
