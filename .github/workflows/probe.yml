@@ -1,0 +1,28 @@
+name: Windows OpenCode probe
+on:
+  push:
+    branches: [chore/windows-opencode-2-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { version: 1, package: opencode-ai@1.19.6 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - run: npm install -g ${{ matrix.package }}
+      - run: cargo build -p nuzky-agent --example probe
+      - shell: bash
+        env:
+          RUST_BACKTRACE: 1
+        run: |
+          which -a opencode opencode.cmd opencode.exe || true
+          bash probe/so.sh
