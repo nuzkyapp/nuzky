@@ -114,7 +114,7 @@ pub(crate) const SKILLS: &[Skill] = &[
     ),
     skill!(
         "colour-fields",
-        "a calm explanation, product talk or review, a company site; no how-to; else only when the user or their style asks for colour fields"
+        "someone calmly explains a few ideas or calmly presents or reviews a product, as for a company site; no how-to; else only when the user or their style asks for colour fields"
     ),
     skill!("visual-plan", "a richer or more dynamic edit: what the viewer sees through the whole video"),
 ];

@@ -3622,13 +3622,15 @@ impl Backend {
     /// follow in the background, which the preview and an export wait for.
     fn await_mattes(&self, project: &Project, state: &SessionState, times: &[i64]) -> Result<()> {
         let cache = &self.host.cache_dir;
-        let eyes = !nuzky_engine::eyes::missing(cache, project).is_empty();
-        let ready = || !eyes && nuzky_engine::matte::missing_at(cache, project, times).is_empty();
+        // Colour fields are laid out by the speaker's whole shots when the run ends, so theirs are not only glanced at.
+        let whole = !nuzky_engine::eyes::missing(cache, project).is_empty()
+            || project.tracks.iter().flat_map(|t| &t.clips).any(unmeasured_fields);
+        let ready = || !whole && nuzky_engine::matte::missing_at(cache, project, times).is_empty();
         if ready() {
             return Ok(());
         }
         let Err(error) = self.require_mattes(project, state) else { return Ok(()) };
-        let glance = if eyes { None } else { self.glance(project, state, times) };
+        let glance = if whole { None } else { self.glance(project, state, times) };
         let Some(job) = glance.clone().or_else(|| self.host.jobs.running_id(MATTE)) else { return Err(error) };
         let waited = self.host.jobs.wait_for(&self.client.id, &job, MATTES_WITHIN, &self.closed);
         if ready() {
@@ -3899,13 +3901,8 @@ impl Backend {
         let cache = &self.host.cache_dir;
         let found = project.tracks.iter().flat_map(|t| &t.clips).filter_map(|clip| {
             let ClipContent::Graphic { scene, .. } = &clip.content else { return None };
-            let measured = |key: &str| scene.pointer(&format!("/fields/{key}")).is_some();
             let range = [(clip.start_us, clip.end_us())];
-            if !graphics::wants_head(scene)
-                || measured("head")
-                || measured("shots")
-                || !nuzky_engine::matte::missing_in(cache, &project, &range).is_empty()
-            {
+            if !unmeasured_fields(clip) || !nuzky_engine::matte::missing_in(cache, &project, &range).is_empty() {
                 return None;
             }
             let mut fields = scene["fields"].clone();
@@ -4097,6 +4094,12 @@ pub(crate) fn state_value(state: &SessionState, args: State) -> Result<Value> {
     }
     object.insert("filtered".into(), json!(args.range.is_some() || args.clip_ids.is_some()));
     Ok(value)
+}
+
+/// Whether the clip has colour fields that were added before the speaker's head could be found.
+fn unmeasured_fields(clip: &nuzky_engine::model::Clip) -> bool {
+    let ClipContent::Graphic { scene, .. } = &clip.content else { return false };
+    graphics::wants_head(scene) && ["head", "shots"].iter().all(|key| scene["fields"].get(key).is_none())
 }
 
 /// A graphic's clip without its scene, which its writer knows and which may be longer than the rest of the state: its

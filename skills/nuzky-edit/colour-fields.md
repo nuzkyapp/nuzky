@@ -1,6 +1,6 @@
 ## Colour fields
 
-For a calm explanation of a few ideas, product talk or review, as for a company site, whose style names no other look; else only when the user or their style asks for colour fields. A how-to gets numbered steps (motion-graphics). The picture is a few large flat fields of colour and the video is one of them. Nothing lies on the footage; drawings and words change on the word. You say what is there and what each word changes; Nuzky lays it out and moves the speaker aside. Read no other graphics topic for it.
+For someone who calmly explains a few ideas or calmly presents or reviews a product, as for a company site, and whose style names no other look; else only when the user or their style asks for colour fields. A how-to gets numbered steps (motion-graphics). The picture is a few large flat fields of colour and the video is one of them. Nothing lies on the footage; drawings and words change on the word. You say what is there and what each word changes; Nuzky lays it out and moves the speaker aside. Read no other graphics topic for it.
 
 ### One idea that changes
 
