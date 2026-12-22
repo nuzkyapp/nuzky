@@ -1016,7 +1016,7 @@ fn initialize_list_state_edit_end_undo_over_stdio() {
     let captions = tools.iter().find(|t| t["name"] == "build_captions").unwrap();
     assert!(!captions["inputSchema"]["required"].as_array().unwrap().contains(&json!("style")));
     assert!(captions["inputSchema"]["properties"]["style_preset"].is_object());
-    assert!(captions["description"].as_str().unwrap().contains("karaoke"));
+    assert!(captions["inputSchema"]["properties"]["style_preset"].to_string().contains("karaoke"));
     let recovery = tools.iter().find(|t| t["name"] == "resolve_recovery").unwrap();
     assert!(recovery["description"].as_str().unwrap().contains("Ask the user"));
     let before = c.call("get_state", json!({}));
@@ -2544,14 +2544,17 @@ fn caption_style_packages_over_stdio() {
     let mut own = caption_preset("neon_blue").unwrap().clone();
     own.name = "My neon".into();
     own.anim_out = own.anim_in;
-    std::fs::write(c.dir.join("data/nuzky/caption-styles.json"), serde_json::to_vec(&vec![&own]).unwrap()).unwrap();
+    // Saved before Nuzky had a style of that name.
+    let same_name = nuzky_engine::edit::CaptionPreset { name: "Nuzky".into(), ..own.clone() };
+    let saved = serde_json::to_vec(&vec![&own, &same_name]).unwrap();
+    std::fs::write(c.dir.join("data/nuzky/caption-styles.json"), saved).unwrap();
     let run = c.call("begin_run", json!({"label": "caption packages"}));
     c.call(
         "apply_edits",
         json!({"run_id": run["run_id"], "request_id": "place",
         "edits": [{"type": "addAssets", "assets": [asset]}, {"type": "addClip", "assetId": "take"}]}),
     );
-    for (name, preset) in [("hormozi", caption_preset("hormozi").unwrap()), ("MY-NEON", &own)] {
+    for (name, preset) in [("hormozi", caption_preset("hormozi").unwrap()), ("MY-NEON", &own), ("nuzky", &same_name)] {
         let made = c.call("build_captions", json!({"run_id": run["run_id"], "style_preset": name}));
         assert!(made["caption_count"].as_u64().unwrap() > 1);
         let state = c.call("get_state", json!({"range":{"startUs":0,"endUs":i64::MAX}}));
@@ -2905,9 +2908,9 @@ fn captions_of(tracks: &Value) -> Vec<(String, Value)> {
 }
 
 /// Whether a caption has the Reel preset's 95 px, which is for a 1080 px short side, scaled to the canvas.
-fn reel_size(state: &Value, style: &Value) -> bool {
+fn sized(state: &Value, style: &Value, size: f64) -> bool {
     let (width, height) = (state["canvas"]["width"].as_f64().unwrap(), state["canvas"]["height"].as_f64().unwrap());
-    (style["fontSize"].as_f64().unwrap() - 95.0 * width.min(height) / 1080.0).abs() < 0.01
+    (style["fontSize"].as_f64().unwrap() - size * width.min(height) / 1080.0).abs() < 0.01
 }
 
 fn most_words(captions: &[(String, Value)]) -> usize {
@@ -2933,11 +2936,11 @@ fn the_creators_settings_fill_in_what_an_agent_leaves_out_over_stdio() {
     let built = plain.call("build_captions", json!({"run_id": plain_run}));
     let mut fields: Vec<&String> = built.as_object().unwrap().keys().collect();
     fields.sort();
-    assert_eq!(fields, ["caption_count", "created", "removed", "revision", "session_epoch"]);
+    assert_eq!(fields, ["caption_count", "revision", "session_epoch"]);
     let state = plain.call("get_state", json!({}));
     let captions = captions_of(&state["tracks"]);
-    assert_eq!((most_words(&captions), most_chars(&captions) <= 15), (2, true), "{captions:?}");
-    assert!(captions.iter().all(|(_, style)| reel_size(&state, style) && style["color"] == "#ffffff"), "{captions:?}");
+    assert_eq!((most_words(&captions), most_chars(&captions) <= 26), (3, true), "{captions:?}");
+    assert!(captions.iter().all(|(_, style)| sized(&state, style, 80.0) && style["color"] == "#ffffff"), "{captions:?}");
     plain.call("end_run", json!({"run_id": plain_run, "action": "keep"}));
     plain.finish();
 
@@ -2975,8 +2978,8 @@ fn the_creators_settings_fill_in_what_an_agent_leaves_out_over_stdio() {
     assert!(warnings.contains("build_captions max_words") && warnings.contains("build_captions style"), "{warnings}");
     let state = styled.call("get_state", json!({}));
     let captions = captions_of(&state["tracks"]);
-    assert_eq!(most_words(&captions), 2, "{captions:?}");
-    assert!(captions.iter().all(|(_, style)| reel_size(&state, style) && style["color"] == "#ffffff"), "{captions:?}");
+    assert_eq!(most_words(&captions), 3, "{captions:?}");
+    assert!(captions.iter().all(|(_, style)| sized(&state, style, 80.0) && style["color"] == "#ffffff"), "{captions:?}");
     // An EDIT.md that is there but cannot be read gives the defaults with a warning, and only when they are used.
     std::fs::write(&edit_md, b"\xff\xfe").unwrap();
     let mut unreadable = plan_cut(&mut styled, None);
@@ -2992,7 +2995,7 @@ fn the_creators_settings_fill_in_what_an_agent_leaves_out_over_stdio() {
     let captions = captions_of(&state["tracks"]);
     assert_eq!((most_words(&captions), most_chars(&captions)), (3, 14), "{captions:?}");
     assert!(
-        captions.iter().all(|(_, style)| reel_size(&state, style) && style["highlight"] == "#ffe14d"),
+        captions.iter().all(|(_, style)| sized(&state, style, 95.0) && style["highlight"] == "#ffe14d"),
         "{captions:?}"
     );
 

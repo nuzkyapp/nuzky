@@ -276,11 +276,10 @@ pub struct CaptionRequest {
     pub anim_in: Option<Animation>,
     #[serde(default)]
     pub anim_out: Option<Animation>,
-    /// Most words on screen at once (reels use 1–3); `None` uses phrase grouping,
-    /// capped by PHRASE_MAX_WORDS and PHRASE_MAX_CHARS unless a limit is supplied.
+    /// Most words on screen at once; `None` uses whole phrases of up to PHRASE_MAX_WORDS.
     #[serde(default)]
     pub max_words: Option<u8>,
-    /// Most characters per caption; `None` uses the phrase limit of 42.
+    /// Most characters per caption; `None` follows the words.
     #[serde(default)]
     pub max_chars: Option<u8>,
     /// Makes captions only over these clips, keeping the other captions; `None` captions the whole video.
@@ -290,7 +289,6 @@ pub struct CaptionRequest {
 
 pub const PHRASE_MAX_WORDS: usize = 12;
 const GONE: &str = "A selected clip was removed. Select the clips again.";
-pub const PHRASE_MAX_CHARS: usize = 42;
 
 impl CaptionRequest {
     fn grouping(&self) -> CaptionGrouping {
@@ -324,11 +322,8 @@ impl CaptionScope {
 
 /// How Generate groups words into captions: at most `max_words` and `max_chars`, whole phrases without them.
 pub fn grouping(max_words: Option<u8>, max_chars: Option<u8>) -> CaptionGrouping {
-    CaptionGrouping {
-        max_words: max_words.map(usize::from).unwrap_or(PHRASE_MAX_WORDS),
-        max_chars: max_chars.map(usize::from).unwrap_or(PHRASE_MAX_CHARS),
-        ..CaptionGrouping::default()
-    }
+    let words = max_words.map_or(PHRASE_MAX_WORDS, usize::from);
+    CaptionGrouping::of(Some(words), max_chars.map(usize::from))
 }
 
 /// What a recognition job does; captions are built from the words once they are all there.
@@ -433,7 +428,7 @@ pub fn run_speech(
         anim_out: captions.anim_out,
     };
     let (cmd, count) =
-        transcript::prepare_captions(&view, &derived, look, captions.grouping(), scope.ranges.as_deref(), cache)?;
+        transcript::prepare_captions(&view, &derived, look, captions.grouping(), scope.ranges.as_deref(), cache, cancel)?;
     check_cancelled(cancel)?;
     // Edits made meanwhile that move the speech refuse the captions through the speech layout key.
     let mut cmd = Some(cmd);

@@ -98,7 +98,7 @@ export const wordCount = (clip: Clip) => (clip.content.type === 'text' ? clip.co
 /** The most words the captions were made with, 0 for whole phrases; a few typed longer by hand do not count. */
 export function wordsPer(clips: Clip[]) {
   const counts = clips.map(wordCount);
-  return [1, 2, 3].find((n) => counts.filter((c) => c <= n).length >= 0.9 * counts.length) ?? 0;
+  return [1, 2, 3, 5].find((n) => counts.filter((c) => c <= n).length >= 0.9 * counts.length) ?? 0;
 }
 
 /** The language of the speech as Whisper names it, the clips with speech that no caption is over, and whether the captions

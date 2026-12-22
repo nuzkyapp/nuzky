@@ -48,6 +48,7 @@ const PER_CAPTION = [
   { id: 1, label: '1' },
   { id: 2, label: '2' },
   { id: 3, label: '3' },
+  { id: 5, label: '5' },
   { id: 0, label: 'Phrases' },
 ];
 
@@ -192,7 +193,7 @@ function Start({ project, busy, children }: { project: Project; busy: boolean; c
   const lock = useLock();
   const { chosen, clipIds } = useChosenClips(project);
   const [style, setStyle] = useState({ name: FIRST_STYLE.name, look: lookOf(FIRST_STYLE) });
-  const [perCaption, setPerCaption] = useState(2);
+  const [perCaption, setPerCaption] = useState(5);
   const model = `${choiceLabel(settings.speechModel)}${settings.exactTiming ? ' · word timing' : ''}`;
   const make = () => {
     const { name, look } = style;

@@ -219,13 +219,16 @@ export function rotateEdits(clip: Clip, track: Track): EditCmd[] | null {
   return cmds;
 }
 
+/** Where captions nobody moved sit, as the engine's `caption_y`. */
+export const captionY = (canvas: Project["canvas"]) => (canvas.safeArea ? LIMITS.captionY : LIMITS.wideCaptionY);
+
 /**
  * The edits that put a picture or text back where a new one goes and take its keyframes off. New text is centred;
  * captions sit low in the frame, where the engine puts them. The crop and mask at `timeUs` stay: they have sections and
  * resets of their own.
  */
-export function resetEdits(clip: Clip, track: Track, timeUs: number): EditCmd[] {
-  const transform = { ...DEFAULT_TRANSFORM, y: isCaptionTrack(track) ? LIMITS.captionY : 0, ...cropAndMask(transformAtPlayhead(clip, timeUs)) };
+export function resetEdits(clip: Clip, track: Track, timeUs: number, canvas: Project["canvas"]): EditCmd[] {
+  const transform = { ...DEFAULT_TRANSFORM, y: isCaptionTrack(track) ? captionY(canvas) : 0, ...cropAndMask(transformAtPlayhead(clip, timeUs)) };
   return [
     { type: "updateClip", clipId: clip.id, transform },
     { type: "setKeyframes", clipId: clip.id, keyframes: [] },

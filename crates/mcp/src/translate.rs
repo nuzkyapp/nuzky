@@ -3,9 +3,9 @@
 //! The translated track holds no spoken words, so nothing made from the transcript ever writes into it.
 
 use anyhow::{Context, Result, ensure};
-use nuzky_analysis::{CaptionGrouping, Word, group_words};
+use nuzky_analysis::{CaptionGrouping, Language, Word, group_words};
 use nuzky_engine::Project;
-use nuzky_engine::edit::{CAPTION_Y, CaptionPreset, CaptionSegment, EditCmd, TransformPatch};
+use nuzky_engine::edit::{CaptionPreset, CaptionSegment, EditCmd, TransformPatch, caption_y};
 use nuzky_engine::model::{Canvas, Clip, ClipContent, TextStyle, Track, language_name};
 use sha2::{Digest, Sha256};
 
@@ -99,6 +99,7 @@ pub fn translated_segments(
     grouping: CaptionGrouping,
     frame_us: i64,
 ) -> Vec<CaptionSegment> {
+    let language = Language::of(translations.iter().map(String::as_str));
     let mut segments = Vec::new();
     for (i, (sentence, text)) in sentences.iter().zip(translations).enumerate() {
         let words: Vec<&str> = text.split_whitespace().collect();
@@ -122,7 +123,7 @@ pub fn translated_segments(
             })
             .collect();
         let next = sentences.get(i + 1).map_or(i64::MAX, |s| s.start_us);
-        for mut segment in group_words(&timed, grouping, frame_us) {
+        for mut segment in group_words(&timed, &[], grouping, language, frame_us) {
             // Never past the sentence, so the translation of the last one never makes the video longer.
             segment.end_us = segment.end_us.min(next).min(sentence.end_us).max(segment.start_us + 1);
             segment.words.clear();
@@ -143,7 +144,7 @@ pub fn translated_look(
     let first = source.clips.iter().find(|c| matches!(c.content, ClipContent::Text { .. }));
     let mut style = match first.map(|c| &c.content) {
         Some(ClipContent::Text { style, .. }) => style.clone(),
-        _ => crate::params::reel().style,
+        _ => crate::params::default_look().style,
     };
     let wrap = |style: &TextStyle| {
         style.max_width.unwrap_or_else(|| {
@@ -167,7 +168,7 @@ pub fn translated_look(
             | ClipContent::Shape { .. }
             | ClipContent::Graphic { .. } => None,
         })
-        .fold((0.5 + place.y.unwrap_or(CAPTION_Y)) * height, f32::max);
+        .fold((0.5 + place.y.unwrap_or_else(|| caption_y(canvas))) * height, f32::max);
     style.font_size *= TRANSLATION_SIZE;
     style.stroke_width *= TRANSLATION_SIZE;
     style.highlight = None;
@@ -278,7 +279,7 @@ mod tests {
                         end - start,
                         ClipContent::Text {
                             text: text.into(),
-                            style: crate::params::reel().style,
+                            style: crate::params::default_look().style,
                             transform: Default::default(),
                             words: Vec::new(),
                         },

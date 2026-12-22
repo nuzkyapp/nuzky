@@ -5,7 +5,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { captionKeys, keyAsText, keyWordEdits } from '../../../../src/lib/keywords';
 import { KEYWORD_COLOR, KEYWORD_PICKS, isLook } from '../../../../src/lib/presets';
-import { findClip } from '../../../../src/lib/project';
+import { captionY as usualY, findClip } from '../../../../src/lib/project';
 import {
   across,
   builtInStyles,
@@ -31,7 +31,7 @@ import type { Clip, Project, Track } from '../../types';
 import { deleteOwnStyle, loadOwnStyles, renameOwnStyle, saveOwnStyle, sharedLook, useOwnStyles } from '../captions';
 import { ChipRow, ColorRow, LockNote, PanelBody, PanelTabs, SideRow } from '../parts';
 import { useEditorWidth, useLock } from '../state';
-import { CAPTION_Y, canvasUnit, changing, distinct, editNext, scaleStyle, useDrawnTexts, useSamples, type CaptionPreset } from '../styles';
+import { canvasUnit, changing, distinct, editNext, scaleStyle, useDrawnTexts, useSamples, type CaptionPreset } from '../styles';
 import { AnimationRows, PlaceRows, placingClip, useKeyedWhy, usePlace, usePlaces, type Place } from './TextPlace';
 import { StyleControls } from './TextStyle';
 
@@ -52,7 +52,7 @@ const PLACES = [
   { label: 'Lower', y: 0.15 },
   { label: 'Bottom', y: 0.32 },
 ];
-const HOME: Place = { x: 0, y: CAPTION_Y, scale: 1, rotation: 0, opacity: 1 };
+const home = (y: number): Place => ({ x: 0, y, scale: 1, rotation: 0, opacity: 1 });
 
 /** The preview, the panel's head, languages and tabs, and what is under the panel. */
 const REST = 440;
@@ -205,7 +205,7 @@ export function CaptionLookTabs({
           )}
           {shown === 'position' && (
             <>
-              {clip ? <OnePlace clip={clip} /> : <EveryPlace track={track} />}
+              {clip ? <OnePlace clip={clip} home={home(usualY(project.canvas))} /> : <EveryPlace track={track} home={home(usualY(project.canvas))} />}
               {placeRows}
             </>
           )}
@@ -216,19 +216,19 @@ export function CaptionLookTabs({
   );
 }
 
-function OnePlace({ clip }: { clip: Clip }) {
+function OnePlace({ clip, home }: { clip: Clip; home: Place }) {
   const place = usePlace(clip);
   const change = useMemo(() => placingClip(clip.id), [clip.id]);
   const why = useKeyedWhy(clip);
   return (
     <>
-      <PlaceRows places={[place]} presets={PLACES} home={HOME} disabled={!!why} {...change} />
+      <PlaceRows places={[place]} presets={PLACES} home={home} disabled={!!why} {...change} />
       <LockNote reason={why} />
     </>
   );
 }
 
-function EveryPlace({ track }: { track: Track }) {
+function EveryPlace({ track, home }: { track: Track; home: Place }) {
   const { id, clips } = track;
   const places = usePlaces(clips);
   const keyed = clips.filter((c) => c.keyframes.length > 0).length;
@@ -247,7 +247,7 @@ function EveryPlace({ track }: { track: Track }) {
         : `${keyed} ${keyed === 1 ? 'caption' : 'captions'} with keyframes keep their own position.`;
   return (
     <>
-      <PlaceRows places={places} presets={PLACES} home={HOME} disabled={places.length === 0} {...change} />
+      <PlaceRows places={places} presets={PLACES} home={home} disabled={places.length === 0} {...change} />
       <LockNote reason={note} />
     </>
   );
@@ -331,7 +331,7 @@ export function StyleTiles({
   );
   const chosen = (preset: CaptionPreset) =>
     looks.length > 0 ? looks.every((l) => isLook(preset, l.style, l.animIn, l.animOut, unit)) : preset.name === current;
-  const captionY = clips[0]?.content.type === 'text' ? clips[0].content.transform.y : CAPTION_Y;
+  const captionY = clips[0]?.content.type === 'text' ? clips[0].content.transform.y : usualY(project.canvas);
   const tile = (width - (liquidGlass ? 24 : 0) - 2 * PANEL_PAD - 3 * TILE_GAP) / 4;
 
   const save = () => {

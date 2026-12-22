@@ -165,14 +165,17 @@ pub fn replace(over: &[CaptionPreset], styles: Vec<CaptionPreset>) -> Result<boo
     Ok(true)
 }
 
+/// The user's saved style named `name`, else the built-in one: a style saved before a built-in one took its name stays
+/// the user's. A damaged My styles file leaves the built-in styles usable.
 pub fn find(name: &str) -> Result<CaptionPreset> {
+    let mine = list();
+    if let Some(style) = mine.iter().flatten().find(|style| normalized(&style.name) == normalized(name)) {
+        return Ok(style.clone());
+    }
     if let Some(preset) = caption_preset(name) {
         return Ok(preset.clone());
     }
-    let styles = list()?;
-    if let Some(style) = styles.iter().find(|style| normalized(&style.name) == normalized(name)) {
-        return Ok(style.clone());
-    }
+    let styles = mine?;
     let names: Vec<_> = caption_presets()
         .iter()
         .map(|preset| preset.name.to_lowercase().replace(' ', "_"))

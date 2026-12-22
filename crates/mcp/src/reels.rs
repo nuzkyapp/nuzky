@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, bail, ensure};
 use nuzky_analysis::{Range, SceneParams, scene_cuts_in};
@@ -512,7 +513,9 @@ fn finish_reel(
             transform: None,
             project_name: None,
         };
-        Ok(Some(crate::tools::caption_plan(&args, media, media, (transcripts, cache), cancelled)?.0))
+        let mut edit = crate::tools::caption_plan(&args, media, media, (transcripts, cache), cancelled)?.0;
+        transcript::keep_clear(&mut edit, media, &AtomicBool::new(false));
+        Ok(Some(edit))
     })?;
     step(finish.zooms, "Zooms", &|media| {
         let derived = transcript::derive(media, transcripts)?;

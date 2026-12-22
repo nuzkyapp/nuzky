@@ -698,25 +698,15 @@ pub struct RoughCut {
 #[serde(deny_unknown_fields)]
 pub struct Captions {
     pub run_id: String,
-    /// Caption only over these clips, replacing only captions that start there and keeping the rest.
     pub clip_ids: Option<Vec<String>>,
-    /// A full caption style, including optional keywords {color, pick}; leave it out to use style_preset, the
-    /// creator's learned look or Reel.
     pub style: Option<TextStyle>,
-    /// A built-in style package: reel, outline, yellow, box, clean, karaoke, green_box, hormozi,
-    /// hormozi_green, spotlight, impact, headline, punchline, neon, neon_blue, yellow_box,
-    /// white_box, minimal or typewriter; or a saved style from My styles by name.
-    /// A package brings its font when it has one, entry/exit animations for every caption
-    /// and its key word colour. Karaoke and green_box highlight the word being spoken.
+    /// E.g. karaoke or green_box, which highlight the word being spoken, hormozi, box, minimal; text_styles lists all.
     pub style_preset: Option<String>,
     pub max_words: Option<usize>,
     pub max_chars: Option<usize>,
-    /// Where the captions go, only the fields to change, e.g. {"y": 0.3}: x and y offset the centre from the
-    /// canvas centre as a fraction of its width and height. Captions start at x 0, y 0.15, scale 1; rebuilt
-    /// captions start where the captions they replace were.
+    /// x and y offset the centre from the canvas centre as a fraction of its width and height.
     pub transform: Option<TransformPatch>,
-    /// A short title of the video from what is said in it, in its language, at most 80 characters. Nuzky names
-    /// the project so in the same step only while it is still called "Untitled project"; a name someone gave stays.
+    /// At most 80 characters.
     pub project_name: Option<String>,
 }
 #[derive(Deserialize, JsonSchema)]
@@ -899,7 +889,7 @@ pub struct ExportThumbnail {
 
 impl Captions {
     /// The style asked for: a full style or a preset with its animations; when neither is given, the
-    /// creator's learned look on a canvas of this size, else Reel.
+    /// creator's learned look on a canvas of this size, else Nuzky's own.
     pub fn look(&self, from: &mut crate::style::Defaults, canvas: (u32, u32)) -> anyhow::Result<CaptionPreset> {
         let plain = |style| CaptionPreset { name: String::new(), style, anim_in: None, anim_out: None };
         let scaled = |mut preset: CaptionPreset| {
@@ -910,28 +900,27 @@ impl Captions {
             (Some(_), Some(_)) => anyhow::bail!("INVALID_ARGUMENTS: give style or style_preset, not both"),
             (Some(style), None) => Ok(plain(style.clone())),
             (None, Some(name)) => crate::caption_styles::find(name).map(scaled),
-            (None, None) => Ok(from.caption_style(canvas).map_or_else(|| scaled(reel()), plain)),
+            (None, None) => Ok(from.caption_style(canvas).map_or_else(|| scaled(default_look()), plain)),
         }
     }
 
-    /// The limits given, else the creator's, else Reel's.
+    /// The limits given, else the creator's, else a short phrase's.
     pub fn grouping(&self, from: &mut crate::style::Defaults) -> nuzky_analysis::CaptionGrouping {
-        let defaults = nuzky_analysis::CaptionGrouping::default();
-        nuzky_analysis::CaptionGrouping {
-            max_words: self.max_words.or_else(|| from.max_words()).unwrap_or(defaults.max_words),
-            max_chars: self.max_chars.or_else(|| from.max_chars()).unwrap_or(defaults.max_chars),
-            ..defaults
-        }
+        nuzky_analysis::CaptionGrouping::of(
+            self.max_words.or_else(|| from.max_words()),
+            self.max_chars.or_else(|| from.max_chars()),
+        )
     }
 }
 
-pub fn reel() -> CaptionPreset {
+/// The look captions get when nobody chose one: the first built-in style.
+pub fn default_look() -> CaptionPreset {
     nuzky_engine::edit::caption_presets()[0].clone()
 }
 
 #[cfg(test)]
-pub fn reel_style() -> nuzky_engine::model::TextStyle {
-    reel().style
+pub fn default_style() -> nuzky_engine::model::TextStyle {
+    default_look().style
 }
 
 #[cfg(test)]
@@ -940,17 +929,17 @@ mod tests {
 
     #[test]
     fn captions_scale_presets_and_fallback_to_canvas_pixels() {
-        for preset in [Some("reel"), None] {
+        for preset in [Some("nuzky"), None] {
             let args: Captions = serde_json::from_value(serde_json::json!({
                 "run_id": "run", "style_preset": preset
             }))
             .unwrap();
             let style = args.look(&mut crate::style::Defaults::default(), (2160, 3840)).unwrap().style;
-            let reference = reel_style();
+            let reference = default_style();
             assert_eq!(style.font_size, reference.font_size * 2.0);
             assert_eq!(style.stroke_width, reference.stroke_width * 2.0);
         }
-        let reference = TextStyle { max_width: Some(800.0), ..reel_style() };
+        let reference = TextStyle { max_width: Some(800.0), ..default_style() };
         let args: Captions = serde_json::from_value(serde_json::json!({
             "run_id": "run", "style": reference
         }))
@@ -970,13 +959,13 @@ mod tests {
         };
         let karaoke = captions(serde_json::json!({"style_preset": "karaoke"})).unwrap();
         assert_eq!(karaoke.highlight.as_deref(), Some("#ffe14d"));
-        assert_eq!(karaoke.font_size, reel_style().font_size);
+        assert_eq!(karaoke.font_size, 95.0);
         let boxed = captions(serde_json::json!({"style_preset": "Green_Box"})).unwrap();
         assert_eq!((boxed.highlight.as_deref(), boxed.background.is_some()), (Some("#4ade80"), true));
         let unknown = captions(serde_json::json!({"style_preset": "unknown_caption_package"})).unwrap_err().to_string();
         assert!(unknown.starts_with("INVALID_ARGUMENTS") && unknown.contains("karaoke, green_box"), "{unknown}");
         let both = captions(
-            serde_json::json!({"style_preset": "karaoke", "style": serde_json::to_value(reel_style()).unwrap()}),
+            serde_json::json!({"style_preset": "karaoke", "style": serde_json::to_value(default_style()).unwrap()}),
         );
         assert!(both.unwrap_err().to_string().starts_with("INVALID_ARGUMENTS"));
     }

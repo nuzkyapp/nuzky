@@ -122,8 +122,8 @@ fn remove(args: &Args, app: &App) -> Result<Value> {
     Ok(models(language(args)))
 }
 
-/// Captions in `look`, whose sizes are the canvas's, or else in the built-in style `preset`: up to `maxWords` words and
-/// 15 characters each like the computer's Generate, whole phrases with 0; over the clips `clipIds` alone when given.
+/// Captions in `look`, whose sizes are the canvas's, or else in the built-in style `preset`: up to `maxWords` words
+/// each like the computer's Generate, whole phrases with 0; over the clips `clipIds` alone when given.
 fn caption_request(args: &Args, open: &Open) -> Result<CaptionRequest> {
     let look = match args.read::<Option<CaptionPreset>>("look")? {
         Some(look) => look,
@@ -134,7 +134,7 @@ fn caption_request(args: &Args, open: &Open) -> Result<CaptionRequest> {
             look
         }
     };
-    let max_words = Some(u8::try_from(args.0["maxWords"].as_u64().unwrap_or(2))?).filter(|&words| words > 0);
+    let max_words = Some(u8::try_from(args.0["maxWords"].as_u64().unwrap_or(5))?).filter(|&words| words > 0);
     Ok(CaptionRequest {
         model: args.text("model")?,
         language: language(args).to_owned(),
@@ -142,7 +142,7 @@ fn caption_request(args: &Args, open: &Open) -> Result<CaptionRequest> {
         anim_in: look.anim_in,
         anim_out: look.anim_out,
         max_words,
-        max_chars: max_words.map(|_| 15),
+        max_chars: None,
         clip_ids: args.read("clipIds")?,
     })
 }

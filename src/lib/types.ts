@@ -1474,9 +1474,11 @@ export type Limits = {
   maxSpeed: number,
   maxTransitionUs: number,
   /**
-   * Vertical offset of generated captions from the canvas centre, as a fraction of its height.
+   * Vertical offset of generated captions from the canvas centre, as a fraction of its height, on a vertical video
+   * and on any other.
    */
   captionY: number,
+  wideCaptionY: number,
   maxDuckDb: number,
   minMotionStrength: number,
   maxMotionStrength: number,

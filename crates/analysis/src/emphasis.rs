@@ -19,6 +19,8 @@ use nuzky_engine::{
 };
 use serde::Serialize;
 
+use crate::phrasing::Language;
+
 /// A pause this long ends a sentence, as in get_transcript and the retake analysis.
 const SENTENCE_GAP_US: i64 = 600_000;
 const MIN_SENTENCE_US: i64 = 1_200_000;
@@ -60,8 +62,8 @@ pub struct Zoom {
 const NUMBER_WEIGHT: f64 = 0.5;
 const MIN_KEY_SCORE: i64 = 40;
 /// Time between the starts of two key words, so a caption never has a row of them.
-const MIN_KEY_SPACING_US: i64 = 1_500_000;
-/// Words this short are mostly little words ("and", "the", "je") and never key, unless they are numbers.
+const MIN_KEY_SPACING_US: i64 = 2_500_000;
+/// Words this short are mostly little words and never key, unless they are numbers.
 const MIN_KEY_LETTERS: usize = 4;
 
 /// The sound of one word: the sum of its squared samples and how many there are.
@@ -254,11 +256,12 @@ fn select_paced(words: &[TimelineWord], energy: &[Energy], timeline_us: i64, pun
 
 /// Which of the words are key words for captions: numbers and words said louder than the median word,
 /// more so in an exclaimed sentence, at least `MIN_KEY_SPACING_US` apart, the highest scores first. Where
-/// a word sits in its sentence does not count. Words without measured sound are scored without loudness.
+/// a word sits in its sentence does not count, and a word that says little (`Language::is_weak`) is never one. Words without measured sound are scored without loudness.
 pub fn key_words(words: &[TimelineWord], energy: &[Energy]) -> Vec<bool> {
     let letters = |w: &TimelineWord| w.text.chars().filter(|c| c.is_alphanumeric()).count();
-    let number = |w: &TimelineWord| w.text.chars().any(|c| c.is_ascii_digit());
-    let candidate = |w: &TimelineWord| number(w) || letters(w) >= MIN_KEY_LETTERS;
+    let language = Language::of(words.iter().map(|w| w.text.as_str()));
+    let number = |w: &TimelineWord| w.text.chars().any(|c| c.is_ascii_digit()) || language.is_number(&w.text);
+    let candidate = |w: &TimelineWord| number(w) || letters(w) >= MIN_KEY_LETTERS && !language.is_weak(&w.text);
     let level = |e: &Energy| (e.samples > 0).then(|| 10.0 * (e.sum / e.samples as f64).max(1e-12).log10());
     let mut levels: Vec<f64> =
         words.iter().zip(energy).filter(|(w, _)| candidate(w)).filter_map(|(_, e)| level(e)).collect();
@@ -529,23 +532,23 @@ mod tests {
         let at = |words: &[TimelineWord], text: &str| words.iter().position(|w| w.text.trim() == text).unwrap();
         loud(&mut energy[at(&words, "světlo")], 6.0);
         loud(&mut energy[at(&words, "pevně.")], 3.0);
-        assert_eq!(keys(&words, &key_words(&words, &energy)), ["450", "světlo"]);
+        assert_eq!(keys(&words, &key_words(&words, &energy)), ["450", "světlo", "deset"]);
         // An exclamation lifts the 3 dB word over the line; the place in the sentence never counts.
         let last = at(&words, "pevně.");
         words[last].text = " pevně!".into();
-        assert_eq!(keys(&words, &key_words(&words, &energy)), ["450", "světlo", "pevně!"]);
+        assert_eq!(keys(&words, &key_words(&words, &energy)), ["450", "světlo", "pevně!", "deset"]);
         // A loud little word is not key; without sound only numbers are.
         loud(&mut energy[at(&words, "z")], 12.0);
         assert!(!key_words(&words, &energy)[at(&words, "z")]);
-        assert_eq!(keys(&words, &key_words(&words, &vec![Energy::default(); words.len()])), ["450"]);
+        assert_eq!(keys(&words, &key_words(&words, &vec![Energy::default(); words.len()])), ["450", "deset"]);
     }
 
     #[test]
     fn key_words_keep_apart() {
-        // Five numbers 0.4 s apart: only one per 1.5 s, the earliest of equal scores.
+        // Five numbers 0.4 s apart: only one per 2.5 s, the earliest of equal scores.
         let (words, energy) = timeline(&[("1 2 3 4 5 6 7 8", CALM, 900_000)]);
         let key = key_words(&words, &energy);
-        assert_eq!(keys(&words, &key), ["1", "5"]);
+        assert_eq!(keys(&words, &key), ["1", "8"]);
         assert!(key_words(&[], &[]).is_empty());
     }
 

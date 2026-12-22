@@ -25,7 +25,16 @@ pub const MIN_SPEED: f32 = 0.1;
 pub const MAX_SPEED: f32 = 10.0;
 pub const MAX_TRANSITION_US: i64 = 2_000_000;
 pub const MAX_DUCK_DB: f32 = 40.0;
-pub const CAPTION_Y: f32 = 0.15;
+/// On a vertical video, above what Reels and TikTok cover.
+const CAPTION_Y: f32 = 0.15;
+/// Elsewhere, where viewers know subtitles from.
+const WIDE_CAPTION_Y: f32 = 0.34;
+
+/// Where captions go without a place of their own: the offset of their centre from the canvas centre, as a fraction of
+/// its height.
+pub fn caption_y(canvas: &Canvas) -> f32 {
+    if canvas.safe_area().is_some() { CAPTION_Y } else { WIDE_CAPTION_Y }
+}
 
 /// A caption style: its look, a font when it brings its own, the entry and exit animation of every caption
 /// and how it marks key words. The built-in ones are in `assets/presets/captions.json`; the user's own live
@@ -101,8 +110,10 @@ pub struct Limits {
     pub min_speed: f32,
     pub max_speed: f32,
     pub max_transition_us: i64,
-    /// Vertical offset of generated captions from the canvas centre, as a fraction of its height.
+    /// Vertical offset of generated captions from the canvas centre, as a fraction of its height, on a vertical video
+    /// and on any other.
     pub caption_y: f32,
+    pub wide_caption_y: f32,
     pub max_duck_db: f32,
     pub min_motion_strength: f64,
     pub max_motion_strength: f64,
@@ -115,6 +126,7 @@ pub const LIMITS: Limits = Limits {
     max_speed: MAX_SPEED,
     max_transition_us: MAX_TRANSITION_US,
     caption_y: CAPTION_Y,
+    wide_caption_y: WIDE_CAPTION_Y,
     max_duck_db: MAX_DUCK_DB,
     min_motion_strength: *MOTION_STRENGTHS.start(),
     max_motion_strength: *MOTION_STRENGTHS.end(),
@@ -3847,8 +3859,7 @@ fn caption_clips(
     canvas: &Canvas,
     min: i64,
 ) -> Result<Vec<Clip>> {
-    // Where CapCut puts auto captions on a reel: a bit below the middle.
-    let mut transform = Transform { y: CAPTION_Y, ..Transform::default() };
+    let mut transform = Transform { y: caption_y(canvas), ..Transform::default() };
     if let Some(place) = place {
         place.apply(&mut transform);
     }

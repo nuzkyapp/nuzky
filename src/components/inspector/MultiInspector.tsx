@@ -1,10 +1,9 @@
 import { useShallow } from "zustand/react/shallow";
 import { Copy, Layers, Repeat2, RotateCcw, Trash2 } from "lucide-react";
 import { cropAndMask, ownTransform } from "../../lib/keyframes";
-import { LIMITS } from "../../lib/limits";
 import { ADJUST_ROWS, DEFAULT_TRANSFORM, NO_ADJUST, SPEED_PRESETS, sameAdjust } from "../../lib/presets";
 import { UNDER_ALL, corner, cornerUnder, isPip, placedIn, rotated, splitsFor, topDown, type Cell, type Split } from "../../lib/splitScreen";
-import { clipFacts, deleteSelection, duplicateSelection, editClips, findClip, isCaptionTrack, patched, readoutTime, textScale, transformAtPlayhead, useCanvasUnit, useEditor, useTextScales, type StylePatch } from "../../lib/store";
+import { captionY, clipFacts, deleteSelection, duplicateSelection, editClips, findClip, isCaptionTrack, patched, readoutTime, textScale, transformAtPlayhead, useCanvasUnit, useEditor, useTextScales, type StylePatch } from "../../lib/store";
 import type { Adjust, Canvas, Clip, EditCmd, Track, Transform } from "../../lib/types";
 import { Button, IconButton, PresetTile, Section, Segmented, Slider } from "../ui";
 import { InspectorHeader, QUIET } from "./Header";
@@ -60,7 +59,7 @@ function TransformRows({ found, coalesce }: { found: Found[]; coalesce: string }
       {
         type: "updateClip",
         clipId: clip.id,
-        transform: { ...DEFAULT_TRANSFORM, y: isCaptionTrack(track) ? LIMITS.captionY : 0, ...cropAndMask(transformAtPlayhead(clip, useEditor.getState().timeUs)) },
+        transform: { ...DEFAULT_TRANSFORM, y: isCaptionTrack(track) ? captionY(useEditor.getState().snap!.project.canvas) : 0, ...cropAndMask(transformAtPlayhead(clip, useEditor.getState().timeUs)) },
       },
       { type: "setKeyframes", clipId: clip.id, keyframes: [] },
     ]);
