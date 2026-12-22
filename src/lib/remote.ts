@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { errorText, plainError } from "./api";
 import { agentName, choose, chooseAgent, loadAgents, loadChats, newChat, openChat, send, sendBlocked, steer, steerBlocked, stop, useAgent, type AgentId, type ChatItem } from "./agent";
+import { AT_WORK, memberLine } from "./agentTeam";
 import { planReady, useChatGpt } from "./chatgpt";
 import { useDock } from "./dock";
 import { blocked, newProject, openProject, refreshLibrary, useLibrary } from "./library";
@@ -243,6 +244,10 @@ function pageItems(items: ChatItem[], past: number) {
         return [{ kind: "run", label: it.label, changes: (it.changes ?? []).map((c) => c.text), stopped: it.stopped, undone: !!it.undone }];
       case "stopped":
         return [{ kind: "note", text: "Stopped" }];
+      case "team":
+        return [{ kind: "steps", steps: it.members.map((m) => ({ title: `${m.name}: ${memberLine(m)}`, status: AT_WORK.has(m.state) ? "running" : m.state === "done" ? "done" : m.state === "stopped" || m.state === "interrupted" ? "stopped" : "failed" })) }];
+      case "looks":
+        return [{ kind: "note", text: it.used ? `In the project: ${it.looks.find((l) => l.version === it.used!.version)?.name}` : `${it.looks.length} versions are ready. Pick one on the computer.` }];
       case "error":
         return [{ kind: "error", text: plainError(it.message) }];
     }

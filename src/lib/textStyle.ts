@@ -122,10 +122,10 @@ export function unlitReason(clip: Clip, text: string) {
 
 /**
  * `preset` over `style`: a preset brings a whole look, but one without its own font or case keeps the text's,
- * so a font or capitals picked separately survive it. The text keeps where it wraps. `unit` is the canvas's `canvasUnit`.
+ * so a font, capitals or a number of lines picked separately survive it. The text keeps where it wraps. `unit` is the canvas's `canvasUnit`.
  */
 export function presetOver(preset: TextStyle, style: TextStyle, unit: number): TextStyle {
-  return { ...scaleStyle(preset, unit), fontFamily: preset.fontFamily ?? style.fontFamily, letterCase: preset.letterCase ?? style.letterCase, maxWidth: style.maxWidth };
+  return { ...scaleStyle(preset, unit), fontFamily: preset.fontFamily ?? style.fontFamily, letterCase: preset.letterCase ?? style.letterCase, maxWidth: style.maxWidth, maxLines: preset.maxLines ?? style.maxLines };
 }
 
 /** A text's style: its look, with the animations the style brings; the text keeps its own font when the style has none. */

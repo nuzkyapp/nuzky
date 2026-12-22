@@ -60,6 +60,13 @@ impl Host {
         Ok(())
     }
 
+    /// The host of a copy one of several agents works on, whose heavy work waits in `turns`.
+    pub fn copy(session: ProjectSession, cache_dir: PathBuf, turns: crate::turns::Turns) -> Result<Self> {
+        let mut host = Self::new(session, cache_dir)?;
+        host.jobs = std::mem::take(&mut host.jobs).taking_turns(turns);
+        Ok(host)
+    }
+
     pub fn new(session: ProjectSession, cache_dir: PathBuf) -> Result<Self> {
         let transcripts = TranscriptStore::open()?.with_events(session.inner.lock().unwrap().events.clone());
         let jobs = Jobs::default().with_events(session.inner.lock().unwrap().events.clone());

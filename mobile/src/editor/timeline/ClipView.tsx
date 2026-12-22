@@ -259,7 +259,7 @@ export const ClipView = memo(function ClipView({
       )}
       {!missing && kind === 'caption' && w > 14 && name !== '' && (
         <View style={[styles.caption, { left: -from, width: w }]}>
-          <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} ellipsizeMode="clip" style={styles.words}>
+          <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} ellipsizeMode="tail" style={styles.words}>
             {name}
           </Text>
         </View>

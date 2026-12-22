@@ -7,6 +7,7 @@ import json, time
 from e2e.harness import FIXTURES, changed_share, flow, press, preview_crop, preview_rect, wait
 from e2e.karaoke import FPS, MODEL, engine_frame, export_frame, frame_at, karaoke_setup, lit, same_place, tile_js
 
+REEL = {'fontSize': 95, 'color': '#ffffff', 'bold': False, 'strokeWidth': 7.5, 'strokeColor': '#000000', 'background': None}
 WORDS = """const p = window.__nuzky.store.getState().snap.project;
 return p.tracks.filter((t) => t.kind === 'text').flatMap((t) => t.clips).map((c) => ({id: c.id, startUs: c.startUs,
   durationUs: c.durationUs, text: c.content.text, keywords: c.content.style.keywords ?? null, words: c.content.words ?? []}));"""
@@ -42,7 +43,8 @@ def generate(r, label):
 def key_words(r):
     r.import_media(FIXTURES / 'reel-2.mp4')
     r.add_clip('reel-2.mp4')
-    r.s.run(f"window.__nuzky.speech.setState({{model: '{MODEL}', language: 'cs', captionWords: 2}})")
+    r.s.run(f"window.__nuzky.speech.setState({{model: '{MODEL}', language: 'cs', captionWords: 2, "
+            f"captionLook: {{style: {json.dumps(REEL)}, animIn: null, animOut: null}}}})")
     job = generate(r, 'Generate captions')
     if not r.check('Czech captions are generated in the Reel style', job and job['status'] == 'done', job):
         return
