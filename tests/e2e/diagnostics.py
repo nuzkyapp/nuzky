@@ -128,7 +128,6 @@ def diagnostics(r):
     r.check('a failed model download says so in plain words, with Try again', toast and toast['action'] == 'Try again', r.s.run(TOASTS))
     panel = r.s.run("return [...document.querySelectorAll('[role=alert]')].map((a) => a.textContent).find((t) => t.includes('speech model')) ?? ''")
     r.check('the panel shows the same failure with Open logs folder', panel.startswith(failed[len('Transcript failed: '):]) and panel.endswith('Open logs folder'), panel)
-    time.sleep(0.3)
     r.shot('transcript-failed')
     jobs = lambda: [j for j in r.state()['jobs'] if j['kind'] == 'transcript']
     r.s.run(CLICK, '[data-toast]', 'Try again')
@@ -147,7 +146,6 @@ def diagnostics(r):
     menu = wait(lambda: r.s.run(MENU), 3)
     r.check('Send feedback offers Copy diagnostics and Open logs folder',
             menu == ['Report a bug…', 'Share an idea…', 'Copy diagnostics', 'Open logs folder', 'Message me on X…'], menu)
-    time.sleep(0.3)
     r.shot('feedback-menu')
     r.s.run(CHOOSE, 'Copy diagnostics')
     copied = wait(lambda: r.s.run(COPIED), 5)
@@ -177,7 +175,6 @@ def diagnostics(r):
     r.check('after a crash the next start says Nuzky closed unexpectedly, with Send crash report while sharing is off',
             notice and notice['kind'] == 'warning' and notice['action'] == 'Send crash report', r.s.run(TOASTS))
     r.check('and the project opens with its clip', wait(lambda: r.track() == clips, 10), r.track())
-    time.sleep(0.3)
     r.shot('crash-notice')
     before = len(opened(r))
     r.s.run(CLICK, '[data-toast]', 'Send crash report')

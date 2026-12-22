@@ -85,7 +85,6 @@ def transitions(r):
     # The clips' top edge is 4 px into the lane; the marker reaches 6 px above it, 2 px above the lane, still under the ruler.
     r.check('the pointer near the cut brings up "+" on the clips\' top edge, not hidden by the ruler',
             shown and abs(shown['top'] - (cut['top'] - 2)) <= 1 and shown['size'] == 16 and shown['uncovered'], r.s.run(MARKER, second['id']))
-    time.sleep(0.3)
     r.shot('hover')
     r.s.run(JITTER, second['id'])
     time.sleep(0.3)

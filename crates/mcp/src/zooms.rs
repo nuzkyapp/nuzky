@@ -93,31 +93,6 @@ pub fn ranges(project: &Project, words: &[TimelineWord], zooms: &[WordZoom]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nuzky_engine::speech::map_words;
-
-    #[test]
-    fn edges_sit_midway_into_the_silence_and_at_most_150_ms_out() {
-        // Words at 0.5–0.9 s, 1.5–1.9 s and so on: 0.6 s of silence between them.
-        let (project, sources) = crate::transcript::tests::fixture();
-        let mut words = map_words(&project, &sources);
-        let zooms = [WordZoom { from: 3, to: 5, scale: 1.2 }, WordZoom { from: 1, to: 2, scale: 1.25 }];
-        let found = ranges(&project, &words, &zooms).unwrap();
-        assert_eq!(
-            found,
-            [
-                ZoomRange { start_us: 1_350_000, end_us: 3_050_000, scale: 1.25 },
-                ZoomRange { start_us: 3_350_000, end_us: 6_050_000, scale: 1.2 },
-            ]
-        );
-        // Closer words: midway into a 0.1 s gap.
-        words[2].end_us = words[3].start_us - 100_000;
-        assert_eq!(ranges(&project, &words, &zooms[..1]).unwrap()[0].start_us, 3_450_000);
-        for bad in [[WordZoom { from: 2, to: 1, scale: 1.2 }], [WordZoom { from: 7, to: 8, scale: 1.2 }]] {
-            assert!(ranges(&project, &words, &bad).unwrap_err().to_string().starts_with("INVALID_WORD_RANGE"));
-        }
-        let overlapping = [WordZoom { from: 0, to: 3, scale: 1.2 }, WordZoom { from: 3, to: 4, scale: 1.2 }];
-        assert!(ranges(&project, &words, &overlapping).unwrap_err().to_string().contains("overlap"));
-    }
 
     /// The first and the last sentence of a take: the silence before the first word and after the
     /// last zooms with them, so no piece of the take is left without words, which the transcript

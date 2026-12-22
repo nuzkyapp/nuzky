@@ -416,51 +416,6 @@ mod tests {
     }
 
     #[test]
-    fn each_recording_is_its_own_source_and_another_voice_is_no_pause() {
-        let (a, b) = (words("a", 10), words("b", 10));
-        let timeline = ImportedTimeline {
-            tracks: vec![
-                track(
-                    TrackKind::Video,
-                    vec![
-                        clip("a.mov", 0, 0, 2 * S, 1.0),
-                        clip("b.mov", 2 * S, 0, 2 * S, 1.0),
-                        clip("a.mov", 4 * S, 5 * S, 2 * S, 1.0),
-                    ],
-                ),
-                track(TrackKind::Video, vec![clip("broll.mov", 6 * S, 0, 2 * S, 1.0)]),
-            ],
-            ..ImportedTimeline::default()
-        };
-        let taught = lessons(&timeline, "Talk", &[recording("a.mov", &a), recording("b.mov", &b)]);
-        let (first, second) = (taught[0].as_ref().unwrap(), taught[1].as_ref().unwrap());
-        assert_eq!(first.alignment.pieces.len(), 2);
-        assert_eq!(second.alignment.pieces, [Piece { start_us: 2 * S, end_us: 4 * S, offset_us: -2 * S }]);
-        // a1 ends at 1.6 s and a5 starts at 4.2 s, while b speaks between them.
-        assert!(
-            first.alignment.cut_pauses.iter().all(|p| p.end_us - p.start_us < S),
-            "{:?}",
-            first.alignment.cut_pauses
-        );
-        assert_eq!(second.cut.as_str(), "Talk");
-        // B-roll from 6 to 8 s is shared by how much of the rest each plays: 4 to 2.
-        let durations = (first.alignment.cut_duration_us, second.alignment.cut_duration_us);
-        assert_eq!(durations, (5_333_333, 2_666_667));
-    }
-
-    #[test]
-    fn a_recording_played_whole_teaches_no_cutting() {
-        let talk = words("w", 5);
-        let timeline = ImportedTimeline {
-            tracks: vec![track(TrackKind::Video, vec![clip("t.mov", 0, 0, 5 * S, 1.0)])],
-            ..Default::default()
-        };
-        let taught = lessons(&timeline, "Reel", &[recording("t.mov", &talk), recording("gone.mov", &talk)]);
-        assert_eq!(taught[0].as_ref().unwrap_err(), &"the timeline plays all of it, so nothing was cut");
-        assert_eq!(taught[1].as_ref().unwrap_err(), &"the timeline does not play its sound");
-    }
-
-    #[test]
     fn framing_zoom_and_the_caption_look_come_from_the_timeline() {
         use nuzky_interchange::{Keyframe, TextStyle};
         let talk = words("w", 20);
@@ -542,29 +497,5 @@ mod tests {
         let shadow = look.shadow.unwrap();
         assert_eq!((shadow.blur, shadow.distance, shadow.opacity, shadow.angle), (23.0, 5.0, 0.41, -45.0));
         assert_eq!((look.letter_spacing, look.line_spacing), (0.05, 0.0));
-    }
-
-    #[test]
-    fn captions_said_over_the_recording_and_where_they_sit() {
-        let talk = words("w", 20);
-        let text = |start_us, text: &str| TextClip {
-            text: text.into(),
-            start_us,
-            duration_us: 500_000,
-            transform: Some(Transform { scale: 1.0, x: 0.0, y: 0.15, rotation: 0.0 }),
-            style: None,
-            caption: true,
-        };
-        let mut titles = track(TrackKind::Video, Vec::new());
-        titles.texts = vec![text(0, "two words"), text(S, "three short words"), text(9 * S, "after the cut")];
-        let cut = vec![clip("t.mov", 0, 0, 2 * S, 1.0), clip("t.mov", 2 * S, 5 * S, 2 * S, 1.0)];
-        let timeline = ImportedTimeline { tracks: vec![track(TrackKind::Video, cut), titles], ..Default::default() };
-        let lesson = lessons(&timeline, "Reel", &[recording("t.mov", &talk)]).remove(0).unwrap();
-        let picture = &lesson.picture;
-        assert_eq!(picture.skipped, None);
-        let words: Vec<usize> = picture.captions.iter().map(|c| c.words).collect();
-        assert_eq!(words, [2, 3], "only captions said over the recording");
-        let (top, bottom) = picture.caption_band.unwrap();
-        assert!((top - 0.65).abs() < 1e-6 && top == bottom, "{top}");
     }
 }

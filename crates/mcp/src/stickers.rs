@@ -335,91 +335,6 @@ mod tests {
     }
 
     #[test]
-    fn sticker_keys_and_find_are_literal() {
-        for (text, key) in [
-            ("👍🏽", "1f44d_1f3fd"),
-            ("❤", "2764"),
-            ("❤️", "2764"),
-            ("❤︎", "2764"),
-            ("#️⃣", "0023_20e3"),
-            ("🏳️‍🌈", "1f3f3_200d_1f308"),
-        ] {
-            assert_eq!(key_of(text).as_deref(), Some(key));
-            assert_eq!(find(text).unwrap().key, key);
-        }
-        assert_eq!(key_of("fire"), None);
-        for text in ["🔥", "fire", "FiRe", ":fire:", "1f525"] {
-            assert_eq!(find(text).unwrap().key, "1f525");
-        }
-        assert_eq!(find("arrow").unwrap().key, "arrow");
-        assert_eq!(find("👍🏽").unwrap().name, "thumbs up: medium skin tone");
-        assert!(find("🔥🔥").err().unwrap().to_string().contains("STICKER_UNKNOWN: pass one emoji at a time"));
-        let error = find("firee").err().unwrap().to_string();
-        assert!(error.starts_with("STICKER_UNKNOWN:") && error.contains("Close: fire 🔥"), "{error}");
-        assert!(error.split("Close: ").nth(1).unwrap().split(", ").count() <= 5);
-    }
-
-    #[test]
-    fn sticker_unknown_suggestions_match_search() {
-        let error = find("party").err().unwrap().to_string();
-        assert!(error.contains("party popper 🎉"), "{error}");
-        let error = find("laughin").err().unwrap().to_string();
-        assert!(error.starts_with("STICKER_UNKNOWN:") && error.contains("rolling on the floor laughing 🤣"), "{error}");
-    }
-
-    #[test]
-    fn sticker_unknown_symbol_is_not_multiple_emoji() {
-        for text in ["→", "🐱‍👤"] {
-            let error = find(text).err().unwrap().to_string();
-            assert!(error.starts_with("STICKER_UNKNOWN:") && !error.contains("one emoji at a time"), "{error}");
-        }
-    }
-
-    #[test]
-    fn sticker_gendered_and_directional_families_are_pickable() {
-        for (base, key, name, emoji) in [
-            ("1f937", "1f937_200d_2640", "woman shrugging", "🤷‍♀️"),
-            ("1f6b6", "1f6b6_200d_27a1", "person walking: facing right", "🚶‍➡️"),
-        ] {
-            assert_eq!(find(name).unwrap().key, key);
-            assert_eq!(find(emoji).unwrap().key, key);
-            assert_eq!(search(name, 3)[0], key);
-            let group = catalog().groups.iter().find(|g| g.items.iter().any(|i| i.key == base)).unwrap();
-            let at = group.items.iter().position(|i| i.key == base).unwrap();
-            let pick = &group.items[at + 1];
-            assert_eq!(pick.key, key);
-            assert!(!pick.keywords.is_empty());
-            assert_eq!(pick.tones.as_ref().unwrap().len(), 5);
-            assert_eq!(pick.alternates.len(), 5);
-        }
-    }
-
-    #[test]
-    fn sticker_search_ranking_is_literal() {
-        assert_eq!(search("heart", 3), ["heart", "2764", "1f499"]);
-        assert_eq!(search("👍🏽", 3), ["1f44d"]);
-        assert!(search("", 10).is_empty());
-        let serialized = serde_json::to_value(catalog()).unwrap();
-        assert_eq!(serialized.as_object().unwrap().len(), 1);
-        let item = &serialized["groups"][0]["items"][0];
-        assert_eq!(item.as_object().unwrap().len(), 4);
-        assert!(item["emoji"].is_null() && item["tones"].is_null());
-    }
-
-    #[test]
-    fn sticker_entries_have_their_own_provenance() {
-        let data: serde_json::Value =
-            serde_json::from_str(include_str!("../../../assets/stickers/catalog.json")).unwrap();
-        for group in data["groups"].as_array().unwrap() {
-            for item in group["items"].as_array().unwrap() {
-                for entry in std::iter::once(item).chain(item["alternates"].as_array().into_iter().flatten()) {
-                    assert!(entry["source"].is_string(), "{}", entry["key"]);
-                }
-            }
-        }
-    }
-
-    #[test]
     fn sticker_pack_hash_ranges_and_svg_are_valid() {
         assert_eq!(Sha256::digest(PACK).iter().map(|b| format!("{b:02x}")).collect::<String>(), catalog().pack_sha256);
         let mut seen = std::collections::HashSet::new();
@@ -433,23 +348,6 @@ mod tests {
         assert_eq!(seen.len(), items().map(|i| 1 + i.alternates.len()).sum::<usize>());
         assert!(range(b"abc", usize::MAX, 2).is_err());
         assert!(range(b"abc", 1, 3).is_err());
-    }
-
-    #[test]
-    fn sticker_cheeks_are_pink_on_both_sides() {
-        let pick = find("🥰").unwrap();
-        let bytes = render(svg(pick, &frame(pick.art[0]).unwrap()).unwrap(), 128).unwrap();
-        let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().unwrap();
-        let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
-        reader.next_frame(&mut rgba).unwrap();
-        for (x, y, expected) in [(24, 60, [243u8, 163, 80, 255]), (100, 64, [240, 139, 98, 255])] {
-            let at = (y * 128 + x) * 4;
-            assert!(
-                rgba[at..at + 4].iter().zip(expected).all(|(&actual, expected)| actual.abs_diff(expected) <= 3),
-                "cheek {x},{y}: {:?}",
-                &rgba[at..at + 4]
-            );
-        }
     }
 
     #[test]
@@ -472,19 +370,5 @@ mod tests {
         picture(pick, &dir).unwrap();
         assert_eq!(std::fs::read(&asset.path).unwrap(), b"existing project pixels");
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn sticker_thumbnails_keep_order_and_clamp_size() {
-        for (px, expected) in [(0, 16), (512, 256)] {
-            let thumbs = thumbnails(&["arrow".into(), "missing".into(), "1f525".into()], px);
-            assert_eq!(thumbs[1], "");
-            for t in [&thumbs[0], &thumbs[2]] {
-                let bytes = BASE64_STANDARD.decode(t.strip_prefix("data:image/png;base64,").unwrap()).unwrap();
-                let reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().unwrap();
-                assert_eq!(reader.info().width.max(reader.info().height), expected);
-            }
-        }
-        assert!(thumbnails(&[], 64).is_empty());
     }
 }

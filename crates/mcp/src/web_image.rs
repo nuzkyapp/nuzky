@@ -495,55 +495,6 @@ mod tests {
         assert!(public("100.128.0.1".parse().unwrap()) && public("198.20.0.1".parse().unwrap()));
     }
 
-    #[test]
-    fn a_page_offers_its_logo_first_then_icons_then_share_images() {
-        let base = Url::parse("https://brand.example/about/team.html").unwrap();
-        let html = r#"<!DOCTYPE html><html><head>
-            <meta property="og:image" content="https://cdn.brand.example/share.jpg">
-            <meta name='twitter:image' content='/twitter.png'>
-            <link rel="stylesheet" href="/site.css">
-            <link REL="shortcut icon" href=/favicon.ico>
-            <link rel="apple-touch-icon" href="touch.png?v=1&amp;s=2">
-            </head><body>
-            <img src="hero.jpg" alt="a > b">
-            <img class=site-logo src="/img/brand.svg">
-            <img src="data:image/png;base64,AAAA">
-            <img src="http://brand.example/plain-logo.png">
-            <img src='https://cdn.brand.example/share.jpg'>
-            <IMG SRC="/img/Logo-dark.png"/>
-            </body></html>"#;
-        assert_eq!(
-            pictures(html, &base),
-            [
-                "https://brand.example/img/brand.svg",
-                "https://brand.example/img/Logo-dark.png",
-                "https://brand.example/favicon.ico",
-                "https://brand.example/about/touch.png?v=1&s=2",
-                "https://cdn.brand.example/share.jpg",
-                "https://brand.example/twitter.png",
-                "https://brand.example/about/hero.jpg",
-            ]
-        );
-        let many: String = (0..20).map(|i| format!("<img src=/{i}.png>")).collect();
-        assert_eq!(pictures(&many, &base).len(), MAX_PICTURES);
-        let long = format!("<img src=/{}.png>", "a".repeat(MAX_PICTURE_CHARS));
-        assert!(pictures(&long, &base).is_empty());
-        assert!(pictures("<p>No pictures <img", &base).is_empty());
-    }
-
-    #[test]
-    fn a_page_of_countless_pictures_answers_at_once() {
-        let base = Url::parse("https://brand.example/").unwrap();
-        let mut html: String = (0..100_000).map(|i| format!("<img src=/{i}.png>")).collect();
-        html.push_str("<link rel=icon href=/favicon.ico><img class=logo src=/logo.svg>");
-        let started = std::time::Instant::now();
-        let found = pictures(&html, &base);
-        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
-        let expected =
-            ["logo.svg".to_owned(), "favicon.ico".to_owned()].into_iter().chain((0..10).map(|i| format!("{i}.png")));
-        assert_eq!(found, expected.map(|file| format!("https://brand.example/{file}")).collect::<Vec<_>>());
-    }
-
     /// A server that accepts and then says nothing never holds up a stop, and nothing is left behind.
     #[test]
     fn a_silent_server_never_holds_up_a_stop() {

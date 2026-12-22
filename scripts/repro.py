@@ -16,7 +16,8 @@ where nobody works; input goes to the webview, not the screen. Media and models 
 Needs Pillow and numpy, on Linux gamescope, WebKitWebDriver and python-xlib, and on Windows the Edge WebDriver
 and FFmpeg that scripts/setup-windows-deps.ps1 sets up in the same PowerShell. Vite takes port 1420 (the app's
 dev URL), the WebDriver 4444 and on Windows the webview's debugging port 4445. On Linux the flows run in
-NUZKY_REPRO_JOBS headless sessions side by side (2 by default), whose WebDrivers take 4444 and the ports after it.
+NUZKY_REPRO_JOBS headless sessions side by side (2 by default), whose WebDrivers take 4444 and the ports after it;
+those that measure how evenly frames come run alone afterwards.
 Runs on one machine take turns: a second one waits for the first. A port that something else holds, such as a dev
 server, stops the run instead of touching it.
 """
@@ -67,9 +68,6 @@ def preflight(names, jobs):
         except ImportError:
             problems.append(f'Python package {package} is missing')
     if (not (FIXTURES / 'talk.mp4').exists() or ('captions' in names and not (MODELS / 'ggml-small.bin').exists())
-            or ('waveform' in names and not (FIXTURES / 'hour.m4a').exists())
-            or ('reel' in names and not all((FIXTURES / f).exists() for f in (
-                'reel-1.mp4', 'reel-2.mp4', 'reel-3.mp4', 'xdg/data/nuzky/models/ggml-large-v3-turbo-q5_0.bin')))
             or ('first-reel' in names and not all((FIXTURES / f).exists() for f in (
                 'first-reel.mov', 'xdg/data/nuzky/models/ggml-large-v3-turbo-q5_0.bin')))):
         problems.append('test media or models are missing: run scripts/fixtures.sh')
@@ -129,8 +127,7 @@ def main(args):
         # The same build scripts/check.sh makes, against Homebrew's FFmpeg as docs/BUILDING.md describes.
         brew = lambda formula: subprocess.run(['brew', '--prefix', formula], capture_output=True, text=True).stdout.strip()
         os.environ.setdefault('PKG_CONFIG_PATH', brew('ffmpeg@8') + '/lib/pkgconfig')
-        os.environ.setdefault('SDKROOT', subprocess.run(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], capture_output=True,
-                                                        text=True).stdout.strip())
+    if not WINDOWS:
         subprocess.run(['bash', 'scripts/seed-target.sh'], cwd=ROOT, check=True)
     # nuzky-analyze recognises an exported file again; with the CLI in the same build it gets the GPU too. Every target
     # of the workspace resolves the features `cargo test` does, so this adds only the app's binary to its build.
@@ -162,17 +159,22 @@ def main(args):
     where, log_name = ('in headless gamescope', 'gamescope') if LINUX else ('off screen' if MACOS else 'on the desktop', 'flows')
     logs = ', '.join(f'tmp-test/repro/{log_name}-{job}.log' for job in range(jobs)) if jobs > 1 else f'tmp-test/repro/{log_name}.log'
     print(f'Running {", ".join(names)} {where}{f" in {jobs} sessions" if jobs > 1 else ""}; the output goes to {logs}', flush=True)
-    inner = [sys.executable, '-X', 'utf8', __file__, *sorted(names, key=lambda name: -last[name])]
     group = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {'start_new_session': True}
+    alone = [name for name in names if FLOWS[name][2].alone] if jobs > 1 else []
+    beside = [name for name in names if name not in alone]
     runners = []
     try:
-        for job in range(jobs):
-            log = open(OUT / (f'{log_name}-{job}.log' if jobs > 1 else f'{log_name}.log'), 'w')
-            env = dict(os.environ, NUZKY_REPRO_INNER='1', NUZKY_REPRO_DRIVER_PORT=str(DRIVER_PORT + job))
-            runners.append(subprocess.Popen(['gamescope', '--backend', 'headless', '-W', '1440', '-H', '900', '--', *inner] if LINUX else inner,
-                                            cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, **group))
-        for runner in runners:
-            runner.wait()
+        for batch, sessions in ((beside, min(jobs, len(beside))), (alone, 1)):
+            if not batch:
+                continue
+            inner = [sys.executable, '-X', 'utf8', __file__, *sorted(batch, key=lambda name: -last[name])]
+            for job in range(sessions):
+                log = open(OUT / (f'{log_name}-{job}.log' if jobs > 1 else f'{log_name}.log'), 'w' if batch is beside else 'a')
+                env = dict(os.environ, NUZKY_REPRO_INNER='1', NUZKY_REPRO_DRIVER_PORT=str(DRIVER_PORT + job))
+                runners.append(subprocess.Popen(['gamescope', '--backend', 'headless', '-W', '1440', '-H', '900', '--', *inner] if LINUX else inner,
+                                                cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, **group))
+            for runner in runners:
+                runner.wait()
     finally:
         for runner in runners:
             if runner.poll() is None:

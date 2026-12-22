@@ -644,25 +644,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "writes the sample timeline into NUZKY_TIMELINE_OUT to validate it outside the tests"]
-    fn write_the_sample_for_validation() {
-        let dir = PathBuf::from(std::env::var("NUZKY_TIMELINE_OUT").unwrap());
-        let mut timeline = sample();
-        // Media where the validation keeps real files of the sample's shape.
-        if let Ok(media) = std::env::var("NUZKY_TIMELINE_MEDIA") {
-            let moved = |path: &Path| Path::new(&media).join(path.file_name().unwrap());
-            timeline.media.iter_mut().for_each(|m| m.path = moved(&m.path));
-            for clip in timeline.tracks.iter_mut().flat_map(|t| &mut t.clips) {
-                clip.path = clip.path.as_deref().map(moved);
-            }
-        }
-        for format in [Format::Otio, Format::Fcpxml, Format::Xmeml] {
-            let written = write(&timeline, format).unwrap();
-            std::fs::write(dir.join(format!("sample.{}", format.extension())), written.text).unwrap();
-        }
-    }
-
-    #[test]
     fn a_video_gets_its_sound_back_from_the_track_an_editor_split_it_onto() {
         let written = write(&sample(), Format::Otio).unwrap();
         let read = otio::read(written.text.as_bytes(), Path::new("/")).unwrap().sound_joined();

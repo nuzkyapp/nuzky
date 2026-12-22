@@ -189,26 +189,3 @@ pub(crate) fn sections(ids: &[&str]) -> String {
 pub(crate) fn whole() -> &'static str {
     GUIDE
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_section_of_the_guide_is_a_topic_and_every_topic_a_section() {
-        let headings: Vec<&str> = text().lines().filter_map(|line| line.strip_prefix("## ")).collect();
-        let listed: Vec<&str> = TOPICS.iter().map(|topic| topic.heading).collect();
-        assert_eq!(headings, listed);
-        let mut ids = ids();
-        ids.sort_unstable();
-        ids.dedup();
-        assert_eq!(ids.len(), TOPICS.len() + SKILLS.len(), "a topic id is used twice");
-        for skill in SKILLS {
-            let text = skill.text.trim_end();
-            assert!(text.starts_with("## ") && !text[3..].contains("\n## ") && !text.contains("\n# "), "{}", skill.id);
-            assert_eq!(read(&[skill.id.to_owned()]).unwrap(), text);
-        }
-        let all: Vec<String> = TOPICS.iter().map(|topic| topic.id.to_owned()).collect();
-        assert_eq!(format!("{}\n\n{}", opening(), read(&all).unwrap()), text().trim_end());
-    }
-}

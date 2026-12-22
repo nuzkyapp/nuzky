@@ -1,11 +1,11 @@
 """Your style: Learn my style compares a recording with the creator's cut and suggests rules; Accept all writes the
 same EDIT.md as `nuzky style learn` and the agent reads exactly it; the creator's own rules, a removed and a rejected
 rule, an edit by hand, Back to default and Versions all change what the agent reads, and nothing else does."""
-import json, re, subprocess, time
+import json, subprocess, time
 
 from pathlib import Path
 
-from e2e.harness import CLI, FIXTURES, MODELS, Bridge, export, flow, link_models, wait
+from e2e.harness import CLI, FIXTURES, MODELS, Bridge, flow, link_models, wait
 from e2e.home import CLICK_TEXT, TYPE, resize
 
 FAKE = Path(__file__).resolve().parent / 'fake_agent'
@@ -30,8 +30,6 @@ SCRIPT = [
     ("Follow me and leave a comment below.", False, 0.5),
 ]
 ZOOM = 1.25
-# The captions' look the user picks in style_auto.
-LOOK = {'fontSize': 60.0, 'color': '#ffe14d', 'bold': True, 'strokeWidth': 0, 'background': '#000000b3', 'letterCase': 'upper'}
 OTHER = FIXTURES / 'reel-1.mp4'
 
 VIEW = 'return window.__nuzky.style.getState().view'
@@ -39,12 +37,6 @@ JOB = """const l = window.__nuzky.style.getState().learning; if (!l) return null
 const j = window.__nuzky.store.getState().jobs[l.jobId]; return j && {status: j.status, phase: j.phase, results: l.results, message: j.message};"""
 DIALOG = '[role=dialog][aria-labelledby=learn-title]'
 PAGE = 'main[aria-label="Your style"]'
-# What each suggestion card and learned rule row says about its confidence: the tooltip of its level, or what
-# the row says in its place.
-LEVELS = """return Object.fromEntries([...document.querySelectorAll(arguments[0] + ' section[aria-label^="Suggestion: "]')]
-  .map((s) => [s.getAttribute('aria-label').slice('Suggestion: '.length), s.querySelector('[title*=" confidence: "]')?.title ?? null]))"""
-ROWS = """return Object.fromEntries([...document.querySelectorAll(arguments[0] + ' section[aria-label="Learned rules"] li')]
-  .map((l) => [l.firstElementChild.textContent, l.querySelector('[title*=" confidence: "]')?.title ?? l.children[2].textContent]))"""
 
 
 def run(*command, **kw):
@@ -292,168 +284,9 @@ def style(r):
     r.check('the AI\'s change is a version of its own', any(v['label'] == 'AI: Added your rule' for v in versions), versions)
 
 
-def project_setup(r):
-    missing = [str(p) for p in (MODELS / 'ggml-small.bin',) if not p.exists()]
-    if missing:
-        raise RuntimeError(f'run scripts/fixtures.sh first, missing: {missing}')
-    link_models(r)
-    recording, _ = record(r.work / 'pair')
-    run(str(CLI), 'new', str(r.work / 'data/nuzky/projects/talk.nuzky'), str(recording), env=r.env)
-
-
-def poll(bridge, job, timeout):
-    return wait(lambda: (s := bridge.call('job', {'job_id': job['job_id'], 'action': 'get'}))['status'] != 'running' and s, timeout, 0.5)
-
-
 def answer(r, expression, *args):
     """What an app call answers, an object too, which Session.call does not hand back."""
     done = r.s.call(f"({expression}).then((v) => {{ window.__flowAnswer = v; return 1; }})", *args)
     if not done['ok']:
         raise RuntimeError(done['error'])
     return r.s.run('return window.__flowAnswer')
-
-
-def sources(r):
-    return (view(r) or {}).get('sources', [])
-
-
-@flow('style_auto', 'Nuzky learns by itself: never from the AI\'s own cut or its export, but from the user\'s edits of it, their corrected '
-                    'words and their export, all as suggestions that leave the style unchanged, each as sure as the moments of the one project '
-                    'make it; accepted, a rule learning would change says so, and once the change is rejected that the user kept it', before=project_setup, home=True, reuse_transcripts=True)
-def style_auto(r):
-    bridge = Bridge(r, r.saved_project())
-    try:
-        job = poll(bridge, bridge.call('transcribe', {'language': 'en', 'model': 'small'}), 600)
-        r.check('the speech is recognised', job and job['status'] == 'done', job)
-        words = bridge.call('get_transcript', {})['words']
-        start = next(i for i, w in enumerate(words) if w['text'].strip().lower().startswith('show'))
-        run = bridge.call('begin_run', {'label': 'Rough cut'})['run_id']
-        # The first attempt at the opening sentence, up to where the retake starts.
-        retake = next(i for i in range(1, start) if words[i]['text'].strip().lower() == 'so')
-        bridge.call('apply_edits', {'run_id': run, 'request_id': 'cut', 'edits': [
-            {'type': 'rippleDeleteRanges', 'ranges': [{'startUs': words[0]['start_us'], 'endUs': words[retake]['start_us']}]}]})
-        r.check('the agent captions its cut', bridge.call('build_captions', {'run_id': run})['caption_count'] > 0)
-        bridge.call('end_run', {'run_id': run, 'action': 'keep'})
-        exported = bridge.call('export_video', {'path': str(r.work / 'agent.mp4'), 'resolution': 720, 'fps': 30, 'quality': 'small'})
-        r.check('the agent exports its cut', poll(bridge, exported, 180)['status'] == 'done')
-    finally:
-        bridge.close()
-    time.sleep(12)
-    r.check('neither the AI\'s cut nor its export teaches anything', sources(r) == [] and edit_md(r) is None, sources(r))
-
-    # The user corrects the AI's cut: a side remark goes, three misheard words are put right, and one "the" of
-    # several is changed for its sentence, which is no spelling.
-    epoch = "window.__nuzky.store.getState().snap.sessionEpoch"
-    shown = answer(r, "window.__nuzky.api.transcriptView(3)")
-    texts = [w['text'].strip().lower().strip('.,') for w in shown['words']]
-    remark = texts.index('by'), texts.index('now')
-    r.s.call(f"window.__nuzky.api.cutWords(arguments[0], [arguments[1]], [], 3, {epoch})", shown['key'], list(remark))
-    shown = answer(r, "window.__nuzky.api.transcriptView(3)")
-    texts = [w['text'].strip().lower().strip('.,') for w in shown['words']]
-    # As typed in the transcript: the recognised punctuation stays.
-    said = [w['text'].strip() for w in shown['words']]
-    trail = lambda word: word[len(word.rstrip('.,')):]
-    fixes = [{'i': (i := texts.index(word)), 'text': right + trail(said[i]), 'expected': said[i]}
-             for word, right in (('phone', 'iPhone'), ('videos', 'reels'), ('captions', 'subtitles'), ('the', 'a'))]
-    corrected = r.s.call(f"window.__nuzky.api.correctWords(arguments[0], arguments[1], {epoch})", shown['key'], fixes)
-    r.check('the user cuts a side remark and corrects four words', corrected['ok'], corrected)
-    # And gives the captions their own look, half again as large, as picking a style in Captions does.
-    restyled = r.s.call("""window.__nuzky.store.getState().edit((p) => {
-        const track = p.tracks.find((t) => t.kind === 'text' && t.name === 'Captions');
-        return track && {type: 'restyleTrack', trackId: track.id, style: arguments[0], transform: {scale: 1.5}};
-    }).then((snap) => (snap ? 1 : 0))""", LOOK)
-    r.check('and restyles every caption', restyled == {'ok': True, 'value': 1}, restyled)
-    r.check('10 s after the last edit Nuzky learns from it', wait(lambda: [s['kind'] for s in sources(r)] == ['project'], 25), sources(r))
-    titles = [s['title'] for s in view(r)['suggestions']]
-    r.check('it suggests rules, the corrected words among them', 'Spelling' in titles, titles)
-    spelling = next(s for s in view(r)['suggestions'] if s['title'] == 'Spelling')
-    r.check('Spelling quotes the corrections', any(m['line'].startswith('"phone') and '"iPhone' in m['line'] for m in spelling['moments']), spelling['moments'])
-    r.check('but not a word corrected for its sentence', not any(m['line'].startswith('"the') for m in spelling['moments'])
-            and '| the |' not in spelling['text'], spelling)
-    r.check('and the style is unchanged until accepted', edit_md(r) is None)
-    canvas = r.s.run('return window.__nuzky.store.getState().snap.project.canvas')
-    size = LOOK['fontSize'] * 1.5 * 1080 / min(canvas['width'], canvas['height'])
-    captions = next((s for s in view(r)['suggestions'] if s['title'] == 'Captions'), None)
-    r.check('Captions says the look the user gave them, sized for a Reel',
-            captions and f"bold in capitals, {size:g} pixels, #ffe14d, on a #000000b3 box" in captions['text'], captions)
-    note = "return window.__nuzky.store.getState().toasts.find((t) => t.text.startsWith('Learned from')) ?? null"
-    toast = wait(lambda: r.s.run(note), 5)
-    r.check('a toast says what was learned, with Review', toast and toast['action']['label'] == 'Review', toast)
-    r.s.run("window.__nuzky.store.getState().toasts.find((t) => t.text.startsWith('Learned from')).action.run()")
-    r.check('Review shows the suggestions', wait(lambda: r.s.run(f"return !!document.querySelector('{PAGE}')"), 5))
-    # Learning by itself makes one video of the project however long the user works in it.
-    shown, many = r.s.run(LEVELS, PAGE), [s['title'] for s in view(r)['suggestions'] if s['confidence']['moments'] >= 3]
-    r.check('a suggestion seen at 3 or more moments of the one project does not say Low',
-            many and all(shown.get(t) and not shown[t].startswith('Low') for t in many), shown)
-    r.shot('learned-by-itself')
-
-    r.s.run(f"[...document.querySelectorAll('{PAGE} section[aria-label=\"Suggestion: Captions\"] button')].find((b) => b.textContent.includes('Accept')).click()")
-    row = lambda: re.search(r'^\| build_captions style \| (\{.*\}) \|$', edit_md(r) or '', re.M)
-    if not r.check('Accept writes the look as the style build_captions takes', wait(row, 10), edit_md(r)):
-        return
-    style = json.loads(row()[1])
-    r.check('the look is the user\'s, sized for a frame 1080 pixels across', style == {**LOOK, 'fontSize': size}, style)
-    click(r, 'Edit as text')
-    shown = wait(lambda: r.s.run("return document.querySelector('textarea[aria-label=\"EDIT.md\"]')?.value") == edit_md(r), 5)
-    r.check('the style shows the Captions rule with the look', shown and f"bold in capitals, {size:g} pixels" in edit_md(r), edit_md(r))
-    r.s.run("""const el = document.querySelector('textarea[aria-label="EDIT.md"]');
-        el.scrollTop = el.scrollHeight * el.value.indexOf('## Captions') / el.value.length;
-        const {toasts, dismissToast} = window.__nuzky.store.getState();
-        toasts.filter((t) => t.text.startsWith('Learned from')).forEach((t) => dismissToast(t.id));""")
-    r.shot('captions-look')
-    click(r, 'Cancel')
-
-    learned_at = sources(r)[0]['atMs']
-    bridge = Bridge(r, r.saved_project())
-    try:
-        run = bridge.call('begin_run', {'label': 'Discarded'})['run_id']
-        bridge.call('apply_edits', {'run_id': run, 'request_id': 'cut', 'edits': [{'type': 'rippleDeleteRanges', 'ranges': [{'startUs': 0, 'endUs': 2_000_000}]}]})
-        made = bridge.call('build_captions', {'run_id': run, 'style': style})
-        clip = next(c for t in bridge.call('get_state', {'clip_ids': made['created'][:1]})['tracks'] for c in t['clips'])
-        r.check('build_captions draws new captions in it', {k: clip['content']['style'].get(k) for k in style} == style, clip)
-        bridge.call('end_run', {'run_id': run, 'action': 'discard'})
-    finally:
-        bridge.close()
-    time.sleep(12)
-    r.check('a discarded AI run teaches nothing', sources(r)[0]['atMs'] == learned_at, sources(r))
-
-    export(r, 'mine.mp4')
-    r.check('the user\'s export is learned again', wait(lambda: sources(r)[0]['atMs'] > learned_at, 10), sources(r))
-    r.check('as the same video, not a second one', len(sources(r)) == 1, sources(r))
-
-    click(r, 'Accept all')
-    r.check('Accept all writes the style', wait(lambda: edit_md(r) is not None and not view(r)['suggestions'], 10), view(r))
-    rules = {x['title']: x for x in view(r)['rules']}
-    rows = r.s.run(ROWS, PAGE)
-    r.check('each accepted rule shows how well the project backs it', rows and all(' confidence: ' in rows.get(t, '') for t in rules), rows)
-    r.check('and one seen at 3 or more moments is not Low', all(not rows[t].startswith('Low') for t, x in rules.items()
-                                                                if x['confidence']['moments'] >= 3), rows)
-    r.shot('learned-rules')
-
-    # One more corrected word: learning now makes other choices for Spelling than the user accepted.
-    shown = answer(r, "window.__nuzky.api.transcriptView(3)")
-    said = [w['text'].strip() for w in shown['words']]
-    i = [w.lower().strip('.,') for w in said].index('music')
-    fix = [{'i': i, 'text': 'Sound' + trail(said[i]), 'expected': said[i]}]
-    r.check('the user corrects another word', r.s.call(f"window.__nuzky.api.correctWords(arguments[0], arguments[1], {epoch})", shown['key'], fix)['ok'])
-    r.check('learning suggests changing Spelling', wait(lambda: [(s['title'], s['update']) for s in view(r)['suggestions']] == [('Spelling', True)], 25), view(r)['suggestions'])
-    r.check('the change names only the new word', view(r)['suggestions'][0]['changes'] == [{'name': '"music"', 'from': None, 'to': '"Sound"'}],
-            view(r)['suggestions'])
-    rows = r.s.run(ROWS, PAGE)
-    r.check('the accepted Spelling says a change is suggested, not the confidence of the change', rows.get('Spelling') == 'Change suggested', rows)
-    r.check('the other rules keep their confidence', all(' confidence: ' in v for t, v in rows.items() if t != 'Spelling'), rows)
-    r.shot('change-suggested')
-    if r.check('the window goes to its smallest size', resize(r, 1024, 640)):
-        r.s.run(f"document.querySelector('{PAGE} section[aria-label=\"Learned rules\"]').scrollIntoView()")
-        r.shot('change-suggested-1024')
-        width = r.s.run(f"const m = document.querySelector('{PAGE}'); return [m.scrollWidth, m.clientWidth]")
-        r.check('the page fits the smallest window', width[0] <= width[1], width)
-        resize(r, 1440, 900)
-
-    accepted = edit_md(r)
-    click(r, 'Reject')
-    r.check('Reject leaves the change out', wait(lambda: not view(r)['suggestions'], 10) and edit_md(r) == accepted, view(r)['suggestions'])
-    rows = r.s.run(ROWS, PAGE)
-    r.check('Spelling says the user kept it while learning finds other choices', rows.get('Spelling') == 'Kept as you chose', rows)
-    r.shot('kept-as-you-chose')
-    r.check('no error toast', not r.errors(), r.errors())

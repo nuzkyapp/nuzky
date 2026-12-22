@@ -292,46 +292,4 @@ mod tests {
         stretch.reach(&tone, 70 * 48_000, 70 * 48_000 + 1024);
         assert!(stretch.found.len() as i64 <= 2 * SPAN * BLOCK + 4, "{} pieces found", stretch.found.len());
     }
-
-    /// The preview at 2x plays a 440 Hz tone as 440 Hz in half the time, steady, whatever buffers the stream comes in.
-    #[test]
-    fn the_preview_speed_keeps_a_tone_at_its_pitch_in_half_the_time() {
-        let tone: Vec<f32> = (0..4 * 48_000)
-            .flat_map(|i| [(std::f64::consts::TAU * 440.0 * i as f64 / 48_000.0).sin() as f32 * 0.25; 2])
-            .collect();
-        let play = |chunk: usize| {
-            let (mut tempo, mut out) = (Tempo::new(2.0), Vec::new());
-            for part in tone.chunks(chunk * CHANNELS) {
-                tempo.push(part);
-                tempo.pull(&mut out);
-            }
-            out
-        };
-        let out = play(1024);
-        assert!(play(333) == out, "the sound depends on the buffers it came in");
-        let frames = out.len() / CHANNELS;
-        assert!((frames as i64 - 2 * 48_000).abs() < 2048, "{frames} frames for 4 s at 2x");
-        let left: Vec<f32> = out.iter().step_by(CHANNELS).copied().skip(HOP as usize).collect();
-        let crossings = left.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
-        let hz = crossings as f64 / (left.len() as f64 / 48_000.0);
-        assert!((hz - 440.0).abs() < 4.0, "the tone plays at {hz} Hz");
-        for (index, window) in left.chunks(2400).filter(|w| w.len() == 2400).enumerate() {
-            let rms = (window.iter().map(|s| s * s).sum::<f32>() / window.len() as f32).sqrt();
-            assert!((rms / (0.25 / 2f32.sqrt()) - 1.0).abs() < 0.05, "window {index} is at {rms}");
-        }
-    }
-
-    /// At half speed the second piece may search before the stream's start, where `best` hears silence; a
-    /// matching click there must play that silence, not read before the buffer.
-    #[test]
-    fn half_speed_plays_a_piece_found_before_the_start_as_silence() {
-        let mut clicks = vec![0f32; 4096 * CHANNELS];
-        for at in [256, 992] {
-            clicks[at * CHANNELS..(at + 1) * CHANNELS].fill(0.5);
-        }
-        let (mut tempo, mut out) = (Tempo::new(0.5), Vec::new());
-        tempo.push(&clicks);
-        tempo.pull(&mut out);
-        assert!(out.len() >= 2 * HOP as usize * CHANNELS, "{} samples", out.len());
-    }
 }

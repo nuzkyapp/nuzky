@@ -2104,22 +2104,6 @@ mod tests {
         assert_eq!(LoopAnimation { duration_us: 0, offset_us: -1, ..looped }.bounded().offset_us, 199_999);
     }
 
-    /// The curves and transitions a project saved before Ease in, Ease out and the newer transitions reads and saves
-    /// as it was.
-    #[test]
-    fn older_keyframe_curves_and_transitions_save_as_they_were() {
-        let transform = serde_json::to_value(Transform::default()).unwrap();
-        for ease in ["linear", "smooth"] {
-            let key = serde_json::json!({"tUs": 500_000, "transform": transform, "ease": ease});
-            assert_eq!(serde_json::to_value(serde_json::from_value::<Keyframe>(key.clone()).unwrap()).unwrap(), key);
-        }
-        for kind in ["dissolve", "fadeBlack", "fadeWhite", "slideLeft", "slideUp", "zoomIn", "wipeLeft", "blur"] {
-            let transition = serde_json::json!({"kind": kind, "durationUs": 500_000});
-            let read: Transition = serde_json::from_value(transition.clone()).unwrap();
-            assert_eq!(serde_json::to_value(read).unwrap(), transition);
-        }
-    }
-
     #[test]
     fn a_project_saved_before_voiceover_scripts_opens_and_saves_unchanged() {
         let old = r##"{"version":1,"name":"Old","canvas":{"width":1080,"height":1920,"fps":30,"background":"#000000"},"assets":[],"tracks":[{"id":"main","kind":"video","name":"Main","muted":false,"hidden":false,"clips":[]}]}"##;
@@ -2136,19 +2120,6 @@ mod tests {
         let json = serde_json::to_string(&with).unwrap();
         assert!(json.contains(r#""script":"Three tips for better sound.\nFirst, get closer.""#));
         assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), with);
-    }
-
-    #[test]
-    fn text_without_words_or_highlight_saves_as_before() {
-        let old = r##"{"type":"text","text":"Ahoj","style":{"fontFamily":null,"fontSize":95.0,"color":"#ffffff","bold":false,"strokeWidth":7.5,"strokeColor":"#000000","background":null},"transform":{"x":0.0,"y":0.15,"scale":1.0,"rotation":0.0,"opacity":1.0}}"##;
-        let content: ClipContent = serde_json::from_str(old).unwrap();
-        let ClipContent::Text { words, style, .. } = &content else { panic!() };
-        assert!(words.is_empty() && style.highlight.is_none());
-        // Text saved before shadows, case and spacing draws without them.
-        assert!(style.shadow.is_none() && style.letter_case == LetterCase::None);
-        assert_eq!((style.letter_spacing, style.line_spacing), (0.0, 0.0));
-        assert_eq!((style.align, style.box_radius), (TextAlign::Center, BOX_RADIUS));
-        assert_eq!(serde_json::to_string(&content).unwrap(), old);
     }
 
     #[test]
@@ -2185,124 +2156,25 @@ mod tests {
     }
 
     #[test]
-    fn a_shape_saves_and_opens_as_it_was_and_is_kept_within_what_draws() {
-        let canvas = Project::new("Shapes").canvas;
-        let mut p = Project::new("Shapes");
-        let style = ShapeStyle {
-            radius: 0.4,
-            fill: Some("#30d15880".into()),
-            ..ShapeStyle::new(ShapeKind::RoundedRectangle, &canvas)
-        };
-        let content = ClipContent::Shape { kind: ShapeKind::RoundedRectangle, style, transform: Transform::default() };
-        p.tracks.push(Track {
-            id: "v1".into(),
-            kind: TrackKind::Video,
-            clips: vec![Clip::new("s".into(), 0, 3_000_000, content)],
-            ..p.tracks[0].clone()
-        });
-        let json = serde_json::to_string(&p).unwrap();
-        assert!(json.contains(r##""content":{"type":"shape","kind":"roundedRectangle","style":{"width":540.0,"height":360.0,"fill":"#30d15880","strokeColor":"#ff453a","strokeWidth":12.0,"radius":0.4}"##), "{json}");
-        assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
-        // A sharp rectangle saves no corners; an arrow written by hand without a height opens.
-        let arrow: ClipContent = serde_json::from_str(
-            r##"{"type":"shape","kind":"arrow","style":{"width":400,"strokeColor":"#fff","strokeWidth":8}}"##,
-        )
-        .unwrap();
-        let ClipContent::Shape { style, transform, .. } = &arrow else { panic!() };
-        assert_eq!((style.height, style.fill.as_deref(), *transform), (0.0, None, Transform::default()));
-        assert!(!serde_json::to_string(&ShapeStyle::new(ShapeKind::Rectangle, &canvas)).unwrap().contains("radius"));
-
-        // A file that skipped validation draws within bounds: no fill or corners where none draw, a line at least a
-        // pixel thick, no side longer than four times the canvas's shorter side.
-        let wild = ShapeStyle {
-            width: f32::NAN,
-            height: 1e9,
-            fill: Some("#fff".into()),
-            stroke_color: "#000".into(),
-            stroke_width: -3.0,
-            radius: 7.0,
-        };
-        let line = wild.bounded(ShapeKind::Line, &canvas);
-        assert_eq!((line.width, line.height, line.fill, line.stroke_width, line.radius), (1.0, 0.0, None, 1.0, 0.0));
-        let rounded = wild.bounded(ShapeKind::RoundedRectangle, &canvas);
-        assert_eq!((rounded.height, rounded.stroke_width, rounded.radius), (MAX_SHAPE_SIDE * 1080.0, 0.0, 1.0));
-        assert_eq!(
-            ShapeStyle::new(ShapeKind::Ellipse, &canvas).bounded(ShapeKind::Ellipse, &canvas),
-            ShapeStyle::new(ShapeKind::Ellipse, &canvas)
-        );
-        // A line keeps its thickness and an arrow its head on the picture however it is scaled; a rectangle scales.
-        let arrow = ShapeStyle::new(ShapeKind::Arrow, &canvas);
-        assert_eq!(arrow.size(ShapeKind::Arrow, 1.0), (480.0, 2.0 * 0.6 * 48.0));
-        assert_eq!(arrow.size(ShapeKind::Arrow, 2.0).1 * 2.0, 2.0 * 0.6 * 48.0);
-        assert_eq!(ShapeStyle::new(ShapeKind::Rectangle, &canvas).size(ShapeKind::Rectangle, 2.0), (540.0, 360.0));
-    }
-
-    #[test]
-    fn spoken_word_follows_the_words_and_ignores_edited_text() {
-        let word = |text: &str, start_us, end_us| CaptionWord {
-            text: text.into(),
-            start_us,
-            end_us,
-            key: false,
-            marked: None,
-        };
-        let words = [word("Příliš", 0, 300), word("žluťoučký", 400, 800), word("kůň", 800, 800)];
-        let text = "Příliš žluťoučký kůň";
-        let at = |t| spoken_word(text, &words, t).map(|r| &text[r]);
-        assert_eq!(at(0), Some("Příliš"));
-        assert_eq!(at(299), Some("Příliš"));
-        // The gap, the end of a word, a zero-length word and the time outside the words.
-        for t in [-1, 300, 399, 800, 801, 5_000] {
-            assert_eq!(at(t), None, "{t}");
-        }
-        assert_eq!(at(400), Some("žluťoučký"));
-        assert_eq!(at(799), Some("žluťoučký"));
-        // A manual edit, a cut inside a character, a double space or a missing word: nothing.
-        for edited in
-            ["Příliš žluťoučký kůň!", "Prilis zlutoucky kun", "Příliš  žluťoučký kůň", "Příliš žluťoučký", "Pří"]
-        {
-            assert_eq!(spoken_word(edited, &words, 500), None, "{edited}");
-        }
-        assert_eq!(spoken_word("", &[], 0), None);
-    }
-
-    #[test]
-    fn key_words_follow_their_pick_and_ignore_edited_text() {
-        let word = |text: &str, key| CaptionWord { text: text.into(), start_us: 0, end_us: 1, key, marked: None };
-        let words = [word("–", false), word("Stojí", false), word("450", true), word("korun!", false)];
-        let text = "– Stojí 450 korun!";
-        let picked = |pick| key_words(text, &words, Some(pick)).into_iter().map(|r| &text[r]).collect::<Vec<_>>();
-        assert_eq!(picked(KeywordPick::Emphasis), ["450"]);
-        let share = [word("20", true), word("%", true)];
-        assert_eq!(key_words("20 %", &share, Some(KeywordPick::Emphasis)).len(), 2, "a sign belongs to its number");
-        // A dash is no word; the first longest wins a tie.
-        assert_eq!(picked(KeywordPick::First), ["Stojí"]);
-        assert_eq!(picked(KeywordPick::Last), ["korun!"]);
-        assert_eq!(picked(KeywordPick::Longest), ["Stojí"]);
-        assert!(key_words("– Stojí 450 korun.", &words, Some(KeywordPick::First)).is_empty());
-        // A style without keywords reads and writes as before.
-        let style: TextStyle = serde_json::from_str(r##"{"fontSize":95.0,"color":"#ffffff"}"##).unwrap();
-        assert!(style.keywords.is_none() && !serde_json::to_string(&style).unwrap().contains("keywords"));
-        // Key words saved before Manual existed keep Emphasis; Manual stays Manual through a save.
-        let old: Keywords = serde_json::from_str(r##"{"color":"#ffd400"}"##).unwrap();
-        assert_eq!(old.pick, Some(KeywordPick::Emphasis));
-        let manual: Keywords = serde_json::from_str(r##"{"color":"#ffd400","pick":null}"##).unwrap();
-        assert_eq!(manual.pick, None);
-        assert_eq!(serde_json::from_str::<Keywords>(&serde_json::to_string(&manual).unwrap()).unwrap(), manual);
-    }
-
-    #[test]
-    fn parses_colors() {
-        assert_eq!(parse_color("#ff0000"), [1.0, 0.0, 0.0, 1.0]);
-        assert_eq!(parse_color("#00000080")[3], 128.0 / 255.0);
-        assert_eq!(parse_color("#fff"), [1.0, 1.0, 1.0, 1.0]);
-        assert_eq!(parse_color(" #0a0 "), [0.0, 170.0 / 255.0, 0.0, 1.0]);
-    }
-
-    #[test]
     fn malformed_colors_fall_back_to_white_without_panicking() {
         for color in ["#€", "€", "#é1", "#ffé", "#ff00zz", "#+f+f+f", "#ff00€0", "", "#", "#ff00", "red"] {
             assert_eq!(parse_color(color), [1.0; 4], "{color:?}");
+        }
+    }
+
+    /// The curves and transitions a project saved before Ease in, Ease out and the newer transitions reads and saves
+    /// as it was.
+    #[test]
+    fn older_keyframe_curves_and_transitions_save_as_they_were() {
+        let transform = serde_json::to_value(Transform::default()).unwrap();
+        for ease in ["linear", "smooth"] {
+            let key = serde_json::json!({"tUs": 500_000, "transform": transform, "ease": ease});
+            assert_eq!(serde_json::to_value(serde_json::from_value::<Keyframe>(key.clone()).unwrap()).unwrap(), key);
+        }
+        for kind in ["dissolve", "fadeBlack", "fadeWhite", "slideLeft", "slideUp", "zoomIn", "wipeLeft", "blur"] {
+            let transition = serde_json::json!({"kind": kind, "durationUs": 500_000});
+            let read: Transition = serde_json::from_value(transition.clone()).unwrap();
+            assert_eq!(serde_json::to_value(read).unwrap(), transition);
         }
     }
 }

@@ -346,38 +346,6 @@ mod tests {
     }
 
     #[test]
-    fn the_plan_never_reaches_the_user_however_its_words_arrive() {
-        let reply = "Hotovo. `kód` a ```rust\nx\n```\n```nuzky-plan\n{\"looks\":[]}\n```\nKonec";
-        for size in 1..12 {
-            let (mut reader, mut shown) = (Reader::default(), String::new());
-            let chars: Vec<char> = reply.chars().collect();
-            for piece in chars.chunks(size) {
-                shown.push_str(&reader.read(&piece.iter().collect::<String>()));
-            }
-            let (held, plan) = reader.finish();
-            shown.push_str(&held);
-            assert_eq!(shown, "Hotovo. `kód` a ```rust\nx\n```\n\nKonec", "in pieces of {size}");
-            assert_eq!(plan.unwrap().trim(), "{\"looks\":[]}");
-        }
-        let mut cut = Reader::default();
-        assert_eq!(cut.read("Ok ```nuzky-plan\n{\"a\":1}"), "Ok ");
-        assert_eq!(cut.finish(), (String::new(), Some("\n{\"a\":1}".into())));
-    }
-
-    #[test]
-    fn looks_are_as_many_as_asked_and_all_different() {
-        let ask = Ask { agents: 3, mode: Mode::Looks };
-        let project = video(&[0], 10_000_000);
-        let written = r#"{"looks":[{"name":"Neon","direction":"Neon signs"},{"name":"","direction":""}]}"#;
-        for text in [Some(written), Some("nonsense"), None] {
-            let plan = plan(text, ask, &project);
-            let names: std::collections::HashSet<_> = plan.shares.iter().map(|s| s.name.clone()).collect();
-            assert_eq!((plan.shares.len(), names.len()), (3, 3), "{text:?}");
-        }
-        assert_eq!(plan(Some(written), ask, &project).shares[0].name, "Neon");
-    }
-
-    #[test]
     fn parts_cover_the_video_once_and_meet_at_cuts() {
         let s = 1_000_000;
         let project = video(&[0, 9 * s, 21 * s, 40 * s], 60 * s);

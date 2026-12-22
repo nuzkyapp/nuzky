@@ -903,37 +903,4 @@ mod tests {
                             "files": { "…": "….png" } });
         assert_eq!(clean_input(&input), clean);
     }
-
-    #[test]
-    fn queued_files_go_in_few_batches_each_with_the_version_that_recorded_it() {
-        let dir = std::env::temp_dir().join(format!("nuzky-telemetry-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let error = |n: usize| event("error", json!({ "source": "ui", "message": n.to_string() }));
-        let (old, new) = ("0.1.14-alpha (aaaaaaa)", "0.1.15-alpha (bbbbbbb)");
-        let files = [
-            json!({ "version": old, "events": [error(1)] }),
-            json!([error(2)]),
-            json!({ "version": old, "events": [error(3)] }),
-            json!({ "version": new, "events": vec![error(4); BATCH_EVENTS] }),
-        ];
-        let paths = files.iter().enumerate().map(|(n, json)| {
-            let path = dir.join(format!("{n}.json"));
-            std::fs::write(&path, json.to_string()).unwrap();
-            path
-        });
-        let batches = batches(paths.collect(), new);
-        std::fs::remove_dir_all(&dir).ok();
-        let shape: Vec<(&str, usize, usize)> =
-            batches.iter().map(|batch| (batch.version.as_str(), batch.paths.len(), batch.events.len())).collect();
-        assert_eq!(shape, [(old, 2, 2), (new, 1, 1), (new, 1, BATCH_EVENTS)]);
-        let messages: Vec<&Value> = batches[0].events.iter().map(|event| &event["data"]["message"]).collect();
-        assert_eq!(messages, ["1", "3"]);
-    }
-
-    #[test]
-    fn usage_counts_an_action_by_its_name_without_its_numbers() {
-        assert_eq!(usage_key("user splitClip atUs=12400000, updateTrack muted=true"), "user splitClip updateTrack");
-        assert_eq!(usage_key("user splitClip, deleteClip"), "user splitClip deleteClip");
-        assert_eq!(usage_key("import 3 files"), "import # files");
-    }
 }

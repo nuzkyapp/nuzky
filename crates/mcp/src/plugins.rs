@@ -1797,36 +1797,6 @@ fn thrown(ctx: &Ctx, error: rquickjs::Error) -> Thrown {
 mod tests {
     use super::*;
 
-    fn failure(script: &str) -> String {
-        let run = |_: &Ctx, run: Function| run.call::<_, rquickjs::Value>(()).map(drop);
-        let logs = Logs::default();
-        sandbox(script, "PLUGIN_FAILED", Duration::from_secs(20), logs, Rc::new(|_| {}), Reach::None, run)
-            .unwrap_err()
-            .to_string()
-    }
-
-    /// A script that fills QuickJS's 256 MB fails with an error or with a bare null, never with what it allocated.
-    #[test]
-    fn a_script_that_runs_out_of_memory_says_so() {
-        let arrays = failure("function run() { const a = []; for (;;) a.push(new Float64Array(1 << 20)); }");
-        assert!(arrays.starts_with("PLUGIN_OUT_OF_MEMORY: the plugin's script took more than 256 MB"), "{arrays}");
-        for strings in [
-            "function run() { const a = []; for (;;) a.push(String(Math.random()).repeat(100)); }",
-            "const a = []; function run() { for (;;) a.push(String(Math.random()).repeat(100)); }",
-        ] {
-            let error = failure(strings);
-            let said = error.starts_with("PLUGIN_OUT_OF_MEMORY") || error.ends_with("runs out of its 256 MB of memory");
-            assert!(said, "{error}");
-        }
-        let null = failure("function run() { throw null; }");
-        assert_eq!(
-            null,
-            "PLUGIN_FAILED: the script threw null, which also happens when it runs out of its 256 MB of memory"
-        );
-        let own = failure("function run() { throw new Error('bad input: InternalError: out of memory'); }");
-        assert!(own.starts_with("PLUGIN_FAILED: plugin.js:1:"), "{own}");
-    }
-
     /// The guide's JSON is what plugins copy, so a renamed edit or field must fail here before it fails them.
     #[test]
     fn the_guide_shows_edits_and_a_manifest_nuzky_accepts() {

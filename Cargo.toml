@@ -29,24 +29,39 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"
 
+[profile.dev]
+opt-level = 1
+debug = false
+
 [profile.dev.package."*"]
 opt-level = 2
 
-[profile.dev]
-opt-level = 1
-# Backtraces keep their files and lines; full debug info made every test binary ten times larger and the build
-# and linking slower.
-debug = "line-tables-only"
-
-# The app crate is mostly glue between the UI and the engine. Optimising it took 7 of the 9 s a rebuild cost after an
-# edit there; without it the debug app prepared an hour of sound no slower, and the preview and export flows pass.
-[profile.dev.package.nuzky-app]
-opt-level = 0
-
-# Build scripts and their dependencies get the same debug info as the rest, so `cargo clippy` and `cargo test`
-# share them: with none, whisper.cpp and the FFmpeg bindings built twice in every new checkout.
-[profile.dev.build-override]
-debug = "line-tables-only"
+[profile.dev.package]
+nuzky-account = { opt-level = 0 }
+nuzky-agent = { opt-level = 0 }
+nuzky-app = { opt-level = 0 }
+nuzky-chatgpt = { opt-level = 0 }
+nuzky-cli = { opt-level = 0 }
+nuzky-core = { opt-level = 0 }
+nuzky-mcp = { opt-level = 0 }
+nuzky-mobile = { opt-level = 0 }
+nuzky-oauth = { opt-level = 0 }
+cargo_toml = { opt-level = 0 }
+darling_core = { opt-level = 0 }
+derive_builder_core = { opt-level = 0 }
+schemars_derive = { opt-level = 0 }
+serde_derive = { opt-level = 0 }
+serde_derive_internals = { opt-level = 0 }
+serde_with_macros = { opt-level = 0 }
+syn = { opt-level = 0 }
+tauri-codegen = { opt-level = 0 }
+tauri-macros = { opt-level = 0 }
+thiserror-impl = { opt-level = 0 }
+tracing-attributes = { opt-level = 0 }
+ts-rs-macros = { opt-level = 0 }
+yoke-derive = { opt-level = 0 }
+zerocopy-derive = { opt-level = 0 }
+zerofrom-derive = { opt-level = 0 }
 
 # Unoptimised, the bindgen in ffmpeg-sys-next 9.1.1's build script overflows the 1 MB main thread stack of Windows.
 # Release build scripts get the opt-level that `[profile.dev.package."*"]` already gives them in dev builds.

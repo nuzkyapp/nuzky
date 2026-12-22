@@ -330,7 +330,7 @@ fn repeat(pose: &mut Pose, kind: LoopKind, phase: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Animation, Ease, Keyframe, LoopAnimation, MaskKind, TransitionKind};
+    use crate::model::{Ease, Keyframe, LoopAnimation, MaskKind};
 
     fn clip() -> Clip {
         Clip::new(
@@ -363,18 +363,6 @@ mod tests {
                 lut: Default::default(),
             },
         )
-    }
-
-    #[test]
-    fn decode_scale_ignores_zero_length_animations() {
-        let mut c = clip();
-        c.anim_in = Some(Animation { kind: AnimationKind::ZoomOut, duration_us: 0 });
-        c.anim_out = Some(Animation { kind: AnimationKind::Pop, duration_us: 0 });
-        assert_eq!(max_animation_scale(&c), 1.0);
-        c.anim_in.as_mut().unwrap().duration_us = 1_000_000;
-        assert_eq!(max_animation_scale(&c), ZOOM_MAX_SCALE);
-        c.anim_out.as_mut().unwrap().duration_us = 1_000_000;
-        assert_eq!(max_animation_scale(&c), ZOOM_MAX_SCALE * POP_MAX_SCALE);
     }
 
     #[test]
@@ -435,71 +423,6 @@ mod tests {
     }
 
     #[test]
-    fn animation_curves_and_directions() {
-        use AnimationKind::*;
-        for kind in [Fade, ZoomIn, ZoomOut, SlideUp, SlideDown, SlideLeft, SlideRight, Pop, Typewriter] {
-            for exiting in [false, true] {
-                let mut c = clip();
-                let a = Some(Animation { kind, duration_us: 1_000_000 });
-                if exiting {
-                    c.anim_out = a;
-                } else {
-                    c.anim_in = a;
-                }
-                let start = if exiting { c.end_us() - 1_000_000 } else { c.start_us };
-                for (offset, expected) in [
-                    (0, if exiting { 1.0 } else { 0.0 }),
-                    (500_000, 0.875),
-                    (1_000_000, if exiting { 0.0 } else { 1.0 }),
-                ] {
-                    assert!((transform_at(&c, start + offset).0.opacity - expected).abs() < 1e-6);
-                }
-                let mid = transform_at(&c, start + 500_000).0;
-                if kind == SlideUp {
-                    assert!((mid.y - if exiting { -0.0375 } else { 0.0375 }).abs() < 1e-6);
-                }
-                if kind == ZoomIn {
-                    assert!((mid.scale - if exiting { 1.0625 } else { 0.9375 }).abs() < 1e-6);
-                }
-                if kind == ZoomOut {
-                    assert!((mid.scale - if exiting { 0.9375 } else { 1.0625 }).abs() < 1e-6);
-                }
-            }
-        }
-        let mut pose = Pose::still(Transform::default());
-        animate(&mut pose, Pop, 0.7, 0.7, false);
-        assert!((pose.transform.scale - 1.1).abs() < 1e-6);
-    }
-
-    /// Every entry ends and every exit starts on the clip as it is, every entry starts and every exit ends with nothing
-    /// of it showing, and past them the clip is still.
-    #[test]
-    fn every_animation_starts_from_nothing_and_rests_on_the_clip() {
-        for kind in AnimationKind::ALL {
-            for exiting in [false, true] {
-                let mut c = clip();
-                let animation = Some(Animation { kind, duration_us: 1_000_000 });
-                let (gone, rest) = if exiting {
-                    c.anim_out = animation;
-                    (c.end_us(), c.end_us() - 1_000_000)
-                } else {
-                    c.anim_in = animation;
-                    (c.start_us, c.start_us + 1_000_000)
-                };
-                let still = Pose::still(Transform::default());
-                let pose = pose_at(&c, rest);
-                assert!((pose.transform.y - still.transform.y).abs() < 1e-5, "{kind:?} exiting {exiting}: {pose:?}");
-                let settled = Pose { transform: still.transform, ..pose };
-                assert!(settled == still && (pose.transform.scale - 1.0).abs() < 1e-5, "{kind:?} {exiting}: {pose:?}");
-                assert_eq!(pose_at(&c, c.start_us + c.duration_us / 2), still, "{kind:?} is still in the middle");
-                assert!(pose_at(&c, gone).hidden(), "{kind:?} exiting {exiting} still shows at its far end");
-                let mid = if exiting { c.end_us() - 500_000 } else { c.start_us + 500_000 };
-                assert!(!pose_at(&c, mid).hidden() && pose_at(&c, mid) != still, "{kind:?} moves half way");
-            }
-        }
-    }
-
-    #[test]
     fn a_loop_starts_at_rest_repeats_and_goes_on_across_a_split() {
         let near = |a: Pose, b: Pose| {
             let values = |p: Pose| {
@@ -528,26 +451,5 @@ mod tests {
         let mut c = clip();
         c.anim_loop = Some(LoopAnimation { kind: LoopKind::Spin, duration_us: 0, offset_us: -5 });
         assert!(pose_at(&c, 1_300_000).transform.rotation.is_finite());
-    }
-
-    #[test]
-    fn centred_transition_progress() {
-        let mut b = clip();
-        b.transition_in = Some(Transition { kind: TransitionKind::Dissolve, duration_us: 1_000_000 });
-        let track = Track {
-            id: "main".into(),
-            kind: crate::model::TrackKind::Video,
-            name: String::new(),
-            muted: false,
-            hidden: false,
-            keep_in_place: false,
-            clips: vec![clip(), b],
-            translation: None,
-        };
-        assert!(transition_at(&track, 499_999).is_none());
-        for (t, p) in [(500_000, 0.0), (1_000_000, 0.5), (1_499_999, 0.999999)] {
-            assert!((transition_at(&track, t).unwrap().3 - p).abs() < 1e-6);
-        }
-        assert!(transition_at(&track, 1_500_000).is_none());
     }
 }

@@ -611,52 +611,6 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// Speeding pauses up keeps every word and the music, shows each pause sped up in place of its chip, never offers it
-    /// again, and Delete on it cuts it; Remove retakes and pauses speeds them up too and undoes in one step.
-    #[test]
-    fn pauses_sped_up_keep_the_words_and_show_in_the_transcript() {
-        let (dir, host) = fixture();
-        let first = view_at(&host, PAUSES, None).unwrap();
-        let length =
-            |host: &Host| host.session.state().unwrap().project.tracks[0].clips.iter().map(|c| c.duration_us).sum();
-        let texts = |v: &TranscriptView| v.words.iter().map(|w| w.text.clone()).collect::<Vec<_>>();
-        let all = || Target::Pauses { only: None, hesitations: vec![], sped: vec![] };
-        // The last word cut first: the clip ending at that cut is split by the speed-up, and the cut still comes back.
-        cut(&host, &first.key, Target::Words { delete: vec![[7, 7]], hesitations: vec![] }, PAUSES, None).unwrap();
-        let first = view_at(&host, PAUSES, None).unwrap();
-        let before: i64 = length(&host);
-        let pause_us: i64 = first.pauses.iter().map(|p| p.end_us - p.start_us).sum();
-        let (_, _, saved_us) = cut(&host, &first.key, all(), PAUSES, Some(4.0)).unwrap();
-        assert_eq!(before - length(&host), saved_us);
-        assert!((saved_us - pause_us * 3 / 4).abs() <= first.pauses.len() as i64, "{saved_us} of {pause_us}");
-        let sped = view_at(&host, PAUSES, Some(4.0)).unwrap();
-        assert_eq!(texts(&sped), texts(&first));
-        assert_eq!(sped.cuts.len(), 1);
-        assert!(sped.pauses.is_empty());
-        assert_eq!(sped.sped.len(), first.pauses.len());
-        assert!(sped.sped.iter().all(|s| (s.speed - 4.0).abs() < 0.01));
-        let project = host.session.state().unwrap().project;
-        assert_eq!(project.tracks.iter().find(|t| t.keep_in_place).unwrap().clips[0].duration_us, 10_000_000);
-        // Delete on a pause sped up cuts it.
-        let at = sped.sped[0].clone();
-        let pick = Target::Pauses { only: Some(vec![]), hesitations: vec![], sped: vec![0] };
-        let (_, start_us, removed_us) = cut(&host, &sped.key, pick, PAUSES, None).unwrap();
-        assert_eq!((start_us, removed_us), (at.start_us, at.end_us - at.start_us));
-        assert_eq!(view_at(&host, PAUSES, None).unwrap().sped.len(), first.pauses.len() - 1);
-        // Remove retakes and pauses speeds the pauses up and undoes as one step.
-        host.session.undo().unwrap();
-        host.session.undo().unwrap();
-        let fresh = view_at(&host, PAUSES, Some(2.0)).unwrap();
-        assert_eq!((fresh.rough_cuts, fresh.rough_pauses), (0, first.pauses.len()));
-        let (_, _, removed_us) = cut(&host, &fresh.key, Target::Retakes, PAUSES, Some(2.0)).unwrap();
-        assert_eq!(removed_us, fresh.rough_cut_us);
-        assert_eq!(view_at(&host, PAUSES, None).unwrap().sped.len(), first.pauses.len());
-        host.session.undo().unwrap();
-        assert_eq!(length(&host), before);
-        drop(host);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
     #[test]
     fn edits_and_undo_keep_the_transcript_and_word_cuts_leave_music_in_place() {
         let (dir, host) = fixture();
@@ -725,143 +679,6 @@ mod tests {
         let tight = placed(&host);
         assert_eq!(texts(&tight).len(), current.words.len());
         assert!(tight.pauses.is_empty());
-        drop(host);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn saved_text_keeps_a_sentence_said_twice_in_one_paragraph_as_the_panel_does() {
-        let (dir, host) = fixture();
-        let project = host.session.state().unwrap().project;
-        let talk = project.asset("talk").unwrap();
-        let mut record = host.transcripts.get(talk).unwrap().unwrap();
-        record.words.clear();
-        for (start_us, sentence) in [
-            (0, "Dneska vám ukážu, jak natočit video."),
-            (3_000_000, "Dneska vám ukážu, jak natočit video za deset minut."),
-            (7_000_000, "Kamera musí stát pevně."),
-        ] {
-            record.words.extend(sentence.split(' ').zip(0i64..).map(|(text, i)| nuzky_engine::speech::Word {
-                start_us: start_us + i * 300_000,
-                end_us: start_us + i * 300_000 + 250_000,
-                text: text.into(),
-                probability: 0.9,
-            }));
-        }
-        host.transcripts.put(talk, &record).unwrap();
-        assert_eq!(
-            text(&project, &host.transcripts, true).unwrap(),
-            "00:00 Dneska vám ukážu, jak natočit video. Dneska vám ukážu, jak natočit video za deset minut.\n\n\
-             00:07 Kamera musí stát pevně.\n"
-        );
-        drop(host);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    /// The fixture's talk prepared in the audio cache, as its 20 ms waveform peaks: a quiet room,
-    /// each word loud and an "eee" between w2 (2.5-2.9 s) and w3 (3.5-3.9 s) at 3.1-3.4 s.
-    fn prepare_sound(host: &Host) {
-        let project = host.session.state().unwrap().project;
-        let pcm = nuzky_engine::audio::pcm_path(&host.cache_dir, project.asset("talk").unwrap());
-        std::fs::create_dir_all(pcm.parent().unwrap()).unwrap();
-        std::fs::File::create(&pcm).unwrap().set_len(10 * 48_000 * 2 * 4).unwrap();
-        let mut peaks = vec![1u8; 500];
-        for i in 0..8 {
-            peaks[25 + 50 * i..45 + 50 * i].fill(127);
-        }
-        peaks[155..170].fill(102);
-        std::fs::write(nuzky_engine::audio::peaks_for(&pcm), peaks).unwrap();
-    }
-
-    #[test]
-    fn a_hesitation_shows_where_it_is_heard_and_goes_like_a_deleted_word() {
-        let (dir, host) = fixture();
-        assert!(view_at(&host, PAUSES, None).unwrap().hesitations.is_empty(), "the sound is not prepared yet");
-        prepare_sound(&host);
-        let first = view_at(&host, PAUSES, None).unwrap();
-        assert_eq!(first.hesitations, [Hesitation { after_word: 2, start_us: 3_100_000, end_us: 3_400_000 }]);
-        // A split where nothing is cut away leaves it as it was.
-        let clip = host.session.state().unwrap().project.tracks[0].clips[0].id.clone();
-        host.session
-            .edit(vec![EditCmd::SplitClip { clip_id: clip, at_us: 3_200_000 }], None, Expect::default())
-            .unwrap();
-        assert_eq!(view_at(&host, PAUSES, None).unwrap().hesitations, first.hesitations);
-        host.session.undo().unwrap();
-        // As a deleted word: half the quiet on each side stays, at most 0.12 s after w2 and 0.08 s before w3.
-        let (_, start_us, removed_us) = cut(
-            &host,
-            &first.key,
-            Target::Pauses { only: Some(vec![]), hesitations: vec![2], sped: vec![] },
-            PAUSES,
-            None,
-        )
-        .unwrap();
-        assert_eq!((start_us, removed_us), (3_000_000, 450_000));
-        assert!(view_at(&host, PAUSES, None).unwrap().hesitations.is_empty());
-        host.session.undo().unwrap();
-        assert!(
-            explain(
-                cut(&host, &first.key, Target::Words { delete: vec![], hesitations: vec![3] }, PAUSES, None)
-                    .unwrap_err()
-            )
-            .starts_with("The transcript changed")
-        );
-        // At double speed it plays in half the time.
-        let clip = host.session.state().unwrap().project.tracks[0].clips[0].id.clone();
-        host.session
-            .edit(
-                vec![
-                    serde_json::from_value(serde_json::json!({"type": "updateClip", "clipId": clip, "speed": 2}))
-                        .unwrap(),
-                ],
-                None,
-                Expect::default(),
-            )
-            .unwrap();
-        let fast = view_at(&host, PAUSES, None).unwrap();
-        assert_eq!(fast.hesitations, [Hesitation { after_word: 2, start_us: 1_550_000, end_us: 1_700_000 }]);
-        // Removing retakes and pauses takes it, though no pause does: its gap of 0.3 s is no longer than one.
-        assert!(fast.pauses.iter().all(|p| p.end_us <= 1_550_000 || p.start_us >= 1_700_000));
-        cut(&host, &fast.key, Target::Retakes, PAUSES, None).unwrap();
-        assert!(view_at(&host, PAUSES, None).unwrap().hesitations.is_empty());
-        drop(host);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn a_saved_transcript_reads_as_the_panel_shows_it_with_corrections_and_cuts() {
-        let (dir, host) = fixture();
-        host.session
-            .edit(
-                vec![EditCmd::AddClip { asset_id: "talk".into(), start_us: None, track_id: None }],
-                None,
-                Expect::default(),
-            )
-            .unwrap();
-        let first = view_at(&host, PAUSES, None).unwrap();
-        correct(&host, &first.key, &[(3, "tři.".into(), Some("w3".into()))]).unwrap();
-        let corrected = view_at(&host, PAUSES, None).unwrap();
-        cut(&host, &corrected.key, Target::Words { delete: vec![[5, 5]], hesitations: vec![] }, PAUSES, None).unwrap();
-        let shown = view_at(&host, PAUSES, None).unwrap();
-        let texts: Vec<&str> = shown.words.iter().map(|w| w.text.as_str()).collect();
-        assert_eq!(texts[..7], ["w0", "w1", "w2", "tři.", "w4", "w6", "w7"]);
-        assert_eq!(texts[7..], ["w0", "w1", "w2", "tři.", "w4", "w5", "w6", "w7"]);
-
-        let path = dir.join("transcript.txt");
-        save(&host, path.clone(), false, false).unwrap();
-        let saved = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(saved, "w0 w1 w2 tři. w4 w6 w7\n\nw0 w1 w2 tři. w4 w5 w6 w7\n");
-        assert_eq!(saved.split_whitespace().collect::<Vec<_>>(), texts);
-
-        assert!(format!("{:#}", save(&host, path.clone(), true, false).unwrap_err()).contains("OUTPUT_EXISTS"));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
-        save(&host, path.clone(), true, true).unwrap();
-        let second = timecode(shown.words[7].start_us);
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            format!("00:00 w0 w1 w2 tři. w4 w6 w7\n\n{second} w0 w1 w2 tři. w4 w5 w6 w7\n")
-        );
-        assert_eq!((timecode(59_999_999), timecode(3_723_000_000)), ("00:59".into(), "1:02:03".into()));
         drop(host);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -971,6 +788,44 @@ mod tests {
             changed.unavailable[0].reason,
             "No transcript on this computer matches voice.m4a as it is now, so its words and 1 corrected word don't show."
         );
+        drop(host);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_saved_transcript_reads_as_the_panel_shows_it_with_corrections_and_cuts() {
+        let (dir, host) = fixture();
+        host.session
+            .edit(
+                vec![EditCmd::AddClip { asset_id: "talk".into(), start_us: None, track_id: None }],
+                None,
+                Expect::default(),
+            )
+            .unwrap();
+        let first = view_at(&host, PAUSES, None).unwrap();
+        correct(&host, &first.key, &[(3, "tři.".into(), Some("w3".into()))]).unwrap();
+        let corrected = view_at(&host, PAUSES, None).unwrap();
+        cut(&host, &corrected.key, Target::Words { delete: vec![[5, 5]], hesitations: vec![] }, PAUSES, None).unwrap();
+        let shown = view_at(&host, PAUSES, None).unwrap();
+        let texts: Vec<&str> = shown.words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(texts[..7], ["w0", "w1", "w2", "tři.", "w4", "w6", "w7"]);
+        assert_eq!(texts[7..], ["w0", "w1", "w2", "tři.", "w4", "w5", "w6", "w7"]);
+
+        let path = dir.join("transcript.txt");
+        save(&host, path.clone(), false, false).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(saved, "w0 w1 w2 tři. w4 w6 w7\n\nw0 w1 w2 tři. w4 w5 w6 w7\n");
+        assert_eq!(saved.split_whitespace().collect::<Vec<_>>(), texts);
+
+        assert!(format!("{:#}", save(&host, path.clone(), true, false).unwrap_err()).contains("OUTPUT_EXISTS"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+        save(&host, path.clone(), true, true).unwrap();
+        let second = timecode(shown.words[7].start_us);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("00:00 w0 w1 w2 tři. w4 w6 w7\n\n{second} w0 w1 w2 tři. w4 w5 w6 w7\n")
+        );
+        assert_eq!((timecode(59_999_999), timecode(3_723_000_000)), ("00:59".into(), "1:02:03".into()));
         drop(host);
         std::fs::remove_dir_all(dir).unwrap();
     }

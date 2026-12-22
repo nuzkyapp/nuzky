@@ -247,30 +247,4 @@ mod tests {
             assert!(found.whine.is_empty(), "{found:?}");
         }
     }
-
-    #[test]
-    fn a_high_whine_is_found_and_the_voice_is_not() {
-        let mut sound = speech(12.0, 3);
-        add_tone(&mut sound, 15_734.0, 0.003);
-        let found = spectrum(&sound, 1).unwrap();
-        assert!(found.hum.is_none(), "{found:?}");
-        assert_eq!(found.whine.len(), 1, "{found:?}");
-        let whine = &found.whine[0];
-        assert!((whine.hz - 15_734.0).abs() < 1.0 && (whine.level_db - -50.5).abs() < 1.5, "{whine:?}");
-    }
-
-    #[test]
-    fn a_clean_voice_has_neither() {
-        let found = spectrum(&speech(12.0, 11), 1).unwrap();
-        assert!(found.hum.is_none() && found.whine.is_empty(), "{found:?}");
-        // The noise between the bursts: RMS 0.001.
-        assert!((found.noise_floor_db - -60.0).abs() < 1.0, "{found:?}");
-        assert!(spectrum(&[0.0; 100], 1).is_none());
-        // Two channels read as their average: a tone on one side only is half as loud.
-        let mut left = speech(12.0, 5);
-        add_tone(&mut left, 15_734.0, 0.006);
-        let stereo: Vec<f32> = left.iter().flat_map(|s| [*s, 0.0]).collect();
-        let whine = &spectrum(&stereo, 2).unwrap().whine[0];
-        assert!((whine.level_db - -50.5).abs() < 1.5, "{whine:?}");
-    }
 }

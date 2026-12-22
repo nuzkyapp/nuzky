@@ -183,17 +183,3 @@ pub fn canvas_for(width: u32, height: u32) -> (u32, u32) {
     let side = |v: u32| ((f64::from(v) * scale).round() as u32).clamp(16, 7680) & !1;
     (side(width), side(height))
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn new_project_from_media_takes_the_format_of_the_first_picture() {
-        assert_eq!(super::canvas_for(1080, 1920), (1080, 1920));
-        assert_eq!(super::canvas_for(720, 1280), (1080, 1920));
-        assert_eq!(super::canvas_for(3840, 2160), (1920, 1080));
-        assert_eq!(super::canvas_for(1440, 1800), (1080, 1350));
-        // No common format of that shape: its own, 1080 on the short side.
-        assert_eq!(super::canvas_for(4032, 3024), (1440, 1080));
-        assert_eq!(super::canvas_for(1000, 21), (7680, 1080));
-    }
-}

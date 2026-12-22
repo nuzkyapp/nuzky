@@ -10,7 +10,31 @@ import hashlib, json, math, random, shutil, statistics, subprocess, time
 
 from e2e.harness import FIXTURES, MODELS, flow, link_models, press, wait
 from e2e.smooth_playback import RECORD, STOP
-from e2e.timeline_zoom import settle, sweep
+
+SCROLLER = "document.querySelector('[data-ruler]').closest('.overflow-auto')"
+# Ctrl + wheel, one notch on every display frame, in to the closest zoom for -1 in arguments[1] and out to the widest for
+# +1, the pointer arguments[0] px into the lanes; when each of those frames started and the zoom it showed.
+SWEEP = f"""(async () => {{
+const el = {SCROLLER}; const r = el.getBoundingClientRect(); const store = window.__nuzky.store;
+const frame = () => new Promise(requestAnimationFrame);
+const idle = [];
+let last = await frame();
+for (let i = 0; i < 30; i++) {{ const t = await frame(); idle.push(t - last); last = t; }}
+const steps = [];
+for (const dir of arguments[1]) {{
+  for (let n = 0; n < 80; n++) {{
+    const z = store.getState().zoom;
+    if (dir < 0 ? z >= 600 : z <= 4) break;
+    const at = await frame();
+    el.dispatchEvent(new WheelEvent('wheel', {{bubbles: true, cancelable: true, ctrlKey: true, deltaY: 100 * dir, deltaMode: 0,
+      clientX: r.left + 152 + arguments[0], clientY: r.top + 60}}));
+    steps.push({{at, zoom: store.getState().zoom}});
+  }}
+}}
+const end = await frame();
+await frame();
+return JSON.stringify({{idle, steps, end}});
+}})()"""
 
 MODEL = 'large-v3-turbo-q5_0'
 MINUTES = 12
@@ -42,6 +66,37 @@ SENTENCES = (
     'Before I export I watch the whole thing once at normal speed and fix what feels slow',
     'Finally I export at the size the platform wants, vertical for reels and wide for YouTube',
 )
+
+
+def sweep(r, x=400, times=3):
+    """Zooms from the widest view to the closest and back with Ctrl + wheel, a notch per display frame, `times` times,
+    and says how long those frames took to show: the median p95 of the sweeps and the worst frame of all."""
+    sweeps = []
+    for _ in range(times):
+        r.s.run('window.__nuzky.store.getState().setZoom(4)')
+        r.s.run(f'{SCROLLER}.scrollLeft = 0')
+        time.sleep(1)
+        data = json.loads(r.s.call(SWEEP, x, [-1, 1])['value'])
+        at = [s['at'] for s in data['steps']] + [data['end']]
+        took = [b - a for a, b in zip(at, at[1:])]
+        frames = sorted(took)
+        zooms = [s['zoom'] for s in data['steps']]
+        sweeps.append({'steps': len(frames), 'refresh_ms': round(statistics.median(data['idle']), 1),
+                       'median_ms': round(statistics.median(frames), 1), 'p95_ms': round(frames[int(0.95 * (len(frames) - 1))], 1),
+                       'worst_ms': round(frames[-1], 1), 'over_50ms': sum(f > 50 for f in frames),
+                       'closest': round(max(zooms)), 'widest': round(min(zooms)),
+                       'frames_ms': [[round(s['zoom'], 1), round(t, 1)] for s, t in zip(data['steps'], took)]})
+    pick = lambda key, how: how(s[key] for s in sweeps)
+    return {'steps': pick('steps', min), 'refresh_ms': pick('refresh_ms', statistics.median), 'median_ms': pick('median_ms', statistics.median),
+            'p95_ms': pick('p95_ms', statistics.median), 'worst_ms': pick('worst_ms', max), 'over_50ms': pick('over_50ms', sum),
+            'closest': pick('closest', min), 'widest': pick('widest', max), 'sweeps': sweeps}
+
+
+def settle(r):
+    """Waits until the timeline has drawn its filmstrips, sound and beats and nothing still slides."""
+    time.sleep(0.5)
+    wait(lambda: r.s.run("return ![...document.querySelectorAll('[data-clip-id]')].some((c) => c.getAnimations().some((a) => a.playState === 'running'))"), 5, 0.05)
+    time.sleep(0.5)
 
 
 def speech_ssml():

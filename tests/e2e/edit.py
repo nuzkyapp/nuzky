@@ -220,7 +220,6 @@ def edit(r):
     r.check('the frame the drag showed is the trimmed clip\'s frame at that time', landed < 0.003, landed)
     r.seek(0)
     r.s.run('window.__nuzky.store.getState().setZoom(40)')
-    time.sleep(1)
     r.shot('trim-moves-title')
     # Undo clicked while its preview shows: the preview was the result, so nothing slides into it again.
     peek = "document.querySelector('[data-peek-button=undo]').dispatchEvent(new PointerEvent(arguments[0], {bubbles: true, pointerId: 1, relatedTarget: null}))"
@@ -306,7 +305,6 @@ def edit(r):
     r.key('Delete')
     r.check('deleting the piece with its caption leaves no gap before the next caption', wait(lambda: captions() == after, 5),
             captions())
-    time.sleep(1)
     r.shot('delete-with-captions')
     # Cutting them and pasting them back at the same place puts every caption back over its picture.
     r.key('z', ctrlKey=True)
@@ -384,7 +382,6 @@ def edit(r):
     r.focus_clip(clip)
     webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
     wait(lambda: r.s.run('return [innerWidth, innerHeight]') == [1024, 640], 5)
-    time.sleep(1)
     r.shot('fade-small-window')
 
     # What a listener gets: the tone's level in 50 ms windows against its level once the fade is over (1.5-3.5 s).

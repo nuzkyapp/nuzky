@@ -6,7 +6,11 @@ import json, time
 
 from e2e.harness import FIXTURES, Bridge, flow, settled, wait
 from e2e.layout import drag
-from e2e.speed import TYPE
+
+TYPE = """const el = document.querySelector(arguments[0]); el.focus();
+Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, arguments[1]);
+el.dispatchEvent(new Event('input', {bubbles: true}));
+el.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); return true;"""
 
 PROJECT = 'return window.__nuzky.store.getState().snap.project'
 EDIT = "window.__nuzky.store.getState().edit(arguments[0]).then((s) => (s ? 'done' : 'refused'))"
