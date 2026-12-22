@@ -1,22 +1,17 @@
 //! Fonts of text that this computer lacks, so the renderer draws that text in Inter.
 
 use std::collections::BTreeSet;
-use std::sync::{LazyLock, Mutex};
 
 use nuzky_engine::{
     Project,
     edit::EditCmd,
     model::{Clip, ClipContent, TextStyle},
-    text::{DEFAULT_FAMILY, TextRenderer},
+    text::{DEFAULT_FAMILY, MEASURE},
 };
 
-/// The renderer's own font lookup, loaded once on the first font asked about.
-static RENDERER: LazyLock<Mutex<TextRenderer>> = LazyLock::new(|| Mutex::new(TextRenderer::new()));
-
-/// How tall `text` draws in `style`, wrapped at `max_width`, in canvas pixels at scale 1.
-pub fn text_height(text: &str, style: &TextStyle, max_width: f32) -> f32 {
-    let drawn = RENDERER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).render(text, style, 1.0, max_width);
-    drawn.image.height as f32 / drawn.scale
+/// How wide `text` is on one line in `style`, in canvas pixels at scale 1.
+pub fn line_width(text: &str, style: &TextStyle) -> f32 {
+    MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).line_width(text, style)
 }
 
 fn text_style(clip: &Clip) -> Option<&TextStyle> {
@@ -59,7 +54,7 @@ pub fn missing<'a>(families: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     if families.is_empty() {
         return Vec::new();
     }
-    let renderer = RENDERER.lock().unwrap();
+    let renderer = MEASURE.lock().unwrap();
     families.into_iter().filter(|family| !renderer.has_family(family)).map(str::to_owned).collect()
 }
 

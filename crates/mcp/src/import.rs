@@ -384,9 +384,10 @@ fn text(clip: &TextClip, project: &Project, fonts: &[String], left: &mut Left) -
             line_spacing: s.line_spacing,
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
+            max_lines: None,
         },
         None => {
-            let mut style = crate::params::reel().style;
+            let mut style = crate::params::default_look().style;
             style.scale_pixels(project.canvas.unit());
             style
         }
@@ -491,7 +492,7 @@ mod tests {
         };
         let imported = text(&clip, &project, &[], &mut Left::default()).unwrap();
         let ClipContent::Text { style, .. } = imported.content else { panic!() };
-        assert_eq!(style.font_size, crate::params::reel().style.font_size * 2.0);
-        assert_eq!(style.stroke_width, crate::params::reel().style.stroke_width * 2.0);
+        assert_eq!(style.font_size, crate::params::default_look().style.font_size * 2.0);
+        assert_eq!(style.stroke_width, crate::params::default_look().style.stroke_width * 2.0);
     }
 }

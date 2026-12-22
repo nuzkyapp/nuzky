@@ -178,7 +178,17 @@ impl Listener {
         Self::at(host, path, agent_access)
     }
 
+    /// For a copy only the app's own agent works on: `--current` keeps naming the project the user has open.
+    pub fn for_copy(host: Arc<Host>) -> Result<Self> {
+        let path = socket_path(&host.session.locked_path()?)?;
+        Self::listen(host, path, Arc::default(), false)
+    }
+
     pub fn at(host: Arc<Host>, path: PathBuf, agent_access: Arc<AtomicBool>) -> Result<Self> {
+        Self::listen(host, path, agent_access, true)
+    }
+
+    fn listen(host: Arc<Host>, path: PathBuf, agent_access: Arc<AtomicBool>, current: bool) -> Result<Self> {
         let project = host.session.locked_path()?;
         private_directory(path.parent().context("IPC_UNAVAILABLE: no socket directory")?)?;
         remove(&path)?;
@@ -204,7 +214,7 @@ impl Listener {
         // On Windows the socket takes the private folder's access list.
         #[cfg(unix)]
         fs::set_permissions(&owner.path, Permissions::from_mode(0o600))?;
-        if let Some(directory) = owner.path.parent() {
+        if let Some(directory) = owner.path.parent().filter(|_| current) {
             // Agents still attach by project path when the name cannot be written.
             if let Err(error) = write_current(directory, &owner.project) {
                 eprintln!("{error:#}");
@@ -454,6 +464,7 @@ pub struct Remote {
     writer: Mutex<UnixStream>,
     pending: Pending,
     closed: Arc<AtomicBool>,
+    hung_up: AtomicBool,
     sequence: AtomicU64,
     reader: Option<JoinHandle<()>>,
 }
@@ -490,18 +501,25 @@ impl Remote {
             writer: Mutex::new(stream),
             pending,
             closed,
+            hung_up: AtomicBool::new(false),
             sequence: AtomicU64::new(0),
             reader: Some(worker),
         }))
     }
 
     pub fn close(&self) {
+        self.hung_up.store(true, Ordering::Release);
         let _ = self.writer.lock().unwrap().shutdown(Shutdown::Both);
     }
 
     /// The app closed the connection: it closed the project, quit, or turned Agent access off.
     pub fn closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
+    }
+
+    /// This side closed the connection, as when its agent is done.
+    pub fn hung_up(&self) -> bool {
+        self.hung_up.load(Ordering::Acquire)
     }
 
     pub fn call(&self, tool: String, args: Value) -> Result<CallToolResult> {

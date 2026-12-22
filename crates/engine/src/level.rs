@@ -71,6 +71,16 @@ pub fn read_blocks(cache: &Path) -> Option<Vec<Block>> {
     Some(bytemuck::pod_collect_to_vec::<u8, f32>(&bytes).as_chunks::<2>().0.to_vec())
 }
 
+/// The blocks of interleaved stereo `samples`.
+pub fn blocks_of(samples: &[f32]) -> Vec<Block> {
+    measure(samples, |_| Ok(())).unwrap_or_default()
+}
+
+/// Loudness in LUFS of a block power, or of a mean of them.
+pub fn power_lufs(power: f64) -> f64 {
+    lufs(power)
+}
+
 fn measure(samples: &[f32], mut progress: impl FnMut(f32) -> Result<()>) -> Result<Vec<Block>> {
     let mut weighting = [[SHELF, HIGH_PASS]; CHANNELS];
     let frames = samples.len() / CHANNELS;
@@ -186,6 +196,11 @@ pub fn gain_at(gains: &[f32], frame: f64) -> f32 {
     let (index, t) = (at as usize, (at - at.floor()) as f32);
     let (a, b) = (gains[index], gains[(index + 1).min(gains.len() - 1)]);
     a + (b - a) * t
+}
+
+/// Integrated loudness (BS.1770) of `blocks`, or `None` with nothing above -70 LUFS.
+pub fn integrated_lufs(blocks: &[Block]) -> Option<f64> {
+    integrated(blocks.len(), |b| blocks[b][0] as f64)
 }
 
 /// Integrated loudness (BS.1770) of `n` blocks of `power`, or `None` with nothing above -70 LUFS.

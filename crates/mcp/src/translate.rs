@@ -3,9 +3,9 @@
 //! The translated track holds no spoken words, so nothing made from the transcript ever writes into it.
 
 use anyhow::{Context, Result, ensure};
-use nuzky_analysis::{CaptionGrouping, Word, group_words};
+use nuzky_analysis::{CaptionGrouping, Language, Word, group_words};
 use nuzky_engine::Project;
-use nuzky_engine::edit::{CAPTION_Y, CaptionPreset, CaptionSegment, EditCmd, TransformPatch};
+use nuzky_engine::edit::{CaptionPreset, CaptionSegment, EditCmd, TransformPatch, translation_y};
 use nuzky_engine::model::{Canvas, Clip, ClipContent, TextStyle, Track, language_name};
 use sha2::{Digest, Sha256};
 
@@ -18,7 +18,7 @@ const MAX_SENTENCE_US: i64 = 12_000_000;
 const TRANSLATION_SIZE: f32 = 0.7;
 /// A translated caption reads as a short line under the speech, not word by word.
 pub const TRANSLATION_GROUPING: CaptionGrouping =
-    CaptionGrouping { max_words: 5, max_chars: 30, break_gap_us: 300_000 };
+    CaptionGrouping { max_words: 5, max_chars: 30, break_gap_us: 300_000, hold_us: 400_000, max_lines: None };
 
 pub struct Sentence {
     pub start_us: i64,
@@ -99,6 +99,7 @@ pub fn translated_segments(
     grouping: CaptionGrouping,
     frame_us: i64,
 ) -> Vec<CaptionSegment> {
+    let language = Language::of(translations.iter().map(String::as_str));
     let mut segments = Vec::new();
     for (i, (sentence, text)) in sentences.iter().zip(translations).enumerate() {
         let words: Vec<&str> = text.split_whitespace().collect();
@@ -122,7 +123,7 @@ pub fn translated_segments(
             })
             .collect();
         let next = sentences.get(i + 1).map_or(i64::MAX, |s| s.start_us);
-        for mut segment in group_words(&timed, grouping, frame_us) {
+        for mut segment in group_words(&timed, &[], grouping, language, frame_us, None) {
             // Never past the sentence, so the translation of the last one never makes the video longer.
             segment.end_us = segment.end_us.min(next).min(sentence.end_us).max(segment.start_us + 1);
             segment.words.clear();
@@ -133,8 +134,7 @@ pub fn translated_segments(
 }
 
 /// The look of new translated captions: the speech captions' own at 70 % of their size, without a highlight or
-/// key words, which need the spoken words, and their place: under the speech captions, by as much as the lowest of
-/// them and the tallest translation draw.
+/// key words, which need the spoken words, and their place beside the speech captions.
 pub fn translated_look(
     source: &Track,
     segments: &[CaptionSegment],
@@ -143,50 +143,23 @@ pub fn translated_look(
     let first = source.clips.iter().find(|c| matches!(c.content, ClipContent::Text { .. }));
     let mut style = match first.map(|c| &c.content) {
         Some(ClipContent::Text { style, .. }) => style.clone(),
-        _ => crate::params::reel().style,
+        _ => crate::params::default_look().style,
     };
-    let wrap = |style: &TextStyle| {
-        style.max_width.unwrap_or_else(|| {
-            canvas.safe_area().map_or(canvas.width as f32 * 0.9, |area| area.centered_width(canvas.width as f32))
-        })
-    };
-    let height = canvas.height.max(1) as f32;
     let place = crate::transcript::placement(source).unwrap_or_default();
     let (x, scale) = (place.x.unwrap_or(0.0), place.scale.unwrap_or(1.0));
-    let speech_bottom = source
-        .clips
-        .iter()
-        .filter(|c| c.keyframes.is_empty())
-        .filter_map(|c| match &c.content {
-            ClipContent::Text { text, style, transform, .. } => Some(
-                (0.5 + transform.y) * height
-                    + crate::fonts::text_height(text, style, wrap(style)) * transform.scale / 2.0,
-            ),
-            ClipContent::Media { .. }
-            | ClipContent::Adjustment { .. }
-            | ClipContent::Shape { .. }
-            | ClipContent::Graphic { .. } => None,
-        })
-        .fold((0.5 + place.y.unwrap_or(CAPTION_Y)) * height, f32::max);
     style.font_size *= TRANSLATION_SIZE;
     style.stroke_width *= TRANSLATION_SIZE;
     style.highlight = None;
     style.keywords = None;
-    let tallest =
-        segments.iter().map(|s| crate::fonts::text_height(&s.text, &style, wrap(&style)) * scale).fold(0.0, f32::max);
-    let centre = speech_bottom + 0.2 * style.font_size * scale + tallest / 2.0;
+    let texts: Vec<_> = segments.iter().map(|s| (s.text.as_str(), &style, scale)).collect();
+    let y = translation_y(source, &texts, canvas);
     let preset = CaptionPreset {
         name: String::new(),
         style,
         anim_in: first.and_then(|c| c.anim_in),
         anim_out: first.and_then(|c| c.anim_out),
     };
-    let transform = TransformPatch {
-        x: Some(x),
-        y: Some((centre / height - 0.5).min(0.42)),
-        scale: Some(scale),
-        ..TransformPatch::default()
-    };
+    let transform = TransformPatch { x: Some(x), y: Some(y), scale: Some(scale), ..TransformPatch::default() };
     (preset, transform)
 }
 
@@ -278,7 +251,7 @@ mod tests {
                         end - start,
                         ClipContent::Text {
                             text: text.into(),
-                            style: crate::params::reel().style,
+                            style: crate::params::default_look().style,
                             transform: Default::default(),
                             words: Vec::new(),
                         },
@@ -327,10 +300,26 @@ mod tests {
             ["Today I'll show you how to edit a video.".to_owned(), String::new(), "Captions!".to_owned()];
         let segments = translated_segments(&sentences, &translations, TRANSLATION_GROUPING, 33_334);
         let texts: Vec<&str> = segments.iter().map(|s| s.text.as_str()).collect();
-        assert_eq!(texts, ["Today I'll show you how", "to edit a video.", "Captions!"]);
+        assert_eq!(texts, ["Today I'll show you", "how to edit a video.", "Captions!"]);
         assert_eq!(segments[0].start_us, 1_000_000);
-        assert!(segments[1].start_us > 2_000_000 && segments[1].end_us <= 3_000_000, "{:?}", segments[1].start_us);
+        assert!(segments[1].start_us > 1_900_000 && segments[1].end_us <= 3_000_000, "{:?}", segments[1].start_us);
         assert_eq!((segments[2].start_us, segments[2].end_us), (5_000_000, 6_000_000));
         assert!(segments.iter().all(|s| s.words.is_empty()));
+    }
+
+    #[test]
+    fn a_translation_goes_under_the_speech_or_over_it_where_the_frame_ends() {
+        let canvas = Canvas { width: 1920, height: 1080, ..nuzky_engine::Project::new("translation").canvas };
+        let place = |y: f32, translated: &str| {
+            let mut speech = track(&[(0, 1_000_000, "Ahoj světe")]);
+            if let ClipContent::Text { transform, .. } = &mut speech.clips[0].content {
+                transform.y = y;
+            }
+            let segments =
+                [CaptionSegment { start_us: 0, end_us: 1_000_000, text: translated.into(), words: Vec::new() }];
+            translated_look(&speech, &segments, &canvas).1.y.unwrap()
+        };
+        assert!(place(0.15, "Hello world") > 0.2);
+        assert!(place(0.42, "Hello world") < 0.38, "over the speech at the bottom edge");
     }
 }

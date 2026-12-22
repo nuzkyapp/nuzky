@@ -72,6 +72,10 @@ pub struct Sound {
     /// The group of a built-in sound, such as "Whoosh".
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub category: Option<String>,
+    /// What a built-in song feels like, such as "calm".
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mood: Option<String>,
     /// What gets downloaded, or the built-in file's name.
     #[serde(skip)]
     file: String,
@@ -121,6 +125,8 @@ struct Packed {
     author: String,
     source: String,
     duration_us: i64,
+    /// What a song feels like, for choosing it without hearing it.
+    mood: Option<String>,
     /// Checked against the embedded file by a test.
     #[cfg_attr(not(test), allow(dead_code))]
     sha256: String,
@@ -181,6 +187,10 @@ const FILES: &[(&str, &[u8])] = pack![
     "scissors-snip-2.ogg",
     "scissors-snip-3.ogg",
     "dancing.ogg",
+    "into-the-mist.ogg",
+    "walking-away.ogg",
+    "bouncing.ogg",
+    "dangerous-voyage.ogg",
 ];
 
 fn packed() -> &'static [Packed] {
@@ -190,13 +200,28 @@ fn packed() -> &'static [Packed] {
     })
 }
 
-/// The built-in sound effects and songs whose title, group or id contains `query`, all of them for an empty one.
+/// The moods there is a built-in song for.
+pub fn moods() -> Vec<&'static str> {
+    packed().iter().filter_map(|p| p.mood.as_deref()).collect()
+}
+
+/// The id of the built-in song that feels like `mood`.
+pub fn of_mood(mood: &str) -> Option<String> {
+    let song = packed().iter().find(|p| p.mood.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(mood)))?;
+    Some(format!("nuzky:{}", song.id))
+}
+
+/// The built-in sound effects and songs whose title, group, mood or id contains `query`, all of them for an empty one.
 pub fn built_in(query: &str) -> Vec<Sound> {
     let query = query.trim().to_lowercase();
     packed()
         .iter()
         .filter(|p| {
-            query.is_empty() || [&p.title, &p.category, &p.id].iter().any(|t| t.to_lowercase().contains(&query))
+            query.is_empty()
+                || [Some(&p.title), Some(&p.category), Some(&p.id), p.mood.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|t| t.to_lowercase().contains(&query))
         })
         .map(|p| Sound {
             id: format!("nuzky:{}", p.id),
@@ -210,6 +235,7 @@ pub fn built_in(query: &str) -> Vec<Sound> {
             url: p.source.clone(),
             provider: "Built in".into(),
             category: Some(p.category.clone()),
+            mood: p.mood.clone(),
             file: p.file.clone(),
             filetype: None,
         })
@@ -459,6 +485,7 @@ fn from_openverse(audio: OpenverseAudio, kind: Kind) -> Option<Sound> {
         url: line(Some(&url), 2048),
         provider: provider_name(audio.source.as_deref().unwrap_or("Openverse")),
         category: None,
+        mood: None,
         file,
         filetype: audio.filetype,
     })
@@ -549,6 +576,7 @@ fn from_freesound(sound: FreesoundSound) -> Option<Sound> {
         url: line(Some(&url), 2048),
         provider: "Freesound".into(),
         category: None,
+        mood: None,
         file,
         filetype: None,
     })
@@ -611,6 +639,7 @@ fn saved_youtube(id: &str) -> Option<Sound> {
         url: crate::youtube::watch_url(id),
         provider: YOUTUBE.into(),
         category: None,
+        mood: None,
         file: crate::youtube::watch_url(id),
         filetype: Path::new(&details.file).extension().and_then(|e| e.to_str()).map(str::to_owned),
     };
@@ -659,6 +688,7 @@ fn youtube_sound(id: &str) -> Result<Sound> {
         url: crate::youtube::watch_url(id),
         provider: YOUTUBE.into(),
         category: None,
+        mood: None,
         file: crate::youtube::watch_url(id),
         filetype: video.ext,
     };
@@ -941,7 +971,9 @@ mod tests {
             built_in("WHOOSH").iter().all(|s| s.category.as_deref() == Some("Whoosh") || s.title.contains("hoosh"))
         );
         let songs: Vec<_> = built_in("").into_iter().filter(|s| s.kind == Kind::Music).map(|s| s.id).collect();
-        assert_eq!(songs, ["nuzky:dancing"]);
+        assert_eq!(songs.len(), moods().len());
+        assert_eq!(moods(), ["upbeat", "calm", "inspiring", "playful", "tense"]);
+        assert_eq!(of_mood("Calm").as_deref(), Some("nuzky:into-the-mist"));
     }
 
     fn audio(license: &str, version: &str, deed: &str) -> OpenverseAudio {

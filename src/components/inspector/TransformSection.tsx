@@ -165,7 +165,7 @@ export function TransformSection({ clip, asset, caption = false, fold = false, f
   const said = summary(transform, clip.keyframes.length);
   const folding = useFold("transform", said, said !== "None");
 
-  const reset = () => editClip(clip.id, (c, track) => resetEdits(c, track, useEditor.getState().timeUs));
+  const reset = () => editClip(clip.id, (c, track) => resetEdits(c, track, useEditor.getState().timeUs, canvas));
 
   return (
     <Section

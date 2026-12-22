@@ -2667,7 +2667,7 @@ mod tests {
             clip.id = format!("caption{i}");
             (clip.start_us, clip.duration_us) = (1_000_000 + i * 500_000, 500_000);
             let (style, scale) = if i == 1 {
-                (serde_json::to_value(crate::params::reel_style()).unwrap(), 1.0)
+                (serde_json::to_value(crate::params::default_style()).unwrap(), 1.0)
             } else {
                 (mine.clone(), 1.5)
             };

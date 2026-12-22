@@ -327,6 +327,34 @@ export type CapCutDraft = {
 export type CaptionChange = "back" | "goes" | "changes" | "same";
 
 /**
+ * How captions are laid out for where a video of one shape is watched when nobody says otherwise: their place, size and
+ * how much one holds. `assets/presets/caption_layouts.json` has one for vertical videos (Reels, TikTok, Shorts), one
+ * for wide ones (YouTube) and one for the feed's square and 4:5.
+ */
+export type CaptionLayout = {
+  /**
+   * Offset of the captions' centre from the canvas centre, as a fraction of its height.
+   */
+  y: number,
+  /**
+   * The transform's scale, on top of the style's sizes.
+   */
+  scale: number,
+  maxWords: number,
+  maxChars: number,
+  /**
+   * The most lines a caption is made to wrap into; the style's `maxLines` wins.
+   */
+  maxLines: number,
+};
+
+export type CaptionLayouts = {
+  vertical: CaptionLayout,
+  wide: CaptionLayout,
+  other: CaptionLayout,
+};
+
+/**
  * A caption style: its look, a font when it brings its own, the entry and exit animation of every caption
  * and how it marks key words. The built-in ones are in `assets/presets/captions.json`; the user's own live
  * beside the projects.
@@ -1473,10 +1501,7 @@ export type Limits = {
   minSpeed: number,
   maxSpeed: number,
   maxTransitionUs: number,
-  /**
-   * Vertical offset of generated captions from the canvas centre, as a fraction of its height.
-   */
-  captionY: number,
+  captionLayouts: CaptionLayouts,
   maxDuckDb: number,
   minMotionStrength: number,
   maxMotionStrength: number,
@@ -2229,6 +2254,10 @@ export type Sound = {
    * The group of a built-in sound, such as "Whoosh".
    */
   category?: string | null,
+  /**
+   * What a built-in song feels like, such as "calm".
+   */
+  mood?: string | null,
 };
 
 export type SoundKind = "music" | "effect";
@@ -2927,6 +2956,11 @@ export type TextStyle = {
    * Corner radius of the background box, as a share of the font size; 1 rounds a box of one line fully.
    */
   boxRadius?: number,
+  /**
+   * The most lines the text wraps into; one that needs more is drawn smaller until it fits, and captions made in the
+   * style hold as many words as fit at full size. 1 keeps everything on one line; `None` wraps freely.
+   */
+  maxLines?: number | null,
 };
 
 /**
@@ -2953,6 +2987,7 @@ export type TextStylePatch = {
   lineSpacing?: number,
   align?: TextAlign,
   boxRadius?: number,
+  maxLines?: number | null,
 };
 
 /**

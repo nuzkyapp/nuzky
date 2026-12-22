@@ -228,7 +228,7 @@ impl Worker {
                             })
                             .as_ref();
                         words.context("no words").and_then(|words| {
-                            let grouping = crate::speech::grouping(*max_words, *max_chars);
+                            let grouping = crate::speech::grouping(&words.project, *max_words, *max_chars);
                             captions_shot(words, look, *at_us, grouping, clip_ids.as_deref())
                         })
                     }
@@ -494,6 +494,7 @@ fn captions_shot(
         preset,
         grouping,
         words.ranges.as_deref(),
+        Default::default(),
     )?;
     // All of them, so the captions are the clips Generate leaves, merged where the engine merges them.
     let mut project = words.project.clone();

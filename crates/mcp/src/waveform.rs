@@ -214,6 +214,7 @@ pub fn draw(
             line_spacing: 0.0,
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
+            max_lines: None,
         };
         let image = fonts.render(span.text.trim(), &style, 1.0, 10_000.0).image;
         rows[row] = x0 + f64::from(image.width) + 2.0;
@@ -297,7 +298,7 @@ fn parts(speech: &Project, start: i64, end: i64) -> (Vec<Part<'_>>, Vec<i64>) {
 
 /// Whether `next` plays on where `clip` stops in the same file, as the halves of a split do, also at
 /// another speed: nothing of the file is thrown away between them.
-fn plays_on(clip: &Clip, next: &Clip) -> bool {
+pub(crate) fn plays_on(clip: &Clip, next: &Clip) -> bool {
     if nuzky_engine::retime::is_retimed(clip) || nuzky_engine::retime::is_retimed(next) {
         return nuzky_engine::retime::plays_on(clip, next, samples_to_us(1) as f64);
     }
