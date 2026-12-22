@@ -1411,10 +1411,7 @@ impl Object {
                 for z in [0, 1] {
                     let side = |k: usize, c: usize| mesh.bounds[k][c] + if k == 0 { -pull[c] } else { pull[c] };
                     let p = apply(&at[0], [side(x, 0), side(y, 1), side(z, 2)]);
-                    for k in 0..3 {
-                        g.low[k] = g.low[k].min(p[k]);
-                        g.high[k] = g.high[k].max(p[k]);
-                    }
+                    (g.low, g.high) = (mesh::least(g.low, p), mesh::most(g.high, p));
                 }
             }
         }
@@ -1534,11 +1531,7 @@ pub fn shift_expressions(value: &mut serde_json::Value, shift: &impl Fn(f64) -> 
             }
         }
         serde_json::Value::Array(items) => items.iter_mut().for_each(|v| shift_expressions(v, shift)),
-        serde_json::Value::String(text) => {
-            if text.contains('(') {
-                *text = expr::shift_times(text, shift);
-            }
-        }
+        serde_json::Value::String(text) if text.contains('(') => *text = expr::shift_times(text, shift),
         _ => {}
     }
 }

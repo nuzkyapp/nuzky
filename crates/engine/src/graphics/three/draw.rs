@@ -45,10 +45,8 @@ fn inverse(m: &Mat4) -> Mat4 {
         let by = if a[k][k].abs() < 1e-30 { 1e-30 } else { a[k][k] };
         a[k].iter_mut().for_each(|v| *v /= by);
         for r in (0..4).filter(|&r| r != k) {
-            let by = a[r][k];
-            for c in 0..8 {
-                a[r][c] -= by * a[k][c];
-            }
+            let (by, row) = (a[r][k], a[k]);
+            a[r].iter_mut().zip(row).for_each(|(v, w)| *v -= by * w);
         }
     }
     std::array::from_fn(|c| std::array::from_fn(|r| a[r][c + 4] as f32))
