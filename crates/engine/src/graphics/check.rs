@@ -1046,7 +1046,8 @@ fn fields_findings(project: &Project, clip: &Clip) -> Vec<Finding> {
         }
         let chars = told.text.chars().count() as f64;
         let needed = (READ_BASE_S + chars / READ_CHARS_PER_S).max(MIN_READ_S);
-        let shown = told.until - told.from;
+        // Words are up a little before their beat lands and stay until the next one moves them.
+        let shown = told.until - told.from + 0.35;
         if shown < 0.7 * needed {
             let why = format!("shows for {shown:.1} s, reading it takes {needed:.1} s; shorten it or start it earlier");
             found("reading_time", told, why);

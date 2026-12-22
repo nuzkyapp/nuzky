@@ -46,6 +46,7 @@ const CONTRAST: f32 = 4.5;
 #[serde(deny_unknown_fields, default, rename_all = "camelCase")]
 struct Spec {
     colors: Vec<String>,
+    light: Option<String>,
     font: Option<String>,
     head: Option<Vec<f32>>,
     shots: Vec<ShotSpec>,
@@ -645,6 +646,24 @@ pub fn apply_values(fields: &mut Value, values: &BTreeMap<String, GraphicValue>)
     Ok(())
 }
 
+/// A cell; words given as its value, such as "XL", are its words.
+fn read_cell(value: &Value) -> Result<CellSpec, String> {
+    let mut value = value.clone();
+    if let Some(said) = value.get("value").and_then(Value::as_str).map(str::to_owned)
+        && let Some(cell) = value.as_object_mut()
+    {
+        match said.replace(',', ".").trim().parse::<f64>() {
+            Ok(number) => drop(cell.insert("value".into(), number.into())),
+            Err(_) => {
+                cell.remove("value");
+                let text = cell.get("text").and_then(Value::as_str).map(|text| format!("{said}, {text}"));
+                cell.insert("text".into(), text.unwrap_or(said).into());
+            }
+        }
+    }
+    CellSpec::deserialize(&value).map_err(|e| e.to_string())
+}
+
 struct Maker<'a> {
     fonts: &'a mut Fonts,
     family: String,
@@ -693,7 +712,8 @@ pub fn build(
         Some("right") => false,
         Some(other) => return Err(format!("fields.side is left or right, not \"{other}\"")),
     };
-    let palette = Palette::of(&spec.colors)?;
+    // The light colour as a key of its own means the fourth of the list.
+    let palette = Palette::of(&spec.colors.iter().chain(&spec.light).take(4).cloned().collect::<Vec<_>>())?;
     // Under the fields the footage has to reach from the head to the foot of the frame.
     let smallest = (head[2] * least.max(0.62)).max(head[2].min(0.2 * canvas[1]));
     let mut maker = Maker {
@@ -716,14 +736,20 @@ pub fn build(
             None if k == 0 => 0.0,
             None => return Err(format!("{path}: needs at, the word it lands on")),
         };
-        let before = beats.last().expect("the open picture").start;
-        if k > 0 && at - LEAD_S <= before {
-            return Err(format!("{path}: comes at {at:.2} s, not after the beat before it"));
+        let before = beats.last().expect("the open picture");
+        if k > 0 && at < before.at - MOVE_S {
+            return Err(format!("{path}: comes at {at:.2} s, before the beat above it; give the beats in their order"));
         }
+        // Two on nearly the same word follow each other closely.
+        let at = if k > 0 { at.max(before.start + LEAD_S + 0.25) } else { at };
         maker.beats(&beat, state, at, &path, &mut beats)?;
     }
     let close = (duration - MOVE_S).max(beats.last().map_or(0.0, |b| b.start) + 0.1);
     beats.push(maker.open(close));
+    // The picture the video has to itself has no colour of its own: the first and last fields come in as they are.
+    let last = beats.len() - 1;
+    (beats[0].base, beats[0].ground) = (beats[1].base, beats[1].ground);
+    (beats[last].base, beats[last].ground) = (beats[last - 1].base, beats[last - 1].ground);
     let texts = told(&beats, duration);
     Ok(Built {
         canvas,
@@ -826,7 +852,7 @@ impl Maker<'_> {
             .iter()
             .flatten()
             .enumerate()
-            .map(|(k, c)| CellSpec::deserialize(c).map_err(|e| format!("{path}.cells[{k}]: {e}")))
+            .map(|(k, c)| read_cell(c).map_err(|e| format!("{path}.cells[{k}]: {e}")))
             .collect::<Result<_, _>>()?;
         if cells.len() > MAX_CELLS {
             return Err(format!("{path}: at most {MAX_CELLS} cells"));
@@ -1681,7 +1707,8 @@ impl Built {
         let mut fields = vec![Field {
             corners: quad([-PAST, -PAST, w + PAST, h + PAST]),
             color: base,
-            on: self.palette.on(base),
+            // Between two fields the words change colour with them, not at once.
+            on: self.mixed(&shares, |b| self.palette.on(b.base)),
             lit: false,
         }];
         let mut ink = Ink::new(self.canvas, px);
@@ -2278,6 +2305,7 @@ mod tests {
             (json!([]), "takes 1 to"),
             (json!([{"titel": "x"}]), "fields.beats[0]: unknown field `titel`"),
             (json!([{"title": "x"}, {"title": "y"}]), "fields.beats[1]: needs at"),
+            (json!([{"at": "two"}, {"at": 1, "title": "y"}]), "before the beat above it"),
             (json!([{"things": [{"draw": "unicorn"}]}]), "no drawing \"unicorn\""),
             (json!([{"things": [{"draw": [{"rect": [1, 2]}]}]}]), "fields.beats[0].things[0].draw[0]: rect is"),
             (json!([{"video": "beam", "cells": [{"text": "x"}]}]), "cells need fields beside the video"),

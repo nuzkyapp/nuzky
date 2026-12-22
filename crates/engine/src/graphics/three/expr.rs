@@ -41,7 +41,7 @@ const EASES: [(&str, &str); 9] = [
     ("spring", "spring"),
     ("hold", "hold"),
 ];
-const FUNCTIONS: [(&str, usize, usize); 28] = [
+const FUNCTIONS: [(&str, usize, usize); 29] = [
     ("sin", 1, 1),
     ("cos", 1, 1),
     ("tan", 1, 1),
@@ -70,6 +70,8 @@ const FUNCTIONS: [(&str, usize, usize); 28] = [
     ("noise", 1, 3),
     ("select", 3, 3),
     ("atan2", 2, 2),
+    // Written as a list and which of it: `[4, 9, 2][i]`.
+    ("pick", 2, 33),
 ];
 /// Programs are short, so evaluating thousands of instances a frame stays cheap.
 const MAX_OPS: usize = 256;
@@ -301,6 +303,10 @@ fn call(name: &str, a: &[f64], vars: &Vars) -> f64 {
         "rnd" => {
             hash(vars.i, a.first().copied().unwrap_or(0.0), vars.parent + a.get(1).copied().unwrap_or(0.0) * 7919.0)
         }
+        "pick" => {
+            let (at, values) = a.split_last().expect("a list and which of it");
+            values[(at.max(0.0) as usize).min(values.len() - 1)]
+        }
         "noise" => noise([a[0], a.get(1).copied().unwrap_or(0.0), a.get(2).copied().unwrap_or(0.0)]),
         "select" => {
             if a[2] != 0.0 {
@@ -431,6 +437,9 @@ impl Parser<'_> {
             self.ternary()?;
             return if self.take(")") { Ok(()) } else { Err("a ( is not closed".into()) };
         }
+        if self.take("[") {
+            return self.deeper(Self::pick);
+        }
         let rest = self.rest();
         let first = rest.chars().next().ok_or("it ends too early")?;
         if first.is_ascii_digit() || first == '.' {
@@ -468,6 +477,33 @@ impl Parser<'_> {
         };
         self.timed |= name == "t";
         self.emit(Op::Var(var as u8))
+    }
+
+    /// The rest of `[4, 9, 2][i]`: the values, then which one; past either end it is the last there is.
+    fn pick(&mut self) -> Result<(), String> {
+        let mut count = 0;
+        loop {
+            self.ternary()?;
+            count += 1;
+            if self.take("]") {
+                break;
+            }
+            if !self.take(",") {
+                return Err("a [ is not closed".into());
+            }
+        }
+        if !self.take("[") {
+            return Err("a list says which of its values to take: [4, 9, 2][i]".into());
+        }
+        self.ternary()?;
+        if !self.take("]") {
+            return Err("a [ is not closed".into());
+        }
+        let k = FUNCTIONS.iter().position(|f| f.0 == "pick").expect("it is one of them");
+        if count + 1 > FUNCTIONS[k].2 {
+            return Err(format!("a list takes at most {} values", FUNCTIONS[k].2 - 1));
+        }
+        self.emit(Op::Call(k as u8, count as u8 + 1))
     }
 
     fn arguments(&mut self, name: &str) -> Result<(), String> {
@@ -610,6 +646,8 @@ mod tests {
         assert_eq!(eval("mix(1, 3, 0.5) + end", 0.0), 7.0);
         assert_eq!(eval("1 / 0", 0.0), 0.0);
         assert_eq!(eval("Math.sin(0) + 1e-1", 0.0), 0.1);
+        assert_eq!(eval("[4, 9, 2+1, 7][i] * 2", 0.0), 14.0);
+        assert_eq!(eval("[4, 9][i]", 0.0), 9.0);
     }
 
     #[test]

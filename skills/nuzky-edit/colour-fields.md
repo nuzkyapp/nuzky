@@ -14,7 +14,7 @@ Two or three graphics of 6 to 15 s a minute, plain footage between them; let eac
 
 `{"type":"addGraphic","startUs":…,"durationUs":…,"scene":{"name":"…","fields":{…}},"cues":[{"name":"two","timeUs":<start_us of the word>}]}`, with `fields`:
 
-- `colors`: `[dark, main, accent]`, and `light` if you want, as #RRGGBB, the same all through a video: the brand's, else from this footage: the darkest clothes, the largest saturated colour, the one bright detail.
+- `colors`: `[dark, main, accent, light]` as #RRGGBB, the last if you want, the same all through a video: the brand's, else from this footage: the darkest clothes, the largest saturated colour, the one bright detail.
 - `font`: Literata (a bookish serif), Inter, Montserrat, Poppins, Lexend, Roboto, Oswald, Anton or Bebas Neue: the brand's, or what fits the voice.
 - `beats`: the first says what is there, **each later one only what changes** and `at`, the cue it lands on. What it leaves out stays, null takes a key away, `"clear": true` clears words, cells and drawings first.
 
