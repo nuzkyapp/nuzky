@@ -58,9 +58,12 @@ function modeOf(clip: Clip | null, panel: string | null, mask: boolean): Mode {
   return panel === MASK && mask ? 'mask' : 'place';
 }
 
+/** An edge under a finger, and how far from the edge itself the finger sees it: one out of sight waits at the rim. */
+type Grip = { edge: Edge; off: Pt };
+
 type Gesture = {
   mode: Mode;
-  edge: Edge | null;
+  grip: Grip | null;
   clipId: string;
   tUs: number;
   /** Every caption of the track moves with the one under the finger. */
@@ -80,7 +83,7 @@ type Gesture = {
 };
 
 /** A finger that has not moved yet: the layer it is on, whether it holds the selected one, and which of its edges. */
-type Press = { at: Pt; hit: LayerBounds | null; holds: boolean; edge: Edge | null };
+type Press = { at: Pt; hit: LayerBounds | null; holds: boolean; grip: Grip | null };
 
 type Box = { width: number; height: number };
 
@@ -192,7 +195,7 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
   };
 
   /** The edge of the selected layer a finger at `p` takes, while edges can be dragged; the middle of a small one is left to move it. */
-  const edgeAt = (p: Pt): Edge | null => {
+  const edgeAt = (p: Pt): Grip | null => {
     const { mode, shown, layer, k, pin } = now.current;
     if (!shown || !layer || (mode !== 'crop' && mode !== 'stretch')) return null;
     const { corners } = layer;
@@ -200,19 +203,20 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
     const within = nearQuad(p, corners, 0)
       ? Math.min(reach, Math.min(dist(corners[0], corners[1]), dist(corners[0], corners[3])) / 4)
       : reach;
-    let best: Edge | null = null;
+    let best: Grip | null = null;
     let least = within;
     for (const { edge, from, to } of EDGE_CORNERS) {
       const [a, b] = [corners[from], corners[to]];
-      const bar = pin(middle(a, b));
+      const mid = middle(a, b);
+      const bar = pin(mid);
       const far = Math.min(toSegment(p, a, b), dist(p, bar) <= reach ? (dist(p, bar) / reach) * within : Infinity);
-      if (far <= least) [best, least] = [edge, far];
+      if (far <= least) [best, least] = [{ edge, off: [bar[0] - mid[0], bar[1] - mid[1]] }, far];
     }
     return best;
   };
 
   /** Takes hold of a layer with the fingers that are down; null when it cannot move now. */
-  const hold = (clipId: string, at: Shown, touches: Pt[], mode: Mode, edge: Edge | null = null): Gesture | null => {
+  const hold = (clipId: string, at: Shown, touches: Pt[], mode: Mode, grip: Grip | null = null): Gesture | null => {
     const project = useEngine.getState().snapshot?.project;
     const found = project && findClip(project, clipId);
     if (now.current.lock) {
@@ -228,7 +232,7 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
     const every = useCaptionUi.getState().all && isCaptionTrack(found.track) && keyframes.length === 0;
     return {
       mode,
-      edge,
+      grip,
       clipId,
       tUs,
       captions: every ? found.track.id : null,
@@ -255,7 +259,7 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
     }
     const at = canvasPoint(e);
     const holds = !!layer && (mode === 'mask' || nearQuad(at, layer.corners, SLOP_PT / k));
-    press.current = { at: touches[0], hit: layerAt(project, layers, at, useEngine.getState().transport.tUs, k), holds, edge: edgeAt(at) };
+    press.current = { at: touches[0], hit: layerAt(project, layers, at, useEngine.getState().transport.tUs, k), holds, grip: edgeAt(at) };
   };
 
   const move = (e: GestureResponderEvent) => {
@@ -270,7 +274,7 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
     if (!g) return;
     if (touches.length !== g.touches.length) {
       // An edge follows the finger that took it, so it stays where it is once another one comes.
-      if (g.edge) return void (g.touches = []);
+      if (g.grip) return void (g.touches = []);
       Object.assign(g, { base: g.now, from: g.live, touches, turned: g.turned || touches.length >= 2 });
       return;
     }
@@ -284,7 +288,7 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
   const grab = (p: Press, touches: Pt[]): Gesture | null => {
     const { project, clip, layer, free, mode } = now.current;
     const start = touches.length === 1 ? [p.at] : touches;
-    if (p.edge && touches.length === 1 && clip && layer) return hold(clip.id, layer, start, mode, p.edge);
+    if (p.grip && touches.length === 1 && clip && layer) return hold(clip.id, layer, start, mode, p.grip);
     if ((p.holds || touches.length >= 2) && clip && layer) return hold(clip.id, layer, start, mode === 'mask' ? 'mask' : 'place');
     const found = p.hit && findClip(project, p.hit.clipId);
     if (!p.hit || !found || !free || found.track.id === MAIN_TRACK || useEditor.getState().picked) return null;
@@ -294,7 +298,7 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
   };
 
   const drag = (g: Gesture, touches: Pt[]) => {
-    const guides = g.edge ? dragEdge(g, g.edge, touches) : g.mode === 'mask' ? dragMask(g, touches) : dragLayer(g, touches);
+    const guides = g.grip ? dragEdge(g, g.grip, touches) : g.mode === 'mask' ? dragMask(g, touches) : dragLayer(g, touches);
     setLive({ ...g.live, guides, mask: g.now.mask });
     const cmds = editsOf(now.current.project, g);
     if (cmds.length > 0) showEdits(cmds);
@@ -316,10 +320,13 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
     return guides;
   };
 
-  /** An edge of the crop, or of a shape, which grows from the edge across; where the finger is counts from where it took hold. */
-  const dragEdge = (g: Gesture, edge: Edge, touches: Pt[]): Guides => {
+  /** An edge of the crop, or of a shape, which grows from the edge across; where the finger is counts from where it took
+   * hold. Dragged inwards, an edge out of sight comes to where its bar is; outwards it goes on from where it is. */
+  const dragEdge = (g: Gesture, { edge, off }: Grip, touches: Pt[]): Guides => {
     const { k, cw, ch } = now.current;
-    const { dx, dy } = travel(g, touches);
+    const by = travel(g, touches);
+    const [x, y] = by.dx * off[0] + by.dy * off[1] > 0 ? off : [0, 0];
+    const [dx, dy] = [by.dx + x, by.dy + y];
     const held = { edge, ...g.from, base: g.base, from: [0, 0] as Pt };
     const size: Pt = [cw, ch];
     if (g.mode === 'stretch' && g.size) {
