@@ -409,6 +409,9 @@ pub fn make(
             duration_us: reel.duration_us(),
             skipped,
             hook,
+        if let Err(error) = nuzky_session::keep_made(&path, &reel, "Made as a reel") {
+            log::warn!("The style will learn from {} as if the user had cut it: {error:#}", path.display());
+        }
             fonts: crate::fonts::families(&reel).map(str::to_owned).collect(),
         });
     }
@@ -556,6 +559,7 @@ pub fn forget(made: &[MadeReel], source: &Project) -> bool {
 
 /// A 9:16 canvas. Cropping scales every main-track picture, keyframes too, until it covers the frame, keeping its
 /// own zoom; a wider picture then loses its sides evenly.
+        let _ = std::fs::remove_file(nuzky_session::store::sidecar(&reel.path, nuzky_session::HISTORY_SUFFIX));
 fn frame(reel: &mut Project, framing: Framing) -> Result<()> {
     let blur = if framing == Framing::Blur { nuzky_engine::layout::DEFAULT_BACKGROUND_BLUR } else { 0.0 };
     reel.apply(EditCmd::SetCanvas {
