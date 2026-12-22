@@ -131,6 +131,8 @@ enum Kind {
     },
     Person(Arc<Mesh>),
     Mesh(Arc<Mesh>),
+    /// A body whose measures differ between copies or change.
+    Varied(Box<Measured>),
     Surface {
         at: Box<[Num; 3]>,
         cells: usize,
@@ -138,7 +140,84 @@ enum Kind {
     Text(Box<Lettering>),
 }
 
+/// What a body is, without its measures.
+enum Shape {
+    Plane,
+    Sphere,
+    Capsule,
+    Cylinder,
+    Cone,
+    Torus,
+    Extrude(String),
+    Tube(Vec<P3>, bool),
+}
+
+/// A shape's measures as written: radius, radiusTop, height, tube, depth and bevel, then the sides of its size.
+struct Measured {
+    shape: Shape,
+    dims: [Option<Num>; 6],
+    sides: Vec<Num>,
+}
+
+impl Measured {
+    fn at(&self, vars: &Vars, rounded: bool) -> Result<Arc<Mesh>, String> {
+        // Copies of nearly one size share a body, so a crowd or a growing one makes a few dozen, not thousands.
+        let near = |v: f32| {
+            if !rounded || v <= 0.0 {
+                return v;
+            }
+            let step = v.log2().floor().exp2() / 32.0;
+            (v / step).round() * step
+        };
+        let names = ["radius", "radiusTop", "height", "tube", "depth", "bevel"];
+        let mut given = [None; 6];
+        for (k, dim) in self.dims.iter().enumerate() {
+            let Some(dim) = dim else { continue };
+            let v = near(dim.at(vars));
+            if !rounded && !(0.0..=1000.0).contains(&v) {
+                return Err(format!("{} is 0 to 1000", names[k]));
+            }
+            given[k] = Some(v.clamp(0.0, 1000.0));
+        }
+        let side = |k: usize, default: f32| {
+            self.sides.get(k).or(self.sides.first()).map_or(default, |v| near(v.at(vars)).clamp(0.0, 1000.0))
+        };
+        let [radius, top, height, tube, depth, bevel] = given;
+        let (r, h) = (radius.unwrap_or(0.5), height.unwrap_or(1.0));
+        Ok(match &self.shape {
+            Shape::Plane => {
+                let (w, h) = (side(0, 1.0), side(1, side(0, 1.0)));
+                made(("plane", bits(&[w, h])), || mesh::plane(w, h))
+            }
+            Shape::Sphere => made(("sphere", r.to_bits()), || mesh::lathe(&mesh::capsule(r, 0.0), mesh::around(r))),
+            Shape::Capsule => made(("capsule", bits(&[r, h])), || mesh::lathe(&mesh::capsule(r, h), mesh::around(r))),
+            Shape::Cylinder | Shape::Cone => {
+                let top = top.unwrap_or(if matches!(self.shape, Shape::Cone) { 0.0 } else { r });
+                let bevel = bevel.unwrap_or(h.min(r) * 0.06);
+                made(("cylinder", bits(&[top, r, h, bevel])), || {
+                    mesh::lathe(&mesh::cylinder(top, r, h, bevel), mesh::around(top.max(r)))
+                })
+            }
+            Shape::Torus => {
+                let tube = tube.unwrap_or(r * 0.3);
+                made(("torus", bits(&[r, tube])), || mesh::torus(r, tube))
+            }
+            Shape::Extrude(d) => {
+                let across = side(0, 2.0).max(0.001);
+                let (depth, bevel) = (depth.unwrap_or(across * 0.2), bevel.unwrap_or(across * 0.02));
+                let shapes = if rounded { drawn(d, across).unwrap_or_default() } else { drawn(d, across)? };
+                made(("extrude", d, bits(&[across, depth, bevel])), || mesh::extrude(&shapes, depth, bevel, 4))
+            }
+            Shape::Tube(path, closed) => {
+                let thick = radius.unwrap_or(0.1);
+                made(("tube", bits(path.as_flattened()), thick.to_bits(), closed), || mesh::tube(path, thick, *closed))
+            }
+        })
+    }
+}
+
 struct Object {
+    name: String,
     kind: Kind,
     count: usize,
     motion: Motion,
@@ -322,8 +401,14 @@ pub struct Frame {
     pub pictures: HashMap<String, Arc<Picture>>,
     /// The scene's 2D picture and its place in the layer: left, top, width and height, 0..1.
     pub overlay: Option<(crate::gpu::Image, [f32; 4])>,
+    /// Each text and the person, by id or words, with the box around it in the scene.
+    pub marks: Vec<Mark>,
     /// Pictures averaged for this frame.
     pub samples: u32,
+    /// Pixels along a side of its shadow maps.
+    pub shadow_side: u32,
+    /// The share of the view's sides it is drawn at; the layer shows it at full size.
+    pub detail: f32,
 }
 
 impl Frame {
@@ -334,6 +419,8 @@ impl Frame {
 
 /// The picture of the person cut out of the main footage, as a material names it.
 pub const PERSON: &str = "@person";
+/// How much wider and higher than the frame that picture is.
+pub const PERSON_ROOM: f32 = 1.4;
 
 fn turned(from: [f32; 4], turns: &Option<([f32; 4], Num)>, vars: &Vars) -> [f32; 4] {
     let Some((to, mix)) = turns else { return from };
@@ -482,20 +569,27 @@ impl Maker<'_> {
         })
     }
 
-    fn objects(&mut self, specs: &[ObjectSpec], path: &str, depth: usize) -> Result<Vec<Object>, String> {
+    fn objects(&mut self, specs: &[serde_json::Value], path: &str, depth: usize) -> Result<Vec<Object>, String> {
         if depth > MAX_NESTING {
             return Err(format!("{path}: groups nest at most {MAX_NESTING} deep"));
         }
-        specs
-            .iter()
-            .enumerate()
-            .map(|(k, spec)| {
-                let path = format!("{path}[{k}]");
+        let mut made = Vec::with_capacity(specs.len());
+        let mut wrong = Vec::new();
+        for (k, spec) in specs.iter().enumerate() {
+            let path = format!("{path}[{k}]");
+            let object = spec::read::<ObjectSpec>(spec, &path).and_then(|spec| {
                 let named = spec.id.as_ref().map(|id| format!(" (id \"{id}\")")).unwrap_or_default();
-                self.object(spec, &path, depth)
+                self.object(&spec, &path, depth)
                     .map_err(|why| if why.starts_with("three.") { why } else { format!("{path}{named}: {why}") })
-            })
-            .collect()
+            });
+            match object {
+                Ok(object) => made.push(object),
+                // All that is wrong at once, so it is put right in one step.
+                Err(why) if wrong.len() < 6 => wrong.push(why),
+                Err(_) => {}
+            }
+        }
+        if wrong.is_empty() { Ok(made) } else { Err(wrong.join("; ")) }
     }
 
     fn object(&mut self, spec: &ObjectSpec, path: &str, depth: usize) -> Result<Object, String> {
@@ -513,7 +607,9 @@ impl Maker<'_> {
         if spec.each.is_some() && !matches!(kind, Kind::Text(_)) {
             return Err("each moves the letters of a text; use count and expressions of i for copies".into());
         }
+        let words = || spec.text.as_ref().or(spec.id.as_ref()).cloned().unwrap_or_else(|| spec.kind.clone());
         Ok(Object {
+            name: spec.id.clone().unwrap_or_else(words),
             kind,
             count,
             motion: self.motion(&MotionSpec {
@@ -573,72 +669,74 @@ impl Maker<'_> {
             Some(spec::Size::One(v)) => vec![Num::of(v, &self.clock)?],
             Some(spec::Size::Each(all)) => all.iter().map(|v| Num::of(v, &self.clock)).collect::<Result<_, _>>()?,
         };
-        if spec.kind != "box" && !sides.iter().all(Num::constant) {
-            return Err("only a box takes expressions in size; change others with scale".into());
-        }
-        let size = |k: usize, default: f32| sides.get(k).map_or(default, |v| v.at(&Vars::default()));
+        let num = |v: &Option<NumSpec>| v.as_ref().map(|v| Num::of(v, &self.clock)).transpose();
+        let dims = [
+            num(&spec.radius)?,
+            num(&spec.radius_top)?,
+            num(&spec.height)?,
+            num(&spec.tube)?,
+            num(&spec.depth)?,
+            num(&spec.bevel)?,
+        ];
+        let plain = Vars { end: self.clock.duration, n: 1.0, ..Default::default() };
         let positive = |v: f32, name: &str| {
             if v.is_finite() && (0.0..=1000.0).contains(&v) { Ok(v) } else { Err(format!("{name} is 0 to 1000")) }
         };
-        let radius = positive(spec.radius.unwrap_or(0.5), "radius")?;
-        let height = positive(spec.height.unwrap_or(1.0), "height")?;
-        let bevel = |default: f32| positive(spec.bevel.unwrap_or(default), "bevel");
+        let dim = |k: usize, name: &str| dims[k].as_ref().map(|v| positive(v.at(&plain), name)).transpose();
+        let shape = match spec.kind.as_str() {
+            "plane" => Some(Shape::Plane),
+            "sphere" => Some(Shape::Sphere),
+            "capsule" => Some(Shape::Capsule),
+            "cylinder" => Some(Shape::Cylinder),
+            "cone" => Some(Shape::Cone),
+            "torus" => Some(Shape::Torus),
+            "extrude" => Some(Shape::Extrude(spec.d.clone().ok_or("extrude needs d, an SVG path")?)),
+            "tube" => {
+                let path = self.path(spec, 3, "tube needs path, the points it runs through as [[x, y, z], …]")?;
+                Some(Shape::Tube(path, spec.closed.unwrap_or(false)))
+            }
+            _ => None,
+        };
+        if let Some(shape) = shape {
+            let varied = !dims.iter().flatten().chain(&sides).all(Num::constant);
+            let body = Measured { shape, dims, sides };
+            let first = body.at(&plain, false);
+            if varied {
+                return Ok(Kind::Varied(Box::new(body)));
+            }
+            let mesh = first?;
+            if mesh.vertices.len() > mesh::MAX_VERTICES {
+                return Err("the body has too many points".into());
+            }
+            return Ok(Kind::Mesh(mesh));
+        }
+        let size = |k: usize, default: f32| sides.get(k).map_or(default, |v| v.at(&plain));
         let kind = match spec.kind.as_str() {
             "group" => Kind::Group,
-            "text" => Kind::Text(Box::new(self.lettering(spec, size(0, 1.5), bevel(size(0, 1.5) * 0.022)?)?)),
+            "text" => {
+                if !sides.iter().chain(dims.iter().flatten()).all(Num::constant) {
+                    return Err("a text's size, depth and bevel are plain numbers; change it with scale".into());
+                }
+                let size = size(0, 1.5);
+                let bevel = dim(5, "bevel")?.unwrap_or(size * 0.022);
+                Kind::Text(Box::new(self.lettering(spec, size, dim(4, "depth")?, bevel)?))
+            }
             "box" => {
                 let side = |k: usize| sides.get(k).or(sides.first()).cloned().unwrap_or(Num::Const(1.0));
                 let size = [side(0), side(1), side(2)];
-                let least =
-                    size.iter().filter(|n| n.constant()).map(|n| n.at(&Vars::default())).fold(f32::MAX, f32::min);
-                let bevel = bevel(if least < f32::MAX { least * 0.08 } else { 0.05 })?;
-                let corner = positive(spec.radius.unwrap_or(bevel * 1.5), "radius")?;
+                let least = size.iter().filter(|n| n.constant()).map(|n| n.at(&plain)).fold(f32::MAX, f32::min);
+                let bevel = dim(5, "bevel")?.unwrap_or(if least < f32::MAX { least * 0.08 } else { 0.05 });
+                let corner = dim(0, "radius")?.unwrap_or(bevel * 1.5);
                 let own = 2.0 * corner.max(bevel) + bevel + 0.002;
                 let corners = made(("box", bits(&[bevel, corner])), || {
-                    mesh::extrude(
-                        &[vec![mesh::rounded(own - bevel, own - bevel, corner)]],
-                        2.0 * bevel + 0.002,
-                        bevel,
-                        4,
-                    )
+                    let ring = mesh::rounded(own - bevel, own - bevel, corner);
+                    mesh::extrude(&[vec![ring]], 2.0 * bevel + 0.002, bevel, 4)
                 });
                 Kind::Box { corners, size: Box::new(size), own }
             }
             "person" => {
-                let [w, h] = self.canvas.map(|v| v / self.canvas[0].min(self.canvas[1]) * VIEW);
+                let [w, h] = self.canvas.map(|v| v / self.canvas[0].min(self.canvas[1]) * VIEW * PERSON_ROOM);
                 Kind::Person(made(("person", bits(&[w, h])), || mesh::plane(w, h)))
-            }
-            "plane" => {
-                let [w, h] = [positive(size(0, 1.0), "size")?, positive(size(1, size(0, 1.0)), "size")?];
-                Kind::Mesh(made(("plane", bits(&[w, h])), || mesh::plane(w, h)))
-            }
-            "sphere" => Kind::Mesh(made(("sphere", radius.to_bits()), || {
-                mesh::lathe(&mesh::capsule(radius, 0.0), mesh::around(radius))
-            })),
-            "capsule" => Kind::Mesh(made(("capsule", bits(&[radius, height])), || {
-                mesh::lathe(&mesh::capsule(radius, height), mesh::around(radius))
-            })),
-            "cylinder" | "cone" => {
-                let top =
-                    positive(spec.radius_top.unwrap_or(if spec.kind == "cone" { 0.0 } else { radius }), "radiusTop")?;
-                let bevel = bevel(height.min(radius) * 0.06)?;
-                Kind::Mesh(made(("cylinder", bits(&[top, radius, height, bevel])), || {
-                    mesh::lathe(&mesh::cylinder(top, radius, height, bevel), mesh::around(top.max(radius)))
-                }))
-            }
-            "torus" => {
-                let tube = positive(spec.tube.unwrap_or(radius * 0.3), "tube")?;
-                Kind::Mesh(made(("torus", bits(&[radius, tube])), || mesh::torus(radius, tube)))
-            }
-            "extrude" => {
-                let d = spec.d.as_deref().ok_or("extrude needs d, an SVG path")?;
-                let across = positive(size(0, 2.0), "size")?;
-                let depth = positive(spec.depth.unwrap_or(across * 0.2), "depth")?;
-                let bevel = bevel(across * 0.02)?;
-                let shapes = drawn(d, across)?;
-                Kind::Mesh(made(("extrude", d, bits(&[across, depth, bevel])), || {
-                    mesh::extrude(&shapes, depth, bevel, 4)
-                }))
             }
             "lathe" => {
                 let path =
@@ -646,14 +744,6 @@ impl Maker<'_> {
                 let profile: Vec<[f32; 2]> = path.iter().map(|p| [p[0].max(0.0), p[1]]).collect();
                 Kind::Mesh(made(("lathe", bits(profile.as_flattened())), || {
                     mesh::lathe(&profile, mesh::around(profile.iter().fold(0.0, |m, p| p[0].max(m))))
-                }))
-            }
-            "tube" => {
-                let path = self.path(spec, 3, "tube needs path, the points it runs through as [[x, y, z], …]")?;
-                let thick = positive(spec.radius.unwrap_or(0.1), "radius")?;
-                let closed = spec.closed.unwrap_or(false);
-                Kind::Mesh(made(("tube", bits(path.as_flattened()), thick.to_bits(), closed), || {
-                    mesh::tube(&path, thick, closed)
                 }))
             }
             "surface" => {
@@ -694,7 +784,7 @@ impl Maker<'_> {
             .collect()
     }
 
-    fn lettering(&mut self, spec: &ObjectSpec, size: f32, bevel: f32) -> Result<Lettering, String> {
+    fn lettering(&mut self, spec: &ObjectSpec, size: f32, depth: Option<f32>, bevel: f32) -> Result<Lettering, String> {
         if !(0.05..=100.0).contains(&size) {
             return Err("a text's size is 0.05 to 100".into());
         }
@@ -730,7 +820,7 @@ impl Maker<'_> {
             size,
             max_width: spec.max_width,
             width: spec.width,
-            depth: spec.depth.unwrap_or(size * 0.25).clamp(0.001, 100.0),
+            depth: depth.unwrap_or(size * 0.25).clamp(0.001, 100.0),
             bevel,
             value,
             laid: Mutex::default(),
@@ -800,8 +890,13 @@ impl Maker<'_> {
             side: color(&spec.side, "#4A4E58")?,
             bottom: color(&spec.bottom, "#2A2622")?,
             rim: {
-                let [r, g, b, _] = color(&spec.rim, "#DCE6FF")?;
-                [r, g, b, spec.rim_intensity.unwrap_or(0.7).clamp(0.0, 10.0)]
+                let (tint, strength) = match &spec.rim {
+                    Some(spec::Rim::Color(tint)) => (tint.as_str(), None),
+                    Some(spec::Rim::Strength(v)) => ("#DCE6FF", Some(*v)),
+                    None => ("#DCE6FF", None),
+                };
+                let [r, g, b, _] = self.color(tint)?;
+                [r, g, b, spec.rim_intensity.or(strength).unwrap_or(0.7).clamp(0.0, 10.0)]
             },
             intensity: self.num(&spec.intensity, 1.0)?,
             footage: spec.footage.unwrap_or(0.45).clamp(0.0, 1.0),
@@ -961,7 +1056,9 @@ pub fn build(
     canvas: [f32; 2],
     fonts: &mut Fonts,
 ) -> Result<Built, String> {
-    let spec: ThreeSpec = serde_json::from_value(value.clone()).map_err(|e| format!("three: {e}"))?;
+    let spec: ThreeSpec = spec::read(value, "three")?;
+    let camera: CameraSpec = spec::read(&spec.camera, "three.camera")?;
+    let env: EnvSpec = spec::read(&spec.env, "three.env")?;
     let mut m = Maker {
         clock: Clock { cues, duration },
         canvas,
@@ -975,8 +1072,14 @@ pub fn build(
         let name = name.to_owned();
         move |why: String| format!("three.{name}: {why}")
     };
-    let default_lamps = [LightSpec { kind: "directional".into(), ..Default::default() }];
-    let lamps = spec.lights.as_deref().unwrap_or(&default_lamps);
+    let lamps = match &spec.lights {
+        None => vec![LightSpec { kind: "directional".into(), ..Default::default() }],
+        Some(list) => list
+            .iter()
+            .enumerate()
+            .map(|(k, l)| spec::read(l, &format!("three.lights[{k}]")))
+            .collect::<Result<_, _>>()?,
+    };
     if lamps.len() > MAX_LIGHTS {
         return Err(format!("three.lights: at most {MAX_LIGHTS}"));
     }
@@ -997,9 +1100,9 @@ pub fn build(
         .map_err(named("background"))?;
     let objects = m.objects(&spec.objects, "three.objects", 0)?;
     let built = Built {
-        camera: m.camera(&spec.camera).map_err(named("camera"))?,
+        camera: m.camera(&camera).map_err(named("camera"))?,
         lamps,
-        env: m.env(&spec.env).map_err(named("env"))?,
+        env: m.env(&env).map_err(named("env"))?,
         floor: m.plane(&spec.floor).map_err(named("floor"))?,
         wall: m.plane(&spec.wall).map_err(named("wall"))?,
         background,
@@ -1030,10 +1133,20 @@ pub fn build(
 
 type BatchKey = (Layering, u64, Option<String>, Option<u64>, bool);
 
+/// Something of the scene that has to be seen: words, or the person.
+#[derive(Clone, Debug)]
+pub struct Mark {
+    pub name: String,
+    pub person: bool,
+    pub corners: Vec<P3>,
+    pub opacity: f32,
+}
+
 struct Gather<'a> {
     fonts: &'a mut Fonts,
     batches: BTreeMap<BatchKey, (Arc<Mesh>, Vec<Instance>)>,
     total: usize,
+    marks: Vec<Mark>,
     low: P3,
     high: P3,
 }
@@ -1043,7 +1156,14 @@ impl Built {
     pub fn frame(&self, fonts: &mut Fonts, t: f64) -> Frame {
         let opens = Vars { t, end: self.end, n: 1.0, ..Default::default() };
         let closes = Vars { t: t + SHUTTER, ..opens };
-        let mut g = Gather { fonts, batches: BTreeMap::new(), total: 0, low: [f32::MAX; 3], high: [f32::MIN; 3] };
+        let mut g = Gather {
+            fonts,
+            batches: BTreeMap::new(),
+            total: 0,
+            marks: Vec::new(),
+            low: [f32::MAX; 3],
+            high: [f32::MIN; 3],
+        };
         for object in &self.objects {
             object.gather([&IDENTITY, &IDENTITY], [opens, closes], &mut g);
         }
@@ -1130,7 +1250,10 @@ impl Built {
             shaders: self.shaders.clone(),
             pictures: HashMap::new(),
             overlay: None,
+            marks: g.marks,
             samples: 16,
+            shadow_side: 2048,
+            detail: 1.0,
         }
     }
 }
@@ -1142,10 +1265,12 @@ impl Object {
                 return;
             }
             let point = self.points.as_ref().map(|p| p[i]);
-            let (point, tile) = point.map_or(([0.0; 3], [0.0; 2]), |(p, t)| (p.map(f64::from), t.map(f64::from)));
             let inner = vars.map(|v| {
                 let (vary, copy) = self.vary.map_or((v.vary, v.copy), |vary| (vary, i as f64));
-                Vars { i: i as f64, n: self.count as f64, parent: v.i, point, tile, vary, copy, ..v }
+                let (point, tile) = point.map_or((v.point, v.tile), |(p, t)| (p.map(f64::from), t.map(f64::from)));
+                // A single part of a copy counts as that copy.
+                let (own, n) = if self.count == 1 { (v.i, v.n) } else { (i as f64, self.count as f64) };
+                Vars { i: own, n, parent: v.i, point, tile, vary, copy, ..v }
             });
             if self.shown.as_ref().is_some_and(|s| s.at(&inner[0]) == 0.0) {
                 continue;
@@ -1160,19 +1285,28 @@ impl Object {
             if self.stand {
                 let low = match &self.kind {
                     Kind::Mesh(mesh) => mesh.bounds[0][1],
+                    Kind::Varied(body) => body.at(&inner[0], true).map_or(0.0, |mesh| mesh.bounds[0][1]),
                     Kind::Text(text) => {
                         self.letters(text, &inner[0], g.fonts).iter().fold(0.0f32, |low, l| low.min(l.at[1]))
                     }
                     Kind::Box { size, .. } => -size[1].at(&inner[0]) / 2.0,
-                    Kind::Person(mesh) => mesh.bounds[0][1],
+                    Kind::Person(mesh) => mesh.bounds[0][1] / PERSON_ROOM,
                     Kind::Group | Kind::Surface { .. } => 0.0,
                 };
                 let up: M34 = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, -low], [0.0, 0.0, 1.0, 0.0]];
                 at = at.map(|m| compose(&m, &up));
             }
+            if matches!(self.kind, Kind::Text(_) | Kind::Person(_)) {
+                self.mark(&at[0], &inner[0], g);
+            }
             match &self.kind {
                 Kind::Group => {}
                 Kind::Mesh(mesh) | Kind::Person(mesh) => self.put(mesh, at, &inner[0], i, [0.0; 4], g),
+                Kind::Varied(body) => {
+                    if let Ok(mesh) = body.at(&inner[0], true) {
+                        self.put(&mesh, at, &inner[0], i, [0.0; 4], g);
+                    }
+                }
                 Kind::Box { corners, size, own } => {
                     let size = [0, 1, 2].map(|c| size[c].at(&inner[0]).clamp(0.0, 1000.0));
                     let deep = corners.bounds[1][2] * 2.0;
@@ -1201,6 +1335,29 @@ impl Object {
                 child.gather([&at[0], &at[1]], inner, g);
             }
         }
+    }
+
+    fn mark(&self, at: &M34, vars: &Vars, g: &mut Gather) {
+        let mut corners = Vec::new();
+        let mut around = |[lo, hi]: [P3; 2], off: [f32; 2]| {
+            for (x, y) in [(lo[0], lo[1]), (hi[0], lo[1]), (hi[0], hi[1]), (lo[0], hi[1])] {
+                corners.push(apply(at, [x + off[0], y + off[1], hi[2]]));
+            }
+        };
+        let person = match &self.kind {
+            Kind::Text(text) => {
+                self.letters(text, vars, g.fonts).iter().for_each(|l| around(l.mesh.bounds, l.at));
+                false
+            }
+            Kind::Person(mesh) => {
+                // The part of them in the frame, where the footage may end.
+                around(mesh.bounds.map(|corner| mul(corner, 1.0 / PERSON_ROOM)), [0.0; 2]);
+                true
+            }
+            _ => return,
+        };
+        let opacity = self.material.opacity.at(vars);
+        g.marks.push(Mark { name: self.name.clone(), person, corners, opacity });
     }
 
     fn letters(&self, text: &Lettering, vars: &Vars, fonts: &mut Fonts) -> Arc<Vec<Letter>> {
@@ -1284,6 +1441,80 @@ fn facing(m: &M34, to: P3) -> M34 {
     std::array::from_fn(|r| [right[r] * size[0], up[r] * size[1], ahead[r] * size[2], at[r]])
 }
 
+/// What is wrong with how the scene shows its words and the person, at scene seconds: the kind, whose it is, when and
+/// what. `captions` gives the captions' boxes on the frame at a time, as shares of it.
+pub fn findings(
+    built: &Built,
+    fonts: &mut Fonts,
+    canvas: [f32; 2],
+    captions: impl Fn(f64) -> Vec<[f32; 4]>,
+) -> Vec<(&'static str, String, f64, String)> {
+    const STEP: f64 = 0.25;
+    let [left, top, wide, high] = built.view;
+    let shown = |t: f64, fonts: &mut Fonts| -> Vec<(Mark, [f32; 4])> {
+        let frame = built.frame(fonts, t);
+        let place = draw::projection(&frame, canvas[0] * wide / (canvas[1] * high));
+        let boxed = |m: Mark| {
+            let mut r = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+            for p in m.corners.iter().map(|&c| place(c)) {
+                let [x, y] = p?;
+                r = [r[0].min(x), r[1].min(y), r[2].max(x), r[3].max(y)];
+            }
+            Some((m, r))
+        };
+        frame.marks.into_iter().filter(|m| !m.corners.is_empty() && m.opacity > 0.5).filter_map(boxed).collect()
+    };
+    let mut out: Vec<(&'static str, String, f64, String)> = Vec::new();
+    let mut found = |kind: &'static str, name: &str, at: f64, why: String| {
+        if !out.iter().any(|(k, n, ..)| *k == kind && n == name) {
+            out.push((kind, name.chars().take(40).collect(), (at * 100.0).round() / 100.0, why));
+        }
+    };
+    let count = ((built.end / STEP) as usize).clamp(1, 60);
+    for k in 0..count {
+        let t = (k as f64 + 0.5) * built.end / count as f64;
+        let (now, soon) = (shown(t, fonts), shown(t + 0.1, fonts));
+        for (mark, r) in &now {
+            // Only at rest: on its way in or out it may be anywhere.
+            let still =
+                soon.iter().any(|(m, s)| m.name == mark.name && r.iter().zip(s).all(|(a, b)| (a - b).abs() < 0.01));
+            if !still || r[2] < 0.0 || r[0] > 1.0 || r[3] < 0.0 || r[1] > 1.0 {
+                continue;
+            }
+            if mark.person {
+                if r[3] < 0.985 {
+                    found(
+                        "person_cut",
+                        "person",
+                        t,
+                        format!(
+                            "the speaker ends {:.0}% above the frame's bottom, so they hang in the air; move them down",
+                            (1.0 - r[3]) * 100.0
+                        ),
+                    );
+                }
+                continue;
+            }
+            let past = [-r[0], -r[1], r[2] - 1.0, r[3] - 1.0].into_iter().fold(0.0, f32::max);
+            if past > 0.01 {
+                found("outside_view", &mark.name, t, format!("{:.0}% of the view's side past its edge", past * 100.0));
+            }
+            let tall = (r[3] - r[1]) * high * canvas[1] / canvas[0].min(canvas[1]);
+            // One scaled to nothing has not come in yet.
+            if (0.004..0.026).contains(&tall) {
+                found("text_small", &mark.name, t, "too small to read on a phone".into());
+            }
+            let on_frame = [left + r[0] * wide, top + r[1] * high, left + r[2] * wide, top + r[3] * high];
+            let over =
+                |c: &[f32; 4]| on_frame[0] < c[2] && c[0] < on_frame[2] && on_frame[1] < c[3] && c[1] < on_frame[3];
+            if captions(t).iter().any(over) {
+                found("covers_captions", &mark.name, t, "lies where the captions are".into());
+            }
+        }
+    }
+    out
+}
+
 /// Two axes across `d`.
 pub fn across(d: P3) -> (P3, P3) {
     let right = unit(cross(d, if d[1].abs() < 0.95 { [0.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0] }));
@@ -1310,5 +1541,136 @@ pub fn shift_expressions(value: &mut serde_json::Value, shift: &impl Fn(f64) -> 
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn built(three: serde_json::Value) -> Result<Built, String> {
+        let cues = BTreeMap::from([("word".to_owned(), 1.0)]);
+        build(&three, &Theme::default(), &cues, 4.0, [1080.0, 1920.0], &mut Fonts::bundled())
+    }
+
+    #[test]
+    fn a_czech_word_becomes_a_letter_body_each_and_a_line_fills_its_width() {
+        let scene = built(json!({"objects": [{"type": "text", "text": "Žluťoučký kůň", "width": 8}]})).unwrap();
+        let frame = scene.frame(&mut Fonts::bundled(), 0.0);
+        assert_eq!(frame.instances.len(), 12);
+        let mark = &frame.marks[0];
+        let (lo, hi) = mark.corners.iter().fold((f32::MAX, f32::MIN), |(lo, hi), c| (lo.min(c[0]), hi.max(c[0])));
+        assert!((hi - lo - 8.0).abs() < 0.4, "{lo} to {hi}");
+    }
+
+    #[test]
+    fn motion_follows_its_cue_and_a_number_counts_up_to_its_value() {
+        let scene = built(json!({"objects": [
+            {"type": "sphere", "position": ["5*step(word, t)", 0, 0]},
+            {"type": "text", "value": 1200, "countUp": "linear(word, 1)"}]}))
+        .unwrap();
+        let mut fonts = Fonts::bundled();
+        let x = |t: f64, fonts: &mut Fonts| {
+            let frame = scene.frame(fonts, t);
+            let ball = frame.batches.iter().find(|b| (b.mesh.bounds[1][1] - 0.5).abs() < 1e-3).unwrap();
+            (frame.instances[ball.first as usize].opens[0][3], frame.instances.len())
+        };
+        assert_eq!(x(0.5, &mut fonts), (0.0, 2));
+        assert_eq!(x(3.0, &mut fonts), (5.0, 1 + "1,200".len()));
+    }
+
+    #[test]
+    fn a_wall_has_uneven_pieces_and_only_some_carry_a_detail() {
+        let scene = built(json!({"objects": [{"type": "box", "points": {"tiles": [10, 6], "rows": 6, "columns": 4},
+            "position": ["px", "py", 0], "size": ["pw", "ph", 0.5],
+            "children": [{"type": "sphere", "radius": 0.1, "if": "rnd(1) < 0.5"}]}]}))
+        .unwrap();
+        let frame = scene.frame(&mut Fonts::bundled(), 0.0);
+        let boxes: Vec<&Instance> = frame.instances.iter().filter(|i| i.pull[3] > 0.5).collect();
+        let details = frame.instances.len() - boxes.len();
+        assert!((18..=30).contains(&boxes.len()) && details > 2 && details < boxes.len(), "{} {details}", boxes.len());
+        let widths: std::collections::BTreeSet<u32> = boxes.iter().map(|b| b.pull[0].to_bits()).collect();
+        assert!(widths.len() > boxes.len() / 2);
+        assert!((frame.radius - 5.9).abs() < 0.3, "{}", frame.radius);
+    }
+
+    #[test]
+    fn copies_differ_in_size_by_an_expression_and_share_a_few_bodies() {
+        let scene = built(json!({"objects": [
+            {"type": "group", "count": 200, "position": ["i", 0, 0], "children": [
+                {"type": "sphere", "radius": "0.5+0.5*rnd(1)"}]},
+            {"type": "cylinder", "radius": "1+t", "height": 2}]}))
+        .unwrap();
+        let mut fonts = Fonts::bundled();
+        let frame = scene.frame(&mut fonts, 1.0);
+        assert_eq!(frame.instances.len(), 201);
+        assert!((8..=36).contains(&frame.batches.len()), "{} bodies", frame.batches.len());
+        let widest = frame.batches.iter().map(|b| b.mesh.bounds[1][0]).fold(0.0, f32::max);
+        assert!((widest - 2.0).abs() < 0.05, "{widest}");
+    }
+
+    #[test]
+    fn a_front_turns_to_the_point_it_looks_at() {
+        let m = facing(&placed([1.0, 2.0, 0.0], [30.0, 10.0, 5.0], [2.0; 3]), [1.0, 2.0, 9.0]);
+        assert!((m[2][2] - 2.0).abs() < 1e-4 && m[0][2].abs() < 1e-4 && m[1][1] > 1.99);
+    }
+
+    #[test]
+    fn a_broken_scene_names_what_is_wrong() {
+        for (three, why) in [
+            (json!({"objects": [{"type": "sphere", "radios": 2}]}), "unknown field `radios`"),
+            (json!({"objects": [{"type": "group", "children": [{"type": "blob"}]}]}), "three.objects[0].children[0]"),
+            (json!({"objects": [{"type": "sphere", "position": ["foo", 0, 0]}]}), "unknown name \"foo\""),
+            (json!({"objects": [{"type": "text", "text": "a", "font": "Comic Sans"}]}), "unknown font"),
+            (
+                json!({"objects": [{"type": "sphere", "count": 5000, "radius": 2, "children": [{"type": "sphere"}]}]}),
+                "at most",
+            ),
+            (
+                json!({"objects": [{"type": "box", "shader": "fn surface(s: Surface) -> Surface { loop {} return s; }"}]}),
+                "loops",
+            ),
+            (json!({"lights": [{"type": "neon"}]}), "three.lights[0]"),
+            (json!({"objects": [{"type": "box", "vary": "x"}, {"type": "sphere", "map": 1}]}), "three.objects[1].map"),
+            (json!({"env": {"top": 0.5}}), "three.env.top: invalid type"),
+            (json!({"objects": [{"type": "box", "size": {"w": 1}}]}), "three.objects[0].size: write a number"),
+        ] {
+            let error = built(three).err().expect("it is refused");
+            assert!(error.contains(why), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_material_reads_no_texture_and_no_setting_of_nuzky() {
+        for (code, why) in [
+            ("fn surface(s: Surface) -> Surface { var o = s; o.color = nuzky.eye.xyz; return o; }", "cannot use"),
+            (
+                "fn surface(s: Surface) -> Surface { var o = s; o.color = nuzky_behind(s.uv, 0.0); return o; }",
+                "call only",
+            ),
+            ("fn surface(s: Surface) -> Surface { return s", "expected"),
+            ("fn other(s: Surface) -> Surface { return s; }", "surface"),
+        ] {
+            let error = draw::check_shader(code).unwrap_err();
+            assert!(error.contains(why), "{error}");
+        }
+        draw::check_shader(
+            "fn surface(s: Surface) -> Surface { var o = s; o.color *= nuzky_noise3(s.position * 4.0); return o; }",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn findings_name_words_past_the_edge_and_a_speaker_in_the_air() {
+        let scene = built(json!({"objects": [
+            {"type": "text", "id": "title", "text": "Too wide here", "size": 4},
+            {"type": "text", "text": "fits", "size": 1.5},
+            {"type": "person", "scale": 0.7}]}))
+        .unwrap();
+        let found = findings(&scene, &mut Fonts::bundled(), [1080.0, 1920.0], |_| Vec::new());
+        let kinds: Vec<(&str, &str)> = found.iter().map(|(kind, name, ..)| (*kind, name.as_str())).collect();
+        assert_eq!(kinds, [("outside_view", "title"), ("person_cut", "person")]);
     }
 }

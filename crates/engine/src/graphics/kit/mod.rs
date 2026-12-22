@@ -442,6 +442,22 @@ mod tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
+    /// Where a face is on a vertical set, in its units: nothing said may hang there.
+    #[test]
+    fn a_vertical_set_keeps_words_off_the_face() {
+        let mut project = project((1080, 1920));
+        for mut scene in kinds() {
+            scene["look"] = json!("studio");
+            let clip = add(&mut project, scene.clone());
+            let ClipContent::Graphic { scene: made, .. } = &clip.content else { unreachable!() };
+            let Some(objects) = made.pointer("/portrait/three/objects").and_then(Value::as_array) else { continue };
+            for text in objects.iter().filter(|o| o["type"] == "text") {
+                let at = |k: usize| text["position"][k].as_f64().unwrap_or(0.0);
+                assert!(at(0).abs() > 2.4 || !(-1.5..3.7).contains(&at(1)), "{scene}: {text}");
+            }
+        }
+    }
+
     #[test]
     fn a_text_twice_as_long_is_never_cut() {
         for size in [(1920, 1080), (1080, 1920)] {
@@ -479,6 +495,7 @@ mod tests {
         let change = |scene: Value| EditCmd::UpdateGraphic {
             clip_id: clip.id.clone(),
             scene: Some(scene),
+            set: None,
             values: None,
             cues: None,
         };

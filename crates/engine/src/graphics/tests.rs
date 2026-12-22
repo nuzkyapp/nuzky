@@ -236,7 +236,8 @@ fn a_new_number_keeps_a_chart_in_proportion_and_an_edited_name_keeps_its_place()
     let at = frame(&p, clip(&p, &id)).unwrap();
     let values =
         BTreeMap::from([("name".into(), GraphicValue::Text("Dianne Glavaš and the whole creative team".into()))]);
-    p.apply(EditCmd::UpdateGraphic { clip_id: id.clone(), scene: None, values: Some(values), cues: None }).unwrap();
+    p.apply(EditCmd::UpdateGraphic { clip_id: id.clone(), scene: None, set: None, values: Some(values), cues: None })
+        .unwrap();
     let longer = frame(&p, clip(&p, &id)).unwrap();
     let left = |f: Frame| f.centre[0] - f.size.0 / 2.0;
     assert_eq!(left(longer), left(at), "a longer name widens the plate from where it is anchored");
@@ -445,17 +446,25 @@ fn a_new_scene_keeps_the_values_it_still_takes() {
     let mut p = project();
     let id = add(&mut p, lower_third(), 1_000_000, 5_000_000, None);
     let renamed = BTreeMap::from([("name".to_owned(), GraphicValue::Text("Tomáš Mach".into()))]);
-    let rename = EditCmd::UpdateGraphic { clip_id: id.clone(), scene: None, values: Some(renamed.clone()), cues: None };
+    let rename = EditCmd::UpdateGraphic {
+        clip_id: id.clone(),
+        scene: None,
+        set: None,
+        values: Some(renamed.clone()),
+        cues: None,
+    };
     p.apply(rename).unwrap();
 
     let mut rebuilt = lower_third();
     rebuilt["root"]["enter"] = json!("fade");
-    p.apply(EditCmd::UpdateGraphic { clip_id: id.clone(), scene: Some(rebuilt), values: None, cues: None }).unwrap();
+    p.apply(EditCmd::UpdateGraphic { clip_id: id.clone(), scene: Some(rebuilt), set: None, values: None, cues: None })
+        .unwrap();
     assert_eq!(values_of(&p, &id), renamed, "a rebuilt scene keeps the name the user typed");
 
     let mut counter = lower_third();
     counter["root"]["children"] = json!([{"type": "number", "id": "name", "value": 12}]);
-    p.apply(EditCmd::UpdateGraphic { clip_id: id.clone(), scene: Some(counter), values: None, cues: None }).unwrap();
+    p.apply(EditCmd::UpdateGraphic { clip_id: id.clone(), scene: Some(counter), set: None, values: None, cues: None })
+        .unwrap();
     assert!(values_of(&p, &id).is_empty(), "a text cannot set the number that took its input's place");
 }
 

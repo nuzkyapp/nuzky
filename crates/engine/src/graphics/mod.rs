@@ -324,6 +324,17 @@ pub fn behind_person(clip: &Clip) -> bool {
     behind(clip) || matches!(&clip.content, ClipContent::Graphic { scene, .. } if front(scene))
 }
 
+/// Takes the person out of the objects of a 3D part, for a look at it that waits for no outline.
+pub fn without_person(objects: &mut Value) {
+    for object in objects.as_array_mut().into_iter().flatten() {
+        if object.get("type").and_then(Value::as_str) == Some("person") {
+            *object = serde_json::json!({"type": "group"});
+        } else if let Some(children) = object.get_mut("children") {
+            without_person(children);
+        }
+    }
+}
+
 /// Whether the graphic's 3D part has the person in the main footage standing in it.
 pub fn holds_person(clip: &Clip) -> bool {
     fn any(objects: Option<&Value>) -> bool {

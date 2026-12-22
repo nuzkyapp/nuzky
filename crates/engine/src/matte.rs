@@ -72,14 +72,7 @@ fn looked_at(cache_dir: &Path, key: &str) -> bool {
 /// Each file a drawn clip with a background shows, with the chunks of it that clips show. Hidden tracks
 /// are left out, as the preview and export leave them out.
 pub fn needed(project: &Project) -> Vec<(Asset, BTreeSet<i64>)> {
-    let fronts: Vec<(i64, i64)> = project
-        .tracks
-        .iter()
-        .filter(|t| !t.hidden)
-        .flat_map(|t| &t.clips)
-        .filter(|c| crate::graphics::behind_person(c) || crate::graphics::holds_person(c))
-        .map(|c| (c.start_us, c.end_us()))
-        .collect();
+    let fronts = scenes_of(project, |c| crate::graphics::behind_person(c) || crate::graphics::holds_person(c));
     let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK);
     shown_chunks(project, |clip, _| {
         let ClipContent::Media { background, chroma_key, .. } = &clip.content else { return Vec::new() };
@@ -142,17 +135,159 @@ pub(crate) fn shown_chunks(
     files
 }
 
-/// What `needed` asks for that is not made yet.
+/// How often what a person holds is looked for: the subject model takes seconds a frame, and a chair or a dog on a lap
+/// moves little.
+const HELD_US: i64 = 3 * CHUNK_US;
+
+/// The part of a file's work that finds what its person holds or sits on during look number `look`: beside the chunks,
+/// which count from 0, these count down from -1.
+fn held_part(look: i64) -> i64 {
+    -1 - look
+}
+
+/// The look of a part `held_part` gave, or `None` for a chunk of the person's outline.
+pub fn held_look(part: i64) -> Option<i64> {
+    (part < 0).then_some(-1 - part)
+}
+
+fn held_at_us(asset: &Asset, look: i64) -> i64 {
+    (look * HELD_US + HELD_US / 2).min((asset.duration_us - 1).max(0))
+}
+
+/// The chunk of the person's outline that look needs.
+pub fn held_outline(asset: &Asset, look: i64) -> i64 {
+    if asset.kind == AssetKind::Image { 0 } else { chunk_of(held_at_us(asset, look)) }
+}
+
+/// What the person of a file holds in the middle of a look; empty when nothing was looked for or found.
+fn held_path(dir: &Path, key: &str, look: i64) -> PathBuf {
+    dir.join("held").join(format!("{key}.{look}.{MATTE_VERSION}.bin"))
+}
+
+/// The chunks of each file in which the person stands in a 3D scene, which shows what they hold with them.
+fn held(project: &Project) -> Vec<(Asset, BTreeSet<i64>)> {
+    let scenes = scenes_of(project, crate::graphics::holds_person);
+    let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK);
+    shown_chunks(project, |clip, _| {
+        let own = main.is_some_and(|t| t.clips.iter().any(|c| c.id == clip.id));
+        let keyed = matches!(&clip.content, ClipContent::Media { chroma_key, .. } if Key::of(chroma_key).is_some());
+        if own && !keyed { scenes.clone() } else { Vec::new() }
+    })
+}
+
+/// When the graphics `which` picks show.
+fn scenes_of(project: &Project, which: impl Fn(&Clip) -> bool) -> Vec<(i64, i64)> {
+    let clips = project.tracks.iter().filter(|t| !t.hidden).flat_map(|t| &t.clips);
+    clips.filter(|c| which(c)).map(|c| (c.start_us, c.end_us())).collect()
+}
+
+/// What `needed` asks for that is not made yet, and for a person in a 3D scene the parts that find what they hold.
 pub fn missing(cache_dir: &Path, project: &Project) -> Vec<(Asset, BTreeSet<i64>)> {
-    needed(project)
-        .into_iter()
-        .filter_map(|(asset, chunks)| {
-            let key = file_key(&asset.path);
-            let left: BTreeSet<i64> =
-                chunks.into_iter().filter(|&c| !chunk_path(cache_dir, &key, c).exists()).collect();
-            (!left.is_empty()).then_some((asset, left))
-        })
-        .collect()
+    let mut files = needed(project);
+    for (asset, chunks) in &mut files {
+        let key = file_key(&asset.path);
+        chunks.retain(|&c| !chunk_path(cache_dir, &key, c).exists());
+    }
+    for (asset, chunks) in held(project) {
+        let key = file_key(&asset.path);
+        let looks: BTreeSet<i64> = chunks.into_iter().map(|c| c * CHUNK_US / HELD_US).collect();
+        let left = looks.into_iter().filter(|&look| !held_path(cache_dir, &key, look).exists()).map(held_part);
+        if let Some((_, parts)) = files.iter_mut().find(|(a, _)| a.path == asset.path) {
+            parts.extend(left);
+        }
+    }
+    files.retain(|(_, parts)| !parts.is_empty());
+    files
+}
+
+/// Finds everything that stands out in a picture: its upright RGBA and size in, the alpha of each pixel out; `None` when
+/// this computer cannot.
+pub type Subject<'a> = dyn FnMut(&[u8], (u32, u32)) -> Result<Option<Vec<u8>>> + 'a;
+
+/// Finds what the person of `asset` holds, wears or sits on in the middle of look `look`, whose `held_outline` is made: what
+/// stands out in the frame and is not them. A little of their edge counts too, so no gap opens as they move.
+pub fn prepare_held(cache_dir: &Path, asset: &Asset, look: i64, subject: &mut Subject) -> Result<()> {
+    let key = file_key(&asset.path);
+    let path = held_path(cache_dir, &key, look);
+    let chunk = held_outline(asset, look);
+    if path.exists() {
+        return Ok(());
+    }
+    let mut decoder = VideoDecoder::open(Path::new(&asset.path))?;
+    let size = matte_size(decoder.source_size());
+    let (upright, shown) = upright_pixels(size, asset);
+    let middle = held_at_us(asset, look);
+    let mut found = Vec::new();
+    let mut frame = None;
+    if !decoder.is_image() {
+        decoder.seek(middle)?;
+    }
+    while let Some((t, next)) = decoder.next_frame()? {
+        if frame.is_some() && t > middle {
+            break;
+        }
+        frame = Some((t, next));
+        if decoder.is_image() {
+            break;
+        }
+    }
+    let person = Mattes::new(cache_dir.to_path_buf());
+    let person = frame.as_ref().and_then(|(t, _)| Chunk::read(&chunk_path(&person.dir, &key, chunk))?.alpha(*t, false));
+    if let (Some((t, frame)), Some(person)) = (frame, person) {
+        let small = decoder.convert(&frame, t, size.0, size.1)?;
+        let pixels = small.data.as_chunks::<4>().0;
+        let picture: Vec<u8> = shown.iter().flat_map(|&i| pixels[i]).collect();
+        if let Some(all) = subject(&picture, upright)? {
+            let own: Vec<u8> = shown.iter().map(|&i| person.data[i * 4 + 3]).collect();
+            let kept = solid_beside(&all, &own, upright);
+            let mut alpha = vec![0; shown.len()];
+            for (&i, &a) in shown.iter().zip(&kept) {
+                alpha[i] = a;
+            }
+            let mut encoder = png::Encoder::new(&mut found, size.0, size.1);
+            encoder.set_color(png::ColorType::Grayscale);
+            encoder.set_compression(png::Compression::Fast);
+            encoder.write_header()?.write_image_data(&alpha).context("Encoding what a person holds")?;
+        }
+    }
+    let dir = path.parent().unwrap_or(cache_dir);
+    std::fs::create_dir_all(dir).context("CACHE_UNAVAILABLE: writing what a person holds")?;
+    let tmp = path.with_extension(format!("{}.part", crate::edit::new_id()));
+    let written = std::fs::write(&tmp, &found).and_then(|()| std::fs::rename(&tmp, &path));
+    if written.is_err() {
+        std::fs::remove_file(&tmp).ok();
+    }
+    written.context("CACHE_UNAVAILABLE: writing what a person holds")?;
+    remove_others(&path);
+    Ok(())
+}
+
+/// What of `all` that stands out lies beside the `person` and is more than a rim of them: a dog or a chair, not the
+/// strands of hair a second model sees a little wider, which would stay behind as a ghost when the head turns.
+fn solid_beside(all: &[u8], person: &[u8], size: (u32, u32)) -> Vec<u8> {
+    let part = |share: u32| (size.0.max(size.1) / share).max(1) as usize;
+    let inverse = |v: &[u8]| v.iter().map(|a| 255 - a).collect::<Vec<u8>>();
+    let inner = eroded(person, size, part(110));
+    let beside: Vec<u8> = all.iter().zip(&inner).map(|(&a, &p)| (a as u16 * (255 - p) as u16 / 255) as u8).collect();
+    let cores = eroded(&beside, size, part(60));
+    let grown = inverse(&eroded(&inverse(&cores), size, part(48)));
+    beside.iter().zip(grown).map(|(&a, g)| a.min(g)).collect()
+}
+
+/// `alpha` with its edge moved in by `by` pixels.
+fn eroded(alpha: &[u8], (w, h): (u32, u32), by: usize) -> Vec<u8> {
+    let (w, h) = (w as usize, h as usize);
+    let mut out = alpha.to_vec();
+    for (len, lines, step, next) in [(w, h, 1, w), (h, w, w, 1)] {
+        let from = out.clone();
+        for line in 0..lines {
+            for k in 0..len {
+                let (a, b) = (k.saturating_sub(by), (k + by).min(len - 1));
+                out[line * next + k * step] = (a..=b).map(|x| from[line * next + x * step]).min().unwrap_or(0);
+            }
+        }
+    }
+    out
 }
 
 /// The person model: the upright RGBA frames of a stretch of the file in order, with their width and height and
@@ -177,7 +312,8 @@ pub fn prepare(
 ) -> Result<()> {
     let key = file_key(&asset.path);
     let _lock = lock_cache(&cache_dir.join("matte").join(&key), &mut |p| progress(p))?;
-    let todo: Vec<i64> = chunks.iter().copied().filter(|&c| !chunk_path(cache_dir, &key, c).exists()).collect();
+    let todo: Vec<i64> =
+        chunks.iter().copied().filter(|&c| c >= 0 && !chunk_path(cache_dir, &key, c).exists()).collect();
     if todo.is_empty() {
         return Ok(());
     }
@@ -421,11 +557,13 @@ pub(crate) struct Mattes {
     chunks: HashMap<PathBuf, Arc<Chunk>>,
     /// The last mattes given, by file and frame, so a paused frame drawn again uploads nothing new.
     last: HashMap<(String, i64), (PathBuf, Image)>,
+    /// What the person holds in the chunks read last, `None` where nothing was found.
+    held: HashMap<PathBuf, Option<Arc<Vec<u8>>>>,
 }
 
 impl Mattes {
     pub(crate) fn new(dir: PathBuf) -> Self {
-        Self { dir, chunks: HashMap::new(), last: HashMap::new() }
+        Self { dir, chunks: HashMap::new(), last: HashMap::new(), held: HashMap::new() }
     }
 
     /// Whether the clips of `source` show as recorded, as nobody is in them.
@@ -471,6 +609,52 @@ impl Mattes {
     }
 }
 
+impl Mattes {
+    /// The person of the frame shown at `t_us` with what they hold, which fades from one look's to the next.
+    pub(crate) fn with_held(&mut self, source: &str, t_us: i64, person: &Image) -> Image {
+        let key = file_key(source);
+        let look = t_us.max(0) / HELD_US;
+        let into = (t_us - look * HELD_US) as f32 / HELD_US as f32 - 0.5;
+        let other = if into < 0.0 { look - 1 } else { look + 1 };
+        let share = into.abs();
+        let Some(own) = self.held_at(&key, look) else { return person.clone() };
+        let next = self.held_at(&key, other).unwrap_or_else(|| own.clone());
+        let mut data = person.data.to_vec();
+        if data.len() / 4 != own.len() || own.len() != next.len() {
+            return person.clone();
+        }
+        for (k, px) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let held = own[k] as f32 * (1.0 - share) + next[k] as f32 * share;
+            px[3] = px[3].max(held as u8);
+        }
+        Image::new(person.width, person.height, Arc::new(data))
+    }
+
+    fn held_at(&mut self, key: &str, look: i64) -> Option<Arc<Vec<u8>>> {
+        let path = held_path(&self.dir, key, look);
+        if let Some(found) = self.held.get(&path) {
+            return found.clone();
+        }
+        let read = || {
+            let bytes = std::fs::read(&path).ok()?;
+            let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().ok()?;
+            let mut alpha = vec![0; reader.output_buffer_size()?];
+            let info = reader.next_frame(&mut alpha).ok()?;
+            (info.color_type == png::ColorType::Grayscale && info.width.max(info.height) <= LONG_SIDE)
+                .then(|| Arc::new(alpha))
+        };
+        let found = path.exists().then(read);
+        if self.held.len() > KEPT_CHUNKS {
+            self.held.clear();
+        }
+        // A chunk not looked at yet may be there for the next frame.
+        if let Some(found) = &found {
+            self.held.insert(path, found.clone());
+        }
+        found.flatten()
+    }
+}
+
 /// The project with every background and eye contact off, for what looks at where the picture changes rather than
 /// how it is finished, so it needs no matte and no measured eyes.
 pub fn without_backgrounds(project: &Project) -> Project {
@@ -491,6 +675,9 @@ pub fn without_backgrounds(project: &Project) -> Project {
             && let Some(three) = scene.get_mut("three").and_then(serde_json::Value::as_object_mut)
         {
             three.remove("front");
+            if let Some(objects) = three.get_mut("objects") {
+                crate::graphics::without_person(objects);
+            }
         }
     }
     plain
@@ -508,4 +695,25 @@ pub fn check(cache_dir: &Path, project: &Project) -> Result<()> {
 /// Whether everything the person and eye analyses of the project need is made, so nothing waits for them.
 pub fn prepared(cache_dir: &Path, project: &Project) -> bool {
     missing(cache_dir, project).is_empty() && crate::eyes::missing(cache_dir, project).is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lap_dog_stays_with_the_person_and_the_rim_of_their_hair_does_not() {
+        let size = (200u32, 320u32);
+        let at = |f: &dyn Fn(i32, i32) -> bool| -> Vec<u8> {
+            (0..200 * 320).map(|k| if f(k % 200, k / 200) { 255 } else { 0 }).collect()
+        };
+        let head = |x: i32, y: i32, r: i32| (x - 100).pow(2) + (y - 80).pow(2) < r * r;
+        let dog = |x: i32, y: i32| (60..150).contains(&x) && (220..280).contains(&y);
+        let person = at(&|x, y| head(x, y, 50));
+        let all = at(&|x, y| head(x, y, 54) || dog(x, y));
+        let kept = solid_beside(&all, &person, size);
+        let shown = |f: &dyn Fn(i32, i32) -> bool| kept.iter().zip(at(f)).filter(|(k, a)| **k > 127 && *a > 0).count();
+        assert_eq!(shown(&|_, y| y < 150), 0, "the rim round the head is gone");
+        assert!(shown(&dog) > 90 * 60 * 95 / 100, "{}", shown(&dog));
+    }
 }

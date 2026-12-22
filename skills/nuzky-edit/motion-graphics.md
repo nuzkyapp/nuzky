@@ -26,7 +26,7 @@ Then, inside a run, all of them in one `apply_edits`: `{"type":"addGraphic","sta
 - `at`: the timeline time of the word it happens on, for each item, or for the whole graphic's figure, title or mark.
 - `look`: `studio` (a built set in 3D with the speaker standing in it; only while they are on screen), `poster` (a printed landscape the camera travels), `paper` (cut-outs on a sheet), `shot` (straight in the picture; `color` is the letters'), `clean` (precise and quiet, for a company).
 - `color`: the ground, `#RRGGBB`, from the footage or the subject and bold against it; `accent`: what stands out on it; `font`: a bundled family, for a brand.
-- `side`: `left` or `right`, where the shot is empty. `size`: `full` covers a wide picture; `set` puts the speaker into the graphic, as `studio` always does. Then `inspect_frames` may name a job that finds the person: wait for it.
+- `side`: `left` or `right`, where the shot is empty. `size`: `full` covers a wide picture; `set` puts the speaker into the graphic, as `studio` always does. Finding the person takes a minute or two and starts as soon as the graphic is in (`preparing` in the answer): add the captions, sounds and music meanwhile and look at the frames last.
 
 `look`, `color`, `accent` and `font` hold for the whole video: give them once. Vary what follows: the kind, the act, the side, one strong moment among lighter ones, the speaker alone in between. Never show what the captions already say.
 

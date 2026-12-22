@@ -33,7 +33,7 @@ pub fn prepare(
     Ok(())
 }
 
-/// Makes the `chunks` of one file's matte, as `nuzky_engine::matte::needed` names them.
+/// Makes the `chunks` of one file's matte, as `nuzky_engine::matte::missing` names them.
 pub fn prepare_file(
     asset: &Asset,
     chunks: &BTreeSet<i64>,
@@ -43,11 +43,37 @@ pub fn prepare_file(
     progress: &mut dyn FnMut(f32),
 ) -> Result<()> {
     models::require(models::BACKGROUND, models_dir)?;
-    let mut model = Matting::load(models_dir)?;
-    let mut segment = |rgba: &[u8], size, first| model.alpha(rgba, size, first, cancel);
-    matte::prepare(cache_dir, asset, chunks, &mut segment, &mut |p| {
+    let held: Vec<i64> = chunks.iter().filter_map(|&part| matte::held_look(part)).collect();
+    // What the person holds is told from them, so their outline there comes first.
+    let outlines: BTreeSet<i64> = chunks
+        .iter()
+        .copied()
+        .filter(|&c| c >= 0)
+        .chain(held.iter().map(|&look| matte::held_outline(asset, look)))
+        .collect();
+    let share = if held.is_empty() { 1.0 } else { 0.6 };
+    {
+        let mut model = Matting::load(models_dir)?;
+        let mut segment = |rgba: &[u8], size, first| model.alpha(rgba, size, first, cancel);
+        matte::prepare(cache_dir, asset, &outlines, &mut segment, &mut |p| {
+            check_cancel(cancel)?;
+            progress(p * share);
+            Ok(())
+        })?;
+    }
+    // Without the subject model, which only covers need, the person comes without what they hold.
+    let able = models::require(models::MASK, models_dir).is_ok();
+    for (k, &look) in held.iter().enumerate() {
         check_cancel(cancel)?;
-        progress(p);
-        Ok(())
-    })
+        let mut subject = |rgba: &[u8], size| {
+            if !able {
+                return Ok(None);
+            }
+            crate::mask::subject_alpha(rgba, size, models_dir, cache_dir, cancel, &mut |_| {})
+                .map(|(alpha, _)| Some(alpha))
+        };
+        matte::prepare_held(cache_dir, asset, look, &mut subject)?;
+        progress(share + (1.0 - share) * (k + 1) as f32 / held.len() as f32);
+    }
+    Ok(())
 }

@@ -429,6 +429,57 @@ pub fn images(scene: &Value) -> std::collections::BTreeSet<String> {
     out
 }
 
+/// Puts `value` at `path` in the scene: keys and list places from its top, `three.lights[1].haze`, or from the node or
+/// object with an id, `#lamp.position`. Null takes the part out; `[+]` adds to a list. The error says where it ends.
+pub fn set(scene: &mut Value, path: &str, value: Value) -> Result<(), String> {
+    let (mut at, rest) = match path.strip_prefix('#') {
+        None => (scene, path),
+        Some(named) => {
+            let end = named.find(['.', '[']).unwrap_or(named.len());
+            let node =
+                find_id_mut(scene, &named[..end]).ok_or_else(|| format!("nothing has the id \"{}\"", &named[..end]))?;
+            (node, named[end..].trim_start_matches('.'))
+        }
+    };
+    let steps: Vec<&str> = rest.split(['.', '[']).map(|s| s.trim_end_matches(']')).filter(|s| !s.is_empty()).collect();
+    let Some((last, before)) = steps.split_last() else { return Err("give the part of the scene to change".into()) };
+    let missing = |step: &str| format!("there is no {step}");
+    for step in before {
+        at = match step.parse::<usize>() {
+            Ok(k) if at.is_array() => at.get_mut(k),
+            _ => at.as_object_mut().map(|map| map.entry(*step).or_insert_with(|| Value::Object(Default::default()))),
+        }
+        .ok_or_else(|| missing(step))?;
+    }
+    match at {
+        Value::Array(list) => match (last.parse::<usize>(), value) {
+            (Ok(k), Value::Null) if k < list.len() => drop(list.remove(k)),
+            (Ok(k), value) if k < list.len() => list[k] = value,
+            (_, value) if *last == "+" && !value.is_null() => list.push(value),
+            _ => return Err(missing(last)),
+        },
+        Value::Object(map) if value.is_null() => {
+            map.remove(*last).ok_or_else(|| missing(last))?;
+        }
+        Value::Object(map) => {
+            map.insert((*last).to_owned(), value);
+        }
+        _ => return Err(missing(last)),
+    }
+    Ok(())
+}
+
+fn find_id_mut<'a>(value: &'a mut Value, id: &str) -> Option<&'a mut Value> {
+    if value.get("id").and_then(Value::as_str) == Some(id) {
+        return Some(value);
+    }
+    match value {
+        Value::Object(map) => map.values_mut().find_map(|v| find_id_mut(v, id)),
+        Value::Array(list) => list.iter_mut().find_map(|v| find_id_mut(v, id)),
+        _ => None,
+    }
+}
+
 fn find_object_mut<'a>(objects: &'a mut Value, id: &str) -> Option<&'a mut Value> {
     objects.as_array_mut()?.iter_mut().find_map(|o| {
         if o.get("id").and_then(Value::as_str) == Some(id) {
@@ -568,6 +619,26 @@ fn respan(old: &[SpanSpec], text: &str) -> (Vec<Value>, Vec<Option<usize>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_part_of_a_scene_changes_by_its_path_or_id() {
+        let mut scene = serde_json::json!({"three": {"lights": [{"haze": 1}, {"haze": 2}],
+            "objects": [{"type": "group", "children": [{"id": "lamp", "color": "#fff"}]}]}});
+        set(&mut scene, "three.lights[1].haze", 0.2.into()).unwrap();
+        set(&mut scene, "#lamp.color", "#000".into()).unwrap();
+        set(&mut scene, "three.lights[0]", Value::Null).unwrap();
+        set(&mut scene, "three.objects[+]", serde_json::json!({"type": "box"})).unwrap();
+        set(&mut scene, "three.camera.fov", 40.into()).unwrap();
+        assert_eq!(
+            scene,
+            serde_json::json!({"three": {"lights": [{"haze": 0.2}], "camera": {"fov": 40},
+            "objects": [{"type": "group", "children": [{"id": "lamp", "color": "#000"}]}, {"type": "box"}]}})
+        );
+        for (path, why) in [("three.lights[4].haze", "no 4"), ("#sun.color", "the id \"sun\""), ("", "give the part")] {
+            let error = set(&mut scene, path, 1.into()).unwrap_err();
+            assert!(error.contains(why), "{error}");
+        }
+    }
 
     #[test]
     fn an_edited_text_keeps_the_accent_on_its_word() {

@@ -1934,41 +1934,35 @@ impl Gpu {
                 bind_groups.push(self.bind(&plain, textures.each_ref(), w, h, true));
                 for (layer, drawn) in scenes.iter().zip(&mut drawn) {
                     let Some(frame) = &layer.three else { continue };
-                    let person = match &layer.person {
-                        Some(person) => {
-                            let target = self.adjusted_target(adjusted_index, w, h);
-                            adjusted_index += 1;
-                            let textures = self.layer_textures(
-                                person,
-                                None,
-                                &mut used,
-                                &mut encoder,
-                                &mut effect_slots,
-                                &mut key_slots,
-                            )?;
-                            let group = self.bind(person, textures.each_ref(), w, h, false);
-                            let view = target.create_view(&Default::default());
-                            self.draw_pass(&mut encoder, &view, [0.0; 4], &[group], false);
-                            target
-                        }
-                        // Without an outline the whole picture stands there, so the speaker is never gone.
-                        None => match frame.uncut {
-                            Some([l, t, r, b]) => {
-                                let target = self.adjusted_target(adjusted_index, w, h);
-                                adjusted_index += 1;
-                                let (w_px, h_px) = (w as f32, h as f32);
-                                let part =
-                                    Layer { clip: Some([l * w_px, t * h_px, r * w_px, b * h_px]), ..plain.clone() };
-                                let textures =
-                                    self.layer_textures(&part, Some(&below), &mut used, &mut encoder, &mut 0, &mut 0)?;
-                                let group = self.bind(&part, textures.each_ref(), w, h, true);
-                                let view = target.create_view(&Default::default());
-                                self.draw_pass(&mut encoder, &view, [0.0; 4], &[group], false);
-                                target
-                            }
-                            None => below.clone(),
-                        },
-                    };
+                    // Without an outline the picture stands there, or the part of it the scene has room for, so the
+                    // speaker is never gone.
+                    let shown = layer.person.as_deref().unwrap_or(&plain);
+                    let below_too = layer.person.is_none().then_some(&below);
+                    // Wider than the frame: footage cropped by it goes on beside it once the person is made smaller.
+                    let room = crate::graphics::three::PERSON_ROOM;
+                    let fits = (self.max_texture_dimension() as f32 / (w.max(h) as f32 * room)).min(1.0);
+                    let (pw, ph) = ((w as f32 * room * fits) as u32, (h as f32 * room * fits) as u32);
+                    let aside = [w as f32 * (room - 1.0) / 2.0, h as f32 * (room - 1.0) / 2.0];
+                    let mut moved = shown.clone();
+                    moved.corners = shown.corners.map(|c| [(c[0] + aside[0]) * fits, (c[1] + aside[1]) * fits]);
+                    if let (None, Some([l, t, r, b])) = (&layer.person, frame.uncut) {
+                        let at = |share: f32, side: u32, aside: f32| (share * side as f32 + aside) * fits;
+                        moved.clip =
+                            Some([at(l, w, aside[0]), at(t, h, aside[1]), at(r, w, aside[0]), at(b, h, aside[1])]);
+                    }
+                    let person = self.adjusted_target(adjusted_index, pw, ph);
+                    adjusted_index += 1;
+                    let textures = self.layer_textures(
+                        &moved,
+                        below_too,
+                        &mut used,
+                        &mut encoder,
+                        &mut effect_slots,
+                        &mut key_slots,
+                    )?;
+                    let group = self.bind(&moved, textures.each_ref(), pw, ph, below_too.is_some());
+                    let view = person.create_view(&Default::default());
+                    self.draw_pass(&mut encoder, &view, [0.0; 4], &[group], false);
                     *drawn = Some(self.draw_three(
                         &mut encoder,
                         layer,

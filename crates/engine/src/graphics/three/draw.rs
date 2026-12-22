@@ -17,9 +17,13 @@ const PLAIN: &str = "fn surface(s: Surface) -> Surface { return s; }";
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SMOOTH: u32 = 4;
-const SHADOW_SIDE: u32 = 2048;
+/// Samples handed to the GPU at once: a system ends an app whose work holds the GPU for seconds, as a heavy scene does
+/// on a phone or an old computer.
+const AT_ONCE: u32 = 4;
 const AROUND_SIDE: u32 = 128;
 const AROUND_LEVELS: u32 = 7;
+/// Halvings of a view 1080 pixels across its shorter side for its glow; others get as many as end at the same size, so
+/// the glow spreads equally far over a small preview and a large export.
 const GLOW_LEVELS: usize = 6;
 /// The most pixels a scene is drawn with; a larger layer shows it enlarged.
 const MAX_PIXELS: f32 = 8.4e6;
@@ -93,13 +97,17 @@ fn lens(frame: &Frame, size: [f32; 2], n: u32) -> [f32; 4] {
     let eye = frame.eyes[0];
     let pixels = size[0].min(size[1]) / 2.0 / (eye.fov / 2.0).to_radians().tan();
     let gap = 1.3 * eye.aperture / 2.0 * pixels / (n as f32).sqrt();
-    [gap, 1.0 / eye.focus, (gap * 0.5).clamp(1.0, size[0].min(size[1]) * 0.02), 0.0]
+    [gap, 1.0 / eye.focus, (gap * 0.5).clamp(1.0, (size[0].min(size[1]) * 0.02).max(1.0)), super::PERSON_ROOM]
 }
 
 /// The camera of one sample: its matrix and where it stands.
 fn look(frame: &Frame, aspect: f32, size: [f32; 2], s: u32, n: u32) -> (Mat4, P3, f32) {
+    look_with(frame.eyes, frame, aspect, size, s, n)
+}
+
+fn look_with(eyes: [Eye; 2], frame: &Frame, aspect: f32, size: [f32; 2], s: u32, n: u32) -> (Mat4, P3, f32) {
     let shutter = (((s * 5 + 2) % n) as f32 + 0.5) / n as f32;
-    let [a, b] = frame.eyes;
+    let [a, b] = eyes;
     let mix = |x: f32, y: f32| x + (y - x) * shutter;
     let mix3 = |x: P3, y: P3| std::array::from_fn(|k| mix(x[k], y[k]));
     let e = Eye {
@@ -128,6 +136,18 @@ fn look(frame: &Frame, aspect: f32, size: [f32; 2], s: u32, n: u32) -> (Mat4, P3
         length(sub(position, frame.centre)) + frame.radius.max(reach(&frame.floor)).max(reach(&frame.wall)) + 50.0;
     let window = [-w - dx + jx, w - dx + jx, -h - dy + jy, h - dy + jy];
     (multiply(&perspective(window, 0.1, far), &view(position, right, up, ahead)), position, shutter)
+}
+
+/// Where a point of the scene shows in the view, 0..1 from its top left; `None` behind the camera.
+pub fn projection(frame: &Frame, aspect: f32) -> impl Fn(P3) -> Option<[f32; 2]> + use<> {
+    let mut plain = frame.eyes;
+    plain.iter_mut().for_each(|eye| eye.aperture = 0.0);
+    let (vp, ..) = look_with(plain, frame, aspect, [1000.0; 2], 0, 1);
+    move |p| {
+        let at = |r: usize| vp[0][r] * p[0] + vp[1][r] * p[1] + vp[2][r] * p[2] + vp[3][r];
+        let w = at(3);
+        (w > 0.05).then(|| [at(0) / w / 2.0 + 0.5, 0.5 - at(1) / w / 2.0])
+    }
 }
 
 #[repr(C)]
@@ -287,7 +307,7 @@ pub struct Three {
     passes: PostPipelines,
     smooth: wgpu::Sampler,
     compare: wgpu::Sampler,
-    shadows: Option<(u32, wgpu::Texture)>,
+    shadows: Option<([u32; 2], wgpu::Texture)>,
     around: wgpu::Texture,
     blank: wgpu::TextureView,
     targets: Vec<Targets>,
@@ -666,14 +686,15 @@ impl Three {
         let (device, queue) = (on.device, on.queue);
         let [_, _, vw, vh] = frame.view;
         let wanted = [(on.size.0 as f32 * vw).max(1.0), (on.size.1 as f32 * vh).max(1.0)];
-        let k = (MAX_PIXELS / (wanted[0] * wanted[1])).sqrt().min(1.0);
+        let k = (MAX_PIXELS / (wanted[0] * wanted[1])).sqrt().min(1.0) * frame.detail;
         let size = wanted.map(|v| ((v * k).round() as u32).max(8));
         let t = self.target((size[0], size[1]), device);
         let maps = 1 + frame.lights.iter().filter(|l| l.shadow).count() as u32;
-        if self.shadows.as_ref().is_none_or(|(layers, _)| *layers < maps) {
+        let side = frame.shadow_side;
+        if self.shadows.as_ref().is_none_or(|([layers, was], _)| *layers < maps || *was != side) {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("three shadows"),
-                size: wgpu::Extent3d { width: SHADOW_SIDE, height: SHADOW_SIDE, depth_or_array_layers: maps.max(2) },
+                size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: maps.max(2) },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -681,7 +702,7 @@ impl Three {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
-            self.shadows = Some((maps.max(2), texture));
+            self.shadows = Some(([maps.max(2), side], texture));
         }
         for batch in &frame.batches {
             self.body(device, &batch.mesh);
@@ -741,6 +762,10 @@ impl Three {
         let n = frame.samples.max(1);
         let weight = wgpu::Color { r: 1.0 / n as f64, g: 1.0 / n as f64, b: 1.0 / n as f64, a: 1.0 / n as f64 };
         for s in 0..n {
+            if s > 0 && s % AT_ONCE == 0 {
+                let so_far = std::mem::replace(encoder, device.create_command_encoder(&Default::default()));
+                queue.submit([so_far.finish()]);
+            }
             let (globals, casters) = self.sample(on, frame, size, s, n);
             let uniform = uniform(device, queue, bytemuck::bytes_of(&globals));
             let group = |solid: &wgpu::TextureView| {
@@ -903,7 +928,11 @@ impl Three {
             } else {
                 (&targets.up[level + 1], targets.down[level + 1].1)
             };
-            let group = self.post_group(device, queue, &texel(from), [&targets.down[level].0, below, blank, blank]);
+            // The halvings a smaller view goes without would have stayed within its pixels.
+            let missing = GLOW_LEVELS as f32 - targets.down.len() as f32;
+            let mut uniform = texel(from);
+            uniform.step[3] = if level == 0 { (1.0 + missing).max(0.0) } else { 1.0 };
+            let group = self.post_group(device, queue, &uniform, [&targets.down[level].0, below, blank, blank]);
             self.whole(encoder, &self.passes.up, &group, &targets.up[level]);
         }
         let overlay = frame.overlay.as_ref().map(|(image, rect)| {
@@ -1024,7 +1053,7 @@ impl Three {
         let pixels = size.map(|v| v as f32);
         let (vp, eye, shutter) = look(frame, pixels[0] / pixels[1], pixels, s, n);
         let (centre, radius) = (frame.centre, frame.radius);
-        let texel = 2.0 * radius * 1.05 / SHADOW_SIDE as f32;
+        let texel = 2.0 * radius * 1.05 / frame.shadow_side as f32;
         let from = |dir: P3, away: f32| {
             let (right, up) = across(dir);
             let eye = sub(centre, mul(dir, radius * away));
@@ -1065,7 +1094,7 @@ impl Three {
                     from(dir, 2.0)
                 } else {
                     let wide = if light.kind == LampKind::Spot { (half * 1.12).min(1.3) } else { 1.1 }.tan();
-                    unit_of_map = 2.0 * reach * wide / SHADOW_SIDE as f32;
+                    unit_of_map = 2.0 * reach * wide / frame.shadow_side as f32;
                     let (right, up) = across(dir);
                     let far = (reach + length(sub(centre, position)) + radius) * 3.0;
                     multiply(
@@ -1158,11 +1187,12 @@ impl Three {
         let make = |size, samples, format| texture(device, size, samples, format).create_view(&Default::default());
         let mut down = Vec::new();
         let mut side = [size.0, size.1];
-        for _ in 0..GLOW_LEVELS {
+        let levels = (size.0.min(size.1) as f32 / 1080.0).log2().round() + GLOW_LEVELS as f32;
+        for _ in 0..levels.clamp(2.0, 9.0) as usize {
             side = side.map(|v| (v / 2).max(1));
             down.push((make((side[0], side[1]), 1, COLOR), side));
         }
-        let up = down[..GLOW_LEVELS - 1].iter().map(|(_, s)| make((s[0], s[1]), 1, COLOR)).collect();
+        let up = down[..down.len() - 1].iter().map(|(_, s)| make((s[0], s[1]), 1, COLOR)).collect();
         self.targets.push(Targets {
             size,
             color: make(size, SMOOTH, COLOR),

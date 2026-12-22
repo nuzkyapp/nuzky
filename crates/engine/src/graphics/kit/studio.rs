@@ -289,12 +289,15 @@ impl Drawn<'_> {
     #[allow(clippy::too_many_arguments)]
     fn board(&self, id: &str, text: &str, x: f32, y: f32, w: f32, most: f32, at: &str, color: &str) -> Vec<Value> {
         let text = text.replace('*', "");
-        let size = (w * 0.9 / (text.chars().count().max(2) as f32 * 0.6)).min(most);
-        let board = (text.chars().count() as f32 * size * 0.66 + size * 0.9).min(w);
+        let set = lettered(&text, w * 0.9, most);
+        let board = (set.longest * set.size * set.wide * 1.1 + set.size * 0.9).min(w);
+        // A second line goes under the first, so the top edge stays where it was asked for.
+        let high = set.size * (1.65 + 1.05 * (set.lines - 1) as f32);
+        let y = y - (high - set.size * 1.65) / 2.0;
         vec![
-            json!({"type": "box", "size": [board, size * 1.65, 0.4], "radius": 0.09, "bevel": 0.07, "color": self.colors.near, "roughness": 0.5, "clearcoat": 0.3, "grain": 0.25,
+            json!({"type": "box", "size": [board, high, 0.4], "radius": 0.09, "bevel": 0.07, "color": self.colors.near, "roughness": 0.5, "clearcoat": 0.3, "grain": 0.25,
                 "position": [x, y, PLATE - 0.15], "scale": format!("outBack({}, 0.4)", later(at, -0.08))}),
-            json!({"type": "text", "id": id, "text": text, "font": "Archivo", "weight": 850, "size": size, "depth": size * 0.2, "maxWidth": w * 0.92, "position": [x, y, PLATE + 0.16],
+            json!({"type": "text", "id": id, "text": text, "font": set.font, "weight": 850, "size": set.size, "depth": set.size * 0.2, "maxWidth": w * 0.95, "lineHeight": 1.05, "position": [x, y, PLATE + 0.16],
                 "color": color, "sideColor": self.colors.side, "roughness": 0.35, "clearcoat": 0.5,
                 "each": {"position": [0, format!("-0.5*(1-outBack({at}+i*0.02, 0.4))"), 0], "scale": format!("outBack({at}+i*0.02, 0.4)")}}),
         ]
@@ -434,7 +437,7 @@ impl Drawn<'_> {
                         (true, false) => 2.05,
                         (false, _) => 2.2,
                     };
-                    let pitch = size + if worded { 0.95 } else { 0.3 };
+                    let pitch = size + if worded { 1.3 } else { 0.3 };
                     (side * 3.8, if titled { 2.9 } else { 4.8 } - row * pitch, size)
                 } else if worded {
                     let high = ((below - floor) / n as f32).min(2.5);
@@ -705,6 +708,9 @@ impl Drawn<'_> {
         if items.len() < 2 || items.iter().any(|i| i.value.is_none_or(|v| v < 0.0)) {
             return Err("a comparison needs two items or more, each with a \"value\" of 0 or more".into());
         }
+        if vertical && items.len() > 2 {
+            return Ok(self.tracks(bx, bw, begin));
+        }
         let c = self.colors;
         let best = items.iter().filter_map(|i| i.value).fold(0.0f64, f64::max).max(1e-9);
         let n = items.len() as f32;
@@ -725,7 +731,10 @@ impl Drawn<'_> {
             out.extend(lines);
             top = end;
         }
-        let (each, spread) = if vertical { (2.1, 7.3) } else { (bw / n * 0.88, bw) };
+        // On a vertical picture the two stand at the sides of the head, and what is on them hangs before the hair.
+        let (each, spread) = if vertical { (2.1, 14.2) } else { (bw / n * 0.92, bw) };
+        let before = if vertical { 0.75 } else { 0.0 };
+        let top = if vertical { top.min(5.2) } else { top };
         let most = top - foot - if items.iter().any(|i| i.icon.is_some()) { 2.3 } else { 0.9 };
         let unit = self.spec.unit.as_deref().map_or(String::new(), |u| format!(" {u}"));
         for (i, item) in items.iter().enumerate() {
@@ -747,21 +756,140 @@ impl Drawn<'_> {
                 }).unwrap_or_default()}]}));
             // The figure and whose it is on one dark board, so both read on a column of any colour.
             let digits = format!("{:.*}{unit}", self.spec.decimals.unwrap_or(0) as usize, value).chars().count() as f32;
-            let size = (each * 0.86 / (digits * 0.66)).min(1.0);
-            let named = (each * 0.86 / (item.text.chars().count().max(3) as f32 * 0.62)).min(0.72);
-            let tall = size * 1.5 + if item.text.is_empty() { 0.0 } else { named * 1.25 };
+            let plain = each * 0.86 / (digits * 0.66);
+            let (size, cut) = if plain >= SMALLEST {
+                (plain.min(1.0), "Archivo")
+            } else {
+                ((each * 0.88 / (digits * 0.49)).min(1.0), "Archivo Condensed")
+            };
+            let named = lettered(&item.text, each * 0.88, 0.72);
+            let under = named.size * (1.25 + 1.05 * (named.lines - 1) as f32);
+            let tall = size * 1.5 + if item.text.is_empty() { 0.0 } else { under };
             let middle = foot + high - 0.3 - tall / 2.0;
-            let board = json!({"type": "box", "size": [each * 0.94, tall, 0.3], "radius": 0.09, "bevel": 0.07, "position": [x, middle, PLATE + 1.2],
+            let board = json!({"type": "box", "size": [each * 0.94, tall, 0.3], "radius": 0.09, "bevel": 0.07, "position": [x, middle, PLATE + 1.2 + before],
                 "color": c.floor, "roughness": 0.5, "clearcoat": 0.4, "scale": format!("0.001+outBack({}, 0.4)", later(at, 0.4))});
             out.push(board);
             let line = middle + tall / 2.0 - size * 0.78;
-            out.push(json!({"type": "text", "id": format!("value{}", i + 1), "value": value, "decimals": self.spec.decimals.unwrap_or(0), "separator": " ", "suffix": unit, "text": "0", "font": "Archivo", "weight": 850, "size": size, "depth": size * 0.2,
-                "position": [x, line, PLATE + 1.42], "color": color, "scale": format!("0.001+outBack({}, 0.4)", later(at, 0.55)), "roughness": 0.4}));
+            out.push(json!({"type": "text", "id": format!("value{}", i + 1), "value": value, "decimals": self.spec.decimals.unwrap_or(0), "separator": " ", "suffix": unit, "text": "0", "font": cut, "weight": 850, "size": size, "depth": size * 0.2,
+                "position": [x, line, PLATE + 1.42 + before], "color": color, "scale": format!("0.001+outBack({}, 0.4)", later(at, 0.55)), "roughness": 0.4}));
             if !item.text.is_empty() {
-                out.push(json!({"type": "text", "id": format!("item{}", i + 1), "text": item.text, "font": "Archivo", "weight": 750, "size": named, "depth": named * 0.16,
-                    "position": [x, middle - tall / 2.0 + named * 0.82, PLATE + 1.4], "color": "#FFF6E6", "scale": format!("0.001+outBack({}, 0.4)", later(at, 0.45)), "roughness": 0.4}));
+                out.push(json!({"type": "text", "id": format!("item{}", i + 1), "text": item.text, "font": named.font, "weight": 750, "size": named.size, "depth": named.size * 0.16, "maxWidth": each * 0.94, "lineHeight": 1.05,
+                    "position": [x, middle - tall / 2.0 + under / 2.0 + named.size * 0.15, PLATE + 1.4 + before], "color": "#FFF6E6", "scale": format!("0.001+outBack({}, 0.4)", later(at, 0.45)), "roughness": 0.4}));
             }
         }
         Ok(out)
+    }
+
+    /// Several values over a head: a board for each with its words and figure, and under them a strip as long as it is.
+    fn tracks(&self, bx: f32, bw: f32, begin: f64) -> Vec<Value> {
+        let c = self.colors;
+        let items = &self.spec.items;
+        let best = items.iter().filter_map(|i| i.value).fold(0.0f64, f64::max).max(1e-9);
+        let unit = self.spec.unit.as_deref().map_or(String::new(), |u| format!(" {u}"));
+        let decimals = self.spec.decimals.unwrap_or(0);
+        let mut out = Vec::new();
+        let mut top = 7.7;
+        if let Some(title) = &self.spec.title {
+            top = self.billboard(title, bx, top, bw, 1.15, &format!("{:.2}", begin + 0.4), &mut out);
+        }
+        let step = ((top - OVER_HEAD) / items.len() as f32).min(1.25);
+        let high = step - 0.08;
+        for (i, item) in items.iter().enumerate() {
+            let at = &self.times.items[i];
+            let value = item.value.unwrap_or(0.0);
+            let color = if value >= best - 1e-9 { &c.accent } else { &c.second };
+            let y = top - step * (i as f32 + 0.5);
+            let figure = format!("{value:.*}{unit}", decimals as usize).chars().count() as f32;
+            let said = item.text.chars().count() as f32;
+            let wide = 0.46;
+            let size = (high * 0.62).min(bw * 0.9 / ((figure + said + 2.0) * wide));
+            let come = format!("0.001+outBack({}, 0.4)", later(at, -0.1));
+            let line = y + high * 0.1;
+            out.push(json!({"type": "box", "size": [bw, high, 0.4], "radius": 0.08, "bevel": 0.06, "position": [bx, y, PLATE + 0.05], "color": c.near, "roughness": 0.5, "clearcoat": 0.35, "grain": 0.25, "scale": come}));
+            let long = bw * 0.94 * (value / best) as f32;
+            let grow = format!("inOut({}, 0.9)", later(at, 0.05));
+            out.push(json!({"type": "group", "position": [bx - bw * 0.47, y - high * 0.36, PLATE + 0.32], "scale": [format!("0.001+{grow}"), 1, 1], "children": [
+                {"type": "box", "size": [long, high * 0.16, 0.16], "radius": 0.03, "bevel": 0.02, "position": [long / 2.0, 0, 0], "color": color, "roughness": 0.35, "clearcoat": 0.6}]}));
+            let shown = format!("0.001+outBack({}, 0.4)", later(at, 0.1));
+            let word = |x: f32| json!({"font": "Archivo Condensed", "weight": 800, "size": size, "depth": size * 0.16, "position": [x, line, PLATE + 0.32], "sideColor": c.side, "roughness": 0.4, "scale": shown});
+            let mut number = word(bx + bw * 0.46 - figure * size * wide / 2.0);
+            for (key, v) in [
+                ("type", json!("text")),
+                ("id", json!(format!("value{}", i + 1))),
+                ("value", json!(value)),
+                ("decimals", json!(decimals)),
+                ("separator", json!(" ")),
+                ("suffix", json!(unit)),
+                ("text", json!("0")),
+                ("color", json!(color)),
+            ] {
+                number[key] = v;
+            }
+            out.push(number);
+            if !item.text.is_empty() {
+                let mut words = word(bx - bw * 0.46 + said * size * wide / 2.0);
+                for (key, v) in [
+                    ("type", json!("text")),
+                    ("id", json!(format!("item{}", i + 1))),
+                    ("text", json!(item.text)),
+                    ("color", json!("#FFF6E6")),
+                ] {
+                    words[key] = v;
+                }
+                out.push(words);
+            }
+        }
+        // Before the head, as the title is.
+        for part in &mut out {
+            part["position"][2] = match &part["position"][2] {
+                Value::String(z) => json!(format!("{z} + {FORWARD}")),
+                z => json!(z.as_f64().unwrap_or(0.0) + f64::from(FORWARD)),
+            };
+        }
+        out
+    }
+}
+
+/// How words are set on a board: their size, how many lines they take and how wide a letter of their cut is.
+struct Lettered {
+    size: f32,
+    lines: usize,
+    longest: f32,
+    wide: f32,
+    font: &'static str,
+}
+
+/// Under this size, in units, words cannot be read on a phone.
+const SMALLEST: f32 = 0.42;
+
+/// `text` as large as it fits `w` units, up to `most`: on one line, else on two, else in a narrower cut.
+fn lettered(text: &str, w: f32, most: f32) -> Lettered {
+    let whole = text.chars().count().max(2) as f32;
+    let halves = (1..=whole as usize)
+        .map(|n| broken(text, n + 1))
+        .filter(|lines| lines.len() == 2)
+        .map(|lines| lines.iter().map(|l| l.chars().count()).max().unwrap_or(1) as f32)
+        .fold(whole, f32::min);
+    let set = |longest: f32, lines: usize, wide: f32, font: &'static str| Lettered {
+        // A short word may be all wide letters, and one that does not fit its line would take the whole text down.
+        size: (w / (longest * wide * if lines > 1 { 1.16 } else { 1.0 })).min(most),
+        lines,
+        longest,
+        wide,
+        font,
+    };
+    let tries = [
+        set(whole, 1, 0.6, "Archivo"),
+        set(halves, if halves < whole { 2 } else { 1 }, 0.6, "Archivo"),
+        set(halves, if halves < whole { 2 } else { 1 }, 0.45, "Archivo Condensed"),
+    ];
+    let least = SMALLEST.min(most);
+    let [one, two, narrow] = tries;
+    if one.size >= least {
+        one
+    } else if two.size >= least {
+        two
+    } else {
+        narrow
     }
 }

@@ -93,7 +93,7 @@ fn up(in: Whole) -> @location(0) vec4<f32> {
             c += textureSampleLevel(two, smooth_, in.uv + vec2<f32>(f32(x), f32(y)) * s, 0.0) * w;
         }
     }
-    return textureSampleLevel(one, smooth_, in.uv, 0.0) + c / 16.0;
+    return textureSampleLevel(one, smooth_, in.uv, 0.0) * post.step.w + c / 16.0;
 }
 
 // Keeps colours as picked up to near white and rolls brighter light off (Khronos PBR Neutral).
