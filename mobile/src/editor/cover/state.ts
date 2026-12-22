@@ -108,7 +108,7 @@ function offered(project: Project, format: ThumbnailFormat, startUs: number, can
 const canCutOut = ({ vision }: { vision: VisionModels | null }) => vision?.mask.missing === 0;
 
 /** The project's cover of `format`, or the one the editor offers. */
-const coverOf = (project: Project, format: ThumbnailFormat) =>
+export const coverOf = (project: Project, format: ThumbnailFormat) =>
   thumbnailOf(project, format) ?? offered(project, format, useCover.getState().startUs, canCutOut(useModels.getState()));
 
 /** The cover on screen: the project's or the one offered, as a finger has it now; `made` once it is in the project. */
