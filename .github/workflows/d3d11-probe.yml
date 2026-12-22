@@ -1,0 +1,45 @@
+name: Windows D3D11 probe
+on:
+  push:
+    branches: [chore/windows-d3d11-probe]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022]
+        part: [clippy]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: '0'
+      PROBE_SIZE: 1920x1080
+      PROBE_SECONDS: "11"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install Rust
+        shell: bash
+        run: rustup update stable --no-self-update && rustup default stable
+      - name: Build profiles
+        id: profiles
+        shell: bash
+        run: echo "hash=$(grep -v '^version = ' Cargo.toml | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.part }}-ffmpeg-v1-${{ steps.profiles.outputs.hash }}
+          save-if: false
+      - name: Install Windows dependencies
+        shell: pwsh
+        run: ./scripts/setup-windows-deps.ps1
+      - run: npm ci
+      - name: ONNX Runtime
+        run: node scripts/fetch-onnxruntime.mjs
+      - if: matrix.part == 'clippy'
+        run: cargo clippy --workspace --exclude nuzky-mobile --all-targets --locked -- -D warnings
