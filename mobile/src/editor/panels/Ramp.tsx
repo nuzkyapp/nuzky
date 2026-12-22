@@ -4,7 +4,7 @@ import { useRef, useState } from 'react';
 import { PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
 import Svg, { Line, Polyline } from 'react-native-svg';
 
-import { prompt } from '../../ActionSheet';
+import { promptNumber } from '../../ActionSheet';
 import { LIMITS } from '../../../../src/lib/limits';
 import { RAMP_PRESETS } from '../../../../src/lib/presets';
 import {
@@ -81,20 +81,11 @@ export function Ramp({
   const type = () => {
     if (!shown) return;
     const { at, speed } = shown[chosen];
-    prompt(
+    promptNumber(
       `${pointName(shown, chosen)} speed`,
-      `${times(LIMITS.minSpeed)} to ${times(LIMITS.maxSpeed)}`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Set',
-          onPress: (typed?: string) => {
-            const read = parseFloat((typed ?? '').replace(',', '.'));
-            if (read > 0) keep(movePoint(shown, chosen, at, read));
-          },
-        },
-      ],
-      String(speed),
+      times(speed),
+      { min: LIMITS.minSpeed, max: LIMITS.maxSpeed, format: times },
+      (typed) => keep(movePoint(shown, chosen, at, typed)),
     );
   };
   return (

@@ -14,7 +14,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { prompt } from '../ActionSheet';
+import { promptNumber } from '../ActionSheet';
 import { pickColor } from '../ColorPicker';
 import { useEngine } from '../engine';
 import { Glass } from '../Glass';
@@ -472,22 +472,7 @@ export function SliderRow({
   const said = mixed && drag === null ? 'Mixed' : format(shown);
   const near = (v: number) => Number((Math.round(Math.min(max, Math.max(min, v)) / step) * step).toFixed(6));
   const at = (share: number) => near(min + share * (max - min));
-  const type = () =>
-    prompt(
-      label,
-      `${format(min)} to ${format(max)}`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Set',
-          onPress: (typed?: string) => {
-            const read = parseFloat((typed ?? '').replace(',', '.').replace('\u2212', '-'));
-            if (Number.isFinite(read)) onDone(near(read), `slider:${label}:${++drags}`);
-          },
-        },
-      ],
-      String(near(value)),
-    );
+  const type = () => promptNumber(label, said, { min, max, format }, (typed) => onDone(near(typed), `slider:${label}:${++drags}`));
   return (
     <View style={[styles.sliderRow, disabled && styles.off]}>
       <Text numberOfLines={2} maxFontSizeMultiplier={FIXED_TEXT} style={styles.sliderLabel}>
