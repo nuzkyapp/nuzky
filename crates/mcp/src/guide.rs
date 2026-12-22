@@ -94,7 +94,10 @@ macro_rules! skill {
 pub(crate) const SKILLS: &[Skill] = &[
     skill!("fit-length", "cutting to a length the user names"),
     skill!("asides", "muttered self-talk, directions to the crew, notes to the editor"),
-    skill!("speed-through-waits", "waits in a screen recording: a build, an install, loading"),
+    skill!(
+        "speed-through-waits",
+        "waits in a screen recording (a build, an install, loading), and cutting one where nobody speaks"
+    ),
     skill!("cold-open", "a hook or cold open from later in the video"),
     skill!("punch-in", "where and how long to punch in, where the face goes"),
     skill!("choosing-transitions", "whether a cut needs a transition"),

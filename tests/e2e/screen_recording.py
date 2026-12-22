@@ -78,7 +78,10 @@ def record_screen(r):
 
     count = len(assets(r))
     r.s.run(f"[...{INDICATOR}.querySelectorAll('button')].find((b) => b.textContent === 'Stop').click()")
+    stopped = time.monotonic()
     added = wait(lambda: (a := assets(r)) and len(a) == count + 1 and a[-1], 20)
+    took = round(time.monotonic() - stopped, 1)
+    r.check('Stop ends the recording at once', took < 5, f'{took} s')
     r.check('Stop adds the recording to Media as a silent video', added and added['kind'] == 'video' and not added['hasAudio']
             and Path(added['path']).resolve() == target.resolve() and target.is_file(), added)
     r.check('it is named after what it showed', added and added['name'].strip() != '', added and added['name'])
