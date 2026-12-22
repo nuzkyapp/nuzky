@@ -104,7 +104,9 @@ fn begun_again(words: &[TimelineWord], said: &[(usize, String)], start: usize, a
     let weak = |t: &str| (NEVER_LAST.contains(&t) || SELDOM_LAST.contains(&t)) && !LINKS.contains(&t);
     let whole = same >= 4 && (same == length || same + 1 == length && weak(&said[again - 1].1));
     let capital = |w: &TimelineWord| w.text.trim_start().starts_with(char::is_uppercase);
-    let opens = next.text.trim_start() != "I" && capital(first) && capital(next) && weak(&said[again].1);
+    // "I" and "I'm" are written so anywhere.
+    let always = matches!(said[again].1.as_str(), "i" | "im" | "ive" | "id" | "ill");
+    let opens = !always && capital(first) && capital(next) && weak(&said[again].1);
     whole || opens && !last.text.trim_end().ends_with([',', ';', ':'])
 }
 
@@ -251,6 +253,7 @@ mod tests {
             "The more you know, the more you see.",
             "The best phone is The Best Phone by far.",
             "Notice how I'm going to change locations and | I'm going to just speak.",
+            "today Notice how I'm going to change locations and I'm going to just speak in short segments.",
             "Maybe their radio is on the fritz or, the station has gone offline.",
             "That is the name of | the company I work for.",
             "I left because | I was tired of it.",
