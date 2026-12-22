@@ -389,7 +389,7 @@ export type CaptionWord = {
   startUs: number,
   endUs: number,
   /**
-   * A key word of the speech, a number or a word said with emphasis, found when the caption was made.
+   * A key word of the speech, a number or a name, found when the caption was made.
    * `style.keywords` with `KeywordPick::Emphasis` colours it.
    */
   key?: boolean,

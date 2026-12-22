@@ -7,7 +7,7 @@
 //! timeline, so the result stays subtle. Loudness is measured in the sound of each word's own file,
 //! over the word's source time. The same words and sound always give the same result.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::Result;
@@ -57,16 +57,15 @@ pub struct Zoom {
     pub scale: f64,
 }
 
-/// Key words of captions are scored like sentences, per word: how much louder than the median word, an
-/// exclamation, and a number, which a viewer should not miss. A word below `MIN_KEY_SCORE` is not key.
-const NUMBER_WEIGHT: f64 = 0.5;
-const MIN_KEY_SCORE: i64 = 40;
+/// Which of two key words too close to each other stays: a number, which a viewer should not miss, then the one said
+/// louder or in an exclamation.
+const NUMBER_WEIGHT: f64 = 1.0;
 /// Time between the starts of two key words, so a caption never has a row of them.
 const MIN_KEY_SPACING_US: i64 = 2_500_000;
 /// The same between two numbers, which are often compared: "I had zero, now I have three".
 const MIN_NUMBER_SPACING_US: i64 = 1_200_000;
-/// Words this short are mostly little words and never key, unless they are numbers.
-const MIN_KEY_LETTERS: usize = 4;
+/// A capital after a pause this long may start a sentence rather than a name.
+const MAX_NAME_GAP_US: i64 = 300_000;
 
 /// The sound of one word: the sum of its squared samples and how many there are.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -256,17 +255,17 @@ fn select_paced(words: &[TimelineWord], energy: &[Energy], timeline_us: i64, pun
     picked
 }
 
-/// Which of the words are key words for captions: numbers and words said louder than the median word,
-/// more so in an exclaimed sentence, at least `MIN_KEY_SPACING_US` apart, the highest scores first. Where
-/// a word sits in its sentence does not count, a range such as "10 to 15 percent" stands out whole, and a word that says little (`Language::is_weak`) is never one. Words without measured sound are scored without loudness.
+/// Which of the words are key words for captions: numbers, and names where they are first said, at least
+/// `MIN_KEY_SPACING_US` apart. How loud a word is says nothing of what it means, so it only decides between two too close
+/// together. A range such as "10 to 15 percent" stands out whole.
 pub fn key_words(words: &[TimelineWord], energy: &[Energy]) -> Vec<bool> {
-    let letters = |w: &TimelineWord| w.text.chars().filter(|c| c.is_alphanumeric()).count();
     let language = Language::of(words.iter().map(|w| w.text.as_str()));
     let number = |w: &TimelineWord| w.text.chars().any(|c| c.is_ascii_digit()) || language.is_number(&w.text);
-    let candidate = |w: &TimelineWord| number(w) || letters(w) >= MIN_KEY_LETTERS && !language.is_weak(&w.text);
+    let names = first_names(words, language);
+    let candidate = |i: usize| number(&words[i]) || names[i];
     let level = |e: &Energy| (e.samples > 0).then(|| 10.0 * (e.sum / e.samples as f64).max(1e-12).log10());
     let mut levels: Vec<f64> =
-        words.iter().zip(energy).filter(|(w, _)| candidate(w)).filter_map(|(_, e)| level(e)).collect();
+        words.iter().zip(energy).filter(|(w, _)| !language.is_weak(&w.text)).filter_map(|(_, e)| level(e)).collect();
     levels.sort_by(f64::total_cmp);
     let median = levels.get(levels.len().saturating_sub(1) / 2).copied();
     let mut exclaimed = vec![false; words.len()];
@@ -278,7 +277,7 @@ pub fn key_words(words: &[TimelineWord], energy: &[Energy]) -> Vec<bool> {
         .iter()
         .zip(energy)
         .enumerate()
-        .filter(|(_, (w, _))| candidate(w))
+        .filter(|&(i, _)| candidate(i))
         .map(|(i, (word, energy))| {
             let louder = match (level(energy), median) {
                 (Some(level), Some(median)) => ((level - median) / FULL_LOUDNESS_DB).clamp(0.0, 1.0),
@@ -290,7 +289,6 @@ pub fn key_words(words: &[TimelineWord], energy: &[Energy]) -> Vec<bool> {
             // In whole hundredths, so the result does not hang on the last bits of a float.
             ((score * 100.0).round() as i64, i)
         })
-        .filter(|&(score, _)| score >= MIN_KEY_SCORE)
         .collect();
     // The highest first, the earlier of two equal ones.
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -306,11 +304,48 @@ pub fn key_words(words: &[TimelineWord], energy: &[Energy]) -> Vec<bool> {
         };
         if picked.iter().all(apart) {
             picked.push(i);
-            let (first, last) = ranges.iter().copied().find(|&(a, b)| (a..=b).contains(&i)).unwrap_or((i, i));
+            let (first, last) =
+                ranges.iter().copied().find(|&(a, b)| (a..=b).contains(&i)).unwrap_or_else(|| whole_number(&texts, i));
             key[first..=last].fill(true);
         }
     }
     key
+}
+
+/// The words around `i` that write one number with it, in thousands and with its unit's sign: "41 115 Kč", "20 %".
+fn whole_number(texts: &[&str], i: usize) -> (usize, usize) {
+    const UNITS: [&str; 7] = ["%", "Kč", "€", "$", "£", "°C", "°F"];
+    let bare = |text: &str| text.trim().trim_end_matches(['.', ',', '!', '?']).to_owned();
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let goes_on = |a: usize| digits(texts[a].trim()) && texts[a].trim().len() <= 3;
+    let thousands = |b: usize| texts.get(b).is_some_and(|text| digits(&bare(text)) && bare(text).len() == 3);
+    let (mut first, mut last) = (i, i);
+    while first > 0 && goes_on(first - 1) && thousands(first) {
+        first -= 1;
+    }
+    while goes_on(last) && thousands(last + 1) {
+        last += 1;
+    }
+    let unit =
+        digits(texts[last].trim()) && texts.get(last + 1).is_some_and(|text| UNITS.contains(&bare(text).as_str()));
+    (first, last + usize::from(unit))
+}
+
+/// Where a name is said for the first time: a capital inside a sentence. Only in languages known not to capitalize other
+/// words there.
+fn first_names(words: &[TimelineWord], language: Language) -> Vec<bool> {
+    let mut name = vec![false; words.len()];
+    let mut said = HashSet::new();
+    for (from, to) in sentences(words) {
+        for i in from + 1..=to {
+            let (before, word) = (&words[i - 1], &words[i]);
+            let joined = word.clip_id == before.clip_id && word.start_us - before.end_us < MAX_NAME_GAP_US;
+            if joined && language.is_name(&word.text) {
+                name[i] = said.insert(word.text.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase());
+            }
+        }
+    }
+    name
 }
 
 /// Inclusive word ranges of sentences. They end at . ! ? …, at a pause of `SENTENCE_GAP_US` and
@@ -529,27 +564,28 @@ mod tests {
     }
 
     #[test]
-    fn key_words_are_numbers_and_loud_words_wherever_they_sit() {
+    fn key_words_are_numbers_and_new_names_however_loud_the_others_are() {
         let (mut words, mut energy) = timeline(&[
             ("Tohle stojí 450 korun a vydrží roky.", CALM, 900_000),
             ("Potom řešíte světlo z okna.", CALM, 900_000),
             ("Kamera musí stát pevně.", CALM, 900_000),
             ("Celé to zabere jen deset minut.", CALM, 900_000),
         ]);
-        // One word in the middle of a sentence said 6 dB louder, one 3 dB louder in the middle of another.
-        let loud = |e: &mut Energy, db: f64| e.sum *= 10f64.powf(db / 10.0);
         let at = |words: &[TimelineWord], text: &str| words.iter().position(|w| w.text.trim() == text).unwrap();
-        loud(&mut energy[at(&words, "světlo")], 6.0);
-        loud(&mut energy[at(&words, "pevně.")], 3.0);
-        assert_eq!(keys(&words, &key_words(&words, &energy)), ["450", "světlo", "deset"]);
-        // An exclamation lifts the 3 dB word over the line; the place in the sentence never counts.
+        // A word shouted 12 dB louder and one in an exclamation mean no more for it.
+        energy[at(&words, "světlo")].sum *= 16.0;
         let last = at(&words, "pevně.");
         words[last].text = " pevně!".into();
-        assert_eq!(keys(&words, &key_words(&words, &energy)), ["450", "světlo", "pevně!", "deset"]);
-        // A loud little word is not key; without sound only numbers are.
-        loud(&mut energy[at(&words, "z")], 12.0);
-        assert!(!key_words(&words, &energy)[at(&words, "z")]);
+        assert_eq!(keys(&words, &key_words(&words, &energy)), ["450", "deset"]);
         assert_eq!(keys(&words, &key_words(&words, &vec![Energy::default(); words.len()])), ["450", "deset"]);
+
+        let (words, energy) = timeline(&[
+            ("Včera mi volala Jana z Ostravy a pak nic.", CALM, 900_000),
+            ("Dneska jsem za Janou jel já a Jana nebyla doma.", CALM, 900_000),
+        ]);
+        assert_eq!(keys(&words, &key_words(&words, &energy)), ["Jana", "Janou"], "once each, never the first word");
+        let (words, energy) = timeline(&[("Und dann kam der Hund mit dem Ball nach Hause", CALM, 900_000)]);
+        assert!(key_words(&words, &energy).iter().all(|key| !key), "nouns of another language are no names");
     }
 
     #[test]
@@ -560,6 +596,13 @@ mod tests {
         ]);
         let key = key_words(&words, &energy);
         assert_eq!(keys(&words, &key), ["10", "až", "15", "procent", "dva", "nebo", "tři", "dny"]);
+
+        let (words, energy) = timeline(&[
+            ("Medián byl 41 115 Kč hrubého a vyrostl.", CALM, 900_000),
+            ("Zbylo mu z toho asi 1 250 000, tedy 20 % navíc.", CALM, 900_000),
+        ]);
+        let key = key_words(&words, &energy);
+        assert_eq!(keys(&words, &key), ["41", "115", "Kč", "1", "250", "000,", "20", "%"]);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::edit::{EditCmd, TimeRange};
+use crate::edit::{CaptionSegment, EditCmd, TimeRange};
 use crate::model::{Asset, AssetKind, Canvas, Keyframe, Transform};
 
 fn talk() -> Asset {
@@ -385,6 +385,32 @@ fn findings_see_the_safe_area_of_a_vertical_video_and_a_pop_overshooting_its_edg
     still["root"]["enter"] = "fade".into();
     let id = add(&mut p, still, 8_000_000, 3_000_000, None);
     assert_eq!(kinds(&p, &id), Vec::<&str>::new());
+}
+
+#[test]
+fn a_centred_graphic_a_little_beside_centred_captions_is_off_centre() {
+    let mut p = project();
+    (p.canvas.width, p.canvas.height) = (1080, 1920);
+    p.apply(EditCmd::AddCaptions {
+        segments: vec![CaptionSegment { start_us: 0, end_us: 9_000_000, text: "said here".into(), words: Vec::new() }],
+        style: Default::default(),
+        anim_in: None,
+        anim_out: None,
+        transform: None,
+        translation: None,
+    })
+    .unwrap();
+    let title =
+        |artboard: Value| json!({"artboard": artboard, "root": {"type": "text", "role": "title", "text": "Title"}});
+    let id = add(&mut p, title(json!({"anchor": "top"})), 0, 3_000_000, None);
+    let found = check::findings(&p, clip(&p, &id));
+    assert_eq!(found.iter().map(|f| f.kind).collect::<Vec<_>>(), ["off_centre"], "{found:?}");
+    assert!(found[0].message.contains("add 48 "), "{}", found[0].message);
+    for fine in [json!({"anchor": "top", "offset": [48, 0]}), json!({"anchor": "topLeft"})] {
+        let id = add(&mut p, title(fine), 4_000_000, 3_000_000, None);
+        assert_eq!(kinds(&p, &id), Vec::<&str>::new());
+        p.apply(EditCmd::DeleteClips { clip_ids: vec![id] }).unwrap();
+    }
 }
 
 #[test]

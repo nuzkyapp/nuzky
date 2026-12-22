@@ -2940,10 +2940,10 @@ fn the_creators_settings_fill_in_what_an_agent_leaves_out_over_stdio() {
     let (plain_reel, plain_made) = whole_reel(&mut plain, &plain_run);
     assert!(plain_reel.get("from_style").is_none() && plain_made.get("from_style").is_none(), "{plain_made}");
     let after = |plan: &Value| plan["duration_us"]["after"].as_i64().unwrap();
-    // The pause after the first sentence keeps 420 ms, the end 350 ms after the last word; a length given is the same
+    // The pause after the first sentence keeps 420 ms, the end 1 s after the last word; a length given is the same
     // everywhere.
     let by_meaning = |c: &mut Client| after(&plan_cut(c, None)) - after(&plan_cut(c, Some(300_000)));
-    assert_eq!(by_meaning(&mut plain), 350_000);
+    assert_eq!(by_meaning(&mut plain), 1_000_000);
     let key = plain.call("get_transcript", json!({}))["transcript_key"].clone();
     plain.call("edit_transcript", json!({"run_id": plain_run, "transcript_key": key}));
     let built = plain.call("build_captions", json!({"run_id": plain_run}));
@@ -2964,8 +2964,8 @@ fn the_creators_settings_fill_in_what_an_agent_leaves_out_over_stdio() {
     let run = two_sentences(&mut styled);
     let planned = plan_cut(&mut styled, None);
     let tight = plan_cut(&mut styled, Some(300_000));
-    // The style's 530 ms are 742 after a sentence, and the end keeps 230 ms more.
-    assert_eq!(after(&planned) - after(&tight), 442_000 + 230_000, "the 2 s pause shortens to 742 ms, not 300 ms");
+    // The style's 530 ms are 742 after a sentence, and the end keeps 880 ms more.
+    assert_eq!(after(&planned) - after(&tight), 442_000 + 880_000, "the 2 s pause shortens to 742 ms, not 300 ms");
     assert_eq!(planned["from_style"], json!({"shorten_pauses_us": 530_000}));
     let given = plan_cut(&mut styled, Some(530_000));
     assert!(given.get("from_style").is_none(), "an explicit pause names nothing from the style: {given}");
@@ -2987,7 +2987,7 @@ fn the_creators_settings_fill_in_what_an_agent_leaves_out_over_stdio() {
     let mut warned = plan_cut(&mut styled, None);
     let warning = warned.as_object_mut().unwrap().remove("style_warnings").unwrap();
     assert!(warning[0].as_str().unwrap().contains("edit_transcript shorten_pauses_us"), "{warning}");
-    assert_eq!(after(&warned) - after(&plan_cut(&mut styled, Some(300_000))), 350_000);
+    assert_eq!(after(&warned) - after(&plan_cut(&mut styled, Some(300_000))), 1_000_000);
     let rebuilt = styled.call("build_captions", json!({"run_id": run}));
     assert_eq!(rebuilt["from_style"], json!({"max_chars": 30}));
     let warnings = rebuilt["style_warnings"].to_string();
@@ -3004,7 +3004,7 @@ fn the_creators_settings_fill_in_what_an_agent_leaves_out_over_stdio() {
     let mut unreadable = plan_cut(&mut styled, None);
     let warning = unreadable.as_object_mut().unwrap().remove("style_warnings").unwrap();
     assert!(warning[0].as_str().unwrap().starts_with("EDIT.md could not be read"), "{warning}");
-    assert_eq!(after(&unreadable) - after(&plan_cut(&mut styled, Some(300_000))), 350_000);
+    assert_eq!(after(&unreadable) - after(&plan_cut(&mut styled, Some(300_000))), 1_000_000);
     std::fs::write(&edit_md, SETTINGS_STYLE).unwrap();
 
     // A preset replaces the learned look as a whole, and a limit given replaces only itself.

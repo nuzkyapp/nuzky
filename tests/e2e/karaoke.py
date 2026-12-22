@@ -183,6 +183,7 @@ return track ? track.clips.map((c) => ({id: c.id, startUs: c.startUs, durationUs
   font: c.content.style.fontFamily ?? null, keywords: c.content.style.keywords ?? null, animIn: c.animIn ?? null,
   words: c.content.words ?? []})) : [];"""
 KEY_GREEN = '#3ce35a'
+NUMBERS = 'nula nulu tři čtyři pět šest sedm osm devět deset dvacet třicet padesát sto tisíc milion milionů miliarda'.split()
 
 
 def green(image):
@@ -254,9 +255,9 @@ def caption_styles(r):
     keys = [[w.get('key', False) for w in c['words']] for c in captions]
     keyed = [(c['startUs'] + w['startUs'], w['text']) for c in captions for w in c['words'] if w.get('key')]
     print(f"  key words: {keyed}", flush=True)
-    start, end = r.louder
-    r.check('Emphasis marks words of the louder sentence as key, and only those',
-            keyed and all(start * 1e6 - 100_000 <= at <= end * 1e6 for at, _ in keyed), {'key': keyed, 'louder': r.louder})
+    r.check('only numbers and names are key, however loud another sentence is',
+            all(any(c.isdigit() for c in text) or text.strip(' "„(')[:1].isupper() or text.strip(' .,!?').lower() in NUMBERS for _, text in keyed),
+            {'key': keyed, 'louder': r.louder})
 
     # Key words by length instead, for every caption at once, in the inspector Edit style shows.
     r.check('Edit style shows a caption with the look of every caption in the inspector', edit_style(r))

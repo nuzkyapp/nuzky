@@ -39,6 +39,9 @@ const MIN_FILLED: f32 = 2.0 / 3.0;
 const MAX_SPARSE_S: f64 = 1.0;
 /// How far past an edge counts, in u.
 const SLACK: f32 = 1.0;
+/// A centred graphic this close beside the captions' middle was meant to be over it: on a vertical video the middle of the
+/// safe area is 48 u left of the frame's.
+const MAX_NEAR_MISS_U: f32 = 60.0;
 /// Motion numbers look at a node this often, at most `MAX_SAMPLES` times over the scene or one move.
 const SAMPLES_PER_S: f64 = 240.0;
 const MAX_SAMPLES: f64 = 4800.0;
@@ -768,6 +771,17 @@ impl Graphic<'_> {
                     covered.entry(n.index).or_insert(*t);
                 }
             }
+        }
+        let middle = |b: &[f32; 4]| (b[0] + b[2]) / 2.0;
+        let beside = moments.iter().enumerate().find_map(|(i, t)| {
+            let root = seen[i][laid.root.index].filter(|s| s.opacity >= 0.5)?;
+            let by = middle(captions[i].first()?) - middle(&boxes(&laid.root, &root).1);
+            (laid.centred && by.abs() > SLACK && by.abs() <= MAX_NEAR_MISS_U).then_some((*t, by))
+        });
+        if let Some((at, by)) = beside {
+            let message =
+                format!("its middle is {by:.0} u beside the captions'; add {by:.0} to the artboard's x offset");
+            found("off_centre", &laid.root, at, message);
         }
         let by_index = |i: usize| all.iter().copied().find(|n| n.index == i);
         for ((a, b), at) in pairs {

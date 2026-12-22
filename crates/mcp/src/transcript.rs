@@ -105,8 +105,8 @@ pub const DEFAULT_PAUSE_US: i64 = 300_000;
 /// shorten one only when that takes out at least this much silence.
 pub const MIN_PAUSE_CUT_US: i64 = 250_000;
 
-/// The silence an agent's cut keeps after the last word of the video.
-const END_US: i64 = 350_000;
+/// The silence an agent's cut keeps after the last word of the video, so what it ends on can be seen.
+const END_US: i64 = 1_000_000;
 
 /// Pauses longer than `keep_us` lose their middle down to it, except a pause between two words of
 /// one clip that would lose less than `min_cut_us`. A pause after a word that ends a sentence keeps
@@ -118,12 +118,14 @@ pub struct PauseCut {
     pub sentence_us: i64,
     /// Around `keep_us`, each pause keeps what its place in the sentence asks for (`pacing::keep_us`).
     pub by_meaning: bool,
+    /// The video ends `END_US` after its last word rather than right behind it.
+    pub rings_out: bool,
 }
 
 impl PauseCut {
     /// Every pause longer than `keep_us`, as the transcript tab shortens them.
     pub fn every(keep_us: i64) -> Self {
-        Self { keep_us, min_cut_us: 0, sentence_us: keep_us, by_meaning: false }
+        Self { keep_us, min_cut_us: 0, sentence_us: keep_us, by_meaning: false, rings_out: false }
     }
 
     /// The pauses worth a jump cut, as agents and reels shorten them.
@@ -1593,7 +1595,7 @@ fn deletion_ranges_with_padding(
         }
     }
     // The last word rings out before the video ends.
-    let rings_out = keep_after.is_none() && pause_cut.is_some_and(|p| p.by_meaning);
+    let rings_out = keep_after.is_none() && pause_cut.is_some_and(|p| p.rings_out);
     let after = if rings_out { after.max(END_US) } else { after };
     if last + 1 < words.len() {
         let (gone_start, _) = gone(&words[last + 1..], words[last].end_us, end).unwrap_or_default();

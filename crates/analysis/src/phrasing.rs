@@ -268,6 +268,15 @@ impl Language {
         ranges
     }
 
+    /// Whether `text`, inside a sentence, is a name: a capital, in a language that gives one to no other word there.
+    pub(crate) fn is_name(self, text: &str) -> bool {
+        self != Self::Other
+            && starts_upper(text)
+            && core(text).chars().count() > 1
+            && !self.is_weak(text)
+            && !core(text).starts_with("i'")
+    }
+
     /// Whether `text` says too little to stand out in a caption, however loud: a small word or one that only fills or
     /// softens a sentence.
     pub(crate) fn is_weak(self, text: &str) -> bool {

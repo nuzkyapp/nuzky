@@ -1352,7 +1352,7 @@ pub struct CaptionWord {
     pub text: String,
     pub start_us: i64,
     pub end_us: i64,
-    /// A key word of the speech, a number or a word said with emphasis, found when the caption was made.
+    /// A key word of the speech, a number or a name, found when the caption was made.
     /// `style.keywords` with `KeywordPick::Emphasis` colours it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub key: bool,
@@ -1882,8 +1882,7 @@ fn emphasis() -> Option<KeywordPick> {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum KeywordPick {
-    /// Numbers and words said louder than the rest, as `analyze(kind: "emphasis")` scores speech; some
-    /// captions have none.
+    /// Numbers, and names where they are first said; some captions have none.
     #[default]
     Emphasis,
     /// The first word of every caption.
