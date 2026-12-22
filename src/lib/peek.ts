@@ -73,6 +73,7 @@ const CLIP_FIELDS: [keyof Clip, string][] = [
   ["keyframes", "Keyframes"],
   ["animIn", "Animation"],
   ["animOut", "Animation"],
+  ["animLoop", "Animation"],
   ["transitionIn", "Transition"],
   ["effects", "Effects"],
 ];

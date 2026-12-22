@@ -45,7 +45,11 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic("editors", "Finish the cut in another editor", "the cut for Premiere Pro, Final Cut Pro or Resolve"),
     topic("zoom", "Make it dynamic, when asked or the style zooms", "zooms, punch-ins, slow camera moves"),
     topic("titles", "Titles and text styles", "a title or a named text or caption look"),
-    topic("transitions", "Transitions, effects and keyframe curves", "transitions, effects, easing"),
+    topic(
+        "transitions",
+        "Transitions, effects and keyframe curves",
+        "transitions, clip animations and loops, effects, easing",
+    ),
     topic("broll", "B-roll and picture in picture", "B-roll, a web or generated picture, stickers"),
     topic("shapes", "Boxes, circles, arrows and lines", "a box, circle, arrow or line over the video"),
     topic("layout", "Split screen and one look over several clips", "split screen, one grade over many clips"),
