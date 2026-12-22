@@ -2069,7 +2069,7 @@ fn a_creator_style_reaches_the_agent_and_without_one_nothing_changes() {
     assert!(instructions.starts_with("This creator has their own editing style"), "{instructions}");
     assert!(at(&instructions, "read it whole with get_style") < at(&instructions, "# Edit with Nuzky"));
     assert!(
-        at(&instructions, "sponsor-segue, motion-graphics, visual-plan.") < at(&instructions, style)
+        at(&instructions, "sponsor-segue, motion-graphics, graphics-3d, visual-plan.") < at(&instructions, style)
             && at(&instructions, style) < 4096
     );
     assert!(instructions.ends_with(style) && !instructions.contains("\n## "), "{instructions}");
