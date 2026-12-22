@@ -55,9 +55,15 @@ function SoundRow({ sound, inProject, showKind = true }: { sound: Sound; inProje
         <span className="truncate text-[13px] text-fg">{sound.title}</span>
         {(online || showKind) && (
           <span className="truncate text-[12px] text-muted">
-            {sound.mood && <span className="inline-block first-letter:uppercase">{sound.mood}</span>}
-            {sound.mood && " · "}
-            {online || sound.kind === "music" ? `${sound.author} · ${sound.provider}` : sound.category}
+            {sound.mood ? (
+              <>
+                <span className="inline-block first-letter:uppercase">{sound.mood}</span> · {sound.author}
+              </>
+            ) : online ? (
+              `${sound.author} · ${sound.provider}`
+            ) : (
+              sound.category
+            )}
           </span>
         )}
       </div>
