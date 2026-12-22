@@ -1,15 +1,10 @@
 import { AlertTriangle, Pipette } from "lucide-react";
 import { hasHue, isKeyed, keyOf, type ScreenKey, setKey, startPickingScreen, stopPickingScreen, turnOff, turnOn, useKey } from "../../lib/chromaKey";
+import { KEY_AMOUNTS } from "../../lib/screenKey";
 import { useEditor } from "../../lib/store";
 import type { Clip } from "../../lib/types";
 import { Button, ColorInput, IconButton, Section, Slider, Switch } from "../ui";
 import { useFold } from "./folds";
-
-const AMOUNTS = [
-  { key: "strength", label: "Strength", title: "More clears shadows and folds of the screen, less keeps clothes and hair near its color" },
-  { key: "softness", label: "Softness", title: "How gradually the edge fades" },
-  { key: "spill", label: "Remove tint", title: "Takes the screen's light off hair, skin and clothes. Less keeps clothes near the screen's color as they are." },
-] as const;
 
 /**
  * Takes a green or blue screen out of one or more video and image clips, so the tracks below show through. Turned on,
@@ -88,7 +83,7 @@ export function ChromaKeySection({ clips, fold = false }: { clips: Clip[]; fold?
               {!picking && pick}
             </div>
           )}
-          {AMOUNTS.map(({ key, label, title }) => (
+          {KEY_AMOUNTS.map(({ key, label, title }) => (
             <Slider
               key={key}
               label={label}

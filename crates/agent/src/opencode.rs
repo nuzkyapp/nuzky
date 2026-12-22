@@ -5,6 +5,7 @@
 use crate::discover::agent_path;
 use crate::event::{AgentEvent, ErrorCode, ToolStatus};
 use crate::turn::{SYSTEM, Step, TurnRequest};
+use crate::user_env::user_command;
 use serde_json::{Value, json};
 use std::process::Command;
 
@@ -39,7 +40,7 @@ fn tool_name(raw: &str) -> String {
 /// The message goes on stdin, which `run` reads to its end: as an argument it would be read twice, once from
 /// each, and one starting with `-` would be taken for a flag.
 pub(crate) fn command(req: &TurnRequest) -> Command {
-    let mut c = Command::new(&req.exe);
+    let mut c = user_command(&req.exe);
     for own in ["OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_PERMISSION"] {
         c.env_remove(own);
     }

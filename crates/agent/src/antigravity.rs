@@ -5,6 +5,7 @@
 
 use crate::event::{AgentEvent, ErrorCode, ToolStatus};
 use crate::turn::{SYSTEM, Step, TurnRequest};
+use crate::user_env::user_command;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -78,7 +79,7 @@ pub(crate) fn workspace(req: &TurnRequest) -> Result<PathBuf> {
 }
 
 pub(crate) fn command(req: &TurnRequest) -> Command {
-    let mut c = Command::new(&req.exe);
+    let mut c = user_command(&req.exe);
     // Signed out, agy opens the browser at Google's sign-in and waits for a code it can't read here. It finds the
     // browser by its PATH, and reads the macOS Keychain by its full path, so without one it only says so on stderr.
     c.env_remove("PATH");
