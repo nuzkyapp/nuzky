@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+doctest = false
+
 [dependencies]
 nuzky-engine.workspace = true
 anyhow.workspace = true
@@ -15,3 +18,7 @@ ts-rs = { workspace = true, optional = true }
 
 [features]
 ts = ["dep:ts-rs"]
+
+# Gives WASAPI's thread the priority of audio, without which sound crackles while the processor is busy.
+[target.'cfg(windows)'.dependencies]
+cpal = { version = "0.18.2", features = ["realtime"] }

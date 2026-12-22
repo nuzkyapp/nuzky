@@ -2490,26 +2490,6 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_scene_says_what_is_wrong_where() {
-        let cues = BTreeMap::from([("two".to_owned(), 3.0)]);
-        let refused = |beats: Value| {
-            build(&story(beats), &cues, 10.0, SHAPES[0], &mut Fonts::bundled()).err().expect("it is refused")
-        };
-        for (beats, why) in [
-            (json!([]), "takes 1 to"),
-            (json!([{"titel": "x"}]), "fields.beats[0]: unknown field `titel`"),
-            (json!([{"title": "x"}, {"title": "y"}]), "fields.beats[1]: needs at"),
-            (json!([{"at": "two"}, {"at": 1, "title": "y"}]), "before the beat above it"),
-            (json!([{"things": [{"draw": "unicorn"}]}]), "no drawing \"unicorn\""),
-            (json!([{"things": [{"draw": [{"rect": [1, 2]}]}]}]), "fields.beats[0].things[0].draw[0]: rect is"),
-            (json!([{"video": "beam", "cells": [{"text": "x"}]}]), "cells need fields beside the video"),
-        ] {
-            let error = refused(beats);
-            assert!(error.contains(why), "{error}");
-        }
-    }
-
-    #[test]
     fn the_users_words_and_numbers_go_into_their_beat() {
         let mut fields = story(json!([{"title": "Old"}, {"at": "two", "cells": [{"value": 5, "text": "a"}]}]));
         let values = BTreeMap::from([

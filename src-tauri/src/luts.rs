@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use nuzky_core::library::TRASH;
 use nuzky_core::luts::{self, Look, LutInfo};
 use tauri::{AppHandle, Manager};
 
@@ -35,7 +36,7 @@ pub async fn remove_lut(app: AppHandle, id: String) -> CmdResult<()> {
     let dir = luts::dir()?;
     let removed = tauri::async_runtime::spawn_blocking(move || {
         luts::remove(&dir, &id, |file| {
-            trash::delete(file).map_err(|e| format!("Couldn't move the LUT to the Trash: {e}."))
+            trash::delete(file).map_err(|e| format!("Couldn't move the LUT to the {TRASH}: {e}."))
         })
     })
     .await

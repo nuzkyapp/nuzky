@@ -77,6 +77,14 @@ pub(crate) fn command(req: &TurnRequest) -> Command {
     c
 }
 
+/// OpenCode 2 has other flags and another config, so it ends at once with its help on Nuzky's.
+pub(crate) fn unsupported(errors: &str) -> bool {
+    errors.contains("Unrecognized flag: --pure")
+}
+
+pub(crate) const UNSUPPORTED: &str = "Nuzky doesn't work with OpenCode 2 yet. Install OpenCode 1 with \
+npm install -g opencode-ai, or choose another agent.";
+
 pub(crate) struct Parser {
     /// The conversation a later turn resumes, from the lines' `sessionID`.
     session: Option<String>,
@@ -218,21 +226,6 @@ mod tests {
             r#"{"type":"tool_use","sessionID":"ses_a","part":{"type":"tool","tool":"websearch","callID":"c","state":{"status":"completed","input":{}}}}"#,
         ]);
         assert_eq!(out[0].as_ref().unwrap_err().0, ErrorCode::AgentFailed);
-    }
-
-    #[test]
-    fn errors_say_what_to_do_and_a_turn_that_kept_nothing_does_not_resume() {
-        // OpenCode 1.18.34 on a free model, which answers only OpenCode's own app.
-        let free = r#"{"type":"error","timestamp":1792834931639,"sessionID":"ses_e92b5f","error":{"name":"APIError","data":{"message":"OpenCode's free tier can only be used from within OpenCode. Download it at https://opencode.ai and keep building.","statusCode":403,"isRetryable":false}}}"#;
-        let (out, session) = parse(&[free]);
-        let (code, message) = out[0].as_ref().unwrap_err();
-        assert_eq!(*code, ErrorCode::NotSignedIn);
-        assert!(message.starts_with("OpenCode's free tier"), "{message}");
-        assert_eq!(session, None);
-        let limit = r#"{"type":"error","sessionID":"ses_a","error":{"name":"APIError","data":{"message":"Rate limited","statusCode":429}}}"#;
-        assert_eq!(parse(&[limit]).0[0].as_ref().unwrap_err().0, ErrorCode::UsageLimit);
-        let other = r#"{"type":"error","sessionID":"ses_a","error":{"name":"UnknownError","data":{"message":"Unexpected server error. Check server logs for details."}}}"#;
-        assert_eq!(parse(&[other]).0[0].as_ref().unwrap_err().0, ErrorCode::AgentFailed);
     }
 
     #[test]

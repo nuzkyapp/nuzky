@@ -14,6 +14,7 @@ from pathlib import Path
 
 MACOS, WINDOWS = sys.platform == 'darwin', sys.platform == 'win32'
 LINUX = not (MACOS or WINDOWS)
+TRASH = 'Recycle Bin' if WINDOWS else 'Trash'
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / 'tmp-test'
 MODELS = FIXTURES / 'xdg/data/nuzky/models'
@@ -52,17 +53,19 @@ DEBUG_PORT = 4445  # The webview's on Windows, which Edge WebDriver attaches to.
 DRIVER_PORT = int(os.environ.get('NUZKY_REPRO_DRIVER_PORT', '4444'))
 
 
-def flow(name, description, before=None, home=False, first_launch=False, reuse_transcripts=False, needs=None, manual=False):
+def flow(name, description, before=None, home=False, first_launch=False, reuse_transcripts=False, needs=None, manual=False, alone=False):
     """`home`: the flow starts on the home screen; others start in the editor of the restored project.
     `first_launch`: a fresh profile's first project asks which editor's keys to use; other flows start without it.
     `reuse_transcripts`: the flow only reads what was said, so it starts with what an earlier run recognised in the same
     media with the same model (`transcript_pool`); a flow that checks recognition itself must not set it.
     `needs`: what of this machine the flow needs, as a function that returns what is missing in plain words, or None;
     scripts/repro.py asks before it builds anything.
-    `manual`: only run when named, never by --all, as a flow that measures speed for many minutes."""
+    `manual`: only run when named, never by --all, as a flow that measures speed for many minutes.
+    `alone`: run after the flows side by side, as one that measures how evenly frames come."""
     def register(fn):
         fn.home = home
         fn.manual = manual
+        fn.alone = alone
         fn.first_launch = first_launch
         fn.reuse_transcripts = reuse_transcripts
         fn.needs = needs
@@ -165,8 +168,11 @@ class Session:
             stop(RUN.app)
 
 
-def wait(fn, timeout=30, step=0.2):
-    end = time.time() + timeout
+def wait(fn, timeout=30, step=None):
+    """What `fn` returns once it is true, or its last answer after `timeout`. Without a `step` it asks often at first, as
+    most answers come at once, and then five times a second."""
+    began = time.time()
+    end = began + timeout
     while True:
         try:
             value = fn()
@@ -177,7 +183,7 @@ def wait(fn, timeout=30, step=0.2):
             value = None
         if value or time.time() > end:
             return value
-        time.sleep(step)
+        time.sleep(step or (0.05 if time.time() - began < 2 else 0.2))
 
 
 # --- One flow: its directories, processes, checks and proof -------------------------------------------
@@ -193,13 +199,15 @@ return {
   toasts: st.toasts.map((t) => ({kind: t.kind, text: t.text})),
   jobs: Object.values(st.jobs).map((j) => ({kind: j.kind, status: j.status, message: j.message})),
 };"""
+AT_REST = """return document.getAnimations().every((a) => a.playState !== 'running'
+  || a.effect?.getComputedTiming().endTime === Infinity)"""
 KEY = """const target = document.activeElement || document.body;
 target.dispatchEvent(new KeyboardEvent('keydown', Object.assign({key: arguments[0], bubbles: true, cancelable: true}, arguments[1])));"""
 
 
 class Run:
     def __init__(self, name, runtime):
-        self.name, self.work = name, OUT / name
+        self.name, self.work, self.began = name, OUT / name, time.monotonic()
         shutil.rmtree(self.work, ignore_errors=True)
         (self.work / 'data/nuzky/projects').mkdir(parents=True)
         # Nor is it asked whether Nuzky may send its author anything; tests/e2e/telemetry.py asks.
@@ -259,7 +267,7 @@ class Run:
                 path = Path(env[variable])
                 if path.suffix:
                     continue
-                if path.parent == STAND_INS.parent and path.name in ('fake_agent', 'fake_codex', 'fake_agy', 'fake_opencode'):
+                if path.parent == STAND_INS.parent and path.name in ('fake_agent', 'fake_codex'):
                     path = windows_stand_in(self.work / 'stand-ins' / path.name, path.name)
                 elif path.is_file():
                     # A flow's copy of the stand-in, which it may take away.
@@ -272,11 +280,13 @@ class Run:
         return env
 
     def check(self, name, ok, detail=None):
-        self.checks.append({'check': name, 'ok': bool(ok), 'detail': detail})
+        self.checks.append({'check': name, 'ok': bool(ok), 'detail': detail, 'at': round(time.monotonic() - self.began, 1)})
         print(f"  {'ok  ' if ok else 'FAIL'} {name}" + ('' if ok or detail is None else f': {detail}'), flush=True)
         return bool(ok)
 
     def shot(self, name):
+        """A picture of the window once what slides or fades in has come to rest."""
+        wait(lambda: self.s.run(AT_REST, retries=3), 1)
         self.s.screenshot(self.work / f'{name}.png')
         if f'{name}.png' not in self.shots:
             self.shots.append(f'{name}.png')
@@ -313,6 +323,11 @@ class Run:
 
     def errors(self):
         return [t['text'] for t in self.state()['toasts'] if t['kind'] == 'error']
+
+    def wait_saved(self):
+        """Waits until the last edit is in the project file, which `nuzky frame` reads."""
+        if not wait(lambda: self.s.run('return window.__nuzky.store.getState().saveState') == 'saved', 10):
+            raise RuntimeError('the project was not saved')
 
     def saved_project(self):
         return next((self.work / 'data/nuzky/projects').glob('*.nuzky'))
@@ -456,22 +471,6 @@ def unfold(r, title):
 def preview_rect(r):
     return r.s.run("""const b = document.querySelector('section[aria-label=Preview] canvas').getBoundingClientRect();
         return {left: b.left, top: b.top, width: b.width, height: b.height, viewport: window.innerWidth};""")
-
-
-def title_place(r):
-    """How many px the project's name and Saved, taken together, lie off the middle of the window (None until Saved
-    shows), and the px between them and the right side of the top bar."""
-    return r.s.run("""const box = (e) => e.getBoundingClientRect();
-        const name = document.querySelector('header button[title="Rename project"], header button[aria-disabled]');
-        const saved = [...document.querySelectorAll('header [role=status]')].find((s) => s.textContent.trim() === 'Saved');
-        const centre = document.querySelector('header > div:nth-child(2) > div'), right = document.querySelector('header > div:nth-child(3) > *');
-        return {off: name && saved ? Math.round(Math.abs((box(name).left + box(saved).right) / 2 - window.innerWidth / 2)) : null,
-                room: centre && right ? Math.round(box(right).left - box(centre).right) : null};""")
-
-
-def title_centred(r):
-    """Whether the name and Saved sit in the middle of the window, waiting a few seconds for Saved."""
-    return wait(lambda: (lambda p: p['off'] is not None and p['off'] <= 1)(title_place(r)), 5)
 
 
 def preview_crop(screenshot, rect):

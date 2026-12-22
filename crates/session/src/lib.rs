@@ -56,6 +56,8 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(800);
 /// Continuous editing still saves this long after the oldest unsaved edit.
 pub const SAVE_MAX_WAIT: Duration = Duration::from_secs(3);
+/// A save that failed is tried again this often, also without another edit.
+pub const SAVE_RETRY: Duration = Duration::from_secs(5);
 
 struct Request {
     content: Value,

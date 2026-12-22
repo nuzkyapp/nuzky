@@ -67,6 +67,8 @@ pub trait Events: Send + 'static {
     fn error(&self, error: Option<&str>);
     /// The plugin effects the preview now draws without, by name, whenever they change.
     fn effects_skipped(&self, _names: &[String]) {}
+    /// The computer has a sound output, but it did not open, so playback is silent. Linux does not tell.
+    fn sound_failed(&self) {}
 }
 
 impl Default for Transport {
@@ -238,6 +240,7 @@ fn run<F: Frames>(
     };
     let Ok(mut renderer) = renderer_or_report() else { return };
     let mut skipped: Vec<String> = Vec::new();
+    let mut sound_failed = false;
     let mut st = State {
         shared_project: Arc::new(Mutex::new(project.clone())),
         project,
@@ -381,6 +384,11 @@ fn run<F: Frames>(
                 st.dirty = true;
                 state_changed = true;
             }
+            let sound_fails = st.audio.as_ref().map_or(sound_failed, AudioOut::failed);
+            if sound_fails && !sound_failed {
+                events.sound_failed();
+            }
+            sound_failed = sound_fails;
             if let Some(audio) = &st.audio {
                 let end = st.project.duration_us();
                 let now = audio.now_us();

@@ -76,7 +76,7 @@ def pip(r):
     before = wait(talking_head, 10, 0.5)
     if not r.check('the preview shows the talking head', before):
         return
-    time.sleep(1.5)  # `nuzky frame` reads the saved file, written about a second after an edit.
+    r.wait_saved()
     engine_before = engine_frame(r, 'engine-talking-head')
 
     # The tile's menu, opened with a right-click.
@@ -101,7 +101,6 @@ def pip(r):
             placed and abs(placed['corners'][1][0] - area['right']) < 0.5 and abs(placed['corners'][1][1] - area['top']) < 0.5,
             placed and placed['corners'][1])
     wait(lambda: r.s.run('return !!document.querySelector(\'[data-handle="rotate"]\')'), 5)
-    time.sleep(1)
     r.shot('pip-added-selected')
     select(r, [])
     after, redrawn = preview_redraw(r, 'pip-added', before)
@@ -193,7 +192,7 @@ def pip(r):
     r.check('one undo takes the drag back', wait(lambda: abs(crop().get('top', 1) - 0) < 1e-6, 5), crop())
 
     # The export shows what the preview shows.
-    time.sleep(1.5)
+    r.wait_saved()
     engine = engine_frame(r, 'engine-circle')
     target = r.work / 'pip.mp4'
     started = r.s.call('window.__nuzky.api.startExport(arguments[0], arguments[1], arguments[2], arguments[3])', str(target),

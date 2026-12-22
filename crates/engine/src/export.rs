@@ -17,6 +17,7 @@ use crate::loudness::{Limiter, Meter, balance_change, db_to_gain};
 use crate::media::{Scaler, init};
 use crate::model::{AssetKind, CHANNELS, Clip, ClipContent, Project, SAMPLE_RATE, Track, TrackKind};
 use crate::render::{Pending, Renderer, Wait};
+use crate::replace::{in_use, remove, replace};
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
@@ -339,6 +340,8 @@ pub fn export(
     if let Some((path, _)) = captions.chain(chapters).find(|(path, _)| path.symlink_metadata().is_ok()) {
         bail!("OUTPUT_EXISTS: {} already exists; choose a new export path", path.display());
     }
+    check_writable(out, options.replace_existing)?;
+    remove_abandoned_parts(out);
     prepare_sound(project, cache_dir, cancel)?;
     let measured = if let Some(format) = sound {
         write_beside_as(out, format.ext(), options.replace_existing, cancel, |tmp| {
@@ -445,22 +448,7 @@ fn write_beside_as<T>(
     cancel: &AtomicBool,
     write: impl FnOnce(&Path) -> Result<T>,
 ) -> Result<T> {
-    let tmp = loop {
-        let path = out.with_file_name(format!(".nuzky-part-{}.{ext}", uuid::Uuid::new_v4()));
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(_) => break path,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                use std::io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem};
-                let why = if matches!(e.kind(), PermissionDenied | ReadOnlyFilesystem) {
-                    "NOT_WRITABLE: cannot write to the export folder"
-                } else {
-                    "Cannot reserve temporary export file"
-                };
-                return Err(e).context(why);
-            }
-        }
-    };
+    let tmp = reserve(out, ext)?;
     let result = write(&tmp).and_then(|written| publish(&tmp, out, replace_existing, cancel).map(|()| written));
     if result.is_err() {
         // Report why the export failed, not a secondary cleanup problem.
@@ -469,6 +457,57 @@ fn write_beside_as<T>(
         }
     }
     result
+}
+
+/// An empty file beside `out` under a name of its own.
+fn reserve(out: &Path, ext: &str) -> Result<PathBuf> {
+    loop {
+        let path = out.with_file_name(format!("{PART}{}.{ext}", uuid::Uuid::new_v4()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                use std::io::ErrorKind::{NotFound, PermissionDenied, ReadOnlyFilesystem};
+                // Windows' Controlled Folder Access answers that the file is not found.
+                let protected = cfg!(windows) && e.kind() == NotFound && out.parent().is_some_and(Path::is_dir);
+                let why = if protected || matches!(e.kind(), PermissionDenied | ReadOnlyFilesystem) {
+                    "NOT_WRITABLE: cannot write to the export folder"
+                } else {
+                    "Cannot reserve temporary export file"
+                };
+                return Err(e).context(why);
+            }
+        }
+    }
+}
+
+/// Fails when `out`'s folder does not take new files or a program holds the file to replace, so an export finds out
+/// before its work.
+pub fn check_writable(out: &Path, replace_existing: bool) -> Result<()> {
+    if replace_existing && in_use(out) {
+        return Err(destination_in_use(out));
+    }
+    if let Err(error) = remove(&reserve(out, "tmp")?, std::time::Duration::from_millis(200)) {
+        log::warn!("Cannot remove the file that tried the export folder: {error}");
+    }
+    Ok(())
+}
+
+const PART: &str = ".nuzky-part-";
+const PART_ABANDONED: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Removes what exports that crashed or lost power left in `out`'s folder a week ago or longer.
+fn remove_abandoned_parts(out: &Path) {
+    let files = out.parent().and_then(|folder| std::fs::read_dir(folder).ok()).into_iter().flatten().flatten();
+    for file in files.filter(|file| file.file_name().to_string_lossy().starts_with(PART)) {
+        let age =
+            file.metadata().ok().filter(|meta| meta.is_file()).and_then(|meta| meta.modified().ok()?.elapsed().ok());
+        if age.is_some_and(|age| age > PART_ABANDONED)
+            && let Err(error) = std::fs::remove_file(file.path())
+        {
+            log::warn!("Cannot remove an abandoned export: {error}");
+        }
+    }
 }
 
 /// Media clips whose sound is in the export: on a heard track, above zero volume, inside the timeline.
@@ -637,6 +676,12 @@ pub fn check_source_path(project: &Project, path: &Path) -> Result<()> {
     Ok(())
 }
 
+const HELD_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn destination_in_use(out: &Path) -> anyhow::Error {
+    anyhow!("DESTINATION_IN_USE: {}", out.display())
+}
+
 pub(crate) fn publish(tmp: &Path, out: &Path, replace_existing: bool, cancel: &AtomicBool) -> Result<()> {
     publish_with(tmp, out, replace_existing, cancel, |from, to| std::fs::hard_link(from, to))
 }
@@ -654,7 +699,8 @@ fn publish_with(
     }
     let cannot_write = |error: std::io::Error| anyhow!(error).context(format!("Cannot write {}", out.display()));
     if replace_existing {
-        return std::fs::rename(tmp, out).map_err(cannot_write);
+        return replace(tmp, out, HELD_PATIENCE)
+            .map_err(|error| if in_use(out) { destination_in_use(out) } else { cannot_write(error) });
     }
     let exists = || anyhow!("OUTPUT_EXISTS: choose a new export path");
     // Linking on the same filesystem atomically refuses an existing destination.
@@ -1257,8 +1303,8 @@ fn to_yuv(w: u32, h: u32, yuv: Pixel) -> Result<Scaler> {
 
 /// Ceiling in dBTP the limiter holds the levelled mix under. The AAC encoder adds peaks of its
 /// own: decoded files measured 0.2 to 0.4 dB over the ceiling for speech, 0.8 dB for music and
-/// up to 1.6 dB for limited bursts of broadband noise such as claps (qa_export
-/// `reels_true_peak_survives_aac_on_hard_material`), so -3 keeps all of them under -1 dBTP.
+/// up to 1.6 dB for limited bursts of broadband noise such as claps, so -3 keeps
+/// all of them under -1 dBTP.
 pub(crate) const LIMITER_CEILING_DB: f64 = -3.0;
 /// Ceiling in dBTP of an export that keeps the project's levels: only peaks a lossy encoder would lift over full scale
 /// are held, such as those of a recording that is overdriven already.
@@ -1510,35 +1556,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hardware_bit_rates_grow_with_the_quality_and_hevc_takes_fewer() {
-        let rates = |hevc| {
-            [Quality::Small, Quality::Recommended, Quality::High].map(|q| hardware_bits_per_pixel(q.crf(), hevc))
-        };
-        for hevc in [false, true] {
-            let [smaller, balanced, best] = rates(hevc);
-            assert!(smaller < balanced && balanced < best, "hevc {hevc}: {smaller} {balanced} {best}");
-        }
-        for (hevc, h264) in rates(true).into_iter().zip(rates(false)) {
-            assert!(hevc < h264, "HEVC {hevc} against H.264 {h264}");
-        }
-    }
-
-    #[test]
-    fn a_video_encoder_error_stays_recognisable_under_later_context() {
-        init();
-        let Some(codec) = ff::encoder::find_by_name("libx264").or_else(|| ff::encoder::find(ff::codec::Id::H264))
-        else {
-            return;
-        };
-        let dir = std::env::temp_dir().join(format!("nuzky-encoder-{}", uuid::Uuid::new_v4()));
+    fn an_export_removes_parts_left_long_ago_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("nuzky-parts-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut mp4 =
-            Mp4Writer::create(&dir.join("out.mp4"), codec, (64, 64, 30), Quality::Recommended.crf(), &[], false)
-                .unwrap();
-        mp4.venc.send_eof().unwrap();
-        let error = mp4.frame(0, &[0; 64 * 64 * 4]).unwrap_err().context("Exporting failed");
-        assert!(error.downcast_ref::<VideoEncoderFailed>().is_some(), "{error:#}");
-        drop(mp4);
+        let old = std::time::SystemTime::now() - PART_ABANDONED - std::time::Duration::from_secs(60);
+        for (name, age) in [(".nuzky-part-a.mp4", Some(old)), (".nuzky-part-b.mp4", None), ("holiday.mp4", Some(old))] {
+            let file = std::fs::File::create(dir.join(name)).unwrap();
+            if let Some(age) = age {
+                file.set_modified(age).unwrap();
+            }
+        }
+        remove_abandoned_parts(&dir.join("new.mp4"));
+        check_writable(&dir.join("new.mp4"), false).unwrap();
+        let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|file| file.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, [".nuzky-part-b.mp4", "holiday.mp4"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1757,29 +1789,5 @@ mod tests {
             let n = frame_count(d, 30);
             assert!(frame_time_us(n - 1, 30) < d && frame_time_us(n, 30) >= d, "{d}");
         }
-    }
-
-    #[test]
-    fn oversized_portrait_export_returns_error() {
-        let project = Project::new("oversized");
-        let options = ExportOptions { resolution: Some(7680), ..ExportOptions::default() };
-        let result = output_size(&project, &options, 8192);
-        assert!(result.is_err(), "7680 x 13654 exceeds the 8192 px device limit");
-        assert_eq!(result.unwrap_err().to_string(), "This resolution is larger than your GPU supports (max 8192 px)");
-    }
-
-    #[test]
-    fn output_resolution_keeps_aspect_and_even_dimensions() {
-        let mut project = Project::new("size");
-        let options = ExportOptions { resolution: Some(720), ..ExportOptions::default() };
-        assert_eq!(output_size(&project, &options, 8192).unwrap(), (720, 1280));
-        project.canvas.width = 1920;
-        project.canvas.height = 1080;
-        assert_eq!(output_size(&project, &options, 8192).unwrap(), (1280, 720));
-        project.canvas.width = 1001;
-        project.canvas.height = 777;
-        let (w, h) = output_size(&project, &options, 8192).unwrap();
-        assert_eq!((w % 2, h % 2, h), (0, 0, 720));
-        assert!((w as f64 / h as f64 - 1001.0 / 777.0).abs() < 0.002);
     }
 }

@@ -127,9 +127,12 @@ fn gone(kind: cpal::ErrorKind) -> bool {
 }
 
 const MISSING: &str = "MIC_MISSING: Nuzky finds no microphone. Connect one, or choose one in the system's sound settings, then try again.";
+/// E_ACCESSDENIED, which cpal passes on only in the error's text.
+const WINDOWS_DENIED: &str = "(os error -2147024891)";
+
 fn open_error(e: &cpal::Error) -> String {
     match e.kind() {
-        cpal::ErrorKind::PermissionDenied if cfg!(windows) => {
+        _ if cfg!(windows) && (e.kind() == cpal::ErrorKind::PermissionDenied || e.to_string().contains(WINDOWS_DENIED)) => {
             "MIC_PERMISSION: Let desktop apps use the microphone in Windows Settings › Privacy & security › Microphone, then try again.".into()
         }
         cpal::ErrorKind::PermissionDenied if cfg!(any(target_os = "ios", target_os = "android")) => {

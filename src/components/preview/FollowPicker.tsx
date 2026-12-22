@@ -30,6 +30,8 @@ export function FollowPicker({ width, height }: { width: number; height: number 
   const timeUs = useEditor((s) => s.timeUs);
   const revision = useEditor((s) => s.snap!.revision);
   const ref = useRef<HTMLDivElement>(null);
+  const stopDrag = useRef<() => void>(undefined);
+  useEffect(() => () => stopDrag.current?.(), []);
   const k = width / canvas.width;
   // The part of the canvas the clip's picture shows at the playhead, where the box can go.
   const [area, setArea] = useState<Box | null>(null);
@@ -109,7 +111,7 @@ export function FollowPicker({ width, height }: { width: number; height: number 
     const within = start[0] >= x && start[0] <= x + w && start[1] >= y && start[1] <= y + h;
     const min = MIN_SIDE / k;
     let moved = false;
-    followPointer({
+    stopDrag.current = followPointer({
       move: (ev) => {
         const p = toCanvas(ev);
         moved ||= Math.hypot(p[0] - start[0], p[1] - start[1]) * k >= CLICK;

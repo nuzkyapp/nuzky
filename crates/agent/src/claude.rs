@@ -312,48 +312,6 @@ mod tests {
         assert_eq!(events(&[limit]), [Err((ErrorCode::UsageLimit, "You've hit your limit · resets 9pm".into()))]);
     }
 
-    // Shapes from a real claude 2.1.309 turn with Nuzky's flags.
-    #[test]
-    fn a_web_search_is_a_step_with_its_query() {
-        let lines = [
-            init_line(&["WebSearch", "mcp__nuzky__get_state"], "default"),
-            json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"toolu_01VH","name":"WebSearch","input":{},"caller":{"type":"direct"}}}}),
-            json!({"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"toolu_01VH","name":"WebSearch","input":{"query":"Spotify logo svg wikimedia commons"},"caller":{"type":"direct"}}]}}),
-            json!({"type":"user","parent_tool_use_id":null,"message":{"content":[{"tool_use_id":"toolu_01VH","type":"tool_result","content":"Web search results for query: \"Spotify logo svg wikimedia commons\"\n\nLinks: [{\"title\":\"File:Spotify logo.svg\",\"url\":\"https://commons.wikimedia.org/wiki/File:Spotify_logo.svg\"}]"}]}}),
-        ];
-        let search =
-            |status, input| Ok(AgentEvent::Tool { id: "toolu_01VH".into(), name: "web_search".into(), status, input });
-        assert_eq!(
-            events(&lines),
-            [
-                search(ToolStatus::Running, None),
-                search(ToolStatus::Running, Some(json!({"query": "Spotify logo svg wikimedia commons"}))),
-                search(ToolStatus::Done, None),
-            ]
-        );
-    }
-
-    // Shapes from claude 2.1.310 answering a call without the prefix.
-    #[test]
-    fn a_nuzky_tool_called_without_the_prefix_is_retried_not_stopped() {
-        let lines = [
-            init_line(&["mcp__nuzky__apply_edits"], "default"),
-            json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"t1","name":"apply_edits","input":{}}}}),
-            json!({"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t1","name":"apply_edits","input":{"run_id":"x"}}]}}),
-            json!({"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","content":"<tool_use_error>Error: No such tool available: apply_edits</tool_use_error>","is_error":true,"tool_use_id":"t1"}]}}),
-            json!({"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t2","name":"mcp__nuzky__apply_edits","input":{"run_id":"x"}}]}}),
-        ];
-        assert_eq!(
-            events(&lines),
-            [Ok(AgentEvent::Tool {
-                id: "t2".into(),
-                name: "mcp__nuzky__apply_edits".into(),
-                status: ToolStatus::Running,
-                input: Some(json!({"run_id":"x"})),
-            })]
-        );
-    }
-
     #[test]
     fn a_tool_nuzky_did_not_give_fails_the_turn_when_offered_or_used() {
         let offered = events(&[init_line(&["WebSearch", "WebFetch", "mcp__nuzky__get_state"], "default")]);

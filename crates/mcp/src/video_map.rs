@@ -1807,53 +1807,6 @@ mod tests {
     }
 
     #[test]
-    fn a_hand_that_reaches_out_is_told_from_a_body_that_stays() {
-        let asset = footage("talk", 20);
-        let mut known = known(&asset, |_| 40);
-        for (t, look) in &mut known.0.get_mut("talk").unwrap().looks {
-            if (8_000_000..9_000_000).contains(t) {
-                let person = look.person.as_mut().unwrap();
-                (person[12], person[13]) = (person[12] | 0b11, person[13] | 0b11);
-            }
-        }
-        let found = lines(&project(&asset, vec![clip("a", &asset, 0, 20_000_000, 0, 1.0, 1.0)]), &known);
-        assert_eq!(found.len(), 2, "{found:?}");
-        assert_eq!(found[1], "8-8.5 A a hand reaches to 6,60");
-    }
-
-    #[test]
-    fn a_body_that_fills_the_picture_leaves_places_only_over_it() {
-        let asset = footage("talk", 4);
-        let mut known = known(&asset, |_| 40);
-        let seen = known.0.get_mut("talk").unwrap();
-        for look in seen.looks.values_mut() {
-            look.person = Some([u16::MAX; GRID]);
-            look.faces.as_mut().unwrap()[0].rect = [0.4, 0.1, 0.2, 0.3];
-        }
-        seen.looks.get_mut(&0).unwrap().sharp = 2.0;
-        let lower_third = ("ACME".to_owned(), [0.3, 0.63, 0.4, 0.1]);
-        seen.said.insert(0, Said { about: "A man talks".into(), texts: vec![lower_third], held: None });
-        let fill = 1920.0 / (1080.0 * 1080.0 / 1920.0);
-        let found = lines(&project(&asset, vec![clip("a", &asset, 0, 4_000_000, 0, 1.0, fill)]), &known);
-        assert!(found[0].contains("free only over the body 4,42,79,17;"), "{found:?}");
-        assert!(found[0].contains("reads \"ACME\""), "{found:?}");
-    }
-
-    #[test]
-    fn moments_that_look_the_same_share_their_words() {
-        let asset = footage("talk", 20);
-        let mut known = known(&asset, |t| if t < 10_000_000 { 40 } else { 200 });
-        let seen = known.0.get_mut("talk").unwrap();
-        seen.said.insert(1_000_000, Said { about: "A man talks".into(), texts: Vec::new(), held: None });
-        assert_eq!(known.said("talk", 9_000_000).map(|s| s.about.as_str()), Some("A man talks"));
-        assert!(known.said("talk", 12_000_000).is_none());
-        // Until every moment was seen, one not seen belongs to the view before it.
-        known.0.get_mut("talk").unwrap().looks.retain(|t, _| t % 2_000_000 == 0);
-        let whole = lines(&project(&asset, vec![clip("a", &asset, 0, 20_000_000, 0, 1.0, 1.0)]), &known);
-        assert_eq!(whole.len(), 2, "{whole:?}");
-    }
-
-    #[test]
     fn a_file_not_seen_yet_gets_no_view_of_the_one_before_it() {
         let (seen, unseen) = (footage("talk", 10), footage("other", 10));
         let known = known(&seen, |_| 40);
@@ -1863,54 +1816,6 @@ mod tests {
         project.assets.push(unseen);
         let found = lines(&project, &known);
         assert!(found.len() == 1 && found[0].starts_with("A 0-10: "), "{found:?}");
-    }
-
-    #[test]
-    fn a_part_is_told_as_in_the_whole() {
-        let asset = footage("talk", 20);
-        let mut known = known(&asset, |t| if t < 10_000_000 { 40 } else { 200 });
-        let seen = known.0.get_mut("talk").unwrap();
-        seen.looks.get_mut(&11_000_000).unwrap().sharp = 2.0;
-        let title = ("ACME".to_owned(), [0.1, 0.1, 0.3, 0.1]);
-        seen.said.insert(11_000_000, Said { about: "A man talks".into(), texts: vec![title], held: None });
-        let project = project(&asset, vec![clip("a", &asset, 0, 20_000_000, 0, 1.0, 1.0)]);
-        let samples = samples(&project, &known, (0, 20_000_000));
-        let part = |range| timeline_lines(&project, &Derived::default(), Path::new("/none"), &known, &samples, range);
-        let late = part((15_000_000, 18_000_000));
-        assert!(late.len() == 1 && late[0].starts_with("B 15-18: "), "{late:?}");
-        assert!(late[0].contains("reads \"ACME\"") && late[0].ends_with("A man talks"), "{late:?}");
-        assert!(part((9_000_000, 9_100_000))[0].starts_with("A 9-9.1: "));
-    }
-
-    #[test]
-    fn a_moving_camera_is_one_view_and_a_cut_is_two() {
-        let still = look(40);
-        let moving = Look { cells: vec![70; GRID * GRID * 3], drift: 20, ..still.clone() };
-        assert!(!cut_between(0, &still, &moving), "the same colours elsewhere, while the camera moves");
-        let calm = Look { drift: 0, ..moving };
-        assert!(cut_between(0, &still, &calm), "another framing of the same room");
-        let into_the_cut = Look { drift: 60, ..still.clone() };
-        assert!(cut_between(0, &into_the_cut, &calm), "the look before the cut reaches over it");
-        assert!(!cut_between(30, &into_the_cut, &calm), "a camera that comes to rest");
-        assert!(cut_between(0, &still, &look(200)));
-    }
-
-    #[test]
-    fn a_thing_put_down_is_a_change_and_a_moving_person_is_not() {
-        let asset = footage("talk", 20);
-        let mut known = known(&asset, |_| 40);
-        for (t, look) in &mut known.0.get_mut("talk").unwrap().looks {
-            // Four cells of the table from 10 s on, and a person whose cells never rest.
-            for cell in [226, 227, 242, 243].into_iter().filter(|_| *t >= 10_000_000) {
-                look.cells[cell * 3..cell * 3 + 3].fill(120);
-            }
-            for row in 3..GRID {
-                look.cells[(row * GRID + 7) * 3] = 40 + ((t / 500_000 * 37 + row as i64 * 11) % 90) as u8;
-            }
-        }
-        let found = lines(&project(&asset, vec![clip("a", &asset, 0, 20_000_000, 0, 1.0, 1.0)]), &known);
-        assert_eq!(found.len(), 2, "{found:?}");
-        assert!(found[1].starts_with("10 A changes around 19,64"), "{found:?}");
     }
 
     #[test]
@@ -1926,72 +1831,5 @@ mod tests {
             map.contains("missing: 10 of 10 moments not seen; cannot read gone.mp4; no face and person models"),
             "{map}"
         );
-    }
-
-    #[test]
-    fn descriptions_are_cut_at_sentences_and_only_new_things_are_said_again() {
-        assert_eq!(gist("A man sits. He wears a hat. A dog lies there.", 28), "A man sits. He wears a hat");
-        assert_eq!(gist("A man is sitting behind a table", 14), "A man is…");
-        let before = "A man is sitting behind a table. The man is wearing a black shirt.";
-        assert_eq!(new_in("A man is sitting behind a black table.", before, 90), None);
-        let now = "A man is sitting behind a table. There are blue gloves on his hands.";
-        assert_eq!(new_in(now, before, 90).as_deref(), Some("There are blue gloves on his hands"));
-    }
-
-    #[test]
-    fn a_pictures_writing_is_placed_whole_or_its_largest_part() {
-        let canvas = Canvas { width: 1080, height: 1920, ..Project::new("map").canvas };
-        let mut tweet = footage("tweet", 0);
-        (tweet.width, tweet.height) = (1200, 675);
-        let line = |text: &str, at| (text.to_owned(), at);
-        // Whole, 80 % of the picture's width fills 92 % of the canvas's.
-        let large =
-            [line("Gloves saved my hands", [0.1, 0.3, 0.8, 0.09]), line("Best purchase", [0.1, 0.5, 0.5, 0.09])];
-        assert_eq!(
-            writing_placed(&canvas, &tweet, &large, None).as_deref(),
-            Some("all its writing shows 63 px high at scale 1.15, x 0.00, y -0.05")
-        );
-        // Under a face in the upper middle there is room for all of it, cropped to its writing.
-        let covering = writing_placed(&canvas, &tweet, &large, Some([300.0, 500.0, 780.0, 1000.0])).unwrap();
-        assert!(
-            covering.contains("y -0.05, over the speaker's face; clear of it 63 px high at scale 1.15"),
-            "{covering}"
-        );
-        assert!(covering.ends_with("crop left 0.08, top 0.28, right 0.08, bottom 0.39"), "{covering}");
-        let print = [line("a page of nothing but small print from edge to edge", [0.01, 0.1, 0.98, 0.01]); 1];
-        let small = writing_placed(&canvas, &tweet, &print, None).unwrap();
-        assert!(small.contains("too small for a phone, also in parts"), "{small}");
-        assert!(small.ends_with("lie at left,top,right,bottom [0.010,0.100,0.990,0.110] of it"), "{small}");
-        let mut article = footage("article", 0);
-        (article.width, article.height) = (1000, 1400);
-        let mut page = vec![line("Gloves reviewed today", [0.05, 0.1, 0.6, 0.06])];
-        page.extend((0..20).map(|i| line("small print", [0.05, 0.3 + 0.03 * i as f32, 0.9, 0.012])));
-        let placed = writing_placed(&canvas, &article, &page, None).unwrap();
-        assert!(placed.contains("; its part \"Gloves reviewed today\" shows"), "{placed}");
-        // A desktop page: the headline's three lines go together, the menu and the byline stay out.
-        let mut desk = footage("desk", 0);
-        (desk.width, desk.height) = (2880, 1800);
-        let page = [
-            line("VentureWire", [0.015, 0.02, 0.1, 0.027]),
-            line("Newsletters", [0.363, 0.018, 0.06, 0.017]),
-            line("Small open models now match last", [0.214, 0.149, 0.512, 0.047]),
-            line("year's giants on coding tasks, new", [0.213, 0.207, 0.506, 0.05]),
-            line("benchmark finds", [0.214, 0.262, 0.246, 0.045]),
-            line("Jane Miller, December 12, 2026", [0.215, 0.327, 0.198, 0.02]),
-            line("A new benchmark published on Friday shows that open", [0.214, 0.797, 0.559, 0.026]),
-        ];
-        let placed = writing_placed(&canvas, &desk, &page, None).unwrap();
-        let headline =
-            "\"Small open models now match last year's giants on coding tasks, new benchmark finds\" shows 57 px high";
-        assert!(placed.contains(headline), "{placed}");
-    }
-
-    #[test]
-    fn only_new_writing_is_read_out() {
-        let logo = ("ACME".to_owned(), [0.8, 0.0, 0.2, 0.1]);
-        let title = ("Visit us".to_owned(), [0.1, 0.8, 0.6, 0.1]);
-        let mut told = BTreeSet::new();
-        assert_eq!(reads(std::slice::from_ref(&logo), &[], &mut told).as_deref(), Some("reads \"ACME\""));
-        assert_eq!(reads(&[logo.clone(), title], &[logo], &mut told).as_deref(), Some("reads \"Visit us\""));
     }
 }

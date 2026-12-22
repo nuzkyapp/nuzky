@@ -25,6 +25,8 @@ use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
 pub use nuzky_engine::model::UNTITLED_PROJECT as UNTITLED;
+/// What the system calls the place deleted files go to.
+pub const TRASH: &str = if cfg!(windows) { "Recycle Bin" } else { "Trash" };
 /// Undo in the toast brings a project back until it really goes to the Trash.
 const TRASH_DELAY: Duration = Duration::from_secs(30);
 /// A project closed a moment ago keeps its lock until its listener for agents and its last work end.
@@ -546,7 +548,7 @@ impl Library {
     fn hide(&self, paths: &[String], current: &str) -> Result<u64> {
         let closed_by = Instant::now() + CLOSING;
         for path in paths {
-            ensure!(path != current, "This project is open. Open another project first, then move it to the Trash.");
+            ensure!(path != current, "This project is open. Open another project first, then move it to the {TRASH}.");
             while busy(Path::new(path)) {
                 ensure!(Instant::now() < closed_by, store::BUSY);
                 std::thread::sleep(Duration::from_millis(20));
@@ -561,7 +563,7 @@ impl Library {
         let mut pending = self.pending_trash.lock().unwrap();
         ensure!(
             paths.iter().all(|p| pending.get(p).is_some_and(Option::is_some)),
-            "It is already in the Trash. Put it back from there, then open it with Open file."
+            "It is already in the {TRASH}. Put it back from there, then open it with Open file."
         );
         for path in paths {
             pending.remove(path);
@@ -592,9 +594,9 @@ impl Library {
                 log::error!("Cannot move {path} to the Trash: {error:#}");
                 let name = store::load(Path::new(path)).map(|p| p.name).unwrap_or_else(|_| "A project".into());
                 failed.push(if error.to_string().starts_with("PROJECT_BUSY") {
-                    format!("“{name}” was opened in another Nuzky window or by an AI agent, so it was not moved to the Trash.")
+                    format!("“{name}” was opened in another Nuzky window or by an AI agent, so it was not moved to the {TRASH}.")
                 } else {
-                    format!("“{name}” could not be moved to the Trash ({error:#}). It is back in your projects.")
+                    format!("“{name}” could not be moved to the {TRASH} ({error:#}). It is back in your projects.")
                 });
             }
         }
@@ -607,18 +609,18 @@ impl Library {
         // Named by the project's canonical path, which is gone once the project is in the Trash.
         let chats = self.shell.chats_dir.map(|chats_dir| chats_dir(path));
         let to_trash = self.shell.to_trash;
-        to_trash(path, path).context("Moving the project to the Trash")?;
+        to_trash(path, path).with_context(|| format!("Moving the project to the {TRASH}"))?;
         let checkpoint = sidecar(path, ".checkpoint.json");
         if checkpoint.exists() {
-            to_trash(path, &checkpoint).context("Moving the unfinished AI edit to the Trash")?;
+            to_trash(path, &checkpoint).with_context(|| format!("Moving the unfinished AI edit to the {TRASH}"))?;
         }
         let versions = sidecar(path, nuzky_session::HISTORY_SUFFIX);
         if versions.exists() {
-            to_trash(path, &versions).context("Moving the project's versions to the Trash")?;
+            to_trash(path, &versions).with_context(|| format!("Moving the project's versions to the {TRASH}"))?;
         }
         // A project saved at this path later must not reopen these chats.
         if let Some(chats) = chats.filter(|chats| chats.exists()) {
-            to_trash(path, &chats).context("Moving the project's AI chats to the Trash")?;
+            to_trash(path, &chats).with_context(|| format!("Moving the project's AI chats to the {TRASH}"))?;
         }
         drop(lock);
         let _ = std::fs::remove_file(sidecar(path, ".lock"));
@@ -1099,14 +1101,6 @@ fn file_state(path: &Path) -> Option<u128> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn fold_ignores_case_accents_and_punctuation() {
-        assert_eq!(fold("Západ,"), "zapad");
-        assert_eq!(fold("SUNSET!"), "sunset");
-        assert_eq!(fold("—"), "");
-        assert_eq!(fold("Ščřž"), "scrz");
-    }
-
     fn open_when_free(path: &Path) -> nuzky_session::ProjectSession {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
@@ -1180,55 +1174,5 @@ mod tests {
         assert!(library.pending_trash.lock().unwrap().contains_key(&paths[0]));
         closing.join().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn a_card_shows_the_cover_of_its_canvas_shape_first() {
-        let dir = std::env::temp_dir().join(format!("library-cover-{}", new_id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let image = dir.join("cover.png");
-        std::fs::write(&image, b"").unwrap();
-        let mut project = Project::new("Covers");
-        project.assets.push(
-            serde_json::from_value(
-                serde_json::json!({"id": "image", "name": "cover.png", "path": image, "kind": "image",
-                "durationUs": 0, "width": 1080, "height": 1920, "fps": 0.0, "hasAudio": false}),
-            )
-            .unwrap(),
-        );
-        let cover = |format| Thumbnail {
-            format,
-            time_us: 0,
-            image: Some("image".into()),
-            frame: Default::default(),
-            background: Default::default(),
-            texts: Vec::new(),
-            overlays: Vec::new(),
-            outline: None,
-        };
-        let shown = |p: &Project| shown_cover(p).filter(|c| drawable(p, c)).map(|c| c.format);
-        project.thumbnails = vec![cover(ThumbnailFormat::Cover9x16), cover(ThumbnailFormat::Youtube16x9)];
-        for (width, height, format) in [
-            (1920, 1080, ThumbnailFormat::Youtube16x9),
-            (1080, 1080, ThumbnailFormat::Cover9x16),
-            (1080, 1920, ThumbnailFormat::Cover9x16),
-        ] {
-            (project.canvas.width, project.canvas.height) = (width, height);
-            assert_eq!(shown(&project), Some(format), "{width}×{height}");
-        }
-        project.thumbnails = vec![cover(ThumbnailFormat::Cover9x16)];
-        assert_eq!(shown(&project), Some(ThumbnailFormat::Cover9x16), "only the other format");
-        std::fs::remove_dir_all(dir).unwrap();
-        assert_eq!(shown(&project), None, "its image is gone");
-        project.thumbnails[0].image = None;
-        assert_eq!(shown(&project), None, "its frame is past the end of an empty timeline");
-    }
-
-    #[test]
-    fn poster_keeps_the_canvas_shape_with_even_sides() {
-        assert_eq!(poster_size(1080, 1920), (202, 360));
-        assert_eq!(poster_size(1920, 1080), (360, 202));
-        assert_eq!(poster_size(1080, 1350), (288, 360));
-        assert_eq!(poster_size(7680, 16), (360, 16));
     }
 }

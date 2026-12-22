@@ -50,6 +50,7 @@ import { TrackHeader } from "./TrackHeader";
 import { SNAP_PX, dragFade, dragResult, isFade, keepSelection, useTimelineGestures, type Drag } from "./useTimelineGestures";
 import { useKeyLabels } from "../../lib/keys";
 import { closeVoiceover, openVoiceover, useMicLevel, useVoiceover } from "../../lib/voiceover";
+import { MAC } from "../../lib/system";
 
 const HEADER_W = 152;
 const RULER_H = 28;
@@ -513,7 +514,13 @@ export function Timeline({ height }: { height: number }) {
     const el = scroller.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey && !e.metaKey) return;
+      if (!e.ctrlKey && !e.metaKey) {
+        const nothingBelow = el.scrollHeight <= el.clientHeight;
+        if (MAC || e.shiftKey || e.deltaX || !nothingBelow) return;
+        el.scrollLeft += e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? e.deltaY : e.deltaY * 40;
+        e.preventDefault();
+        return;
+      }
       e.preventDefault();
       const z = useEditor.getState().zoom;
       const px = e.clientX - el.getBoundingClientRect().left - HEADER_W;

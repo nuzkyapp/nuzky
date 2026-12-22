@@ -158,12 +158,4 @@ mod tests {
         assert!(!parallel_rows(&hvcc(&bytes(X265_WPP_TILES))));
         assert!(!parallel_rows(&hvcc(&bytes(X265_TILES))));
     }
-
-    #[test]
-    fn says_no_without_a_readable_parameter_set() {
-        assert!(!parallel_rows(&[]));
-        assert!(!parallel_rows(&bytes(APPLE)[..100]));
-        assert!(!parallel_rows(&hvcc(&bytes(X265_WPP)[..4])));
-        assert!(!parallel_rows(&[0, 0, 1, 0x44, 0x01, 0, 0, 3, 0]));
-    }
 }

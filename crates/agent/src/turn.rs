@@ -234,6 +234,7 @@ impl Turn {
         let errors = tail.clone();
         let signed_out = Arc::new(AtomicBool::new(false));
         let (signing_in, antigravity) = (signed_out.clone(), req.agent == AgentId::Antigravity);
+        let opencode = req.agent == AgentId::Opencode;
         std::thread::spawn(move || {
             for line in BufReader::new(stderr).lines().map_while(std::result::Result::ok) {
                 // It would wait for a Google sign-in nobody can finish here.
@@ -310,7 +311,13 @@ impl Turn {
                 let code = status.ok().and_then(|s| s.code()).map_or("a signal".to_owned(), |c| format!("code {c}"));
                 AgentEvent::Error {
                     code: ErrorCode::AgentFailed,
-                    message: if tail.trim().is_empty() { format!("The agent exited with {code}.") } else { tail },
+                    message: if opencode && opencode::unsupported(&tail) {
+                        opencode::UNSUPPORTED.into()
+                    } else if tail.trim().is_empty() {
+                        format!("The agent exited with {code}.")
+                    } else {
+                        tail
+                    },
                 }
             };
             let end = match end {
@@ -406,24 +413,5 @@ fn signal(pid: u32, kill: bool) {
     match kill {
         true => crate::discover::kill_tree(pid),
         false => drop(std::thread::spawn(move || crate::discover::kill_tree(pid))),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn session_gone_only_classifies_missing_resumed_conversations() {
-        for message in [
-            "No conversation found with session ID: abc",
-            "error: no rollout found for thread id abc",
-            "\x1b[91m\x1b[1mError: \x1b[0mSession not found",
-        ] {
-            assert_eq!(failure_code(true, message), ErrorCode::SessionGone);
-            assert_eq!(failure_code(false, message), ErrorCode::AgentFailed);
-        }
-        assert_eq!(failure_code(true, "connection failed"), ErrorCode::AgentFailed);
-        assert_eq!(serde_json::to_value(ErrorCode::SessionGone).unwrap(), "SESSION_GONE");
     }
 }

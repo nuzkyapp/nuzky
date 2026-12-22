@@ -26,7 +26,7 @@ function SaveStatus() {
   if (saveState === "error")
     return (
       <span className="flex shrink-0 items-center gap-1 text-[12px] text-danger" role="status">
-        <AlertCircle size={13} /> Not saved, retrying on next edit
+        <AlertCircle size={13} /> Not saved, trying again
       </span>
     );
   if (saveState === "saving")

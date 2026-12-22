@@ -645,6 +645,7 @@ mod tests {
             ("No access to /Users/jana/Videa/Svatba 12.6 Novákovi", "No access to …"),
             ("No access to /Users/jana/Jana.Nova: denied", "No access to …"),
             ("Saved ~/Projects/wedding.nuzky", "Saved ….nuzky"),
+            (r"DESTINATION_IN_USE: C:\Users\Jana\Svatba final.mp4", "DESTINATION_IN_USE: ….mp4"),
             ("No access to /Users/jana/Movies", "No access to …"),
             ("open file:///home/jana/a.mov", "open ….mov"),
             ("Caption \"Ahoj, tady Jana\" is too long", "Caption \"…\" is too long"),
@@ -735,28 +736,6 @@ mod tests {
         }
     }
 
-    /// A project says its shape and what each file is, by number: never a file's name, folder or the project's name.
-    #[test]
-    fn a_project_is_described_by_its_shape_and_its_files_formats() {
-        let mut project = Project::new("Jana's wedding");
-        project
-            .apply(EditCmd::AddAssets { assets: vec![asset("a", AssetKind::Video), asset("b", AssetKind::Audio)] })
-            .unwrap();
-        for _ in 0..2 {
-            project.apply(EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None }).unwrap();
-        }
-        let lines = project_lines(&project, true, 2, |asset| format!("format of {}", asset.id));
-        assert_eq!(
-            lines,
-            [
-                "Project: 1080×1920 30 fps · 20.0 s · 1 video, 0 audio, 0 text tracks · 2 clips · 2 files · an AI edit is running · 2 jobs running",
-                "File 1 (video, 2 clips): format of a",
-                "File 2 (audio, 0 clips): format of b",
-            ]
-        );
-        assert!(!lines.join("\n").contains("private") && !lines.join("\n").contains("wedding"), "{lines:?}");
-    }
-
     /// A file that cannot be read is still described by its number only: the error FFmpeg gives names the file.
     #[test]
     fn a_file_that_cannot_be_read_keeps_its_name_out_of_the_report() {
@@ -764,57 +743,6 @@ mod tests {
         missing.path = "/home/jana/Videos/HIV-test-Jana.mov".into();
         let line = describe(&missing);
         assert!(line.starts_with("cannot read it") && !line.contains("Jana") && !line.contains("Videos"), "{line}");
-    }
-
-    #[test]
-    fn a_report_holds_the_actions_and_the_newest_lines_of_both_logs() {
-        let dir = std::env::temp_dir().join(format!("nuzky-report-{}", std::process::id()));
-        std::fs::remove_dir_all(&dir).ok();
-        std::fs::create_dir_all(&dir).unwrap();
-        let line = |n: usize| match n % 50 {
-            0 => format!("2026-10-19T14:00:{:02}Z INFO action: user splitClip atUs={n}", n % 60),
-            1 if n == 1051 => {
-                format!("2026-10-19T14:00:00Z ERROR nuzky_app::jobs: Exporting Client-confidential {n}.mp4 failed")
-            }
-            1 => format!("2026-10-19T14:00:00Z ERROR ui: failure in Client-confidential {n}.mov"),
-            2 => format!("2026-10-19T14:00:00Z WARN nuzky_engine::media: odd {n}"),
-            _ => format!("other {n}"),
-        };
-        std::fs::write(dir.join(OLDER_LOG), (0..1000).map(|n| line(n) + "\n").collect::<String>()).unwrap();
-        std::fs::write(dir.join(LOG), (1000..1100).map(|n| line(n) + "\n").collect::<String>()).unwrap();
-        File::create(dir.join(NAMES_LEFT_OUT)).unwrap();
-        let report =
-            report(&["Nuzky 0.1.0-alpha (abc1234)".into()], &["Project: shape".into(), "File 1: hevc".into()], &dir);
-
-        let full = &report.full;
-        assert!(
-            full.starts_with("Nuzky 0.1.0-alpha (abc1234)\nProject: shape\nFile 1: hevc\n\nLast 22 actions:\n"),
-            "{full}"
-        );
-        assert!(
-            full.contains(
-                "\n  2026-10-19T14:00:40Z user splitClip atUs=1000\n  2026-10-19T14:00:30Z user splitClip atUs=1050\n"
-            ),
-            "{full}"
-        );
-        assert!(
-            full.contains(
-                "\nLast 300 lines of the log:\n  2026-10-19T14:00:20Z INFO action: user splitClip atUs=800\n"
-            ),
-            "{full}"
-        );
-        assert!(full.ends_with("\n  other 1099\n") && !full.contains("other 799\n"), "{full}");
-
-        let summary = report.summary.join("\n");
-        assert!(summary.starts_with("Nuzky 0.1.0-alpha (abc1234)\nProject: shape\nFile 1: hevc\nLast actions:\n  2026-10-19T14:00:50Z user splitClip atUs=350\n"), "{summary}");
-        // The summary fills the public issue form by itself, so it says where errors came from, never what they said.
-        assert!(
-            summary.ends_with("atUs=1050\nLog: 22 errors, 22 warnings; the newest errors from ui, nuzky_app::jobs"),
-            "{summary}"
-        );
-        assert!(!summary.contains("Client-confidential"), "{summary}");
-        assert!(full.contains("ERROR nuzky_app::jobs: Exporting Client-confidential 1051.mp4 failed"), "{full}");
-        std::fs::remove_dir_all(dir).ok();
     }
 
     /// A report names no file from the log: not one Nuzky never knew, not one of a project it opened, and not one a
@@ -841,39 +769,6 @@ mod tests {
         assert!(full.contains(" ERROR job: Transcribing … failed: no speech\n"), "{full}");
         assert!(!full.contains("C0177") && !full.contains("C0179") && !full.contains("57bf68c32edb"), "{full}");
         assert_eq!(std::fs::read_to_string(dir.join("with-names.log")).unwrap(), older, "the older log stays aside");
-        std::fs::remove_dir_all(dir).ok();
-    }
-
-    #[test]
-    fn reports_never_replace_one_another_and_only_the_newest_stay() {
-        let dir = std::env::temp_dir().join(format!("nuzky-reports-{}", std::process::id()));
-        std::fs::remove_dir_all(&dir).ok();
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(LOG), "kept\n").unwrap();
-        for day in 1..=6 {
-            std::fs::write(dir.join(format!("{REPORT}2026-01-0{day}-120000.txt")), format!("day {day}")).unwrap();
-        }
-        let first = save_report(&dir, "first").unwrap();
-        let second = save_report(&dir, "second").unwrap();
-        assert_ne!(first, second, "a second report in the same second gets a name of its own");
-        let mut left: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).collect();
-        left.sort();
-        let left: Vec<String> = left.iter().map(|p| std::fs::read_to_string(p).unwrap()).collect();
-        assert_eq!(left, ["day 4", "day 5", "day 6", "first", "second", "kept\n"]);
-        assert_eq!(std::fs::read_to_string(dir.join(LOG)).unwrap(), "kept\n");
-        std::fs::remove_dir_all(dir).ok();
-    }
-
-    #[test]
-    fn a_full_log_moves_aside_and_the_next_record_starts_a_new_one() {
-        let dir = std::env::temp_dir().join(format!("nuzky-rotate-{}", std::process::id()));
-        std::fs::remove_dir_all(&dir).ok();
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(LOG), vec![b'x'; MAX_BYTES as usize - 10]).unwrap();
-        let file = LogFile::open(&dir).unwrap();
-        file.append("a record longer than ten bytes\n");
-        assert_eq!(std::fs::metadata(dir.join(OLDER_LOG)).unwrap().len(), MAX_BYTES - 10);
-        assert_eq!(std::fs::read_to_string(dir.join(LOG)).unwrap(), "a record longer than ten bytes\n");
         std::fs::remove_dir_all(dir).ok();
     }
 

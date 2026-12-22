@@ -2,7 +2,6 @@
 its cuts struck through with their kind, a click selects one and Restore (or R) brings it back as one undo step, a
 double-click brings one back at once, Show N cuts hides them, and Restore by kind brings back every cut of a kind. Once
 all came back, the timeline and its captions are as they were before the cut, as Undo would leave them."""
-import time
 
 from e2e.harness import FIXTURES, MODELS, flow, link_models, press, wait
 
@@ -119,7 +118,6 @@ def transcript_cuts(r):
     click(r, "[...document.querySelectorAll('button[aria-haspopup=menu]')].find((b) => b.textContent.trim() === 'Restore')")
     items = lambda: r.s.run("return [...document.querySelectorAll('[role=menuitem]')].map((m) => m.textContent.trim())") or []
     r.check('Restore lists each kind with its count and length', wait(lambda: len(items()) >= 1, 3), items())
-    time.sleep(0.5)
     r.shot('restore-menu')
     everything = next((i for i in items() if i.startswith('All ')), None) or items()[0]
     menu_item(r, everything)

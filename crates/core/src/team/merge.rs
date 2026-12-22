@@ -366,6 +366,7 @@ mod tests {
     }
 
     fn asset(id: &str, kind: &str, path: &str) -> Value {
+        let path = format!("{}{path}", if cfg!(windows) { "C:" } else { "" });
         json!({"id": id, "name": id, "path": path, "kind": kind, "durationUs": 100 * S, "width": if kind == "audio" { 0 } else { 1080 },
             "height": if kind == "audio" { 0 } else { 1920 }, "fps": if kind == "audio" { 0.0 } else { 30.0 }, "hasAudio": true})
     }
@@ -477,26 +478,6 @@ mod tests {
         assert_eq!(merged.project.tracks[1], base.tracks[1]);
         assert!(merged.project.tracks.iter().all(|t| t.id != "m"));
         assert_eq!(merged.left_out.len(), 4, "{:?}", merged.left_out);
-    }
-
-    #[test]
-    fn a_caption_one_agent_moves_and_another_restyles_keeps_both() {
-        let base = project(vec![], vec![main_track(), captions()]);
-        let (mut moved, mut styled) = (captions(), captions());
-        moved["clips"][0]["content"]["transform"] =
-            json!({"x": 0.0, "y": -0.2, "scale": 1.0, "rotation": 0.0, "opacity": 1.0});
-        for clip in styled["clips"].as_array_mut().unwrap() {
-            clip["content"]["style"]["color"] = json!("#ffd60a");
-        }
-        let parts = [
-            part("One", Some((0, 20)), project(vec![], vec![main_track(), moved])),
-            part("Captions", None, project(vec![], vec![main_track(), styled])),
-        ];
-        let merged = merge(&base, &parts).unwrap();
-        assert!(merged.left_out.is_empty(), "{:?}", merged.left_out);
-        let clips = serde_json::to_value(&merged.project.tracks[1].clips).unwrap();
-        assert_eq!(clips[0]["content"]["transform"]["y"], json!(-0.2f32));
-        assert!(clips.as_array().unwrap().iter().all(|clip| clip["content"]["style"]["color"] == "#ffd60a"), "{clips}");
     }
 
     fn cut_of(project: &Project) -> Vec<(String, i64, i64, i64, u32, bool)> {

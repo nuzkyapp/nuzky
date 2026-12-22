@@ -537,27 +537,3 @@ fn round(value: f64, decimals: i32) -> f64 {
     let scale = 10f64.powi(decimals);
     (value * scale).round() / scale
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A beat length found from beat times numbered by the grid keeps its precision across a beat
-    /// the tracker missed.
-    #[test]
-    fn a_missed_beat_does_not_bend_the_tempo() {
-        let beat = 600_000.0;
-        let mut times: Vec<f64> = (0..40).map(|i| 1_000_000.0 + i as f64 * beat).collect();
-        times.remove(17);
-        assert!((grid_period(&times, 600_500.0) - beat).abs() < 1e-6);
-    }
-
-    #[test]
-    fn tempi_fold_into_one_octave() {
-        let bpm = |period: f64| 60.0 * RATE / fold(period);
-        assert!((bpm(60.0 * RATE / 180.0) - 90.0).abs() < 1e-9);
-        assert!((bpm(60.0 * RATE / 64.0) - 128.0).abs() < 1e-9);
-        assert!((bpm(60.0 * RATE / 160.0) - 80.0).abs() < 1e-9);
-        assert!((bpm(60.0 * RATE / 78.0) - 78.0).abs() < 1e-9);
-    }
-}

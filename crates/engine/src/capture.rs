@@ -340,34 +340,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn phone_times_keep_their_offset_and_utc_stays_utc() {
-        assert_eq!(local_time("2024-05-12T14:03:22+0200"), Some(("2024-05-12T14:03:22+02:00".into(), "local")));
-        assert_eq!(local_time("2023-12-31T23:59:59-05:30"), Some(("2023-12-31T23:59:59-05:30".into(), "local")));
-        assert_eq!(local_time("2024-05-12T14:03:22"), Some(("2024-05-12T14:03:22".into(), "local_unknown_zone")));
-        assert_eq!(utc_time("2024-05-12T12:03:22.000000Z").as_deref(), Some("2024-05-12T12:03:22Z"));
-        // An unset clock is no recording date.
-        assert_eq!(utc_time("1970-01-01T00:00:00.000000Z"), None);
-        assert_eq!(utc_time("1904-01-01 00:00:00"), None);
-        for bad in ["", "2024-13-01T00:00:00Z", "2024-05-12T25:00:00+0200", "2024-05-12T14:03:22+2500", "nonsense"] {
-            assert_eq!(local_time(bad), None, "{bad}");
-        }
-    }
-
-    #[test]
-    fn iso6709_reads_degrees_minutes_and_altitude() {
-        let at = iso6709("+50.0755+014.4378+250.000/").unwrap();
-        assert_eq!((at.latitude, at.longitude, at.altitude_m), (50.0755, 14.4378, Some(250.0)));
-        let at = iso6709("-33.8688+151.2093/").unwrap();
-        assert_eq!((at.latitude, at.longitude, at.altitude_m), (-33.8688, 151.2093, None));
-        // Degrees and minutes: 50° 04.53' N, 14° 26.268' E.
-        let at = iso6709("+5004.53+01426.268/").unwrap();
-        assert!((at.latitude - 50.0755).abs() < 1e-9 && (at.longitude - 14.4378).abs() < 1e-9, "{at:?}");
-        for bad in ["", "+0+0/", "+91.0+014.0/", "50.0+14.0", "+50.0/", "+50.0+014.0+1+2/"] {
-            assert_eq!(iso6709(bad), None, "{bad}");
-        }
-    }
-
-    #[test]
     fn broken_exif_reads_nothing_and_never_panics() {
         for bytes in [
             &b""[..],

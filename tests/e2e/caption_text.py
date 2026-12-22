@@ -10,9 +10,14 @@ checked in the project, the saved file and the engine's frame."""
 import json, time
 
 from e2e.harness import AI_EDITING, Bridge, flow, press, wait, webdriver
-from e2e.snap import FRAME, POINTER
-from e2e.adjust import select_all
-from e2e.text_style import engine_frame, grey, type_value
+from e2e.text_style import engine_frame, grey, select_all, type_value
+
+# The frame in window pixels: the selection box draws over exactly the frame.
+FRAME = """const b = document.querySelector('[data-testid=layer-overlay]').getBoundingClientRect();
+return {left: b.left, top: b.top, width: b.width};"""
+POINTER = """const [type, x, y] = arguments;
+const e = new PointerEvent(type, {bubbles: true, button: 0, pointerId: 1, clientX: x, clientY: y});
+if (type === 'pointerdown') document.elementFromPoint(x, y).dispatchEvent(e); else window.dispatchEvent(e);"""
 
 SECTION = 'aside[aria-label=Inspector]'
 LIBRARY = 'aside[data-tour=library]'
@@ -237,7 +242,7 @@ def caption_text(r):
     r.s.run(f'{segment(SECTION, "Apply style to", "All captions")}.click()')
     wait(lambda: pressed(r, SECTION, 'Apply style to') == 'All captions', 5)
 
-    time.sleep(1.5)  # Saved about a second after the edit; `nuzky frame` reads the saved file.
+    r.wait_saved()
     saved = [c['content'] for t in json.loads(r.saved_project().read_text())['tracks'] if t.get('name') == 'Captions' for c in t['clips']]
     r.check('the project file has the capitals, alignment, box and its corners on every caption, and the text as typed',
             len(saved) == 3 and all(c['style'].get('letterCase') == 'upper' and c['style'].get('align') == 'right' and c['style']['background'] == '#00000066'

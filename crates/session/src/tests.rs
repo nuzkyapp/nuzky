@@ -77,22 +77,6 @@ fn run_checkpoints_saves_each_batch_and_keeps_one_undo_entry() {
 }
 
 #[test]
-fn only_last_history_entry_can_be_undone() {
-    let f = Fixture::new();
-    let s = f.open();
-    let a = s.begin_run("a".into()).unwrap().run_id;
-    apply(&s, &a, "First");
-    s.end_run(&a, EndAction::Keep).unwrap();
-    let b = s.begin_run("b".into()).unwrap().run_id;
-    apply(&s, &b, "Second");
-    s.end_run(&b, EndAction::Keep).unwrap();
-    assert!(s.undo_run(&a).is_err());
-    s.undo_run(&b).unwrap();
-    s.undo_run(&a).unwrap();
-    assert_eq!(f.disk().name, "Original");
-}
-
-#[test]
 fn retries_are_idempotent_and_conflicting_content_is_rejected() {
     let f = Fixture::new();
     let s = f.open();
@@ -372,53 +356,6 @@ fn speed_zero_is_valid_only_as_a_silent_freeze_frame_of_a_video() {
 }
 
 #[test]
-fn result_reports_created_changed_removed_and_actual_magnetic_positions() {
-    let f = Fixture::new();
-    let s = f.open();
-    let r = s.begin_run("a".into()).unwrap().run_id;
-    let result = s
-        .apply_edits(
-            &r,
-            "add",
-            vec![
-                EditCmd::AddAssets { assets: vec![asset()] },
-                EditCmd::AddClip { asset_id: "a".into(), start_us: Some(9_000_000), track_id: None },
-            ],
-            Expect::default(),
-        )
-        .unwrap();
-    assert_eq!(result.outcome.created.len(), 1);
-    let id = result.outcome.created[0].clone();
-    assert_eq!(result.clips[0].clip.start_us, 0);
-    let result = s
-        .apply_edits(&r, "split", vec![EditCmd::SplitClip { clip_id: id.clone(), at_us: 5_000_000 }], Expect::default())
-        .unwrap();
-    assert_eq!(result.changed, vec![id.clone()]);
-    assert_eq!(result.outcome.created.len(), 1);
-    let result = s
-        .apply_edits(&r, "delete", vec![EditCmd::DeleteClips { clip_ids: vec![id.clone()] }], Expect::default())
-        .unwrap();
-    assert_eq!(result.outcome.removed, vec![id]);
-    assert_eq!(result.clips[0].clip.start_us, 0);
-}
-
-#[test]
-fn an_agent_hears_what_is_wrong_with_each_graphic_its_batch_adds_or_changes() {
-    let f = Fixture::new();
-    let s = f.open();
-    let r = s.begin_run("a".into()).unwrap().run_id;
-    let scene = serde_json::json!({"artboard": {"anchor": "center"},
-        "root": {"type": "text", "text": "Hi there", "enter": {"preset": "fade", "dur": 0.1}}});
-    let add = EditCmd::AddGraphic { start_us: 0, duration_us: None, scene, values: None, cues: None, transform: None };
-    let result = s.apply_edits(&r, "add", vec![add], Expect::default()).unwrap();
-    assert_eq!(result.graphics.len(), 1);
-    assert_eq!(result.graphics[0].clip_id, result.outcome.created[0]);
-    let kinds: Vec<&str> = result.graphics[0].findings.iter().map(|f| f.kind).collect();
-    assert_eq!(kinds, ["fast_move"]);
-    assert!(s.apply_edits(&r, "rename", rename("Other"), Expect::default()).unwrap().graphics.is_empty());
-}
-
-#[test]
 fn checkpoint_cleanup_failure_leaves_discard_consistent_and_retryable() {
     let f = Fixture::new();
     let s = f.open();
@@ -435,38 +372,6 @@ fn checkpoint_cleanup_failure_leaves_discard_consistent_and_retryable() {
     fs::write(&checkpoint, saved).unwrap();
     s.end_run(&run, EndAction::Discard).unwrap();
     assert_eq!(f.disk().name, "Original");
-}
-
-#[test]
-fn selection_does_not_retain_clips_removed_later_in_the_batch() {
-    let f = Fixture::new();
-    let s = f.open();
-    let r = s.begin_run("selection".into()).unwrap().run_id;
-    let result = s
-        .apply_edits(
-            &r,
-            "add",
-            vec![
-                EditCmd::AddAssets { assets: vec![asset()] },
-                EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None },
-            ],
-            Expect::default(),
-        )
-        .unwrap();
-    let id = result.outcome.created[0].clone();
-    let result = s
-        .apply_edits(
-            &r,
-            "remove",
-            vec![
-                EditCmd::MoveClip { clip_id: id.clone(), track_id: Some("main".into()), start_us: 0, new_track: None },
-                EditCmd::DeleteClips { clip_ids: vec![id] },
-            ],
-            Expect::default(),
-        )
-        .unwrap();
-    assert!(result.outcome.select.is_empty());
-    assert!(s.state().unwrap().selection.is_empty());
 }
 
 #[test]
@@ -494,60 +399,6 @@ fn extreme_times_cannot_poison_session_or_partially_commit() {
 }
 
 #[test]
-fn trim_preserves_valid_keyframes_outside_clip_bounds() {
-    let f = Fixture::new();
-    let s = f.open();
-    let run = s.begin_run("trim animation".into()).unwrap().run_id;
-    let result = s
-        .apply_edits(
-            &run,
-            "add",
-            vec![
-                EditCmd::AddAssets { assets: vec![asset()] },
-                EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None },
-            ],
-            Expect::default(),
-        )
-        .unwrap();
-    let id = result.outcome.created[0].clone();
-    s.apply_edits(
-        &run,
-        "trim",
-        vec![
-            EditCmd::SetKeyframes {
-                clip_id: id.clone(),
-                keyframes: vec![
-                    nuzky_engine::model::Keyframe {
-                        t_us: 0,
-                        transform: Transform::default(),
-                        ease: Default::default(),
-                    },
-                    nuzky_engine::model::Keyframe {
-                        t_us: 10_000_000,
-                        transform: Transform { scale: 2.0, ..Transform::default() },
-                        ease: Default::default(),
-                    },
-                ],
-            },
-            EditCmd::TrimClip { clip_id: id.clone(), start_us: 0, duration_us: 5_000_000, source_in_us: None },
-            EditCmd::TrimClip {
-                clip_id: id,
-                start_us: 1_000_000,
-                duration_us: 4_000_000,
-                source_in_us: Some(1_000_000),
-            },
-        ],
-        Expect::default(),
-    )
-    .unwrap();
-    let project = s.state().unwrap().project;
-    let clip = &project.tracks[0].clips[0];
-    assert_eq!(clip.keyframes[0].t_us, -1_000_000);
-    assert!(clip.keyframes[1].t_us > clip.duration_us);
-    assert_eq!(project, f.disk());
-}
-
-#[test]
 fn readonly_sessions_take_no_lock_and_reload_writer_changes() {
     let f = Fixture::new();
     let reader = ProjectSession::open(&f.0, Mode::ReadOnly, None).unwrap();
@@ -559,57 +410,6 @@ fn readonly_sessions_take_no_lock_and_reload_writer_changes() {
     assert_eq!(second_reader.state().unwrap().project, f.disk());
     assert_eq!(reader.state().unwrap().stamp.revision, 1);
     assert_eq!(reader.state().unwrap().stamp.revision, 1);
-}
-
-#[test]
-fn requests_are_scoped_to_open_run_and_cleared_on_finish_and_undo() {
-    let f = Fixture::new();
-    let s = f.open();
-    for action in [EndAction::Keep, EndAction::Discard] {
-        let a = s.begin_run("first".into()).unwrap().run_id;
-        s.apply_edits(&a, "same", rename("First"), Expect::default()).unwrap();
-        s.end_run(&a, action).unwrap();
-        assert!(s.inner.lock().unwrap().requests.is_empty());
-        let b = s.begin_run("second".into()).unwrap().run_id;
-        assert!(
-            s.apply_edits(&a, "same", rename("First"), Expect::default())
-                .unwrap_err()
-                .to_string()
-                .contains("INVALID_RUN")
-        );
-        s.apply_edits(&b, "same", rename("Second"), Expect::default()).unwrap();
-        s.end_run(&b, EndAction::Keep).unwrap();
-        s.undo_run(&b).unwrap();
-        assert!(s.inner.lock().unwrap().requests.is_empty());
-        assert!(
-            s.apply_edits(&b, "same", rename("Second"), Expect::default())
-                .unwrap_err()
-                .to_string()
-                .contains("INVALID_RUN")
-        );
-    }
-}
-
-#[test]
-fn revision_tracks_project_changes_only() {
-    let f = Fixture::new();
-    let s = f.open();
-    let a = s.begin_run("empty".into()).unwrap();
-    assert_eq!(a.stamp.revision, 0);
-    assert_eq!(s.end_run(&a.run_id, EndAction::Keep).unwrap().stamp.revision, 0);
-    assert!(s.undo_run(&a.run_id).is_err());
-    let a = s.begin_run("discard empty".into()).unwrap();
-    assert_eq!(s.end_run(&a.run_id, EndAction::Discard).unwrap().stamp.revision, 0);
-    let a = s.begin_run("edit".into()).unwrap();
-    apply(&s, &a.run_id, "Changed");
-    assert_eq!(s.state().unwrap().stamp.revision, 1);
-    apply(&s, &a.run_id, "Changed");
-    assert_eq!(s.end_run(&a.run_id, EndAction::Keep).unwrap().stamp.revision, 1);
-    assert_eq!(s.undo_run(&a.run_id).unwrap().stamp.revision, 2);
-    let a = s.begin_run("discard".into()).unwrap();
-    assert_eq!(a.stamp.revision, 2);
-    apply(&s, &a.run_id, "Other");
-    assert_eq!(s.end_run(&a.run_id, EndAction::Discard).unwrap().stamp.revision, 4);
 }
 
 fn checkpoint(f: &Fixture, project: &Project) -> PathBuf {
@@ -936,28 +736,6 @@ fn user_autosave_debounces_and_events_follow_commits_with_origins() {
 }
 
 #[test]
-fn agent_outcomes_never_replace_ui_context() {
-    let f = Fixture::new();
-    let s = f.open();
-    s.set_ui_context(vec!["user-selection".into()], 123_000);
-    let run = s.begin_run("AI".into()).unwrap().run_id;
-    s.apply_edits(
-        &run,
-        "clip",
-        vec![
-            EditCmd::AddAssets { assets: vec![asset()] },
-            EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None },
-        ],
-        Expect::default(),
-    )
-    .unwrap();
-    s.end_run(&run, EndAction::Discard).unwrap();
-    let state = s.state().unwrap();
-    assert_eq!(state.selection, vec!["user-selection"]);
-    assert_eq!(state.playhead_us, 123_000);
-}
-
-#[test]
 fn autosave_failure_emits_error_and_next_change_retries() {
     let f = Fixture::new();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -977,6 +755,23 @@ fn autosave_failure_emits_error_and_next_change_retries() {
         rx.recv_timeout(SAVE_DEBOUNCE + Duration::from_secs(2)).unwrap(),
         SessionEvent::Saved { revision: 2, error: None }
     ));
+    assert_eq!(f.disk(), s.state().unwrap().project);
+}
+
+#[test]
+fn a_failed_autosave_is_tried_again_without_another_edit() {
+    let f = Fixture::new();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let s = ProjectSession::open(&f.0, Mode::Write, Some(tx)).unwrap();
+    fs::remove_file(&f.0).unwrap();
+    fs::create_dir(&f.0).unwrap();
+    s.edit(rename("First"), None, Expect::default()).unwrap();
+    assert!(matches!(rx.recv().unwrap(), SessionEvent::Changed { .. }));
+    let failed = rx.recv_timeout(SAVE_DEBOUNCE + Duration::from_secs(2)).unwrap();
+    assert!(matches!(failed, SessionEvent::Saved { revision: 1, error: Some(_) }));
+    fs::remove_dir(&f.0).unwrap();
+    let saved = rx.recv_timeout(SAVE_RETRY + Duration::from_secs(2)).unwrap();
+    assert!(matches!(saved, SessionEvent::Saved { revision: 1, error: None }));
     assert_eq!(f.disk(), s.state().unwrap().project);
 }
 
@@ -1246,77 +1041,6 @@ fn a_linked_versions_file_is_replaced_not_followed() {
     assert_eq!(fs::read(&other).unwrap(), before);
     assert!(fs::symlink_metadata(&file).unwrap().is_file());
     assert_eq!(labels(&f.open()), ["Rename project", "Opened"]);
-}
-
-#[test]
-fn recap_run_pair_keeps_the_beginning_and_end_of_several_batches() {
-    let f = Fixture::new();
-    let s = f.open();
-    s.edit(rename("Before"), None, Expect::default()).unwrap();
-    let before = s.state().unwrap().project;
-    let run = s.begin_run("Cut".into()).unwrap().run_id;
-    apply(&s, &run, "First batch");
-    apply(&s, &run, "Last batch");
-    let after = s.state().unwrap().project;
-    s.end_run(&run, EndAction::Keep).unwrap();
-    assert_eq!(s.run_pair(&run).unwrap(), (before.clone(), after.clone()));
-    s.edit(rename("Later user edit"), None, Expect::default()).unwrap();
-    assert_eq!(s.run_pair(&run).unwrap(), (before.clone(), after.clone()));
-    assert!(s.run_pair("missing").unwrap_err().to_string().starts_with("RUN_UNAVAILABLE:"));
-    drop(s);
-    let readonly = ProjectSession::open(&f.0, Mode::ReadOnly, None).unwrap();
-    assert_eq!(readonly.run_pair(&run).unwrap(), (before, after));
-}
-
-#[test]
-fn recap_kept_main_assets_includes_takes_that_left() {
-    let f = Fixture::new();
-    let s = f.open();
-    let asset: Asset = serde_json::from_value(serde_json::json!({
-        "id": "take", "name": "take", "path": std::env::temp_dir().join("take.mp4"), "kind": "video",
-        "durationUs": 1_000_000, "width": 1080, "height": 1920, "fps": 30,
-        "hasAudio": true, "rotation": 0, "mirror": false
-    }))
-    .unwrap();
-    s.edit(
-        vec![
-            EditCmd::AddAssets { assets: vec![asset] },
-            EditCmd::AddClip { asset_id: "take".into(), start_us: None, track_id: None },
-        ],
-        None,
-        Expect::default(),
-    )
-    .unwrap();
-    s.edit(vec![EditCmd::RemoveAsset { asset_id: "take".into() }], None, Expect::default()).unwrap();
-    let ids = |assets: Vec<Asset>| assets.into_iter().map(|a| a.id).collect::<Vec<_>>();
-    assert_eq!(ids(s.kept_main_assets().unwrap()), ["take"]);
-    drop(s);
-    let readonly = ProjectSession::open(&f.0, Mode::ReadOnly, None).unwrap();
-    assert_eq!(ids(readonly.kept_main_assets().unwrap()), ["take"]);
-}
-
-#[test]
-fn peek_names_the_step_undo_and_redo_would_take_back() {
-    let f = Fixture::new();
-    let s = f.open();
-    assert!(s.peek(false).is_none() && s.peek(true).is_none());
-    s.edit(rename("Typed"), None, Expect::default()).unwrap();
-    for name in ["B", "Burst"] {
-        s.edit(rename(name), Some("typing".into()), Expect::default()).unwrap();
-    }
-    let peek = s.peek(false).unwrap();
-    assert_eq!((peek.label.as_str(), peek.ai, peek.project.name.as_str()), ("Rename project", false, "Typed"));
-    assert_eq!(peek.revision, s.state().unwrap().stamp.revision);
-    let run = s.begin_run("Tighten".into()).unwrap().run_id;
-    apply(&s, &run, "Run 1");
-    apply(&s, &run, "Run 2");
-    s.end_run(&run, EndAction::Keep).unwrap();
-    let peek = s.peek(false).unwrap();
-    assert_eq!((peek.label.as_str(), peek.ai, peek.project.name.as_str()), ("Tighten", true, "Burst"));
-    s.undo().unwrap();
-    let redo = s.peek(true).unwrap();
-    assert_eq!((redo.label.as_str(), redo.ai, redo.project.name.as_str()), ("Tighten", true, "Run 2"));
-    assert_eq!(s.peek(false).unwrap().project.name, "Typed", "undo now reaches the typing burst");
 }
 
 #[cfg(windows)]

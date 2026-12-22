@@ -74,12 +74,16 @@ pub(crate) fn escape(text: &str) -> String {
     out
 }
 
-/// A local file as an address: file:///Users/me/My%20Talk.mov, file:///C:/… on Windows, or one from the timeline's
-/// folder as Media/My%20Talk.mov.
+/// A file as an address: file:///Users/me/My%20Talk.mov, on Windows file:///C:/… and file://server/share/… for a
+/// network drive, whose path projects also hold as `\\?\UNC\server\share\…`, or one from the timeline's folder as
+/// Media/My%20Talk.mov.
 pub(crate) fn file_url(path: &std::path::Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
+    let text = path.to_string_lossy();
+    let network = text.strip_prefix(r"\\?\UNC\").or_else(|| text.strip_prefix(r"\\"));
+    let on_network = network.is_some();
+    let text = network.unwrap_or(&text).replace('\\', "/");
     let drive = text.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && text.as_bytes().get(1) == Some(&b':');
-    let mut out = String::from(match (text.starts_with('/'), drive) {
+    let mut out = String::from(match (on_network || text.starts_with('/'), drive) {
         (true, _) => "file://",
         (_, true) => "file:///",
         _ => "",
@@ -106,6 +110,8 @@ mod tests {
         assert_eq!(file_url(Path::new("/Users/me/My Talk #1.mov")), "file:///Users/me/My%20Talk%20%231.mov");
         assert_eq!(file_url(Path::new("/Users/me/čau.mov")), "file:///Users/me/%C4%8Dau.mov");
         assert_eq!(file_url(Path::new(r"C:\Users\me\a.mov")), "file:///C:/Users/me/a.mov");
+        assert_eq!(file_url(Path::new(r"\\nas\footage\a b.mov")), "file://nas/footage/a%20b.mov");
+        assert_eq!(file_url(Path::new(r"\\?\UNC\nas\footage\a.mov")), "file://nas/footage/a.mov");
         assert_eq!(file_url(Path::new("Media/My Talk.mov")), "Media/My%20Talk.mov");
         assert_eq!(
             crate::local_path(&file_url(Path::new("/Users/me/My Talk #1.mov")), Path::new("/")),

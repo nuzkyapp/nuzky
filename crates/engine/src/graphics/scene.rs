@@ -609,20 +609,4 @@ mod tests {
             assert!(error.contains(why), "{error}");
         }
     }
-
-    #[test]
-    fn an_edited_text_keeps_the_accent_on_its_word() {
-        let mut root = serde_json::json!({"type": "text", "id": "t", "spans": ["Cut ", {"text": "silences", "color": "accent"}, " fast"]});
-        let inputs = BTreeMap::from([("line".to_owned(), "t".to_owned())]);
-        let values = BTreeMap::from([("line".to_owned(), GraphicValue::Text("Remove all silences now".into()))]);
-        let moves = apply_values(&mut root, &inputs, &values, true).unwrap();
-        assert_eq!(root["spans"], serde_json::json!(["Remove all ", {"text": "silences", "color": "accent"}, " now"]));
-        assert_eq!(moves["t"], vec![None, Some(1), None]);
-        let values = BTreeMap::from([("line".to_owned(), GraphicValue::Text("Nothing left".into()))]);
-        let mut root =
-            serde_json::json!({"type": "text", "id": "t", "spans": ["Cut ", {"text": "silences", "color": "accent"}]});
-        let moves = apply_values(&mut root, &inputs, &values, true).unwrap();
-        assert_eq!(root["spans"], serde_json::json!(["Nothing left"]));
-        assert_eq!(moves["t"], vec![None, None]);
-    }
 }

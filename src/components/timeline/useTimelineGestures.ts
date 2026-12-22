@@ -7,12 +7,12 @@ import { FADE_STEP_US, MAIN_TRACK, clipEdges, findClip, isCaptionTrack, mainClip
 import { US, lastFrame, nearestFrame } from "../../lib/time";
 import type { Clip, Project, Snapshot, Track } from "../../lib/types";
 import { trimZone } from "./ClipView";
+import { MAC } from "../../lib/system";
 
 export const SNAP_PX = 8;
 // How near the line between two tracks the pointer drops a clip on a new track there.
 const GAP_PX = 6;
 // Cmd on a Mac, where Ctrl-click is a right click.
-const MAC = navigator.userAgent.includes("Mac");
 
 type Mode = "move" | "trimL" | "trimR" | "fadeIn" | "fadeOut";
 

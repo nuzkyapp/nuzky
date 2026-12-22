@@ -124,7 +124,7 @@ impl Rest {
 }
 
 /// The phone's memory in bytes, as the system counts it: a little less than the maker says.
-fn memory() -> Option<u64> {
+pub fn memory() -> Option<u64> {
     #[cfg(target_vendor = "apple")]
     {
         let (mut bytes, mut size) = (0u64, size_of::<u64>());
@@ -134,9 +134,12 @@ fn memory() -> Option<u64> {
         };
         (read == 0).then_some(bytes)
     }
-    #[cfg(not(target_vendor = "apple"))]
+    #[cfg(windows)]
     {
-        // SAFETY: sysconf only reads.
+        None
+    }
+    #[cfg(not(any(target_vendor = "apple", windows)))]
+    {
         let (pages, size) = unsafe { (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };
         Some(u64::try_from(pages).ok()? * u64::try_from(size).ok()?)
     }

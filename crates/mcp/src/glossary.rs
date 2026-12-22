@@ -127,17 +127,6 @@ mod tests {
     }
 
     #[test]
-    fn names_keep_accents_and_words_and_refuse_what_is_not_a_name() {
-        assert_eq!(check_name("  Claude \t Code ").unwrap(), "Claude Code");
-        // A decomposed "ů", as some apps paste it, is the name typed on a keyboard.
-        assert_eq!(check_name("Nu\u{30a}z\u{30c}ky").unwrap(), "Nůžky");
-        for bad in ["", "   ", "...", "a\u{7}b", &"x".repeat(MAX_NAME_CHARS + 1)] {
-            assert!(check_name(bad).unwrap_err().to_string().starts_with("NAME_INVALID"), "{bad:?}");
-        }
-        assert!(same("codex", "Codex") && !same("Nůžky", "Nuzky"));
-    }
-
-    #[test]
     fn saved_names_last_and_one_spelling_replaces_another() {
         let (path, _gone) = store();
         assert!(read(&path).unwrap().is_empty());

@@ -8,6 +8,7 @@ import time
 
 from e2e.harness import AI_EDITING, MODELS, ROOT, Bridge, changed_share, flow, press, preview_crop, preview_rect, wait
 from e2e.speech_model import Models
+from e2e.text_style import select_all
 
 SAMPLE = ROOT / 'assets' / 'sample' / 'spotlight-effect.mp4'
 PROJECT = 'return window.__nuzky.store.getState().snap.project'
@@ -69,8 +70,8 @@ def agent_edits(r, label, edits):
 
 def type_into(r, field, text):
     """Selects the field's text, as Ctrl+A does, and types over it key by key."""
-    selected = f'const f = {field}; if (f.selectionEnd - f.selectionStart === f.value.length) return true; f.select(); return false'
-    wait(lambda: r.s.run(selected) and (time.sleep(0.2) or r.s.run(selected)), 5)
+    if not wait(lambda: select_all(r, field), 5):
+        raise RuntimeError(f'the text of {field} did not stay selected')
     for key in text:
         press('space' if key == ' ' else key)
 
@@ -110,7 +111,6 @@ def graphics_flow(r):
     inputs = wait(lambda: fields(r), 5)
     r.check('a field for each input, named after it, in the order the graphic shows them, at what it shows',
             [(f['label'], f['value']) for f in inputs or []] == [('Name', 'Dianne Glavaš'), ('Role', 'Creativity coach')], inputs)
-    time.sleep(1)
     r.shot('graphic-selected')
 
     r.s.run('window.__nuzky.store.getState().select(arguments[0])', [])

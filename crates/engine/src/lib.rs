@@ -30,6 +30,7 @@ pub mod pointer;
 pub mod proxy;
 pub mod recap;
 pub mod render;
+pub mod replace;
 pub mod retime;
 pub mod speech;
 mod stretch;
