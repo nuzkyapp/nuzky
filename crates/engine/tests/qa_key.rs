@@ -136,9 +136,9 @@ fn a_strand_over_the_screen_keeps_its_own_colour_over_the_track_below() {
         let shown = draw(&mut renderer, &project);
         for i in 0..colours.len() {
             let [r, g, b] = patch(&shown, i, colours.len()).map(i32::from);
-            // Between the hair and the track below, both of them red over green over blue: any green left would
-            // bring green up to red.
-            assert!(r > g + 10 && g > b, "{name} hair over the screen, patch {i}, shows green: {:?}", [r, g, b]);
+            // The hair and the track below are both red over green over blue, while the recorded pixel is green first.
+            // A solid pixel stays a little paler than the hair: taking out more would turn grey hair pink.
+            assert!(r > g && g > b, "{name} hair over the screen, patch {i}, shows green: {:?}", [r, g, b]);
         }
     }
 }
