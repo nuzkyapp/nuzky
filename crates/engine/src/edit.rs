@@ -5889,6 +5889,11 @@ mod tests {
         assert_eq!(e.project.tracks[0].clips.len(), 3);
         assert!(e.undo());
         assert_eq!(e.project, before);
+        for name in ["typed", "typed after undo"] {
+            e.apply(EditCmd::RenameProject { name: name.into() }, Some("typing".into())).unwrap();
+            assert!(e.undo());
+            assert_eq!(e.project, before);
+        }
     }
 
     #[test]
