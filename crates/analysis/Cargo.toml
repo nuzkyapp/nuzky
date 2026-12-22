@@ -20,6 +20,7 @@ nuzky-interchange.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+log.workspace = true
 dunce = "1.0.5"
 # raw-api names whisper.cpp's types, which the progress callback takes.
 whisper-rs = { version = "0.16.0", features = ["raw-api"] }
@@ -37,6 +38,10 @@ realfft = "3.5"
 whisper-rs = { version = "0.16.0", features = ["dynamic-backends"] }
 # Only for DEP_WHISPER_LIB_DIR in build.rs, which whisper-rs-sys gives the crates that depend on it directly.
 whisper-rs-sys = "0.15.0"
+
+# The crash handler that notes a crash on the graphics card (src/card.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2.190"
 
 # Speech recognition on the GPU through Metal. whisper.cpp embeds its shaders in the binary.
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]

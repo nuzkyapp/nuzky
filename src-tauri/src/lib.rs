@@ -1688,6 +1688,8 @@ pub fn run() {
             jobs::speech_models,
             jobs::remove_speech_model,
             jobs::speech_setup,
+            jobs::speech_card_notice,
+            jobs::use_speech_card,
             jobs::start_speech_setup,
             model_question::answer_model_question,
             jobs::vision_models,

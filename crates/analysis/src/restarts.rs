@@ -67,7 +67,7 @@ pub fn align_transcript(
             candidates.push((region, range, heard, score, missing));
         }
     }
-    let mut context = None;
+    let mut recogniser = None;
     let count = candidates.len();
     for (i, (region, range, heard, score, missing)) in candidates.into_iter().rev().enumerate() {
         anyhow::ensure!(!cancelled(), "CANCELLED: transcription cancelled");
@@ -89,11 +89,11 @@ pub fn align_transcript(
         if cuts.len() > 1 {
             cuts.push(region.1);
             let pieces: Vec<_> = cuts.windows(2).map(|p| (p[0], p[1])).collect();
-            if context.is_none() {
-                context = Some(speech::speech_context(model)?);
+            if recogniser.is_none() {
+                recogniser = Some(speech::Recogniser::load(model)?);
             }
             let mut replacement = speech::recognise_again(
-                context.as_ref().unwrap(),
+                recogniser.as_mut().unwrap(),
                 &audio,
                 &pieces,
                 &transcript.language,

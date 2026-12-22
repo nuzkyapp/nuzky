@@ -243,6 +243,10 @@ export const api = {
   speechModels: () => invoke<SpeechModel[]>("speech_models"),
   /** What Get set up needs to know to offer the models for `language`: the GPU, the word timing model, what is missing and the free space. */
   speechSetup: (language: string) => invoke<SpeechSetup>("speech_setup", { language }),
+  /** Whether to say now that a crash moved speech recognition to the processor; true once a crash. */
+  speechCardNotice: () => invoke<boolean>("speech_card_notice"),
+  /** Recognises speech on the graphics card again after it crashed Nuzky. */
+  useSpeechCard: () => invoke<void>("use_speech_card"),
   /** Downloads everything the first transcript of `language` with `model` needs, as the `speech-model:setup` job; refused with NO_SPACE when it does not fit. */
   startSpeechSetup: (model: string, language: string) => invoke<string>("start_speech_setup", { model, language }),
   /** Download starts the download an agent waits for, for the speech model of `model`; false tells the agent the user said not now. */

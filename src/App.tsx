@@ -531,6 +531,7 @@ async function startEditor() {
   startTelemetry(boot.telemetry);
   void checkYtdlp();
   void followDefaultModel();
+  void sayCardFailed();
   // A warning stays until dismissed, so the reason a different project opened is not missed.
   // Once per launch: StrictMode and Try again can start the editor more than once.
   if (boot.startupNotice && !startupNoticeShown) {
@@ -550,6 +551,16 @@ async function startEditor() {
       action: sends ? { label: "Report a bug…", run: reportBug } : { label: "Send crash report", run: () => void sendReport() },
     });
   }
+}
+
+/** Says once that a crash on the graphics card moved speech recognition to the processor, in this Nuzky, the CLI or an agent's server. */
+async function sayCardFailed() {
+  if (!(await api.speechCardNotice().catch(() => false))) return;
+  useEditor.getState().toast({
+    kind: "warning",
+    text: "Your graphics card closed Nuzky while it recognised speech, so the processor recognises it now, which takes longer. After you update the graphics driver, you can use the card again.",
+    action: { label: "Open Settings", run: () => openSettings("models", "speech") },
+  });
 }
 
 let startupNoticeShown = false;

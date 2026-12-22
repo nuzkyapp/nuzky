@@ -130,6 +130,11 @@ pub struct SpeechSetupModel {
 pub struct SpeechSetup {
     /// Recognition runs on the GPU: Metal on macOS, Vulkan on Linux and Windows.
     pub gpu: bool,
+    /// That card has little memory, so a smaller model is recommended, as on the processor.
+    pub small_card: bool,
+    /// The graphics card crashed Nuzky while it recognised speech, so the processor does until the person asks for the
+    /// card again.
+    pub card_failed: bool,
     /// None when the language has no word timing model, so its word times are estimates.
     pub word_timing_mb: Option<u32>,
     pub word_timing_missing_mb: u32,
@@ -159,6 +164,8 @@ pub fn speech_setup(language: &str) -> SpeechSetup {
     let align = nuzky_analysis::align_model(language);
     SpeechSetup {
         gpu: speech_on_gpu(),
+        small_card: nuzky_analysis::small_card(),
+        card_failed: nuzky_analysis::card_failed(),
         word_timing_mb: align.map(|model| mb(model.size)),
         word_timing_missing_mb: align
             .map_or(0, |model| mb(missing_model_bytes(&models_dir().join(model.file), model.size))),

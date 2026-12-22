@@ -2335,6 +2335,15 @@ export type SpeechSetup = {
    */
   gpu: boolean,
   /**
+   * That card has little memory, so a smaller model is recommended, as on the processor.
+   */
+  smallCard: boolean,
+  /**
+   * The graphics card crashed Nuzky while it recognised speech, so the processor does until the person asks for the
+   * card again.
+   */
+  cardFailed: boolean,
+  /**
    * None when the language has no word timing model, so its word times are estimates.
    */
   wordTimingMb: number | null,
