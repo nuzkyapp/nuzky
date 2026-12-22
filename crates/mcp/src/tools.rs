@@ -73,6 +73,15 @@ fn places(edits: &[EditCmd]) -> (Vec<String>, bool) {
 const MAX_STATE_CHARS: usize = 45_000;
 const MAX_TRANSCRIPT_CHARS: usize = 45_000;
 const MAX_CUTS_CHARS: usize = 45_000;
+/// An error of a batch that `added` edits were put before, telling the edit by its place in what the agent sent.
+fn as_sent(why: String, added: usize) -> String {
+    let place = why.split_once("edits[").and_then(|(before, rest)| Some((before, rest.split_once(']')?)));
+    match place.and_then(|(before, (k, rest))| Some((before, k.parse::<usize>().ok()?.checked_sub(added)?, rest))) {
+        Some((before, k, rest)) => format!("{before}edits[{k}]{rest}"),
+        None => why,
+    }
+}
+
 /// How long a tool that answers with a picture waits for a person's outline.
 const MATTES_WITHIN: std::time::Duration = std::time::Duration::from_secs(45);
 /// inspect_frames of a graphic shows this many frames across it unless times_us gives them.
@@ -160,6 +169,8 @@ pub struct Backend {
     vision_refused: vision_models::Refused,
     /// The edits of the last batch that was refused, so its `fix` need not send them again.
     rejected: Mutex<Option<Value>>,
+    /// The run whose wide footage could not be made to fill a tall frame, so its next batches do not wait for it again.
+    unfilled: Mutex<Option<String>>,
     /// The jobs that find the person only in the frames a picture shows, by the revision and the times they are for.
     glances: Mutex<HashMap<(u64, Vec<i64>), String>>,
     /// The scene model is asked for apart from the face and person models, so declining one keeps the other.
@@ -212,6 +223,7 @@ impl Backend {
             model_refused: Arc::default(),
             vision_refused: Arc::default(),
             rejected: Mutex::default(),
+            unfilled: Mutex::default(),
             glances: Mutex::default(),
             scene_refused: Arc::default(),
             answer_within: None,
@@ -463,15 +475,29 @@ impl Backend {
                 );
                 ensure!(a.fix.is_none(), "INVALID_ARGUMENTS: fix maps paths to values");
                 check_new_assets(&a.edits)?;
-                self.find_screens(&mut a.edits)?;
+                let sent = serde_json::to_value(&a.edits)?;
+                let mut fill = Vec::new();
+                if !self.host.session.applied(&a.run_id, &a.request_id) {
+                    self.find_screens(&mut a.edits)?;
+                    fill = self.fill_tall_frame(&a.run_id, &a.edits).unwrap_or_else(|error| {
+                        log::warn!("The wide footage under the colour fields keeps its bars: {error:#}");
+                        Vec::new()
+                    });
+                    self.find_heads(&a.run_id, &fill, &mut a.edits)?;
+                }
                 let warnings = crate::fonts::warnings(a.edits.iter().flat_map(crate::fonts::edit_families));
                 let expect = Expect { revision: a.expected_revision, speech_layout_key: a.expected_speech_layout_key };
                 let (mut placed, adds) = places(&a.edits);
-                let applied = self.host.session.apply_edits(&a.run_id, &a.request_id, a.edits, expect).map_err(|error| {
-                    let why = format!("{error:#}");
+                let asked = a.edits.clone();
+                let filled = fill.len();
+                let edits = fill.into_iter().chain(a.edits).collect();
+                let session = &self.host.session;
+                let applied = session.apply_prepared(&a.run_id, &a.request_id, sent, edits, expect).map_err(|error| {
+                    let why = as_sent(format!("{error:#}"), filled);
                     if why.contains("GRAPHIC_BROKEN") {
+                        let others = self.broken_graphics(&asked, &why);
                         anyhow!(
-                            "{why}. Nothing was applied and the batch is kept: call apply_edits with the same run_id and \
+                            "{why}{others}. Nothing was applied and the batch is kept: call apply_edits with the same run_id and \
                              request_id, no edits and fix {{\"edits[…].scene.three.…\": the right value}}, each path as \
                              above after edits[…].scene"
                         )
@@ -484,6 +510,10 @@ impl Backend {
                 }
                 let lies_over = self.lies_over(&placed);
                 let mut result = serde_json::to_value(applied)?;
+                if filled > 0 {
+                    result["filled"] =
+                        json!("the wide footage left bars, so it now fills the frame and follows the face");
+                }
                 if !lies_over.is_empty() {
                     result["lies_over"] = json!(lies_over);
                 }
@@ -511,6 +541,9 @@ impl Backend {
                     EndAction::Keep => (nuzky_session::EndAction::Keep, true),
                     EndAction::Discard => (nuzky_session::EndAction::Discard, false),
                 };
+                if keep && let Err(error) = self.lay_out_round_speakers(&a.run_id) {
+                    log::warn!("Colour fields keep their usual place for the speaker: {error:#}");
+                }
                 let mut result = serde_json::to_value(self.host.session.end_run(&a.run_id, action)?)?;
                 let through = if keep { self.cuts_through_words() } else { Vec::new() };
                 if !through.is_empty() {
@@ -3590,12 +3623,13 @@ impl Backend {
     fn await_mattes(&self, project: &Project, state: &SessionState, times: &[i64]) -> Result<()> {
         let cache = &self.host.cache_dir;
         let eyes = !nuzky_engine::eyes::missing(cache, project).is_empty();
-        let ready = || !eyes && nuzky_engine::matte::missing_at(cache, project, times).is_empty();
+        let whole = || eyes || self.speakers_unmeasured(project);
+        let ready = || !whole() && nuzky_engine::matte::missing_at(cache, project, times).is_empty();
         if ready() {
             return Ok(());
         }
         let Err(error) = self.require_mattes(project, state) else { return Ok(()) };
-        let glance = if eyes { None } else { self.glance(project, state, times) };
+        let glance = if whole() { None } else { self.glance(project, state, times) };
         let Some(job) = glance.clone().or_else(|| self.host.jobs.running_id(MATTE)) else { return Err(error) };
         let waited = self.host.jobs.wait_for(&self.client.id, &job, MATTES_WITHIN, &self.closed);
         if ready() {
@@ -3605,6 +3639,18 @@ impl Backend {
             Some(job) if waited.is_ok_and(|job| job["status"] == "running") => Err(self.outline(job).into()),
             _ => self.require_mattes(project, state),
         }
+    }
+
+    /// Whether colour fields wait for outlines this computer can make: they are laid out by the speaker's whole shots when
+    /// the run ends, so a look at single frames is not enough for them.
+    fn speakers_unmeasured(&self, project: &Project) -> bool {
+        let models = nuzky_vision::models::missing(nuzky_vision::models::BACKGROUND, &nuzky_analysis::models_dir());
+        let unmade = |clip: &nuzky_engine::model::Clip| {
+            let range = [(clip.start_us, clip.end_us())];
+            !nuzky_engine::matte::missing_in(&self.host.cache_dir, project, &range).is_empty()
+        };
+        let mut clips = project.tracks.iter().filter(|track| !track.hidden).flat_map(|track| &track.clips);
+        models.is_empty() && clips.any(|clip| unmeasured_fields(clip) && unmade(clip))
     }
 
     /// The job that finds the person only in the frames at `times`, started unless it runs. None when it ended without
@@ -3709,6 +3755,200 @@ impl Backend {
             }
         }
         Ok(())
+    }
+
+    /// The edits that let the wide footage of a tall video fill the frame and follow the face before its first colour
+    /// fields, for the same batch: under fields a letterboxed speaker is tiny. Footage that anyone placed or cropped, and
+    /// one blurred behind itself, stays as it is, as does all of it without the face model.
+    fn fill_tall_frame(&self, run_id: &str, edits: &[EditCmd]) -> Result<Vec<EditCmd>> {
+        const WITHIN: std::time::Duration = std::time::Duration::from_secs(90);
+        if !edits.iter().any(|e| matches!(e, EditCmd::AddGraphic { scene, .. } if graphics::wants_head(scene)))
+            || self.unfilled.lock().unwrap().as_deref() == Some(run_id)
+        {
+            return Ok(Vec::new());
+        }
+        let state = self.host.session.state()?;
+        let revision = state.stamp.revision;
+        let project = self.media_project(&state.project);
+        let mut then = project.clone();
+        for edit in edits.iter() {
+            then.apply(edit.clone()).ok();
+        }
+        let (width, height) = (then.canvas.width, then.canvas.height);
+        if width >= height || then.canvas.background_blur > 0.0 {
+            return Ok(Vec::new());
+        }
+        let main = |p: &Project| {
+            p.tracks
+                .iter()
+                .find(|t| t.id == nuzky_engine::edit::MAIN_TRACK)
+                .map(|t| t.clips.clone())
+                .unwrap_or_default()
+        };
+        let placed = |id: &str| main(&then).into_iter().find(|c| c.id == id);
+        let wide: Vec<String> = main(&project)
+            .into_iter()
+            .filter(|clip| {
+                let ClipContent::Media { asset_id, .. } = &clip.content else { return false };
+                let bars = project.asset(asset_id).is_some_and(|a| {
+                    a.kind == nuzky_engine::model::AssetKind::Video
+                        && a.width as f64 / a.height.max(1) as f64 > 1.1 * width as f64 / height as f64
+                });
+                let untouched = |clip: &nuzky_engine::model::Clip| {
+                    matches!(&clip.content, ClipContent::Media { transform, .. } if *transform == Default::default())
+                        && clip.keyframes.is_empty()
+                };
+                bars && untouched(clip) && placed(&clip.id).is_none_or(|clip| untouched(&clip))
+            })
+            .map(|clip| clip.id)
+            .collect();
+        let models = nuzky_analysis::models_dir();
+        if wide.is_empty()
+            || !nuzky_vision::models::missing(nuzky_vision::models::REFRAME, &models).is_empty()
+            || nuzky_vision::runtime::require().is_err()
+        {
+            return Ok(Vec::new());
+        }
+        *self.unfilled.lock().unwrap() = Some(run_id.to_owned());
+        ensure!(self.host.jobs.running_id("reframe").is_none(), "another reframe is running");
+        let found = Arc::new(Mutex::new(Vec::new()));
+        let into = found.clone();
+        let started =
+            self.host.start_job(&self.client.id, Some(run_id), "reframe", state.stamp, move |cancel, progress| {
+                let mut told = |p| progress.set("following_the_face", Some(p));
+                let result = nuzky_vision::reframe::reframe(
+                    &project,
+                    &models,
+                    (width, height),
+                    Some(&wide),
+                    &cancel,
+                    &mut told,
+                )?;
+                *into.lock().unwrap() = result.commands;
+                Ok(json!({"format": "9:16"}))
+            })?;
+        let job = started["job_id"].as_str().unwrap_or_default();
+        let ended = self.host.jobs.wait_for(&self.client.id, job, WITHIN, &self.closed)?;
+        if ended["status"] == "running" {
+            self.host.jobs.get_for(Some(&self.client.id), job, true)?;
+            anyhow::bail!("following the face took too long");
+        }
+        ensure!(ended["status"] == "done", "following the face ended as {}", ended["status"]);
+        let commands = std::mem::take(&mut *found.lock().unwrap());
+        let unchanged_meanwhile = self.host.session.state()?.stamp.revision == revision;
+        ensure!(unchanged_meanwhile, "the project changed while following the face");
+        *self.unfilled.lock().unwrap() = None;
+        Ok(commands)
+    }
+
+    /// Writes into new colour fields where the speaker's head is, which their layout and their crop of the footage follow.
+    /// Without the person model they keep a usual place for it. The outlines are made here, so inspect_frames finds them.
+    fn find_heads(&self, run_id: &str, fill: &[EditCmd], edits: &mut [EditCmd]) -> Result<()> {
+        /// How long an answer waits for the heads.
+        const HEADS_WITHIN: std::time::Duration = std::time::Duration::from_secs(120);
+        let wants = |e: &EditCmd| matches!(e, EditCmd::AddGraphic { scene, .. } if graphics::wants_head(scene));
+        if !edits.iter().any(wants) {
+            return Ok(());
+        }
+        let state = self.host.session.state()?;
+        let mut project = self.media_project(&state.project);
+        for edit in fill {
+            project.apply(edit.clone())?;
+        }
+        let mut wanted: Vec<(usize, (i64, i64))> = Vec::new();
+        for (k, edit) in edits.iter().enumerate() {
+            if let EditCmd::AddGraphic { start_us, duration_us, .. } = edit
+                && wants(edit)
+            {
+                let long = duration_us.unwrap_or(4_000_000);
+                wanted.push((k, (*start_us, start_us + long)));
+            }
+            // An edit that cannot be applied fails the batch right after this.
+            project.apply(edit.clone()).ok();
+        }
+        let cache = self.host.cache_dir.clone();
+        let ranges: Vec<(i64, i64)> = wanted.iter().map(|(_, range)| *range).collect();
+        let missing = || nuzky_engine::matte::missing_in(&cache, &project, &ranges);
+        // Asking the user for the model takes as long as they do; `lay_out_round_speakers` then does this later.
+        let models = nuzky_vision::models::missing(nuzky_vision::models::BACKGROUND, &nuzky_analysis::models_dir());
+        if !missing().is_empty() && models.is_empty() && nuzky_vision::runtime::require().is_ok() {
+            if let Some(job) = self.host.jobs.running_id(MATTE) {
+                self.host.jobs.wait_for(&self.client.id, &job, MATTES_WITHIN, &self.closed).ok();
+            }
+            let (refused, dir, whole) = (self.vision_refused.clone(), cache.clone(), project.clone());
+            let started =
+                self.host.start_job(&self.client.id, Some(run_id), MATTE, state.stamp, move |cancel, progress| {
+                    vision_models::prepare_mattes(&whole, &dir, &refused, &cancel, &progress)?;
+                    Ok(json!({"prepared": true}))
+                });
+            let until = std::time::Instant::now() + HEADS_WITHIN;
+            let closed = || self.closed.load(Ordering::Acquire);
+            let look = || {
+                while started.is_ok()
+                    && self.host.jobs.running_id(MATTE).is_some()
+                    && !missing().is_empty()
+                    && !closed()
+                    && std::time::Instant::now() < until
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+            };
+            nuzky_session::turns::let_go(closed, look, |()| true);
+        }
+        for (k, range) in wanted {
+            let EditCmd::AddGraphic { scene, .. } = &mut edits[k] else { continue };
+            graphics::fields::keep_shots(
+                &mut scene["fields"],
+                &nuzky_engine::render::shots_over(&project, &cache, &[range]),
+            );
+        }
+        Ok(())
+    }
+
+    /// Lays out the colour fields of a run that were added before the speaker could be found, now that their outline is
+    /// made; what is not made yet leaves them as they are.
+    fn lay_out_round_speakers(&self, run_id: &str) -> Result<()> {
+        let project = self.media_project(&self.host.session.state()?.project);
+        let cache = &self.host.cache_dir;
+        let found = project.tracks.iter().flat_map(|t| &t.clips).filter_map(|clip| {
+            let ClipContent::Graphic { scene, .. } = &clip.content else { return None };
+            let range = [(clip.start_us, clip.end_us())];
+            if !unmeasured_fields(clip) || !nuzky_engine::matte::missing_in(cache, &project, &range).is_empty() {
+                return None;
+            }
+            let mut fields = scene["fields"].clone();
+            graphics::fields::keep_shots(&mut fields, &nuzky_engine::render::shots_over(&project, cache, &range));
+            let set: std::collections::BTreeMap<String, Value> = ["head", "shots"]
+                .into_iter()
+                .filter_map(|key| Some((format!("fields.{key}"), fields.get(key)?.clone())))
+                .collect();
+            (!set.is_empty()).then(|| EditCmd::UpdateGraphic {
+                clip_id: clip.id.clone(),
+                scene: None,
+                set: Some(set),
+                values: None,
+                cues: None,
+            })
+        });
+        let edits: Vec<EditCmd> = found.collect();
+        if !edits.is_empty() {
+            let any = Expect { revision: None, speech_layout_key: None };
+            self.host.session.apply_edits(run_id, "speakers-found", edits, any)?;
+        }
+        Ok(())
+    }
+
+    /// What is wrong with the other new graphics of a batch refused for `first`, so they are all fixed in one answer.
+    fn broken_graphics(&self, edits: &[EditCmd], first: &str) -> String {
+        let Ok(state) = self.host.session.state() else { return String::new() };
+        let wrong = edits.iter().enumerate().filter(|(_, e)| matches!(e, EditCmd::AddGraphic { .. })).filter_map(
+            |(k, edit)| {
+                let why = format!("{:#}", state.project.clone().apply(edit.clone()).err()?);
+                let why = why.split_once("GRAPHIC_BROKEN: ")?.1.to_owned();
+                (!first.contains(&why)).then(|| format!("; edits[{k}]: {why}"))
+            },
+        );
+        wrong.collect()
     }
 
     fn media_project(&self, project: &Project) -> Project {
@@ -3865,6 +4105,12 @@ pub(crate) fn state_value(state: &SessionState, args: State) -> Result<Value> {
     }
     object.insert("filtered".into(), json!(args.range.is_some() || args.clip_ids.is_some()));
     Ok(value)
+}
+
+/// Whether the clip has colour fields that were added before the speaker's head could be found.
+fn unmeasured_fields(clip: &nuzky_engine::model::Clip) -> bool {
+    let ClipContent::Graphic { scene, .. } = &clip.content else { return false };
+    graphics::wants_head(scene) && ["head", "shots"].iter().all(|key| scene["fields"].get(key).is_none())
 }
 
 /// A graphic's clip without its scene, which its writer knows and which may be longer than the rest of the state: its
@@ -4540,6 +4786,7 @@ mod transcript_tests {
             model_refused: Arc::default(),
             vision_refused: Arc::default(),
             rejected: Mutex::default(),
+            unfilled: Mutex::default(),
             glances: Mutex::default(),
             scene_refused: Arc::default(),
             answer_within: None,

@@ -12,7 +12,7 @@ After the cut, so nothing planned sits on words that go, and after the captions,
 
 ### What each moment gets
 
-In a how-to done on camera no row means a 3D scene, and graphics-3d stays closed, unless the user or their style asks for graphics or to show how it works.
+In a how-to done on camera no row means a 3D scene, and graphics-3d stays closed, unless the user or their style asks for graphics or to show how it works. When someone calmly explains a few ideas or calmly presents or reviews a product, and their style names no other look, colour-fields takes the place of every scene, number and list below.
 
 | The moment | What the viewer sees | Topic |
 |---|---|---|

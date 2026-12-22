@@ -103,6 +103,20 @@ fn cut_out(project: &Project) -> impl Fn(&Clip) -> Vec<(i64, i64)> + '_ {
     }
 }
 
+/// The chunks of the main track's files that show in the parts of the timeline `ranges` and are not made yet.
+pub fn missing_in(cache_dir: &Path, project: &Project, ranges: &[(i64, i64)]) -> Vec<(Asset, BTreeSet<i64>)> {
+    let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK);
+    let mut files = shown_chunks(project, |clip, _| {
+        if main.is_some_and(|t| t.clips.iter().any(|c| c.id == clip.id)) { ranges.to_vec() } else { Vec::new() }
+    });
+    for (asset, chunks) in &mut files {
+        let key = file_key(&asset.path);
+        chunks.retain(|&c| !chunk_path(cache_dir, &key, c).exists());
+    }
+    files.retain(|(_, chunks)| !chunks.is_empty());
+    files
+}
+
 /// The part of the timeline `shown_chunks` takes for all a clip shows.
 pub(crate) const WHOLE_CLIP: [(i64, i64); 1] = [(i64::MIN, i64::MAX)];
 

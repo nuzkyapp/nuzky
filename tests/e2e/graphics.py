@@ -329,3 +329,64 @@ def graphics_3d_person_flow(r):
     time.sleep(3)
     r.shot('person-on-stage')
     r.check('the preview puts them on the stage', changed_share(waiting, preview(r)) > 0.05, None)
+
+
+SHEETS = {'name': 'Nine sheets to two', 'fields': {'colors': ['#14213A', '#2E6A78', '#E0A13A'], 'font': 'Literata', 'beats': [
+    {'title': 'Nine sheets a week', 'things': [{'id': 'sheet', 'draw': 'document', 'count': 9}]},
+    {'at': 2.5, 'title': 'Now two', 'things': [{'id': 'sheet', 'count': 2}]},
+    {'at': 4.5, 'clear': True, 'title': 'Time for clients', 'cells': [{'value': 6, 'of': 8, 'suffix': ' h', 'text': 'back a day'}]}]}}
+
+
+@flow('colour-fields', 'Colour fields move the video aside in the preview; their inspector asks for the small person model alone and '
+      'lists every beat\'s words and numbers without a Transform tab; a longer title and another number show and undo', before=without_models)
+def colour_fields_flow(r):
+    r.import_media(SAMPLE)
+    r.add_clip(SAMPLE.name)
+    r.s.call("window.__nuzky.store.getState().edit({type: 'setCanvas', width: 1920, height: 1080, background: null, backgroundBlur: null, fps: null})")
+    wait(lambda: r.s.run(PROJECT)['canvas']['width'] == 1920, 5)
+    r.seek(3_000_000)
+    r.s.run('window.__nuzky.store.getState().select(arguments[0])', [])
+    time.sleep(1)
+    plain = preview(r)
+    done = agent_edits(r, 'Show the sheets', [{'type': 'addGraphic', 'startUs': 1_000_000, 'durationUs': 7_000_000, 'scene': SHEETS}])
+    added = done['select'][0]
+    r.check('the scene is as an agent meant it, without a finding', all(not g['findings'] for g in done['graphics']), done.get('graphics'))
+    r.check('the preview shows the fields beside the video', wait(lambda: changed_share(plain, preview(r)) > 0.5, 20))
+
+    r.s.run('window.__nuzky.store.getState().select(arguments[0])', [added])
+    r.check('it has only its own tab', wait(lambda: tabs(r) == ['graphic'], 5), tabs(r))
+    r.check('it asks for the small person model alone',
+            wait(lambda: 'Showing and exporting it needs the person model (15 MB)' in r.s.run(PANEL), 10), r.s.run(PANEL))
+    r.shot('fields-inputs')
+    shown = [(f['label'], f['value']) for f in fields(r)]
+    r.check('every beat\'s words and numbers are fields', shown == [
+        ('Title 1', 'Nine sheets a week'), ('Title 2', 'Now two'), ('Title 3', 'Time for clients'), ('Number 3.1', '6'), ('Text 3.1', 'back a day')], shown)
+    r.s.run(f"[...document.querySelectorAll('{INSPECTOR} button')].find((b) => b.textContent.trim() === 'Download').click()")
+    r.check('once it is here it asks for nothing', wait(lambda: 'person model' not in r.s.run(PANEL), 60), r.s.run(PANEL))
+    r.check('one model came', [q['path'].rsplit('/', 1)[1] for q in r.models.requests] == ['rvm_mobilenetv3_fp32.onnx'], r.models.requests)
+
+    before = preview(r)
+    title = f"document.querySelector('{INSPECTOR} textarea[aria-label=\"Title 1\"]')"
+    r.s.run(f'{title}.focus()')
+    type_into(r, title, 'Nine long sheets for every client')
+    press('Return')
+    r.check('the typed title is the graphic\'s value', wait(lambda: values(r, added) == {'title 1': 'Nine long sheets for every client'}, 5), values(r, added))
+    time.sleep(2)
+    r.shot('fields-longer-title')
+    r.check('it shows in the preview', changed_share(before, preview(r)) > 0.01, None)
+    r.s.run('window.__nuzky.store.getState().undo()')
+    r.check('Undo brings the old title back', wait(lambda: values(r, added) == {}, 5), values(r, added))
+    number = f"document.querySelector('{INSPECTOR} input[aria-label=\"Number 3.1\"]')"
+    r.seek(7_000_000)
+    time.sleep(1)
+    six = preview(r)
+    r.s.run(f'{number}.focus()')
+    type_into(r, number, '3')
+    press('Return')
+    r.check('the typed number is the graphic\'s value', wait(lambda: values(r, added) == {'number 3.1': 3}, 5), values(r, added))
+    time.sleep(2)
+    r.shot('fields-number')
+    r.check('its share of the field changes with it', changed_share(six, preview(r)) > 0.02, None)
+    r.seek(9_000_000)
+    time.sleep(1)
+    r.shot('fields-after')

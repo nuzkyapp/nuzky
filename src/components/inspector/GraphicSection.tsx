@@ -72,14 +72,14 @@ function NumberRow({ input, save }: { input: Extract<GraphicInput, { kind: "numb
   );
 }
 
-/** What the person standing in the graphic's 3D scene still needs before they show as they will be exported. */
-export function PersonNeeds() {
-  const models = usePersonModel("person");
+/** What the person in the graphic still needs before they show as they will be exported. */
+export function PersonNeeds({ set }: { set: "background" | "person" }) {
+  const models = usePersonModel(set);
   if (!models || models.downloaded) return null;
   if (!models.unavailable)
     return (
       <div className="px-4 pb-3">
-        <GetPersonModel models={models} what="the person models" set="person" />
+        <GetPersonModel models={models} what={set === "person" ? "the person models" : "the person model"} set={set} />
       </div>
     );
   return (
@@ -96,6 +96,7 @@ export function GraphicSection({ clipId, inputs }: { clipId: string; inputs: Gra
     editClip(clipId, (c) => (c.content.type === "graphic" ? { type: "updateGraphic", clipId: c.id, values: { [name]: value } } : null), `${clipId}:input:${name}`);
   return (
     <Section>
+      {inputs.length === 0 && <p className="text-[12px] text-muted">This graphic has no words or numbers to change.</p>}
       {inputs.map((input) => (input.kind === "text" ? <TextInput key={input.name} input={input} save={save} /> : <NumberRow key={input.name} input={input} save={save} />))}
     </Section>
   );

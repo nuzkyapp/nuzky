@@ -20,6 +20,16 @@
     "weight": "100 900"
   },
   {
+    "family": "Literata",
+    "file": "literata/Literata[wght].ttf",
+    "weight": "200 900"
+  },
+  {
+    "family": "Literata Display",
+    "file": "literata/LiterataDisplay[wght].ttf",
+    "weight": "200 900"
+  },
+  {
     "family": "Montserrat",
     "file": "montserrat/Montserrat[wght].ttf",
     "weight": "100 900"

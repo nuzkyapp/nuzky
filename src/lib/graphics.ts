@@ -7,7 +7,7 @@ export function graphicName(scene: unknown) {
   return typeof name === "string" && name.trim() ? name : "Graphic";
 }
 
-const ENGINE_SCENE_API = 2;
+const ENGINE_SCENE_API = 3;
 
 export type GraphicInput = { name: string; kind: "text"; value: string } | { name: string; kind: "number"; value: number; decimals: number };
 
@@ -40,8 +40,10 @@ function finalNumber(node: Node) {
  */
 export function graphicInputs(content: { scene: unknown; values?: Record<string, GraphicValue> }): GraphicInput[] {
   const { scene, values } = content;
-  if (!isNode(scene) || !isNode(scene.inputs)) return [];
+  if (!isNode(scene)) return [];
   if (scene.api != null && (typeof scene.api !== "number" || scene.api > ENGINE_SCENE_API)) return [];
+  if (isNode(scene.fields)) return fieldInputs(scene.fields, values);
+  if (!isNode(scene.inputs)) return [];
   const nodes: Node[] = [];
   if (isNode(scene.three) && Array.isArray(scene.three.objects)) for (const object of scene.three.objects) walk(object, nodes);
   const flat = nodes.length;
@@ -60,11 +62,39 @@ export function graphicInputs(content: { scene: unknown; values?: Record<string,
   return found.sort((a, b) => a.at - b.at).map((f) => f.input);
 }
 
-/** Whether the graphic's 3D part puts the person of the footage in its scene. */
-export function holdsPerson(scene: unknown) {
+/** The words and numbers of colour fields, named by their beat and cell as the engine reads them (`input_mut` in `crates/engine/src/graphics/fields`). */
+function fieldInputs(fields: Node, values?: Record<string, GraphicValue>): GraphicInput[] {
+  const found: GraphicInput[] = [];
+  const text = (name: string, value: unknown) => {
+    const own = values?.[name];
+    if (typeof value === "string") found.push({ name, kind: "text", value: typeof own === "string" ? own : value });
+  };
+  (Array.isArray(fields.beats) ? fields.beats : []).filter(isNode).forEach((beat, at) => {
+    text(`title ${at + 1}`, beat.title);
+    text(`note ${at + 1}`, beat.note);
+    (Array.isArray(beat.cells) ? beat.cells : []).filter(isNode).forEach((cell, k) => {
+      const name = `number ${at + 1}.${k + 1}`;
+      const own = values?.[name];
+      if (typeof cell.value === "number") {
+        const decimals = typeof cell.decimals === "number" ? cell.decimals : (String(cell.value).split(".")[1] ?? "").length;
+        found.push({ name, kind: "number", value: typeof own === "number" ? own : cell.value, decimals: Math.min(3, Math.max(0, decimals)) });
+      }
+      text(`text ${at + 1}.${k + 1}`, cell.text);
+    });
+  });
+  return found;
+}
+
+/** Whether the graphic is the whole frame, with nothing to move: colour fields, of which the video is one. */
+export const fillsFrame = (scene: unknown) => isNode(scene) && isNode(scene.fields);
+
+/** The models that find the speaker for the graphic: with what they hold in a 3D scene, their outline before colour fields, none otherwise. */
+export function personModels(scene: unknown): "person" | "background" | null {
+  if (!isNode(scene)) return null;
+  if (isNode(scene.fields)) return "background";
   const nodes: Node[] = [];
-  if (isNode(scene) && isNode(scene.three) && Array.isArray(scene.three.objects)) for (const object of scene.three.objects) walk(object, nodes);
-  return nodes.some((n) => n.type === "person");
+  if (isNode(scene.three) && Array.isArray(scene.three.objects)) for (const object of scene.three.objects) walk(object, nodes);
+  return nodes.some((n) => n.type === "person") ? "person" : null;
 }
 
 /** The largest number the engine takes for an input. */

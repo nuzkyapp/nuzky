@@ -2,6 +2,7 @@ import { ChevronLeft, ChevronRight, Diamond, Move, RotateCwSquare } from 'lucide
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { fillScale, framingOf } from '../../../../src/lib/framing';
+import { fillsFrame } from '../../../../src/lib/graphics';
 import {
   EASES,
   clipOffset,
@@ -26,7 +27,8 @@ import { useLock, type Item } from '../state';
 import type { ItemTool } from '../tools';
 import { ToolPanel } from '../ToolPanel';
 
-export const transformOf = (clip: Clip): Transform | null => ('transform' in clip.content ? clip.content.transform : null);
+export const transformOf = (clip: Clip): Transform | null =>
+  'transform' in clip.content && !(clip.content.type === 'graphic' && fillsFrame(clip.content.scene)) ? clip.content.transform : null;
 
 /** Changes where the picture is at the playhead: its keyframe there, or the clip's own place without keyframes. */
 export const placed =

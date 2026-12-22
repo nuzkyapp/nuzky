@@ -509,6 +509,7 @@ fn layer(image: Image, [x, y, w, h]: [f32; 4]) -> Layer {
         color: Default::default(),
         vector: None,
         person: None,
+        fields: None,
         three: None,
     }
 }

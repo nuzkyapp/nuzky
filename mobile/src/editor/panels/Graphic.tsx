@@ -2,7 +2,7 @@ import { Type } from 'lucide-react-native';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { LARGEST_INPUT, graphicInputs, graphicName, holdsPerson, inputLabel, readInput, type GraphicInput } from '../../../../src/lib/graphics';
+import { LARGEST_INPUT, graphicInputs, graphicName, inputLabel, personModels, readInput, type GraphicInput } from '../../../../src/lib/graphics';
 import type { EditCmd, GraphicValue } from '../../../../src/lib/types';
 import { edit, latestJob, message, sessionEpoch, useEngine } from '../../engine';
 import { getVision, refreshVision, useModels } from '../../models';
@@ -19,7 +19,7 @@ import { ToolPanel } from '../ToolPanel';
 
 const inputsOf = ({ content }: Clip) => (content.type === 'graphic' ? graphicInputs(content) : []);
 
-const personIn = ({ content }: Clip) => content.type === 'graphic' && holdsPerson(content.scene);
+const personIn = ({ content }: Clip) => (content.type === 'graphic' ? personModels(content.scene) : null);
 
 const shownAs = (input: GraphicInput) => (input.kind === 'text' ? input.value : input.value.toFixed(input.decimals));
 
@@ -31,10 +31,10 @@ function typedValue(input: GraphicInput, typed: string): GraphicValue | null {
   return Number.isFinite(number) ? Math.max(-LARGEST_INPUT, Math.min(LARGEST_INPUT, number)) : null;
 }
 
-/** What the person standing in the graphic's 3D scene still needs before they show as they will be exported. */
-function PersonNeeds() {
+/** What the person in the graphic still needs before they show as they will be exported. */
+function PersonNeeds({ set }: { set: 'person' | 'background' }) {
   const { cellular } = useOnline();
-  const missing = useModels((s) => s.vision?.person.missing ?? 0);
+  const missing = useModels((s) => s.vision?.[set].missing ?? 0);
   const getting = useEngine(latestJob('vision-models'));
   const downloading = !!getting && !getting.done;
   useEffect(() => {
@@ -44,10 +44,10 @@ function PersonNeeds() {
   if (!missing) return null;
   return (
     <Note
-      text={`Showing and exporting it needs the person models (${megabytes(missing)}).`}
+      text={`Showing and exporting it needs the person ${set === 'person' ? 'models' : 'model'} (${megabytes(missing)}).`}
       action="Download"
       onAction={() => {
-        getVision('person', cellular).catch(fail);
+        getVision(set, cellular).catch(fail);
       }}
     />
   );
@@ -57,10 +57,11 @@ function PersonNeeds() {
 function GraphicPanel({ item: { clip } }: { project: Project; item: Item }) {
   const { content } = clip;
   if (content.type !== 'graphic') return null;
+  const person = personIn(clip);
   return (
     <View>
       <ToolPanel title={graphicName(content.scene)}>
-        {personIn(clip) && <PersonNeeds />}
+        {person && <PersonNeeds set={person} />}
         {inputsOf(clip).length === 0 && <Text style={styles.none}>This graphic has no words or numbers to change.</Text>}
         <ScrollView keyboardShouldPersistTaps="handled" style={styles.fields} contentContainerStyle={styles.rows}>
           {inputsOf(clip).map((input) => (
@@ -130,7 +131,7 @@ function Field({ clipId, input }: { clipId: string; input: GraphicInput }) {
 }
 
 export const GRAPHIC_TOOLS: ItemTool[] = [
-  { id: GRAPHIC_EDIT, label: 'Edit', Icon: Type, kinds: ['overlay'], when: ({ clip }) => inputsOf(clip).length > 0 || personIn(clip), Panel: GraphicPanel },
+  { id: GRAPHIC_EDIT, label: 'Edit', Icon: Type, kinds: ['overlay'], when: ({ clip }) => inputsOf(clip).length > 0 || !!personIn(clip), Panel: GraphicPanel },
 ];
 
 const styles = StyleSheet.create({

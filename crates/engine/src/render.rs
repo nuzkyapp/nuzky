@@ -15,6 +15,7 @@ use crate::effects::{
 };
 use crate::eyes::{Eyes, Found};
 use crate::gpu::{ClipColor, Draw, EffectPass, Fill, Gpu, GpuFault, Image, Layer, Mask, Matte, Reveal, Texels, Vector};
+use crate::graphics::fields::{Head, Shot};
 use crate::key::Key;
 use crate::matte::Mattes;
 use crate::media::{RgbaFrame, Transfer, VideoDecoder, decode_size, file_key, orient};
@@ -27,6 +28,10 @@ use crate::text::{TextRenderer, TextStats};
 use crate::worker::{Missed, Patience, STALL, VideoWorker};
 
 const BACKGROUND_SIZE: f32 = 96.0;
+/// Long side of the footage in the texture of colour fields, and what stands for a blur radius beside those of a
+/// background in the cache of blurred copies.
+const GROUND_SIZE: f32 = 240.0;
+const GROUND: usize = usize::MAX;
 /// Samples per block side when shrinking a frame for the background blur.
 const BLOCK_SAMPLES: usize = 4;
 const BACKGROUND_BLUR_PASSES: usize = 3;
@@ -248,7 +253,9 @@ fn placement(
             }
             enlarged = headroom(project, clip, asset);
             transform.scale *= enlarged;
-            (fitted(project, asset), None)
+            let size = fitted(project, asset);
+            push(project, clip, t_us, transform, size);
+            (size, None)
         }
         ClipContent::Text { text, style, words, .. } => {
             let style = style.bounded(canvas);
@@ -258,7 +265,11 @@ fn placement(
             // A power of two keeps the raster through a scale animation. A small preview gets a small raster too:
             // shrinking text more than twice skips pixels and leaves jagged edges.
             let scale = 2.0_f32.powf((k * transform.scale * zoom).clamp(1.0 / 64.0, MAX_TEXT_SCALE).log2().ceil());
-            let wrap = style.max_width.unwrap_or(canvas.width as f32 * 0.9);
+            let mut wrap = style.max_width.unwrap_or(canvas.width as f32 * 0.9);
+            if let Some((aside, room)) = crate::graphics::caption_aside(project, clip, t_us) {
+                transform.x += aside / canvas.width.max(1) as f32;
+                wrap = wrap.min(room * 0.9 / transform.scale.max(0.01));
+            }
             // Karaoke: the word being said, by its place in the whole text, which a typewriter reveals from the start.
             let spoken = style.highlight.as_ref().and_then(|_| spoken_word(text, words, t_us - clip.start_us));
             let keys = key_words(text, words, style.keywords.as_ref().and_then(|k| k.pick));
@@ -294,6 +305,64 @@ fn placement(
         });
     }
     Some(Placement { pose, size, text })
+}
+
+/// Moves a video or picture of `size` canvas pixels to where the colour fields above it leave it room.
+fn push(project: &Project, clip: &Clip, t_us: i64, transform: &mut Transform, size: (f32, f32)) {
+    let (w, h) = (project.canvas.width.max(1) as f32, project.canvas.height.max(1) as f32);
+    let place = Transform { rotation: 0.0, ..*transform };
+    let own = quad(&place, (size.0 * place.scale, size.1 * place.scale), w, h, 1.0);
+    let [corner, _, far, _] = sub_quad(&own, Crop::visible(place.crop));
+    let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK);
+    if !main.is_some_and(|t| t.clips.iter().any(|c| c.id == clip.id)) && !stands_in(project, transform, size) {
+        return;
+    }
+    // Footage smaller than the canvas grows into its field, unless it is blurred behind itself.
+    let shown = if project.canvas.background_blur > 0.0 {
+        [corner[0].min(0.0), corner[1].min(0.0), far[0].max(w), far[1].max(h)]
+    } else {
+        [corner[0], corner[1], far[0], far[1]]
+    };
+    let whole = [own[0][0], own[0][1], own[2][0], own[2][1]];
+    if let Some([x, y, scale]) = crate::graphics::pushed(project, clip, t_us, whole, shown) {
+        transform.scale *= scale;
+        transform.x = ((0.5 + transform.x) * w * scale + x) / w - 0.5;
+        transform.y = ((0.5 + transform.y) * h * scale + y) / h - 0.5;
+    }
+}
+
+/// Whether a video or picture over the footage is as large as it, so it is seen in its place, unlike a logo in a corner.
+fn stands_in(project: &Project, transform: &Transform, size: (f32, f32)) -> bool {
+    let (w, h) = (project.canvas.width.max(1) as f32, project.canvas.height.max(1) as f32);
+    let place = Transform { rotation: 0.0, ..*transform };
+    let own = quad(&place, (size.0 * place.scale, size.1 * place.scale), w, h, 1.0);
+    let [corner, _, far, _] = sub_quad(&own, Crop::visible(place.crop));
+    let (across, down) = ((far[0] - corner[0]) / w, (far[1] - corner[1]) / h);
+    across.max(down) > 0.98 && across.min(down) > 0.2
+}
+
+/// Whether another video or picture is seen in place of the main footage under the graphic `over` at `t_us`.
+fn footage_hidden(project: &Project, over: &Clip, t_us: i64) -> bool {
+    let below = project.tracks.iter().take_while(|t| !t.clips.iter().any(|c| c.id == over.id));
+    below.filter(|t| t.id != crate::edit::MAIN_TRACK).flat_map(|t| visible_clips(t, t_us)).any(|shown| {
+        let ClipContent::Media { asset_id, .. } = &shown.clip.content else { return false };
+        let Some(asset) = project.asset(asset_id) else { return false };
+        stands_in(project, &framing_at(shown.clip, t_us), fitted(project, asset))
+    })
+}
+
+/// How near `t_us` is to a transition of the footage, 1 all through it: nobody is cut out of a mix of two shots, so what
+/// the head stands over goes away before it and comes back after it.
+fn near_transition(project: &Project, t_us: i64) -> f32 {
+    const EASE_US: f32 = 300_000.0;
+    let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK);
+    let joins = main.map_or(&[][..], |t| t.clips.get(1..).unwrap_or_default());
+    let near = joins.iter().filter_map(transition_window).map(|(from, to)| {
+        let away = (from - t_us).max(t_us - to).max(0) as f32;
+        let near = (1.0 - away / EASE_US).max(0.0);
+        near * near * (3.0 - 2.0 * near)
+    });
+    near.fold(0.0, f32::max)
 }
 
 /// The size of a video or picture fitted inside the canvas, in canvas pixels.
@@ -387,6 +456,10 @@ pub(crate) fn as_looped(project: &Project, clip: &Clip, asset: &Asset, shown: Tr
 pub fn layer_bounds(project: &Project, t_us: i64, text: &mut TextRenderer) -> Vec<(String, Quad, Quad)> {
     let mut bounds = Vec::new();
     for visible in project.tracks.iter().flat_map(|track| visible_clips(track, t_us)) {
+        // Colour fields are the frame itself: there is nothing to take hold of and move.
+        if crate::graphics::has_fields(visible.clip) {
+            continue;
+        }
         let Some(place) = placement(project, visible, t_us, 1.0, text) else { continue };
         let mut corners = placement_quad(project, &place, 1.0);
         if let ClipContent::Graphic { .. } = visible.clip.content
@@ -915,13 +988,37 @@ impl Renderer {
                     )));
                 }
                 let held = crate::graphics::holds_person(first.clip);
-                let mut person = if layer.three.is_some() && (held || crate::graphics::behind_person(first.clip)) {
+                let mut person = if (layer.three.is_some() || layer.fields.is_some())
+                    && (held || crate::graphics::behind_person(first.clip))
+                {
                     self.person_in_front(project, held, t_us, k, wait, playing, stop)?
                 } else {
                     None
                 };
                 let mut layer = layer;
-                if held {
+                if let Some(fields) = &mut layer.fields {
+                    let fields = Arc::make_mut(fields);
+                    // The texture leaves the speaker out: their head would show in the fields as a ghost.
+                    let outline = person.as_ref().and_then(|p| p.matte.as_ref()?.alpha.clone());
+                    if fields.overhang < 1.0 || footage_hidden(project, first.clip, t_us) {
+                        person = None;
+                    } else {
+                        let alone = person.is_none() && !fields.faceless;
+                        fields.raise_room(if alone { 1.0 } else { near_transition(project, t_us) });
+                        if fields.faceless {
+                            person = None;
+                        }
+                    }
+                    let soft = if fields.close > 0.42 { 2 } else { 1 };
+                    if let Some((ground, corners)) =
+                        self.ground(project, soft, outline.as_ref(), t_us, k, wait, playing, stop, &mut blur_used)?
+                    {
+                        fields.ground = Some(ground);
+                        fields.footage =
+                            (canvas.background_blur <= 0.0).then(|| corners.map(|corner| corner.map(|v| v / k)));
+                    }
+                }
+                if held || layer.fields.is_some() {
                     layer.person = person.take().map(Box::new);
                 }
                 draws.push(Draw::Layer(layer));
@@ -1055,6 +1152,7 @@ impl Renderer {
             color: layer.color.clone(),
             vector: None,
             person: None,
+            fields: None,
             three: None,
         }
     }
@@ -1134,6 +1232,45 @@ impl Renderer {
         Some(layer)
     }
 
+    /// The picture of the main footage at `t_us`, small, blurred and upright, for the texture of colour fields, and the
+    /// corners of the footage on the output.
+    #[allow(clippy::too_many_arguments)]
+    fn ground(
+        &mut self,
+        project: &Project,
+        soft: usize,
+        outline: Option<&Image>,
+        t_us: i64,
+        k: f32,
+        wait: Wait,
+        playing: bool,
+        stop: &AtomicBool,
+        used: &mut Vec<(usize, usize)>,
+    ) -> Result<Option<(Image, Quad)>> {
+        let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK);
+        let Some(shown) = main.and_then(|main| visible_clips(main, t_us).next()) else { return Ok(None) };
+        let ClipContent::Media { asset_id, .. } = &shown.clip.content else { return Ok(None) };
+        let Some(asset) = project.asset(asset_id) else { return Ok(None) };
+        let mut clip = shown.clip.clone();
+        if let ClipContent::Media { background, .. } = &mut clip.content {
+            *background = Background::None;
+        }
+        let visible = VisibleClip { clip: &clip, transition: None };
+        let Some(layer) = self.layer_for(project, visible, t_us, k, wait, playing, stop)? else { return Ok(None) };
+        let key = (Arc::as_ptr(&layer.image.data) as usize, GROUND - soft - 8 * usize::from(outline.is_some()));
+        used.push(key);
+        let kept = self.blurred.entry(key).or_insert_with(|| {
+            let small = shrink_blur(&layer.image, GROUND_SIZE, soft, 1.0, outline, 2);
+            let small = match outline {
+                Some(outline) => without_speaker(&small, &layer.image, outline),
+                None => small,
+            };
+            let (data, width, height) = orient(&small.data, small.width, small.height, asset);
+            (layer.image.clone(), Image::new(width, height, Arc::new(data)))
+        });
+        Ok(Some((kept.1.clone(), layer.corners)))
+    }
+
     /// The person of the main footage cut out of it, to draw again over a 3D scene they stand in front of; `None`
     /// during a transition, where nobody was found, and while their outline is not made, when the renderer may.
     #[allow(clippy::too_many_arguments)]
@@ -1185,6 +1322,7 @@ impl Renderer {
         let mut color = ClipColor::default();
         let mut vector = None;
         let mut three = None;
+        let mut fields = None;
         let mut key = None;
         let (image, (rotation, mirror), adjust, transfer) = match &clip.content {
             ClipContent::Media { asset_id, adjust, background, eye_contact, log, lut, chroma_key, .. } => {
@@ -1255,6 +1393,13 @@ impl Renderer {
             ClipContent::Text { .. } => {
                 let Some(text) = text else { return Ok(None) };
                 (text, (0, false), Adjust::default(), Transfer::Sdr)
+            }
+            ClipContent::Graphic { .. } if crate::graphics::has_fields(clip) => {
+                let Some(frame) = crate::graphics::fields_at(project, clip, t_us, k) else { return Ok(None) };
+                fields = Some(Arc::new(frame));
+                let (w, h) = (project.canvas.width as f32 * k, project.canvas.height as f32 * k);
+                corners = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]];
+                (self.solids[0].clone(), (0, false), Adjust::default(), Transfer::Sdr)
             }
             ClipContent::Graphic { scene, .. } => {
                 let wanted = 2.0_f32.powf((k * transform.scale).clamp(1.0 / 64.0, MAX_TEXT_SCALE).log2().ceil());
@@ -1331,6 +1476,7 @@ impl Renderer {
             color,
             vector,
             person: None,
+            fields,
             three,
             key,
         };
@@ -1654,7 +1800,17 @@ fn words_and_person(project: &Project, clip: &Clip, t_us: i64) -> Option<OnScene
 
 /// The top of the head of the person in the main footage at `t_us`, as shares of the frame.
 fn head_at(project: &Project, mattes: &mut Mattes, text: &mut TextRenderer, t_us: i64) -> Option<OnFrame> {
-    const DEEP: f32 = 0.11;
+    person_top(project, mattes, text, t_us, 0.11)
+}
+
+/// The box of the uppermost `share` of the footage's height that shows the person.
+fn person_top(
+    project: &Project,
+    mattes: &mut Mattes,
+    text: &mut TextRenderer,
+    t_us: i64,
+    share: f32,
+) -> Option<OnFrame> {
     let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK)?;
     let visible = visible_clips(main, t_us).next().filter(|v| v.transition.is_none())?;
     let clip = visible.clip;
@@ -1671,7 +1827,7 @@ fn head_at(project: &Project, mattes: &mut Mattes, text: &mut TextRenderer, t_us
         Some((of.iter().position(is)?, of.iter().rposition(is)?))
     };
     let top = ((ct * h as f32) as u32..h).find(|&y| row(y).is_some_and(|(a, b)| b - a >= (w / 100).max(2) as usize))?;
-    let deep = (top + (h as f32 * DEEP) as u32).min(h - 1);
+    let deep = (top + (h as f32 * share) as u32).min(h - 1);
     let (a, b) = (top..=deep).filter_map(row).reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))?;
     let quad = placement_quad(project, &place, 1.0);
     let at = |x: f32, y: f32| {
@@ -1682,6 +1838,137 @@ fn head_at(project: &Project, mattes: &mut Mattes, text: &mut TextRenderer, t_us
     };
     let ([l, t], [r, b]) = (at(a as f32, top as f32), at(b as f32 + 1.0, deep as f32 + 1.0));
     Some([l.min(r), t.min(b), l.max(r), t.max(b)])
+}
+
+/// How close two looks at a head are to be of one shot: its place as shares of the frame, and its size.
+const SHOT_MOVE: f32 = 0.06;
+const SHOT_GROWTH: f32 = 1.35;
+/// How often a shot is looked for.
+const SHOT_LOOK_US: i64 = 500_000;
+
+/// The shots of the main footage in the parts of the timeline `ranges`, each with the speaker's head in it before colour
+/// fields move it, as far as the outlines in `cache_dir` tell.
+pub fn shots_over(project: &Project, cache_dir: &Path, ranges: &[(i64, i64)]) -> Vec<Shot> {
+    let mut project = project.clone();
+    for track in &mut project.tracks {
+        track.clips.retain(|clip| !crate::graphics::has_fields(clip));
+    }
+    let (mut mattes, mut text) = (Mattes::new(cache_dir.to_path_buf()), TextRenderer::new());
+    let alike = |a: &Option<Head>, b: &Option<Head>| match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            (a.x - b.x).abs() < SHOT_MOVE
+                && (a.top - b.top).abs() < SHOT_MOVE
+                && (a.height / b.height).max(b.height / a.height) < SHOT_GROWTH
+        }
+        _ => false,
+    };
+    let Some(main) = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK) else { return Vec::new() };
+    let frame = (project.frame_duration_us().ceil() as i64).max(1);
+    let mut shots = Vec::new();
+    for clip in &main.clips {
+        let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
+        for (from, to) in ranges.iter().map(|r| (r.0.max(clip.start_us), r.1.min(clip.end_us()))) {
+            let mut look = |t_us: i64| head_in(&project, &mut mattes, &mut text, t_us);
+            // The start of the shot, its looks and the time of the last of them.
+            type Looks = Vec<(i64, Option<Head>)>;
+            let mut now: Option<(i64, Looks, i64)> = None;
+            let mut close = |(start, looks, end): (i64, Looks, i64)| {
+                let source_us = crate::retime::source_time(clip, start);
+                let heads: Vec<Option<Head>> = looks.iter().map(|(_, head)| *head).collect();
+                let mut walk: Vec<_> =
+                    looks.iter().map(|(t, head)| (crate::retime::source_time(clip, *t), *head)).collect();
+                walk.sort_by_key(|(us, _)| *us);
+                shots.push(Shot {
+                    asset_id: asset_id.clone(),
+                    source_us,
+                    head: Head::of(&heads),
+                    walk: Shot::walk(&walk),
+                    long_us: end - start,
+                });
+            };
+            for t in (from..to).step_by(SHOT_LOOK_US as usize) {
+                let Some(seen) = look(t) else { continue };
+                match &mut now {
+                    None => now = Some((from, vec![(t, seen)], t)),
+                    Some((_, looks, last)) => {
+                        let known = looks.last().expect("a shot has a look").1;
+                        let cut = (!alike(&known, &seen)).then(|| {
+                            // The cut is at the first frame unlike the shot before it.
+                            let (mut low, mut high) = (*last, t);
+                            while high - low > frame {
+                                let middle = (low + high) / 2;
+                                if look(middle).is_none_or(|seen| alike(&known, &seen)) {
+                                    low = middle;
+                                } else {
+                                    high = middle;
+                                }
+                            }
+                            // Where one frame is much like the next, it was the head that moved.
+                            let sides = look(low).zip(look(high));
+                            sides.is_some_and(|(a, b)| !alike(&a, &b)).then_some(high)
+                        });
+                        match cut.flatten() {
+                            None => {
+                                looks.push((t, seen));
+                                *last = t;
+                            }
+                            Some(start) => {
+                                if let Some(done) = now.replace((start, vec![(t, seen)], t)) {
+                                    close(done);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(done) = now {
+                close(done);
+            }
+        }
+    }
+    shots
+}
+
+/// The speaker's head at `t_us`, `Some(None)` in a shot without one and `None` while the outline is not made.
+fn head_in(project: &Project, mattes: &mut Mattes, text: &mut TextRenderer, t_us: i64) -> Option<Option<Head>> {
+    let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK)?;
+    let visible = visible_clips(main, t_us).next()?;
+    let ClipContent::Media { asset_id, .. } = &visible.clip.content else { return None };
+    let asset = project.asset(asset_id)?;
+    let source_t =
+        if asset.kind == AssetKind::Image { 0 } else { source_time(visible.clip, t_us).min(asset.duration_us - 1) };
+    if mattes.nobody(&asset.path) {
+        return Some(None);
+    }
+    mattes.alpha(&asset.path, source_t, source_t)?;
+    let wide = project.canvas.width as f32 / project.canvas.height.max(1) as f32;
+    let crown = person_top(project, mattes, text, t_us, 0.01);
+    // A head is about three quarters as wide as high; its shoulders below make the outline wider than that.
+    let found = (4..=60).find_map(|step| {
+        let deep = step as f32 * 0.01;
+        let [left, top, right, bottom] = person_top(project, mattes, text, t_us, deep)?;
+        // A body cut off by the frame's edge is as wide at its top as below, a head is round.
+        let round = crown.is_some_and(|c| c[2] - c[0] < 0.8 * (right - left));
+        ((right - left) * wide <= 1.25 * (bottom - top) && round).then_some([left, top, right, bottom])
+    });
+    // Someone the frame leaves out, or a scrap of an outline, is no speaker.
+    let place = placement(project, visible, t_us, 1.0, text)?;
+    let scale = place.pose.transform.scale;
+    let own = place.size.1 * scale / project.canvas.height.max(1) as f32;
+    let found = found.filter(|[left, top, right, bottom]| {
+        (0.0..=1.0).contains(&((left + right) / 2.0)) && (bottom - top) / 0.6 > 0.12 * own.min(1.0)
+    });
+    let least = (project.canvas.width as f32 / (place.size.0 * scale)).min(1.0);
+    let wide_own = place.size.0 * scale / project.canvas.width.max(1) as f32;
+    let (from_x, from_y) = (0.5 + place.pose.transform.x - wide_own / 2.0, 0.5 + place.pose.transform.y - own / 2.0);
+    Some(found.map(|[left, top, right, bottom]| Head {
+        x: (left + right) / 2.0,
+        top,
+        height: (bottom - top) / 0.6,
+        least,
+        within: [((left + right) / 2.0 - from_x) / wide_own, (top - from_y) / own, (bottom - top) / 0.6 / own],
+    }))
 }
 
 fn each_layer(draws: &mut [Draw], change: &mut dyn FnMut(&mut Layer)) {
@@ -1857,6 +2144,7 @@ pub(crate) fn solid(image: &Image, w: u32, h: u32) -> Layer {
         color: Default::default(),
         vector: None,
         person: None,
+        fields: None,
         three: None,
     }
 }
@@ -1870,6 +2158,42 @@ pub(crate) fn small_image(image: &Image, radius: usize) -> Image {
 /// the person in alpha.
 fn behind_person(image: &Image, matte: &Image, radius: usize) -> Image {
     shrink_blur(image, BEHIND_SIZE, radius, 1.0, Some(matte), BEHIND_SAMPLES)
+}
+
+/// `small`, a small copy of `image`, with the room carried on over the person of `matte`: from close by the inside of
+/// their outline is all their own colour, and their shape would show.
+fn without_speaker(small: &Image, image: &Image, matte: &Image) -> Image {
+    const ROOM_SIZE: f32 = 40.0;
+    const ROOM_RADIUS: usize = 6;
+    const PAST_SOFT_RIM: f32 = 4.0;
+    let room = shrink_blur(image, ROOM_SIZE, ROOM_RADIUS, 1.0, Some(matte), 4);
+    let solid: Vec<u8> = matte.data.as_chunks::<4>().0.iter().flat_map(|p| [p[3], p[3], p[3], 255]).collect();
+    let solid = Image::new(matte.width, matte.height, Arc::new(solid));
+    let outline = shrink_blur(&solid, small.width.max(small.height) as f32, 3, 1.0, None, 2);
+    let (w, h) = (small.width as usize, small.height as usize);
+    let at = |image: &Image, x: usize, y: usize, c: usize| {
+        let (iw, ih) = (image.width as usize, image.height as usize);
+        let place = |v: usize, from: usize, to: usize| {
+            ((v as f32 + 0.5) * to as f32 / from as f32 - 0.5).clamp(0.0, to as f32 - 1.0)
+        };
+        let (fx, fy) = (place(x, w, iw), place(y, h, ih));
+        let (x0, y0) = (fx as usize, fy as usize);
+        let (x1, y1) = ((x0 + 1).min(iw - 1), (y0 + 1).min(ih - 1));
+        let value = |x: usize, y: usize| image.data[(y * iw + x) * 4 + c] as f32;
+        let row = |y: usize| value(x0, y) + (value(x1, y) - value(x0, y)) * fx.fract();
+        row(y0) + (row(y1) - row(y0)) * fy.fract()
+    };
+    let mut data = small.data.to_vec();
+    for y in 0..h {
+        for x in 0..w {
+            let theirs = (at(&outline, x, y, 0) / 255.0 * PAST_SOFT_RIM).min(1.0);
+            for c in 0..3 {
+                let own = &mut data[(y * w + x) * 4 + c];
+                *own = (*own as f32 + (at(&room, x, y, c) - *own as f32) * theirs).round() as u8;
+            }
+        }
+    }
+    Image::new(small.width, small.height, Arc::new(data))
 }
 
 /// Shrinks the image to `size` pixels on its longer side, from up to `samples` × `samples` pixels of each block, and

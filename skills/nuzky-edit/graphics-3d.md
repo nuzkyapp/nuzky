@@ -1,6 +1,6 @@
 ## 3D scenes
 
-A real scene with depth, light, shadow and materials, drawn over or behind the footage: the speaker standing in a set built for what they say, letters you could touch, an object the camera travels round. You build it from parts, as in three.js. It is what a video that explains or tells something to the camera gets, unless the user or their style says otherwise. A how-to done on camera gets one only when they ask for graphics or to show how it works. For a calm or corporate one, and for footage that shows the main thing itself, read the motion-graphics topic first. One scene that returns changed, or two of 4 to 15 s, beat many small graphics.
+A real scene with depth, light, shadow and materials, drawn over or behind the footage: the speaker standing in a set built for what they say, letters you could touch, an object the camera travels round. You build it from parts, as in three.js. It is what a video that explains or tells something to the camera gets, unless the user or their style says otherwise. A how-to done on camera gets one only when they ask for graphics or to show how it works. When someone calmly explains a few ideas or calmly presents or reviews a product, read the colour-fields topic instead; for anything else calm or corporate, and for footage that shows the main thing itself, the motion-graphics topic first. One scene that returns changed, or two of 4 to 15 s, beat many small graphics.
 
 ### Decide, write, look
 

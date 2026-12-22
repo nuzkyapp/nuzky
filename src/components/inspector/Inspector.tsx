@@ -9,7 +9,7 @@ import { usePlugins } from "../../lib/plugins";
 import { adjustmentName } from "../../lib/effects";
 import { findClip, isCaptionTrack, isFreeze, mainCuts, useEditor } from "../../lib/store";
 import { formatDuration, formatTime } from "../../lib/time";
-import { graphicInputs, graphicName, holdsPerson } from "../../lib/graphics";
+import { fillsFrame, graphicInputs, graphicName, personModels } from "../../lib/graphics";
 import { shapeName } from "../../lib/shapes";
 import { isRecordedVoiceover } from "../../lib/soundPlace";
 import type { Asset, Clip } from "../../lib/types";
@@ -39,9 +39,10 @@ import { TransformSection } from "./TransformSection";
 type TabId = "video" | "adjust" | "speed" | "animation" | "audio" | "text" | "shape" | "graphic" | "transform";
 type Kind = "video" | "image" | "audio" | "text" | "caption" | "adjustment" | "shape" | "graphic";
 
-function tabsFor(kind: Kind, hasSound: boolean, freeze: boolean, inputs: boolean): { id: TabId; label: string }[] {
+function tabsFor(kind: Kind, hasSound: boolean, freeze: boolean, inputs: boolean, whole: boolean): { id: TabId; label: string }[] {
   if (kind === "audio") return [{ id: "audio", label: "Audio" }];
   if (kind === "adjustment") return [{ id: "adjust", label: "Adjust" }];
+  if (kind === "graphic" && whole) return [{ id: "graphic", label: "Graphic" }];
   if (kind === "graphic") return [...(inputs ? [{ id: "graphic" as const, label: "Graphic" }] : []), { id: "transform", label: "Transform" }];
   if (kind === "text" || kind === "caption" || kind === "shape")
     return [
@@ -76,7 +77,7 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
   const hasSound = kind === "video" && !!asset?.hasAudio;
   const freeze = isFreeze(clip);
   const inputs = c.type === "graphic" ? graphicInputs(c) : [];
-  const tabs = tabsFor(kind, hasSound, freeze, inputs.length > 0);
+  const tabs = tabsFor(kind, hasSound, freeze, inputs.length > 0, c.type === "graphic" && fillsFrame(c.scene));
   const tab = tabs.find((t) => t.id === chosen[kind])?.id ?? tabs[0].id;
   const layer = adjustmentName(clip);
   const title = kind === "caption" ? "Caption" : kind === "text" ? "Text" : kind === "adjustment" ? (layer === "Adjustment" ? "Adjustment layer" : layer) : c.type === "shape" ? shapeName(c.kind) : c.type === "graphic" ? graphicName(c.scene) : (asset?.name ?? "Missing media");
@@ -92,12 +93,14 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
         : ` · ${freeze ? "freeze frame at" : "from"} ${formatDuration(c.sourceInUs - origin)} of ${formatDuration(length)}`
       : "");
 
+  const person = c.type === "graphic" ? personModels(c.scene) : null;
+
   return (
     <>
       <InspectorHeader icon={KIND_ICON[kind]} title={title} detail={detail} tone={kind} />
-      {c.type === "graphic" && holdsPerson(c.scene) && (
+      {person && (
         <AiLock>
-          <PersonNeeds />
+          <PersonNeeds set={person} />
         </AiLock>
       )}
       <TabBar group="clip" label="Clip settings" className="mx-3 mb-1" tabs={tabs} value={tab} onChange={(id) => onChoose({ ...chosen, [kind]: id })} />

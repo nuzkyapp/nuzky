@@ -1061,6 +1061,35 @@ fn with_graphic<T>(project: &Project, clip: &Clip, f: impl FnOnce(&Graphic) -> T
 pub fn findings(project: &Project, clip: &Clip) -> Vec<Finding> {
     let mut out = with_graphic(project, clip, |g| g.findings()).unwrap_or_default();
     out.extend(three_findings(project, clip));
+    out.extend(fields_findings(project, clip));
+    out
+}
+
+/// What colour fields cannot settle on their own: words too long for their field or gone before they are read.
+fn fields_findings(project: &Project, clip: &Clip) -> Vec<Finding> {
+    let Some(built) = super::fields_of(project, clip) else { return Vec::new() };
+    let mut out = Vec::new();
+    let mut found = |kind, told: &super::fields::Told, message: String| {
+        let at = (told.from * 100.0).round() / 100.0;
+        out.push(Finding { kind, node: told.name.clone(), at, message });
+    };
+    for told in built.told() {
+        if told.cut {
+            found(
+                "text_cut",
+                told,
+                format!("\"{}\" does not fit its field and ends in an ellipsis; shorten it", told.text),
+            );
+        }
+        let chars = told.text.chars().count() as f64;
+        let needed = (READ_BASE_S + chars / READ_CHARS_PER_S).max(MIN_READ_S);
+        // Words are up a little before their beat lands and stay until the next one moves them.
+        let shown = told.until - told.from + 0.35;
+        if shown < 0.7 * needed {
+            let why = format!("shows for {shown:.1} s, reading it takes {needed:.1} s; shorten it or start it earlier");
+            found("reading_time", told, why);
+        }
+    }
     out
 }
 
@@ -1114,6 +1143,15 @@ pub fn sheet_times(project: &Project, clip: &Clip, count: usize) -> Vec<i64> {
         keys
     })
     .unwrap_or_default();
+    let keys = match (super::fields_of(project, clip), Parts::of(clip)) {
+        (Some(built), Some(parts)) => {
+            let start = clip.start_us - parts.offset_us;
+            // On its way, landed and once its last words are in.
+            let around = |t: f64| [t - 0.15, t + 0.35, t + 1.2].map(|t| start + (t * 1e6) as i64);
+            built.times().into_iter().flat_map(around).collect()
+        }
+        _ => keys,
+    };
     let mut times: Vec<i64> = keys.into_iter().filter(|t| (from..=to).contains(t)).collect();
     times.sort_unstable();
     let mut kept: Vec<i64> = Vec::new();

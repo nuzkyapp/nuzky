@@ -305,6 +305,9 @@ pub struct SceneSpec {
     /// Its 3D part, under the flat one (`crate::graphics::three`).
     #[serde(default)]
     pub three: Option<Value>,
+    /// The picture divided into colour fields and the video, in place of both (`crate::graphics::fields`).
+    #[serde(default)]
+    pub fields: Option<Value>,
 }
 
 pub fn parse_node(v: &Value, path: &str) -> Result<NodeSpec, String> {
@@ -323,6 +326,9 @@ fn find_node<'a>(v: &'a Value, id: &str) -> Option<&'a Value> {
 
 /// Whether `scene` has an input `name` that takes `value`: a number for a number node, a text for a text node.
 pub fn takes(scene: &Value, name: &str, value: &GraphicValue) -> bool {
+    if let Some(fields) = scene.get("fields") {
+        return super::fields::takes(fields, name, value);
+    }
     let Some(id) = scene.get("inputs").and_then(|i| i.get(name)).and_then(Value::as_str) else { return false };
     if let Some(objects) = scene.pointer("/three/objects")
         && let Some(object) = find_object_mut(&mut objects.clone(), id)
@@ -404,7 +410,7 @@ pub fn set(scene: &mut Value, path: &str, value: Value) -> Result<(), String> {
         Value::Array(list) => match (last.parse::<usize>(), value) {
             (Ok(k), Value::Null) if k < list.len() => drop(list.remove(k)),
             (Ok(k), value) if k < list.len() => list[k] = value,
-            (_, value) if *last == "+" && !value.is_null() => list.push(value),
+            (_, value) if (*last == "+" || last.parse() == Ok(list.len())) && !value.is_null() => list.push(value),
             _ => return Err(missing(last)),
         },
         Value::Object(map) if value.is_null() => {
