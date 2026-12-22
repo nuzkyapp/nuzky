@@ -51,7 +51,7 @@ import { CAPTION_TOOLS, CaptionsTool } from './panels/Captions';
 import { OVERLAY_ACTIONS, PICTURE_TOOLS } from './panels/Overlay';
 import { FADE_TOOL, SOUND_ACTIONS, SOUND_TOOLS, hasSound } from './panels/Sound';
 import { EditTool, deleteSide, freezable, freezeFrame } from './panels/Edit';
-import { EffectsPanel, EffectsTool } from './panels/Effects';
+import { EFFECTS_TOOL, EffectsPanel, EffectsTool } from './panels/Effects';
 import { GRAPHIC_TOOLS } from './panels/Graphic';
 import { SpeedPanel } from './panels/Speed';
 import { StatusTool } from './panels/Status';
@@ -154,7 +154,7 @@ export const ITEM_TOOLS: ItemTool[] = [
     Panel: LookPanel,
   },
   {
-    id: 'clipEffects',
+    id: EFFECTS_TOOL,
     label: 'Effects',
     Icon: Sparkles,
     kinds: ['video', 'overlay'],
@@ -291,7 +291,7 @@ const ORDER = [
   'crop',
   'replace',
   LOOK_TOOL,
-  'clipEffects',
+  EFFECTS_TOOL,
   'soundReplace',
   'captionClip',
   'background',

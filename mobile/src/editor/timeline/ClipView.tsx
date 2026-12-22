@@ -15,6 +15,7 @@ import { memo, useEffect, useState, type ReactNode } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 
+import { adjustmentName } from '../../../../src/lib/effects';
 import { graphicName } from '../../../../src/lib/graphics';
 import { isFreeze } from '../../../../src/lib/project';
 import { retime } from '../../../../src/lib/retime';
@@ -58,7 +59,7 @@ export function clipName(project: Project, kind: ClipKind, clip: Clip): string {
   if (content.type === 'text') return content.text;
   if (content.type === 'graphic') return graphicName(content.scene);
   if (content.type === 'shape') return shapeName(content.kind);
-  if (content.type === 'adjustment') return 'Adjustment';
+  if (content.type === 'adjustment') return adjustmentName(clip);
   const asset = assetOf(project, clip);
   if (kind === 'audio' && asset?.credit) return [asset.credit.title, asset.credit.author].filter(Boolean).join(' · ');
   return asset?.name ?? '';
@@ -348,11 +349,16 @@ function Fades({
   );
 }
 
-/** How long the clip's entry and exit animations are, as light bars along its top corners. */
+/** How long the clip's entry and exit animations are, as light bars along its top corners, with a fainter one between them
+ * while the clip loops. */
 function AnimationBars({ clip, width, from, zoom }: { clip: Clip; width: number; from: number; zoom: number }) {
   const long = (us: number) => Math.min(width / 2, (us / 1e6) * zoom);
+  const [entry, exit] = [clip.animIn, clip.animOut].map((animation) => (animation ? long(animation.durationUs) : 0));
   return (
     <>
+      {clip.animLoop && (
+        <View pointerEvents="none" style={[styles.animation, styles.loop, { left: entry - from, width: width - entry - exit }]} />
+      )}
       {clip.animIn && <View pointerEvents="none" style={[styles.animation, { left: -from, width: long(clip.animIn.durationUs) }]} />}
       {clip.animOut && (
         <View
@@ -400,6 +406,7 @@ const styles = StyleSheet.create({
   tile: { position: 'absolute', top: 0, bottom: 0 },
   soundStrip: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: '#00000080' },
   animation: { position: 'absolute', top: 0, height: 3, backgroundColor: '#ffffffcc' },
+  loop: { backgroundColor: '#ffffff59' },
   keyframe: {
     position: 'absolute',
     bottom: 5,

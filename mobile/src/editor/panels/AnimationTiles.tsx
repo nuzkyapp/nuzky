@@ -4,24 +4,30 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  ArrowUpDown,
   ArrowUpFromLine,
   Ban,
   Bell,
   Blend,
   Droplet,
+  Eye,
   FlipHorizontal2,
+  HeartPulse,
   Keyboard,
   PanelLeft,
   PartyPopper,
   RotateCw,
+  Squircle,
+  Vibrate,
+  Waves,
   ZoomIn,
   ZoomOut,
   type LucideIcon,
 } from 'lucide-react-native';
 
-import { ANIMATIONS } from '../../../../src/lib/presets';
-import { animationScene } from '../../../../src/lib/tileScenes';
-import type { AnimationKind } from '../../../../src/lib/types';
+import { ANIMATIONS, LOOPS } from '../../../../src/lib/presets';
+import { animationScene, loopOf, loopScene } from '../../../../src/lib/tileScenes';
+import type { AnimationKind, LoopAnimation, LoopKind } from '../../../../src/lib/types';
 import type { Clip, Project } from '../../types';
 import { useLock } from '../state';
 import { TileRow } from '../Tiles';
@@ -75,4 +81,32 @@ export function AnimationTiles({
   return (
     <TileRow key={slot} label={slot === 'in' ? 'Entry animation' : 'Exit animation'} project={project} tiles={[none, ...tiles]} frames />
   );
+}
+
+const LOOP_ICONS: Record<LoopKind, LucideIcon> = {
+  pulse: HeartPulse,
+  bounce: ArrowDownToLine,
+  float: ArrowUpDown,
+  sway: Waves,
+  shake: Vibrate,
+  jelly: Squircle,
+  blink: Eye,
+  spin: RotateCw,
+};
+
+/** The movements a clip can repeat while it shows, each playing on the clip itself. */
+export function LoopTiles({ project, clip, onPick }: { project: Project; clip: Clip; onPick: (loop: LoopAnimation | null) => void }) {
+  const lock = useLock();
+  const chosen = clip.animLoop?.kind ?? null;
+  const none = { id: 'none', label: 'None', Icon: Ban, on: !chosen, why: lock, onPress: () => chosen && onPick(null) };
+  const tiles = LOOPS.map((preset) => ({
+    id: preset.kind,
+    label: preset.label,
+    Icon: LOOP_ICONS[preset.kind],
+    scene: loopScene(clip, preset),
+    on: preset.kind === chosen,
+    why: lock,
+    onPress: () => preset.kind !== chosen && onPick(loopOf(clip, preset)),
+  }));
+  return <TileRow key="loop" label="Looping animation" project={project} tiles={[none, ...tiles]} frames />;
 }

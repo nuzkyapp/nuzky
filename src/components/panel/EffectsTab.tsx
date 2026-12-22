@@ -2,37 +2,17 @@ import { useEffect } from "react";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { Aperture, X } from "lucide-react";
-import { BUILT_IN_EFFECTS, EFFECTS_FULL, MAX_EFFECTS, effectOf, sameEffect, type PluginEffect } from "../../lib/effects";
+import { BUILT_IN_EFFECTS, EFFECTS_FULL, HITS, LOOKS, MAX_EFFECTS, effectOf, hitEdit, sameEffect, type PluginEffect } from "../../lib/effects";
 import { installedEffects, loadPlugins, plainDetail, usePlugins } from "../../lib/plugins";
-import { editClip, effectTarget, hitEdit, projectDuration, useEditor } from "../../lib/store";
+import { editClip, effectTarget, useEditor } from "../../lib/store";
+import { hitScene } from "../../lib/tileScenes";
 import { useRestingPlayhead, type TileSource } from "../../lib/tiles";
 import type { Clip, Effect, Snapshot } from "../../lib/types";
 import { showAdjust } from "../inspector/Inspector";
 import { LockReason, PictureGrid, PresetTile, Segmented, lockedProps, useLockReason } from "../ui";
 
-/** How much of a look its tile plays, and how much of the video around a hit. */
+/** How much of a look its tile plays. */
 const PLAYED_US = 2_000_000;
-const AROUND_US = 400_000;
-
-/** Effects that hit at the start of their clip and die away over it, which a whole clip only stretches. */
-const MOMENTS = ["flash", "punch", "light-leak"];
-
-const builtIn = (id: string) => BUILT_IN_EFFECTS.find((e) => e.id === id)!;
-
-/** Effects for one moment: those above, and looks that fade out over it. */
-const HITS: Effect[] = [
-  effectOf(builtIn("flash")),
-  effectOf(builtIn("punch"), { amount: 1 }),
-  effectOf(builtIn("light-leak")),
-  effectOf(builtIn("shake"), { amount: 1, fade: true }),
-  effectOf(builtIn("glitch"), { amount: 1, fade: true }),
-  effectOf(builtIn("zoom-blur"), { amount: 0.8, fade: true }),
-];
-
-/** The looks short videos use most come first; one the list does not name yet comes last. */
-const ORDER = ["vhs", "glow", "old-film", "rgb-split", "focus", "grain", "mirror", "halftone", "fisheye", "glitch", "shake", "pixelate", "blur", "zoom-blur"];
-const rank = (e: PluginEffect) => (ORDER.indexOf(e.id) + ORDER.length + 1) % (ORDER.length + 1);
-const LOOKS = BUILT_IN_EFFECTS.filter((e) => !MOMENTS.includes(e.id)).sort((a, b) => rank(a) - rank(b));
 
 /** Scrolls the inspector to the settings of an effect just added, which can sit under its lower edge. */
 function showSettings(snap: Snapshot | null, e: { plugin: string; effect: string }) {
@@ -122,13 +102,7 @@ function Effects({ clip, name, atUs, plugins }: { clip: Clip; name: string; atUs
   };
   const hit = (effect: Effect): TileSource => ({
     key: `hit ${epoch} ${revision} ${atUs} ${effect.effect}`,
-    scene: () => {
-      const { project } = useEditor.getState().snap!;
-      const cmd = hitEdit(project, effect, atUs);
-      const until = cmd.startUs + (cmd.durationUs ?? 0);
-      // A fifth of the way in, where each one is still strong.
-      return { type: "edits", cmds: [cmd], atUs: cmd.startUs + (until - cmd.startUs) / 5, fromUs: Math.max(0, cmd.startUs - AROUND_US), untilUs: Math.min(projectDuration(project), until + AROUND_US) };
-    },
+    scene: () => hitScene(useEditor.getState().snap!.project, effect, atUs),
   });
 
   return (

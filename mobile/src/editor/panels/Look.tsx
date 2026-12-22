@@ -19,6 +19,7 @@ import {
 import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { adjustmentName } from '../../../../src/lib/effects';
 import { COMMON_PROFILES, LOG_PROFILES, lookOf, lutEdit, lutOf, profileOf } from '../../../../src/lib/looks';
 import { ADJUST_ROWS, DEFAULT_TRANSFORM, FILTERS, NO_ADJUST, NO_SHAPE, sameAdjust } from '../../../../src/lib/presets';
 import type { Adjust, EditCmd, LogProfile } from '../../../../src/lib/types';
@@ -93,13 +94,19 @@ export function useMainItem(project: Project): Item | null {
 /** How far the playhead moves before the tiles show another moment. */
 const MOMENT_US = 500_000;
 
-/** The moment of the clip its tiles show: the playhead where it rests in the clip, else a third into it. */
-export function useMoment(clip: Clip): number {
+/** Where the playhead rests, for tiles that show what is there. */
+export function useRested(): number {
   const at = useEngine((s) => (s.transport.playing || s.scrubbing ? null : s.transport.tUs));
   const [rested, setRested] = useState(at ?? 0);
   useEffect(() => {
     if (at !== null) setRested((was) => (Math.abs(at - was) < MOMENT_US ? was : at));
   }, [at]);
+  return rested;
+}
+
+/** The moment of the clip its tiles show: the playhead where it rests in the clip, else a third into it. */
+export function useMoment(clip: Clip): number {
+  const rested = useRested();
   const inside = rested >= clip.startUs && rested < clip.startUs + clip.durationUs;
   return inside ? rested : Math.round(clip.startUs + clip.durationUs / 3);
 }
@@ -190,7 +197,8 @@ export function LookPanels({ project, items, dock }: { project: Project; items: 
   const layer = items.some((i) => i.clip.content.type === 'adjustment');
   const tabs = layer ? TABS.filter((t) => t.id !== 'log') : TABS;
   const tab = tabs.some((t) => t.id === chosenTab) ? chosenTab : 'filters';
-  const title = items.length > 1 ? `${items.length} clips` : layer ? 'Adjustment layer' : assetName(project, first.clip);
+  const named = layer && adjustmentName(first.clip) !== 'Adjustment' ? adjustmentName(first.clip) : 'Adjustment layer';
+  const title = items.length > 1 ? `${items.length} clips` : layer ? named : assetName(project, first.clip);
   return (
     <PanelFrame above={!dock} gap={10}>
       <PanelHead title="Look" detail={title} right={<CompareButton project={project} />} />

@@ -1,10 +1,12 @@
+import { hitEdit } from "./effects";
 import type { LOOPS } from "./presets";
+import { projectDuration } from "./project";
 import { US } from "./time";
-import type { AnimationKind, Clip, LoopAnimation, LoopKind, TileScene, TransitionKind } from "./types";
+import type { AnimationKind, Clip, Effect, LoopAnimation, LoopKind, Project, TileScene, TransitionKind } from "./types";
 
 type Scene = Extract<TileScene, { type: "edits" }>;
 
-/** A transition tile plays its transition with this much of each clip around it, so the change reads as one. */
+/** A tile of a transition or a hit plays it with this much of the video on both sides, so the change reads as one. */
 const AROUND_US = 400_000;
 
 /** The cut before `clipId` at `atUs` with the transition, drawn half way through it, where the engine centres it on the cut, and playing it. */
@@ -53,4 +55,11 @@ export function loopScene(clip: Clip, preset: (typeof LOOPS)[number]): Scene {
   const first = farthest + Math.max(0, Math.ceil((entered - farthest) / round)) * round;
   const at = first < leaves ? first : (entered + leaves) / 2;
   return { type: "edits", cmds: [{ type: "setLoop", clipId: clip.id, loop }], atUs: clip.startUs + at, fromUs: clip.startUs + entered, untilUs: clip.startUs + entered + played };
+}
+
+/** The effect hitting at `timeUs`, drawn a fifth of the way in, where each one is still strong. */
+export function hitScene(project: Project, effect: Effect, timeUs: number): Scene {
+  const cmd = hitEdit(project, effect, timeUs);
+  const [from, long] = [cmd.startUs, cmd.durationUs ?? 0];
+  return { type: "edits", cmds: [cmd], atUs: from + long / 5, fromUs: Math.max(0, from - AROUND_US), untilUs: Math.min(projectDuration(project), from + long + AROUND_US) };
 }

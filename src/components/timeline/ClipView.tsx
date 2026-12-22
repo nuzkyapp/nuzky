@@ -3,7 +3,8 @@ import { AudioLines, Film, Gauge, Image as ImageIcon, Layers, Rewind, Shapes, Sl
 import { retime, type Timing } from "../../lib/retime";
 import { graphicName } from "../../lib/graphics";
 import { shapeName } from "../../lib/shapes";
-import { adjustmentName, MAIN_TRACK, isCaptionTrack, useEditor } from "../../lib/store";
+import { adjustmentName } from "../../lib/effects";
+import { MAIN_TRACK, isCaptionTrack, useEditor } from "../../lib/store";
 import { US, formatDuration } from "../../lib/time";
 import { PEEK_WORDS, type PeekMark } from "../../lib/peek";
 import type { Animation, Asset, Clip, Filmstrip, Project, Track } from "../../lib/types";

@@ -1,5 +1,7 @@
 import builtInDefs from "../../assets/effects/effects.json";
-import type { Effect, EffectValue } from "./types";
+import { NO_ADJUST, sameAdjust } from "./presets";
+import { projectDuration } from "./project";
+import type { Clip, EditCmd, Effect, EffectValue, Project } from "./types";
 
 /** A setting of an effect: a number, a toggle or a colour. */
 export type EffectParam = { id: string; label: string } & (
@@ -57,3 +59,38 @@ export function shownParam(param: EffectParam, effect: Effect): EffectValue {
 
 /** The effects with the setting `id` of the one at `index` changed. */
 export const withParam = (effects: Effect[], index: number, id: string, value: EffectValue): Effect[] => effects.map((e, i) => (i === index ? { ...e, params: { ...e.params, [id]: value } } : e));
+
+/** Effects that hit at the start of their clip and die away over it, which a whole clip only stretches. */
+const MOMENTS: string[] = ["flash", "punch", "light-leak"];
+
+const builtIn = (id: string) => BUILT_IN_EFFECTS.find((e) => e.id === id)!;
+
+/** Effects for one moment: those above, and looks that fade out over it. */
+export const HITS: Effect[] = [
+  effectOf(builtIn("flash")),
+  effectOf(builtIn("punch"), { amount: 1 }),
+  effectOf(builtIn("light-leak")),
+  effectOf(builtIn("shake"), { amount: 1, fade: true }),
+  effectOf(builtIn("glitch"), { amount: 1, fade: true }),
+  effectOf(builtIn("zoom-blur"), { amount: 0.8, fade: true }),
+];
+
+/** The looks short videos use most come first; one the list does not name yet comes last. */
+const ORDER = ["vhs", "glow", "old-film", "rgb-split", "focus", "grain", "mirror", "halftone", "fisheye", "glitch", "shake", "pixelate", "blur", "zoom-blur"];
+const rank = (e: PluginEffect) => (ORDER.indexOf(e.id) + ORDER.length + 1) % (ORDER.length + 1);
+export const LOOKS = BUILT_IN_EFFECTS.filter((e) => !MOMENTS.includes(e.id)).sort((a, b) => rank(a) - rank(b));
+
+/** What an adjustment layer is called: its effects when they are all it does, as a hit is, else Adjustment. */
+export function adjustmentName({ content: c, effects }: Clip): string {
+  const only = c.type === "adjustment" && !!effects?.length && sameAdjust(c.adjust, NO_ADJUST) && c.lut?.type !== "file";
+  return only ? effects.map((e) => e.name).join(", ") : "Adjustment";
+}
+
+/** How long a hit added from the Effects tab lasts. */
+const HIT_US = 500_000;
+
+/** The edit that puts `effect` on the whole picture for a moment from `timeUs`, never past the end of the video. */
+export function hitEdit(project: Project, effect: Effect, timeUs: number): Extract<EditCmd, { type: "addAdjustment" }> {
+  const startUs = Math.round(Math.max(0, Math.min(timeUs, projectDuration(project) - HIT_US)));
+  return { type: "addAdjustment", startUs, durationUs: HIT_US, adjust: null, effects: [effect] };
+}

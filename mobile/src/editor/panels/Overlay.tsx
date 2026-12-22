@@ -189,7 +189,7 @@ export const PICTURE_TOOLS: ItemTool[] = [
     Icon: SquarePlay,
     kinds: ['video', 'overlay'],
     when: (item) => isMedia(item) || isShape(item),
-    useOn: ({ clip }) => !!clip.animIn || !!clip.animOut,
+    useOn: ({ clip }) => !!clip.animIn || !!clip.animOut || !!clip.animLoop,
     Panel: AnimationPanel,
   },
   {

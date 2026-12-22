@@ -1,20 +1,33 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { BUILT_IN_EFFECTS, MAX_EFFECTS, effectOf, sameEffect, shownParam, withParam, type EffectParam } from '../../../../src/lib/effects';
+import {
+  BUILT_IN_EFFECTS,
+  HITS,
+  LOOKS,
+  MAX_EFFECTS,
+  effectOf,
+  hitEdit,
+  sameEffect,
+  shownParam,
+  withParam,
+  type EffectParam,
+} from '../../../../src/lib/effects';
+import { hitScene } from '../../../../src/lib/tileScenes';
 import type { Effect, EffectValue } from '../../../../src/lib/types';
-import { message, useEngine } from '../../engine';
+import { edit, isOpen, message, useEngine } from '../../engine';
 import { sayWhy } from '../../Messages';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { Toggle } from '../../ui';
 import { changeClips, showChange, type Change } from '../clipActions';
 import { useIssues } from '../looks';
-import { ColorRow, LockNote, Note, PanelFrame, PanelHead, SliderRow } from '../parts';
+import { fail } from '../controls';
+import { ColorRow, LockNote, Note, PanelFrame, PanelHead, PanelTabs, SliderRow } from '../parts';
 import { endEdits } from '../previewEdits';
-import { useLock, type Item } from '../state';
+import { itemsOf, openPanel, select, useLock, type Item } from '../state';
 import { TileRow, type Scene, type Tile } from '../Tiles';
-import { pictureOnly, useMainItem, useMoment } from './Look';
+import { pictureOnly, useMainItem, useMoment, useRested } from './Look';
 
 /** The effects that hit at the start of their clip and die away over it, and how far into the clip each shows best. */
 const MOMENTS: Record<string, number> = { flash: 0.04, punch: 0.04, 'light-leak': 0.2 };
@@ -24,16 +37,61 @@ const COLORS = ['#ffffff', '#ff9a3c', '#ffd60a', '#ff453a', '#ff4fd8', '#2997ff'
 
 const FULL = `A clip takes up to ${MAX_EFFECTS} effects. Remove one first.`;
 
-/** The effects of the main video under the playhead, from the dock. */
+/** The tool that opens the effects of the selected clip. */
+export const EFFECTS_TOOL = 'clipEffects';
+
+const VIEWS = [
+  { id: 'clip', label: 'Whole clip' },
+  { id: 'moment', label: 'At the playhead' },
+] as const;
+
+/** The effects of the main video under the playhead, or ones that hit for a moment there, from the dock. */
 export function EffectsTool({ project }: { project: Project }) {
   const item = useMainItem(project);
-  if (item) return <Effects key={item.clip.id} project={project} item={item} dock />;
+  const [view, setView] = useState<'clip' | 'moment'>('clip');
+  const tabs = <PanelTabs label="Effects" value={view} onChange={setView} tabs={[...VIEWS]} />;
+  if (item && view === 'moment') return <Moments project={project} tabs={tabs} />;
+  if (item) return <Effects key={item.clip.id} project={project} item={item} tabs={tabs} />;
   return (
     <PanelFrame>
       <PanelHead title="Effects" />
       <Text style={styles.empty}>Add a video first.</Text>
     </PanelFrame>
   );
+}
+
+/** Effects that hit the whole picture for half a second where the playhead rests, each a layer of its own to set after. */
+function Moments({ project, tabs }: { project: Project; tabs: ReactNode }) {
+  const lock = useLock();
+  const at = useRested();
+  const tiles = HITS.map((effect): Tile => ({
+    id: effect.effect,
+    label: effect.name,
+    name: `Add ${effect.name} at the playhead`,
+    scene: hitScene(project, effect, at),
+    on: false,
+    adds: true,
+    why: lock,
+    onPress: () => addHit(effect).catch(fail),
+  }));
+  return (
+    <PanelFrame gap={10}>
+      <PanelHead title="Effects" />
+      {tabs}
+      <LockNote reason={lock} />
+      <TileRow label="Effects at the playhead" project={project} tiles={tiles} moving />
+    </PanelFrame>
+  );
+}
+
+async function addHit(effect: Effect) {
+  const { snapshot, transport } = useEngine.getState();
+  if (!snapshot) return;
+  const done = await edit([hitEdit(snapshot.project, effect, transport.tUs)]);
+  const [added] = isOpen(done) ? itemsOf(done.project, done.select) : [];
+  if (!added) return;
+  select({ trackId: added.track.id, clipId: added.clip.id });
+  openPanel(EFFECTS_TOOL);
 }
 
 /** The effects of the selected video, picture or adjustment layer. */
@@ -45,7 +103,7 @@ export const EffectsPanel = ({ project, item }: { project: Project; item: Item }
  * Nuzky's effects on the clip's own picture, those it has with a check, and the settings of the one chosen. An effect the
  * list does not have, a plugin's or a second one of a kind, stands before them.
  */
-function Effects({ project, item, dock }: { project: Project; item: Item; dock?: boolean }) {
+function Effects({ project, item, tabs }: { project: Project; item: Item; tabs?: ReactNode }) {
   const lock = useLock();
   const { clip } = item;
   const effects = clip.effects ?? [];
@@ -73,7 +131,7 @@ function Effects({ project, item, dock }: { project: Project; item: Item; dock?:
     const untilUs = Math.min(fromUs + PLAYED_US, clip.startUs + clip.durationUs);
     return { cmds: [...only, { type: 'setEffects', clipId: clip.id, effects: [effect] }], atUs, fromUs, untilUs };
   };
-  const listed = BUILT_IN_EFFECTS.map((def) => ({ def, at: effects.findIndex((e) => sameEffect(e, def)) }));
+  const listed = LOOKS.map((def) => ({ def, at: effects.findIndex((e) => sameEffect(e, def)) }));
   const own = effects.flatMap((effect, i): Tile[] =>
     listed.some(({ at }) => at === i)
       ? []
@@ -104,7 +162,7 @@ function Effects({ project, item, dock }: { project: Project; item: Item; dock?:
     apply((now) => now.filter((e, i) => i !== open || e.plugin !== shown.plugin || e.effect !== shown.effect));
   };
   return (
-    <PanelFrame above={!dock} gap={10}>
+    <PanelFrame above={!tabs} gap={10}>
       <PanelHead
         title="Effects"
         detail={shown?.name}
@@ -123,6 +181,7 @@ function Effects({ project, item, dock }: { project: Project; item: Item; dock?:
           )
         }
       />
+      {tabs}
       <LockNote reason={lock} />
       <TileRow label="Effects" project={project} tiles={tiles} moving />
       {shown && (
