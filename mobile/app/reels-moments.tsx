@@ -247,9 +247,7 @@ export default function ReelsMoments() {
             <Text style={styles.chosen}>
               {picked.length} chosen · {time(pickedUs)} in total
             </Text>
-            <Text numberOfLines={1} style={styles.looks}>
-              {looks.charAt(0).toUpperCase() + looks.slice(1)}
-            </Text>
+            <Text style={styles.looks}>{looks.charAt(0).toUpperCase() + looks.slice(1)}</Text>
           </View>
           {making ? (
             <ProgressRow label={making.phase || 'Making reels'} part={making.progress ?? 0} onCancel={() => stopWork(making)} />
@@ -463,7 +461,7 @@ const styles = StyleSheet.create({
   checkOn: { backgroundColor: color.accentStrong },
   checkOff: { borderWidth: 1.5, borderColor: '#ffffff40' },
   footer: { gap: 10, paddingTop: 12, paddingHorizontal: 16, borderTopWidth: 1, borderTopColor: color.hairline, backgroundColor: color.bg },
-  summary: { flexDirection: 'row', justifyContent: 'space-between', gap: 12, paddingHorizontal: 4 },
+  summary: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: 12, rowGap: 2, paddingHorizontal: 4 },
   chosen: { color: color.fg, fontFamily: font.medium, fontSize: 13, ...tabular },
   looks: { flexShrink: 1, color: color.muted, fontFamily: font.regular, fontSize: 13 },
 });
