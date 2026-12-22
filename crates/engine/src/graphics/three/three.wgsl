@@ -400,11 +400,14 @@ fn nuzky_person(in: nuzky_vertex) -> vec4<f32> {
     let size = vec2<f32>(textureDimensions(nuzky_picture));
     let step = vec2<f32>(0.012 * size.y / size.x, 0.012) / nuzky.lens.w;
     var slope = vec2<f32>(0.0);
+    // Every pixel and picture looks at other places round it, so their average falls off smoothly, not in bands.
+    let turn = fract(nuzky.counts.z * 0.618034 + nuzky_hash3(vec3<f32>(floor(in.clip.xy), 7.0)));
     for (var k = 0; k < 8; k += 1) {
-        let a = f32(k) * 0.785398;
+        let a = (f32(k) + turn) * 0.785398;
         let d = vec2<f32>(cos(a), sin(a));
-        slope -= d * (textureSampleLevel(nuzky_picture, nuzky_linear, in.uv + d * step, 0.0).a
-            + textureSampleLevel(nuzky_picture, nuzky_linear, in.uv + d * step * 2.2, 0.0).a);
+        let far = fract(turn * 5.0 + f32(k) * 0.618034);
+        slope -= d * (textureSampleLevel(nuzky_picture, nuzky_linear, in.uv + d * step * mix(0.2, 1.6, far), 0.0).a
+            + textureSampleLevel(nuzky_picture, nuzky_linear, in.uv + d * step * mix(1.6, 3.0, far), 0.0).a);
     }
     let front = normalize(in.normal) * sign(dot(normalize(in.normal), nuzky.eye.xyz - in.world));
     let n = normalize(front + vec3<f32>(slope.x, -slope.y, 0.0) * 0.45);
@@ -417,7 +420,7 @@ fn nuzky_person(in: nuzky_vertex) -> vec4<f32> {
         light += color * max(dot(n, l.xyz) * 0.75 + 0.25, 0.0);
         caught += color * pow(max(dot(n, l.xyz), 0.0), 2.0) * edge * 0.5;
     }
-    let lit = c.rgb * light + caught * (0.15 + c.rgb);
+    let lit = c.rgb * light + caught * (0.05 + c.rgb);
     return vec4<f32>(mix(c.rgb, lit, in.mat.x), c.a * in.color.a);
 }
 

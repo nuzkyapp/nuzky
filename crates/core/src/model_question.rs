@@ -83,8 +83,9 @@ impl ModelKind {
             }
             Self::Vision => {
                 "Do not call tools that need them again in this conversation: analyze kind thumbnail_frames, \
-                 segment_subject, reframe and clip backgrounds. Tell the user what you can do without them, such as \
-                 choosing a cover frame yourself with inspect_frames, and that Get set up downloads them whenever \
+                 segment_subject, reframe, clip backgrounds and a person in a 3D scene; take the person out of a \
+                 scene that has one. Tell the user what you can do without them, such as choosing a cover frame \
+                 yourself with inspect_frames, and that Get set up downloads them whenever \
                  they want."
             }
             Self::Scene => {
