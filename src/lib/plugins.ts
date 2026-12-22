@@ -6,7 +6,7 @@ import { api, errorText, plainError } from "./api";
 import { useDock } from "./dock";
 import { PLUGIN_RUN, aiLocked, enqueue, stopAiRun, undoAction, useEditor, type Toast } from "./store";
 import builtInDefs from "../../assets/effects/effects.json";
-import type { Project, Snapshot } from "./types";
+import type { Effect, Project, Snapshot } from "./types";
 
 /** A choice's option, or a row the plugin found in the project; plain text, shown as it is. */
 export type PluginRow = { value: string; label: string };
@@ -394,6 +394,21 @@ export const BUILT_IN_EFFECTS: PluginEffect[] = (builtInDefs as { id: string; na
 
 /** Nuzky's own effects, then those of the user's plugins. */
 export const installedEffects = (list: Plugin[] | null) => [...BUILT_IN_EFFECTS, ...(list ?? []).flatMap((p) => p.effects)];
+
+/** The effect as it goes on a clip, `params` over its defaults. */
+export const effectOf = (e: PluginEffect, params: Effect["params"] = {}): Effect => ({
+  plugin: e.plugin,
+  effect: e.id,
+  name: e.name,
+  version: e.version,
+  params: { ...Object.fromEntries(e.params.map((p) => [p.id, p.default])), ...params },
+});
+
+/** As `MAX_CLIP_EFFECTS` in the engine. */
+export const MAX_EFFECTS = 4;
+export const EFFECTS_FULL = `A clip has at most ${MAX_EFFECTS} effects`;
+
+export const sameEffect = (a: { plugin: string; effect: string }, b: PluginEffect) => a.plugin === b.plugin && a.effect === b.id;
 
 // A preview of a plugin no longer shown would only keep a stuck script running.
 usePlugins.subscribe((s, prev) => {
