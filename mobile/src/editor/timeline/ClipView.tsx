@@ -80,9 +80,10 @@ const times = (speed: number) => Math.round(speed * 100) / 100;
 /** The clip's speed as it is marked on the timeline: "1.5×", "0.5–2×" on a ramp, nothing at 1× or for a still. */
 function speedText({ content }: Clip) {
   if (content.type !== 'media' || content.speed === 0) return '';
-  const ramp = content.ramp?.map((p) => p.speed) ?? [];
-  if (ramp.length > 0) return `${times(Math.min(...ramp))}–${times(Math.max(...ramp))}×`;
-  return content.speed === 1 ? '' : `${times(content.speed)}×`;
+  const speeds = content.ramp?.length ? content.ramp.map((p) => p.speed) : [content.speed];
+  const [slowest, fastest] = [times(Math.min(...speeds)), times(Math.max(...speeds))];
+  if (slowest !== fastest) return `${slowest}–${fastest}×`;
+  return slowest === 1 ? '' : `${slowest}×`;
 }
 
 /** The clip as it says itself aloud: what it is, its name and what the marks on it mean. */
