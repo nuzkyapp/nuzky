@@ -257,7 +257,7 @@ fn times(clip: &Clip, every: i64) -> Vec<i64> {
 
 /// Eyebrows to lower lip, across both eyes: the part of a face a caption must not hide, measured from the eyes and
 /// mouth so it fits a face of any size. A chin or forehead behind text is how captions on reels usually sit.
-fn eyes_to_mouth(face: &crate::nets::Detection) -> Rect {
+pub(crate) fn eyes_to_mouth(face: &crate::nets::Detection) -> Rect {
     let [right_eye, left_eye, _, right_mouth, left_mouth] = face.points;
     let eyes = (right_eye[1] + left_eye[1]) / 2.0;
     let mouth = (right_mouth[1] + left_mouth[1]) / 2.0;
@@ -316,7 +316,7 @@ fn moved(clip: &Clip, [dx, dy]: [f32; 2]) -> Vec<EditCmd> {
     vec![EditCmd::SetKeyframes { clip_id: clip.id.clone(), keyframes }]
 }
 
-fn bbox(quad: &Quad) -> Rect {
+pub(crate) fn bbox(quad: &Quad) -> Rect {
     let (mut x0, mut y0, mut x1, mut y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
     for [x, y] in quad {
         (x0, y0, x1, y1) = (x0.min(*x), y0.min(*y), x1.max(*x), y1.max(*y));
@@ -334,11 +334,11 @@ fn around(parts: &[Part]) -> Rect {
     [x0, y0, x1 - x0, y1 - y0]
 }
 
-fn shifted(r: Rect, [dx, dy]: [f32; 2]) -> Rect {
+pub(crate) fn shifted(r: Rect, [dx, dy]: [f32; 2]) -> Rect {
     [r[0] + dx, r[1] + dy, r[2], r[3]]
 }
 
-fn overlap(a: Rect, b: Rect) -> bool {
+pub(crate) fn overlap(a: Rect, b: Rect) -> bool {
     a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
 }
 

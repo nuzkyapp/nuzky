@@ -525,7 +525,7 @@ fn boot(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Boot> {
     let update_note = updates::take_note();
     telemetry::booted();
     Ok(Boot {
-        limits: nuzky_engine::edit::LIMITS,
+        limits: *nuzky_engine::edit::LIMITS,
         snapshot: state.session.lock().unwrap().snapshot(Vec::new())?,
         preview_url: state.preview_url.clone(),
         transport: *state.engine.transport.lock().unwrap(),

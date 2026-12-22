@@ -21,9 +21,14 @@ pub fn normalized(name: &str) -> String {
 }
 
 fn name_available(name: &str, styles: &[CaptionPreset]) -> Result<()> {
+    ensure!(caption_preset(name).is_none(), "NAME_TAKEN: a caption style named {name:?} already exists");
+    free_among(name, styles)
+}
+
+fn free_among(name: &str, styles: &[CaptionPreset]) -> Result<()> {
     ensure!((1..=40).contains(&name.chars().count()), "INVALID_ARGUMENTS: a style name needs 1 to 40 characters");
     ensure!(
-        caption_preset(name).is_none() && !styles.iter().any(|style| normalized(&style.name) == normalized(name)),
+        !styles.iter().any(|style| normalized(&style.name) == normalized(name)),
         "NAME_TAKEN: a caption style named {name:?} already exists"
     );
     Ok(())
@@ -147,10 +152,11 @@ pub fn delete(name: &str) -> Result<Vec<CaptionPreset>> {
     write(styles)
 }
 
-/// Whether `style` may join `styles` as it is: a free name of 1 to 40 characters and valid looks.
+/// Whether `style`, saved here or on another computer, may join `styles` as it is: valid looks and a name of 1 to 40
+/// characters none of them has. A built-in style may have it, one added since the user saved theirs.
 pub fn check(style: &CaptionPreset, styles: &[CaptionPreset]) -> Result<()> {
     ensure!(style.name.trim() == style.name, "INVALID_ARGUMENTS: a style name has no spaces around it");
-    name_available(&style.name, styles)?;
+    free_among(&style.name, styles)?;
     validate(style)
 }
 
@@ -165,14 +171,17 @@ pub fn replace(over: &[CaptionPreset], styles: Vec<CaptionPreset>) -> Result<boo
     Ok(true)
 }
 
+/// The user's saved style named `name`, else the built-in one: a style saved before a built-in one took its name stays
+/// the user's. A damaged My styles file leaves the built-in styles usable.
 pub fn find(name: &str) -> Result<CaptionPreset> {
+    let mine = list();
+    if let Some(style) = mine.iter().flatten().find(|style| normalized(&style.name) == normalized(name)) {
+        return Ok(style.clone());
+    }
     if let Some(preset) = caption_preset(name) {
         return Ok(preset.clone());
     }
-    let styles = list()?;
-    if let Some(style) = styles.iter().find(|style| normalized(&style.name) == normalized(name)) {
-        return Ok(style.clone());
-    }
+    let styles = mine?;
     let names: Vec<_> = caption_presets()
         .iter()
         .map(|preset| preset.name.to_lowercase().replace(' ', "_"))
