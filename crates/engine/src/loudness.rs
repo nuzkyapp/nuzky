@@ -130,13 +130,47 @@ impl Meter {
         }
     }
 
-    pub fn finish(mut self) -> Loudness {
+    pub fn finish(self) -> Loudness {
+        self.finish_with_blocks().0
+    }
+
+    /// Also the powers of the 400 ms blocks, one every 100 ms.
+    pub(crate) fn finish_with_blocks(mut self) -> (Loudness, Vec<f64>) {
         // The last samples' oversampled peaks lie in the detector's delay.
         for _ in 0..DELAY {
             self.true_peak = self.true_peak.max(self.peak.push(&[0.0; CHANNELS]));
         }
-        Loudness { integrated: gated(&self.blocks), true_peak: self.true_peak }
+        (Loudness { integrated: gated(&self.blocks), true_peak: self.true_peak }, self.blocks)
     }
+}
+
+/// Blocks in the 3 s over which a passage's loudness is judged, as EBU Tech 3342 does.
+const PASSAGE: usize = 30;
+/// Passages this far under the programme are background, as in EBU Tech 3342.
+const PASSAGE_GATE_LU: f64 = -20.0;
+
+/// Blocks of a passage left out of the comparison, those a limiter took the most from: a single clap fills five.
+const CLAP: usize = 6;
+
+/// How much more a limiter took from one passage than from another, in LU, going by the blocks before and after it;
+/// `gain_db` was put on in between. That is how far it moved speech and the music between it against each other.
+pub(crate) fn balance_change(before: &[f64], after: &[f64], gain_db: f64) -> f64 {
+    let Some(programme) = gated(before) else { return 0.0 };
+    let gate = (programme + PASSAGE_GATE_LU).max(ABSOLUTE_GATE_LUFS);
+    let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
+    for (before, after) in before.as_chunks::<PASSAGE>().0.iter().zip(after.as_chunks::<PASSAGE>().0) {
+        if lufs(before.iter().sum::<f64>() / PASSAGE as f64) < gate {
+            continue;
+        }
+        let mut blocks: Vec<(f64, f64)> = before.iter().copied().zip(after.iter().copied()).collect();
+        blocks.sort_by(|a, b| (a.1 / a.0.max(1e-12)).total_cmp(&(b.1 / b.0.max(1e-12))));
+        let (was, is) = blocks[CLAP..].iter().fold((0.0, 0.0), |(was, is), (b, a)| (was + b, is + a));
+        if was > 0.0 && is > 0.0 {
+            let taken = lufs(was) + gain_db - lufs(is);
+            (least, most) = (least.min(taken), most.max(taken));
+        }
+    }
+    (most - least).max(0.0)
 }
 
 /// Taps per oversampling phase; the interpolation reads 8 samples either side.
@@ -384,6 +418,22 @@ mod tests {
                 assert!(gain_to_db(sample_peak) < -8.9, "the samples miss the peak: {sample_peak}");
             }
         }
+    }
+
+    #[test]
+    fn balance_counts_what_the_limiter_takes_from_one_passage_and_not_from_another() {
+        let blocks = |parts: &[(f64, usize)]| -> Vec<f64> {
+            parts.iter().flat_map(|&(db, n)| std::iter::repeat_n(10f64.powf((db + 0.691) / 10.0), n)).collect()
+        };
+        let mix = blocks(&[(-14.0, 60), (-26.0, 60), (-60.0, 60)]);
+        // 9 dB more, of which the limiter took 7 from the speech; the room's noise is no passage of the mix.
+        let held = blocks(&[(-12.0, 60), (-17.0, 60), (-51.0, 60)]);
+        assert!((balance_change(&mix, &held, 9.0) - 7.0).abs() < 1e-6);
+        // Taken from everything alike, or only from a clap, it leaves the balance as it was.
+        assert!(balance_change(&mix, &blocks(&[(-8.0, 60), (-20.0, 60), (-54.0, 60)]), 9.0) < 1e-6);
+        let clap = blocks(&[(-14.0, 40), (-3.0, 5), (-14.0, 15), (-26.0, 60)]);
+        assert!(balance_change(&clap, &blocks(&[(-14.0, 40), (-9.0, 5), (-14.0, 15), (-26.0, 60)]), 0.0) < 1e-6);
+        assert_eq!(balance_change(&[], &[], 0.0), 0.0);
     }
 
     fn limit(samples: &[f32], ceiling_db: f64) -> Vec<f32> {

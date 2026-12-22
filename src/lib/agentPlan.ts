@@ -74,6 +74,8 @@ export function plan(before: Project, after: Project): Plan | null {
 
   const cuts: Action[] = [];
   const trims: Action[] = [];
+  /** What the trims took off, which beside cuts are pieces cut out like the others. */
+  const trimmedOff: Action[] = [];
   /** Clips that lost frames to a cut or a trim. */
   const cutFrom = new Set<string>();
   for (const s of beforeSpans) {
@@ -89,8 +91,10 @@ export function plan(before: Project, after: Project): Plan | null {
       const atEnd = Math.abs(u1 - s.outUs) < SAME;
       // A remainder of the file going on after the gap makes it a cut; the clip's own edge moving in is a trim.
       const goesOn = kept.some((k) => k.clip.id !== s.clip.id && Math.abs(k.inUs - u1) < SAME);
-      if (survives && atStart && !atEnd) trims.push({ kind: "trim", clipId: s.clip.id, trackId: s.track.id, edge: "start", fromUs });
-      else if (survives && atEnd && !atStart && !goesOn) trims.push({ kind: "trim", clipId: s.clip.id, trackId: s.track.id, edge: "end", fromUs: toUs });
+      const edge = survives && atStart !== atEnd && (atStart || !goesOn);
+      if (edge) trimmedOff.push({ kind: "cut", trackId: s.track.id, fromUs, toUs, whole: false });
+      if (edge && atStart) trims.push({ kind: "trim", clipId: s.clip.id, trackId: s.track.id, edge: "start", fromUs });
+      else if (edge) trims.push({ kind: "trim", clipId: s.clip.id, trackId: s.track.id, edge: "end", fromUs: toUs });
       else cuts.push({ kind: "cut", trackId: s.track.id, fromUs, toUs, whole: atStart && atEnd });
       cutFrom.add(s.clip.id);
     }
@@ -188,7 +192,7 @@ export function plan(before: Project, after: Project): Plan | null {
   };
   const byTime = (list: Action[]) => list.sort((x, y) => start(x) - start(y));
   if (cuts.length) {
-    const merged = mergeCuts(cuts);
+    const merged = mergeCuts([...cuts, ...trimmedOff]);
     const whole = merged.every((c) => c.kind === "cut" && c.whole);
     const removed = [...was.values()].filter(({ clip }) => !now.has(clip.id));
     const step = whole && removed.length === 1 ? `Removing ${nameOf(before, removed[0].clip)}` : whole ? `Removing ${removed.length} clips` : count(merged.length, "Cutting out a piece", "Cutting out # pieces");

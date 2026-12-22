@@ -26,7 +26,9 @@ import {
   MessagesSquare,
   MessageSquareText,
   Plus,
+  Minus,
   RefreshCw,
+  RotateCw,
   ScanEye,
   ScanFace,
   Scissors,
@@ -328,6 +330,8 @@ function AgentMenu() {
 const STEP_ICON: Record<Step["status"], ReactNode> = {
   running: <Loader2 size={14} className="animate-spin text-accent" />,
   done: <Check size={14} className="text-ok" />,
+  retrying: <RotateCw size={14} className="text-muted" />,
+  skipped: <Minus size={14} className="text-muted" />,
   failed: <AlertCircle size={14} className="text-danger" />,
   stopped: <CircleStop size={14} className="text-muted" />,
   interrupted: <CircleStop size={14} className="text-muted" />,
@@ -451,8 +455,8 @@ function RunCard({ item, index, past }: { item: Extract<ChatItem, { kind: "run" 
           <Button
             className="h-7 shrink-0 px-2.5 text-[12px]"
             disabled={!valid}
-            disabledReason={locked ? "AI is editing. Wait for it, or stop it." : "Later changes are on top of this run. Undo them first."}
-            title="Undo everything this run did"
+            disabledReason={locked ? "AI is editing. Wait for it, or stop it." : "Later changes are on top of this. Undo them first."}
+            title="Undo everything the AI did for this message"
             onClick={() => void undoStep(item.snap!).then((done) => done && markUndone(index))}
           >
             <Undo2 size={13} /> Undo
@@ -666,14 +670,14 @@ function Empty() {
   const draft = useEditor((s) => !!s.snap?.project.imported) && about === "project";
   // The tour's request is already in the field, and no agent runs, so nothing here asks for one.
   const demo = useAgent((s) => s.demo) && about === "project";
-  if (demo) return <p className="mt-auto mb-2 px-2 text-[12px] text-muted">Edits show up live. One Undo takes back a whole run.</p>;
+  if (demo) return <p className="mt-auto mb-2 px-2 text-[12px] text-muted">Edits show up live. One Undo takes back all it did for a message, unless you edit in between.</p>;
   if (error) return <div className="mt-auto"><ErrorNotice code="AGENT_FAILED" message={error} /></div>;
   if (agents === null) return <p className="mt-auto px-1 text-[12px] text-muted">Looking for your AI…</p>;
   if (agent === "chatgpt" && !chatgptReady) return <ChatGptSignIn />;
   return (
     <div className="mt-auto flex flex-col gap-0.5">
       <p className="mb-2 px-2 text-[12px] text-muted">
-        {about === "style" ? "Tell the AI how you edit. Once you agree, your style changes here at once, with Undo." : "Edits show up live. One Undo takes back a whole run."}
+        {about === "style" ? "Tell the AI how you edit. Once you agree, your style changes here at once, with Undo." : "Edits show up live. One Undo takes back all it did for a message, unless you edit in between."}
       </p>
       {(about === "style" ? STYLE_STARTERS : draft ? [DRAFT_STARTER, ...STARTERS] : STARTERS).map(([icon, text]) => (
         <button

@@ -207,6 +207,12 @@ function at(trackId: string, us: number) {
   return { x: r.left + (us / US) * useEditor.getState().zoom, y: r.top + r.height / 2, top: r.top, bottom: r.bottom };
 }
 
+/** The part of a piece from `x`, `width` wide, that the timeline shows, or null when it shows none of it. */
+function visible(v: View, x: number, y: number, width: number) {
+  const [from, to] = [Math.max(x, v.left), Math.min(x + width, v.right)];
+  return to - from >= 1 && y >= v.top && y <= v.bottom ? { from, to } : null;
+}
+
 const inView = (v: View, x: number, y: number) => x >= v.left + 4 && x <= v.right - 4 && y >= v.top && y <= v.bottom;
 
 function active() {
@@ -427,43 +433,43 @@ async function cuts(actions: Cut[], before: Project, after: Project, view: View)
   const rows = [...document.querySelectorAll("[data-timeline] [data-track-id]")].map((row) => row.getBoundingClientRect());
   const lanesTop = Math.min(...rows.map((row) => row.top));
   const lanesBottom = Math.max(...rows.map((row) => row.bottom));
-  const marked: { el: HTMLElement; cut: Cut; x: number; y: number }[] = [];
+  const marked: { el: HTMLElement; cut: Cut; x: number; y: number; from: number; to: number }[] = [];
   const quick = actions.length > 2;
   for (const cut of actions) {
     const a = at(cut.trackId, cut.fromUs);
-    if (!a || !inView(view, a.x, a.y)) continue;
     const width = px(cut.toUs - cut.fromUs);
+    // A piece from the very start begins on the lanes' edge, and one may begin or end out of sight: its shown part is marked.
+    const part = a && visible(view, a.x, a.y, width);
+    if (!a || !part) continue;
     const [top, bottom] = cut.trackId === MAIN_TRACK ? [lanesTop, lanesBottom] : [a.top, a.bottom];
+    const el = () => band(view, a.x, top, bottom);
     if (marked.length >= 6) {
-      marked.push({ el: band(view, a.x, top, bottom), cut, x: a.x, y: a.y });
+      marked.push({ el: el(), cut, x: a.x, y: a.y, ...part });
       marked.at(-1)!.el.style.width = `${width}px`;
       continue;
     }
-    if (!marked.length) aim(a, a);
-    await glide({ x: a.x, y: a.y });
+    const start = { x: part.from, y: a.y };
+    if (!marked.length) aim(start, a);
+    await glide(start);
     await down();
-    const el = band(view, a.x, top, bottom);
-    marked.push({ el, cut, x: a.x, y: a.y });
-    const ms = quick ? 140 : Math.min(260, Math.max(120, width * 1.2));
-    await Promise.all([run(el, [{ width: "0px" }, { width: `${width}px` }], ms, SLIDE), drag({ x: a.x + width, y: a.y }, ms)]);
+    marked.push({ el: el(), cut, x: a.x, y: a.y, ...part });
+    const ms = quick ? 140 : Math.min(260, Math.max(120, (part.to - part.from) * 1.2));
+    await Promise.all([run(marked.at(-1)!.el, [{ width: `${part.from - a.x}px` }, { width: `${width}px` }], ms, SLIDE), drag({ x: part.to, y: a.y }, ms)]);
     await up();
   }
   if (!marked.length) return release(before, after, 0);
   const last = marked.at(-1)!;
   glyph("scissors");
-  await drag({ x: last.x + px(last.cut.toUs - last.cut.fromUs) / 2, y: last.y - 8 }, 120);
+  await drag({ x: (last.from + last.to) / 2, y: last.y - 8 }, 120);
   await press();
   const ms = 260;
   // On the main track the clips after a piece close its gap; elsewhere the piece only goes. The timeline moves the
   // bands in the frame it moves the clips, so they close together.
-  let closed = 0;
-  const bands = marked.map(({ el, cut }) => {
-    const left = cut.trackId === MAIN_TRACK ? parseFloat(el.style.left) - closed : null;
-    if (cut.trackId === MAIN_TRACK) closed += px(cut.toUs - cut.fromUs);
-    return { el, left };
-  });
+  // Pieces out of sight before one close their gaps too.
+  const closedBefore = (cut: Cut) => px(actions.reduce((sum, c) => (c.trackId === MAIN_TRACK && c.fromUs < cut.fromUs ? sum + c.toUs - c.fromUs : sum), 0));
+  const bands = marked.map(({ el, cut }) => ({ el, left: cut.trackId === MAIN_TRACK ? parseFloat(el.style.left) - closedBefore(cut) : null }));
   release(before, after, ms, { bands });
-  const joint = last.cut.trackId === MAIN_TRACK ? last.x - (closed - px(last.cut.toUs - last.cut.fromUs)) : pos.x;
+  const joint = last.cut.trackId === MAIN_TRACK ? Math.min(Math.max(last.x - closedBefore(last.cut), view.left), view.right) : pos.x;
   await Promise.all([drag({ x: joint, y: pos.y }, ms), pause(ms + 40)]);
   for (const { el } of marked) el.parentElement?.remove();
   glyph("arrow");

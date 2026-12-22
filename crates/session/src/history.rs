@@ -78,6 +78,8 @@ struct Version {
     label: String,
     at_ms: u64,
     run_id: Option<String>,
+    /// The first run of the undo step its run joined, when that is another one.
+    since: Option<String>,
     /// The project as Nuzky made it from another one (`keep_made`).
     made: bool,
     json: Arc<str>,
@@ -99,13 +101,15 @@ impl Version {
 pub(crate) struct Tip {
     pub label: String,
     pub run_id: Option<String>,
+    /// The first run of the undo step its run joined, when that is another one.
+    pub since: Option<String>,
     /// When it last changed the project.
     pub at_ms: u64,
 }
 
 impl Tip {
     pub(crate) fn new(label: impl Into<String>, run_id: Option<String>) -> Self {
-        Self { label: label.into(), run_id, at_ms: now_ms() }
+        Self { label: label.into(), run_id, since: None, at_ms: now_ms() }
     }
 
     pub(crate) fn user(label: impl Into<String>) -> Self {
@@ -143,6 +147,8 @@ struct LineOut<'a> {
     at_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     run_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    since: Option<&'a str>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     made: bool,
 }
@@ -155,6 +161,8 @@ struct Line<'a> {
     at_ms: u64,
     #[serde(default)]
     run_id: Option<String>,
+    #[serde(default)]
+    since: Option<String>,
     #[serde(default)]
     made: bool,
     #[serde(borrow, default)]
@@ -172,6 +180,7 @@ fn line(version: &Version, with_project: bool) -> String {
         label: &version.label,
         at_ms: version.at_ms,
         run_id: version.run_id.as_deref(),
+        since: version.since.as_deref(),
         made: version.made,
     };
     let mut line = serde_json::to_string(&meta).expect("plain fields serialize");
@@ -393,6 +402,7 @@ impl History {
                 label: line.label,
                 at_ms: line.at_ms,
                 run_id: line.run_id,
+                since: line.since,
                 made: line.made,
                 json,
             });
@@ -414,8 +424,8 @@ impl History {
         }
         let json = self.versions.iter().find(|v| v.hash == hash).map_or_else(|| Arc::from(json), |v| v.json.clone());
         let label = tip.label.chars().take(200).collect();
-        let (at_ms, run_id) = (tip.at_ms, tip.run_id);
-        self.versions.push(Version { index: self.next, hash, label, at_ms, run_id, made: false, json });
+        let (at_ms, run_id, since) = (tip.at_ms, tip.run_id, tip.since);
+        self.versions.push(Version { index: self.next, hash, label, at_ms, run_id, since, made: false, json });
         self.next += 1;
         self.evict();
         let version = self.versions.last().expect("just pushed");
@@ -508,7 +518,7 @@ impl History {
     }
 
     /// The label of the newest version a run made.
-    fn run_label(&self, run_id: &str) -> Option<&str> {
+    pub(crate) fn run_label(&self, run_id: &str) -> Option<&str> {
         self.versions.iter().rev().find(|v| v.run_id.as_deref() == Some(run_id)).map(|v| v.label.as_str())
     }
 }
@@ -523,6 +533,7 @@ pub fn keep_made(path: &Path, project: &Project, label: &str) -> Result<()> {
         label: label.to_owned(),
         at_ms: now_ms(),
         run_id: None,
+        since: None,
         made: true,
         json: Arc::from(json),
     };
@@ -568,7 +579,8 @@ impl ProjectSession {
         inner.history.run_versions(inner.migrations)
     }
 
-    /// The project just before an AI run and as the run left it, from the kept versions.
+    /// The project just before an AI run and as the run left it, or the last run that joined it for the same message,
+    /// from the kept versions.
     pub fn run_pair(&self, run_id: &str) -> Result<(Project, Project)> {
         let (versions, migrations) = {
             let inner = self.inner.lock().unwrap();
@@ -576,7 +588,10 @@ impl ProjectSession {
                 (inner.mode == Mode::ReadOnly).then(|| History::load(&storage::sidecar(&inner.path, HISTORY_SUFFIX)));
             let history = disk.as_ref().unwrap_or(&inner.history);
             let first = history.versions.iter().position(|v| v.run_id.as_deref() == Some(run_id));
-            let last = history.versions.iter().rposition(|v| v.run_id.as_deref() == Some(run_id));
+            let last = history
+                .versions
+                .iter()
+                .rposition(|v| [&v.run_id, &v.since].iter().any(|id| id.as_deref() == Some(run_id)));
             let before = first.and_then(|i| i.checked_sub(1));
             match (before, last) {
                 (Some(before), Some(after)) => {

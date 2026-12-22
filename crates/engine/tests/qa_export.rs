@@ -663,6 +663,63 @@ fn audio_formats_hold_the_same_sound_and_loudness_levels_it() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// Loud speech with music alone between, as in a demo video. To bring the whole to -14 LUFS the export used to put on
+/// gain that only the music took, as the limiter held the speech: the music came up to it.
+#[test]
+fn levelling_keeps_the_music_as_far_under_the_speech_as_in_the_project() {
+    if !available() {
+        return;
+    }
+    let d = dir(&format!("balance-{}", nuzky_engine::edit::new_id()));
+    let mix = d.join("mix.wav");
+    let voice = SPEECH.split("+4.5").next().unwrap();
+    ff(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("aevalsrc={voice}|{voice}:s=48000:d=9"),
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=f=330:r=48000:d=21",
+            "-filter_complex",
+            "[0:a]volume=0.7,asoftclip=type=tanh,apad=whole_dur=21[s];[1:a]aformat=channel_layouts=stereo,volume=0.9[m];[s][m]amix=inputs=2:normalize=0[a]",
+            "-map",
+            "[a]",
+            "-c:a",
+            "pcm_f32le",
+        ],
+        &mix,
+    );
+    let mut p = Project::new("balance");
+    (p.canvas.width, p.canvas.height) = (64, 64);
+    p.assets.push(probe(&mix, "mix".into()).unwrap());
+    let mut track = p.tracks[0].clone();
+    (track.id, track.kind, track.clips) = ("mix".into(), TrackKind::Audio, vec![clip("mix", "mix", 0, 21_000_000)]);
+    p.tracks = vec![track];
+    let apart = |sound: &[f32]| {
+        let part = |from: usize, to: usize| {
+            let mut meter = Meter::new();
+            meter.push(&sound[from * 96_000..to * 96_000]);
+            meter.finish().integrated.unwrap()
+        };
+        part(0, 9) - part(10, 20)
+    };
+    let export_as = |name: &str, audio_loudness: AudioLoudness| {
+        let out = d.join(name);
+        let sound = ExportOptions { audio_only: true, audio_loudness, ..options() };
+        export(&p, &d.join("cache"), &out, &sound, &AtomicBool::new(false), |_| {}).unwrap();
+        apart(&decode(&out))
+    };
+    let (project, social) =
+        (export_as("project.wav", AudioLoudness::Project), export_as("social.wav", AudioLoudness::Social));
+    eprintln!("QA balance: speech {project:.2} LU over the music in the project, {social:.2} LU levelled");
+    assert!(project > 6.0, "the speech stands out in the project: {project}");
+    assert!((project - social).abs() <= 1.5, "{project} LU apart in the project, {social} LU levelled");
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 fn reels() -> ExportOptions {
     ExportOptions { delivery: Some(Delivery::Reels), replace_existing: true, ..ExportOptions::default() }
 }
