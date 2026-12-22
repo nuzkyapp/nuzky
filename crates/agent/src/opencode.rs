@@ -76,6 +76,14 @@ pub(crate) fn command(req: &TurnRequest) -> Command {
     c
 }
 
+/// OpenCode 2 has other flags and another config, so it ends at once with its help on Nuzky's.
+pub(crate) fn unsupported(errors: &str) -> bool {
+    errors.contains("Unrecognized flag: --pure")
+}
+
+pub(crate) const UNSUPPORTED: &str = "Nuzky doesn't work with OpenCode 2 yet. Install OpenCode 1 with \
+npm install -g opencode-ai, or choose another agent.";
+
 pub(crate) struct Parser {
     /// The conversation a later turn resumes, from the lines' `sessionID`.
     session: Option<String>,

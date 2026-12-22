@@ -24,6 +24,7 @@ jobs:
       - shell: bash
         env:
           CODEX_API_KEY: dummy
+          RUST_BACKTRACE: 1
         run: |
           which -a ${{ matrix.agent }} ${{ matrix.agent }}.cmd ${{ matrix.agent }}.exe || true
           ${{ matrix.agent }} --version || true
