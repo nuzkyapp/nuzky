@@ -379,7 +379,10 @@ pub fn fields_at(project: &Project, clip: &Clip, t_us: i64, px: f32) -> Option<f
     let mut frame = built.frame(fonts, words, t, px)?;
     let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK);
     let shown = main.and_then(|t| t.clips.iter().find(|c| c.contains(t_us)));
-    frame.faceless = shown.is_some_and(|clip| shot_of(&built, clip, t_us) == Some(None));
+    frame.faceless = shown.is_some_and(|clip| match shot_of(&built, clip, t_us) {
+        Some(Some([_, top, _])) => fields::cut_off(top, 1.0),
+        head => head == Some(None),
+    });
     Some(frame)
 }
 
@@ -405,7 +408,7 @@ pub fn pushed(project: &Project, clip: &Clip, t_us: i64, whole: [f32; 4], shown:
         let (w, h) = (right - left, bottom - top);
         let on_canvas = |[x, y, high]: [f32; 3]| [left + x * w, top + y * h, high * h];
         let shot = shot_of(&built, clip, t_us).map(|head| head.map(on_canvas));
-        Some(built.push(t, shown, shot))
+        Some(built.push(t, whole, shown, shot))
     })
 }
 

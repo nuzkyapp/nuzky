@@ -1000,11 +1000,8 @@ impl Renderer {
                     let fields = Arc::make_mut(fields);
                     // The texture leaves the speaker out: their head would show in the fields as a ghost.
                     let outline = person.as_ref().and_then(|p| p.matte.as_ref()?.alpha.clone());
-                    if fields.overhang < 1.0 {
+                    if fields.overhang < 1.0 || footage_hidden(project, first.clip, t_us) {
                         person = None;
-                    } else if footage_hidden(project, first.clip, t_us) {
-                        person = None;
-                        fields.raise_room(1.0);
                     } else {
                         let alone = person.is_none() && !fields.faceless;
                         fields.raise_room(if alone { 1.0 } else { near_transition(project, t_us) });
@@ -1852,22 +1849,28 @@ pub fn shots_over(project: &Project, cache_dir: &Path, ranges: &[(i64, i64)]) ->
         for (from, to) in ranges.iter().map(|r| (r.0.max(clip.start_us), r.1.min(clip.end_us()))) {
             let mut look = |t_us: i64| head_in(&project, &mut mattes, &mut text, t_us);
             // The start of the shot, its looks and the time of the last of them.
-            let mut now: Option<(i64, Vec<Option<Head>>, i64)> = None;
-            let mut close = |(start, looks, end): (i64, Vec<Option<Head>>, i64)| {
+            type Looks = Vec<(i64, Option<Head>)>;
+            let mut now: Option<(i64, Looks, i64)> = None;
+            let mut close = |(start, looks, end): (i64, Looks, i64)| {
                 let source_us = crate::retime::source_time(clip, start);
+                let heads: Vec<Option<Head>> = looks.iter().map(|(_, head)| *head).collect();
+                let mut walk: Vec<_> =
+                    looks.iter().map(|(t, head)| (crate::retime::source_time(clip, *t), *head)).collect();
+                walk.sort_by_key(|(us, _)| *us);
                 shots.push(Shot {
                     asset_id: asset_id.clone(),
                     source_us,
-                    head: Head::of(&looks),
+                    head: Head::of(&heads),
+                    walk: Shot::walk(&walk),
                     long_us: end - start,
                 });
             };
             for t in (from..to).step_by(SHOT_LOOK_US as usize) {
                 let Some(seen) = look(t) else { continue };
                 match &mut now {
-                    None => now = Some((from, vec![seen], t)),
+                    None => now = Some((from, vec![(t, seen)], t)),
                     Some((_, looks, last)) => {
-                        let known = *looks.last().expect("a shot has a look");
+                        let known = looks.last().expect("a shot has a look").1;
                         let cut = (!alike(&known, &seen)).then(|| {
                             // The cut is at the first frame unlike the shot before it.
                             let (mut low, mut high) = (*last, t);
@@ -1885,11 +1888,11 @@ pub fn shots_over(project: &Project, cache_dir: &Path, ranges: &[(i64, i64)]) ->
                         });
                         match cut.flatten() {
                             None => {
-                                looks.push(seen);
+                                looks.push((t, seen));
                                 *last = t;
                             }
                             Some(start) => {
-                                if let Some(done) = now.replace((start, vec![seen], t)) {
+                                if let Some(done) = now.replace((start, vec![(t, seen)], t)) {
                                     close(done);
                                 }
                             }

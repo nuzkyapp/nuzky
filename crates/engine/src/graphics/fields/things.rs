@@ -197,8 +197,9 @@ impl Reader<'_> {
             tone: tone_of(spec.tone.as_ref(), self.palette).map_err(|e| format!("{path}: {e}"))?,
             stroke: spec.stroke.as_ref().map(|_| num(&spec.stroke, 0.0)).transpose()?,
             trim: spec.trim.as_ref().map(|_| num(&spec.trim, 1.0)).transpose()?,
-            x: num(&spec.x, 0.0)?,
-            y: num(&spec.y, 0.0)?,
+            // Words stand with their middle at x and y; another part is moved by them.
+            x: num(&spec.x, if written { 50.0 } else { 0.0 })?,
+            y: num(&spec.y, if written { 50.0 } else { 0.0 })?,
             turn: num(&spec.turn, 0.0)?,
             scale: num(&spec.scale, 1.0)?,
             scale_x: num(&spec.scale_x, 1.0)?,
@@ -213,16 +214,35 @@ impl Reader<'_> {
     }
 }
 
+/// The parts of a list with those of the ready drawings it names among them.
+fn with_ready(list: &[Value], path: &str) -> Result<Vec<Value>, String> {
+    let mut out = Vec::with_capacity(list.len());
+    for part in list {
+        match part {
+            Value::String(name) => {
+                let ready = LIBRARY.get(name).and_then(Value::as_array);
+                out.extend_from_slice(ready.ok_or_else(|| format!("{path}: no drawing \"{name}\" ({})", names()))?);
+            }
+            part => out.push(part.clone()),
+        }
+    }
+    Ok(out)
+}
+
 /// Reads what a `draw` says: the name of a drawing, an SVG path or a list of parts.
 pub fn read(spec: &Value, path: &str, clock: &Clock, palette: &dyn Fn(&str) -> Option<Rgb>) -> Result<Drawing, String> {
     let mut reader = Reader { clock, palette, parts: 0 };
+    let joined;
     let parts = match spec {
         Value::String(name) if name == "eye" => return Ok(Drawing::Eye),
         Value::String(name) => LIBRARY
             .get(name)
             .and_then(Value::as_array)
             .ok_or_else(|| format!("{path}: no drawing \"{name}\" ({}); draw it as a list of parts", names()))?,
-        Value::Array(parts) if !parts.is_empty() => parts,
+        Value::Array(list) if !list.is_empty() => {
+            joined = with_ready(list, path)?;
+            &joined
+        }
         _ => return Err(format!("{path}: draw is a name ({}) or a list of parts", names())),
     };
     let parts = parts.iter().enumerate();
@@ -300,6 +320,36 @@ fn solid(c: Rgb) -> Paint<'static> {
     paint
 }
 
+/// What tells a part from the others of its drawing in every beat: its id, else its place.
+#[derive(PartialEq, Clone, Copy)]
+enum Key<'a> {
+    Named(&'a str),
+    At(usize),
+}
+
+fn key_of(k: usize, part: &Part) -> Key<'_> {
+    part.id.as_deref().map_or(Key::At(k), Key::Named)
+}
+
+/// The parts of all beats in the order they are drawn: a new one right after the one it follows in its beat.
+fn keys<'a>(of: &[(Vec<&'a Part>, f32)]) -> Vec<Key<'a>> {
+    let mut out: Vec<Key> = Vec::new();
+    for (parts, _) in of {
+        let mut at = 0;
+        for (k, part) in parts.iter().enumerate() {
+            let key = key_of(k, part);
+            match out.iter().position(|o| *o == key) {
+                Some(there) => at = there + 1,
+                None => {
+                    out.insert(at, key);
+                    at += 1;
+                }
+            }
+        }
+    }
+    out
+}
+
 impl Painter<'_> {
     /// Draws the drawing whose box of 0 to 100 `world` puts on `target`.
     pub fn draw(&mut self, of: &Mixed<Parts>, vars: &Vars, world: Transform, target: &mut Pixmap) {
@@ -315,12 +365,13 @@ impl Painter<'_> {
         mask: Option<&Mask>,
         target: &mut Pixmap,
     ) {
-        let count = of.iter().map(|(parts, _)| parts.len()).max().unwrap_or(0);
-        for k in 0..count {
+        for key in keys(of) {
             // A part a beat adds or leaves out grows from nothing and shrinks to it.
             let there: Vec<(&Part, f32)> = of
                 .iter()
-                .filter_map(|(parts, share)| Some((*parts.get(k)?, *share)))
+                .filter_map(|(parts, share)| {
+                    Some((*parts.iter().enumerate().find(|(k, p)| key_of(*k, p) == key)?.1, *share))
+                })
                 .filter(|(_, s)| *s > 0.0)
                 .collect();
             let shown: f32 = there.iter().map(|(_, share)| share).sum();
@@ -426,7 +477,7 @@ impl Painter<'_> {
                     .iter()
                     .map(|(p, k)| if let Shape::Text { size, .. } = &p.shape { size.at(vars) * k } else { 0.0 })
                     .sum();
-                let world = world.pre_concat(local(of, vars, shown, whole()));
+                let world = world.pre_translate(-50.0, -50.0).pre_concat(local(of, vars, shown, whole()));
                 self.words(&text, size.clamp(1.0, 200.0), color, world, mask, target);
             }
             _ => {

@@ -394,7 +394,38 @@ pub struct Shot {
     pub asset_id: String,
     pub source_us: i64,
     pub head: Option<Head>,
+    /// The middle of a head that goes through the shot, as shares of the footage at times of its file.
+    pub walk: Vec<(i64, f32)>,
     pub long_us: i64,
+}
+
+impl Shot {
+    /// The least points between which the middle of the head goes straight, none for one that stays about its place.
+    pub(crate) fn walk(looks: &[(i64, Option<Head>)]) -> Vec<(i64, f32)> {
+        const STAYS: f32 = 0.025;
+        fn bend(points: &[(i64, f32)], out: &mut Vec<(i64, f32)>) {
+            let [first, .., last] = points else { return };
+            let long = (last.0 - first.0) as f32;
+            let off = |p: &(i64, f32)| (p.1 - first.1 - (last.1 - first.1) * (p.0 - first.0) as f32 / long).abs();
+            let far = (1..points.len() - 1).max_by(|a, b| off(&points[*a]).total_cmp(&off(&points[*b])));
+            if let Some(k) = far.filter(|k| off(&points[*k]) > STAYS) {
+                bend(&points[..=k], out);
+                out.push(points[k]);
+                bend(&points[k..], out);
+            }
+        }
+        let seen: Vec<(i64, f32)> = looks.iter().filter_map(|(us, head)| Some((*us, (*head)?.within[0]))).collect();
+        let (low, high) = seen.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.1), b.max(p.1)));
+        let [first, .., last] = seen[..] else { return Vec::new() };
+        if high - low <= 2.0 * STAYS || first.0 == last.0 {
+            return Vec::new();
+        }
+        let mut out = vec![first];
+        bend(&seen, &mut out);
+        out.push(last);
+        out.sort_by_key(|p| p.0);
+        out
+    }
 }
 
 /// Writes the shots into the scene's fields: the head seen longest, which the layout follows, and where it is in each.
@@ -410,7 +441,13 @@ pub fn keep_shots(fields: &mut Value, shots: &[Shot]) {
     if !shots.is_empty() {
         let shots = shots.iter().map(|s| match &s.head {
             Some(head) => {
-                serde_json::json!({"asset": s.asset_id, "us": s.source_us, "head": head.within.map(short)})
+                let mut told =
+                    serde_json::json!({"asset": s.asset_id, "us": s.source_us, "head": head.within.map(short)});
+                if !s.walk.is_empty() {
+                    let walk = s.walk.iter().map(|(us, x)| serde_json::json!([us, short(*x)]));
+                    told["walk"] = walk.collect();
+                }
+                told
             }
             None => serde_json::json!({"asset": s.asset_id, "us": s.source_us}),
         });
@@ -424,6 +461,8 @@ struct ShotSpec {
     asset: String,
     us: i64,
     head: Option<[f32; 3]>,
+    #[serde(default)]
+    walk: Vec<(i64, f32)>,
 }
 
 /// One beat laid out, in canvas pixels.
@@ -509,7 +548,7 @@ pub struct Frame {
     pub texture: f32,
     /// The height of the head as a share of the frame: a large face needs more blur to leave the texture.
     pub close: f32,
-    /// The shot has no head to stand over the edge.
+    /// The shot has no head to stand over the edge, or one the footage itself cuts off.
     pub faceless: bool,
     /// The things and the words, each a picture and where it is in canvas pixels.
     pub over: Option<(Image, Rect)>,
@@ -527,6 +566,11 @@ impl Frame {
     pub fn raise_room(&mut self, share: f32) {
         self.room -= self.overhang * share;
     }
+}
+
+/// Whether the footage, `high` tall, ends in the head whose top is `below` its own: there is no more of it to show.
+pub(crate) fn cut_off(below: f32, high: f32) -> bool {
+    below < 0.012 * high
 }
 
 /// The one curve of edges, and the one of words and eyes that open.
@@ -663,8 +707,11 @@ pub fn carry_values(was: &Value, now: &mut Value, values: &BTreeMap<String, Grap
         let kind = name.split(' ').next();
         let same =
             |other: &&String| other.split(' ').next() == kind && read(&before, other).as_ref() == Some(&replaced);
-        let to = names.iter().find(|other| *other == name && same(other)).or_else(|| names.iter().find(same));
-        if let Some(to) = to {
+        let moved = || {
+            let mut alike = names.iter().filter(same).filter(|other| read(was, other).as_ref() != Some(&replaced));
+            alike.next().filter(|_| alike.next().is_none())
+        };
+        if let Some(to) = names.iter().find(|other| *other == name && same(other)).or_else(moved) {
             apply_values(now, &BTreeMap::from([(to.clone(), value.clone())])).ok();
         }
     }
@@ -701,7 +748,30 @@ fn read_cell(value: &Value) -> Result<CellSpec, String> {
     CellSpec::deserialize(&value).map_err(|e| e.to_string())
 }
 
+/// What all beats share, so the fields stand still while what is in them changes.
+#[derive(Clone, Copy, Debug)]
+struct Steady {
+    /// The size of the titles, the least any of them needs.
+    size: f32,
+    /// Where the words above end, the lowest any of them needs.
+    foot: f32,
+    /// Where the video begins in a tall picture and how much of the head stands above that.
+    edge: f32,
+    over: f32,
+}
+
+impl Steady {
+    const OPEN: Steady = Steady { size: f32::MAX, foot: 0.0, edge: 0.0, over: f32::MAX };
+
+    fn with(self, size: f32, foot: f32) -> Steady {
+        Steady { size: self.size.min(size), foot: self.foot.max(foot), ..self }
+    }
+}
+
 struct Maker<'a> {
+    /// What the beats were found to need, and what they are given once it is known.
+    need: Steady,
+    given: Steady,
     fonts: &'a mut Fonts,
     family: String,
     palette: Palette,
@@ -754,6 +824,8 @@ pub fn build(
     // Under the fields the footage has to reach from the head to the foot of the frame.
     let smallest = (head[2] * least.max(0.62)).max(head[2].min(0.2 * canvas[1]));
     let mut maker = Maker {
+        need: Steady::OPEN,
+        given: Steady::OPEN,
         fonts,
         family,
         palette,
@@ -764,23 +836,12 @@ pub fn build(
         left,
         order: Vec::new(),
     };
-    let mut beats: Vec<Beat> = vec![maker.open(0.0)];
-    for (k, state) in states(&spec.beats).iter().enumerate() {
-        let path = format!("fields.beats[{k}]");
-        let beat = BeatSpec::deserialize(state).map_err(|e| format!("{path}: {e}"))?;
-        let at = match &beat.at {
-            Some(at) => maker.clock.resolve(at).map_err(|e| format!("{path}.at: {e}"))?,
-            None if k == 0 => 0.0,
-            None => return Err(format!("{path}: needs at, the word it lands on")),
-        };
-        let before = beats.last().expect("the open picture");
-        if k > 0 && at < before.at - MOVE_S {
-            return Err(format!("{path}: comes at {at:.2} s, before the beat above it; give the beats in their order"));
-        }
-        // Two on nearly the same word follow each other closely.
-        let at = if k > 0 { at.max(before.start + LEAD_S + 0.25) } else { at };
-        maker.beats(&beat, state, at, &path, &mut beats)?;
-    }
+    maker.lay_all(&spec.beats)?;
+    maker.given.size = maker.need.size;
+    maker.need = Steady::OPEN;
+    maker.lay_all(&spec.beats)?;
+    maker.given = maker.need;
+    let mut beats = maker.lay_all(&spec.beats)?;
     let close = (duration - MOVE_S).max(beats.last().map_or(0.0, |b| b.start) + 0.1);
     beats.push(maker.open(close));
     // The picture the video has to itself has no colour of its own: the first and last fields come in as they are.
@@ -875,7 +936,32 @@ impl Maker<'_> {
         fit(self.fonts, text, &wanted)
     }
 
-    /// Lays the beat out, once more for each cell that comes on a word of its own: the video makes room for it then.
+    /// Lays out all beats after the picture the video has to itself.
+    fn lay_all(&mut self, all: &[Value]) -> Result<Vec<Beat>, String> {
+        self.order.clear();
+        let mut beats: Vec<Beat> = vec![self.open(0.0)];
+        for (k, state) in states(all).iter().enumerate() {
+            let path = format!("fields.beats[{k}]");
+            let beat = BeatSpec::deserialize(state).map_err(|e| format!("{path}: {e}"))?;
+            let at = match &beat.at {
+                Some(at) => self.clock.resolve(at).map_err(|e| format!("{path}.at: {e}"))?,
+                None if k == 0 => 0.0,
+                None => return Err(format!("{path}: needs at, the word it lands on")),
+            };
+            let before = beats.last().expect("the open picture");
+            if k > 0 && at < before.at - MOVE_S {
+                return Err(format!(
+                    "{path}: comes at {at:.2} s, before the beat above it; give the beats in their order"
+                ));
+            }
+            // Two on nearly the same word follow each other closely.
+            let at = if k > 0 { at.max(before.start + LEAD_S + 0.25) } else { at };
+            self.beats(&beat, state, at, &path, &mut beats)?;
+        }
+        Ok(beats)
+    }
+
+    /// Lays the beat out.
     fn beats(
         &mut self,
         spec: &BeatSpec,
@@ -910,30 +996,6 @@ impl Maker<'_> {
             _ => beat.cells.first().map(|c| format!("{:?} {:?}", c.rect, c.color)).unwrap_or_default(),
         };
         beat.things = self.things(spec, path)?;
-        // In a tall picture the fields grow downwards with each cell that comes.
-        let mut later: Vec<f64> = times.iter().flatten().copied().filter(|t| t - LEAD_S > start + 0.05).collect();
-        later.sort_by(f64::total_cmp);
-        later.dedup();
-        if self.tall() && !later.is_empty() && !beat.beam {
-            let whole = beat.room;
-            let shown = |until: f64| {
-                let open = beat.cells.iter().filter(|c| c.at.is_none_or(|t| t <= until + 1e-6));
-                let floor = beat.cells.iter().map(|c| c.rect[1]).fold(whole, f32::min);
-                open.map(|c| c.rect[3]).fold(floor, f32::max).max(self.canvas[1] * 0.26).min(whole)
-            };
-            let steps: Vec<(f64, f32)> =
-                std::iter::once((at, shown(at))).chain(later.iter().map(|t| (*t, shown(*t)))).collect();
-            let over = beat.aim.map_or(0.0, |aim| (whole - aim.head[1]).max(0.0));
-            for (k, (when, edge)) in steps.into_iter().enumerate() {
-                let edge = (edge + over).min(whole);
-                let mut step = beat.clone_at(if k == 0 { start } else { when - LEAD_S });
-                step.room = edge;
-                step.room = edge;
-                step.aim = self.beside(edge, over);
-                out.push(step);
-            }
-            return Ok(());
-        }
         out.push(beat);
         Ok(())
     }
@@ -1054,7 +1116,7 @@ impl Maker<'_> {
                 (true, true) => 0.14,
                 (true, false) => 0.28,
             };
-            let over = above * head;
+            let over = (above * head).min(self.given.over);
             let most = (0.69 * h - head + over).clamp(0.36 * h, 0.5 * h);
             let edge = match share {
                 Some(share) => ((1.0 - share) * h).clamp(0.0, h),
@@ -1063,9 +1125,13 @@ impl Maker<'_> {
                     let mut trial = Beat { base, ..self.open(0.0) };
                     let band = [0.0, 0.0, w, most - over];
                     let used = self.fill(&mut trial, band, title, note, cells, times, has_things, path)?;
-                    (used + over).clamp(0.3 * h, most)
+                    (used + over).clamp(0.3 * h, most).max(self.given.edge)
                 }
             };
+            self.need.over = self.need.over.min(over);
+            if share.is_none() {
+                self.need.edge = self.need.edge.max(edge);
+            }
             self.fill(&mut beat, [0.0, 0.0, w, edge - over], title, note, cells, times, has_things, path)?;
             // The lowest fields go on behind the head.
             let low = beat.cells.iter().map(|c| c.rect[3]).fold(0.0, f32::max);
@@ -1192,13 +1258,14 @@ impl Maker<'_> {
             let note_room = if note.is_some() { 64.0 * u } else { 0.0 };
             let foot = 30.0 * u;
             let room = [wide - 2.0 * margin, (inner - wanted - things - note_room - foot).max(70.0 * u)];
-            let largest = (if tall { 150.0 } else { 170.0 }) * u;
+            let largest = ((if tall { 150.0 } else { 170.0 }) * u).min(self.given.size);
             let words = self.words(title, WEIGHT, room, [52.0 * u, largest], 5);
             // A title alone in a wide picture's column stands in the middle of it.
             if !tall && cells.is_empty() && !has_things {
                 y = (top + (high - words.height() - note_room) / 2.0).max(first);
             }
             let height = words.height();
+            let size = words.size;
             beat.title = Some((words, [left + margin, y]));
             y += height;
             if let Some(note) = note {
@@ -1215,6 +1282,12 @@ impl Maker<'_> {
                 y += height;
             }
             y += foot;
+            if !cells.is_empty() || has_things {
+                self.need = self.need.with(size, y);
+                y = y.max(self.given.foot.min(bottom - wanted.max(things)));
+            } else {
+                self.need = self.need.with(size, 0.0);
+            }
         }
         if !cells.is_empty() {
             let from = if title.is_some() {
@@ -1471,28 +1544,6 @@ impl Maker<'_> {
     }
 }
 
-impl Beat {
-    fn clone_at(&self, start: f64) -> Beat {
-        Beat {
-            start,
-            at: start + MOVE_S,
-            video: self.video,
-            room: self.room,
-            beam: self.beam,
-            base: self.base,
-            ground: self.ground,
-            title: self.title.clone(),
-            title_text: self.title_text.clone(),
-            note: self.note.clone(),
-            cells: self.cells.clone(),
-            cell_key: self.cell_key.clone(),
-            things: self.things.clone(),
-            stage: self.stage,
-            aim: self.aim,
-        }
-    }
-}
-
 fn decimals(value: f64) -> usize {
     (1..4)
         .find(|d| {
@@ -1570,8 +1621,8 @@ impl Ink {
         Ink { w, h, px, cover: vec![0; w * h], used: [w, h, 0, 0] }
     }
 
-    /// Draws the line with its left edge and baseline at `at` in canvas pixels, only inside `clip`.
-    fn line(&mut self, drawn: &TextRaster, baseline: f32, at: [f32; 2], clip: Rect) {
+    /// Draws the line with its left edge and baseline at `at` in canvas pixels, only inside `clip`, `shown` of it covering.
+    fn line(&mut self, drawn: &TextRaster, baseline: f32, at: [f32; 2], clip: Rect, shown: f32) {
         let px = self.px;
         let x0 = (at[0] * px - drawn.ox).round() as i64;
         let top = at[1] * px - drawn.oy - baseline * px;
@@ -1587,7 +1638,7 @@ impl Ink {
         for y in y0.max(ct)..(y0 + ph + 1).min(cb) {
             for x in x0.max(cl)..(x0 + pw).min(cr) {
                 let (sx, sy) = (x - x0, y - y0);
-                let a = alpha(sx, sy) * (1.0 - part) + alpha(sx, sy - 1) * part;
+                let a = (alpha(sx, sy) * (1.0 - part) + alpha(sx, sy - 1) * part) * shown;
                 if a > 0.5 {
                     let i = y as usize * self.w + x as usize;
                     self.cover[i] = self.cover[i].max(a.round() as u8);
@@ -1662,9 +1713,10 @@ impl Built {
 
     /// How far the video moves, in canvas pixels, and how large it is drawn, for footage that covers `shown` of the
     /// canvas on its own.
-    pub fn push(&self, t: f64, shown: Rect, shot: Option<Option<[f32; 3]>>) -> [f32; 3] {
+    pub fn push(&self, t: f64, whole: Rect, shown: Rect, shot: Option<Option<[f32; 3]>>) -> [f32; 3] {
         // A shot without a head shows its middle.
         let faceless = shot == Some(None);
+        let cut_off = matches!(shot, Some(Some([_, top, _])) if cut_off(top - whole[1], whole[3] - whole[1]));
         // Where no head asks for room, what the edit cropped away stays away.
         let [w, h] = self.canvas;
         let shown =
@@ -1676,7 +1728,10 @@ impl Built {
         };
         let shares = self.shares(t);
         self.mixed(&shares, |beat| {
-            let Some(aim) = beat.aim else { return [0.0, 0.0, 1.0] };
+            let Some(mut aim) = beat.aim else { return [0.0, 0.0, 1.0] };
+            if cut_off {
+                aim.head[1] = aim.head[1].max(aim.cover[1]);
+            }
             let (w, h) = (shown[2] - shown[0], shown[3] - shown[1]);
             let need = [aim.cover[2] - aim.cover[0], aim.cover[3] - aim.cover[1]];
             // Large enough to reach the foot of the frame from where the head goes.
@@ -1713,7 +1768,16 @@ impl Built {
     pub fn shot(&self, asset_id: &str, source_us: i64) -> Option<Option<[f32; 3]>> {
         let of = || self.shots.iter().filter(|s| s.asset == asset_id);
         let now = of().filter(|s| s.us <= source_us + 1).max_by_key(|s| s.us);
-        now.or_else(|| of().min_by_key(|s| s.us)).map(|s| s.head)
+        now.or_else(|| of().min_by_key(|s| s.us)).map(|s| {
+            let [x, top, high] = s.head?;
+            let next = s.walk.partition_point(|p| p.0 <= source_us);
+            let x = match (next.checked_sub(1).and_then(|k| s.walk.get(k)), s.walk.get(next)) {
+                (Some(a), Some(b)) => a.1 + (b.1 - a.1) * (source_us - a.0) as f32 / (b.0 - a.0).max(1) as f32,
+                (Some(p), None) | (None, Some(p)) => p.1,
+                (None, None) => x,
+            };
+            Some([x, top, high])
+        })
     }
 
     /// How far to the side the middle of the video is from the middle of the picture, and how wide the video is.
@@ -1895,11 +1959,9 @@ impl Built {
         if on <= 0.0 || off >= 1.0 {
             return;
         }
-        let base = at[1] + words.baseline(n);
-        let y = base + ((1.0 - on) * 1.25 - off * 1.6) * words.size;
-        let own = [clip[0], clip[1].max(base - 1.02 * words.size), clip[2], clip[3].min(base + 0.32 * words.size)];
+        let y = at[1] + words.baseline(n) + ((1.0 - on) * 0.4 - off * 0.25) * words.size;
         let drawn = cache.raster(fonts, line, px);
-        ink.line(&drawn, line.baselines.first().copied().unwrap_or(line.h), [at[0], y], own);
+        ink.line(&drawn, line.baselines.first().copied().unwrap_or(line.h), [at[0], y], clip, on * (1.0 - off));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1996,13 +2058,13 @@ impl Built {
                     let line = cache.number(fonts, &self.family, &text, counted_to.size);
                     let words = Words { lines: Vec::new(), size: counted_to.size, cut: false };
                     let on = if continued.is_some() { 1.0 } else { rising(t, said - 0.1, RISE_S) };
-                    self.line(fonts, cache, &line, &words, 0, counted_to.at, on, off, shown, px, ink);
+                    self.line(fonts, cache, &line, &words, 0, counted_to.at, on, off, rect, px, ink);
                 }
                 if let Some((words, at)) = &cell.words {
                     for (n, line) in words.lines.iter().enumerate() {
                         let on =
                             if continued.is_some() { 1.0 } else { rising(t, said - 0.05 + n as f64 * LINE_S, RISE_S) };
-                        self.line(fonts, cache, line, words, n, *at, on, off, shown, px, ink);
+                        self.line(fonts, cache, line, words, n, *at, on, off, rect, px, ink);
                     }
                 }
             }
@@ -2329,7 +2391,8 @@ mod tests {
             let built = made(story(beats.clone()), canvas);
             for frame in 0..300 {
                 let t = frame as f64 / 30.0;
-                let [x, y, scale] = built.push(t, [0.0, 0.0, canvas[0], canvas[1]], None);
+                let [x, y, scale] =
+                    built.push(t, [0.0, 0.0, canvas[0], canvas[1]], [0.0, 0.0, canvas[0], canvas[1]], None);
                 let own = [x, y, x + canvas[0] * scale, y + canvas[1] * scale];
                 let shares = built.shares(t);
                 let video = built.mixed::<8>(&shares, |b| b.video.as_flattened().try_into().unwrap());

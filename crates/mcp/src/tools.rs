@@ -3672,6 +3672,7 @@ impl Backend {
             self.host.jobs.get_for(Some(&self.client.id), job, true)?;
             anyhow::bail!("following the face took too long");
         }
+        ensure!(ended["status"] == "done", "following the face ended as {}", ended["status"]);
         let commands = std::mem::take(&mut *found.lock().unwrap());
         let unchanged_meanwhile = self.host.session.state()?.stamp.revision == revision;
         ensure!(unchanged_meanwhile, "the project changed while following the face");

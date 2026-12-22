@@ -410,7 +410,7 @@ pub fn set(scene: &mut Value, path: &str, value: Value) -> Result<(), String> {
         Value::Array(list) => match (last.parse::<usize>(), value) {
             (Ok(k), Value::Null) if k < list.len() => drop(list.remove(k)),
             (Ok(k), value) if k < list.len() => list[k] = value,
-            (_, value) if *last == "+" && !value.is_null() => list.push(value),
+            (_, value) if (*last == "+" || last.parse() == Ok(list.len())) && !value.is_null() => list.push(value),
             _ => return Err(missing(last)),
         },
         Value::Object(map) if value.is_null() => {
