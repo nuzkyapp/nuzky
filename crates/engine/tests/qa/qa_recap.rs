@@ -1,4 +1,4 @@
-mod qa_support;
+use crate::qa_support::*;
 use nuzky_engine::{
     Renderer, Wait,
     edit::{EditCmd, Editor, TimeRange},
@@ -6,7 +6,6 @@ use nuzky_engine::{
     model::*,
     recap::{Recap, RecapCut, RecapOptions, RecapWord, cut_times, duration_us, render, sections},
 };
-use qa_support::*;
 use std::{
     path::Path,
     process::Command,

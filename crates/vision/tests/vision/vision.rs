@@ -1,6 +1,6 @@
 //! Cover frames and subject masks on a real face with the real models. The face is the NASA
 //! interview in scripts/fixtures.sh; run it with
-//! `scripts/isolated.sh cargo test --workspace --test vision -- --ignored`.
+//! `scripts/isolated.sh cargo test --workspace --test vision vision:: -- --ignored`.
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 

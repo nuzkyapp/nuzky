@@ -1,7 +1,7 @@
 //! Clips played backwards and on speed ramps show, in the preview and in the export, the frames FFmpeg decodes at
 //! the source times a ramp or reverse puts there, worked out here apart from the engine, and their sound stays with
 //! their picture.
-mod qa_support;
+use crate::qa_support::*;
 use nuzky_engine::worker::VideoWorker;
 use nuzky_engine::{
     Renderer, Wait,
@@ -10,7 +10,6 @@ use nuzky_engine::{
     export::{ExportOptions, export, frame_time_us},
     model::*,
 };
-use qa_support::*;
 use std::{path::Path, process::Command, sync::atomic::AtomicBool};
 
 const FPS: u32 = 30;

@@ -1,8 +1,7 @@
-mod qa_support;
 use std::process::Command;
 
+use crate::qa_support::*;
 use nuzky_engine::capture::capture;
-use qa_support::*;
 
 /// An iPhone keeps the local time with its offset and the place in QuickTime tags; MP4's creation
 /// time is UTC. Nuzky reads them as ffprobe does.

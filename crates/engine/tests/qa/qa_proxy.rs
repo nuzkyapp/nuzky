@@ -1,11 +1,10 @@
-mod qa_support;
+use crate::qa_support::*;
 use nuzky_engine::{
     Renderer, Wait,
     export::{ExportOptions, export},
     media::{Transfer, VideoDecoder},
     proxy,
 };
-use qa_support::*;
 use std::{
     path::{Path, PathBuf},
     process::Command,

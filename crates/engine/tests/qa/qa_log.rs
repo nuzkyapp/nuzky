@@ -1,14 +1,12 @@
 //! Log footage and LUTs as the renderer the preview and the export share draws them, against the CPU conversion
 //! (`color::apply_to_rgba`, which the Filters tab's tiles use) of the picture FFmpeg decodes from the same file.
 
-mod qa_support;
-
 use std::path::{Path, PathBuf};
 
+use crate::qa_support::*;
 use nuzky_engine::color::{self, Lut3d};
 use nuzky_engine::model::{Adjust, Clip, ClipContent, LogProfile, Lut, Project};
 use nuzky_engine::{Renderer, Wait};
-use qa_support::*;
 
 const W: usize = 160;
 const H: usize = 96;

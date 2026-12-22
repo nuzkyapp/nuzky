@@ -1,6 +1,6 @@
 //! The scene model on the sample video built into Nuzky (assets/sample, CC BY): a woman on a chair with a dog in
 //! her lap, a laptop and a cup on the desk. Run it with
-//! `scripts/isolated.sh cargo test --workspace --test scene -- --ignored`.
+//! `scripts/isolated.sh cargo test --workspace --test vision scene:: -- --ignored`.
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;

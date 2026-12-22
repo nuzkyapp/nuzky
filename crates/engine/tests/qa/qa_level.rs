@@ -1,7 +1,7 @@
 //! Reduce echo, Match loudness and Even out volume end to end in the engine: a clip with a setting plays
 //! and exports the sound its file's caches and measured blocks give, every sound on the sample it had,
 //! and a project without them sounds bit for bit as before.
-mod qa_support;
+use crate::qa_support::*;
 use nuzky_engine::{
     audio::{Chain, Mixer, pcm_path},
     edit::{EditCmd, TimeRange},
@@ -11,7 +11,6 @@ use nuzky_engine::{
     media::probe,
     model::*,
 };
-use qa_support::*;
 use realfft::RealFftPlanner;
 use std::{f64::consts::TAU, path::Path, process::Command, sync::atomic::AtomicBool};
 
@@ -367,7 +366,7 @@ fn a_project_from_before_plays_bit_for_bit_as_before() {
 
 /// How fast Reduce echo is on a 15-minute stereo phone recording. Run it with the engine optimised as in
 /// a release: `cargo test --config 'profile.dev.package.nuzky-engine.opt-level=3' -p nuzky-engine --test
-/// qa_level fifteen -- --ignored --nocapture`.
+/// qa qa_level::fifteen -- --ignored --nocapture`.
 #[test]
 #[ignore = "15 minutes of sound; run when Reduce echo changes"]
 fn fifteen_minutes_of_stereo_lose_their_echo_faster_than_real_time() {

@@ -1,10 +1,9 @@
-mod qa_support;
+use crate::qa_support::*;
 use nuzky_engine::{
     join::join,
     media::{extract_pcm, probe},
     model::{CHANNELS, Part, SAMPLE_RATE},
 };
-use qa_support::*;
 use std::{
     path::{Path, PathBuf},
     process::Command,

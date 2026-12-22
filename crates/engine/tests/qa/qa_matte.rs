@@ -2,18 +2,17 @@
 //! over black is the person. A phone-style file (HEVC stored sideways with a rotation, uneven frame times)
 //! shows whether each frame gets its own matte the right way round, and a cut-up timeline whether exactly
 //! the chunks clips show are made.
-mod qa_support;
 
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
+use crate::qa_support::*;
 use nuzky_engine::export::{ExportOptions, export};
 use nuzky_engine::matte;
 use nuzky_engine::media::probe;
 use nuzky_engine::model::{Asset, Background, ClipContent, Project, Transition, TransitionKind};
 use nuzky_engine::{Pending, Renderer, Wait};
-use qa_support::*;
 
 const W: u32 = 360;
 const H: u32 = 640;

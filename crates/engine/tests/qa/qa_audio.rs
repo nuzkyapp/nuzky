@@ -1,10 +1,9 @@
-mod qa_support;
+use crate::qa_support::*;
 use nuzky_engine::{
     audio::{Pcm, ensure_pcm, peaks},
     media::{extract_pcm, probe},
     model::*,
 };
-use qa_support::*;
 use std::process::Command;
 
 #[test]

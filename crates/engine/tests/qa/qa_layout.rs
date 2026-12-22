@@ -2,7 +2,7 @@
 //! scales and crops the same picture, without a seam between cells; an adjustment layer grades everything below it as
 //! the clips' own adjustments would, leaves text above it and the time outside it alone, and the export shows what the
 //! preview does.
-mod qa_support;
+use crate::qa_support::*;
 use nuzky_engine::{
     Pending, Renderer, Wait,
     edit::{EditCmd, SplitLayout},
@@ -11,7 +11,6 @@ use nuzky_engine::{
     media::probe,
     model::*,
 };
-use qa_support::*;
 use std::{path::Path, sync::atomic::AtomicBool};
 
 const FPS: i64 = 25;

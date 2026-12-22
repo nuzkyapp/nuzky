@@ -2061,7 +2061,7 @@ fn an_agent_reads_and_moves_the_transcript_slider() {
 
 #[test]
 fn a_creator_style_reaches_the_agent_and_without_one_nothing_changes() {
-    let guide = include_str!("../../../skills/nuzky-edit/SKILL.md");
+    let guide = include_str!("../../../../skills/nuzky-edit/SKILL.md");
     let mut plain = Client::with_style(None);
     // Claude Code keeps 4,096 characters of a server's instructions: the rules of every request and where the
     // rest of the guide is, not the 77,000 characters of the guide.
@@ -2131,7 +2131,7 @@ fn a_creator_style_reaches_the_agent_and_without_one_nothing_changes() {
 #[test]
 fn the_guide_is_read_by_topic_and_every_description_fits_a_client() {
     let mut c = Client::new(false);
-    let guide = include_str!("../../../skills/nuzky-edit/SKILL.md");
+    let guide = include_str!("../../../../skills/nuzky-edit/SKILL.md");
     let mut read = |arguments: Value| {
         let result = c.rpc("tools/call", json!({"name":"get_guide","arguments":arguments}));
         (result["result"]["isError"] == true, result["result"]["content"][0]["text"].as_str().unwrap().to_owned())
@@ -2210,7 +2210,7 @@ fn the_tools_every_request_carries_stay_small() {
     }
     assert!(all <= 150_000, "every tool: {all} characters");
     assert!(first <= 36_000, "the tools offered from the start: {first} characters");
-    let guide = include_str!("../../../skills/nuzky-edit/SKILL.md");
+    let guide = include_str!("../../../../skills/nuzky-edit/SKILL.md");
     let cut = &guide[guide.find("\n## Cut slips").unwrap()..];
     let cut = &cut[..cut[1..].find("\n## ").unwrap()];
     assert!(cut.len() <= 6_500, "the cut topic: {} characters", cut.len());

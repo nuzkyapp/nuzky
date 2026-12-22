@@ -1,11 +1,10 @@
-mod qa_support;
+use crate::qa_support::*;
 use nuzky_engine::{
     edit::EditCmd,
     export::{ExportOptions, export, hdr_footage},
     media::probe,
     model::*,
 };
-use qa_support::*;
 use std::{path::Path, process::Command, sync::atomic::AtomicBool};
 
 /// HLG signal of a phone shot: greys from shadows to highlights, skin, a lit wall and a red that only BT.2020 holds.

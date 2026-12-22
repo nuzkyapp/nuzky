@@ -1,0 +1,22 @@
+mod color;
+mod qa_audio;
+mod qa_capture;
+mod qa_describe;
+mod qa_edit;
+mod qa_export;
+mod qa_hdr_export;
+mod qa_input;
+mod qa_join;
+mod qa_key;
+mod qa_keywords;
+mod qa_layout;
+mod qa_level;
+mod qa_log;
+mod qa_matte;
+mod qa_proxy;
+mod qa_recap;
+mod qa_retime;
+mod qa_shapes;
+#[path = "../qa_support/mod.rs"]
+mod qa_support;
+mod qa_video;

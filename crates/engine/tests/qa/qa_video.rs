@@ -1,11 +1,10 @@
-mod qa_support;
+use crate::qa_support::*;
 use nuzky_engine::{
     Renderer, Wait,
     media::{VideoDecoder, decode_size, probe},
     model::*,
     worker::{Missed, Patience, VideoWorker},
 };
-use qa_support::*;
 use std::{
     path::Path,
     process::Command,

@@ -1,9 +1,8 @@
-mod qa_support;
+use crate::qa_support::*;
 use nuzky_engine::{
     edit::{CaptionSegment, EditCmd, Editor, TimeRange},
     model::*,
 };
-use qa_support::*;
 fn asset(id: &str, duration: i64) -> Asset {
     Asset {
         id: id.into(),

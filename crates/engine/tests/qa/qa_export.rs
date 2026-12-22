@@ -1,4 +1,4 @@
-mod qa_support;
+use crate::qa_support::*;
 use nuzky_engine::{
     export::{
         AudioFormat, AudioLoudness, Delivery, ExportOptions, ExportPhase, Quality, export, export_size, hardware_hevc,
@@ -7,7 +7,6 @@ use nuzky_engine::{
     media::probe,
     model::*,
 };
-use qa_support::*;
 use std::{
     path::{Path, PathBuf},
     process::Command,

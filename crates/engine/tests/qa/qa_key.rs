@@ -1,14 +1,13 @@
 //! Chroma key: patches of known colours in front of a screen, drawn over a track below, against what each patch must
 //! look like; and the screen's colour found and picked in a phone's sideways video.
-mod qa_support;
 
 use std::path::{Path, PathBuf};
 
+use crate::qa_support::*;
 use nuzky_engine::key::{find_screen, pick_color};
 use nuzky_engine::media::probe;
 use nuzky_engine::model::*;
 use nuzky_engine::{Pending, Renderer, Wait, matte};
-use qa_support::*;
 
 const GREEN: [u8; 3] = [56, 161, 87];
 const BLUE: [u8; 3] = [24, 86, 196];

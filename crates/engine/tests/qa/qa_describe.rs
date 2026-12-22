@@ -1,6 +1,5 @@
-mod qa_support;
+use crate::qa_support::*;
 use nuzky_engine::media::describe;
-use qa_support::*;
 
 #[test]
 fn describe_phone_headers_without_private_metadata() {

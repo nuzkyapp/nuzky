@@ -1,6 +1,5 @@
-mod qa_support;
+use crate::qa_support::*;
 use nuzky_engine::media::{VideoDecoder, extract_pcm, probe};
-use qa_support::*;
 use std::io::ErrorKind;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
