@@ -208,7 +208,7 @@ fn laid_in(
     let made = spec(parts).and_then(|(spec, moves)| {
         let duration = parts.scene_us as f64 / 1e6;
         let laid = layout::lay_out_scene(&mut state.fonts, &spec, &moves, &project.canvas, cues, duration, &images)?;
-        let built = spec.three.as_ref().map(|t| three::build(t, &spec.theme, cues, duration, &mut state.fonts));
+        let built = spec.three.as_ref().map(|t| three::build(t, &spec.theme, cues, duration, canvas_size(project), &mut state.fonts));
         Ok((laid, built.transpose()?))
     });
     if state.layouts.len() >= MAX_LAYOUTS {
@@ -299,10 +299,24 @@ pub fn has_three(clip: &Clip) -> bool {
     Parts::of(clip).is_some_and(|parts| parts.scene.get("three").is_some_and(|t| !t.is_null()))
 }
 
+fn canvas_size(project: &Project) -> [f32; 2] {
+    [project.canvas.width.max(1) as f32, project.canvas.height.max(1) as f32]
+}
+
 /// Whether the person in the main footage stands in front of the graphic's 3D part.
 pub fn behind_person(clip: &Clip) -> bool {
     let front = |scene: &Value| scene.pointer("/three/front").and_then(Value::as_str) == Some("person");
     matches!(&clip.content, ClipContent::Graphic { scene, .. } if front(scene))
+}
+
+/// Whether the graphic's 3D part has the person in the main footage standing in it.
+pub fn holds_person(clip: &Clip) -> bool {
+    fn any(objects: Option<&Value>) -> bool {
+        objects.and_then(Value::as_array).into_iter().flatten().any(|o| {
+            o.get("type").and_then(Value::as_str) == Some("person") || any(o.get("children"))
+        })
+    }
+    matches!(&clip.content, ClipContent::Graphic { scene, .. } if any(scene.pointer("/three/objects")))
 }
 
 /// The graphic's 3D part at timeline time `t_us` with its flat picture over it; `None` for a graphic without one.
@@ -435,7 +449,7 @@ pub fn check(project: &Project, parts: Parts, duration_us: i64) -> Result<(), St
     let duration = parts.scene_us as f64 / 1e6;
     layout::lay_out_scene(&mut state.fonts, &spec, &moves, &project.canvas, &cues, duration, &images)?;
     if let Some(three) = &spec.three {
-        three::build(three, &spec.theme, &cues, duration, &mut state.fonts)?;
+        three::build(three, &spec.theme, &cues, duration, canvas_size(project), &mut state.fonts)?;
     }
     if images.len() > image::MAX_PICTURES {
         return Err(format!("a scene shows at most {} pictures", image::MAX_PICTURES));

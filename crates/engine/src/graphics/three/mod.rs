@@ -84,6 +84,10 @@ impl Motion {
 #[derive(Clone, Debug)]
 struct Material {
     colors: Vec<[f32; 4]>,
+    turns: Option<([f32; 4], Num)>,
+    light: Num,
+    /// The part of the frame that stays whole around the person: left, top, right and bottom, 0..1.
+    keep: Option<[f32; 4]>,
     edge: Option<[f32; 4]>,
     metalness: Num,
     roughness: Num,
@@ -104,7 +108,9 @@ struct Lettering {
     max_width: Option<f32>,
     depth: f32,
     bevel: f32,
-    value: Option<(Num, NumFmt)>,
+    value: Option<(Num, Num, NumFmt)>,
+    /// The line is as wide as this.
+    width: Option<f32>,
     /// The letters of each string it has shown: their bodies and where they stand.
     laid: Mutex<HashMap<String, Arc<Vec<Letter>>>>,
 }
@@ -117,6 +123,9 @@ struct Letter {
 
 enum Kind {
     Group,
+    /// A box of any size: one mesh of its corners, pulled apart in the shader.
+    Box { corners: Arc<Mesh>, size: Box<[Num; 3]>, own: f32 },
+    Person(Arc<Mesh>),
     Mesh(Arc<Mesh>),
     Surface { at: Box<[Num; 3]>, cells: usize },
     Text(Box<Lettering>),
@@ -128,7 +137,9 @@ struct Object {
     motion: Motion,
     each: Option<Motion>,
     material: Material,
-    points: Option<Vec<P3>>,
+    points: Option<Vec<(P3, [f32; 2])>>,
+    look: Option<[Num; 3]>,
+    shown: Option<Num>,
     stand: bool,
     shadow: bool,
     /// How much the shades of its copies differ.
@@ -150,6 +161,7 @@ struct Lamp {
     position: [Num; 3],
     target: [Num; 3],
     color: [f32; 4],
+    turns: Option<([f32; 4], Num)>,
     intensity: Num,
     angle: Num,
     soft: f32,
@@ -180,6 +192,7 @@ pub struct Built {
     floor: Option<Plane>,
     wall: Option<Plane>,
     background: Option<([f32; 4], Num)>,
+    background_turns: Option<([f32; 4], Num)>,
     dim: Num,
     glow: Num,
     opacity: Num,
@@ -222,6 +235,8 @@ pub struct Instance {
     pub edge: [f32; 4],
     pub mat: [f32; 4],
     pub more: [f32; 4],
+    /// How far each corner of a box is pulled out, and half its width for its picture.
+    pub pull: [f32; 4],
 }
 
 pub struct Batch {
@@ -307,7 +322,17 @@ impl Frame {
     }
 }
 
+/// The picture of the person cut out of the main footage, as a material names it.
+pub const PERSON: &str = "@person";
+
+fn turned(from: [f32; 4], turns: &Option<([f32; 4], Num)>, vars: &Vars) -> [f32; 4] {
+    let Some((to, mix)) = turns else { return from };
+    let k = mix.at(vars).clamp(0.0, 1.0);
+    std::array::from_fn(|c| from[c] + (to[c] - from[c]) * k)
+}
+
 struct Maker<'a> {
+    canvas: [f32; 2],
     clock: Clock<'a>,
     theme: &'a Theme,
     fonts: &'a mut Fonts,
@@ -395,6 +420,14 @@ impl Maker<'_> {
         parse_color(text, self.theme).map(linear)
     }
 
+    fn turns(&self, to: &Option<String>, mix: &Option<NumSpec>) -> Result<Option<([f32; 4], Num)>, String> {
+        match (to, mix) {
+            (None, None) => Ok(None),
+            (Some(to), Some(mix)) => Ok(Some((self.color(to)?, Num::of(mix, &self.clock)?))),
+            _ => Err("colorTo and colorMix go together".into()),
+        }
+    }
+
     fn material(&mut self, spec: &ObjectSpec) -> Result<Material, String> {
         let colors = match (&spec.colors, &spec.color) {
             (Some(list), _) if !list.is_empty() => list.iter().map(|c| self.color(c)).collect::<Result<_, _>>()?,
@@ -419,18 +452,22 @@ impl Maker<'_> {
         {
             self.pictures.push(id.clone());
         }
+        let glassy = spec.glass.is_some();
         Ok(Material {
             colors,
+            turns: self.turns(&spec.color_to, &spec.color_mix)?,
+            light: self.num(&spec.light, 0.7)?,
+            keep: spec.keep,
             edge: spec.side_color.as_deref().map(|c| self.color(c)).transpose()?,
             metalness: self.num(&spec.metalness, 0.0)?,
-            roughness: self.num(&spec.roughness, 0.4)?,
+            roughness: self.num(&spec.roughness, 0.45)?,
             emissive: self.num(&spec.emissive, 0.0)?,
-            clearcoat: self.num(&spec.clearcoat, 0.0)?,
+            clearcoat: self.num(&spec.clearcoat, if glassy { 0.0 } else { 0.3 })?,
             glass: self.num(&spec.glass, 0.0)?,
             opacity: self.num(&spec.opacity, 1.0)?,
-            grain: spec.grain.unwrap_or(0.0).clamp(0.0, 2.0),
-            grain_size: 1.0 / spec.grain_size.unwrap_or(0.05).clamp(0.001, 10.0),
-            picture: spec.map.clone(),
+            grain: spec.grain.unwrap_or(if glassy { 0.0 } else { 0.05 }).clamp(0.0, 2.0),
+            grain_size: 1.0 / spec.grain_size.unwrap_or(0.035).clamp(0.001, 10.0),
+            picture: if spec.kind == "person" { Some(PERSON.into()) } else { spec.map.clone() },
             shader,
         })
     }
@@ -458,7 +495,8 @@ impl Maker<'_> {
         }
         let material = self.material(spec)?;
         let kind = self.body(spec)?;
-        let count = spec.count.unwrap_or(1);
+        let points = spec.points.as_ref().map(|p| self.points(p, spec.count)).transpose()?;
+        let count = points.as_ref().map_or(spec.count.unwrap_or(1), Vec::len);
         if !(1..=MAX_COUNT).contains(&count) {
             return Err(format!("count is 1 to {MAX_COUNT}"));
         }
@@ -475,7 +513,9 @@ impl Maker<'_> {
             })?,
             each: spec.each.as_ref().map(|m| self.motion(m)).transpose()?,
             material,
-            points: spec.points.as_ref().map(|p| self.points(p, count)).transpose()?,
+            points,
+            look: spec.look_at.is_some().then(|| self.three(&spec.look_at, [0.0; 3], "lookAt")).transpose()?,
+            shown: spec.shown.as_ref().map(|s| Num::of(s, &self.clock)).transpose()?,
             stand: spec.stand.unwrap_or(false),
             shadow: spec.shadow.unwrap_or(true),
             // A crowd in one shade reads as a stamp.
@@ -484,7 +524,16 @@ impl Maker<'_> {
         })
     }
 
-    fn points(&mut self, spec: &Points, count: usize) -> Result<Vec<P3>, String> {
+    fn points(&mut self, spec: &Points, count: Option<usize>) -> Result<Vec<(P3, [f32; 2])>, String> {
+        if let Some([w, h]) = spec.tiles {
+            let (rows, columns) = (spec.rows.unwrap_or(8).clamp(1, 60), spec.columns.unwrap_or(4).clamp(1, 60));
+            if !(0.01..=1000.0).contains(&w) || !(0.01..=1000.0).contains(&h) {
+                return Err("points.tiles is [width, height]".into());
+            }
+            let (gap, uneven) = (spec.gap.unwrap_or(0.08).clamp(0.0, 10.0), spec.uneven.unwrap_or(0.5).clamp(0.0, 1.0));
+            return Ok(mesh::tiles([w, h], rows, columns, gap, uneven));
+        }
+        let count = count.unwrap_or(1000).clamp(1, MAX_COUNT);
         let shapes = match (&spec.text, &spec.d) {
             (Some(text), None) => {
                 let style = style(spec.font.as_deref().unwrap_or(&self.theme.font), "center", self.fonts)?;
@@ -503,17 +552,21 @@ impl Maker<'_> {
                 all
             }
             (None, Some(d)) => drawn(d, spec.size.unwrap_or(3.0))?,
-            _ => return Err("points come from a text or a d".into()),
+            _ => return Err("points come from tiles, a text or a d".into()),
         };
-        Ok(mesh::scatter(&shapes, count))
+        Ok(mesh::scatter(&shapes, count).into_iter().map(|p| (p, [0.0; 2])).collect())
     }
 
     fn body(&mut self, spec: &ObjectSpec) -> Result<Kind, String> {
-        let size = |k: usize, default: f32| match &spec.size {
-            None => default,
-            Some(spec::Size::One(v)) => *v,
-            Some(spec::Size::Each(all)) => all.get(k).copied().unwrap_or(default),
+        let sides = match &spec.size {
+            None => Vec::new(),
+            Some(spec::Size::One(v)) => vec![Num::of(v, &self.clock)?],
+            Some(spec::Size::Each(all)) => all.iter().map(|v| Num::of(v, &self.clock)).collect::<Result<_, _>>()?,
         };
+        if spec.kind != "box" && !sides.iter().all(Num::constant) {
+            return Err("only a box takes expressions in size; change others with scale".into());
+        }
+        let size = |k: usize, default: f32| sides.get(k).map_or(default, |v| v.at(&Vars::default()));
         let positive = |v: f32, name: &str| {
             if v.is_finite() && (0.0..=1000.0).contains(&v) { Ok(v) } else { Err(format!("{name} is 0 to 1000")) }
         };
@@ -524,16 +577,20 @@ impl Maker<'_> {
             "group" => Kind::Group,
             "text" => Kind::Text(Box::new(self.lettering(spec, size(0, 1.5), bevel(size(0, 1.5) * 0.022)?)?)),
             "box" => {
-                let [w, h, d] = [
-                    positive(size(0, 1.0), "size")?,
-                    positive(size(1, size(0, 1.0)), "size")?,
-                    positive(size(2, size(0, 1.0)), "size")?,
-                ];
-                let bevel = bevel(w.min(h).min(d) * 0.06)?;
-                let corner = positive(spec.radius.unwrap_or(0.0), "radius")?;
-                Kind::Mesh(made(("box", bits(&[w, h, d, bevel, corner])), || {
-                    mesh::extrude(&[vec![mesh::rounded(w - bevel, h - bevel, corner)]], d, bevel, 4)
-                }))
+                let side = |k: usize| sides.get(k).or(sides.first()).cloned().unwrap_or(Num::Const(1.0));
+                let size = [side(0), side(1), side(2)];
+                let least = size.iter().filter(|n| n.constant()).map(|n| n.at(&Vars::default())).fold(f32::MAX, f32::min);
+                let bevel = bevel(if least < f32::MAX { least * 0.08 } else { 0.05 })?;
+                let corner = positive(spec.radius.unwrap_or(bevel * 1.5), "radius")?;
+                let own = 2.0 * corner.max(bevel) + bevel + 0.002;
+                let corners = made(("box", bits(&[bevel, corner])), || {
+                    mesh::extrude(&[vec![mesh::rounded(own - bevel, own - bevel, corner)]], 2.0 * bevel + 0.002, bevel, 4)
+                });
+                Kind::Box { corners, size: Box::new(size), own }
+            }
+            "person" => {
+                let [w, h] = self.canvas.map(|v| v / self.canvas[0].min(self.canvas[1]) * VIEW);
+                Kind::Person(made(("person", bits(&[w, h])), || mesh::plane(w, h)))
             }
             "plane" => {
                 let [w, h] = [positive(size(0, 1.0), "size")?, positive(size(1, size(0, 1.0)), "size")?];
@@ -592,7 +649,7 @@ impl Maker<'_> {
             }
             other => {
                 return Err(format!(
-                    "unknown type \"{other}\" (group, text, box, plane, sphere, capsule, cylinder, cone, torus, extrude, \
+                    "unknown type \"{other}\" (group, person, text, box, plane, sphere, capsule, cylinder, cone, torus, extrude, \
                      lathe, tube, surface)"
                 ));
             }
@@ -627,6 +684,7 @@ impl Maker<'_> {
             None => None,
             Some(value) => Some((
                 Num::of(value, &self.clock)?,
+                self.num(&spec.count_up, 1.0)?,
                 NumFmt {
                     decimals: spec.decimals.unwrap_or(0).min(6),
                     separator: spec.separator.clone().unwrap_or_else(|| self.theme.separator.clone()),
@@ -651,6 +709,7 @@ impl Maker<'_> {
             style,
             size,
             max_width: spec.max_width,
+            width: spec.width,
             depth: spec.depth.unwrap_or(size * 0.25).clamp(0.001, 100.0),
             bevel,
             value,
@@ -686,6 +745,7 @@ impl Maker<'_> {
             position: self.three(&spec.position, [-4.0, 7.0, 8.0], "position")?,
             target: self.three(&spec.target, [0.0; 3], "target")?,
             color: self.color(spec.color.as_deref().unwrap_or("white"))?,
+            turns: self.turns(&spec.color_to, &spec.color_mix)?,
             intensity: self.num(&spec.intensity, 1.0)?,
             angle: self.num(&spec.angle, 30.0)?,
             soft: spec.soft.unwrap_or(if kind == LampKind::Directional { 1.2 } else { 0.3 }).clamp(0.0, 20.0),
@@ -808,7 +868,7 @@ fn outline(fonts: &mut Fonts, glyph: &cosmic_text::LayoutGlyph) -> Vec<Vec<mesh:
             Command::Close => path.close_path(),
         }
     }
-    mesh::shapes(mesh::contours(&path, 0.05, false), true)
+    mesh::shapes(mesh::contours(&path, 0.05, false))
 }
 
 /// An SVG path centred on 0 with its longer side `across`, y up.
@@ -821,7 +881,7 @@ fn drawn(d: &str, across: f32) -> Result<Vec<Vec<mesh::Contour>>, String> {
     }
     let k = across as f64 / side;
     let centred = kurbo::Affine::scale(k) * kurbo::Affine::translate((-b.center().x, -b.center().y)) * path;
-    let shapes = mesh::shapes(mesh::contours(&centred, across as f64 * 0.0006, true), false);
+    let shapes = mesh::shapes(mesh::contours(&centred, across as f64 * 0.0006, true));
     if shapes.is_empty() { Err("the path d encloses nothing".into()) } else { Ok(shapes) }
 }
 
@@ -834,7 +894,10 @@ impl Lettering {
         let avail = self.max_width.map_or(1e6, |w| w / self.size * EM);
         let tl = lay_out(fonts, &runs, &self.style, avail, None);
         // A word wider than the room it has gets smaller instead of running out of the picture.
-        let fits = (avail / tl.w.max(1.0)).min(1.0);
+        let fits = match self.width {
+            Some(width) => width / self.size * EM / tl.w.max(1.0),
+            None => (avail / tl.w.max(1.0)).min(1.0),
+        };
         let k = self.size / EM * fits;
         let mut letters = Vec::new();
         for g in &tl.glyphs {
@@ -875,11 +938,12 @@ pub fn build(
     theme: &Theme,
     cues: &BTreeMap<String, f64>,
     duration: f64,
+    canvas: [f32; 2],
     fonts: &mut Fonts,
 ) -> Result<Built, String> {
     let spec: ThreeSpec = serde_json::from_value(value.clone()).map_err(|e| format!("three: {e}"))?;
     let mut m =
-        Maker { clock: Clock { cues, duration }, theme, fonts, objects: 0, shaders: Vec::new(), pictures: Vec::new() };
+        Maker { clock: Clock { cues, duration }, canvas, theme, fonts, objects: 0, shaders: Vec::new(), pictures: Vec::new() };
     let named = |name: &str| {
         let name = name.to_owned();
         move |why: String| format!("three.{name}: {why}")
@@ -912,6 +976,7 @@ pub fn build(
         floor: m.plane(&spec.floor).map_err(named("floor"))?,
         wall: m.plane(&spec.wall).map_err(named("wall"))?,
         background,
+        background_turns: m.turns(&spec.background_to, &spec.background_mix).map_err(named("background"))?,
         dim: m.num(&spec.dim, 0.0).map_err(named("dim"))?,
         glow: m.num(&spec.glow, 0.35).map_err(named("glow"))?,
         opacity: m.num(&spec.opacity, 1.0).map_err(named("opacity"))?,
@@ -1004,11 +1069,12 @@ impl Built {
                 .iter()
                 .map(|l| {
                     let k = l.intensity.at(&opens).clamp(0.0, 100.0);
+                    let color = turned(l.color, &l.turns, &opens);
                     Light {
                         kind: l.kind,
                         position: get(&l.position, &opens),
                         target: get(&l.target, &opens),
-                        color: [l.color[0] * k, l.color[1] * k, l.color[2] * k],
+                        color: [color[0] * k, color[1] * k, color[2] * k],
                         angle: l.angle.at(&opens).clamp(1.0, 150.0),
                         soft: l.soft,
                         haze: l.haze.at(&opens).clamp(0.0, 10.0),
@@ -1023,7 +1089,10 @@ impl Built {
             background: self
                 .background
                 .as_ref()
-                .map_or([0.0; 4], |(c, a)| [c[0], c[1], c[2], c[3] * a.at(&opens).clamp(0.0, 1.0)]),
+                .map_or([0.0; 4], |(c, a)| {
+                    let c = turned(*c, &self.background_turns, &opens);
+                    [c[0], c[1], c[2], c[3] * a.at(&opens).clamp(0.0, 1.0)]
+                }),
             dim: self.dim.at(&opens).clamp(0.0, 1.0),
             glow: self.glow.at(&opens).clamp(0.0, 4.0),
             opacity: self.opacity.at(&opens).clamp(0.0, 1.0),
@@ -1046,18 +1115,30 @@ impl Object {
             if g.total > MAX_INSTANCES {
                 return;
             }
-            let point = self.points.as_ref().map_or([0.0; 3], |p| p[i].map(f64::from));
+            let point = self.points.as_ref().map(|p| p[i]);
+            let (point, tile) = point.map_or(([0.0; 3], [0.0; 2]), |(p, t)| (p.map(f64::from), t.map(f64::from)));
             let inner = vars.map(|v| {
                 let (vary, copy) = self.vary.map_or((v.vary, v.copy), |vary| (vary, i as f64));
-                Vars { i: i as f64, n: self.count as f64, parent: v.i, point, vary, copy, ..v }
+                Vars { i: i as f64, n: self.count as f64, parent: v.i, point, tile, vary, copy, ..v }
             });
+            if self.shown.as_ref().is_some_and(|s| s.at(&inner[0]) == 0.0) {
+                continue;
+            }
             let mut at = [0, 1].map(|k| compose(parents[k], &self.motion.at(&inner[k])));
+            if let Some(look) = &self.look {
+                for k in 0..2 {
+                    let to = [0, 1, 2].map(|c| look[c].at(&inner[k]));
+                    at[k] = facing(&at[k], to);
+                }
+            }
             if self.stand {
                 let low = match &self.kind {
                     Kind::Mesh(mesh) => mesh.bounds[0][1],
                     Kind::Text(text) => {
                         self.letters(text, &inner[0], g.fonts).iter().fold(0.0f32, |low, l| low.min(l.at[1]))
                     }
+                    Kind::Box { size, .. } => -size[1].at(&inner[0]) / 2.0,
+                    Kind::Person(mesh) => mesh.bounds[0][1],
                     Kind::Group | Kind::Surface { .. } => 0.0,
                 };
                 let up: M34 = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, -low], [0.0, 0.0, 1.0, 0.0]];
@@ -1065,9 +1146,15 @@ impl Object {
             }
             match &self.kind {
                 Kind::Group => {}
-                Kind::Mesh(mesh) => self.put(mesh, at, &inner[0], i, g),
+                Kind::Mesh(mesh) | Kind::Person(mesh) => self.put(mesh, at, &inner[0], i, [0.0; 4], g),
+                Kind::Box { corners, size, own } => {
+                    let size = [0, 1, 2].map(|c| size[c].at(&inner[0]).clamp(0.0, 1000.0));
+                    let deep = corners.bounds[1][2] * 2.0;
+                    let pull = [(size[0] - own) / 2.0, (size[1] - own) / 2.0, (size[2] - deep) / 2.0].map(|v| v.max(-own * 0.45));
+                    self.put(corners, at, &inner[0], i, [pull[0], pull[1], pull[2], 1.0], g)
+                }
                 Kind::Surface { at: formula_at, cells } => {
-                    self.put(&Arc::new(formula(formula_at, *cells, &inner[0])), at, &inner[0], i, g)
+                    self.put(&Arc::new(formula(formula_at, *cells, &inner[0])), at, &inner[0], i, [0.0; 4], g)
                 }
                 Kind::Text(text) => {
                     let letters = self.letters(text, &inner[0], g.fonts);
@@ -1079,7 +1166,7 @@ impl Object {
                             let own = self.each.as_ref().map_or(IDENTITY, |each| each.at(&of[s]));
                             compose(&compose(&at[s], &there), &own)
                         });
-                        self.put(&letter.mesh, placed, &of[0], letter.color, g);
+                        self.put(&letter.mesh, placed, &of[0], letter.color, [0.0; 4], g);
                     }
                 }
             }
@@ -1092,11 +1179,13 @@ impl Object {
     fn letters(&self, text: &Lettering, vars: &Vars, fonts: &mut Fonts) -> Arc<Vec<Letter>> {
         match &text.value {
             None => text.letters(fonts, &text.runs[0].text),
-            Some((value, format)) => text.letters(fonts, &format.format(value.at(vars) as f64)),
+            Some((value, shown, format)) => {
+                text.letters(fonts, &format.format(value.at(vars) as f64 * shown.at(vars) as f64))
+            }
         }
     }
 
-    fn put(&self, mesh: &Arc<Mesh>, at: [M34; 2], vars: &Vars, i: usize, g: &mut Gather) {
+    fn put(&self, mesh: &Arc<Mesh>, at: [M34; 2], vars: &Vars, i: usize, pull: [f32; 4], g: &mut Gather) {
         let m = &self.material;
         let opacity = m.opacity.at(vars).clamp(0.0, 1.0);
         let size = |m: &M34| (0..3).map(|c| m[0][c].abs() + m[1][c].abs() + m[2][c].abs()).fold(0.0, f32::max);
@@ -1111,26 +1200,33 @@ impl Object {
             let (light, warm) = (1.0 + own(1.0) * 0.6, own(2.0) * 0.3);
             [r * light * (1.0 + warm), g * light, b * light * (1.0 - warm), a]
         };
-        let base = shade(m.colors[i % m.colors.len()]);
+        let person = matches!(self.kind, Kind::Person(_));
+        let base = shade(turned(m.colors[i % m.colors.len()], &m.turns, vars));
         let edge = m.edge.map_or(base, shade);
         let glass = m.glass.at(vars).clamp(0.0, 1.0);
         let instance = Instance {
             opens: at[0],
             closes: at[1],
             color: [base[0], base[1], base[2], opacity * base[3]],
-            edge: [edge[0], edge[1], edge[2], m.emissive.at(vars).clamp(0.0, 50.0)],
+            edge: if person {
+                m.keep.unwrap_or([2.0, 2.0, 2.0, 2.0])
+            } else {
+                [edge[0], edge[1], edge[2], m.emissive.at(vars).clamp(0.0, 50.0)]
+            },
             mat: [
-                m.metalness.at(vars).clamp(0.0, 1.0),
+                if person { m.light.at(vars) } else { m.metalness.at(vars) }.clamp(0.0, 1.0),
                 m.roughness.at(vars).clamp(0.0, 1.0),
                 m.clearcoat.at(vars).clamp(0.0, 1.0),
                 glass,
             ],
-            more: [m.grain, m.grain_size, vars.i as f32, m.picture.is_some() as u8 as f32],
+            more: [m.grain, m.grain_size, vars.i as f32, if person { 2.0 } else { m.picture.is_some() as u8 as f32 }],
+            pull,
         };
         for x in [0, 1] {
             for y in [0, 1] {
                 for z in [0, 1] {
-                    let p = apply(&at[0], [mesh.bounds[x][0], mesh.bounds[y][1], mesh.bounds[z][2]]);
+                    let side = |k: usize, c: usize| mesh.bounds[k][c] + if k == 0 { -pull[c] } else { pull[c] };
+                    let p = apply(&at[0], [side(x, 0), side(y, 1), side(z, 2)]);
                     for k in 0..3 {
                         g.low[k] = g.low[k].min(p[k]);
                         g.high[k] = g.high[k].max(p[k]);
@@ -1140,7 +1236,7 @@ impl Object {
         }
         let layer = if glass > 0.01 {
             Layering::Glass
-        } else if instance.color[3] < 0.995 {
+        } else if person || instance.color[3] < 0.995 {
             Layering::Clear
         } else {
             Layering::Solid
@@ -1149,6 +1245,16 @@ impl Object {
         g.batches.entry(key).or_insert_with(|| (mesh.clone(), Vec::new())).1.push(instance);
         g.total += 1;
     }
+}
+
+/// `m` turned so its front, z, points at `to`, as large as it was.
+fn facing(m: &M34, to: P3) -> M34 {
+    let at = [m[0][3], m[1][3], m[2][3]];
+    let ahead = unit(sub(to, at));
+    let right = unit(cross(if ahead[1].abs() < 0.98 { [0.0, 1.0, 0.0] } else { [0.0, 0.0, -1.0] }, ahead));
+    let up = cross(ahead, right);
+    let size: P3 = std::array::from_fn(|c| length([m[0][c], m[1][c], m[2][c]]));
+    std::array::from_fn(|r| [right[r] * size[0], up[r] * size[1], ahead[r] * size[2], at[r]])
 }
 
 /// Two axes across `d`.

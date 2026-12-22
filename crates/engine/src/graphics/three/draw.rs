@@ -189,23 +189,37 @@ struct PostUniform {
 const SHADOW: &str = r#"
 struct Caster { vp: mat4x4<f32>, shutter: vec4<f32> };
 @group(0) @binding(0) var<uniform> caster: Caster;
+@group(0) @binding(1) var linear: sampler;
+@group(1) @binding(0) var picture: texture_2d<f32>;
+struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> };
 @vertex
 fn vs(
     @location(0) pos: vec3<f32>,
     @location(4) a0: vec4<f32>, @location(5) a1: vec4<f32>, @location(6) a2: vec4<f32>,
     @location(7) b0: vec4<f32>, @location(8) b1: vec4<f32>, @location(9) b2: vec4<f32>,
-) -> @builtin(position) vec4<f32> {
+    @location(2) uv: vec2<f32>, @location(14) pull: vec4<f32>,
+) -> Out {
     let k = caster.shutter.x;
-    let p = vec4<f32>(pos, 1.0);
-    return caster.vp * vec4<f32>(dot(mix(a0, b0, k), p), dot(mix(a1, b1, k), p), dot(mix(a2, b2, k), p), 1.0);
+    let p = vec4<f32>(pos + sign(pos) * pull.xyz, 1.0);
+    var out: Out;
+    out.uv = uv;
+    out.clip = caster.vp * vec4<f32>(dot(mix(a0, b0, k), p), dot(mix(a1, b1, k), p), dot(mix(a2, b2, k), p), 1.0);
+    return out;
+}
+// A picture with clear parts, such as a person cut out, casts the shadow of its outline.
+@fragment
+fn fs(in: Out) {
+    if textureSampleLevel(picture, linear, in.uv, 0.0).a < 0.5 {
+        discard;
+    }
 }
 "#;
 
 const VERTEX: [wgpu::VertexAttribute; 4] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32];
-const INSTANCE: [wgpu::VertexAttribute; 10] = wgpu::vertex_attr_array![
+const INSTANCE: [wgpu::VertexAttribute; 11] = wgpu::vertex_attr_array![
     4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Float32x4,
-    10 => Float32x4, 11 => Float32x4, 12 => Float32x4, 13 => Float32x4
+    10 => Float32x4, 11 => Float32x4, 12 => Float32x4, 13 => Float32x4, 14 => Float32x4
 ];
 
 fn buffers() -> [Option<wgpu::VertexBufferLayout<'static>>; 2] {
@@ -266,6 +280,7 @@ pub struct Three {
     depth: wgpu::BindGroupLayout,
     bodies: HashMap<(Pass, u64), wgpu::RenderPipeline>,
     shadow: wgpu::RenderPipeline,
+    outline: wgpu::RenderPipeline,
     planes: wgpu::RenderPipeline,
     haze: wgpu::RenderPipeline,
     lens: wgpu::RenderPipeline,
@@ -412,6 +427,8 @@ pub struct Canvas<'a> {
     /// The frame below the layer, HLG when `hlg`.
     pub below: Option<&'a wgpu::Texture>,
     pub hlg: bool,
+    /// The person of the main footage alone, over the whole frame.
+    pub person: Option<&'a wgpu::Texture>,
     pub place: Place,
     /// Pixels the layer is shown with.
     pub size: (u32, u32),
@@ -489,7 +506,7 @@ impl Three {
             ],
         );
         let picture = layout("three picture", &[texture_entry(0)]);
-        let caster = layout("three shadow", &[uniform_entry()]);
+        let caster = layout("three shadow", &[uniform_entry(), sampler_entry(1, filtering)]);
         let post = layout(
             "three post",
             &[
@@ -515,10 +532,10 @@ impl Three {
         let sum = Some(wgpu::BlendState { color: ADD, alpha: ADD });
         let caster_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("three shadow"),
-            bind_group_layouts: &[Some(&caster)],
+            bind_group_layouts: &[Some(&caster), Some(&picture)],
             immediate_size: 0,
         });
-        let shadow = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let cast = |fragment: Option<&str>| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("three shadow"),
             layout: Some(&caster_layout),
             vertex: wgpu::VertexState {
@@ -536,10 +553,16 @@ impl Three {
                 bias: wgpu::DepthBiasState { constant: 2, slope_scale: 1.5, clamp: 0.0 },
             }),
             multisample: Default::default(),
-            fragment: None,
+            fragment: fragment.map(|entry| wgpu::FragmentState {
+                module: &shadow_module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
             multiview_mask: None,
             cache: None,
         });
+        let (shadow, outline) = (cast(None), cast(Some("fs")));
         let whole = |fs: &str, blend| pipeline(device, &[&post], &post_module, ["vs", fs], &[], blend, None);
         let mut bodies = HashMap::new();
         for pass in [Pass::Solid, Pass::Clear, Pass::Glass] {
@@ -579,6 +602,7 @@ impl Three {
             depth,
             bodies,
             shadow,
+            outline,
             smooth: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("three"),
                 mag_filter: wgpu::FilterMode::Linear,
@@ -696,6 +720,11 @@ impl Three {
                 Some((id, self.picture_group(device, view)))
             })
             .collect();
+        let person = super::PERSON.to_owned();
+        let mut pictures = pictures;
+        if let Some(view) = on.person {
+            pictures.insert(&person, self.picture_group(device, &view.create_view(&Default::default())));
+        }
         let plain = self.picture_group(device, &self.blank);
         let has = |layer: Layering| frame.batches.iter().any(|b| b.layer == layer);
         let (glass, hazy) = (has(Layering::Glass), frame.lights.iter().any(|l| l.haze > 0.0));
@@ -745,12 +774,18 @@ impl Three {
                 let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("three shadow"),
                     layout: &self.caster,
-                    entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }],
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.smooth) },
+                    ],
                 });
                 let mut pass = begin(encoder, None, Some((&view, true)));
-                pass.set_pipeline(&self.shadow);
                 pass.set_bind_group(0, &group, &[]);
-                self.bodies_in(&mut pass, frame, &instances, |b| b.shadow, |_, _| {});
+                self.bodies_in(&mut pass, frame, &instances, |b| b.shadow, |pass, b| {
+                    let picture = b.picture.as_ref().and_then(|id| pictures.get(id));
+                    pass.set_pipeline(if picture.is_some() { &self.outline } else { &self.shadow });
+                    pass.set_bind_group(1, picture.unwrap_or(&plain), &[]);
+                });
             }
             let main = group(&self.blank);
             let mut pass = begin(
@@ -882,7 +917,7 @@ impl Three {
             background: frame.background,
             mood: [frame.dim, frame.feather, frame.glow / GLOW_LEVELS as f32, frame.opacity],
             overlay: overlay.as_ref().map_or([0.0; 4], |(_, rect)| *rect),
-            step: [0.0; 4],
+            step: [frame.seconds, 0.0, 0.0, 0.0],
         };
         let over = overlay.as_ref().map_or(blank, |(view, _)| view);
         let group = self.post_group(device, queue, &uniform, [&targets.sum, &targets.light, &targets.up[0], over]);

@@ -848,11 +848,16 @@ impl Renderer {
                         &mut blur_used,
                     )));
                 }
-                let person = if layer.three.is_some() && crate::graphics::behind_person(first.clip) {
+                let held = crate::graphics::holds_person(first.clip);
+                let mut person = if layer.three.is_some() && (held || crate::graphics::behind_person(first.clip)) {
                     self.person_in_front(project, t_us, k, wait, playing, stop)?
                 } else {
                     None
                 };
+                let mut layer = layer;
+                if held {
+                    layer.person = person.take().map(Box::new);
+                }
                 draws.push(Draw::Layer(layer));
                 draws.extend(person.map(Draw::Layer));
             }
@@ -983,6 +988,7 @@ impl Renderer {
             effects: Vec::new(),
             color: layer.color.clone(),
             vector: None,
+            person: None,
             three: None,
         }
     }
@@ -1241,6 +1247,7 @@ impl Renderer {
             effects,
             color,
             vector,
+            person: None,
             three,
             key,
         };
@@ -1598,7 +1605,8 @@ pub(crate) fn solid(image: &Image, w: u32, h: u32) -> Layer {
         effects: Vec::new(),
         color: Default::default(),
         vector: None,
-        three: None,
+        person: None,
+            three: None,
     }
 }
 

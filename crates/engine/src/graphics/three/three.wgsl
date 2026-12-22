@@ -54,6 +54,7 @@ struct nuzky_globals {
 struct Surface {
     position: vec3<f32>, // in the body's own units
     normal: vec3<f32>, // in the world
+    view: vec3<f32>, // towards the eye, in the world
     uv: vec2<f32>,
     face: f32, // 0 the front, 1 the edge, 2 the back
     color: vec3<f32>, // linear
@@ -91,7 +92,8 @@ struct nuzky_in {
     @location(10) color: vec4<f32>, // linear, opacity
     @location(11) edge: vec4<f32>, // the edge's colour; emissive
     @location(12) mat: vec4<f32>, // metalness, roughness, clearcoat, glass
-    @location(13) more: vec4<f32>, // grain, its size, index, 1 with a picture
+    @location(13) more: vec4<f32>, // grain, its size, index, 1 with a picture, 2 the person of the footage
+    @location(14) pull: vec4<f32>, // how far a box's corners are pulled apart; 1 for a box
 };
 
 @vertex
@@ -100,7 +102,8 @@ fn nuzky_vs(v: nuzky_in) -> nuzky_vertex {
     let r0 = mix(v.a0, v.b0, k);
     let r1 = mix(v.a1, v.b1, k);
     let r2 = mix(v.a2, v.b2, k);
-    let p = vec4<f32>(v.pos, 1.0);
+    let pulled = v.pos + sign(v.pos) * v.pull.xyz;
+    let p = vec4<f32>(pulled, 1.0);
     var out: nuzky_vertex;
     out.world = vec3<f32>(dot(r0, p), dot(r1, p), dot(r2, p));
     // Normals go through the cofactors, so a stretched body stays lit right.
@@ -111,8 +114,11 @@ fn nuzky_vs(v: nuzky_in) -> nuzky_vertex {
     );
     out.normal = n * sign(dot(r0.xyz, cross(r1.xyz, r2.xyz)));
     out.clip = nuzky.vp * vec4<f32>(out.world, 1.0);
-    out.local = v.pos;
-    out.uv = v.uv;
+    out.local = pulled;
+    // A box shows its picture over its whole front, however far its corners are.
+    let half = abs(v.pos.xy) / max(2.0 * abs(v.uv - 0.5), vec2<f32>(1e-4));
+    let whole = 0.5 + sign(v.uv - 0.5) * abs(pulled.xy) / (2.0 * max(half + v.pull.xy, vec2<f32>(1e-4)));
+    out.uv = select(v.uv, whole, v.pull.w > 0.5);
     out.part = v.part;
     out.color = v.color;
     out.edge = v.edge;
@@ -265,6 +271,7 @@ fn nuzky_shade(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, metal:
     let around = reflect(-v, n);
     let mirror = nuzky_mirror(f0, rough, nv);
     var c = albedo * nuzky_glow(n) * open + nuzky_surroundings(around, rough) * mirror * mix(1.0, open, 0.75);
+    let coat_rough = clamp(rough * 0.7, 0.04, 0.6);
     let coated = coat * (0.04 + 0.96 * pow(1.0 - nv, 5.0));
     for (var i = 0; i < i32(nuzky.counts.x); i += 1) {
         let l = nuzky_lamp(i, p, n);
@@ -275,7 +282,7 @@ fn nuzky_shade(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, metal:
         let light = nuzky.lights[i].color.rgb * l.w;
         c += light * (albedo * nl + min(nuzky_ggx(n, v, l.xyz, a, f0), vec3<f32>(24.0)) * 1.4);
         if coat > 0.0 {
-            c += light * coat * min(nuzky_ggx(n, v, l.xyz, 0.01, vec3<f32>(0.04)), vec3<f32>(24.0)) * 1.4;
+            c += light * coat * min(nuzky_ggx(n, v, l.xyz, coat_rough * coat_rough, vec3<f32>(0.04)), vec3<f32>(24.0)) * 1.4;
         }
     }
     let edge = pow(1.0 - nv, 2.5) * smoothstep(-0.3, 0.8, n.y * 0.6 + 0.4) * nuzky.rim.w * open;
@@ -285,7 +292,7 @@ fn nuzky_shade(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, metal:
     }
     c += rim * edge * (0.2 + base);
     if coat > 0.0 {
-        c = c * (1.0 - coated) + nuzky_surroundings(around, 0.03) * coated * mix(1.0, open, 0.75);
+        c = c * (1.0 - coated) + nuzky_surroundings(around, coat_rough) * coated * mix(1.0, open, 0.75);
     }
     return c;
 }
@@ -339,6 +346,7 @@ fn nuzky_surface(in: nuzky_vertex) -> Surface {
     s.uv = in.uv;
     s.face = in.part;
     s.normal = normalize(in.normal);
+    s.view = normalize(nuzky.eye.xyz - in.world);
     s.color = select(in.color.rgb, in.edge.rgb, in.part > 0.5);
     s.opacity = in.color.a;
     s.metalness = in.mat.x;
@@ -367,8 +375,52 @@ fn nuzky_surface(in: nuzky_vertex) -> Surface {
     return s;
 }
 
+// The person of the footage, standing in the scene: their picture under the scene's lamps instead of the room's. The
+// edge of their outline turns away from the eye as a round body's does, so a lamp beside or behind them catches it.
+fn nuzky_person(in: nuzky_vertex) -> vec4<f32> {
+    var c = nuzky_sample_picture(in.uv, dpdx(in.uv), dpdy(in.uv));
+    // What is kept of the room around them fades into the scene at its edges.
+    let fade = vec2<f32>(0.05, 0.03);
+    let low = smoothstep(in.edge.xy, in.edge.xy + fade, in.uv);
+    let high = 1.0 - smoothstep(in.edge.zw - fade, in.edge.zw, in.uv);
+    let kept = low.x * low.y * select(high.x, 1.0, in.edge.z > 0.99) * select(high.y, 1.0, in.edge.w > 0.99);
+    if kept > 0.0 && nuzky.offset.z > 0.5 {
+        var room = textureSampleLevel(nuzky_frame, nuzky_linear, in.uv, 0.0).rgb;
+        if nuzky.size.w > 0.5 {
+            room = nuzky_hdr_to_sdr(room, 2.0);
+        }
+        c = vec4<f32>(mix(nuzky_lin(room), c.rgb, c.a), max(c.a, kept));
+    }
+    let size = vec2<f32>(textureDimensions(nuzky_picture));
+    let step = vec2<f32>(0.012 * size.y / size.x, 0.012);
+    var slope = vec2<f32>(0.0);
+    for (var k = 0; k < 8; k += 1) {
+        let a = f32(k) * 0.785398;
+        let d = vec2<f32>(cos(a), sin(a));
+        slope -= d * (textureSampleLevel(nuzky_picture, nuzky_linear, in.uv + d * step, 0.0).a
+            + textureSampleLevel(nuzky_picture, nuzky_linear, in.uv + d * step * 2.2, 0.0).a);
+    }
+    let front = normalize(in.normal) * sign(dot(normalize(in.normal), nuzky.eye.xyz - in.world));
+    let n = normalize(front + vec3<f32>(slope.x, -slope.y, 0.0) * 0.45);
+    let edge = clamp(length(slope) * 0.35, 0.0, 1.0);
+    var light = nuzky_glow(n) * 1.1;
+    var caught = nuzky.rim.rgb * nuzky.rim.w * edge * 0.35;
+    for (var i = 0; i < i32(nuzky.counts.x); i += 1) {
+        let l = nuzky_lamp(i, in.world + front * 0.05, front);
+        let color = nuzky.lights[i].color.rgb * l.w;
+        light += color * max(dot(n, l.xyz) * 0.75 + 0.25, 0.0);
+        caught += color * pow(max(dot(n, l.xyz), 0.0), 2.0) * edge * 0.5;
+    }
+    let lit = c.rgb * light + caught * (0.15 + c.rgb);
+    return vec4<f32>(mix(c.rgb, lit, in.mat.x), c.a * in.color.a);
+}
+
 @fragment
 fn nuzky_fs(in: nuzky_vertex, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    if in.more.w > 1.5 {
+        let p = nuzky_person(in);
+        return nuzky_finite(vec4<f32>(nuzky_squeeze(max(p.rgb, vec3<f32>(0.0))) * p.a, p.a));
+    }
     let v = normalize(nuzky.eye.xyz - in.world);
     var s = surface(nuzky_surface(in));
     var n = normalize(s.normal);
@@ -564,7 +616,7 @@ fn nuzky_haze(in: nuzky_whole) -> @location(0) vec4<f32> {
             // Brightest at the lamp and along the beam's middle.
             beam += on * dust * fall / (0.12 + away / l.misc.z);
         }
-        sum += l.color.rgb * l.misc.y * beam * step / l.misc.z * 0.6;
+        sum += l.color.rgb * l.misc.y * beam * step / l.misc.z * 0.4;
     }
     // Bounded for each sample, so one that sees a beam through a gap cannot outshine the others.
     return nuzky_finite(vec4<f32>(1.0 - exp(-sum), 0.0));
