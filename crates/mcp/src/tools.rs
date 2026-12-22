@@ -4382,21 +4382,19 @@ mod tests {
         let set = json!([{"type":"updateGraphic","clipId":clip,"set":{"#small.radius":0.4}}]);
         apply(json!({"request_id":"c","edits":set})).unwrap();
         let state = |arguments: Value| backend.call("get_state", arguments).unwrap().structured_content.unwrap();
+        let shown = |state: &Value| -> Value {
+            let mut clips = state["tracks"].as_array().unwrap().iter().flat_map(|t| t["clips"].as_array().unwrap());
+            clips.find(|c| c["id"] == *clip).unwrap().clone()
+        };
         for asked in [json!({}), json!({"range":[0, 1_000_000]})] {
             let state = state(asked);
-            let scene = &state["tracks"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .flat_map(|t| t["clips"].as_array().unwrap())
-                .find(|c| c["id"] == *clip)
-                .unwrap()["content"]["scene"];
+            let scene = &shown(&state)["content"]["scene"];
             assert_eq!(scene["three.objects"], json!(["[0] sphere #ff0000", "#small sphere"]), "{scene}");
             assert_eq!((&scene["name"], &scene["object_count"]), (&json!("Balls"), &json!(2)));
             assert!(scene["scene_omitted"].as_str().unwrap().contains(clip), "it says how to read the whole: {scene}");
             assert!(!state.to_string().contains("radius"), "no object comes with what it is made of");
         }
-        let mut copy = state(json!({"range":[0, 1_000_000]}))["tracks"][0]["clips"][0].clone();
+        let mut copy = shown(&state(json!({"range":[0, 1_000_000]})));
         copy["id"] = json!("copy");
         let paste = json!([{"type":"pasteClips","atUs":0,
             "clips":[{"clip":copy,"trackId":"x","trackKind":"video","keepInPlace":false}]}]);
