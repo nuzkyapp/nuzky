@@ -35,8 +35,8 @@ import { FIXED_TEXT, color, font, liquidGlass } from '../theme';
 import { Slider } from './panels/Slider';
 import { coverBottom, openPanel, useEditorWidth } from './state';
 
-/** The least the preview with Play keeps with the phone held sideways. */
-export const PREVIEW_SIDEWAYS = 130;
+/** What stands over a panel beside the preview with the phone held sideways: the project's name and Export. */
+export const HEAD_SIDEWAYS = 64;
 /** The head of a panel in the dock's place, and the edges around it and its controls. */
 const HEAD_AND_EDGES = 66;
 /** The sides of a panel over the item toolbar, and of one in the dock's place. */
@@ -46,8 +46,8 @@ const DOCK_EDGE = 14;
 const PanelEdge = createContext(EDGE);
 
 /** A tool's panel: floating glass on iOS 26, a solid sheet elsewhere. It takes the dock's place, or with `above` sits
- * over the selected item's toolbar. In the dock's place with the phone held sideways, what is under its head scrolls, so
- * the preview with Play stays above it. */
+ * over the selected item's toolbar. With the phone held sideways it stands beside the preview, and what is under its head
+ * scrolls where that is taller than the screen. */
 export function PanelFrame({ children, above, gap = above ? 8 : 10 }: { children: ReactNode; gap?: number; above?: boolean }) {
   const insets = useSafeAreaInsets();
   const width = useEditorWidth();
@@ -63,7 +63,7 @@ export function PanelFrame({ children, above, gap = above ? 8 : 10 }: { children
             bounces={false}
             nestedScrollEnabled
             keyboardShouldPersistTaps="handled"
-            style={[styles.low, { maxHeight: window.height - insets.bottom - PREVIEW_SIDEWAYS - HEAD_AND_EDGES }]}
+            style={[styles.low, { maxHeight: window.height - insets.bottom - HEAD_SIDEWAYS - HEAD_AND_EDGES }]}
             contentContainerStyle={[styles.lowContent, { gap }]}>
             {rest}
           </ScrollView>

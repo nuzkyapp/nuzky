@@ -31,7 +31,6 @@ import { Preparing } from '../src/editor/Preparing';
 import { togglePlay, useMutedPreview } from '../src/editor/playback';
 import { PreviewButtons, SafeZone } from '../src/editor/PreviewButtons';
 import { AiPanel, RunPill, useAiPanelHeight } from '../src/editor/panels/Ai';
-import { PREVIEW_SIDEWAYS } from '../src/editor/parts';
 import { FacesBar } from '../src/editor/panels/Faces';
 import { PickPanel, PickToolbar } from '../src/editor/panels/Pick';
 import type { Project } from '../src/types';
@@ -47,9 +46,10 @@ import {
   select,
   selected,
   useEditor,
+  type Item,
 } from '../src/editor/state';
 import { goTo, goToEdge, stepPlayhead, tellStep } from '../src/editor/steps';
-import { NOTHING_YET, TIMELINE_SIDEWAYS, Timeline } from '../src/editor/Timeline';
+import { NOTHING_YET, Timeline } from '../src/editor/Timeline';
 import { findLost, lostAssets, lostKind, useFinding } from '../src/editor/missing';
 import { Tour } from '../src/editor/Tour';
 import { LayerGestures } from '../src/editor/LayerGestures';
@@ -72,6 +72,8 @@ const DOCK_ROOM = 90;
 const TIMELINE_ROOM = 160;
 const PANEL_TIMELINE = 388;
 const ABOVE_PANEL = 126;
+/** What the preview's row under it needs beside a panel with the phone held sideways. */
+const SIDE_MIDDLE = 340;
 /** How long the line under the project's name says what Undo took back. */
 const UNDONE_MS = 2500;
 
@@ -341,18 +343,30 @@ export default function Editor() {
   const bottom = (
     <Bottom
       project={project}
-      panel={sideways && panel === 'ai' ? null : panel}
+      panel={panel}
       item={item}
       picking={picking}
+      sideways={sideways}
       dockBottom={dockBottom}
       safeBottom={insets.bottom}
     />
   );
 
   /** Sideways, a panel or a clip's toolbar takes the timeline's room when it is tall, and the preview with Play stays above it. */
-  const tooled = !!item || picking || (!!panel && panel !== 'ai');
-  const sideRoom = tooled && covered && !full ? Math.max(PREVIEW_SIDEWAYS, window.height - covered - 8) : undefined;
-  const sideTimeline = !full && (liquidGlass || !sideRoom || sideRoom >= PREVIEW_SIDEWAYS + TIMELINE_SIDEWAYS);
+  const besides = sideways && !!panel && panel !== 'ai';
+  const railWidth = 76 + insets.left;
+  const sideWidth = besides ? Math.max(280, Math.min(320, window.width - railWidth - insets.right - SIDE_MIDDLE)) : 250;
+  const sideHead = (
+    <View style={styles.aiHeader}>
+      <Pressable {...renaming} style={styles.aiTitleGroup}>
+        <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.aiTitle, lock && styles.dimmed]}>
+          {project.name}
+        </Text>
+        {metaRow}
+      </Pressable>
+      {exportButton}
+    </View>
+  );
   const lostNotice = !!missing && missing.path !== skipped && !exports && !fullScreen;
   const covering = fullScreen || exports || !!made || lostNotice;
   return (
@@ -368,7 +382,7 @@ export default function Editor() {
               style={[
                 styles.rail,
                 {
-                  width: 76 + insets.left,
+                  width: railWidth,
                   paddingLeft: insets.left + 14,
                   paddingTop: Math.max(insets.top, 10),
                   paddingBottom: Math.max(insets.bottom, 10),
@@ -377,13 +391,19 @@ export default function Editor() {
               <View style={styles.railBack}>{back}</View>
               <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.railTools}>
                 {DOCK_TOOLS.filter((t) => !t.hidden).map(({ id, label, Icon, open }) => {
-                  const on = id === 'ai' || id === panel;
+                  const on = id === (besides ? panel : 'ai');
                   return (
                     <Pressable
                       key={id}
                       accessibilityRole="button"
                       accessibilityState={{ selected: on }}
-                      onPress={() => (id === 'ai' ? openPanel(null) : open ? open() : openPanel(panel === id ? null : id))}
+                      onPress={() => {
+                        if (open) return open();
+                        const next = id === 'ai' || panel === id ? null : id;
+                        // A selected clip's own tools would stand in the way of one for the whole video.
+                        if (next) select(null);
+                        openPanel(next);
+                      }}
                       style={[styles.railTool, on && styles.railToolOn]}>
                       <Icon size={19} color={on ? color.accent : color.fg} />
                       <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.railLabel, on && { color: color.accent }]}>
@@ -397,7 +417,7 @@ export default function Editor() {
             </View>
             <EditorWidth.Provider value={middle || null}>
               <View style={styles.middle} onLayout={(e) => setMiddle(e.nativeEvent.layout.width)}>
-                <View style={[styles.sidePreview, { paddingTop: Math.max(insets.top, 10), maxHeight: sideRoom }]}>
+                <View style={[styles.sidePreview, { paddingTop: Math.max(insets.top, 10) }]}>
                   <View style={styles.sideVideo} onLayout={(e) => setBox(e.nativeEvent.layout)}>
                     <Preview style={StyleSheet.absoluteFill} />
                     {video && (
@@ -407,7 +427,7 @@ export default function Editor() {
                     )}
                     {layers}
                     {missingFrame || emptyFrame}
-                    {video && !empty && <PreviewButtons project={project} video={video} panel={!!panel && panel !== 'ai'} />}
+                    {video && !empty && <PreviewButtons project={project} video={video} panel={false} />}
                   </View>
                   {snapshot.openRunLabel ? (
                     <RunPill label={snapshot.openRunLabel} />
@@ -434,26 +454,30 @@ export default function Editor() {
                     </View>
                   )}
                 </View>
-                {sideTimeline && timeline}
+                {timeline}
                 <VoiceoverGuard />
-                {tooled && bottom}
+                {(item || picking) && bottom}
               </View>
             </EditorWidth.Provider>
             <View
-              style={[styles.aiColumn, { width: 250 + insets.right, paddingRight: insets.right, paddingTop: Math.max(insets.top, 14) }]}>
-              <AiPanel
-                header={
-                  <View style={styles.aiHeader}>
-                    <Pressable {...renaming} style={styles.aiTitleGroup}>
-                      <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.aiTitle, lock && styles.dimmed]}>
-                        {project.name}
-                      </Text>
-                      {metaRow}
-                    </Pressable>
-                    {exportButton}
-                  </View>
-                }
-              />
+              style={[
+                styles.aiColumn,
+                { width: sideWidth + insets.right, paddingRight: insets.right, paddingTop: Math.max(insets.top, 14) },
+              ]}>
+              {besides ? (
+                <>
+                  {sideHead}
+                  <EditorWidth.Provider value={sideWidth}>
+                    <View style={styles.sidePanel}>
+                      <View style={(item || picking) && liquidGlass ? [styles.floatingPanel, { bottom: dockBottom }] : styles.sidePanel}>
+                        <OpenTool project={project} panel={panel} item={item} picking={picking} />
+                      </View>
+                    </View>
+                  </EditorWidth.Provider>
+                </>
+              ) : (
+                <AiPanel header={sideHead} />
+              )}
               <VoiceoverGuard quiet />
             </View>
           </View>
@@ -637,38 +661,49 @@ function fitted(box: { width: number; height: number }, aspect: number) {
 }
 
 /** The dock, an open tool's panel, or the toolbar of the selected item or the picked clips with its open tool's panel above it. */
+/** The panel of the open tool: of the picked clips, the selected one or the whole video. */
+function OpenTool({ project, panel, item, picking }: { project: Project; panel: string | null; item: Item | null; picking: boolean }) {
+  if (picking) return <PickPanel project={project} id={panel} />;
+  if (item) {
+    const tool = ITEM_TOOLS.find((t) => t.id === panel);
+    return tool?.Panel ? <tool.Panel project={project} item={item} /> : null;
+  }
+  const tool = DOCK_TOOLS.find((t) => t.id === panel);
+  return tool?.Panel ? <tool.Panel project={project} /> : null;
+}
+
 function Bottom({
   project,
   panel,
   item,
   picking,
+  sideways,
   dockBottom,
   safeBottom,
 }: {
   project: Project;
   panel: string | null;
-  item: ReturnType<typeof selected>;
+  item: Item | null;
   picking: boolean;
+  /** A panel stands beside the preview then, not over the toolbar. */
+  sideways: boolean;
   dockBottom: number;
   safeBottom: number;
 }) {
   const locked = useEngine((s) => !!s.snapshot?.openRunLabel);
   if ((item || picking) && panel !== 'ai') {
-    const tool = item && ITEM_TOOLS.find((t) => t.id === panel && t.Panel);
     return (
       <View
         onLayout={coverBottom(liquidGlass ? dockBottom : 0)}
         style={liquidGlass ? [styles.floatingPanel, { bottom: dockBottom }] : { paddingBottom: safeBottom, backgroundColor: color.panel }}>
-        {picking && <PickPanel project={project} id={panel} />}
-        {item && tool?.Panel && <tool.Panel project={project} item={item} />}
+        {!sideways && <OpenTool project={project} panel={panel} item={item} picking={picking} />}
         <Bar floating={liquidGlass} tint={TOOLBAR_TINT}>
           {item ? <ItemToolbar item={item} project={project} active={panel} /> : <PickToolbar project={project} active={panel} />}
         </Bar>
       </View>
     );
   }
-  const tool = DOCK_TOOLS.find((t) => t.id === panel);
-  if (tool?.Panel) return <tool.Panel project={project} />;
+  if (DOCK_TOOLS.some((t) => t.id === panel && t.Panel)) return <OpenTool project={project} panel={panel} item={null} picking={false} />;
   return (
     <View
       onLayout={coverBottom(liquidGlass ? dockBottom : 0)}
@@ -739,6 +774,7 @@ const styles = StyleSheet.create({
   sidePlay: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   sideActions: { flexDirection: 'row', alignItems: 'center', gap: 16 },
   aiColumn: { backgroundColor: color.panel, borderLeftWidth: 1, borderLeftColor: '#ffffff12' },
+  sidePanel: { flex: 1 },
   aiHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingBottom: 10 },
   aiTitleGroup: { flex: 1, gap: 1 },
   aiTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },

@@ -2,11 +2,13 @@ import { useState, type ReactNode } from 'react';
 import { ScrollView, StyleSheet, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { LockNote, PREVIEW_SIDEWAYS, PanelFrame, PanelHead } from './parts';
+import { LockNote, HEAD_SIDEWAYS, PanelFrame, PanelHead } from './parts';
 import { useLock } from './state';
 
-/** What stands around the controls of a panel over the item toolbar: its head and edges, and the toolbar under it. */
-const AROUND = 132;
+/** The head and the edges of a panel. */
+const AROUND = 62;
+/** The item toolbar under a panel with the phone upright. */
+const TOOLBAR = 70;
 /** The least the preview with Play keeps with the phone upright. */
 const PREVIEW = 260;
 
@@ -14,7 +16,7 @@ const PREVIEW = 260;
 function useRoom() {
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  return Math.max(100, height - insets.bottom - AROUND - (width > height ? PREVIEW_SIDEWAYS : PREVIEW));
+  return Math.max(100, height - insets.bottom - AROUND - (width > height ? HEAD_SIDEWAYS : TOOLBAR + PREVIEW));
 }
 
 /** A panel with its head and, while the AI edits, why editing is off. A `dock` panel takes the dock's place; the
