@@ -620,6 +620,11 @@ fn place_music(
         said["kept_place"] = json!(true);
         return Ok(said);
     }
+    let mut gone: Vec<String> = sounding(&trial.project)
+        .filter(|(_, clip, other)| song.replaces.contains(&clip.id) && other.id != asset.id)
+        .map(|(_, _, other)| other.name.clone())
+        .collect();
+    gone.dedup();
     let mut edits = Vec::new();
     if song.new {
         edits.push(EditCmd::AddAssets { assets: vec![asset.clone()] });
@@ -645,6 +650,9 @@ fn place_music(
     edits.push(EditCmd::PasteClips { clips, at_us: from });
     trial.apply(edits)?;
     said["range_us"] = json!([from, to]);
+    if !gone.is_empty() {
+        said["replaced"] = json!(gone);
+    }
     if let Some(credit) = asset.credit.as_ref().filter(|c| c.license == nuzky_engine::model::License::CcBy) {
         said["needs_credit"] = json!(credit);
     }

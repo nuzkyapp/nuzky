@@ -32,6 +32,8 @@ const KEPT_CONTEXT_US: i64 = 200_000;
 /// whose room is louder than -50 dBFS or whose voice is fainter than -20 dBFS, one between the two (`speech_level`).
 const SPEECH_BLOCK: i64 = (SAMPLE_RATE / 100) as i64;
 const SPEECH_RMS: f32 = 0.01;
+/// The loud blocks of a recording stand this far, 12 dB, over its quiet ones when somebody speaks in it.
+const SPOKEN: f32 = 4.0;
 /// How far speech stands out of its room, 10 dB, and its quiet syllables lie under its loud ones, 20 dB.
 const OVER_ROOM: f32 = 3.162;
 const UNDER_VOICE: f32 = 0.1;
@@ -860,7 +862,8 @@ fn block_rms(samples: &[f32], index: usize) -> f32 {
 }
 
 /// The level from which a block of a recording counts as speech: -40 dBFS, higher where the room alone is about that
-/// loud, so music still comes back in the pauses, and lower where the voice is faint, so it still goes down.
+/// loud, so music still comes back in the pauses, and lower where the voice is faint, so it still goes down. A
+/// recording that is as loud throughout, such as the street under a shot nobody speaks in, tells neither.
 fn speech_level(samples: &[f32]) -> f32 {
     let blocks = samples.len() / (SPEECH_BLOCK as usize * CHANNELS);
     let looks = blocks.min(SPEECH_LOOKS);
@@ -871,6 +874,9 @@ fn speech_level(samples: &[f32]) -> f32 {
     }
     levels.sort_by(f32::total_cmp);
     let (room, voice) = (levels[levels.len() / 20], levels[levels.len() * 19 / 20]);
+    if voice < SPEECH_RMS || voice < room * SPOKEN {
+        return SPEECH_RMS;
+    }
     SPEECH_RMS.min(voice * UNDER_VOICE).max((room * OVER_ROOM).min(voice / 2.0))
 }
 
@@ -1087,6 +1093,9 @@ mod tests {
         assert!(street > 0.03 && street < 0.2, "{street}");
         let faint = speech_level(&recording(0.02, 0.0005));
         assert!(faint > 0.0005 && faint < 0.01, "{faint}");
+        for ambience in [recording(0.004, 0.003), recording(0.008, 0.0005), recording(0.03, 0.02)] {
+            assert_eq!(speech_level(&ambience), SPEECH_RMS);
+        }
         assert_eq!(speech_level(&[0.0; 9_600]), SPEECH_RMS);
     }
 

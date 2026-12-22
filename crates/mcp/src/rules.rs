@@ -124,7 +124,6 @@ pub(crate) const TOOLS: &[Rules] = &[
     rules("frame_sheet", Always, false, true, false),
     // Only mixes the timeline's speech; preparing missing sound runs as a job.
     rules("quiet_point", Always, false, true, true),
-    // Only reads one file's sound; preparing it runs as a job.
     // Only looks at one file's picture, as a job.
     rules("describe_clip", Always, false, true, true),
     rules("track_object", Always, false, true, true),
