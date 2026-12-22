@@ -410,6 +410,9 @@ impl Backend {
                     EndAction::Keep => (nuzky_session::EndAction::Keep, true),
                     EndAction::Discard => (nuzky_session::EndAction::Discard, false),
                 };
+                if keep && let Err(error) = self.lay_out_round_speakers(&a.run_id) {
+                    log::warn!("Colour fields keep their usual place for the speaker: {error:#}");
+                }
                 let mut result = serde_json::to_value(self.host.session.end_run(&a.run_id, action)?)?;
                 let through = if keep { self.cuts_through_words() } else { Vec::new() };
                 if !through.is_empty() {
@@ -3564,6 +3567,44 @@ impl Backend {
                 &mut scene["fields"],
                 &nuzky_engine::render::shots_over(&project, &cache, &[range]),
             );
+        }
+        Ok(())
+    }
+
+    /// Lays out the colour fields of a run that were added before the speaker could be found, now that their outline is
+    /// made; what is not made yet leaves them as they are.
+    fn lay_out_round_speakers(&self, run_id: &str) -> Result<()> {
+        let project = self.media_project(&self.host.session.state()?.project);
+        let cache = &self.host.cache_dir;
+        let found = project.tracks.iter().flat_map(|t| &t.clips).filter_map(|clip| {
+            let ClipContent::Graphic { scene, .. } = &clip.content else { return None };
+            let measured = |key: &str| scene.pointer(&format!("/fields/{key}")).is_some();
+            let range = [(clip.start_us, clip.end_us())];
+            if !graphics::wants_head(scene)
+                || measured("head")
+                || measured("shots")
+                || !nuzky_engine::matte::missing_in(cache, &project, &range).is_empty()
+            {
+                return None;
+            }
+            let mut fields = scene["fields"].clone();
+            graphics::fields::keep_shots(&mut fields, &nuzky_engine::render::shots_over(&project, cache, &range));
+            let set: std::collections::BTreeMap<String, Value> = ["head", "shots"]
+                .into_iter()
+                .filter_map(|key| Some((format!("fields.{key}"), fields.get(key)?.clone())))
+                .collect();
+            (!set.is_empty()).then(|| EditCmd::UpdateGraphic {
+                clip_id: clip.id.clone(),
+                scene: None,
+                set: Some(set),
+                values: None,
+                cues: None,
+            })
+        });
+        let edits: Vec<EditCmd> = found.collect();
+        if !edits.is_empty() {
+            let any = Expect { revision: None, speech_layout_key: None };
+            self.host.session.apply_edits(run_id, "speakers-found", edits, any)?;
         }
         Ok(())
     }
