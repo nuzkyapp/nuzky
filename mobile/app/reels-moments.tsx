@@ -66,7 +66,8 @@ export default function ReelsMoments() {
   const durationUs = source?.durationUs || 1;
   const making = isRunning(job) ? job : null;
   const finding = useReels((s) => s.phase !== 'idle');
-  const outOfDate = found.length > 0 && found.every((c) => stale(c) || c.status === 'rejected') && found.some(stale);
+  /** No moment is left to make: all were made, or their words moved. */
+  const spent = found.length === 0 || (found.every((c) => stale(c) || c.status === 'rejected') && found.some(stale));
 
   useFocusEffect(
     useCallback(() => {
@@ -228,9 +229,7 @@ export default function ReelsMoments() {
           <Note text={`${lost.name} is missing.`} action={`Find ${lostKind(lost)}`} onAction={() => findLost(lost)} />
         </View>
       )}
-      <ScrollView
-        style={styles.flex}
-        contentContainerStyle={[styles.list, found.length === 0 && { paddingBottom: Math.max(insets.bottom, 20) }]}>
+      <ScrollView style={styles.flex} contentContainerStyle={styles.list}>
         {list.map((c) => (
           <Moment key={c.id} c={c} thumb={thumbs[stillOf(c)]} stale={stale(c)} off={!open} lock={lock} onOpen={() => listen(c)} />
         ))}
@@ -252,17 +251,19 @@ export default function ReelsMoments() {
           />
         ))}
       </ScrollView>
-      {found.length > 0 && (
+      {found.length + made.length > 0 && (
         <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 20) }]}>
-          <View style={styles.summary}>
-            <Text style={styles.chosen}>
-              {picked.length} chosen · {time(pickedUs)} in total
-            </Text>
-            <Text style={styles.looks}>{looks.charAt(0).toUpperCase() + looks.slice(1)}</Text>
-          </View>
+          {found.length > 0 && (
+            <View style={styles.summary}>
+              <Text style={styles.chosen}>
+                {picked.length} chosen · {time(pickedUs)} in total
+              </Text>
+              <Text style={styles.looks}>{looks.charAt(0).toUpperCase() + looks.slice(1)}</Text>
+            </View>
+          )}
           {making ? (
             <ProgressRow label={making.phase || 'Making reels'} part={making.progress ?? 0} onCancel={() => stopWork(making)} />
-          ) : outOfDate || finding ? (
+          ) : spent || finding ? (
             <Button
               Icon={Sparkles}
               label={finding ? 'Finding moments…' : 'Find again'}
