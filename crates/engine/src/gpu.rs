@@ -979,6 +979,7 @@ pub struct Gpu {
     pub adapter_name: String,
     /// Draws 3D scenes, made with the first one; an error is a GPU that cannot.
     three: Option<std::result::Result<Box<Three>, String>>,
+    crown: Option<crate::graphics::three::crown::Crown>,
     /// Frames are HLG BT.2020 in 16-bit floats, for an HDR export, instead of SDR BT.709 in 8 bits.
     hdr: bool,
 }
@@ -1279,6 +1280,7 @@ impl Gpu {
             blank_lut,
             adapter_name,
             three: None,
+            crown: None,
             hdr,
         })
     }
@@ -1957,6 +1959,21 @@ impl Gpu {
                     let group = self.bind(&moved, textures.each_ref(), pw, ph, below_too.is_some());
                     let view = person.create_view(&Default::default());
                     self.draw_pass(&mut encoder, &view, [0.0; 4], &[group], false);
+                    let [corner, right, _, down] = moved.corners;
+                    let level = (corner[1] - right[1]).abs() < 0.5 && corner[1] < down[1];
+                    let cut_off = layer.person.is_some() && level && (1.0..ph as f32).contains(&corner[1]);
+                    let person = if cut_off {
+                        let whole = self.adjusted_target(adjusted_index, pw, ph);
+                        adjusted_index += 1;
+                        let format = self.frame_format();
+                        let crown = self
+                            .crown
+                            .get_or_insert_with(|| crate::graphics::three::crown::Crown::new(&self.device, format));
+                        crown.draw((&self.device, &self.queue), &mut encoder, &person, &whole, corner[1]);
+                        whole
+                    } else {
+                        person
+                    };
                     *drawn = Some(self.draw_three(
                         &mut encoder,
                         layer,
