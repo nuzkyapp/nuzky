@@ -72,7 +72,7 @@ export default function CaptionsModel() {
   const { running } = useSpeechDownload();
   const { online, cellular } = useOnline();
   const missing = missingBytes(speech, speechModel, exactTiming);
-  const recommended = speech && recommendSpeechModel(speechLanguage, speech.gpu);
+  const recommended = speech && recommendSpeechModel(speechLanguage, speech);
   const timing = speech?.wordTiming;
 
   useEffect(() => {
