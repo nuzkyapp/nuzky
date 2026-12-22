@@ -56,10 +56,10 @@ fn kept_limits(project: &Project) -> Option<(usize, usize)> {
 
 fn words_in(text: &str) -> usize {
     let words: Vec<&str> = text.split_whitespace().collect();
-    let digits = |word: &str| word.trim_end_matches(|c: char| !c.is_ascii_digit()).bytes().all(|b| b.is_ascii_digit());
+    let digits = |word: &str| !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit());
     let grouped = |pair: &&[&str]| {
         let group = pair[1].trim_end_matches(|c: char| !c.is_ascii_digit());
-        digits(pair[0]) && !pair[0].is_empty() && group.len() == 3 && digits(pair[1])
+        digits(pair[0]) && group.len() == 3 && digits(group)
     };
     words.len() - words.windows(2).filter(grouped).count()
 }

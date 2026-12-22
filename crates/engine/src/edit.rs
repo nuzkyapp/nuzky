@@ -68,6 +68,8 @@ pub fn caption_layout(canvas: &Canvas) -> &'static CaptionLayout {
 const WIDE_MIN_RATIO: f32 = 1.3;
 /// How far over speech captions of up to three lines a translation of up to two sits, as a fraction of the height.
 const TRANSLATION_OVER: f32 = 0.12;
+/// How far over the speech a translation still goes with it, in pixels of a picture whose shorter side has 1080.
+const CLOSE_OVER: f32 = 460.0;
 
 /// Where captions drawn `scale` times as large wrap so they stay inside the safe area of a vertical video; None on any
 /// other, whose texts wrap at 90 % of its width.
@@ -3854,8 +3856,10 @@ impl Project {
             ClipContent::Text { transform, .. } => transform.y,
             _ => was.y,
         };
-        let speech = self.tracks.iter().filter(|t| t.is_speech_captions()).flat_map(|t| &t.clips);
-        let speech_y = speech.filter(|c| laid_out(c)).map(y_of).next().unwrap_or(was.y) + now.y - was.y;
+        let mut speech = self.tracks.iter().filter(|t| t.is_speech_captions()).flat_map(|t| &t.clips);
+        let Some(speech_y) = speech.find(|c| laid_out(c)).map(|c| y_of(c) + now.y - was.y) else {
+            return self.keep_translations_over_speech(before);
+        };
         let kept = self.speech_cuts.iter_mut().flat_map(|c| &mut c.tracks).map(|t| &mut t.track);
         for track in self.tracks.iter_mut().chain(kept).filter(|t| t.is_captions()) {
             let translated = !track.is_speech_captions();
@@ -3868,24 +3872,24 @@ impl Project {
         }
     }
 
-    /// A translation close over the speech stays as far from it when the frame gets lower for the size of its text, as
+    /// A translation close over the speech stays as far from it for the size of its text in every shape of the frame, as
     /// the same share of a lower frame would put one over the other.
     fn keep_translations_over_speech(&mut self, before: &Canvas) {
-        let lower = |canvas: &Canvas| canvas.height as f32 / canvas.unit();
-        let ratio = lower(before) / lower(&self.canvas);
+        let units = |canvas: &Canvas| canvas.height as f32 / canvas.unit();
+        let (was, now) = (units(before), units(&self.canvas));
         let speech = self.tracks.iter().filter(|t| t.is_speech_captions()).flat_map(|t| &t.clips);
         let speech_y = speech.filter(|c| c.keyframes.is_empty()).find_map(|c| match &c.content {
             ClipContent::Text { transform, .. } => Some(transform.y),
             _ => None,
         });
-        let Some(speech_y) = speech_y.filter(|_| ratio > 1.0) else { return };
+        let Some(speech_y) = speech_y.filter(|_| (was - now).abs() > 1.0) else { return };
         let kept = self.speech_cuts.iter_mut().flat_map(|c| &mut c.tracks).map(|t| &mut t.track);
         let translated = self.tracks.iter_mut().chain(kept).filter(|t| t.is_captions() && !t.is_speech_captions());
         for clip in translated.flat_map(|t| &mut t.clips).filter(|c| c.keyframes.is_empty()) {
             let ClipContent::Text { transform, .. } = &mut clip.content else { continue };
-            let over = speech_y - transform.y;
-            if over > 0.0 && over <= 2.0 * TRANSLATION_OVER {
-                transform.y = (speech_y - over * ratio).max(-0.42);
+            let over = (speech_y - transform.y) * was;
+            if over > 0.0 && over <= CLOSE_OVER {
+                transform.y = (speech_y - over / now).max(-0.42);
             }
         }
     }
@@ -7112,7 +7116,7 @@ mod tests {
 
     #[test]
     fn a_translation_over_the_speech_stays_clear_of_it_in_a_lower_frame() {
-        let y_after = |translated_y: f32| {
+        let y_after = |translated_y: f32, shapes: &[(u32, u32)]| {
             let mut p = Project::new("ratio");
             p.canvas = Canvas { width: 1080, height: 1920, ..p.canvas };
             for (y, translation) in [(0.18, None), (translated_y, Some("cs".to_owned()))] {
@@ -7131,8 +7135,11 @@ mod tests {
                 })
                 .unwrap();
             }
-            let (background, background_blur, fps) = (None, None, None);
-            p.apply(EditCmd::SetCanvas { width: 1920, height: 1080, background, background_blur, fps }).unwrap();
+            let (background, background_blur, fps) = (None::<String>, None, None);
+            for &(width, height) in shapes {
+                let background = background.clone();
+                p.apply(EditCmd::SetCanvas { width, height, background, background_blur, fps }).unwrap();
+            }
             let y = |speech: bool| {
                 let track = p.tracks.iter().find(|t| t.is_captions() && t.is_speech_captions() == speech).unwrap();
                 let ClipContent::Text { transform, .. } = &track.clips[0].content else { unreachable!() };
@@ -7141,10 +7148,15 @@ mod tests {
             assert_eq!(y(true), 0.18, "the speech stays");
             y(false)
         };
-        let over = (0.18 - y_after(0.1)) * 1080.0;
+        let wide = [(1920, 1080)];
+        let over = (0.18 - y_after(0.1, &wide)) * 1080.0;
         assert!((over - 0.08 * 1920.0).abs() < 0.5, "as many pixels over the speech as before: {over}");
-        assert_eq!(y_after(0.3), 0.3, "a translation under the speech stays");
-        assert_eq!(y_after(-0.4), -0.4, "a translation put at the top stays");
+        assert_eq!(y_after(0.3, &wide), 0.3, "a translation under the speech stays");
+        assert_eq!(y_after(-0.4, &wide), -0.4, "a translation put at the top stays");
+        for shape in [(1080, 1080), (1920, 1080), (1080, 1350)] {
+            let back = y_after(0.06, &[shape, (1080, 1920), shape, (1080, 1920)]);
+            assert!((back - 0.06).abs() < 1e-3, "trying {shape:?} twice leaves it where it was: {back}");
+        }
     }
 
     #[test]
