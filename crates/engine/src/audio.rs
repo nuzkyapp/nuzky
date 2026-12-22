@@ -29,7 +29,7 @@ pub(crate) const QUIET_RMS: f32 = 0.0056;
 const QUIET_BELOW_KEPT: f32 = 0.1;
 const KEPT_CONTEXT_US: i64 = 200_000;
 /// Ducking listens to speech in 10 ms blocks of the files: a block louder than -40 dBFS is speech, or in a recording
-/// whose room is louder than -50 dBFS or whose voice is fainter than -20 dBFS, one between the two (`speech_level`).
+/// whose room is louder than -50 dBFS or whose voice is fainter than -20 dBFS, one between the two (`what_tells_speech`).
 const SPEECH_BLOCK: i64 = (SAMPLE_RATE / 100) as i64;
 const SPEECH_RMS: f32 = 0.01;
 /// The loud blocks of a recording stand this far, 12 dB, over its quiet ones when somebody speaks in it.
@@ -320,9 +320,9 @@ pub struct Mixer {
     sources: HashMap<PathBuf, Option<Arc<Pcm>>>,
     /// How far each cut's crossfade reads past its clips, measured once from the files.
     cuts: HashMap<CutKey, (i64, i64)>,
-    /// The level from which a block of each raw cache is speech, and which of its 10 ms blocks are, measured
-    /// once when ducking first asks: 0 not yet, 1 quiet, 2 speech.
-    speech: HashMap<PathBuf, (f32, Vec<u8>)>,
+    /// What tells speech in each raw cache, and which of its 10 ms blocks are speech, found once when ducking first
+    /// asks: 0 not yet, 1 quiet, 2 speech.
+    speech: HashMap<PathBuf, (Tells, Vec<u8>)>,
     /// Pieces of sound that keeps its pitch, by cache, the file frame at the anchor and speed.
     stretches: HashMap<(PathBuf, i64, u32), Stretch>,
     /// Gains of Match loudness and Even out volume per block of a file, by the caches they were
@@ -800,10 +800,9 @@ impl Mixer {
                 let path = pcm_path(&self.cache_dir, asset);
                 let Some(pcm) = self.open(path.clone(), asset) else { continue };
                 let samples = pcm.samples();
-                let (threshold, file) = self
-                    .speech
-                    .entry(path)
-                    .or_insert_with(|| (speech_level(samples), vec![0; pcm.frames().div_ceil(SPEECH_BLOCK as usize)]));
+                let (tells, file) = self.speech.entry(path).or_insert_with(|| {
+                    (what_tells_speech(samples), vec![0; pcm.frames().div_ceil(SPEECH_BLOCK as usize)])
+                });
                 let Some(map) = Retime::of(clip) else { continue };
                 let src0 = *source_in_us as f64 * SAMPLE_RATE as f64 / 1_000_000.0;
                 let origin = clip.start_us as f64 * SAMPLE_RATE as f64 / 1_000_000.0;
@@ -817,11 +816,16 @@ impl Mixer {
                     }
                     let (from, to) = (low.max(0.0) as i64 / SPEECH_BLOCK, high as i64 / SPEECH_BLOCK);
                     for i in from as usize..=to as usize {
-                        let Some(level) = file.get_mut(i) else { break };
-                        if *level == 0 {
-                            *level = if block_rms(samples, i) > *threshold { 2 } else { 1 };
+                        if i >= file.len() {
+                            break;
                         }
-                        speech[(block - first) as usize] |= *level == 2;
+                        if file[i] == 0 {
+                            match tells {
+                                Tells::Level(level) => file[i] = if block_rms(samples, i) > *level { 2 } else { 1 },
+                                Tells::Voice => hear(samples, i, file),
+                            }
+                        }
+                        speech[(block - first) as usize] |= file[i] == 2;
                     }
                 }
             }
@@ -861,23 +865,69 @@ fn block_rms(samples: &[f32], index: usize) -> f32 {
     (part.iter().map(|s| s * s).sum::<f32>() / part.len().max(1) as f32).sqrt()
 }
 
-/// The level from which a block of a recording counts as speech: -40 dBFS, higher where the room alone is about that
-/// loud, so music still comes back in the pauses, and lower where the voice is faint, so it still goes down. A
-/// recording that is as loud throughout, such as the street under a shot nobody speaks in, tells neither.
-fn speech_level(samples: &[f32]) -> f32 {
+/// How the speech of a recording is told from the rest of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Tells {
+    /// Blocks louder than this are speech.
+    Level(f32),
+    /// Somebody speaks in a place about as loud as they are, such as beside a waterfall, so their voice tells.
+    Voice,
+}
+
+/// -40 dBFS, higher where the room alone is about that loud, so music still comes back in the pauses, and lower where the
+/// voice is faint, so it still goes down. A recording that is as loud throughout tells by its level neither: with a voice
+/// in it the voice does, and without one, such as the street under a shot nobody speaks in, it stays at -40 dBFS.
+fn what_tells_speech(samples: &[f32]) -> Tells {
     let blocks = samples.len() / (SPEECH_BLOCK as usize * CHANNELS);
     let looks = blocks.min(SPEECH_LOOKS);
     let mut levels: Vec<f32> =
         (0..looks).map(|i| block_rms(samples, i * blocks / looks)).filter(|level| *level > 1e-5).collect();
     if levels.len() < 20 {
-        return SPEECH_RMS;
+        return Tells::Level(SPEECH_RMS);
     }
     levels.sort_by(f32::total_cmp);
     let (room, voice) = (levels[levels.len() / 20], levels[levels.len() * 19 / 20]);
-    if voice < SPEECH_RMS || voice < room * SPOKEN {
-        return SPEECH_RMS;
+    if voice < SPEECH_RMS {
+        return Tells::Level(SPEECH_RMS);
     }
-    SPEECH_RMS.min(voice * UNDER_VOICE).max((room * OVER_ROOM).min(voice / 2.0))
+    if voice < room * SPOKEN {
+        return if room > SPEECH_RMS / 2.0 && somebody_speaks(samples) {
+            Tells::Voice
+        } else {
+            Tells::Level(SPEECH_RMS)
+        };
+    }
+    Tells::Level(SPEECH_RMS.min(voice * UNDER_VOICE).max((room * OVER_ROOM).min(voice / 2.0)))
+}
+
+/// Blocks a voice is listened for in at once, 2 s, after a second that only lets the model settle.
+const HEARD_AT_ONCE: usize = 200;
+const SETTLES: usize = 100;
+/// A block this likely is a voice.
+const VOICE: f32 = 0.5;
+
+/// Marks the 2 s around block `i` in `file`.
+fn hear(samples: &[f32], i: usize, file: &mut [u8]) {
+    let size = SPEECH_BLOCK as usize * CHANNELS;
+    let from = i / HEARD_AT_ONCE * HEARD_AT_ONCE;
+    let to = (from + HEARD_AT_ONCE).min(file.len());
+    let before = from.saturating_sub(SETTLES);
+    let likely = crate::voice::speech_likelihood(&samples[before * size..(to * size).min(samples.len())]);
+    for (block, mark) in file[from..to].iter_mut().enumerate() {
+        *mark = if likely.get(from - before + block).is_some_and(|&likely| likely >= VOICE) { 2 } else { 1 };
+    }
+}
+
+/// Whether there is a voice in a twentieth or more of up to 8 stretches of a recording.
+fn somebody_speaks(samples: &[f32]) -> bool {
+    let blocks = samples.len() / (SPEECH_BLOCK as usize * CHANNELS);
+    let stretches = blocks.div_ceil(HEARD_AT_ONCE).min(8);
+    let mut file = vec![0; blocks];
+    for stretch in 0..stretches {
+        hear(samples, stretch * blocks / stretches, &mut file);
+    }
+    let heard = file.iter().filter(|&&mark| mark > 0).count();
+    file.iter().filter(|&&mark| mark == 2).count() * 20 >= heard.max(1)
 }
 
 /// `edges` are the de-click ramp lengths at the start and the end; 0 leaves that edge open.
@@ -1089,15 +1139,19 @@ mod tests {
                 })
                 .collect()
         };
-        assert_eq!(speech_level(&recording(0.2, 0.001)), SPEECH_RMS);
-        let street = speech_level(&recording(0.2, 0.03));
+        let level = |samples: &[f32]| match what_tells_speech(samples) {
+            Tells::Level(level) => level,
+            Tells::Voice => panic!("nobody speaks in this"),
+        };
+        assert_eq!(level(&recording(0.2, 0.001)), SPEECH_RMS);
+        let street = level(&recording(0.2, 0.03));
         assert!(street > 0.03 && street < 0.2, "{street}");
-        let faint = speech_level(&recording(0.02, 0.0005));
+        let faint = level(&recording(0.02, 0.0005));
         assert!(faint > 0.0005 && faint < 0.01, "{faint}");
         for ambience in [recording(0.004, 0.003), recording(0.008, 0.0005), recording(0.03, 0.02)] {
-            assert_eq!(speech_level(&ambience), SPEECH_RMS);
+            assert_eq!(level(&ambience), SPEECH_RMS);
         }
-        assert_eq!(speech_level(&[0.0; 9_600]), SPEECH_RMS);
+        assert_eq!(level(&[0.0; 9_600]), SPEECH_RMS);
     }
 
     #[test]
