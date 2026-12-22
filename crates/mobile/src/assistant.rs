@@ -201,8 +201,8 @@ pub fn run_ended(host: &Arc<Host>, run: RunInfo, changes: Vec<RunChange>) {
     let stamp = host.session.stamp();
     let tell = move |changes: &[RunChange], changed: bool, cut: bool| {
         let summary = json!({
-            "epoch": stamp.session_epoch, "revision": stamp.revision, "runId": run.run_id, "label": run.label,
-            "changes": changes, "changed": changed, "cut": cut,
+            "epoch": stamp.session_epoch, "runId": run.run_id, "label": run.label, "changes": changes,
+            "changed": changed, "cut": cut,
         });
         emit("runSummary", &summary, &[]);
         run.run_id.clone()

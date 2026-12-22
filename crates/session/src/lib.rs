@@ -238,6 +238,12 @@ impl ProjectSession {
 
     pub fn set_ui_context(&self, selection: Vec<String>, playhead_us: i64) {
         self.inner.lock().unwrap().ui = UiContext { selection, playhead_us };
+    /// The AI run undo (or with `redo`, redo) would take back or make again; None when that step is not one.
+    pub fn next_run(&self, redo: bool) -> Option<String> {
+        let inner = self.inner.lock().unwrap();
+        inner.editor.peek(redo)?.key?.strip_prefix("run:").map(str::to_owned)
+    }
+
     }
 
     pub fn edit(&self, cmds: Vec<EditCmd>, coalesce: Option<String>, expect: Expect) -> Result<EditResult> {

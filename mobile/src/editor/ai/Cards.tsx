@@ -243,7 +243,7 @@ function show(change: RunChange) {
  * earlier visit, which Undo cannot take back any more; Versions can. */
 export function RunCard({ item, past }: { item: Extract<ChatItem, { kind: 'run' }>; past: boolean }) {
   const project = useEngine((s) => s.snapshot?.project);
-  const newest = useEngine((s) => s.snapshot?.revision === item.revision);
+  const newest = useEngine((s) => s.snapshot?.undoRun === item.runId);
   const lock = useEngine((s) => (s.snapshot?.openRunLabel ? AI_EDITING : null));
   const [undoing, setUndoing] = useState(false);
   const undo = async () => {
