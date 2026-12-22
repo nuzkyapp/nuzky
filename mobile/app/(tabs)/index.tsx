@@ -1,16 +1,13 @@
-import { File } from 'expo-file-system';
 import { Redirect, useFocusEffect, useRouter } from 'expo-router';
 import { Check, ChevronRight, Ellipsis, FileX, FolderInput, Play, Plus, Scissors, Trash2, X, type LucideIcon } from 'lucide-react-native';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Image, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useCallback, useMemo, useState } from 'react';
+import { Animated, Image, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { transformAtPlayhead } from '../../../src/lib/keyframes';
-import { posterTime } from '../../../src/lib/time';
 import { showActionSheet } from '../../src/ActionSheet';
-import { StopWork, WorkLine, useWorking } from '../../src/components/WorkLine';
-import { call, sameProject, useEngine } from '../../src/engine';
-import { Glass } from '../../src/Glass';
+import { LastProject, useTallest } from '../../src/components/LastProject';
+import { useWorking } from '../../src/components/WorkLine';
+import { sameProject, useEngine } from '../../src/engine';
 import { CrashNotice, useGreeting } from '../../src/greet';
 import {
   byName,
@@ -27,7 +24,7 @@ import {
 } from '../../src/library';
 import { setSettings, useSettings } from '../../src/settings';
 import { startTour } from '../../src/tour';
-import type { Collection, HomeProject, Project } from '../../src/types';
+import type { Collection, HomeProject } from '../../src/types';
 import { FIXED_TEXT, LARGE_TEXT, color, font, time } from '../../src/theme';
 import { Button, GlassButton, ScreenTitle } from '../../src/ui';
 import { useBack } from '../../src/useBack';
@@ -43,112 +40,15 @@ const when = (ms: number) => {
   return new Date(ms).toLocaleDateString('en', { day: 'numeric', month: 'short' });
 };
 
-export const aspect = ({ width, height }: { width: number; height: number }) => {
-  const r = width / height;
-  if (Math.abs(r - 9 / 16) < 0.02) return '9:16';
-  if (Math.abs(r - 16 / 9) < 0.02) return '16:9';
-  if (Math.abs(r - 1) < 0.02) return '1:1';
-  if (Math.abs(r - 4 / 5) < 0.02) return '4:5';
-  return `${width}×${height}`;
-};
-
 const EDGE = 20;
 const COLUMNS = 3;
 /** From this text size on the cards stand two in a row, so their names fit. */
 const TWO_COLUMNS_FROM = 1.5;
 const GAP = 10;
-const RESUME_HEIGHT = 232;
 const TAB_BAR = 62;
 const NEW_PROJECT = 48;
-const LONGEST = 1920;
 /** From this many on, projects sorted by date show under titles such as Today. */
 const GROUPED_FROM = 12;
-
-type Area = { x: number; y: number; width: number; height: number };
-type Box = { width: number; height: number };
-
-const WHOLE: Area = { x: 0, y: 0, width: 1, height: 1 };
-
-/** The part of the frame that the main video's clip at `tUs` covers. */
-async function pictured(path: string, tUs: number): Promise<Area> {
-  const project = JSON.parse(await new File(`file://${path}`).text()) as Project;
-  const { width: cw, height: ch } = project.canvas;
-  const clip = project.tracks.find((t) => t.id === 'main')?.clips.find((c) => c.startUs <= tUs && c.startUs + c.durationUs > tUs);
-  if (clip?.content.type !== 'media') return WHOLE;
-  const content = clip.content;
-  const asset = project.assets.find((a) => a.id === content.assetId);
-  const t = transformAtPlayhead(clip, tUs);
-  if (!asset?.width || !asset.height || t.rotation % 360 !== 0) return WHOLE;
-  const fit = Math.min(cw / asset.width, ch / asset.height) * t.scale;
-  const [w, h] = [asset.width * fit, asset.height * fit];
-  const [left, top] = [cw * (0.5 + t.x) - w / 2, ch * (0.5 + t.y) - h / 2];
-  const crop = t.crop ?? { left: 0, top: 0, right: 0, bottom: 0 };
-  const [x0, y0] = [Math.max(0, left + crop.left * w), Math.max(0, top + crop.top * h)];
-  const [x1, y1] = [Math.min(cw, left + (1 - crop.right) * w), Math.min(ch, top + (1 - crop.bottom) * h)];
-  if (x1 - x0 < 1 || y1 - y0 < 1) return WHOLE;
-  return { x: x0 / cw, y: y0 / ch, width: (x1 - x0) / cw, height: (y1 - y0) / ch };
-}
-
-/** Where a picture of the shape `ratio` lies so `area` of it fills the box, a tall one around its upper third, where a
- * face is. */
-function covering(area: Area, ratio: number, box: Box) {
-  const width = Math.max(box.width / area.width, (box.height / area.height) * ratio);
-  const height = width / ratio;
-  const top = box.height / 2 - (area.y + area.height / 3) * height;
-  return {
-    width,
-    height,
-    left: box.width / 2 - (area.x + area.width / 2) * width,
-    top: Math.min(-area.y * height, Math.max(box.height - (area.y + area.height) * height, top)),
-  };
-}
-
-const pictures = new Map<string, { area: Area; uri?: string }>();
-
-function usePicture(project: HomeProject | undefined, box: Box) {
-  const path = project?.path;
-  const [pw, ph, durationUs] = [project?.width ?? 0, project?.height ?? 0, project?.durationUs ?? 0];
-  const key = `${path}:${project?.modifiedMs}:${box.width}x${box.height}`;
-  /** The picture of its card, when that is a cover or when a file is gone and the frame itself could be black. */
-  const still = project && (project.cover || project.missing) ? project.poster : null;
-  const wanted = !!project && project.durationUs > 0 && (!project.missing || !!still);
-  const [, redraw] = useState(0);
-  useEffect(() => {
-    if (!wanted || !path || still || pictures.has(key)) return;
-    let live = true;
-    (async () => {
-      const tUs = posterTime(durationUs);
-      const area = await pictured(path, tUs).catch(() => WHOLE);
-      pictures.set(key, { area });
-      if (live) redraw((n) => n + 1);
-      const shown = covering(area, pw / ph, box);
-      const scale = Math.min((shown.width / pw) * PixelRatio.get(), LONGEST / Math.max(pw, ph));
-      const frame = await call<string>('projectFrame', {
-        path,
-        tUs,
-        width: Math.round(pw * scale) & ~1,
-        height: Math.round(ph * scale) & ~1,
-      });
-      pictures.set(key, { area, uri: `file://${frame}` });
-      if (live) redraw((n) => n + 1);
-    })().catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, [key, wanted, still, path, pw, ph, durationUs, box]);
-  // The file is gone once the cache was cleared: it is drawn again.
-  const onError = () => {
-    if (pictures.delete(key)) redraw((n) => n + 1);
-  };
-  if (wanted && still) {
-    const ratio = project.cover ? (project.cover === 'cover_9x16' ? 9 / 16 : 16 / 9) : pw / ph;
-    return { uri: `file://${still}`, style: covering(WHOLE, ratio, box), onError };
-  }
-  const picture = pictures.get(key);
-  if (!wanted || !picture) return null;
-  const uri = picture.uri ?? (project.poster ? `file://${project.poster}` : null);
-  return uri ? { uri, style: covering(picture.area, pw / ph, box), onError } : null;
-}
 
 type Section = { title: string; projects: HomeProject[] };
 
@@ -180,8 +80,12 @@ export default function Home() {
   const working = useWorking();
   const openPath = useEngine((s) => s.snapshot?.path);
   const last = (working && projects?.find((p) => sameProject(p.path, openPath))) || projects?.find((p) => !damaged(p));
-  const resumeBox = useMemo(() => ({ width: window.width - 2 * EDGE, height: RESUME_HEIGHT }), [window.width]);
-  const resume = usePicture(whole ? last : undefined, resumeBox);
+  const led = whole && (projects === null ? !listError : !!last);
+  const tallest = useTallest();
+  const [scrollY] = useState(() => new Animated.Value(0));
+  const [nameTop, setNameTop] = useState(tallest);
+  const nameUnderBar = Math.max(61, nameTop - insets.top);
+  const underBar = led ? scrollY.interpolate({ inputRange: [nameUnderBar - 60, nameUnderBar], outputRange: [0, 1], extrapolate: 'clamp' }) : 1;
   const columns = window.fontScale >= TWO_COLUMNS_FROM ? 2 : COLUMNS;
   const tile = Math.floor((window.width - 2 * EDGE - (columns - 1) * GAP) / columns);
   const tabTop = Math.max(insets.bottom, 16) + TAB_BAR;
@@ -190,7 +94,6 @@ export default function Home() {
     return sort === 'name' ? [...some].sort(byName) : some;
   }, [projects, collection, whole, last, sort]);
   const sections = useMemo(() => sectionsOf(shown, sort === 'recent', sort === 'name' ? 'By name' : 'Recent'), [shown, sort]);
-  const count = collection === null ? (projects?.length ?? 0) : shown.length;
   const chosen = (projects ?? []).filter((p) => selection?.includes(p.path));
 
   useFocusEffect(
@@ -228,63 +131,37 @@ export default function Home() {
   if (!setUp) return <Redirect href="/setup" />;
 
   return (
-    <SafeAreaView edges={['top']} style={styles.screen}>
-      <ScrollView
+    <View style={styles.screen}>
+      <Animated.ScrollView
         contentInsetAdjustmentBehavior="never"
-        contentContainerStyle={[styles.content, { paddingBottom: tabTop + 22 + NEW_PROJECT + 24 }]}>
-        <View style={styles.titleRow}>
-          <ScreenTitle large>{selection ? `${selection.length} selected` : 'Projects'}</ScreenTitle>
-          {selecting ? (
-            <GlassButton Icon={X} label="Stop selecting" onPress={() => useLibrary.setState({ selection: null })} />
-          ) : (
-            <GlassButton Icon={Ellipsis} label="More" onPress={more} />
-          )}
-        </View>
-        {collections.length > 0 && <Collections collections={collections} current={collection} />}
-        {projects === null && (listError ? <ListError why={listError} /> : <Loading tile={tile} />)}
-        {whole && last && (
-          <View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Continue ${last.name}`}
-              accessibilityActions={MENU}
-              onAccessibilityAction={() => projectMenu(last)}
-              onPress={() => press(last)}
-              onLongPress={() => projectMenu(last)}
-              style={styles.resume}>
-              {resume && <Image source={{ uri: resume.uri }} onError={resume.onError} style={[styles.picture, resume.style]} />}
-              {last.missing && <Lost label="Media missing" over={!!resume} />}
-              <View pointerEvents="none" style={styles.scrim} />
-              <View style={styles.resumeInfo}>
-                <View style={styles.resumeText}>
-                  <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.resumeTitle}>
-                    {last.name}
-                  </Text>
-                  {working ? (
-                    <WorkLine />
-                  ) : (
-                    <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.resumeMeta}>
-                      {time(last.durationUs)}
-                      {'  ·  '}
-                      {aspect(last)}
-                      {'  ·  '}
-                      {when(last.modifiedMs)}
-                    </Text>
-                  )}
-                </View>
-                <Glass radius={20} tint="#26262a80" shadow={false}>
-                  <Pressable accessible={false} onPress={() => press(last)} style={styles.continue}>
-                    <Play size={15} color="#fff" />
-                    <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.continueLabel}>
-                      Continue
-                    </Text>
-                  </Pressable>
-                </Glass>
-              </View>
-            </Pressable>
-            {working && <StopWork />}
+        scrollEventThrottle={16}
+        onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], { useNativeDriver: true })}
+        contentContainerStyle={[styles.content, { paddingTop: led ? 0 : insets.top + 4, paddingBottom: tabTop + 22 + NEW_PROJECT + 24 }]}>
+        {led && last && (
+          <LastProject
+            key={last.path}
+            project={last}
+            edited={when(last.modifiedMs).replace('Yesterday', 'yesterday')}
+            working={working}
+            scrollY={scrollY}
+            onNameTop={setNameTop}
+            onOpen={() => press(last)}
+            onMore={more}
+          />
+        )}
+        {led && !last && <View style={[styles.waiting, { height: tallest }]} />}
+        {!led && (
+          <View style={styles.titleRow}>
+            <ScreenTitle large>{selection ? `${selection.length} selected` : 'Projects'}</ScreenTitle>
+            {selecting ? (
+              <GlassButton Icon={X} label="Stop selecting" onPress={() => useLibrary.setState({ selection: null })} />
+            ) : (
+              <GlassButton Icon={Ellipsis} label="More" onPress={more} />
+            )}
           </View>
         )}
+        {collections.length > 0 && <Collections collections={collections} current={collection} />}
+        {projects === null && (listError ? <ListError why={listError} /> : <Loading tile={tile} />)}
         {projects?.length === 0 && (
           <View style={styles.empty}>
             <Text style={styles.recent}>Start your first video</Text>
@@ -312,7 +189,7 @@ export default function Home() {
               <Text accessibilityRole="header" style={styles.recent}>
                 {section.title}
               </Text>
-              {i === 0 && <Text style={styles.count}>{count === 1 ? '1 project' : `${count} projects`}</Text>}
+              {i === 0 && <Text style={styles.count}>{shown.length === 1 ? '1 project' : `${shown.length} projects`}</Text>}
             </View>
             <View style={styles.grid}>
               {section.projects.map((project) => (
@@ -327,7 +204,8 @@ export default function Home() {
             </View>
           </View>
         ))}
-      </ScrollView>
+      </Animated.ScrollView>
+      <Animated.View pointerEvents="none" style={[styles.statusBar, { height: insets.top, opacity: underBar }]} />
       {selecting ? (
         <View style={[styles.actions, { bottom: tabTop + 22 }]}>
           <Act Icon={FolderInput} label="Move" projects={chosen} run={moveToCollection} />
@@ -343,7 +221,7 @@ export default function Home() {
         />
       )}
       <CrashNotice bottom={tabTop + 12} />
-    </SafeAreaView>
+    </View>
   );
 }
 
@@ -412,7 +290,6 @@ function Act({
 function Loading({ tile }: { tile: number }) {
   return (
     <View accessible accessibilityLabel="Loading projects" style={styles.section}>
-      <View style={styles.resume} />
       <View style={styles.grid}>
         {[0, 1, 2].map((i) => (
           <View key={i} style={[styles.thumb, { width: tile }]} />
@@ -499,7 +376,12 @@ const tabular = { fontVariant: ['tabular-nums' as const] };
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
-  content: { paddingTop: 4, paddingHorizontal: EDGE, gap: 16 },
+  content: { paddingHorizontal: EDGE, gap: 16 },
+  statusBar: { position: 'absolute', top: 0, left: 0, right: 0, backgroundColor: color.bg },
+  waiting: {
+    marginHorizontal: -EDGE,
+    backgroundImage: `linear-gradient(180deg, ${color.panel} 0%, ${color.bg} 100%)`,
+  },
   titleRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   chipRow: { flexGrow: 0, marginHorizontal: -EDGE },
   chips: { gap: 8, paddingHorizontal: EDGE },
@@ -509,31 +391,6 @@ const styles = StyleSheet.create({
   chipLabelOn: { color: '#000' },
   empty: { gap: 12, paddingVertical: 8 },
   emptyText: { color: color.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 21 },
-  resume: { height: RESUME_HEIGHT, borderRadius: 24, overflow: 'hidden', backgroundColor: color.raised },
-  picture: { position: 'absolute' },
-  scrim: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    top: 96,
-    bottom: 0,
-    backgroundImage: 'linear-gradient(180deg, #00000000 0%, #000000a6 40%, #000000d9 100%)',
-  },
-  resumeInfo: {
-    position: 'absolute',
-    left: 16,
-    right: 16,
-    top: 150,
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    justifyContent: 'space-between',
-    gap: 12,
-  },
-  resumeText: { flexShrink: 1, gap: 4 },
-  resumeTitle: { color: '#fff', fontFamily: font.bold, fontSize: 22, letterSpacing: -0.4 },
-  resumeMeta: { color: '#ffffffcc', fontFamily: font.medium, fontSize: 13, ...tabular },
-  continue: { height: 40, paddingHorizontal: 16, gap: 6, flexDirection: 'row', alignItems: 'center' },
-  continueLabel: { color: '#fff', fontFamily: font.semibold, fontSize: 15 },
   missing: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', gap: 8 },
   missingOver: { backgroundColor: '#00000080' },
   missingText: { color: color.muted, fontFamily: font.medium, fontSize: 13 },

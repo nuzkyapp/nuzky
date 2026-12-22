@@ -1,0 +1,250 @@
+import { File } from 'expo-file-system';
+import { Ellipsis, FileX } from 'lucide-react-native';
+import { useEffect, useRef, useState } from 'react';
+import { Animated, PixelRatio, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { transformAtPlayhead } from '../../../src/lib/keyframes';
+import { posterTime } from '../../../src/lib/time';
+import { call } from '../engine';
+import { projectMenu } from '../library';
+import { FIXED_TEXT, LARGE_TEXT, color, font, time } from '../theme';
+import type { HomeProject, Project } from '../types';
+import { GlassButton } from '../ui';
+import { StopWork, WorkLine } from './WorkLine';
+
+const EDGE = 20;
+const LONGEST = 1920;
+const TALLEST = 0.53;
+/** The least a wide picture shows under the status bar. */
+const SHORTEST = 230;
+/** How far the name reaches under the picture. */
+const BELOW = 24;
+/** How far down a wide picture fades in, under the status bar. */
+const FADE_IN = 40;
+
+type Area = { x: number; y: number; width: number; height: number };
+type Box = { width: number; height: number };
+
+const WHOLE: Area = { x: 0, y: 0, width: 1, height: 1 };
+
+/** The part of the frame that the main video's clip at `tUs` covers. */
+async function pictured(path: string, tUs: number): Promise<Area> {
+  const project = JSON.parse(await new File(`file://${path}`).text()) as Project;
+  const { width: cw, height: ch } = project.canvas;
+  const clip = project.tracks.find((t) => t.id === 'main')?.clips.find((c) => c.startUs <= tUs && c.startUs + c.durationUs > tUs);
+  if (clip?.content.type !== 'media') return WHOLE;
+  const content = clip.content;
+  const asset = project.assets.find((a) => a.id === content.assetId);
+  const t = transformAtPlayhead(clip, tUs);
+  if (!asset?.width || !asset.height || t.rotation % 360 !== 0) return WHOLE;
+  const fit = Math.min(cw / asset.width, ch / asset.height) * t.scale;
+  const [w, h] = [asset.width * fit, asset.height * fit];
+  const [left, top] = [cw * (0.5 + t.x) - w / 2, ch * (0.5 + t.y) - h / 2];
+  const crop = t.crop ?? { left: 0, top: 0, right: 0, bottom: 0 };
+  const [x0, y0] = [Math.max(0, left + crop.left * w), Math.max(0, top + crop.top * h)];
+  const [x1, y1] = [Math.min(cw, left + (1 - crop.right) * w), Math.min(ch, top + (1 - crop.bottom) * h)];
+  if (x1 - x0 < 1 || y1 - y0 < 1) return WHOLE;
+  return { x: x0 / cw, y: y0 / ch, width: (x1 - x0) / cw, height: (y1 - y0) / ch };
+}
+
+/** Where a picture of the shape `ratio` lies so `area` of it fills the box, a tall one around its upper third, where a
+ * face is. */
+function covering(area: Area, ratio: number, box: Box) {
+  const width = Math.max(box.width / area.width, (box.height / area.height) * ratio);
+  const height = width / ratio;
+  const top = box.height / 2 - (area.y + area.height / 3) * height;
+  return {
+    width,
+    height,
+    left: box.width / 2 - (area.x + area.width / 2) * width,
+    top: Math.min(-area.y * height, Math.max(box.height - (area.y + area.height) * height, top)),
+  };
+}
+
+/** The box a picture fills across the screen: as tall as its shape asks, between a wide one's least and a tall one's most.
+ * A wide one starts lower, so the camera's cutout does not cover a face. */
+function boxOf(area: Area, ratio: number, window: Box, top: number): Box & { top: number } {
+  const natural = (window.width * area.height) / (area.width * ratio);
+  const bottom = Math.round(Math.max(top + SHORTEST, Math.min(window.height * TALLEST, natural)));
+  const start = Math.round(Math.max(0, Math.min(top - 16, bottom - natural)));
+  return { width: window.width, height: bottom - start, top: start };
+}
+
+const pictures = new Map<string, { area: Area; uri?: string }>();
+
+function usePicture(project: HomeProject) {
+  const window = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const { path, width: pw, height: ph, durationUs } = project;
+  const key = `${path}:${project.modifiedMs}:${window.width}x${window.height}`;
+  /** The picture of its card, when that is a cover or when a file is gone and the frame itself could be black. */
+  const still = project.cover || project.missing ? project.poster : null;
+  const wanted = durationUs > 0 && (!project.missing || !!still);
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    if (!wanted || still || pictures.has(key)) return;
+    let live = true;
+    (async () => {
+      const tUs = (await call<number | null>('projectMoment', { path }).catch(() => null)) ?? posterTime(durationUs);
+      const area = await pictured(path, tUs).catch(() => WHOLE);
+      const shown = covering(area, pw / ph, boxOf(area, pw / ph, window, insets.top));
+      const scale = Math.min((shown.width / pw) * PixelRatio.get(), LONGEST / Math.max(pw, ph));
+      const frame = await call<string>('projectFrame', {
+        path,
+        tUs,
+        width: Math.round(pw * scale) & ~1,
+        height: Math.round(ph * scale) & ~1,
+      }).catch(() => null);
+      pictures.set(key, { area, uri: frame ? `file://${frame}` : undefined });
+      if (live) redraw((n) => n + 1);
+    })();
+    return () => {
+      live = false;
+    };
+  }, [key, wanted, still, path, pw, ph, durationUs, window, insets.top]);
+  // The file is gone once the cache was cleared: it is drawn again.
+  const onError = () => {
+    if (pictures.get(key)?.uri && pictures.delete(key)) redraw((n) => n + 1);
+  };
+  const known = still ? undefined : pictures.get(key);
+  const coverRatio = project.cover === 'cover_9x16' ? 9 / 16 : 16 / 9;
+  const ratio = still && project.cover ? coverRatio : pw / ph;
+  const area = known?.area ?? WHOLE;
+  const box = boxOf(area, ratio, window, insets.top);
+  const file = still ?? (known && !known.uri ? project.poster : null);
+  const uri = file ? `file://${file}` : known?.uri;
+  return { wanted, box, uri, style: covering(area, ratio, box), onError };
+}
+
+/** How tall the last project's picture is until the projects are known. */
+export const useTallest = () => Math.round(useWindowDimensions().height * TALLEST) + BELOW;
+
+/** The project opened or edited last, across the top of the screen from under the status bar, fading into the page. */
+export function LastProject({
+  project,
+  edited,
+  working,
+  scrollY,
+  onNameTop,
+  onOpen,
+  onMore,
+}: {
+  project: HomeProject;
+  edited: string;
+  working: boolean;
+  scrollY: Animated.Value;
+  onNameTop: (y: number) => void;
+  onOpen: () => void;
+  onMore: () => void;
+}) {
+  const insets = useSafeAreaInsets();
+  const { wanted, box, uri, style, onError } = usePicture(project);
+  const large = useWindowDimensions().fontScale >= LARGE_TEXT;
+  const stacked = large && !working;
+  const grows = large ? LARGE_TEXT : FIXED_TEXT;
+  const [seen] = useState(() => new Animated.Value(0));
+  const shown = useRef<string | undefined>(undefined);
+  const appear = () => {
+    if (shown.current === uri) return;
+    shown.current = uri;
+    seen.setValue(0);
+    Animated.timing(seen, { toValue: 1, duration: 250, useNativeDriver: true }).start();
+  };
+  const h = box.top + box.height;
+  const pulled = [
+    { translateY: scrollY.interpolate({ inputRange: [-h, 0], outputRange: [-h / 2, 0], extrapolate: 'clamp' }) },
+    { scale: scrollY.interpolate({ inputRange: [-h, 0], outputRange: [2, 1], extrapolate: 'clamp' }) },
+  ];
+  const atScreenTop = scrollY.interpolate({ inputRange: [-h, 0], outputRange: [-h, 0], extrapolate: 'clamp' });
+  const length = project.durationUs > 0 ? time(project.durationUs) : 'Empty';
+  return (
+    <View style={styles.whole}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Continue ${project.name}`}
+        accessibilityHint={project.missing ? 'Media missing' : undefined}
+        accessibilityActions={[{ name: 'menu', label: 'Rename, duplicate, move or delete' }]}
+        onAccessibilityAction={() => projectMenu(project)}
+        onPress={onOpen}
+        onLongPress={() => projectMenu(project)}
+        style={{ height: wanted ? h + BELOW : insets.top + (stacked ? 250 : 140) }}>
+        {({ pressed }) => (
+          <>
+            {wanted && (
+              <Animated.View style={[styles.picture, { height: h, transform: pulled }]}>
+                <View style={[styles.frame, box]}>
+                  {uri && <Animated.Image source={{ uri }} onLoad={appear} onError={onError} style={[styles.image, style, { opacity: seen }]} />}
+                  {box.top > 0 && <View style={styles.fadeIn} />}
+                </View>
+              </Animated.View>
+            )}
+            {wanted && <Animated.View pointerEvents="none" style={[styles.top, { height: insets.top + 48, transform: [{ translateY: atScreenTop }] }]} />}
+            {wanted && <View pointerEvents="none" style={[styles.fade, { top: h - (stacked ? 220 : 130), bottom: BELOW }]} />}
+            <View onLayout={(e) => onNameTop(e.nativeEvent.layout.y)} style={[styles.info, stacked && styles.stacked]}>
+              <View style={!stacked && styles.text}>
+                <Text numberOfLines={2} maxFontSizeMultiplier={grows} style={styles.name}>
+                  {project.name}
+                </Text>
+                {working ? (
+                  <WorkLine />
+                ) : (
+                  <View style={styles.line}>
+                    {project.missing && <FileX size={15} color={color.warn} />}
+                    <Text numberOfLines={1} maxFontSizeMultiplier={grows} style={styles.meta}>
+                      {project.missing ? 'Media missing' : `${length}, edited ${edited}`}
+                    </Text>
+                  </View>
+                )}
+              </View>
+              {working ? (
+                <View style={styles.stopRoom} />
+              ) : (
+                <View style={[styles.continue, pressed && styles.pressed]}>
+                  <Text maxFontSizeMultiplier={grows} style={styles.continueLabel}>
+                    Continue
+                  </Text>
+                </View>
+              )}
+            </View>
+          </>
+        )}
+      </Pressable>
+      {working && <StopWork />}
+      <GlassButton Icon={Ellipsis} label="More" onPress={onMore} style={[styles.more, { top: insets.top + 4 }]} />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  whole: { marginHorizontal: -EDGE, marginBottom: 8 },
+  picture: { position: 'absolute', top: 0, left: 0, right: 0 },
+  frame: { position: 'absolute', left: 0, overflow: 'hidden' },
+  image: { position: 'absolute' },
+  top: { position: 'absolute', top: 0, left: 0, right: 0, backgroundImage: 'linear-gradient(180deg, #00000080 0%, #00000000 100%)' },
+  fadeIn: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: FADE_IN,
+    backgroundImage: `linear-gradient(180deg, ${color.bg} 0%, ${color.bg}00 100%)`,
+  },
+  fade: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    backgroundImage: `linear-gradient(180deg, ${color.bg}00 0%, ${color.bg}b0 55%, ${color.bg} 100%)`,
+  },
+  info: { position: 'absolute', left: EDGE, right: EDGE, bottom: 0, flexDirection: 'row', alignItems: 'flex-end', gap: 16 },
+  stacked: { flexDirection: 'column', alignItems: 'stretch', gap: 12 },
+  text: { flex: 1 },
+  name: { color: color.fg, fontFamily: font.bold, fontSize: 28, lineHeight: 32, letterSpacing: -0.7 },
+  line: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 3 },
+  meta: { flexShrink: 1, color: '#ffffffc4', fontFamily: font.medium, fontSize: 15, fontVariant: ['tabular-nums'] },
+  continue: { minHeight: 46, borderRadius: 23, paddingHorizontal: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: color.fg },
+  continueLabel: { color: '#000', fontFamily: font.semibold, fontSize: 16 },
+  pressed: { opacity: 0.7 },
+  stopRoom: { width: 44 },
+  more: { position: 'absolute', right: EDGE },
+});

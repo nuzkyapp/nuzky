@@ -20,6 +20,7 @@ use nuzky_session::host::Host;
 use nuzky_session::jobs::wait_turn;
 use nuzky_session::store;
 use nuzky_session::transcripts::TranscriptStore;
+use nuzky_vision::frame::{Frame, exposure, sharpness};
 use serde_json::{Value, json};
 
 use crate::home::shown;
@@ -289,20 +290,53 @@ pub fn forget_renderer() {
     }
 }
 
+fn draw(project: &Project, t_us: i64, (width, height): (u32, u32), cache: &Path) -> Result<Vec<u8>> {
+    let mut renderer = RENDERER.lock().unwrap();
+    if renderer.is_none() {
+        *renderer = Some(self::renderer(cache)?);
+    }
+    renderer.as_mut().context("renderer")?.render(project, t_us, width, height, Wait::Exact, false)
+}
+
 /// One picture of `project`, or of a changed copy of it the editor wants to show before applying, at `t_us`.
 pub fn frame(project: Project, t_us: i64, (width, height): (u32, u32), cache: &Path) -> Result<Value> {
     nuzky_session::validate(&project)?;
     let dir = cache.join("frames");
     std::fs::create_dir_all(&dir)?;
-    let mut renderer = RENDERER.lock().unwrap();
-    if renderer.is_none() {
-        *renderer = Some(self::renderer(cache)?);
-    }
-    let rgba =
-        renderer.as_mut().context("renderer")?.render(&project, t_us, width & !1, height & !1, Wait::Exact, false)?;
+    let size = (width & !1, height & !1);
+    let rgba = draw(&project, t_us, size, cache)?;
     let path = dir.join(format!("{}.png", new_id()));
-    write_png(&path, width & !1, height & !1, &rgba)?;
+    write_png(&path, size.0, size.1, &rgba)?;
     Ok(json!(path))
+}
+
+const MOMENTS: i64 = 8;
+const MOMENT_SIDE: u32 = 320;
+
+/// The moment of `project` that makes the best large picture: the sharpest and best lit of a few spread over it. Drawn
+/// one at a time, so other pictures get their turn between them.
+pub fn best_moment(mut project: Project, cache: &Path) -> Result<Value> {
+    nuzky_session::validate(&project)?;
+    let duration = project.duration_us();
+    if project.tracks.iter().any(|track| track.id == nuzky_engine::edit::MAIN_TRACK && !track.clips.is_empty()) {
+        project.tracks.retain(|track| track.id == nuzky_engine::edit::MAIN_TRACK);
+    }
+    let (w, h) = (project.canvas.width, project.canvas.height);
+    let side = |v: u32| (v * MOMENT_SIDE / w.max(h).max(1)).max(16) & !1;
+    let size = (side(w), side(h));
+    let mut looks = Vec::new();
+    for t in (0..MOMENTS).map(|i| duration * (2 * i + 1) / (2 * MOMENTS)) {
+        let luma = Frame { width: size.0, height: size.1, rgba: draw(&project, t, size, cache)? }.luma();
+        looks.push((t, sharpness(&luma, size.0, size.1, [0.0, 0.0, size.0 as f32, size.1 as f32]), exposure(&luma)));
+    }
+    Ok(json!(best_look(&looks)))
+}
+
+/// The time of the best of `looks`, each a time, a sharpness and an exposure; the earliest of equal ones.
+fn best_look(looks: &[(i64, f32, f32)]) -> Option<i64> {
+    let sharpest = looks.iter().map(|look| look.1).fold(1e-3, f32::max);
+    let score = |look: &(i64, f32, f32)| 0.5 * look.1 / sharpest + 0.5 * look.2;
+    looks.iter().rev().max_by(|a, b| score(a).total_cmp(&score(b))).map(|look| look.0)
 }
 
 /// Pictures of `project` spread over its length, or one still a third in, for the timeline and the export screen.
@@ -339,4 +373,19 @@ pub fn thumbs(
         }
         Ok(json!(paths))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_best_look_is_sharp_and_lit_and_the_earliest_of_equals() {
+        let dark_and_blurred = (0, 2.0, 0.1);
+        let sharp_but_black = (1, 100.0, 0.0);
+        let good = (2, 90.0, 0.8);
+        assert_eq!(best_look(&[dark_and_blurred, sharp_but_black, good]), Some(2));
+        assert_eq!(best_look(&[(5, 40.0, 0.5), (9, 40.0, 0.5)]), Some(5));
+        assert_eq!(best_look(&[]), None);
+    }
 }
