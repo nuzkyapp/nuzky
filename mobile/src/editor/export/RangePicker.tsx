@@ -8,6 +8,7 @@ import { prompt } from '../../ActionSheet';
 import { result, useEngine } from '../../engine';
 import { FIXED_TEXT, color, font } from '../../theme';
 import type { Project } from '../../types';
+import { useExporting } from './exporting';
 
 type Props = {
   project: Project;
@@ -29,6 +30,9 @@ const NEAR = 22;
 /** A swipe of a screen reader. */
 const STEP_US = US / 10;
 
+/** iOS scrolls the page with the finger that moves the part unless the page is told not to. */
+const drag = (dragging: boolean) => useExporting.setState({ dragging });
+
 /** Chooses a part of the video on a strip of its pictures, by its ends or whole, or by typing the times. */
 export function RangePicker({ project, durationUs, part, onChange, onShow }: Props) {
   const [width, setWidth] = useState(0);
@@ -46,6 +50,7 @@ export function RangePicker({ project, durationUs, part, onChange, onShow }: Pro
       live = false;
     };
   }, [w, h]);
+  useEffect(() => () => drag(false), []);
 
   const track = Math.max(1, width - 2 * HANDLE);
   const x = (tUs: number) => HANDLE + (tUs / durationUs) * track;
@@ -57,6 +62,7 @@ export function RangePicker({ project, durationUs, part, onChange, onShow }: Pro
       onStartShouldSetPanResponder: () => true,
       onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: (e) => {
+        drag(true);
         const { part, x } = now.current;
         const at = e.nativeEvent.locationX;
         const [start, end] = [at - x(part.startUs), at - x(part.endUs)];
@@ -81,6 +87,8 @@ export function RangePicker({ project, durationUs, part, onChange, onShow }: Pro
         onChange({ ...from, [grip]: tUs });
         onShow(tUs);
       },
+      onPanResponderRelease: () => drag(false),
+      onPanResponderTerminate: () => drag(false),
     }),
   ).current;
 

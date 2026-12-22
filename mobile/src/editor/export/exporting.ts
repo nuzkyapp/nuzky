@@ -38,6 +38,8 @@ type Exporting = {
   part: TimeRange | null;
   /** The part Part starts with. */
   firstPart: TimeRange;
+  /** A finger moves the part, so the settings around it hold still. */
+  dragging: boolean;
   /** The AI run a recap shows, or null for everything cut since the import. */
   run: string | null;
   /** An export runs, from the press on Export until its file is saved. */
@@ -57,6 +59,7 @@ const CLOSED: Omit<Exporting, 'busy' | 'job' | 'copying'> = {
   options: null,
   part: null,
   firstPart: { startUs: 0, endUs: 0 },
+  dragging: false,
   run: null,
   stopped: null,
   done: null,

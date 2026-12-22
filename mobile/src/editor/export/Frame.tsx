@@ -44,6 +44,7 @@ export function Frame({ stage, settings, line, note, action, second }: Props) {
   const insets = useSafeAreaInsets();
   const what = useExporting((s) => s.what);
   const busy = useExporting((s) => s.busy);
+  const still = useExporting((s) => s.dragging);
   const tabs = (
     <View style={styles.tabs}>
       <Segmented
@@ -89,7 +90,11 @@ export function Frame({ stage, settings, line, note, action, second }: Props) {
         <View style={styles.sideways}>
           <View style={styles.stage}>{stage}</View>
           <View style={styles.side}>
-            <ScrollView alwaysBounceVertical={false} style={styles.scroll} contentContainerStyle={styles.sideContent}>
+            <ScrollView
+              scrollEnabled={!still}
+              alwaysBounceVertical={false}
+              style={styles.scroll}
+              contentContainerStyle={styles.sideContent}>
               {tabs}
               {rows}
             </ScrollView>
@@ -100,7 +105,7 @@ export function Frame({ stage, settings, line, note, action, second }: Props) {
         <>
           {tabs}
           <View style={styles.stage}>{stage}</View>
-          <ScrollView alwaysBounceVertical={false} style={styles.scroll}>
+          <ScrollView scrollEnabled={!still} alwaysBounceVertical={false} style={styles.scroll}>
             {rows}
           </ScrollView>
           {footer}
