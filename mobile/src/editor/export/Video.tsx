@@ -25,7 +25,7 @@ import { fileName } from '../../files';
 import { setSettings, useSettings } from '../../settings';
 import { LARGE_TEXT, color, gallery, time } from '../../theme';
 import { useChapterList } from '../../transcript';
-import type { Project } from '../../types';
+import type { Clip, Project } from '../../types';
 import { Group, Row, Segmented } from '../../ui';
 import { QUALITIES, useAnswer, type Estimate } from '../exportQuality';
 import { mainClips, projectDuration } from '../state';
@@ -244,7 +244,8 @@ export function VideoExport({ project, page, setPage }: PageProps) {
     ),
   };
 
-  const clips = mainClips(project).length;
+  const inside = ({ startUs, durationUs }: Clip) => !range || (startUs < range.endUs && startUs + durationUs > range.startUs);
+  const clips = mainClips(project).filter(inside).length;
   const at = range ? (shown ?? range.startUs) : playhead || posterTime(length);
   const size = estimate && `About ${fileSize((estimate.bytesPerSecond[options.quality] * length) / US)}`;
   return (

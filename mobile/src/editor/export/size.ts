@@ -1,6 +1,7 @@
 import { Paths } from 'expo-file-system';
 
 export function fileSize(bytes: number, decimals = 0): string {
+  if (bytes < 1e5) return `${Math.round(bytes / 1e3)} kB`;
   if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(bytes >= 1e10 ? 0 : 1)} GB`;
   return `${(bytes / 1e6).toFixed(bytes < 1e6 ? 1 : decimals)} MB`;
 }
