@@ -160,6 +160,8 @@ pub struct Backend {
     vision_refused: vision_models::Refused,
     /// The edits of the last batch that was refused, so its `fix` need not send them again.
     rejected: Mutex<Option<Value>>,
+    /// The jobs that find the person only in the frames a picture shows, by the revision and the times they are for.
+    glances: Mutex<HashMap<(u64, Vec<i64>), String>>,
     /// The scene model is asked for apart from the face and person models, so declining one keeps the other.
     scene_refused: vision_models::Refused,
     /// How long a job this client's tool starts, or the sound it prepares, is waited for before the tool answers: the
@@ -210,6 +212,7 @@ impl Backend {
             model_refused: Arc::default(),
             vision_refused: Arc::default(),
             rejected: Mutex::default(),
+            glances: Mutex::default(),
             scene_refused: Arc::default(),
             answer_within: None,
             phone: None,
@@ -701,7 +704,7 @@ impl Backend {
                 found.times
             }
         };
-        self.await_mattes(&project, state)?;
+        self.await_mattes(&project, state, &times)?;
         let bytes = media::contact_sheet(&project, &times, args.width, args.safe_area, &self.host.cache_dir)?;
         info["times_us"] = json!(times);
         let on_head = nuzky_engine::render::on_heads(&project, &self.host.cache_dir, &times);
@@ -744,7 +747,10 @@ impl Backend {
             let why = graphics::issues(&project).into_iter().find(|(id, _)| id == clip_id).map(|(_, why)| why);
             format!("GRAPHIC_BROKEN: {}", why.unwrap_or_else(|| "the graphic draws nothing".into()))
         })?;
-        self.await_mattes(&project, state)?;
+        let mut at: Vec<i64> = seen.texts.iter().map(|text| text.time_us).collect();
+        at.sort_unstable();
+        at.dedup();
+        self.await_mattes(&project, state, &[&times[..], &at].concat())?;
         let bytes = media::contact_sheet(&project, &times, args.width, args.safe_area, &self.host.cache_dir)?;
         let mut hidden = project.clone();
         if let Some(ClipContent::Graphic { scene, .. }) = hidden
@@ -756,9 +762,6 @@ impl Backend {
         {
             *scene = seen.without_texts;
         }
-        let mut at: Vec<i64> = seen.texts.iter().map(|text| text.time_us).collect();
-        at.sort_unstable();
-        at.dedup();
         let behind = media::frames(&hidden, &at, CONTRAST_WIDTH, &self.host.cache_dir)?;
         let k = CONTRAST_WIDTH as f32 / project.canvas.width.max(1) as f32;
         let contrast: Vec<Value> = seen
@@ -3403,7 +3406,7 @@ impl Backend {
         ensure!((96..=full).contains(&width), "INVALID_ARGUMENTS: width must be 96..={full}");
         cover_media(&project, thumbnail)?;
         if thumbnail.image.is_none() {
-            self.await_mattes(&project, state)?;
+            self.await_mattes(&project, state, &[thumbnail.time_us])?;
         }
         let mut renderer = Renderer::new().context("Starting frame renderer")?;
         renderer.use_mattes(self.host.cache_dir.clone(), Pending::Fail);
@@ -3570,13 +3573,68 @@ impl Backend {
         )
     }
 
-    /// `require_mattes` for a tool whose answer is a picture: waits a while for the outlines, so an agent that asked for
-    /// several pictures at once gets them instead of an error for each.
-    fn await_mattes(&self, project: &Project, state: &SessionState) -> Result<()> {
+    /// Waits a while for the outlines a picture of the frames at `times` shows, so an agent that asked for several
+    /// pictures at once gets them instead of an error for each. They are found first; those of the rest of the project
+    /// follow in the background, which the preview and an export wait for.
+    fn await_mattes(&self, project: &Project, state: &SessionState, times: &[i64]) -> Result<()> {
+        let cache = &self.host.cache_dir;
+        let eyes = !nuzky_engine::eyes::missing(cache, project).is_empty();
+        let ready = || !eyes && nuzky_engine::matte::missing_at(cache, project, times).is_empty();
+        if ready() {
+            return Ok(());
+        }
         let Err(error) = self.require_mattes(project, state) else { return Ok(()) };
-        let Some(job) = self.host.jobs.running_id("matte") else { return Err(error) };
-        self.host.jobs.wait_for(&self.client.id, &job, MATTES_WITHIN, &self.closed).ok();
-        self.require_mattes(project, state)
+        let glance = if eyes { None } else { self.glance(project, state, times) };
+        let Some(job) = glance.clone().or_else(|| self.host.jobs.running_id("matte")) else { return Err(error) };
+        let waited = self.host.jobs.wait_for(&self.client.id, &job, MATTES_WITHIN, &self.closed);
+        if ready() {
+            return Ok(());
+        }
+        match glance {
+            Some(job) if waited.is_ok_and(|job| job["status"] == "running") => Err(self.outline(job).into()),
+            _ => self.require_mattes(project, state),
+        }
+    }
+
+    /// The job that finds the person only in the frames at `times`, started unless it runs. None when it ended without
+    /// them or cannot start, such as while the app still asks the user for the models.
+    fn glance(&self, project: &Project, state: &SessionState, times: &[i64]) -> Option<String> {
+        let models = nuzky_analysis::models_dir();
+        if !nuzky_vision::models::missing(nuzky_vision::models::BACKGROUND, &models).is_empty() {
+            return None;
+        }
+        let mut glances = self.glances.lock().unwrap();
+        let running = |job: &str| self.host.jobs.get_for(None, job, false).is_ok_and(|job| job["status"] == "running");
+        let asked = (state.stamp.revision, times.to_vec());
+        if let Some(job) = glances.get(&asked) {
+            return Some(job.clone()).filter(|job| running(job));
+        }
+        glances.retain(|_, job| running(job));
+        let (project, times, cache) = (project.clone(), times.to_vec(), self.host.cache_dir.clone());
+        let run = state.open_run.as_ref().map(|run| run.run_id.as_str());
+        let started = self.host.start_job(
+            &self.client.id,
+            run,
+            nuzky_session::jobs::GLANCE,
+            state.stamp.clone(),
+            move |cancel, progress| {
+                nuzky_vision::matte::prepare_at(&project, &times, &cache, &models, &cancel, &mut |p| {
+                    progress.set("finding_the_person", Some(p))
+                })?;
+                Ok(json!({"prepared": true}))
+            },
+        );
+        let job = started.ok()?["job_id"].as_str()?.to_owned();
+        glances.insert(asked, job.clone());
+        Some(job)
+    }
+
+    /// How far the job that finds the person is.
+    fn outline(&self, job: String) -> Outline {
+        let now = self.host.jobs.get_for(None, &job, false).unwrap_or_default();
+        let asking = now["phase"] == "waiting_for_user";
+        let done = (!asking).then(|| (now["progress"].as_f64().unwrap_or(0.0) * 100.0) as u32);
+        Outline { job, done }
     }
 
     /// Fails with `MATTE_NOT_READY` naming a job that finds the person in the frames the project's backgrounds
@@ -3610,10 +3668,7 @@ impl Backend {
                 started["job_id"].as_str().unwrap_or_default().to_owned()
             }
         };
-        let now = self.host.jobs.get_for(None, &job, false).unwrap_or_default();
-        let asking = now["phase"] == "waiting_for_user";
-        let done = (!asking).then(|| (now["progress"].as_f64().unwrap_or(0.0) * 100.0) as u32);
-        Err(Outline { job, done }.into())
+        Err(self.outline(job).into())
     }
 
     /// Where a video or a picture the agent exports goes.
@@ -4515,6 +4570,7 @@ mod transcript_tests {
             model_refused: Arc::default(),
             vision_refused: Arc::default(),
             rejected: Mutex::default(),
+            glances: Mutex::default(),
             scene_refused: Arc::default(),
             answer_within: None,
             phone: None,

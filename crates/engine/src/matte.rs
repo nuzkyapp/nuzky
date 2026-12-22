@@ -23,6 +23,7 @@ use crate::gpu::{Image, texture_uv};
 use crate::key::Key;
 use crate::media::{VideoDecoder, file_key};
 use crate::model::{Asset, AssetKind, Clip, ClipContent, Project, TrackKind};
+use crate::render::visible_clips;
 use ffmpeg_next as ff;
 
 /// Raised whenever mattes are made differently, so ones made before are made again.
@@ -53,6 +54,11 @@ fn chunk_path(dir: &Path, key: &str, chunk: i64) -> PathBuf {
     dir.join("matte").join(format!("{key}.{chunk}.{MATTE_VERSION}.bin"))
 }
 
+/// The matte of the one frame a file shows at `at_us`, made ahead of its chunk (`glance`). Its name starts as a chunk's.
+fn glance_path(dir: &Path, key: &str, at_us: i64) -> PathBuf {
+    dir.join("matte").join(format!("{key}.at{at_us}.{MATTE_VERSION}.bin"))
+}
+
 /// Stands beside the chunks of a file until a person is seen in one of them; its clips show as recorded meanwhile.
 fn nobody_path(dir: &Path, key: &str) -> PathBuf {
     dir.join("matte").join(format!("{key}.nobody.{MATTE_VERSION}.bin"))
@@ -74,9 +80,15 @@ fn looked_at(cache_dir: &Path, key: &str) -> bool {
 /// Each file a drawn clip with a background shows, with the chunks of it that clips show. Hidden tracks
 /// are left out, as the preview and export leave them out.
 pub fn needed(project: &Project) -> Vec<(Asset, BTreeSet<i64>)> {
+    let cut_out = cut_out(project);
+    shown_chunks(project, |clip, _| cut_out(clip))
+}
+
+/// The parts of the timeline in which a clip's person is cut out.
+fn cut_out(project: &Project) -> impl Fn(&Clip) -> Vec<(i64, i64)> + '_ {
     let fronts = scenes_of(project, |c| crate::graphics::behind_person(c) || crate::graphics::holds_person(c));
     let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK);
-    shown_chunks(project, |clip, _| {
+    move |clip| {
         let ClipContent::Media { background, chroma_key, .. } = &clip.content else { return Vec::new() };
         // A chroma key cuts the subject out itself.
         if Key::of(chroma_key).is_some() {
@@ -88,7 +100,7 @@ pub fn needed(project: &Project) -> Vec<(Asset, BTreeSet<i64>)> {
         } else {
             Vec::new()
         }
-    })
+    }
 }
 
 /// The part of the timeline `shown_chunks` takes for all a clip shows.
@@ -152,13 +164,17 @@ pub fn held_look(part: i64) -> Option<i64> {
     (part < 0).then_some(-1 - part)
 }
 
-fn held_at_us(asset: &Asset, look: i64) -> i64 {
+/// The source time of a look, whose frame's matte it needs.
+pub fn held_at_us(asset: &Asset, look: i64) -> i64 {
+    if asset.kind == AssetKind::Image {
+        return 0;
+    }
     (look * HELD_US + HELD_US / 2).min((asset.duration_us - 1).max(0))
 }
 
 /// The chunk of the person's outline that look needs.
 pub fn held_outline(asset: &Asset, look: i64) -> i64 {
-    if asset.kind == AssetKind::Image { 0 } else { chunk_of(held_at_us(asset, look)) }
+    chunk_of(held_at_us(asset, look))
 }
 
 /// What the person of a file holds in the middle of a look; empty when nothing was looked for or found.
@@ -193,13 +209,19 @@ fn looks(chunks: BTreeSet<i64>) -> BTreeSet<i64> {
 
 /// The chunks of each file in which the person stands in a 3D scene, which shows what they hold with them.
 fn held(project: &Project) -> Vec<(Asset, BTreeSet<i64>)> {
+    let stands = stands(project);
+    shown_chunks(project, |clip, _| stands(clip))
+}
+
+/// The parts of the timeline in which a clip's person stands in a 3D scene.
+fn stands(project: &Project) -> impl Fn(&Clip) -> Vec<(i64, i64)> + '_ {
     let scenes = scenes_of(project, crate::graphics::holds_person);
     let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK);
-    shown_chunks(project, |clip, _| {
+    move |clip| {
         let own = main.is_some_and(|t| t.clips.iter().any(|c| c.id == clip.id));
         let keyed = matches!(&clip.content, ClipContent::Media { chroma_key, .. } if Key::of(chroma_key).is_some());
         if own && !keyed { scenes.clone() } else { Vec::new() }
-    })
+    }
 }
 
 /// When the graphics `which` picks show.
@@ -230,16 +252,63 @@ pub fn missing(cache_dir: &Path, project: &Project) -> Vec<(Asset, BTreeSet<i64>
     files
 }
 
+/// What some frames of the timeline show of a file: the source times whose mattes are not made yet and the looks at what
+/// the person holds there not taken yet.
+pub struct Glance {
+    pub asset: Asset,
+    pub at_us: BTreeSet<i64>,
+    pub looks: BTreeSet<i64>,
+}
+
+/// What the timeline's frames at `times` need that is not made yet.
+pub fn missing_at(cache_dir: &Path, project: &Project, times: &[i64]) -> Vec<Glance> {
+    let (cut_out, stands) = (cut_out(project), stands(project));
+    let mut files: Vec<Glance> = Vec::new();
+    for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Video) {
+        for (t, clip) in times.iter().flat_map(|&t| visible_clips(track, t).map(move |v| (t, v.clip))) {
+            let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
+            let Some(asset) = project.asset(asset_id).filter(|a| a.kind != AssetKind::Audio) else { continue };
+            let within = |parts: Vec<(i64, i64)>| parts.iter().any(|&(from, to)| (from..to).contains(&t));
+            if !within(cut_out(clip)) {
+                continue;
+            }
+            let last = (asset.duration_us - 1).max(0);
+            let at = if asset.kind == AssetKind::Image { 0 } else { source_time(clip, t).clamp(0, last) };
+            let key = file_key(&asset.path);
+            let look = Some(at / HELD_US).filter(|&look| {
+                let path = held_path(cache_dir, &key, look);
+                within(stands(clip)) && !path.exists() && !unseen().contains(&path)
+            });
+            let made = chunk_path(cache_dir, &key, chunk_of(at)).exists() || glance_path(cache_dir, &key, at).exists();
+            if made && look.is_none() {
+                continue;
+            }
+            let at = (!made).then_some(at);
+            match files.iter_mut().find(|file| file.asset.path == asset.path) {
+                Some(file) => {
+                    file.at_us.extend(at);
+                    file.looks.extend(look);
+                }
+                None => files.push(Glance {
+                    asset: asset.clone(),
+                    at_us: at.into_iter().collect(),
+                    looks: look.into_iter().collect(),
+                }),
+            }
+        }
+    }
+    files
+}
+
 /// Finds everything that stands out in a picture: its upright RGBA and size in, the alpha of each pixel out; `None` when
 /// this computer cannot.
 pub type Subject<'a> = dyn FnMut(&[u8], (u32, u32)) -> Result<Option<Vec<u8>>> + 'a;
 
-/// Finds what the person of `asset` holds, wears or sits on in the middle of look `look`, whose `held_outline` is made: what
+/// Finds what the person of `asset` holds, wears or sits on in the middle of look `look`, whose matte is made: what
 /// stands out in the frame and is not them. A little of their edge counts too, so no gap opens as they move.
 pub fn prepare_held(cache_dir: &Path, asset: &Asset, look: i64, subject: &mut Subject) -> Result<()> {
     let key = file_key(&asset.path);
     let path = held_path(cache_dir, &key, look);
-    let chunk = held_outline(asset, look);
     if path.exists() {
         return Ok(());
     }
@@ -261,8 +330,8 @@ pub fn prepare_held(cache_dir: &Path, asset: &Asset, look: i64, subject: &mut Su
             break;
         }
     }
-    let person = Mattes::new(cache_dir.to_path_buf());
-    let person = frame.as_ref().and_then(|(t, _)| Chunk::read(&chunk_path(&person.dir, &key, chunk))?.alpha(*t, false));
+    let mut mattes = Mattes::new(cache_dir.to_path_buf());
+    let person = frame.as_ref().and_then(|(t, _)| mattes.alpha(&asset.path, middle, *t));
     if let (Some((t, frame)), Some(person)) = (frame, person) {
         let small = decoder.convert(&frame, t, size.0, size.1)?;
         let pixels = small.data.as_chunks::<4>().0;
@@ -388,12 +457,7 @@ pub fn prepare(
     }
     let source = Path::new(&asset.path);
     let mut decoder = VideoDecoder::open(source)?;
-    let nobody = nobody_path(cache_dir, &key);
-    if !looked_at(cache_dir, &key) {
-        std::fs::write(&nobody, []).context("CACHE_UNAVAILABLE: writing the person's outline")?;
-        remove_others(&nobody);
-    }
-    let mut seen = false;
+    let mut nobody = Nobody::until_seen(cache_dir, &key)?;
     // Runs of consecutive chunks decode in one pass.
     let mut runs: Vec<(i64, i64)> = Vec::new();
     for c in todo {
@@ -409,63 +473,127 @@ pub fn prepare(
         runs.iter().map(|(a, b)| (b - a + 1) as f64 * CHUNK_US as f64 / 1e6 * fps).sum::<f64>().max(1.0)
     };
     let size = matte_size(decoder.source_size());
-    let (upright, shown) = upright_pixels(size, asset);
     let mut done = 0.0;
     for (first, last) in runs {
         let (start, end) = (first * CHUNK_US, (last + 1) * CHUNK_US);
         let mut writer = ChunkWriter { dir: cache_dir, key: &key, size, current: first, frames: Vec::new() };
-        if !decoder.is_image() {
-            decoder.seek((start - CONTEXT_US).max(0))?;
-        }
-        // The frame waiting to be looked at. A decoder shows the last of frames at one time, and the last frame before
-        // the run is the one shown at its start, so a later frame at the same time, or before the context, takes its place.
-        let mut pending: Option<(i64, ff::frame::Video)> = None;
-        let mut fresh = true;
-        loop {
-            let next = if decoder.is_image() && pending.is_some() { None } else { decoder.next_frame()? };
-            if let (Some((t, _)), Some((waiting, _))) = (&next, &pending) {
-                // A frame stamped before the one waiting is never shown.
-                if *t < *waiting {
-                    continue;
-                }
-                if *t == *waiting || *t < start - CONTEXT_US {
-                    pending = next;
-                    continue;
-                }
-            }
-            let Some((t, frame)) = std::mem::replace(&mut pending, next) else {
-                if pending.is_none() {
-                    break;
-                }
-                continue;
-            };
-            let small = decoder.convert(&frame, t, size.0, size.1)?;
-            let pixels = small.data.as_chunks::<4>().0;
-            let picture: Vec<u8> = shown.iter().flat_map(|&i| pixels[i]).collect();
-            let person = segment(&picture, upright, fresh)?;
-            fresh = false;
-            anyhow::ensure!(person.len() == shown.len(), "The person model gave {} pixels", person.len());
-            if !seen && person.iter().filter(|&&p| p > 0.5).count() as f32 >= PERSON_SHARE * person.len() as f32 {
-                seen = true;
-                std::fs::remove_file(&nobody).ok();
-            }
-            let mut alpha = vec![0; shown.len()];
-            for (&i, &p) in shown.iter().zip(&person) {
-                alpha[i] = (p * 255.0).round().clamp(0.0, 255.0) as u8;
-            }
+        outline(&mut decoder, asset, (start, end), &mut nobody, segment, &mut |t, alpha| {
             writer.add(t, &alpha, last)?;
             done += 1.0;
-            progress((done / total).min(1.0) as f32)?;
-            if pending.as_ref().is_some_and(|(t, _)| *t >= end) {
-                break;
-            }
-        }
+            progress((done / total).min(1.0) as f32)
+        })?;
         // Chunks past the last frame are written empty, so nothing waits for them again.
         while writer.current <= last {
             writer.flush()?;
         }
     }
     Ok(())
+}
+
+/// Makes the matte of the one frame `asset` shows at `at_us`, as the start of a run of chunks would, for a picture that
+/// cannot wait for them. An error from `check`, asked at every frame, stops it.
+pub fn glance(
+    cache_dir: &Path,
+    asset: &Asset,
+    at_us: i64,
+    segment: &mut Segment,
+    check: &mut dyn FnMut() -> Result<()>,
+) -> Result<()> {
+    let key = file_key(&asset.path);
+    let path = glance_path(cache_dir, &key, at_us);
+    std::fs::create_dir_all(cache_dir.join("matte")).context("CACHE_UNAVAILABLE: writing the person's outline")?;
+    if path.exists() || chunk_path(cache_dir, &key, chunk_of(at_us)).exists() {
+        return Ok(());
+    }
+    let mut decoder = VideoDecoder::open(Path::new(&asset.path))?;
+    let mut nobody = Nobody::until_seen(cache_dir, &key)?;
+    let mut shown = None;
+    outline(&mut decoder, asset, (at_us, at_us + 1), &mut nobody, segment, &mut |t, alpha| {
+        shown = Some((t, alpha));
+        check()
+    })?;
+    let size = matte_size(decoder.source_size());
+    let frames = shown.map(|(t, alpha)| anyhow::Ok((t, encoded(&alpha, size)?))).transpose()?;
+    write_chunk(&path, size, &frames.into_iter().collect::<Vec<_>>())
+}
+
+/// The mark that nobody is in a file, which stands until a person is seen.
+struct Nobody {
+    path: PathBuf,
+    seen: bool,
+}
+
+impl Nobody {
+    fn until_seen(cache_dir: &Path, key: &str) -> Result<Self> {
+        let path = nobody_path(cache_dir, key);
+        if !looked_at(cache_dir, key) {
+            std::fs::write(&path, []).context("CACHE_UNAVAILABLE: writing the person's outline")?;
+            remove_others(&path);
+        }
+        Ok(Self { path, seen: false })
+    }
+
+    fn look(&mut self, person: &[f32]) {
+        if !self.seen && person.iter().filter(|&&p| p > 0.5).count() as f32 >= PERSON_SHARE * person.len() as f32 {
+            self.seen = true;
+            std::fs::remove_file(&self.path).ok();
+        }
+    }
+}
+
+/// Gives the matte of each frame of `asset` shown from `start` to `end` in turn, after those of the frames just before,
+/// which only show the model the person.
+fn outline(
+    decoder: &mut VideoDecoder,
+    asset: &Asset,
+    (start, end): (i64, i64),
+    nobody: &mut Nobody,
+    segment: &mut Segment,
+    each: &mut dyn FnMut(i64, Vec<u8>) -> Result<()>,
+) -> Result<()> {
+    let size = matte_size(decoder.source_size());
+    let (upright, shown) = upright_pixels(size, asset);
+    if !decoder.is_image() {
+        decoder.seek((start - CONTEXT_US).max(0))?;
+    }
+    // The frame waiting to be looked at. A decoder shows the last of frames at one time, and the last frame before
+    // the start is the one shown at it, so a later frame at the same time, or before the context, takes its place.
+    let mut pending: Option<(i64, ff::frame::Video)> = None;
+    let mut fresh = true;
+    loop {
+        let next = if decoder.is_image() && pending.is_some() { None } else { decoder.next_frame()? };
+        if let (Some((t, _)), Some((waiting, _))) = (&next, &pending) {
+            // A frame stamped before the one waiting is never shown.
+            if *t < *waiting {
+                continue;
+            }
+            if *t == *waiting || *t < start - CONTEXT_US {
+                pending = next;
+                continue;
+            }
+        }
+        let Some((t, frame)) = std::mem::replace(&mut pending, next) else {
+            if pending.is_none() {
+                return Ok(());
+            }
+            continue;
+        };
+        let small = decoder.convert(&frame, t, size.0, size.1)?;
+        let pixels = small.data.as_chunks::<4>().0;
+        let picture: Vec<u8> = shown.iter().flat_map(|&i| pixels[i]).collect();
+        let person = segment(&picture, upright, fresh)?;
+        fresh = false;
+        anyhow::ensure!(person.len() == shown.len(), "The person model gave {} pixels", person.len());
+        nobody.look(&person);
+        let mut alpha = vec![0; shown.len()];
+        for (&i, &p) in shown.iter().zip(&person) {
+            alpha[i] = (p * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        each(t, alpha)?;
+        if pending.as_ref().is_some_and(|(t, _)| *t >= end) {
+            return Ok(());
+        }
+    }
 }
 
 /// The upright size of a frame stored at `size`, and for each of its pixels the stored pixel it shows: the way the
@@ -482,6 +610,39 @@ pub(crate) fn upright_pixels((w, h): (u32, u32), asset: &Asset) -> ((u32, u32), 
         })
         .collect();
     ((uw, uh), shown)
+}
+
+fn encoded(alpha: &[u8], (width, height): (u32, u32)) -> Result<Vec<u8>> {
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, width, height);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_compression(png::Compression::Fast);
+    encoder.write_header()?.write_image_data(alpha).context("Encoding a matte")?;
+    Ok(png)
+}
+
+/// Writes the mattes of `frames` beside their final name and renames them into place.
+fn write_chunk(path: &Path, size: (u32, u32), frames: &[(i64, Vec<u8>)]) -> Result<()> {
+    let mut bytes = Vec::from(&MAGIC[..]);
+    for v in [size.0, size.1, frames.len() as u32] {
+        bytes.extend(v.to_le_bytes());
+    }
+    for (t, png) in frames {
+        bytes.extend(t.to_le_bytes());
+        bytes.extend((png.len() as u32).to_le_bytes());
+    }
+    for (_, png) in frames {
+        bytes.extend(png);
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.{}.part", crate::edit::new_id()));
+    let result = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        std::fs::remove_file(&tmp).ok();
+    }
+    result.context("CACHE_UNAVAILABLE: writing the person's outline")?;
+    remove_others(path);
+    Ok(())
 }
 
 struct ChunkWriter<'a> {
@@ -502,11 +663,7 @@ impl ChunkWriter<'_> {
         if chunk_of(t) > last {
             return Ok(());
         }
-        let mut png = Vec::new();
-        let mut encoder = png::Encoder::new(&mut png, self.size.0, self.size.1);
-        encoder.set_color(png::ColorType::Grayscale);
-        encoder.set_compression(png::Compression::Fast);
-        encoder.write_header()?.write_image_data(alpha).context("Encoding a matte")?;
+        let png = encoded(alpha, self.size)?;
         while chunk_of(t) > self.current {
             self.flush()?;
         }
@@ -518,29 +675,11 @@ impl ChunkWriter<'_> {
         Ok(())
     }
 
-    /// Writes the current chunk beside its final name and renames it into place, then moves on to the next, which
-    /// starts with the last frame of this one, shown at its start until a frame of its own.
+    /// Writes the current chunk, then moves on to the next, which starts with the last frame of this one, shown at its
+    /// start until a frame of its own.
     fn flush(&mut self) -> Result<()> {
         let path = chunk_path(self.dir, self.key, self.current);
-        let mut bytes = Vec::from(&MAGIC[..]);
-        for v in [self.size.0, self.size.1, self.frames.len() as u32] {
-            bytes.extend(v.to_le_bytes());
-        }
-        for (t, png) in &self.frames {
-            bytes.extend(t.to_le_bytes());
-            bytes.extend((png.len() as u32).to_le_bytes());
-        }
-        for (_, png) in &self.frames {
-            bytes.extend(png);
-        }
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let tmp = path.with_file_name(format!(".{name}.{}.part", crate::edit::new_id()));
-        let result = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, &path));
-        if result.is_err() {
-            std::fs::remove_file(&tmp).ok();
-        }
-        result.context("CACHE_UNAVAILABLE: writing the person's outline")?;
-        remove_others(&path);
+        write_chunk(&path, self.size, &self.frames)?;
         self.current += 1;
         let shown = self.frames.pop();
         self.frames = shown.into_iter().collect();
@@ -648,6 +787,7 @@ impl Mattes {
         let (shown, own) = (chunk_of(at_us), chunk_of(t_us));
         self.read(source, chunk_path(&self.dir, &key, shown), t_us, own != shown)
             .or_else(|| (own != shown).then(|| self.read(source, chunk_path(&self.dir, &key, own), t_us, false))?)
+            .or_else(|| self.read(source, glance_path(&self.dir, &key, at_us), t_us, t_us != at_us))
     }
 
     /// The matte at `t_us` in one chunk, of exactly that frame when `exact`, else of the last one before it.

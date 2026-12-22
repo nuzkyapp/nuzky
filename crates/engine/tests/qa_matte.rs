@@ -103,6 +103,16 @@ fn prepare(cache: &Path, project: &Project) {
     }
 }
 
+/// Makes only the mattes the frames at `times` show.
+fn glance(cache: &Path, project: &Project, times: &[i64]) {
+    for file in matte::missing_at(cache, project, times) {
+        for at in file.at_us {
+            matte::glance(cache, &file.asset, at, &mut stand_in, &mut || Ok(())).unwrap();
+        }
+    }
+    assert!(matte::missing_at(cache, project, times).is_empty());
+}
+
 fn green() -> Background {
     Background::Color { color: "#00ff00".into() }
 }
@@ -229,6 +239,18 @@ fn only_the_chunks_clips_show_are_made_and_every_frame_finds_its_matte() {
     main[2].transition_in = Some(Transition { kind: TransitionKind::Blur, duration_us: 500_000 });
     back_to_back(&project);
 
+    // A picture of a few frames, in the cuts and between them, waits only for theirs.
+    let ahead = dir.join("ahead");
+    let _ = std::fs::remove_dir_all(&ahead);
+    let few = [500_000, 1_100_000, 1_500_000, 3_000_000, 3_950_000, 4_300_000, project.duration_us() - 1];
+    glance(&ahead, &project, &few);
+    let (mut early, mut whole) = (Renderer::new().unwrap(), Renderer::new().unwrap());
+    early.use_mattes(ahead.clone(), Pending::Fail);
+    let seen =
+        few.map(|t| early.render(&project, t, W, H, Wait::Exact, false).unwrap_or_else(|e| panic!("{t}: {e:#}")));
+    assert!(!matte::missing(&ahead, &project).is_empty());
+    assert!(early.render(&project, 2_400_000, W, H, Wait::Exact, false).is_err(), "no other frame is made");
+
     let needed: BTreeSet<i64> = matte::needed(&project).into_iter().flat_map(|(_, chunks)| chunks).collect();
     assert!(needed.contains(&0) && needed.contains(&4) && needed.contains(&((end - 1) / 2_000_000)), "{needed:?}");
     assert!(!needed.contains(&2) && !needed.contains(&3), "unused source is not made: {needed:?}");
@@ -239,6 +261,11 @@ fn only_the_chunks_clips_show_are_made_and_every_frame_finds_its_matte() {
         .filter(|e| e.file_name().to_string_lossy().ends_with(".bin"))
         .count();
     assert_eq!(made, needed.len());
+
+    whole.use_mattes(cache.clone(), Pending::Fail);
+    for (t, seen) in few.into_iter().zip(seen) {
+        assert!(whole.render(&project, t, W, H, Wait::Exact, false).unwrap() == seen, "{t} us looks as it will");
+    }
 
     let mut strict = Renderer::new().unwrap();
     strict.use_mattes(cache.clone(), Pending::Fail);
@@ -298,6 +325,14 @@ fn a_frame_held_across_a_chunk_boundary_finds_its_matte() {
     strict.use_mattes(cache.clone(), Pending::Fail);
     let frame = strict.render(&project, 0, W, H, Wait::Exact, false).unwrap();
     assert_eq!(wrong_pixels(&frame, xs[held]), 0);
+
+    let ahead = dir.join("ahead");
+    let _ = std::fs::remove_dir_all(&ahead);
+    glance(&ahead, &project, &[0]);
+    let mut early = Renderer::new().unwrap();
+    early.use_mattes(ahead, Pending::Fail);
+    let frame = early.render(&project, 0, W, H, Wait::Exact, false).unwrap();
+    assert_eq!(wrong_pixels(&frame, xs[held]), 0, "a picture that does not wait for the chunk");
 }
 
 /// No frames from `gap` s to 7.6 s, as in a screen recording of a still screen: the last one before shows until then,

@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 const MAX_ACTIVE: usize = 4;
 /// Looking at the files for the agent, which starts by itself beside the jobs an agent asks for.
 pub const MAP: &str = "map";
+/// Finds the person in the few frames a picture shows. It goes ahead of other agents' work, which gives way to it.
+pub const GLANCE: &str = "glance";
 /// Results of the most recent finished jobs stay readable; older ones are forgotten.
 const MAX_FINISHED: usize = 32;
 
@@ -200,7 +202,7 @@ impl Jobs {
             state.json()
         };
         let owned = state.clone();
-        let turns = self.turns.clone();
+        let turns = self.turns.clone().filter(|_| kind != GLANCE);
         let worker = std::thread::Builder::new()
             .name(format!("nuzky-{kind}"))
             .spawn(move || {
