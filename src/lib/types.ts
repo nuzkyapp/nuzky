@@ -603,6 +603,11 @@ export type ClipContent = {
    * show through, or the colour or image of `background`, which then needs no person's outline.
    */
   chromaKey?: ChromaKey,
+  /**
+   * The part of its file's sound the clip plays (clips on audio tracks): all of it, or after `SplitSound` the
+   * voice or what is left without it (`crate::stems`). The two add up to the whole sound.
+   */
+  stem?: Stem,
 } | {
   "type": "text",
   text: string,
@@ -1106,6 +1111,9 @@ export type EditCmd = {
   "type": "detachAudio",
   clipId: string,
 } | {
+  "type": "splitSound",
+  clipId: string,
+} | {
   "type": "replaceClip",
   clipId: string,
   assetId: string,
@@ -1247,12 +1255,16 @@ export type EffectValue = boolean | number | string;
 
 /**
  * The models exporting the open project downloads before it renders: the person model of its clip backgrounds, the
- * face models of its eye contact and their size. Neither when ONNX Runtime cannot load, as the export then downloads
+ * face models of its eye contact, the model of its split sound and their size. Neither when ONNX Runtime cannot load, as the export then downloads
  * nothing and fails saying why.
  */
 export type ExportModels = {
   background: boolean,
   eyes: boolean,
+  /**
+   * The model that splits the sound of clips playing the voice or the background alone.
+   */
+  separation: boolean,
   sizeMb: number,
 };
 
@@ -1375,7 +1387,7 @@ export type ImportedKeys = {
 
 export type JobEvent = {
   id: string,
-  kind: "audio" | "proxy" | "matte" | "eyes" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats",
+  kind: "audio" | "proxy" | "matte" | "eyes" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "split-sound" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats",
   label: string,
   status: "running" | "done" | "failed" | "cancelled",
   progress: number,
@@ -1623,10 +1635,11 @@ export type MicLevel = {
  */
 export type MicWarning = "loud" | "quiet" | "silent";
 
-export type ModelKind = "speech" | "vision" | "scene";
+export type ModelKind = "speech" | "vision" | "scene" | "separation";
 
 /**
- * What the user is asked, sent as `speech-model-question`, `vision-model-question` or `scene-model-question`; null
+ * What the user is asked, sent as `speech-model-question`, `vision-model-question`, `scene-model-question` or
+ * `separation-model-question`; null
  * closes it.
  */
 export type ModelQuestion = {
@@ -2378,6 +2391,11 @@ export type SpeedPoint = {
  * How a split screen divides the picture.
  */
 export type SplitLayout = "sideBySide" | "topAndBottom" | "threeColumns" | "threeRows" | "oneOverTwo" | "grid" | "pictureInPicture";
+
+/**
+ * A part of a file's sound.
+ */
+export type Stem = "full" | "voice" | "background";
 
 export type StickerCatalog = {
   groups: Array<StickerGroup>,

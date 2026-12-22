@@ -321,6 +321,7 @@ impl OpenSession {
                             "analysis" => "Analysing media",
                             "segment" | "matte" | "glance" => "Finding the person",
                             "reframe" => "Reframing",
+                            "split" => "Splitting voice and background",
                             "map" => "Looking at your videos",
                             "plugin" => "Running a plugin",
                             _ => "Working",
@@ -848,9 +849,15 @@ struct WaveformPeaks {
     complete: bool,
 }
 
-/// Waveform peaks `from..to` of an asset; the timeline asks for the blocks around what is on screen.
+/// Waveform peaks `from..to` of an asset, or of its voice or background; the timeline asks for the blocks around what is on screen.
 #[tauri::command]
-async fn waveform(app: AppHandle, asset_id: String, from: usize, to: usize) -> CmdResult<Option<WaveformPeaks>> {
+async fn waveform(
+    app: AppHandle,
+    asset_id: String,
+    stem: Option<nuzky_engine::model::Stem>,
+    from: usize,
+    to: usize,
+) -> CmdResult<Option<WaveformPeaks>> {
     let state = app.state::<AppState>();
     let asset = state.project()?.asset(&asset_id).cloned();
     let Some(asset) = asset else { return Ok(None) };
@@ -860,7 +867,8 @@ async fn waveform(app: AppHandle, asset_id: String, from: usize, to: usize) -> C
     }
     let cache = state.cache_dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let (peaks, complete) = nuzky_engine::audio::waveform_peaks(&cache, &asset, from, to).ok()?;
+        let (peaks, complete) =
+            nuzky_engine::audio::waveform_peaks(&cache, &asset, stem.unwrap_or_default(), from, to).ok()?;
         Some(WaveformPeaks { peaks, complete })
     })
     .await
@@ -1392,6 +1400,7 @@ pub fn run() {
     // Toasts say which settings files were kept aside, so they may be.
     nuzky_session::show_set_aside();
     telemetry::init();
+    nuzky_vision::separate::install(nuzky_analysis::models_dir);
     let (builder, context) = (tauri::Builder::default(), tauri::generate_context!());
     #[cfg(all(target_os = "macos", debug_assertions))]
     let (builder, context) = test_bridge::prepare(builder, context);
@@ -1683,6 +1692,8 @@ pub fn run() {
             cancel_job,
             jobs::start_captions,
             jobs::start_reframe,
+            jobs::start_split_sound,
+            jobs::stems_missing,
             jobs::start_follow,
             jobs::start_face_check,
             jobs::speech_models,

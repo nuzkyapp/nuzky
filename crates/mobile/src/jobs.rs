@@ -66,6 +66,7 @@ fn lasting(kind: &str) -> Option<(&'static str, bool)> {
         "models" | "speech-model" => ("Downloading the captions model", false),
         "vision-models" => ("Downloading the face models", false),
         "scene-model" => ("Downloading the scene model", false),
+        "separation-model" => ("Downloading the voice separation model", false),
         "ai" => ("AI is editing", false),
         _ => return None,
     })
@@ -226,6 +227,7 @@ const APP_JOBS: [&str; 13] = [
     "speech-model",
     "vision-models",
     "scene-model",
+    "separation-model",
     "signIn",
     "posters",
     "moment",

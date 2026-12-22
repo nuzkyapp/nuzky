@@ -1,7 +1,7 @@
 import {
   ArrowLeftToLine,
   ArrowRightToLine,
-  Aperture, AudioLines,
+  Aperture, AudioLines, AudioWaveform,
   Blend,
   Captions,
   ChevronLeft,
@@ -62,9 +62,10 @@ import { usePreview } from "./preview";
 import { useReels } from "./reels";
 import { useSource } from "./source";
 import { openSettings } from "./settings";
+import { SPLITTING, splitSound, useSplitSound } from "./splitSound";
 import { useSounds } from "./sounds";
 import { useStickers } from "./stickers";
-import { AI_EDITING, READ_ONLY, freezeBlocker, mainCuts, nothingCopied, pasteAttributesBlocker, projectDuration, splitBlocker, useEditor, type PanelTab } from "./store";
+import { AI_EDITING, READ_ONLY, findClip, freezeBlocker, mainCuts, nothingCopied, pasteAttributesBlocker, projectDuration, splitBlocker, splitSoundBlocker, useEditor, type PanelTab } from "./store";
 import { useVoiceover } from "./voiceover";
 import { hasNotes, openWhatsNew, useWhatsNew } from "./whatsNew";
 import { openTemplate } from "./template";
@@ -278,6 +279,23 @@ export const COMMANDS: Command[] = [
   tab("plugins", "Plugins", "plugins", Puzzle, "plugin rozšíření doplňky", undefined),
   tab("media", "Media", "media", Film, "library files média knihovna soubory", undefined),
   button("detach", "Detach audio", "Timeline", Unlink, "separate sound oddělit zvuk odpojit", "[data-detach-audio]"),
+  {
+    id: "splitSound",
+    label: "Split voice and background",
+    group: "Inspector",
+    icon: AudioWaveform,
+    terms: "separate isolate vocals music stems noise remove music oddělit hlas od hudby pozadí odstranit hudbu zpěv ruch",
+    why: () => {
+      const { snap, selection } = useEditor.getState();
+      if (locked()) return AI_EDITING;
+      if (useSplitSound.getState().job) return `${SPLITTING}.`;
+      const clips = snap ? selection.map((id) => findClip(snap.project, id)?.clip).filter((c) => !!c) : [];
+      if (!snap || clips.length === 0) return "Select a clip with sound first.";
+      const why = clips.map((c) => splitSoundBlocker(snap.project, c));
+      return why.some((w) => w === null) ? null : `${why[0]}.`;
+    },
+    run: () => void splitSound(useEditor.getState().selection),
+  },
   button("rotate", "Rotate 90°", "Timeline", RotateCwSquare, "turn otočit natočit", "[data-rotate]"),
   {
     ...button("voiceover", "Record voiceover", "Timeline", Mic, "microphone narration nahrát komentář mikrofon hlas", "[data-voiceover-button]"),

@@ -32,6 +32,7 @@ export function JobChip({
   close,
   back,
   action,
+  place = "bottom-2",
 }: {
   id: string | null;
   working: string;
@@ -40,7 +41,10 @@ export function JobChip({
   back: string;
   /** What to do next with the result, before Undo. */
   action?: ReactNode;
+  /** Higher while another chip shows under it. */
+  place?: string;
 }) {
+  const chip = CHIP.replace("bottom-2", place);
   const job = useEditor((s) => (id ? s.jobs[id] : undefined));
   // Undo applies only while the job's step is the newest; any later edit hides it.
   useEditor((s) => s.snap);
@@ -50,7 +54,7 @@ export function JobChip({
   };
   if (id)
     return (
-      <div ref={ref} className={CHIP} role="status">
+      <div ref={ref} className={chip} role="status">
         <Loader2 size={13} className="shrink-0 animate-spin text-accent" />
         <span className="tabular truncate">
           {job?.phase ?? working}
@@ -74,7 +78,7 @@ export function JobChip({
     close();
   };
   return (
-    <div ref={ref} className={CHIP} role="status">
+    <div ref={ref} className={chip} role="status">
       <span className="truncate" title={done.text}>
         {done.text}
       </span>

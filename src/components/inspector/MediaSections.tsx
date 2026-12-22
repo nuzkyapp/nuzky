@@ -11,6 +11,7 @@ import { US, formatDuration } from "../../lib/time";
 import type { Adjust, Asset, Clip, Mono, SpeedPoint } from "../../lib/types";
 import { Button, Checkbox, GROUP, IconButton, PresetTile, ProgressBar, Section, Segmented, Slider } from "../ui";
 import { useFold } from "./folds";
+import { SplitSoundRow, StemNeeds } from "./SplitSoundRow";
 import { PeekBeforeAfter } from "./Peek";
 import { QUIET } from "./Header";
 
@@ -551,6 +552,7 @@ export function AudioSection({ clip, content }: { clip: Clip; content: Media }) 
           <Unlink size={14} /> Detach audio
         </Button>
       )}
+      {(content.stem ?? "full") === "full" ? <SplitSoundRow clip={clip} /> : <StemNeeds assetId={content.assetId} />}
     </Section>
   );
 }

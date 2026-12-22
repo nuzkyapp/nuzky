@@ -211,11 +211,13 @@ fn reduce_echo_takes_the_tail_out_and_keeps_every_sound_on_its_sample() {
     let total = dry.len() - SECOND * 3 / 10;
     let echo = set(&p, serde_json::json!({"dereverb": 1.0}));
     let asset = p.assets[0].clone();
-    let raw = Chain { dereverb: false, clean_voice: false }.ensure(&cache, &asset, |_| Ok(())).unwrap();
+    let raw =
+        Chain { stem: Stem::Full, dereverb: false, clean_voice: false }.ensure(&cache, &asset, |_| Ok(())).unwrap();
     let plain = mix(&cache, &p, 0, total);
     // Until the sound without reverb is there, the clips play the original.
     assert!(mix(&cache, &echo, 0, total) == plain, "silence or another sound while it is prepared");
-    let without = Chain { dereverb: true, clean_voice: false }.ensure(&cache, &asset, |_| Ok(())).unwrap();
+    let without =
+        Chain { stem: Stem::Full, dereverb: true, clean_voice: false }.ensure(&cache, &asset, |_| Ok(())).unwrap();
     assert_eq!(
         std::fs::metadata(&without).unwrap().len(),
         std::fs::metadata(&raw).unwrap().len(),
@@ -272,7 +274,8 @@ fn match_loudness_brings_takes_10_db_apart_within_1_lu() {
     let take = voice.len();
     let takes = |sound: &[f32]| [lufs(&sound[..take * CHANNELS]), lufs(&sound[take * CHANNELS..2 * take * CHANNELS])];
     for asset in &p.assets {
-        let path = Chain { dereverb: false, clean_voice: false }.ensure(&cache, asset, |_| Ok(())).unwrap();
+        let path =
+            Chain { stem: Stem::Full, dereverb: false, clean_voice: false }.ensure(&cache, asset, |_| Ok(())).unwrap();
         level::ensure_blocks(&path, |_| Ok(())).unwrap();
     }
     let [a, b] = takes(&mix(&cache, &p, 0, 2 * take));
@@ -313,7 +316,9 @@ fn a_project_from_before_plays_bit_for_bit_as_before() {
     let cache = d.join("cache");
     let asset = probe(&source, "take".into()).unwrap();
     for chain in [(false, false), (true, false), (false, true), (true, true)] {
-        let path = Chain { dereverb: chain.0, clean_voice: chain.1 }.ensure(&cache, &asset, |_| Ok(())).unwrap();
+        let path = Chain { stem: Stem::Full, dereverb: chain.0, clean_voice: chain.1 }
+            .ensure(&cache, &asset, |_| Ok(()))
+            .unwrap();
         level::ensure_blocks(&path, |_| Ok(())).unwrap();
     }
     let old = r#"{"type":"media","assetId":"take","sourceInUs":0,"volume":1.0,"cleanVoice":false}"#;
@@ -360,16 +365,18 @@ fn cleaning_up_after_a_new_cache_keeps_every_current_file() {
                 std::fs::write(cache.join(file), b"old").unwrap();
             }
         }
-        let path = Chain { dereverb: chain.0, clean_voice: chain.1 }.ensure(&cache, &asset, |_| Ok(())).unwrap();
+        let path = Chain { stem: Stem::Full, dereverb: chain.0, clean_voice: chain.1 }
+            .ensure(&cache, &asset, |_| Ok(()))
+            .unwrap();
         level::ensure_blocks(&path, |_| Ok(())).unwrap();
     }
     // The cleaned raw sound is made again, so the voice directory is cleaned up once more after the cleaned sound
     // without reverb is there.
-    let cleaned = Chain { dereverb: false, clean_voice: true }.path(&cache, &asset);
+    let cleaned = Chain { stem: Stem::Full, dereverb: false, clean_voice: true }.path(&cache, &asset);
     std::fs::remove_file(&cleaned).unwrap();
-    Chain { dereverb: false, clean_voice: true }.ensure(&cache, &asset, |_| Ok(())).unwrap();
+    Chain { stem: Stem::Full, dereverb: false, clean_voice: true }.ensure(&cache, &asset, |_| Ok(())).unwrap();
     for chain in [(false, false), (true, false), (false, true), (true, true)] {
-        let path = Chain { dereverb: chain.0, clean_voice: chain.1 }.path(&cache, &asset);
+        let path = Chain { stem: Stem::Full, dereverb: chain.0, clean_voice: chain.1 }.path(&cache, &asset);
         assert!(path.exists() && level::blocks_path(&path).exists(), "{} or its blocks went", path.display());
     }
     assert!(level::blocks_path(&raw).with_extension("blocks.lock").exists(), "a current lock went");

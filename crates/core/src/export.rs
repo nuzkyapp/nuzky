@@ -231,6 +231,7 @@ impl Export {
             mattes();
             prepared?;
         }
+        crate::split::get_model_for(&project, cache, cancel, &mut *report)?;
         let empty_handed = held(&project);
         let (measured, options) =
             export_again(&project, cache, &out, options, cancel, |p| report(p.fraction, Some(p.phase.label())))?;

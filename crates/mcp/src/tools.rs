@@ -17,7 +17,7 @@ use nuzky_engine::{
     graphics,
     layout::Layout,
     media::{probe, unplayable_sound},
-    model::{ClipContent, ReelStatus, Thumbnail, ThumbnailFormat},
+    model::{ClipContent, ReelStatus, Stem, Thumbnail, ThumbnailFormat},
     thumbnail::ImageKind,
 };
 use nuzky_session::{
@@ -175,6 +175,8 @@ pub struct Backend {
     glances: Mutex<HashMap<(u64, Vec<i64>), String>>,
     /// The scene model is asked for apart from the face and person models, so declining one keeps the other.
     scene_refused: vision_models::Refused,
+    /// As `vision_refused`, for the model that splits sound.
+    separation_refused: vision_models::Refused,
     /// How long a job this client's tool starts, or the sound it prepares, is waited for before the tool answers: the
     /// panel's own agents, which have a Stop of their own; an MCP client gets the job at once, to cancel it if it wants,
     /// but the sound a tool needs is waited for up to 10 s for it too.
@@ -226,6 +228,7 @@ impl Backend {
             unfilled: Mutex::default(),
             glances: Mutex::default(),
             scene_refused: Arc::default(),
+            separation_refused: Arc::default(),
             answer_within: None,
             phone: None,
         })
@@ -649,6 +652,7 @@ impl Backend {
             "segment_subject" => self.segment_subject(parse(arguments)?, state),
             "reframe" => self.reframe(parse(arguments)?, state),
             "follow_object" => self.follow_object(parse(arguments)?, state),
+            "split_voice" => self.split_voice(parse(arguments)?, state),
             "transcribe" => self.transcribe(parse(arguments)?, state),
             "get_transcript" => self.get_transcript(parse(arguments)?, state),
             "get_cuts" => self.get_cuts(parse(arguments)?, state),
@@ -1874,6 +1878,62 @@ impl Backend {
                     })?;
                 Ok(json!({"clip_id":args.clip_id, "keyframes":followed.keyframes, "found_us":followed.found_us,
                 "lost_us":followed.lost_us, "revision":applied.stamp.revision}))
+            },
+        )
+    }
+
+    /// Splits the sound of clips into clips of the voice and the background, as one edit of the run.
+    fn split_voice(&self, args: SplitVoice, state: &SessionState) -> Result<Value> {
+        owns_run(state, &args.run_id)?;
+        nuzky_engine::stems::available()?;
+        let project = self.media_project(&state.project);
+        ensure!(!args.clip_ids.is_empty(), "INVALID_ARGUMENTS: name the clips to split in clip_ids");
+        let commands: Vec<EditCmd> =
+            args.clip_ids.iter().map(|id| EditCmd::SplitSound { clip_id: id.clone() }).collect();
+        let mut after = state.project.clone();
+        for (command, id) in commands.iter().zip(&args.clip_ids) {
+            after.apply(command.clone()).with_context(|| format!("INVALID_ARGUMENTS: clip {id}"))?;
+        }
+        let files: Vec<_> = project
+            .assets
+            .iter()
+            .filter(|asset| {
+                project.tracks.iter().flat_map(|t| &t.clips).any(|clip| {
+                    args.clip_ids.contains(&clip.id)
+                        && matches!(&clip.content, ClipContent::Media { asset_id, .. } if *asset_id == asset.id)
+                })
+            })
+            .cloned()
+            .collect();
+        vision_models::check(nuzky_vision::models::SEPARATION, &self.separation_refused)?;
+        let refused = self.separation_refused.clone();
+        let host = Arc::downgrade(&self.host);
+        let cache = self.host.cache_dir.clone();
+        let run_id = args.run_id.clone();
+        self.host.start_job(
+            &self.client.id,
+            Some(&args.run_id),
+            "split",
+            state.stamp.clone(),
+            move |cancel, progress| {
+                vision_models::ensure(nuzky_vision::models::SEPARATION, &refused, &cancel, &progress)?;
+                for (index, asset) in files.iter().enumerate() {
+                    nuzky_engine::stems::ensure_stem(&cache, asset, Stem::Voice, |part| {
+                        progress.set("splitting_the_sound", Some((index as f32 + part) / files.len() as f32));
+                        check_cancel(&cancel)
+                    })?;
+                }
+                check_cancel(&cancel)?;
+                let host = host.upgrade().context("APP_CLOSED: project is closed")?;
+                let applied = host.session.apply_edits(&run_id, &new_id(), commands, Expect::default())?;
+                let made = applied.outcome.select.as_chunks::<2>().0;
+                let clips: Vec<Value> = args
+                    .clip_ids
+                    .iter()
+                    .zip(made)
+                    .map(|(id, [voice, background])| json!({"clip_id": id, "voice": voice, "background": background}))
+                    .collect();
+                Ok(json!({"clips": clips, "revision": applied.stamp.revision}))
             },
         )
     }
@@ -3381,6 +3441,7 @@ impl Backend {
         let cache = self.host.cache_dir.clone();
         let queue = self.export_queue.clone();
         let refused = self.vision_refused.clone();
+        let separation_refused = self.separation_refused.clone();
         // What the creator's cut teaches, checked against the project as exported. This state may
         // hide another client's open run, so the session is asked too.
         let run_open = state.open_run.is_some() || self.host.session.state()?.open_run.is_some();
@@ -3400,6 +3461,9 @@ impl Backend {
                 let exporting = wait_turn(&queue, &cancel)?;
                 if !options.audio_only {
                     vision_models::prepare_mattes(&project, &cache, &refused, &cancel, &progress)?;
+                }
+                if !nuzky_engine::stems::missing(&cache, &project).is_empty() {
+                    vision_models::ensure(nuzky_vision::models::SEPARATION, &separation_refused, &cancel, &progress)?;
                 }
                 let (measured, options) = export_again(&project, &cache, &out, options, &cancel, |p| {
                     let phase = match p.phase {
@@ -4789,6 +4853,7 @@ mod transcript_tests {
             unfilled: Mutex::default(),
             glances: Mutex::default(),
             scene_refused: Arc::default(),
+            separation_refused: Arc::default(),
             answer_within: None,
             phone: None,
         };

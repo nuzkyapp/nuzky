@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Blend, ChevronRight, ClipboardCopy, ClipboardPaste, Copy, FolderSearch, Layers2, LayoutGrid, ListChecks, Paintbrush, Replace, Scissors, ScissorsLineDashed, Snowflake, Trash2, Unlink } from "lucide-react";
+import { AudioWaveform, Blend, ChevronRight, ClipboardCopy, ClipboardPaste, Copy, FolderSearch, Layers2, LayoutGrid, ListChecks, Paintbrush, Replace, Scissors, ScissorsLineDashed, Snowflake, Trash2, Unlink } from "lucide-react";
 import { chose } from "../../lib/exit";
 import { pickAndRelink, pickAndReplace } from "../panel/assets";
-import { AI_EDITING, MAIN_TRACK, addTransition, kindsInUse, mainCuts, openCut, transitionName, nothingCopied, attributeTargets, canSplitClip, copySelection, cutSelection, deleteSelection, detachAudio, detachBlocker, duplicateAsLayer, duplicateSelection, findClip, freezeAtPlayhead, freezeBlocker, isFreeze, onVideoTrack, pasteAttributes, pasteAttributesBlocker, pasteClips, selectTrack, splitAtPlayhead, useAiLocked, useEditor } from "../../lib/store";
+import { AI_EDITING, MAIN_TRACK, addTransition, kindsInUse, mainCuts, openCut, transitionName, nothingCopied, attributeTargets, canSplitClip, copySelection, cutSelection, deleteSelection, detachAudio, detachBlocker, duplicateAsLayer, duplicateSelection, findClip, freezeAtPlayhead, freezeBlocker, isFreeze, onVideoTrack, pasteAttributes, pasteAttributesBlocker, pasteClips, selectTrack, splitAtPlayhead, splitSoundBlocker, useAiLocked, useEditor } from "../../lib/store";
+import { SPLITTING, splitSound, useSplitSound } from "../../lib/splitSound";
 import type { Clip } from "../../lib/types";
 import { useKeyLabels } from "../../lib/keys";
 import { Menu, type MenuEntry } from "../ui";
@@ -63,6 +64,7 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
   );
 
   // Focus goes back where it was when the menu opened, unless an action moved it elsewhere.
+  const splitting = useSplitSound((s) => !!s.job);
   const [opener] = useState(() => document.activeElement as HTMLElement | null);
   useLayoutEffect(
     () => () => {
@@ -111,6 +113,7 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
   const layers = picked.filter((c) => onVideoTrack(project, c.id)).length;
   const detachable = picked.filter((c) => !detachBlocker(project, c));
   const detachReason = n === 1 ? detachBlocker(project, picked[0]) : "None of the selected clips has sound to detach";
+  const splitSounds = picked.filter((c) => !splitSoundBlocker(project, c));
   const replaceReason =
     n > 1
       ? "Select one clip to replace its media"
@@ -249,6 +252,13 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
         disabled={locked || detachable.length === 0}
         reason={locked ? AI_EDITING : detachReason}
         onSelect={run(() => detachAudio(detachable.map((c) => c.id)))}
+      />
+      <Item
+        icon={<AudioWaveform size={14} />}
+        label={n === 1 || splitSounds.length === 0 ? "Split voice and background" : `Split voice of ${splitSounds.length} clip${splitSounds.length === 1 ? "" : "s"}`}
+        disabled={locked || splitting || splitSounds.length === 0}
+        reason={locked ? AI_EDITING : splitting ? SPLITTING : n === 1 ? splitSoundBlocker(project, picked[0]) : "None of the selected clips has sound to split"}
+        onSelect={run(() => void splitSound(splitSounds.map((c) => c.id)))}
       />
       {gone && <Item icon={<FolderSearch size={14} />} label="Relink media…" disabled={locked} reason={AI_EDITING} onSelect={run(() => pickAndRelink(gone))} />}
       <Item

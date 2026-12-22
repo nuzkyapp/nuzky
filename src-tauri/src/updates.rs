@@ -429,14 +429,14 @@ fn work_of(kinds: &[String]) -> Option<&'static str> {
         Some("the export")
     } else if any(&["captions", "transcript", "transcription"]) {
         Some("speech recognition")
-    } else if any(&["speech-model", "vision-models", "scene-model"]) {
+    } else if any(&["speech-model", "vision-models", "scene-model", "separation-model"]) {
         Some("the model download")
     } else if any(&["style"]) {
         Some("learning your style")
     } else if any(&["voiceover"]) {
         Some("the voiceover recording")
     } else {
-        let restarts = ["audio", "voice", "dereverb", "level", "proxy", "matte", "glance", "eyes", "map"];
+        let restarts = ["audio", "split", "voice", "dereverb", "level", "proxy", "matte", "glance", "eyes", "map"];
         kinds.iter().any(|kind| !restarts.contains(&kind.as_str())).then_some("the analysis")
     }
 }

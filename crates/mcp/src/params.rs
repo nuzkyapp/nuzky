@@ -91,6 +91,13 @@ pub struct FollowObject {
     pub region: [f32; 4],
 }
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SplitVoice {
+    pub run_id: String,
+    /// Video clips with sound, or clips of audio tracks.
+    pub clip_ids: Vec<String>,
+}
+#[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EndAction {
     Keep,

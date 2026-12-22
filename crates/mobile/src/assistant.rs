@@ -221,6 +221,7 @@ fn kind_of(kind: ModelKind) -> &'static str {
         ModelKind::Speech => "speech-model",
         ModelKind::Vision => "vision-models",
         ModelKind::Scene => "scene-model",
+        ModelKind::Separation => "separation-model",
     }
 }
 

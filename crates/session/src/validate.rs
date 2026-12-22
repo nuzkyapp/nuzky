@@ -522,6 +522,7 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
             log,
             lut,
             chroma_key,
+            stem,
         } => {
             let asset =
                 project.asset(asset_id).ok_or_else(|| anyhow::anyhow!("INVALID_PROJECT: missing asset {asset_id}"))?;
@@ -581,6 +582,11 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
                 !(*clean_voice || *dereverb > 0.0 || *normalize || *leveler > 0.0 || !mono.is_off())
                     || nuzky_engine::audio::has_audio(asset),
                 "INVALID_PROJECT: clip {} changes media without sound",
+                clip.id
+            );
+            ensure!(
+                stem.is_full() || (kind == TrackKind::Audio && nuzky_engine::audio::has_audio(asset)),
+                "INVALID_PROJECT: clip {} plays a part of a sound it has not",
                 clip.id
             );
             transform(t)?;

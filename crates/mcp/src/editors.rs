@@ -211,6 +211,7 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
     };
     let asset = |id: &str| project.assets.iter().find(|a| a.id == id);
     let mut used: Vec<&Asset> = Vec::new();
+    let mut whole = std::collections::HashSet::new();
     for (index, track) in project.tracks.iter().enumerate() {
         if track.kind == TrackKind::Text {
             // Captions go beside the timeline as .srt files.
@@ -250,6 +251,7 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
                 log,
                 lut,
                 chroma_key,
+                stem,
                 ..
             } = &clip.content
             else {
@@ -262,6 +264,13 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
                 continue;
             };
             let Some(asset) = asset(asset_id) else { continue };
+            if !stem.is_full() {
+                left.kinds.add("The split of sound into voice and background, whole there");
+                // The other part of the same sound would play the file a second time.
+                if !whole.insert((asset_id, clip.start_us, *source_in_us)) {
+                    continue;
+                }
+            }
             let freeze = clip.is_freeze();
             for (on, what) in [
                 (*reverse, "Clips played backwards, played forwards there"),

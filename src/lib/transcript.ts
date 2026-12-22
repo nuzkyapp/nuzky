@@ -77,7 +77,7 @@ export function speechBlocker(project: Project): string | null {
       !t.muted &&
       t.clips.some((c) => {
         const m = c.content;
-        if (m.type !== "media" || m.volume <= 0) return false;
+        if (m.type !== "media" || m.volume <= 0 || m.stem === "background") return false;
         const asset = project.assets.find((a) => a.id === m.assetId);
         return !!asset && speaks(asset);
       }),
@@ -90,7 +90,7 @@ export function missingClips(project: Project, untranscribed: string[]): number 
   return project.tracks
     .filter((t) => !t.muted)
     .flatMap((t) => t.clips)
-    .filter((c) => c.content.type === "media" && c.content.volume > 0 && untranscribed.includes(c.content.assetId)).length;
+    .filter((c) => c.content.type === "media" && c.content.volume > 0 && c.content.stem !== "background" && untranscribed.includes(c.content.assetId)).length;
 }
 
 /** The same speech, cuts and takes, so what is selected in one is there in the other. */

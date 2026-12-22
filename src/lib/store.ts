@@ -7,7 +7,7 @@ import { DEFAULT_TRANSITION_US, canvasUnit } from "./presets";
 import { cutsToMatch, mainCuts, onAllCuts, type Cut } from "./transitions";
 import { soundStart } from "./soundPlace";
 import { clipAssets } from "./usage";
-import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, ModelQuestion, Track, Transform, TransitionKind, ZoomsApplied } from "./types";
+import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, ModelQuestion, Stem, Track, Transform, TransitionKind, ZoomsApplied } from "./types";
 import { keysOf } from "./keys";
 import { allClips, attributeTargets, copiesOf, duplicateEdits, findClip, isFreeze, lookNames, mainClips, MIN_ZOOM, onVideoTrack, perProject, projectDuration, rotateEdits, sideEdits, splitBlocker, splitEdits, splitTargets, transformEdit, type TransformPatch } from "./project";
 import { usePreview } from "./preview";
@@ -96,12 +96,16 @@ interface EditorState {
   visionModelQuestion: ModelQuestion | null;
   /** An agent needs the scene model and Nuzky asks whether to download it. */
   sceneModelQuestion: ModelQuestion | null;
+  /** An agent needs the voice separation model and Nuzky asks whether to download it. */
+  separationModelQuestion: ModelQuestion | null;
   /** How many AI conversations are on screen; one asks for the face and person models instead of a dialog. */
   aiChats: number;
   /** The download of the face and person models the user agreed to for an agent. */
   visionModelJob: string | null;
   /** The download of the scene model the user agreed to for an agent. */
   sceneModelJob: string | null;
+  /** The download of the voice separation model the user agreed to for an agent. */
+  separationModelJob: string | null;
 
   /** `opened`: the snapshot of a project just opened, created or booted; others must belong to the open session. */
   setSnap: (snap: Snapshot, keepSelection?: boolean, opened?: boolean) => void;
@@ -197,6 +201,9 @@ function retryWaveform(assetId: string, grew: boolean) {
   waveformRetry.set(assetId, retry);
 }
 
+/** What the waveform of a clip's sound is kept under: its file, and which part of it the clip plays. */
+export const waveformKey = (assetId: string, stem: Stem = "full") => (stem === "full" ? assetId : `${assetId}#${stem}`);
+
 /** Asks for the shown blocks of an asset that are not loaded or still growing, in runs of neighbouring blocks. */
 function loadWaveform(assetId: string) {
   const epoch = useEditor.getState().snap?.sessionEpoch;
@@ -213,8 +220,9 @@ function loadWaveform(assetId: string) {
     i = j + 1;
     for (let b = first; b <= last; b++) pending.add(key(b));
     const current = () => useEditor.getState().snap?.sessionEpoch === epoch && (waveformGeneration.get(assetId) ?? 0) === generation;
+    const [file, stem] = assetId.split("#") as [string, Stem | undefined];
     api
-      .waveform(assetId, first * PEAKS_PER_BLOCK, (last + 1) * PEAKS_PER_BLOCK)
+      .waveform(file, stem, first * PEAKS_PER_BLOCK, (last + 1) * PEAKS_PER_BLOCK)
       .then((reply) => {
         if (!reply || !current()) return;
         const blocks = { ...useEditor.getState().waveforms[assetId] };
@@ -442,8 +450,8 @@ export function blobUrl(url: string): string {
 function stopsFor(job: JobEvent, project: Project): boolean {
   const at = job.id.indexOf(":");
   const [kind, key] = [job.id.slice(0, at), job.id.slice(at + 1)];
-  if (["captions", "transcript", "reframe", "follow", "faces", "reels", "cover-pick", "cover-mask"].includes(kind)) return true;
-  if (["audio", "voice", "dereverb", "level", "beats"].includes(kind)) return !project.assets.some((a) => a.id === key);
+  if (["captions", "transcript", "reframe", "follow", "faces", "reels", "cover-pick", "cover-mask", "split-sound"].includes(kind)) return true;
+  if (["audio", "split", "voice", "dereverb", "level", "beats"].includes(kind)) return !project.assets.some((a) => a.id === key);
   if (kind === "proxy" || kind === "matte" || kind === "eyes") return !project.assets.some((a) => a.path === key);
   return false;
 }
@@ -499,9 +507,11 @@ export const useEditor = create<EditorState>((set, get) => ({
   speechModelQuestion: null,
   visionModelQuestion: null,
   sceneModelQuestion: null,
+  separationModelQuestion: null,
   aiChats: 0,
   visionModelJob: null,
   sceneModelJob: null,
+  separationModelJob: null,
 
   setSnap: (snap, keepSelection = true, opened = false) => {
     const previous = get().snap;
@@ -516,7 +526,7 @@ export const useEditor = create<EditorState>((set, get) => ({
     const changed = !switched && snap.revision > prev.revision;
     // An asset id that now names another file, e.g. media an agent replaced, gets new previews.
     const rebound = switched ? [] : prev.project.assets.filter((a) => snap.project.assets.some((b) => b.id === a.id && b.path !== a.path)).map((a) => a.id);
-    const without = <T,>(cache: Record<string, T>) => Object.fromEntries(Object.entries(cache).filter(([id]) => !rebound.includes(id)));
+    const without = <T,>(cache: Record<string, T>) => Object.fromEntries(Object.entries(cache).filter(([id]) => !rebound.includes(id.split("#")[0])));
     const dropped = (id: string) => switched || rebound.includes(id);
     revokePreviews(
       Object.entries(get().thumbs).flatMap(([id, url]) => (dropped(id) ? [url] : [])),
@@ -653,6 +663,7 @@ export const useEditor = create<EditorState>((set, get) => ({
   },
 
   reloadWaveform: (assetId) => {
+    if (!assetId.includes("#")) for (const stem of ["voice", "background"] as const) get().reloadWaveform(waveformKey(assetId, stem));
     waveformGeneration.set(assetId, (waveformGeneration.get(assetId) ?? 0) + 1);
     const blocks = get().waveforms[assetId];
     // Kept on screen until the new ones arrive.

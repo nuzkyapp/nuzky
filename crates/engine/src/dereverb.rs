@@ -20,8 +20,9 @@ use anyhow::{Context as _, Result};
 use realfft::RealFftPlanner;
 use realfft::num_complex::Complex32;
 
-use crate::audio::{PCM_VERSION, Pcm, ensure_pcm, lock_cache, pcm_path, remove_older_versions, with_blocks};
-use crate::model::{Asset, CHANNELS, SAMPLE_RATE};
+use crate::audio::{Pcm, lock_cache, remove_older_versions, with_blocks};
+use crate::model::{Asset, CHANNELS, SAMPLE_RATE, Stem};
+use crate::stems::{ensure_stem, sources, stem_path};
 
 /// Raised whenever the processing changes its output, so sound made before is made again.
 pub const VERSION: &str = "echo1";
@@ -55,8 +56,8 @@ const DIRECTED: f64 = 0.9;
 const FLOOR_DB: f64 = -12.0;
 const T60_RANGE: (f64, f64) = (0.2, 1.5);
 const T60_DEFAULT: f64 = 0.5;
-/// Part of the progress bar the raw cache takes when it is extracted first.
-const RAW_SHARE: f32 = 0.1;
+/// Part of the progress bar the cache it reads takes when that is made first.
+const SOURCE_SHARE: f32 = 0.1;
 
 /// Where the sound of the raw cache at `raw` is cached without its reverb.
 pub fn path_for(cache_dir: &Path, raw: &Path) -> PathBuf {
@@ -64,20 +65,21 @@ pub fn path_for(cache_dir: &Path, raw: &Path) -> PathBuf {
     cache_dir.join("dereverb").join(format!("{stem}.{VERSION}.f32"))
 }
 
-/// Takes the reverb out of the sound of `asset` unless that is done already, extracting its raw cache
+/// Takes the reverb out of the sound of `stem` of `asset` unless that is done already, making the cache it is in
 /// first when needed. Concurrent callers wait for one of them; an error from `progress` stops the work.
 pub fn ensure_dereverb_pcm(
     cache_dir: &Path,
     asset: &Asset,
+    stem: Stem,
     mut progress: impl FnMut(f32) -> Result<()>,
 ) -> Result<PathBuf> {
-    let raw_share = if pcm_path(cache_dir, asset).exists() { 0.0 } else { RAW_SHARE };
-    let raw = ensure_pcm(cache_dir, asset, |p| progress(p * raw_share))?;
-    let path = path_for(cache_dir, &raw);
-    let _lock = lock_cache(&path, &mut |_| progress(raw_share))?;
+    let source_share = if stem_path(cache_dir, asset, stem).exists() { 0.0 } else { SOURCE_SHARE };
+    let source = ensure_stem(cache_dir, asset, stem, |p| progress(p * source_share))?;
+    let path = path_for(cache_dir, &source);
+    let _lock = lock_cache(&path, &mut |_| progress(source_share))?;
     if !path.exists() {
-        process_file(&raw, &path, |p| progress(raw_share + p * (1.0 - raw_share)))?;
-        remove_older_versions(&path, asset, &with_blocks(format!("{PCM_VERSION}.{VERSION}")));
+        process_file(&source, &path, |p| progress(source_share + p * (1.0 - source_share)))?;
+        remove_older_versions(&path, asset, &sources().map(|s| with_blocks(format!("{s}.{VERSION}"))).concat());
     }
     Ok(path)
 }

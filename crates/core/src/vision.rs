@@ -14,7 +14,7 @@ use serde::Serialize;
 use crate::jobs::{Open, Report, check_cancelled};
 
 /// The models exporting the open project downloads before it renders: the person model of its clip backgrounds, the
-/// face models of its eye contact and their size. Neither when ONNX Runtime cannot load, as the export then downloads
+/// face models of its eye contact, the model of its split sound and their size. Neither when ONNX Runtime cannot load, as the export then downloads
 /// nothing and fails saying why.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Serialize, Clone, Default)]
@@ -22,6 +22,8 @@ use crate::jobs::{Open, Report, check_cancelled};
 pub struct ExportModels {
     pub background: bool,
     pub eyes: bool,
+    /// The model that splits the sound of clips playing the voice or the background alone.
+    pub separation: bool,
     pub size_mb: u64,
 }
 
@@ -37,12 +39,13 @@ pub struct VisionModels {
 }
 
 /// The models of a set: "background" for a clip's background, "person" for a person in a 3D scene, "eyes" for eye
-/// contact, otherwise every model, which covers need.
+/// contact, "separation" for splitting sound, otherwise every model, which covers need.
 pub fn set(set: Option<&str>) -> &'static [Model] {
     match set {
         Some("background") => vision::BACKGROUND,
         Some("person") => vision::PERSON,
         Some("eyes") => vision::EYES,
+        Some("separation") => vision::SEPARATION,
         _ => vision::ALL,
     }
 }
@@ -53,6 +56,7 @@ pub fn set_label(set: Option<&str>) -> (&'static str, &'static str) {
         Some("background") => ("Person model", "Downloading the person model"),
         Some("person") => ("Person models", "Downloading the person models"),
         Some("eyes") => ("Face models", "Downloading the face models"),
+        Some("separation") => ("Voice separation model", "Downloading the voice separation model"),
         _ => ("Cover models", "Downloading cover models"),
     }
 }
@@ -132,7 +136,13 @@ pub fn prepare_mattes(project: &Project, cache: &Path, cancel: &AtomicBool, repo
 
 /// What an export of `project` would download first, for the export dialog to say so.
 pub fn export_models(project: &Project, cache: &Path) -> ExportModels {
-    let sets = models_to_get(project, cache);
+    let mut sets = models_to_get(project, cache);
+    if nuzky_engine::stems::available().is_ok()
+        && !nuzky_engine::stems::missing(cache, project).is_empty()
+        && !vision::missing(vision::SEPARATION, &models_dir()).is_empty()
+    {
+        sets.push((vision::SEPARATION, "voice separation model"));
+    }
     if sets.is_empty() || nuzky_vision::runtime::require().is_err() {
         return ExportModels::default();
     }
@@ -141,6 +151,7 @@ pub fn export_models(project: &Project, cache: &Path) -> ExportModels {
     ExportModels {
         background: sets.iter().any(|(set, _)| *set == vision::BACKGROUND || *set == vision::MASK),
         eyes: sets.iter().any(|(set, _)| *set == vision::EYES),
+        separation: sets.iter().any(|(set, _)| *set == vision::SEPARATION),
         size_mb: bytes.div_ceil(1_000_000),
     }
 }

@@ -10,7 +10,7 @@ use nuzky_engine::edit::{CopiedClip, EditCmd, Editor, new_id};
 use nuzky_engine::level::{self, Block, integrated_lufs, power_lufs};
 use nuzky_engine::loudness::db_to_gain;
 use nuzky_engine::model::{
-    AnimationKind, Asset, AssetKind, CHANNELS, Clip, ClipContent, Mono, Project, SAMPLE_RATE, Track, TrackKind,
+    AnimationKind, Asset, AssetKind, CHANNELS, Clip, ClipContent, Mono, Project, SAMPLE_RATE, Stem, Track, TrackKind,
     TransitionKind,
 };
 use nuzky_engine::speech::{TimelineWord, is_heard};
@@ -515,7 +515,9 @@ fn voices(project: &Project, asked: Option<&str>, cache: &Path, going: Going) ->
             continue;
         }
         going()?;
-        let pcm = Pcm::open(&pcm_path(cache, asset))?;
+        let voice = |clip: &&Clip| matches!(clip.content, ClipContent::Media { stem: Stem::Voice, .. });
+        let stem = if clips.iter().all(voice) { Stem::Voice } else { Stem::Full };
+        let pcm = Pcm::open(&nuzky_engine::stems::stem_path(cache, asset, stem))?;
         let Some(check) = voice_check(pcm.samples()) else { continue };
         if is_song(asset, asked, cache, going) {
             continue;

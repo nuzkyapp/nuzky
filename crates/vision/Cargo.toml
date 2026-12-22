@@ -16,6 +16,8 @@ serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11.0"
 png = "0.18.1"
+# Real FFT (MIT OR Apache-2.0) for the spectrum the voice separation reads; the engine already builds it.
+realfft = "3.5.0"
 
 # Loaded at run time, never linked: see src/runtime.rs.
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]

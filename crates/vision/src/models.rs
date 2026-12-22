@@ -133,6 +133,28 @@ pub const FLORENCE_TOKENIZER: Model = Model {
 /// person models, and an agent asks for this one when it first needs it.
 pub const SCENE: &[Model] = &[FLORENCE_VISION, FLORENCE_EMBED, FLORENCE_ENCODER, FLORENCE_DECODER, FLORENCE_TOKENIZER];
 
+// A Mel-Band RoFormer that finds the voice in a recording, distilled by musetric from Aname's Duality model on openly
+// licensed songs; Apache-2.0. The graph names the file of its weights, so both keep their names.
+
+pub const SEPARATOR: Model = Model {
+    file: "duality_student_core_t1100.onnx",
+    label: "voice separation model",
+    url: "https://huggingface.co/musetric/mel-band-roformer-duality-student-onnx/resolve/741b477ba585290d0a5ca6310ad44230be544c62/duality_student_core_t1100.onnx",
+    size: 5_539_495,
+    sha256: "0198c50e408bf040522aa1b12042628e3218c61c958f06fdc9bb1aad9465a594",
+};
+
+pub const SEPARATOR_WEIGHTS: Model = Model {
+    file: "duality_student_core_t1100.onnx.data",
+    label: "weights of the voice separation model",
+    url: "https://huggingface.co/musetric/mel-band-roformer-duality-student-onnx/resolve/741b477ba585290d0a5ca6310ad44230be544c62/duality_student_core_t1100.onnx.data",
+    size: 213_244_940,
+    sha256: "d7bea7fae93748cbc210208b8b9728dc274e1cc9e0bdad852ad08294ee1c335b",
+};
+
+/// What splitting sound into voice and background reads. Not part of `ALL`, as `SCENE` is not.
+pub const SEPARATION: &[Model] = &[SEPARATOR, SEPARATOR_WEIGHTS];
+
 /// What choosing thumbnail frames reads.
 pub const FRAMES: &[Model] = &[YUNET, FACE_MESH, BLENDSHAPES, SELFIE];
 /// What cutting the person out of every frame for a clip's background reads.
@@ -159,8 +181,13 @@ pub fn require(models: &[Model], dir: &Path) -> Result<()> {
     if !missing.is_empty() {
         let names: Vec<_> = missing.iter().map(|m| format!("{} ({})", m.label, m.file)).collect();
         let mb = missing.iter().map(|m| m.size).sum::<u64>().div_ceil(1_000_000);
-        let command =
-            if missing.iter().all(|m| SCENE.contains(m)) { "nuzky vision-models scene" } else { "nuzky vision-models" };
+        let command = if missing.iter().all(|m| SCENE.contains(m)) {
+            "nuzky vision-models scene"
+        } else if missing.iter().all(|m| SEPARATION.contains(m)) {
+            "nuzky vision-models separation"
+        } else {
+            "nuzky vision-models"
+        };
         bail!(
             "MODEL_MISSING: {} not installed in {}. Install them ({mb} MB) with `{command}`; tools never download models.",
             names.join(", "),

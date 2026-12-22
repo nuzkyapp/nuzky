@@ -18,6 +18,7 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
     if (gone) return `That ${gone[1] === 'asset' ? 'media item' : gone[1].toLowerCase()} was removed meanwhile, so nothing changed.`;
     return `${sentence(what)}. The project is unchanged.`;
   },
+  SPLIT_UNAVAILABLE: (detail) => detail,
   EPOCH_CHANGED: 'Another project was opened meanwhile, so this did not happen.',
   HDR_UNAVAILABLE: (detail) => detail,
   HISTORY_CORRUPT: 'That version could not be read, so the project is unchanged.',

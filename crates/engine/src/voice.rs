@@ -14,8 +14,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use nnnoiseless::DenoiseState;
 
-use crate::audio::{PCM_VERSION, Pcm, ensure_pcm, lock_cache, pcm_path, remove_older_versions, with_blocks};
-use crate::model::{Asset, CHANNELS, SAMPLE_RATE};
+use crate::audio::{Pcm, lock_cache, pcm_path, remove_older_versions, with_blocks};
+use crate::model::{Asset, CHANNELS, SAMPLE_RATE, Stem};
+use crate::stems::{ensure_stem, sources, stem_path};
 
 /// Raised whenever the processing changes its output, so voices cleaned before are cleaned again.
 pub const VERSION: &str = "voice1";
@@ -44,8 +45,8 @@ const DE_ESS_GATE: f64 = 1e-5;
 /// Progress is reported (and a stop request seen) once per second of sound.
 const PROGRESS_BLOCKS: usize = SAMPLE_RATE as usize / FRAME;
 const _: () = assert!(CHANNELS == 2, "the caches are stereo");
-/// Part of the progress bar the raw cache takes when it is extracted first.
-const RAW_SHARE: f32 = 0.3;
+/// Part of the progress bar the cache it reads takes when that is made first.
+const SOURCE_SHARE: f32 = 0.3;
 
 /// Where the cleaned sound of `asset` is cached: beside the raw cache's revision, with both versions in
 /// the name, so a change of the source, the extraction or the processing makes a new one.
@@ -53,23 +54,24 @@ pub fn voice_pcm_path(cache_dir: &Path, asset: &Asset) -> PathBuf {
     path_for(cache_dir, &pcm_path(cache_dir, asset))
 }
 
-/// The cleaned cache made from the cache at `source`: the raw one, or the one without reverb.
+/// The cleaned cache made from the cache at `source`: the raw one, a part of it, or the one without reverb.
 pub fn path_for(cache_dir: &Path, source: &Path) -> PathBuf {
     let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     cache_dir.join("voice").join(format!("{stem}.{VERSION}.f32"))
 }
 
-/// Cleans the voice of `asset` unless that is done already, extracting its raw cache first when needed.
+/// Cleans the voice of `stem` of `asset` unless that is done already, making the cache it is in first when needed.
 /// Concurrent callers for the same file (the app's preparation and an export) wait for one of them. An
 /// error from `progress` stops the work; the next call starts it again.
 pub fn ensure_voice_pcm(
     cache_dir: &Path,
     asset: &Asset,
+    stem: Stem,
     mut progress: impl FnMut(f32) -> Result<()>,
 ) -> Result<PathBuf> {
-    let raw_share = if pcm_path(cache_dir, asset).exists() { 0.0 } else { RAW_SHARE };
-    let raw = ensure_pcm(cache_dir, asset, |p| progress(p * raw_share))?;
-    ensure_cleaned(cache_dir, asset, &raw, |p| progress(raw_share + p * (1.0 - raw_share)))
+    let source_share = if stem_path(cache_dir, asset, stem).exists() { 0.0 } else { SOURCE_SHARE };
+    let source = ensure_stem(cache_dir, asset, stem, |p| progress(p * source_share))?;
+    ensure_cleaned(cache_dir, asset, &source, |p| progress(source_share + p * (1.0 - source_share)))
 }
 
 /// Cleans the voice in the cache at `source` of `asset` unless that is done already; concurrent callers
@@ -84,9 +86,11 @@ pub fn ensure_cleaned(
     let _lock = lock_cache(&path, &mut |_| progress(0.0))?;
     if !path.exists() {
         clean_file(source, &path, progress)?;
-        let [cleaned, blocks] = with_blocks(format!("{PCM_VERSION}.{VERSION}"));
-        let [echo, echo_blocks] = with_blocks(format!("{PCM_VERSION}.{}.{VERSION}", crate::dereverb::VERSION));
-        remove_older_versions(&path, asset, &[cleaned, blocks, echo, echo_blocks]);
+        let kinds = sources().map(|source| {
+            let echo = with_blocks(format!("{source}.{}.{VERSION}", crate::dereverb::VERSION));
+            [with_blocks(format!("{source}.{VERSION}")), echo].concat()
+        });
+        remove_older_versions(&path, asset, &kinds.concat());
     }
     Ok(path)
 }

@@ -117,7 +117,7 @@ fn clean_voice_plays_and_exports_the_cleaned_cache_and_raw_without_it() {
     assert!(!voice_pcm_path(&cache, &asset).exists());
     assert!(mix(&clean, SECOND / 2, 960) == at(&raw, SECOND / 2, 960), "silence while the cleaned sound is prepared");
 
-    let voice_path = ensure_voice_pcm(&cache, &asset, |_| Ok(())).unwrap();
+    let voice_path = ensure_voice_pcm(&cache, &asset, Stem::Full, |_| Ok(())).unwrap();
     assert_eq!(voice_path, voice_pcm_path(&cache, &asset));
     assert_eq!(voice_path.parent(), Some(cache.join("voice").as_path()));
     let voice = pcm(&voice_path);
@@ -199,7 +199,7 @@ fn four_minutes_clean_in_seconds_with_little_memory() {
         let before = resident();
         let mut peak = before;
         let started = std::time::Instant::now();
-        ensure_voice_pcm(&cache, &asset, |_| {
+        ensure_voice_pcm(&cache, &asset, Stem::Full, |_| {
             let now = resident();
             peak = (peak.0.max(now.0), peak.1.max(now.1));
             Ok(())

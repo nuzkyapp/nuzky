@@ -76,6 +76,7 @@ pub(crate) const TOOLS: &[Rules] = &[
     rules("reframe", Never, true, false, true),
     // Replaces the keyframes of the clip it moves.
     rules("follow_object", Never, true, false, true),
+    rules("split_voice", Never, false, false, true),
     rules("transcribe", Never, false, false, true),
     rules("get_transcript", Always, false, true, false),
     // Only reads the timeline and the stored words; with a path it writes them to a new file.
@@ -302,6 +303,7 @@ mod tests {
                 "transcribe",
                 "reframe",
                 "follow_object",
+                "split_voice",
                 "cut_to_beats",
                 "export_video",
                 "export_thumbnail",
