@@ -48,6 +48,8 @@ export type Source = {
   durationUs: number;
   width: number;
   height: number;
+  /** The size of the video itself when the project plays only one, else the project's. */
+  picture: { width: number; height: number };
   bytes: number;
   candidates: ReelCandidate[];
   /** Some picture of it is not 9:16, so a reel has to crop it or put it over a blurred copy. */
@@ -112,12 +114,21 @@ function nameOf(project: Project) {
   return project.name === 'Untitled project' && asset ? asset.name.replace(/\.\w+$/, '') : project.name;
 }
 
+/** The size of the one video the project plays, or its own when it plays more. */
+function pictureOf(project: Project) {
+  const played = new Set(mainClips(project).flatMap(({ content }) => (content.type === 'media' ? [content.assetId] : [])));
+  const only = played.size === 1 ? project.assets.find((a) => played.has(a.id)) : undefined;
+  const { width, height } = only?.width && only.height ? only : project.canvas;
+  return { width, height };
+}
+
 const sourceOf = ({ path, project }: Snapshot, bytes: number): Source => ({
   path,
   name: nameOf(project),
   durationUs: projectDuration(project),
   width: project.canvas.width,
   height: project.canvas.height,
+  picture: pictureOf(project),
   bytes,
   candidates: project.reelCandidates ?? [],
   reframed: mainClips(project).some(({ content }) => {

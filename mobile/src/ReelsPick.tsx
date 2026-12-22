@@ -201,7 +201,7 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
                 {source.name}
               </Text>
               <Text style={styles.sourceInfo}>
-                {source.width} × {source.height} · {aspect(source)} · {megabytes(source.bytes)}
+                {source.picture.width} × {source.picture.height} · {aspect(source.picture)} · {megabytes(source.bytes)}
               </Text>
             </View>
           )}
