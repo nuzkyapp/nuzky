@@ -1117,7 +1117,7 @@ fn captions(edits: &[Edit], say: &dyn Fn(&[Example]) -> String) -> Option<Rule> 
         let highlight = look.highlight.as_ref().map_or(String::new(), |h| format!(", the word being said in {h}"));
         let keywords = look.keywords.as_ref().map_or(String::new(), |k| {
             let which = match k.pick {
-                Some(KeywordPick::Emphasis) => "numbers and words said louder",
+                Some(KeywordPick::Emphasis) => "numbers and names",
                 Some(KeywordPick::First) => "first word",
                 Some(KeywordPick::Last) => "last word",
                 Some(KeywordPick::Longest) => "longest word",
