@@ -6,8 +6,8 @@ import { useFold } from "./folds";
 
 const AMOUNTS = [
   { key: "strength", label: "Strength", title: "More clears shadows and folds of the screen, less keeps clothes and hair near its color" },
-  { key: "softness", label: "Edge softness", title: "How gradually the edge fades" },
-  { key: "spill", label: "Spill removal", title: "Takes the screen's light off hair, skin and clothes" },
+  { key: "softness", label: "Softness", title: "How gradually the edge fades" },
+  { key: "spill", label: "Spill", title: "How much of the screen's light comes off hair, skin and clothes" },
 ] as const;
 
 /**

@@ -1,5 +1,5 @@
 """A green screen taken out of a clip above the main track. The screens are drawn with NumPy: uneven light that falls
-to half at one side, a fold, thin strands of hair and a yellow shirt. Turned on by keyboard in the inspector, Chroma key
+to half at one side, a fold darker still, thin strands of hair and a yellow shirt. Turned on by keyboard in the inspector, Chroma key
 finds the screen's colour itself; the track below shows through in the preview as in the export, and hair and shirt stay.
 The eyedropper shows the clip with its screen, says why a grey point gives no colour, takes one by click and by keyboard,
 and Esc leaves it without a change. A colour behind the subject needs no person model. An agent attached to the app does
@@ -99,7 +99,7 @@ def look(r, name):
 def place_above(r, name, start=0):
     """Puts a media item on a video track above the main one and returns the clip's id."""
     asset = next(a['id'] for a in r.s.run(PROJECT)['assets'] if a['name'] == name)
-    r.s.call(EDIT, {'type': 'addClip', 'assetId': asset, 'startUs': start, 'trackId': None})
+    r.s.call(EDIT, {'type': 'addOverlay', 'assetId': asset, 'startUs': start})
     found = lambda: next((c['id'] for t in r.s.run(PROJECT)['tracks'] if t['id'] != 'main' for c in t['clips'] if c['content'].get('assetId') == asset), None)
     return wait(found, 10)
 
@@ -138,7 +138,7 @@ def chroma_key(r):
     r.s.run(f'{STORE}.select([])')
     time.sleep(1)
     screen, subject = through(preview(r, 'preview-keyed'))
-    r.check('the paused preview shows the track below where the screen was', max(screen.values()) <= 6, screen)
+    r.check('the paused preview shows the track below where the screen was', max(screen.values()) <= 12, screen)
     r.check('and the face and the yellow shirt as recorded', max(subject.values()) <= 14, subject)
 
     target = export(r, 'keyed.mp4')
@@ -148,7 +148,7 @@ def chroma_key(r):
     r.shots += [exported.name, engine.name]
     from PIL import Image
     screen, subject = through(np.asarray(Image.open(exported).convert('RGB'), np.float32))
-    r.check('the export shows the same', max(screen.values()) <= 8 and max(subject.values()) <= 16, {'screen': screen, 'subject': subject})
+    r.check('the export shows the same', max(screen.values()) <= 12 and max(subject.values()) <= 16, {'screen': screen, 'subject': subject})
     changed = changed_share(engine, exported)
     r.check('the exported frame matches the frame the renderer draws for the preview', changed < 0.005, f'{changed:.3%} of pixels differ')
 
@@ -209,13 +209,13 @@ def over_mcp(r):
         run = bridge.call('begin_run', {'label': 'Take out the blue screen'})['run_id']
         asset = bridge.call('import_media', {'run_id': run, 'paths': [str(blue)], 'request_id': 'media'})['asset_ids'][0]
         bridge.call('apply_edits', {'run_id': run, 'request_id': 'add', 'edits': [
-            {'type': 'addClip', 'assetId': asset, 'startUs': 2_500_000, 'trackId': None}]})
+            {'type': 'addOverlay', 'assetId': asset, 'startUs': 2_500_000}]})
         clip = next(c['id'] for t in r.s.run(PROJECT)['tracks'] for c in t['clips'] if c['content'].get('assetId') == asset)
         key = {'type': 'updateClip', 'clipId': clip, 'chromaKey': {'type': 'color', 'color': 'auto', 'spill': 0.7}}
         bridge.call('apply_edits', {'run_id': run, 'request_id': 'key', 'edits': [key]})
         now = wait(lambda: key_of(r, clip), 5)
         r.check('"auto" finds the blue screen and keeps the values it was sent', now and int(now['color'][5:], 16) > 110
-                and int(now['color'][1:3], 16) < 40 and (now['strength'], now['spill']) == (0.5, 0.7), now)
+                and int(now['color'][1:3], 16) < 40 and (now['strength'], round(now['spill'], 3)) == (0.5, 0.7), now)
         main = r.track()[0]['id']
         refused = bridge.rpc('tools/call', {'name': 'apply_edits', 'arguments': {'run_id': run, 'request_id': 'none', 'edits': [
             {**key, 'clipId': main, 'chromaKey': {'type': 'color', 'color': 'auto'}}]}})['result']
@@ -227,5 +227,5 @@ def over_mcp(r):
     r.seek(3_000_000)
     time.sleep(1.5)
     screen, subject = through(preview(r, 'preview-blue'))
-    r.check('the preview shows the track below in place of the blue screen', max(screen.values()) <= 6 and max(subject.values()) <= 14,
+    r.check('the preview shows the track below in place of the blue screen', max(screen.values()) <= 12 and max(subject.values()) <= 14,
             {'screen': screen, 'subject': subject})

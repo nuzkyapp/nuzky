@@ -45,12 +45,14 @@ impl Key {
     }
 
     /// `transfer` is the frame's, 0 SDR, 1 PQ or 2 HLG; `hdr` draws HDR footage as HLG instead of SDR.
-    pub(crate) fn uniform(&self, transfer: f32, hdr: bool) -> [[f32; 4]; 2] {
+    pub(crate) fn uniform(&self, transfer: f32, hdr: bool) -> [[f32; 4]; 3] {
         // The share of screen in a pixel from which it is gone, and the share up to which it stays whole.
         let gone = 1.1 - 0.7 * self.strength;
         let whole = 0.95 * gone * (1.0 - self.softness).powf(2.5);
         let [r, g, b] = self.color;
-        [[r, g, b, transfer], [whole, gone, self.spill, hdr as u8 as f32]]
+        // Turned down, the strength also keeps dark clothes near the screen's colour, which look like its shadows.
+        let shadows = (self.strength / 0.4).min(1.0).powi(2);
+        [[r, g, b, transfer], [whole, gone, self.spill, hdr as u8 as f32], [shadows, 0.0, 0.0, 0.0]]
     }
 }
 
@@ -71,6 +73,7 @@ pub(crate) const KEY_WGSL: &str = r#"
 struct Key {
     screen: vec4<f32>, // its SDR colour; the frame's transfer
     curve: vec4<f32>, // share of screen up to which a pixel stays whole, from which it is gone; spill; HDR footage as HLG (1) or SDR
+    shade: vec4<f32>, // how much the screen's shadows go whole
 };
 @group(0) @binding(0) var<uniform> key: Key;
 @group(0) @binding(1) var src: texture_2d<f32>;
@@ -90,6 +93,20 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 fn chroma(rgb: vec3<f32>) -> vec2<f32> {
     let y = dot(rgb, LUMA);
     return vec2<f32>((rgb.b - y) / 1.8556, (rgb.r - y) / 1.5748);
+}
+
+// The mean SDR colour of the 3 by 3 pixels around `at`.
+fn soft(at: vec2<i32>) -> vec3<f32> {
+    let last = vec2<i32>(textureDimensions(src)) - 1;
+    var sum = vec3<f32>(0.0);
+    for (var i = 0; i < 9; i += 1) {
+        sum += textureLoad(src, clamp(at + vec2<i32>(i % 3 - 1, i / 3 - 1), vec2<i32>(0), last), 0).rgb;
+    }
+    let mean = sum / 9.0;
+    if key.screen.w > 0.0 {
+        return nuzky_hdr_to_sdr(mean, key.screen.w);
+    }
+    return mean;
 }
 
 @fragment
@@ -114,7 +131,18 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let most = clamp(1.25 * min(others.r, min(others.g, others.b)), 0.0, 1.0);
     let tint = clamp((along - BESIDE * beside * beside / size) / size, 0.0, 1.0);
     let share = min(tint, most);
-    let a = 1.0 - smoothstep(key.curve.x, key.curve.y, share);
+    // A shadow or a fold is the screen with less light: as strong a colour for its brightness as the screen itself,
+    // while hair or cloth over the screen makes it paler. It goes whole, down to where dark clothes begin. Measured
+    // over the pixels around, as a shadow is smooth and a single dark pixel's colour mostly noise.
+    var shadow = 0.0;
+    if key.shade.x > 0.0 && share > 0.2 && share < key.curve.y {
+        let near = soft(vec2<i32>(pos.xy));
+        let own = screen >= vec3<f32>(top);
+        let left = max(dot(select(vec3<f32>(0.0), near, own), vec3<f32>(1.0)) / dot(vec3<f32>(own), screen), 1e-3);
+        let strong = dot(chroma(near), axis) / size / left;
+        shadow = key.shade.x * smoothstep(0.8, 1.0, strong) * smoothstep(0.35, 0.65, left);
+    }
+    let a = 1.0 - smoothstep(key.curve.x, key.curve.y, mix(share, 1.0, shadow));
 
     // Up to half of the slider takes out the screen's light that is clearly its own, and every trace of its hue where
     // the pixel lets the screen through; the rest takes that trace out everywhere, yellow clothes included.
