@@ -6,6 +6,7 @@ import { showTab, useGallery } from "../../lib/gallery";
 import { useEditor } from "../../lib/store";
 import { Button, IconButton, Menu, TabBar, TabPanel, lockedProps, useLockReason, type MenuEntry } from "../ui";
 import { GalleryList } from "./GalleryList";
+import { TRASH } from "../../lib/system";
 
 const SUGGESTIONS = ["Make a plugin that removes clips shorter than half a second", "Make a plugin that adds a “Follow for more” text at the end", "Make a plugin that puts a title on every new topic"];
 
@@ -32,7 +33,7 @@ export function pluginMenu(p: Plugin): MenuEntry[] {
     { label: "Change with AI", icon: <Sparkles size={14} />, run: () => changeWithAi(p) },
     { label: "Show in folder", icon: <FolderOpen size={14} />, run: () => void showFolder(p.id) },
     "separator",
-    { label: "Move to Trash", icon: <Trash2 size={14} />, danger: true, run: () => void removePlugin(p) },
+    { label: `Move to ${TRASH}`, icon: <Trash2 size={14} />, danger: true, run: () => void removePlugin(p) },
   ];
 }
 

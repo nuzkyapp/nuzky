@@ -75,6 +75,7 @@ import { VersionRow } from "../Updates";
 import { FeedbackRow } from "../Feedback";
 import { useWindowButtons } from "../../lib/window";
 import { openSettings } from "../../lib/settings";
+import { TRASH } from "../../lib/system";
 
 type MenuState = { items: MenuEntry[]; at: { x: number; y: number; align?: "start" | "end"; above?: boolean }; label: string; keyboard: boolean; back: HTMLElement | null; /** The card it acts on. */ target?: string };
 
@@ -248,7 +249,7 @@ export function Home() {
       { label: "Show in folder", icon: <Folder size={15} />, run: () => void revealItemInDir(p.path), disabled: many ? "Show one project at a time." : null },
       "separator",
       {
-        label: many ? `Move ${sel.length} to Trash` : "Move to Trash",
+        label: many ? `Move ${sel.length} to ${TRASH}` : `Move to ${TRASH}`,
         icon: <Trash2 size={15} />,
         shortcut: "Delete",
         danger: true,
@@ -772,11 +773,11 @@ function SelectionBar({ showMenu, newCollection }: { showMenu: (items: MenuEntry
         variant="ghost"
         pill
         disabled={editing}
-        disabledReason="The AI is editing the open project. Stop it first, then move it to the Trash."
+        disabledReason={`The AI is editing the open project. Stop it first, then move it to the ${TRASH}.`}
         onClick={() => void trashProjects(selection)}
         className="text-danger! hover:text-danger!"
       >
-        <Trash2 size={14} /> Move to Trash
+        <Trash2 size={14} /> Move to {TRASH}
       </Button>
       <span className="h-5 w-px bg-white/[.12]" />
       <IconButton round label="Clear selection (Esc)" onClick={() => useLibrary.setState({ selection: [] })}>

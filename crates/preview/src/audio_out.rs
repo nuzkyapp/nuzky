@@ -25,6 +25,7 @@ struct Clock {
 }
 
 pub struct AudioOut {
+    failed: bool,
     stream: Option<cpal::Stream>,
     clock: Arc<Clock>,
     lost: Arc<AtomicBool>,
@@ -104,16 +105,22 @@ impl AudioOut {
             out[audible..].fill(0.0);
             n / CHANNELS
         });
+        let failed = stream.is_none() && cpal::default_host().default_output_device().is_some();
         if stream.is_none() {
             log::warn!("No audio output; playback runs silent on the system clock");
         }
-        Self { stream, clock, lost, stop, mixer, start_us, rate, started }
+        Self { failed, stream, clock, lost, stop, mixer, start_us, rate, started }
     }
 
     /// Whether the output went away or changed, as when headphones connect, so playback has to open the one there is
     /// now. A device that fails again at once is tried at most twice a second.
     pub fn lost(&self) -> bool {
         self.lost.load(Ordering::Acquire) && self.started.elapsed() > REOPEN_EVERY
+    }
+
+    /// Whether the computer has a sound output that did not open.
+    pub fn failed(&self) -> bool {
+        self.failed
     }
 
     pub fn rate(&self) -> f64 {

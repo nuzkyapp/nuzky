@@ -7,6 +7,7 @@ import { useDock } from "./dock";
 import { PLUGIN_RUN, aiLocked, enqueue, stopAiRun, undoAction, useEditor, type Toast } from "./store";
 import builtInDefs from "../../assets/effects/effects.json";
 import type { Effect, Project, Snapshot } from "./types";
+import { TRASH } from "./system";
 
 /** A choice's option, or a row the plugin found in the project; plain text, shown as it is. */
 export type PluginRow = { value: string; label: string };
@@ -843,9 +844,9 @@ export async function removePlugin(p: Plugin) {
     // A plugin saved later under the same folder name must not run by itself until the user turns it on.
     setAuto(p.id, "import", false);
     setAuto(p.id, "export", false);
-    useEditor.getState().toast({ kind: "info", text: `Moved “${p.name}” to the Trash.` });
+    useEditor.getState().toast({ kind: "info", text: `Moved “${p.name}” to the ${TRASH}.` });
     await loadPlugins();
   } catch (e) {
-    useEditor.getState().toast({ kind: "error", text: `Couldn't move “${p.name}” to the Trash: ${errorText(e)}` });
+    useEditor.getState().toast({ kind: "error", text: `Couldn't move “${p.name}” to the ${TRASH}: ${errorText(e)}` });
   }
 }

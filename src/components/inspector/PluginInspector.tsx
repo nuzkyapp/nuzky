@@ -8,11 +8,11 @@ import { useEditor } from "../../lib/store";
 import { Select } from "../panel/SpeechControls";
 import { PluginMark, pluginMenu } from "../panel/PluginsTab";
 import { AiLock, Button, Checkbox, ColorInput, IconButton, LockReason, Menu, Section, Segmented, Slider, Switch, useLockReason } from "../ui";
+import { MAC } from "../../lib/system";
 
 /** How long the settings rest before the plugin runs again without changing anything, so dragging a slider does not run it per pixel. */
 const PREVIEW_DELAY_MS = 300;
 
-const MAC = navigator.userAgent.includes("Mac");
 
 const LOOKING = <span className="text-[12px] text-muted">Looking…</span>;
 

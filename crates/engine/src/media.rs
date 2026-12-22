@@ -5,7 +5,7 @@
 
 use std::fs::File;
 use std::io::{BufWriter, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Once, OnceLock};
 
@@ -485,6 +485,19 @@ pub fn is_hdr(path: &Path) -> Result<bool> {
     ))
 }
 
+/// The file `path` leads to. On a network drive Windows answers `\\?\UNC\server\share\…`, which other programs do not
+/// open, so that becomes `\\server\share\…`.
+pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
+    dunce::canonicalize(path).map(plain_network_path)
+}
+
+fn plain_network_path(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|text| text.strip_prefix(r"\\?\UNC\")) {
+        Some(rest) => PathBuf::from(format!(r"\\{rest}")),
+        None => path,
+    }
+}
+
 pub fn probe(path: &Path, id: String) -> Result<Asset> {
     let mut input = open_input(path)?;
     let is_image = is_image_format(&input);
@@ -500,7 +513,7 @@ pub fn probe(path: &Path, id: String) -> Result<Asset> {
     let mut asset = Asset {
         id,
         name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-        path: dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy().into_owned(),
+        path: real_path(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy().into_owned(),
         kind: if is_image {
             AssetKind::Image
         } else if video.is_some() {
@@ -1600,6 +1613,17 @@ fn rotate(src: &[u8], w: u32, h: u32, rotation: u32) -> (Vec<u8>, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_network_drives_path_is_one_other_programs_open() {
+        for (long, plain) in [
+            (r"\?\UNC\nas\footage\a.mov", r"\nas\footage\a.mov"),
+            (r"C:\Users\me\a.mov", r"C:\Users\me\a.mov"),
+            ("/home/me/a.mov", "/home/me/a.mov"),
+        ] {
+            assert_eq!(plain_network_path(long.into()), PathBuf::from(plain));
+        }
+    }
 
     #[test]
     fn rotation_preserves_corner_order() {

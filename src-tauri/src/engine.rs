@@ -23,6 +23,10 @@ impl Events for AppEvents {
     fn effects_skipped(&self, names: &[String]) {
         self.0.emit("effects-skipped", names).ok();
     }
+
+    fn sound_failed(&self) {
+        self.0.emit("sound-failed", ()).ok();
+    }
 }
 
 /// A preview of something other than the project, such as a video before it is added, reporting under its

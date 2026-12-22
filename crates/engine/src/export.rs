@@ -341,6 +341,8 @@ pub fn export(
     if options.replace_existing && in_use(out) {
         return Err(destination_in_use(out));
     }
+    check_writable(out)?;
+    remove_abandoned_parts(out);
     prepare_sound(project, cache_dir, cancel)?;
     let measured = if let Some(format) = sound {
         write_beside_as(out, format.ext(), options.replace_existing, cancel, |tmp| {
@@ -421,22 +423,7 @@ fn write_beside_as<T>(
     cancel: &AtomicBool,
     write: impl FnOnce(&Path) -> Result<T>,
 ) -> Result<T> {
-    let tmp = loop {
-        let path = out.with_file_name(format!(".nuzky-part-{}.{ext}", uuid::Uuid::new_v4()));
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(_) => break path,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                use std::io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem};
-                let why = if matches!(e.kind(), PermissionDenied | ReadOnlyFilesystem) {
-                    "NOT_WRITABLE: cannot write to the export folder"
-                } else {
-                    "Cannot reserve temporary export file"
-                };
-                return Err(e).context(why);
-            }
-        }
-    };
+    let tmp = reserve(out, ext)?;
     let result = write(&tmp).and_then(|written| publish(&tmp, out, replace_existing, cancel).map(|()| written));
     if result.is_err() {
         // Report why the export failed, not a secondary cleanup problem.
@@ -445,6 +432,50 @@ fn write_beside_as<T>(
         }
     }
     result
+}
+
+/// An empty file beside `out` under a name of its own.
+fn reserve(out: &Path, ext: &str) -> Result<PathBuf> {
+    loop {
+        let path = out.with_file_name(format!("{PART}{}.{ext}", uuid::Uuid::new_v4()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                use std::io::ErrorKind::{NotFound, PermissionDenied, ReadOnlyFilesystem};
+                // Windows' Controlled Folder Access answers that the file is not found.
+                let protected = cfg!(windows) && e.kind() == NotFound && out.parent().is_some_and(Path::is_dir);
+                let why = if protected || matches!(e.kind(), PermissionDenied | ReadOnlyFilesystem) {
+                    "NOT_WRITABLE: cannot write to the export folder"
+                } else {
+                    "Cannot reserve temporary export file"
+                };
+                return Err(e).context(why);
+            }
+        }
+    }
+}
+
+/// Fails when `out`'s folder does not take new files, so an export finds out before its work.
+pub fn check_writable(out: &Path) -> Result<()> {
+    std::fs::remove_file(reserve(out, "tmp")?).context("Removing the file that tried the export folder")
+}
+
+const PART: &str = ".nuzky-part-";
+const PART_ABANDONED: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Removes what exports that crashed or lost power left in `out`'s folder a week ago or longer.
+fn remove_abandoned_parts(out: &Path) {
+    let files = out.parent().and_then(|folder| std::fs::read_dir(folder).ok()).into_iter().flatten().flatten();
+    for file in files.filter(|file| file.file_name().to_string_lossy().starts_with(PART)) {
+        let age =
+            file.metadata().ok().filter(|meta| meta.is_file()).and_then(|meta| meta.modified().ok()?.elapsed().ok());
+        if age.is_some_and(|age| age > PART_ABANDONED)
+            && let Err(error) = std::fs::remove_file(file.path())
+        {
+            log::warn!("Cannot remove an abandoned export: {error}");
+        }
+    }
 }
 
 /// Media clips whose sound is in the export: on a heard track, above zero volume, inside the timeline.
@@ -1395,6 +1426,25 @@ fn encode_audio(enc: &mut ff::encoder::Audio, pos: i64, mix: &[f32], frame_size:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_export_removes_parts_left_long_ago_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("nuzky-parts-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::time::SystemTime::now() - PART_ABANDONED - std::time::Duration::from_secs(60);
+        for (name, age) in [(".nuzky-part-a.mp4", Some(old)), (".nuzky-part-b.mp4", None), ("holiday.mp4", Some(old))] {
+            let file = std::fs::File::create(dir.join(name)).unwrap();
+            if let Some(age) = age {
+                file.set_modified(age).unwrap();
+            }
+        }
+        remove_abandoned_parts(&dir.join("new.mp4"));
+        check_writable(&dir.join("new.mp4")).unwrap();
+        let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|file| file.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, [".nuzky-part-b.mp4", "holiday.mp4"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn hardware_bit_rates_grow_with_the_quality_and_hevc_takes_fewer() {
