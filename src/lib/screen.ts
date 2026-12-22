@@ -7,11 +7,12 @@ import type { ScreenRecording, ScreenWindow } from "./types";
 /** The screen recording running, whose Stop is in the top bar. */
 export const useScreen = create<{ recording: ScreenRecording | null; stopping: boolean }>(() => ({ recording: null, stopping: false }));
 
-/** The project whose format the user picked, which its first recording leaves alone. */
-let formatPicked: string | undefined;
+/** The projects whose format the user picked, which their first recording leaves alone. */
+const formatPicked = new Set<string>();
 
 export function pickedFormat() {
-  formatPicked = useEditor.getState().snap?.path;
+  const path = useEditor.getState().snap?.path;
+  if (path) formatPicked.add(path);
 }
 
 let listening = false;
@@ -39,7 +40,7 @@ export async function stopRecording(keep: boolean) {
   useScreen.setState({ stopping: true });
   const { toast, setSnap, snap: before } = useEditor.getState();
   try {
-    const snap = await api.screenRecordStop(keep, before?.path !== formatPicked, currentEpoch());
+    const snap = await api.screenRecordStop(keep, !!before && !formatPicked.has(before.path), currentEpoch());
     if (snap) {
       setSnap(snap);
       const added = snap.project.assets[snap.project.assets.length - 1];

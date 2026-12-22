@@ -346,8 +346,8 @@ pub async fn screen_record_stop(
         }
         let empty = if take_shape { state.project().ok() } else { None };
         let shape = empty.and_then(|project| crate::store::first_canvas(&project, &unsaved.asset));
-        let mut add: Vec<EditCmd> = shape.into_iter().collect();
-        add.push(EditCmd::AddAssets { assets: vec![unsaved.asset.clone()] });
+        let mut add = vec![EditCmd::AddAssets { assets: vec![unsaved.asset.clone()] }];
+        add.extend(shape);
         match state.apply_batch(add, None, Expect::default(), expected_epoch.as_deref()) {
             Ok(snap) => {
                 crate::jobs::prepare_media(&state, &snap.project);
