@@ -1617,7 +1617,7 @@ mod tests {
     #[test]
     fn a_network_drives_path_is_one_other_programs_open() {
         for (long, plain) in [
-            (r"\?\UNC\nas\footage\a.mov", r"\nas\footage\a.mov"),
+            (r"\\?\UNC\nas\footage\a.mov", r"\\nas\footage\a.mov"),
             (r"C:\Users\me\a.mov", r"C:\Users\me\a.mov"),
             ("/home/me/a.mov", "/home/me/a.mov"),
         ] {
