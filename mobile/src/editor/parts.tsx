@@ -245,6 +245,7 @@ export function SideRow({
     <ScrollView
       ref={scroll}
       horizontal
+      keyboardShouldPersistTaps="handled"
       showsHorizontalScrollIndicator={false}
       scrollEventThrottle={100}
       onScroll={

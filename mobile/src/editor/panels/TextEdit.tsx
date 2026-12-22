@@ -10,7 +10,7 @@ import { edit, message, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
 import { FIXED_TEXT, color, font, liquidGlass } from '../../theme';
 import type { Clip, Project } from '../../types';
-import { KeyboardRoom, LockNote, PanelBody } from '../parts';
+import { KeyboardRoom, LockNote, PanelBody, SideRow } from '../parts';
 import { openPanel, useEditorWidth, type Item } from '../state';
 import { passEntry } from '../steps';
 import { canvasUnit, changing, editNext, useDrawnTexts, useLock, usePresets, useSamples, type TextPreset, type TextStyle } from '../styles';
@@ -210,29 +210,32 @@ function Styles({ project, clip, style }: { project: Project; clip: Clip; style:
     if (done && preset.animIn) passEntry(done, [clip.id]);
   };
   return (
-    <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} contentContainerStyle={styles.list}>
-      {presets?.map((preset, i) => {
-        const on = sameStyle(preset.style, style, unit);
-        return (
-          <Pressable
-            key={preset.name}
-            accessibilityRole="radio"
-            accessibilityLabel={`Style ${preset.name}`}
-            accessibilityState={{ selected: on }}
-            onPress={() => pick(preset).catch(fail)}
-            style={[styles.preset, on && styles.presetOn]}>
-            {samples[i] ? (
-              <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.sample} />
-            ) : (
-              <View style={styles.sample} />
-            )}
-            <Text numberOfLines={1} style={styles.presetName}>
-              {preset.name}
-            </Text>
-          </Pressable>
-        );
-      })}
-    </ScrollView>
+    <SideRow>
+      {(reveal) =>
+        presets?.map((preset, i) => {
+          const on = sameStyle(preset.style, style, unit);
+          return (
+            <Pressable
+              key={preset.name}
+              accessibilityRole="radio"
+              accessibilityLabel={`Style ${preset.name}`}
+              accessibilityState={{ selected: on }}
+              onPress={() => pick(preset).catch(fail)}
+              onLayout={on ? reveal : undefined}
+              style={[styles.preset, on && styles.presetOn]}>
+              {samples[i] ? (
+                <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.sample} />
+              ) : (
+                <View style={styles.sample} />
+              )}
+              <Text numberOfLines={1} style={styles.presetName}>
+                {preset.name}
+              </Text>
+            </Pressable>
+          );
+        })
+      }
+    </SideRow>
   );
 }
 
@@ -262,7 +265,6 @@ const styles = StyleSheet.create({
   underlineOn: { backgroundColor: color.fg },
   off: { opacity: 0.4 },
   body: { minHeight: TAB_BODY },
-  list: { gap: 8 },
   preset: {
     height: 56,
     minWidth: 64,

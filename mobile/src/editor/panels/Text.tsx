@@ -335,7 +335,8 @@ const TILE = 60;
 const styles = StyleSheet.create({
   body: { gap: 12 },
   off: { opacity: 0.4 },
-  presets: { maxHeight: 2 * (TILE + 6 + 14) + 8 },
+  // Two rows and the top of the third, which says that there are more.
+  presets: { maxHeight: 2 * (TILE + 6 + 14 + 8) + 24 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   preset: { alignItems: 'center', gap: 6 },
   presetTile: {

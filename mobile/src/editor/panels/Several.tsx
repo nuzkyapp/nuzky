@@ -237,7 +237,7 @@ export function SeveralStyle({ project, items }: Props) {
         {tab === 'text' && <StyleControls texts={texts} unit={unit} {...restyle} />}
         {tab === 'style' && (
           <SideRow>
-            {() =>
+            {(reveal) =>
               presets?.map((preset, i) => {
                 const on = texts.every((t) => sameStyle(preset.style, t.style, unit));
                 return (
@@ -247,6 +247,7 @@ export function SeveralStyle({ project, items }: Props) {
                     accessibilityLabel={`Style ${preset.name}`}
                     accessibilityState={{ selected: on }}
                     onPress={() => pick(preset)}
+                    onLayout={on ? reveal : undefined}
                     style={[styles.preset, on && styles.presetOn]}>
                     {samples[i] ? (
                       <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.sample} />
