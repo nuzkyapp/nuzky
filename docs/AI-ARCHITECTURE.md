@@ -7,7 +7,7 @@ Decided on 6 Oct 2026 after two independent proposals and a cross-critique, and 
 ## Principles
 
 - **One editing authority.** Every change, from the UI, an agent or the CLI, goes through `ProjectSession` and the existing `EditCmd` validation. Agents never write the project JSON directly.
-- **Live, reversible runs.** An agent's changes appear in the app as they happen. A whole run is one undo step. Review is available but never required to finish a run.
+- **Live, reversible runs.** An agent's changes appear in the app as they happen. A whole run is one undo step, and in the AI panel so is all the agent did for one message. Review is available but never required to finish a run.
 - **Deterministic primitives, creative agents.** Timing-critical work (ripple cuts, caption timing, transcripts) is done by engine tools; the agent decides what to do and checks rendered frames.
 - **Local first.** Editing, analysis, transcription and export run on the machine. A cloud model only sees what Nuzky sends it: prompts, tool results, transcripts and frames. The panel's agents may search the web only with their provider's own search, which runs on the provider's servers, with queries of the few words a request needs (AI panel, Web search).
 
@@ -33,6 +33,7 @@ Claude Code / Codex / Gemini / Cursor ──stdio──▶ nuzky-app mcp --proje
 A run groups one agent turn. There is one linear history: a run is one entry in it, between the user's own edits.
 
 - `begin_run(label)` seals the history, writes `<project>.checkpoint.json` and returns `run_id`. Mutations are only accepted from the run that owns the session. Manual edits, Undo and Redo in the UI are blocked; the toast offers "Stop and edit", so stopping the AI is always deliberate.
+- The AI panel's agent often needs more than one run for a message: `rough_cut` is a run by itself, and a fix after it another. `begin_panel_run` gives such a run the message it answers (`new_message` counts them), and keeping it joins its undo step to the one before when both answer the same message and nothing came between (`Editor::join_last`). Each run stays a version of its own, and `undo_run` still takes back only the agent's last run. A client outside the panel gets one undo step per run, as Nuzky does not know where its messages begin.
 - `apply_edits(run_id, request_id, edits[])` applies a batch atomically to the live project under the run's coalesce key `run:<id>`, so the whole run merges into one undo entry. A repeated `request_id` with the same content returns the stored result; with different content it is an error. The result lists created, changed and removed clip ids and, in `clips`, the created and changed clips in full with their real times after magnetic repacking. It is returned only once the project is on disk.
 - Text in a font this computer does not have is drawn in Inter, and the project keeps the name.
 - `end_run(run_id, keep | discard)`: keep seals the entry; discard drops it without a redo entry. A run also ends with keep when its client disconnects or after 2 minutes without calls from that client; reads by the UI or other clients do not keep it open.

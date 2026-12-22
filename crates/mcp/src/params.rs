@@ -758,7 +758,8 @@ pub struct Export {
     /// "reels": 1080x1920, 30 fps, 9:16; "shorts": 1080x1920, project fps, 9:16;
     /// "youtube_1080p": 1920x1080, project fps, 16:9; "youtube_4k": 3840x2160, project fps, 16:9;
     /// "instagram_feed": 1080x1350, 30 fps, 4:5; "square": 1080x1080, 30 fps, 1:1.
-    /// Each needs the listed canvas ratio and levels sound to -14 LUFS with true peak <= -1 dBTP.
+    /// Each needs the listed canvas ratio and levels sound to -14 LUFS with true peak <= -1 dBTP, or stays under it
+    /// where more would bring quiet music up to loud speech.
     /// YouTube and Shorts keep project fps or the given fps, max 60; the others fix 30.
     pub preset: Option<Delivery>,
     /// Short side in pixels, e.g. 1080 for a 1080x1920 reel. Required without preset; with a
@@ -791,7 +792,7 @@ pub struct Export {
     #[serde(default)]
     pub audio_only: bool,
     /// With audio_only: "project" (default) keeps the project's levels, "podcast" levels to -16 LUFS and "social" to
-    /// -14 LUFS, both with true peak <= -1 dBTP.
+    /// -14 LUFS, both with true peak <= -1 dBTP, or under it where more would change the balance of speech and music.
     pub loudness: Option<AudioLoudness>,
 }
 

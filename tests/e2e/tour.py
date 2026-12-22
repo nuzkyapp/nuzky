@@ -37,7 +37,7 @@ return {demo: a.demo, status: a.status, draft: a.draft, chat: a.chat,
         header: panel?.querySelector('header')?.innerText ?? null, agentMenu: !!panel?.querySelector('button[title="Choose the agent"]'),
         modelMenu: !!panel?.querySelector('button[title="Choose the model and effort"]'), attach: !!panel?.querySelector('button[aria-label^="Attach"]'),
         separators: panel ? [...panel.querySelectorAll('[role=separator]')].map((s) => s.textContent.trim()) : [],
-        undo: (() => { const b = panel?.querySelector('[data-run-card] button[title="Undo everything this run did"]'); return b ? b.getAttribute('aria-disabled') !== 'true' : null; })(),
+        undo: (() => { const b = panel?.querySelector('[data-run-card] button[title="Undo everything the AI did for this message"]'); return b ? b.getAttribute('aria-disabled') !== 'true' : null; })(),
         readOnly: panel?.querySelector('textarea')?.readOnly ?? null};"""
 SETUP_OPEN = "return !!document.querySelector('[aria-labelledby=setup-title]')"
 FULL = "return document.querySelector('section[aria-label=Preview]').classList.contains('fixed')"

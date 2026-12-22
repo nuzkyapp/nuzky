@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
@@ -352,7 +352,7 @@ fn exec<'js>(
     let get = |key: &str| {
         options.as_ref().and_then(|o| o.get::<_, JsValue>(key).ok()).filter(|v| !v.is_undefined() && !v.is_null())
     };
-    let mut command = Command::new(program);
+    let mut command = nuzky_agent::user_command(program);
     command.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(cwd) = get("cwd").and_then(|v| v.as_string().cloned()) {
         command.current_dir(cwd.to_string()?);

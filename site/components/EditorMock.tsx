@@ -1253,7 +1253,7 @@ function ExportDialog() {
           </span>
           <span className="col-start-2 -mt-1 flex items-center gap-1.5 text-[12px] text-muted">
             <Icon i={AudioLines} size={14} />
-            Loudness −14 LUFS, applied to the file
+            Loudness up to −14 LUFS; music stays as far under speech
           </span>
           {rows.map(([label, control]) => (
             <Fragment key={label}>
