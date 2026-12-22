@@ -1,7 +1,7 @@
 import {
   ArrowLeftToLine,
   ArrowRightToLine,
-  AudioLines,
+  Aperture, AudioLines,
   Blend,
   Captions,
   ChevronLeft,
@@ -258,6 +258,7 @@ export const COMMANDS: Command[] = [
   tab("music", "Add music", "audio", Music, "song audio hudba písnička skladba", "#library-panel-audio input", () => useSounds.setState({ tab: "music" })),
   tab("effects", "Add a sound effect", "audio", AudioLines, "sfx whoosh audio zvuk zvukový efekt", "#library-panel-audio input", () => useSounds.setState({ tab: "effects" })),
   tab("transitions", "Transitions", "transitions", Blend, "wipe slide zoom kinds přechody druhy", undefined),
+  tab("videoEffects", "Effects", "effects", Aperture, "vhs glitch glow blur shake flash fisheye look efekty vzhled záblesk rozmazání třes", undefined),
   tab("filters", "Filters and LUTs", "filters", Palette, "color colour log lut grade filtr barvy barevné korekce", undefined),
   tab("adjustment", "Add adjustment layer", "filters", SlidersHorizontal, "adjustment layer grade colour over all clips vrstva úprav barevná korekce přes všechny klipy", "[data-add-adjustment]"),
   {
