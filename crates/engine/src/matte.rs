@@ -164,15 +164,15 @@ fn held_path(dir: &Path, key: &str, look: i64) -> PathBuf {
     dir.join("held").join(format!("{key}.{look}.{MATTE_VERSION}.bin"))
 }
 
-/// Looks this process could not take for want of the subject model: nothing waits for them, and they are taken once it
-/// is there (`look_again`).
+/// Looks this process could not take for want of the subject model or of memory for it: nothing waits for them, and they
+/// are taken again once it is there and before an export (`look_again`).
 static UNSEEN: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
 
 fn unseen() -> std::sync::MutexGuard<'static, HashSet<PathBuf>> {
     UNSEEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Takes the looks that failed for want of a model again; for when models were installed.
+/// Takes the looks that failed again; for when models were installed, and before an export.
 pub fn look_again() {
     unseen().clear();
 }

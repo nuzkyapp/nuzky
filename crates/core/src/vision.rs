@@ -126,6 +126,7 @@ pub fn prepare_mattes(project: &Project, cache: &Path, cancel: &AtomicBool, repo
             got => got.map_err(|error| download_failed(error, what))?,
         }
     }
+    nuzky_engine::matte::look_again();
     nuzky_vision::matte::prepare(project, cache, &models_dir(), cancel, &mut |p| report(p, Some("Finding the person")))
 }
 
