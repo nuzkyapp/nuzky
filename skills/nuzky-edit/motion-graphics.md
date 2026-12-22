@@ -3,7 +3,7 @@
 Graphics that belong to this video and no other. You write each as a **scene**, plain JSON that Nuzky lays out, animates and draws over the footage, the same in the preview and the export. First decide what this video needs:
 
 - **It explains or tells something to the camera**, an idea, a number, a story: one 3D scene that shows it carries the video. One place, the speaker in it, and a thing that stands for the claim, which arrives, grows, turns or breaks on its words and is there again, changed, when the thought comes back; not a card for each sentence. A number is things to count or compare, to scale, with its figure on them.
-- **The footage itself shows the main thing**, hands at work, a product, a place, a screen: keep what they do in view, nothing over it, and add the picture it cannot give: what the hand hides, the inside, the path, the amount, built in 3D from the footage's own materials and light and doing on its word what the hand does. On 9:16 wide footage takes the lower 58 % and that picture the room above (the step under Examples); elsewhere it stands in a calm corner. One set for all steps, the thing in it going on from where the last step left it; not a card with a number.
+- **The footage itself shows the main thing**, hands at work, a product, a place, a screen: keep what they do in view, nothing over it, and add the picture it cannot give: what the hand hides, the inside, the path, the amount, built in 3D from the footage's own materials and light and doing on its word what the hand does. On 9:16 wide footage takes the lower 58 % and that picture the room above (the steps under Examples); elsewhere it stands in a calm corner. One set for all steps, with one cue and one change to the thing in it for each: the state the step ends in, never the hand's every move, nor a card with a number.
 - **The user, their style or a brand wants it calm or plain**, or it is only a name, a source or an end card: a flat graphic, below.
 
 A 3D scene is an `addGraphic` with `three` in place of `root`; read the graphics-3d topic before you write one.
@@ -69,7 +69,7 @@ Every node has `type` and optionally `id` (for inputs, `on` targets and sizes). 
 
 A size may be a share of numbers, so a chart keeps true proportions when the user changes a value: `"w": {"value": "p2", "of": ["p1", "p2", "p3"], "max": 600}` is 600 u for the largest of the three number nodes and less for the others.
 
-**Image** `{"type": "image", "id": "shot", "assetId": "<id of a picture of the project>", "w": 760}`: a picture the project has. Give `w` or `h` in u, or `"w": "fill"`, and the other side follows the picture; with both, it fills the box and cuts off what does not fit, from the middle. To let lines of text in it be read, never zoom until their ends are cut off: give `parts`, a list of pieces `[left, top, right, bottom]` as shares of the whole picture, each a run of whole words on one line and tight around it. They stand one after another like words in a paragraph, `h` u tall (56), in rows as wide as `w`, on whatever plate you put them on; `mark` `{"at": cue, "dur": 0.5, "color": "#FFE45C", "parts": [0, 1]}` runs a marker over them, or over those it names. `crop` `[left, top, right, bottom]` cuts those shares off the picture first, as a clip's crop does, to show one part of a tall screenshot. `radius`, `stroke` and `strokeWidth` as a box. A video is refused: put it over the footage with `addPictureInPicture` or `addOverlay`. An image is an `on` target: a path drawn on it has 0 to 100 of the part of the picture it shows. With `w` or `h` alone and no crop that is the whole picture, so where something is in the picture `inspect_image` shows, as a share of its width and height times 100, are its coordinates; a crop, or `w` and `h` together, moves them.
+**Image** `{"type": "image", "id": "shot", "assetId": "<id of a picture of the project>", "w": 760}`: a picture the project has. Give `w` or `h` in u, or `"w": "fill"`, and the other side follows the picture; with both, it fills the box and cuts off what does not fit, from the middle. To let lines of text in it be read, never zoom until their ends are cut off: give `parts`, a list of pieces `[left, top, right, bottom]` as shares of the whole picture, each a run of whole words on one line and tight around it. They run on like words in a paragraph, `h` u tall (56), in rows as wide as `w`; `mark` `{"at": cue, "dur": 0.5, "color": "#FFE45C", "parts": [0, 1]}` runs a marker over them, or over those it names. `crop` `[left, top, right, bottom]` cuts those shares off the picture first, as a clip's crop does, to show one part of a tall screenshot. `radius`, `stroke` and `strokeWidth` as a box. A video is refused: put it over the footage with `addPictureInPicture` or `addOverlay`. An image is an `on` target: a path drawn on it has 0 to 100 of the part of the picture it shows. Those are the shares `inspect_image` shows, times 100, unless a crop, or `w` and `h` together, moves them.
 
 **Path** `{"type": "path", "d": "M0 50 L100 50", "stroke": "accent", "strokeWidth": 6}` (SVG path data; optional `fill`, `cap` `round` or `butt`, `dash`):
 - with `w` and `h`, `d` is in 0 to 100 on both axes of that box,
@@ -86,7 +86,7 @@ A size may be a share of numbers, so a chart keeps true proportions when the use
 - `plate`: a stack on a rounded background (`fill` the theme's `plate`, `radius` the theme's); its padding and gap come from its first text unless set. Text on a plate gets no shadow.
 - Any container takes `fill`, `stroke`, `strokeWidth`, `radius`, `w`, `h` and `clip: true`, which hides what moves outside it, so text can rise from behind an edge.
 - `"w": "fill"` or `"h": "fill"` stretches a child to its container.
-- `"grow": true` makes a container's size, and so its fill, follow the children that have come in. Room for a child opens from just before its `enter` to the middle of that entrance, so it lands inside, and closes after it leaves on its own `exit`; a container's room opens with the first of its items and closes after the last; the children after it move to make room, and the container keeps the edge its container or the artboard's anchor lines it up to. A container inside it counts at the size it has at that moment only when it grows too, so put `grow` on each container whose items come in one by one. A growing container with a fill hides what moves outside it unless `clip: false`; a box, ellipse or path that fills it stretches with it, and a text or container that fills it keeps it at full size on that side while it shows. A side set with `w` or `h` stays as set.
+- `"grow": true` makes a container's size, and so its fill, follow the children that have come in. Room opens as a child enters and closes after its own `exit`; the others move and the anchored edge stays. Put `grow` on each container whose items come in one by one. With a fill it hides what moves outside it unless `clip: false`; a box, ellipse or path that fills it stretches with it, a text or container that fills it keeps it at full size. A side set with `w` or `h` stays as set.
 
 ### Motion
 
@@ -181,24 +181,27 @@ A number that counts on the word that says it, with what it counts under it:
 
 with `"cues": [{"name": "twelve", "timeUs": <start_us of "twelve">}]` in addGraphic.
 
-A step above hands at work on a vertical video: a cut through what they do, the screw going in as the hand turns it. The footage under it, its keyframes cleared, has `transform` `y` 0.21 and a `scale` that fills the lower 58 % and cuts only edges nobody needs. Words keep to the safe area here too, though no finding checks it in 3D.
+Three steps above hands at work on a vertical video, one scene over all of them: a cut through what the hands do, one cue and one change for each step. The footage under it, its keyframes cleared, has `transform` `y` 0.21 and a `scale` that fills the lower 58 % and cuts only edges nobody needs. Words keep to the safe area here too, though no finding checks it in 3D.
 
 ```json
-{"name":"Step 2","inputs":{"step":"step","what":"what"},"three":{"view":[0,0,1,0.42],"background":"#1B1E24","floor":{"at":-3.1,"color":"#23272F","roughness":0.5},
+{"name":"Steps","inputs":{"step 1":"s1","step 2":"s2","step 3":"s3"},"three":{"view":[0,0,1,0.42],"background":"#1B1E24","floor":{"at":-3.1,"color":"#23272F","roughness":0.5},
  "camera":{"position":["0.5*sin(t*0.5)",2.2,"18.7-1.2*inOut(0,end)"],"target":[0,0.6,0]},
  "lights":[{"type":"directional","position":[-5,7,7],"color":"#FFEBD6","soft":1.5},{"type":"directional","position":[6,1,-3],"color":"#9DB8FF","intensity":0.9}],
  "objects":[
-  {"type":"group","scale":1.35,"position":["-2.6-8*(1-outBack(0,0.6))",0,0],"rotation":[0,"-28+4*sin(t*0.8)",0],"children":[
-   {"type":"box","count":2,"size":[3.4,0.8,1.6],"radius":0.06,"position":[0,"-0.5-i*(1.34-0.5*inOut(drive+1,0.5))",-0.1],"color":"#B98252","vary":0.3,"roughness":0.8,"grain":0.5,"grainSize":0.12},
-   {"type":"group","position":[0,"1.9-1.75*inOut(drive,1.5)",0.72],"rotation":[0,"-1440*inOut(drive,1.5)",0],"children":[
+  {"type":"group","scale":1.35,"position":[-2.6,0,0],"rotation":[0,"-28+4*sin(t*0.8)",0],"children":[
+   {"type":"box","count":2,"size":[3.4,0.8,1.6],"radius":0.06,"position":[0,"-0.5-i*(1.34-0.5*inOut(clamp,0.5))",-0.1],"color":"#B98252","vary":0.3,"roughness":0.8,"grain":0.5,"grainSize":0.12},
+   {"type":"cylinder","radius":0.12,"height":3,"position":[0,"7-6.2*inOut(drill,0.8)+6.2*inOut(drill+1.4,0.6)",0.72],"color":"#8FA0B5","metalness":1,"roughness":0.25},
+   {"type":"group","position":[0,"7-5.1*inOut(drive-0.6,0.6)-1.75*inOut(drive,1.5)",0.72],"rotation":[0,"-1440*inOut(drive,1.5)",0],"children":[
     {"type":"cylinder","radius":0.42,"height":0.2,"bevel":0.05,"color":"#D9C08A","metalness":1,"roughness":0.25},
     {"type":"cone","radius":0.2,"height":1.7,"position":[0,-0.9,0],"rotation":[180,0,0],"color":"#D9C08A","metalness":1,"roughness":0.3},
     {"type":"torus","count":8,"radius":"0.21-i*0.018","tube":0.035,"position":[0,"-0.25-i*0.17",0],"rotation":[82,0,0],"color":"#F0DCB0","metalness":1,"roughness":0.2}]}]},
-  {"type":"text","id":"step","text":"2","font":"Montserrat","weight":900,"size":1.3,"depth":0.2,"position":[1.1,0.5,0.4],"scale":"outBack(0.2,0.5)","color":"#D9C08A","sideColor":"#6E5530"},
-  {"type":"text","id":"what","text":"Drive it flush","font":"Montserrat","weight":800,"width":3.4,"depth":0.15,"position":[2.3,-0.7,0.4],"scale":"out(drive,0.3)","color":"#F6EFE3","sideColor":"#6E5530"}]}}
+  {"type":"cone","count":7,"radius":0.13,"height":0.9,"position":["0.6+i*0.55+rnd(1)*0.2",-2.95,"0.6+rnd(2)*1.6"],"rotation":[0,"rnd(3)*360",90],"color":"#D9C08A","metalness":1,"roughness":0.3},
+  {"type":"text","id":"s1","text":"1 Clamp it","font":"Montserrat","weight":800,"width":3.2,"depth":0.2,"position":[2.2,0.2,0.4],"scale":"out(clamp,0.3)*(1-in(drill-0.3,0.2))","color":"#F6EFE3","sideColor":"#6E5530"},
+  {"type":"text","id":"s2","text":"2 Drill first","font":"Montserrat","weight":800,"width":3.2,"depth":0.2,"position":[2.2,0.2,0.4],"scale":"out(drill,0.3)*(1-in(drive-0.3,0.2))","color":"#F6EFE3","sideColor":"#6E5530"},
+  {"type":"text","id":"s3","text":"3 Drive it","font":"Montserrat","weight":800,"width":3.2,"depth":0.2,"position":[2.2,0.2,0.4],"scale":"out(drive,0.3)","color":"#F6EFE3","sideColor":"#6E5530"}]}}
 ```
 
-with `"cues": [{"name": "drive", "timeUs": <when the hand starts>}]` in addGraphic. Build your own thing, never the screw.
+with `cues` `clamp`, `drill` and `drive`, each where its step begins. Build your own thing, never the screw.
 
 A screenshot of a headline as a card: it rises in, pushes in slowly on the headline inside its rounded window, and a highlighter draws itself over the sentence on the word that says it. `inspect_image` showed the sentence at 6 to 70% of the width and 21% of the height; with the bottom 30% cut off, that is 30% of the part shown.
 

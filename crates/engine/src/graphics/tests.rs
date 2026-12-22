@@ -310,8 +310,14 @@ fn the_guide_examples_and_a_lower_third_have_no_findings_and_mistakes_each_have_
 
     let mut vertical = project();
     (vertical.canvas.width, vertical.canvas.height) = (1080, 1920);
-    let drive = Cue { name: "drive".into(), asset_id: String::new(), source_us: 0, at_us: 0, time_us: Some(9_000_000) };
-    let id = add(&mut vertical, examples[2].clone(), 6_500_000, 5_000_000, Some(vec![drive]));
+    let steps = [("clamp", 7_500_000), ("drill", 9_000_000), ("drive", 10_500_000)].map(|(name, at)| Cue {
+        name: name.into(),
+        asset_id: String::new(),
+        source_us: 0,
+        at_us: 0,
+        time_us: Some(at),
+    });
+    let id = add(&mut vertical, examples[2].clone(), 6_500_000, 6_000_000, Some(steps.into()));
     assert_eq!(check::findings(&vertical, clip(&vertical, &id)), vec![]);
 
     let mut cut = examples[0].clone();
