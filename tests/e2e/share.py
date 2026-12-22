@@ -156,7 +156,6 @@ def share(r):
     sharing = wait(lambda: r.s.run('return window.__nuzky.remote.getState().sharing'), 10)
     r.check('the dialog shows a QR code of a link with a secret', sharing and sharing['qr'].startswith('<?xml') and '/?k=' in sharing['url'], sharing and sharing['url'])
     # The dialog fades in.
-    time.sleep(0.5)
     r.shot('share-dialog')
     page = Page(sharing['url'])
 

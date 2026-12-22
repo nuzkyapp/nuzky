@@ -76,7 +76,6 @@ def keys(r):
     r.shot('dialog')
     r.s.run(RECORD, 'split')
     r.check('clicking Split\'s keys waits for new ones', 'Press the new keys' in (r.s.run("return document.activeElement.textContent") or ''))
-    time.sleep(0.5)
     r.shot('recording')
     r.key('b', ctrlKey=True)
     r.check('Ctrl+B is now Split\'s only key', wait(lambda: r.s.run(KEYS)['changed'].get('split') == ['Ctrl+B'], 3), r.s.run(KEYS))
@@ -156,10 +155,8 @@ def keys(r):
             status == "Imported 3 keys from “mine.kys” over Premiere Pro's keys. Delete right of the playhead has no key now.Undo", status)
     r.check('its keys go over Premiere Pro\'s set', state['preset'] == 'premiere' and state['changed'].get('split') == ['X']
             and state['changed'].get('duplicate') == ['W'] and state['changed'].get('deleteRight') == [], state)
-    time.sleep(0.5)
     r.shot('imported')
     if resize(r, 1024, 640):
-        time.sleep(0.5)
         r.shot('imported-1024')
         resize(r, 1440, 900)
 

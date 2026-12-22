@@ -279,7 +279,6 @@ def text_style(r):
         r.check('Case, spacing and every shadow control are locked and say why',
                 locked['caseLocked'] and locked['shadowLocked'] and locked['slidersLocked'] and locked['why'] == AI_EDITING, locked)
         r.s.run(f'{CASE}.scrollIntoView({{block: "start"}})')
-        time.sleep(1)
         r.shot('inspector-locked')
         bridge.call('end_run', {'run_id': run['run_id'], 'action': 'keep'})
         r.check('the lock ends with the run', wait(lambda: not r.state()['aiRun'], 10))

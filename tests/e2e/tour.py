@@ -128,7 +128,6 @@ def flow_tour(r):
     r.check('the keyboard is in the field', wait(lambda: tour(r)['focus'] == 'Request to the AI demo', 5), tour(r))
     r.check('the card says 1 of 8 and to try the request written in plain words', '1 of 8' in (tour(r)['card'] or '')
             and 'Try this one: press Enter.' in tour(r)['card'] and 'Close the tour' not in r.s.run(f"return document.querySelector('{CARD}').innerHTML"), tour(r))
-    time.sleep(0.5)
     r.shot('1-ask-1440')
 
     # A real click outside the hole lands on the dim, not on the Text tab under it.
@@ -168,7 +167,6 @@ def flow_tour(r):
     r.check('the demo keeps no chat with the project', a['chat'] is None, a)
     r.check('the ring around the spotlight is a white hairline, not blue', r.s.run(
         "const ring = document.querySelector('svg path[fill-rule=evenodd]').ownerSVGElement.querySelector('rect'); return [ring.getAttribute('stroke'), ring.getAttribute('stroke-width')]") == ['rgb(255 255 255 / 0.24)', '1'])
-    time.sleep(0.5)
     r.shot('3-undo-1440')
 
     # Undo on the run card, the button the step points at: the card says the video is back and offers Redo.
@@ -179,7 +177,6 @@ def flow_tour(r):
             p['durationUs'] == before['durationUs'] and p['captions'] == 0 and 'Undone. The video is back as it was.' in (t['card'] or '')
             and 'Ctrl+Shift+Z' in t['card'] and t['buttons'][-2:] == ['Redo', 'Next'], [p, t])
     r.check('the run card says Undone', any(i['kind'] == 'run' and i['undone'] for i in agent(r)['items']), agent(r)['items'])
-    time.sleep(0.3)
     r.shot('3-undone-1440')
     r.check('a real click reaches Redo', click_at(hands, card_button(r, 'Redo')))
     t = wait(lambda: not (x := tour(r))['undone'] and x, 10) or tour(r)
@@ -195,7 +192,6 @@ def flow_tour(r):
             and p['firstCaption'][0] <= p['timeUs'] < p['firstCaption'][1], p)
     r.check('the card names no licence', 'CC BY' not in (tour(r)['card'] or ''), tour(r))
     r.check('the keyboard is on Next, out of the text field', wait(lambda: tour(r)['focus'] == 'Next', 5), tour(r))
-    time.sleep(0.5)
     r.shot('4-play-1440')
     press('space')
     r.check('Space plays', wait(lambda: project(r)['playing'], 5), project(r))
@@ -204,7 +200,6 @@ def flow_tour(r):
     r.shot('4-playing-1440')
     press('f')
     r.check('F shows the preview full screen, with the card over it', wait(lambda: r.s.run(FULL), 5) and not tour(r)['aside'], tour(r))
-    time.sleep(0.5)
     r.shot('4-full-1440')
     r.check('a real click reaches Next over the full screen preview', click_at(hands, card_button(r, 'Next')))
     r.check('Next leads to Fix anything by hand, stops playback and leaves full screen', at_step(r, 'transcript', 5) and wait(
@@ -219,7 +214,6 @@ def flow_tour(r):
     r.check('the card names it and says Delete cuts it, and the keyboard is in the transcript',
             'The video starts on “But”. Press Delete to cut it.' in (t['card'] or '') and t['focus'] == 'Transcript', t)
     r.check('the card keeps off the video', not t['overVideo'], t)
-    time.sleep(0.5)
     r.shot('5-transcript-1440')
     cut = project(r)
     press('Delete')
@@ -233,7 +227,6 @@ def flow_tour(r):
     r.check('Sound effects does not list the song', SONG not in r.s.run(
         "return window.__nuzky.sounds.getState().builtIn.filter((s) => s.kind === 'effect').map((s) => s.id)"))
     r.check('the card speaks of her voice and keeps off the video', 'under her voice' in (tour(r)['card'] or '') and not tour(r)['overVideo'], tour(r))
-    time.sleep(0.5)
     r.shot('6-song-1440')
     press('Return')
     r.check('Enter on + adds the song offline and leads to Fine-tune', at_step(r, 'duck', 20), [tour(r), r.errors()])
@@ -242,7 +235,6 @@ def flow_tour(r):
     r.check('the card says to tick Lower under speech, and the keyboard is on it',
             'Tick Lower under speech' in (tour(r)['card'] or '') and wait(lambda: r.s.run("return !!document.activeElement?.closest('[data-tour=duck]')"), 5), tour(r))
     r.check('the AI panel, a column that fits beside the editor, stays open', r.s.run('return window.__nuzky.dock.getState().open'))
-    time.sleep(0.5)
     r.shot('7-duck-1440')
     # A narrower window puts the AI panel in the inspector's place: the step keeps it out of the way meanwhile.
     resize(r, 1200, 900)
@@ -308,7 +300,6 @@ def flow_tour(r):
     r.check('Take the tour opens a fresh sample', wait(lambda: (p := project(r))['epoch'] != after['epoch'] and p['name'] == 'Sample video' and p['captions'] == 0, 20)
             and at_step(r, 'ask'), project(r))
     wait(lambda: tour(r)['focus'] == 'Request to the AI demo', 5)
-    time.sleep(0.5)
     r.shot('1-ask-1024')
     press('Return')
     r.check('at 1024 × 640 the edit runs too', wait(lambda: agent(r)['status'] == 'idle' and tour(r)['step'] == 'watch', 30), [agent(r), tour(r)])
@@ -319,7 +310,6 @@ def flow_tour(r):
             at_step(r, 'undo', 10) and wait(lambda: (t := tour(r))['undone'] and 'Redo' in t['buttons'], 5), tour(r))
     click_at(hands, card_button(r, 'Redo'))
     r.check('its Redo brings the edit back', wait(lambda: not tour(r)['undone'] and project(r)['captions'] > 0, 10), [tour(r), project(r)])
-    time.sleep(0.5)
     r.shot('3-undo-1024')
     cut = project(r)
 
@@ -343,20 +333,17 @@ def flow_tour(r):
     click_at(hands, card_button(r, 'Next'))
     r.check('Next skips cutting the word', at_step(r, 'song', 5) and project(r)['durationUs'] == words, tour(r))
     wait(lambda: r.s.run(f"return document.activeElement?.closest('{row}') !== null"), 10)
-    time.sleep(0.5)
     r.shot('6-song-1024')
     press('Return')
     r.check('Fine-tune', at_step(r, 'duck', 20), tour(r))
     r.check('the AI panel in the inspector place closes for it, so Lower under speech shows',
             not r.s.run('return window.__nuzky.dock.getState().open') and r.s.run("return !!document.querySelector('[data-tour=duck]')"))
     r.check('the card keeps off the video', not tour(r)['overVideo'], tour(r))
-    time.sleep(0.5)
     r.shot('7-duck-1024')
     click_at(hands, card_button(r, 'Next'))
     r.check('Export, with the AI panel back', at_step(r, 'export', 5) and r.s.run('return window.__nuzky.dock.getState().open'), tour(r))
     r.check('the keyboard is on Open my own video…, not in the field of the panel that came back',
             wait(lambda: tour(r)['focus'] == 'Open my own video…', 5), tour(r))
-    time.sleep(0.5)
     r.shot('8-export-1024')
     press('Escape')
     r.check('Esc ends the tour', wait(lambda: tour(r)['step'] is None, 5), tour(r))

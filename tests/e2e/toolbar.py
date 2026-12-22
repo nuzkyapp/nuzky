@@ -171,7 +171,6 @@ def toolbar(r):
     r.shot('toolbar')
     webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
     wait(lambda: r.s.run('return [innerWidth, innerHeight]') == [1024, 640], 5)
-    time.sleep(1)
     r.shot('toolbar-small-window')
 
     bridge = Bridge(r, r.saved_project())

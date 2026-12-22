@@ -37,6 +37,11 @@ def left(r):
     return copies(r) + [pid for pid in pids if alive(pid)]
 
 
+def titled(r, count):
+    """Waits until `count` agents of this flow have put their titles in."""
+    return wait(lambda: len(list((r.work / 'fake').glob('titled-*'))) >= count, 20)
+
+
 def open_panel(r):
     r.s.run('document.body.focus()')
     r.key('j', ctrlKey=True)
@@ -82,7 +87,6 @@ def ai_team_looks(r):
     click(r, 'Compare')
     r.check('the versions take the timeline\'s place, each with its picture', wait(lambda: (c := r.s.run(CARDS)) and len(c) == 3 and all(x['picture'] for x in c), 30), r.s.run(CARDS))
     r.s.run('window.__nuzky.store.getState().seek(1500000)')
-    time.sleep(1)
     r.shot('compare-first')
     r.check('Export, which would export the project, rests while a version plays', not r.s.run("return [...document.querySelectorAll('header button')].some((b) => b.textContent.trim() === 'Export')"))
     r.check('each version says what sets it apart', all('title' in c['text'] for c in r.s.run(CARDS)), r.s.run(CARDS))
@@ -93,10 +97,8 @@ def ai_team_looks(r):
     r.check('an arrow switches to the next version while it plays', wait(lambda: r.s.run(CARDS)[1]['chosen'], 5) and r.s.run('return window.__nuzky.store.getState().playing'), r.s.run(CARDS))
     r.s.run('window.__nuzky.api.pause()')
     r.s.run('window.__nuzky.store.getState().seek(1500000)')
-    time.sleep(1)
     r.shot('compare-second')
     if resize(r, 1024, 640):
-        time.sleep(1)
         r.shot('compare-small')
         fits = r.s.run("""const box = document.querySelector('section[aria-label=Versions]').getBoundingClientRect();
           return [...document.querySelectorAll('section[aria-label=Versions] button, [data-look]')].every((e) => { const b = e.getBoundingClientRect(); return b.left >= box.left && b.right <= box.right; });""")
@@ -155,11 +157,11 @@ def ai_team_split(r):
 
     choose(r, 3, 'Split the work')
     r.key('Escape')
+    already = len(list((r.work / 'fake').glob('titled-*')))
     send(r, 'This will take long')
     wait(lambda: (t := r.s.run(TEAM)) and not t['ended'] and all(len(m['items']) for m in t['members']), 30)
-    # Each has put its title in before it looks at the frames.
     wait(lambda: len(r.s.run(TEAM)['members']) == 3 and all('steps' in m['items'] for m in r.s.run(TEAM)['members']), 20)
-    time.sleep(4)
+    titled(r, already + 3)
     r.s.run("document.querySelector('aside[aria-label=AI] button[aria-label^=\"Stop Part 1\"]').click()")
     r.check('one agent stops and the others go on', wait(lambda: [m['state'] in ('working', 'waiting') for m in r.s.run(TEAM)['members']] == [False, True, True], 10), r.s.run(TEAM))
     r.shot('one-stopped')
@@ -172,9 +174,10 @@ def ai_team_split(r):
     kept = r.state()['tracks']
     choose(r, 3, 'Split the work')
     r.key('Escape')
+    already = len(list((r.work / 'fake').glob('titled-*')))
     send(r, 'This will take long')
     wait(lambda: (t := r.s.run(TEAM)) and not t['ended'] and len(t['members']) == 3 and all('steps' in m['items'] for m in t['members']), 40)
-    time.sleep(3)
+    titled(r, already + 3)
     # What "Undo changes and open" asks for before it opens the other project.
     r.s.run("const s = window.__nuzky.store.getState(); window.__nuzky.api.stopRun(s.snap.sessionEpoch, true).then((snap) => s.setSnap(snap))")
     r.check('undoing the changes before another project opens takes back all the message did', wait(lambda: idle(r) and r.state()['tracks'] == kept, 10),
@@ -189,12 +192,12 @@ def ai_team_split(r):
 
     choose(r, 5, 'Different looks')
     r.key('Escape')
+    already = len(list((r.work / 'fake').glob('titled-*')))
     send(r, 'This will take long')
     wait(lambda: (t := r.s.run(TEAM)) and len(t['members']) == 5 and not t['ended'], 30)
-    time.sleep(3)
+    titled(r, already + 5)
     r.shot('five')
     if resize(r, 1024, 640):
-        time.sleep(1)
         r.shot('five-small')
         resize(r, 1440, 900)
     r.s.run("window.__nuzky.api.newProject ? window.__nuzky.api.newProject(1080, 1920).then((s) => window.__nuzky.store.getState().setSnap(s)) : null")

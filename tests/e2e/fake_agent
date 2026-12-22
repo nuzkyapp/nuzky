@@ -364,7 +364,8 @@ def team():
             emit({'type': 'result', 'subtype': 'success', 'is_error': True, 'result': text})
             sys.exit(1)
         call('inspect_frames', {'times_us': [start + 200_000 * i for i in range(1, 9)], 'width': 640})
-        for _ in range(1200 if 'take long' in first else 25 * index):
+        (LOG / f'titled-{os.getpid()}').touch()
+        for _ in range(1200 if 'take long' in first else (8 if part else 25) * index):
             time.sleep(0.1)
         call('end_run', {'run_id': run, 'action': 'keep'})
         say(f'{name}: velký titulek přes celou šířku.')

@@ -103,7 +103,6 @@ def transcript_reopen(r):
             any('voice.m4a' in n and 'missing' in n for n in notes)
             and r.s.run("return [...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Relink…')"),
             notes)
-    time.sleep(0.5)
     r.shot('file-missing')
 
     bridge = Bridge(r, r.saved_project())

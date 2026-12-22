@@ -50,7 +50,6 @@ def overlay_lane(r):
         return
     main_top = r.s.run("return document.querySelector(`[data-clip-id='${arguments[0]}']`).getBoundingClientRect().top", main[0]['id'])
     r.check('the lane sits right above the main track', lane[1] <= main_top, [lane, main_top])
-    time.sleep(0.5)
     r.shot('lane-idle')
     for kind, text in (('audio', ''), ('video', 'Drag a video or picture here to put it over the video')):
         r.s.run("window.__nuzky.store.setState({fileDrag: {x: 5, y: 5, kind: arguments[0], several: false}})", kind)
@@ -70,7 +69,6 @@ def overlay_lane(r):
     r.check('dragged over it, the lane says the picture will go over the video', hot, r.s.run(LANE))
     line = r.s.run("return document.querySelector('[data-testid=drop-line]')?.getBoundingClientRect().left ?? null")
     r.check('the drop line shows where it will start', line is not None and abs(line - x) < 2, [line, x])
-    time.sleep(0.3)
     r.shot('lane-drag')
     r.s.run(RELEASE, x, y)
 
@@ -85,7 +83,6 @@ def overlay_lane(r):
     r.check('the talking head\'s clip stays as it was', r.track() == main)
     r.check('the new track takes the lane\'s place', wait(lambda: r.s.run(LANE) is None, 5))
     r.s.run('window.__nuzky.store.getState().select([])')
-    time.sleep(0.5)
     r.shot('lane-dropped')
 
     r.key('z', ctrlKey=True)
@@ -136,7 +133,6 @@ def overlay_lane(r):
     r.s.run(PRESS, sx, sy, [[sx + 2, sy - 10], [sx, ly]])
     lit = wait(lambda: (l := r.s.run(LANE)) and l[2] == 'Drop to put it over the video', 5)
     r.check('a picture dragged up from the main track lights the lane up', lit, r.s.run(LANE))
-    time.sleep(0.3)
     r.shot('lane-clip-drag')
     r.s.run(RELEASE, sx, ly)
     moved = wait(lambda: placed(r, red) or None, 10)

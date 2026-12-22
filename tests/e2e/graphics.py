@@ -108,7 +108,6 @@ def graphics_flow(r):
     inputs = wait(lambda: fields(r), 5)
     r.check('a field for each input, named after it, in the order the graphic shows them, at what it shows',
             [(f['label'], f['value']) for f in inputs or []] == [('Name', 'Dianne Glavaš'), ('Role', 'Creativity coach')], inputs)
-    time.sleep(1)
     r.shot('graphic-selected')
 
     r.s.run('window.__nuzky.store.getState().select(arguments[0])', [])

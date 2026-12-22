@@ -235,7 +235,6 @@ def failure(r):
         r.check('a make that fails says so under the list', said and said.startswith("Couldn't save the reels") and 'Free some space' in said, said)
         r.check('it leaves no file and the reel is not made', sorted(folder.iterdir()) == before
                 and next(c for c in candidates(r) if c['id'] == third['id'])['status'] == 'picked', candidates(r))
-        time.sleep(0.3)
         r.shot('failed')
     finally:
         allow()

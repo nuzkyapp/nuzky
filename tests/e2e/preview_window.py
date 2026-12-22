@@ -105,7 +105,6 @@ def preview_window(r):
     r.check('an edit shows in the window at once, the same as in the editor', added['ok'] and edited[0] and edited[0] == edited[1]
             and edited[0]['sum'] != seeked[0]['sum'], [added, edited])
     switch(r, preview)
-    time.sleep(0.4)
     r.shot('window-after-edit')
 
     r.s.run(STUB)

@@ -64,7 +64,7 @@ def export_frame(r, video, n, name):
 
 
 @flow('karaoke', 'Captions in the Karaoke style light up the word being said, in the preview and in the export',
-      before=karaoke_setup)
+      before=karaoke_setup, reuse_transcripts=True)
 def karaoke(r):
     r.import_media(FIXTURES / 'reel-2.mp4')
     r.add_clip('reel-2.mp4')

@@ -334,7 +334,6 @@ def plugin_autorun(r):
         resize(r, width, height)
         r.check(f'at {width} x {height} Remove pauses shows whole without scrolling, under two sliders and a long description',
                 wait(lambda: r.s.run(SHOWN % INSPECTOR_BUTTON, 'Remove pauses'), 5))
-        time.sleep(1)
         r.shot(f'autorun-settings{suffix}')
     r.check('the description takes at most two lines and keeps all of it in its tooltip',
             description and description['lines'] <= 2 and description['title'].startswith('Cuts out the quiet')
@@ -344,7 +343,6 @@ def plugin_autorun(r):
     r.check('at 1024 x 640 the switches scroll into view above the button, which stays',
             wait(lambda: r.s.run(SHOWN % SWITCH, 'Run after import') and r.s.run(SHOWN % SWITCH, 'Run before export')
                  and r.s.run(SHOWN % INSPECTOR_BUTTON, 'Remove pauses'), 5))
-    time.sleep(1)
     r.shot('autorun-switch-1024')
     resize(r, 1440, 900)
     turn_on(r, 'title-card', 'Run after import')
@@ -371,7 +369,6 @@ def plugin_autorun(r):
     r.check('the toast offers one Undo', r.s.run(UNDO_IN_TOAST, 'Plugins ran after import'))
     r.check('Undo takes back the whole pass: the whole video as one clip again, without the title',
             wait(lambda: cuts(project(r)['tracks']) == cuts(plain['tracks']), 5), cuts(project(r)['tracks']))
-    time.sleep(1)
     r.shot('autorun-undo')
 
     for id in AUTO_PLUGINS:
@@ -616,7 +613,6 @@ def plugin_panel(r):
         resize(r, width, height)
         r.check(f'at {width} x {height}, before any run, all four buttons show whole without scrolling',
                 wait(lambda: all(r.s.run(SHOWN % ACTION, id) for id in ('name', 'mark', 'clear', 'count')), 5))
-        time.sleep(1)
         r.shot(f'panel-actions{suffix}')
         if width == 1024:
             actions = r.s.run(PANEL)['actions']
@@ -627,7 +623,6 @@ def plugin_panel(r):
     r.check('Ending is hidden while Own ending is off', not panel['ending'])
     r.s.run(f'{SWITCH}.click()', 'Own ending')
     r.check('turning on Own ending shows Ending', wait(lambda: r.s.run(PANEL)['ending'], 5))
-    time.sleep(0.5)
     r.shot('panel-when')
     r.s.run(f'{SWITCH}.click()', 'Own ending')
     r.check('turning it off hides Ending again', wait(lambda: not r.s.run(PANEL)['ending'], 5))
@@ -734,7 +729,6 @@ def plugin_panel(r):
     running = wait(lambda: (p := r.s.run(PANEL)) and p['actions'][1]['text'] == 'Running…' and p, 5)
     r.check('while it runs, the button says Running… and the footer keeps its height',
             running and abs(running['footer'] - resting) < 0.5, (resting, running and running['footer']))
-    time.sleep(0.6)
     r.shot('panel-running')
     r.check('the run ends', wait(lambda: project(r)['name'] == 'Marked star', 10), project(r)['name'])
     row = "document.querySelector('[data-plugin=\"constructor\"]')"

@@ -74,7 +74,6 @@ def youtube(r):
         r.check('yt-dlp has not run before the notice is answered', invocations(r) == [], invocations(r))
         r.check('the notice buttons are not locked by the agent run',
                 r.s.run("return [...document.querySelectorAll(arguments[0] + ' button')].every((b) => !b.hasAttribute('aria-disabled'))", DIALOG))
-        time.sleep(0.4)
         r.shot('rights-dialog')
         answer(r, 'Cancel')
         r.check('Cancel closes the notice without looking up or adding anything',
@@ -194,7 +193,6 @@ input.dispatchEvent(new Event('input', {bubbles: true}));""", FIELD, f'https://y
             bool(invocations(r)) and all(args[args.index('--') + 1:] in ([f'https://www.youtube.com/watch?v={v}'] for v in (SONG, 'ytPrivate01', 'ytSlow00001'))
                                          for args in invocations(r)), invocations(r))
     if r.check('the window goes to its smallest size', resize(r, 1024, 640)):
-        time.sleep(0.5)
         r.shot('music-1024')
 
     # Another project lists the song it never linked, and adds it from the library file without yt-dlp.
@@ -209,7 +207,6 @@ input.dispatchEvent(new Event('input', {bubbles: true}));""", FIELD, f'https://y
     r.check('the second project lists the song under From YouTube with its title, artist and length, not yet in it',
             all(text in row for text in ('Steady Song', 'Test Artist · YouTube', '20.0 s'))
             and not r.s.run('return !!document.querySelector(arguments[0])', ROW + ' [title="In this project"]'), row)
-    time.sleep(0.4)
     r.shot('from-youtube')
     query = "window.__nuzky.sounds.setState((s) => ({search: {...s.search, music: {...s.search.music, query: arguments[0]}}}))"
     r.s.run(query, 'steady')

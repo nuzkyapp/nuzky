@@ -319,7 +319,6 @@ def home(r):
              'unchanged': file.stat().st_mtime == stamp})
     r.shot('home')
     if resize(r, 1024, 640):
-        time.sleep(0.5)
         r.shot('home-1024')
         resize(r, 1440, 900)
     else:
@@ -339,7 +338,6 @@ def home(r):
         c.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, clientX: b.left + 60, clientY: b.top + 80}));""", card(r, 'Croatia day 2')['path'])
     r.check('right-click opens the project menu', wait(lambda: r.s.run("return !!document.querySelector('[role=menu]')"), 3))
     click(r, 'Move to collection', '[role=menu]')
-    time.sleep(0.3)
     r.shot('context-menu')
     menus = r.s.run("return [...document.querySelectorAll('[role=menu]')].map((m) => m.getAttribute('aria-label'))")
     r.check('Move to collection opens the list of collections', menus == ['Croatia day 2', 'Move to collection'], menus)
@@ -373,6 +371,11 @@ def home(r):
     copy = wait(lambda: card(r, 'Croatia day two copy'), 5)
     r.check('Ctrl+D duplicates into the same collection and focuses the copy', copy and 'Client work' in copy['meta']
             and wait(lambda: r.s.run('return document.activeElement?.dataset.path') == copy['path'], 3), copy)
+
+    # Recognised while the Trash takes its time, for the search below.
+    models = r.s.call('window.__nuzky.api.speechModels().then((m) => JSON.stringify(m))')
+    small = next(m['id'] for m in json.loads(models['value']) if 'small' in m['id'] and m['downloaded'])
+    job = r.s.call("window.__nuzky.api.startTranscript(arguments[0], 'en', false, window.__nuzky.store.getState().snap.sessionEpoch)", small)
 
     # The Trash, with Undo; after a while the file really goes to the system Trash, the videos stay.
     r.s.run("document.querySelector(`[data-path=\"${CSS.escape(arguments[0])}\"]`).focus()", copy['path'])
@@ -409,13 +412,14 @@ def home(r):
                 and os.path.exists(reel) and wait(lambda: card(r, 'Morning reel'), 5), toast_texts(r))
     finally:
         agent.close()
+    r.check('the open project is transcribed', job['ok'] and wait(lambda: any(j['kind'] == 'transcript' and j['status'] == 'done' for j in r.state()['jobs']), 600),
+            r.state()['jobs'])
     r.check('the videos it used are untouched', (FIXTURES / 'wide-head.mp4').exists())
     open_card = card(r, 'Talk to camera')['path']
     changed = os.stat(open_card).st_mtime
     r.s.run("""const c = document.querySelector(`[data-path="${CSS.escape(arguments[0])}"]`); const b = c.getBoundingClientRect();
         c.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, clientX: b.left + 60, clientY: b.top + 80}));""", open_card)
     wait(lambda: r.s.run("return !!document.querySelector('[role=menu]')"), 3)
-    time.sleep(0.3)
     r.shot('open-project-menu')
     click(r, 'Move to Trash', '[role=menu]')
     opened = lambda: r.s.run('return window.__nuzky.store.getState().snap?.path')
@@ -437,12 +441,7 @@ def home(r):
     wait(lambda: opened() == open_card and view(r)['view'] == 'editor', 10)
     r.s.run("window.__nuzky.store.setState({view: 'home'})")
 
-    # Search: names at once, then what was said once the project is transcribed.
-    models = r.s.call('window.__nuzky.api.speechModels().then((m) => JSON.stringify(m))')
-    small = next(m['id'] for m in json.loads(models['value']) if 'small' in m['id'] and m['downloaded'])
-    job = r.s.call("window.__nuzky.api.startTranscript(arguments[0], 'en', false, window.__nuzky.store.getState().snap.sessionEpoch)", small)
-    r.check('the open project is transcribed', job['ok'] and wait(lambda: any(j['kind'] == 'transcript' and j['status'] == 'done' for j in r.state()['jobs']), 600),
-            r.state()['jobs'])
+    # Search: names at once, then what was said.
     r.s.run(TYPE, 'main input[type=search]', 'croatia')
     names = wait(lambda: [c['name'] for c in cards(r)] == ['Croatia day two'] and [c['name'] for c in cards(r)], 3)
     r.check('typing a name shows only the projects that match', names, [c['name'] for c in cards(r)])
@@ -591,7 +590,6 @@ def launcher(r):
     time.sleep(0.3)
     r.shot('launcher')
     if resize(r, 1024, 640):
-        time.sleep(0.5)
         r.shot('launcher-1024')
         resize(r, 1440, 900)
     r.s.run(TYPE, '[role=combobox]', 'croat')
@@ -672,7 +670,6 @@ def launcher(r):
         question = wait(lambda: r.s.run("return document.getElementById('switch-title')?.textContent"), 5)
         r.check('opening another project asks what happens to the AI edit', question == 'Stop the AI edit and open “Morning reel”?', question)
         r.check('Keep changes and open is the default', r.s.run('return document.activeElement?.textContent') == 'Keep changes and open')
-        time.sleep(0.3)
         r.shot('switch-confirm')
         click(r, 'Undo changes and open')
         r.check('Undo changes and open takes the AI edit back, saved, and opens the other project',
@@ -700,7 +697,6 @@ def launcher(r):
     count = len(list(projects_dir(r).glob('*.nuzky')))
     r.s.run("document.querySelector('[data-new-project]').click()")
     wait(lambda: r.s.run("return !!document.querySelector('[role=menu]')"), 3)
-    time.sleep(0.2)
     r.shot('new-project-menu')
     click(r, 'Empty 16:9', '[role=menu]')
     v = wait(lambda: view(r)['view'] == 'editor' and view(r)['name'] == 'Untitled project' and view(r), 10)
@@ -783,5 +779,4 @@ def first_run(r):
     r.s.run("window.__nuzky.store.setState({view: 'home'})")
     r.check('after the first video, home shows the project instead of the first start',
             wait(lambda: OPEN_VIDEO not in text() and any(c['path'] == view(r)['path'] and c['meta'].endswith('Open now') for c in cards(r)), 10), (text(), cards(r)))
-    time.sleep(0.5)
     r.shot('home-after-first-video')

@@ -254,7 +254,6 @@ def updates(r):
                 and accent_fill(button['fill']) and button['width'] > 100 and not button['focused'], button)
         r.check('and a toast offers the update once the editor shows',
                 wait(lambda: available_toasts(r) == [{'kind': 'info', 'text': AVAILABLE, 'choices': ['Update']}], 3), r.s.run(CHOICES))
-        time.sleep(0.5)
         r.shot('editor-update')
         r.s.run("const b = document.querySelector('[data-update-button]'); b.focus(); b.click();")
         menu = wait(lambda: r.s.run(MENU), 3)
@@ -312,7 +311,6 @@ def updates(r):
                 len(server.body) < 65_536 and (answer or {}).get('kind') == 'error' and row(r).get('text') == f'Nuzky {version}',
                 (len(server.body), answer, row(r)))
         # The menu fades out over the toast.
-        time.sleep(0.5)
         r.shot('check-failed')
 
         server.serve('99.0.0')
@@ -329,7 +327,6 @@ def updates(r):
         r.key('Enter')
         r.check('chosen from the keyboard, Update settings… opens Settings › General with the keyboard on Check automatically, which is on',
                 wait(lambda: r.s.run(AUTO_SWITCH) == {'on': True, 'focused': True}, 5), r.s.run(AUTO_SWITCH))
-        time.sleep(0.5)
         r.shot('update-settings')
         press('space')
         r.check('Space turns it off', wait(lambda: r.s.run('return window.__nuzky.updates.getState().auto') is False
@@ -561,7 +558,6 @@ def install(r, server, version):
         item = wait(lambda: r.s.run(FIRST_ITEM), 3)
         r.check('its menu says so in the item, which is disabled, and the keyboard starts on the next one',
                 item == {'label': 'Restart when an AI edit finishes', 'disabled': 'true', 'reason': 'Restart when an AI edit finishes.', 'active': False}, item)
-        time.sleep(0.5)
         r.shot('restart-waits-home')
         r.key('Escape')
         editor(r)
@@ -710,7 +706,6 @@ def install(r, server, version):
     r.check('the update finished downloading while the user typed in the dialog', typed == 'the sound is late' and stage == 'downloading' and ready, (typed, stage))
     for key in ' again':
         press('space' if key == ' ' else key)
-    time.sleep(0.5)
     r.shot('ready-dialog-open')
     time.sleep(10)
     r.check('ready while a dialog is open, 10 s later the dialog is still open with what was typed before and after, and nothing restarted',

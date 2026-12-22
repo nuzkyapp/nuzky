@@ -210,7 +210,7 @@ def alive(r):
 
 
 @flow('corrections', 'A misheard word typed right in the transcript changes its caption, and regenerating captions, '
-      'reopening the app and undo keep word and caption together; an agent does the same over MCP', before=setup)
+      'reopening the app and undo keep word and caption together; an agent does the same over MCP', before=setup, reuse_transcripts=True)
 def corrections(r):
     r.import_media(TAKE)
     r.add_clip('reel-2.mp4')

@@ -290,7 +290,6 @@ def thumbnail(r):
     card = wait(lambda: r.s.run("""const items = window.__nuzky.agent.getState().items; const run = items.findLast((i) => i.kind === 'run');
         return run && !run.undone && window.__nuzky.agent.getState().status === 'idle' ? run.changes.map((c) => c.text) : null;"""), 30)
     r.check('its run card says it made both covers', card and any('9:16 cover' in t for t in card) and any('YouTube' in t for t in card), card)
-    time.sleep(1)
     r.shot('make-a-thumbnail')
     click(r, 'Undo', 'aside[aria-label=AI]')
     r.check('one Undo takes the whole run back', wait(lambda: {f: cover(r, f) for f in before} == before, 10),

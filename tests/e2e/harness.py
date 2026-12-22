@@ -165,8 +165,11 @@ class Session:
             stop(RUN.app)
 
 
-def wait(fn, timeout=30, step=0.2):
-    end = time.time() + timeout
+def wait(fn, timeout=30, step=None):
+    """What `fn` returns once it is true, or its last answer after `timeout`. Without a `step` it asks often at first, as
+    most answers come at once, and then five times a second."""
+    began = time.time()
+    end = began + timeout
     while True:
         try:
             value = fn()
@@ -177,7 +180,7 @@ def wait(fn, timeout=30, step=0.2):
             value = None
         if value or time.time() > end:
             return value
-        time.sleep(step)
+        time.sleep(step or (0.05 if time.time() - began < 2 else 0.2))
 
 
 # --- One flow: its directories, processes, checks and proof -------------------------------------------
@@ -193,6 +196,8 @@ return {
   toasts: st.toasts.map((t) => ({kind: t.kind, text: t.text})),
   jobs: Object.values(st.jobs).map((j) => ({kind: j.kind, status: j.status, message: j.message})),
 };"""
+AT_REST = """return document.getAnimations().every((a) => a.playState !== 'running'
+  || a.effect?.getComputedTiming().endTime === Infinity)"""
 KEY = """const target = document.activeElement || document.body;
 target.dispatchEvent(new KeyboardEvent('keydown', Object.assign({key: arguments[0], bubbles: true, cancelable: true}, arguments[1])));"""
 
@@ -277,6 +282,8 @@ class Run:
         return bool(ok)
 
     def shot(self, name):
+        """A picture of the window once what slides or fades in has come to rest."""
+        wait(lambda: self.s.run(AT_REST, retries=3), 1)
         self.s.screenshot(self.work / f'{name}.png')
         if f'{name}.png' not in self.shots:
             self.shots.append(f'{name}.png')

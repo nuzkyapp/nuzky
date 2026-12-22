@@ -81,7 +81,6 @@ def youtube(r, start_export):
             and blocked.get('Reels & TikTokNeeds 9:16') == 'Reels & TikTok needs a 9:16 video. Switch Ratio under the preview to 9:16.'
             and 'Instagram feedNeeds 4:5' in blocked and 'SquareNeeds 1:1' in blocked and 'YouTube ShortsNeeds 9:16' in blocked,
             blocked)
-    time.sleep(0.3)
     r.shot('export-presets-16x9')
     r.key('Escape')
     r.check('Esc closes the preset menu and keeps the dialog', wait(lambda: not r.s.run(PRESETS), 5) and r.s.run(DIALOG))

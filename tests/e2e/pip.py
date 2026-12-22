@@ -101,7 +101,6 @@ def pip(r):
             placed and abs(placed['corners'][1][0] - area['right']) < 0.5 and abs(placed['corners'][1][1] - area['top']) < 0.5,
             placed and placed['corners'][1])
     wait(lambda: r.s.run('return !!document.querySelector(\'[data-handle="rotate"]\')'), 5)
-    time.sleep(1)
     r.shot('pip-added-selected')
     select(r, [])
     after, redrawn = preview_redraw(r, 'pip-added', before)
