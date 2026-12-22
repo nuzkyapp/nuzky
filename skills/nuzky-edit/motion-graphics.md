@@ -184,18 +184,18 @@ with `"cues": [{"name": "twelve", "timeUs": <start_us of "twelve">}]` in addGrap
 A step above hands at work on a vertical video: a cut through what they do, the screw going in as the hand turns it. The footage under it, its keyframes cleared, has `transform` `y` 0.21 and a `scale` that fills the lower 58 % and cuts only edges nobody needs. Words keep to the safe area here too, though no finding checks it in 3D.
 
 ```json
-{"name":"Step 2","inputs":{"step":"step","what":"what"},"three":{"view":[0,0,1,0.42],"background":"#1B1E24","floor":{"at":-2.6,"color":"#23272F","roughness":0.5},
+{"name":"Step 2","inputs":{"step":"step","what":"what"},"three":{"view":[0,0,1,0.42],"background":"#1B1E24","floor":{"at":-3.1,"color":"#23272F","roughness":0.5},
  "camera":{"position":["0.5*sin(t*0.5)",2.2,"18.7-1.2*inOut(0,end)"],"target":[0,0.6,0]},
  "lights":[{"type":"directional","position":[-5,7,7],"color":"#FFEBD6","soft":1.5},{"type":"directional","position":[6,1,-3],"color":"#9DB8FF","intensity":0.9}],
  "objects":[
-  {"type":"group","scale":1.25,"position":["-2.7-8*(1-outBack(0,0.6))",-0.4,0],"rotation":[0,"-28+4*sin(t*0.8)",0],"children":[
+  {"type":"group","scale":1.35,"position":["-2.6-8*(1-outBack(0,0.6))",0,0],"rotation":[0,"-28+4*sin(t*0.8)",0],"children":[
    {"type":"box","count":2,"size":[3.4,0.8,1.6],"radius":0.06,"position":[0,"-0.5-i*(1.34-0.5*inOut(drive+1,0.5))",-0.1],"color":"#B98252","vary":0.3,"roughness":0.8,"grain":0.5,"grainSize":0.12},
    {"type":"group","position":[0,"1.9-1.75*inOut(drive,1.5)",0.72],"rotation":[0,"-1440*inOut(drive,1.5)",0],"children":[
     {"type":"cylinder","radius":0.42,"height":0.2,"bevel":0.05,"color":"#D9C08A","metalness":1,"roughness":0.25},
     {"type":"cone","radius":0.2,"height":1.7,"position":[0,-0.9,0],"rotation":[180,0,0],"color":"#D9C08A","metalness":1,"roughness":0.3},
     {"type":"torus","count":8,"radius":"0.21-i*0.018","tube":0.035,"position":[0,"-0.25-i*0.17",0],"rotation":[82,0,0],"color":"#F0DCB0","metalness":1,"roughness":0.2}]}]},
-  {"type":"text","id":"step","text":"2","font":"Montserrat","weight":900,"size":2.8,"depth":0.5,"position":[2,1.1,-0.6],"scale":"outBack(0.2,0.5)","color":"#E3C88F","roughness":0.4,"sideColor":"#6E5530"},
-  {"type":"text","id":"what","text":"Drive it flush","font":"Montserrat","weight":800,"width":3.5,"depth":0.15,"position":[2.1,-0.9,0.4],"scale":"out(drive,0.3)","color":"#F6EFE3","sideColor":"#6E5530"}]}}
+  {"type":"text","id":"step","text":"2","font":"Montserrat","weight":900,"size":1.3,"depth":0.2,"position":[1.1,0.5,0.4],"scale":"outBack(0.2,0.5)","color":"#D9C08A","sideColor":"#6E5530"},
+  {"type":"text","id":"what","text":"Drive it flush","font":"Montserrat","weight":800,"width":3.4,"depth":0.15,"position":[2.3,-0.7,0.4],"scale":"out(drive,0.3)","color":"#F6EFE3","sideColor":"#6E5530"}]}}
 ```
 
 with `"cues": [{"name": "drive", "timeUs": <when the hand starts>}]` in addGraphic. Build your own thing, never the screw.
