@@ -59,6 +59,26 @@ function forget<T>(pictures: Record<string, T>, keep = 300): Record<string, T> {
   return Object.fromEntries(Object.entries(pictures).filter(([k]) => !drop.has(k)));
 }
 
+const REST_MS = 300;
+
+/** Where the playhead rests, so tiles that show the picture there are not drawn again on every frame it passes. */
+export function useRestingPlayhead(): number {
+  const [at, setAt] = useState(() => useEditor.getState().timeUs);
+  useEffect(() => {
+    let timer = 0;
+    const stop = useEditor.subscribe((s, prev) => {
+      if (s.timeUs === prev.timeUs && s.playing === prev.playing) return;
+      window.clearTimeout(timer);
+      if (!s.playing) timer = window.setTimeout(() => setAt(useEditor.getState().timeUs), REST_MS);
+    });
+    return () => {
+      stop();
+      window.clearTimeout(timer);
+    };
+  }, []);
+  return at;
+}
+
 /** What a tile shows: `key` names all of it, `scene` builds it, only when it is not drawn yet. */
 export type TileSource = { key: string; scene: () => TileScene };
 
@@ -142,7 +162,10 @@ function useTileMotion(shot: TileShot | null, active: boolean): TileFrame | null
   return frame ?? null;
 }
 
-/** The width in device pixels a tile's picture is drawn at, in steps of 16, so a small resize does not draw it again. */
+/** Drawn at least this many times as wide as it shows, as a picture a few cm wide drawn pixel for pixel on a 1x display is a blur. */
+const DETAIL = 2;
+
+/** The width in pixels a tile's picture is drawn at, in steps of 16, so a small resize does not draw it again. */
 function useTileWidth(ref: RefObject<HTMLElement | null>): number | null {
   const [width, setWidth] = useState<number | null>(null);
   useEffect(() => {
@@ -150,7 +173,7 @@ function useTileWidth(ref: RefObject<HTMLElement | null>): number | null {
     if (!el) return;
     let frame = 0;
     const measure = () => {
-      const px = el.getBoundingClientRect().width * window.devicePixelRatio;
+      const px = el.getBoundingClientRect().width * Math.max(DETAIL, window.devicePixelRatio);
       if (px > 0) setWidth(Math.max(64, Math.ceil(px / 16) * 16));
     };
     measure();

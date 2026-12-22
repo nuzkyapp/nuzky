@@ -1,6 +1,6 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { AlertTriangle, Plus, Sparkles, X } from "lucide-react";
-import { MAX_EFFECTS, newEffect, sameEffect, shownParam, withParam, type PluginEffect } from "../../lib/effects";
+import { MAX_EFFECTS, effectOf, sameEffect, shownParam, withParam, type PluginEffect } from "../../lib/effects";
 import { fixEffectsWithAi, installedEffects, issueRow, loadPlugins, makeEffectWithAi, plainDetail, useEffectIssues, usePlugins } from "../../lib/plugins";
 import { editClip } from "../../lib/store";
 import type { Clip, Effect } from "../../lib/types";
@@ -21,7 +21,7 @@ export function EffectsSection({ clip }: { clip: Clip }) {
   // Built from the latest confirmed effects, so a second slider never overwrites the first.
   const set = (build: (effects: Effect[]) => Effect[], coalesce?: string) =>
     editClip(clip.id, (c) => ({ type: "setEffects", clipId: c.id, effects: build(c.effects ?? []) }), coalesce);
-  const add = (e: PluginEffect) => set((all) => [...all, newEffect(e)]);
+  const add = (e: PluginEffect) => set((all) => [...all, effectOf(e)]);
   const blocked = effects.length >= MAX_EFFECTS ? `a clip has at most ${MAX_EFFECTS} effects` : null;
   const showMenu = (e: MouseEvent<HTMLButtonElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
@@ -51,7 +51,7 @@ export function EffectsSection({ clip }: { clip: Clip }) {
           <div
             key={`${index}:${effect.plugin}/${effect.effect}`}
             data-effect={`${effect.plugin}/${effect.effect}`}
-            className={`flex flex-col gap-3 ${index > 0 ? "border-t border-white/[.07] pt-3" : ""}`}
+            className={`flex scroll-mb-5 flex-col gap-3 ${index > 0 ? "border-t border-white/[.07] pt-3" : ""}`}
           >
             <div className="flex min-h-6 items-center justify-between gap-2">
               <span className="truncate text-[12px] font-medium text-fg/80">{effect.name}</span>

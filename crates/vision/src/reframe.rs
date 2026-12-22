@@ -431,8 +431,15 @@ pub(crate) fn solo(project: &Project, clip: &Clip, asset: &Asset, side: u32) -> 
     let mut solo = Project::new("reframe");
     solo.canvas = Canvas { width: size.0, height: size.1, background_blur: 0.0, ..project.canvas.clone() };
     solo.assets = vec![asset.clone()];
-    let mut clip =
-        Clip { start_us: 0, anim_in: None, anim_out: None, keyframes: Vec::new(), transition_in: None, ..clip.clone() };
+    let mut clip = Clip {
+        start_us: 0,
+        anim_in: None,
+        anim_out: None,
+        anim_loop: None,
+        keyframes: Vec::new(),
+        transition_in: None,
+        ..clip.clone()
+    };
     if let ClipContent::Media { transform, shape, background, eye_contact, .. } = &mut clip.content {
         *transform = Transform::default();
         *shape = None;
