@@ -7,6 +7,7 @@ preview once it has counted."""
 import time
 
 from e2e.harness import AI_EDITING, ROOT, Bridge, changed_share, flow, press, preview_crop, preview_rect, wait
+from e2e.text_style import select_all
 
 SAMPLE = ROOT / 'assets' / 'sample' / 'spotlight-effect.mp4'
 PROJECT = 'return window.__nuzky.store.getState().snap.project'
@@ -68,7 +69,8 @@ def agent_edits(r, label, edits):
 
 def type_into(r, field, text):
     """Selects the field's text, as Ctrl+A does, and types over it key by key."""
-    r.s.run(f'{field}.select()')
+    if not wait(lambda: select_all(r, field), 5):
+        raise RuntimeError(f'the text of {field} did not stay selected')
     for key in text:
         press('space' if key == ' ' else key)
 
