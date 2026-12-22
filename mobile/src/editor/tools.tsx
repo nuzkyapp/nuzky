@@ -440,7 +440,7 @@ function ToolButton({
       accessibilityState={{ selected: open, checked: tool.useOn ? on : undefined, disabled: !!why }}
       accessibilityHint={why ?? undefined}
       onPress={() => onPress(why)}
-      style={[styles.tool, size === undefined ? { minWidth: width } : { width: size }, open && styles.toolOpen, !!why && styles.locked]}>
+      style={[styles.tool, { minWidth: size ?? width }, open && styles.toolOpen, !!why && styles.locked]}>
       <View style={styles.toolContent} onLayout={(e) => onMeasure(e.nativeEvent.layout.width)}>
         <View>
           <tool.Icon size={21} color={tint} />

@@ -37,7 +37,7 @@ export const placed =
 export function useKeyframeNote(project: Project, clip: Clip) {
   const at = useReadout((tUs) => keyframeIndexAt(clip, clipOffset(clip, tUs), keyframeTolerance(project.canvas.fps)));
   if (clip.keyframes.length === 0) return undefined;
-  return at < 0 ? 'Adds a keyframe' : `Changes keyframe ${at + 1}`;
+  return at < 0 ? 'Adds a keyframe' : `Keyframe ${at + 1}`;
 }
 
 const percent = (v: number) => `${v} %`;

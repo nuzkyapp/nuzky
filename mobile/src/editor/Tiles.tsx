@@ -195,7 +195,12 @@ function Row({ label, project, tiles, frames, moving = frames }: Props) {
                     </View>
                   )}
                 </View>
-                <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.label, on && styles.labelOn]}>
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.85}
+                  maxFontSizeMultiplier={FIXED_TEXT}
+                  style={[styles.label, on && styles.labelOn]}>
                   {tile.label}
                 </Text>
               </Pressable>
@@ -249,7 +254,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   strip: { position: 'absolute' },
-  label: { alignSelf: 'stretch', marginHorizontal: -4, textAlign: 'center', color: color.muted, fontFamily: font.medium, fontSize: 11 },
+  label: { alignSelf: 'stretch', marginHorizontal: -2, textAlign: 'center', color: color.muted, fontFamily: font.medium, fontSize: 11 },
   labelOn: { color: color.fg },
   off: { opacity: 0.4 },
 });

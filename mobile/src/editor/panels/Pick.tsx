@@ -194,7 +194,7 @@ export function PickToolbar({ project, active }: { project: Project; active: str
           view.current.tools.set(id, e.nativeEvent.layout);
           if (open) reveal();
         }}
-        style={[styles.tool, width !== undefined && { width: width + extra }, open && styles.toolOpen, !!why && styles.off]}>
+        style={[styles.tool, width !== undefined && { minWidth: width + extra }, open && styles.toolOpen, !!why && styles.off]}>
         <View
           onLayout={(e) => {
             const wide = Math.ceil(e.nativeEvent.layout.width);
