@@ -217,6 +217,18 @@ pub struct Landmarks {
     pub roll: f32,
 }
 
+impl Landmarks {
+    /// Head turn: the nose tip's offset from between the outer eye corners along the eye line, in eye widths; 0 faces
+    /// the camera.
+    pub fn yaw(&self) -> f32 {
+        let (nose, right, left) = (self.points[1], self.points[33], self.points[263]);
+        let (cos, sin) = (self.roll.cos(), self.roll.sin());
+        let along = |q: [f32; 3]| q[0] * cos + q[1] * sin;
+        let width = (along(left) - along(right)).abs().max(1e-3);
+        (along(nose) - (along(left) + along(right)) / 2.0) / width
+    }
+}
+
 /// MediaPipe Face Mesh V2 on a square crop around the face, turned so the eyes are level and
 /// 1.5 times the face box, as MediaPipe's face landmarker crops.
 pub struct FaceMesh(Session);
@@ -310,7 +322,7 @@ pub struct Expression {
     pub frown: f32,
     /// The eyes' strongest look away from straight ahead.
     pub look_away: f32,
-    /// Head turn: the nose tip's offset from between the eyes, in eye widths; 0 faces the camera.
+    /// Head turn, `Landmarks::yaw`.
     pub yaw: f32,
 }
 
@@ -331,13 +343,7 @@ impl Blendshapes {
         let smile = (s[MOUTH_SMILE_LEFT] + s[MOUTH_SMILE_RIGHT]) / 2.0;
         let looks = [EYE_LOOK_DOWN_LEFT, EYE_LOOK_IN_LEFT, EYE_LOOK_OUT_LEFT, EYE_LOOK_UP_LEFT];
         let look_away = looks.iter().flat_map(|&i| [s[i], s[i + 1]]).fold(0.0, f32::max);
-        // Nose tip against the outer eye corners, along the eye line.
         let p = &landmarks.points;
-        let (nose, right, left) = (p[1], p[33], p[263]);
-        let (cos, sin) = (landmarks.roll.cos(), landmarks.roll.sin());
-        let along = |q: [f32; 3]| q[0] * cos + q[1] * sin;
-        let width = (along(left) - along(right)).abs().max(1e-3);
-        let yaw = (along(nose) - (along(left) + along(right)) / 2.0) / width;
         let pair = |left: usize| (s[left] + s[left + 1]) / 2.0;
         let distance = |a: usize, b: usize| (p[a][0] - p[b][0]).hypot(p[a][1] - p[b][1]);
         let lips_apart =
@@ -352,7 +358,7 @@ impl Blendshapes {
                 .into_iter()
                 .fold(0.0, f32::max),
             look_away,
-            yaw,
+            yaw: landmarks.yaw(),
         })
     }
 }

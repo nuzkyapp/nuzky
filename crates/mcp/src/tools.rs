@@ -30,8 +30,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::{
-    activity, chapters, cuts, inputs, media, mix, params::*, phone, reels, transcript, translate, vision_models,
-    waveform,
+    activity, chapters, cuts, foresight, inputs, media, mix, pacing, params::*, phone, reels, transcript, translate,
+    vision_models, waveform,
 };
 
 const PREVIEW_CHARS: usize = 400;
@@ -95,7 +95,8 @@ pub struct Backend {
     /// The scene model is asked for apart from the face and person models, so declining one keeps the other.
     scene_refused: vision_models::Refused,
     /// How long a job this client's tool starts, or the sound it prepares, is waited for before the tool answers: the
-    /// panel's own agents, which have a Stop of their own; an MCP client gets the job at once, to cancel it if it wants.
+    /// panel's own agents, which have a Stop of their own; an MCP client gets the job at once, to cancel it if it wants,
+    /// but the sound a tool needs is waited for up to 10 s for it too.
     answer_within: Option<std::time::Duration>,
     phone: Option<phone::Phone>,
 }
@@ -1339,7 +1340,10 @@ impl Backend {
             let mut result = serde_json::to_value(nuzky_analysis::retakes(&derived.words, &derived.languages))?;
             let takes = crate::takes::takes(&state.project, &derived);
             result["takes_key"] = json!(crate::takes::takes_key(&state.project, &derived, &takes));
-            result["takes"] = takes_json(&takes);
+            // Before any cut the takes are the groups again, in the same order.
+            if !state.project.speech_cuts.is_empty() {
+                result["takes"] = takes_json(&takes);
+            }
             result["time_basis"] = json!("timeline");
             result["transcript_key"] = json!(transcript::word_key(&state.project, &derived.words));
             return Ok(result);
@@ -1743,9 +1747,9 @@ impl Backend {
             },
         )?;
         let id = job["job_id"].as_str().unwrap_or_default();
-        if let Some(within) = self.answer_within
-            && self.host.jobs.wait_for(&self.client.id, id, within, &self.closed)?["status"] == "done"
-        {
+        // Most files are ready within a second or two, while an answer that says to wait costs an agent two more requests.
+        let within = self.answer_within.unwrap_or(std::time::Duration::from_secs(10));
+        if self.host.jobs.wait_for(&self.client.id, id, within, &self.closed)?["status"] == "done" {
             return Ok(());
         }
         anyhow::bail!(
@@ -2174,7 +2178,7 @@ impl Backend {
     fn edit_transcript(&self, args: EditTranscript, state: &SessionState) -> Result<Value> {
         // A dry run plans the cut before a run is open and changes nothing.
         if args.dry_run {
-            return Ok(self.prepare_transcript_edit(&args, state)?.response);
+            return Ok(self.prepare_transcript_edit(&args, state, true)?.response);
         }
         let run_id = args.run_id.clone().context("INVALID_ARGUMENTS: run_id is required unless dry_run is true")?;
         owns_run(state, &run_id)?;
@@ -2189,7 +2193,7 @@ impl Backend {
             );
             return self.apply_transcript_edit(&run_id, &request_id, prepared);
         }
-        let prepared = self.prepare_transcript_edit(&args, state)?;
+        let prepared = self.prepare_transcript_edit(&args, state, true)?;
         // Retain the original ranges and expectations even if the live edit's save fails.
         let prepared = requests.entry(key).or_insert(prepared);
         self.apply_transcript_edit(&run_id, &request_id, prepared)
@@ -2209,7 +2213,13 @@ impl Backend {
         Ok(response)
     }
 
-    fn prepare_transcript_edit(&self, args: &EditTranscript, state: &SessionState) -> Result<PreparedTranscriptEdit> {
+    /// `foresee` also says how the cuts will look and sound.
+    fn prepare_transcript_edit(
+        &self,
+        args: &EditTranscript,
+        state: &SessionState,
+        foresee: bool,
+    ) -> Result<PreparedTranscriptEdit> {
         let derived = transcript::derive(&self.media_project(&state.project), &self.host.transcripts)?;
         transcript::check_key(&state.project, &derived, &args.transcript_key)?;
         let before = state.project.duration_us();
@@ -2221,9 +2231,29 @@ impl Backend {
             _ => Vec::new(),
         };
         let mut from = crate::style::Defaults::read(state.project.template.as_ref());
-        let pause = args.shorten_pauses_us.or_else(|| from.pause_us()).unwrap_or(transcript::DEFAULT_PAUSE_US);
-        let keep_before = args.keep_before_word_us.or_else(|| from.keep_before_word_us());
-        let keep_after = args.keep_after_word_us.or_else(|| from.keep_after_word_us());
+        // What the user asks for, then the step they chose in the Transcript panel, then the creator's style, then the
+        // kind of video.
+        let chosen = crate::cut_level::current()?;
+        let chosen = (args.pace.is_none()
+            && args.shorten_pauses_us.is_none()
+            && chosen.source == crate::cut_level::CutLevelSource::Chosen)
+            .then_some(chosen);
+        let paced = args.pace.map(pacing::cut_at).or(chosen.map(pacing::cut_at_level));
+        let pauses = match (args.shorten_pauses_us, paced) {
+            (Some(us), _) => transcript::PauseCut::worth_a_cut(us),
+            (None, Some((pauses, _))) => pauses,
+            (None, None) => {
+                pacing::by_meaning(from.pause_us().unwrap_or_else(|| pacing::default_us(&state.project, args.reel)))
+            }
+        };
+        let pause = pauses.keep_us;
+        let mut keep_before = args.keep_before_word_us;
+        let mut keep_after = args.keep_after_word_us;
+        if paced.is_none() {
+            keep_before = keep_before.or_else(|| from.keep_before_word_us());
+            keep_after = keep_after.or_else(|| from.keep_after_word_us());
+        }
+        let margins = paced.map_or([transcript::BEFORE_WORD_US, transcript::AFTER_WORD_US], |(_, margins)| margins);
         ensure!(
             keep_before.into_iter().chain(keep_after).all(|us| (0..=1_000_000).contains(&us)),
             "INVALID_ARGUMENTS: keep_before_word_us and keep_after_word_us must be from 0 to 1000000"
@@ -2234,15 +2264,19 @@ impl Backend {
             "INVALID_ARGUMENTS: speed_up_pauses is more than 1 and at most 10"
         );
         // Pauses that speed up are left to the second edit; the jump a short cut makes does not apply to them.
-        let (ranges, _) = transcript::speech_cut(
+        let ranges = transcript::paced_cut(
             &state.project,
             &derived,
             args.delete.as_deref(),
             args.keep.as_deref(),
-            speed.is_none().then(|| transcript::PauseCut::worth_a_cut(pause)),
+            speed.is_none().then_some(pauses),
             &hesitations,
             [keep_before, keep_after],
+            margins,
         )?;
+        let gone: Vec<_> = hesitations.iter().map(|h| TimeRange { start_us: h.start_us, end_us: h.end_us }).collect();
+        let media = self.media_project(&state.project);
+        let ranges = foresight::settled(&media, &derived.words, &gone, ranges, &self.host.cache_dir);
         let mut edits = Vec::new();
         let (mut project, mut words, mut cut_ranges) = (state.project.clone(), derived.words.clone(), Vec::new());
         if !ranges.is_empty() || speed.is_none() {
@@ -2266,6 +2300,7 @@ impl Backend {
                 sped_up = json!({"ranges": plan.ranges, "speed": speed, "saved_us": plan.saved_us});
                 edits.push(plan.edit);
                 project = plan.preview;
+                words = nuzky_engine::speech::map_words(&project, &derived.sources);
             }
             ensure!(!edits.is_empty(), "NOTHING_TO_CUT: no deleted words and no pauses over shorten_pauses_us");
         }
@@ -2278,6 +2313,18 @@ impl Backend {
             "revision":state.stamp.revision,"dry_run":args.dry_run});
         if !sped_up.is_null() {
             response["sped_up"] = sped_up;
+        }
+        if let Some(chosen) = chosen {
+            response["cut_level"] = json!(chosen.level);
+        }
+        if foresee {
+            response["cuts"] = self.foresee(
+                &state.project,
+                &self.media_project(&project),
+                &derived,
+                &words,
+                Some(args.run_id.as_deref()),
+            )?;
         }
         Ok(PreparedTranscriptEdit {
             arguments: serde_json::to_value(args)?,
@@ -2401,6 +2448,9 @@ impl Backend {
             })?;
         }
         self.going()?;
+        if args.jumps != Some(Jumps::Keep) && (args.jumps.is_some() || self.punch(&state.project).is_some()) {
+            self.get_face_models(state)?;
+        }
         let run = self.begin_run("Rough cut".into(), None)?.run_id;
         let made = self.rough_cut_in(&run, &args);
         let end = if made.is_ok() { nuzky_session::EndAction::Keep } else { nuzky_session::EndAction::Discard };
@@ -2433,14 +2483,18 @@ impl Backend {
     }
 
     fn rough_cut_in(&self, run: &str, args: &RoughCut) -> Result<Value> {
-        let mut cut = json!({"run_id": run, "request_id": new_id(), "transcript_key": args.transcript_key});
+        let mut cut = json!({"run_id": run, "transcript_key": args.transcript_key, "pace": args.pace});
         if !args.delete.is_empty() {
             cut["delete"] = json!(args.delete);
         }
         if !args.delete_hesitations.is_empty() {
             cut["delete_hesitations"] = json!(args.delete_hesitations);
         }
-        let cut = self.edit_transcript(parse(cut)?, &self.host.session.state()?)?;
+        let before = self.host.session.state()?;
+        let cut = EditTranscript { reel: args.format.is_some(), ..parse(cut)? };
+        // How the cuts look is foreseen once the picture is reframed.
+        let cut = self.prepare_transcript_edit(&cut, &before, false)?;
+        let cut = self.apply_transcript_edit(run, &new_id(), &cut)?;
         let mut reframed = Value::Null;
         if let Some(format) = &args.format {
             self.going()?;
@@ -2473,6 +2527,11 @@ impl Backend {
             }
         }
         self.going()?;
+        let hidden = match args.jumps {
+            Some(Jumps::Keep) => Ok(0),
+            asked => self.hide_jumps(run, asked, &before.project),
+        };
+        self.going()?;
         let captions = if args.captions.unwrap_or(true) {
             let mut captions = json!({"run_id": run});
             if let Some(name) = &args.project_name {
@@ -2494,19 +2553,116 @@ impl Backend {
             self.going()?;
         }
         let project = self.media_project(&self.host.session.state()?.project);
+        let derived = transcript::derive(&project, &self.host.transcripts)?;
+        let mut cuts = self.foresee(&before.project, &project, &derived, &derived.words, None)?;
+        match hidden {
+            Ok(0) => {}
+            Ok(hidden) => cuts["jumps_hidden"] = json!(hidden),
+            // The cut is good without it, so it is kept and the answer says what is missing.
+            Err(error) => cuts["picture_skipped"] = json!(format!("{error:#}")),
+        }
         Ok(json!({
             "sound": sound,
             "cut": {"duration_us": cut["duration_us"], "removed_us": cut["removed_us"], "preview_text": cut["preview_text"],
+                    "cut_level": cut["cut_level"],
                     "from_style": cut["from_style"], "style_warnings": cut["style_warnings"]},
             "reframe": reframed,
             "captions": captions,
-            "cuts": self.split_cuts(&project)?,
+            "cuts": cuts,
         }))
     }
 
-    /// Every cut of the timeline with the words it takes part of, as get_waveform(each_cut) gives them, and whether the
-    /// sound right at it is 20 dB under the speech around it, as quiet_point measures it: a syllable that recognition left
-    /// out of a word's time and the cut took shows as a cut that is not quiet.
+    /// How close a punch-in hides a jump: the creator's own zoom, or none when their style never zooms.
+    fn punch(&self, project: &Project) -> Option<f64> {
+        match crate::style::Defaults::read(project.template.as_ref()).punch_in() {
+            Some(style) if style.scale <= 1.0 => None,
+            Some(style) => Some(style.scale.clamp(1.1, 1.3)),
+            None => Some(foresight::PUNCH),
+        }
+    }
+
+    /// Has the app ask for the face models the look of the cuts needs, before a run is open. Declined, or without an app
+    /// to ask, the cut goes on and says what it went without.
+    fn get_face_models(&self, state: &SessionState) -> Result<()> {
+        let needed = nuzky_vision::models::EYES;
+        if nuzky_vision::models::missing(needed, &nuzky_analysis::models_dir()).is_empty()
+            || vision_models::check(needed, &self.vision_refused).is_err()
+        {
+            return Ok(());
+        }
+        let refused = self.vision_refused.clone();
+        let job =
+            self.host.start_job(&self.client.id, None, "analysis", state.stamp.clone(), move |cancel, progress| {
+                vision_models::ensure(needed, &refused, &cancel, &progress)?;
+                Ok(json!({}))
+            })?;
+        let id = job["job_id"].as_str().unwrap_or_default();
+        while self.host.jobs.wait_for(&self.client.id, id, std::time::Duration::from_secs(20), &self.closed)?["status"]
+            == "running"
+        {
+            self.going()?;
+        }
+        self.going()
+    }
+
+    /// How the cuts of `project` look. Drawing them can take longer than an idle run stays open, so it keeps `run`, this
+    /// client's own, going.
+    fn picture(&self, project: &Project, run: Option<&str>) -> Result<Vec<nuzky_vision::joins::Join>> {
+        let mut touched = std::time::Instant::now();
+        foresight::picture(project, &self.closed, &mut |_| {
+            if let Some(run) = run
+                && touched.elapsed() >= std::time::Duration::from_secs(20)
+            {
+                touched = std::time::Instant::now();
+                if let Err(error) = self.host.session.touch_run(None, |open| open == run) {
+                    log::warn!("Keeping the run open while its cuts are drawn: {error:#}");
+                }
+            }
+        })
+    }
+
+    /// Hides the jumps of the speaker with punch-ins, `asked` for or as the creator's style has it; how many clips it
+    /// brought closer.
+    fn hide_jumps(&self, run: &str, asked: Option<Jumps>, before: &Project) -> Result<usize> {
+        let state = self.host.session.state()?;
+        let Some(scale) = self.punch(&state.project).or(asked.map(|_| foresight::PUNCH)) else { return Ok(0) };
+        let project = self.media_project(&state.project);
+        let edits = {
+            let new = foresight::new_cuts(before, &project);
+            foresight::hide_jumps(&project, &self.picture(&project, Some(run))?, &new, scale)
+        };
+        let closer = edits.iter().filter(|edit| matches!(edit, EditCmd::UpdateClip { .. })).count();
+        if closer > 0 {
+            let expect = Expect { revision: Some(state.stamp.revision), speech_layout_key: None };
+            self.host.session.apply_edits(run, &new_id(), edits, expect)?;
+        }
+        Ok(closer)
+    }
+
+    /// How the cuts of `project`, made from `before`, will sound and, with `picture`, look, which
+    /// keeps the run it names, if any, going. Its sound is that of
+    /// `derived`'s files and its words are `words`.
+    fn foresee(
+        &self,
+        before: &Project,
+        project: &Project,
+        derived: &transcript::Derived,
+        words: &[nuzky_engine::speech::TimelineWord],
+        picture: Option<Option<&str>>,
+    ) -> Result<Value> {
+        let sound = foresight::sound(project, &derived.sources, words, &self.host.cache_dir);
+        let joins = picture.map_or(Ok(Vec::new()), |run| self.picture(project, run));
+        self.going()?;
+        let new = foresight::new_cuts(before, project);
+        let seen = joins.as_deref().unwrap_or_default();
+        let mut answer = foresight::forecast(project, sound, seen, &new, words, self.punch(project));
+        if let Err(error) = &joins {
+            answer["picture_skipped"] = json!(format!("{error:#}"));
+        }
+        Ok(answer)
+    }
+
+    /// The cuts of the timeline that take part of a word, with those words, as get_waveform(each_cut) gives them.
     fn cuts_through_words(&self) -> Vec<Value> {
         let Ok(state) = self.host.session.state() else { return Vec::new() };
         let project = self.media_project(&state.project);
@@ -2514,23 +2670,6 @@ impl Backend {
         let mut cuts = waveform::split_words(&project, &derived.sources, &derived.words);
         cuts.retain(|cut| cut["split_words"].as_array().is_some_and(|words| !words.is_empty()));
         cuts
-    }
-
-    fn split_cuts(&self, project: &Project) -> Result<Vec<Value>> {
-        let derived = transcript::derive(project, &self.host.transcripts)?;
-        let mut cuts = waveform::split_words(project, &derived.sources, &derived.words);
-        for cut in &mut cuts {
-            let t = cut["t_us"].as_i64().unwrap_or_default();
-            let inside = t.min(project.duration_us() - 20_000).max(0);
-            let level = inputs::quiet_point(project, &self.host.cache_dir, inside, 300_000).unwrap_or_default();
-            cut["quiet"] = json!(
-                level["at_time_db"]
-                    .as_f64()
-                    .zip(level["loudest_db"].as_f64())
-                    .is_some_and(|(at, loud)| at <= loud - 20.0)
-            );
-        }
-        Ok(cuts)
     }
 
     fn captions(&self, args: Captions, state: &SessionState) -> Result<Value> {

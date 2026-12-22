@@ -137,13 +137,15 @@ export async function loadCutLevel() {
 
 /** Moves the slider and keeps the step for every project. */
 export async function setCutLevel(level: number) {
-  if (level === useSpeech.getState().cutLevel) return;
+  const { cutLevel, cutLevelSource } = useSpeech.getState();
+  if (level === cutLevel && cutLevelSource === "chosen") return;
   useSpeech.setState({ cutLevel: level, cutLevelSource: "chosen" });
   moves++;
   saving++;
   try {
     await api.setCutLevel(level);
   } catch (e) {
+    useSpeech.setState({ cutLevelSource });
     useEditor.getState().toast({ kind: "error", text: `Couldn't keep how tight cuts are for next time: ${plainError(errorText(e))}` });
   } finally {
     saving--;

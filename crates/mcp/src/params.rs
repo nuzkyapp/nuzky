@@ -528,6 +528,7 @@ pub struct EditTranscript {
     pub keep: Option<Vec<[usize; 2]>>,
     /// after_word of hesitations from analyze fillers, cut as deleted words would be.
     pub delete_hesitations: Option<Vec<usize>>,
+    pub pace: Option<Pace>,
     pub shorten_pauses_us: Option<i64>,
     /// Speed pauses up this many times, more than 1 and up to 10, instead of cutting them: the silence over
     /// shorten_pauses_us between kept words, and before the first and after the last, plays faster, so the picture
@@ -537,9 +538,28 @@ pub struct EditTranscript {
     pub keep_before_word_us: Option<i64>,
     /// Maximum silence after a kept word at a cut, 0-1000000 us; overrides EDIT.md Settings.
     pub keep_after_word_us: Option<i64>,
+    /// Set by rough_cut when it reframes the footage for Reels, TikTok or Shorts; never an argument.
+    #[serde(skip)]
+    pub reel: bool,
     #[serde(default)]
     pub dry_run: bool,
 }
+/// How pauses go, as the user asks: fast leaves no breath, natural keeps each by what it does, calm cuts only dead ones.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Pace {
+    Fast,
+    Natural,
+    Calm,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Jumps {
+    Hide,
+    Keep,
+}
+
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChooseTake {
@@ -724,6 +744,9 @@ pub struct RoughCut {
     /// after_word of each hesitation from analyze fillers to cut.
     #[serde(default)]
     pub delete_hesitations: Vec<usize>,
+    pub pace: Option<Pace>,
+    /// hide punches in where the speaker jumps; left out, the creator's style decides, else hide.
+    pub jumps: Option<Jumps>,
     /// "9:16", "4:5" or "1:1": footage of another shape is reframed to it, following the speaker's face, before the
     /// captions. Left out, the canvas stays.
     pub format: Option<String>,
