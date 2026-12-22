@@ -320,7 +320,8 @@ mod platform {
     pub fn watch() {}
 }
 
-#[cfg(all(test, any(target_os = "linux", windows)))]
+#[cfg(any(target_os = "linux", windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
