@@ -3622,15 +3622,14 @@ impl Backend {
     /// follow in the background, which the preview and an export wait for.
     fn await_mattes(&self, project: &Project, state: &SessionState, times: &[i64]) -> Result<()> {
         let cache = &self.host.cache_dir;
-        // Colour fields are laid out by the speaker's whole shots when the run ends, so theirs are not only glanced at.
-        let whole = !nuzky_engine::eyes::missing(cache, project).is_empty()
-            || project.tracks.iter().flat_map(|t| &t.clips).any(unmeasured_fields);
-        let ready = || !whole && nuzky_engine::matte::missing_at(cache, project, times).is_empty();
+        let eyes = !nuzky_engine::eyes::missing(cache, project).is_empty();
+        let whole = || eyes || self.speakers_unmeasured(project);
+        let ready = || !whole() && nuzky_engine::matte::missing_at(cache, project, times).is_empty();
         if ready() {
             return Ok(());
         }
         let Err(error) = self.require_mattes(project, state) else { return Ok(()) };
-        let glance = if whole { None } else { self.glance(project, state, times) };
+        let glance = if whole() { None } else { self.glance(project, state, times) };
         let Some(job) = glance.clone().or_else(|| self.host.jobs.running_id(MATTE)) else { return Err(error) };
         let waited = self.host.jobs.wait_for(&self.client.id, &job, MATTES_WITHIN, &self.closed);
         if ready() {
@@ -3640,6 +3639,18 @@ impl Backend {
             Some(job) if waited.is_ok_and(|job| job["status"] == "running") => Err(self.outline(job).into()),
             _ => self.require_mattes(project, state),
         }
+    }
+
+    /// Whether colour fields wait for outlines this computer can make: they are laid out by the speaker's whole shots when
+    /// the run ends, so a look at single frames is not enough for them.
+    fn speakers_unmeasured(&self, project: &Project) -> bool {
+        let models = nuzky_vision::models::missing(nuzky_vision::models::BACKGROUND, &nuzky_analysis::models_dir());
+        let unmade = |clip: &nuzky_engine::model::Clip| {
+            let range = [(clip.start_us, clip.end_us())];
+            !nuzky_engine::matte::missing_in(&self.host.cache_dir, project, &range).is_empty()
+        };
+        let mut clips = project.tracks.iter().filter(|track| !track.hidden).flat_map(|track| &track.clips);
+        models.is_empty() && clips.any(|clip| unmeasured_fields(clip) && unmade(clip))
     }
 
     /// The job that finds the person only in the frames at `times`, started unless it runs. None when it ended without
