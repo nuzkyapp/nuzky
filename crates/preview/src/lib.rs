@@ -8,8 +8,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel}
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use nuzky_engine::export::frame_time_us;
+use nuzky_engine::gpu::GpuFault;
 use nuzky_engine::{DecodeStalled, FramePending, Pending, Project, Renderer, Wait};
 use serde::Serialize;
 
@@ -46,6 +47,13 @@ pub enum Msg {
     Compare(Option<f32>),
     /// The clip drawn without its chroma key while its screen's colour is picked; `None` once it is.
     Unkeyed(Option<String>),
+}
+
+impl Msg {
+    /// Whether the person waits for a new picture, so a preview without a renderer tries to start one again.
+    fn asks_for_a_picture(&self) -> bool {
+        matches!(self, Self::Project(_) | Self::Seek(_) | Self::Play | Self::PlayAt(_))
+    }
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -216,6 +224,18 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
         .unwrap_or("unknown")
 }
 
+/// What the preview says in place of the picture: why it cannot draw it and what to do.
+fn failure(error: &anyhow::Error) -> String {
+    if let Some(stalled) = error.downcast_ref::<DecodeStalled>() {
+        return stalled.to_string();
+    }
+    let why = match error.is::<GpuFault>() {
+        true => "The graphics card fails to draw the picture. Update the graphics driver".to_owned(),
+        false => format!("{error:#}"),
+    };
+    format!("{}. Nuzky tries again when you move the playhead or change the project.", why.trim_end_matches('.'))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run<F: Frames>(
     rx: Receiver<Msg>,
@@ -232,13 +252,18 @@ fn run<F: Frames>(
         *error.lock().unwrap() = message.clone();
         events.error(message.as_deref());
     };
-    let renderer_or_report = || {
-        make_renderer().inspect_err(|e| {
-            log::error!("Preview renderer failed: {e:#}");
-            report(Some(format!("{e:#}")));
-        })
+    let open_renderer = || {
+        let made = catch_unwind(AssertUnwindSafe(&make_renderer));
+        made.unwrap_or_else(|panic| Err(anyhow!("Starting the preview failed ({})", panic_message(&*panic))))
+            .inspect_err(|e| {
+                log::error!("Preview renderer failed: {e:#}");
+                report(Some(failure(e)));
+            })
+            .ok()
     };
-    let Ok(mut renderer) = renderer_or_report() else { return };
+    let mut renderer = open_renderer();
+    // Frames in a row that failed to draw.
+    let mut failed = 0;
     let mut skipped: Vec<String> = Vec::new();
     let mut sound_failed = false;
     let mut st = State {
@@ -297,6 +322,9 @@ fn run<F: Frames>(
 
         let mut pending = msg.into_iter().collect::<Vec<_>>();
         pending.extend(rx.try_iter());
+        if renderer.is_none() && pending.iter().any(Msg::asks_for_a_picture) {
+            renderer = open_renderer();
+        }
         // A panic must not end the preview: one bad frame or project would otherwise need a restart.
         let step = catch_unwind(AssertUnwindSafe(|| {
             let mut state_changed = false;
@@ -321,6 +349,7 @@ fn run<F: Frames>(
                         st.dirty = true;
                         state_changed = true;
                     }
+                    Msg::Play | Msg::PlayAt(_) if renderer.is_none() => {}
                     Msg::Play if st.audio.is_none() => {
                         state_changed |= play(&mut st, 1.0, &cache_dir, &muted);
                     }
@@ -361,7 +390,9 @@ fn run<F: Frames>(
                     }
                     Msg::Redraw => st.dirty = true,
                     Msg::Fonts => {
-                        renderer.reload_fonts();
+                        if let Some(renderer) = &mut renderer {
+                            renderer.reload_fonts();
+                        }
                         st.dirty = true;
                     }
                     Msg::Compare(split) => {
@@ -402,12 +433,13 @@ fn run<F: Frames>(
                     st.t_us = now;
                 }
             }
-            renderer.reverse(st.audio.as_ref().is_some_and(|a| a.rate() < 0.0));
             if state_changed {
                 st.generation = st.generation.wrapping_add(1);
                 (st.drawn, st.pace) = (None, None);
                 emit(&st);
             }
+            let Some(renderer) = &mut renderer else { return };
+            renderer.reverse(st.audio.as_ref().is_some_and(|a| a.rate() < 0.0));
 
             let playing = st.audio.is_some();
             // Playing draws each frame once, ahead of its time, and the webview shows it when it is due.
@@ -449,15 +481,23 @@ fn run<F: Frames>(
                             log::debug!("Slow preview frame: {took:?}");
                         }
                         st.dirty = false;
+                        failed = 0;
                     }
                     // The picture shown stays until the frame is decoded; the next turn asks for it again.
                     Err(e) if e.is::<FramePending>() => st.decoding = true,
                     Err(e) => {
                         log::error!("Preview render failed: {e:#}");
-                        if let Some(stalled) = e.downcast_ref::<DecodeStalled>() {
-                            report(Some(stalled.to_string()));
+                        failed += 1;
+                        // A frame may fail once, as when the GPU was lost; the next one says whether it lasts.
+                        let lasts = failed > 1 || e.is::<DecodeStalled>();
+                        if lasts {
+                            let why = Some(failure(&e));
+                            if *error.lock().unwrap() != why {
+                                report(why);
+                            }
                         }
-                        st.dirty = false;
+                        st.dirty = !lasts;
+                        st.decoding = !lasts && !playing;
                     }
                 }
             }
@@ -470,8 +510,7 @@ fn run<F: Frames>(
             // Playback stops and nothing renders until the next message, so a bad frame cannot loop.
             let broken = renderer;
             catch_unwind(AssertUnwindSafe(move || drop(broken))).ok();
-            let Ok(fresh) = renderer_or_report() else { return };
-            renderer = fresh;
+            renderer = open_renderer();
             st.audio = None;
             (st.dirty, st.decoding) = (false, false);
             emit(&st);
@@ -617,6 +656,79 @@ mod tests {
         fn publish(&self, _: u32, _: u32, _: u32, _: i64, _: Instant, _: u32, _: &[u8]) {}
     }
 
+    /// Waits until the preview has said `count` things about errors and a moment longer, for one too many.
+    fn said(events: &Mutex<Vec<Option<String>>>, count: usize) -> Vec<Option<String>> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while events.lock().unwrap().len() < count {
+            assert!(Instant::now() < deadline, "events: {:?}", events.lock().unwrap());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        events.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn a_preview_that_could_not_start_starts_again_when_the_playhead_moves() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let working = Arc::new(AtomicBool::new(false));
+        let works = working.clone();
+        let engine = Engine::start_with(
+            Recorder(events.clone()),
+            Arc::new(NoopSink),
+            Arc::new(Project::new("project")),
+            std::env::temp_dir(),
+            move || if works.load(Ordering::SeqCst) { Ok(Fake) } else { Err(anyhow!("Update the graphics driver.")) },
+        );
+        let first = said(&events, 1);
+        assert!(first[0].as_deref().is_some_and(|e| e.starts_with("Update the graphics driver. Nuzky tries again")));
+        engine.send(Msg::Seek(0));
+        assert_eq!(said(&events, 2).len(), 2, "one try for each time the playhead moves");
+        working.store(true, Ordering::SeqCst);
+        engine.send(Msg::Resize(64, 64));
+        assert_eq!(said(&events, 2).len(), 2, "a new size does not ask for a try");
+        engine.send(Msg::Seek(0));
+        assert_eq!(said(&events, 3).last(), Some(&None));
+        assert!(engine.error.lock().unwrap().is_none());
+    }
+
+    /// Fails to draw as many frames as it is told to.
+    struct Failing(Arc<AtomicUsize>);
+
+    impl Frames for Failing {
+        fn frame(&mut self, _: &Project, _: i64, w: u32, h: u32, _: Wait, _: bool) -> Result<Vec<u8>> {
+            if self.0.load(Ordering::SeqCst) == 0 {
+                return Ok(vec![0; (w * h * 4) as usize]);
+            }
+            self.0.fetch_sub(1, Ordering::SeqCst);
+            Err(GpuFault::Lost("removed".into()).into())
+        }
+    }
+
+    #[test]
+    fn a_picture_that_keeps_failing_is_reported_and_one_failure_is_not() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let failures = Arc::new(AtomicUsize::new(1));
+        let left = failures.clone();
+        let engine = Engine::start_with(
+            Recorder(events.clone()),
+            Arc::new(NoopSink),
+            Arc::new(Project::new("project")),
+            std::env::temp_dir(),
+            move || Ok(Failing(left.clone())),
+        );
+        engine.send(Msg::Seek(0));
+        assert_eq!(said(&events, 0), [], "drawn at the second try");
+        failures.store(1000, Ordering::SeqCst);
+        engine.send(Msg::Seek(0));
+        let lasting = said(&events, 1);
+        assert_eq!(lasting.len(), 1);
+        assert!(lasting[0].as_deref().is_some_and(|e| e.contains("Update the graphics driver. Nuzky")), "{lasting:?}");
+        assert_eq!(failures.load(Ordering::SeqCst), 998, "a frame that fails is tried twice, not in a loop");
+        failures.store(0, Ordering::SeqCst);
+        engine.send(Msg::Seek(0));
+        assert_eq!(said(&events, 2).last(), Some(&None));
+    }
+
     #[test]
     fn a_panic_is_reported_and_the_preview_renders_the_next_project() {
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -632,15 +744,7 @@ mod tests {
                 Ok(Fake)
             },
         );
-        let wait_for = |count: usize| {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while events.lock().unwrap().len() < count {
-                assert!(Instant::now() < deadline, "events: {:?}", events.lock().unwrap());
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            std::thread::sleep(Duration::from_millis(100));
-            events.lock().unwrap().clone()
-        };
+        let wait_for = |count: usize| said(&events, count);
         engine.send(Msg::Resize(64, 64));
         let first = wait_for(1);
         assert_eq!(first.len(), 1, "a broken frame is tried once, not in a loop");
