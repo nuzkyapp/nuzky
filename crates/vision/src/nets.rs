@@ -172,7 +172,7 @@ pub const BIREFNET_SIDE: usize = 1024;
 
 impl BiRefNet {
     /// Without ONNX Runtime's memory arena and preplanned buffers, and with its hungriest steps taken in parts
-    /// (`lean`), it needs about 1.1 GB at once instead of 2.1 GB; it runs inside the app.
+    /// (`lean`), it needs about 1.25 GB at once instead of 2.1 GB; it runs inside the app.
     pub fn load(dir: &Path) -> Result<Self> {
         crate::runtime::require()?;
         let path = crate::models::BIREFNET.path(dir);

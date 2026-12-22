@@ -74,6 +74,7 @@ const FUNCTIONS: [(&str, usize, usize); 28] = [
 /// Programs are short, so evaluating thousands of instances a frame stays cheap.
 const MAX_OPS: usize = 256;
 const MAX_DEPTH: usize = 48;
+const STACK: usize = MAX_DEPTH + 8;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Op {
@@ -115,15 +116,35 @@ struct Parser<'a> {
     cues: &'a BTreeMap<String, f64>,
 }
 
+/// Whether the values the program holds at once fit the stack it runs on.
+fn fits(ops: &[Op]) -> Result<(), String> {
+    let mut held = 0usize;
+    for op in ops {
+        held = match *op {
+            Op::Push(_) | Op::Var(_) => held + 1,
+            Op::Neg | Op::Not => held,
+            Op::Call(_, args) | Op::Ease(_, args) => held + 1 - args as usize,
+            _ => held - 1,
+        };
+        if held > STACK {
+            return Err("holds too many values at once; split it".into());
+        }
+    }
+    Ok(())
+}
+
 impl Expr {
     pub fn parse(text: &str, cues: &BTreeMap<String, f64>) -> Result<Expr, String> {
         let mut p = Parser { text, at: 0, ops: Vec::new(), depth: 0, timed: false, cues };
-        p.ternary().and_then(|()| p.end()).map_err(|why| format!("expression \"{text}\": {why}"))?;
+        p.ternary()
+            .and_then(|()| p.end())
+            .and_then(|()| fits(&p.ops))
+            .map_err(|why| format!("expression \"{text}\": {why}"))?;
         Ok(Expr { ops: p.ops, timed: p.timed })
     }
 
     pub fn eval(&self, vars: &Vars) -> f64 {
-        let mut stack = [0.0f64; MAX_DEPTH + 8];
+        let mut stack = [0.0f64; STACK];
         let mut top = 0;
         for op in &self.ops {
             let two = |stack: &[f64], top: usize| (stack[top - 2], stack[top - 1]);

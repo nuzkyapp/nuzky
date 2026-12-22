@@ -3,6 +3,7 @@
 //! motion, swarms and surfaces without a project ever holding code that runs. A frame is worked out here on the CPU
 //! (`Built::frame`) and drawn by the compositor's own device (`draw`), over the footage the scene mirrors and bends.
 
+pub mod crown;
 pub mod draw;
 pub mod expr;
 pub mod mesh;
@@ -31,6 +32,8 @@ pub const MAX_INSTANCES: usize = 20_000;
 pub const MAX_TRIANGLES: usize = 3_000_000;
 const MAX_OBJECTS: usize = 400;
 const MAX_COUNT: usize = 5_000;
+/// Copies looked at in one frame, those that show nothing and groups among them.
+const MAX_VISITS: usize = 200_000;
 const MAX_NESTING: usize = 8;
 /// How long the shutter stays open, in seconds: half a frame at 30 a second.
 const SHUTTER: f64 = 1.0 / 60.0;
@@ -403,6 +406,8 @@ pub struct Frame {
     pub overlay: Option<(crate::gpu::Image, [f32; 4])>,
     /// Each text and the person, by id or words, with the box around it in the scene.
     pub marks: Vec<Mark>,
+    /// Some of the scene is left out: it asked for more than a frame may hold.
+    pub over: bool,
     /// Pictures averaged for this frame.
     pub samples: u32,
     /// Pixels along a side of its shadow maps.
@@ -1120,11 +1125,10 @@ pub fn build(
     };
     for share in [0.0, 0.25, 0.5, 0.75, 1.0] {
         let frame = built.frame(m.fonts, duration * share);
-        let (many, heavy) = (frame.instances.len(), frame.triangles());
-        if many > MAX_INSTANCES || heavy > MAX_TRIANGLES {
+        if frame.over {
             return Err(format!(
-                "three.objects: {many} bodies of {heavy} triangles in one frame; at most {MAX_INSTANCES} and \
-                 {MAX_TRIANGLES}. Repeat fewer or simpler bodies."
+                "three.objects: too much for one frame, more than {MAX_INSTANCES} bodies, {MAX_TRIANGLES} triangles or \
+                 {MAX_VISITS} copies with those that show nothing. Repeat fewer or simpler bodies."
             ));
         }
     }
@@ -1149,11 +1153,31 @@ struct Gather<'a> {
     marks: Vec<Mark>,
     low: P3,
     high: P3,
+    visits: usize,
+    triangles: usize,
+    /// The scene asked for more than one frame may hold; the rest of it is left out.
+    over: bool,
 }
 
 impl<'a> Gather<'a> {
     fn new(fonts: &'a mut Fonts) -> Self {
-        Gather { fonts, batches: BTreeMap::new(), total: 0, marks: Vec::new(), low: [f32::MAX; 3], high: [f32::MIN; 3] }
+        Gather {
+            fonts,
+            batches: BTreeMap::new(),
+            total: 0,
+            marks: Vec::new(),
+            low: [f32::MAX; 3],
+            high: [f32::MIN; 3],
+            visits: 0,
+            triangles: 0,
+            over: false,
+        }
+    }
+
+    /// Whether a body of so many triangles still fits the frame.
+    fn takes(&mut self, triangles: usize) -> bool {
+        self.over |= self.total >= MAX_INSTANCES || self.triangles + triangles > MAX_TRIANGLES;
+        !self.over
     }
 }
 
@@ -1250,6 +1274,7 @@ impl Built {
             pictures: HashMap::new(),
             overlay: None,
             marks: g.marks,
+            over: g.over,
             samples: 16,
             shadow_side: 2048,
             detail: 1.0,
@@ -1260,7 +1285,9 @@ impl Built {
 impl Object {
     fn gather(&self, parents: [&M34; 2], vars: [Vars; 2], g: &mut Gather) {
         for i in 0..self.count {
-            if g.total > MAX_INSTANCES {
+            g.visits += 1;
+            g.over |= g.visits > MAX_VISITS;
+            if g.over {
                 return;
             }
             let point = self.points.as_ref().map(|p| p[i]);
@@ -1314,7 +1341,10 @@ impl Object {
                     self.put(corners, at, &inner[0], i, [pull[0], pull[1], pull[2], 1.0], g)
                 }
                 Kind::Surface { at: formula_at, cells } => {
-                    self.put(&Arc::new(formula(formula_at, *cells, &inner[0])), at, &inner[0], i, [0.0; 4], g)
+                    if g.takes(cells * cells * 2) {
+                        let mesh = Mesh { fleeting: true, ..formula(formula_at, *cells, &inner[0]) };
+                        self.put(&Arc::new(mesh), at, &inner[0], i, [0.0; 4], g)
+                    }
                 }
                 Kind::Text(text) => {
                     let letters = self.letters(text, &inner[0], g.fonts);
@@ -1375,9 +1405,11 @@ impl Object {
         if opacity <= 0.002
             || size(&at[0]).max(size(&at[1])) < 1e-4
             || at.iter().flatten().flatten().any(|v| !v.is_finite())
+            || !g.takes(mesh.indices.len() / 3)
         {
             return;
         }
+        g.triangles += mesh.indices.len() / 3;
         let shade = |[r, g, b, a]: [f32; 4]| {
             let own = |k: f64| (expr::hash(vars.copy, k, 91.0) - 0.5) as f32 * 2.0 * vars.vary as f32;
             let (light, warm) = (1.0 + own(1.0) * 0.6, own(2.0) * 0.3);
@@ -1464,20 +1496,22 @@ fn bare_start(built: &Built, fonts: &mut Fonts, aspect: f32) -> Option<f64> {
         };
         built.objects.iter().map(share).collect()
     };
-    let times: Vec<f64> = (0..75).map(|k| (k as f64 + 0.5) * STEP).take_while(|&t| t < built.end).collect();
-    let seen = times.iter().map(|&t| shares(t, fonts)).collect::<Option<Vec<_>>>()?;
-    let backdrop: Vec<bool> =
-        (0..built.objects.len()).map(|k| seen.iter().any(|shares| shares[k] >= BACKDROP)).collect();
+    let first = shares(STEP / 2.0, fonts)?;
+    let backdrop: Vec<bool> = first.iter().map(|&share| share >= BACKDROP).collect();
     if built.background.is_none() && !backdrop.contains(&true) {
         return None;
     }
     let content =
-        |shares: &Vec<f32>| shares.iter().zip(&backdrop).filter(|(_, back)| !**back).map(|(s, _)| s).sum::<f32>();
-    if content(seen.first()?) >= BARE {
+        |shares: &[f32]| shares.iter().zip(&backdrop).filter(|(_, back)| !**back).map(|(s, _)| s).sum::<f32>();
+    if content(&first) >= BARE {
         return None;
     }
-    let came = seen.iter().position(|shares| content(shares) >= CAME)?;
-    Some(times[came]).filter(|&bare| bare > super::check::MAX_EMPTY_S)
+    let mut times = (1..75).map(|k| (k as f64 + 0.5) * STEP).take_while(|&t| t < built.end);
+    let came = times.find_map(|t| match shares(t, fonts) {
+        Some(shares) => (content(&shares) >= CAME).then_some(Some(t)),
+        None => Some(None),
+    })?;
+    came.filter(|&bare| bare > super::check::MAX_EMPTY_S)
 }
 
 const NOWHERE: [f32; 4] = [1.0, 1.0, 0.0, 0.0];
@@ -1650,6 +1684,17 @@ mod tests {
             json!({"type": "capsule", "count": 19, "height": 1.5, "position": ["rnd(1)*8-4", "rnd(2)*10-5", 0]});
         assert!(!bare(json!([curtain, crowd, title("2")])));
         assert!(!bare(json!([curtain, {"type": "person"}, title("2")])));
+    }
+
+    #[test]
+    fn a_scene_that_asks_for_too_much_is_refused_before_it_is_made() {
+        let group = |inner: serde_json::Value| json!({"type": "group", "count": 5000, "children": [inner]});
+        let empty = group(group(group(json!({"type": "group"}))));
+        assert!(built(json!({"objects": [empty]})).err().unwrap().contains("too much for one frame"));
+        let flags = json!({"type": "surface", "surface": ["u*4", "v*4", "sin(t+u*6)"], "cells": 200, "count": 5000});
+        assert!(built(json!({"objects": [flags]})).err().unwrap().contains("too much for one frame"));
+        let deep = format!("{}1{}", "max(i,1,2,3,4,5,6,".repeat(8), ")".repeat(8));
+        assert!(built(json!({"objects": [{"type": "sphere", "radius": deep}]})).err().unwrap().contains("at once"));
     }
 
     #[test]

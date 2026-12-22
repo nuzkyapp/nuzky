@@ -22,10 +22,10 @@ const LIBRARY: &str = "onnxruntime.dll";
 
 static LOADED: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
-/// Whether a phone has the memory the subject model takes at once, 1.1 GB, with some to spare: the system ends an app
-/// that asks for more than is left. Always on a computer, which swaps.
+/// Whether a phone has the memory the subject model takes at once, 1.25 GB on an iPhone, with some to spare: the system
+/// ends an app that asks for more than is left. Always on a computer, which swaps.
 pub fn room_for_the_subject_model() -> bool {
-    const NEEDED: u64 = 1_300_000_000;
+    const NEEDED: u64 = 1_500_000_000;
     free_memory().is_none_or(|free| free >= NEEDED)
 }
 

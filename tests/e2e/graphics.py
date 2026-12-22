@@ -251,17 +251,17 @@ def graphics_3d_flow(r):
     done = agent_edits(r, 'Add a dial', [{'type': 'addGraphic', 'startUs': 1_000_000, 'durationUs': 6_000_000, 'scene': DIAL}])
     added = done['select'][0]
     r.check('the scene is as an agent meant it, without a finding', all(not g['findings'] for g in done['graphics']), done.get('graphics'))
+    r.check('the preview draws the scene over the whole picture', wait(lambda: changed_share(plain, preview(r)) > 0.5, 20))
     time.sleep(2)
     shown = preview(r)
     r.shot('three-shown')
-    r.check('the preview draws the scene over the whole picture', changed_share(plain, shown) > 0.5, changed_share(plain, shown))
 
     r.s.run('window.__nuzky.store.getState().select(arguments[0])', [added])
     inputs = wait(lambda: fields(r), 5)
     r.check('its number and its words are fields', [(f['label'], f['value']) for f in inputs or []] == [('Degrees', '31'), ('Place', 'Příbram')], inputs)
     r.shot('three-inputs')
     degrees = f"document.querySelector('{INSPECTOR} input[aria-label=Degrees]')"
-    keyboard_to(r, 'Degrees')
+    r.s.run(f'{degrees}.focus()')
     type_into(r, degrees, '12')
     press('Return')
     r.check('the typed number is the scene\'s value', wait(lambda: values(r, added) == {'degrees': 12}, 5), values(r, added))

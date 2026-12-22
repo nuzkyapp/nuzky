@@ -29,6 +29,8 @@ const GLOW_LEVELS: usize = 6;
 const MAX_PIXELS: f32 = 8.4e6;
 /// Frames a body or picture stays on the GPU after it was last drawn.
 const KEEP: u64 = 240;
+/// Bytes of bodies the GPU keeps beyond those of the frame it draws.
+const KEEP_BYTES: u64 = 128 << 20;
 
 type Mat4 = [[f32; 4]; 4];
 
@@ -279,6 +281,13 @@ struct Body {
     indices: wgpu::Buffer,
     count: u32,
     used: u64,
+    fleeting: bool,
+}
+
+impl Body {
+    fn bytes(&self) -> u64 {
+        self.vertices.size() + self.indices.size()
+    }
 }
 
 struct PostPipelines {
@@ -709,7 +718,18 @@ impl Three {
             self.picture_view(device, queue, picture);
         }
         let clock = self.clock;
-        self.meshes.retain(|_, b| b.used + KEEP > clock);
+        self.meshes.retain(|_, b| b.used + if b.fleeting { 1 } else { KEEP } > clock);
+        let mut idle: Vec<(u64, u64, u64)> =
+            self.meshes.iter().filter(|(_, b)| b.used < clock).map(|(id, b)| (b.used, *id, b.bytes())).collect();
+        idle.sort_unstable();
+        let mut kept: u64 = idle.iter().map(|(.., bytes)| bytes).sum();
+        for (_, id, bytes) in idle {
+            if kept <= KEEP_BYTES {
+                break;
+            }
+            self.meshes.remove(&id);
+            kept -= bytes;
+        }
         self.pictures.retain(|_, p| p.2 + KEEP > clock);
         self.see_around(encoder, on);
         let output = self.output(device, on);
@@ -1222,6 +1242,7 @@ impl Three {
                     indices: make(bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX),
                     count: mesh.indices.len() as u32,
                     used: clock,
+                    fleeting: mesh.fleeting,
                 }
             })
             .used = clock;

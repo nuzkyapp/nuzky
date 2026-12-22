@@ -68,8 +68,14 @@ pub fn prepare_file(
             if !able {
                 return Ok(None);
             }
-            crate::mask::subject_alpha(rgba, size, models_dir, cache_dir, cancel, &mut |_| {})
-                .map(|(alpha, _)| Some(alpha))
+            match crate::mask::subject_alpha(rgba, size, models_dir, cache_dir, cancel, &mut |_| {}) {
+                Ok((alpha, _)) => Ok(Some(alpha)),
+                Err(error) => {
+                    check_cancel(cancel)?;
+                    log::error!("Finding what the person holds failed: {error:#}");
+                    Ok(None)
+                }
+            }
         };
         matte::prepare_held(cache_dir, asset, look, &mut subject)?;
         progress(share + (1.0 - share) * (k + 1) as f32 / held.len() as f32);
