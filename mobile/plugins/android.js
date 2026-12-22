@@ -1,6 +1,8 @@
 const { mkdirSync, copyFileSync, rmSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
-const { withAndroidManifest, withAndroidStyles, withAndroidColors, withDangerousMod } = require('expo/config-plugins');
+const { withAndroidManifest, withAndroidStyles, withAndroidColors, withDangerousMod, withMainApplication } = require('expo/config-plugins');
+
+const NIGHT = 'AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_YES)';
 
 /**
  * What Expo's Android template leaves for the app to say: Nuzky is dark whatever the phone's theme is, opens on its own
@@ -27,6 +29,18 @@ module.exports = function android(config) {
   config = withAndroidStyles(config, (mod) => {
     const app = mod.modResults.resources.style.find((style) => style.$.name === 'AppTheme');
     app.$.parent = 'Theme.AppCompat.NoActionBar';
+    return mod;
+  });
+
+  // The theme colours only Nuzky's own views: what Android draws for it, as the bar with Back and the menu of a misspelt
+  // word, asks whether the app is in dark mode.
+  config = withMainApplication(config, (mod) => {
+    const { contents } = mod.modResults;
+    if (contents.includes(NIGHT)) return mod;
+    mod.modResults.contents = contents
+      .replace('import android.content.res.Configuration\n', '$&import androidx.appcompat.app.AppCompatDelegate\n')
+      .replace('    super.onCreate()\n', `$&    ${NIGHT}\n`);
+    if (!mod.modResults.contents.includes(NIGHT)) throw new Error("Expo's MainApplication changed: plugins/android.js finds no onCreate");
     return mod;
   });
 
