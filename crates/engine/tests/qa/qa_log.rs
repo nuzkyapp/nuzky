@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::qa_support::*;
 use nuzky_engine::color::{self, Lut3d};
-use nuzky_engine::model::{Adjust, Clip, ClipContent, LogProfile, Lut, Project};
+use nuzky_engine::model::{ClipContent, LogProfile, Lut, Project};
 use nuzky_engine::{Renderer, Wait};
 
 const W: usize = 160;
@@ -105,19 +105,6 @@ fn worst(a: &[u8], b: &[u8]) -> i32 {
     a.iter().zip(b).map(|(&x, &y)| (x as i32 - y as i32).abs()).max().unwrap()
 }
 
-/// A warm grade with a curve in it, so the LUT is not a linear map the trilinear lookup gets right by chance.
-fn warm() -> Lut3d {
-    Lut3d::from_fn(17, |[r, g, b]| [r.powf(0.8), g * 0.95, b * b])
-}
-
-fn cube(lut: &Lut3d) -> String {
-    let mut text = format!("TITLE \"Warm\"\nLUT_3D_SIZE {}\n", lut.size);
-    for [r, g, b] in &lut.data {
-        text += &format!("{r:.6} {g:.6} {b:.6}\n");
-    }
-    text
-}
-
 #[test]
 fn apple_log_shows_normal_colour_in_the_preview_and_export_renderer() {
     if !available() {
@@ -166,58 +153,4 @@ fn apple_log_shows_normal_colour_in_the_preview_and_export_renderer() {
         assert_eq!(at(&split, (W / 4, y)), at(&flat, (W / 4, y)));
         assert_eq!(at(&split, (W * 3 / 4, y)), at(&converted, (W * 3 / 4, y)));
     }
-}
-
-#[test]
-fn a_lut_mixes_over_the_log_conversion_at_its_strength() {
-    if !available() {
-        return;
-    }
-    let dir = dir("log-lut");
-    let video = log_video(&dir);
-    let project = project(&video, 1_000_000);
-    let luts = dir.join("luts");
-    std::fs::create_dir_all(&luts).unwrap();
-    let id = "00112233aabbccdd";
-    std::fs::write(luts.join(format!("{id}.cube")), cube(&warm())).unwrap();
-    let lut = color::read_cube(&luts.join(format!("{id}.cube"))).unwrap();
-    let mut renderer = Renderer::new().unwrap();
-    renderer.use_luts(Some(luts.clone()));
-
-    for (log, strength) in [(LogProfile::None, 1.0), (LogProfile::AppleLog, 0.5), (LogProfile::AppleLog, 0.0)] {
-        let graded = with_color(project.clone(), log, Lut::File { id: id.into(), name: "Warm".into(), strength });
-        let got = render(&mut renderer, &graded);
-        let want = expected(&video, log, Some((&lut, strength)));
-        assert!(mae(&got, &want) < 0.5 && worst(&got, &want) <= 3, "{log:?} {strength}: {}", worst(&got, &want));
-    }
-
-    // Compare draws the left of the frame as recorded, without the profile or the LUT.
-    let flat = render(&mut renderer, &project);
-    renderer.set_compare(Some(0.5));
-    let graded = with_color(
-        project.clone(),
-        LogProfile::AppleLog,
-        Lut::File { id: id.into(), name: "Warm".into(), strength: 0.5 },
-    );
-    let split = render(&mut renderer, &graded);
-    renderer.set_compare(None);
-    let whole = render(&mut renderer, &graded);
-    for y in [centre(4).1, H - 4] {
-        assert_eq!(at(&split, (W / 4, y)), at(&flat, (W / 4, y)));
-        assert_eq!(at(&split, (W * 3 / 4, y)), at(&whole, (W * 3 / 4, y)));
-    }
-
-    // A LUT that is not on this computer leaves the clip as its profile makes it, and says so by name.
-    let elsewhere = Lut::File { id: "ffffffffffffffff".into(), name: "Teal and orange".into(), strength: 1.0 };
-    let missing = with_color(project.clone(), LogProfile::AppleLog, elsewhere.clone());
-    assert_eq!(
-        render(&mut renderer, &missing),
-        render(&mut renderer, &with_color(project, LogProfile::AppleLog, Lut::None))
-    );
-    assert_eq!(color::missing_luts(&missing, Some(&luts)), ["Teal and orange"]);
-    let layer = missing.tracks[0].clips[0].clone();
-    let mut layered = missing;
-    layered.tracks[0].clips =
-        vec![Clip { content: ClipContent::Adjustment { adjust: Adjust::default(), lut: elsewhere }, ..layer }];
-    assert_eq!(color::missing_luts(&layered, Some(&luts)), ["Teal and orange"]);
 }

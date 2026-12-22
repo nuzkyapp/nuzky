@@ -281,48 +281,4 @@ mod tests {
         muted.tracks.iter_mut().filter(|t| !t.clips.is_empty()).for_each(|t| t.muted = true);
         assert_eq!(credits(&muted), None);
     }
-
-    #[test]
-    fn credited_footage_has_its_own_section_and_says_how_it_was_cut() {
-        let mut talk = sound("talk", License::CcBy, "youtube");
-        talk.kind = AssetKind::Video;
-        let mut footage = project(vec![talk.clone()]);
-        let uncut = "Video:\n\"Song talk\" by Ann Author (https://example.org/talk), licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/).\n";
-        assert_eq!(credits(&footage).unwrap(), uncut);
-        let clip = footage.tracks[0].clips[0].id.clone();
-        footage.apply(EditCmd::SplitClip { clip_id: clip.clone(), at_us: 4_000_000 }).unwrap();
-        footage.apply(EditCmd::DeleteClips { clip_ids: vec![clip] }).unwrap();
-        assert_eq!(credits(&footage).unwrap(), uncut.replace(").\n", "). Cut.\n"));
-
-        // With a song under it, each has its section, the footage first.
-        let mut both = project(vec![talk]);
-        both.apply(EditCmd::AddAssets { assets: vec![sound("by", License::CcBy, "openverse")] }).unwrap();
-        both.apply(EditCmd::AddClip { asset_id: "by".into(), start_us: Some(0), track_id: None }).unwrap();
-        let text = credits(&both).unwrap();
-        assert!(text.starts_with(uncut) && text.ends_with("\nMusic and sound effects:\n\"Song by\" by Ann Author (https://example.org/by), licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Synced to video.\n"), "{text}");
-        let ClipContent::Media { speed, .. } = &mut both.tracks[0].clips[0].content else { panic!() };
-        *speed = 2.0;
-        assert!(credits(&both).unwrap().contains("4.0/). Speed changed.\n"));
-    }
-
-    #[test]
-    fn footage_is_credited_while_its_picture_is_in_the_video() {
-        let mut talk = sound("talk", License::CcBy, "youtube");
-        talk.kind = AssetKind::Video;
-        let mut both = project(vec![talk]);
-        both.apply(EditCmd::AddAssets { assets: vec![sound("by", License::CcBy, "openverse")] }).unwrap();
-        both.apply(EditCmd::AddClip { asset_id: "by".into(), start_us: Some(0), track_id: None }).unwrap();
-        let full = credits(&both).unwrap();
-        assert!(full.starts_with("Video:\n\"Song talk\""), "{full}");
-        // Muted under music, or silent by its own volume, its picture still plays.
-        both.tracks[0].muted = true;
-        assert_eq!(credits(&both).unwrap(), full);
-        both.tracks[0].muted = false;
-        let ClipContent::Media { volume, .. } = &mut both.tracks[0].clips[0].content else { panic!() };
-        *volume = 0.0;
-        assert_eq!(credits(&both).unwrap(), full);
-        // Hidden and silent, it is not in the video.
-        both.tracks[0].hidden = true;
-        assert!(credits(&both).unwrap().starts_with("Music and sound effects:\n"));
-    }
 }

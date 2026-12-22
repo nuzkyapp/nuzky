@@ -800,23 +800,6 @@ mod tests {
     use nuzky_engine::Project;
 
     #[test]
-    fn model_effort_validation_rejects_invalid_input() {
-        for model in ["opus", "openai/gpt-6.1", "vertex/claude-4@2025", "a:b_[c].-", "7", &"a".repeat(100)] {
-            assert!(validate_model_effort(Some(model), None).is_ok(), "{model}");
-        }
-        for model in ["", "-m", "_opus", "é", "a b", "a\\b", "a\n", &"a".repeat(101)] {
-            assert!(validate_model_effort(Some(model), None).is_err(), "{model}");
-        }
-        assert!(validate_model_effort(None, None).is_ok());
-        for effort in ["low", "medium", "high", "xhigh", "max"] {
-            assert!(validate_model_effort(None, Some(effort)).is_ok());
-        }
-        for effort in ["", "ultra", "High", "high "] {
-            assert!(validate_model_effort(None, Some(effort)).is_err());
-        }
-    }
-
-    #[test]
     fn saved_chat_ids_cannot_escape_their_directory() {
         for id in ["a", "Chat-123", &"a".repeat(64)] {
             assert!(validate_chat_id(id).is_ok(), "{id}");

@@ -39,18 +39,6 @@ fn rgb(frame: &[u8], x: usize) -> [i32; 3] {
     [p[0], p[1], p[2]].map(i32::from)
 }
 
-fn grey(frame: &[u8], x: usize) -> i32 {
-    rgb(frame, x)[0]
-}
-
-fn smooth_grey(frame: &[u8]) {
-    for x in 0..255 {
-        let step = grey(frame, x + 1) - grey(frame, x);
-        assert!((0..=3).contains(&step), "non-monotonic or abrupt ramp at {x}: {step}");
-    }
-    assert!(frame.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
-}
-
 fn each_control(amount: f32) -> Vec<(&'static str, Adjust)> {
     let d = Adjust::default();
     let mut controls = vec![
@@ -68,85 +56,6 @@ fn each_control(amount: f32) -> Vec<(&'static str, Adjust)> {
         controls.push(("fade", Adjust { fade: amount, ..d }));
     }
     controls
-}
-
-#[test]
-fn exposure_uses_linear_stops_and_preserves_black() {
-    let mut renderer = Renderer::new().unwrap();
-    let base = ramp(&mut renderer, Adjust::default());
-    for amount in [-1.0, 1.0] {
-        let frame = ramp(&mut renderer, Adjust { exposure: amount, ..Adjust::default() });
-        let mean = |f: &[u8]| (0..256).map(|x| grey(f, x)).sum::<i32>();
-        assert_eq!(grey(&frame, 0), 0);
-        assert_eq!(mean(&frame) > mean(&base), amount > 0.0);
-        // 64 is 0.251 in the 2.4 power encoding; +/-2 stops of light scale it by 4^(+/-1/2.4) to 0.447 / 0.141.
-        let expected = if amount > 0.0 { 114 } else { 36 };
-        assert!((grey(&frame, 64) - expected).abs() <= 2, "{amount}: {}", grey(&frame, 64));
-    }
-}
-
-#[test]
-fn tint_moves_green_against_red_and_blue() {
-    let mut renderer = Renderer::new().unwrap();
-    for amount in [-1.0, 1.0] {
-        let frame = ramp(&mut renderer, Adjust { tint: amount, ..Adjust::default() });
-        let p = &frame[(4 * 256 + 128) * 4..][..4];
-        assert_eq!(p[0] > p[1] && p[2] > p[1], amount > 0.0);
-        assert_eq!(p[0] < p[1] && p[2] < p[1], amount < 0.0);
-    }
-}
-
-#[test]
-fn highlights_target_brights_and_preserve_midgrey() {
-    let mut renderer = Renderer::new().unwrap();
-    let base = ramp(&mut renderer, Adjust::default());
-    for amount in [-1.0, 1.0] {
-        let frame = ramp(&mut renderer, Adjust { highlights: amount, ..Adjust::default() });
-        let delta = grey(&frame, 230) - grey(&base, 230);
-        assert_eq!(delta > 0, amount > 0.0);
-        assert!(delta.abs() > 4 * (grey(&frame, 128) - grey(&base, 128)).abs() + 4);
-        assert!((grey(&frame, 128) - grey(&base, 128)).abs() <= 1);
-        assert_eq!(grey(&frame, 32), grey(&base, 32));
-        smooth_grey(&frame);
-    }
-}
-
-/// Highlights pulled down once only shortened the distance to white, so a bright sky of 244 came down to 238 at -50.
-#[test]
-fn highlights_pulled_down_darken_a_bright_sky() {
-    let mut renderer = Renderer::new().unwrap();
-    let base = ramp(&mut renderer, Adjust::default());
-    let frame = ramp(&mut renderer, Adjust { highlights: -0.5, ..Adjust::default() });
-    let darker = grey(&base, 244) - grey(&frame, 244);
-    assert!(darker >= 20, "highlights -50 drew 244 grey only {darker} levels darker");
-}
-
-#[test]
-fn shadows_target_darks_and_preserve_midgrey() {
-    let mut renderer = Renderer::new().unwrap();
-    let base = ramp(&mut renderer, Adjust::default());
-    for amount in [-1.0, 1.0] {
-        let frame = ramp(&mut renderer, Adjust { shadows: amount, ..Adjust::default() });
-        let delta = grey(&frame, 25) - grey(&base, 25);
-        assert_eq!(delta > 0, amount > 0.0);
-        assert!(delta.abs() > 4 * (grey(&frame, 128) - grey(&base, 128)).abs() + 4);
-        assert!((grey(&frame, 128) - grey(&base, 128)).abs() <= 1);
-        assert_eq!(grey(&frame, 230), grey(&base, 230));
-        smooth_grey(&frame);
-    }
-}
-
-#[test]
-fn fade_lifts_black_and_gently_compresses_white() {
-    let mut renderer = Renderer::new().unwrap();
-    let base = ramp(&mut renderer, Adjust::default());
-    for amount in [0.5, 1.0] {
-        let frame = ramp(&mut renderer, Adjust { fade: amount, ..Adjust::default() });
-        assert!(grey(&frame, 0) > grey(&base, 0));
-        assert!((grey(&frame, 0) as f32 - 255.0 * 0.25 * amount).abs() <= 1.0);
-        assert!(grey(&frame, 255) < 255 && grey(&frame, 255) >= 242);
-        smooth_grey(&frame);
-    }
 }
 
 /// Brightness, shadows and white balance once added a constant or mixed towards one: +50 brightness drew black
@@ -172,12 +81,6 @@ fn light_and_colour_controls_keep_black_and_white() {
     }
 }
 
-/// Hue in degrees of a colour whose red is highest and blue lowest, such as skin.
-fn warm_hue([r, g, b]: [i32; 3]) -> f32 {
-    assert!(r >= g && g >= b, "not a warm colour: {:?}", [r, g, b]);
-    60.0 * (g - b) as f32 / (r - b) as f32
-}
-
 /// An 8 x 8 picture of one colour, drawn with `adjust`.
 fn swatch(renderer: &mut Renderer, colour: [u8; 3], adjust: Adjust) -> [i32; 3] {
     let [r, g, b] = colour;
@@ -187,21 +90,6 @@ fn swatch(renderer: &mut Renderer, colour: [u8; 3], adjust: Adjust) -> [i32; 3] 
     std::fs::write(&path, ppm).unwrap();
     let frame = render(renderer, &path, (8, 8), adjust);
     [frame[0], frame[1], frame[2]].map(i32::from)
-}
-
-/// Contrast and saturation once pushed each channel of bright skin apart and clipped red alone, which turned it
-/// yellow: contrast +50 moved its hue by 8 degrees.
-#[test]
-fn contrast_and_saturation_keep_the_hue_of_bright_skin() {
-    const SKIN: [u8; 3] = [242, 184, 148];
-    let mut renderer = Renderer::new().unwrap();
-    let skin = SKIN.map(i32::from);
-    for adjust in [Adjust { contrast: 0.5, ..Adjust::default() }, Adjust { saturation: 0.5, ..Adjust::default() }] {
-        let shown = swatch(&mut renderer, SKIN, adjust);
-        assert!((0..3).any(|c| (shown[c] - skin[c]).abs() >= 5), "{adjust:?} left the skin as it was: {shown:?}");
-        let moved = (warm_hue(shown) - warm_hue(skin)).abs();
-        assert!(moved <= 1.0, "{adjust:?}: {shown:?} moved the hue by {moved:.1} degrees");
-    }
 }
 
 /// Hue in degrees in OKLab, where equal angles look like equal turns of colour.

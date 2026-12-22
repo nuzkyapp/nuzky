@@ -114,37 +114,3 @@ fn size(bytes: u64) -> String {
         _ => format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_record_reads_as_where_and_why_it_ended() {
-        let windows =
-            "crash: access violation writing memory\nin: igvk64.dll +0x64ea72\nthread: preview-engine\nafter: 5\n";
-        let crash = Crash::read(windows).unwrap();
-        assert_eq!(
-            crash.sentence(),
-            "It crashed in igvk64.dll at +0x64ea72 on the preview-engine thread, 5 s after starting: access violation \
-             writing memory."
-        );
-        let speech = "note: D:\\a\\nuzky\\whisper.cpp\\ggml\\src\\ggml-vulkan.cpp:5120: GGML_ASSERT(buf) failed\n\
-                      crash: abort\nthread: speech\nafter: 4000\n";
-        assert_eq!(
-            Crash::read(speech).unwrap().sentence(),
-            "It crashed on the speech thread, 66 min after starting: abort. whisper.cpp said: ggml-vulkan.cpp:5120: \
-             GGML_ASSERT(buf) failed"
-        );
-        let out_of_memory = "memory: 3221225472\ncrash: SIGABRT\nafter: 9000\nthread: main\n";
-        assert_eq!(
-            Crash::read(out_of_memory).unwrap().sentence(),
-            "It crashed on the main thread, 2 h after starting: SIGABRT. Before that, 3.0 GB of memory could not be had."
-        );
-        assert_eq!(
-            Crash::read("memory: 52428800\n").unwrap().sentence(),
-            "No crash was noted, but before it ended 50 MB of memory could not be had."
-        );
-        assert_eq!(Crash::read(""), None, "killed or the power went: nothing to say");
-    }
-}

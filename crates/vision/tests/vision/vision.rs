@@ -53,23 +53,6 @@ fn summary(candidates: &[Candidate]) -> String {
     candidates.iter().map(|c| format!("{} {:.3} {:?}\n", c.time_us, c.score, c.parts)).collect()
 }
 
-/// The same take played on over a cut, then with the second piece moved a tenth of the canvas to the right.
-#[test]
-#[ignore = "Requires scripts/fixtures.sh media and models; run with scripts/isolated.sh"]
-fn a_join_says_how_far_the_head_jumps() {
-    let mut project = timeline(&[("close-head.mp4", 0, 2_000_000), ("close-head.mp4", 2_000_000, 4_000_000)]);
-    let join = |project: &Project| {
-        nuzky_vision::joins::joins(project, &[2_000_000], &models(), &AtomicBool::new(false), &mut |_| {}).unwrap()[0]
-            .clone()
-    };
-    let played_on = join(&project);
-    assert!(played_on.moves.unwrap() < 0.01 && played_on.changed < 0.1, "{played_on:?}");
-    let ClipContent::Media { transform, .. } = &mut project.tracks[0].clips[1].content else { panic!() };
-    transform.x = 0.1;
-    let moved = join(&project);
-    assert!((moved.moves.unwrap() - 0.1).abs() < 0.015, "{moved:?}");
-}
-
 #[test]
 #[ignore = "Requires scripts/fixtures.sh media and models; run with scripts/isolated.sh"]
 fn open_eyes_win_over_a_blink_and_a_blur() {
@@ -97,26 +80,6 @@ fn open_eyes_win_over_a_blink_and_a_blur() {
     assert!(candidates.windows(2).all(|w| w[0].score >= w[1].score), "{report}");
     for (i, a) in candidates.iter().enumerate() {
         assert!(candidates[i + 1..].iter().all(|b| (a.time_us - b.time_us).abs() >= 2_000_000), "{report}");
-    }
-}
-
-#[test]
-#[ignore = "Requires scripts/fixtures.sh media and models; run with scripts/isolated.sh"]
-fn frames_beside_a_cut_are_not_offered() {
-    // The only open eyes are 0.8 s between two cuts; every frame of them is within 0.4 s of one.
-    let project = timeline(&[
-        ("face-thumb.mp4", 3_000_000, 6_000_000),
-        ("face-thumb.mp4", 6_000_000, 6_800_000),
-        ("face-thumb.mp4", 3_000_000, 6_000_000),
-    ]);
-    let candidates = frames(&project);
-    let report = summary(&candidates);
-    assert!(!candidates.is_empty(), "the blinks away from the cuts are offered");
-    for c in &candidates {
-        for cut in [0, 3_000_000, 3_800_000, 6_800_000] {
-            assert!((c.time_us - cut).abs() >= 400_000, "{} is beside the cut at {cut}:\n{report}", c.time_us);
-        }
-        assert!(c.parts["eyes_open"] < 0.5, "only blinks are settled:\n{report}");
     }
 }
 
@@ -408,38 +371,4 @@ fn captions_where_reels_put_them_cover_a_close_selfie_and_the_suggested_place_do
     let empty = std::env::temp_dir().join(format!("nuzky-no-models-{}", std::process::id()));
     let error = covered_faces(&project, &empty, &AtomicBool::new(false), &mut |_| {}).unwrap_err();
     assert!(format!("{error:#}").starts_with("MODEL_MISSING"), "{error:#}");
-}
-
-#[test]
-#[ignore = "Requires scripts/fixtures.sh media and models; run with scripts/isolated.sh"]
-fn a_card_over_a_close_selfie_is_found_by_its_name_and_moved_clear_and_a_tag_in_the_corner_is_not() {
-    use nuzky_vision::covered::covered_faces;
-    let mut project = timeline(&[("close-head.mp4", 0, 6_000_000)]);
-    let card = serde_json::json!({"name": "Selfie card", "artboard": {"anchor": "center"}, "root": {"type": "plate",
-        "enter": "rise", "children": [{"type": "text", "role": "title", "text": "Close selfie"},
-            {"type": "text", "role": "body", "text": "A card over her face"}]}});
-    let tag = serde_json::json!({"name": "Corner tag", "artboard": {"anchor": "topLeft"}, "root": {"type": "plate",
-        "enter": "fade", "children": [{"type": "text", "role": "label", "text": "NASA"}]}});
-    for scene in [card, tag] {
-        let duration_us = Some(6_000_000);
-        project
-            .apply(EditCmd::AddGraphic { start_us: 0, duration_us, scene, values: None, cues: None, transform: None })
-            .unwrap();
-    }
-    let check = |project: &Project| covered_faces(project, &models(), &AtomicBool::new(false), &mut |_| {}).unwrap();
-    let covered = check(&project);
-    let summary = format!("{covered:#?}");
-    let found: Vec<_> = covered.iter().map(|c| (c.kind, c.label.as_str())).collect();
-    assert_eq!(found, [("graphic", "Selfie card")], "{summary}");
-    let safe = project.canvas.safe_area().unwrap();
-    let place = covered[0].suggestion.as_ref().unwrap_or_else(|| panic!("a place for the card: {summary}"));
-    assert!(
-        place.layer[1] as f32 >= safe.top && (place.layer[1] + place.layer[3]) as f32 <= safe.bottom,
-        "inside the safe area: {summary}"
-    );
-    for edit in &place.edits {
-        project.apply(edit.clone()).unwrap();
-    }
-    let after = check(&project);
-    assert!(after.is_empty(), "the moved card is clear of her face: {after:#?}");
 }

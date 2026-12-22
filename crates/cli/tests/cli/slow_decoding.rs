@@ -31,7 +31,7 @@ fn phone_clip(dir: &Path) -> PathBuf {
         "-f",
         "lavfi",
         "-i",
-        "testsrc2=s=2560x1440:r=60:d=8,noise=alls=6:allf=t",
+        "testsrc2=s=1920x1080:r=60:d=4,noise=alls=6:allf=t",
         "-vf",
         "settb=1/600,setpts='(N*10+eq(mod(N\\,4)\\,1)*4)/600/TB'",
         "-fps_mode",

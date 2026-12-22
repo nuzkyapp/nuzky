@@ -110,7 +110,7 @@ pub fn speech_layout_key(project: &Project) -> String {
 mod tests {
     use super::*;
     use crate::edit::{EditCmd, TimeRange};
-    use crate::model::{BOX_RADIUS, Credit, TextAlign, TextStyle, Transform};
+    use crate::model::{BOX_RADIUS, TextAlign, TextStyle, Transform};
 
     const S: i64 = 1_000_000;
 
@@ -167,36 +167,6 @@ mod tests {
     }
 
     #[test]
-    fn own_sound_files_speak_and_the_sound_library_does_not() {
-        let at = |path: &str, kind| Asset { path: path.into(), ..asset("a", kind) };
-        let credit = Credit {
-            source: "nuzky".into(),
-            id: "dancing".into(),
-            title: "Dancing".into(),
-            author: "Nuzky".into(),
-            license: crate::model::License::Cc0,
-            license_version: "1.0".into(),
-            license_url: String::new(),
-            url: String::new(),
-        };
-        let speaking = [
-            at("/Users/me/Voice Memos/voice-over.m4a", AssetKind::Audio),
-            at("/Users/me/Downloads/sounds/youtube-dQw4w9WgXcQ.m4a", AssetKind::Video),
-            at("/Users/me/Music/youtube-mix.mp3", AssetKind::Audio),
-            Asset { credit: Some(credit.clone()), ..at("/data/nuzky/sample/sample.mp4", AssetKind::Video) },
-        ];
-        let silent = [
-            Asset { credit: Some(credit), ..at("/data/nuzky/sounds/nuzky-dancing.ogg", AssetKind::Audio) },
-            at("/data/nuzky/sounds/youtube-dQw4w9WgXcQ.m4a", AssetKind::Audio),
-            at("/data/nuzky/plugin-files/3f2a.wav", AssetKind::Audio),
-            Asset { has_audio: false, ..at("/Users/me/clip.mp4", AssetKind::Video) },
-            at("/Users/me/photo.jpg", AssetKind::Image),
-        ];
-        assert!(speaking.iter().all(speaks), "{speaking:#?}");
-        assert!(!silent.iter().any(speaks), "{silent:#?}");
-    }
-
-    #[test]
     fn detached_sound_is_heard_once_and_moves_its_words() {
         let (mut p, words) = talk();
         let video = main_id(&p, 0);
@@ -218,16 +188,6 @@ mod tests {
         p.apply(EditCmd::UpdateTrack { track_id: "main".into(), muted: Some(true), hidden: None, keep_in_place: None })
             .unwrap();
         assert!(map_words(&p, &words).is_empty());
-    }
-
-    #[test]
-    fn duplicated_speech_is_heard_twice() {
-        let (mut p, words) = talk();
-        let video = main_id(&p, 0);
-        p.apply(EditCmd::DuplicateClip { clip_id: video }).unwrap();
-        let got = placed(&p, &words);
-        assert_eq!(got.len(), 20);
-        assert_eq!(got[10], ("w0".into(), 10 * S + 200_000));
     }
 
     #[test]

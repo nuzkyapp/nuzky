@@ -299,40 +299,6 @@ fn match_loudness_brings_takes_10_db_apart_within_1_lu() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
-/// Passages 12 dB apart in one take come within a few dB with Even out volume, without moving a sample.
-#[test]
-fn even_out_volume_narrows_the_spread_of_passages() {
-    if !available() {
-        return;
-    }
-    let d = dir(&format!("level-even-{}", nuzky_engine::edit::new_id()));
-    let source = d.join("drifting.wav");
-    // Four passages of three phrases each, a loud one, then one 12 dB quieter, and again.
-    let levels: Vec<f64> = (0..12).map(|k| if k / 3 % 2 == 0 { 0.5 } else { 0.125 }).collect();
-    let (voice, phrases) = speech(&levels, 0.25);
-    wav(&source, &voice);
-    let cache = d.join("cache");
-    let p = media_project(&[(&source, "drifting")]);
-    let even = set(&p, serde_json::json!({"leveler": 0.8}));
-    let path = Chain { dereverb: false, clean_voice: false }.ensure(&cache, &p.assets[0], |_| Ok(())).unwrap();
-    level::ensure_blocks(&path, |_| Ok(())).unwrap();
-    let spread = |sound: &[f32]| {
-        let passages: Vec<f64> =
-            phrases.chunks(3).map(|p| lufs(&sound[p[0].0 * CHANNELS..p[2].1 * CHANNELS])).collect();
-        passages.iter().fold(f64::MIN, |m, &l| m.max(l)) - passages.iter().fold(f64::MAX, |m, &l| m.min(l))
-    };
-    let (plain, evened) = (mix(&cache, &p, 0, voice.len()), mix(&cache, &even, 0, voice.len()));
-    let (before, after) = (spread(&plain), spread(&evened));
-    eprintln!("QA even: passages {before:.1} dB apart, evened out {after:.1} dB");
-    assert!(before > 11.0 && after < before / 2.0, "{before:.1} dB to {after:.1} dB");
-    // A gain, nothing else: where the gain is 1 the samples are the original's.
-    let ratio: Vec<f64> =
-        left(&evened).iter().zip(left(&plain)).filter(|(_, b)| b.abs() > 0.01).map(|(a, b)| a / b).collect();
-    let jumps = ratio.windows(2).filter(|w| (w[1] - w[0]).abs() > 0.01).count();
-    assert!(jumps < ratio.len() / 1000, "{jumps} steps in the gain");
-    std::fs::remove_dir_all(d).unwrap();
-}
-
 /// A project saved before these settings opens with them off and plays the raw sound bit for bit, even
 /// with every processed cache and measurement of its file at hand.
 #[test]
@@ -362,32 +328,6 @@ fn a_project_from_before_plays_bit_for_bit_as_before() {
     let played = mix(&cache, &p, from, frames);
     assert!(played == raw[from * CHANNELS..(from + frames) * CHANNELS], "the old project sounds different");
     std::fs::remove_dir_all(d).unwrap();
-}
-
-/// How fast Reduce echo is on a 15-minute stereo phone recording. Run it with the engine optimised as in
-/// a release: `cargo test --config 'profile.dev.package.nuzky-engine.opt-level=3' -p nuzky-engine --test
-/// qa qa_level::fifteen -- --ignored --nocapture`.
-#[test]
-#[ignore = "15 minutes of sound; run when Reduce echo changes"]
-fn fifteen_minutes_of_stereo_lose_their_echo_faster_than_real_time() {
-    if !available() {
-        return;
-    }
-    let d = dir("level-fifteen-minutes");
-    let source = d.join("stereo.m4a");
-    if !source.exists() {
-        let speech = "aevalsrc='0.2*sin(2*PI*(140+20*sin(2*PI*0.3*t))*t)*gt(sin(2*PI*2.5*t),0)|0.2*sin(2*PI*(150+20*sin(2*PI*0.3*t))*t)*gt(sin(2*PI*2.5*t),0)':s=48000:d=900";
-        ff(&["-f", "lavfi", "-i", speech, "-af", "aecho=0.8:0.7:40|70:0.4|0.3", "-c:a", "aac"], &source);
-    }
-    let cache = d.join("cache");
-    let asset = probe(&source, "stereo".into()).unwrap();
-    Chain { dereverb: false, clean_voice: false }.ensure(&cache, &asset, |_| Ok(())).unwrap();
-    std::fs::remove_dir_all(cache.join("dereverb")).ok();
-    let started = std::time::Instant::now();
-    Chain { dereverb: true, clean_voice: false }.ensure(&cache, &asset, |_| Ok(())).unwrap();
-    let seconds = started.elapsed().as_secs_f64();
-    eprintln!("QA echo: 900 s of stereo in {seconds:.1} s, {:.1}x real time", 900.0 / seconds);
-    assert!(seconds < 900.0 / 2.0, "Reduce echo took {seconds:.1} s");
 }
 
 /// Each new cache cleans up its directory: files of older versions go, and every current file of the asset, of

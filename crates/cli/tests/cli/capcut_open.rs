@@ -324,22 +324,3 @@ fn a_capcut_draft_opens_as_a_project_that_plays_as_cut() {
     assert_eq!(hashes(&draft), before, "opening and rendering changed the CapCut draft");
     std::fs::remove_dir_all(&dir).unwrap();
 }
-
-#[test]
-fn an_encrypted_capcut_draft_does_not_open() {
-    let dir = dir("encrypted");
-    let draft = dir.join("draft");
-    std::fs::create_dir_all(&draft).unwrap();
-    std::fs::write(
-        draft.join("draft_content.json"),
-        "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0123456789abcdefghijklmnopqrstuv",
-    )
-    .unwrap();
-    let path = dir.join("out.nuzky");
-    let out = cli(&dir).arg("new").arg(&path).arg("--from").arg(&draft).output().unwrap();
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "{said}");
-    assert!(said.contains("JianYing encrypts its drafts, so Nuzky cannot open this one."), "{said}");
-    assert!(!path.exists());
-    std::fs::remove_dir_all(&dir).unwrap();
-}

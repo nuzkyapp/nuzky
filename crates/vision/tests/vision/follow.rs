@@ -25,7 +25,7 @@ fn crossing() -> Option<PathBuf> {
     let out = dir.join("crossing.mp4");
     let status = Command::new("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-y", "-threads", "2", "-f", "lavfi", "-i"])
-        .arg("color=c=gray:s=1280x720:r=30:d=8,geq=lum='128+50*sin(X/9)*cos(Y/13)+30*sin((X-2*Y)/31)':cb=128:cr=128")
+        .arg("color=c=gray:s=1280x720:r=30:d=0.03,geq=lum='128+50*sin(X/9)*cos(Y/13)+30*sin((X-2*Y)/31)':cb=128:cr=128,loop=loop=239:size=1")
         .args(["-f", "lavfi", "-i", "testsrc2=s=160x160:r=30:d=8", "-filter_complex"])
         .arg("[0][1]overlay=x='100+120*t':y='280+120*sin(0.8*t)'")
         .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p"])

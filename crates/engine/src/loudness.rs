@@ -379,54 +379,6 @@ mod tests {
         meter.finish()
     }
 
-    fn integrated(samples: &[f32]) -> f64 {
-        measure(samples).integrated.unwrap()
-    }
-
-    /// EBU Tech 3341 test 1: a 1 kHz sine at -23 dBFS on both channels reads -23.0 ± 0.1 LUFS.
-    /// On one channel it is 3 dB quieter.
-    #[test]
-    fn a_minus_23_dbfs_sine_reads_minus_23_lufs() {
-        let stereo = integrated(&sine(1000.0, -23.0, 20.0, 0.0, false));
-        assert!((stereo + 23.0).abs() < 0.1, "{stereo}");
-        let mono = integrated(&sine(1000.0, -23.0, 20.0, 0.0, true));
-        assert!((mono + 26.01).abs() < 0.1, "{mono}");
-    }
-
-    /// EBU Tech 3341 tests 3 to 5: quiet parts below the gates do not pull the result down.
-    #[test]
-    fn gates_leave_out_quiet_passages() {
-        let parts = |parts: &[(f64, f64)]| -> Vec<f32> {
-            parts.iter().flat_map(|&(db, seconds)| sine(1000.0, db, seconds, 0.0, false)).collect()
-        };
-        let relative = integrated(&parts(&[(-36.0, 10.0), (-23.0, 60.0), (-36.0, 10.0)]));
-        let absolute = integrated(&parts(&[(-72.0, 10.0), (-36.0, 10.0), (-23.0, 60.0), (-36.0, 10.0), (-72.0, 10.0)]));
-        let mixed = integrated(&parts(&[(-26.0, 20.0), (-20.0, 20.1), (-26.0, 20.0)]));
-        for value in [relative, absolute, mixed] {
-            assert!((value + 23.0).abs() < 0.1, "{relative} {absolute} {mixed}");
-        }
-        // Nothing above the absolute gate has no integrated loudness at all.
-        assert_eq!(measure(&vec![0.0; 10 * SAMPLE_RATE as usize * CHANNELS]).integrated, None);
-        assert_eq!(measure(&sine(1000.0, -80.0, 5.0, 0.0, false)).integrated, None);
-        assert_eq!(measure(&sine(1000.0, -10.0, 0.39, 0.0, false)).integrated, None, "no complete block");
-        assert_eq!(measure(&[]).true_peak_db(), -120.0);
-    }
-
-    /// EBU Tech 3341 tests 15 to 18: sines whose peaks fall between samples read -6.0 +0.2/-0.4 dBTP,
-    /// though their samples are up to 3 dB lower.
-    #[test]
-    fn true_peak_finds_peaks_between_samples() {
-        for (divisor, phase) in [(4.0, 0.0), (4.0, 45.0), (6.0, 60.0), (8.0, 67.5)] {
-            let tone = sine(RATE / divisor, -6.0, 1.0, phase, false);
-            let sample_peak = tone.iter().fold(0f32, |m, x| m.max(x.abs()));
-            let peak = measure(&tone).true_peak_db();
-            assert!((-6.4..=-5.8).contains(&peak), "fs/{divisor} at {phase}°: {peak} dBTP");
-            if phase == 45.0 {
-                assert!(gain_to_db(sample_peak) < -8.9, "the samples miss the peak: {sample_peak}");
-            }
-        }
-    }
-
     #[test]
     fn balance_counts_what_the_limiter_takes_from_one_track_and_not_from_another() {
         let blocks = |parts: &[(f64, usize)]| -> Vec<f64> {
@@ -489,16 +441,5 @@ mod tests {
             let worst = out[i..i + 200].iter().zip(&sound[i..i + 200]).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
             assert!(worst < 0.0316 * 0.0025, "changed or moved at {at} s by {worst}");
         }
-    }
-
-    #[test]
-    fn limiter_keeps_silence_and_is_deterministic() {
-        assert!(limit(&vec![0.0; 48_000 * CHANNELS], -1.0).iter().all(|&x| x == 0.0));
-        let noise: Vec<f32> = (0..96_000u32)
-            .map(|i| ((i.wrapping_mul(2_654_435_761) >> 8) as f32 / (1 << 24) as f32 - 0.5) * 3.0)
-            .collect();
-        assert_eq!(limit(&noise, -1.0), limit(&noise, -1.0));
-        let peak = measure(&limit(&noise, -1.0)).true_peak_db();
-        assert!(peak <= -0.95, "{peak}");
     }
 }

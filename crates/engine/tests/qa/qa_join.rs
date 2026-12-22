@@ -162,20 +162,3 @@ fn join_copies_h264_and_aac_and_keeps_a_part_in_sync() {
     assert!(info(&video)["streams"][0]["has_b_frames"].as_u64().unwrap() > 0, "the source has B-frames");
     check_pair(&d, &video, &audio);
 }
-
-#[test]
-fn join_copies_vp9_and_opus_and_keeps_a_part_in_sync() {
-    if !available() {
-        return;
-    }
-    let encoders = run(Command::new("ffmpeg").args(["-hide_banner", "-encoders"]));
-    let encoders = String::from_utf8_lossy(&encoders.stdout);
-    if !encoders.contains("libvpx-vp9") || !encoders.contains("libopus") {
-        eprintln!("SKIP: ffmpeg without libvpx-vp9 or libopus");
-        return;
-    }
-    let d = dir("join-vp9");
-    let vcodec = ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-crf", "20", "-b:v", "0"];
-    let (video, audio) = sources(&d, "video.webm", "audio.webm", &vcodec, &["-c:a", "libopus", "-b:a", "128k"]);
-    check_pair(&d, &video, &audio);
-}

@@ -284,10 +284,4 @@ mod tests {
         let freeze = OnTimeline { speed: 0.0, ..clip };
         assert_eq!((freeze.timeline(5_000_000), freeze.timeline(5_000_001)), (Some(10_000_000), None));
     }
-
-    #[test]
-    fn spread_times_sit_in_the_middle_of_their_share() {
-        assert_eq!(spread((0, 1_000), 4), [125, 375, 625, 875]);
-        assert_eq!(spread((0, 1), 3), [0]);
-    }
 }

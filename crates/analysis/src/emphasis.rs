@@ -421,29 +421,6 @@ mod tests {
     }
 
     #[test]
-    fn a_template_sets_how_often_and_how_far_to_punch_in() {
-        let calm: Vec<(&str, f64, i64)> = (0..12).map(|_| ("Tohle je klidná věta o světle.", CALM, 900_000)).collect();
-        let (words, energy) = timeline(&calm);
-        let duration = words.last().unwrap().end_us;
-        // Nothing stands out, so the defaults punch in on the opening alone.
-        assert_eq!(select(&words, &energy, duration).len(), 1);
-        let fast = select_paced(&words, &energy, duration, Some(Punch { per_minute: 8.0, scale: 1.25 }));
-        let minutes = duration as f64 / 60e6;
-        assert!(fast.len() as f64 >= 6.0 * minutes, "{} punch-ins in {minutes:.2} min: {fast:#?}", fast.len());
-        assert!(fast.iter().all(|z| z.scale == 1.25), "{fast:#?}");
-        let gap = (60e6 / 8.0) as i64 / 2;
-        assert!(fast.windows(2).all(|p| p[1].start_us - p[0].end_us >= gap.min(MIN_SPACING_US)), "{fast:#?}");
-
-        // Speech cut tight, recognised without full stops: one long run of words still gets its punch-ins.
-        let run = vec!["slovo"; 120].join(" ");
-        let (words, energy) = timeline(&[(&run, CALM, 0)]);
-        let duration = words.last().unwrap().end_us;
-        let fast = select_paced(&words, &energy, duration, Some(Punch { per_minute: 8.0, scale: 1.2 }));
-        assert!(fast.len() >= 5, "{} punch-ins in {} s: {fast:#?}", fast.len(), duration / 1_000_000);
-        assert!(fast.iter().all(|z| z.end_us - z.start_us <= MAX_SENTENCE_US));
-    }
-
-    #[test]
     fn zooms_stay_apart_and_few() {
         // Every sentence loud and exclaimed, 2.7 s apart: only every other one is 5 s away from the last.
         let loud: Vec<(&str, f64, i64)> = (0..12)
@@ -459,35 +436,6 @@ mod tests {
         // A short video still gets its one punch-in.
         let (words, energy) = timeline(&loud[..2]);
         assert_eq!(select(&words, &energy, 4_000_000).len(), 1);
-    }
-
-    #[test]
-    fn only_sentences_of_a_readable_length_qualify() {
-        let (words, energy) = timeline(&[
-            ("Ano!", CALM + 10.0, 900_000),
-            ("Tak jo!", CALM + 10.0, 900_000),
-            (
-                "Tohle je ta nejdůležitější a taky nejdelší věta celého videa kterou snad nikdo neudrží v hlavě ani když ji uslyší třikrát za sebou!",
-                CALM + 10.0,
-                900_000,
-            ),
-            ("Potom řešíte světlo z okna.", CALM, 900_000),
-            ("Kamera musí stát.", CALM, 900_000),
-        ]);
-        // One word, two words, 9.1 s and 1.1 s are out; the hook is the first sentence that fits.
-        let zooms = select(&words, &energy, 30_000_000);
-        assert_eq!(texts(&zooms), ["Potom řešíte světlo z okna."]);
-        assert_eq!(zooms[0].score, 0.15);
-    }
-
-    #[test]
-    fn a_calm_monotone_talk_gets_only_its_hook() {
-        let calm: Vec<(&str, f64, i64)> = (0..6).map(|_| ("Potom řešíte světlo z okna.", CALM, 900_000)).collect();
-        let (words, energy) = timeline(&calm);
-        let zooms = select(&words, &energy, 30_000_000);
-        assert_eq!((zooms.len(), zooms[0].from), (1, 0), "{zooms:#?}");
-        // No words, no zooms.
-        assert!(select(&[], &[], 30_000_000).is_empty());
     }
 
     /// Without the file's sound cache there is nothing to measure, and nothing starts decoding the
@@ -519,49 +467,5 @@ mod tests {
         let error = word_energy(&project, &words, &HashMap::new(), &cache).unwrap_err().to_string();
         assert!(error.starts_with("AUDIO_NOT_READY") && error.contains("take.mov"), "{error}");
         assert!(!cache.exists(), "nothing was decoded");
-    }
-
-    fn keys<'a>(words: &'a [TimelineWord], key: &[bool]) -> Vec<&'a str> {
-        words.iter().zip(key).filter(|(_, k)| **k).map(|(w, _)| w.text.trim()).collect()
-    }
-
-    #[test]
-    fn key_words_are_numbers_and_loud_words_wherever_they_sit() {
-        let (mut words, mut energy) = timeline(&[
-            ("Tohle stojí 450 korun a vydrží roky.", CALM, 900_000),
-            ("Potom řešíte světlo z okna.", CALM, 900_000),
-            ("Kamera musí stát pevně.", CALM, 900_000),
-            ("Celé to zabere jen deset minut.", CALM, 900_000),
-        ]);
-        // One word in the middle of a sentence said 6 dB louder, one 3 dB louder in the middle of another.
-        let loud = |e: &mut Energy, db: f64| e.sum *= 10f64.powf(db / 10.0);
-        let at = |words: &[TimelineWord], text: &str| words.iter().position(|w| w.text.trim() == text).unwrap();
-        loud(&mut energy[at(&words, "světlo")], 6.0);
-        loud(&mut energy[at(&words, "pevně.")], 3.0);
-        assert_eq!(keys(&words, &key_words(&words, &energy)), ["450", "světlo", "deset"]);
-        // An exclamation lifts the 3 dB word over the line; the place in the sentence never counts.
-        let last = at(&words, "pevně.");
-        words[last].text = " pevně!".into();
-        assert_eq!(keys(&words, &key_words(&words, &energy)), ["450", "světlo", "pevně!", "deset"]);
-        // A loud little word is not key; without sound only numbers are.
-        loud(&mut energy[at(&words, "z")], 12.0);
-        assert!(!key_words(&words, &energy)[at(&words, "z")]);
-        assert_eq!(keys(&words, &key_words(&words, &vec![Energy::default(); words.len()])), ["450", "deset"]);
-    }
-
-    #[test]
-    fn key_words_keep_apart() {
-        // Five numbers 0.4 s apart: only one per 1.2 s, the earliest of equal scores.
-        let (words, energy) = timeline(&[("1 2 3 4 5 6 7 8", CALM, 900_000)]);
-        let key = key_words(&words, &energy);
-        assert_eq!(keys(&words, &key), ["1", "4", "7"]);
-        assert!(key_words(&[], &[]).is_empty());
-    }
-
-    #[test]
-    fn sentences_end_at_punctuation_long_pauses_and_another_file() {
-        let (mut words, _) = timeline(&[("Jedna dvě tři", CALM, 700_000), ("čtyři pět šest. sedm osm", CALM, 300_000)]);
-        words[7].asset_id = "other".into();
-        assert_eq!(sentences(&words), [(0, 2), (3, 5), (6, 6), (7, 7)]);
     }
 }

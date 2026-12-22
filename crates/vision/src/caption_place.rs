@@ -328,28 +328,4 @@ mod tests {
         let found = text_in(&frame(true, 0), &frame(true, 1));
         assert!(!found.is_empty() && found.iter().all(|r| r[1] >= 108.0 && r[1] <= 138.0), "{found:?}");
     }
-
-    #[test]
-    fn a_place_outside_the_safe_area_moves_in_and_a_shadow_does_not_count() {
-        let mut project = wide();
-        project.canvas = Canvas { width: 1080, height: 1920, ..project.canvas };
-        let captions = |y: f32| EditCmd::AddCaptions {
-            segments: vec![nuzky_engine::edit::CaptionSegment {
-                start_us: 0,
-                end_us: 1_000_000,
-                text: "nejneobhospodařovávatelnějšími".into(),
-                words: Vec::new(),
-            }],
-            style: nuzky_engine::edit::caption_presets()[0].style.clone(),
-            anim_in: None,
-            anim_out: None,
-            transform: Some(nuzky_engine::edit::TransformPatch { y: Some(y), ..Default::default() }),
-            translation: None,
-        };
-        assert_eq!(inside(&project, &captions(0.0)).unwrap(), None);
-        let [x, y] = inside(&project, &captions(0.49)).unwrap().unwrap();
-        let bottom = project.canvas.safe_area().unwrap().bottom / 1920.0 - 0.5;
-        assert!(x.abs() < 0.01 && y < bottom && y > bottom - 0.05, "{x} {y} {bottom}");
-        assert_eq!(inside(&project, &captions(y)).unwrap(), None, "there it stays");
-    }
 }

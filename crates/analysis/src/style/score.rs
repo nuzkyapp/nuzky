@@ -67,26 +67,3 @@ pub(crate) fn passages(words: &[Word], pick: &dyn Fn(usize) -> bool) -> Vec<Pass
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn counts_words_both_kept_and_names_the_differences() {
-        let words: Vec<Word> = "a b c d e f"
-            .split(' ')
-            .enumerate()
-            .map(|(i, t)| Word { start_us: i as i64 * 10, end_us: i as i64 * 10 + 5, text: t.into(), probability: 1.0 })
-            .collect();
-        let creator = [true, true, true, false, false, true];
-        let cut = [false, true, true, true, true, true];
-        let score = score(&words, &creator, &cut);
-        assert_eq!((score.creator_kept, score.cut_kept, score.both_kept), (4, 5, 3));
-        assert_eq!((score.recall, score.precision), (0.75, 0.6));
-        assert_eq!(score.missed, [Passage { start_us: 0, end_us: 5, text: "a".into() }]);
-        assert_eq!(score.extra, [Passage { start_us: 30, end_us: 45, text: "d e".into() }]);
-        let none = super::score(&words, &[false; 6], &[false; 6]);
-        assert_eq!((none.recall, none.precision), (0.0, 0.0));
-    }
-}

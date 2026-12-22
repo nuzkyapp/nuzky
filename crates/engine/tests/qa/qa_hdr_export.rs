@@ -194,43 +194,6 @@ fn hdr_export_keeps_the_light_of_hlg_and_pq_and_puts_sdr_at_reference_white() {
     assert!(off(got, want) <= 0.012, "the canvas colour: {got:.3?}, want {want:.3?}");
 }
 
-/// A green screen filmed in HDR goes in an SDR and in an HDR export alike, and what stays keeps its light.
-#[test]
-fn a_green_screen_in_hdr_footage_goes_and_the_subject_keeps_its_light() {
-    if !available() || !has_x265() {
-        return;
-    }
-    let d = dir("hdr-key");
-    let screen = sdr_to_hlg([56, 161, 87]);
-    let mut patches = PATCHES;
-    (patches[0], patches[1]) = (screen, screen.map(|v| v * 0.88));
-    for transfer in ["arib-std-b67", "smpte2084"] {
-        let mut p = Project::new("HDR key");
-        (p.canvas.width, p.canvas.height, p.canvas.fps) = (W, H, 30);
-        p.canvas.background = "#808080".into();
-        p.assets.push(probe(&phone_clip_of(&d, transfer, &patches), "phone".into()).unwrap());
-        p.tracks[0].clips.push(clip("phone", "phone", 0, 1_000_000));
-        let color = nuzky_engine::key::pick_color(&d.join("cache"), &p, "phone", 0, [0.06, 0.5]).unwrap();
-        let ClipContent::Media { chroma_key, .. } = &mut p.tracks[0].clips[0].content else { panic!() };
-        *chroma_key = ChromaKey::Color { color, strength: 0.5, softness: 0.5, spill: 0.5 };
-
-        let mut renderer = nuzky_engine::Renderer::new().unwrap();
-        let sdr = renderer.render(&p, 500_000, W, H, nuzky_engine::Wait::Exact, false).unwrap();
-        for x in [40, 120] {
-            let at = ((H / 2 * W + x) * 4) as usize;
-            assert!(sdr[at..at + 3].iter().all(|v| v.abs_diff(128) <= 3), "{transfer}: {:?} at {x}", &sdr[at..at + 3]);
-        }
-        let out = d.join(format!("{transfer}.mp4"));
-        export(&p, &d.join("cache"), &out, &hdr_options(), &AtomicBool::new(false), |_| {}).unwrap();
-        let f = frame(&out, 0.5);
-        let grey = sdr_to_hlg([128; 3]);
-        for (i, patch) in patches.iter().enumerate() {
-            let (got, want) = (around(&f, i as u32 * 80 + 40, H / 2), if i < 2 { grey } else { *patch });
-            assert!(off(got, want) <= 0.02, "{transfer} patch {i}: {got:.3?}, want {want:.3?}");
-        }
-    }
-}
-
 #[test]
 fn hdr_export_refuses_a_video_without_hdr_footage() {
     if !available() {

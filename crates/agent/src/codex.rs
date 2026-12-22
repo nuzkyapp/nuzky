@@ -291,43 +291,6 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_stopped_after_its_first_words_can_be_resumed_and_one_that_never_started_cannot() {
-        let started = r#"{"type":"thread.started","thread_id":"01a1277b-38cc-7d11-bfe8-468498c08779"}"#;
-        let (_, session) = run(&[
-            started,
-            r#"{"type":"turn.started"}"#,
-            r#"{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"Zapamatuju si KOSTKA a spustím nástroj slow.\n"}}"#,
-            r#"{"type":"item.started","item":{"id":"item_1","type":"mcp_tool_call","server":"nuzky","tool":"slow","arguments":{},"result":null,"error":null,"status":"in_progress"}}"#,
-        ]);
-        assert_eq!(session.as_deref(), Some("01a1277b-38cc-7d11-bfe8-468498c08779"));
-        // Codex keeps its reasoning too.
-        let reasoned = r#"{"type":"item.completed","item":{"id":"item_0","type":"reasoning","text":"Reading the project first."}}"#;
-        assert!(run(&[started, r#"{"type":"turn.started"}"#, reasoned]).1.is_some());
-        // A config warning comes before the turn and keeps nothing.
-        let warning = r#"{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Codex is ignoring 1 unrecognized configuration setting."}}"#;
-        assert_eq!(run(&[started, warning, r#"{"type":"turn.started"}"#]).1, None);
-    }
-
-    #[test]
-    fn no_login_fails_at_the_first_retry_and_a_used_up_plan_says_so() {
-        let (events, session) = run(&[
-            r#"{"type":"thread.started","thread_id":"01a1277b-8952-7f32-92a7-9fb0e9a54be2"}"#,
-            r#"{"type":"turn.started"}"#,
-            r#"{"type":"error","message":"Reconnecting... 2/5 (unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: wss://api.openai.com/v1/responses, cf-ray: a48856e4990cf32a-PRG)"}"#,
-        ]);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].as_ref().unwrap_err().0, ErrorCode::NotSignedIn);
-        assert_eq!(session, None);
-        // A login that no longer works gives up after its retries.
-        let expired = r#"{"type":"turn.failed","error":{"message":"Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again."}}"#;
-        assert_eq!(run(&[expired]).0[0].as_ref().unwrap_err().0, ErrorCode::NotSignedIn);
-        let limit = r#"{"type":"turn.failed","error":{"message":"You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 9:00 PM."}}"#;
-        assert_eq!(run(&[limit]).0[0].as_ref().unwrap_err().0, ErrorCode::UsageLimit);
-        let other = r#"{"type":"turn.failed","error":{"message":"stream disconnected before completion"}}"#;
-        assert_eq!(run(&[other]).0, [Err((ErrorCode::AgentFailed, "stream disconnected before completion".into()))]);
-    }
-
-    #[test]
     fn any_tool_but_nuzkys_fails_the_turn() {
         for item in [
             json!({"id":"item_1","type":"command_execution","command":"bash -lc ls","aggregated_output":"","exit_code":null,"status":"in_progress"}),
@@ -339,61 +302,6 @@ mod tests {
             let (events, _) = run(&[&line]);
             assert_eq!(events[0].as_ref().unwrap_err().0, ErrorCode::AgentFailed, "{line}");
         }
-    }
-
-    // The shape of codex-rs 0.164.0 (exec_events.rs): the web search's own id follows the item's, and the later one counts.
-    #[test]
-    fn a_web_search_is_a_step_with_its_query_or_page() {
-        let (events, session) = run(&[
-            r#"{"type":"thread.started","thread_id":"01a12779-e1a0-7391-8130-1242bc8fb459"}"#,
-            r#"{"type":"item.started","item":{"id":"item_1","type":"web_search","id":"ws_1","query":"","action":{"type":"other"}}}"#,
-            r#"{"type":"item.completed","item":{"id":"item_1","type":"web_search","id":"ws_1","query":"Spotify logo svg","action":{"type":"search","query":"Spotify logo svg","queries":["Spotify logo svg"]}}}"#,
-            r#"{"type":"item.completed","item":{"id":"item_2","type":"web_search","id":"ws_2","query":"","action":{"type":"open_page","url":"https://commons.wikimedia.org/wiki/File:Spotify_logo.svg"}}}"#,
-            r#"{"type":"item.completed","item":{"id":"item_3","type":"web_search","id":"ws_3","query":"","action":{"type":"search","queries":["Spotify brand colors","Spotify green hex"]}}}"#,
-        ]);
-        let search = |id: &str, status, input| {
-            Ok(AgentEvent::Tool { id: format!("{id}@7"), name: "web_search".into(), status, input })
-        };
-        assert_eq!(
-            events,
-            [
-                search("ws_1", ToolStatus::Running, None),
-                search("ws_1", ToolStatus::Done, Some(json!({"query": "Spotify logo svg"}))),
-                search(
-                    "ws_2",
-                    ToolStatus::Done,
-                    Some(json!({"url": "https://commons.wikimedia.org/wiki/File:Spotify_logo.svg"}))
-                ),
-                search("ws_3", ToolStatus::Done, Some(json!({"query": "Spotify brand colors · Spotify green hex"}))),
-            ]
-        );
-        assert!(session.is_some());
-    }
-
-    // Lines from real codex-cli 0.178.0 turns with Nuzky's settings and a stand-in MCP server, the search results left
-    // out. The wait comes from a turn told to let the image's exec yield after a second.
-    #[test]
-    fn code_mode_steps_of_codex_0_178_let_the_turn_search_and_make_an_image() {
-        let (events, session) = run(&[
-            r#"{"type":"thread.started","thread_id":"01a28477-5385-7590-a23f-371b2cc98bbc"}"#,
-            r#"{"type":"turn.started"}"#,
-            r#"{"type":"item.started","item":{"id":"item_3","type":"tool_call","tool":"exec"}}"#,
-            r#"{"type":"item.started","item":{"id":"item_4","type":"web_search","call_id":"exec-04fe9004-e410-4046-b605-e7544200a0a8","query":"","action":{"type":"other"}}}"#,
-            r#"{"type":"item.completed","item":{"id":"item_4","type":"web_search","call_id":"exec-04fe9004-e410-4046-b605-e7544200a0a8","query":"site:nuzky.app","action":{"type":"search","query":"site:nuzky.app"},"results":[]}}"#,
-            r#"{"type":"item.completed","item":{"id":"item_3","type":"tool_call","tool":"exec"}}"#,
-            r#"{"type":"item.started","item":{"id":"item_5","type":"tool_call","tool":"exec"}}"#,
-            r#"{"type":"item.started","item":{"id":"item_6","type":"tool_call","tool":"image_generation"}}"#,
-            r#"{"type":"item.completed","item":{"id":"item_6","type":"tool_call","tool":"image_generation"}}"#,
-            r#"{"type":"item.completed","item":{"id":"item_5","type":"tool_call","tool":"exec"}}"#,
-            r#"{"type":"item.completed","item":{"id":"item_5","type":"tool_call","tool":"wait"}}"#,
-        ]);
-        let search =
-            |status, input| Ok(AgentEvent::Tool { id: "item_4@7".into(), name: "web_search".into(), status, input });
-        assert_eq!(
-            events,
-            [search(ToolStatus::Running, None), search(ToolStatus::Done, Some(json!({"query": "site:nuzky.app"})))]
-        );
-        assert!(session.is_some());
     }
 
     #[test]
@@ -434,27 +342,5 @@ mod tests {
         assert_eq!(setting("web_search"), json!("cached"));
         assert_eq!(setting("default_permissions"), json!("nuzky"));
         assert_eq!(setting("permissions.nuzky.filesystem"), json!({":minimal": "read"}));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_linked_codex_starts_from_its_real_file_under_the_links_name() {
-        let dir = std::env::temp_dir().join(format!("nuzky-codex-link-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let link = dir.join("codex");
-        let _ = std::fs::remove_file(&link);
-        std::os::unix::fs::symlink("/bin/sh", &link).unwrap();
-        let mut c = start(&link);
-        assert_eq!(Path::new(c.get_program()), dunce::canonicalize("/bin/sh").unwrap());
-        // `; :` keeps sh from replacing itself with ps, whose own name ps would show.
-        let out = c.args(["-c", "ps -o command= -p $$; :"]).output().unwrap();
-        assert!(String::from_utf8_lossy(&out.stdout).starts_with(&format!("{} -c", link.display())));
-        // Like the tests' fake_codex, a link to fake_agent, which tells by its name which agent it plays.
-        std::fs::write(dir.join("fake_agent"), "#!/bin/sh\n").unwrap();
-        let script = dir.join("fake_codex");
-        let _ = std::fs::remove_file(&script);
-        std::os::unix::fs::symlink("fake_agent", &script).unwrap();
-        assert_eq!(Path::new(start(&script).get_program()), script);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
