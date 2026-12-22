@@ -231,15 +231,6 @@ pub fn quiet_point(project: &Project, cache: &Path, time_us: i64, within_us: i64
     }))
 }
 
-/// Mains hum and a whine in the sound of `part`, read in place from its prepared sound.
-pub fn spectrum(cache: &Path, part: &Part) -> Result<Option<nuzky_analysis::Spectrum>> {
-    let pcm = nuzky_engine::audio::Pcm::open(&nuzky_engine::audio::pcm_path(cache, &part.asset))
-        .context("AUDIO_NOT_READY: the sound of the file is not prepared")?;
-    let samples = pcm.samples();
-    let (from, to) = (us_to_samples(part.range.0) as usize * CHANNELS, us_to_samples(part.range.1) as usize * CHANNELS);
-    Ok(nuzky_analysis::spectrum(&samples[from.min(samples.len())..to.min(samples.len())], CHANNELS))
-}
-
 /// The frames of `part` at `times` of its file, as one labelled sheet, each `width` pixels wide.
 pub fn frame_sheet(part: &Part, times: &[i64], width: u32) -> Result<Vec<u8>> {
     let asset = &part.asset;

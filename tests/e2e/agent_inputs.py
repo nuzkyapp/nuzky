@@ -91,7 +91,7 @@ def agent_inputs(r):
                 and all(0.35 < l['box'][0] + l['box'][2] / 2 < 0.65 and l['box'][1] > 0.5 for l in found['tracked']['track']),
                 found['tracked'])
         r.check('the quiet place lies near the time asked for', abs(found['quiet']['quiet_us'] - 2_000_000) <= 300_000, found['quiet'])
-        r.check('the sample has no mains hum', found['spectrum']['hum'] is None, found['spectrum'])
+        r.check('the sample has no mains hum', 'hum' not in json.dumps(found['voice']), found['voice'])
         r.check('the card is gone', not card(r), text)
         r.shot('answered')
     finally:

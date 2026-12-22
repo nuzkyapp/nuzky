@@ -81,6 +81,18 @@ SOURCES = {
     'DA': ('HoliznaCC0', 'https://freemusicarchive.org/music/holiznacc0/only-in-the-milky-way-part-2/dancing/',
            'https://files.freemusicarchive.org/storage-freemusicarchive-org/tracks/lgBMnIwv3Lz21FZ7fdLOhkTdMvxE6jlgod5oPYFC.mp3',
            'c974c57cf242be09806002a236a4d97fad80e015c1f36535c800a782f9396228'),
+    'IM': ('HoliznaCC0', 'https://freemusicarchive.org/music/holiznacc0/public-domain-lofi/into-the-mist-lofi-calm-relaxed/',
+           'https://files.freemusicarchive.org/storage-freemusicarchive-org/tracks/cI5iv9Xga0OOvGsS7mGZn9BlTshZdzAqLW7bmArA.mp3',
+           '51abc671658f942ef54ad7340390e2a7e7afa7b2b7a9a223aafb955b27cb3074'),
+    'WA': ('HoliznaCC0', 'https://freemusicarchive.org/music/holiznacc0/public-domain-lofi/walking-away-lofi-peaceful-motivating/',
+           'https://files.freemusicarchive.org/storage-freemusicarchive-org/tracks/WOtcP3GhbgTD8CuC6sEgpQOEXMyNeXYbTNmHjgN6.mp3',
+           'fd8a618a4076b76f02f69414d6beb4ad7ddf3b8c26164085bd6dc1a9fd2f7610'),
+    'BU': ('HoliznaCC0', 'https://freemusicarchive.org/music/holiznacc0/power-pop/bouncing/',
+           'https://files.freemusicarchive.org/storage-freemusicarchive-org/tracks/jlbq3zqaGWo0V4gnuXk0cF9e5GVUbKGAqNb2C9T5.mp3',
+           'c0b111e12939abab2afa0ee6b479609829d753f73db47e4c57b97c0bf0f6ca5f'),
+    'DV': ('HoliznaCC0', 'https://freemusicarchive.org/music/holiznacc0/background-music/dangerous-voyage/',
+           'https://files.freemusicarchive.org/storage-freemusicarchive-org/tracks/Tvb0DDm30Pc0zqEJB3UAJscCXysMFzWj5iZn81Um.mp3',
+           '858da24c505574b60694f05ef70564555a18a05307cc7671c0efc642bf6036ff'),
 }
 
 # id, title, category, source, file inside the archive, seconds kept (None keeps all of it), or the start and
@@ -134,9 +146,13 @@ SOUNDS = [
     ('scissors-snip-3', 'Scissors snip 3', 'Everyday', 'SC', None, (5.02, 0.3)),
 ]
 
-# Songs, in the same form.
+# Songs, in the same form, and what each feels like, which mix_sound chooses by.
 MUSIC = [
-    ('dancing', 'Dancing', 'Music', 'DA', None, None),
+    ('dancing', 'Dancing', 'Music', 'DA', None, None, 'upbeat'),
+    ('into-the-mist', 'Into the Mist', 'Music', 'IM', None, 100, 'calm'),
+    ('walking-away', 'Walking Away', 'Music', 'WA', None, 100, 'inspiring'),
+    ('bouncing', 'Bouncing', 'Music', 'BU', None, None, 'playful'),
+    ('dangerous-voyage', 'Dangerous Voyage', 'Music', 'DV', None, 100, 'tense'),
 ]
 
 # After levelling, silence more than 60 dB under the peak goes from the start and the end, never from
@@ -185,7 +201,7 @@ def probe(path, entry):
 
 
 def build(sound, kind, scratch):
-    id, title, category, key, member, keep = sound
+    id, title, category, key, member, keep, *mood = sound
     src = source_file(key, member, scratch)
     part = isinstance(keep, tuple)
     pick = f'atrim={keep[0]}:{keep[0] + keep[1]},asetpts=PTS-STARTPTS,' if part else ''
@@ -210,7 +226,7 @@ def build(sound, kind, scratch):
     elif keep:
         changes += f'; the first {keep} s, fading out over the last second'
     return {
-        'id': id, 'file': out.name, 'title': title, 'category': category, 'kind': kind, 'author': author, 'source': page,
+        'id': id, 'file': out.name, 'title': title, 'category': category, 'kind': kind, **({'mood': mood[0]} if mood else {}), 'author': author, 'source': page,
         'license': 'CC0 1.0', 'licenseUrl': CC0, 'download': url, 'downloadSha256': pinned, 'member': member,
         'changes': changes, 'durationUs': round(float(probe(out, 'stream=duration')) * 1e6), 'sha256': sha256(out),
     }

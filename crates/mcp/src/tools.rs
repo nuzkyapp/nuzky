@@ -30,7 +30,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::{
-    activity, chapters, cuts, foresight, inputs, media, pacing, params::*, phone, reels, transcript, translate,
+    activity, chapters, cuts, foresight, inputs, media, mix, pacing, params::*, phone, reels, transcript, translate,
     vision_models, waveform,
 };
 
@@ -434,13 +434,13 @@ impl Backend {
             "relink_media" => self.relink(parse(arguments)?, state),
             "search_sounds" => search_sounds(parse(arguments)?),
             "add_sound" => self.add_sound(parse(arguments)?, state),
+            "mix_sound" => self.mix_sound(parse(arguments)?, state),
             "add_youtube_video" => self.add_youtube_video(parse(arguments)?, state),
             "import_web_image" => self.import_web_image(parse(arguments)?, state),
             "add_sticker" => self.add_sticker(parse(arguments)?, state),
             "activity" => self.activity(parse(arguments)?, state),
             "clip_metadata" => self.clip_metadata(parse(arguments)?, state),
             "quiet_point" => self.quiet_point(parse(arguments)?, state),
-            "audio_spectrum" => self.audio_spectrum(parse(arguments)?, state),
             "describe_clip" => self.describe_clip(parse(arguments)?, state),
             "track_object" => self.track_object(parse(arguments)?, state),
             "analyze" => self.analyze(parse(arguments)?, state),
@@ -768,19 +768,65 @@ impl Backend {
         }
     }
 
-    fn audio_spectrum(&self, args: AudioSpectrum, state: &SessionState) -> Result<Value> {
-        let project = self.media_project(&state.project);
-        let part = inputs::part(&project, args.clip_id.as_deref(), args.asset_id.as_deref(), args.range_us)?;
-        ensure!(nuzky_engine::audio::has_audio(&part.asset), "NO_SOUND: {} has no sound", part.asset.name);
-        ensure!(part.range.1 - part.range.0 >= 500_000, "INVALID_RANGE: listen to at least 0.5 s");
-        self.prepare_assets(vec![part.asset.clone()], state, "audio_spectrum")?;
-        let found = inputs::spectrum(&self.host.cache_dir, &part)?
-            .context("INVALID_RANGE: the file has less than 0.5 s of sound there")?;
-        let mut result = part.describe();
-        for (key, value) in serde_json::to_value(found)?.as_object().into_iter().flatten() {
-            result[key] = value.clone();
+    /// Listens to the whole video, and with a run also mixes it, as one edit of the run.
+    fn mix_sound(&self, args: MixSound, state: &SessionState) -> Result<Value> {
+        if let Some(run) = &args.run_id {
+            owns_run(state, run)?;
         }
-        Ok(result)
+        let project = self.media_project(&state.project);
+        let words = transcript::derive(&project, &self.host.transcripts).map(|d| d.words).unwrap_or_default();
+        let touched = std::cell::Cell::new(std::time::Instant::now());
+        let going = || {
+            ensure!(!self.closed.load(Ordering::Acquire), mix::STOPPED);
+            if let Some(run) = &args.run_id {
+                self.host.session.check_run(run)?;
+                // A long video is mixed for longer than a run stays open without a call.
+                if touched.get().elapsed().as_secs() >= 5 {
+                    touched.set(std::time::Instant::now());
+                    self.host.session.touch_run(None, |open| open == run)?;
+                }
+            }
+            Ok(())
+        };
+        let ready = |missing: Vec<mix::Missing>| self.prepare_mix(missing, state);
+        let mixed = mix::plan(&project, &words, &self.host.cache_dir, &args, &going, &ready)?;
+        let mut answer = mixed.answer;
+        if let Some(run) = args.run_id.as_ref().filter(|_| !mixed.edits.is_empty()) {
+            let expect = Expect { revision: Some(state.stamp.revision), speech_layout_key: None };
+            let result = self.host.session.apply_edits(run, &new_id(), mixed.edits, expect)?;
+            answer["revision"] = json!(result.stamp.revision);
+        }
+        Ok(answer)
+    }
+
+    /// Makes the sounds a mix plays as a job, waited for here while a client is sure to wait too.
+    fn prepare_mix(&self, missing: Vec<mix::Missing>, state: &SessionState) -> Result<()> {
+        const WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let cache = self.host.cache_dir.clone();
+        let job = self.host.start_job(
+            &self.client.id,
+            state.open_run.as_ref().map(|run| run.run_id.as_str()),
+            "analysis",
+            state.stamp.clone(),
+            move |cancel, progress| {
+                mix::make(&missing, &cache, &|| check_cancel(&cancel), |done| {
+                    progress.set("preparing_audio", Some(done));
+                })?;
+                Ok(json!({"prepared": missing.len()}))
+            },
+        )?;
+        let id = job["job_id"].as_str().unwrap_or_default();
+        let job = self.host.jobs.wait_for(&self.client.id, id, self.answer_within.unwrap_or(WAIT), &self.closed)?;
+        match (job["status"].as_str(), job["error"].as_str()) {
+            (Some("done"), _) => Ok(()),
+            (_, Some(error)) => anyhow::bail!("{error}"),
+            _ => anyhow::bail!(
+                "AUDIO_NOT_READY: preparing the voice as job {id}; wait with job action wait until done, then call mix_sound again with the same arguments"
+            ),
+        }
     }
 
     fn describe_clip(&self, args: DescribeClip, state: &SessionState) -> Result<Value> {
@@ -2411,7 +2457,10 @@ impl Backend {
         let ended = self.host.session.end_run(&run, end);
         let mut answer = made?;
         ended?;
-        if let Some(path) = &args.path {
+        if args.path.is_some() && answer["sound"]["error"].is_string() {
+            answer["export_error"] =
+                json!("NOT_EXPORTED: mix the sound with mix_sound in a run first, then export_video");
+        } else if let Some(path) = &args.path {
             // The cut is kept by now, so a failed start of the export comes back beside it rather than instead of it.
             match self.export(parse(json!({"path": path, "preset": args.preset}))?, &self.host.session.state()?) {
                 Ok(mut job) => {
@@ -2492,6 +2541,17 @@ impl Backend {
         } else {
             Value::Null
         };
+        let mut sound = Value::Null;
+        if let Some(asked) = &args.sound {
+            self.going()?;
+            let music = Some(asked.clone()).filter(|asked| asked != "voice");
+            let mix = MixSound { run_id: Some(run.to_owned()), music, ..Default::default() };
+            // The cut is good without its sound, so a mix that failed or waits for a job is said beside it.
+            sound = self
+                .mix_sound(mix, &self.host.session.state()?)
+                .unwrap_or_else(|error| json!({"error": format!("{error:#}")}));
+            self.going()?;
+        }
         let project = self.media_project(&self.host.session.state()?.project);
         let derived = transcript::derive(&project, &self.host.transcripts)?;
         let mut cuts = self.foresee(&before.project, &project, &derived, &derived.words, None)?;
@@ -2502,6 +2562,7 @@ impl Backend {
             Err(error) => cuts["picture_skipped"] = json!(format!("{error:#}")),
         }
         Ok(json!({
+            "sound": sound,
             "cut": {"duration_us": cut["duration_us"], "removed_us": cut["removed_us"], "preview_text": cut["preview_text"],
                     "cut_level": cut["cut_level"],
                     "from_style": cut["from_style"], "style_warnings": cut["style_warnings"]},
