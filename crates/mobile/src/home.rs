@@ -298,9 +298,7 @@ pub fn report(host: Option<&Host>, cache: &Path) -> diagnostics::Report {
 }
 
 fn memory_gb() -> Option<u64> {
-    // SAFETY: sysconf only reads the system's constants.
-    let (pages, size) = unsafe { (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };
-    (pages > 0 && size > 0).then(|| (pages as u64 * size as u64).div_ceil(1 << 30))
+    crate::platform::memory().map(|bytes| bytes.div_ceil(1 << 30))
 }
 
 /// The tour's AI edit of the open sample project: Nuzky's own, with no agent, network or model. Stopping the run ends

@@ -14,14 +14,6 @@ The dev profile in `Cargo.toml` is set for many checkouts on one computer:
 - The engine, analysis, vision, session, interchange and preview crates are optimised because they work on frames and samples. The other Nuzky crates are not: their tests take the same time either way.
 - The listed macro and code generation crates only run while compiling, so optimising them costs more than it saves.
 
-To keep a computer usable while several checkouts build, let cargo start the compiler at a low priority. Save this as `~/.cargo/bin/rustc-low-priority`, make it executable and put `rustc-wrapper = "<absolute path>"` under `[build]` in `~/.cargo/config.toml`. Turning it on or off compiles nothing again.
-
-```sh
-#!/bin/sh
-[ "$(uname -s)" = Darwin ] && exec /usr/sbin/taskpolicy -c utility "$@"
-exec nice -n 15 "$@"
-```
-
 ## Linux
 
 Ubuntu 24.04:

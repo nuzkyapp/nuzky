@@ -1,5 +1,5 @@
 //! Looks at phone video against FFmpeg: a sideways HEVC file with a display rotation and one with a variable frame rate.
-//! Run it with `scripts/isolated.sh cargo test --workspace --test looks -- --ignored`.
+//! Run it with `scripts/isolated.sh cargo test --workspace --test vision looks:: -- --ignored`.
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
