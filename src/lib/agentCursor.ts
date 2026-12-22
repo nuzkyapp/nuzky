@@ -136,7 +136,7 @@ const READS: Record<string, { step: string; place: Place }> = {
   get_transcript: { step: "Reading the transcript", place: "transcript" },
   get_cuts: { step: "Reading the cuts", place: "timeline" },
   transcribe: { step: "Transcribing", place: "transcript" },
-  analyze: { step: "Listening to the sound", place: "timeline" },
+  analyze: { step: "Analysing picture and sound", place: "timeline" },
   activity: { step: "Scanning picture and sound", place: "timeline" },
   get_waveform: { step: "Listening to the sound", place: "timeline" },
   quiet_point: { step: "Finding a quiet spot to cut", place: "timeline" },

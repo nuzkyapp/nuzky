@@ -16,8 +16,10 @@ const LOOK_EVERY_US: i64 = 200_000;
 const LOOK_SIDE: u32 = 480;
 /// How far a colour channel must move to count, above what a codec changes in a picture that stays.
 const CHANNEL_STEP: u8 = 24;
-/// One pixel in this many may differ: a blinking text cursor in a terminal window, less than a short word.
-const PIXELS_PER_CHANGE: usize = 2_500;
+/// Scattered pixels a codec may change by more than that.
+const NOISE_PIXELS: usize = 6;
+/// The largest text cursor in the compared pictures, that of a terminal window of 80 columns recorded alone.
+const CURSOR: (usize, usize) = (8, 16);
 
 /// Where the picture of a video stays the same for at least `STILL_US`, in the video's own time. Every look is compared
 /// with the first of its stretch, so slow progress ends a stretch too, and a line of text that shows for a moment
@@ -40,7 +42,7 @@ pub fn still_ranges_cancellable(
         if next.is_none() || looked_us.is_none_or(|looked| shown_until_us - looked >= LOOK_EVERY_US) {
             let (w, h) = look_size(frame.width(), frame.height());
             let picture = decoder.convert(&frame, time_us, w, h).context("Downscaling frame")?.data;
-            stretches.look(time_us, shown_until_us, picture);
+            stretches.look(time_us, shown_until_us, picture, w as usize);
             looked_us = Some(time_us);
             progress(time_us as f32 / asset.duration_us.max(1) as f32);
         }
@@ -62,9 +64,9 @@ struct Stretches {
 }
 
 impl Stretches {
-    fn look(&mut self, time_us: i64, shown_until_us: i64, picture: Arc<Vec<u8>>) {
+    fn look(&mut self, time_us: i64, shown_until_us: i64, picture: Arc<Vec<u8>>, width: usize) {
         match &mut self.current {
-            Some((range, first)) if same_picture(first, &picture) => range.end_us = shown_until_us,
+            Some((range, first)) if same_picture(first, &picture, width) => range.end_us = shown_until_us,
             _ => {
                 self.close();
                 self.current = Some((Range { start_us: time_us, end_us: shown_until_us }, picture));
@@ -86,13 +88,22 @@ impl Stretches {
     }
 }
 
-fn same_picture(a: &[u8], b: &[u8]) -> bool {
-    let changed = a
-        .chunks_exact(4)
-        .zip(b.chunks_exact(4))
-        .filter(|(a, b)| a[..3].iter().zip(&b[..3]).any(|(a, b)| a.abs_diff(*b) > CHANNEL_STEP))
-        .count();
-    changed <= a.len() / 4 / PIXELS_PER_CHANGE
+/// Whether two pictures `width` pixels wide differ by nothing, or only where a text cursor blinks: one small box, taller
+/// than wide, which even a word of a few letters is not.
+fn same_picture(a: &[u8], b: &[u8], width: usize) -> bool {
+    let (mut changed, mut left, mut right, mut top, mut bottom) = (0, usize::MAX, 0, usize::MAX, 0);
+    for (i, (a, b)) in a.chunks_exact(4).zip(b.chunks_exact(4)).enumerate() {
+        if a[..3].iter().zip(&b[..3]).any(|(a, b)| a.abs_diff(*b) > CHANNEL_STEP) {
+            let (x, y) = (i % width, i / width);
+            changed += 1;
+            (left, right, top, bottom) = (left.min(x), right.max(x), top.min(y), bottom.max(y));
+        }
+    }
+    if changed <= NOISE_PIXELS {
+        return true;
+    }
+    let (w, h) = (right - left + 1, bottom - top + 1);
+    w <= CURSOR.0 && h <= CURSOR.1 && h > w
 }
 
 #[cfg(test)]
@@ -100,21 +111,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_line_of_text_shown_for_a_moment_splits_a_still_screen_and_a_text_cursor_does_not() {
+    fn a_word_shown_for_a_moment_splits_a_still_screen_and_a_text_cursor_does_not() {
         let dir = std::env::temp_dir().join(format!("nuzky-still-{}", nuzky_engine::edit::new_id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("screen.mov");
-        // A dark window with a text cursor that blinks, a thin line from 6 s to 7 s, and a bar that grows every second from
-        // 12 s. Like a screen recorder it writes no frames while the picture stays the same.
-        let picture = "color=0x1c2230:s=1720x998:r=30:d=16,\
-            drawbox=x=20:y=900:w=14:h=32:color=white:t=fill:enable='lt(mod(t,1),0.5)',\
-            drawbox=x=20:y=850:w=600:h=6:color=0xd0b050:t=fill:enable='between(t,6,7)',\
-            drawbox=x=20:y=700:w=300:h=24:color=white:t=fill:enable='gte(t,12)',\
-            drawbox=x=320:y=700:w=300:h=24:color=white:t=fill:enable='gte(t,13)',\
-            drawbox=x=620:y=700:w=300:h=24:color=white:t=fill:enable='gte(t,14)',\
-            drawbox=x=920:y=700:w=300:h=24:color=white:t=fill:enable='gte(t,15)',mpdecimate";
+        // A dark whole screen with a text cursor that blinks, five letters of small text from 6 s to 7 s, and a bar that
+        // grows every second from 12 s. Like a screen recorder it writes no frames while the picture stays the same.
+        let box_at = |x: i32, y: i32, w: i32, h: i32, when: String| {
+            format!(",drawbox=x={x}:y={y}:w={w}:h={h}:color=0xd0d0d0:t=fill:enable='{when}'")
+        };
+        let mut picture = "color=0x1c2230:s=3456x2234:r=10:d=16".to_owned();
+        picture += &box_at(40, 1800, 14, 34, "lt(mod(t,1),0.5)".into());
+        for letter in 0..5 {
+            picture += &box_at(40 + letter * 14, 1700, 8, 18, "between(t,6,7)".into());
+        }
+        for second in 12..16 {
+            picture += &box_at(40 + (second - 12) * 300, 1400, 300, 24, format!("gte(t,{second})"));
+        }
+        picture += ",mpdecimate";
         let status = std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-f", "lavfi", "-i", picture, "-fps_mode", "vfr", "-pix_fmt", "yuv420p"])
+            .args(["-v", "error", "-f", "lavfi", "-i", &picture, "-fps_mode", "vfr", "-pix_fmt", "yuv420p"])
             .arg(&path)
             .status()
             .expect("ffmpeg is required for still tests");
