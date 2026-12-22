@@ -11,7 +11,7 @@ import {
   WifiOff,
   type LucideIcon,
 } from 'lucide-react-native';
-import { Fragment, memo, useCallback, useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import {
   Animated,
   Image,
@@ -373,8 +373,6 @@ function Thread({
     const on = contentSize.height - contentOffset.y - layoutMeasurement.height < AT_END_PT;
     if (on !== atEnd.current && (on || byHand.current)) pin(on);
   };
-  useEffect(() => pin(true), [chat]);
-
   const lastUser = items.findLastIndex((it) => it.kind === 'user');
   const answering = working
     ? Math.max(
@@ -418,6 +416,9 @@ function Thread({
                 <View style={styles.replyActions}>
                   <CopyReply text={said.get(i)!} />
                   <ReportAnswer text={said.get(i)!} />
+  // Before the thread tells how tall it is with the message just sent, which it then scrolls to.
+  useLayoutEffect(() => pin(true), [chat, lastUser]);
+
                 </View>
               )}
             </Fragment>
