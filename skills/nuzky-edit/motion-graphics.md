@@ -121,7 +121,7 @@ A property is a constant or keyframes: `"y": [{"at": 0, "value": 40}, {"at": 0.6
 
 - One idea per graphic, supporting what is said then. Short words and a real hierarchy: one big thing, one small thing, at most three roles.
 - One accent colour, for the one thing that matters: the number, the key word, the tick.
-- Calm is still designed: a drawing made for this moment, depth from a shadow or a tilt, a colour or a material of the footage, motion that follows what happens there. A measure or a name is a thin line drawn on its word from the thing to its label.
+- A measure or a name is a thin line drawn on its word from the thing to its label.
 - Draw things, with `path` or in a 3D scene; an emoji is a sign from a chat, not a drawing.
 - Choose the look from the creator's style and the footage, not from habit. Over sky, a wall, a desk or an empty corner, start without a plate; then read each text's `contrast` against its size (4.5, or 3 for title sizes and up) and add a darker colour, a shadow or a plate where it falls short. Ten graphics on the same dark plate read as a template.
 - Plan for longer inputs: give `maxLines: 1` only to a name that must stay on one line. Others keep two or more lines, so a longer value wraps. Text beside a face gets an artboard `w` that ends before the face.
@@ -186,4 +186,4 @@ A headline as a card, with a slow push in and a highlighter over the sentence `i
        "enter": {"preset": "draw", "at": "said", "dur": 0.5}}]}]}}
 ```
 
-with `"cues": [{"name": "said", "timeUs": <start_us of the word>}]` in addGraphic, and the screenshot's asset id for `assetId`.
+with a cue `said` in addGraphic, and the screenshot's asset id.
