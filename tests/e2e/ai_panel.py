@@ -826,6 +826,10 @@ def ai_panel_codex(r):
     r.check('no error toast along the way', not r.errors(), r.errors())
 
 
+def image_generation():
+    return 'Codex generates no images on Windows' if WINDOWS else None
+
+
 def setup_codex_image(r):
     setup_codex(r)
     # The app knows this home; the fake saves its images under another one, as a Codex in a terminal may.
@@ -841,7 +845,7 @@ def orange_share(r, name):
 
 
 @flow('ai_panel_codex_image', "Codex in the AI panel generates an image and puts it into the video; the project keeps "
-      "Nuzky's own copy, so it stays when Codex's folder is emptied", before=setup_codex_image)
+      "Nuzky's own copy, so it stays when Codex's folder is emptied", before=setup_codex_image, needs=image_generation, manual=WINDOWS)
 def ai_panel_codex_image(r):
     r.s.run('document.body.focus()')
     r.key('j', ctrlKey=True)
@@ -888,7 +892,7 @@ return c && {image: c.image ?? null, path: image?.path ?? null, name: image?.nam
 
 @flow('ai_panel_codex_cover', "Codex in the AI panel makes the cover from a generated image; the cover editor shows the "
       "image, the playhead leaves it, Use frame goes back to the video and Undo brings the image back",
-      before=setup_codex_image)
+      before=setup_codex_image, needs=image_generation, manual=WINDOWS)
 def ai_panel_codex_cover(r):
     r.s.run('document.body.focus()')
     r.key('j', ctrlKey=True)

@@ -1,5 +1,6 @@
 import "./lib/launch";
 import "./lib/exit";
+import "./lib/browserKeys";
 import { StrictMode, Suspense, lazy } from "react";
 import { createRoot } from "react-dom/client";
 import { getCurrentWindow } from "@tauri-apps/api/window";

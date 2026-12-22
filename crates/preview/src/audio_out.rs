@@ -13,6 +13,7 @@ use nuzky_engine::model::{CHANNELS, SAMPLE_RATE};
 use nuzky_engine::{Project, Tempo};
 
 const CHUNK: usize = 1024;
+const REOPEN_EVERY: Duration = Duration::from_millis(500);
 const RING_FRAMES: usize = SAMPLE_RATE as usize / 5; // 200 ms
 
 #[derive(Default)]
@@ -26,6 +27,7 @@ struct Clock {
 pub struct AudioOut {
     stream: Option<cpal::Stream>,
     clock: Arc<Clock>,
+    lost: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     mixer: Option<JoinHandle<()>>,
     start_us: i64,
@@ -89,7 +91,8 @@ impl AudioOut {
             .ok();
 
         let clock = Arc::new(Clock::default());
-        let stream = open_stream(clock.clone(), started, move |out: &mut [f32]| {
+        let lost = Arc::new(AtomicBool::new(false));
+        let stream = open_stream(clock.clone(), lost.clone(), started, move |out: &mut [f32]| {
             let n = out.len().min(consumer.slots());
             if let Ok(chunk) = consumer.read_chunk(n) {
                 let (a, b) = chunk.as_slices();
@@ -104,7 +107,13 @@ impl AudioOut {
         if stream.is_none() {
             log::warn!("No audio output; playback runs silent on the system clock");
         }
-        Self { stream, clock, stop, mixer, start_us, rate, started }
+        Self { stream, clock, lost, stop, mixer, start_us, rate, started }
+    }
+
+    /// Whether the output went away or changed, as when headphones connect, so playback has to open the one there is
+    /// now. A device that fails again at once is tried at most twice a second.
+    pub fn lost(&self) -> bool {
+        self.lost.load(Ordering::Acquire) && self.started.elapsed() > REOPEN_EVERY
     }
 
     pub fn rate(&self) -> f64 {
@@ -159,6 +168,7 @@ impl Drop for AudioOut {
 /// stereo and returns how many timeline frames it consumed.
 fn open_stream(
     clock: Arc<Clock>,
+    lost: Arc<AtomicBool>,
     started: Instant,
     mut fill: impl FnMut(&mut [f32]) -> usize + Send + 'static,
 ) -> Option<cpal::Stream> {
@@ -233,7 +243,13 @@ fn open_stream(
                 clock.consumed.fetch_add(consumed as u64, Ordering::AcqRel);
                 clock.last_callback_ns.store(started.elapsed().as_nanos() as u64, Ordering::Release);
             },
-            |e| log::error!("Audio stream error: {e}"),
+            move |e| match e.kind() {
+                cpal::ErrorKind::StreamInvalidated | cpal::ErrorKind::DeviceNotAvailable => {
+                    log::warn!("The audio output changed: {e}");
+                    lost.store(true, Ordering::Release);
+                }
+                _ => log::error!("Audio stream error: {e}"),
+            },
             None,
         )
         .map_err(|e| log::warn!("Cannot open audio output: {e}"))

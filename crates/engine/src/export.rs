@@ -17,6 +17,7 @@ use crate::loudness::{Limiter, Meter, db_to_gain};
 use crate::media::{Scaler, init};
 use crate::model::{AssetKind, CHANNELS, Clip, ClipContent, Project, SAMPLE_RATE, TrackKind};
 use crate::render::{Pending, Renderer, Wait};
+use crate::replace::{in_use, replace};
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
@@ -337,6 +338,9 @@ pub fn export(
     if let Some((path, _)) = captions.chain(chapters).find(|(path, _)| path.symlink_metadata().is_ok()) {
         bail!("OUTPUT_EXISTS: {} already exists; choose a new export path", path.display());
     }
+    if options.replace_existing && in_use(out) {
+        return Err(destination_in_use(out));
+    }
     prepare_sound(project, cache_dir, cancel)?;
     let measured = if let Some(format) = sound {
         write_beside_as(out, format.ext(), options.replace_existing, cancel, |tmp| {
@@ -602,6 +606,13 @@ pub fn check_source_path(project: &Project, path: &Path) -> Result<()> {
     Ok(())
 }
 
+const HELD_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn destination_in_use(out: &Path) -> anyhow::Error {
+    let name = out.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    anyhow!("DESTINATION_IN_USE: {name}")
+}
+
 pub(crate) fn publish(tmp: &Path, out: &Path, replace_existing: bool, cancel: &AtomicBool) -> Result<()> {
     publish_with(tmp, out, replace_existing, cancel, |from, to| std::fs::hard_link(from, to))
 }
@@ -619,7 +630,8 @@ fn publish_with(
     }
     let cannot_write = |error: std::io::Error| anyhow!(error).context(format!("Cannot write {}", out.display()));
     if replace_existing {
-        return std::fs::rename(tmp, out).map_err(cannot_write);
+        return replace(tmp, out, HELD_PATIENCE)
+            .map_err(|error| if in_use(out) { destination_in_use(out) } else { cannot_write(error) });
     }
     let exists = || anyhow!("OUTPUT_EXISTS: choose a new export path");
     // Linking on the same filesystem atomically refuses an existing destination.

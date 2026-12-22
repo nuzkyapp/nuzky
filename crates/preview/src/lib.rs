@@ -355,6 +355,12 @@ fn run<F: Frames>(
                 }
             }
 
+            if let Some(audio) = st.audio.take_if(|audio| audio.lost()) {
+                st.t_us = audio.now_us().clamp(0, st.project.duration_us().max(0));
+                st.pace = None;
+                play(&mut st, audio.rate(), &cache_dir, &muted);
+            }
+
             if let Some(audio) = &st.audio {
                 let end = st.project.duration_us();
                 let now = audio.now_us();
