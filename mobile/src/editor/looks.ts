@@ -25,6 +25,7 @@ export async function importLut(clipIds: string[]) {
   if (useLuts.getState().importing) return;
   const epoch = sessionEpoch();
   let added: LutInfo | null = null;
+  const failed: { name: string; why: string }[] = [];
   try {
     const picked = await getDocumentAsync({ type: '*/*', multiple: true, copyToCacheDirectory: true });
     if (picked.canceled) return;
@@ -33,10 +34,14 @@ export async function importLut(clipIds: string[]) {
       try {
         added = await result<LutInfo>('importLut', { path: localPath(file.uri), name: file.name });
       } catch (e) {
-        useEngine.setState({ error: `Couldn't import “${file.name}”. ${message(e)}` });
+        failed.push({ name: `“${file.name}”`, why: message(e) });
       }
       const copy = new File(file.uri);
       if (copy.exists) copy.delete();
+    }
+    if (failed.length > 0) {
+      const why = failed.length === 1 ? failed[0].why : 'Export or download them again as 3D .cube files.';
+      useEngine.setState({ error: `Couldn't import ${listed(failed.map((f) => f.name))}. ${why}` });
     }
     await loadLuts();
     const lut = added;
