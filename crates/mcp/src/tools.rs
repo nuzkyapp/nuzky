@@ -30,7 +30,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::{
-    activity, chapters, cuts, inputs, media, params::*, phone, reels, transcript, translate, vision_models, waveform,
+    activity, chapters, cuts, inputs, media, mix, params::*, phone, reels, transcript, translate, vision_models,
+    waveform,
 };
 
 const PREVIEW_CHARS: usize = 400;
@@ -432,13 +433,13 @@ impl Backend {
             "relink_media" => self.relink(parse(arguments)?, state),
             "search_sounds" => search_sounds(parse(arguments)?),
             "add_sound" => self.add_sound(parse(arguments)?, state),
+            "mix_sound" => self.mix_sound(parse(arguments)?, state),
             "add_youtube_video" => self.add_youtube_video(parse(arguments)?, state),
             "import_web_image" => self.import_web_image(parse(arguments)?, state),
             "add_sticker" => self.add_sticker(parse(arguments)?, state),
             "activity" => self.activity(parse(arguments)?, state),
             "clip_metadata" => self.clip_metadata(parse(arguments)?, state),
             "quiet_point" => self.quiet_point(parse(arguments)?, state),
-            "audio_spectrum" => self.audio_spectrum(parse(arguments)?, state),
             "describe_clip" => self.describe_clip(parse(arguments)?, state),
             "track_object" => self.track_object(parse(arguments)?, state),
             "analyze" => self.analyze(parse(arguments)?, state),
@@ -766,19 +767,34 @@ impl Backend {
         }
     }
 
-    fn audio_spectrum(&self, args: AudioSpectrum, state: &SessionState) -> Result<Value> {
-        let project = self.media_project(&state.project);
-        let part = inputs::part(&project, args.clip_id.as_deref(), args.asset_id.as_deref(), args.range_us)?;
-        ensure!(nuzky_engine::audio::has_audio(&part.asset), "NO_SOUND: {} has no sound", part.asset.name);
-        ensure!(part.range.1 - part.range.0 >= 500_000, "INVALID_RANGE: listen to at least 0.5 s");
-        self.prepare_assets(vec![part.asset.clone()], state, "audio_spectrum")?;
-        let found = inputs::spectrum(&self.host.cache_dir, &part)?
-            .context("INVALID_RANGE: the file has less than 0.5 s of sound there")?;
-        let mut result = part.describe();
-        for (key, value) in serde_json::to_value(found)?.as_object().into_iter().flatten() {
-            result[key] = value.clone();
+    /// Listens to the whole video, and with a run also mixes it, as one edit of the run.
+    fn mix_sound(&self, args: MixSound, state: &SessionState) -> Result<Value> {
+        if let Some(run) = &args.run_id {
+            owns_run(state, run)?;
         }
-        Ok(result)
+        let project = self.media_project(&state.project);
+        let words = transcript::derive(&project, &self.host.transcripts).map(|d| d.words).unwrap_or_default();
+        let touched = std::cell::Cell::new(std::time::Instant::now());
+        let going = || {
+            ensure!(!self.closed.load(Ordering::Acquire), mix::STOPPED);
+            if let Some(run) = &args.run_id {
+                self.host.session.check_run(run)?;
+                // A long video is mixed for longer than a run stays open without a call.
+                if touched.get().elapsed().as_secs() >= 5 {
+                    touched.set(std::time::Instant::now());
+                    self.host.session.touch_run(None, |open| open == run)?;
+                }
+            }
+            Ok(())
+        };
+        let mixed = mix::plan(&project, &words, &self.host.cache_dir, &args, &going)?;
+        let mut answer = mixed.answer;
+        if let Some(run) = args.run_id.as_ref().filter(|_| !mixed.edits.is_empty()) {
+            let expect = Expect { revision: Some(state.stamp.revision), speech_layout_key: None };
+            let result = self.host.session.apply_edits(run, &new_id(), mixed.edits, expect)?;
+            answer["revision"] = json!(result.stamp.revision);
+        }
+        Ok(answer)
     }
 
     fn describe_clip(&self, args: DescribeClip, state: &SessionState) -> Result<Value> {
@@ -2432,8 +2448,16 @@ impl Backend {
         } else {
             Value::Null
         };
+        let mut sound = Value::Null;
+        if let Some(asked) = &args.sound {
+            self.going()?;
+            let music = Some(asked.clone()).filter(|asked| asked != "voice");
+            let mix = MixSound { run_id: Some(run.to_owned()), music, ..Default::default() };
+            sound = self.mix_sound(mix, &self.host.session.state()?)?;
+        }
         let project = self.media_project(&self.host.session.state()?.project);
         Ok(json!({
+            "sound": sound,
             "cut": {"duration_us": cut["duration_us"], "removed_us": cut["removed_us"], "preview_text": cut["preview_text"],
                     "from_style": cut["from_style"], "style_warnings": cut["style_warnings"]},
             "reframe": reframed,

@@ -152,6 +152,22 @@ pub fn clean(
     Ok(())
 }
 
+/// How likely each 10 ms of interleaved stereo `input` is speech, 0 to 1, as RNNoise hears it.
+pub fn speech_likelihood(input: &[f32]) -> Vec<f32> {
+    let mut denoise = DenoiseState::new();
+    let (mut frame, mut ignored) = ([0f32; FRAME], [0f32; FRAME]);
+    input
+        .chunks_exact(FRAME * CHANNELS)
+        .map(|block| {
+            for (mono, pair) in frame.iter_mut().zip(block.as_chunks::<CHANNELS>().0) {
+                let sum: f32 = pair.iter().filter(|s| s.is_finite()).sum();
+                *mono = sum / CHANNELS as f32 * I16;
+            }
+            denoise.process_frame(&mut ignored, &frame)
+        })
+        .collect()
+}
+
 /// One channel through the whole chain.
 struct Channel {
     high_pass: [Biquad; 3],

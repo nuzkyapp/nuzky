@@ -32,7 +32,7 @@ Where a picture or a video the user gave you fits what is said, use it before an
 - One new thing at a time. Captions and one graphic are what a viewer can follow; while a picture has to be read, hold the framing still, and give it the time its words need (motion-graphics has the measure).
 - The hook and the payoff get the strongest moments; the middle must not outdo them.
 - One family for the whole video: one accent colour and one font, from the creator's style or their captions, two or three kinds of entrance, one or two transitions, one look for every picture shown. Ten different ideas read as a pack of templates.
-- A sound belongs to what moves: a whoosh under something that flies in, a pop or a click under something that appears, well under the voice and not on every one (music). The same few sounds through the video.
+- A sound belongs to what moves: a whoosh under something that flies in, a pop or a click under something that appears, not on every one: once the picture is done, `mix_sound` with `auto_effects` places them and mixes the rest (music).
 
 ### Where things go
 
