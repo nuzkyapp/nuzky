@@ -1184,11 +1184,13 @@ impl Project {
         at
     }
 
-    /// A track of `kind` free over [start, end) that is kept in place or not, creating one if needed.
-    /// Captions tracks only take generated captions, so regenerating them never removes a title.
+    /// A track of `kind` free over [start, end) that is kept in place or not, creating one if needed. Pictures go
+    /// under the titles shown then. Captions tracks only take generated captions, so regenerating them never removes a
+    /// title.
     fn free_track(&mut self, kind: TrackKind, start: i64, end: i64, keep_in_place: bool) -> usize {
-        let found = self
-            .tracks
+        let title = |&i: &usize| kind == TrackKind::Video && self.shows_title(i, start, end);
+        let below = (1..self.tracks.len()).find(title).unwrap_or(self.tracks.len());
+        let found = self.tracks[..below]
             .iter()
             .enumerate()
             .skip(1)
@@ -1201,11 +1203,29 @@ impl Project {
             .map(|(i, _)| i);
         found.unwrap_or_else(|| {
             let at = match kind {
-                TrackKind::Video => self.tracks.iter().rposition(|t| t.kind == TrackKind::Video).unwrap_or(0) + 1,
+                TrackKind::Video => {
+                    self.tracks[..below].iter().rposition(|t| t.kind == TrackKind::Video).unwrap_or(0) + 1
+                }
                 TrackKind::Audio | TrackKind::Text => self.tracks.len(),
             };
             self.insert_track(at, kind, keep_in_place)
         })
+    }
+
+    /// Whether track `i` has a title, not a caption, during [start, end).
+    fn shows_title(&self, i: usize, start: i64, end: i64) -> bool {
+        let track = &self.tracks[i];
+        track.kind == TrackKind::Text && !track.is_captions() && !self.is_free(i, start, end, None)
+    }
+
+    /// A track for a sticker over [start, end): over the titles shown then, so what was added last is not hidden.
+    fn sticker_track(&mut self, start: i64, end: i64) -> usize {
+        let title = (1..self.tracks.len()).rev().find(|&i| self.shows_title(i, start, end));
+        let Some(title) = title else { return self.free_track(TrackKind::Video, start, end, false) };
+        let free = |&i: &usize| self.tracks[i].kind == TrackKind::Video && self.is_free(i, start, end, None);
+        let found = (title + 1..self.tracks.len()).find(free);
+        let top = self.tracks.iter().rposition(|t| t.kind == TrackKind::Video).unwrap_or(0).max(title);
+        found.unwrap_or_else(|| self.insert_track(top + 1, TrackKind::Video, false))
     }
 
     /// Lays out main-track clips back to back. Existing clips keep their order; a clip
@@ -1925,7 +1945,11 @@ impl Project {
                         ..Transform::default()
                     }
                 });
-                self.add_overlay(&asset, start_us, duration, transform, None, out);
+                let start = start_us.max(0);
+                let track = self.sticker_track(start, start + duration);
+                let clip = Clip::new(new_id(), start, duration, media(&asset, transform, None));
+                out.select.push(clip.id.clone());
+                self.tracks[track].clips.push(clip);
             }
             EditCmd::AddText { start_us, text, style } => {
                 let start = start_us.max(0);
@@ -5169,6 +5193,35 @@ mod tests {
             p.apply(cmd("a", None)).unwrap();
             assert_eq!(p.tracks[3].clips[0].duration_us, 5_000_000);
         }
+    }
+
+    #[test]
+    fn stickers_go_over_the_titles_shown_then_and_other_pictures_under_them() {
+        let mut p = project();
+        p.assets.push(Asset { width: 1024, height: 1024, ..asset("sticker", AssetKind::Image, 0) });
+        p.apply(EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None }).unwrap();
+        let sticker = |start_us| EditCmd::AddSticker {
+            asset_id: "sticker".into(),
+            start_us,
+            duration_us: Some(1_000_000),
+            transform: None,
+        };
+        let track_of = |p: &Project, id: &str| p.find_clip(id).unwrap().0;
+        let style: TextStyle =
+            serde_json::from_value(serde_json::json!({ "fontSize": 95.0, "color": "#ffffff" })).unwrap();
+        let title = p.apply(EditCmd::AddText { start_us: 0, text: "Title".into(), style }).unwrap().select[0].clone();
+        let over = p.apply(sticker(0)).unwrap().select[0].clone();
+        assert!(track_of(&p, &over) > track_of(&p, &title));
+        let another = p.apply(sticker(0)).unwrap().select[0].clone();
+        assert!(track_of(&p, &another) > track_of(&p, &over));
+        let later = p.apply(sticker(1_500_000)).unwrap().select[0].clone();
+        assert_eq!(track_of(&p, &later), track_of(&p, &over));
+        let picture =
+            EditCmd::AddOverlay { asset_id: "sticker".into(), start_us: 2_600_000, duration_us: Some(200_000) };
+        let picture = p.apply(picture).unwrap().select[0].clone();
+        assert!(track_of(&p, &picture) < track_of(&p, &title));
+        let clear = p.apply(sticker(4_000_000)).unwrap().select[0].clone();
+        assert_eq!(track_of(&p, &clear), track_of(&p, &picture));
     }
 
     #[test]
