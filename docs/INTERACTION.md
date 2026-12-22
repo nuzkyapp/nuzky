@@ -501,7 +501,7 @@ A bug report holds the version and the commit it was built from, the system, gra
 
 The web view's own keys and menu do nothing: `F5` and `Ctrl+R` do not reload the window, `Ctrl+P` does not print, `Ctrl+F` opens no browser find bar, and the browser's right-click menu shows only over text fields and selected text.
 
-A project that could not be saved shows Not saved, trying again in the top bar and is saved again every 5 seconds until it works. An export that would replace a video another app holds open, which Windows refuses, says so before it starts. An export into a folder Nuzky may not write to, such as one Windows' Controlled Folder Access protects, says so before it starts too, and an export removes what crashed exports left in its folder a week ago or longer. When headphones connect or the sound output changes during playback, playback goes on through the new output. When the computer has a sound output that does not open, a toast says the preview plays without sound.
+A project that could not be saved shows Not saved, trying again in the top bar and is saved again every 5 seconds until it works. An export that would replace a video another app holds open, which Windows refuses, says so before it starts. An export into a folder Nuzky may not write to, such as one Windows' Controlled Folder Access protects, says so before it starts too, and an export removes what crashed exports left in its folder a week ago or longer. When headphones connect or the sound output changes during playback, playback goes on through the new output. On Windows and macOS, when the computer has a sound output that does not open, a toast says the preview plays without sound.
 
 On Windows, where Nuzky says Trash the interface says Recycle Bin.
 

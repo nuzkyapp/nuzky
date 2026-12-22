@@ -135,7 +135,7 @@ impl AudioOut {
         Self { failed, stream, clock, stop, mixer, start_us, rate, started }
     }
 
-    /// Whether the computer has a sound output that did not open.
+    /// Whether the computer has a sound output that did not open; never on Linux, which does not tell.
     pub fn failed(&self) -> bool {
         self.failed
     }
