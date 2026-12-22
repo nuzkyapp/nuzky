@@ -847,25 +847,27 @@ function jobStopped(kind: string) {
 type RunSummary = {
   epoch: string;
   runId: string;
-  label: string;
+  /** Null for a card already shown, whose last run the AI took back. */
+  label: string | null;
   changes: RunChange[];
   changed: boolean;
   cut: boolean;
 };
 
 /** A run ended, and a moment later what its cut removed is counted. */
-function onRun({ epoch, ...run }: RunSummary) {
+function onRun({ epoch, label, ...run }: RunSummary) {
   const s = useAi.getState();
   if (epoch !== s.epoch || s.demo) return;
   if (s.items.some((it) => it.kind === 'run' && it.runId === run.runId)) {
     const { changes, changed, cut } = run;
     return set({ items: s.items.map((it) => (it.kind === 'run' && it.runId === run.runId ? { ...it, changes, changed, cut } : it)) });
   }
+  if (label === null) return;
   const late = !s.turn && Date.now() - ended.at < CARD_AFTER_MS;
   if (!s.turn && !late) return;
   const last = late ? s.items.at(-1) : undefined;
   const items = last?.kind === 'stopped' || last?.kind === 'error' ? s.items.slice(0, -1) : s.items;
-  const card: ChatItem = { kind: 'run', ...run, stopped: !!s.stopping || (late && ended.stopped) };
+  const card: ChatItem = { kind: 'run', label, ...run, stopped: !!s.stopping || (late && ended.stopped) };
   // An error stays last, where its card has its buttons.
   set({ items: last?.kind === 'error' ? [...items, card, last] : [...items, card] });
 }

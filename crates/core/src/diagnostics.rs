@@ -645,6 +645,7 @@ mod tests {
             ("No access to /Users/jana/Videa/Svatba 12.6 Novákovi", "No access to …"),
             ("No access to /Users/jana/Jana.Nova: denied", "No access to …"),
             ("Saved ~/Projects/wedding.nuzky", "Saved ….nuzky"),
+            (r"DESTINATION_IN_USE: C:\Users\Jana\Svatba final.mp4", "DESTINATION_IN_USE: ….mp4"),
             ("No access to /Users/jana/Movies", "No access to …"),
             ("open file:///home/jana/a.mov", "open ….mov"),
             ("Caption \"Ahoj, tady Jana\" is too long", "Caption \"…\" is too long"),

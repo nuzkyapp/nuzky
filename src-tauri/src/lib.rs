@@ -360,10 +360,10 @@ impl OpenSession {
                     SessionEvent::Saved { revision, error } => {
                         app.emit("saved", store::SavedEvent { revision, error }).ok();
                     }
-                    SessionEvent::RunSummary { changes, step: run_id, .. } => {
+                    SessionEvent::RunSummary { changes, step: run_id, changed, .. } => {
                         app.emit(
                             "run-summary",
-                            serde_json::json!({ "runId": run_id, "changes": changes, "cut": false }),
+                            serde_json::json!({ "runId": run_id, "changes": changes, "changed": changed, "cut": false }),
                         )
                         .ok();
                         // What the cut removed reads the history and the transcripts, so it follows a moment later,
@@ -380,7 +380,7 @@ impl OpenSession {
                             }
                             app.emit(
                                 "run-summary",
-                                serde_json::json!({ "runId": run_id, "changes": changes, "cut": cut }),
+                                serde_json::json!({ "runId": run_id, "changes": changes, "changed": changed, "cut": cut }),
                             )
                             .ok();
                         });
@@ -1417,6 +1417,10 @@ pub fn run() {
                         let app = handle.clone();
                         let asked = handle.run_on_main_thread(move || {
                             let Some(window) = app.get_webview_window("main") else { return };
+                            // Tauri still lists a window that just closed; a start then waits until this Nuzky is gone.
+                            if window.is_minimized().is_err() {
+                                return;
+                            }
                             window.unminimize().and_then(|()| window.set_focus()).ok();
                             log::info!("Another start brought the window to the front");
                             shown.answer();
