@@ -6,12 +6,13 @@ use nuzky_analysis::{
     transcribe_with_regions,
 };
 
-const USAGE: &str = "nuzky-analyze <media> <loudness|silences|scenes|beats|words|fillers> [--lang auto|cs|en] [--model path] [--vad-model path] [--cache path] [--names \"Nůžky, Claude Code\"]";
+const USAGE: &str = "nuzky-analyze <media> <loudness|silences|scenes|still|beats|words|fillers> [--lang auto|cs|en] [--model path] [--vad-model path] [--cache path] [--names \"Nůžky, Claude Code\"]";
 
 enum Command {
     Loudness,
     Silences,
     Scenes,
+    Still,
     Beats,
     Words,
     Fillers,
@@ -26,6 +27,7 @@ fn main() -> Result<()> {
         Some("loudness") => Command::Loudness,
         Some("silences") => Command::Silences,
         Some("scenes") => Command::Scenes,
+        Some("still") => Command::Still,
         Some("beats") => Command::Beats,
         Some("words") => Command::Words,
         Some("fillers") => Command::Fillers,
@@ -58,6 +60,7 @@ fn main() -> Result<()> {
             })
         }
         Command::Silences => serde_json::to_value(silences(&asset, &cache, SilenceParams::default())?)?,
+        Command::Still => serde_json::to_value(nuzky_analysis::still_ranges_cancellable(&asset, || false, |_| ())?)?,
         Command::Scenes => serde_json::to_value(scene_cuts(&asset, SceneParams::default())?)?,
         Command::Beats => serde_json::to_value(nuzky_analysis::beats_cancellable(&asset, &cache, || false)?)?,
         Command::Words | Command::Fillers => {

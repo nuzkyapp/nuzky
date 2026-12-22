@@ -2,6 +2,7 @@
 
 use crate::event::{AgentEvent, ErrorCode, ToolStatus};
 use crate::turn::{Message, SYSTEM, Step, TurnRequest};
+use crate::user_env::user_command;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::process::Command;
@@ -15,7 +16,7 @@ fn settings() -> Value {
 pub(crate) fn command(req: &TurnRequest) -> Command {
     let env: Map<String, Value> = req.mcp.env.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
     let mcp = json!({"mcpServers": {"nuzky": {"type": "stdio", "command": req.mcp.command, "args": req.mcp.args, "env": env}}});
-    let mut c = Command::new(&req.exe);
+    let mut c = user_command(&req.exe);
     c.env("PATH", crate::discover::agent_path());
     c.args([
         "-p",

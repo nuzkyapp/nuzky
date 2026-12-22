@@ -17,6 +17,7 @@ mod event;
 mod offer;
 mod opencode;
 mod turn;
+mod user_env;
 
 pub use anthropic::{API as ANTHROPIC_API, ClaudeRequest, check_key as check_claude_key, forget_thinking};
 pub use antigravity::models as antigravity_models;
@@ -26,3 +27,6 @@ pub use discover::{AgentId, AgentInfo, SignIn, find, run, run_with_input, run_wi
 pub use discover::{kill_tree, no_window};
 pub use event::{AgentEvent, ErrorCode, ToolStatus};
 pub use turn::{McpServer, Message, Turn, TurnRequest};
+#[cfg(target_os = "linux")]
+pub use user_env::in_appimage;
+pub use user_env::{user_command, user_var};

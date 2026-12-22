@@ -5,6 +5,7 @@ import {
   Eye,
   LayoutTemplate,
   MoveUpRight,
+  Pipette,
   ScanFace,
   Shapes,
   SquarePlay,
@@ -15,6 +16,7 @@ import { StyleSheet, View } from 'react-native';
 
 import { fillScale } from '../../../../src/lib/framing';
 import { motionOf, ownTransform } from '../../../../src/lib/keyframes';
+import { keyOf } from '../../../../src/lib/screenKey';
 import { isPip, placedIn, rotated, splitsFor } from '../../../../src/lib/splitScreen';
 import { edit } from '../../engine';
 import type { Clip, Project } from '../../types';
@@ -24,6 +26,7 @@ import type { Item, ItemTool } from '../tools';
 import { ToolPanel } from '../ToolPanel';
 import { AnimationPanel } from './Animation';
 import { BackgroundPanel, EyeContactPanel, backgroundOf, looksAtLens } from './Background';
+import { ChromaKeyPanel } from './ChromaKey';
 import { CornersPanel, hasShape } from './Corners';
 import { CROP, CropPanel } from './Crop';
 import { FOLLOW, FollowPanel, canFollow } from './Follow';
@@ -182,6 +185,15 @@ export const PICTURE_TOOLS: ItemTool[] = [
     when: isMedia,
     useOn: ({ clip }) => backgroundOf(clip).type !== 'none',
     Panel: ({ project, item }) => <BackgroundPanel project={project} items={[item]} />,
+  },
+  {
+    id: 'chromaKey',
+    label: 'Chroma key',
+    Icon: Pipette,
+    kinds: ['video', 'overlay'],
+    when: isMedia,
+    useOn: ({ clip }) => keyOf(clip) !== null,
+    Panel: ({ project, item }) => <ChromaKeyPanel project={project} items={[item]} />,
   },
   {
     id: 'animation',

@@ -13,7 +13,11 @@ export interface RunChange {
 export interface Step {
   id: string;
   title: string;
-  status: "running" | "done" | "failed" | "stopped" | "interrupted";
+  /**
+   * `retrying`: it failed while the agent still works, which may yet do it another way. `skipped`: the agent only wanted
+   * to look at something and went on without it. `failed`: the turn is over and nothing made up for it.
+   */
+  status: "running" | "done" | "retrying" | "skipped" | "failed" | "stopped" | "interrupted";
   detail: string | null;
 }
 
@@ -60,9 +64,10 @@ export const HIDDEN = new Set(["begin_run", "end_run", "job"]);
 export const OFFER = "suggest_options";
 export const SEARCHING = "Searching the web";
 
+const IMPORTING = "Importing media";
+
 const TITLES: Record<string, string> = {
   get_guide: "Reading the guide",
-  get_style: "Reading your style",
   get_state: "Read the project",
   get_transcript: "Read the transcript",
   get_cuts: "Read the cuts",
@@ -70,8 +75,10 @@ const TITLES: Record<string, string> = {
   apply_edits: "Editing",
   edit_transcript: "Cutting by the transcript",
   rough_cut: "Making the rough cut",
+  choose_take: "Switching to another take",
   correct_words: "Correcting words",
   apply_zooms: "Adding zooms",
+  zoom_on_clicks: "Zooming on clicks",
   apply_motion: "Adding motion",
   cut_to_beats: "Cutting to the beat",
   build_captions: "Adding captions",
@@ -81,12 +88,22 @@ const TITLES: Record<string, string> = {
   propose_chapters: "Suggesting chapters",
   inspect_frames: "Checking frames",
   activity: "Scanning picture and sound",
-  import_media: "Importing media",
+  get_waveform: "Listening to the sound",
+  import_media: IMPORTING,
   relink_media: "Relinking missing media",
   add_sticker: "Adding a sticker",
+  search_sounds: "Looking for sounds",
+  add_sound: "Adding a sound",
+  find_broll: "Looking for B-roll",
+  add_youtube_video: "Getting a video from YouTube",
   export_video: "Exporting",
+  export_timeline: "Exporting for another editor",
   export_thumbnail: "Exporting the cover",
+  inspect_thumbnail: "Checking the cover",
   undo_run: "Undoing its changes",
+  undo_to: "Restoring a version",
+  list_history: "Reading the versions",
+  resolve_recovery: "Recovering the project",
   web_search: SEARCHING,
   import_web_image: "Getting a picture from the web",
   inspect_image: "Looking at a picture",
@@ -96,21 +113,54 @@ const TITLES: Record<string, string> = {
   audio_spectrum: "Listening for hum and whine",
   describe_clip: "Describing a clip",
   track_object: "Following an object",
-  search_sounds: "Looking for sounds",
-  add_sound: "Adding a sound",
+  follow_object: "Keeping something in the frame",
+  segment_subject: "Cutting out the subject",
   reframe: "Following the face",
-  get_waveform: "Listening to the sound",
+  propose_reels: "Suggesting reels",
+  make_reels: "Making reels",
+  measure_template: "Measuring another video's edit",
+  use_template: "Using another video's edit",
+  get_style: "Reading your style",
+  change_style: "Changing your style",
+  set_cut_level: "Changing how tightly to cut",
+  list_plugins: "Looking through plugins",
+  run_plugin: "Running a plugin",
+  save_plugin: "Saving a plugin",
 };
 
 const ANALYSES: Record<string, string> = {
   silences: "Finding pauses",
   loudness: "Measuring loudness",
   scenes: "Finding scene changes",
+  still: "Finding where nothing moves",
   fillers: "Finding filler words",
   retakes: "Finding retakes",
   emphasis: "Finding sentences to zoom",
+  thumbnail_frames: "Finding frames for a cover",
+  covered_faces: "Finding covered faces",
   beats: "Finding the beat",
 };
+
+/** Calls that only look at what is there: without one the agent knows less, and the user still has everything. */
+const LOOKS = new Set([
+  "get_guide",
+  "get_state",
+  "get_transcript",
+  "get_cuts",
+  "get_chapters",
+  "get_style",
+  "get_waveform",
+  "quiet_point",
+  "audio_spectrum",
+  "inspect_frames",
+  "inspect_image",
+  "inspect_thumbnail",
+  "frame_sheet",
+  "text_styles",
+  "clip_metadata",
+  "list_history",
+  "list_plugins",
+]);
 
 const JOBS: Record<string, string> = {
   transcription: "Transcribing",
@@ -129,11 +179,11 @@ export const jobTitle = (kind: string) => JOBS[kind] ?? "Working";
 
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" ? (v as Record<string, unknown>) : {});
 
-/** A short step title for a tool call, from what it was asked; tools from elsewhere keep their own name. */
+/** A short step title for a tool call, from what it was asked; tools from elsewhere keep their own name, as words. */
 export function stepTitle(raw: string, input?: unknown): string {
   const name = toolName(raw);
-  if (name === "analyze") return ANALYSES[String(obj(input).kind)] ?? "Analysing the sound";
-  return TITLES[name] ?? name;
+  if (name === "analyze") return ANALYSES[String(obj(input).kind)] ?? "Analysing the video";
+  return TITLES[name] ?? name.replace(/^mcp__/, "").replace(/[_\s]+/g, " ").trim().replace(/^./, (c) => c.toUpperCase());
 }
 
 const host = (url: unknown): string | null => {
@@ -160,17 +210,81 @@ export function stepDetail(raw: string, input?: unknown): string | null {
   return null;
 }
 
-/** A step's status as the agent reports it, but one that ends once Stop was pressed was cut short: its job stops first and answers as if it were done. */
-export const stepStatus = (status: "running" | "done" | "failed", stopping: boolean): Step["status"] => (stopping && status !== "running" ? "stopped" : status);
+export interface ToolCall {
+  id: string;
+  name: string;
+  status: "running" | "done" | "failed";
+  /** Left out of updates that say nothing new about it. */
+  input?: unknown;
+}
 
-/** The steps as rows: the same step several times in a row is one that says how many times; a failed one keeps its own. */
+/** A step's status as the agent reports it, but one that ends once Stop was pressed was cut short: its job stops first and answers as if it were done. */
+function stepStatus({ name, status }: ToolCall, stopping: boolean): Step["status"] {
+  if (stopping && status !== "running") return "stopped";
+  if (status !== "failed") return status;
+  return LOOKS.has(toolName(name)) ? "skipped" : "retrying";
+}
+
+/** The same work done again: any later call of the kind makes up for a failed one, but an import only for its own file. */
+const sameWork = (a: Step, b: Step) => a.title === b.title && (a.title !== IMPORTING || a.detail === b.detail);
+
+type Item = { kind: string };
+type Steps = { kind: "steps"; steps: Step[] };
+const isSteps = (item: Item): item is Steps => item.kind === "steps";
+const turnStart = (items: Item[]) => items.map((it) => it.kind).lastIndexOf("user") + 1;
+
+/**
+ * The conversation with a tool call's news. A call is one step for as long as it lasts, also when something else was
+ * shown meanwhile, and a failed one goes once the agent has done the same work after all.
+ */
+export function withCall<T extends Item>(items: T[], call: ToolCall, stopping = false): (T | Steps)[] {
+  const from = turnStart(items);
+  const status = stepStatus(call, stopping);
+  const detail = stepDetail(call.name, call.input);
+  let step: Step = { id: call.id, title: stepTitle(call.name, call.input), status, detail };
+  let known = false;
+  const next = items.map((it, i): T | Steps => {
+    if (!isSteps(it)) return it;
+    // A step still running stays where it is when the user sent another message meanwhile.
+    const before = it.steps.find((s) => s.id === call.id && (i >= from || s.status === "running"));
+    if (!before) return it;
+    known = true;
+    // Updates may come without the input; what the first one said stays.
+    step = { ...step, title: call.input === undefined ? before.title : step.title, detail: detail ?? before.detail };
+    return { kind: "steps", steps: it.steps.map((s) => (s.id === call.id ? step : s)) };
+  });
+  if (!known) {
+    const last = next[next.length - 1];
+    if (last && isSteps(last)) next[next.length - 1] = { kind: "steps", steps: [...last.steps, step] };
+    else next.push({ kind: "steps", steps: [step] });
+  }
+  if (status !== "done") return next;
+  return next.flatMap((it, i): (T | Steps)[] => {
+    if (!isSteps(it)) return [it];
+    const madeUp = (s: Step) => (s.status === "retrying" || (s.status === "skipped" && i >= from)) && sameWork(s, step);
+    const steps = it.steps.filter((s) => !madeUp(s));
+    return steps.length === it.steps.length ? [it] : steps.length ? [{ kind: "steps", steps }] : [];
+  });
+}
+
+/** The steps once the turn is over: what still ran ends as `running`, and what the agent never made up for has failed. */
+export function settled<T extends Item>(items: T[], running: "done" | "stopped" | "interrupted"): T[] {
+  return items.map((it) =>
+    isSteps(it) ? { ...it, steps: it.steps.map((s) => (s.status === "running" ? { ...s, status: running } : s.status === "retrying" ? { ...s, status: running === "stopped" ? "stopped" : "failed" } : s)) } : it,
+  );
+}
+
+/** Steps that did not work out keep their own rows. */
+const APART = new Set<Step["status"]>(["retrying", "skipped", "failed"]);
+
+/** The steps as rows: the same step several times in a row is one that says how many times; one that did not work keeps its own. */
 export function grouped(steps: Step[]): (Step & { times: number })[] {
   const rows: (Step & { times: number })[] = [];
   for (const s of steps) {
     const last = rows[rows.length - 1];
     // Every search shows what it searched for, so only a repeat of the same search joins its row.
     const searches = s.title === SEARCHING && last?.detail !== s.detail;
-    if (last && last.title === s.title && last.status !== "failed" && s.status !== "failed" && !searches) {
+    if (last && last.title === s.title && !APART.has(last.status) && !APART.has(s.status) && !searches) {
       // Calls can run side by side, so the row runs until every one of them is done.
       const status = [last.status, s.status].includes("running") ? "running" : [last.status, s.status].includes("stopped") ? "stopped" : [last.status, s.status].includes("interrupted") ? "interrupted" : s.status;
       rows[rows.length - 1] = { ...s, id: last.id, status, times: last.times + 1 };
@@ -179,8 +293,17 @@ export function grouped(steps: Step[]): (Step & { times: number })[] {
   return rows;
 }
 
+/** Said beside a step that did not simply go through, as its icon alone would not say it. */
+const STATUS_WORDS: Partial<Record<Step["status"], string>> = {
+  retrying: "Didn't work yet",
+  skipped: "Skipped",
+  failed: "Didn't work",
+  stopped: "Stopped",
+  interrupted: "Interrupted",
+};
+
 /** What a row of `grouped` says beside its title. */
-export const rowDetail = (s: Step & { times: number }) => (s.status === "stopped" ? "Stopped" : s.status === "interrupted" ? "Interrupted" : s.times > 1 ? `${s.times} times` : s.detail);
+export const rowDetail = (s: Step & { times: number }) => STATUS_WORDS[s.status] ?? (s.times > 1 ? `${s.times} times` : s.detail);
 
 export function offered(input: unknown): { question: string | null; options: Choice[] } | null {
   const args = obj(input);

@@ -663,6 +663,87 @@ fn audio_formats_hold_the_same_sound_and_loudness_levels_it() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// Loud speech with music alone between, as in a demo video. To bring the whole to -14 LUFS the export used to put on
+/// gain that only the music took, as the limiter held the speech: the music came up to it. Speech without music, however
+/// uneven, lands on the target, also with sound effects or a camera's faint sound on another track.
+#[test]
+fn levelling_keeps_the_music_as_far_under_the_speech_as_in_the_project() {
+    if !available() {
+        return;
+    }
+    let d = dir(&format!("balance-{}", nuzky_engine::edit::new_id()));
+    let voice = SPEECH.split("+4.5").next().unwrap();
+    let speech = format!("aevalsrc={voice}|{voice}:s=48000:d=9");
+    let mut p = Project::new("balance");
+    (p.canvas.width, p.canvas.height) = (64, 64);
+    for (id, source) in [
+        ("speech", format!("{speech},volume=0.7,asoftclip=type=tanh")),
+        ("uneven", format!("{speech},volume='if(lt(t,5),0.3,0.1)':eval=frame")),
+        ("music", "sine=f=330:r=48000:d=21,aformat=channel_layouts=stereo,volume=0.9".to_owned()),
+        ("camera", "anoisesrc=color=pink:amplitude=0.004:seed=1:sample_rate=48000:duration=9".to_owned()),
+    ] {
+        let file = d.join(format!("{id}.wav"));
+        ff(&["-f", "lavfi", "-i", &source, "-ac", "2", "-c:a", "pcm_f32le"], &file);
+        p.assets.push(probe(&file, id.into()).unwrap());
+    }
+    let empty = p.tracks[0].clone();
+    // Each track as the file it plays and where, in seconds from and for.
+    let export_of = |name: &str, tracks: &[(&str, &[(f64, f64)])], audio_loudness: AudioLoudness| {
+        let mut p = p.clone();
+        p.tracks = tracks
+            .iter()
+            .enumerate()
+            .map(|(n, (asset, parts))| {
+                let mut track = empty.clone();
+                (track.id, track.kind) = (format!("track-{n}"), TrackKind::Audio);
+                let us = |s: f64| (s * 1e6) as i64;
+                let parts = parts.iter().enumerate();
+                track.clips =
+                    parts.map(|(i, (from, long))| clip(&format!("{n}-{i}"), asset, us(*from), us(*long))).collect();
+                track
+            })
+            .collect();
+        let out = d.join(format!("{name}.wav"));
+        let sound = ExportOptions { audio_only: true, audio_loudness, ..options() };
+        export(&p, &d.join("cache"), &out, &sound, &AtomicBool::new(false), |_| {}).unwrap();
+        out
+    };
+
+    let music: (&str, &[(f64, f64)]) = ("music", &[(0.0, 21.0)]);
+    // `heard`: the seconds within the phrases of `SPEECH`, 2.2 s of every 3.
+    for (name, speech, heard) in [
+        ("one take", [(0.0, 9.0)].as_slice(), [(0, 2), (3, 5), (6, 8)].as_slice()),
+        ("short lines", &[(0.0, 2.0), (4.0, 2.0), (8.0, 2.0), (12.0, 2.0)], &[(0, 2), (4, 6), (8, 10), (12, 14)]),
+    ] {
+        let apart = |audio_loudness: AudioLoudness| {
+            let sound = decode(&export_of(name, &[("speech", speech), music], audio_loudness));
+            let part = |parts: &[(usize, usize)]| {
+                let mut meter = Meter::new();
+                parts.iter().for_each(|(from, to)| meter.push(&sound[from * 96_000..to * 96_000]));
+                meter.finish().integrated.unwrap()
+            };
+            part(heard) - part(&[(15, 20)])
+        };
+        let (project, social) = (apart(AudioLoudness::Project), apart(AudioLoudness::Social));
+        eprintln!("QA balance: {name} {project:.2} LU over the music in the project, {social:.2} LU levelled");
+        assert!(project > 6.0, "{name}: the speech stands out in the project: {project}");
+        assert!((project - social).abs() <= 1.3, "{name}: {project} LU apart in the project, {social} LU levelled");
+    }
+
+    let uneven: (&str, &[(f64, f64)]) = ("uneven", &[(0.0, 9.0)]);
+    for (name, tracks) in [
+        ("speech alone", vec![uneven]),
+        ("a sound effect", vec![uneven, ("music", &[(4.0, 0.3)])]),
+        ("five effects", vec![uneven, ("music", &[(1.0, 0.3), (2.5, 0.3), (4.0, 0.3), (6.0, 0.3), (8.0, 0.3)])]),
+        ("a camera's sound", vec![uneven, ("camera", &[(0.0, 9.0)])]),
+    ] {
+        let lufs = ebur128(&export_of(name, &tracks, AudioLoudness::Social)).0;
+        eprintln!("QA balance: speech with {name} at {lufs} LUFS");
+        assert!((lufs + 14.0).abs() <= 0.3, "{name}: {lufs} LUFS");
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 fn reels() -> ExportOptions {
     ExportOptions { delivery: Some(Delivery::Reels), replace_existing: true, ..ExportOptions::default() }
 }
