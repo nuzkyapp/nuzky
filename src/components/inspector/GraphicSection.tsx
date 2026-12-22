@@ -1,8 +1,11 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { AlertTriangle } from "lucide-react";
+import { plainError } from "../../lib/api";
 import { LARGEST_INPUT, inputLabel, readInput, type GraphicInput } from "../../lib/graphics";
 import { editClip } from "../../lib/store";
 import type { GraphicValue } from "../../lib/types";
 import { NumberInput, Section, useLockReason } from "../ui";
+import { GetPersonModel, usePersonModel } from "./BackgroundSection";
 import { FieldRow } from "./TextSection";
 
 const TALLEST_FIELD = 104;
@@ -66,6 +69,24 @@ function NumberRow({ input, save }: { input: Extract<GraphicInput, { kind: "numb
       <span className="min-w-0 flex-1 truncate text-[12px] leading-4 text-muted">{label}</span>
       <NumberInput label={label} value={input.value} min={-LARGEST_INPUT} max={LARGEST_INPUT} step={10 ** -input.decimals} format={format} parse={(typed) => readInput(typed, input.decimals)} onChange={(v) => void save(input.name, v)} className="w-24" />
     </div>
+  );
+}
+
+/** What the person standing in the graphic's 3D scene still needs before they show as they will be exported. */
+export function PersonNeeds() {
+  const models = usePersonModel("person");
+  if (!models || models.downloaded) return null;
+  if (!models.unavailable)
+    return (
+      <div className="px-4 pb-3">
+        <GetPersonModel models={models} what="the person models" set="person" />
+      </div>
+    );
+  return (
+    <p role="status" className="flex items-start gap-1.5 px-4 pb-3 text-[12px] text-muted">
+      <AlertTriangle size={14} className="mt-px shrink-0 text-warn" />
+      {plainError(models.unavailable)}
+    </p>
   );
 }
 

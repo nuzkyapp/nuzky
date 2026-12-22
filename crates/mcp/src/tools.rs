@@ -23,7 +23,7 @@ use nuzky_engine::{
 use nuzky_session::{
     Expect, Mode, ProjectSession, SessionState, Target,
     host::Host,
-    jobs::{Progress, check_cancel, wait_turn},
+    jobs::{GLANCE, MATTE, Progress, check_cancel, wait_turn},
 };
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde::de::DeserializeOwned;
@@ -40,11 +40,41 @@ const WHOLE_CALL: std::time::Duration = std::time::Duration::from_secs(50);
 /// apply_edits leaves out clips longer than this: restyling 117 captions once answered 64 thousand characters,
 /// more than the agent could read.
 const MAX_CLIPS_CHARS: usize = 8_000;
+/// Things named that an edit put over others.
+const MAX_LIES_OVER: usize = 8;
+
+/// The clips `edits` put somewhere in the picture or in time, and whether they add any. What a cut, a trim or a change of
+/// the look moves along is where someone wanted it.
+fn places(edits: &[EditCmd]) -> (Vec<String>, bool) {
+    let adds = |edit: &EditCmd| {
+        matches!(
+            edit,
+            EditCmd::AddPictureInPicture { .. }
+                | EditCmd::AddOverlay { .. }
+                | EditCmd::AddSticker { .. }
+                | EditCmd::AddText { .. }
+                | EditCmd::AddGraphic { .. }
+                | EditCmd::DuplicateClip { .. }
+                | EditCmd::PasteClips { .. }
+        )
+    };
+    let placed = edits.iter().flat_map(|edit| match edit {
+        EditCmd::UpdateGraphic { clip_id, .. }
+        | EditCmd::MoveClip { clip_id, .. }
+        | EditCmd::SetKeyframes { clip_id, .. }
+        | EditCmd::UpdateClip { clip_id, transform: Some(_), .. } => vec![clip_id.clone()],
+        EditCmd::MoveClips { clip_ids, .. } => clip_ids.clone(),
+        _ => Vec::new(),
+    });
+    (placed.collect(), edits.iter().any(adds))
+}
 /// Claude Code keeps a text result over 50,000 characters in a file, which an agent with only Nuzky's tools cannot
 /// read, so the unfiltered state and a page of the transcript stay under it.
 const MAX_STATE_CHARS: usize = 45_000;
 const MAX_TRANSCRIPT_CHARS: usize = 45_000;
 const MAX_CUTS_CHARS: usize = 45_000;
+/// How long a tool that answers with a picture waits for a person's outline.
+const MATTES_WITHIN: std::time::Duration = std::time::Duration::from_secs(45);
 /// inspect_frames of a graphic shows this many frames across it unless times_us gives them.
 const GRAPHIC_FRAMES: usize = 12;
 /// Width of the frames the contrast of a graphic's texts is measured on.
@@ -78,6 +108,40 @@ pub struct Client {
     pub access: Access,
 }
 
+/// A person's outline a picture waits for: the job that finds it and how much of it is done, in percent; none while the
+/// app asks the user for the models.
+#[derive(Debug)]
+pub(crate) struct Outline {
+    pub job: String,
+    pub done: Option<u32>,
+}
+
+impl std::error::Error for Outline {}
+
+impl std::fmt::Display for Outline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let how_far = match self.done {
+            Some(done) => format!("{done} % done"),
+            None => "the app is asking the user to download the models it needs".into(),
+        };
+        write!(
+            f,
+            "MATTE_NOT_READY: finding the person behind whom the clips' backgrounds go and measuring the eyes of clips \
+             with eye contact, as job {}; {how_far}; wait with job action wait until done, then try again",
+            self.job
+        )
+    }
+}
+
+impl Outline {
+    /// Reads it back from the answer to a refused call.
+    pub(crate) fn read(answer: &str) -> Option<Self> {
+        let (_, after) = answer.split_once("MATTE_NOT_READY")?;
+        let (job, rest) = after.split_once("as job ")?.1.split_once("; ")?;
+        Some(Self { job: job.to_owned(), done: rest.split_once(" % done;").and_then(|(done, _)| done.parse().ok()) })
+    }
+}
+
 pub struct Backend {
     pub host: Arc<Host>,
     client: Client,
@@ -94,6 +158,10 @@ pub struct Backend {
     /// Why this agent cannot have the speech model: the user said not now, stopped the download or it failed.
     model_refused: Arc<Mutex<Option<String>>>,
     vision_refused: vision_models::Refused,
+    /// The edits of the last batch that was refused, so its `fix` need not send them again.
+    rejected: Mutex<Option<Value>>,
+    /// The jobs that find the person only in the frames a picture shows, by the revision and the times they are for.
+    glances: Mutex<HashMap<(u64, Vec<i64>), String>>,
     /// The scene model is asked for apart from the face and person models, so declining one keeps the other.
     scene_refused: vision_models::Refused,
     /// How long a job this client's tool starts, or the sound it prepares, is waited for before the tool answers: the
@@ -143,6 +211,8 @@ impl Backend {
             sticker_requests: Mutex::default(),
             model_refused: Arc::default(),
             vision_refused: Arc::default(),
+            rejected: Mutex::default(),
+            glances: Mutex::default(),
             scene_refused: Arc::default(),
             answer_within: None,
             phone: None,
@@ -258,10 +328,27 @@ impl Backend {
         }
         ensure!(read || self.client.access == Access::Write, "READ_ONLY: this client cannot mutate");
         if let Some(run) = arguments.get("run_id").and_then(Value::as_str) {
-            ensure!(mine(run), "INVALID_RUN: run belongs to another client");
-            if name != "undo_run" {
-                self.host.session.check_run(run)?;
+            // A batch that comes after its run ended is kept too, so a new run takes it without its edits sent again.
+            let late = name == "apply_edits" && arguments.get("edits").is_some_and(|edits| !edits.is_null());
+            if late {
+                *self.rejected.lock().unwrap() = arguments.get("edits").cloned();
             }
+            let open = if !mine(run) {
+                Err(anyhow!("INVALID_RUN: run belongs to another client"))
+            } else if name != "undo_run" {
+                self.host.session.check_run(run)
+            } else {
+                Ok(())
+            };
+            open.map_err(|error| {
+                if late {
+                    anyhow!(
+                        "{error:#}. The batch is kept: begin_run, then apply_edits with the new run_id and fix {{}}"
+                    )
+                } else {
+                    error
+                }
+            })?;
         }
         state.read_only |= self.client.access == Access::ReadOnly;
         if name == "inspect_frames" {
@@ -292,6 +379,26 @@ impl Backend {
         Ok(CallToolResult::structured(value))
     }
 
+    /// The arguments of apply_edits with `fix` put into the batch that was refused.
+    fn fixed(&self, mut arguments: Value) -> Result<Value> {
+        let Some(fix) = arguments.as_object_mut().and_then(|a| a.remove("fix")).filter(|fix| !fix.is_null()) else {
+            return Ok(arguments);
+        };
+        let fix = match fix {
+            Value::String(text) => serde_json::from_str(&text).unwrap_or(Value::String(text)),
+            fix => fix,
+        };
+        let Value::Object(fix) = fix else { anyhow::bail!("INVALID_ARGUMENTS: fix maps paths to values") };
+        let edits = self.rejected.lock().unwrap().clone();
+        let mut batch = json!({"edits": edits.context("INVALID_ARGUMENTS: no refused batch to fix; send edits")?});
+        for (path, value) in fix {
+            graphics::scene::set(&mut batch, &path, value)
+                .map_err(|why| anyhow!("INVALID_ARGUMENTS: fix \"{path}\": {why}"))?;
+        }
+        arguments["edits"] = batch["edits"].take();
+        Ok(arguments)
+    }
+
     /// All the runs the AI panel's agent makes for one message are one undo step; another client's run is one by itself.
     fn begin_run(&self, label: String, agent: Option<String>) -> Result<nuzky_session::RunResult> {
         if self.host.jobs.in_conversation(&self.client.id) {
@@ -306,7 +413,12 @@ impl Backend {
             "get_state" => {
                 let args: State = parse(arguments)?;
                 let unfiltered = args.range.is_none() && args.clip_ids.is_none();
+                let named = args.clip_ids.is_some();
                 let mut value = state_value(state, args)?;
+                if !named {
+                    let tracks = value["tracks"].as_array_mut().into_iter().flatten();
+                    tracks.flat_map(|track| track["clips"].as_array_mut().into_iter().flatten()).for_each(outline_3d);
+                }
                 if unfiltered {
                     share_text_defaults(&mut value);
                     compact_clips(&mut value);
@@ -339,16 +451,53 @@ impl Backend {
                 Ok(serde_json::to_value(self.host.session.resolve_recovery(action)?)?)
             }
             "apply_edits" => {
-                let mut a: Apply = parse(arguments)?;
+                let sent = self.fixed(arguments)?;
+                // Kept until the batch is applied, whatever refuses it.
+                *self.rejected.lock().unwrap() = Some(sent["edits"].clone());
+                let short = sent["edits"].to_string().contains("scene_omitted");
+                let mut a: Apply = parse(sent)?;
+                ensure!(
+                    !short || !has_key(&serde_json::to_value(&a.edits)?, "scene_omitted"),
+                    "INVALID_ARGUMENTS: a graphic's scene here is the short form get_state gives, not the scene. Read the \
+                     clip with get_state(clip_ids) and send that, or change parts of it with updateGraphic.set"
+                );
+                ensure!(a.fix.is_none(), "INVALID_ARGUMENTS: fix maps paths to values");
                 check_new_assets(&a.edits)?;
                 self.find_screens(&mut a.edits)?;
                 let warnings = crate::fonts::warnings(a.edits.iter().flat_map(crate::fonts::edit_families));
-                let mut result = serde_json::to_value(self.host.session.apply_edits(
-                    &a.run_id,
-                    &a.request_id,
-                    a.edits,
-                    Expect { revision: a.expected_revision, speech_layout_key: a.expected_speech_layout_key },
-                )?)?;
+                let expect = Expect { revision: a.expected_revision, speech_layout_key: a.expected_speech_layout_key };
+                let (mut placed, adds) = places(&a.edits);
+                let applied = self.host.session.apply_edits(&a.run_id, &a.request_id, a.edits, expect).map_err(|error| {
+                    let why = format!("{error:#}");
+                    if why.contains("GRAPHIC_BROKEN") {
+                        anyhow!(
+                            "{why}. Nothing was applied and the batch is kept: call apply_edits with the same run_id and \
+                             request_id, no edits and fix {{\"edits[…].scene.three.…\": the right value}}, each path as \
+                             above after edits[…].scene"
+                        )
+                    } else {
+                        error
+                    }
+                })?;
+                if adds {
+                    placed.extend(applied.outcome.select.iter().cloned());
+                }
+                let lies_over = self.lies_over(&placed);
+                let mut result = serde_json::to_value(applied)?;
+                if !lies_over.is_empty() {
+                    result["lies_over"] = json!(lies_over);
+                }
+                self.rejected.lock().unwrap().take();
+                // A speaker standing in a 3D scene is found now, not when a frame of it is asked for.
+                if result["graphics"].as_array().is_some_and(|graphics| !graphics.is_empty())
+                    && let Ok(now) = self.host.session.state()
+                    && self.require_mattes(&self.media_project(&now.project), &now).is_err()
+                    && self.host.jobs.running_id(MATTE).is_some()
+                {
+                    result["preparing"] =
+                        json!("the speaker's outline; inspect_frames waits for it, so do not wait first");
+                }
+                result["clips"].as_array_mut().into_iter().flatten().for_each(name_scene);
                 if result["clips"].to_string().len() > MAX_CLIPS_CHARS
                     && let Some(clips) = result.as_object_mut().and_then(|r| r.remove("clips"))
                 {
@@ -566,9 +715,13 @@ impl Backend {
                 found.times
             }
         };
-        self.require_mattes(&project, state)?;
+        self.await_mattes(&project, state, &times)?;
         let bytes = media::contact_sheet(&project, &times, args.width, args.safe_area, &self.host.cache_dir)?;
         info["times_us"] = json!(times);
+        let on_head = nuzky_engine::render::on_heads(&project, &self.host.cache_dir, &times);
+        if !on_head.is_empty() {
+            info["on_head"] = json!(on_head);
+        }
         Ok(CallToolResult::success(vec![
             ContentBlock::text(info.to_string()),
             ContentBlock::image(BASE64_STANDARD.encode(bytes), "image/png"),
@@ -605,7 +758,10 @@ impl Backend {
             let why = graphics::issues(&project).into_iter().find(|(id, _)| id == clip_id).map(|(_, why)| why);
             format!("GRAPHIC_BROKEN: {}", why.unwrap_or_else(|| "the graphic draws nothing".into()))
         })?;
-        self.require_mattes(&project, state)?;
+        let mut at: Vec<i64> = seen.texts.iter().map(|text| text.time_us).collect();
+        at.sort_unstable();
+        at.dedup();
+        self.await_mattes(&project, state, &[&times[..], &at].concat())?;
         let bytes = media::contact_sheet(&project, &times, args.width, args.safe_area, &self.host.cache_dir)?;
         let mut hidden = project.clone();
         if let Some(ClipContent::Graphic { scene, .. }) = hidden
@@ -617,9 +773,6 @@ impl Backend {
         {
             *scene = seen.without_texts;
         }
-        let mut at: Vec<i64> = seen.texts.iter().map(|text| text.time_us).collect();
-        at.sort_unstable();
-        at.dedup();
         let behind = media::frames(&hidden, &at, CONTRAST_WIDTH, &self.host.cache_dir)?;
         let k = CONTRAST_WIDTH as f32 / project.canvas.width.max(1) as f32;
         let contrast: Vec<Value> = seen
@@ -636,7 +789,8 @@ impl Backend {
             .collect();
         let info = json!({"revision": state.stamp.revision, "session_epoch": state.stamp.session_epoch,
             "labels": "seconds.microseconds", "times_us": times, "clip_id": clip_id,
-            "findings": seen.findings, "contrast": contrast, "motion": seen.motion});
+            "findings": seen.findings, "contrast": contrast, "motion": seen.motion,
+            "on_head": nuzky_engine::render::on_heads(&project, &self.host.cache_dir, &times)});
         Ok(CallToolResult::success(vec![
             ContentBlock::text(info.to_string()),
             ContentBlock::image(BASE64_STANDARD.encode(bytes), "image/png"),
@@ -1339,12 +1493,28 @@ impl Backend {
         let result = self.host.session.apply_edits(&args.run_id, &request_id, prepared.edits, expect)?;
         let clip = result.clips.iter().find(|c| matches!(&c.clip.content, nuzky_engine::model::ClipContent::Media { asset_id, .. } if asset_id == &prepared.asset_id)).context("Added sticker is missing")?;
         let nuzky_engine::model::ClipContent::Media { transform, .. } = &clip.clip.content else { unreachable!() };
-        Ok(json!({
+        let mut answer = json!({
             "revision": result.stamp.revision, "session_epoch": result.stamp.session_epoch,
             "asset_id": prepared.asset_id, "clip_id": clip.clip.id, "track_id": clip.track_id,
             "start_us": clip.clip.start_us, "duration_us": clip.clip.duration_us, "transform": transform,
             "sticker": {"key": pick.key, "emoji": pick.emoji, "name": pick.name},
-        }))
+        });
+        let lies_over = self.lies_over(std::slice::from_ref(&clip.clip.id));
+        if !lies_over.is_empty() {
+            answer["lies_over"] = json!(lies_over);
+        }
+        Ok(answer)
+    }
+
+    /// Which of the things an agent `placed` now lie over a title, graphic, emoji or the captions, in words.
+    fn lies_over(&self, placed: &[String]) -> Vec<String> {
+        let Some(state) = (!placed.is_empty()).then(|| self.host.session.state().ok()).flatten() else {
+            return Vec::new();
+        };
+        let placed: Vec<&str> = placed.iter().map(String::as_str).collect();
+        let mut text = nuzky_engine::text::TextRenderer::new();
+        let over = nuzky_vision::covered::Overlays::of(&state.project, &mut text).collisions(&placed, &mut text);
+        over.into_iter().take(MAX_LIES_OVER).map(|c| c.said).collect()
     }
 
     fn analyze(&self, args: Analyze, state: &SessionState) -> Result<Value> {
@@ -2337,7 +2507,7 @@ impl Backend {
             let pauses = transcript::pause_ranges(
                 &project,
                 &derived,
-                transcript::PauseCut::every(pause),
+                transcript::PauseCut { rings_out: true, ..transcript::PauseCut::every(pause) },
                 [keep_before, keep_after],
             )?;
             if !pauses.is_empty() {
@@ -3247,7 +3417,7 @@ impl Backend {
         ensure!((96..=full).contains(&width), "INVALID_ARGUMENTS: width must be 96..={full}");
         cover_media(&project, thumbnail)?;
         if thumbnail.image.is_none() {
-            self.require_mattes(&project, state)?;
+            self.await_mattes(&project, state, &[thumbnail.time_us])?;
         }
         let mut renderer = Renderer::new().context("Starting frame renderer")?;
         renderer.use_mattes(self.host.cache_dir.clone(), Pending::Fail);
@@ -3414,6 +3584,65 @@ impl Backend {
         )
     }
 
+    /// Waits a while for the outlines a picture of the frames at `times` shows, so an agent that asked for several
+    /// pictures at once gets them instead of an error for each. They are found first; those of the rest of the project
+    /// follow in the background, which the preview and an export wait for.
+    fn await_mattes(&self, project: &Project, state: &SessionState, times: &[i64]) -> Result<()> {
+        let cache = &self.host.cache_dir;
+        let eyes = !nuzky_engine::eyes::missing(cache, project).is_empty();
+        let ready = || !eyes && nuzky_engine::matte::missing_at(cache, project, times).is_empty();
+        if ready() {
+            return Ok(());
+        }
+        let Err(error) = self.require_mattes(project, state) else { return Ok(()) };
+        let glance = if eyes { None } else { self.glance(project, state, times) };
+        let Some(job) = glance.clone().or_else(|| self.host.jobs.running_id(MATTE)) else { return Err(error) };
+        let waited = self.host.jobs.wait_for(&self.client.id, &job, MATTES_WITHIN, &self.closed);
+        if ready() {
+            return Ok(());
+        }
+        match glance {
+            Some(job) if waited.is_ok_and(|job| job["status"] == "running") => Err(self.outline(job).into()),
+            _ => self.require_mattes(project, state),
+        }
+    }
+
+    /// The job that finds the person only in the frames at `times`, started unless it runs. None when it ended without
+    /// them or cannot start, such as while the app still asks the user for the models.
+    fn glance(&self, project: &Project, state: &SessionState, times: &[i64]) -> Option<String> {
+        let models = nuzky_analysis::models_dir();
+        if !nuzky_vision::models::missing(nuzky_vision::models::BACKGROUND, &models).is_empty() {
+            return None;
+        }
+        let mut glances = self.glances.lock().unwrap();
+        let running = |job: &str| self.host.jobs.get_for(None, job, false).is_ok_and(|job| job["status"] == "running");
+        let asked = (state.stamp.revision, times.to_vec());
+        if let Some(job) = glances.get(&asked) {
+            return Some(job.clone()).filter(|job| running(job));
+        }
+        glances.retain(|_, job| running(job));
+        let (project, times, cache) = (project.clone(), times.to_vec(), self.host.cache_dir.clone());
+        let run = state.open_run.as_ref().map(|run| run.run_id.as_str());
+        let started =
+            self.host.start_job(&self.client.id, run, GLANCE, state.stamp.clone(), move |cancel, progress| {
+                nuzky_vision::matte::prepare_at(&project, &times, &cache, &models, &cancel, &mut |p| {
+                    progress.set("finding_the_person", Some(p))
+                })?;
+                Ok(json!({"prepared": true}))
+            });
+        let job = started.ok()?["job_id"].as_str()?.to_owned();
+        glances.insert(asked, job.clone());
+        Some(job)
+    }
+
+    /// How far the job that finds the person is.
+    fn outline(&self, job: String) -> Outline {
+        let now = self.host.jobs.get_for(None, &job, false).unwrap_or_default();
+        let asking = now["phase"] == "waiting_for_user";
+        let done = (!asking).then(|| (now["progress"].as_f64().unwrap_or(0.0) * 100.0) as u32);
+        Outline { job, done }
+    }
+
     /// Fails with `MATTE_NOT_READY` naming a job that finds the person in the frames the project's backgrounds
     /// show, when some are not found yet; a running one is named again instead of starting the work twice.
     fn require_mattes(&self, project: &Project, state: &SessionState) -> Result<()> {
@@ -3427,7 +3656,7 @@ impl Backend {
         if !nuzky_engine::eyes::missing(&cache, project).is_empty() {
             vision_models::check(nuzky_vision::models::EYES, &self.vision_refused)?;
         }
-        let job = match self.host.jobs.running_id("matte") {
+        let job = match self.host.jobs.running_id(MATTE) {
             Some(job) => job,
             None => {
                 let project = project.clone();
@@ -3435,7 +3664,7 @@ impl Backend {
                 let started = self.host.start_job(
                     &self.client.id,
                     state.open_run.as_ref().map(|run| run.run_id.as_str()),
-                    "matte",
+                    MATTE,
                     state.stamp.clone(),
                     move |cancel, progress| {
                         vision_models::prepare_mattes(&project, &cache, &refused, &cancel, &progress)?;
@@ -3445,9 +3674,7 @@ impl Backend {
                 started["job_id"].as_str().unwrap_or_default().to_owned()
             }
         };
-        anyhow::bail!(
-            "MATTE_NOT_READY: finding the person behind whom the clips' backgrounds go and measuring the eyes of clips with eye contact, as job {job}; wait with job action wait until done, then try again"
-        )
+        Err(self.outline(job).into())
     }
 
     /// Where a video or a picture the agent exports goes.
@@ -3575,6 +3802,14 @@ fn write_new(out: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 /// get_state's answer, which is also the project a plugin reads.
+fn leave_out_even_lines(track: &mut nuzky_engine::model::Track) {
+    for clip in &mut track.clips {
+        if let ClipContent::Text { style, .. } = &mut clip.content {
+            style.even_lines = false;
+        }
+    }
+}
+
 pub(crate) fn state_value(state: &SessionState, args: State) -> Result<Value> {
     if let Some(range) = args.range {
         ensure!(
@@ -3588,6 +3823,7 @@ pub(crate) fn state_value(state: &SessionState, args: State) -> Result<Value> {
             args.range.is_none_or(|r| clip.start_us < r.end_us && clip.end_us() > r.start_us)
                 && args.clip_ids.as_ref().is_none_or(|ids| ids.contains(&clip.id))
         });
+        leave_out_even_lines(track);
     }
     let mut value = serde_json::to_value(state)?;
     let object = value.as_object_mut().context("Invalid state")?;
@@ -3631,18 +3867,103 @@ pub(crate) fn state_value(state: &SessionState, args: State) -> Result<Value> {
     Ok(value)
 }
 
+/// A graphic's clip without its scene, which its writer knows and which may be longer than the rest of the state: its
+/// name, its inputs and how to read the whole.
+fn name_scene(clip: &mut Value) {
+    let Some(scene) = clip.pointer_mut("/content/scene").filter(|scene| scene["scene_omitted"].is_null()) else {
+        return;
+    };
+    let mut short = json!({"scene_omitted": "read it with get_state(clip_ids)"});
+    for key in ["name", "inputs"] {
+        if let Some(value) = scene.get(key) {
+            short[key] = value.clone();
+        }
+    }
+    *scene = short;
+}
+
+/// `name_scene` of a graphic with a 3D part, whose objects are most of a state, with each of them as
+/// `updateGraphic.set` finds it: `#lamp` by its id, else `[4]` by its place in `three.objects`, what it is, its colour
+/// and text, and the ids inside a group. An agent that did not write the scene then need not read it to change a part.
+fn outline_3d(clip: &mut Value) {
+    let Some(scene) = clip.pointer("/content/scene").filter(|scene| scene["three"].is_object()) else { return };
+    let mut listed = Vec::new();
+    for (at, object) in scene["three"]["objects"].as_array().into_iter().flatten().enumerate() {
+        let mut said = match object["id"].as_str() {
+            Some(id) => format!("#{id}"),
+            None => format!("[{at}]"),
+        };
+        for key in ["type", "color", "text"] {
+            if let Some(what) = object[key].as_str() {
+                said.push(' ');
+                said.extend(what.chars().take(30));
+            }
+        }
+        let mut inside = Vec::new();
+        object["children"].as_array().into_iter().flatten().for_each(|child| ids_in(child, &mut inside));
+        listed.push(if inside.is_empty() { said } else { format!("{said} ({})", inside.join(", ")) });
+    }
+    let mut flat = Vec::new();
+    [&scene["root"], &scene["portrait"]].into_iter().for_each(|part| ids_in(part, &mut flat));
+    let whole = format!("set \"#id.color\" changes a part; to rebuild it, read get_state(clip_ids: [{}])", clip["id"]);
+    name_scene(clip);
+    let short = &mut clip["content"]["scene"];
+    short["scene_omitted"] = json!(whole);
+    short["object_count"] = json!(listed.len());
+    short["three.objects"] = json!(listed);
+    if !flat.is_empty() {
+        short["ids"] = json!(flat);
+    }
+}
+
+fn has_key(value: &Value, key: &str) -> bool {
+    match value {
+        Value::Object(map) => map.contains_key(key) || map.values().any(|value| has_key(value, key)),
+        Value::Array(list) => list.iter().any(|value| has_key(value, key)),
+        _ => false,
+    }
+}
+
+fn ids_in(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            if let (Some(id), true) = (map.get("id").and_then(Value::as_str), map.contains_key("type")) {
+                out.push(format!("#{id}"));
+            }
+            map.values().for_each(|value| ids_in(value, out));
+        }
+        Value::Array(list) => list.iter().for_each(|value| ids_in(value, out)),
+        _ => {}
+    }
+}
+
 /// Clips of the unfiltered state leave out what says nothing: a field that is null, an empty list and an Adjust
 /// of zeros. A reel's hundred captions are then a third shorter, and a beat cut's hundred clips fit the result.
 fn compact_clips(value: &mut Value) {
     let says_nothing = |value: &Value| value.is_null() || value.as_array().is_some_and(Vec::is_empty);
-    let clips = value["tracks"].as_array_mut().into_iter().flatten().flat_map(|track| track["clips"].as_array_mut());
-    for clip in clips.flatten().filter_map(Value::as_object_mut) {
+    let clips = value["tracks"].as_array_mut().into_iter().flatten().flat_map(|track| {
+        // Beside a shared one, a clip's own usual transform is what tells it apart.
+        let shared = track.get("shared_transform").is_some();
+        track["clips"].as_array_mut().into_iter().flatten().map(move |clip| (shared, clip))
+    });
+    for (shared, clip) in clips {
+        name_scene(clip);
+        let Some(clip) = clip.as_object_mut() else { continue };
         clip.retain(|_, value| !says_nothing(value));
         if let Some(content) = clip.get_mut("content").and_then(Value::as_object_mut) {
             content.retain(|key, value| {
                 let neutral = key == "adjust"
                     && value.as_object().is_some_and(|adjust| adjust.values().all(|v| v.as_f64() == Some(0.0)));
-                !says_nothing(value) && !neutral
+                let usual = match key.as_str() {
+                    "cleanVoice" => *value == json!(false),
+                    "fadeInUs" | "fadeOutUs" => value.as_i64() == Some(0),
+                    "speed" => value.as_f64() == Some(1.0),
+                    "transform" => {
+                        !shared && *value == json!({"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0})
+                    }
+                    _ => false,
+                };
+                !says_nothing(value) && !neutral && !usual
             });
         }
     }
@@ -3959,6 +4280,15 @@ fn check_export(project: &Project, measured: &check::Measured, cancel: &AtomicBo
 mod tests {
     use super::*;
     #[test]
+    fn a_refused_picture_says_which_outline_it_waits_for() {
+        for done in [Some(42), None] {
+            let read = Outline::read(&Outline { job: "job-7".into(), done }.to_string()).unwrap();
+            assert_eq!((read.job.as_str(), read.done), ("job-7", done));
+        }
+        assert!(Outline::read("AUDIO_NOT_READY: preparing the sound as job job-7; wait").is_none());
+    }
+
+    #[test]
     fn inspect_frames_reports_deleted_image_name() {
         let dir = std::env::temp_dir().join(format!("inspect-missing-{}", new_id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -4010,6 +4340,72 @@ mod tests {
         asset.path = image.to_string_lossy().into();
         add(&asset, "ok").unwrap();
         assert_eq!(backend.host.session.state().unwrap().project.assets.len(), 1);
+        drop(backend);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_refused_batch_of_graphics_is_fixed_by_its_wrong_parts_and_scenes_stay_out_of_the_state() {
+        let dir = std::env::temp_dir().join(format!("fix-graphics-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("project.nuzky");
+        std::fs::write(&path, serde_json::to_vec(&Project::new("graphics")).unwrap()).unwrap();
+        let backend = Backend::open(&path, true, dir.join("cache")).unwrap();
+        let run = backend.call("begin_run", json!({"label":"graphics"})).unwrap().structured_content.unwrap();
+        let apply = |mut arguments: Value| {
+            arguments["run_id"] = run["run_id"].clone();
+            backend.call("apply_edits", arguments).map(|result| result.structured_content.unwrap())
+        };
+        let graphic = |ball: Value| {
+            json!({"type":"addGraphic","startUs":0,"durationUs":3000000,
+                "scene":{"name":"Balls","three":{"objects":[ball, {"type":"sphere","id":"small","radius":0.2}]}}})
+        };
+        let edits = json!([graphic(json!({"type":"sphere"})), graphic(json!({"type":"sphere","color":7,"count":0}))]);
+        let error = format!("{:#}", apply(json!({"request_id":"a","edits":edits})).unwrap_err());
+        assert!(error.contains("edits[1]") && error.contains("three.objects[0].color"), "{error}");
+        assert!(backend.host.session.state().unwrap().project.duration_us() == 0);
+        let fix = json!({"edits[1].scene.three.objects[0].color":"#ff0000"});
+        let error = format!("{:#}", apply(json!({"request_id":"a","fix":fix})).unwrap_err());
+        assert!(error.contains("count is 1 to"), "the fix is kept and the next thing named: {error}");
+        let fix = json!({"edits[1].scene.three.objects[0].count":null});
+        let done = apply(json!({"request_id":"a","fix":fix})).unwrap();
+        assert_eq!(done["created"].as_array().unwrap().len(), 2);
+        assert!(apply(json!({"request_id":"b","fix":{"edits[0]":null}})).is_err(), "nothing refused is left");
+
+        let whole = json!([{"type":"addShape","startUs":0,"kind":"rectangle"}]);
+        let late = json!({"run_id":"gone","request_id":"d","edits":whole});
+        let error = format!("{:#}", backend.call("apply_edits", late).unwrap_err());
+        assert!(error.starts_with("INVALID_RUN") && error.contains("fix {}"), "{error}");
+        assert_eq!(apply(json!({"request_id":"d","fix":{}})).unwrap()["created"].as_array().unwrap().len(), 1);
+
+        let clip = done["created"][1].as_str().unwrap();
+        let set = json!([{"type":"updateGraphic","clipId":clip,"set":{"#small.radius":0.4}}]);
+        apply(json!({"request_id":"c","edits":set})).unwrap();
+        let state = |arguments: Value| backend.call("get_state", arguments).unwrap().structured_content.unwrap();
+        let shown = |state: &Value| -> Value {
+            let mut clips = state["tracks"].as_array().unwrap().iter().flat_map(|t| t["clips"].as_array().unwrap());
+            clips.find(|c| c["id"] == *clip).unwrap().clone()
+        };
+        for asked in [json!({}), json!({"range":[0, 1_000_000]})] {
+            let state = state(asked);
+            let scene = &shown(&state)["content"]["scene"];
+            assert_eq!(scene["three.objects"], json!(["[0] sphere #ff0000", "#small sphere"]), "{scene}");
+            assert_eq!((&scene["name"], &scene["object_count"]), (&json!("Balls"), &json!(2)));
+            assert!(scene["scene_omitted"].as_str().unwrap().contains(clip), "it says how to read the whole: {scene}");
+            assert!(!state.to_string().contains("radius"), "no object comes with what it is made of");
+        }
+        let mut copy = shown(&state(json!({"range":[0, 1_000_000]})));
+        copy["id"] = json!("copy");
+        let paste = json!([{"type":"pasteClips","atUs":0,
+            "clips":[{"clip":copy,"trackId":"x","trackKind":"video","keepInPlace":false}]}]);
+        let refused = format!("{:#}", apply(json!({"request_id":"p","edits":paste})).unwrap_err());
+        assert!(refused.contains("get_state(clip_ids)"), "a scene cut short is never pasted as one: {refused}");
+        let set = json!([{"type":"updateGraphic","clipId":clip,"set":{"three.objects[0].color":"#00ff00"}}]);
+        apply(json!({"request_id":"e","edits":set})).unwrap();
+        for asked in [json!({"clip_ids":[clip]}), json!({"clip_ids":[clip],"range":[0, 1_000_000]})] {
+            let whole = state(asked).to_string();
+            assert!(whole.contains("\"radius\":0.4") && whole.contains("#00ff00"), "{whole}");
+        }
         drop(backend);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -4181,6 +4577,7 @@ mod tests {
             align: nuzky_engine::model::TextAlign::Center,
             box_radius: nuzky_engine::model::BOX_RADIUS,
             max_lines: None,
+            even_lines: false,
         };
         project
             .apply(EditCmd::AddText { start_us: 0, text: "A very long unrelated title".into(), style: style.clone() })
@@ -4256,6 +4653,8 @@ mod transcript_tests {
             sticker_requests: Mutex::default(),
             model_refused: Arc::default(),
             vision_refused: Arc::default(),
+            rejected: Mutex::default(),
+            glances: Mutex::default(),
             scene_refused: Arc::default(),
             answer_within: None,
             phone: None,

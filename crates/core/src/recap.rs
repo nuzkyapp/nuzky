@@ -1,8 +1,10 @@
 //! The recap of an edit: what it cut, from an agent's run or from the raw import, and the video that shows it with
 //! its sounds and end card.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex};
 
 use anyhow::{Result, ensure};
 use nuzky_engine::model::Project;
@@ -44,6 +46,33 @@ pub fn build(host: &Host, run_id: Option<&str>) -> Result<(Recap, Vec<String>)> 
     };
     ensure!(after.duration_us() > 0, "Add something to the timeline before exporting a recap.");
     nuzky_mcp::recap::recap(before, after, &host.transcripts)
+}
+
+static NEWEST: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
+
+/// One count of what a run changed. A run its agent goes on with or takes back is counted again under the same id, each
+/// time beside the others, so on a busy computer an older count can be done last.
+pub struct Count {
+    run_id: String,
+    number: u64,
+}
+
+impl Count {
+    /// Starts the newest count of the run `run_id`.
+    pub fn start(run_id: &str) -> Self {
+        let mut newest = NEWEST.lock().unwrap();
+        let number = newest.entry(run_id.to_owned()).or_default();
+        *number += 1;
+        Self { run_id: run_id.to_owned(), number: *number }
+    }
+
+    /// Does `tell` unless a newer count of the run has started, which then says what holds.
+    pub fn tell(&self, tell: impl FnOnce()) {
+        let newest = NEWEST.lock().unwrap();
+        if newest.get(&self.run_id) == Some(&self.number) {
+            tell();
+        }
+    }
 }
 
 /// The lines `changes` of the run `run_id` with what its cut removed, after the line about the length, and whether it cut
@@ -120,4 +149,20 @@ pub fn render(
     nuzky_engine::hold::again_after_hold(cancel, || {
         nuzky_engine::recap::render(&recap, cache, out, options, cancel, |p| report(p, Some("Rendering recap")))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_older_count_done_last_says_nothing() {
+        let (first, other) = (Count::start("counted-run"), Count::start("another-run"));
+        let second = Count::start("counted-run");
+        let mut said = Vec::new();
+        second.tell(|| said.push("second"));
+        first.tell(|| said.push("first"));
+        other.tell(|| said.push("other"));
+        assert_eq!(said, ["second", "other"]);
+    }
 }

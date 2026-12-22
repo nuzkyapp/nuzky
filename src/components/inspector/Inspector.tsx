@@ -9,7 +9,7 @@ import { usePlugins } from "../../lib/plugins";
 import { adjustmentName } from "../../lib/effects";
 import { findClip, isCaptionTrack, isFreeze, mainCuts, useEditor } from "../../lib/store";
 import { formatDuration, formatTime } from "../../lib/time";
-import { graphicInputs, graphicName } from "../../lib/graphics";
+import { graphicInputs, graphicName, holdsPerson } from "../../lib/graphics";
 import { shapeName } from "../../lib/shapes";
 import { isRecordedVoiceover } from "../../lib/soundPlace";
 import type { Asset, Clip } from "../../lib/types";
@@ -24,7 +24,7 @@ import { BeatsSection } from "./BeatsSection";
 import { EffectsSection } from "./EffectsSection";
 import { InspectorHeader } from "./Header";
 import { AdjustSection, AudioSection, ColorSection, SpeedSection, VoiceSection } from "./MediaSections";
-import { GraphicSection } from "./GraphicSection";
+import { GraphicSection, PersonNeeds } from "./GraphicSection";
 import { MaskSection } from "./MaskSection";
 import { MotionSection } from "./MotionSection";
 import { MultiInspector } from "./MultiInspector";
@@ -95,6 +95,11 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
   return (
     <>
       <InspectorHeader icon={KIND_ICON[kind]} title={title} detail={detail} tone={kind} />
+      {c.type === "graphic" && holdsPerson(c.scene) && (
+        <AiLock>
+          <PersonNeeds />
+        </AiLock>
+      )}
       <TabBar group="clip" label="Clip settings" className="mx-3 mb-1" tabs={tabs} value={tab} onChange={(id) => onChoose({ ...chosen, [kind]: id })} />
       {/* A tab of its own scroll, so another tab opens at its top rather than where the last one was scrolled to. */}
       <TabPanel key={tab} group="clip" id={tab} className="scroll-shown min-h-0 flex-1 overflow-y-auto">
