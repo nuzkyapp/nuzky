@@ -189,10 +189,10 @@ def plugin_effects(r):
     before = preview_crop(r.work / 'before.png', rect)
 
     r.s.run(f'{ADD}.click()')
-    r.check('the menu lists the VHS and Warm effects', wait(lambda: r.s.run(f'return !!{MENU_ITEM}', 'VHS') and r.s.run(f'return !!{MENU_ITEM}', 'Warm'), 5))
+    r.check('the menu lists the plugin\'s VHS apart from Nuzky\'s, and Warm', wait(lambda: r.s.run(f'return !!{MENU_ITEM}', 'VHS · VHS') and r.s.run(f'return !!{MENU_ITEM}', 'VHS · Nuzky') and r.s.run(f'return !!{MENU_ITEM}', 'Warm'), 5))
     time.sleep(0.3)
     r.shot('add-menu')
-    r.s.run(f'{MENU_ITEM}.click()', 'VHS')
+    r.s.run(f'{MENU_ITEM}.click()', 'VHS · VHS')
     added = wait(lambda: r.s.run(EFFECTS, clip['id']), 5)
     r.check('the clip gets the effect with its defaults', added and added[0]['plugin'] == 'vhs' and added[0]['effect'] == 'vhs'
             and added[0]['params'] == {'amount': 0.6, 'lines': True, 'tint': '#FFC890'}, added)

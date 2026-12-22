@@ -35,11 +35,18 @@ export const BUILT_IN_EFFECTS: PluginEffect[] = (builtInDefs as { id: string; na
 
 /** As `MAX_CLIP_EFFECTS` in the engine. */
 export const MAX_EFFECTS = 4;
+export const EFFECTS_FULL = `A clip has at most ${MAX_EFFECTS} effects`;
 
 export const sameEffect = (a: { plugin: string; effect: string }, b: PluginEffect) => a.plugin === b.plugin && a.effect === b.id;
 
-/** The effect as it joins a clip, with its default settings. */
-export const newEffect = (e: PluginEffect): Effect => ({ plugin: e.plugin, effect: e.id, name: e.name, version: e.version, params: Object.fromEntries(e.params.map((p) => [p.id, p.default])) });
+/** The effect as it goes on a clip, `params` over its defaults. */
+export const effectOf = (e: PluginEffect, params: Effect["params"] = {}): Effect => ({
+  plugin: e.plugin,
+  effect: e.id,
+  name: e.name,
+  version: e.version,
+  params: { ...Object.fromEntries(e.params.map((p) => [p.id, p.default])), ...params },
+});
 
 /** The setting as the engine draws it: the clip's value within the effect's bounds, else the default. */
 export function shownParam(param: EffectParam, effect: Effect): EffectValue {

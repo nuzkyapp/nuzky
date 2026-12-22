@@ -15,7 +15,7 @@ use crate::edit::MAIN_TRACK;
 use crate::effects::{source_time, transform_at, transition_at, transition_window};
 use crate::export::{frame_count, frame_time_us};
 use crate::media::{VideoDecoder, audio_stream, open_input, origin_us};
-use crate::model::{Asset, AssetKind, CHANNELS, Clip, ClipContent, Crop, Project, TrackKind, TransitionKind};
+use crate::model::{Asset, AssetKind, CHANNELS, Clip, ClipContent, Crop, LoopKind, Project, TrackKind, TransitionKind};
 use crate::render::visible_clips;
 
 /// Cells of the picture grid along its long and short side, like the frames scene detection compares.
@@ -477,12 +477,14 @@ fn layers(project: &Project, t: i64) -> Vec<Layer<'_>> {
         }
         let (transform, _) = transform_at(clip, t);
         let u = t - clip.start_us;
-        let animating = [(clip.anim_in, false), (clip.anim_out, true)].into_iter().any(|(animation, exiting)| {
-            animation.is_some_and(|a| {
-                let d = a.duration_us.min(clip.duration_us);
-                d > 0 && if exiting { u >= clip.duration_us - d } else { u < d }
-            })
-        });
+        let blinking = clip.anim_loop.is_some_and(|looped| looped.kind == LoopKind::Blink);
+        let animating = blinking
+            || [(clip.anim_in, false), (clip.anim_out, true)].into_iter().any(|(animation, exiting)| {
+                animation.is_some_and(|a| {
+                    let d = a.duration_us.min(clip.duration_us);
+                    d > 0 && if exiting { u >= clip.duration_us - d } else { u < d }
+                })
+            });
         let opacity = if transform.scale > 0.0 { transform.opacity } else { 0.0 };
         let (cw, ch) = (project.canvas.width as f32, project.canvas.height as f32);
         let fit = (cw / asset.width as f32).min(ch / asset.height as f32) * transform.scale;
