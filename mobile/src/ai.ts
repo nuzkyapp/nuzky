@@ -80,8 +80,9 @@ export type AiFile = {
   recap?: boolean;
 };
 
-/** What the user sends: their words, what they attached, and whether it asks for covers, with the words as wishes. */
-export type Message = { text: string; attachments?: Attachment[]; cover?: boolean };
+/** What the user sends: their words, what they attached, and whether it asks for covers, with the words as wishes. `title`
+ * names the chat it starts where Nuzky wrote the words. */
+export type Message = { text: string; attachments?: Attachment[]; cover?: boolean; title?: string };
 
 export type ChatItem =
   /** `at`: when it was sent, in ms. */
@@ -401,7 +402,7 @@ function saveChat(chat: string, items: ChatItem[]) {
   });
   const first = kept.find((it) => it.kind === 'user');
   if (first?.kind !== 'user') return;
-  const title = chatTitle(first);
+  const title = chatTitle(first.title ? { text: first.title } : first);
   saved = saved
     .then(() => result('aiChatSave', { chat, title, items: kept }))
     .then(
@@ -669,8 +670,8 @@ const giveBack = (s: AiState, unanswered: Message[]) => ({
  * Sends a request and waits until the AI has answered it; resolves to its last words or its error, empty when it said
  * nothing, and null when it was stopped or never sent.
  */
-export async function request(text: string): Promise<string | null> {
-  if (!(await send({ text }))) return null;
+export async function request(text: string, title?: string): Promise<string | null> {
+  if (!(await send({ text, title }))) return null;
   await new Promise<void>((resolve) => {
     if (!useAi.getState().turn) return resolve();
     const unsubscribe = useAi.subscribe((s) => {
