@@ -28,6 +28,9 @@ const SAMPLE_US: i64 = 500_000;
 const MAX_SAMPLES: i64 = 1_200;
 /// Looks at a file that is not on the timeline, spread over it.
 const UNUSED_LOOKS: usize = 16;
+/// Moments put in words, the longest views first: each takes seconds of the whole processor.
+const TOLD: usize = 8;
+const TOLD_EVERY_US: i64 = 20_000_000;
 /// The longest map, so it stays a fraction of the transcript it comes with.
 const MAX_CHARS: usize = 5_000;
 /// Cells across and down the canvas in which free places are searched.
@@ -45,6 +48,8 @@ const CHANGE_EVERY_US: i64 = 8_000_000;
 const MAX_CHANGES: usize = 24;
 
 type Quad = [[f32; 2]; 4];
+/// A line of writing with its left, top, width and height in fractions of the picture.
+type Line = (String, [f32; 4]);
 
 /// A media layer of the picture at one moment: its file's look and where on the canvas the file's picture lies.
 struct Layer<'a> {
@@ -154,17 +159,17 @@ pub(crate) fn needed(project: &Project) -> Vec<(Asset, Vec<i64>)> {
     for asset in unused(project).filter(|a| !unreadable(a)) {
         add(asset, &unused_times(asset));
     }
-    wanted.into_iter().map(|(asset, times)| (asset, coarse_first(times))).filter(|(_, t)| !t.is_empty()).collect()
+    wanted
+        .into_iter()
+        .map(|(asset, times)| (asset, times.into_iter().collect::<Vec<_>>()))
+        .filter(|(_, t)| !t.is_empty())
+        .collect()
 }
 
-/// Every eighth moment first, so a long file is known roughly from end to end long before it is known well.
-fn coarse_first(times: BTreeSet<i64>) -> Vec<i64> {
-    let times: Vec<i64> = times.into_iter().collect();
-    if times.len() <= 96 {
-        return times;
-    }
-    let part = |coarse: bool| times.iter().copied().enumerate().filter(move |(i, _)| (i % 8 == 0) == coarse);
-    part(true).chain(part(false)).map(|(_, t)| t).collect()
+/// The looks taken before anything else: every fourth, about two seconds apart, and at most about eighty of a file, so
+/// faces and free places are known from end to end long before a file is known well.
+fn coarse(times: &[i64]) -> Vec<i64> {
+    times.iter().copied().step_by(times.len().div_ceil(80).max(4)).collect()
 }
 
 /// The user's own videos and pictures that no clip plays.
@@ -190,8 +195,9 @@ fn unused_times(asset: &Asset) -> Vec<i64> {
 
 /// How long get_transcript waits for looks that are still being taken.
 const ANSWER_WITHIN: Duration = Duration::from_secs(20);
-/// And this much longer for pictures not read yet, still within the minute MCP clients commonly give a tool.
-const PICTURES_WITHIN: Duration = Duration::from_secs(25);
+/// And this much longer for the first looks and the added pictures, still within the minute MCP clients commonly give a
+/// tool.
+const FIRST_WITHIN: Duration = Duration::from_secs(25);
 const JOB: &str = nuzky_session::jobs::MAP;
 static STARTING: Mutex<()> = Mutex::new(());
 
@@ -288,11 +294,11 @@ pub(crate) fn answer(
     make_way(host, project);
     let job = start(host, client, project, state);
     let models = nuzky_analysis::models_dir();
-    let unread = || !unread(project, &host.cache_dir, Eyes::installed(&models)).is_empty();
+    let lacks = || lacks_the_first(project, &host.cache_dir, &models);
     while job.as_ref().is_some_and(running) && !closed.load(Ordering::Acquire) {
-        // On a busy computer pictures take longer, and without their writing the agent places them blind.
+        // On a busy computer it takes longer, and without the faces and the pictures' writing an agent places blind.
         let late = Instant::now().saturating_duration_since(deadline);
-        if Instant::now() >= deadline && (late > PICTURES_WITHIN || !unread()) {
+        if Instant::now() >= deadline && (late > FIRST_WITHIN || !lacks()) {
             break;
         }
         std::thread::sleep(Duration::from_millis(if late.is_zero() { 50 } else { 500 }));
@@ -324,36 +330,41 @@ pub(crate) fn prepare(
         }
     }
     let eyes = Eyes::installed(models);
-    let mut teller = Teller::new();
-    // Then the pictures: an agent places them early, and what a video shows it can find out later.
-    for asset in unread(project, cache, eyes) {
-        if !Eyes::installed(models).words {
-            break;
-        }
-        progress("reading_pictures", 0.0);
-        let result = looks::look(asset, &[0], cache, models, eyes, cancel, &mut |_| {});
-        nuzky_session::jobs::check_cancel(cancel)?;
-        match result {
-            Ok(()) => tell(&mut teller, asset, 0, cache, models, cancel)?,
-            Err(error) => give_up(asset, &error),
-        }
-    }
-    // The scene model's memory is not held while the videos are looked at.
-    drop(teller);
     let needed = needed(project);
     let total: usize = needed.iter().map(|(_, times)| times.len()).sum();
     let mut done = 0;
-    for (asset, times) in &needed {
+    let mut look = |asset: &Asset, times: &[i64], progress: &mut dyn FnMut(&'static str, f32)| -> Result<()> {
         let missing = looks::missing(&looks::read(cache, asset), times, eyes);
-        let part = missing.len() as f32 / total.max(1) as f32;
-        let before = done as f32 / total.max(1) as f32;
+        let (before, part) = (done as f32 / total.max(1) as f32, missing.len() as f32 / total.max(1) as f32);
         let result =
             looks::look(asset, &missing, cache, models, eyes, cancel, &mut |p| progress("looking", before + p * part));
         nuzky_session::jobs::check_cancel(cancel)?;
         if let Err(error) = result {
             give_up(asset, &error);
         }
-        done += times.len();
+        done += missing.len();
+        Ok(())
+    };
+    // Where the faces and free places are decides where anything goes, so that is first; then the writing of added
+    // pictures, which an agent places early; then the other looks, and what the views show in words last.
+    for (asset, times) in &needed {
+        look(asset, &coarse(times), progress)?;
+    }
+    let mut teller = Teller::new();
+    for asset in unread(project, cache, eyes) {
+        if !Eyes::installed(models).words {
+            break;
+        }
+        progress("reading_pictures", 0.0);
+        look(asset, &[0], progress)?;
+        if !unreadable(asset) {
+            tell(&mut teller, asset, 0, cache, models, cancel)?;
+        }
+    }
+    // The scene model's memory is not held while the videos are looked at.
+    drop(teller);
+    for (asset, times) in needed.iter().filter(|(asset, _)| !unreadable(asset)) {
+        look(asset, times, progress)?;
     }
     if eyes.words {
         let mut teller = Teller::new();
@@ -384,7 +395,18 @@ fn tell(teller: &mut Teller, asset: &Asset, t: i64, cache: &Path, models: &Path,
     Ok(())
 }
 
-/// Pictures read before anything else, so a folder of photos does not hold up the video.
+/// Whether the faces and free places of the timeline or the writing of the first added pictures are still not known.
+fn lacks_the_first(project: &Project, cache: &Path, models: &Path) -> bool {
+    let eyes = Eyes::installed(models);
+    let waiting: BTreeSet<&str> = unused(project).map(|a| a.id.as_str()).collect();
+    needed(project)
+        .iter()
+        .filter(|(asset, _)| !waiting.contains(asset.id.as_str()))
+        .any(|(asset, times)| !looks::missing(&looks::read(cache, asset), &coarse(times), eyes).is_empty())
+        || !unread(project, cache, eyes).is_empty()
+}
+
+/// Pictures read before a video is looked at closely, so a folder of photos does not hold it up.
 const PICTURES_FIRST: usize = 6;
 
 /// The first pictures whose writing is not read yet, those not on the timeline before the others.
@@ -429,33 +451,38 @@ fn to_describe(project: &Project, cache: &Path) -> Vec<(String, i64)> {
     let known = Known::read(project, cache);
     let mut wanted: Vec<(String, i64)> = Vec::new();
     let mut want = |asset: &str, t: i64| {
-        let new = (asset.to_owned(), t);
-        let readable = project.asset(asset).is_some_and(|a| !unreadable(a) && !untold(a));
-        if readable && known.said(asset, t).is_none() && !wanted.contains(&new) {
-            wanted.push(new);
+        let same = |(other, at): &(String, i64)| {
+            other == asset
+                && (*at == t
+                    || known.look(asset, t).zip(known.look(asset, *at)).is_some_and(|(a, b)| looks_the_same(a, b)))
+        };
+        if project.asset(asset).is_some_and(|a| !unreadable(a) && !untold(a)) && !wanted.iter().any(same) {
+            wanted.push((asset.to_owned(), t));
         }
     };
     let duration = project.duration_us();
     if duration > 0 {
         let samples = samples(project, &known, (0, duration));
         let shots = Shots::find(project, &samples);
-        let spans = shots.spans(&samples, &[], (0, duration));
-        for row in rows(&spans) {
-            for s in row.shown() {
-                if let Some((asset, t)) = &shots.setups[s].shown_at {
-                    want(asset, *t);
-                }
+        let mut rows = rows(&shots.spans(&samples, &[], (0, duration)));
+        rows.sort_by_key(|row| std::cmp::Reverse(row.spans.iter().map(|(a, b)| b - a).sum::<i64>()));
+        for setup in rows.iter().flat_map(Row::shown) {
+            if let Some((asset, t)) = &shots.setups[setup].shown_at {
+                want(asset, *t);
             }
         }
         for change in &shots.changes {
             want(&change.asset, change.source_us);
         }
     }
+    wanted.truncate(TOLD + (duration / TOLD_EVERY_US) as usize);
     for asset in unused(project) {
         if let Some(t) = middle(&known, asset) {
-            want(&asset.id, t);
+            wanted.push((asset.id.clone(), t));
         }
     }
+    wanted.retain(|(asset, t)| known.said(asset, *t).is_none());
+    wanted.retain(|(asset, _)| project.asset(asset).is_some_and(|a| !unreadable(a) && !untold(a)));
     wanted
 }
 
@@ -484,8 +511,16 @@ impl Known {
         self.0.get(asset)?.looks.get(&t)
     }
 
+    /// What was said of the file at `t`, or of a moment of it that looks the same.
     fn said(&self, asset: &str, t: i64) -> Option<&Said> {
-        self.0.get(asset)?.said.get(&t)
+        let of = self.0.get(asset)?;
+        of.said.get(&t).or_else(|| {
+            let look = of.looks.get(&t)?;
+            let same = of.said.iter().filter_map(|(at, said)| Some((of.looks.get(at)?, said)));
+            same.filter(|(other, _)| looks_the_same(look, other))
+                .min_by(|a, b| recoloured(&look.tints, &a.0.tints).total_cmp(&recoloured(&look.tints, &b.0.tints)))
+                .map(|(_, said)| said)
+        })
     }
 
     /// What was said about the picture of `layer` nearest to its time in its view: `told` are the moments of that view put in words.
@@ -570,6 +605,12 @@ fn median<T: Copy>(values: &mut [T], order: impl Fn(&T, &T) -> std::cmp::Orderin
     values.get(values.len().saturating_sub(1) / 2).copied()
 }
 
+/// Whether one description does for both looks: a person who talks on in one framing changes the colours of the picture
+/// by up to a twentieth or so, a graphic that comes over it by more.
+fn looks_the_same(a: &Look, b: &Look) -> bool {
+    recoloured(&a.tints, &b.tints) < 0.06 && difference(&a.cells, &b.cells) < 25.0
+}
+
 /// Whether another shot starts between looks `a` and `b`, half a second apart, the first after one that drifted by
 /// `before`. Moving a camera changes the cells but hardly the colours, and a held picture changes neither unless it is
 /// cut.
@@ -592,8 +633,9 @@ impl Shots {
         let mut drifted = u8::MAX;
         for (i, sample) in samples.iter().enumerate() {
             let Some((layer, look)) = sample.picture().and_then(|l| Some((l, l.look?))) else {
-                of.push(None);
-                last = None;
+                // Not seen yet, it belongs to the view before it until it is.
+                last = last.filter(|_| sample.picture().is_some());
+                of.push(last.map(|(setup, ..)| setup));
                 continue;
             };
             let framed = |place: &Quad| {
@@ -919,12 +961,12 @@ fn new_in(now: &str, before: &str, max: usize) -> Option<String> {
 
 /// The largest lines of writing, without those that stood at the same place before and those `told` already, such as a
 /// logo in the corner of every view.
-fn reads(texts: &[(String, [f32; 4])], before: &[(String, [f32; 4])], told: &mut BTreeSet<String>) -> Option<String> {
+fn reads(texts: &[Line], before: &[Line], told: &mut BTreeSet<String>) -> Option<String> {
     let same = |a: &[f32; 4], b: &[f32; 4]| {
         let shared = |k: usize| ((a[k] + a[k + 2]).min(b[k] + b[k + 2]) - a[k].max(b[k])).max(0.0);
         shared(0) * shared(1) * 2.0 > (a[2] * a[3]).min(b[2] * b[3])
     };
-    let mut new: Vec<&(String, [f32; 4])> = texts
+    let mut new: Vec<&Line> = texts
         .iter()
         .filter(|(_, at)| !before.iter().any(|(_, was)| same(at, was)))
         .filter(|(text, _)| told.insert(text.to_lowercase()))
@@ -946,69 +988,181 @@ fn around(places: impl Iterator<Item = [f32; 4]>) -> Option<[f32; 4]> {
 /// The least height of a line of writing that reads on a phone, as a share of the canvas's short side: 36 px of 1080.
 const READS_ON_A_PHONE: f32 = 1.0 / 30.0;
 
+/// Lines of small writing whose places are given, for a graphic that shows them one under another.
+const MAX_LINES_PLACED: usize = 4;
+
 /// How a picture's writing shows whole and readable over the canvas, as values for the clip's transform; when all of it
-/// at once is too small, the part of it that reads best by itself, such as the headline of an article.
-fn writing_placed(canvas: &Canvas, asset: &Asset, texts: &[(String, [f32; 4])]) -> Option<String> {
-    let lines: Vec<&(String, [f32; 4])> = texts.iter().collect();
-    let least = canvas.width.min(canvas.height) as f32 * READS_ON_A_PHONE;
-    let (height, transform) = placed(canvas, asset, &lines)?;
-    if height >= least {
-        return Some(format!("all its writing shows {height:.0} px high at {transform}"));
-    }
-    let said =
-        |block: &[&(String, [f32; 4])]| block.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>().join(" ");
-    let mut blocks: Vec<(f32, f32, String, String)> = blocks(&lines)
-        .iter()
+/// at once is too small, the part of it that reads best by itself, such as the headline of an article. `face` is where
+/// the speaker's face usually is, in canvas pixels from left and top to right and bottom.
+fn writing_placed(canvas: &Canvas, asset: &Asset, texts: &[Line], face: Option<[f32; 4]>) -> Option<String> {
+    let lines: Vec<&Line> = texts.iter().collect();
+    let whole = open_area(canvas);
+    let least = least_height(canvas);
+    let all = placed(canvas, asset, &lines, whole)?;
+    let said = |block: &[&Line]| block.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>().join(" ");
+    let mut blocks: Vec<_> = blocks(&lines)
+        .into_iter()
         .filter_map(|block| {
-            let (height, transform) = placed(canvas, asset, block)?;
             let mut sizes: Vec<f32> = block.iter().map(|(_, at)| at[3]).collect();
-            Some((height, median(&mut sizes, f32::total_cmp)?, transform, said(block)))
+            Some((placed(canvas, asset, &block, whole)?, median(&mut sizes, f32::total_cmp)?, said(&block), block))
         })
         .collect();
     // A word of a menu or a name says nothing by itself.
-    if blocks.iter().any(|(.., text)| says_something(text)) {
-        blocks.retain(|(.., text)| says_something(text));
+    if blocks.iter().any(|(.., text, _)| says_something(text)) {
+        blocks.retain(|(.., text, _)| says_something(text));
     }
-    let readable = blocks.iter().filter(|(height, ..)| *height >= least).max_by(|a, b| a.1.total_cmp(&b.1));
-    let (height_of_part, _, part, text) =
-        readable.or_else(|| blocks.iter().max_by(|a, b| a.0.total_cmp(&b.0))).cloned()?;
-    let small = if height_of_part < least { ", still small for a phone," } else { "" };
+    if all.height >= least {
+        let main =
+            blocks.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|(_, _, text, block)| (text.as_str(), &block[..]));
+        let clear = clear_of_the_face(canvas, asset, &lines, main, &all, face);
+        return Some(format!("all its writing shows {all}{clear}"));
+    }
+    let readable = blocks.iter().filter(|(fit, ..)| fit.height >= least).max_by(|a, b| a.1.total_cmp(&b.1));
+    let Some((fit, _, text, block)) = readable else {
+        let (_, _, text, block) = blocks.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
+        let edges: Vec<String> = block
+            .iter()
+            .take(MAX_LINES_PLACED)
+            .map(|(_, [x, y, w, h])| format!("[{x:.3},{y:.3},{:.3},{:.3}]", x + w, y + h))
+            .collect();
+        return Some(format!(
+            "its writing is {:.0} px high at most, too small for a phone, also in parts: write the sentence that matters in a graphic and show the page only behind it; its lines \"{}\" lie at left,top,right,bottom {} of it",
+            blocks.iter().map(|(fit, ..)| fit.height).fold(all.height, f32::max),
+            gist(text, 140),
+            edges.join(" ")
+        ));
+    };
+    let clear = clear_of_the_face(canvas, asset, block, None, fit, face);
     Some(format!(
-        "all its writing at once is {height:.0} px high, too small for a phone; its part \"{}\" shows {height_of_part:.0} px high{small} at {part}",
-        gist(&text, 140)
+        "all its writing at once is {:.0} px high, too small for a phone; its part \"{}\" shows {fit}{clear}",
+        all.height,
+        gist(text, 140)
     ))
+}
+
+fn least_height(canvas: &Canvas) -> f32 {
+    canvas.width.min(canvas.height) as f32 * READS_ON_A_PHONE
+}
+
+/// Where writing may go: beside the buttons of Reels, which stand lower, it may take the width of the canvas.
+fn open_area(canvas: &Canvas) -> [f32; 4] {
+    let safe = canvas.title_safe();
+    [canvas.width as f32 * 0.04, safe.top, canvas.width as f32 * 0.96, safe.bottom]
+}
+
+/// Says when a picture placed so covers the speaker's face, and how its writing reads over or under the face, cropped to
+/// it, when it does. `main` is what matters most of the writing, for when all of it does not fit there.
+fn clear_of_the_face(
+    canvas: &Canvas,
+    asset: &Asset,
+    lines: &[&Line],
+    main: Option<(&str, &[&Line])>,
+    fit: &Fit,
+    face: Option<[f32; 4]>,
+) -> String {
+    let Some(face) = face else { return String::new() };
+    let (cw, ch) = (canvas.width as f32, canvas.height as f32);
+    let [w, h] = nuzky_engine::layout::fitted(canvas, asset).map(|side| side * fit.scale);
+    let (x, y) = ((0.5 + fit.x) * cw - w / 2.0, (0.5 + fit.y) * ch - h / 2.0);
+    let shared = |a: f32, b: f32, c: f32, d: f32| (b.min(d) - a.max(c)).max(0.0);
+    let covered = shared(x, x + w, face[0], face[2]) * shared(y, y + h, face[1], face[3]);
+    if covered < 0.1 * (face[2] - face[0]) * (face[3] - face[1]) {
+        return String::new();
+    }
+    let [left, top, right, bottom] = open_area(canvas);
+    let margin = ch * 0.04;
+    let areas = [[left, top, right, face[1] - margin], [left, face[3] + margin, right, bottom]];
+    let clear = |lines: &[&Line]| {
+        areas
+            .into_iter()
+            .filter(|area| area[3] > area[1])
+            .filter_map(|area| placed(canvas, asset, lines, area))
+            .filter(|fit| fit.height >= least_height(canvas))
+            .max_by(|a, b| a.height.total_cmp(&b.height))
+            .zip(around(lines.iter().map(|(_, at)| *at)))
+    };
+    let found = clear(lines).map(|found| (String::new(), found));
+    let found = found.or_else(|| {
+        let (text, lines) = main?;
+        Some((format!("its part \"{}\" ", gist(text, 100)), clear(lines)?))
+    });
+    let Some((part, (fit, [x, y, w, h]))) = found else {
+        return ", over the speaker's face, which nothing readable is clear of".into();
+    };
+    let cut = |v: f32| (v - 0.02).max(0.0);
+    format!(
+        ", over the speaker's face; clear of it {part}{fit} with crop left {:.2}, top {:.2}, right {:.2}, bottom {:.2}",
+        cut(x),
+        cut(y),
+        cut(1.0 - x - w),
+        cut(1.0 - y - h)
+    )
+}
+
+/// Where the face of who speaks on the main track usually is, a little larger, in canvas pixels.
+fn speaker_face(samples: &[Sample]) -> Option<[f32; 4]> {
+    let seen: Vec<(&Layer, &Look)> =
+        samples.iter().filter_map(|s| s.layers.iter().find(|l| l.main)).filter_map(|l| Some((l, l.look?))).collect();
+    let faces: Vec<[f32; 4]> = seen
+        .iter()
+        .filter_map(|(layer, look)| {
+            let [x, y, w, h] = look.faces.as_ref()?.first()?.rect;
+            let (a, b) = (at(&layer.whole, x - w * 0.15, y - h * 0.15), at(&layer.whole, x + w * 1.15, y + h * 1.15));
+            Some([a[0], a[1], b[0], b[1]])
+        })
+        .collect();
+    if faces.len() * 3 < seen.len() || faces.is_empty() {
+        return None;
+    }
+    Some(std::array::from_fn(|side| {
+        let mut all: Vec<f32> = faces.iter().map(|f| f[side]).collect();
+        median(&mut all, f32::total_cmp).unwrap_or(0.0)
+    }))
 }
 
 fn says_something(text: &str) -> bool {
     text.chars().count() >= 15 && text.split_whitespace().count() >= 3
 }
 
-/// How high the lines are when all of them show as large as the canvas lets them, and the transform that does it.
-fn placed(canvas: &Canvas, asset: &Asset, lines: &[&(String, [f32; 4])]) -> Option<(f32, String)> {
+/// How high lines of writing are, in canvas pixels, and the transform of the clip that shows them so.
+struct Fit {
+    height: f32,
+    scale: f32,
+    x: f32,
+    y: f32,
+}
+
+impl std::fmt::Display for Fit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Rounded first, so none is written as -0.00.
+        let [x, y] = [self.x, self.y].map(|v| (v * 100.0).round() / 100.0 + 0.0);
+        write!(f, "{:.0} px high at scale {:.2}, x {x:.2}, y {y:.2}", self.height, self.scale)
+    }
+}
+
+/// The lines as large as they show whole in `area` of the canvas, from left and top to right and bottom.
+fn placed(canvas: &Canvas, asset: &Asset, lines: &[&Line], [left, top, right, bottom]: [f32; 4]) -> Option<Fit> {
     let [w, h] = nuzky_engine::layout::fitted(canvas, asset);
     let (cw, ch) = (canvas.width as f32, canvas.height as f32);
-    let safe = canvas.title_safe();
-    // Beside the buttons of Reels, which stand lower, writing may take the width of the canvas.
-    let (left, right) = (cw * 0.04, cw * 0.96);
     let [x, y, tw, th] = around(lines.iter().map(|(_, at)| *at))?;
-    let scale = ((right - left) / (tw * w)).min((safe.bottom - safe.top) / (th * h)).min(8.0);
+    let scale = ((right - left) / (tw * w)).min((bottom - top) / (th * h)).min(8.0);
     let mut heights: Vec<f32> = lines.iter().map(|(_, at)| at[3] * h * scale).collect();
-    let height = median(&mut heights, f32::total_cmp)?;
-    let dx = (left + right) / 2.0 / cw - 0.5 - (x + tw / 2.0 - 0.5) * w * scale / cw;
-    let dy = (safe.top + safe.bottom) / 2.0 / ch - 0.5 - (y + th / 2.0 - 0.5) * h * scale / ch;
-    // Rounded first, so none is written as -0.00.
-    let [dx, dy] = [dx, dy].map(|v| (v * 100.0).round() / 100.0 + 0.0);
-    Some((height, format!("scale {scale:.2}, x {dx:.2}, y {dy:.2}")))
+    Some(Fit {
+        height: median(&mut heights, f32::total_cmp)?,
+        scale,
+        x: (left + right) / 2.0 / cw - 0.5 - (x + tw / 2.0 - 0.5) * w * scale / cw,
+        y: (top + bottom) / 2.0 / ch - 0.5 - (y + th / 2.0 - 0.5) * h * scale / ch,
+    })
 }
 
 /// Lines of about one size close under each other: a headline, a paragraph, a caption.
-fn blocks<'a>(lines: &[&'a (String, [f32; 4])]) -> Vec<Vec<&'a (String, [f32; 4])>> {
+fn blocks<'a>(lines: &[&'a Line]) -> Vec<Vec<&'a Line>> {
     let mut lines = lines.to_vec();
     lines.sort_by(|a, b| a.1[1].total_cmp(&b.1[1]));
-    let mut out: Vec<Vec<&(String, [f32; 4])>> = Vec::new();
+    let mut out: Vec<Vec<&Line>> = Vec::new();
     for line in lines {
         let [x, y, w, h] = line.1;
-        let goes_on = |block: &&mut Vec<&(String, [f32; 4])>| {
+        let goes_on = |block: &&mut Vec<&Line>| {
             let [bx, by, bw, bh] = block[block.len() - 1].1;
             let over = (x + w).min(bx + bw) - x.max(bx);
             (0.7..1.4).contains(&(h / bh.max(1e-6))) && y > by && y - (by + bh) < h && over > w.min(bw) * 0.5
@@ -1304,7 +1458,7 @@ fn rows(spans: &[(i64, i64, Option<usize>)]) -> Vec<Row> {
 }
 
 const LEGEND: &str = "Seconds of the timeline; places are left,top,width,height in % of the frame. free: nothing but background \
-there and inside the Reels safe area. A letter is one view, with every time it shows. Times, places and faults are measured, words on what is shown are a small model's guess.";
+there and inside the Reels safe area. A letter is one view, with every time it shows. Times, places and faults are measured, words on what is shown are a small model's guess, and writing may be misread: check a quote on the picture.";
 
 /// The map of `range` of the timeline as text, or none when the project has no picture.
 pub(crate) fn text(
@@ -1326,15 +1480,17 @@ pub(crate) fn text(
     let part = range.unwrap_or((0, duration));
     let part = (part.0.max(0), part.1.min(duration));
     let mut looked = (0, 0);
+    let mut face = None;
     if part.0 < part.1 {
         // A part is told from the same looks as the whole, which are the ones taken and put in words.
         let samples = samples(project, &known, (0, duration));
         let shown = samples.iter().filter(|s| (part.0..part.1).contains(&s.t)).filter_map(|s| s.picture());
         looked = shown.fold((0, 0), |(seen, all), l| (seen + usize::from(l.look.is_some()), all + 1));
+        face = speaker_face(&samples);
         lines.extend(timeline_lines(project, derived, cache, &known, &samples, part));
     }
     if range.is_none() {
-        lines.extend(unused(project).map(|asset| unused_line(&project.canvas, asset, &known)));
+        lines.extend(unused(project).map(|asset| unused_line(&project.canvas, asset, &known, face)));
     }
     let mut length = 0;
     let all = lines.len();
@@ -1391,6 +1547,7 @@ fn timeline_lines(
     range: (i64, i64),
 ) -> Vec<String> {
     let shots = Shots::find(project, samples);
+    let face = speaker_face(samples);
     let mut clips: Vec<(i64, i64)> = project
         .tracks
         .iter()
@@ -1464,7 +1621,7 @@ fn timeline_lines(
             parts.extend(reads(&said.texts, &[], &mut read));
             parts.extend(cut_off(project, &of, known, &told));
             let picture = of.first().and_then(|s| s.picture()).filter(|l| l.asset.kind == AssetKind::Image);
-            parts.extend(picture.and_then(|l| writing_placed(&project.canvas, l.asset, &said.texts)));
+            parts.extend(picture.and_then(|l| writing_placed(&project.canvas, l.asset, &said.texts, face)));
             parts.extend(holds(project, &of, said));
             parts.push(gist(&said.about, 80));
         }
@@ -1523,7 +1680,7 @@ fn timeline_lines(
     out
 }
 
-fn unused_line(canvas: &Canvas, asset: &Asset, known: &Known) -> String {
+fn unused_line(canvas: &Canvas, asset: &Asset, known: &Known, face: Option<[f32; 4]>) -> String {
     let mut read = BTreeSet::new();
     let looks: Vec<&Look> = unused_times(asset).iter().filter_map(|&t| known.look(&asset.id, t)).collect();
     let length = match asset.kind {
@@ -1548,7 +1705,7 @@ fn unused_line(canvas: &Canvas, asset: &Asset, known: &Known) -> String {
         }
         parts.extend(reads(&said.texts, &[], &mut read));
         if asset.kind == AssetKind::Image {
-            parts.extend(writing_placed(canvas, asset, &said.texts));
+            parts.extend(writing_placed(canvas, asset, &said.texts, face));
         }
         parts.push(gist(&said.about, 80));
     }
@@ -1663,6 +1820,20 @@ mod tests {
     }
 
     #[test]
+    fn moments_that_look_the_same_share_their_words() {
+        let asset = footage("talk", 20);
+        let mut known = known(&asset, |t| if t < 10_000_000 { 40 } else { 200 });
+        let seen = known.0.get_mut("talk").unwrap();
+        seen.said.insert(1_000_000, Said { about: "A man talks".into(), texts: Vec::new(), held: None });
+        assert_eq!(known.said("talk", 9_000_000).map(|s| s.about.as_str()), Some("A man talks"));
+        assert!(known.said("talk", 12_000_000).is_none());
+        // Until every moment was seen, one not seen belongs to the view before it.
+        known.0.get_mut("talk").unwrap().looks.retain(|t, _| t % 2_000_000 == 0);
+        let whole = lines(&project(&asset, vec![clip("a", &asset, 0, 20_000_000, 0, 1.0, 1.0)]), &known);
+        assert_eq!(whole.len(), 2, "{whole:?}");
+    }
+
+    #[test]
     fn a_part_is_told_as_in_the_whole() {
         let asset = footage("talk", 20);
         let mut known = known(&asset, |t| if t < 10_000_000 { 40 } else { 200 });
@@ -1745,14 +1916,25 @@ mod tests {
         let large =
             [line("Gloves saved my hands", [0.1, 0.3, 0.8, 0.09]), line("Best purchase", [0.1, 0.5, 0.5, 0.09])];
         assert_eq!(
-            writing_placed(&canvas, &tweet, &large).as_deref(),
+            writing_placed(&canvas, &tweet, &large, None).as_deref(),
             Some("all its writing shows 63 px high at scale 1.15, x 0.00, y -0.05")
         );
+        // Under a face in the upper middle there is room for all of it, cropped to its writing.
+        let covering = writing_placed(&canvas, &tweet, &large, Some([300.0, 500.0, 780.0, 1000.0])).unwrap();
+        assert!(
+            covering.contains("y -0.05, over the speaker's face; clear of it 63 px high at scale 1.15"),
+            "{covering}"
+        );
+        assert!(covering.ends_with("crop left 0.08, top 0.28, right 0.08, bottom 0.39"), "{covering}");
+        let print = [line("a page of nothing but small print from edge to edge", [0.01, 0.1, 0.98, 0.01]); 1];
+        let small = writing_placed(&canvas, &tweet, &print, None).unwrap();
+        assert!(small.contains("too small for a phone, also in parts"), "{small}");
+        assert!(small.ends_with("lie at left,top,right,bottom [0.010,0.100,0.990,0.110] of it"), "{small}");
         let mut article = footage("article", 0);
         (article.width, article.height) = (1000, 1400);
         let mut page = vec![line("Gloves reviewed today", [0.05, 0.1, 0.6, 0.06])];
         page.extend((0..20).map(|i| line("small print", [0.05, 0.3 + 0.03 * i as f32, 0.9, 0.012])));
-        let placed = writing_placed(&canvas, &article, &page).unwrap();
+        let placed = writing_placed(&canvas, &article, &page, None).unwrap();
         assert!(placed.contains("; its part \"Gloves reviewed today\" shows"), "{placed}");
         // A desktop page: the headline's three lines go together, the menu and the byline stay out.
         let mut desk = footage("desk", 0);
@@ -1766,7 +1948,7 @@ mod tests {
             line("Jane Miller, December 12, 2026", [0.215, 0.327, 0.198, 0.02]),
             line("A new benchmark published on Friday shows that open", [0.214, 0.797, 0.559, 0.026]),
         ];
-        let placed = writing_placed(&canvas, &desk, &page).unwrap();
+        let placed = writing_placed(&canvas, &desk, &page, None).unwrap();
         let headline =
             "\"Small open models now match last year's giants on coding tasks, new benchmark finds\" shows 57 px high";
         assert!(placed.contains(headline), "{placed}");

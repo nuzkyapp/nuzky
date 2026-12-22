@@ -25,6 +25,8 @@ pub(crate) fn session(path: &Path, threads: usize) -> Result<Session> {
     if threads > 0 {
         builder = builder.with_intra_threads(threads).map_err(ort_error)?;
     }
+    // Threads that wait for each other in a loop take the processor from everything else, the most on a busy computer.
+    builder = builder.with_intra_op_spinning(false).map_err(ort_error)?;
     builder.commit_from_file(path).map_err(ort_error).with_context(|| format!("Loading {}", path.display()))
 }
 
