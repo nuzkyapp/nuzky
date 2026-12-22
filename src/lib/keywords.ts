@@ -4,8 +4,10 @@ import type { CaptionWord, Clip, EditCmd, KeywordPick, TextStyle, Track } from "
 
 const letters = (w: CaptionWord) => [...w.text].filter((c) => /[\p{Alphabetic}\p{N}]/u.test(c)).length;
 
-/** The engine colours a caption's words only while its text is them joined by single spaces. */
-export const wordsShown = (text: string, words: CaptionWord[]) => words.length > 0 && words.map((w) => w.text).join(" ") === text;
+const oneLine = (text: string) => text.replaceAll("\n", " ");
+
+/** The engine colours a caption's words only while its text is them joined by single spaces or line breaks. */
+export const wordsShown = (text: string, words: CaptionWord[]) => words.length > 0 && oneLine(words.map((w) => w.text).join(" ")) === oneLine(text);
 
 /** Which words of a caption the pick alone makes key, as the engine does (`key_words` in crates/engine/src/model.rs). */
 function picks(words: CaptionWord[], pick: KeywordPick | null | undefined): boolean[] {

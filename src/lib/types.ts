@@ -550,8 +550,8 @@ export type ClipContent = {
   transform: Transform,
   /**
    * The spoken words of a generated caption, in order, so `style.highlight` can mark the one
-   * being said. They count only while `text` is exactly their texts joined by single spaces;
-   * after a manual edit of the text nothing is highlighted.
+   * being said. They count only while `text` is exactly their texts joined by single spaces
+   * or line breaks; after a manual edit of the text nothing is highlighted.
    */
   words?: Array<CaptionWord>,
 } | {

@@ -1,5 +1,6 @@
 /** How texts and captions are styled, and the edits that do it. The phone app shares it, so it imports nothing of Tauri, the store or the DOM. */
 import { transformAtPlayhead } from "./keyframes";
+import { wordsShown } from "./keywords";
 import { CAPTION_STYLES, KEYWORD_COLOR, canvasUnit, scaleStyle } from "./presets";
 import { isSpeechCaptionTrack } from "./project";
 import type { Animation, CaptionPreset, Clip, EditCmd, Keywords, LetterCase, Project, TextPreset, TextShadow, TextStyle, Track } from "./types";
@@ -110,12 +111,12 @@ export const markedByHand = (clips: Clip[]) => clips.some((c) => c.content.type 
 
 /**
  * Why no word of a karaoke caption lights up, or null when they do: the engine highlights words only
- * while the text is exactly them joined by single spaces.
+ * while the text is exactly them joined by single spaces or line breaks.
  */
 export function unlitReason(clip: Clip, text: string) {
   const words = clip.content.type === "text" ? (clip.content.words ?? []) : [];
   if (words.length === 0) return "This caption has no word timing. Regenerate captions to add it.";
-  if (words.map((w) => w.text).join(" ") !== text) return "Words were added or removed, so none lights up. Regenerate captions to bring it back.";
+  if (!wordsShown(text, words)) return "Words were added or removed, so none lights up. Regenerate captions to bring it back.";
   return null;
 }
 

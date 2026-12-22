@@ -3848,7 +3848,7 @@ fn keep_marks(old: &[Clip], new: &mut [Clip]) {
 }
 
 /// A caption corrected word for word keeps its timing: when its old text was its words and the new text
-/// has as many words (split at single spaces), each word takes its new text and keeps its times. A
+/// has as many words (split at single spaces and line breaks), each word takes its new text and keeps its times. A
 /// corrected word may hold a space ("na pivo"), so each takes as many as it had. Any other edit leaves
 /// the words as they were, so they no longer match and nothing is highlighted.
 fn bounded_lut(lut: Lut) -> Lut {
@@ -3859,14 +3859,16 @@ fn bounded_lut(lut: Lut) -> Lut {
 }
 
 fn retext_words(words: &mut [CaptionWord], old: &str, new: &str) {
-    let joined = words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
-    if words.is_empty() || joined != old || new.split(' ').count() != old.split(' ').count() {
+    let apart = [' ', '\n'];
+    if words.is_empty() || word_ranges(old, words).is_none() || new.split(apart).count() != old.split(apart).count() {
         return;
     }
-    let mut tokens = new.split(' ');
+    let mut left = new;
     for word in words {
-        let size = word.text.split(' ').count();
-        word.text = tokens.by_ref().take(size).collect::<Vec<_>>().join(" ");
+        let size = word.text.split(apart).count();
+        let end = left.match_indices(apart).nth(size - 1).map_or(left.len(), |(at, _)| at);
+        word.text = left[..end].into();
+        left = left.get(end + 1..).unwrap_or_default();
     }
 }
 
@@ -7303,6 +7305,14 @@ mod tests {
         // A corrected key word stays key.
         assert_eq!(words.iter().map(|w| w.key).collect::<Vec<_>>(), [false, true]);
         assert_eq!(crate::model::spoken_word("na pivo hned", &words, 350_000), Some(8..12));
+        // A line break parts words as a space does, and a word typed after it is one more.
+        retext_words(&mut words, "na pivo hned", "na pivo\nteď");
+        assert_eq!(words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["na pivo", "teď"]);
+        assert_eq!(crate::model::spoken_word("na pivo\nteď", &words, 350_000), Some(8..12));
+        retext_words(&mut words, "na pivo\nteď", "na\npivo teď");
+        assert_eq!(crate::model::spoken_word("na\npivo teď", &words, 350_000), Some(8..12));
+        retext_words(&mut words, "na\npivo teď", "na pivo teď\nhned");
+        assert_eq!(crate::model::spoken_word("na pivo teď\nhned", &words, 350_000), None);
     }
 
     #[test]
