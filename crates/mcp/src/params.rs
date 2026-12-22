@@ -294,7 +294,7 @@ pub struct MixSound {
     pub music: Option<String>,
     /// How far under the voice it plays where nobody speaks: 2 prominent, 8 usual, 15 barely heard.
     pub music_under_db: Option<f64>,
-    /// How much further it goes down under speech: 0 stays, 12 usual.
+    /// How much further it goes down under speech: 0 stays, 10 usual.
     pub duck_db: Option<f32>,
     /// Where it starts and ends; left out, the whole video.
     pub music_range_us: Option<[i64; 2]>,
