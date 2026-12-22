@@ -1,6 +1,6 @@
 import { ChevronLeft, ChevronRight, X, type LucideIcon } from 'lucide-react-native';
 import { Children, Fragment, type ReactNode } from 'react';
-import { Pressable, StyleSheet, Text, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import { Pressable, StyleSheet, Text, View, useWindowDimensions, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 
 import { Glass } from './Glass';
 import { sayWhy } from './Messages';
@@ -162,21 +162,29 @@ type RowProps = {
   style?: StyleProp<ViewStyle>;
 };
 
+/** A setting with its value beside it, or under it where the system's text is too large for both on a line. */
 export function Row({ Icon, label, detail, value, onPress, disabled, toggle, right, style }: RowProps) {
+  const stacked = useWindowDimensions().fontScale >= LARGE_TEXT;
   const plain = !onPress && !toggle && !right;
-  const body = (
-    <View accessible={plain} style={[styles.row, detail ? styles.rowTall : null, disabled && styles.dimmed, style]}>
-      {Icon && <Icon size={18} color={color.muted} />}
-      <View style={styles.rowText}>
-        <Text style={styles.rowLabel}>{label}</Text>
-        {detail && <Text style={styles.rowDetail}>{detail}</Text>}
-      </View>
+  const end = (
+    <>
       {value !== undefined && (
-        <Text numberOfLines={1} style={styles.rowValue}>
+        <Text numberOfLines={stacked ? undefined : 1} style={[styles.rowValue, stacked && styles.rowValueUnder]}>
           {value}
         </Text>
       )}
       {right}
+    </>
+  );
+  const body = (
+    <View accessible={plain} style={[styles.row, detail || stacked ? styles.rowTall : null, disabled && styles.dimmed, style]}>
+      {Icon && <Icon size={18} color={color.muted} />}
+      <View style={[styles.rowText, stacked && styles.rowStacked]}>
+        <Text style={styles.rowLabel}>{label}</Text>
+        {detail && <Text style={styles.rowDetail}>{detail}</Text>}
+        {stacked && end}
+      </View>
+      {!stacked && end}
       {toggle && <Toggle value={toggle.value} onChange={toggle.onChange} disabled={disabled} label={label} />}
       {onPress && !toggle && <ChevronRight size={14} color={color.subtle} />}
     </View>
@@ -361,9 +369,11 @@ const styles = StyleSheet.create({
   row: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16 },
   rowTall: { minHeight: 60, paddingVertical: 8 },
   rowText: { flex: 1, gap: 2 },
+  rowStacked: { alignItems: 'flex-start', gap: 6 },
   rowLabel: { color: color.fg, fontFamily: font.medium, fontSize: 15 },
   rowDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
   rowValue: { maxWidth: '70%', color: color.muted, fontFamily: font.regular, fontSize: 15 },
+  rowValueUnder: { maxWidth: '100%' },
   dimmed: { opacity: 0.4 },
   switch: { width: 44, height: 26, borderRadius: 13, padding: 2, backgroundColor: color.raised, justifyContent: 'center' },
   switchLarge: { width: 51, height: 31, borderRadius: 16 },

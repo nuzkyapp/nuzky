@@ -42,7 +42,9 @@ export function TimelineExport({ project }: { project: Project }) {
   return (
     <Frame
       stage={
-        <View style={styles.stage}>{why && error ? <Text style={styles.why}>{why}</Text> : plan && <LeftOut lines={plan.leftOut} />}</View>
+        <View style={styles.stage}>
+          {why && error ? <Text style={styles.why}>{why}</Text> : plan && <LeftOut lines={plan.leftOut} captions={captions.length > 0} />}
+        </View>
       }
       settings={
         <Group>
@@ -59,12 +61,14 @@ export function TimelineExport({ project }: { project: Project }) {
 }
 
 /** What to do again in the other editor: missing media first, with a warning. */
-function LeftOut({ lines }: { lines: string[] }) {
+function LeftOut({ lines, captions }: { lines: string[]; captions: boolean }) {
   if (lines.length === 0)
     return (
       <View accessible style={styles.all}>
         <CircleCheck size={18} color={color.ok} />
-        <Text style={styles.allText}>Everything on the timeline comes over.</Text>
+        <Text style={styles.allText}>
+          {captions ? 'Everything comes over, the captions without their look.' : 'Everything on the timeline comes over.'}
+        </Text>
       </View>
     );
   return (
@@ -91,7 +95,7 @@ const styles = StyleSheet.create({
   stage: { flex: 1, paddingHorizontal: 16, justifyContent: 'center', gap: 8 },
   why: { color: color.muted, fontFamily: font.regular, fontSize: 14, textAlign: 'center' },
   all: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
-  allText: { color: color.fg, fontFamily: font.medium, fontSize: 15 },
+  allText: { flexShrink: 1, color: color.fg, fontFamily: font.medium, fontSize: 15 },
   head: { color: color.muted, fontFamily: font.regular, fontSize: 13, paddingHorizontal: 4 },
   list: { flexGrow: 0, borderRadius: 20, backgroundColor: color.panel },
   lines: { paddingHorizontal: 16, paddingVertical: 4 },

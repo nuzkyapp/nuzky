@@ -92,6 +92,15 @@ export function RangePicker({ project, durationUs, part, onChange, onShow }: Pro
     onChange(fitPart({ ...part, [end]: at }, durationUs));
     onShow(at);
   };
+  /** Keeps the typed time; one past the part's other end takes the whole part there. */
+  const set = (end: 'startUs' | 'endUs', tUs: number) => {
+    const typed: TimeRange = { ...part, [end]: tUs };
+    const length = part.endUs - part.startUs;
+    const moved = end === 'startUs' ? { startUs: tUs, endUs: tUs + length } : { startUs: tUs - length, endUs: tUs };
+    const next = fitPart(typed.endUs - typed.startUs < MIN_PART_US ? moved : typed, durationUs);
+    onChange(next);
+    onShow(next[end]);
+  };
   const type = (label: string, end: 'startUs' | 'endUs') =>
     prompt(
       label,
@@ -103,7 +112,7 @@ export function RangePicker({ project, durationUs, part, onChange, onShow }: Pro
           onPress: (typed?: string) => {
             const tUs = parseClock((typed ?? '').replace(',', '.'));
             if (Number.isNaN(tUs)) useEngine.setState({ error: 'Type a time as 0:12.40 or 12.4.' });
-            else put(end, tUs);
+            else set(end, tUs);
           },
         },
       ],

@@ -3,23 +3,21 @@ import { useMemo } from "react";
 import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
 import {
-  OUTLINED,
-  besidePerson,
   coverDraft,
   firstFormat,
   frameAt,
   goodFrames,
   lastCoverFrame,
+  newText,
   otherFormat,
   overlayPlace,
-  presetText,
   thumbnailOf,
 } from "./coverParts";
 import { useSetup } from "./setup";
 import { aiLocked, currentEpoch, openExport, projectDuration, undoAction, useEditor } from "./store";
 import type { CoverCandidate, CoverPick, JobEvent, Project, Thumbnail, ThumbnailFormat, ThumbnailOverlay, ThumbnailText, VisionModels } from "./types";
 
-export { COVER_FORMATS, COVER_PRESETS, COVERED_TOO_MUCH, MAX_OVERLAYS, NO_FACE, candidateReason, coverFormat, coverLook, duplicateText, frameAt, lookOf, lookPatch, maxTextSize, newOutline, overlayPlace, presetText, thumbnailOf, type CoverLook } from "./coverParts";
+export { COVER_FORMATS, COVER_PRESETS, COVERED_TOO_MUCH, MAX_OVERLAYS, NO_FACE, candidateReason, coverFormat, coverLook, duplicateText, frameAt, frameGone, lookOf, lookPatch, maxTextSize, newOutline, overlayPlace, presetText, thumbnailOf, type CoverLook } from "./coverParts";
 
 interface CoverState {
   /** The cover editor shows this format in place of the video; null shows the video. */
@@ -214,7 +212,7 @@ export async function addText(format: ThumbnailFormat) {
   const timeUs = useEditor.getState().timeUs;
   const snap = await editCover(format, (current, project) => {
     const cover = current ?? draftCover(format, project, Math.min(timeUs, lastCoverFrame(project)));
-    return { ...cover, texts: [...cover.texts, presetText(format, OUTLINED, besidePerson(format, project))] };
+    return { ...cover, texts: [...cover.texts, newText(cover, project)] };
   });
   const count = thumbnailOf(snap?.project, format)?.texts.length ?? 0;
   if (!snap || count === 0) return snap;

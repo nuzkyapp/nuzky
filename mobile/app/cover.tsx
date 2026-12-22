@@ -4,7 +4,8 @@ import { useEffect, useState } from 'react';
 import { AccessibilityInfo, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { COVER_FORMATS } from '../../src/lib/coverParts';
+import { COVER_FORMATS, otherFormat, thumbnailOf } from '../../src/lib/coverParts';
+import type { ThumbnailFormat } from '../../src/lib/types';
 import { Dimmed } from '../src/editor/controls';
 import { BehindTool } from '../src/editor/cover/Behind';
 import { askExport, closeExport, stopExport, useExport } from '../src/editor/cover/exporting';
@@ -12,7 +13,7 @@ import { FrameTool, useStrip } from '../src/editor/cover/Frame';
 import { ImageTool } from '../src/editor/cover/Images';
 import { useCutOut, useDrawnCover } from '../src/editor/cover/picture';
 import { CoverStage, StatusChip } from '../src/editor/cover/Stage';
-import { addText, openCover, openTool, showFormat, useCover, useShownCover, type Tool } from '../src/editor/cover/state';
+import { coverOf, openCover, openTool, showFormat, useCover, useShownCover, type Tool } from '../src/editor/cover/state';
 import { TextTool, keepTyped } from '../src/editor/cover/Text';
 import { ExportDone } from '../src/editor/ExportDone';
 import { RunPill } from '../src/editor/panels/Ai';
@@ -103,13 +104,12 @@ function Editor({ project, onBack }: { project: Project; onBack: () => void }) {
         <View accessibilityRole="tablist" style={[styles.toolbar, { paddingBottom: Math.max(insets.bottom, 8) }]}>
           {TOOLS.map(({ id, label, Icon }) => {
             const on = id === tool;
-            const adds = id === 'text' && cover.texts.length === 0 && !lock;
             return (
               <Pressable
                 key={id}
                 accessibilityRole="tab"
                 accessibilityState={{ selected: on }}
-                onPress={() => (adds ? addText() : openTool(id, cover))}
+                onPress={() => openTool(id, cover)}
                 style={styles.tool}>
                 <Icon size={22} color={on ? color.accent : color.fg} />
                 <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.toolLabel, on && styles.toolLabelOn]}>
@@ -169,20 +169,28 @@ function Status({ cutting }: { cutting: ReturnType<typeof useCutOut> }) {
   return <StatusChip text="The person is not cut out yet" action="Cut out" onAction={cutting.cutOut} />;
 }
 
-/** Undo and Redo of the project. A step that changed nothing on the cover is named, as nothing on screen shows it. */
+/** Undo and Redo of the project. A step that changed nothing on the cover on screen is named, as nothing there shows it. */
 function History({ lock }: { lock: string | null }) {
   const canUndo = useEngine((s) => !!s.snapshot?.canUndo);
   const canRedo = useEngine((s) => !!s.snapshot?.canRedo);
-  const covers = () => JSON.stringify(useEngine.getState().snapshot?.project.thumbnails ?? []);
+  /** The cover of `format` as the screen shows it, and the other one, which it does not. */
+  const covers = (format: ThumbnailFormat) => {
+    const project = useEngine.getState().snapshot?.project;
+    return [project && coverOf(project, format), thumbnailOf(project, otherFormat(format))].map((c) => JSON.stringify(c));
+  };
   const step = (verb: string, what: () => Promise<Step | null>) => async () => {
     if (lock) return useEngine.setState({ error: lock });
     try {
       await keepTyped();
-      const before = covers();
+      const { format } = useCover.getState();
+      const [shown, hidden] = covers(format);
       const done = await what();
       if (!done) return;
-      const text = `${verb} ${done.ai ? 'AI run' : done.label}`;
-      if (covers() === before) say(text);
+      const [shownNow, hiddenNow] = covers(format);
+      const unseen = shownNow === shown;
+      const other = format === 'cover_9x16' ? 'the YouTube thumbnail' : 'the 9:16 cover';
+      const text = `${verb} ${done.ai ? 'AI run' : unseen && hiddenNow !== hidden ? `a change to ${other}` : done.label}`;
+      if (unseen) say(text);
       else AccessibilityInfo.announceForAccessibility(text);
     } catch (e) {
       useEngine.setState({ error: message(e) });

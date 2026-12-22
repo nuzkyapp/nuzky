@@ -96,13 +96,20 @@ export function ActionSheetHost() {
         <View style={[styles.sheet, { paddingBottom: insets.bottom + 8 }]}>
           {!!open.options.title && <Text style={styles.title}>{open.options.title}</Text>}
           <ScrollView style={styles.list}>
-            {open.options.options.map((label, i) =>
-              i === open.options.cancelButtonIndex ? null : (
-                <Pressable key={i} accessibilityRole="button" onPress={() => choose(i)} style={styles.option}>
+            {open.options.options.map((label, i) => {
+              const off = open.options.disabledButtonIndices?.includes(i);
+              return i === open.options.cancelButtonIndex ? null : (
+                <Pressable
+                  key={i}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: off }}
+                  disabled={off}
+                  onPress={() => choose(i)}
+                  style={[styles.option, off && styles.off]}>
                   <Text style={[styles.label, destructive(open.options, i) && { color: color.danger }]}>{label}</Text>
                 </Pressable>
-              ),
-            )}
+              );
+            })}
           </ScrollView>
           {open.options.cancelButtonIndex !== undefined && (
             <Pressable accessibilityRole="button" onPress={cancel} style={styles.option}>
@@ -162,6 +169,7 @@ const styles = StyleSheet.create({
   list: { flexGrow: 0 },
   title: { color: color.muted, fontFamily: font.medium, fontSize: 13, paddingHorizontal: 20, paddingVertical: 12 },
   option: { minHeight: 52, justifyContent: 'center', paddingHorizontal: 20 },
+  off: { opacity: 0.4 },
   label: { color: color.fg, fontFamily: font.regular, fontSize: 16 },
   cancel: { color: color.muted },
   dialog: {

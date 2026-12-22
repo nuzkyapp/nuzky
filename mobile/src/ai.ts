@@ -74,6 +74,8 @@ export type AiFile = {
   durationUs: number;
   bytes: number;
   codec: string | null;
+  /** It is the recap of a cut, not the video. */
+  recap?: boolean;
 };
 
 /** What the user sends: their words, what they attached, and whether it asks for covers, with the words as wishes. */
@@ -879,8 +881,9 @@ export async function exportRecap(runId: string): Promise<AiFile | null> {
   if (useAi.getState().recap || !snapshot) return null;
   set({ recap: { runId, job: null } });
   try {
-    new Directory(Paths.cache, 'nuzky', 'exports').create({ intermediates: true, idempotent: true });
-    const name = `${fileName(snapshot.project.name).replace(/[#?%]/g, ' ')} ${Date.now()} recap.mp4`;
+    const folder = String(Date.now());
+    new Directory(Paths.cache, 'nuzky', 'exports', folder).create({ intermediates: true, idempotent: true });
+    const name = `${folder}/${fileName(snapshot.project.name).replace(/[#?%]/g, ' ')} recap.mp4`;
     const { recapEndCard: endCard } = useSettings.getState();
     const id = await startJob('exportRecap', { path: exportedPath(name), runId, endCard, epoch: snapshot.sessionEpoch });
     set({ recap: { runId, job: id } });
@@ -888,7 +891,7 @@ export async function exportRecap(runId: string): Promise<AiFile | null> {
     if (job.error && !job.cancelled) throw new Error(job.error);
     if (job.error) return null;
     const { bytes, durationUs } = job.result;
-    const file: AiFile = { name, what: 'video', width: 1080, height: 1920, fps: 0, durationUs, bytes, codec: null };
+    const file: AiFile = { name, what: 'video', width: 1080, height: 1920, fps: 0, durationUs, bytes, codec: null, recap: true };
     if (snapshot.sessionEpoch !== useAi.getState().epoch) return null;
     set((s) => ({ items: [...s.items, { kind: 'file', ...file }] }));
     return file;

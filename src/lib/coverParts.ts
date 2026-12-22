@@ -17,7 +17,7 @@ export const coverFormat = (id: ThumbnailFormat) => COVER_FORMATS.find((f) => f.
 /** Text looks for covers, shared with the engine's agents (assets/presets/thumbnails.json). Unlike text presets they carry their font. */
 export const COVER_PRESETS: { name: string; behind: boolean; style: TextStyle }[] = presets;
 /** The look a new text starts in: in front it reads over any picture. */
-export const OUTLINED = COVER_PRESETS.find((p) => p.name === "Outlined")!;
+const OUTLINED = COVER_PRESETS.find((p) => p.name === "Outlined")!;
 
 /** The most images a cover takes, as the engine allows. */
 export const MAX_OVERLAYS = 10;
@@ -41,13 +41,16 @@ export const firstFormat = (project: Project | undefined): ThumbnailFormat =>
 /** The last frame time a cover can have: the frame shown when the playhead rests on the end. */
 export const lastCoverFrame = (project: Project) => Math.max(0, projectDuration(project) - Math.ceil(US / project.canvas.fps));
 
+/** Whether the cover's frame was cut out of the video, so there is none to draw until another is chosen. */
+export const frameGone = (project: Project, cover: Thumbnail) => !cover.image && cover.timeUs >= projectDuration(project);
+
 /** The frame a cover at the playhead `timeUs` takes, for the draft shown and the cover made from it alike. */
 export const frameAt = (project: Project, timeUs: number) => Math.round(Math.min(timeUs, lastCoverFrame(project)));
 
 const isVertical = (project: Project) => project.canvas.height > project.canvas.width;
 
 /** Whether a cover of `format` is a YouTube thumbnail of a vertical video, laid out with the person beside the text. */
-export const besidePerson = (format: ThumbnailFormat, project: Project) => format === "youtube_16x9" && isVertical(project);
+const besidePerson = (format: ThumbnailFormat, project: Project) => format === "youtube_16x9" && isVertical(project);
 
 /**
  * A YouTube thumbnail of a vertical video is laid out as agents lay it out: the frame larger, on the left third,
@@ -69,7 +72,7 @@ export type CoverLook = "filmed" | "blurred" | "color";
 export const lookOf = (b: ThumbnailBackground): CoverLook => (!b.picture ? "color" : b.blur > 0 || b.dim > 0 ? "blurred" : "filmed");
 
 export const lookPatch = (look: CoverLook): Partial<ThumbnailBackground> =>
-  look === "filmed" ? { picture: true, blur: 0, dim: 0 } : look === "blurred" ? { picture: true, blur: 1, dim: 0.2 } : { picture: false };
+  look === "filmed" ? { picture: true, blur: 0, dim: 0 } : look === "blurred" ? { picture: true, blur: 1, dim: 0.2 } : { picture: false, blur: 0, dim: 0 };
 
 /** Whether drawing the cover cuts the person out of its frame, as the engine's `Thumbnail::needs_mask`. */
 export const needsPerson = ({ outline, texts, background }: Thumbnail) => !!outline || texts.some((t) => t.behind) || lookOf(background) !== "filmed";
@@ -134,6 +137,15 @@ export function presetText(format: ThumbnailFormat, preset: (typeof COVER_PRESET
   };
 }
 
+/** A text to type over, in front of the person: where new texts start, or a line lower for each that still stands there. */
+export function newText({ format, texts }: Thumbnail, project: Project): ThumbnailText {
+  const text = presetText(format, OUTLINED, besidePerson(format, project));
+  const line = (1.25 * text.style.fontSize) / coverFormat(format).height;
+  let { y } = text.transform;
+  while (y + line < 0.5 && texts.some((t) => Math.abs(t.transform.x - text.transform.x) < 0.01 && Math.abs(t.transform.y - y) < line / 2)) y += line;
+  return { ...text, transform: { ...text.transform, y } };
+}
+
 /** `style` in the look of `preset`, which keeps the text's font, case and where it wraps, as text presets do. */
 export function coverLook(format: ThumbnailFormat, preset: (typeof COVER_PRESETS)[number], style: TextStyle): TextStyle {
   const look = presetText(format, preset).style;
@@ -171,7 +183,7 @@ export function overlayPlace(format: ThumbnailFormat, asset: Asset, scale?: numb
 export const goodFrames = <T extends { score: number }>(picks: T[]): T[] => picks.filter((c) => c.score >= (picks[0]?.score ?? 0) * 0.4);
 
 const PART_WORDS: [string, string, number][] = [
-  ["eyes_open", "Eyes open", 0.8],
+  ["eyes_open", "eyes open", 0.8],
   ["smile", "smiling", 0.5],
   ["facing", "facing you", 0.75],
   ["sharpness", "sharp", 0.6],

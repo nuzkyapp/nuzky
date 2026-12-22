@@ -81,6 +81,7 @@ export default function Root() {
       <Stack screenOptions={{ headerShown: false, orientation: 'portrait', contentStyle: { backgroundColor: color.bg } }}>
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="editor" options={{ gestureEnabled: false, orientation: 'default' }} />
+        <Stack.Screen name="cover" options={{ gestureEnabled: false }} />
         <Stack.Screen name="new" options={{ presentation: 'fullScreenModal' }} />
         <Stack.Screen name="setup" options={{ gestureEnabled: false }} />
         <Stack.Screen name="add-media" options={sheet(0.72)} />

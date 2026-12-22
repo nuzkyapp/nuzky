@@ -1,9 +1,9 @@
 import { useMemo, type ReactNode } from "react";
 import { Captions, Check, ChevronDown, Film, ImagePlus, Music, Scissors, ZoomIn, type LucideIcon } from "lucide-react";
 import { useBeats } from "../../lib/beats";
-import { COVER_FORMATS, openCover, thumbnailOf } from "../../lib/cover";
+import { openCover } from "../../lib/cover";
 import { formatLabel } from "../../lib/presets";
-import { captionsOf, counted, musicClipOf, soundsOf, speechStatus, transcribed, zoomedClips } from "../../lib/projectStatus";
+import { captionsOf, counted, coversOf, musicClipOf, soundsOf, speechStatus, transcribed, zoomedClips } from "../../lib/projectStatus";
 import { useSounds } from "../../lib/sounds";
 import { useTranscriptView } from "../../lib/speech";
 import { projectDuration, useEditor, type PanelTab } from "../../lib/store";
@@ -86,7 +86,7 @@ function ProjectStatus({ project }: { project: Project }) {
   const zoomed = useMemo(() => zoomedClips(project), [project]);
   const sounds = useMemo(() => soundsOf(project), [project]);
   const music = useMemo(() => musicClipOf(project), [project]);
-  const covers = COVER_FORMATS.filter((f) => thumbnailOf(project, f.id));
+  const covers = coversOf(project);
   const { view, error } = useTranscriptView();
   const heard = transcribed(view);
   const empty = projectDuration(project) <= 0;
@@ -152,20 +152,20 @@ function ProjectStatus({ project }: { project: Project }) {
             </Button>
           )}
         </Step>
-        <Step icon={ImagePlus} done={covers.length > 0} title="Cover" detail={covers.length ? covers.map((f) => f.short).join(" and ") : "None"}>
+        <Step icon={ImagePlus} done={covers.done} title="Cover" detail={covers.detail}>
           <Button
             variant="plain"
             className={STEP_BUTTON}
             disabled={empty}
             disabledReason="Add a clip to the timeline first"
-            aria-label={covers.length ? "Edit the cover" : "Make a cover"}
-            title={covers.length ? "Open the cover editor" : "Open the cover editor to make one"}
+            aria-label={covers.formats.length ? "Edit the cover" : "Make a cover"}
+            title={covers.formats.length ? "Open the cover editor" : "Open the cover editor to make one"}
             onClick={() => {
-              openCover(covers[0]?.id);
-              focusWhenShown(covers.length ? '[role=group][aria-label="Cover format"] [aria-pressed=true]' : "[data-make-cover-ai]");
+              openCover(covers.formats[0]?.id);
+              focusWhenShown(covers.formats.length ? '[role=group][aria-label="Cover format"] [aria-pressed=true]' : "[data-make-cover-ai]");
             }}
           >
-            {covers.length ? "Edit" : "Make"}
+            {covers.formats.length ? "Edit" : "Make"}
           </Button>
         </Step>
       </ul>

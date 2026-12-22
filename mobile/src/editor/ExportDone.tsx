@@ -1,6 +1,6 @@
 import { useEvent } from 'expo';
 import { File } from 'expo-file-system';
-import { Asset, requestPermissionsAsync } from 'expo-media-library/next';
+import { Asset, getPermissionsAsync, requestPermissionsAsync } from 'expo-media-library/next';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import {
   AudioLines,
@@ -38,6 +38,7 @@ import { BrandIcon } from '../components/BrandIcons';
 import { copyCredits } from '../credits';
 import { message, runJob, useEngine } from '../engine';
 import { fill, freeName, saveFile, saveToFolder } from '../files';
+import { say } from '../Messages';
 import { useSettings } from '../settings';
 import { color, font, gallery, time } from '../theme';
 import { useChapterList } from '../transcript';
@@ -66,8 +67,8 @@ export type Exported = Made & {
   without?: Without;
   /** Why it is not in Photos, where it was to be saved. */
   photoError?: string;
-  /** It is the recap of the cut, not the video. */
-  recap?: boolean;
+  /** It is the whole video, so the project's captions and chapters fit it. */
+  whole?: boolean;
 };
 
 type Tab = 'video' | 'cover';
@@ -80,13 +81,12 @@ type Props = {
   cover: ThumbnailFormat | null;
   /** Where Back leads, when not to the export's settings. */
   back?: string;
-  onBack: (files: string[]) => void;
-  onKeepEditing: (files: string[]) => void;
+  onBack: () => void;
+  onKeepEditing: () => void;
 };
 
 const BRAND = { tiktok: '#000000', instagram: '#d62976', youtube: '#ff0033' };
 const DOT = '  ·  ';
-const NOTE_MS = 3000;
 
 export const exportFacts = (width: number, height: number, durationUs: number, fps: number, codec: string, bytes: number) =>
   [`${width} × ${height}`, time(durationUs), `${fps} fps`, codec, fileSize(bytes, 1)].join(DOT);
@@ -178,16 +178,9 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
   const [adding, setAdding] = useState<{ tab: Tab; error?: string } | null>(
     result.photoError ? { tab: 'video', error: result.photoError } : null,
   );
-  const [note, setNote] = useState<{ tab: Tab; text: string; failed: boolean } | null>(null);
-  useEffect(() => {
-    if (!note || note.failed) return;
-    const timer = setTimeout(() => setNote(null), NOTE_MS);
-    return () => clearTimeout(timer);
-  }, [note]);
   const [box, setBox] = useState<{ width: number; height: number } | null>(null);
-  const files = useRef<string[]>([]);
   useBack(() => {
-    onBack(files.current);
+    onBack();
     return true;
   });
   const picking = useRef(false);
@@ -206,7 +199,6 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
     try {
       const job = await runJob('exportCover', { format: cover, path: `${stem(result.path)} cover.jpg` });
       if (job.error) throw new Error(job.error);
-      files.current.push(job.result.path);
       const meta = [`${job.result.width} × ${job.result.height}`, fileSize(job.result.bytes, 1)].join(DOT);
       const aspect = job.result.width / job.result.height;
       setMade((m) => ({ ...m, [next]: { state: 'done', path: job.result.path, meta, aspect } }));
@@ -219,6 +211,9 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
     if (adding && !adding.error) return;
     setAdding({ tab });
     try {
+      // The system does not ask again once it was refused; only Settings can change that.
+      const { granted, canAskAgain } = await getPermissionsAsync(true);
+      if (!granted && !canAskAgain) await Linking.openSettings();
       const photo = await addToPhotos(path);
       setMade((m) => ({ ...m, [tab]: { ...m[tab], photo } }));
       setAdding(null);
@@ -230,11 +225,12 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
   const toFiles = async (file: Made) => {
     if (picking.current) return;
     picking.current = true;
-    setNote(null);
     try {
-      if (await saveToFiles(file)) setNote({ tab, text: 'Saved to Files', failed: false });
+      if (!(await saveToFiles(file))) return;
+      say('Saved to Files.');
+      setAdding((now) => (now?.error ? null : now));
     } catch (e) {
-      setNote({ tab, text: message(e), failed: true });
+      useEngine.setState({ error: message(e) });
     } finally {
       picking.current = false;
     }
@@ -255,6 +251,8 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
 
   const below = sideways ? Math.max(insets.bottom, 16) : 0;
   const still = !!done && typeOf(done.path).startsWith('image/');
+  // A sound and a YouTube thumbnail are nothing to post to the apps for short videos.
+  const plain = sound || (still && done.aspect > 1);
   const card = box && fit(done?.aspect ?? result.aspect, Math.min(box.width - 40, 358), Math.min(box.height - 4 - below, 398));
   const hero = (
     <View style={[styles.hero, { paddingBottom: below }]} onLayout={(e) => setBox(e.nativeEvent.layout)}>
@@ -271,8 +269,6 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
   );
 
   const failedAdding = adding?.tab === tab ? adding.error : undefined;
-  const shownNote = note?.tab === tab ? note : null;
-  const line = failedAdding ?? shownNote?.text ?? done?.meta ?? '';
   const saved = (
     <View style={styles.saved}>
       {sound ? null : done?.photo ? (
@@ -293,8 +289,8 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
           )}
         </Pressable>
       )}
-      <Text numberOfLines={2} style={[styles.facts, (!!failedAdding || shownNote?.failed) && styles.factsError]}>
-        {line}
+      <Text numberOfLines={2} style={[styles.facts, !!failedAdding && styles.factsError]}>
+        {failedAdding ?? done?.meta ?? ''}
       </Text>
     </View>
   );
@@ -304,10 +300,10 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
     <View style={[styles.body, { paddingBottom: Math.max(insets.bottom, 20) }, sideways && styles.sideBody]}>
       {saved}
       {!!lacking && <Note text={lacking} />}
-      {sound ? (
+      {plain && done ? (
         <View style={styles.beside}>
-          <Button label="Save to Files" Icon={Folder} onPress={() => toFiles(result)} style={styles.half} />
-          <Button label="Share" kind="raised" Icon={ShareIcon} onPress={() => post('more', result).catch(() => {})} style={styles.half} />
+          <Button label="Save to Files" Icon={Folder} onPress={() => toFiles(done)} style={styles.half} />
+          <Button label="Share" kind="raised" Icon={ShareIcon} onPress={() => post('more', done).catch(() => {})} style={styles.half} />
         </View>
       ) : (
         <View style={styles.targets}>
@@ -323,7 +319,7 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
           <Button label="Copy credits" kind="raised" Icon={Copy} height={44} onPress={() => copyCredits(credits)} />
         </View>
       )}
-      {!sound && !result.recap && (captioned || chapters) && (
+      {!sound && result.whole && (captioned || chapters) && (
         <View style={styles.beside}>
           {captioned && (
             <Button
@@ -348,7 +344,7 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
           )}
         </View>
       )}
-      <Button label="Back to editing" kind="raised" Icon={Scissors} onPress={() => onKeepEditing(files.current)} />
+      <Button label="Back to editing" kind="raised" Icon={Scissors} onPress={onKeepEditing} />
     </View>
   );
 
@@ -357,10 +353,10 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
       accessibilityViewIsModal
       style={[StyleSheet.absoluteFill, styles.screen, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
       <NavBar
-        left={<GlassButton Icon={ChevronLeft} label={back} onPress={() => onBack(files.current)} />}
+        left={<GlassButton Icon={ChevronLeft} label={back} onPress={onBack} />}
         title={title}
         right={
-          !sound && (
+          !plain && (
             <GlassButton Icon={ShareIcon} label="Share" disabled={!done} onPress={() => done && post('more', done).catch(() => {})} />
           )
         }

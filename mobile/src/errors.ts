@@ -22,6 +22,8 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
   HDR_UNAVAILABLE: (detail) => detail,
   HISTORY_CORRUPT: 'That version could not be read, so the project is unchanged.',
   INVALID_PROJECT: (detail) => `That change would break the project (${detail}), so it was not made.`,
+  INVALID_RANGE: (detail) =>
+    detail.startsWith("the thumbnail's frame") ? "The cover's frame was cut out of the video. Choose another one." : `${sentence(detail)}.`,
   INVALID_KEY: 'A Freesound API key has only letters and digits. Copy it again from Freesound.',
   JOB_FAILED: 'It stopped unexpectedly. Try again.',
   KEYCHAIN_UNAVAILABLE: "Nuzky could not use the phone's secure storage. Unlock the phone, then try again.",

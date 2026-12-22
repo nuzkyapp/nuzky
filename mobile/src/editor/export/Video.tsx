@@ -23,9 +23,9 @@ import { showActionSheet } from '../../ActionSheet';
 import { useEngine } from '../../engine';
 import { fileName } from '../../files';
 import { setSettings, useSettings } from '../../settings';
-import { color, gallery, time } from '../../theme';
+import { LARGE_TEXT, color, gallery, time } from '../../theme';
 import { useChapterList } from '../../transcript';
-import type { Project } from '../../types';
+import type { Clip, Project } from '../../types';
 import { Group, Row, Segmented } from '../../ui';
 import { QUALITIES, useAnswer, type Estimate } from '../exportQuality';
 import { mainClips, projectDuration } from '../state';
@@ -100,11 +100,17 @@ export function SizeLine({ size, facts }: { size: string | null; facts?: string 
   const [free] = useState(freeSpace);
   return (
     <>
-      <Text style={styles.lineMain}>{size ?? ' '}</Text>
-      <Text numberOfLines={1} style={styles.lineMore}>
+      <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.lineMain}>
+        {size ?? ' '}
+      </Text>
+      <Text numberOfLines={1} maxFontSizeMultiplier={LARGE_TEXT} style={styles.lineMore}>
         {facts}
       </Text>
-      {free !== null && <Text style={styles.lineEnd}>{fileSize(free)} free</Text>}
+      {free !== null && (
+        <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.lineEnd}>
+          {fileSize(free)} free
+        </Text>
+      )}
     </>
   );
 }
@@ -140,14 +146,17 @@ export function VideoExport({ project, page, setPage }: PageProps) {
       ...others.map((p) => `${p.label} · needs ${p.ratio.join(':')}`),
     ];
     showActionSheet(
-      { title: 'Preset', options: [...labels, 'Cancel'], cancelButtonIndex: labels.length, userInterfaceStyle: 'dark' },
+      {
+        title: 'Preset',
+        options: [...labels, 'Cancel'],
+        cancelButtonIndex: labels.length,
+        disabledButtonIndices: others.map((_, i) => 1 + fitting.length + i),
+        userInterfaceStyle: 'dark',
+      },
       (i) => {
         if (i === 0) return choose({ preset: null });
-        const picked = [...fitting, ...others][i - 1];
-        if (!picked) return;
-        const ratio = picked.ratio.join(':');
-        if (i > fitting.length) useEngine.setState({ error: `${picked.label} needs a ${ratio} video. Change Format to ${ratio} first.` });
-        else if (picked.id !== options.preset) choose(presetOptions(picked.id, project.canvas));
+        const picked = fitting[i - 1];
+        if (picked && picked.id !== options.preset) choose(presetOptions(picked.id, project.canvas));
       },
     );
   };
@@ -238,7 +247,8 @@ export function VideoExport({ project, page, setPage }: PageProps) {
     ),
   };
 
-  const clips = mainClips(project).length;
+  const inside = ({ startUs, durationUs }: Clip) => !range || (startUs < range.endUs && startUs + durationUs > range.startUs);
+  const clips = mainClips(project).filter(inside).length;
   const at = range ? (shown ?? range.startUs) : playhead || posterTime(length);
   const size = estimate && `About ${fileSize((estimate.bytesPerSecond[options.quality] * length) / US)}`;
   return (
