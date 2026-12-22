@@ -169,8 +169,8 @@ pub(crate) const NOT_ON_A_COPY: &[&str] = &[
     "suggest_options",
 ];
 
-/// Tools that render or decode themselves while the agent waits, which on copies take turns. Jobs take theirs too, so a
-/// tool whose work is a job, such as activity, describe_clip or track_object, takes none beside it.
+/// Tools that render or decode themselves while the agent waits, which on copies take turns. Most jobs take theirs too, so
+/// a tool whose work is a job, such as activity, describe_clip or track_object, takes none beside it.
 pub(crate) const HEAVY: &[&str] =
     &["inspect_frames", "inspect_thumbnail", "get_waveform", "frame_sheet", "zoom_on_clicks"];
 

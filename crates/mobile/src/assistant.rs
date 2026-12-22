@@ -235,6 +235,7 @@ fn has_room(download: &Download, speech: Option<&str>) -> Result<()> {
 /// Tells the shell what the run that ends now changed, and again with what its cut removed once that is counted, which
 /// reads the history and the transcripts. `changed` says whether Undo has something to take back.
 pub fn run_ended(host: &Arc<Host>, id: String, label: Option<String>, changes: Vec<RunChange>, changed: bool) {
+    let count = nuzky_core::recap::Count::start(&id);
     let stamp = host.session.stamp();
     let run = id.clone();
     let tell = move |changes: &[RunChange], cut: bool| {
@@ -252,7 +253,7 @@ pub fn run_ended(host: &Arc<Host>, id: String, label: Option<String>, changes: V
             return;
         }
         match counted {
-            Ok((counted, cut)) => tell(&counted, cut),
+            Ok((counted, cut)) => count.tell(|| tell(&counted, cut)),
             Err(error) => log::info!("nothing to count in run {id}: {error:#}"),
         }
     });

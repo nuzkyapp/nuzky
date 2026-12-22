@@ -225,11 +225,13 @@ impl Export {
         mattes: impl FnOnce(),
     ) -> anyhow::Result<Exported> {
         let Export { project, out, options, moment, transcripts } = self;
-        if !options.audio_only && !nuzky_engine::matte::prepared(cache, &project) {
+        let held = |project: &Project| !options.audio_only && nuzky_engine::matte::held_unseen(cache, project);
+        if (!options.audio_only && !nuzky_engine::matte::prepared(cache, &project)) || held(&project) {
             let prepared = crate::vision::prepare_mattes(&project, cache, cancel, &mut *report);
             mattes();
             prepared?;
         }
+        let empty_handed = held(&project);
         let (measured, options) =
             export_again(&project, cache, &out, options, cancel, |p| report(p.fraction, Some(p.phase.label())))?;
         let mut notes = Vec::new();
@@ -245,6 +247,12 @@ impl Export {
         }
         if !without.luts.is_empty() {
             notes.push(nuzky_engine::color::exported_without_luts(&without.luts));
+        }
+        if empty_handed {
+            notes.push(
+                "The person in the 3D scene is drawn without what they hold: the subject model is not installed, or there was too little free memory for it."
+                    .into(),
+            );
         }
         // Learned on its own thread, so it never holds the export up.
         if !cancel.load(Ordering::Relaxed) {

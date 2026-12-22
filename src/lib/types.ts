@@ -389,7 +389,7 @@ export type CaptionWord = {
   startUs: number,
   endUs: number,
   /**
-   * A key word of the speech, a number or a word said with emphasis, found when the caption was made.
+   * A key word of the speech, a number or a name, found when the caption was made.
    * `style.keywords` with `KeywordPick::Emphasis` colours it.
    */
   key?: boolean,
@@ -911,6 +911,9 @@ export type EditCmd = {
   "type": "updateGraphic",
   clipId: string,
   scene?: unknown,
+  set?: {
+    [key in string]: unknown
+  },
   values?: {
     [key in string]: GraphicValue
   } | null,
@@ -2952,6 +2955,11 @@ export type TextStyle = {
    * style hold as many words as fit at full size. 1 keeps everything on one line; `None` wraps freely.
    */
   maxLines?: number | null,
+  /**
+   * Lines of about the same length instead of full ones and a rest, so no word stays alone on the last. Captions are
+   * made with it.
+   */
+  evenLines?: boolean,
 };
 
 /**
