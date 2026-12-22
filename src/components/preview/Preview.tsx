@@ -163,7 +163,7 @@ export function Preview() {
   const { withKey } = useKeyLabels();
   const url = useEditor((s) => s.previewUrl);
   const canvas = useEditor((s) => s.snap?.project.canvas);
-  const duration = useEditor((s) => (s.snap ? projectDuration(s.snap.project) : 0));
+  const duration = useEditor((s) => s.comparing?.durationUs ?? (s.snap ? projectDuration(s.snap.project) : 0));
   const playing = useEditor((s) => s.playing);
   const engineError = useEditor((s) => s.engineError);
   // The cover editor shows the cover here in place of the video.
@@ -173,6 +173,8 @@ export function Preview() {
   const crop = useReels((s) => s.framing === "crop");
   const reel = useReels((s) => s.current);
   const picture = useEditor((s) => (reels ? pictureAspect(s.snap?.project, reel) : 0));
+  // A version of the AI's in place of the project: its layers are not the timeline's.
+  const looks = useEditor((s) => s.comparing !== null);
   const home = useEditor((s) => s.view === "home");
   const adjusted = useEditor((s) => !!s.snap && isGraded(s.snap.project));
   const { muted, full, compare } = usePreview();
@@ -380,8 +382,8 @@ export function Preview() {
             {/* Outside the clipped frame so handles of a layer larger than the canvas stay reachable. */}
             {!empty && !engineError && canvas && fit.w > 0 && !reels && compare === null && !cover && picking && <FollowPicker width={fit.w} height={fit.h} />}
             {!empty && !engineError && canvas && fit.w > 0 && !reels && compare === null && !cover && pickingScreen && <ScreenPicker width={fit.w} height={fit.h} />}
-            {!empty && !engineError && canvas && fit.w > 0 && !reels && compare === null && !picking && !pickingScreen && <LayerOverlay width={fit.w} height={fit.h} bleed={{ x: (box.w - fit.w) / 2, y: (box.h - fit.h) / 2 }} />}
-            {!empty && !engineError && canvas && !reels && !cover && <PreviewDrop canvas={canvas} />}
+            {!empty && !engineError && canvas && fit.w > 0 && !reels && !looks && compare === null && !picking && !pickingScreen && <LayerOverlay width={fit.w} height={fit.h} bleed={{ x: (box.w - fit.w) / 2, y: (box.h - fit.h) / 2 }} />}
+            {!empty && !engineError && canvas && !reels && !looks && !cover && <PreviewDrop canvas={canvas} />}
             {compare !== null && !empty && !engineError && !reels && !cover && !source && fit.w > 0 && <CompareDivider width={fit.w} />}
             <VoiceoverCountdown />
           </div>
