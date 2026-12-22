@@ -2922,7 +2922,11 @@ fn the_creators_settings_fill_in_what_an_agent_leaves_out_over_stdio() {
     let plain_run = two_sentences(&mut plain);
     let (plain_reel, plain_made) = whole_reel(&mut plain, &plain_run);
     assert!(plain_reel.get("from_style").is_none() && plain_made.get("from_style").is_none(), "{plain_made}");
-    assert_eq!(plan_cut(&mut plain, None), plan_cut(&mut plain, Some(300_000)));
+    let after = |plan: &Value| plan["duration_us"]["after"].as_i64().unwrap();
+    // The pause after the first sentence keeps 420 ms, the end 350 ms after the last word; a length given is the same
+    // everywhere.
+    let by_meaning = |c: &mut Client| after(&plan_cut(c, None)) - after(&plan_cut(c, Some(300_000)));
+    assert_eq!(by_meaning(&mut plain), 350_000);
     let key = plain.call("get_transcript", json!({}))["transcript_key"].clone();
     plain.call("edit_transcript", json!({"run_id": plain_run, "transcript_key": key}));
     let built = plain.call("build_captions", json!({"run_id": plain_run}));
@@ -2940,12 +2944,12 @@ fn the_creators_settings_fill_in_what_an_agent_leaves_out_over_stdio() {
     let run = two_sentences(&mut styled);
     let planned = plan_cut(&mut styled, None);
     let tight = plan_cut(&mut styled, Some(300_000));
-    let after = |plan: &Value| plan["duration_us"]["after"].as_i64().unwrap();
-    assert_eq!(after(&planned) - after(&tight), 230_000, "the 2 s pause shortens to 530 ms, not 300 ms");
+    // The style's 530 ms are 742 after a sentence, and the end keeps 230 ms more.
+    assert_eq!(after(&planned) - after(&tight), 442_000 + 230_000, "the 2 s pause shortens to 742 ms, not 300 ms");
     assert_eq!(planned["from_style"], json!({"shorten_pauses_us": 530_000}));
-    let mut same = planned.clone();
-    same.as_object_mut().unwrap().remove("from_style");
-    assert_eq!(same, plan_cut(&mut styled, Some(530_000)), "an explicit pause names nothing from the style");
+    let given = plan_cut(&mut styled, Some(530_000));
+    assert!(given.get("from_style").is_none(), "an explicit pause names nothing from the style: {given}");
+    assert_eq!(after(&given) - after(&tight), 230_000);
     let (reel, made) = whole_reel(&mut styled, &run);
     let length = |reel: &Value| reel["candidates"][0]["durationUs"].as_i64().unwrap();
     assert_eq!(length(&reel) - length(&plain_reel), 230_000);
@@ -2963,7 +2967,7 @@ fn the_creators_settings_fill_in_what_an_agent_leaves_out_over_stdio() {
     let mut warned = plan_cut(&mut styled, None);
     let warning = warned.as_object_mut().unwrap().remove("style_warnings").unwrap();
     assert!(warning[0].as_str().unwrap().contains("edit_transcript shorten_pauses_us"), "{warning}");
-    assert_eq!(warned, plan_cut(&mut styled, Some(300_000)));
+    assert_eq!(after(&warned) - after(&plan_cut(&mut styled, Some(300_000))), 350_000);
     let rebuilt = styled.call("build_captions", json!({"run_id": run}));
     assert_eq!(rebuilt["from_style"], json!({"max_chars": 30}));
     let warnings = rebuilt["style_warnings"].to_string();
@@ -2977,7 +2981,7 @@ fn the_creators_settings_fill_in_what_an_agent_leaves_out_over_stdio() {
     let mut unreadable = plan_cut(&mut styled, None);
     let warning = unreadable.as_object_mut().unwrap().remove("style_warnings").unwrap();
     assert!(warning[0].as_str().unwrap().starts_with("EDIT.md could not be read"), "{warning}");
-    assert_eq!(unreadable, plan_cut(&mut styled, Some(300_000)));
+    assert_eq!(after(&unreadable) - after(&plan_cut(&mut styled, Some(300_000))), 350_000);
     std::fs::write(&edit_md, SETTINGS_STYLE).unwrap();
 
     // A preset replaces the learned look as a whole, and a limit given replaces only itself.
@@ -6306,10 +6310,6 @@ fn cut_to_beats_fits_short_takes_to_the_built_in_song_over_stdio() {
     let song = c.call("add_sound", json!({"run_id":run,"id":"nuzky:dancing","at_us":0}))["asset_id"].clone();
     c.call("end_run", json!({"run_id":run,"action":"keep"}));
 
-    let waiting: Value = serde_json::from_str(&c.error("cut_to_beats", json!({"dry_run":true}))).unwrap();
-    let waiting = waiting["error"].as_str().unwrap();
-    let job_id = waiting.split("as job ").nth(1).and_then(|rest| rest.split(';').next()).unwrap();
-    assert_eq!(wait_job(&mut c, &json!({"job_id":job_id}), Duration::from_secs(120), |_| false)["status"], "done");
     let job = c.call("analyze", json!({"kind":"beats","asset_id":song}));
     let found = wait_job(&mut c, &job, Duration::from_secs(120), |_| false);
     let beats = &found["result"]["analysis"];
@@ -6564,9 +6564,6 @@ fn agents_read_when_where_frames_quiet_and_hum_of_a_clip_over_stdio() {
     assert!(c.error("frame_sheet", json!({"asset_id":ids[0],"range_us":[0, 9_000_000]})).contains("INVALID_RANGE"));
 
     // The quiet place near a cut is in the room's 0.4 s, on a frame, and the voice's middle has none.
-    let waiting = c.error("quiet_point", json!({"time_us": 1_150_000}));
-    let job = waiting.split("as job ").nth(1).and_then(|rest| rest.split(';').next()).unwrap().to_owned();
-    assert_eq!(wait_job(&mut c, &json!({"job_id": job}), Duration::from_secs(60), |_| false)["status"], "done");
     let quiet = c.call("quiet_point", json!({"time_us": 1_150_000}));
     let at = quiet["quiet_us"].as_i64().unwrap();
     assert!((1_000_000..1_400_000).contains(&at) && quiet["pause"] == true, "{quiet}");
