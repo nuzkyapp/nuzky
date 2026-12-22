@@ -305,6 +305,9 @@ pub struct SceneSpec {
     /// Its 3D part, under the flat one (`crate::graphics::three`).
     #[serde(default)]
     pub three: Option<Value>,
+    /// The picture divided into colour fields and the video, in place of both (`crate::graphics::fields`).
+    #[serde(default)]
+    pub fields: Option<Value>,
 }
 
 pub fn parse_node(v: &Value, path: &str) -> Result<NodeSpec, String> {

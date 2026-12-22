@@ -13,6 +13,7 @@ mod anim;
 pub mod check;
 mod depth;
 mod draw;
+pub mod fields;
 mod grow;
 mod image;
 mod layout;
@@ -42,6 +43,8 @@ struct State {
     fonts: text::Fonts,
     layouts: HashMap<u64, Arc<Result<layout::Laid, String>>>,
     threes: HashMap<u64, Arc<three::Built>>,
+    fields: HashMap<u64, Arc<fields::Built>>,
+    words: fields::Cache,
     texts: draw::TextCache,
     pictures: HashMap<(u64, u64, u32), Image>,
     picture_bytes: usize,
@@ -52,6 +55,8 @@ static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| {
         fonts: text::Fonts::bundled(),
         layouts: HashMap::new(),
         threes: HashMap::new(),
+        fields: HashMap::new(),
+        words: fields::Cache::default(),
         texts: draw::TextCache::default(),
         pictures: HashMap::new(),
         picture_bytes: 0,
@@ -170,7 +175,7 @@ fn spec(parts: Parts, vertical: bool) -> Result<(scene::SceneSpec, scene::SpanMo
         return Err(format!("the graphic needs a newer Nuzky (scene format {})", spec.api.unwrap_or(API)));
     }
     if spec.root.is_null() {
-        if spec.three.is_none() {
+        if spec.three.is_none() && spec.fields.is_none() {
             return Err("scene: missing field `root`".into());
         }
         spec.root = serde_json::json!({"type": "group"});
@@ -220,13 +225,21 @@ fn laid_in(
             .three
             .as_ref()
             .map(|t| three::build(t, &spec.theme, cues, duration, canvas_size(project), &mut state.fonts));
-        Ok((laid, built.transpose()?))
+        let fields = spec
+            .fields
+            .as_ref()
+            .map(|f| fields::build(f, cues, duration, canvas_size(project), &mut state.fonts));
+        Ok((laid, built.transpose()?, fields.transpose()?))
     });
     if state.layouts.len() >= MAX_LAYOUTS {
         state.layouts.clear();
         state.threes.clear();
+        state.fields.clear();
     }
-    let laid = made.map(|(laid, built)| {
+    let laid = made.map(|(laid, built, fields)| {
+        if let Some(fields) = fields {
+            state.fields.insert(key, Arc::new(fields));
+        }
         if let Some(built) = built {
             state.threes.insert(key, Arc::new(built));
         }
@@ -299,7 +312,7 @@ pub struct Frame {
 /// Where the graphic goes; `None` when it cannot be drawn. One with a 3D part takes the whole canvas.
 pub fn frame(project: &Project, clip: &Clip) -> Option<Frame> {
     let board = board(project, clip)?;
-    if !has_three(clip) {
+    if !has_three(clip) && !has_fields(clip) {
         return Some(board);
     }
     let size = (project.canvas.width as f32, project.canvas.height as f32);
@@ -314,10 +327,59 @@ fn canvas_size(project: &Project) -> [f32; 2] {
     [project.canvas.width.max(1) as f32, project.canvas.height.max(1) as f32]
 }
 
-/// Whether the person in the main footage stands in front of the graphic's 3D part.
+pub fn has_fields(clip: &Clip) -> bool {
+    Parts::of(clip).is_some_and(|parts| parts.scene.get("fields").is_some_and(|f| !f.is_null()))
+}
+
+fn fields_of(project: &Project, clip: &Clip) -> Option<Arc<fields::Built>> {
+    let parts = Parts::of(clip).filter(|_| has_fields(clip))?;
+    let cues = cue_times(project, clip);
+    let mut state = state();
+    let (key, _) = laid_in(&mut state, project, parts, &cues);
+    state.fields.get(&key).cloned()
+}
+
+/// The graphic's colour fields at timeline time `t_us`, their pictures at `px` pixels per canvas pixel; `None` while the
+/// video has the whole frame.
+pub fn fields_at(project: &Project, clip: &Clip, t_us: i64, px: f32) -> Option<fields::Frame> {
+    let built = fields_of(project, clip)?;
+    let t = scene_time(clip, Parts::of(clip)?.offset_us, t_us);
+    let mut state = state();
+    let State { fonts, words, .. } = &mut *state;
+    built.frame(fonts, words, t, px)
+}
+
+/// The graphics with colour fields shown at `t_us` on the tracks above the one of `clip`.
+fn fields_above<'a>(project: &'a Project, clip: &'a Clip, t_us: i64) -> impl Iterator<Item = &'a Clip> {
+    let above = project.tracks.iter().skip_while(|track| !track.clips.iter().any(|c| c.id == clip.id)).skip(1);
+    above.filter(|t| !t.hidden).flat_map(|t| &t.clips).filter(move |c| c.contains(t_us) && has_fields(c))
+}
+
+/// How the colour fields above `clip` move it at `t_us`: by how many canvas pixels, after drawing the whole canvas that
+/// many times as large. `shown` is the part of the canvas it covers on its own.
+pub fn pushed(project: &Project, clip: &Clip, t_us: i64, shown: [f32; 4]) -> Option<[f32; 3]> {
+    fields_above(project, clip, t_us).next().and_then(|graphic| {
+        let built = fields_of(project, graphic)?;
+        Some(built.push(scene_time(graphic, Parts::of(graphic)?.offset_us, t_us), shown))
+    })
+}
+
+/// How far to the side the caption `clip` goes at `t_us` to stay under the video, and how wide the video is there, in
+/// canvas pixels; `None` for another text and without colour fields.
+pub fn caption_aside(project: &Project, clip: &Clip, t_us: i64) -> Option<(f32, f32)> {
+    let mut graphics = project.tracks.iter().filter(|t| !t.hidden).flat_map(|t| &t.clips).filter(|c| has_fields(c));
+    let graphic = graphics.find(|c| c.contains(t_us))?;
+    if !project.tracks.iter().any(|t| t.is_captions() && t.clips.iter().any(|c| c.id == clip.id)) {
+        return None;
+    }
+    let built = fields_of(project, graphic)?;
+    Some(built.aside(scene_time(graphic, Parts::of(graphic)?.offset_us, t_us)))
+}
+
+/// Whether the person in the main footage stands in front of the graphic's fields or 3D part.
 pub fn behind_person(clip: &Clip) -> bool {
     let front = |scene: &Value| scene.pointer("/three/front").and_then(Value::as_str) == Some("person");
-    matches!(&clip.content, ClipContent::Graphic { scene, .. } if front(scene))
+    has_fields(clip) || matches!(&clip.content, ClipContent::Graphic { scene, .. } if front(scene))
 }
 
 /// Takes the person out of the objects of a 3D part, for a look at it that waits for no outline.
@@ -474,6 +536,12 @@ pub fn check(project: &Project, parts: Parts, duration_us: i64) -> Result<(), St
     layout::lay_out_scene(&mut state.fonts, &spec, &moves, &project.canvas, &cues, duration, &images)?;
     if let Some(three) = &spec.three {
         three::build(three, &spec.theme, &cues, duration, canvas_size(project), &mut state.fonts)?;
+    }
+    if let Some(fields) = &spec.fields {
+        if spec.three.is_some() || parts.scene.get("root").is_some_and(|root| !root.is_null()) {
+            return Err("fields take the whole picture: put root and three in another graphic".into());
+        }
+        fields::build(fields, &cues, duration, canvas_size(project), &mut state.fonts)?;
     }
     if images.len() > image::MAX_PICTURES {
         return Err(format!("a scene shows at most {} pictures", image::MAX_PICTURES));

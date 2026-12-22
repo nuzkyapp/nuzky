@@ -318,6 +318,7 @@ fn layer(image: Image, corners: Quad, opacity: f32, rect: [f32; 4]) -> Layer {
         color: Default::default(),
         vector: None,
         person: None,
+        fields: None,
         three: None,
     }
 }

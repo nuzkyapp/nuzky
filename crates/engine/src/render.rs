@@ -27,6 +27,10 @@ use crate::text::{TextRenderer, TextStats};
 use crate::worker::{Missed, Patience, STALL, VideoWorker};
 
 const BACKGROUND_SIZE: f32 = 96.0;
+/// Long side of the footage in the texture of colour fields, and what stands for a blur radius beside those of a
+/// background in the cache of blurred copies.
+const GROUND_SIZE: f32 = 160.0;
+const GROUND: usize = usize::MAX;
 /// Samples per block side when shrinking a frame for the background blur.
 const BLOCK_SAMPLES: usize = 4;
 const BACKGROUND_BLUR_PASSES: usize = 3;
@@ -248,7 +252,9 @@ fn placement(
             }
             enlarged = headroom(project, clip, asset);
             transform.scale *= enlarged;
-            (fitted(project, asset), None)
+            let size = fitted(project, asset);
+            push(project, clip, t_us, transform, size);
+            (size, None)
         }
         ClipContent::Text { text, style, words, .. } => {
             let style = style.bounded(canvas);
@@ -258,7 +264,11 @@ fn placement(
             // A power of two keeps the raster through a scale animation. A small preview gets a small raster too:
             // shrinking text more than twice skips pixels and leaves jagged edges.
             let scale = 2.0_f32.powf((k * transform.scale * zoom).clamp(1.0 / 64.0, MAX_TEXT_SCALE).log2().ceil());
-            let wrap = style.max_width.unwrap_or(canvas.width as f32 * 0.9);
+            let mut wrap = style.max_width.unwrap_or(canvas.width as f32 * 0.9);
+            if let Some((aside, room)) = crate::graphics::caption_aside(project, clip, t_us) {
+                transform.x += aside / canvas.width.max(1) as f32;
+                wrap = wrap.min(room * 0.9 / transform.scale.max(0.01));
+            }
             // Karaoke: the word being said, by its place in the whole text, which a typewriter reveals from the start.
             let spoken = style.highlight.as_ref().and_then(|_| spoken_word(text, words, t_us - clip.start_us));
             let keys = key_words(text, words, style.keywords.as_ref().and_then(|k| k.pick));
@@ -294,6 +304,21 @@ fn placement(
         });
     }
     Some(Placement { pose, size, text })
+}
+
+/// Moves a video or picture of `size` canvas pixels to where the colour fields above it leave it room.
+fn push(project: &Project, clip: &Clip, t_us: i64, transform: &mut Transform, size: (f32, f32)) {
+    let (w, h) = (project.canvas.width.max(1) as f32, project.canvas.height.max(1) as f32);
+    let place = Transform { rotation: 0.0, ..*transform };
+    let own = quad(&place, (size.0 * place.scale, size.1 * place.scale), w, h, 1.0);
+    let [corner, _, far, _] = sub_quad(&own, Crop::visible(place.crop));
+    // What shows round smaller footage, the canvas or its blurred copy, counts as covered.
+    let shown = [corner[0].min(0.0), corner[1].min(0.0), far[0].max(w), far[1].max(h)];
+    if let Some([x, y, scale]) = crate::graphics::pushed(project, clip, t_us, shown) {
+        transform.scale *= scale;
+        transform.x = ((0.5 + transform.x) * w * scale + x) / w - 0.5;
+        transform.y = ((0.5 + transform.y) * h * scale + y) / h - 0.5;
+    }
 }
 
 /// The size of a video or picture fitted inside the canvas, in canvas pixels.
@@ -909,13 +934,20 @@ impl Renderer {
                     )));
                 }
                 let held = crate::graphics::holds_person(first.clip);
-                let mut person = if layer.three.is_some() && (held || crate::graphics::behind_person(first.clip)) {
+                let mut person = if (layer.three.is_some() || layer.fields.is_some()) && (held || crate::graphics::behind_person(first.clip)) {
                     self.person_in_front(project, held, t_us, k, wait, playing, stop)?
                 } else {
                     None
                 };
                 let mut layer = layer;
-                if held {
+                if let Some(fields) = &mut layer.fields {
+                    let fields = Arc::make_mut(fields);
+                    if person.is_none() {
+                        fields.without_person();
+                    }
+                    fields.ground = self.ground(project, t_us, k, wait, playing, stop, &mut blur_used)?;
+                }
+                if held || layer.fields.is_some() {
                     layer.person = person.take().map(Box::new);
                 }
                 draws.push(Draw::Layer(layer));
@@ -1049,6 +1081,7 @@ impl Renderer {
             color: layer.color.clone(),
             vector: None,
             person: None,
+            fields: None,
             three: None,
         }
     }
@@ -1128,6 +1161,38 @@ impl Renderer {
         Some(layer)
     }
 
+    /// The picture of the main footage at `t_us`, small, blurred and upright, for the texture of colour fields.
+    #[allow(clippy::too_many_arguments)]
+    fn ground(
+        &mut self,
+        project: &Project,
+        t_us: i64,
+        k: f32,
+        wait: Wait,
+        playing: bool,
+        stop: &AtomicBool,
+        used: &mut Vec<(usize, usize)>,
+    ) -> Result<Option<Image>> {
+        let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK);
+        let Some(shown) = main.and_then(|main| visible_clips(main, t_us).next()) else { return Ok(None) };
+        let ClipContent::Media { asset_id, .. } = &shown.clip.content else { return Ok(None) };
+        let Some(asset) = project.asset(asset_id) else { return Ok(None) };
+        let mut clip = shown.clip.clone();
+        if let ClipContent::Media { background, .. } = &mut clip.content {
+            *background = Background::None;
+        }
+        let visible = VisibleClip { clip: &clip, transition: None };
+        let Some(layer) = self.layer_for(project, visible, t_us, k, wait, playing, stop)? else { return Ok(None) };
+        let key = (Arc::as_ptr(&layer.image.data) as usize, GROUND);
+        used.push(key);
+        let kept = self.blurred.entry(key).or_insert_with(|| {
+            let small = shrink_blur(&layer.image, GROUND_SIZE, 2, 1.0, None, BLOCK_SAMPLES);
+            let (data, width, height) = orient(&small.data, small.width, small.height, asset);
+            (layer.image.clone(), Image::new(width, height, Arc::new(data)))
+        });
+        Ok(Some(kept.1.clone()))
+    }
+
     /// The person of the main footage cut out of it, to draw again over a 3D scene they stand in front of; `None`
     /// during a transition, where nobody was found, and while their outline is not made, when the renderer may.
     #[allow(clippy::too_many_arguments)]
@@ -1179,6 +1244,7 @@ impl Renderer {
         let mut color = ClipColor::default();
         let mut vector = None;
         let mut three = None;
+        let mut fields = None;
         let mut key = None;
         let (image, (rotation, mirror), adjust, transfer) = match &clip.content {
             ClipContent::Media { asset_id, adjust, background, eye_contact, log, lut, chroma_key, .. } => {
@@ -1249,6 +1315,13 @@ impl Renderer {
             ClipContent::Text { .. } => {
                 let Some(text) = text else { return Ok(None) };
                 (text, (0, false), Adjust::default(), Transfer::Sdr)
+            }
+            ClipContent::Graphic { .. } if crate::graphics::has_fields(clip) => {
+                let Some(frame) = crate::graphics::fields_at(project, clip, t_us, k) else { return Ok(None) };
+                fields = Some(Arc::new(frame));
+                let (w, h) = (project.canvas.width as f32 * k, project.canvas.height as f32 * k);
+                corners = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]];
+                (self.solids[0].clone(), (0, false), Adjust::default(), Transfer::Sdr)
             }
             ClipContent::Graphic { scene, .. } => {
                 let wanted = 2.0_f32.powf((k * transform.scale).clamp(1.0 / 64.0, MAX_TEXT_SCALE).log2().ceil());
@@ -1325,6 +1398,7 @@ impl Renderer {
             color,
             vector,
             person: None,
+            fields,
             three,
             key,
         };
@@ -1828,6 +1902,7 @@ pub(crate) fn solid(image: &Image, w: u32, h: u32) -> Layer {
         color: Default::default(),
         vector: None,
         person: None,
+        fields: None,
         three: None,
     }
 }

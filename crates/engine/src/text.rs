@@ -69,6 +69,8 @@ const FONT_DATA: &[(&str, &[u8])] = embed_fonts![
     "bebasneue/BebasNeue-Regular.ttf",
     "inter/Inter[opsz,wght].ttf",
     "lexend/Lexend[wght].ttf",
+    "literata/Literata[wght].ttf",
+    "literata/LiterataDisplay[wght].ttf",
     "montserrat/Montserrat[wght].ttf",
     "oswald/Oswald[wght].ttf",
     "poppins/Poppins-Regular.ttf",
