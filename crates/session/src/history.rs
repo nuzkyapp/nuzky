@@ -278,7 +278,7 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
         EditCmd::FreezeFrame { .. } => "Freeze frame",
         EditCmd::DeleteClips { .. } => "Delete",
         EditCmd::UpdateClip { .. } => "Change clip",
-        EditCmd::SetAnimation { .. } => "Animation",
+        EditCmd::SetAnimation { .. } | EditCmd::SetLoop { .. } => "Animation",
         EditCmd::SetTransition { .. } => "Transition",
         EditCmd::SetKeyframes { .. } => "Keyframes",
         EditCmd::SetEffects { .. } => "Effects",
