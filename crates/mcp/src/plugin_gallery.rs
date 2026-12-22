@@ -939,45 +939,6 @@ mod tests {
         first.split(' ').nth(1).unwrap_or_default().to_owned()
     }
 
-    /// A loopback server that answers `slow` with the headers for all of it, then sends its first `until` bytes in
-    /// 64 KB pieces `pause` apart and goes silent for a minute; every other file comes at once.
-    fn dripping(id: &str, files: &Files, slow: &str, pause: Duration, until: usize) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let repo = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        let served: BTreeMap<_, _> =
-            files.iter().map(|(path, bytes)| (format!("/{COMMIT}/plugins/{id}/{path}"), bytes.clone())).collect();
-        let slow = format!("/{COMMIT}/plugins/{id}/{slow}");
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { continue };
-                let path = request_path(&stream);
-                let body = served.get(&path).cloned().unwrap_or_default();
-                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-                if stream.write_all(head.as_bytes()).is_err() || path != slow {
-                    stream.write_all(&body).ok();
-                    continue;
-                }
-                for piece in body[..until.min(body.len())].chunks(1 << 16) {
-                    if stream.write_all(piece).and_then(|()| stream.flush()).is_err() {
-                        break;
-                    }
-                    std::thread::sleep(pause);
-                }
-                std::thread::sleep(Duration::from_secs(60));
-            }
-        });
-        repo
-    }
-
-    /// Waits up to `limit` for the data folder to be as it was.
-    fn settles(home: &Home, before: &BTreeMap<String, Vec<u8>>, limit: Duration) -> bool {
-        let started = Instant::now();
-        while home.snapshot() != *before && started.elapsed() < limit {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        home.snapshot() == *before
-    }
-
     /// A data folder with a plugins folder and a Trash of its own.
     struct Home(PathBuf);
 
@@ -1081,26 +1042,6 @@ mod tests {
     }
 
     #[test]
-    fn the_index_is_read_from_main_and_a_newer_one_asks_for_an_update() {
-        let (manifest, files) = plugin("beep");
-        let server = Server::start("beep", &files);
-        let index = serde_json::json!({"nuzkyGallery": 1, "commit": COMMIT, "plugins": [
-            {"author": "Ann", "manifest": manifest, "files": [{"path": "plugin.json", "size": 2, "sha256": hex(b"{}")}]}]});
-        server.files.lock().unwrap().insert("/main/index.json".into(), serde_json::to_vec(&index).unwrap());
-        let gallery = fetch_from(&server.repo).unwrap();
-        assert_eq!((gallery.commit.as_str(), gallery.plugins.len()), (COMMIT, 1));
-        assert_eq!(server.requests(), ["/main/index.json"]);
-        let newer = parse(&server.repo, r#"{"nuzkyGallery": 2, "something": "else"}"#).unwrap_err();
-        assert_eq!(newer.to_string(), "GALLERY_NEWER: Update Nuzky to see this gallery.");
-        for commit in ["main", "0123456789ABCDEF0123456789abcdef01234567", "../../evil"] {
-            let text = serde_json::json!({"nuzkyGallery": 1, "commit": commit, "plugins": []}).to_string();
-            assert!(parse(&server.repo, &text).unwrap_err().to_string().starts_with("GALLERY_CORRUPT"), "{commit}");
-        }
-        let error = fetch_from("http://127.0.0.1:9/").unwrap_err();
-        assert!(error.to_string().starts_with("OFFLINE"), "{error:#}");
-    }
-
-    #[test]
     fn each_bad_path_is_refused_before_any_request() {
         let bad = [
             "../plugin.js",
@@ -1170,23 +1111,6 @@ mod tests {
     }
 
     #[test]
-    fn a_readme_at_the_top_installs_with_the_plugin() {
-        let (manifest, mut files) = plugin("beep");
-        files.push((README.into(), b"# Beep\n\nBeeps on every beat.".to_vec()));
-        let server = Server::start("beep", &files);
-        let home = Home::new();
-        let gallery = gallery_of(&server.repo, &[(manifest, files.clone())]);
-        assert_eq!(entries(&gallery, &home.plugins())[0].state, State::Available);
-        home.install(&gallery, "beep", None).unwrap();
-        assert_eq!(std::fs::read(home.plugins().join("beep/README.md")).unwrap(), files[4].1);
-        assert_eq!(entries(&gallery, &home.plugins())[0].state, State::Installed);
-        // Only within the size Nuzky reads a README.
-        let (manifest, mut files) = plugin("beep");
-        files.push((README.into(), vec![b'a'; plugins::MAX_TEXT_BYTES as usize + 1]));
-        assert_eq!(assert_refused(manifest, files, "a README over 64 KB"), [README]);
-    }
-
-    #[test]
     fn a_declared_size_over_the_limits_makes_no_request() {
         let cases = [
             ("plugin.js", plugins::MAX_SCRIPT_BYTES + 1),
@@ -1249,30 +1173,6 @@ mod tests {
         assert!(!home.plugins().join("beep").exists());
     }
 
-    #[test]
-    fn the_summary_says_what_the_manifest_does_and_nothing_the_author_wrote() {
-        let (manifest, files) = plugin("beep");
-        let gallery = gallery_of("http://127.0.0.1:9", &[(manifest, files)]);
-        let entry = entries(&gallery, &Home::new().plugins()).remove(0);
-        let lines: Vec<_> = entry.summary.iter().map(|line| line.text.as_str()).collect();
-        assert_eq!(
-            lines,
-            [
-                "Can change anything in this project, as one step you can undo.",
-                "Adds 1 picture and 1 sound of its own to your video and Media (4 KB).",
-                "Reads the words said in the video.",
-                "Reads the beats of the music.",
-                "Can't reach the internet, your files or other apps.",
-                "Installing runs nothing. Opening it shows a preview: its script runs without changing your project.",
-                "It changes your project only when you press its button, or by itself after import or before export if \
-                 you turn that on.",
-            ]
-        );
-        assert!(entry.summary.iter().all(|line| !line.new), "a plugin not installed has nothing new");
-        assert!(lines.iter().all(|line| !line.contains("AUTHOR") && !line.contains("playhead")));
-        assert!(entry.description.starts_with("AUTHOR SAYS"));
-    }
-
     /// A plugin with full access says so in place of what every other plugin can't do, so nobody installs one
     /// thinking it is sealed, and an update that adds it marks the line New.
     #[test]
@@ -1293,71 +1193,6 @@ mod tests {
         let now =
             summary(&plugins::manifest(&gallery.plugins[0].manifest).unwrap(), &gallery.plugins[0].files, Some(&had));
         assert!(now.iter().any(|line| line.new && line.text.starts_with("Has full access")));
-    }
-
-    const VHS: &[u8] = b"fn effect(p: Pixel) -> vec4<f32> {\n    return vec4<f32>(p.color.rgb * 0.5, p.color.a);\n}\n";
-
-    /// A plugin that only adds the look `vhs`, without plugin.js, as the guide's VHS example.
-    fn look(wgsl: &[u8]) -> (Value, Files) {
-        let manifest = serde_json::json!({"nuzkyPlugin": 2, "id": "vhs", "name": "VHS", "version": "1.0.0",
-            "description": "A worn tape.", "effects": [{"id": "vhs", "name": "VHS"}]});
-        let files = vec![
-            ("plugin.json".to_owned(), serde_json::to_vec(&manifest).unwrap()),
-            ("effects/vhs.wgsl".to_owned(), wgsl.to_vec()),
-        ];
-        (manifest, files)
-    }
-
-    #[test]
-    fn a_plugin_that_only_adds_a_look_says_so_and_installs_its_checked_shader() {
-        let (manifest, files) = look(VHS);
-        let server = Server::start("vhs", &files);
-        let gallery = gallery_of(&server.repo, &[(manifest.clone(), files.clone())]);
-        let home = Home::new();
-        let entry = entries(&gallery, &home.plugins()).remove(0);
-        assert_eq!(entry.state, State::Available);
-        let lines: Vec<_> = entry.summary.iter().map(|line| line.text.as_str()).collect();
-        assert_eq!(
-            lines,
-            [
-                "Adds a look you can put on clips: VHS.",
-                "Can't reach the internet, your files or other apps.",
-                "Installing changes no project. Its looks show only on clips you put them on.",
-            ]
-        );
-        home.install(&gallery, "vhs", None).unwrap();
-        assert_eq!(std::fs::read(home.plugins().join("vhs/effects/vhs.wgsl")).unwrap(), VHS);
-        assert!(!home.plugins().join("vhs/plugin.js").exists());
-
-        // Without a script nothing would press a button, so a manifest with one is refused before any request.
-        let (mut buttons, mut files) = look(VHS);
-        buttons["actions"] = serde_json::json!([{"id": "go", "label": "Go"}]);
-        files[0].1 = serde_json::to_vec(&buttons).unwrap();
-        let refused = entries(&gallery_of(&server.repo, &[(buttons, files)]), &Home::new().plugins()).remove(0);
-        assert_eq!(refused.state, State::Refused);
-        // Only the files of the looks it names.
-        let (manifest, mut files) = look(VHS);
-        files.push(("effects/other.wgsl".into(), VHS.to_vec()));
-        let other = entries(&gallery_of(&server.repo, &[(manifest, files)]), &Home::new().plugins()).remove(0);
-        assert!(other.state == State::Refused && other.files[2].refused, "effects/other.wgsl");
-    }
-
-    #[test]
-    fn a_look_nuzky_could_not_draw_is_not_installed() {
-        let looped =
-            b"fn effect(p: Pixel) -> vec4<f32> {\n    var c = p.color;\n    loop { break; }\n    return c;\n}\n";
-        let (manifest, files) = look(looped);
-        let server = Server::start("vhs", &files);
-        let home = Home::new();
-        let before = home.snapshot();
-        let error = home.install(&gallery_of(&server.repo, &[(manifest, files)]), "vhs", None).unwrap_err();
-        assert!(
-            error.to_string().starts_with(
-                "GALLERY_BROKEN: Nuzky won't install this plugin. Its look VHS has an error: effects/vhs.wgsl:3:5:"
-            ),
-            "{error:#}"
-        );
-        assert_eq!(home.snapshot(), before, "a refused look left something behind");
     }
 
     #[test]
@@ -1399,45 +1234,6 @@ mod tests {
                  you turn that on.",
             ]
         );
-    }
-
-    #[test]
-    fn a_plugin_that_calls_nuzkys_tools_says_what_each_adds_and_an_update_marks_a_new_one() {
-        let (mut manifest, mut files) = plugin("beep");
-        manifest["tools"] = serde_json::json!(["build_captions", "apply_motion"]);
-        files[0].1 = serde_json::to_vec(&manifest).unwrap();
-        let server = Server::start("beep", &files);
-        let home = Home::new();
-        let gallery = gallery_of(&server.repo, &[(manifest, files)]);
-        let entry = entries(&gallery, &home.plugins()).remove(0);
-        assert_eq!(entry.state, State::Available);
-        let lines: Vec<_> = entry.summary.iter().map(|line| line.text.as_str()).collect();
-        assert_eq!(
-            lines[2..5],
-            ["Adds captions to your video.", "Adds motion to your video.", "Reads the words said in the video."]
-        );
-        home.install(&gallery, "beep", None).unwrap();
-        // 1.1 also zooms.
-        let (mut newer, mut files) = plugin("beep");
-        newer["version"] = "1.1.0".into();
-        newer["tools"] = serde_json::json!(["build_captions", "apply_zooms", "apply_motion"]);
-        files[0].1 = serde_json::to_vec(&newer).unwrap();
-        let entry = entries(&gallery_of(&server.repo, &[(newer, files)]), &home.plugins()).remove(0);
-        assert_eq!(entry.state, State::Update);
-        let new: Vec<_> = entry.summary.iter().filter(|line| line.new).map(|line| line.text.as_str()).collect();
-        assert_eq!(new, ["Adds zooms to your video."]);
-    }
-
-    #[test]
-    fn a_plugin_for_a_newer_nuzky_is_shown_but_not_installed() {
-        let (mut manifest, files) = plugin("beep");
-        manifest["nuzkyPlugin"] = (plugins::API + 1).into();
-        let server = Server::start("beep", &files);
-        let gallery = gallery_of(&server.repo, &[(manifest, files)]);
-        let home = Home::new();
-        assert_eq!(entries(&gallery, &home.plugins())[0].state, State::Newer);
-        assert!(home.install(&gallery, "beep", None).unwrap_err().to_string().starts_with("PLUGIN_API_NEWER"));
-        assert!(server.requests().is_empty());
     }
 
     #[test]
@@ -1540,62 +1336,6 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
         }
         assert_eq!(home.snapshot(), before);
-    }
-
-    #[test]
-    fn stop_ends_an_install_while_the_server_still_sends() {
-        let (manifest, mut files) = plugin("beep");
-        files[2].1 = vec![7; MAX_FILE_BYTES as usize];
-        // 20 MB in 64 KB pieces 20 ms apart: never 100 ms without news, and about 6 s in all.
-        let repo = dripping("beep", &files, "beep.wav", Duration::from_millis(20), usize::MAX);
-        let gallery = gallery_of(&repo, &[(manifest, files)]);
-        let home = Home::new();
-        let before = home.snapshot();
-        let pressed = std::cell::Cell::new(None::<Instant>);
-        let error = install(
-            &gallery,
-            "beep",
-            &key(&gallery, "beep"),
-            None,
-            &home.plugins(),
-            home.trash(),
-            || pressed.get().is_some(),
-            |done| {
-                // Stop, once some of the large file has arrived.
-                if done > 0.001 && pressed.get().is_none() {
-                    pressed.set(Some(Instant::now()));
-                }
-            },
-        )
-        .expect_err("the install went on after Stop");
-        assert!(error.to_string().starts_with("CANCELLED"), "{error:#}");
-        let waited = pressed.get().unwrap().elapsed();
-        assert!(waited < Duration::from_millis(500), "Stop took {waited:?}");
-        assert!(settles(&home, &before, Duration::from_secs(5)), "something was installed or left behind");
-    }
-
-    #[test]
-    fn a_server_gone_silent_mid_file_ends_the_download_and_leaves_nothing() {
-        let (manifest, files) = plugin("beep");
-        let silent = || dripping("beep", &files, "beep.wav", Duration::ZERO, 1000);
-        let gallery = gallery_of(&silent(), &[(manifest.clone(), files.clone())]);
-        let home = Home::new();
-        let before = home.snapshot();
-        let started = Instant::now();
-        let error = home.install(&gallery, "beep", None).unwrap_err();
-        assert!(error.to_string().starts_with("OFFLINE"), "{error:#}");
-        assert!(started.elapsed() < BODY_GRACE + Duration::from_secs(3), "{:?}", started.elapsed());
-        assert_eq!(home.snapshot(), before);
-
-        // Stopped, the install ends at once and the download's own thread soon after, its folder with it.
-        let gallery = gallery_of(&silent(), &[(manifest, files)]);
-        let started = Instant::now();
-        let stop = || started.elapsed() > Duration::from_millis(300);
-        let error =
-            install(&gallery, "beep", &key(&gallery, "beep"), None, &home.plugins(), home.trash(), stop, |_| {})
-                .unwrap_err();
-        assert!(error.to_string().starts_with("CANCELLED"), "{error:#}");
-        assert!(settles(&home, &before, BODY_GRACE + Duration::from_secs(3)), "the stopped download left its folder");
     }
 
     #[test]

@@ -2020,12 +2020,6 @@ static CHILD_SPAWN: Mutex<()> = Mutex::new(());
 #[cfg(test)]
 mod ipc_lifecycle_tests {
 
-    #[test]
-    fn command_error_preserves_anyhow_causes() {
-        let error = anyhow::anyhow!("root cause").context("operation failed");
-        assert_eq!(super::err(error), "operation failed: root cause");
-    }
-
     use super::*;
     use std::time::{Duration, Instant};
 

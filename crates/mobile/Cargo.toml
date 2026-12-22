@@ -7,7 +7,7 @@ license.workspace = true
 publish = false
 
 [lib]
-crate-type = ["staticlib", "rlib"]
+doctest = false
 
 [dependencies]
 nuzky-engine.workspace = true

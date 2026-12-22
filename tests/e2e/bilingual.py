@@ -45,7 +45,7 @@ def frame(path, at_s, out):
 
 @flow('bilingual', 'Czech captions made from the speech get English captions under them, translated by the AI the user '
       'connected, as a track of their own with its own look that shows, hides, edits and exports apart from the Czech',
-      before=setup)
+      before=setup, reuse_transcripts=True)
 def bilingual(r):
     r.s.run("window.__nuzky.speech.setState({model: 'large-v3-turbo-q5_0', language: 'cs'})")
     job = generate_captions(r)
@@ -196,7 +196,6 @@ def bilingual(r):
     r.check('Translate again is a full 32 px button', r.s.run(height) >= 32, r.s.run(height))
     webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
     wait(lambda: r.s.run('return [innerWidth, innerHeight]') == [1024, 640], 5)
-    time.sleep(1)
     r.shot('bilingual-small')
     rows = r.s.run("return [...document.querySelectorAll('[role=radio]')].map((e) => e.getBoundingClientRect())"
                    ".every((b) => b.width >= 200 && b.bottom <= innerHeight)")

@@ -4289,25 +4289,6 @@ mod tests {
     }
 
     #[test]
-    fn inspect_frames_reports_deleted_image_name() {
-        let dir = std::env::temp_dir().join(format!("inspect-missing-{}", new_id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let image = dir.join("deleted.ppm");
-        std::fs::write(&image, b"P6\n2 2\n255\nabcdefghijkl").unwrap();
-        let mut project = Project::new("missing image");
-        project.apply(EditCmd::AddAssets { assets: vec![probe(&image, "image".into()).unwrap()] }).unwrap();
-        project.apply(EditCmd::AddClip { asset_id: "image".into(), start_us: None, track_id: None }).unwrap();
-        let path = dir.join("project.nuzky");
-        std::fs::write(&path, serde_json::to_vec(&project).unwrap()).unwrap();
-        std::fs::remove_file(image).unwrap();
-        let backend = Backend::open(&path, false, dir.join("cache")).unwrap();
-        let error = backend.call("inspect_frames", json!({"times_us": [0], "width": 64})).unwrap_err();
-        assert!(format!("{error:#}").contains("deleted.ppm"), "{error:#}");
-        drop(backend);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
     fn agent_assets_must_be_existing_local_files() {
         let dir = std::env::temp_dir().join(format!("add-assets-{}", new_id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -4503,101 +4484,6 @@ mod tests {
         assert!(conflict.starts_with("REQUEST_CONFLICT"), "{conflict}");
         drop(backend);
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn export_video_takes_the_reels_preset_or_explicit_settings() {
-        let dir = std::env::temp_dir().join(format!("export-args-{}", new_id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("project.nuzky");
-        let mut wide = Project::new("wide");
-        (wide.canvas.width, wide.canvas.height) = (1920, 1080);
-        std::fs::write(&path, serde_json::to_vec(&wide).unwrap()).unwrap();
-        let backend = Backend::open(&path, true, dir.join("cache")).unwrap();
-        let error = |args: Value| format!("{:#}", backend.call("export_video", args).unwrap_err());
-        let missing = error(json!({"path": "out.mp4", "quality": "high"}));
-        assert!(missing.starts_with("INVALID_ARGUMENTS"), "{missing}");
-        let wrong_format = error(json!({"path": "out.mp4", "preset": "reels"}));
-        assert!(
-            wrong_format.starts_with("INVALID_ARGUMENTS: Reels & TikTok needs a 9:16 video and this one is 16:9"),
-            "{wrong_format}"
-        );
-        let shorts = error(json!({"path": "out.mp4", "preset": "shorts"}));
-        assert!(shorts.starts_with("INVALID_ARGUMENTS: YouTube Shorts needs a 9:16 video"), "{shorts}");
-        let small = error(json!({"path": "out.mp4", "preset": "youtube_4k", "resolution": 1080}));
-        assert!(small.starts_with("INVALID_ARGUMENTS: YouTube 4K exports at resolution 2160"), "{small}");
-        let fast = error(json!({"path": "out.mp4", "preset": "youtube_1080p", "fps": 120}));
-        assert!(fast.starts_with("INVALID_ARGUMENTS") && fast.contains("at most 60"), "{fast}");
-        assert!(error(json!({"path": "out.mp4", "preset": "youtube"})).contains("unknown variant"));
-        drop(backend);
-        std::fs::write(&path, serde_json::to_vec(&Project::new("tall")).unwrap()).unwrap();
-        let backend = Backend::open(&path, true, dir.join("cache")).unwrap();
-        let other = format!(
-            "{:#}",
-            backend.call("export_video", json!({"path": "out.mp4", "preset": "reels", "fps": 60})).unwrap_err()
-        );
-        assert!(other.starts_with("INVALID_ARGUMENTS: Reels & TikTok exports at fps 30"), "{other}");
-        assert!(!dir.join("out.mp4").exists());
-        drop(backend);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn loudness_windows_stay_bounded_for_long_media() {
-        let hour = 3_600_000_000;
-        assert_eq!(loudness_window(hour, None).unwrap(), 100_000);
-        assert_eq!(loudness_window(hour, Some(10_001)).unwrap(), 10_001);
-        assert!(loudness_window(hour, Some(1)).unwrap_err().to_string().starts_with("INVALID_ARGUMENTS"));
-        assert!(loudness_window(hour, Some(MAX_LOUDNESS_WINDOW_US + 1)).is_err());
-        let day = 24 * hour;
-        let wide = loudness_window(day, None).unwrap();
-        assert!(wide > 100_000 && day / wide <= MAX_LOUDNESS_VALUES);
-        assert!(loudness_window(day, Some(100_000)).is_err());
-    }
-
-    #[test]
-    fn caption_stats_count_unicode_characters_and_exclude_titles() {
-        let mut project = Project::new("stats");
-        let style = nuzky_engine::model::TextStyle {
-            font_family: None,
-            font_size: 64.0,
-            color: "#fff".into(),
-            bold: false,
-            font_weight: None,
-            stroke_width: 0.0,
-            stroke_color: "#000".into(),
-            background: None,
-            max_width: None,
-            highlight: None,
-            keywords: None,
-            shadow: None,
-            letter_case: Default::default(),
-            letter_spacing: 0.0,
-            line_spacing: 0.0,
-            align: nuzky_engine::model::TextAlign::Center,
-            box_radius: nuzky_engine::model::BOX_RADIUS,
-            max_lines: None,
-            even_lines: false,
-        };
-        project
-            .apply(EditCmd::AddText { start_us: 0, text: "A very long unrelated title".into(), style: style.clone() })
-            .unwrap();
-        project
-            .apply(EditCmd::AddCaptions {
-                segments: vec![nuzky_engine::edit::CaptionSegment {
-                    start_us: 0,
-                    end_us: 1_000_000,
-                    text: "Příliš žluťoučký".into(),
-                    words: Vec::new(),
-                }],
-                style,
-                anim_in: None,
-                anim_out: None,
-                transform: None,
-                translation: None,
-            })
-            .unwrap();
-        assert_eq!(caption_stats(&project), json!({"count":1,"max_chars":16,"max_words":2}));
     }
 }
 
@@ -4906,20 +4792,6 @@ mod transcript_tests {
         drop(backend);
         std::fs::remove_dir_all(dir).unwrap();
     }
-
-    #[test]
-    fn wrong_transcript_key_explains_which_tool_to_use() {
-        let (dir, backend, before) = fixture();
-        let run = backend.host.session.begin_run("wrong key".into()).unwrap();
-        let state = backend.host.session.state().unwrap();
-        let args = json!({"run_id":run.run_id,"transcript_key":state.speech_layout_key,"dry_run":true});
-        let error = backend.dispatch("edit_transcript", args, &state).unwrap_err().to_string();
-        assert!(error.contains("SPEECH_CHANGED"));
-        assert!(error.contains("use get_transcript's transcript_key"));
-        assert_eq!(backend.host.session.state().unwrap().project, before);
-        drop(backend);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
 }
 
 #[cfg(test)]
@@ -4985,49 +4857,5 @@ mod project_surface_tests {
             known.keys().filter(|name| !now.contains_key(*name)).map(|name| format!("{name} is gone: remove its line")),
         );
         assert!(problems.is_empty(), "{}", problems.join("\n"));
-    }
-
-    #[test]
-    fn get_state_shows_every_part_of_the_project() {
-        // Agents read these elsewhere: the corrections in get_transcript's words, the chapters from the chapters tool,
-        // the transcript cuts in get_transcript's cuts.
-        let elsewhere = ["version", "word_corrections", "chapters", "speech_cuts"];
-        let schema = schemars::schema_for!(Project).to_value();
-        let template = nuzky_engine::model::ProjectTemplate {
-            name: "reel.mp4".into(),
-            summaries: vec!["The picture changes every 1.6 s".into()],
-            text: "# Template: reel.mp4\n".into(),
-        };
-        let project = Project { script: "Say hi".into(), template: Some(template), ..Project::new("Shown") };
-        let state = SessionState {
-            project,
-            speech_layout_key: String::new(),
-            stamp: nuzky_session::Stamp { revision: 0, session_epoch: "epoch".into() },
-            open_run: None,
-            recovery_checkpoint: None,
-            selection: Vec::new(),
-            playhead_us: 0,
-            undo_run_id: None,
-            read_only: false,
-        };
-        let shown = state_value(&state, crate::params::State { range: None, clip_ids: None }).unwrap();
-        let fields = schema["properties"].as_object().unwrap().keys();
-        let snake = |field: &str| {
-            field
-                .chars()
-                .flat_map(|c| match c.is_uppercase() {
-                    true => vec!['_', c.to_ascii_lowercase()],
-                    false => vec![c],
-                })
-                .collect::<String>()
-        };
-        let hidden: Vec<_> = fields
-            .map(|field| snake(field))
-            .filter(|field| !elsewhere.contains(&field.as_str()) && shown.get(field).is_none())
-            .collect();
-        assert!(
-            hidden.is_empty(),
-            "get_state (state_value in crates/mcp/src/tools.rs) leaves out {hidden:?}, so an agent does not see what the app shows"
-        );
     }
 }

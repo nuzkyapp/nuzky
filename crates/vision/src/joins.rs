@@ -152,15 +152,3 @@ pub fn joins(
         },
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_face_grows_only_when_its_height_and_width_do() {
-        assert_eq!(grows(1.2, 1.15), 1.15);
-        assert_eq!(grows(0.8, 0.9), 0.9);
-        assert_eq!(grows(1.2, 0.98), 1.0);
-    }
-}

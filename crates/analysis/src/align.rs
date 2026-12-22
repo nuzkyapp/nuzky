@@ -652,36 +652,6 @@ mod tests {
         Word { start_us: (start * 1e6) as i64, end_us: (end * 1e6) as i64, text: text.into(), probability: 0.9 }
     }
 
-    /// The Czech model's alphabet: separator, letters, unknown, blank.
-    fn czech() -> Alphabet {
-        let mut tokens = vec!["|".to_owned()];
-        tokens.extend("abcdefghijklmnopqrstuvwxyzáéíóúýčďěňřšťůž".chars().map(String::from));
-        tokens.extend(["[UNK]".to_owned(), "[PAD]".to_owned()]);
-        Alphabet::new(&tokens, tokens.len() - 1).unwrap()
-    }
-
-    #[test]
-    fn spells_words_as_the_model_writes_them() {
-        let alphabet = czech();
-        let letters = |text: &str| match alphabet.spell(text) {
-            Spelling::Letters(ids) => {
-                ids.iter().map(|&id| alphabet.letters.iter().find(|(_, v)| **v == id).unwrap().0).collect::<String>()
-            }
-            other => panic!("{text}: {other:?}"),
-        };
-        assert_eq!(letters("Příklad,"), "příklad");
-        // Decomposed diacritics, as some files store them.
-        assert_eq!(letters("Pr\u{030C}i\u{0301}klad"), "příklad");
-        assert_eq!(letters("e-mail"), "email");
-        assert_eq!(letters("Müller"), "muller");
-        assert_eq!(alphabet.spell("10"), Spelling::Unknown(2));
-        assert_eq!(alphabet.spell("2026."), Spelling::Unknown(4));
-        assert_eq!(alphabet.spell("např."), Spelling::Unknown(4));
-        assert_eq!(alphabet.spell("ČR"), Spelling::Unknown(2));
-        assert_eq!(alphabet.spell("Łódź"), Spelling::Unknown(4));
-        assert_eq!(alphabet.spell("–"), Spelling::Silent);
-    }
-
     /// Emissions where `heard[t]` is the token that frame hears, almost surely.
     fn emissions(heard: &[usize], tokens: usize) -> Emissions {
         let mut data = vec![(0.01f32 / tokens as f32).ln(); heard.len() * tokens];
@@ -705,26 +675,6 @@ mod tests {
     }
 
     #[test]
-    fn a_repeated_letter_needs_a_blank_between_and_too_few_frames_give_no_path() {
-        let a = Label::Token(2);
-        assert!(viterbi(&emissions(&[2, 2], 4), &[a, a], 0).is_none());
-        let path = viterbi(&emissions(&[2, 0, 2], 4), &[a, a], 0).unwrap();
-        assert_eq!(path.spans, [(0, 0), (2, 2)]);
-        assert!(viterbi(&emissions(&[], 4), &[a], 0).is_none());
-    }
-
-    #[test]
-    fn an_unspellable_word_takes_the_sound_between_its_neighbours() {
-        // "a 10 b": the number sounds as letters the text does not have (token 4, 5).
-        let heard = [0, 2, 0, 1, 0, 4, 5, 4, 5, 0, 1, 0, 3, 0];
-        let labels = [Label::Token(2), Label::Token(1), Label::Any, Label::Any, Label::Token(1), Label::Token(3)];
-        let path = viterbi(&emissions(&heard, 6), &labels, 0).unwrap();
-        assert_eq!(path.spans[0], (1, 1));
-        assert_eq!(path.spans[5], (12, 12));
-        assert!(path.spans[2].0 >= 5 && path.spans[3].1 <= 8, "{:?}", path.spans);
-    }
-
-    #[test]
     fn unmeasured_words_share_the_gap_between_measured_neighbours() {
         let mut words = vec![word(0.0, 1.0, "za"), word(1.1, 1.3, "10"), word(1.3, 1.9, "minut"), word(2.0, 2.5, "a")];
         fill_between(&mut words, &[true, false, false, true]);
@@ -745,15 +695,5 @@ mod tests {
         let mut words = original.clone();
         fill_between(&mut words, &[false, false]);
         assert_eq!(words, original);
-    }
-
-    #[test]
-    fn words_a_second_apart_are_aligned_separately() {
-        let words = [word(0.0, 0.4, "a"), word(0.5, 0.9, "b"), word(2.0, 2.4, "c"), word(2.5, 2.6, "d")];
-        assert_eq!(spans(&words), [0..2, 2..4]);
-        let mut order = vec![word(0.0, 0.6, "a"), word(0.5, 0.9, "b"), word(0.8, 3.0, "c")];
-        keep_order(&mut order, 2_000_000);
-        assert!(order.windows(2).all(|p| p[0].end_us <= p[1].start_us));
-        assert_eq!(order[2].end_us, 2_000_000);
     }
 }

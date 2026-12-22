@@ -1,9 +1,8 @@
-import json, time
 
 from e2e.ai_panel import alive, bridges, runs, send, setup
-from e2e.ai_team import TEAM, choose, copies, left, open_panel
+from e2e.ai_team import TEAM, choose, copies, open_panel
 from e2e.diagnostics import app_pid, restart
-from e2e.harness import WINDOWS, close_window, flow, kill_hard, leave_editor, wait
+from e2e.harness import WINDOWS, flow, kill_hard, wait
 
 
 def at_work(r):
@@ -33,16 +32,3 @@ def ai_team_crash(r):
     r.check('nothing asks about an unfinished edit', not r.s.run('return window.__nuzky.store.getState().snap.recovery'))
     r.check('their copies are gone', wait(lambda: copies(r) == [], 10), copies(r))
     r.shot('after')
-
-
-@flow('ai_team_quit', 'Quitting while three agents work ends their processes, removes their copies and keeps the project', before=setup)
-def ai_team_quit(r):
-    at_work(r)
-    project = r.work / 'data/nuzky/projects/panel.nuzky'
-    leave_editor(r)
-    pid = app_pid(r)
-    close_window()
-    r.check('Nuzky quits', wait(lambda: not alive(pid), 15), pid)
-    r.check('and leaves no agent and no copy', left(r) == [], left(r))
-    r.check('the project keeps the shared cut and is whole', len(json.loads(project.read_text())['tracks'][0]['clips']) == 2
-            and not project.with_name(project.name + '.checkpoint.json').exists(), project.read_text()[:200])

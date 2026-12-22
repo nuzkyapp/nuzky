@@ -77,7 +77,7 @@ that preserves both size and mtime is not detected; this is not a content hash.
   a pause ends where it ends and the room's echo is not the word; between two measured
   words with no quiet moment the cut is the middle of the gap the model left. Without a
   model the words keep `align_words`: Whisper's estimates moved into the nearest pause.
-  On 25 s of real Czech connected speech (`tests/alignment.rs`) the model's boundaries
+  On 25 s of real Czech connected speech (`tests/analysis/alignment.rs`) the model's boundaries
   land on average 4 ms and at most 30 ms past the hand-checked ranges; `align_words`
   alone missed by 85 ms on average and up to 270 ms. The Czech model measured those 25 s in
   3.0 s on a 16-thread Ryzen 7 5800X3D; a stop is noticed between its layers.

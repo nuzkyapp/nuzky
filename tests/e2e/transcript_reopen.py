@@ -2,7 +2,7 @@
 voice-over from Downloads are transcribed and one word is corrected; after a restart the panel reads as before. Then
 the voice-over is gone from Downloads while Nuzky is closed: on the next start the talk's words and the correction
 still show, a note says which file is missing with Relink…, and relinking it brings its words back."""
-import json, shutil, subprocess, time
+import json, shutil, subprocess
 
 from e2e.harness import FIXTURES, Bridge, Session, close_window, flow, leave_editor, link_models, wait
 from e2e.reel import MODEL, poll
@@ -65,7 +65,8 @@ def transcript_reopen(r):
         const asset = st.snap.project.assets.find((a) => a.name === 'voice.m4a');
         return st.edit({type: 'addClip', trackId: null, assetId: asset.id, startUs: arguments[0]}); })()""", end)
     r.check('the voice-over plays after the talk', added['ok'], added)
-    r.s.run("window.__nuzky.speech.setState({model: arguments[0], language: 'cs'})", MODEL)
+    r.s.run("localStorage.setItem('nuzky.speechLanguage', 'cs'); localStorage.setItem('nuzky.speechModel', arguments[0]);"
+            "window.__nuzky.speech.setState({model: arguments[0], language: 'cs'})", MODEL)
     r.s.run("window.__nuzky.store.setState({panelTab: 'transcript'})")
     wait(lambda: r.s.run("return !!document.querySelector('[data-transcribe]')"), 20)
     r.s.run("document.querySelector('[data-transcribe]').click()")
@@ -103,7 +104,6 @@ def transcript_reopen(r):
             any('voice.m4a' in n and 'missing' in n for n in notes)
             and r.s.run("return [...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Relink…')"),
             notes)
-    time.sleep(0.5)
     r.shot('file-missing')
 
     bridge = Bridge(r, r.saved_project())
