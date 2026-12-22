@@ -358,7 +358,7 @@ impl TextRenderer {
     pub fn line_width(&mut self, text: &str, style: &TextStyle) -> f32 {
         let size = finite_clamp(style.font_size, 1.0, MAX_GLYPH_PX / MIN_RASTER_SCALE);
         let line = TextStyle { max_lines: Some(1), ..style.clone() };
-        let (buffer, _) = self.shape(text, &line, size, MAX_LAYOUT_SIDE, Align::Left);
+        let (buffer, ..) = self.shape(text, &line, size, MAX_LAYOUT_SIDE, Align::Left);
         buffer.layout_runs().map(|run| run.line_w).fold(0.0, f32::max) + 2.0 * text_pad(style, size)
     }
 
@@ -377,8 +377,8 @@ impl TextRenderer {
         mask
     }
 
-    /// `text` in the glyphs of `style` at `size`, wrapped at `wrap`, and for each byte shown the byte typed when the case
-    /// changed it.
+    /// `text` in the glyphs of `style` at `size`, wrapped at `wrap`, the byte of the shown text each of its lines starts at,
+    /// and for each byte shown the byte typed when the case changed it.
     fn shape(
         &mut self,
         text: &str,
@@ -386,7 +386,7 @@ impl TextRenderer {
         size: f32,
         wrap: f32,
         align: Align,
-    ) -> (Buffer, Option<Vec<usize>>) {
+    ) -> (Buffer, Vec<usize>, Option<Vec<usize>>) {
         let letter_spacing = finite_clamp(style.letter_spacing, *LETTER_SPACING.start(), *LETTER_SPACING.end());
         let line_spacing = finite_clamp(style.line_spacing, *LINE_SPACING.start(), *LINE_SPACING.end()) * size;
         let line_height = size * 1.2 + line_spacing;
@@ -419,7 +419,8 @@ impl TextRenderer {
             }
         }
         buffer.shape_until_scroll(&mut self.fonts, false);
-        (buffer, shown_to_typed)
+        let line_starts = LineIter::new(&text).map(|(range, _)| range.start).collect();
+        (buffer, line_starts, shown_to_typed)
     }
 
     /// Shapes `text`, rasterises its glyphs into one coverage mask and dilates it for the outline.
@@ -446,7 +447,7 @@ impl TextRenderer {
             TextAlign::Center => Align::Center,
             TextAlign::Right => Align::Right,
         };
-        let (buffer, shown_to_typed) = self.shape(text, style, size, wrap, align);
+        let (buffer, line_starts, shown_to_typed) = self.shape(text, style, size, wrap, align);
 
         let mut line_w: f32 = 0.0;
         let (mut left, mut right) = (f32::MAX, f32::MIN);
@@ -508,7 +509,6 @@ impl TextRenderer {
         let mut fill = vec![0u8; w * h];
         let mut colour = Vec::new();
         // Glyph positions name the byte of their line; lines start where cosmic-text split the text.
-        let line_starts: Vec<usize> = LineIter::new(&text).map(|(range, _)| range.start).collect();
         let mut glyphs = Vec::new();
         for run in buffer.layout_runs() {
             let line_start = line_starts.get(run.line_i).copied().unwrap_or(usize::MAX / 2);
@@ -1270,6 +1270,12 @@ mod tests {
         let lit = renderer.render_spoken("ﬁx it", &look, 1.0, 4000.0, Some(5..7), &[]).image.data;
         look.letter_case = LetterCase::None;
         let wanted = renderer.render_spoken("FIX IT", &look, 1.0, 4000.0, Some(4..6), &[]).image.data;
+        assert_eq!(lit, wanted);
+        // The same on a line of its own, whose start moved with the line above it.
+        look.letter_case = LetterCase::Upper;
+        let lit = renderer.render_spoken("ﬁx\nit", &look, 1.0, 4000.0, Some(5..7), &[]).image.data;
+        look.letter_case = LetterCase::None;
+        let wanted = renderer.render_spoken("FIX\nIT", &look, 1.0, 4000.0, Some(4..6), &[]).image.data;
         assert_eq!(lit, wanted);
     }
 

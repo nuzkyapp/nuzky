@@ -239,8 +239,8 @@ function Start({ project, busy, children }: { project: Project; busy: boolean; c
 }
 
 const NO_CLIPS: Clip[] = [];
-/** The style new captions start in. */
-const FIRST_STYLE = CAPTION_STYLES.find((p) => p.name === 'Karaoke') ?? CAPTION_STYLES[0];
+/** The style new captions start in, the computer's too. */
+const FIRST_STYLE = CAPTION_STYLES[0];
 
 /** Captions that are there: their languages, how they look, and making those of the speech again. */
 function Made({ project, track, busy, children }: { project: Project; track: Track; busy: boolean; children: ReactNode }) {
