@@ -5,6 +5,7 @@ mod audio;
 mod beats;
 mod boundaries;
 mod captions;
+mod clarity;
 mod emphasis;
 mod fillers;
 mod ggml;
@@ -15,6 +16,7 @@ mod spectrum;
 mod speech;
 mod still;
 pub mod style;
+mod voice_check;
 mod wav2vec2;
 
 pub use align::{ALIGN_MODELS, AlignModel, Aligner, Heard, align_model};
@@ -25,6 +27,7 @@ pub use audio::{
 pub use beats::{BeatDrop, Beats, Section, beats_cancellable, beats_in};
 pub use boundaries::{align_to_sound, align_words};
 pub use captions::{CaptionGrouping, group_words};
+pub use clarity::{BandLevels, clarity};
 pub use emphasis::{Energy, Punch, Zoom, emphasis, emphasis_paced, key_words, prepared_word_energy, word_energy};
 pub use fillers::{HESITATION_US, filler_words, hesitations};
 pub use ggml::{check_language, on_abort};
@@ -37,6 +40,7 @@ pub use speech::{
     transcribe_with_regions, transcribe_words, transcribe_words_cancellable, use_gpu,
 };
 pub use still::{STILL_US, still_ranges_cancellable};
+pub use voice_check::{VoiceCheck, voice_check};
 
 use serde::{Deserialize, Serialize};
 

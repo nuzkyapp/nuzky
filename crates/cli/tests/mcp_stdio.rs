@@ -159,6 +159,9 @@ impl Drop for Client {
     }
 }
 
+const BUILT_IN_SONGS: [&str; 5] =
+    ["nuzky:dancing", "nuzky:into-the-mist", "nuzky:walking-away", "nuzky:bouncing", "nuzky:dangerous-voyage"];
+
 /// The built-in sound effects and songs need no network: listing finds each under its kind, and add_sound places
 /// one at the time asked as an edit of the run, with its credit saved in the project and its file in Nuzky's library.
 #[test]
@@ -169,11 +172,11 @@ fn built_in_sounds_are_listed_and_added_with_their_credit() {
     assert!(sounds.len() >= 40, "{listed}");
     assert!(sounds.iter().all(|s| s["license"] == "cc0" && s["provider"] == "Built in" && s["kind"] == "effect"));
     assert!(sounds.iter().any(|s| s["id"] == "nuzky:whoosh" && s["category"] == "Whoosh"));
-    // The built-in song is music only, and an empty query sends nothing anywhere.
+    // The built-in songs are music only, and an empty query sends nothing anywhere.
     let music = c.call("search_sounds", json!({"query": " ", "kind": "music"}));
-    let songs: Vec<_> =
-        music["sounds"].as_array().unwrap().iter().map(|s| (&s["id"], &s["kind"], &s["license"])).collect();
-    assert_eq!(songs, [(&json!("nuzky:dancing"), &json!("music"), &json!("cc0"))], "{music}");
+    let songs = music["sounds"].as_array().unwrap();
+    assert!(songs.iter().all(|s| s["kind"] == "music" && s["license"] == "cc0"), "{music}");
+    assert_eq!(songs.iter().map(|s| s["id"].as_str().unwrap()).collect::<Vec<_>>(), BUILT_IN_SONGS);
 
     let run = c.call("begin_run", json!({"label": "Add a whoosh"}))["run_id"].clone();
     let added = c.call("add_sound", json!({"run_id": run, "id": "nuzky:whoosh", "at_us": 1_500_000}));
@@ -466,9 +469,9 @@ fn youtube_links_download_with_mocked_ytdlp_and_require_rights() {
         ("XDG_RUNTIME_DIR", &runtime),
     ];
     let mut c = Client::spawn_at_env(dir, &project, true, Some(None), &env);
-    // Before any song from a link, music lists only the built-in one.
+    // Before any song from a link, music lists only the built-in ones.
     let ids = |found: &Value| found["sounds"].as_array().unwrap().iter().map(|s| s["id"].clone()).collect::<Vec<_>>();
-    assert_eq!(ids(&c.call("search_sounds", json!({"query": "", "kind": "music"}))), ["nuzky:dancing"]);
+    assert_eq!(ids(&c.call("search_sounds", json!({"query": "", "kind": "music"}))), BUILT_IN_SONGS);
     for query in ["https://music.youtube.com/watch?v=yt_Song0001&list=RDtest", "https://youtu.be/yt_Song0001?si=test"] {
         let found = c.call("search_sounds", json!({"query": query, "kind": "music"}));
         assert_eq!(found["sounds"].as_array().unwrap().len(), 1, "{found}");
@@ -552,8 +555,9 @@ fn youtube_links_download_with_mocked_ytdlp_and_require_rights() {
     for query in ["", "sTEAdY", "test ARTIST"] {
         let mut found = c.call("search_sounds", json!({"query": query, "kind": "music"}));
         if query.is_empty() {
-            assert_eq!(ids(&found), ["nuzky:dancing", "youtube:yt_Song0001"]);
-            found["sounds"].as_array_mut().unwrap().remove(0);
+            assert_eq!(ids(&found)[..BUILT_IN_SONGS.len()], BUILT_IN_SONGS);
+            found["sounds"].as_array_mut().unwrap().drain(..BUILT_IN_SONGS.len());
+            assert_eq!(ids(&found), ["youtube:yt_Song0001"]);
         }
         assert_eq!(found["sounds"].as_array().unwrap().len(), 1, "{found}");
         assert_eq!(found["sounds"][0]["id"], "youtube:yt_Song0001");
@@ -1838,9 +1842,7 @@ fn readonly_resources_prompts_and_clear_errors() {
     let guide = c.rpc("resources/read", json!({"uri":"nuzky://guide"}));
     let guide = guide["result"]["contents"][0]["text"].as_str().unwrap();
     assert!(
-        guide.contains("rippleDeleteRanges")
-            && guide.contains(r#""duckDb":12"#)
-            && guide.contains(r#""keepPitch":false"#)
+        guide.contains("rippleDeleteRanges") && guide.contains("`duckDb`") && guide.contains(r#""keepPitch":false"#)
     );
     assert!(guide.contains("positive y DOWN") && guide.contains("−(draft y) / 2 is `y`"));
     let schema = c.rpc("resources/read", json!({"uri":"nuzky://schema"}));
@@ -2051,7 +2053,7 @@ fn a_creator_style_reaches_the_agent_and_without_one_nothing_changes() {
     let rules = plain.init["result"]["instructions"].as_str().unwrap().to_owned();
     assert!(rules.starts_with("# Edit with Nuzky\n") && rules.len() <= 4096 && !rules.contains("\n## "), "{rules}");
     assert!(rules.contains("`begin_run` once per request") && rules.contains("MODEL_DECLINED"), "{rules}");
-    assert!(rules.ends_with("read it with get_guide(topics), several in one call: cut, cut-steps, caption-looks, restore, translate, capcut, footage, clips, cut-list, reframe, cover, reels, chapters, hooks, moment, editors, zoom, titles, transitions, broll, shapes, layout, brand, music, beats, headless, voiceover, edits, plugins, style, template, ask, copy, sound, look, speed, fit-length, asides, speed-through-waits, cold-open, punch-in, choosing-transitions, clean-voice, music-under-speech, color-match, frame-screen, sponsor-segue, motion-graphics, visual-plan."), "{rules}");
+    assert!(rules.ends_with("read it with get_guide(topics), several in one call: cut, cut-steps, caption-looks, restore, translate, capcut, footage, clips, cut-list, reframe, cover, reels, chapters, hooks, moment, editors, zoom, titles, transitions, broll, shapes, layout, brand, music, beats, headless, voiceover, edits, plugins, style, template, ask, copy, sound, look, speed, fit-length, asides, speed-through-waits, cold-open, punch-in, choosing-transitions, color-match, frame-screen, sponsor-segue, motion-graphics, visual-plan."), "{rules}");
     assert_eq!(plain.rpc("resources/list", json!({}))["result"]["resources"].as_array().unwrap().len(), 3);
     assert_eq!(plain.rpc("resources/read", json!({"uri":"nuzky://guide"}))["result"]["contents"][0]["text"], guide);
     assert!(
@@ -6607,15 +6609,11 @@ fn agents_read_when_where_frames_quiet_and_hum_of_a_clip_over_stdio() {
     assert_eq!(both["points"], json!([answer(alone), answer(voice)]));
     assert!(c.error("quiet_point", json!({})).contains("INVALID_ARGUMENTS"));
 
-    // Mains hum at 50 Hz with its harmonics and the whine, in the file's own sound.
-    let spectrum = c.call("audio_spectrum", json!({"clip_id": clip}));
-    assert_eq!(spectrum["hum"]["mains_hz"], 50, "{spectrum}");
-    let harmonics: Vec<f64> =
-        spectrum["hum"]["harmonics"].as_array().unwrap().iter().map(|h| h["hz"].as_f64().unwrap()).collect();
-    assert!(harmonics.len() >= 3 && (harmonics[0] - 50.0).abs() < 1.0, "{spectrum}");
-    assert!((spectrum["whine"][0]["hz"].as_f64().unwrap() - 15_000.0).abs() < 2.0, "{spectrum}");
-    let clean = c.error("audio_spectrum", json!({"asset_id": ids[2]}));
-    assert!(clean.contains("NO_SOUND"), "{clean}");
+    // Without a run the mix only listens, and names the hum and the whine recorded with the voice.
+    let heard = c.call("mix_sound", json!({}))["voice"][0].clone();
+    let problems = heard["problems"].as_str().unwrap();
+    assert!(problems.contains("50 Hz mains hum") && problems.contains("whine at 15000 Hz"), "{heard}");
+    assert_eq!(heard["set"], json!({"cleanVoice": true}));
 
     // Without the scene model, describing and following say how to get it.
     for (tool, args) in
@@ -6643,7 +6641,101 @@ fn agents_read_when_where_frames_quiet_and_hum_of_a_clip_over_stdio() {
     // Each only reads: a read-only agent gets the same.
     let mut c = c.restart(false);
     assert_eq!(c.call("clip_metadata", json!({"asset_ids": [ids[0]]}))["assets"][0]["device"], "Apple iPhone 15 Pro");
-    assert_eq!(c.call("audio_spectrum", json!({"asset_id": ids[0]}))["hum"]["mains_hz"], 50);
+    assert_eq!(c.call("mix_sound", json!({}))["voice"][0], heard);
+    c.finish();
+}
+
+/// One call listens to the sample's clean voice, lays a song under all of it that ends with the video and goes down
+/// under the speech, and puts the hit of each effect on the picture's change, as one edit the run takes back.
+#[test]
+fn an_agent_mixes_the_sound_of_a_whole_video_in_one_call() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let sample = dunce::canonicalize(root.join("assets/sample/spotlight-effect.mp4")).unwrap();
+    let mut c = Client::new(true);
+    let run = c.call("begin_run", json!({"label":"sample"}))["run_id"].clone();
+    let id = c.call("import_media", json!({"run_id":run,"paths":[sample]}))["asset_ids"][0].clone();
+    c.call("apply_edits", json!({"run_id":run,"request_id":"place","edits":[{"type":"addClip","assetId":id}]}));
+    let clip = c.call("get_state", json!({}))["tracks"][0]["clips"][0]["id"].clone();
+    c.call(
+        "apply_edits",
+        json!({"run_id":run,"request_id":"cut","edits":[
+            {"type":"trimClip","clipId":clip,"startUs":0,"durationUs":20_000_000,"sourceInUs":0},
+            {"type":"splitClip","clipId":clip,"atUs":8_000_000}]}),
+    );
+    let before = c.call("get_state", json!({}));
+    let second = &before["tracks"][0]["clips"][1];
+    let (cut, length) = (second["startUs"].as_i64().unwrap(), before["duration_us"].as_i64().unwrap());
+    c.call(
+        "apply_edits",
+        json!({"run_id":run,"request_id":"move","edits":[
+            {"type":"setTransition","clipId":second["id"],"transition":{"kind":"whipLeft","durationUs":400_000}}]}),
+    );
+    let heard = c.call("mix_sound", json!({}));
+    assert_eq!(
+        (&heard["voice"], &heard["speech"]),
+        (&json!("clean, nothing to set"), &json!("every word is clear")),
+        "{heard}"
+    );
+    // A song somebody cut to an intro stays one, also with the volume it came with.
+    let intro = c.call("add_sound", json!({"run_id":run,"id":"nuzky:into-the-mist","at_us":0}))["clip_id"].clone();
+    c.call(
+        "apply_edits",
+        json!({"run_id":run,"request_id":"intro","edits":[
+            {"type":"trimClip","clipId":intro,"startUs":0,"durationUs":6_000_000},
+            {"type":"updateClip","clipId":intro,"fadeOutUs":2_000_000}]}),
+    );
+    let kept = c.call("mix_sound", json!({"run_id":run}))["music"].clone();
+    assert_eq!((&kept["kept"], &kept["range_us"]), (&json!(true), &json!([0, 6_000_000])), "{kept}");
+    c.call(
+        "apply_edits",
+        json!({"run_id":run,"request_id":"no-intro","edits":[{"type":"deleteClips","clipIds":[intro]}]}),
+    );
+    let revision = c.call("get_state", json!({}))["revision"].as_i64().unwrap();
+    let asked = json!({"run_id":run,"music":"upbeat","auto_effects":10,"effects":[{"at_us":14_000_000,"sound":"pop"}]});
+    let mixed = c.call("mix_sound", asked);
+    assert_eq!((&mixed["voice"], &mixed["speech"]), (&heard["voice"], &heard["speech"]), "{mixed}");
+    assert_eq!(mixed["revision"], revision + 1, "one edit: {mixed}");
+    let effects = mixed["effects"].as_array().unwrap();
+    assert_eq!(effects.iter().map(|e| e["at_us"].as_i64().unwrap()).collect::<Vec<_>>(), [cut, 14_000_000], "{mixed}");
+    let state = c.call("get_state", json!({}));
+    let audio: Vec<&Value> = state["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|track| track["kind"] == "audio")
+        .flat_map(|track| track["clips"].as_array().unwrap())
+        .collect();
+    let (songs, hits): (Vec<&Value>, Vec<&Value>) =
+        audio.iter().partition(|clip| clip["content"]["duckDb"].as_f64().unwrap_or(0.0) >= 12.0);
+    assert_eq!(songs.first().unwrap()["startUs"], 0, "{state}");
+    let end = |clip: &Value| clip["startUs"].as_i64().unwrap() + clip["durationUs"].as_i64().unwrap();
+    assert_eq!(songs.iter().map(|clip| end(clip)).max(), Some(length), "{state}");
+    assert!(hits.len() == 2 && hits[0]["startUs"].as_i64().unwrap() < cut, "a whoosh starts before its hit: {state}");
+    // Music louder than the voice is what the user asked for: it stays so when the sound is mixed again, and the answer
+    // warns; the effects already there are not laid a second time.
+    let sounds = |c: &mut Client| -> Vec<Value> {
+        let state = c.call("get_state", json!({}));
+        let tracks = state["tracks"].as_array().unwrap().iter().filter(|track| track["kind"] == "audio");
+        tracks.flat_map(|track| track["clips"].as_array().unwrap().clone()).collect()
+    };
+    let loud = c.call("mix_sound", json!({"run_id":run,"voice":[],"music_under_db":-10,"duck_db":0}));
+    assert_eq!((&loud["music"]["under_db"], &loud["music"]["duck_db"]), (&json!(-10.0), &json!(0.0)), "{loud}");
+    let before = sounds(&mut c);
+    let effects = json!([{"at_us":14_000_000,"sound":"pop"}]);
+    let again = c.call("mix_sound", json!({"run_id":run,"auto_effects":10,"effects":effects}));
+    assert_eq!(sounds(&mut c), before, "{again}");
+    assert!([&loud, &again].iter().all(|mixed| mixed["speech"]["hard_to_understand"].is_array()), "{loud} {again}");
+    // A passage the music was cut out of stays bare.
+    let song = before.iter().find(|clip| clip["startUs"] == 0).unwrap()["id"].clone();
+    c.call(
+        "apply_edits",
+        json!({"run_id":run,"request_id":"bare","edits":[{"type":"trimClip","clipId":song,"startUs":0,"durationUs":5_000_000}]}),
+    );
+    let bare = sounds(&mut c);
+    assert_eq!(c.call("mix_sound", json!({"run_id":run}))["music"]["kept"], true);
+    assert_eq!(sounds(&mut c), bare);
+    let unknown = c.error("mix_sound", json!({"run_id":run,"music":"loud"}));
+    assert!(unknown.contains("MUSIC_UNKNOWN") && unknown.contains("calm"), "{unknown}");
     c.finish();
 }
 
