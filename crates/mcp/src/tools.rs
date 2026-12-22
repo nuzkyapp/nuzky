@@ -23,7 +23,7 @@ use nuzky_engine::{
 use nuzky_session::{
     Expect, Mode, ProjectSession, SessionState, Target,
     host::Host,
-    jobs::{Progress, check_cancel, wait_turn},
+    jobs::{GLANCE, MATTE, Progress, check_cancel, wait_turn},
 };
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde::de::DeserializeOwned;
@@ -481,7 +481,7 @@ impl Backend {
                 if result["graphics"].as_array().is_some_and(|graphics| !graphics.is_empty())
                     && let Ok(now) = self.host.session.state()
                     && self.require_mattes(&self.media_project(&now.project), &now).is_err()
-                    && self.host.jobs.running_id("matte").is_some()
+                    && self.host.jobs.running_id(MATTE).is_some()
                 {
                     result["preparing"] =
                         json!("the speaker's outline; inspect_frames waits for it, so do not wait first");
@@ -3585,7 +3585,7 @@ impl Backend {
         }
         let Err(error) = self.require_mattes(project, state) else { return Ok(()) };
         let glance = if eyes { None } else { self.glance(project, state, times) };
-        let Some(job) = glance.clone().or_else(|| self.host.jobs.running_id("matte")) else { return Err(error) };
+        let Some(job) = glance.clone().or_else(|| self.host.jobs.running_id(MATTE)) else { return Err(error) };
         let waited = self.host.jobs.wait_for(&self.client.id, &job, MATTES_WITHIN, &self.closed);
         if ready() {
             return Ok(());
@@ -3612,18 +3612,13 @@ impl Backend {
         glances.retain(|_, job| running(job));
         let (project, times, cache) = (project.clone(), times.to_vec(), self.host.cache_dir.clone());
         let run = state.open_run.as_ref().map(|run| run.run_id.as_str());
-        let started = self.host.start_job(
-            &self.client.id,
-            run,
-            nuzky_session::jobs::GLANCE,
-            state.stamp.clone(),
-            move |cancel, progress| {
+        let started =
+            self.host.start_job(&self.client.id, run, GLANCE, state.stamp.clone(), move |cancel, progress| {
                 nuzky_vision::matte::prepare_at(&project, &times, &cache, &models, &cancel, &mut |p| {
                     progress.set("finding_the_person", Some(p))
                 })?;
                 Ok(json!({"prepared": true}))
-            },
-        );
+            });
         let job = started.ok()?["job_id"].as_str()?.to_owned();
         glances.insert(asked, job.clone());
         Some(job)
@@ -3650,7 +3645,7 @@ impl Backend {
         if !nuzky_engine::eyes::missing(&cache, project).is_empty() {
             vision_models::check(nuzky_vision::models::EYES, &self.vision_refused)?;
         }
-        let job = match self.host.jobs.running_id("matte") {
+        let job = match self.host.jobs.running_id(MATTE) {
             Some(job) => job,
             None => {
                 let project = project.clone();
@@ -3658,7 +3653,7 @@ impl Backend {
                 let started = self.host.start_job(
                     &self.client.id,
                     state.open_run.as_ref().map(|run| run.run_id.as_str()),
-                    "matte",
+                    MATTE,
                     state.stamp.clone(),
                     move |cancel, progress| {
                         vision_models::prepare_mattes(&project, &cache, &refused, &cancel, &progress)?;

@@ -16,7 +16,9 @@ use serde_json::{Value, json};
 const MAX_ACTIVE: usize = 4;
 /// Looking at the files for the agent, which starts by itself beside the jobs an agent asks for.
 pub const MAP: &str = "map";
-/// Finds the person in the few frames a picture shows. It goes ahead of other agents' work, which gives way to it.
+/// Finds the person in every frame the project shows.
+pub const MATTE: &str = "matte";
+/// Finds the person in the few frames a picture shows, while a `MATTE` job gives way to it.
 pub const GLANCE: &str = "glance";
 /// Results of the most recent finished jobs stay readable; older ones are forgotten.
 const MAX_FINISHED: usize = 32;
@@ -155,12 +157,14 @@ impl Jobs {
             "RUN_STOPPED: run was stopped by the user"
         );
         let mut entries = self.entries.lock().unwrap();
+        // The pictures an agent asks for at once each take a glance, beside the jobs it asks for.
+        let counts = |other: &str| other != MAP && (other == GLANCE) == (kind == GLANCE);
         ensure!(
             kind == MAP
                 || entries
                     .values()
                     .map(|j| j.lock().unwrap())
-                    .filter(|j| j.status == "running" && j.kind != MAP)
+                    .filter(|j| j.status == "running" && counts(j.kind))
                     .count()
                     < MAX_ACTIVE,
             "JOB_LIMIT: wait for or cancel an active job"
@@ -202,7 +206,8 @@ impl Jobs {
             state.json()
         };
         let owned = state.clone();
-        let turns = self.turns.clone().filter(|_| kind != GLANCE);
+        // A picture takes its own turn back once the glance is done; a long search for the person would hold it till then.
+        let turns = self.turns.clone().filter(|_| ![GLANCE, MATTE].contains(&kind));
         let worker = std::thread::Builder::new()
             .name(format!("nuzky-{kind}"))
             .spawn(move || {
@@ -425,9 +430,14 @@ mod tests {
             start("test").unwrap();
         }
         assert!(start("test").unwrap_err().to_string().contains("JOB_LIMIT"));
+        for _ in 0..MAX_ACTIVE {
+            start(GLANCE).unwrap();
+        }
+        assert!(start(GLANCE).unwrap_err().to_string().contains("JOB_LIMIT"));
+        jobs.cancel_kind(GLANCE);
         jobs.cancel_kind(MAP);
         let deadline = Instant::now() + Duration::from_secs(5);
-        while jobs.running_id(MAP).is_some() && Instant::now() < deadline {
+        while jobs.running().len() > MAX_ACTIVE && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(jobs.running(), ["test"; MAX_ACTIVE]);

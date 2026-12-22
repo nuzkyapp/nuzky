@@ -208,6 +208,29 @@ fn every_frame_of_a_turned_phone_video_gets_its_own_matte() {
     }
 }
 
+/// A picture of a moment nobody is in, asked for while the work on the file has seen the person but written nothing yet.
+#[test]
+fn a_glance_at_an_empty_moment_does_not_say_that_nobody_is_in_the_file() {
+    if !available() {
+        return;
+    }
+    let dir = dir("matte-nobody");
+    let cache = dir.join("cache");
+    let _ = std::fs::remove_dir_all(&cache);
+    let asset = probe(&phone_video(&dir, "phone.mov", 3), "a".into()).unwrap();
+    let mut frames = 0;
+    let mut model = |rgba: &[u8], size, first| {
+        frames += 1;
+        if frames == 5 {
+            let mut empty = |rgba: &[u8], _, _| Ok(vec![0.0; rgba.len() / 4]);
+            matte::glance(&cache, &asset, 2_500_000, &mut empty, &mut || Ok(())).unwrap();
+        }
+        stand_in(rgba, size, first)
+    };
+    matte::prepare(&cache, &asset, &BTreeSet::from([0]), &mut model, &mut |_| Ok(())).unwrap();
+    assert!(!matte::nobody(&cache, &asset.path));
+}
+
 #[test]
 fn only_the_chunks_clips_show_are_made_and_every_frame_finds_its_matte() {
     if !available() {

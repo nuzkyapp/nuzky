@@ -134,6 +134,10 @@ pub fn prepare_file(
     }
     let mut subjects = Subjects::default();
     for (k, &look) in held.iter().enumerate() {
+        if GLANCES.load(Ordering::SeqCst) > 0 {
+            // Its memory goes to the picture that is waited for.
+            subjects = Subjects::default();
+        }
         give_way(cancel)?;
         find_held(asset, look, &mut subjects, cache_dir, models_dir, cancel)?;
         progress(share + (1.0 - share) * (k + 1) as f32 / held.len() as f32);
@@ -151,7 +155,8 @@ fn find_held(
     cancel: &AtomicBool,
 ) -> Result<()> {
     check_cancel(cancel)?;
-    let able = models::require(models::MASK, models_dir).is_ok() && crate::runtime::room_for_the_subject_model();
+    let able = subjects.loaded()
+        || models::require(models::MASK, models_dir).is_ok() && crate::runtime::room_for_the_subject_model();
     let mut subject = |rgba: &[u8], size| {
         if !able {
             return Ok(None);

@@ -486,6 +486,7 @@ pub fn prepare(
         while writer.current <= last {
             writer.flush()?;
         }
+        nobody.unmark();
     }
     Ok(())
 }
@@ -514,8 +515,13 @@ pub fn glance(
     })?;
     let size = matte_size(decoder.source_size());
     let frames = shown.map(|(t, alpha)| anyhow::Ok((t, encoded(&alpha, size)?))).transpose()?;
-    write_chunk(&path, size, &frames.into_iter().collect::<Vec<_>>())
+    write_chunk(&path, size, &frames.into_iter().collect::<Vec<_>>())?;
+    nobody.unmark();
+    Ok(())
 }
+
+/// Held while the mark that nobody is in a file is written or taken away, by a glance and the work on its chunks at once.
+static MARKING: Mutex<()> = Mutex::new(());
 
 /// The mark that nobody is in a file, which stands until a person is seen.
 struct Nobody {
@@ -526,6 +532,7 @@ struct Nobody {
 impl Nobody {
     fn until_seen(cache_dir: &Path, key: &str) -> Result<Self> {
         let path = nobody_path(cache_dir, key);
+        let _marking = MARKING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if !looked_at(cache_dir, key) {
             std::fs::write(&path, []).context("CACHE_UNAVAILABLE: writing the person's outline")?;
             remove_others(&path);
@@ -536,6 +543,15 @@ impl Nobody {
     fn look(&mut self, person: &[f32]) {
         if !self.seen && person.iter().filter(|&&p| p > 0.5).count() as f32 >= PERSON_SHARE * person.len() as f32 {
             self.seen = true;
+            self.unmark();
+        }
+    }
+
+    /// Takes the mark away once a person was seen, also after a matte is written: until then other work on the file finds
+    /// nothing made and marks it anew.
+    fn unmark(&self) {
+        if self.seen {
+            let _marking = MARKING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             std::fs::remove_file(&self.path).ok();
         }
     }
@@ -590,6 +606,7 @@ fn outline(
             alpha[i] = (p * 255.0).round().clamp(0.0, 255.0) as u8;
         }
         each(t, alpha)?;
+        nobody.unmark();
         if pending.as_ref().is_some_and(|(t, _)| *t >= end) {
             return Ok(());
         }

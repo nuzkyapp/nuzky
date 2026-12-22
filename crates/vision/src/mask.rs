@@ -123,6 +123,10 @@ pub fn subject_alpha(
 pub(crate) struct Subjects(Option<BiRefNet>);
 
 impl Subjects {
+    pub(crate) fn loaded(&self) -> bool {
+        self.0.is_some()
+    }
+
     pub(crate) fn alpha(
         &mut self,
         rgba: &[u8],
