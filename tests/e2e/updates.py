@@ -249,7 +249,7 @@ def updates(r):
         wait(lambda: r.s.run('return window.innerWidth') == 1440, 5)
 
         r.s.run("window.__nuzky.store.setState({view: 'editor'})")
-        button = wait(lambda: r.s.run(EDITOR_BUTTON), 3)
+        button = wait(lambda: (b := r.s.run(EDITOR_BUTTON)) and b['width'] > 100 and b, 5) or r.s.run(EDITOR_BUTTON)
         r.check('in the editor an accent capsule next to Projects says Update available, naming the version to screen readers',
                 button and button['label'] == 'Update available: Nuzky 99.0.0' and button['text'] == 'Update available'
                 and accent_fill(button['fill']) and button['width'] > 100 and not button['focused'], button)

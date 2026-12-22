@@ -32,6 +32,13 @@ document.querySelector('[data-ruler]').dispatchEvent(at('pointerdown'));
 window.dispatchEvent(at('pointerup'));"""
 
 
+def sample(r):
+    """The playhead's places and the preview's times on the display frames of a second of playing; a busy computer shows
+    too few of them to tell the two apart."""
+    played = r.s.call(SAMPLE)
+    return json.loads(played['value']) if played['ok'] else []
+
+
 @flow('playhead', 'The playhead sits on frames: arrows step onto the next frame, scrubbing lands on a frame or snaps to a '
       'caption edge, ↑/↓ jump to clip and caption edges, and Q there cuts the video exactly where the caption starts')
 def playhead(r):
@@ -110,8 +117,7 @@ def playhead(r):
     # While playing, the line moves on every display frame rather than only when the preview draws a new frame, and never
     # runs more than 100 ms past the picture.
     r.s.run(CALM)
-    played = r.s.call(SAMPLE)
-    seen = json.loads(played['value']) if played['ok'] else []
+    seen = wait(lambda: (s := sample(r)) and len(s) >= 40 and s, 10) or sample(r)
     drawn, frames = len({x for x, _ in seen}), len({t for _, t in seen})
     lead = max((x - t for x, t in seen), default=None)
     r.check('while playing, the playhead line takes a new place on most display frames, more often than the preview draws one',
