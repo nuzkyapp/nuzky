@@ -122,6 +122,16 @@
           "result": "{\"height\":2160,\"helps\":false,\"seconds\":191.0,\"sharper\":1.0390856266021729,\"width\":3840}"
         },
         {
+          "name": "clip-masks",
+          "summary": "Show a clip through shapes, each adding to the picture or taking away from it.",
+          "writes": "Saves the change in the project file. Without a list of masks, nothing.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "The masks as JSON on the standard output, the first one applied first.",
+          "errors": "The project is open in Nuzky or used by an agent, the clip id is not in it, or it is not a video or an image. A list of more than 8 masks or a value out of range fails too.",
+          "example": "nuzky clip-masks video.nuzky dcc76ce50852 '[{\"kind\":\"heart\",\"width\":0.6,\"height\":0.4},{\"kind\":\"circle\",\"mode\":\"subtract\",\"feather\":0.1}]'",
+          "result": "{\"masks\":[{\"feather\":0.0,\"height\":0.4000000059604645,\"kind\":\"heart\",\"rotation\":0.0,\"width\":0.6000000238418579,\"x\":0.0,\"y\":0.0},{\"feather\":0.10000000149011612,\"height\":0.5,\"kind\":\"circle\",\"mode\":\"subtract\",\"rotation\":0.0,\"width\":0.5,\"x\":0.0,\"y\":0.0}]}"
+        },
+        {
           "name": "curve",
           "summary": "How a clip moves between two keyframes.",
           "writes": "Saves the change in the project file.",
