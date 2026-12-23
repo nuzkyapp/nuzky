@@ -586,7 +586,9 @@ fn read_file(path: &Path) -> Result<(String, Project, Archive)> {
     }
     let file: File = serde_json::from_value(head).context(BROKEN)?;
     // Not the name: a template renamed keeps its media where it is.
-    stamp.update(serde_json::to_vec(&file.project)?);
+    let mut unnamed = file.project.clone();
+    unnamed["name"] = Value::Null;
+    stamp.update(serde_json::to_vec(&unnamed)?);
     let opened = nuzky_engine::format::read_value_with(file.project, nuzky_engine::format::MIGRATIONS)?;
     if opened.newer() {
         return Err(newer());

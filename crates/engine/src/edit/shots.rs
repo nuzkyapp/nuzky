@@ -267,18 +267,20 @@ mod tests {
     #[test]
     fn a_shot_a_transcript_cut_went_through_still_fills() {
         let sea = picture("sea.mp4", AssetKind::Video, (1080, 1920), 9_000_000);
-        let (mut p, id) = project((1080, 1920), Transform::default(), &sea);
+        let (mut p, _) = project((1080, 1920), Transform::default(), &sea);
+        let over = std::mem::take(&mut p.tracks[0].clips);
+        p.tracks[0].clips.push(Clip::new(new_id(), 0, 2_000_000, media(&sea, Transform::default(), None)));
+        p.tracks.push(Track { id: "over".into(), name: "Overlay".into(), clips: over, ..p.tracks[0].clone() });
         let cut = SpeechCutRange { start_us: 500_000, end_us: 1_000_000, kind: CutKind::Pause };
         p.apply(EditCmd::CutSpeech { cuts: vec![cut], keep_track_ids: Vec::new() }).unwrap();
-        for clip in p.tracks[0].clips.clone() {
-            fill(&mut p, &clip.id, &sea, None).unwrap();
+        for id in p.empty_shots().iter().map(|c| c.id.clone()).collect::<Vec<_>>() {
+            fill(&mut p, &id, &sea, None).unwrap();
         }
-        let shown = p.speech_cuts.iter().flat_map(|c| &c.tracks).flat_map(|t| &t.track.clips);
-        assert!(shown.count() > 0 && p.empty_shots().is_empty() && !id.is_empty());
+        assert!(p.empty_shots().is_empty());
         let restore = p.speech_cuts.iter().map(|c| c.id.clone()).collect();
         p.apply(EditCmd::RestoreSpeechCuts { ids: restore }).unwrap();
         for clip in p.tracks.iter().flat_map(|t| &t.clips) {
-            let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
+            let ClipContent::Media { asset_id, .. } = &clip.content else { panic!("media") };
             assert!(p.asset(asset_id).is_some(), "a clip lost its media");
         }
     }
