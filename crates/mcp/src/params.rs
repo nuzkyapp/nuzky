@@ -860,7 +860,7 @@ pub struct RoughCut {
     pub project_name: Option<String>,
     /// Mixes the sound too, as mix_sound does, only when the user asked for it: "voice" for the voice alone, or the music.
     pub sound: Option<String>,
-    /// A NEW file to export to once the run is kept, with preset; relative paths resolve beside the project.
+    /// A NEW file to export to once the run is kept, with preset; a relative path as in export_video.
     pub path: Option<String>,
     pub preset: Option<Delivery>,
 }
@@ -1081,14 +1081,14 @@ pub struct InspectThumbnail {
 #[serde(deny_unknown_fields)]
 pub struct ExportTimeline {
     /// A new file; its extension picks the editor: .xml for Premiere Pro, .fcpxml for Final Cut Pro and DaVinci
-    /// Resolve, .otio for OpenTimelineIO. Relative paths resolve beside the project.
+    /// Resolve, .otio for OpenTimelineIO. A relative path as in export_video.
     pub path: String,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExportThumbnail {
     pub format: ThumbnailFormat,
-    /// A new .png, .jpg or .jpeg file; relative paths resolve beside the project.
+    /// A new .png, .jpg or .jpeg file; a relative path as in export_video.
     pub path: String,
 }
 
