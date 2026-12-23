@@ -136,6 +136,7 @@ pub struct Renderer {
     luts: Option<PathBuf>,
     lut_files: HashMap<String, (Option<LutStamp>, Option<Arc<Lut3d>>)>,
     gpu_timeout: Duration,
+    frame_limit: Duration,
     /// The device still holds a frame that was stopped. A new one takes seconds to make, which a cancelled export
     /// should not wait for, so the next frame makes it.
     stale_gpu: bool,
@@ -649,6 +650,7 @@ impl Renderer {
             luts: color::luts_dir(),
             lut_files: HashMap::new(),
             gpu_timeout: Duration::from_secs(10),
+            frame_limit: FRAME_LIMIT,
             stale_gpu: false,
             frame_effects: Vec::new(),
             skipped: Vec::new(),
@@ -690,6 +692,12 @@ impl Renderer {
     /// How long a frame with plugin effects may take on the GPU before they count as broken: 10 s unless set.
     pub fn set_gpu_timeout(&mut self, timeout: Duration) {
         self.gpu_timeout = timeout;
+    }
+
+    /// Lets a test draw a whole 3D scene on a computer without a graphics card, however long it takes.
+    #[doc(hidden)]
+    pub fn set_frame_limit(&mut self, limit: Duration) {
+        self.frame_limit = limit;
     }
 
     /// The effects the last frame was drawn without, missing or broken, by name.
@@ -785,7 +793,7 @@ impl Renderer {
         let effects = !self.frame_effects.is_empty();
         // A whole 3D frame of an export may take a phone seconds and is no sign of a shader that never ends.
         let whole_three = !self.three_live && draws.iter().any(holds_three);
-        let limit = if effects && !whole_three { self.gpu_timeout } else { FRAME_LIMIT };
+        let limit = if effects && !whole_three { self.gpu_timeout } else { self.frame_limit };
         self.gpu.compare = self.compare.map_or(0.0, |split| split * w as f32);
         let started = Instant::now();
         let error = match self.gpu.render_within(w, h, background, draws, Some(limit), stop) {

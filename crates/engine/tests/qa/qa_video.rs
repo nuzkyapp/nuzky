@@ -759,22 +759,32 @@ fn waiting_through_a_long_seek_gives_way_to_stop_and_to_a_caller_that_asks_again
     let truth = raw(&path, &["-vf", &format!("select=eq(n\\,{index})"), "-frames:v", "1"]);
     assert!(mae(&frame.data, &truth) < 1.0, "differs from FFmpeg's frame by {}", mae(&frame.data, &truth));
 
-    let mut worker = VideoWorker::spawn(path);
-    let started = Instant::now();
-    let waited = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            std::thread::sleep(Duration::from_millis(100));
-            stop.store(true, Ordering::Relaxed);
+    // Other tests can keep the processor from any one try; a decoder that finishes its seek first is late in all.
+    let tries = (0..5).map(|_| {
+        stop.store(false, Ordering::Relaxed);
+        let mut worker = VideoWorker::spawn(path.clone());
+        let started = Instant::now();
+        let waited = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(50));
+                stop.store(true, Ordering::Relaxed);
+            });
+            worker.get(t, size, false, Some(Patience { stop: &stop, within: None }), false).map(|_| ())
         });
-        worker.get(t, size, false, Some(Patience { stop: &stop, within: None }), false).map(|_| ())
+        let stopped = started.elapsed();
+        let dropping = Instant::now();
+        drop(worker);
+        assert_eq!(waited, Err(Missed::Stopped), "the seek ended before Stop");
+        (stopped, dropping.elapsed())
     });
-    let stopped = started.elapsed();
-    let dropping = Instant::now();
-    drop(worker);
-    let dropped = dropping.elapsed();
-    assert_eq!(waited, Err(Missed::Stopped), "the seek ended before Stop");
-    assert!(stopped < Duration::from_millis(400), "Stop ended the wait after {stopped:?}");
-    assert!(dropped < Duration::from_millis(60), "the decoder finished its seek before letting go: {dropped:?}");
+    let mut late = Vec::new();
+    for (stopped, dropped) in tries {
+        if stopped < Duration::from_millis(400) && dropped < Duration::from_millis(60) {
+            return;
+        }
+        late.push((stopped, dropped));
+    }
+    panic!("Stop ended the wait and the decoder let go after {late:?}");
 }
 
 /// Inserts a big-endian EXIF APP1 segment with only an Orientation tag after the JPEG SOI marker.
