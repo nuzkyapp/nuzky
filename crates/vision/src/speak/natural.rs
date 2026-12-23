@@ -1,8 +1,8 @@
-//! The natural voices: MOSS-TTS Local, a model of 4.5 billion parameters, in nuzky-speaker, a program of its own
-//! (packaging/speaker). It speaks with the voice whose codes it is given, so a voice stays the same from one sentence to
-//! the next. Each time it says a text a little differently, and now and then it skips a word, says something else or
-//! stops for seconds; so everything it says is listened to, said again when words are missing, and its long pauses are
-//! shortened.
+//! The voices of nuzky-speaker, a program of its own (packaging/speaker): the natural ones by MOSS-TTS Local, a model of
+//! 4.5 billion parameters, and a person's own by Ming 3.0 (`person`). Each speaks with what it is given of a voice, so
+//! the voice stays the same from one sentence to the next. Each time it says a text a little differently, and now and
+//! then it skips a word, says something else or stops for seconds; so everything it says is listened to, said again when
+//! words are missing or it no longer sounds like the person, and its long pauses are shortened.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -15,13 +15,13 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::Deserialize;
 
 use super::letters::{Letters, Said as Text};
-use super::voices::NATURAL_NEEDS;
+use super::person::{self, Kept};
+use super::voices::{Engine, MING, MOSS, NATURAL_NEEDS, OWN_NEEDS, Voice};
 use super::{Heard, LEVEL, Listen, PEAK, Piece, Said, Share, written_spans};
 use crate::nets::check_cancel;
 
-pub const RATE: u32 = 48_000;
 /// What listens takes sound of this rate.
-const HEARD_AT: usize = 16_000;
+pub(super) const HEARD_AT: u32 = 16_000;
 /// How many times it says a piece until every word is there.
 const TRIES: u32 = 4;
 /// Of the words of a piece, the share that may still be missing after that. With more it is no longer the text.
@@ -37,19 +37,22 @@ const PAUSES: [(f64, f64); 3] = [(0.75, 0.5), (0.5, 0.3), (0.35, 0.15)];
 /// Quieter than this share of the voice is a pause.
 const QUIET: f32 = 0.06;
 
-/// Why the natural voices do not run on this computer; nothing is downloaded for them then.
-pub fn unavailable() -> Option<String> {
+/// Why the natural voices, or a person's `own`, do not run on this computer; nothing is downloaded for them then.
+pub fn unavailable(own: bool) -> Option<String> {
+    let (what, needs, least) =
+        if own { ("A voice of your own", OWN_NEEDS, 8) } else { ("The natural voices", NATURAL_NEEDS, 16) };
+    let s = if own { "s" } else { "" };
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        return Some("The natural voices run only on a Mac with Apple silicon so far.".into());
+        return Some(format!("{what} run{s} only on a Mac with Apple silicon so far."));
     }
     let memory = memory();
-    if memory < NATURAL_NEEDS {
+    if memory < needs {
         let gb = memory.div_ceil(1 << 30);
-        return Some(format!("The natural voices need a Mac with 16 GB of memory. This one has {gb} GB."));
+        return Some(format!("{what} need{s} a Mac with {least} GB of memory. This one has {gb} GB."));
     }
     program().err().map(|error| {
-        log::error!("The natural voices cannot run: {error:#}");
-        "The part of Nuzky that runs the natural voices is missing. Install Nuzky again to get it back.".into()
+        log::error!("nuzky-speaker cannot run: {error:#}");
+        "The part of Nuzky that runs this voice is missing. Install Nuzky again to get it back.".into()
     })
 }
 
@@ -94,12 +97,26 @@ fn program() -> Result<PathBuf> {
         .context("nuzky-speaker is missing; a debug build finds it after `node scripts/build-speaker.mjs`")
 }
 
-/// Mono sound at `RATE`.
-type Sound = Vec<f32>;
+/// Mono sound at `rate`.
+#[derive(Clone, Default)]
+pub(super) struct Sound {
+    pub samples: Vec<f32>,
+    pub rate: u32,
+}
+
+/// What nuzky-speaker answered: the sound, and with it what was asked of it as text.
+pub(super) struct Answered {
+    pub sound: Sound,
+    pub text: String,
+}
 
 #[derive(Deserialize)]
 struct Answer {
     error: Option<String>,
+    #[serde(default)]
+    rate: u32,
+    #[serde(default)]
+    text: String,
     #[serde(default)]
     channels: usize,
     #[serde(default)]
@@ -107,10 +124,10 @@ struct Answer {
 }
 
 /// nuzky-speaker with the model in memory. It ends with this value, which gives the memory back.
-struct Speaker {
+pub(super) struct Speaker {
     child: Child,
     requests: ChildStdin,
-    answers: Receiver<Result<Sound>>,
+    answers: Receiver<Result<Answered>>,
 }
 
 impl Drop for Speaker {
@@ -121,9 +138,10 @@ impl Drop for Speaker {
 }
 
 impl Speaker {
-    fn start(model: &Path, cancel: &AtomicBool) -> Result<Self> {
+    /// `model` of `family`, as audio.cpp calls it, for the `task` "tts" or "clon".
+    pub fn start(family: &str, model: &Path, task: &str, cancel: &AtomicBool) -> Result<Self> {
         let mut child = Command::new(program()?)
-            .args(["moss_tts_local".as_ref(), model.as_os_str(), "tts".as_ref()])
+            .args([family.as_ref(), model.as_os_str(), task.as_ref()])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -148,7 +166,7 @@ impl Speaker {
         Ok(speaker)
     }
 
-    fn answer(&self, cancel: &AtomicBool) -> Result<Sound> {
+    fn answer(&self, cancel: &AtomicBool) -> Result<Answered> {
         loop {
             check_cancel(cancel)?;
             match self.answers.recv_timeout(Duration::from_millis(100)) {
@@ -159,20 +177,34 @@ impl Speaker {
         }
     }
 
-    fn say(&mut self, text: &str, language: &str, codes: &str, seed: u32, cancel: &AtomicBool) -> Result<Sound> {
-        // 12.5 frames a second, for a text said slowly and with pauses; it babbles on past that.
-        let frames = text.chars().count() * 3 / 2 + 50;
-        let request = serde_json::json!({"text": text, "language": language, "options": {
-            "reference_codes": codes, "seed": seed.to_string(), "max_tokens": frames.to_string(),
-        }});
-        writeln!(self.requests, "{request}").and_then(|()| self.requests.flush()).map_err(|_| anyhow!(STOPPED))?;
+    /// Has it say `text` with `options`, going on from the sound `after` when there is one.
+    pub fn say(
+        &mut self,
+        text: &str,
+        language: &str,
+        options: &[(&str, &str)],
+        after: Option<&Sound>,
+        cancel: &AtomicBool,
+    ) -> Result<Answered> {
+        let options: serde_json::Map<_, _> =
+            options.iter().map(|(name, value)| ((*name).to_owned(), (*value).into())).collect();
+        let mut request = serde_json::json!({"text": text, "language": language, "options": options});
+        let mut sound = Vec::new();
+        if let Some(after) = after {
+            request["voice"] = serde_json::json!({"rate": after.rate, "frames": after.samples.len()});
+            sound.extend(after.samples.iter().flat_map(|sample| sample.to_le_bytes()));
+        }
+        writeln!(self.requests, "{request}")
+            .and_then(|()| self.requests.write_all(&sound))
+            .and_then(|()| self.requests.flush())
+            .map_err(|_| anyhow!(STOPPED))?;
         self.answer(cancel)
     }
 }
 
-const STOPPED: &str = "VOICE_STOPPED: The voice stopped before it was done. It needs about 7 GB of free memory: close what you do not need and try again.";
+const STOPPED: &str = "VOICE_STOPPED: The voice stopped before it was done. It needs more free memory: close what you do not need and try again.";
 
-fn receive(output: &mut impl BufRead) -> Result<Sound> {
+fn receive(output: &mut impl BufRead) -> Result<Answered> {
     let mut line = String::new();
     ensure!(output.read_line(&mut line).unwrap_or(0) > 0, STOPPED);
     let answer: Answer = serde_json::from_str(&line).context("The voice answered something else than sound")?;
@@ -182,7 +214,38 @@ fn receive(output: &mut impl BufRead) -> Result<Sound> {
     let mut bytes = vec![0; answer.frames * answer.channels * 4];
     output.read_exact(&mut bytes).map_err(|_| anyhow!(STOPPED))?;
     let samples: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
-    Ok(samples.chunks_exact(answer.channels.max(1)).map(|f| f.iter().sum::<f32>() / f.len() as f32).collect())
+    let samples =
+        samples.chunks_exact(answer.channels.max(1)).map(|f| f.iter().sum::<f32>() / f.len() as f32).collect();
+    Ok(Answered { sound: Sound { samples, rate: answer.rate }, text: answer.text })
+}
+
+/// What speaks in the voice.
+enum Speaks<'a> {
+    Natural { codes: &'a str },
+    Own(Kept),
+}
+
+impl Speaks<'_> {
+    /// Says `text` once, and whether it no longer sounds like the voice.
+    fn say(
+        &self,
+        speaker: &mut Speaker,
+        text: &str,
+        language: &str,
+        seed: u32,
+        cancel: &AtomicBool,
+    ) -> Result<(Sound, bool)> {
+        let seed = seed.to_string();
+        match self {
+            Self::Natural { codes } => {
+                // 12.5 frames a second, for a text said slowly and with pauses; it babbles on past that.
+                let frames = (text.chars().count() * 3 / 2 + 50).to_string();
+                let options = [("reference_codes", *codes), ("seed", &seed), ("max_tokens", &frames)];
+                Ok((speaker.say(text, language, &options, None, cancel)?.sound, false))
+            }
+            Self::Own(kept) => kept.say(speaker, text, language, &seed, cancel),
+        }
+    }
 }
 
 /// Something it said, with where its words are.
@@ -190,17 +253,25 @@ struct Take {
     sound: Sound,
     words: Vec<Heard>,
     lost: usize,
+    /// It does not sound like the person.
+    unlike: bool,
 }
 
+/// The pieces as `voice` says them, and the rate of their sound.
 pub(super) fn read(
     pieces: &[Piece],
-    language: &'static str,
-    codes: &str,
-    model: &Path,
+    voice: &Voice,
+    models: &Path,
     listen: &Listen,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f32),
-) -> Result<Vec<Option<Said>>> {
+) -> Result<(u32, Vec<Option<Said>>)> {
+    let language = voice.language;
+    let (speaks, family, model, task) = match &voice.engine {
+        Engine::Moss { codes, .. } => (Speaks::Natural { codes }, "moss_tts_local", MOSS, "tts"),
+        Engine::Ming(person) => (Speaks::Own(Kept::open(person)?), person::FAMILY, MING, person::TASK),
+        _ => bail!("{} is no voice of nuzky-speaker", voice.id),
+    };
     let reader = Letters::new(language);
     let lead = LEAD.iter().find(|(known, _)| *known == language).map(|(_, lead)| *lead);
     let long = |text: Text| {
@@ -213,8 +284,8 @@ pub(super) fn read(
     let texts: Vec<Text> = pieces.iter().map(|piece| long(reader.read(piece.text))).collect();
     // Loading the model takes a while, and nothing says how far it is.
     let mut share = Share::new(pieces, 0.05, 1.0, progress);
-    let mut speaker = Speaker::start(model, cancel)?;
-    let mut said = Vec::new();
+    let mut speaker = Speaker::start(family, &model.path(models), task, cancel)?;
+    let (mut said, mut rate) = (Vec::new(), 0);
     for (i, text) in texts.into_iter().enumerate() {
         let places = text.places();
         if places.is_empty() {
@@ -226,17 +297,18 @@ pub(super) fn read(
         let first = text.words.iter().find(|range| !range.is_empty()).map_or(0, |range| range.start);
         let mut best: Option<Take> = None;
         for seed in 1..=TRIES {
-            let sound = speaker.say(&text.text, language, codes, seed, cancel)?;
-            let heard = listen(&words, &slower(&sound))?;
+            let (sound, unlike) = speaks.say(&mut speaker, &text.text, language, seed, cancel)?;
+            rate = sound.rate;
+            let heard = listen(&words, &resampled(&sound.samples, sound.rate, HEARD_AT))?;
             let own = &heard[first.min(heard.len())..];
             let lost = own.iter().filter(|word| **word == Heard::Lost).count() + more(&sound, own);
-            if best.as_ref().is_none_or(|best| lost < best.lost) {
-                best = Some(Take { sound, words: heard, lost });
+            if best.as_ref().is_none_or(|best| (lost, unlike) < (best.lost, best.unlike)) {
+                best = Some(Take { sound, words: heard, lost, unlike });
             }
-            if lost == 0 {
+            if lost == 0 && !unlike {
                 break;
             }
-            log::info!("The voice lost {lost} of {} words; it says them again", words.len());
+            log::info!("The voice lost {lost} of {} words, unlike itself: {unlike}; it says them again", words.len());
         }
         let take = best.context("The voice said nothing")?;
         ensure!(
@@ -249,11 +321,11 @@ pub(super) fn read(
         said.push(Some(Said { spans: written_spans(&text, &spans), samples, written: text.written }));
         share.at(i, 1.0);
     }
-    Ok(said)
+    Ok((rate, said))
 }
 
 /// How many times the voice said something between two words of the text that is not in it.
-fn more(sound: &[f32], words: &[Heard]) -> usize {
+fn more(sound: &Sound, words: &[Heard]) -> usize {
     /// Shorter than this it is the end of a word or a breath, in steps.
     const LONG: usize = 35;
     let loud = loudness(sound);
@@ -273,19 +345,21 @@ fn mark_after(rest: &str) -> char {
 
 /// The sound of `take` at the level of the other pieces with its long pauses shortened, and where each word is in it.
 /// `marks` are those after each word.
-fn finished(mut take: Take, marks: &[char]) -> (Sound, Vec<(usize, usize)>) {
+fn finished(mut take: Take, marks: &[char]) -> (Vec<f32>, Vec<(usize, usize)>) {
     level(&mut take.sound);
+    let (rate, step) = (f64::from(take.sound.rate), step(take.sound.rate));
     let mut spans = placed(&take);
     let loud = loudness(&take.sound);
     let voice = loud.iter().copied().fold(0f32, f32::max);
     let quiet = |step: usize| loud.get(step).is_none_or(|&level| level < voice * QUIET);
-    let samples = |seconds: f64| (seconds * f64::from(RATE)) as usize;
+    let heard = &take.sound.samples;
+    let samples = |seconds: f64| (seconds * rate) as usize;
     // What hears the words lets the last sound of one go early, so each lasts until the voice falls silent.
     for word in 0..spans.len() {
-        let next = spans.get(word + 1).map_or(take.sound.len(), |next| next.0);
+        let next = spans.get(word + 1).map_or(heard.len(), |next| next.0);
         let reach = (spans[word].1 + samples(0.3)).min(next);
-        while spans[word].1 + STEP <= reach && !quiet(spans[word].1 / STEP) {
-            spans[word].1 += STEP;
+        while spans[word].1 + step <= reach && !quiet(spans[word].1 / step) {
+            spans[word].1 += step;
         }
     }
     let mut cuts = Vec::new();
@@ -301,20 +375,20 @@ fn finished(mut take: Take, marks: &[char]) -> (Sound, Vec<(usize, usize)>) {
             cuts.push((from + stays, to - stays));
         }
     }
-    let mut sound = Vec::with_capacity(take.sound.len());
+    let mut sound = Vec::with_capacity(heard.len());
     let mut at = 0;
     for &(from, to) in &cuts {
-        sound.extend_from_slice(&take.sound[at..from]);
+        sound.extend_from_slice(&heard[at..from]);
         // Both sides are quiet, and a short crossing keeps even their hiss from clicking.
         let cross = samples(0.01).min(sound.len()).min(from - at);
         let start = sound.len() - cross;
         for i in 0..cross {
             let share = i as f32 / cross as f32;
-            sound[start + i] = sound[start + i] * (1.0 - share) + take.sound[to - cross + i] * share;
+            sound[start + i] = sound[start + i] * (1.0 - share) + heard[to - cross + i] * share;
         }
         at = to;
     }
-    sound.extend_from_slice(&take.sound[at..]);
+    sound.extend_from_slice(&heard[at..]);
     let moved =
         |sample: usize| sample - cuts.iter().filter(|cut| cut.1 <= sample).map(|cut| cut.1 - cut.0).sum::<usize>();
     (sound, spans.into_iter().map(|(from, to)| (moved(from), moved(to))).collect())
@@ -322,7 +396,7 @@ fn finished(mut take: Take, marks: &[char]) -> (Sound, Vec<(usize, usize)>) {
 
 /// Every word's place: those not heard share what lies between the ones that were.
 fn placed(take: &Take) -> Vec<(usize, usize)> {
-    let sample = |seconds: f64| ((seconds * f64::from(RATE)) as usize).min(take.sound.len());
+    let sample = |seconds: f64| ((seconds * f64::from(take.sound.rate)) as usize).min(take.sound.samples.len());
     let mut spans: Vec<Option<(usize, usize)>> = take
         .words
         .iter()
@@ -336,7 +410,7 @@ fn placed(take: &Take) -> Vec<(usize, usize)> {
         }
         let end = (word..spans.len()).find(|&i| spans[i].is_some()).unwrap_or(spans.len());
         let from = word.checked_sub(1).and_then(|i| spans[i]).map_or(0, |span| span.1);
-        let to = spans.get(end).copied().flatten().map_or(take.sound.len(), |span| span.0).max(from);
+        let to = spans.get(end).copied().flatten().map_or(take.sound.samples.len(), |span| span.0).max(from);
         let count = end - word;
         for i in 0..count {
             spans[word + i] = Some((from + (to - from) * i / count, from + (to - from) * (i + 1) / count));
@@ -347,33 +421,55 @@ fn placed(take: &Take) -> Vec<(usize, usize)> {
 }
 
 /// Loudness is measured over this many samples, 10 ms.
-const STEP: usize = RATE as usize / 100;
+fn step(rate: u32) -> usize {
+    rate as usize / 100
+}
 
-fn loudness(sound: &[f32]) -> Vec<f32> {
-    sound.chunks(STEP).map(|part| (part.iter().map(|s| s * s).sum::<f32>() / part.len() as f32).sqrt()).collect()
+fn loudness(sound: &Sound) -> Vec<f32> {
+    let parts = sound.samples.chunks(step(sound.rate).max(1));
+    parts.map(|part| (part.iter().map(|s| s * s).sum::<f32>() / part.len() as f32).sqrt()).collect()
 }
 
 /// Brings the voice to `LEVEL`, as each time it speaks it is a little louder or quieter.
-fn level(sound: &mut [f32]) {
+fn level(sound: &mut Sound) {
     let loud = loudness(sound);
     let voice = loud.iter().copied().fold(0f32, f32::max);
     let heard: Vec<f32> = loud.into_iter().filter(|level| *level > voice * QUIET).collect();
-    let peak = sound.iter().fold(0f32, |peak, s| peak.max(s.abs()));
+    let peak = sound.samples.iter().fold(0f32, |peak, s| peak.max(s.abs()));
     if heard.is_empty() || peak == 0.0 {
         return;
     }
     let rms = (heard.iter().map(|level| level * level).sum::<f32>() / heard.len() as f32).sqrt();
     let gain = (LEVEL / rms).min(PEAK / peak);
-    sound.iter_mut().for_each(|sample| *sample *= gain);
+    sound.samples.iter_mut().for_each(|sample| *sample *= gain);
 }
 
-/// The sound at the rate of what listens, a third of its own: each sample the mean of three, which is enough for telling
-/// words apart.
-fn slower(sound: &[f32]) -> Vec<f32> {
-    const { assert!(RATE as usize == 3 * HEARD_AT) };
-    sound.as_chunks::<3>().0.iter().map(|three| three.iter().sum::<f32>() / 3.0).collect()
+/// `sound` of the rate `from` at the rate `to`, through a windowed sinc that takes out what a slower rate cannot hold.
+pub fn resampled(sound: &[f32], from: u32, to: u32) -> Vec<f32> {
+    const REACH: f64 = 16.0;
+    if from == to || sound.is_empty() {
+        return sound.to_vec();
+    }
+    let step = f64::from(from) / f64::from(to);
+    let wide = step.max(1.0);
+    let filter = |x: f64| {
+        let x = x / wide * 0.95;
+        let sinc = if x.abs() < 1e-9 { 1.0 } else { (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x) };
+        sinc * (0.5 + 0.5 * (std::f64::consts::PI * x / (REACH * 0.95)).cos())
+    };
+    (0..(sound.len() as f64 / step) as usize)
+        .map(|i| {
+            let at = i as f64 * step;
+            let near =
+                (at - REACH * wide).ceil().max(0.0) as usize..=((at + REACH * wide) as usize).min(sound.len() - 1);
+            let (sum, weight) = near.fold((0.0, 0.0), |(sum, weight), k| {
+                let share = filter(k as f64 - at);
+                (sum + share * f64::from(sound[k]), weight + share)
+            });
+            (sum / weight) as f32
+        })
+        .collect()
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,11 +478,13 @@ mod tests {
     /// would come late.
     #[test]
     fn a_long_pause_is_shortened_and_the_words_after_it_move_with_the_sound() {
+        const RATE: u32 = 48_000;
         let tone = |seconds: f64| (0..(seconds * f64::from(RATE)) as usize).map(|i| (i as f32 * 0.05).sin() * 0.3);
         let quiet = |seconds: f64| std::iter::repeat_n(0f32, (seconds * f64::from(RATE)) as usize);
-        let sound: Sound = tone(0.5).chain(quiet(4.0)).chain(tone(0.5)).chain(quiet(0.2)).chain(tone(0.5)).collect();
+        let samples = tone(0.5).chain(quiet(4.0)).chain(tone(0.5)).chain(quiet(0.2)).chain(tone(0.5)).collect();
+        let sound = Sound { samples, rate: RATE };
         let words = vec![Heard::At(0.0, 0.45), Heard::At(4.5, 4.9), Heard::Lost, Heard::At(5.2, 5.7)];
-        let (sound, spans) = finished(Take { sound, words, lost: 1 }, &['.', ' ', ' ', '.']);
+        let (sound, spans) = finished(Take { sound, words, lost: 1, unlike: false }, &['.', ' ', ' ', '.']);
         let at = |sample: usize| sample as f64 / f64::from(RATE);
         assert!((at(sound.len()) - 2.2).abs() < 0.05, "{}", at(sound.len()));
         assert!((at(spans[1].0) - 1.0).abs() < 0.03 && (at(spans[3].0) - 1.7).abs() < 0.03, "{spans:?}");

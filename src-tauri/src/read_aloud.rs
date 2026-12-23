@@ -18,23 +18,24 @@ pub async fn voices() -> CmdResult<Vec<VoiceInfo>> {
     blocking(|| nuzky_core::read_aloud::voices().map_err(anyhow::Error::msg)).await
 }
 
-/// Plays the voice's sample, which comes with Nuzky, as `sound_preview` does under the name `id`.
+/// Plays the voice's sample, which comes with Nuzky or is what a person's own voice says now, as `sound_preview` does under the name `id`.
 #[tauri::command]
 pub async fn voice_sample(app: AppHandle, voice: String, id: String) -> CmdResult<PreviewStarted> {
-    play(app, id, move |cache, _| nuzky_mcp::read_aloud::sample(nuzky_mcp::read_aloud::voice(&voice)?, cache)).await
+    play(app, id, move |cache, stop| nuzky_mcp::read_aloud::sample(&nuzky_mcp::read_aloud::voice(&voice)?, cache, stop))
+        .await
 }
 
 /// Keeps that the person agreed to the terms of the voice, which its download needs.
 #[tauri::command]
 pub async fn agree_to_voice_terms(voice: String) -> CmdResult<()> {
-    blocking(move || nuzky_mcp::read_aloud::agree(nuzky_mcp::read_aloud::voice(&voice)?)).await
+    blocking(move || nuzky_mcp::read_aloud::agree(&nuzky_mcp::read_aloud::voice(&voice)?)).await
 }
 
 /// Downloads the voice the person chose as the job `voice-model:<voice>`, going on where it stopped before.
 #[tauri::command]
 pub fn start_voice_download(app: AppHandle, voice: String) -> Result<String, String> {
     let voice = nuzky_mcp::read_aloud::voice(&voice).map_err(err)?;
-    let id = nuzky_core::read_aloud::download_job(voice);
+    let id = nuzky_core::read_aloud::download_job(&voice);
     let Some(cancel) = register(&app, &id) else {
         let same = app.state::<AppState>().jobs.lock().unwrap().contains_key(&id);
         let other = "Another voice is downloading. Wait until it is done, then download this one.";
@@ -43,7 +44,7 @@ pub fn start_voice_download(app: AppHandle, voice: String) -> Result<String, Str
     let (worker_app, job_id) = (app.clone(), id.clone());
     let spawn = std::thread::Builder::new().name("voice-model".into()).spawn(move || {
         let mut rep = Reporter::new(&worker_app, &job_id, "voice-model", format!("Voice {}", voice.name));
-        let result = nuzky_mcp::read_aloud::download(voice, &cancel, |p, phase| rep.progress(p, Some(phase)));
+        let result = nuzky_mcp::read_aloud::download(&voice, &cancel, |p, phase| rep.progress(p, Some(phase)));
         unregister(&worker_app, &job_id);
         rep.finish(result.map(|()| None), cancel.load(Ordering::Relaxed));
     });
@@ -60,7 +61,7 @@ pub async fn remove_voice(app: AppHandle, voice: String) -> CmdResult<Vec<VoiceI
     blocking(move || {
         let state = app.state::<AppState>();
         let host = state.session.lock().unwrap().host.clone();
-        nuzky_core::read_aloud::remove(&state.jobs, host.jobs.running(), &voice)?;
+        nuzky_core::read_aloud::remove(&state.jobs, host.jobs.running(), &voice, &state.cache_dir)?;
         nuzky_core::read_aloud::voices().map_err(anyhow::Error::msg)
     })
     .await
@@ -118,7 +119,7 @@ pub fn start_speech(
 /// Why the voice may not read the text, when it is in another language, and the voices that may.
 #[tauri::command]
 pub async fn no_voice_for(text: String, voice: String) -> CmdResult<Option<NoVoice>> {
-    blocking(move || Ok(nuzky_mcp::read_aloud::no_voice_for(&text, nuzky_mcp::read_aloud::voice(&voice)?))).await
+    blocking(move || Ok(nuzky_mcp::read_aloud::no_voice_for(&text, &nuzky_mcp::read_aloud::voice(&voice)?))).await
 }
 
 /// Whether reading the clip again changes captions too: those made from what it says.

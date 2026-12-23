@@ -327,6 +327,16 @@ pub fn recognise(
     recognise_with(store, asset, cache, model, (model_path, vad), language, cancel, stage, &source, hear_early)
 }
 
+/// The words of `sound`, mono at 16 kHz, as `model` hears them. They are kept nowhere.
+pub fn words_said(model: &str, sound: &[f32], language: &str, cancel: &AtomicBool) -> Result<Vec<Word>> {
+    let (model, vad) = models(model)?;
+    let _slot = recognition_slot(&nuzky_analysis::models_dir().join(".recognition.lock"), cancel, |_| {})?;
+    let source = AudioSource::Samples(sound);
+    let stopped = || cancel.load(Ordering::Relaxed);
+    let heard = nuzky_analysis::transcribe_words_cancellable(source, &model, &vad, language, stopped, |_| {})?;
+    Ok(heard.words)
+}
+
 type AlignerSource<'a> = dyn Fn(&str, &mut dyn FnMut(Stage)) -> Result<Option<(nuzky_analysis::Aligner, &'static nuzky_analysis::AlignModel)>>
     + 'a;
 

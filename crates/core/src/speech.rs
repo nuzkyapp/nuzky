@@ -47,7 +47,17 @@ pub fn remove_speech_model(jobs: &Jobs, others: Vec<&str>, id: &str) -> Result<V
     let running = jobs.lock().unwrap();
     let mut kinds = running.keys().map(|id| kind(id)).chain(others);
     let busy = |kind: &str| {
-        matches!(kind, "captions" | "transcript" | "transcribe" | "transcription" | "style" | "speech-model" | "models")
+        matches!(
+            kind,
+            "captions"
+                | "transcript"
+                | "transcribe"
+                | "transcription"
+                | "style"
+                | "speech-model"
+                | "models"
+                | "own-voice"
+        )
     };
     if let Some(kind) = kinds.find(|kind| busy(kind)) {
         return Err(if matches!(kind, "speech-model" | "models") {

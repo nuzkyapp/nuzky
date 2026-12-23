@@ -11,6 +11,29 @@ index 42ea8ce..dd12646 100644
 +target_link_libraries(nuzky-speaker PRIVATE engine_runtime ggml cjson_vendor)
 +target_include_directories(nuzky-speaker PRIVATE include)
 +target_compile_definitions(nuzky-speaker PRIVATE AUDIOCPP_VERSION_STRING="${AUDIOCPP_VERSION}")
+diff --git a/model_specs/ming3_tts.json b/model_specs/ming3_tts.json
+index 6ffb268..89a1fe9 100644
+--- a/model_specs/ming3_tts.json
++++ b/model_specs/ming3_tts.json
+@@ -48,6 +48,18 @@
+   },
+   "options": {
+     "request": [
++      {
++        "name": "speaker_numbers",
++        "type": "string",
++        "description": "192 numbers of the voice, in place of those of voice_ref.",
++        "required": false
++      },
++      {
++        "name": "return_speaker",
++        "type": "string",
++        "description": "Answer the 192 numbers of the voice in the reference or in the speech as text.",
++        "required": false
++      },
+       {
+         "name": "template_name",
+         "type": "enum",
 diff --git a/model_specs/moss_tts_local.json b/model_specs/moss_tts_local.json
 index 63a629e..118ed67 100644
 --- a/model_specs/moss_tts_local.json
@@ -35,6 +58,93 @@ index 63a629e..118ed67 100644
        {
          "name": "max_tokens",
          "type": "int",
+diff --git a/src/models/ming3_tts/session.cpp b/src/models/ming3_tts/session.cpp
+index 456f32c..6af4dd1 100644
+--- a/src/models/ming3_tts/session.cpp
++++ b/src/models/ming3_tts/session.cpp
+@@ -18,6 +18,7 @@
+ #include "engine/framework/text/chunking.h"
+ #include "engine/framework/text/codepoints.h"
+ 
++#include <cstdio>
+ #include <algorithm>
+ #include <chrono>
+ #include <cmath>
+@@ -155,7 +156,9 @@ private:
+             }
+         } else if (request.voice && request.voice->speaker && request.voice->speaker->audio) {
+             const auto reference = prepare_reference(*request.voice->speaker->audio, sampling.seed, random_offset);
+-            if (use_speaker) speakers.push_back(reference.speaker);
++            // Whose voice it is may be known from another recording than the one the speech goes on from.
++            const auto kept = runtime::find_option(opts, {"speaker_numbers"});
++            if (use_speaker) speakers.push_back(kept ? parse_speaker(*kept) : reference.speaker);
+             if (export_embedding_file) {
+                 io::SafeTensorWriteEntry entry;
+                 entry.name = "speaker_embedding";
+@@ -282,6 +285,13 @@ private:
+         if (waveform.empty()) throw runtime::InvalidRequestError("Ming generated no audio; check the text and max_tokens");
+         runtime::TaskResult result;
+         result.audio_output = runtime::AudioBuffer{sample_rate_, 1, std::move(waveform)};
++        // Whose voice was heard: in the recording, or in what was said, to tell whether it is still the same.
++        const auto whose = runtime::find_option(opts, {"return_speaker"}).value_or("");
++        if (whose == "reference" && !speakers.empty()) {
++            result.text_output = runtime::Transcript{format_speaker(speakers.front()), ""};
++        } else if (whose == "speech") {
++            result.text_output = runtime::Transcript{format_speaker(embed_speaker(*result.audio_output)), ""};
++        }
+         debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(start));
+         return result;
+     }
+@@ -295,9 +305,29 @@ private:
+         return reference;
+     }
+ 
+-    MingReference encode_reference(const runtime::AudioBuffer & audio, uint64_t seed, uint64_t & random_offset) {
+-        if (!encoder_) encoder_ = std::make_unique<modules::MingAudioEncoder>(assets_->model_weights,
+-            assets_->config.codec, execution_context());
++    static std::vector<float> parse_speaker(const std::string & text) {
++        std::vector<float> speaker;
++        size_t at = 0;
++        while (at < text.size()) {
++            size_t used = 0;
++            speaker.push_back(std::stof(text.substr(at, 32), &used));
++            at += used + 1;
++        }
++        if (speaker.size() != 192) throw runtime::InvalidRequestError("Ming speaker_numbers requires 192 numbers");
++        return speaker;
++    }
++
++    static std::string format_speaker(const std::vector<float> & speaker) {
++        std::string text;
++        char number[32];
++        for (const float value : speaker) {
++            std::snprintf(number, sizeof(number), "%.7g", value);
++            text += (text.empty() ? "" : ",") + std::string(number);
++        }
++        return text;
++    }
++
++    std::vector<float> embed_speaker(const runtime::AudioBuffer & audio) {
+         if (!speaker_) {
+             modules::CampplusEncoderConfig config;
+             config.weight_layout = modules::CampplusEncoderWeightLayout::Fused;
+@@ -309,9 +339,15 @@ private:
+         const auto features = audio::ReferenceAudioFrontend::campplus_fbank_16k(
+             audio::convert_interleaved_audio_to_mono_torchaudio_sinc_hann_resampled(
+                 audio.samples, audio.sample_rate, audio.channels, 16000));
++        return speaker_->embed_from_features(features.values, features.frames, features.feature_dim).embedding;
++    }
++
++    MingReference encode_reference(const runtime::AudioBuffer & audio, uint64_t seed, uint64_t & random_offset) {
++        if (!encoder_) encoder_ = std::make_unique<modules::MingAudioEncoder>(assets_->model_weights,
++            assets_->config.codec, execution_context());
+         MingReference reference;
+         reference.audio = audio;
+-        reference.speaker = speaker_->embed_from_features(features.values, features.frames, features.feature_dim).embedding;
++        reference.speaker = embed_speaker(audio);
+         auto waveform = audio::convert_interleaved_audio_to_mono_torchaudio_sinc_hann_resampled(
+             audio.samples, audio.sample_rate, audio.channels, sample_rate_);
+         const auto & codec = assets_->config.codec;
 diff --git a/src/models/moss/moss_tts_local/backbone.cpp b/src/models/moss/moss_tts_local/backbone.cpp
 index e3b6724..e658016 100644
 --- a/src/models/moss/moss_tts_local/backbone.cpp

@@ -175,7 +175,7 @@ function stopSample() {
   if (useSounds.getState().preview?.id.startsWith(sampleOf(""))) stopPreview();
 }
 
-/** Has a voice say its sample, which comes with Nuzky, or stops it. */
+/** Has a voice say its sample, which comes with Nuzky or is made when a person's own voice is, or stops it. */
 export function toggleSample(voice: VoiceInfo) {
   const plays = sampleOf(voice.id);
   if (useSounds.getState().preview?.id === plays) return stopPreview();
@@ -185,7 +185,8 @@ export function toggleSample(voice: VoiceInfo) {
 /** Asks before a voice is downloaded; one stopped partway was agreed to already, so it goes on at once. */
 export function askForVoice(voice: VoiceInfo) {
   const agreed = !voice.terms || voice.terms.agreed;
-  if (agreed && voice.started) void downloadVoice(voice);
+  // Whoever made a voice of their own knows it; only its model is gone.
+  if (voice.own || (agreed && voice.started)) void downloadVoice(voice);
   else useReadAloud.setState({ asking: voice });
 }
 

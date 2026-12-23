@@ -54,7 +54,7 @@ pub struct ModelQuestion {
 /// One question to the user and the download that follows it.
 struct Round {
     question: ModelQuestion,
-    voice: Option<&'static Voice>,
+    voice: Option<Voice>,
     /// The face and person models, or the scene model, it downloads.
     vision: Vec<Model>,
     /// Jobs waiting for the answer; when the last one stops before the user answered, the question closes.
@@ -150,7 +150,7 @@ pub fn ask_speech(ui: &dyn Ui, cancel: &AtomicBool, progress: &Progress) -> anyh
 /// Blocks an agent's job until the face and person models, or the scene model, it needs are installed, asking the
 /// user first.
 pub fn ask_vision(ui: &dyn Ui, needed: &[Model], cancel: &AtomicBool, progress: &Progress) -> anyhow::Result<()> {
-    let voice = speak::voice_of(needed);
+    let voice = speak::voice_of(needed).cloned();
     let all_of = |set: &[Model]| needed.iter().all(|m| set.contains(m));
     let kind = match needed {
         _ if all_of(models::SCENE) => ModelKind::Scene,
@@ -168,7 +168,7 @@ pub fn ask_vision(ui: &dyn Ui, needed: &[Model], cancel: &AtomicBool, progress: 
         }
         let size_mb = missing.iter().map(|m| m.size).sum::<u64>().div_ceil(1_000_000) as u32;
         let installed = || models::missing(needed, &models_dir()).is_empty();
-        ask(ui, kind, voice, missing, Some(size_mb), &installed, cancel, progress)?;
+        ask(ui, kind, voice.clone(), missing, Some(size_mb), &installed, cancel, progress)?;
     }
 }
 
@@ -176,7 +176,7 @@ pub fn ask_vision(ui: &dyn Ui, needed: &[Model], cancel: &AtomicBool, progress: 
 fn ask(
     ui: &dyn Ui,
     kind: ModelKind,
-    voice: Option<&'static Voice>,
+    voice: Option<Voice>,
     vision: Vec<Model>,
     size_mb: Option<u32>,
     installed: &dyn Fn() -> bool,
@@ -190,7 +190,7 @@ fn ask(
             round.waiting += 1;
             round.outcome.clone()
         } else {
-            let question = ModelQuestion { id: new_id(), kind, size_mb, voice: voice.map(VoiceInfo::from) };
+            let question = ModelQuestion { id: new_id(), kind, size_mb, voice: voice.as_ref().map(VoiceInfo::from) };
             ui.show(kind, Some(&question));
             let outcome = Arc::default();
             rounds[slot] =
@@ -252,7 +252,7 @@ pub struct Download {
     pub job_id: String,
     pub cancel: Arc<AtomicBool>,
     question: String,
-    voice: Option<&'static Voice>,
+    voice: Option<Voice>,
     vision: Vec<Model>,
     model: Option<String>,
 }
@@ -324,7 +324,7 @@ impl Download {
             )
             .map_err(|error| download_failed(error, "the object model")),
             ModelKind::Voice => {
-                let voice = self.voice.ok_or_else(|| anyhow::anyhow!("The question names no voice"))?;
+                let voice = self.voice.as_ref().ok_or_else(|| anyhow::anyhow!("The question names no voice"))?;
                 nuzky_mcp::read_aloud::download(voice, &self.cancel, progress)
             }
         }
@@ -383,8 +383,8 @@ pub fn answer(
         rounds[slot] = None;
         return Ok(None);
     }
-    let voice = current.voice;
-    if let Some(voice) = voice
+    let voice = current.voice.clone();
+    if let Some(voice) = &voice
         && !nuzky_mcp::read_aloud::agreed(voice)
     {
         return Err(format!("TERMS_NOT_AGREED: Agree to the terms of the voice {} first.", voice.name));
@@ -398,9 +398,10 @@ pub fn answer(
         }
         ModelKind::Enhance => (format!("enhance-model:{id}"), "The enhancing model is already downloading"),
         ModelKind::Object => (format!("object-model:{id}"), "The object model is already downloading"),
-        ModelKind::Voice => {
-            (voice.map_or_else(|| format!("voice-model:{id}"), download_job), "The voice is already downloading")
-        }
+        ModelKind::Voice => (
+            voice.as_ref().map_or_else(|| format!("voice-model:{id}"), download_job),
+            "The voice is already downloading",
+        ),
     };
     // Another download of the same models runs, e.g. the cover editor's: the question stays until it ends.
     let Some(cancel) = jobs.register(&job_id) else {

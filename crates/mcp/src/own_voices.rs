@@ -1,0 +1,97 @@
+//! The voices people made of their own, in Nuzky's data folder: a file each with what the model knows the voice by, and
+//! beside it a few seconds the model itself said in it. Agents and the command line read text with them; making one takes
+//! a person at the microphone of the app (`nuzky_core::own_voice`). No project, template, sync or report holds these files.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+use anyhow::{Context, Result};
+use nuzky_vision::speak::{Made, Person, Voice};
+use serde::{Deserialize, Serialize};
+
+use crate::read_aloud::write_whole;
+
+/// 1 was made for another model and is not read.
+const VERSION: u32 = 2;
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Kept {
+    version: u32,
+    name: String,
+    /// When it was made, in milliseconds since 1970.
+    made_at: u64,
+    numbers: Vec<f32>,
+    alike: f32,
+}
+
+fn folder() -> PathBuf {
+    nuzky_session::store::data_dir().join("own-voices")
+}
+
+/// The files of the voice `id`: what it is, and its clip.
+fn paths(id: &str) -> [PathBuf; 2] {
+    ["json", "clip"].map(|kind| folder().join(format!("{id}.{kind}")))
+}
+
+fn read(path: &Path) -> Option<(u64, Voice)> {
+    let id = path.file_stem()?.to_str()?.to_owned();
+    let kept: Kept = serde_json::from_slice(&std::fs::read(path).ok()?)
+        .inspect_err(|error| log::warn!("The voice {id} cannot be read: {error}"))
+        .ok()?;
+    let [_, clip] = paths(&id);
+    let whole = kept.version == VERSION && kept.numbers.len() == 192 && clip.is_file();
+    let voice = Voice::own(id, kept.name, Person { numbers: kept.numbers, clip, alike: kept.alike });
+    (whole && voice.is_own()).then_some((kept.made_at, voice))
+}
+
+/// Those there are, the oldest first.
+pub fn all() -> Vec<Voice> {
+    let files = std::fs::read_dir(folder()).into_iter().flatten().flatten().map(|file| file.path());
+    let mut voices: Vec<(u64, Voice)> = files
+        .filter(|path| path.extension().is_some_and(|kind| kind == "json"))
+        .filter_map(|path| read(&path))
+        .collect();
+    voices.sort_by(|a, b| (a.0, &a.1.id).cmp(&(b.0, &b.1.id)));
+    voices.into_iter().map(|(_, voice)| voice).collect()
+}
+
+pub fn find(id: &str) -> Option<Voice> {
+    all().into_iter().find(|voice| voice.id == id)
+}
+
+/// Keeps a voice made in the app as `id`, and answers it.
+pub fn keep(id: String, name: String, made: Made) -> Result<Voice> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let [path, clip] = paths(&id);
+    let bytes: Vec<u8> = made.clip.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+    write_whole(&clip, &bytes)?;
+    let (numbers, alike) = (made.numbers, made.alike);
+    let kept = Kept { version: VERSION, name, made_at: now.map_or(0, |now| now.as_millis() as u64), numbers, alike };
+    // Written last, so a voice that is there is whole.
+    write_whole(&path, &serde_json::to_vec(&kept)?)?;
+    Ok(Voice::own(id, kept.name, Person { numbers: kept.numbers, clip, alike }))
+}
+
+/// Runs `make`, which speaks with nuzky-speaker, once no other voice of it speaks on this computer.
+pub fn one_speaks<T>(cancel: &AtomicBool, make: impl FnOnce() -> Result<T>) -> Result<T> {
+    let turn = nuzky_analysis::models_dir().join(crate::read_aloud::NATURAL_TURN);
+    let _turn = crate::transcript::recognition_slot(&turn, cancel, |_| {})?;
+    make()
+}
+
+/// Deletes the voice and what it said that is still in the cache folder `speech`.
+pub fn remove(id: &str, speech: &Path) -> Result<()> {
+    let said = std::fs::read_dir(speech).into_iter().flatten().flatten().map(|file| file.path());
+    let own = format!("{id}-");
+    let said = said.filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(&own)));
+    for path in said.chain(paths(id)) {
+        match std::fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(error).with_context(|| format!("Removing {}", path.display()));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}

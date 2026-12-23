@@ -2551,6 +2551,9 @@ fn cover_tools_name_missing_models_and_never_download_them() {
     assert!(voice.contains("MODEL_MISSING") && voice.contains("nuzky voices download en-heart"), "{voice}");
     let unknown = c.error("add_speech", json!({"run_id":run,"text":"Hello.","voice":"cs-jirka"}));
     assert!(unknown.contains("UNKNOWN_VOICE") && unknown.contains("en-heart (English (US), woman, light"), "{unknown}");
+    // A voice of the creator's own is theirs to make, in the app.
+    let own = c.error("add_speech", json!({"run_id":run,"text":"Hello.","voice":"own","start_us":0}));
+    assert!(own.contains("NO_OWN_VOICE") && own.contains("Only they can"), "{own}");
     let czech = json!({"run_id":run,"text":"Ahoj, dneska vám ukážu novou věc.","voice":"en-heart","start_us":0});
     let czech = c.error("add_speech", czech);
     assert!(czech.contains("LANGUAGE_NOT_SPOKEN") && czech.contains("cs-klara (Czech)"), "{czech}");
