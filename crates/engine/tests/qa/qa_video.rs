@@ -752,34 +752,39 @@ fn waiting_through_a_long_seek_gives_way_to_stop_and_to_a_caller_that_asks_again
     let stop = AtomicBool::new(false);
     let soon = Patience { stop: &stop, within: Some(Duration::from_millis(1)) };
     assert_eq!(worker.get(t, size, false, Some(soon), false).map(|_| ()), Err(Missed::Pending));
-    let seeking = Instant::now();
     let frame = worker.get(t, size, false, until_decoded(), false).unwrap().unwrap();
-    let seek = seeking.elapsed();
     assert!(worker.exact && frame.t_us == t, "got the frame at {} for {t}", frame.t_us);
     // Used until the frame came, so a renderer does not drop it as idle after a long wait and seek all over again.
     assert!(worker.last_used.elapsed() < Duration::from_millis(50), "last used {:?} ago", worker.last_used.elapsed());
     let truth = raw(&path, &["-vf", &format!("select=eq(n\\,{index})"), "-frames:v", "1"]);
     assert!(mae(&frame.data, &truth) < 1.0, "differs from FFmpeg's frame by {}", mae(&frame.data, &truth));
 
-    let mut worker = VideoWorker::spawn(path);
-    let started = Instant::now();
-    let waited = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            std::thread::sleep(Duration::from_millis(100));
-            stop.store(true, Ordering::Relaxed);
+    // Other tests can keep the processor from any one try; a decoder that finishes its seek first is late in all.
+    let tries = (0..5).map(|_| {
+        stop.store(false, Ordering::Relaxed);
+        let mut worker = VideoWorker::spawn(path.clone());
+        let started = Instant::now();
+        let waited = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(50));
+                stop.store(true, Ordering::Relaxed);
+            });
+            worker.get(t, size, false, Some(Patience { stop: &stop, within: None }), false).map(|_| ())
         });
-        worker.get(t, size, false, Some(Patience { stop: &stop, within: None }), false).map(|_| ())
+        let stopped = started.elapsed();
+        let dropping = Instant::now();
+        drop(worker);
+        assert_eq!(waited, Err(Missed::Stopped), "the seek ended before Stop");
+        (stopped, dropping.elapsed())
     });
-    let stopped = started.elapsed();
-    let dropping = Instant::now();
-    drop(worker);
-    let dropped = dropping.elapsed();
-    assert_eq!(waited, Err(Missed::Stopped), "the seek ended before Stop");
-    eprintln!("QA long seek: {seek:?}, stopped after {stopped:?}, let go after {dropped:?}");
-    // The other tests keep the processor busy, which slows the seek down as much as the end of it.
-    let soon = |least| (seek / 4).max(Duration::from_millis(least));
-    assert!(stopped < soon(400), "Stop ended the wait after {stopped:?} of a seek of {seek:?}");
-    assert!(dropped < soon(60), "the decoder went on for {dropped:?} of a seek of {seek:?} before letting go");
+    let mut late = Vec::new();
+    for (stopped, dropped) in tries {
+        if stopped < Duration::from_millis(400) && dropped < Duration::from_millis(60) {
+            return;
+        }
+        late.push((stopped, dropped));
+    }
+    panic!("Stop ended the wait and the decoder let go after {late:?}");
 }
 
 /// Inserts a big-endian EXIF APP1 segment with only an Orientation tag after the JPEG SOI marker.
