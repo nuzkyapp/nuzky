@@ -890,9 +890,19 @@ impl Renderer {
             self.stale_gpu = true;
             return Err(error);
         }
+        eprintln!("MEASURE fault {error:#} [{:?}]", std::thread::current().name());
         self.renew_gpu()?;
         if !effects {
             return Err(error);
+        }
+        if whole_three {
+            let again = Instant::now();
+            let second = self.gpu.render_within(w, h, background, draws, Some(limit), stop);
+            eprintln!("MEASURE second try took {:?} ok {}", again.elapsed(), second.is_ok());
+            if second.is_ok() {
+                return second;
+            }
+            self.renew_gpu()?;
         }
         log::error!("Drawing a frame failed on the GPU: {error:#}");
         let spare = self.gpu_timeout.max(RETRY_LIMIT);

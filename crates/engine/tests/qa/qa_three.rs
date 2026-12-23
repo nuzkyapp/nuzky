@@ -8,7 +8,7 @@ use std::time::Duration;
 const LENGTH_US: i64 = 4_000_000;
 /// These tests check the picture, not the time it takes: Windows without a graphics card draws `busy` at 540×960 for
 /// 48 s when nothing else runs.
-const PATIENCE: Duration = Duration::from_secs(600);
+const PATIENCE: Duration = Duration::from_secs(240);
 
 fn project(background: &str, scene: Value) -> Project {
     let mut p = Project::new("Three");

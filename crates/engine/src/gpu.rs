@@ -1300,6 +1300,13 @@ impl Gpu {
     /// `hdr` draws frames as HLG BT.2020 and `render` returns them as 16-bit RGBA (`Texels::Rgba16Float` read back
     /// as unsigned 16-bit integers), for an HDR export.
     pub fn with_range(hdr: bool) -> Result<Self> {
+        let started = Instant::now();
+        let made = Self::with_range_unmeasured(hdr);
+        eprintln!("MEASURE open {:?} [{:?}]", started.elapsed(), std::thread::current().name());
+        made
+    }
+
+    fn with_range_unmeasured(hdr: bool) -> Result<Self> {
         // Debug builds name every GPU object by default. Vulkan loaders before 1.4.345 look the device
         // up for each name without the lock that guards another renderer's new instance freeing unused
         // drivers, so preview and export starting together crashed. WGPU_DEBUG=1 still names them.
@@ -2559,6 +2566,7 @@ impl Gpu {
             },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
+        let measured = Instant::now();
         self.queue.submit(Some(encoder.finish()));
 
         let slice = target.readback.slice(..);
@@ -2566,7 +2574,17 @@ impl Gpu {
         slice.map_async(wgpu::MapMode::Read, move |r| {
             tx.send(r).ok();
         });
-        wait(&self.device, hung, limit, stop)?;
+        let waited = wait(&self.device, hung, limit, stop);
+        if measured.elapsed() > Duration::from_millis(1500) || waited.is_err() {
+            eprintln!(
+                "MEASURE frame {w}x{h} layers {} limit {limit:?} hung {hung} took {:?} {} [{:?}]",
+                layers.len(),
+                measured.elapsed(),
+                waited.as_ref().err().map_or("ok".to_owned(), |e| format!("{e:#}")),
+                std::thread::current().name()
+            );
+        }
+        waited?;
         if let Some(why) = self.lost.lock().unwrap().clone() {
             return Err(GpuFault::Lost(why).into());
         }
