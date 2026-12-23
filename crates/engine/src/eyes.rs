@@ -23,6 +23,7 @@ use crate::gpu::{Texels, texture_uv};
 use crate::matte::{CHUNK_US, WHOLE_CLIP, chunk_of, remove_others, shown_chunks, upright_pixels};
 use crate::media::{RgbaFrame, VideoDecoder, file_key};
 use crate::model::{Asset, AssetKind, ClipContent, Project};
+use crate::retime::NEAR_US;
 
 /// Raised whenever the eyes are measured differently, so measurements made before are made again.
 pub const EYES_VERSION: &str = "e1";
@@ -733,8 +734,8 @@ impl Eyes {
     /// when the chunk is not made, `Some(None)` when it holds no such frame.
     fn frame(&mut self, path: PathBuf, t_us: i64, exact: bool) -> Option<Option<EyeFrame>> {
         let chunk = self.chunk(path)?;
-        let i = chunk.partition_point(|(t, _)| *t <= t_us).checked_sub(1);
-        Some(i.filter(|&i| !exact || chunk[i].0 == t_us).map(|i| chunk[i].1))
+        let i = chunk.partition_point(|(t, _)| *t <= t_us + NEAR_US).checked_sub(1);
+        Some(i.filter(|&i| !exact || chunk[i].0 >= t_us - NEAR_US).map(|i| chunk[i].1))
     }
 
     fn chunk(&mut self, path: PathBuf) -> Option<Arc<Vec<(i64, EyeFrame)>>> {

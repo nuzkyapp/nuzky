@@ -82,10 +82,11 @@ impl Case {
         if self.reverse { FROM + LENGTH - covered } else { FROM + covered }
     }
 
-    /// The source frame shown at `u`: forwards the one at or before its time, backwards the one before it.
+    /// The source frame shown at `u`: forwards the one at or before its time, backwards the one before it, a frame
+    /// within a millisecond of it counting as at it.
     fn frame(&self, pts: &[i64], u: f64) -> usize {
         let s = self.source(u).round() as i64;
-        pts.iter().rposition(|&p| if self.reverse { p < s } else { p <= s }).unwrap()
+        pts.iter().rposition(|&p| if self.reverse { p < s - 1_000 } else { p <= s + 1_000 }).unwrap()
     }
 }
 

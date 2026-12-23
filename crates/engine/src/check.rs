@@ -16,7 +16,8 @@ use crate::effects::{source_time, transform_at, transition_at, transition_window
 use crate::export::{frame_count, frame_time_us};
 use crate::media::{VideoDecoder, audio_stream, open_input, origin_us};
 use crate::model::{Asset, AssetKind, CHANNELS, Clip, ClipContent, Crop, LoopKind, Project, TrackKind, TransitionKind};
-use crate::render::visible_clips;
+use crate::render::{settled, visible_clips};
+use crate::retime::NEAR_US;
 
 /// Cells of the picture grid along its long and short side, like the frames scene detection compares.
 const GRID_LONG: usize = 64;
@@ -332,8 +333,8 @@ pub fn review(
     {
         for (range, times) in stretches {
             for (piece, why) in split(&range, &times, &cuts, cancelled, |t| match kind {
-                Kind::Black => black_at(project, t),
-                Kind::Frozen => frozen_at(project, t),
+                Kind::Black => black_at(project, settled(project, t)),
+                Kind::Frozen => frozen_at(project, settled(project, t)),
                 Kind::Silent => silent_at(project, t),
             })? {
                 // Runs of one picture can follow each other within a clip; a file is looked at once for them.
@@ -592,7 +593,8 @@ fn look(
         };
         let asset = project.asset(asset_id).context("The clip's file is gone")?;
         let from = source_time(clip, range.start);
-        let to = source_time(clip, range.end).max(from + 1);
+        // The first frame after the stretch starts there, or a little before.
+        let to = (source_time(clip, range.end) - 2 * NEAR_US).max(from + 1);
         let path = Path::new(&asset.path);
         match kind {
             Kind::Black => {
@@ -871,7 +873,7 @@ fn look_times(project: &Project, measured: &Measured, found: &[Finding]) -> Vec<
     }
     for finding in found {
         for t in [finding.start_us, finding.end_us - 1] {
-            let at = frame_count(t + 1, fps);
+            let at = frame_count(t + 1 + NEAR_US, fps);
             if at > first && at <= last {
                 indices.insert(at - 1);
             }

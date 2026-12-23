@@ -27,6 +27,7 @@ use crate::model::{
     MAX_CLIP_EFFECTS, Project, Track, TrackKind, Transform, TransitionKind, key_words, parse_color, spoken_word,
 };
 use crate::plugin_effects::{self, Lookup};
+use crate::retime::NEAR_US;
 use crate::stabilize::{Cameras, Found as Camera};
 use crate::text::{TextRenderer, TextStats};
 use crate::worker::{Missed, Patience, STALL, VideoWorker};
@@ -203,6 +204,14 @@ struct TransitionRole {
 pub(crate) struct VisibleClip<'a> {
     pub(crate) clip: &'a Clip,
     transition: Option<TransitionRole>,
+}
+
+/// The moment whose clips a picture at `t_us` shows: the edge of a clip up to `NEAR_US` later, so rounded times never
+/// show a clip for one picture past its cut. The end of the timeline is no such edge: the last clip shows until then.
+pub(crate) fn settled(project: &Project, t_us: i64) -> i64 {
+    let end = project.duration_us();
+    let edges = project.tracks.iter().flat_map(|t| &t.clips).flat_map(|c| [c.start_us, c.end_us()]);
+    edges.filter(|&at| t_us < at && at <= t_us + NEAR_US && at < end).max().unwrap_or(t_us)
 }
 
 pub(crate) fn visible_clips(track: &Track, t_us: i64) -> impl Iterator<Item = VisibleClip<'_>> {
@@ -982,6 +991,7 @@ impl Renderer {
         playing: bool,
         stop: &AtomicBool,
     ) -> Result<Vec<u8>> {
+        let t_us = settled(project, t_us);
         if self.stale_gpu {
             self.renew_gpu()?;
             self.stale_gpu = false;

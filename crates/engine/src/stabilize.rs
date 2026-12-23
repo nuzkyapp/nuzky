@@ -23,6 +23,7 @@ use crate::effects::source_time;
 use crate::matte::{CHUNK_US, WHOLE_CLIP, chunk_of, remove_others, shown_chunks, shown_span, upright_pixels};
 use crate::media::{VideoDecoder, file_key};
 use crate::model::{Asset, AssetKind, Clip, ClipContent, Project, Stabilize, Track};
+use crate::retime::NEAR_US;
 use motion::{Camera, Moved, Picture, Similar};
 
 /// Raised whenever the motion is measured differently, so measurements made before are made again.
@@ -259,7 +260,7 @@ impl Warp {
 
 impl Route {
     fn warp(&self, t_us: i64) -> Option<Warp> {
-        let i = self.times.partition_point(|t| *t <= t_us).saturating_sub(1);
+        let i = self.times.partition_point(|t| *t <= t_us + NEAR_US).saturating_sub(1);
         let by = self.camera.warps.get(i)?;
         let ([w, h], [c, s], [x, y]) = (self.size, by.a, by.b);
         let m = [c, -s * h / w, 0.5 + x / w - (c - s * h / w) / 2.0, s * w / h, c, 0.5 + y / h - (s * w / h + c) / 2.0];

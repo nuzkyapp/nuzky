@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result};
-use nuzky_engine::{Project, Renderer, matte::without_backgrounds};
+use nuzky_engine::{Project, Renderer, matte::without_backgrounds, retime::NEAR_US};
 use serde::Serialize;
 
 use crate::frame::Frame;
@@ -147,7 +147,7 @@ pub fn joins(
         progress,
         || Looker::new(models_dir),
         |looker, &t, cancel| {
-            let before = looker.look(&picture, (t - 1).clamp(0, end - 1), size, cancel)?;
+            let before = looker.look(&picture, (t - NEAR_US - 1).clamp(0, end - 1), size, cancel)?;
             let after = looker.look(&picture, t.clamp(0, end - 1), size, cancel)?;
             Ok(compare(t, &before, &after))
         },

@@ -23,7 +23,8 @@ use crate::gpu::{Image, texture_uv};
 use crate::key::Key;
 use crate::media::{VideoDecoder, file_key};
 use crate::model::{Asset, AssetKind, Clip, ClipContent, Project, TrackKind};
-use crate::render::visible_clips;
+use crate::render::{settled, visible_clips};
+use crate::retime::NEAR_US;
 use ffmpeg_next as ff;
 
 /// Raised whenever mattes are made differently, so ones made before are made again.
@@ -290,6 +291,7 @@ pub struct Glance {
 /// What the timeline's frames at `times` need that is not made yet.
 pub fn missing_at(cache_dir: &Path, project: &Project, times: &[i64]) -> Vec<Glance> {
     let (cut_out, stands) = (cut_out(project), stands(project));
+    let times: Vec<i64> = times.iter().map(|&t| settled(project, t)).collect();
     let mut files: Vec<Glance> = Vec::new();
     for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Video) {
         for (t, clip) in times.iter().flat_map(|&t| visible_clips(track, t).map(move |v| (t, v.clip))) {
@@ -786,8 +788,8 @@ impl Chunk {
     /// The matte of the frame at `t_us`, or with `exact` false of the last one before it, as white RGBA with the
     /// person in alpha.
     fn alpha(&self, t_us: i64, exact: bool) -> Option<Image> {
-        let i = self.frames.partition_point(|(t, _)| *t <= t_us).checked_sub(1)?;
-        if exact && self.frames[i].0 != t_us {
+        let i = self.frames.partition_point(|(t, _)| *t <= t_us + NEAR_US).checked_sub(1)?;
+        if exact && self.frames[i].0 < t_us - NEAR_US {
             return None;
         }
         let mut reader =

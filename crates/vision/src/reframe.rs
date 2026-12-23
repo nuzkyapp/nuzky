@@ -859,7 +859,7 @@ mod tests {
         let clip = &project.tracks[0].clips[0];
         let keys: Vec<i64> = clip.keyframes.iter().map(|k| k.t_us).collect();
         let jump = keys.windows(2).find(|k| k[1] == k[0] + 1).unwrap_or_else(|| panic!("no jump at the cut: {keys:?}"));
-        assert!((jump[1] - 4_000_000).abs() < 1_000, "{keys:?}");
+        assert!((jump[1] - 4_000_000).abs() <= 1_000, "{keys:?}");
         let crop = clip.keyframes[0].transform.crop.expect("the bars are cropped");
         assert!((crop.top - 138.0 / 1080.0).abs() < 0.01 && (crop.bottom - 138.0 / 1080.0).abs() < 0.01, "{crop:?}");
 

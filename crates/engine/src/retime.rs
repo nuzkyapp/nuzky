@@ -12,6 +12,11 @@ use crate::model::{Clip, ClipContent, SpeedPoint};
 /// clip's ends adds (`Retime::part`).
 pub const MAX_RAMP_POINTS: usize = 18;
 
+/// Moments this close are the same one for a picture. Cuts, frames and speeds are kept in whole microseconds and
+/// Matroska keeps the times of its frames in whole milliseconds, so a frame can start a little after the moment it
+/// belongs to; without this the frame before it would show again in its place.
+pub const NEAR_US: i64 = 1_000;
+
 /// A media clip's map from timeline offset (µs from its start, any value) to source time (µs in its file).
 #[derive(Clone, Copy, Debug)]
 pub struct Retime<'a> {
@@ -86,17 +91,18 @@ impl<'a> Retime<'a> {
         self.offset_for(if self.reverse { self.source_end() - source } else { source - self.source_in })
     }
 
-    /// The frame to show at `offset`: a clip holds its first frame before its start, and one played backwards
-    /// shows the frame just before each moment, so its first frame is the last of its part of the file.
+    /// The time of the file whose frame shows at `offset`, `NEAR_US` into it: a clip holds its first frame before its
+    /// start, and one played backwards shows the frame just before each moment, so its first frame is the last of its
+    /// part of the file. Up to its end it never shows a frame of what was cut away beside that part.
     pub fn frame_at(&self, offset: i64) -> i64 {
         let offset = offset.max(0) as f64;
-        if self.reverse {
-            ((self.source_end() - self.travel(offset)).round() as i64 - 1).max(0)
-        } else if self.ramp.is_empty() {
-            self.source_in as i64 + (offset * self.speed).round() as i64
-        } else {
-            (self.source_in + self.travel(offset)).round() as i64
+        let at = self.source_at(offset).round() as i64;
+        let shown = if self.reverse { at - 1 - NEAR_US } else { at + NEAR_US };
+        if offset >= self.duration {
+            return shown.max(0);
         }
+        let (first, last) = (self.source_in.round() as i64 + NEAR_US, self.source_end().round() as i64 - NEAR_US);
+        shown.min(last).max(first)
     }
 
     /// How fast the clip plays at `offset`, never negative: 2 is twice as fast, forwards or backwards.
@@ -296,8 +302,11 @@ mod tests {
     fn backwards_starts_on_the_last_frame_and_splits_into_mirrored_parts() {
         // Source 1 s to 3 s at 2x over 1 s of timeline.
         let map = Retime::new(1_000_000, 1_000_000, 2.0, true, &[]);
-        assert_eq!(map.frame_at(0), 2_999_999);
-        assert_eq!(map.frame_at(250_000), 2_499_999);
+        assert_eq!(map.frame_at(0), 2_999_999 - NEAR_US);
+        assert_eq!(map.frame_at(250_000), 2_499_999 - NEAR_US);
+        // Its last moment, where the preview rests after playing, shows none of the file before or after its part.
+        assert_eq!(map.frame_at(999_999), 1_000_000 + NEAR_US);
+        assert_eq!(Retime::new(1_000_000, 1_000_000, 0.5, false, &[]).frame_at(999_999), 1_500_000 - NEAR_US);
         assert!((map.source_at(1_000_000.0) - 1_000_000.0).abs() < 1e-6);
         // The first half of the timeline plays the second half of the source.
         assert_eq!(map.part(0, 500_000).0, 2_000_000);
