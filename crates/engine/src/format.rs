@@ -9,7 +9,7 @@
 //! every file say it, with a step in `MIGRATIONS` from the format before.
 use std::collections::{HashMap, VecDeque};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Error, Result, anyhow};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -77,6 +77,31 @@ impl Opened {
             )
         })
     }
+
+    /// The project once `check` finds it sound; one a newer Nuzky saved that fails it is not damaged, only unreadable
+    /// here, and says so.
+    pub fn checked(self, check: impl FnOnce(&Project) -> Result<()>) -> Result<Self> {
+        match check(&self.project) {
+            Err(error) if by_newer(self.version, self.saved_by.as_deref()) => {
+                Err(unreadable(&self.project.name, self.version, self.saved_by.as_deref(), &error))
+            }
+            checked => checked.map(|()| self),
+        }
+    }
+}
+
+/// Whether a file of format `version` that `saved_by` wrote comes from a Nuzky newer than this one.
+fn by_newer(version: u32, saved_by: Option<&str>) -> bool {
+    version > PROJECT_VERSION || saved_by.is_some_and(newer_than_this)
+}
+
+/// What a person reads about a newer Nuzky's project that this one cannot read, for `error`, which goes to the log.
+fn unreadable(name: &str, version: u32, saved_by: Option<&str>, error: &dyn std::fmt::Display) -> Error {
+    let by = saved_by.map_or_else(|| "a newer Nuzky".into(), |v| format!("Nuzky {v}"));
+    log::warn!("Cannot read a project of format {version} from {by}: {error:#}");
+    anyhow!(
+        "NEWER_FORMAT: “{name}” was saved by {by}, and this Nuzky ({NUZKY_VERSION}) can't read it. Update Nuzky to open it."
+    )
 }
 
 /// The project in `bytes`, brought up to this Nuzky's format.
@@ -109,13 +134,9 @@ pub fn read_value_with(mut value: Value, migrations: &[Migration]) -> Result<Ope
     let mut project: Project = match serde_json::from_value(value.clone()) {
         Ok(project) => project,
         // A newer Nuzky's file, with something this one cannot read at all.
-        Err(error) if version > PROJECT_VERSION || saved_by.as_deref().is_some_and(newer_than_this) => {
+        Err(error) if by_newer(version, saved_by.as_deref()) => {
             let name = value.get("name").and_then(Value::as_str).unwrap_or("This project");
-            let by = saved_by.as_deref().map_or_else(|| "a newer Nuzky".into(), |v| format!("Nuzky {v}"));
-            log::warn!("Cannot read a project of format {version} from {by}: {error}");
-            bail!(
-                "NEWER_FORMAT: “{name}” was saved by {by}, and this Nuzky ({NUZKY_VERSION}) can't read it. Update Nuzky to open it."
-            );
+            return Err(unreadable(name, version, saved_by.as_deref(), &error));
         }
         Err(error) => return Err(error).context("Parsing project"),
     };

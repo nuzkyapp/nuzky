@@ -8,7 +8,7 @@ import json, subprocess, time
 import numpy as np
 from PIL import Image
 
-from e2e.harness import AI_EDITING, CLI, Bridge, changed_share, export, flow, wait
+from e2e.harness import AI_EDITING, CLI, MACOS, Bridge, changed_share, export, flow, wait
 from e2e.layout import resize
 
 PROJECT = 'return window.__nuzky.store.getState().snap.project'
@@ -20,7 +20,7 @@ MENU = """return [...document.querySelectorAll('[role=menu] [role=menuitem]')].m
     ({label: i.children[1].textContent, disabled: i.getAttribute('aria-disabled') === 'true', reason: i.title}));"""
 PICK = """const item = [...document.querySelectorAll('[role=menu] [role=menuitem]')].find((i) => i.children[1].textContent === arguments[0]);
 if (!item) return false; item.click(); return true;"""
-NOTHING_COPIED = 'Nothing to paste. Copy clips with Ctrl+C first.'
+NOTHING_COPIED = f'Nothing to paste. Copy clips with {"Cmd" if MACOS else "Ctrl"}+C first.'
 
 
 def project(r):

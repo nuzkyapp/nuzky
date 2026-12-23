@@ -707,7 +707,7 @@ export default function App() {
       )}
       {drawn && <Tour />}
       {/* On the home screen they sit at the grid's left edge, clear of the sidebar; in the editor, clear of a panel docked left. */}
-      <Toasts bottom={home ? 18 : panes.timeline + 18} left={home ? 268 : dock.open && dock.mode === "left" ? dock.width + 24 : 18} />
+      {home ? <Toasts bottom={18} left={268} /> : <Toasts bottom={panes.timeline + 18} left={dock.open && dock.mode === "left" ? dock.width + 24 : 18} room={panes.library - 24} />}
       <DisabledHint />
       <Tooltip />
       {snap.recovery && <RecoveryDialog key={snap.sessionEpoch} />}

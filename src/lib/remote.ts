@@ -6,7 +6,7 @@ import { agentName, choose, chooseAgent, loadAgents, loadChats, newChat, openCha
 import { AT_WORK, memberLine } from "./agentTeam";
 import { planReady, useChatGpt } from "./chatgpt";
 import { useDock } from "./dock";
-import { blocked, newProject, openProject, refreshLibrary, useLibrary } from "./library";
+import { blocked, newProject, openProject, refreshLibrary, unreadable, unreadableLabel, useLibrary } from "./library";
 import { whenLabel } from "./time";
 import { EFFORTS, chooseEffort, chooseModel, effortLabel, ownDefault, ownDefaultLabel, resolved, useModels } from "./models";
 import { FORMATS } from "./presets";
@@ -324,8 +324,8 @@ function pageModels() {
 function pageProjects() {
   const open = useEditor.getState().snap?.path;
   return (useLibrary.getState().projects ?? []).map((p) => {
-    const state = p.path === open ? "open" : p.state === "busy" ? "busy" : p.state === "broken" ? "broken" : "ok";
-    const when = state === "open" ? "Open now" : state === "busy" ? "In use elsewhere" : state === "broken" ? "Damaged file" : whenLabel(p.modifiedMs);
+    const state = p.path === open ? "open" : p.state === "busy" || p.state === "broken" || p.state === "newer" ? p.state : "ok";
+    const when = state === "open" ? "Open now" : state === "busy" ? "In use elsewhere" : unreadable(p) ? unreadableLabel(p) : whenLabel(p.modifiedMs);
     return { id: projectId(p.path), name: p.name, durationUs: p.durationUs, when, state };
   });
 }

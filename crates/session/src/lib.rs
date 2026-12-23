@@ -490,9 +490,7 @@ impl Inner {
 
 /// The project in `bytes` in this Nuzky's format, valid.
 fn read(bytes: &[u8], migrations: &[Migration]) -> Result<Opened> {
-    let opened = format::read_with(bytes, migrations)?;
-    validate(&opened.project)?;
-    Ok(opened)
+    format::read_with(bytes, migrations)?.checked(validate)
 }
 
 fn spawn_idle_worker(

@@ -219,6 +219,8 @@ function Settings({
   const issue = useIssues((s) =>
     s.effects.find((i) => i.plugin === effect.plugin && i.effect === effect.effect && i.clipIds.includes(clip.id)),
   );
+  if (issue?.newer)
+    return <Note text={`${effect.name} needs a newer Nuzky, so the clip is drawn without it. Update Nuzky to see it.`} />;
   if (issue)
     return <Note text={`${effect.name} ${issue.broken ? "doesn't work" : "isn't"} on this phone, so the clip is drawn without it.`} />;
   const params = BUILT_IN_EFFECTS.find((def) => sameEffect(effect, def))?.params ?? [];

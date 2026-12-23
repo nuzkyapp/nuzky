@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { PRESETS, choosePreset, keysOf, useKeys, type PresetId } from "./keys";
+import { PRESETS, choosePreset, shownKey, useKeys, type PresetId } from "./keys";
 import { usedBefore } from "./launch";
 import { useSetup } from "./setup";
 import { useEditor } from "./store";
@@ -28,7 +28,7 @@ export function answerKeysQuestion(preset: PresetId | null) {
   const undo = useKeys.getState();
   choosePreset(preset);
   const dropped = Object.keys(undo.changed).length;
-  const split = keysOf("split")[0];
+  const split = shownKey("split");
   useEditor.getState().toast({
     kind: "success",
     text: `Keys like ${PRESETS[preset].name}.${split ? ` ${split} splits.` : ""}${dropped ? ` ${dropped === 1 ? "Your 1 changed key is" : `Your ${dropped} changed keys are`} gone.` : ""}`,

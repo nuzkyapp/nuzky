@@ -1,5 +1,5 @@
 import { AlertCircle, AudioLines, Check, Copy, Link2, Loader2, Pause, Play, Plus, SlidersHorizontal, WifiOff, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, errorText, plainError } from "../../lib/api";
 import { addSound, answerRights, copyCredits, installYtdlp, loadBuiltIn, loadDownloaded, openLink, searchSounds, stopPreview, togglePreview, useSounds } from "../../lib/sounds";
 import { useEditor } from "../../lib/store";
@@ -8,6 +8,7 @@ import { FreesoundKey, OPENVERSE, SEARCH_SENDS } from "./FreesoundKey";
 import { formatDuration } from "../../lib/time";
 import { SONG, useTour } from "../../lib/tour";
 import type { Sound, SoundKind } from "../../lib/types";
+import { useToastsAbove } from "../Toasts";
 import { Button, Chip, IconButton, LockReason, SearchField, lockedProps, trapTab, useLockReason } from "../ui";
 
 /** Round row action, as on the project's own audio. */
@@ -554,11 +555,7 @@ export function CreditsBar() {
   // A string, so the bar redraws only when it changes.
   const needed = useEditor((s) => (s.snap ? creditsNeeded(s.snap.project) : null));
   // Toasts move above the bar while it shows, so they never cover Copy credits.
-  useLayoutEffect(() => {
-    if (!needed) return;
-    useEditor.setState({ toastLift: bar.current?.offsetHeight ?? 0 });
-    return () => useEditor.setState({ toastLift: 0 });
-  }, [needed]);
+  useToastsAbove(bar, !!needed);
   if (!needed) return null;
   return (
     <div ref={bar} className="flex shrink-0 items-center gap-2 border-t border-white/[.07] px-3.5 py-2.5 text-[12px] text-muted">

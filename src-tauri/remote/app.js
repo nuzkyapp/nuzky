@@ -865,9 +865,14 @@ function projectsSheet() {
   const rows = s.projects.map((p) => {
     const sub = el("div");
     if (p.state === "busy") sub.textContent = "In use elsewhere";
-    else if (p.state === "broken") sub.textContent = "Damaged file";
+    else if (p.state === "broken" || p.state === "newer") sub.textContent = p.when;
     else sub.append(`${clock(p.durationUs)} · `, el("span", p.state === "open" ? "now" : "", p.when));
-    const refused = { busy: `${p.name} is open in another Nuzky window or by an agent`, broken: `${p.name} can't be opened: its file is damaged`, open: null }[p.state];
+    const refused = {
+      busy: `${p.name} is open in another Nuzky window or by an agent`,
+      broken: `${p.name} can't be opened: its file is damaged`,
+      newer: `${p.name} was saved by a newer Nuzky. Update Nuzky on the computer to open it`,
+      open: null,
+    }[p.state];
     return row({
       title: p.name,
       sub,

@@ -737,7 +737,7 @@ export async function request(text: string, title?: string): Promise<string | nu
 async function openForStyle() {
   try {
     await loadProjects();
-    const newest = useEngine.getState().projects?.find((p) => p.state !== 'broken');
+    const newest = useEngine.getState().projects?.find((p) => p.state !== 'broken' && p.state !== 'newer');
     if (!newest) throw new Error('Make a project first, then talk your style through with AI.');
     await openProject(newest.path);
     return true;

@@ -11,7 +11,7 @@ import { useSpeech, useWordPick } from "./speech";
 import { DEFAULT_CUT_LEVEL } from "./transcript";
 import { allClips, isCaptionTrack, projectDuration, useEditor } from "./store";
 import type { Project, Snapshot } from "./types";
-import { keysOf } from "./keys";
+import { shownKey } from "./keys";
 
 /**
  * The first-run tour on the sample video: eight steps, each pointing at one part of the editor while the rest
@@ -52,7 +52,7 @@ export const STEP: Record<TourStep, { title: string; text: string; target: strin
     side: "left",
   },
   play: { title: "Play the result", get text() {
-      const key = keysOf("playPause")[0];
+      const key = shownKey("playPause");
       return `${key ? `Press ${key} to play.` : "Click Play."} What you see here is exactly what you export.`;
     }, target: "section[aria-label=Preview]", next: true, side: "right" },
   transcript: {
@@ -80,7 +80,7 @@ export const STEP: Record<TourStep, { title: string; text: string; target: strin
     side: "left",
   },
   export: { title: "Export when it's ready", get text() {
-      const key = keysOf("export")[0];
+      const key = shownKey("export");
       return `Export makes a video you can post anywhere.${key ? ` ${key} opens it too.` : ""}`;
     }, target: "[data-tour=export]", next: false, side: "below" },
 };

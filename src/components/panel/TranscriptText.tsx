@@ -7,6 +7,7 @@ import { MAX_WORD_CHARS, cutCount, cutLabel, distinctCuts, layout, sameShape, se
 import { aiLocked, markKeyWords, useEditor } from "../../lib/store";
 import { formatDuration, formatTime } from "../../lib/time";
 import type { TakeGroup } from "../../lib/types";
+import { useToastsAbove } from "../Toasts";
 import { Button, useLockReason } from "../ui";
 import { zoomLabel } from "./TranscriptZooms";
 
@@ -437,18 +438,7 @@ export function TranscriptText({
     return () => resized.disconnect();
   }, []);
   const hinted = lo >= 0 && lo === hi && roomy;
-  useLayoutEffect(() => {
-    const el = bar.current;
-    if (!barShown || !el) return;
-    const lift = () => useEditor.setState({ toastLift: el.offsetHeight });
-    lift();
-    const resized = new ResizeObserver(lift);
-    resized.observe(el);
-    return () => {
-      resized.disconnect();
-      useEditor.setState({ toastLift: 0 });
-    };
-  }, [barShown]);
+  useToastsAbove(bar, barShown);
 
   useEffect(() => {
     if (playing && active >= 0) box.current?.querySelector(`[data-t="${active}"]`)?.scrollIntoView({ block: "nearest" });

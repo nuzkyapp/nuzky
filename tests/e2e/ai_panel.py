@@ -788,7 +788,7 @@ def ai_panel_chats(r):
     check('the app starts again with the project',
           wait(lambda: r.s.run('return !!window.__nuzky?.store.getState().snap', retries=3), 60))
     r.s.run("window.__nuzky.store.setState({view: 'editor'})")
-    ai_button = "document.querySelector('header button[title*=\"AI (Ctrl+J)\"]')"
+    ai_button = "document.querySelector('header button[title*=\"AI (\"]')"
     check('the editor is ready after restart', wait(lambda: r.s.run(f'return !!{ai_button}'), 10))
     if r.s.run(f"return {ai_button}.getAttribute('aria-pressed')") != 'true':
         r.s.run('document.body.focus()')

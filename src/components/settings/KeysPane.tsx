@@ -2,7 +2,7 @@ import { Fragment, useRef, useState, type KeyboardEvent } from "react";
 import { AlertCircle, Check, ChevronDown, RotateCcw } from "lucide-react";
 import { open as pickFile } from "@tauri-apps/plugin-dialog";
 import { api, errorText } from "../../lib/api";
-import { ACTIONS, PRESETS, choosePreset, chordsOf, keysOf, reserved, resetKey, setKey, takeImported, useKeys, type ActionId, type PresetId, type Saved } from "../../lib/keys";
+import { ACTIONS, PRESETS, choosePreset, chordsOf, keysOf, reserved, resetKey, setKey, systemKey, takeImported, useKeys, type ActionId, type PresetId, type Saved } from "../../lib/keys";
 import { Button, IconButton, Menu, SearchField } from "../ui";
 
 
@@ -38,7 +38,7 @@ export function KeysPane() {
     if (!chords.length) return;
     spaceTaken.current = e.key === " ";
     setRecording(null);
-    if (chords.some(reserved)) return setNote({ id, text: `${chords[0]} keeps its own job in Nuzky. Try another key.` });
+    if (chords.some(reserved)) return setNote({ id, text: `${systemKey(chords[0])} keeps its own job in Nuzky. Try another key.` });
     // Another editor's set names some keys by their place (Ctrl+Shift+[), so the key is taken in the form an action holds.
     const chord = chords.find((c) => holder(c)) ?? chords[0];
     const from = holder(chord, id);
@@ -74,7 +74,7 @@ export function KeysPane() {
   };
 
   const q = query.trim().toLowerCase();
-  const shown = ACTIONS.filter((a) => !q || a.label.toLowerCase().includes(q) || keysOf(a.id, s).some((k) => k.toLowerCase().includes(q)));
+  const shown = ACTIONS.filter((a) => !q || a.label.toLowerCase().includes(q) || keysOf(a.id, s).some((k) => `${k} ${systemKey(k)}`.toLowerCase().includes(q)));
   const changed = Object.keys(s.changed).length > 0;
 
   return (
@@ -135,7 +135,7 @@ export function KeysPane() {
                         <button
                           type="button"
                           data-keys={id}
-                          aria-label={recording === id ? `${label}: press the new keys, Esc cancels` : `${label}: ${keys.join(" or ") || "no key"}. Change`}
+                          aria-label={recording === id ? `${label}: press the new keys, Esc cancels` : `${label}: ${keys.map(systemKey).join(" or ") || "no key"}. Change`}
                           onClick={() => {
                             setNote(null);
                             setPending(null);
@@ -178,7 +178,7 @@ export function KeysPane() {
                       {pending?.id === id && (
                         <div role="alert" className="mb-2 flex items-center gap-2 rounded-lg bg-warn/10 px-2.5 py-2 text-[12px] shadow-[inset_0_0_0_1px_rgb(255_159_10/.3)]">
                           <span className="min-w-0 flex-1">
-                            <b className="font-semibold">{pending.chord}</b> is the key of {labelOf(pending.from)}. Use it here instead?
+                            <b className="font-semibold">{systemKey(pending.chord)}</b> is the key of {labelOf(pending.from)}. Use it here instead?
                             {keysOf(pending.from).length === 1 && ` ${labelOf(pending.from)} will have no key.`}
                           </span>
                           <Button
@@ -244,7 +244,7 @@ export function Keycap({ chord, changed, or }: { chord: string; changed: boolean
   return (
     <>
       {or && <span className="px-0.5 text-[11px] text-muted">or</span>}
-      {chord.split(/\+(?!$)/).map((part, i) => (
+      {systemKey(chord).split(/\+(?!$)/).map((part, i) => (
         <kbd key={i} className={`min-w-[22px] rounded-[5px] px-1.5 text-center font-sans leading-[22px] ${/^[`',.;]$/.test(part) ? "text-[15px]" : "text-[12px]"} font-medium shadow-[inset_0_-1px_0_rgb(0_0_0/.35)] ${changed ? "bg-accent/[.18] text-fg" : "bg-white/[.08] text-fg/90"}`}>
           {part}
         </kbd>

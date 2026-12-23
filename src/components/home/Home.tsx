@@ -59,7 +59,9 @@ import {
   undoLastToast,
   useLibrary,
   useSaidSearch,
+  unreadable,
 } from "../../lib/library";
+import { systemKey } from "../../lib/keys";
 import { FORMATS } from "../../lib/presets";
 import { openReelsToFind } from "../../lib/reels";
 import { useAgent } from "../../lib/agent";
@@ -110,7 +112,7 @@ function toggleStyleChat() {
 function AiButton() {
   const working = useAgent((s) => s.status !== "idle");
   const open = useStyle((s) => s.chatOpen);
-  const title = open ? "Close the AI (Ctrl+J)" : "Talk about your style with the AI (Ctrl+J)";
+  const title = `${open ? "Close the AI" : "Talk about your style with the AI"} (${systemKey("Ctrl+J")})`;
   return (
     <Button variant="bar" pill aria-pressed={open} title={working ? `${title}. It is still working.` : title} onClick={toggleStyleChat} className={open ? "bg-white/[.15]!" : ""}>
       {working ? <Loader2 size={15} className="animate-spin text-accent" /> : <Sparkles size={15} />} AI
@@ -239,11 +241,11 @@ export function Home() {
     return [
       { label: "Open", icon: <FolderOpen size={15} />, shortcut: "Enter", run: () => open(p), disabled: many ? "Open one project at a time." : reason },
       { label: "Rename", icon: <Pencil size={15} />, shortcut: "F2", run: () => useLibrary.setState({ renaming: p.path }), disabled: many ? "Rename one project at a time." : reason },
-      { label: "Duplicate", icon: <Copy size={15} />, shortcut: "Ctrl+D", run: () => void duplicateProject(p), disabled: many ? "Duplicate one project at a time." : p.state === "broken" ? reason : null },
+      { label: "Duplicate", icon: <Copy size={15} />, shortcut: systemKey("Ctrl+D"), run: () => void duplicateProject(p), disabled: many ? "Duplicate one project at a time." : unreadable(p) ? reason : null },
       {
         label: "Move to collection",
         icon: <FolderInput size={15} />,
-        disabled: p.state === "broken" ? reason : null,
+        disabled: unreadable(p) ? reason : null,
         submenu: [
           { label: "No collection", checked: same === null, run: () => void moveToCollection(sel, null) },
           ...collections.map((c) => ({ label: c.name, checked: same === c.id, run: () => void moveToCollection(sel, c.id) })),
@@ -284,7 +286,7 @@ export function Home() {
     const target = (x: number, y: number) => document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-drop]")?.dataset.drop ?? null;
     followPointer({
       move: (ev) => {
-        if (!dragging && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 5) dragging = p.state !== "broken";
+        if (!dragging && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 5) dragging = !unreadable(p);
         if (dragging) setDrag({ paths, x: ev.clientX, y: ev.clientY, over: target(ev.clientX, ev.clientY) });
       },
       up: (ev) => {
@@ -345,7 +347,7 @@ export function Home() {
     } else if (mod && e.key.toLowerCase() === "a") {
       e.preventDefault();
       select(found.map((x) => x.path));
-    } else if (mod && e.key.toLowerCase() === "d" && p.state !== "broken") {
+    } else if (mod && e.key.toLowerCase() === "d" && !unreadable(p)) {
       e.preventDefault();
       void duplicateProject(p);
     } else if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
@@ -469,14 +471,14 @@ export function Home() {
               <ArrowUpDown size={14} /> {sort === "name" ? "Name" : "Recent"} <ChevronDown size={13} />
             </Button>
             )}
-            <IconButton label="Open file… (Ctrl+O)" onClick={() => void openProjectFile()}>
+            <IconButton label={`Open file… (${systemKey("Ctrl+O")})`} onClick={() => void openProjectFile()}>
               <FolderOpen size={16} />
             </IconButton>
             <Button
               variant="primary"
               data-new-project
               aria-haspopup="menu"
-              title="New project (Ctrl+N)"
+              title={`New project (${systemKey("Ctrl+N")})`}
               onClick={(e) => {
                 const r = e.currentTarget.getBoundingClientRect();
                 showMenu(newProjectItems(), { x: r.right, y: r.bottom + 6, align: "end" }, "New project", e.detail === 0);
@@ -587,7 +589,7 @@ function SearchField({ ref, value, onChange, onEnter, onDown }: { ref: Ref<HTMLI
         value={value}
         placeholder="Search names and what was said"
         aria-label="Search projects and what was said in them"
-        title="Search (Ctrl+K)"
+        title={`Search (${systemKey("Ctrl+K")})`}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Escape" && value) {

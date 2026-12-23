@@ -6,7 +6,7 @@ import { useSetup } from "../lib/setup";
 import { useEditor } from "../lib/store";
 import { STEP, TOUR_STEPS, changed, endTour, nextStep, openOwnVideo, useTour, type TourStep } from "../lib/tour";
 import { Button } from "./ui";
-import { keysOf } from "../lib/keys";
+import { shownKey } from "../lib/keys";
 
 /** Space between the target and the hole's edge, the hole and the card, and the card and the window's edges. */
 const PAD = 4;
@@ -177,7 +177,7 @@ function Spotlight({ step }: { step: TourStep }) {
   }, [def, step]);
 
   const index = TOUR_STEPS.indexOf(step);
-  const redoKey = keysOf("redo")[0];
+  const redoKey = shownKey("redo");
   const text =
     step === "watch" && stopped
       ? cut

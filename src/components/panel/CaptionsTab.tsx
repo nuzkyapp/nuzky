@@ -1,5 +1,5 @@
 import { Captions, Languages, ScanFace, SlidersHorizontal } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { checkFaces, useFaces } from "../../lib/faces";
 import { useFollow } from "../../lib/follow";
 import { useReframe } from "../../lib/reframe";
@@ -14,6 +14,7 @@ import { CaptionLanguages, useSpeechLanguage } from "./CaptionLanguages";
 import { MyStyles, StyleTile, useGenerateSource, useMyStyles, type Tile } from "../inspector/CaptionStyles";
 import { showCaptionText } from "../inspector/Inspector";
 import { showInspector } from "../../lib/dock";
+import { useToastsAbove } from "../Toasts";
 import { Button, LockReason, PictureGrid, Segmented, useLockReason } from "../ui";
 import { JobError, SpeechFields, SpeechJobCard, useSpeechJobs } from "./SpeechControls";
 
@@ -82,6 +83,8 @@ function useCaptions(track: Track | undefined): { clips: Clip[]; look: CaptionLo
 }
 
 export function CaptionsTab() {
+  const footer = useRef<HTMLDivElement>(null);
+  useToastsAbove(footer);
   const lock = useLockReason();
   const captionWords = useSpeech((s) => s.captionWords);
   const epoch = useEditor((s) => s.snap?.sessionEpoch ?? null);
@@ -199,7 +202,7 @@ export function CaptionsTab() {
         )}
       </div>
       {/* Below the choices, in view however many styles there are. */}
-      <div className="flex shrink-0 flex-col gap-2 border-t border-white/[.1] bg-panel p-3.5">
+      <div ref={footer} className="flex shrink-0 flex-col gap-2 border-t border-white/[.1] bg-panel p-3.5">
         {translation ? (
           <TranslateAgain language={translation.translation ?? ""} />
         ) : running ? (

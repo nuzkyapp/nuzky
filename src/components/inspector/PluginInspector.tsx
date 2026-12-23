@@ -8,7 +8,7 @@ import { useEditor } from "../../lib/store";
 import { Select } from "../panel/SpeechControls";
 import { PluginMark, pluginMenu } from "../panel/PluginsTab";
 import { AiLock, Button, Checkbox, ColorInput, IconButton, LockReason, Menu, Section, Segmented, Slider, Switch, useLockReason } from "../ui";
-import { MAC } from "../../lib/system";
+import { ariaKeys, systemKey } from "../../lib/keys";
 
 /** How long the settings rest before the plugin runs again without changing anything, so dragging a slider does not run it per pixel. */
 const PREVIEW_DELAY_MS = 300;
@@ -268,8 +268,8 @@ function PluginBody({ plugin: p, primary }: { plugin: Plugin; primary: RefObject
             pill
             className="h-8 w-full"
             data-plugin-action={first.id}
-            title={`${first.label} (${MAC ? "Cmd" : "Ctrl"}+Enter)`}
-            aria-keyshortcuts={MAC ? "Meta+Enter" : "Control+Enter"}
+            title={`${first.label} (${systemKey("Ctrl+Enter")})`}
+            aria-keyshortcuts={ariaKeys(systemKey("Ctrl+Enter"))}
             disabled={primaryOff}
             disabledReason={running ? "Running…" : (outcome.blocked ?? undefined)}
             onClick={() => press(first.id)}

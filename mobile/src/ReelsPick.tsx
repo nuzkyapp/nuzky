@@ -23,7 +23,7 @@ import { aiReady, loadModels, loadStatus, useAi } from './ai';
 import { useLock } from './editor/state';
 import { call, latestJob, message, result, sameProject, useEngine } from './engine';
 import { pickedName } from './importMedia';
-import { damaged, open, refresh } from './library';
+import { open, refresh, unreadable } from './library';
 import { say } from './Messages';
 import { cancelFinding, chooseOpen, chooseSource, findMoments, moments, transcribe, useReels } from './reels';
 import { useKeyboardHeight } from './phone';
@@ -370,7 +370,7 @@ function Projects({
   const focused = useIsFocused();
   useEffect(() => {
     if (!focused) return;
-    const paths = (projects ?? []).filter((p) => !damaged(p)).map((p) => p.path);
+    const paths = (projects ?? []).filter((p) => !unreadable(p)).map((p) => p.path);
     if (paths.length === 0) return;
     let live = true;
     result<Held[]>('reelSources', { paths }).then(
@@ -382,7 +382,7 @@ function Projects({
     };
   }, [projects, focused]);
   const rows = (projects ?? [])
-    .filter((p) => !damaged(p))
+    .filter((p) => !unreadable(p))
     .map((project) => ({ project, held: held.find((h) => h.path === project.path), chosen: sameProject(project.path, last) }))
     .filter((r) => r.chosen || r.held || r.project.durationUs >= LONG_VIDEO_US)
     .sort((a, b) => Number(b.chosen) - Number(a.chosen) || Number(!!b.held) - Number(!!a.held));

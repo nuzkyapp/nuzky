@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { AlertCircle, Check, ChevronDown, ChevronRight, FileText, History, MoreHorizontal, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
+import { systemKey } from "../../lib/keys";
 import { useEditor } from "../../lib/store";
 import { useAccount } from "../../lib/account";
 import { openHistory } from "../../lib/history";
@@ -485,7 +486,7 @@ function TextEditor({ view, onDone }: { view: StyleView; onDone: () => void }) {
         <Button pill onClick={onDone}>
           Cancel
         </Button>
-        <Button pill variant="primary" onClick={() => void save()} title="Save (Ctrl+S)">
+        <Button pill variant="primary" onClick={() => void save()} title={`Save (${systemKey("Ctrl+S")})`}>
           Save
         </Button>
       </div>

@@ -62,24 +62,29 @@ export function removeLut({ id, name }: LutInfo) {
   ]);
 }
 
-/** An effect on the project's clips that this phone draws without: a plugin's, or with `broken` one that failed to draw. */
-type EffectIssue = { plugin: string; effect: string; name: string; broken: string | null; clipIds: string[] };
+/**
+ * An effect on the project's clips that this phone draws without: a plugin's, with `newer` one of Nuzky's own that only a
+ * newer Nuzky has, or with `broken` one that failed to draw.
+ */
+type EffectIssue = { plugin: string; effect: string; name: string; newer: boolean; broken: string | null; clipIds: string[] };
 
 /** What the open project is drawn without here. */
 export const useIssues = create<{ effects: EffectIssue[]; luts: string[] }>(() => ({ effects: [], luts: [] }));
 
-/** What an export went without, by name: what the phone lacks, and the effects that failed to draw. */
-export type Without = { effects: string[]; broken: string[]; luts: string[] };
+/** What an export went without, by name: what the phone lacks, effects of a newer Nuzky, and the effects that failed to draw. */
+export type Without = { effects: string[]; newer: string[]; broken: string[]; luts: string[] };
 
 const listed = (names: string[]) => (names.length < 2 ? names.join() : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
 
 /** What the video is drawn without and why, in a sentence for each reason: "“Teal” isn't on this phone, so `what`, such as the video plays, without it.". */
-export function withoutText({ effects, broken, luts }: Without, what: string) {
+export function withoutText({ effects, newer, broken, luts }: Without, what: string) {
   const lacks = (names: string[], one: string, more: string) =>
     names.length === 0
       ? []
       : [`${listed(names)} ${names.length === 1 ? one : more} on this phone, so ${what} without ${names.length === 1 ? 'it' : 'them'}.`];
+  const old = newer.length === 1 ? ['needs', 'it'] : ['need', 'them'];
   return [
+    ...(newer.length === 0 ? [] : [`${listed(newer)} ${old[0]} a newer Nuzky, so ${what} without ${old[1]}. Update Nuzky to see ${old[1]}.`]),
     ...lacks([...effects, ...luts.map((name) => `“${name}”`)], "isn't", "aren't"),
     ...lacks(broken, "doesn't work", "don't work"),
   ].join(' ');
@@ -112,9 +117,15 @@ export function useLookIssues() {
         if (told.epoch !== epoch) told = { epoch, names: new Set() };
         const fresh = (kind: string, names: string[]) =>
           names.filter((name) => !told.names.has(`${kind} ${name}`) && told.names.add(`${kind} ${name}`));
-        const missing = issues.effects.filter((e) => !e.broken).map((e) => e.name);
+        const missing = issues.effects.filter((e) => !e.broken && !e.newer).map((e) => e.name);
+        const newer = issues.effects.filter((e) => e.newer).map((e) => e.name);
         const broken = issues.effects.filter((e) => e.broken).map((e) => e.name);
-        const without = { effects: fresh('effect', missing), broken: fresh('broken', broken), luts: fresh('lut', issues.luts) };
+        const without = {
+          effects: fresh('effect', missing),
+          newer: fresh('newer', newer),
+          broken: fresh('broken', broken),
+          luts: fresh('lut', issues.luts),
+        };
         const text = withoutText(without, 'the video plays and exports');
         if (text) say(text, without.luts.length > 0 ? { label: 'Import LUT', run: () => importLut([]) } : null);
       })

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
 import { useEditor, type Toast } from "../lib/store";
 import { useUpdates } from "../lib/updates";
@@ -12,8 +12,26 @@ const EDGE = {
   warning: "shadow-[inset_0_1px_0_rgb(255_255_255/.12),inset_0_0_0_1px_rgb(255_159_10/.55),0_18px_50px_rgb(0_0_0/.55)]",
 } as const;
 
+const WIDTH = 336;
+
+/** Keeps the toasts above `bar`, the controls at the foot of the library, while it is `shown`, so they never cover them. */
+export function useToastsAbove(bar: RefObject<HTMLElement | null>, shown = true) {
+  useLayoutEffect(() => {
+    const el = bar.current;
+    if (!shown || !el) return;
+    const lift = () => useEditor.setState({ toastLift: el.offsetHeight });
+    lift();
+    const resized = new ResizeObserver(lift);
+    resized.observe(el);
+    return () => {
+      resized.disconnect();
+      useEditor.setState({ toastLift: 0 });
+    };
+  }, [bar, shown]);
+}
+
 /** One toast. Its time runs only while the stack is neither hovered nor focused. */
-function ToastItem({ toast: t, paused, dismiss }: { toast: Toast; paused: boolean; dismiss: (id: number) => void }) {
+function ToastItem({ toast: t, narrow, paused, dismiss }: { toast: Toast; narrow: boolean; paused: boolean; dismiss: (id: number) => void }) {
   const onDismiss = useCallback(() => dismiss(t.id), [dismiss, t.id]);
   const left = useRef(lifetime(t));
   useEffect(() => {
@@ -26,8 +44,9 @@ function ToastItem({ toast: t, paused, dismiss }: { toast: Toast; paused: boolea
     };
   }, [paused, onDismiss]);
   const action = t.action && (t.action.valid?.() ?? true) ? t.action : null;
-  // Two actions, or a long one beside a long text, would leave the text a narrow column; they go under it instead.
-  const stacked = !!t.secondary || (!!action && action.label.length >= 12 && t.text.length + action.label.length > 40);
+  // Two actions, or a long one beside a long text, would leave the text a narrow column; they go under it instead, as
+  // any does over a narrow library.
+  const stacked = !!t.secondary || (!!action && (narrow || action.label.length >= 12) && t.text.length + action.label.length > 40);
   // A clicked button that goes with its toast would leave the stack thinking it has the focus, and every clock stopped.
   const close = (button: HTMLButtonElement) => {
     if (document.activeElement === button) button.blur();
@@ -94,12 +113,23 @@ function ToastItem({ toast: t, paused, dismiss }: { toast: Toast; paused: boolea
 }
 
 /**
- * Bottom-left above the timeline, over the library and no wider than it (360 px less 12 px on
- * each side), so they never cover the video frame or the transport. With the AI panel docked on
+ * Bottom-left above the timeline, over the library and no wider than it less 12 px on each side, so they
+ * never cover the video frame or the transport. With the AI panel docked on
  * the left, they move right with the library; on the home screen they sit at the grid's left edge.
  * The stack is a polite live region; errors are alerts. F8 moves focus to the newest toast, Esc there dismisses it.
  */
-export function Toasts({ bottom, left }: { bottom: number; /** From the window's left edge: the editor's library, or the home screen's grid. */ left: number }) {
+export function Toasts({
+  bottom,
+  left,
+  room = WIDTH,
+}: {
+  bottom: number;
+  /** From the window's left edge: the editor's library, or the home screen's grid. */
+  left: number;
+  /** The library's width inside its margins. */
+  room?: number;
+}) {
+  const width = Math.min(WIDTH, room);
   const toasts = useEditor((s) => s.toasts);
   const lift = useEditor((s) => s.toastLift);
   const dismiss = useEditor((s) => s.dismissToast);
@@ -136,7 +166,7 @@ export function Toasts({ bottom, left }: { bottom: number; /** From the window's
     tops.current = placed;
   };
   useLayoutEffect(() => place(true), [ids]);
-  useLayoutEffect(() => place(false), [bottom, left, lift]);
+  useLayoutEffect(() => place(false), [bottom, left, lift, width]);
 
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
@@ -175,11 +205,11 @@ export function Toasts({ bottom, left }: { bottom: number; /** From the window's
       onFocus={() => setFocused(true)}
       onBlur={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setFocused(false)}
       onKeyDown={onKeyDown}
-      className="pointer-events-none fixed z-[90] flex w-[336px] flex-col items-start gap-2"
-      style={{ bottom: bottom + lift, left }}
+      className="pointer-events-none fixed z-[90] flex flex-col items-start gap-2"
+      style={{ bottom: bottom + lift, left, width }}
     >
       {toasts.map((t) => (
-        <ToastItem key={t.id} toast={t} paused={hovered || focused} dismiss={dismiss} />
+        <ToastItem key={t.id} toast={t} narrow={width < WIDTH} paused={hovered || focused} dismiss={dismiss} />
       ))}
     </div>
   );
