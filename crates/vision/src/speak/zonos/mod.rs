@@ -1,8 +1,10 @@
 //! ZONOS3 Mini by Zyphra on the processor, from its own GGUF files: a language model says a text as sound codes in a
-//! voice given as 192 numbers (`backbone`), and a decoder makes the sound of them (`sound`). Both give what the
-//! reference program gives; what of it Nuzky does not use, such as cloning a voice from a recording, is not here.
+//! voice given as 192 numbers (`backbone`), and a decoder makes the sound of them (`sound`). The numbers of a person's own
+//! voice come from their recording (`person`). All three give what the reference program gives.
 
 mod backbone;
+mod layers;
+pub mod person;
 mod sound;
 mod tokens;
 mod weights;

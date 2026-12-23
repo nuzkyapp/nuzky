@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::model_download::check_room;
+use crate::own_voices;
 use crate::params::Captions;
 use crate::transcript::{Derived, download_failed, missing_model_bytes};
 
@@ -35,10 +36,26 @@ pub enum Place {
     Instead(String),
 }
 
-/// The voice `id`, or an error that lists the voices there are.
-pub fn voice(id: &str) -> Result<&'static Voice> {
-    speak::voice(id).with_context(|| {
-        let known: Vec<String> = VOICES.iter().map(|v| format!("{} ({})", v.id, v.speaks)).collect();
+/// Every voice: those the person made of their own, then those that come with Nuzky.
+pub fn voices() -> Vec<Voice> {
+    own_voices::all().into_iter().chain(VOICES.iter().cloned()).collect()
+}
+
+/// The voice `id`, or an error that lists the voices there are. "own" is the voice the person made of their own, whose id
+/// an agent cannot know.
+pub fn voice(id: &str) -> Result<Voice> {
+    if id == "own" {
+        let mut own = own_voices::all();
+        ensure!(
+            !own.is_empty(),
+            "NO_OWN_VOICE: The user has made no voice of their own. Only they can, by reading a text into the microphone in the app: Voiceover › Read aloud › Make a voice of your own."
+        );
+        let known: Vec<String> = own.iter().map(|v| format!("{} ({})", v.id, v.name)).collect();
+        ensure!(own.len() == 1, "WHICH_OWN_VOICE: The user made several: {}. Ask which one.", known.join(", "));
+        return Ok(own.remove(0));
+    }
+    speak::voice(id).cloned().or_else(|| own_voices::find(id)).with_context(|| {
+        let known: Vec<String> = voices().iter().map(|v| format!("{} ({})", v.id, v.speaks)).collect();
         format!("UNKNOWN_VOICE: there is no voice {id}. The voices are {}.", known.join(", "))
     })
 }
@@ -52,7 +69,7 @@ pub fn check_text<'a>(text: &'a str, voice: &Voice) -> Result<&'a str> {
         "TEXT_TOO_LONG: A voice reads at most {MAX_SCRIPT_CHARS} characters at once."
     );
     if let Some(no) = no_voice_for(text, voice) {
-        let known = no.instead.iter().filter_map(|id| speak::voice(id)).map(|v| format!("{} ({})", v.id, v.speaks));
+        let known = no.instead.iter().filter_map(|id| self::voice(id).ok()).map(|v| format!("{} ({})", v.id, v.speaks));
         let known: Vec<String> = known.collect();
         let instead = if known.is_empty() { "".into() } else { format!(" There are also {}.", known.join(", ")) };
         bail!("LANGUAGE_NOT_SPOKEN: {}{instead}", no.why);
@@ -71,11 +88,11 @@ pub struct NoVoice {
 }
 
 pub fn no_voice_for(text: &str, voice: &Voice) -> Option<NoVoice> {
-    let language = speak::unspoken(text, voice.language)?;
-    let instead: Vec<&Voice> = VOICES
-        .iter()
-        .filter(|v| v.language != voice.language && (v.speaks == language || language.is_empty()))
-        .collect();
+    let language = speak::unspoken(text, voice.reads(text))?;
+    let speaks = |other: &Voice| {
+        if language.is_empty() { other.language != voice.language } else { other.speaks.contains(language) }
+    };
+    let instead: Vec<Voice> = voices().into_iter().filter(speaks).collect();
     let own = voice.speaks.split(" (").next().unwrap_or(voice.speaks);
     let why = match language {
         "" => format!("This text does not look {own}, and {} speaks only {own}.", voice.name),
@@ -84,7 +101,7 @@ pub fn no_voice_for(text: &str, voice: &Voice) -> Option<NoVoice> {
         }
         language => format!("This text is in {language}, and {} speaks only {own}.", voice.name),
     };
-    Some(NoVoice { why, instead: instead.iter().map(|voice| voice.id.into()).collect() })
+    Some(NoVoice { why, instead: instead.into_iter().map(|voice| voice.id.into()).collect() })
 }
 
 /// Where it is kept which terms the person agreed to, by voice.
@@ -98,14 +115,14 @@ fn agreed_terms() -> BTreeMap<String, String> {
 
 /// Whether the voice may be downloaded: it has no terms, or the person agreed to them as they are now.
 pub fn agreed(voice: &Voice) -> bool {
-    voice.terms.is_none_or(|terms| agreed_terms().get(voice.id).is_some_and(|url| url == terms.url))
+    voice.terms.is_none_or(|terms| agreed_terms().get(voice.id.as_ref()).is_some_and(|url| url == terms.url))
 }
 
 /// Keeps that the person agreed to the voice's terms.
 pub fn agree(voice: &Voice) -> Result<()> {
     let Some(terms) = voice.terms else { return Ok(()) };
     let mut all = agreed_terms();
-    all.insert(voice.id.into(), terms.url.into());
+    all.insert(voice.id.to_string(), terms.url.into());
     write_whole(&agreements(), &serde_json::to_vec_pretty(&all)?)
 }
 
@@ -129,16 +146,21 @@ pub fn download(voice: &Voice, cancel: &AtomicBool, progress: impl FnMut(f32, &s
         .map_err(|error| download_failed(error, "voice"))
 }
 
-/// The voices that speak with the same model, so they are removed together.
+/// The voices that come with Nuzky and speak with the same model, so they are removed together.
 pub fn sharing(voice: &Voice) -> impl Iterator<Item = &'static Voice> {
     let models = voice.models();
     VOICES.iter().filter(move |other| other.models().iter().any(|model| models.contains(model)))
 }
 
-/// Deletes the files of the voice and of those that share its model, with what was downloaded of them.
-pub fn remove(voice: &Voice) -> Result<()> {
+/// Deletes the files of the voice and of those that share its model, with what was downloaded of them. Of a person's own
+/// voice it deletes everything made of it but the speech on timelines, and leaves the model.
+pub fn remove(voice: &Voice, cache: &Path) -> Result<()> {
+    if voice.is_own() {
+        return own_voices::remove(voice, &cache.join("speech"));
+    }
     let dir = nuzky_analysis::models_dir();
-    for model in sharing(voice).flat_map(Voice::models) {
+    let listens = voice.models().contains(&speak::ZONOS).then_some(speak::ZONOS_PERSON);
+    for model in sharing(voice).flat_map(Voice::models).chain(listens) {
         for path in [model.path(&dir), dir.join(format!("{}.part", model.file))] {
             match std::fs::remove_file(&path) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
@@ -151,8 +173,11 @@ pub fn remove(voice: &Voice) -> Result<()> {
     Ok(())
 }
 
-/// The voice saying its sample, as a file in the cache.
-pub fn sample(voice: &Voice, cache: &Path) -> Result<PathBuf> {
+/// The voice saying its sample, as a file in the cache. A person's own voice says it once it is asked to first.
+pub fn sample(voice: &Voice, cache: &Path, cancel: &AtomicBool) -> Result<PathBuf> {
+    if voice.is_own() {
+        return Ok(make(voice.sample_text(), voice, cache, cancel, &mut |_| {})?.path);
+    }
     let path = cache.join("speech").join(format!("sample-{}.ogg", voice.id));
     if std::fs::read(&path).ok().as_deref() != Some(voice.sample) {
         write_whole(&path, voice.sample)?;
@@ -193,6 +218,8 @@ pub fn make(
     let models: String = voice.models().iter().map(|model| model.sha256).collect();
     let key = Sha256::digest(format!("{}\n{models}\n{text}", speak::VERSION));
     let key: String = key.iter().take(16).map(|byte| format!("{byte:02x}")).collect();
+    // What a person's own voice said is found by its name when the voice is deleted.
+    let key = if voice.is_own() { format!("{}-{key}", voice.id) } else { key };
     let (path, times) = (folder.join(format!("{key}.wav")), folder.join(format!("{key}.json")));
     // The words are written last, so with them the sound is whole.
     let words = || serde_json::from_slice(&std::fs::read(&times).ok()?).ok();
@@ -208,19 +235,23 @@ pub fn make(
     sound.extend(spoken.samples.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes()));
     write_whole(&path, &sound)?;
     write_whole(&times, &serde_json::to_vec(&words)?)?;
+    if voice.is_own() && own_voices::find(&voice.id).is_none() {
+        own_voices::remove(voice, &folder)?;
+        bail!("UNKNOWN_VOICE: {} was deleted meanwhile", voice.name);
+    }
     Ok(Made { path, words })
 }
 
 /// The sound `make` made under the name `sound`, for listening to it.
 pub fn made(sound: &str, cache: &Path) -> Result<PathBuf> {
-    ensure!(sound.bytes().all(|b| b.is_ascii_hexdigit()), "INVALID_ARGUMENTS: {sound} is not a sound");
+    ensure!(sound.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'), "INVALID_ARGUMENTS: {sound} is not a sound");
     let path = cache.join("speech").join(format!("{sound}.wav"));
     ensure!(path.is_file(), "SOUND_UNAVAILABLE: this speech was cleared; read it aloud again");
     Ok(path)
 }
 
 /// Writes a file under another name first, so nobody reads half of it.
-fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
     let part = path.with_extension(format!("{}.part", new_id()));
     let folder = path.parent().context("The file has no folder")?;
     let written = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&part, bytes));
@@ -250,7 +281,7 @@ fn describe(path: &Path, text: &str, voice: &Voice) -> Result<Asset> {
     let mut asset = nuzky_engine::media::probe(path, new_id()).context("Reading the speech")?;
     ensure!(asset.kind == AssetKind::Audio, "Reading the speech: it is not a sound");
     asset.name = name(text);
-    asset.speech = Some(Speech { text: text.to_owned(), voice: voice.id.to_owned() });
+    asset.speech = Some(Speech { text: text.to_owned(), voice: voice.id.to_string() });
     Ok(asset)
 }
 
@@ -286,7 +317,7 @@ fn record(made: &Made, asset: &Asset, voice: &Voice, transcripts: &TranscriptSto
         fingerprint: transcripts.fingerprint(asset)?,
         duration_us: asset.duration_us,
         model: MADE.into(),
-        language: voice.language.into(),
+        language: voice.reads(asset.speech.as_ref().map_or("", |speech| &speech.text)).into(),
         words,
         segments,
         alignment: Some(MADE.into()),
@@ -436,14 +467,14 @@ pub fn answer(project: &Project, asset: &Asset, transcripts: &TranscriptStore) -
 /// Every voice, for a list to choose from.
 pub fn list() -> Value {
     let models = nuzky_analysis::models_dir();
-    let voices = VOICES.iter().map(|voice| {
+    let voices = voices().into_iter().map(|voice| {
         let missing = nuzky_vision::models::missing(&voice.models(), &models);
         json!({
-            "id": voice.id, "name": voice.name, "language": voice.language, "speaks": voice.speaks,
+            "id": voice.id, "name": voice.name, "own": voice.is_own(), "language": voice.language, "speaks": voice.speaks,
             "optional": voice.optional, "caution": voice.caution, "sample_text": voice.sample_text(),
             "terms": voice.terms.map(|terms| json!({
                 "name": terms.name, "url": terms.url, "duty": terms.duty, "never_use_for": terms.forbidden,
-                "agreed": agreed(voice),
+                "agreed": agreed(&voice),
             })),
             "downloaded": missing.is_empty(),
             "download_mb": missing.iter().map(|m| m.size).sum::<u64>().div_ceil(1_000_000),

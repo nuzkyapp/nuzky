@@ -7,13 +7,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::export::heard_clips;
-use crate::model::{Asset, AssetKind, Clip, ClipContent, Credit, License, Project, TrackKind};
+use crate::model::{Asset, AssetKind, Clip, ClipContent, Credit, License, OWN_VOICE, Project, TrackKind};
 
 /// Under this a trim is the file's own rounding, not a cut.
 const TRIM_TOLERANCE_US: i64 = 50_000;
 
 /// The voices whose licence asks everyone who publishes them to say that a computer made the speech
-/// (`nuzky_vision::speak`).
+/// (`nuzky_vision::speak`). Speech in a person's own voice says so too, as it can be taken for a recording of them.
 const SAID_BY_A_COMPUTER: [&str; 1] = ["cs-marek"];
 const COMPUTER_VOICE: &str = "The voice-over was made by a computer, not spoken by a person.\n";
 
@@ -175,7 +175,9 @@ pub fn credits(project: &Project) -> Option<String> {
     let computer = heard_clips(project).any(|clip| {
         let ClipContent::Media { asset_id, .. } = &clip.content else { return false };
         let speech = project.asset(asset_id).and_then(|asset| asset.speech.as_ref());
-        speech.is_some_and(|speech| SAID_BY_A_COMPUTER.contains(&speech.voice.as_str()))
+        speech.is_some_and(|speech| {
+            SAID_BY_A_COMPUTER.contains(&speech.voice.as_str()) || speech.voice.starts_with(OWN_VOICE)
+        })
     });
     if sections.is_empty() && !computer {
         return None;
@@ -245,10 +247,15 @@ mod tests {
         project
     }
 
-    /// The licence of Marek's voice has the creator say that a computer made it, and only that one's.
+    /// The licence of Marek's voice has the creator say that a computer made it, and a person's own is taken for them.
     #[test]
     fn a_voice_that_has_to_be_named_a_computers_is() {
-        for (voice, said) in [("cs-marek", Some(COMPUTER_VOICE)), ("cs-klara", None), ("en-heart", None)] {
+        for (voice, said) in [
+            ("cs-marek", Some(COMPUTER_VOICE)),
+            ("own-1f0c", Some(COMPUTER_VOICE)),
+            ("cs-klara", None),
+            ("en-heart", None),
+        ] {
             let speech = Some(crate::model::Speech { text: "Ahoj".into(), voice: voice.into() });
             let project = project(vec![Asset { credit: None, speech, ..sound("read", License::Cc0, "nuzky") }]);
             assert_eq!(credits(&project).as_deref(), said, "{voice}");

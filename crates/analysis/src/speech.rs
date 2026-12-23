@@ -70,7 +70,12 @@ pub fn use_gpu() -> bool {
 }
 
 pub enum AudioSource<'a> {
-    Asset { asset: &'a Asset, cache: &'a Path },
+    /// Mono at 16 kHz.
+    Samples(&'a [f32]),
+    Asset {
+        asset: &'a Asset,
+        cache: &'a Path,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -148,7 +153,8 @@ pub fn transcribe_by_region(
     crate::check_language(language)?;
     ensure!(model_path.is_file(), "Speech model not found: {}", model_path.display());
     let converted;
-    let audio = match source {
+    let audio: &[f32] = match source {
+        AudioSource::Samples(samples) => samples,
         AudioSource::Asset { asset, cache } => {
             let pcm = open_pcm(asset, cache, &cancelled)?;
             converted = speech_rate(pcm.samples());

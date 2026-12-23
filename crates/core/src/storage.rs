@@ -217,6 +217,7 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
         "enhance-model",
         "object-model",
         "voice-model",
+        "own-voice",
         "screen-recording",
         "voiceover",
         "signIn",
