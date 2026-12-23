@@ -236,16 +236,14 @@ pub fn find_screen(cache_dir: &Path, project: &Project, clip_id: &str) -> Result
     Ok(screen_in(&looks).map(hex))
 }
 
-/// The clip's colour around a point of its whole upright picture, 0..1 each way, at a timeline time, `#rrggbb`.
+/// The clip's colour around a point of its whole upright picture, 0..1 each way, at a timeline time, `#rrggbb`. The point is
+/// on the picture as recorded, which is how the renderer shows a clip while its colour is picked, stabilized or not.
 pub fn pick_color(cache_dir: &Path, project: &Project, clip_id: &str, t_us: i64, [u, v]: [f32; 2]) -> Result<String> {
     if ![u, v].iter().all(|x| (0.0..=1.0).contains(x)) {
         bail!("The point is outside the picture");
     }
     let (clip, asset) = clip_of(project, clip_id)?;
     let look = look(cache_dir, clip, asset, t_us)?;
-    // The point is on the picture as it shows, steady when the clip is stabilized.
-    let steady = crate::stabilize::Cameras::new(cache_dir.to_owned()).warp(project, clip, source_time(clip, t_us));
-    let [u, v] = steady.map_or([u, v], |warp| warp.recorded([u, v]));
     let (x, y) = ((u * look.width as f32) as usize, (v * look.height as f32) as usize);
     let (x, y) = (x.min(look.width - 1), y.min(look.height - 1));
     // A patch, as a single pixel is mostly the noise of the camera.
