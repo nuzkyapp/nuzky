@@ -31,7 +31,7 @@
         {
           "name": "frame",
           "summary": "One frame of the video as a PNG, drawn like the export. After the end of the video it is empty.",
-          "writes": "The picture. It replaces a file of that name.",
+          "writes": "The picture. It replaces a file of that name. Downloads a model the first time, when a clip needs one.",
           "output": "A line on the standard error with the size and the graphics card.",
           "errors": "The width is outside 16 to 7680, or a file of the project is missing.",
           "example": "nuzky frame video.nuzky 2.5 frame.png 540",
@@ -40,7 +40,7 @@
         {
           "name": "render",
           "summary": "Export the video. A new project is 1080x1920, so `--preset reels` fits it.",
-          "writes": "The video. It replaces a file of that name, but never the project or its media.",
+          "writes": "The video. It replaces a file of that name, but never the project or its media. Downloads a model the first time, when a clip needs one.",
           "output": "Progress and the codec on the standard error.",
           "errors": "The preset needs another shape of video, a file of the project is missing, or template shots are still empty.",
           "example": "nuzky render video.nuzky reel.mp4 --preset reels --range 0 5",
@@ -58,7 +58,7 @@
         {
           "name": "bench",
           "summary": "How fast this computer plays and scrubs the project.",
-          "writes": "Nothing. With `--proxy`, smaller copies of heavy video in Nuzky's cache.",
+          "writes": "Nothing of yours. In Nuzky's own folders, a model when a clip needs one and, with `--proxy`, smaller copies of heavy video.",
           "unstable": "For people who work on Nuzky. Its output can change at any time.",
           "output": "Two lines on the standard output.",
           "errors": "The number of seconds is not above zero.",
@@ -178,7 +178,7 @@
         },
         {
           "name": "speech-models download",
-          "summary": "Download one of those models. Needed once before anything that works with words.",
+          "summary": "Download one of those models. Needed once before anything that works with words. With `en` or `cs` it also downloads the model that times the words.",
           "writes": "The model in Nuzky's data folder.",
           "unstable": "Added after Nuzky 0.1.21.",
           "output": "Progress on the standard error.",
@@ -232,7 +232,7 @@
         {
           "name": "thumbnail",
           "summary": "Write the project's cover or YouTube thumbnail. The cover is made in the app or with the MCP tools.",
-          "writes": "The picture. It replaces a file of that name.",
+          "writes": "The picture. It replaces a file of that name. Downloads a model the first time, when the cover needs one.",
           "output": "JSON on the standard output with the size, and how much of each text the person hides.",
           "errors": "The project has no cover of that format.",
           "example": "nuzky thumbnail video.nuzky cover_9x16 cover.jpg",

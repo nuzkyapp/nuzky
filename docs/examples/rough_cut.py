@@ -45,7 +45,7 @@ async def cut(nuzky: Nuzky) -> dict:
             delete=retakes["suggested_delete"],
         )
         await nuzky.call("build_captions", run_id=run_id)
-    except Refused:
+    except BaseException:
         await nuzky.call("end_run", run_id=run_id, action="discard")
         raise
     await nuzky.call("end_run", run_id=run_id, action="keep")

@@ -278,7 +278,8 @@ fn mcp_page(problems: &mut Vec<String>) -> String {
     writeln!(out, "| Uses the internet | {} |", of(&|tool, _| tool["annotations"]["openWorldHint"] == true)).unwrap();
     out.push_str(
         "\nEverything but reading needs a server started with `--allow-write`; without it those calls fail with `READ_ONLY`. \
-         A model a tool lacks is downloaded only after the person agreed in the open app; without the app the tool answers `MODEL_MISSING`.\n\n## Contents\n\n",
+         A model a tool lacks is downloaded only after the person agreed in the open app; without the app the tool answers `MODEL_MISSING`. \
+         The one exception is [`transcribe`](#transcribe), which downloads the model that times words by itself.\n\n## Contents\n\n",
     );
     for group in &notes.groups {
         let names: Vec<_> = group.entries.iter().map(|note| format!("[`{0}`](#{0})", note.name)).collect();
@@ -387,6 +388,24 @@ fn commands() -> Vec<(String, String)> {
     commands
 }
 
+fn usage(help: &str) -> String {
+    let (mut synopsis, mut about) = (Vec::new(), Vec::new());
+    for line in help.lines() {
+        if line.starts_with("nuzky ") {
+            let (command, words) = line.split_once("   ").unwrap_or((line, ""));
+            synopsis.push(command.trim_end().to_owned());
+            about.extend(Some(words.trim()).filter(|words| !words.is_empty()));
+        } else if about.is_empty() && line.trim_start().starts_with('[') {
+            synopsis.push(line.to_owned());
+        } else {
+            about.push(line.trim());
+        }
+    }
+    let about = about.iter().map(|line| plain(line)).collect::<Vec<_>>().join("\\\n");
+    let about = if about.is_empty() { about } else { format!("{about}\n\n") };
+    format!("```text\n{}\n```\n\n{about}", synopsis.join("\n"))
+}
+
 fn cli_page(problems: &mut Vec<String>) -> String {
     let notes: CliNotes = notes("docs/reference/cli.json");
     let commands = commands();
@@ -428,8 +447,8 @@ fn main()",
          `…` stands for output that was left out.\n\n\
          ## What holds for every command\n\n\
          - A command that works exits with 0. One that fails exits with 1 and says why on the standard error, starting with `Error:`; a command it does not know prints the whole help there.\n\
-         - Results meant for a program are JSON on the standard output. Progress, warnings and `Wrote …` lines go to the standard error, and their words can change.\n\
-         - Your source video, sound and pictures are never changed. A command that changes a project needs it closed in Nuzky and saves it at once. Each command is one step of the project's history, so Undo in the app or the MCP tool `undo_to` takes it back.\n\
+         - Results meant for a program are JSON on the standard output. Progress, warnings and most `Wrote …` lines go to the standard error, and their words can change.\n\
+         - Your source video, sound and pictures are never changed. A command that changes a project needs it closed in Nuzky and saves it at once. Each command is one step of the project's history, so Versions in the app or the MCP tool `undo_to` takes it back.\n\
          - A `<clip id>` is the `id` of a clip in the project file, or in the MCP tool `get_state`.\n\
          - Times are in seconds. The MCP tools use microseconds.\n\n\
          ## Contents\n\n"
@@ -447,18 +466,18 @@ fn main()",
         }
         for note in &group.entries {
             let name = &note.name;
-            let usage: Vec<_> = commands
+            let usages: Vec<_> = commands
                 .iter()
                 .filter(|(words, _)| explained(words) == Some(name))
-                .map(|(_, text)| text.as_str())
+                .map(|(_, help)| usage(help))
                 .collect();
-            if usage.is_empty() {
+            if usages.is_empty() {
                 problems.push(format!("docs/reference/cli.json describes `nuzky {name}`, which the help does not name any more. Remove its entry."));
             }
             if !note.example.contains(&format!("nuzky {name}")) {
                 problems.push(format!("docs/reference/cli.json: the example of `nuzky {name}` does not run it."));
             }
-            write!(out, "### nuzky {name}\n\n{}\n\n```text\n{}\n```\n\n", note.summary, usage.join("\n")).unwrap();
+            write!(out, "### nuzky {name}\n\n{}\n\n{}", note.summary, usages.concat()).unwrap();
             if !note.unstable.is_empty() {
                 write!(out, "**Not settled yet:** {}\n\n", note.unstable).unwrap();
             }

@@ -10,8 +10,8 @@ The usage of each command is the program's own help, which `nuzky` without argum
 ## What holds for every command
 
 - A command that works exits with 0. One that fails exits with 1 and says why on the standard error, starting with `Error:`; a command it does not know prints the whole help there.
-- Results meant for a program are JSON on the standard output. Progress, warnings and `Wrote …` lines go to the standard error, and their words can change.
-- Your source video, sound and pictures are never changed. A command that changes a project needs it closed in Nuzky and saves it at once. Each command is one step of the project's history, so Undo in the app or the MCP tool `undo_to` takes it back.
+- Results meant for a program are JSON on the standard output. Progress, warnings and most `Wrote …` lines go to the standard error, and their words can change.
+- Your source video, sound and pictures are never changed. A command that changes a project needs it closed in Nuzky and saves it at once. Each command is one step of the project's history, so Versions in the app or the MCP tool `undo_to` takes it back.
 - A `<clip id>` is the `id` of a clip in the project file, or in the MCP tool `get_state`.
 - Times are in seconds. The MCP tools use microseconds.
 
@@ -35,10 +35,16 @@ A project is one JSON file. It names your media where they are; nothing is copie
 Make a project: an empty one, one with clips in a row on the main track, or one from a CapCut draft or an OpenTimelineIO timeline.
 
 ```text
-nuzky new <project.json> [<media>...]   empty project, or main-track project from media files
-nuzky new <project.json> --from <CapCut draft folder | timeline.otio>
-    the draft or OpenTimelineIO timeline as a project; it stays as it was, and what did not come over is listed
+nuzky new <project.json> [<media>...]
 ```
+
+empty project, or main-track project from media files
+
+```text
+nuzky new <project.json> --from <CapCut draft folder | timeline.otio>
+```
+
+the draft or OpenTimelineIO timeline as a project; it stays as it was, and what did not come over is listed
 
 **Writes:** The new project file. It never replaces one.
 
@@ -99,7 +105,7 @@ One frame of the video as a PNG, drawn like the export. After the end of the vid
 nuzky frame <project.json> <seconds> <out.png> [width]
 ```
 
-**Writes:** The picture. It replaces a file of that name.
+**Writes:** The picture. It replaces a file of that name. Downloads a model the first time, when a clip needs one.
 
 **Output:** A line on the standard error with the size and the graphics card.
 
@@ -122,27 +128,28 @@ Export the video. A new project is 1080x1920, so `--preset reels` fits it.
 ```text
 nuzky render <project.json> <out.mp4|out.mov> [resolution] [fps] [--preset <name>] [--codec <name>]
     [--quality high|recommended|small] [--bitrate <Mbps>] [--encoder auto|hardware|software] [--hdr] [--range <from> <to>]
-    --codec: h264 (the default), hevc, av1, prores_422 or prores_4444, which has a transparent background; ProRes is
-    saved as .mov, in 422 HQ, 422 or 422 LT by the quality
-    --bitrate: the picture's average bit rate in megabits per second, in place of the quality, up to 500, or 100
-    for av1; not for ProRes
-    --encoder: auto, the default, takes the hardware encoder for hevc, av1 and ProRes where the computer has one, and
-    software for h264 and HDR; one that fails is replaced by software
-    --hdr: 10-bit HEVC in HLG, keeping the light of HDR footage; the project needs HDR footage
-    --range: only the timeline from <from> to <to> seconds, as it shows and plays there
-    reels: Instagram Reels and TikTok, 1080x1920 at 30 fps, sound levelled to -14 LUFS (9:16 only)
-    shorts: YouTube Shorts, 1080x1920 at project or given fps (max 60), sound levelled to -14 LUFS (9:16 only)
-    youtube_1080p: YouTube, 1920x1080 at project or given fps (max 60), sound levelled to -14 LUFS (16:9 only)
-    youtube_4k: YouTube, 3840x2160 at project or given fps (max 60), sound levelled to -14 LUFS (16:9 only)
-    instagram_feed: Instagram feed, 1080x1350 at 30 fps, sound levelled to -14 LUFS (4:5 only)
-    square: Square post, 1080x1080 at 30 fps, sound levelled to -14 LUFS (1:1 only)
-    a preset leaves the sound under -14 LUFS where more would bring quiet music up to loud speech
-    frame, bench, render, mask and thumbnail first find the person behind whom clip backgrounds go,
-    downloading the person model when it is missing, measure how the camera of stabilized clips moved and make the
-    copies of enhanced clips
 ```
 
-**Writes:** The video. It replaces a file of that name, but never the project or its media.
+--codec: h264 (the default), hevc, av1, prores_422 or prores_4444, which has a transparent background; ProRes is\
+saved as .mov, in 422 HQ, 422 or 422 LT by the quality\
+--bitrate: the picture's average bit rate in megabits per second, in place of the quality, up to 500, or 100\
+for av1; not for ProRes\
+--encoder: auto, the default, takes the hardware encoder for hevc, av1 and ProRes where the computer has one, and\
+software for h264 and HDR; one that fails is replaced by software\
+--hdr: 10-bit HEVC in HLG, keeping the light of HDR footage; the project needs HDR footage\
+--range: only the timeline from &lt;from&gt; to &lt;to&gt; seconds, as it shows and plays there\
+reels: Instagram Reels and TikTok, 1080x1920 at 30 fps, sound levelled to -14 LUFS (9:16 only)\
+shorts: YouTube Shorts, 1080x1920 at project or given fps (max 60), sound levelled to -14 LUFS (9:16 only)\
+youtube_1080p: YouTube, 1920x1080 at project or given fps (max 60), sound levelled to -14 LUFS (16:9 only)\
+youtube_4k: YouTube, 3840x2160 at project or given fps (max 60), sound levelled to -14 LUFS (16:9 only)\
+instagram_feed: Instagram feed, 1080x1350 at 30 fps, sound levelled to -14 LUFS (4:5 only)\
+square: Square post, 1080x1080 at 30 fps, sound levelled to -14 LUFS (1:1 only)\
+a preset leaves the sound under -14 LUFS where more would bring quiet music up to loud speech\
+frame, bench, render, mask and thumbnail first find the person behind whom clip backgrounds go,\
+downloading the person model when it is missing, measure how the camera of stabilized clips moved and make the\
+copies of enhanced clips
+
+**Writes:** The video. It replaces a file of that name, but never the project or its media. Downloads a model the first time, when a clip needs one.
 
 **Output:** Progress and the codec on the standard error.
 
@@ -167,9 +174,10 @@ Hand the cut over to Premiere Pro, Final Cut Pro, DaVinci Resolve or another edi
 
 ```text
 nuzky timeline <project.json> <out.otio | out.fcpxml | out.xml>
-    the cut for another editor, its clips naming the original media: .otio is OpenTimelineIO, .fcpxml Final Cut
-    Pro and DaVinci Resolve, .xml Premiere Pro; captions go beside it as .srt, and what does not come over is listed
 ```
+
+the cut for another editor, its clips naming the original media: .otio is OpenTimelineIO, .fcpxml Final Cut\
+Pro and DaVinci Resolve, .xml Premiere Pro; captions go beside it as .srt, and what does not come over is listed
 
 **Writes:** The timeline, and an .srt file for each language of captions.
 
@@ -193,12 +201,13 @@ How fast this computer plays and scrubs the project.
 
 ```text
 nuzky bench <project.json> [width] [seconds] [--proxy]
-    plays and scrubs the preview; --proxy first makes the preview proxies of heavy video and plays from them
 ```
+
+plays and scrubs the preview; --proxy first makes the preview proxies of heavy video and plays from them
 
 **Not settled yet:** For people who work on Nuzky. Its output can change at any time.
 
-**Writes:** Nothing. With `--proxy`, smaller copies of heavy video in Nuzky's cache.
+**Writes:** Nothing of yours. In Nuzky's own folders, a model when a clip needs one and, with `--proxy`, smaller copies of heavy video.
 
 **Output:** Two lines on the standard output.
 
@@ -225,9 +234,10 @@ Take a green or blue screen out of a clip.
 
 ```text
 nuzky chroma-key <project.json> <clip id> [auto|#rrggbb|off] [--strength <0-1>] [--softness <0-1>] [--spill <0-1>]
-    takes the green or blue screen out of a video or image clip and saves the project, which must not be open in
-    Nuzky; auto, the default, finds the screen's colour; what is not given stays as the clip has it, 0.5 at first
 ```
+
+takes the green or blue screen out of a video or image clip and saves the project, which must not be open in\
+Nuzky; auto, the default, finds the screen's colour; what is not given stays as the clip has it, 0.5 at first
 
 **Not settled yet:** Added after Nuzky 0.1.21.
 
@@ -254,12 +264,17 @@ Change how a clip sounds: a voice, a room and an equalizer.
 ```text
 nuzky sound-effects <project.json> <clip id> [--voice <name>|off] [--strength <0-1>] [--room <name>|off]
     [--room-strength <0-1>] [--equalizer <bass> <mid> <treble>]
-    changes how a clip with sound sounds and saves the project, which must not be open in Nuzky; what is not given
-    stays as the clip has it. Voices: higher, lower, robot, telephone, megaphone, radio; rooms: echo, smallRoom,
-    largeRoom, hall; the equalizer takes decibels from -12 to 12. The clip stays as long and as loud
-nuzky sound-effects <project.json> <clip id> [the same] --listen <before.wav> <after.wav>
-    saves what the clip sounds like alone before and after, to listen to; changes nothing in the project
 ```
+
+changes how a clip with sound sounds and saves the project, which must not be open in Nuzky; what is not given\
+stays as the clip has it. Voices: higher, lower, robot, telephone, megaphone, radio; rooms: echo, smallRoom,\
+largeRoom, hall; the equalizer takes decibels from -12 to 12. The clip stays as long and as loud
+
+```text
+nuzky sound-effects <project.json> <clip id> [the same] --listen <before.wav> <after.wav>
+```
+
+saves what the clip sounds like alone before and after, to listen to; changes nothing in the project
 
 **Not settled yet:** Added after Nuzky 0.1.21.
 
@@ -285,13 +300,14 @@ Cut an object out of a clip by pointing at it in one frame.
 
 ```text
 nuzky cutout <project.json> <clip id> [keep|remove|off] [--at <seconds> [--object <x,y>]... [--not <x,y>]...]
-    cuts an object out of a video or image clip and saves the project, which must not be open in Nuzky: marks it in the
-    frame at that time of the timeline by points on it, and by points that are not it, each from the left and the top of
-    the clip's whole upright picture, 0 to 1; without points the object is not in the picture there; keep, the default,
-    keeps the object and takes out everything else, remove the other way round, off shows the clip as recorded;
-    downloads the model first, follows the object through the clip and prints where it is not sure of the outline and
-    where it does not see the object, in seconds, to mark it there too
 ```
+
+cuts an object out of a video or image clip and saves the project, which must not be open in Nuzky: marks it in the\
+frame at that time of the timeline by points on it, and by points that are not it, each from the left and the top of\
+the clip's whole upright picture, 0 to 1; without points the object is not in the picture there; keep, the default,\
+keeps the object and takes out everything else, remove the other way round, off shows the clip as recorded;\
+downloads the model first, follows the object through the clip and prints where it is not sure of the outline and\
+where it does not see the object, in seconds, to mark it there too
 
 **Not settled yet:** Added after Nuzky 0.1.21.
 
@@ -317,9 +333,10 @@ Take the shake out of a clip.
 
 ```text
 nuzky stabilize <project.json> <clip id> [smooth|tripod|off] [--strength <0-1>]
-    takes the camera's shake out of a video clip, or holds it still as on a tripod, and saves the project, which must
-    not be open in Nuzky; prints how much the picture is enlarged and how much it shakes before and after
 ```
+
+takes the camera's shake out of a video clip, or holds it still as on a tripod, and saves the project, which must\
+not be open in Nuzky; prints how much the picture is enlarged and how much it shakes before and after
 
 **Not settled yet:** Added after Nuzky 0.1.21.
 
@@ -345,11 +362,16 @@ Make a small or old clip twice as large and sharper. Compare one frame first.
 
 ```text
 nuzky enhance <project.json> <clip id> [on|off]
-    shows an enlarged, sharper copy of a small or old video or image clip, or the original again, and saves the
-    project, which must not be open in Nuzky; downloads the model first and prints how much sharper it came out
-nuzky enhance <project.json> <clip id> --compare <seconds> <before.png> <after.png>
-    the picture at that time of the timeline before and after, with about how long the clip would take; changes nothing
 ```
+
+shows an enlarged, sharper copy of a small or old video or image clip, or the original again, and saves the\
+project, which must not be open in Nuzky; downloads the model first and prints how much sharper it came out
+
+```text
+nuzky enhance <project.json> <clip id> --compare <seconds> <before.png> <after.png>
+```
+
+the picture at that time of the timeline before and after, with about how long the clip would take; changes nothing
 
 **Not settled yet:** Added after Nuzky 0.1.21.
 
@@ -375,10 +397,11 @@ How a clip moves between two keyframes.
 
 ```text
 nuzky curve <project.json> <clip id> <keyframe | all> <linear | easeIn | easeOut | smooth | x1,y1,x2,y2>
-    how a clip moves from a keyframe, 1 being its first, to the next one, or between all of them, and saves the
-    project, which must not be open in Nuzky; the numbers are those of a CSS cubic-bezier, x from 0 to 1 and y from
-    -0.6 to 1.6, where a y over 1 overshoots: 0.34,1.56,0.64,1
 ```
+
+how a clip moves from a keyframe, 1 being its first, to the next one, or between all of them, and saves the\
+project, which must not be open in Nuzky; the numbers are those of a CSS cubic-bezier, x from 0 to 1 and y from\
+-0.6 to 1.6, where a y over 1 overshoots: 0.34,1.56,0.64,1
 
 **Not settled yet:** Added after Nuzky 0.1.21.
 
@@ -406,9 +429,10 @@ Split the sound of clips into the voice and everything else.
 
 ```text
 nuzky split-voice <project.json> [<clip id>...]
-    splits the sound of the clips, or of every main-track clip, into clips of the voice and the background on audio
-    tracks and saves the project, which must not be open in Nuzky; downloads the model first
 ```
+
+splits the sound of the clips, or of every main-track clip, into clips of the voice and the background on audio\
+tracks and saves the project, which must not be open in Nuzky; downloads the model first
 
 **Not settled yet:** Added after Nuzky 0.1.21.
 
@@ -439,8 +463,10 @@ nuzky split-voice video.nuzky de81ce27a1a1
 The voices that can read a text aloud.
 
 ```text
-nuzky voices                            the voices of read-aloud with their languages, as JSON
+nuzky voices
 ```
+
+the voices of read-aloud with their languages, as JSON
 
 **Not settled yet:** Added after Nuzky 0.1.21. The voices can change.
 
@@ -477,8 +503,9 @@ Download a voice.
 
 ```text
 nuzky voices download <voice id> [--agree-to-terms]
-    downloads the model of a voice; one with terms of use prints them and is downloaded only with --agree-to-terms
 ```
+
+downloads the model of a voice; one with terms of use prints them and is downloaded only with --agree-to-terms
 
 **Not settled yet:** Added after Nuzky 0.1.21.
 
@@ -499,9 +526,11 @@ nuzky voices download en-heart
 The models that recognise speech, how good each is and which fits this computer.
 
 ```text
-nuzky speech-models [<language>]        the models of transcripts and captions with their size, how many words they get
-    wrong, how quick they are and the one for this computer and the language, such as cs, as JSON
+nuzky speech-models [<language>]
 ```
+
+the models of transcripts and captions with their size, how many words they get\
+wrong, how quick they are and the one for this computer and the language, such as cs, as JSON
 
 **Not settled yet:** Added after Nuzky 0.1.21.
 
@@ -540,12 +569,13 @@ nuzky speech-models en
 
 ### nuzky speech-models download
 
-Download one of those models. Needed once before anything that works with words.
+Download one of those models. Needed once before anything that works with words. With `en` or `cs` it also downloads the model that times the words.
 
 ```text
 nuzky speech-models download <model id> [<language>]
-    downloads a model and what recognising the language needs beside it; one that was stopped goes on
 ```
+
+downloads a model and what recognising the language needs beside it; one that was stopped goes on
 
 **Not settled yet:** Added after Nuzky 0.1.21.
 
@@ -571,8 +601,10 @@ nuzky speech-models download base en
 Delete a downloaded model.
 
 ```text
-nuzky speech-models remove <model id>   deletes a downloaded model; transcripts and captions made with it stay
+nuzky speech-models remove <model id>
 ```
+
+deletes a downloaded model; transcripts and captions made with it stay
 
 **Not settled yet:** Added after Nuzky 0.1.21.
 
@@ -594,12 +626,17 @@ Have a voice read a text into the project, with captions if you want them.
 
 ```text
 nuzky read-aloud <project.json> <text | @file | -> --voice <voice id> [--at <seconds>] [--captions]
-    a voice reads the text, that of a file or of the standard input aloud on this computer; the speech goes on an audio
-    track at <seconds>, 0 by default, with captions of its words when asked for, and the project is saved, which must
-    not be open in Nuzky; downloads an English voice first, a Czech one has to be downloaded with nuzky voices
-nuzky read-aloud <project.json> <text | @file | -> --clip <clip id> [--voice <voice id>] [--captions]
-    reads the changed text in place of a clip read aloud before; its captions follow the new words
 ```
+
+a voice reads the text, that of a file or of the standard input aloud on this computer; the speech goes on an audio\
+track at &lt;seconds&gt;, 0 by default, with captions of its words when asked for, and the project is saved, which must\
+not be open in Nuzky; downloads an English voice first, a Czech one has to be downloaded with nuzky voices
+
+```text
+nuzky read-aloud <project.json> <text | @file | -> --clip <clip id> [--voice <voice id>] [--captions]
+```
+
+reads the changed text in place of a clip read aloud before; its captions follow the new words
 
 **Not settled yet:** Added after Nuzky 0.1.21.
 
@@ -637,8 +674,9 @@ Frames of the video worth a cover, best first.
 
 ```text
 nuzky thumbnail-frames <project.json> [--format 9:16|16:9]
-    frames worth a cover, best first, as JSON; downloads missing face models first
 ```
+
+frames worth a cover, best first, as JSON; downloads missing face models first
 
 **Writes:** Nothing. Downloads the face models the first time.
 
@@ -674,8 +712,9 @@ The outline of the person or main object in one frame, white on black.
 
 ```text
 nuzky mask <project.json> <seconds> <out.png>
-    the subject of that frame as a grayscale alpha PNG; downloads the mask model first
 ```
+
+the subject of that frame as a grayscale alpha PNG; downloads the mask model first
 
 **Writes:** The picture. It replaces a file of that name. Downloads the model the first time.
 
@@ -712,10 +751,11 @@ Write the project's cover or YouTube thumbnail. The cover is made in the app or 
 
 ```text
 nuzky thumbnail <project.json> cover_9x16|youtube_16x9 <out.png|out.jpg>
-    the project's cover or YouTube thumbnail at full size; downloads the mask model first when it needs one
 ```
 
-**Writes:** The picture. It replaces a file of that name.
+the project's cover or YouTube thumbnail at full size; downloads the mask model first when it needs one
+
+**Writes:** The picture. It replaces a file of that name. Downloads a model the first time, when the cover needs one.
 
 **Output:** JSON on the standard output with the size, and how much of each text the person hides.
 
@@ -741,12 +781,34 @@ nuzky thumbnail video.nuzky cover_9x16 cover.jpg
 Download the models other commands need, ahead of time. Every command downloads its own when it is missing.
 
 ```text
-nuzky vision-models                     download the face, person and subject models
-nuzky vision-models scene               download the scene model of describe_clip and track_object
-nuzky vision-models separation          download the model of split-voice
-nuzky vision-models object              download the model of cutout
-nuzky vision-models enhance             download the model of enhance
+nuzky vision-models
 ```
+
+download the face, person and subject models
+
+```text
+nuzky vision-models scene
+```
+
+download the scene model of describe_clip and track_object
+
+```text
+nuzky vision-models separation
+```
+
+download the model of split-voice
+
+```text
+nuzky vision-models object
+```
+
+download the model of cutout
+
+```text
+nuzky vision-models enhance
+```
+
+download the model of enhance
 
 **Writes:** The models in Nuzky's data folder.
 
@@ -767,8 +829,10 @@ nuzky vision-models scene
 The saved templates, yours and Nuzky's, with their shots.
 
 ```text
-nuzky template list                     the user's templates and those made by Nuzky, with their shots, as JSON
+nuzky template list
 ```
+
+the user's templates and those made by Nuzky, with their shots, as JSON
 
 **Not settled yet:** Added after Nuzky 0.1.21.
 
@@ -810,9 +874,10 @@ Keep a project as a template.
 
 ```text
 nuzky template save <project.nuzky> <name> [--replace]
-    keeps the project as a template: its texts, caption look, animations, transitions, music and layout stay, and its
-    footage becomes empty shots; what does not go in is listed
 ```
+
+keeps the project as a template: its texts, caption look, animations, transitions, music and layout stay, and its\
+footage becomes empty shots; what does not go in is listed
 
 **Not settled yet:** Added after Nuzky 0.1.21.
 
@@ -840,9 +905,10 @@ Make a project from a template with your clips in its shots.
 
 ```text
 nuzky template use <name | file.nuzkytemplate> <out.nuzky> [<video or picture>...] [--off-beat]
-    a new project of the template with the files in its shots, in order, each trimmed or slowed to its shot; the cuts
-    go to the beat of its song unless --off-beat
 ```
+
+a new project of the template with the files in its shots, in order, each trimmed or slowed to its shot; the cuts\
+go to the beat of its song unless --off-beat
 
 **Not settled yet:** Added after Nuzky 0.1.21.
 
@@ -897,8 +963,9 @@ Add a template from a file. One of the same name gets a number.
 
 ```text
 nuzky template import <file.nuzkytemplate>
-    a template as one file with its media, to use on another computer; import says what this one lacks
 ```
+
+a template as one file with its media, to use on another computer; import says what this one lacks
 
 **Not settled yet:** Added after Nuzky 0.1.21.
 
@@ -991,9 +1058,10 @@ Measure how a finished video is edited, and cut others like it.
 
 ```text
 nuzky style template [--json] [--leave-out <rule>]... [--add | --project <project.nuzky>] (<finished video> | --link <YouTube link> [--rights-confirmed])
-    how a finished video is edited, measured on this computer as numbers only; --add puts it into your style,
-    --project makes one project cut like it
 ```
+
+how a finished video is edited, measured on this computer as numbers only; --add puts it into your style,\
+--project makes one project cut like it
 
 **Writes:** Nothing. With `--add` your style, with `--project` that project.
 
@@ -1025,8 +1093,10 @@ Effects, transitions and colours other people shared. These commands read them f
 List the gallery.
 
 ```text
-nuzky gallery                           the effects, transitions and colour looks of the gallery, as JSON
+nuzky gallery
 ```
+
+the effects, transitions and colour looks of the gallery, as JSON
 
 **Not settled yet:** Added after Nuzky 0.1.21.
 
@@ -1052,9 +1122,10 @@ Add a plugin of the gallery to this computer.
 
 ```text
 nuzky gallery install <plugin id>
-    adds one to this computer after checking every file; one with a script or in another version than you have is
-    installed in the app only
 ```
+
+adds one to this computer after checking every file; one with a script or in another version than you have is\
+installed in the app only
 
 **Not settled yet:** Added after Nuzky 0.1.21.
 
@@ -1080,9 +1151,10 @@ Check a plugin of yours before you share it, and draw its pictures.
 
 ```text
 nuzky gallery prepare <plugin folder> [--picture <image>] [--picture <image>]
-    draws the picture of each of its effects, transitions and colour looks, over your picture when given (a
-    transition goes from the first to the second), and checks the folder as the gallery does
 ```
+
+draws the picture of each of its effects, transitions and colour looks, over your picture when given (a\
+transition goes from the first to the second), and checks the folder as the gallery does
 
 **Not settled yet:** Added after Nuzky 0.1.21.
 
@@ -1109,8 +1181,9 @@ Make the list of a gallery's repository. Only for the people who run one.
 
 ```text
 nuzky gallery index <gallery repository> <commit>
-    checks every plugin of the repository and writes its index.json, whose files are those of the commit
 ```
+
+checks every plugin of the repository and writes its index.json, whose files are those of the commit
 
 **Not settled yet:** Added after Nuzky 0.1.21.
 

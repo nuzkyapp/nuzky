@@ -16,10 +16,10 @@ The inputs, the access and the full descriptions come from the running program, 
 | Only reads with some arguments, named at the tool | [`job`](#job), [`analyze`](#analyze), [`edit_transcript`](#edit_transcript), [`get_cuts`](#get_cuts), [`translate_captions`](#translate_captions), [`zoom_on_clicks`](#zoom_on_clicks), [`mark_object`](#mark_object), [`enhance_clip`](#enhance_clip), [`mix_sound`](#mix_sound), [`cut_to_beats`](#cut_to_beats), [`measure_template`](#measure_template), [`plugin_gallery`](#plugin_gallery), [`run_plugin`](#run_plugin) |
 | Changes the project | [`begin_run`](#begin_run), [`apply_edits`](#apply_edits), [`end_run`](#end_run), [`undo_run`](#undo_run), [`undo_to`](#undo_to), [`resolve_recovery`](#resolve_recovery), [`import_media`](#import_media), [`relink_media`](#relink_media), [`import_web_image`](#import_web_image), [`add_youtube_video`](#add_youtube_video), [`add_sticker`](#add_sticker), [`edit_transcript`](#edit_transcript), [`choose_take`](#choose_take), [`correct_words`](#correct_words), [`rough_cut`](#rough_cut), [`build_captions`](#build_captions), [`translate_captions`](#translate_captions), [`reframe`](#reframe), [`follow_object`](#follow_object), [`apply_zooms`](#apply_zooms), [`apply_motion`](#apply_motion), [`zoom_on_clicks`](#zoom_on_clicks), [`mark_object`](#mark_object), [`enhance_clip`](#enhance_clip), [`mix_sound`](#mix_sound), [`add_sound`](#add_sound), [`cut_to_beats`](#cut_to_beats), [`split_voice`](#split_voice), [`add_speech`](#add_speech), [`propose_chapters`](#propose_chapters), [`propose_reels`](#propose_reels), [`make_reels`](#make_reels), [`use_template`](#use_template), [`run_plugin`](#run_plugin) |
 | Writes new files | [`get_cuts`](#get_cuts), [`rough_cut`](#rough_cut), [`export_thumbnail`](#export_thumbnail), [`make_reels`](#make_reels), [`export_video`](#export_video), [`export_timeline`](#export_timeline) |
-| Changes Nuzky's own data on this computer | [`import_web_image`](#import_web_image), [`add_youtube_video`](#add_youtube_video), [`transcribe`](#transcribe), [`analyze`](#analyze), [`set_cut_level`](#set_cut_level), [`add_sound`](#add_sound), [`change_style`](#change_style), [`measure_template`](#measure_template), [`save_template`](#save_template), [`use_template`](#use_template), [`plugin_gallery`](#plugin_gallery), [`save_plugin`](#save_plugin) |
+| Changes Nuzky's own data on this computer | [`import_web_image`](#import_web_image), [`add_youtube_video`](#add_youtube_video), [`add_sticker`](#add_sticker), [`transcribe`](#transcribe), [`analyze`](#analyze), [`set_cut_level`](#set_cut_level), [`rough_cut`](#rough_cut), [`mix_sound`](#mix_sound), [`add_sound`](#add_sound), [`add_speech`](#add_speech), [`export_video`](#export_video), [`change_style`](#change_style), [`measure_template`](#measure_template), [`save_template`](#save_template), [`use_template`](#use_template), [`plugin_gallery`](#plugin_gallery), [`save_plugin`](#save_plugin), [`run_plugin`](#run_plugin) |
 | Uses the internet | [`import_web_image`](#import_web_image), [`add_youtube_video`](#add_youtube_video), [`mix_sound`](#mix_sound), [`search_sounds`](#search_sounds), [`add_sound`](#add_sound), [`measure_template`](#measure_template), [`plugin_gallery`](#plugin_gallery) |
 
-Everything but reading needs a server started with `--allow-write`; without it those calls fail with `READ_ONLY`. A model a tool lacks is downloaded only after the person agreed in the open app; without the app the tool answers `MODEL_MISSING`.
+Everything but reading needs a server started with `--allow-write`; without it those calls fail with `READ_ONLY`. A model a tool lacks is downloaded only after the person agreed in the open app; without the app the tool answers `MODEL_MISSING`. The one exception is [`transcribe`](#transcribe), which downloads the model that times words by itself.
 
 ## Contents
 
@@ -728,7 +728,7 @@ End the owning run: keep saves all its edits as ONE undo entry; discard drops th
 
 ### undo_run
 
-Take back a whole run you kept, when nothing was done after it.
+Take back a whole run you kept, when nothing was done after it and the server still runs. Later, use `list_history` and `undo_to`.
 
 **Access:** Changes the project.
 
@@ -738,7 +738,7 @@ Take back a whole run you kept, when nothing was done after it.
 
 **Output:** The new `revision`.
 
-**Errors:** `RUN_ACTIVE`, `UNDO_UNAVAILABLE`
+**Errors:** `INVALID_RUN`, `RUN_ACTIVE`, `UNDO_UNAVAILABLE`
 
 **Example**
 
@@ -892,7 +892,7 @@ Wait for long work, read how far it is, or cancel it. Exports, speech recognitio
 - `job_id` (string; required)
 - `timeout_s` (integer; optional)
 
-**Output:** `status` (`running`, `done`, `failed` or `cancelled`), `phase`, `progress` and, once done, `result`. `wait` answers after 25 seconds at the latest, so call it again while the job runs.
+**Output:** `status` (`running`, `done`, `failed` or `cancelled`), `phase`, `progress` and, once done, `result`. `wait` answers after 25 seconds, or after `timeout_s` up to 30, so call it again while the job runs.
 
 **Errors:** `UNKNOWN_JOB`
 
@@ -1109,7 +1109,7 @@ Add the video from a YouTube link the user gave to the project's media, as ONE e
 
 Put an emoji or one of Nuzky's stickers over the video.
 
-**Access:** Changes the project.
+**Access:** Changes the project and changes Nuzky's own data on this computer.
 
 **Input**
 
@@ -1306,7 +1306,7 @@ The models transcribe can use, as Settings › Models compares them: size, downl
 
 ### transcribe
 
-Recognise what is said, with a time for every word. Needed once for each recording before anything that works with words.
+Recognise what is said, with a time for every word. Needed once for each recording before anything that works with words. The first time for English or Czech it also downloads a model that times the words (207 or 373 MB) without asking, unless it is there.
 
 **Access:** Changes Nuzky's own data on this computer.
 
@@ -1745,7 +1745,7 @@ Move the Transcript panel's slider from Natural to Aggressive, when the user ask
 
 A whole rough cut in one call: cut the words you name, shorten pauses, reframe, add captions and export.
 
-**Access:** Changes the project and writes new files.
+**Access:** Changes the project and writes new files and changes Nuzky's own data on this computer.
 
 **Input**
 
@@ -2453,7 +2453,7 @@ The quietest place near a timeline time, for a cut that takes no syllable or bre
 
 The sound of the whole video. Without `run_id` it listens and says what is wrong; with it, it cleans the voice, adds music and lowers it under speech.
 
-**Access:** Only reads without `run_id`. Otherwise it changes the project. Uses the internet.
+**Access:** Only reads without `run_id`. Otherwise it changes the project and changes Nuzky's own data on this computer. Uses the internet.
 
 **Not settled yet:** Added after Nuzky 0.1.21.
 
@@ -2750,7 +2750,7 @@ Split the sound of clips into the voice and the background (music, the street, t
 
 Have a voice on this computer read a text aloud, with captions if you want them.
 
-**Access:** Changes the project.
+**Access:** Changes the project and changes Nuzky's own data on this computer.
 
 **Not settled yet:** Added after Nuzky 0.1.21. The voices and their names can change.
 
@@ -3256,7 +3256,7 @@ Make each reel candidate in ids (get_state.reel_candidates) a project of its own
 
 Write the video, or only its sound, to a new file.
 
-**Access:** Writes new files.
+**Access:** Writes new files and changes Nuzky's own data on this computer.
 
 **Input**
 
@@ -3963,7 +3963,7 @@ Save a plugin the user asked for, or a fix of one, into Nuzky's plugins folder a
 
 Run a plugin on this project. `dry_run` says what it would do.
 
-**Access:** Only reads with `dry_run: true`. Otherwise it changes the project.
+**Access:** Only reads with `dry_run: true`. Otherwise it changes the project and changes Nuzky's own data on this computer.
 
 **Input**
 
@@ -4059,7 +4059,7 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | --- | --- |
 | `AGENT_ACCESS_OFF` | The person has not turned on Agent access in Nuzky (Settings, AI). Only for `--current`. |
 | `AMBIGUOUS_CAPTIONS` | There are several caption tracks of the speech. Replace one with `apply_edits` and `replaceCaptions`. |
-| `APP_CLOSED` | Nuzky closed the project, quit or turned Agent access off. The next call attaches to the project open then, so read `get_state` before you edit. |
+| `APP_CLOSED` | Nuzky closed the project, quit or turned Agent access off. With `--current` the next call attaches to the project open then, so read `get_state` before you edit. With `--project`, start the server again. |
 | `APP_NOT_RUNNING` | No project is open in Nuzky. Only for `--current`. |
 | `AUDIO_NOT_READY` | The sound is being prepared. The message names a job; wait for it, then call again. |
 | `BLOCKED_ADDRESS` | The address is this computer or a private network. Never try it again. |
@@ -4091,7 +4091,7 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `INVALID_LINK` | This is no link to a YouTube video. |
 | `INVALID_NAME` | The name of a template or a shot is one short line. |
 | `INVALID_RANGE` | A time is outside the video or the range is empty. |
-| `INVALID_RUN` | The run is not open, or it belongs to another client. Open a new one. |
+| `INVALID_RUN` | The run is not open, it belongs to another client, or the server was started again since. Open a new one; to take back an older run, use `undo_to`. |
 | `INVALID_SELECTION` | Give `delete` or `keep`, not both. |
 | `INVALID_TAKE` | The takes changed since you read them. Call `analyze` again. |
 | `INVALID_URL` | Give a whole https address. |

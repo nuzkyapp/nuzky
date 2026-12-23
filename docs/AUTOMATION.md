@@ -64,7 +64,7 @@ On Linux also add `env_vars = ["XDG_RUNTIME_DIR"]` under `[mcp_servers.nuzky]` i
 }
 ```
 
-After connecting by hand, turn on **Agent access** in Settings › AI. Until you do, every call answers `AGENT_ACCESS_OFF`.
+After connecting by hand, turn on **Agent access** in Settings › AI. Until you do, every call but `get_guide` answers `AGENT_ACCESS_OFF`.
 
 ### What the options mean
 
@@ -79,7 +79,7 @@ After connecting by hand, turn on **Agent access** in Settings › AI. Until you
 With `--project` and Nuzky closed, the server does everything itself: it cuts, adds captions and exports. You need two things first:
 
 - **A project file.** Make one in Nuzky and close it, or with `nuzky new`.
-- **A speech model**, for anything that works with words. Transcribe any video once in Nuzky's Transcript tab and it is there, or run `nuzky speech-models download large-v3-turbo-q5_0`. Without the app nobody can be asked about a download, so tools that lack a model answer `MODEL_MISSING` and say how to get it.
+- **A speech model**, for anything that works with words. Transcribe any video once in Nuzky's Transcript tab and it is there, or run `nuzky speech-models download large-v3-turbo-q5_0 en` with the language you speak. Without the app nobody can be asked about a download, so tools that lack a model answer `MODEL_MISSING` and say how to get it. There is one exception: `transcribe` downloads the model that times English or Czech words by itself (207 or 373 MB), also when the app is open.
 
 While the server runs, it holds the project. Opening it for writing a second time fails with `PROJECT_BUSY`.
 
@@ -123,7 +123,7 @@ codex exec --skip-git-repo-check \
 
 Keep the third setting: `codex exec` cannot ask you anything, so without it Codex cancels tools that change something. Codex cut the same video to 36.9 seconds.
 
-Not happy with the result? Open the project in Nuzky and undo. The whole edit is one step.
+Not happy with the result? Open the project in Nuzky, click the clock button (**Versions**) in the top bar and restore the version before the edit. The whole edit is one version. Undo itself works only while the project stays open in Nuzky.
 
 ### 2. A script that makes the same cut every time
 
@@ -178,17 +178,19 @@ Nuzky does not ask you before each edit. You decide once, when you connect the a
 
 **With `--allow-write`, without asking again:**
 
-- Change the project. Everything between `begin_run` and `end_run` is one undo step for you.
+- Change the project. Everything between `begin_run` and `end_run` is one undo step in the open app, and one version you can go back from later.
 - Write new files, such as an export, beside the project or where its path says. It never replaces a file that is there.
-- Download a picture, or a free sound from the sound library.
+- Download a picture, a free sound from the sound library, or the model that times words.
 - Change what Nuzky keeps for all your projects: your editing style, templates, plugins and how tight pauses are cut. Its instructions say to agree each change of your style with you first.
 
-**Only you, in the app.** Nuzky itself refuses an agent these:
+**Only you, in the app.** Nuzky's MCP tools refuse an agent these:
 
 - Turn on Agent access.
-- Agree to a download of a model, or to the terms of a voice.
+- Agree to a download of any other model, or to the terms of a voice.
 - Run a plugin that has full access to your computer.
 - Install a gallery plugin that has a script.
+
+An agent that can also run commands in your terminal could still do some of it there, for example with `nuzky voices download`. That is for your agent's own permissions to stop.
 
 **The agent has to ask you, but Nuzky cannot check that it did:** that you have the rights to a YouTube video or song, that you agree with a change of your style, that a template may be replaced, and what to do with a run a crash left unfinished.
 
@@ -203,9 +205,9 @@ Nuzky works on your computer, but the agent does not have to: what it reads, suc
 | Your videos, sounds and pictures | Never |
 | The project file, and its history beside it (`.history.jsonl`) | After every edit |
 | `.lock` and `.checkpoint.json` beside the project | While it is being edited. Do not delete them. |
-| Exports, covers, timelines, captions as `.srt` | When asked for, always as a new file. The command line does replace a file you name. |
+| Exports, covers, timelines, captions as `.srt` | When asked for. The tools always write a new file. `nuzky render`, `frame`, `mask` and `thumbnail` replace a file you name; `nuzky timeline` does not. |
 | New projects | `make_reels`, `nuzky new`, `nuzky template use` |
-| Nuzky's own folder: transcripts, models, downloaded sounds, style, templates, plugins | When a tool needs it |
+| Nuzky's own folder: transcripts, models, downloaded sounds and pictures, stickers, speech read aloud, style, templates, plugins | When a tool needs it |
 
 Do not write into a project file yourself while an agent or Nuzky has it open. Use the tools: they check every edit and keep undo working.
 
@@ -252,10 +254,10 @@ target/debug/nuzky probe clip.mov
 | --- | --- |
 | `APP_NOT_RUNNING` | Open a project in Nuzky, or start the server with `--project`. |
 | `AGENT_ACCESS_OFF` | Turn on Agent access in Settings › AI. |
-| `APP_CLOSED` | You closed the project or opened another. The agent's next call works on the one open now. |
+| `APP_CLOSED` | You closed the project or opened another. With `--current` the agent's next call works on the one open now. With `--project`, restart the agent or its MCP server. |
 | `READ_ONLY` | Add `--allow-write`. |
 | `PROJECT_BUSY` | Close the project in Nuzky, or stop the other agent or script. |
 | `RUN_BUSY` | Another agent is editing, or yours forgot `end_run`. |
-| `MODEL_MISSING` | The message says which model and how to get it. For speech, transcribe a video once in Nuzky or run `nuzky speech-models download large-v3-turbo-q5_0`. |
+| `MODEL_MISSING` | The message says which model and how to get it. For speech, transcribe a video once in Nuzky or run `nuzky speech-models download large-v3-turbo-q5_0 en`. |
 | `OUTPUT_EXISTS` | Choose another file name. |
 | A tool from the reference is missing | Your Nuzky is older than `main`. Update it, or build it from source. |
