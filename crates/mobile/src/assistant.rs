@@ -222,6 +222,7 @@ fn kind_of(kind: ModelKind) -> &'static str {
         ModelKind::Vision => "vision-models",
         ModelKind::Scene => "scene-model",
         ModelKind::Separation => "separation-model",
+        ModelKind::Enhance => "enhance-model",
     }
 }
 

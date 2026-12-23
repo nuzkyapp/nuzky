@@ -180,6 +180,8 @@ pub struct Backend {
     scene_refused: vision_models::Refused,
     /// As `vision_refused`, for the model that splits sound.
     separation_refused: vision_models::Refused,
+    /// Why the enhancing model cannot be had.
+    enhance_refused: vision_models::Refused,
     /// How long a job this client's tool starts, or the sound it prepares, is waited for before the tool answers: the
     /// panel's own agents, which have a Stop of their own; an MCP client gets the job at once, to cancel it if it wants,
     /// but the sound a tool needs is waited for up to 10 s for it too.
@@ -232,6 +234,7 @@ impl Backend {
             glances: Mutex::default(),
             scene_refused: Arc::default(),
             separation_refused: Arc::default(),
+            enhance_refused: Arc::default(),
             answer_within: None,
             phone: None,
         })
@@ -675,6 +678,7 @@ impl Backend {
             "reframe" => self.reframe(parse(arguments)?, state),
             "follow_object" => self.follow_object(parse(arguments)?, state),
             "split_voice" => self.split_voice(parse(arguments)?, state),
+            "enhance_clip" => self.enhance_clip(parse(arguments)?, state),
             "transcribe" => self.transcribe(parse(arguments)?, state),
             "get_transcript" => self.get_transcript(parse(arguments)?, state),
             "get_cuts" => self.get_cuts(parse(arguments)?, state),
@@ -780,6 +784,10 @@ impl Backend {
         let on_head = nuzky_engine::render::on_heads(&project, &self.host.cache_dir, &times);
         if !on_head.is_empty() {
             info["on_head"] = json!(on_head);
+        }
+        let enhancing = media::not_enhanced_yet(&project, &self.host.cache_dir);
+        if !enhancing.is_empty() {
+            info["not_enhanced_yet"] = json!(enhancing);
         }
         let stabilized = media::stabilized(&project, &self.host.cache_dir);
         if !stabilized.is_empty() {
@@ -1964,6 +1972,66 @@ impl Backend {
                     .map(|(id, [voice, background])| json!({"clip_id": id, "voice": voice, "background": background}))
                     .collect();
                 Ok(json!({"clips": clips, "revision": applied.stamp.revision}))
+            },
+        )
+    }
+
+    /// Compares one picture of a clip before and after enhancing, or enhances the clip as one edit of the run.
+    fn enhance_clip(&self, args: EnhanceClip, state: &SessionState) -> Result<Value> {
+        use nuzky_engine::enhance::{HELPS, enlarged, gain, missing, only, unfit_file};
+        nuzky_engine::enhance::available()?;
+        let project = self.media_project(&state.project);
+        let (_, asset) = crate::enhance::clip(&project, &args.clip_id).context("INVALID_ARGUMENTS")?;
+        ensure!(Path::new(&asset.path).is_file(), "MEDIA_MISSING: {}", asset.path);
+        if let Some(reason) = unfit_file(asset) {
+            anyhow::bail!("CANNOT_ENHANCE: {reason}");
+        }
+        let run_id = match (&args.run_id, args.compare_at_us) {
+            (_, Some(_)) => None,
+            (Some(run_id), None) => {
+                owns_run(state, run_id)?;
+                Some(run_id.clone())
+            }
+            (None, None) => anyhow::bail!("INVALID_ARGUMENTS: pass run_id, or compare_at_us to only compare"),
+        };
+        vision_models::check(nuzky_vision::models::ENHANCE, &self.enhance_refused)?;
+        let refused = self.enhance_refused.clone();
+        let host = Arc::downgrade(&self.host);
+        let cache = self.host.cache_dir.clone();
+        let (width, height) = enlarged((asset.width, asset.height));
+        let run = run_id.clone().or_else(|| state.open_run.as_ref().map(|run| run.run_id.clone()));
+        self.host.start_job(
+            &self.client.id,
+            run.as_deref(),
+            "enhance",
+            state.stamp.clone(),
+            move |cancel, progress| {
+                vision_models::ensure(nuzky_vision::models::ENHANCE, &refused, &cancel, &progress)?;
+                let wanted = only(&project, std::slice::from_ref(&args.clip_id));
+                let left = missing(&cache, &wanted);
+                if let Some(at_us) = args.compare_at_us {
+                    progress.set("enhancing_one_picture", None);
+                    let made = crate::enhance::look(&project, &cache, &args.clip_id, at_us, &cancel)?;
+                    let path = media::before_after(&made, &cache)?;
+                    let seconds = nuzky_vision::enhance::seconds(&cache, &left).ceil();
+                    return Ok(json!({"before_after_path": path, "width": width, "height": height, "seconds": seconds,
+                        "sharper": crate::enhance::hundredths(made.gain), "helps": made.gain >= HELPS}));
+                }
+                let models = nuzky_analysis::models_dir();
+                for (asset, chunks) in &left {
+                    nuzky_vision::enhance::prepare_file(asset, chunks, &cache, &models, &cancel, &mut |p| {
+                        progress.set("enhancing", Some(p))
+                    })?;
+                }
+                check_cancel(&cancel)?;
+                let sharper = gain(&cache, &project, &args.clip_id);
+                let host = host.upgrade().context("APP_CLOSED: project is closed")?;
+                let on = json!({"type": "updateClip", "clipId": args.clip_id, "enhance": true});
+                let run_id = run_id.unwrap_or_default();
+                let edit = vec![serde_json::from_value(on)?];
+                let applied = host.session.apply_edits(&run_id, &new_id(), edit, Expect::default())?;
+                Ok(json!({"clip_id": args.clip_id, "width": width, "height": height, "sharper": sharper.map(crate::enhance::hundredths),
+                    "helps": sharper.map(|gain| gain >= HELPS), "revision": applied.stamp.revision}))
             },
         )
     }
@@ -3925,6 +3993,8 @@ impl Backend {
     /// Fails with `MATTE_NOT_READY` naming a job that finds the person in the frames the project's backgrounds
     /// show, when some are not found yet; a running one is named again instead of starting the work twice.
     fn require_mattes(&self, project: &Project, state: &SessionState) -> Result<()> {
+        // A copy of an enhanced clip takes minutes; a look at the frames shows the original until it is made.
+        let project = &nuzky_engine::enhance::off(project);
         let cache = self.host.cache_dir.clone();
         if nuzky_engine::matte::prepared(&cache, project) {
             return Ok(());
@@ -5043,6 +5113,7 @@ mod transcript_tests {
             glances: Mutex::default(),
             scene_refused: Arc::default(),
             separation_refused: Arc::default(),
+            enhance_refused: Arc::default(),
             answer_within: None,
             phone: None,
         };

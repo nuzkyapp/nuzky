@@ -23,6 +23,10 @@ realfft = "3.5.0"
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["load-dynamic"] }
 
+# Its build for the Mac runs the enlarging model on the graphics chip through Core ML.
+[target.'cfg(target_os = "macos")'.dependencies]
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["coreml"] }
+
 # Microsoft's build for iOS is a static library, so there it is linked into the app: scripts/ios/build-engine.sh.
 # On Android the engine links the shared library from Microsoft's AAR: scripts/android/build-engine.sh.
 [target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]

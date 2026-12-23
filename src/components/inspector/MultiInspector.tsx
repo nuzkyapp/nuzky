@@ -9,6 +9,7 @@ import { Button, IconButton, PresetTile, Section, Segmented, Slider } from "../u
 import { InspectorHeader, QUIET } from "./Header";
 import { BackgroundSection } from "./BackgroundSection";
 import { ChromaKeySection } from "./ChromaKeySection";
+import { EnhanceSection } from "./EnhanceSection";
 import { EyeContactSection } from "./EyeContactSection";
 import { StabilizeSection } from "./StabilizeSection";
 import { DuckingRow, MonoRow, VoiceSection, speedSlider } from "./MediaSections";
@@ -307,6 +308,7 @@ export function MultiInspector({ ids }: { ids: string[] }) {
         {all("transform") && <TransformRows found={found} coalesce={coalesce} />}
         {all("text") && <StyleRows found={found} coalesce={coalesce} />}
         {info.every((i) => i.kind === "video") && <StabilizeSection clips={found.map((f) => f.clip)} />}
+        {all("adjust") && found.every((f) => f.clip.content.type === "media") && <EnhanceSection clips={found.map((f) => f.clip)} />}
         {all("adjust") && <BackgroundSection clips={found.map((f) => f.clip)} />}
         {all("adjust") && <ChromaKeySection clips={found.map((f) => f.clip)} />}
         {info.every((i) => i.kind === "video") && <EyeContactSection clips={found.map((f) => f.clip)} />}

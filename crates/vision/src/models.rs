@@ -155,6 +155,29 @@ pub const SEPARATOR_WEIGHTS: Model = Model {
 /// What splitting sound into voice and background reads. Not part of `ALL`, as `SCENE` is not.
 pub const SEPARATION: &[Model] = &[SEPARATOR, SEPARATOR_WEIGHTS];
 
+// Two enlarging networks by Philip Hofmann, CC-BY-4.0 as his model cards say of the weights themselves: one that stays
+// with the picture and one that also takes blur and compression out. They are mixed (`crate::enhance`). Real-ESRGAN's own
+// weights are not used: its authors have not said whether the licence of their code covers them.
+
+pub const ENLARGER: Model = Model {
+    file: "2x-nomosuni-compact-multijpg.safetensors",
+    label: "enhancing model",
+    url: "https://huggingface.co/Phips/2xNomosUni_compact_multijpg/resolve/4774921957bcbd222e7e4861728b02ebb3502c31/2xNomosUni_compact_multijpg.safetensors",
+    size: 1_205_456,
+    sha256: "ea51bc7aa05c801e42c85aa84007b8bb1dcd3f11d85d5979b26b29e4c8610401",
+};
+
+pub const RESTORER: Model = Model {
+    file: "2x-nomosuni-compact-otf-medium.safetensors",
+    label: "enhancing model for old footage",
+    url: "https://huggingface.co/Phips/2xNomosUni_compact_otf_medium/resolve/3241c877a6e09036f9e466c840822bb066f11c44/2xNomosUni_compact_otf_medium.safetensors",
+    size: 2_406_816,
+    sha256: "4082ee58d31c565e5790984cede8f896873de30db15f4418caab6b7a411fd537",
+};
+
+/// What enhancing a clip reads. Not part of `ALL`, as `SCENE` is not.
+pub const ENHANCE: &[Model] = &[ENLARGER, RESTORER, YUNET];
+
 /// What choosing thumbnail frames reads.
 pub const FRAMES: &[Model] = &[YUNET, FACE_MESH, BLENDSHAPES, SELFIE];
 /// What cutting the person out of every frame for a clip's background reads.
@@ -185,6 +208,8 @@ pub fn require(models: &[Model], dir: &Path) -> Result<()> {
             "nuzky vision-models scene"
         } else if missing.iter().all(|m| SEPARATION.contains(m)) {
             "nuzky vision-models separation"
+        } else if missing.contains(&ENLARGER) || missing.contains(&RESTORER) {
+            "nuzky vision-models enhance"
         } else {
             "nuzky vision-models"
         };

@@ -18,6 +18,8 @@ const SOUND: &[&str] = &["pcm", "stems", "voice", "dereverb", "sounds"];
 /// pictures sent to agents and what agents are told the files show.
 const PICTURES: &[&str] = &["proxy", "matte", "eyes", "motion", "masks", "posters", "attachments", "looks"];
 const YOUTUBE: &[&str] = &["youtube"];
+/// The sharper copies of enhanced clips, apart as they are large and take minutes to make again.
+const ENHANCED: &[&str] = &["enhanced"];
 /// A file being written is never removed under its writer; one left from a crash goes once it is this old.
 const UNFINISHED_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -28,6 +30,7 @@ pub enum StorageGroupId {
     Sound,
     Pictures,
     Youtube,
+    Enhanced,
     Models,
     Data,
 }
@@ -79,10 +82,11 @@ pub fn blocked(busy: &Busy) -> Blocked {
     if busy.editing {
         let reason = "Wait for the AI to finish editing. It may be using these files.";
         blocked.extend(
-            [StorageGroupId::Sound, StorageGroupId::Pictures, StorageGroupId::Youtube].map(|g| (g, reason.into())),
+            [StorageGroupId::Sound, StorageGroupId::Pictures, StorageGroupId::Youtube, StorageGroupId::Enhanced]
+                .map(|g| (g, reason.into())),
         );
     }
-    for group in [StorageGroupId::Sound, StorageGroupId::Pictures] {
+    for group in [StorageGroupId::Sound, StorageGroupId::Pictures, StorageGroupId::Enhanced] {
         if let Some(reason) = job_blocks(group, busy.jobs) {
             blocked.push((group, reason));
         }
@@ -103,6 +107,7 @@ pub fn clearable(group: &str) -> Result<StorageGroupId, String> {
         "sound" => Ok(StorageGroupId::Sound),
         "pictures" => Ok(StorageGroupId::Pictures),
         "youtube" => Ok(StorageGroupId::Youtube),
+        "enhanced" => Ok(StorageGroupId::Enhanced),
         _ => Err(format!("INVALID_INPUT: Nuzky doesn't clear {group:?}")),
     }
 }
@@ -128,6 +133,7 @@ pub fn clear_group(cache: &Path, group: StorageGroupId, blocked: &Blocked, keep:
         StorageGroupId::Sound => (SOUND, "sound"),
         StorageGroupId::Pictures => (PICTURES, "pictures"),
         StorageGroupId::Youtube => (YOUTUBE, "youtube"),
+        StorageGroupId::Enhanced => (ENHANCED, "enhanced"),
         StorageGroupId::Models | StorageGroupId::Data => (&[][..], ""),
     };
     let _walk = WALK.lock().unwrap();
@@ -165,6 +171,8 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
             "glance",
             "eyes",
             "stabilize",
+            "enhance",
+            "enhance-look",
             "cover-mask",
             "cover-pick",
             "faces",
@@ -176,6 +184,24 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
             "filmstrip",
             "map",
         ],
+        StorageGroupId::Enhanced => &[
+            "audio",
+            "split",
+            "split-sound",
+            "voice",
+            "dereverb",
+            "level",
+            "proxy",
+            "matte",
+            "glance",
+            "eyes",
+            "stabilize",
+            "map",
+            "posters",
+            "thumbs",
+            "still",
+            "filmstrip",
+        ],
         _ => &["audio", "split", "split-sound", "voice", "dereverb", "level"],
     };
     let never = [
@@ -183,6 +209,7 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
         "models",
         "vision-models",
         "separation-model",
+        "enhance-model",
         "screen-recording",
         "voiceover",
         "signIn",
@@ -191,7 +218,11 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
         "library",
     ];
     let kind = kinds.iter().find(|kind| !unrelated.contains(&kind.as_str()) && !never.contains(&kind.as_str()))?;
-    let uses = if group == StorageGroupId::Sound { "the prepared sound" } else { "these pictures" };
+    let uses = match group {
+        StorageGroupId::Sound => "the prepared sound",
+        StorageGroupId::Enhanced => "these copies",
+        _ => "these pictures",
+    };
     let what = match kind.as_str() {
         "export" | "cover-export" => "the export",
         "captions" | "transcript" | "transcription" => "speech recognition",
@@ -201,6 +232,7 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
         "matte" | "glance" | "cover-mask" | "cover-pick" => "Nuzky to finish finding the person",
         "eyes" => "Nuzky to finish measuring the eyes",
         "stabilize" => "Nuzky to finish measuring the camera's motion",
+        "enhance" | "enhance-look" => "Nuzky to finish enhancing",
         "map" => "Nuzky to finish looking at your videos",
         "posters" | "thumbs" | "still" | "filmstrip" => "Nuzky to finish drawing the pictures",
         _ => "the analysis",
@@ -256,6 +288,7 @@ fn usage(cache: &Path, blocked: &[(StorageGroupId, String)], keep: &[String]) ->
             cleared(StorageGroupId::Sound, SOUND),
             cleared(StorageGroupId::Pictures, PICTURES),
             cleared(StorageGroupId::Youtube, YOUTUBE),
+            cleared(StorageGroupId::Enhanced, ENHANCED),
             whole(StorageGroupId::Models, &models, models_bytes),
             whole(StorageGroupId::Data, &data, data_bytes),
         ],

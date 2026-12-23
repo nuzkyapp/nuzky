@@ -52,7 +52,7 @@ pub fn answer_model_question(app: AppHandle, id: String, download: bool, model: 
         rep.finish(result.map(|()| None), download.cancel.load(Ordering::Relaxed));
         // Clip backgrounds that waited for the person model find the person now.
         let state = worker_app.state::<AppState>();
-        if download.kind == ModelKind::Vision
+        if matches!(download.kind, ModelKind::Vision | ModelKind::Enhance)
             && failed.is_none()
             && let Ok(open) = state.project()
         {

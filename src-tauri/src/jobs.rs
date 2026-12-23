@@ -29,7 +29,7 @@ pub struct JobEvent {
     #[cfg_attr(
         test,
         ts(
-            type = r#""audio" | "proxy" | "matte" | "eyes" | "stabilize" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "split-sound" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats""#
+            type = r#""audio" | "proxy" | "matte" | "eyes" | "stabilize" | "enhance" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "split-sound" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats""#
         )
     )]
     pub kind: &'static str,
@@ -52,7 +52,7 @@ pub(crate) struct Reporter {
 
 /// Work the person may leave the computer to, which keeps it awake until the job ends. Speech recognition downloads its
 /// model within its own job.
-const KEEPS_AWAKE: [&str; 4] = ["export", "captions", "transcript", "split-sound"];
+const KEEPS_AWAKE: [&str; 5] = ["export", "captions", "transcript", "split-sound", "enhance"];
 
 impl Reporter {
     pub(crate) fn new(app: &AppHandle, id: &str, kind: &'static str, label: String) -> Self {
@@ -176,15 +176,21 @@ pub(crate) fn ensure_mattes(state: &AppState, project: &Project) {
     }
 }
 
-/// Finds the person or measures the eyes or the camera's motion (`People`) in the frames clips show, as `ensure_mattes`
-/// says.
+/// Finds the person, measures the eyes or the camera's motion or makes the enhanced copies (`People`) of what clips show,
+/// as `ensure_mattes` says.
 fn ensure_people(state: &AppState, project: &Project, what: People) {
     let app = state.app.clone();
     let failed = match what {
         People::Mattes => &state.matte_failed,
         People::Eyes => &state.eyes_failed,
         People::Motion => &state.motion_failed,
+        People::Copies => &state.copies_failed,
     };
+    if what == People::Copies {
+        // Turned off, a clip whose copy failed is tried again once it is on.
+        let wanted = nuzky_engine::enhance::needed(project);
+        failed.lock().unwrap().retain(|path| wanted.iter().any(|(asset, _)| asset.path == *path));
+    }
     let failed = failed.lock().unwrap().clone();
     for (asset, chunks) in what.to_prepare(project, &state.cache_dir, &state.jobs, &failed) {
         let id = format!("{}:{}", what.kind(), asset.path);
@@ -194,6 +200,7 @@ fn ensure_people(state: &AppState, project: &Project, what: People) {
             People::Mattes => "person-matte",
             People::Eyes => "eye-measure",
             People::Motion => "camera-motion",
+            People::Copies => "enhance",
         };
         let spawned = std::thread::Builder::new().name(thread.into()).spawn(move || {
             let (app, id) = (worker, job);
@@ -216,6 +223,7 @@ fn ensure_people(state: &AppState, project: &Project, what: People) {
                     People::Mattes => &state.matte_failed,
                     People::Eyes => &state.eyes_failed,
                     People::Motion => &state.motion_failed,
+                    People::Copies => &state.copies_failed,
                 };
                 failed.lock().unwrap().insert(asset.path.clone());
             }
@@ -228,7 +236,7 @@ fn ensure_people(state: &AppState, project: &Project, what: People) {
             if !quitting && let Ok(open) = state.project() {
                 match what {
                     People::Mattes => ensure_mattes(&state, &open),
-                    People::Eyes | People::Motion => ensure_people(&state, &open, what),
+                    People::Eyes | People::Motion | People::Copies => ensure_people(&state, &open, what),
                 }
             }
         });

@@ -98,6 +98,8 @@ interface EditorState {
   sceneModelQuestion: ModelQuestion | null;
   /** An agent needs the voice separation model and Nuzky asks whether to download it. */
   separationModelQuestion: ModelQuestion | null;
+  /** An agent needs the enhancing model and Nuzky asks whether to download it. */
+  enhanceModelQuestion: ModelQuestion | null;
   /** How many AI conversations are on screen; one asks for the face and person models instead of a dialog. */
   aiChats: number;
   /** The download of the face and person models the user agreed to for an agent. */
@@ -106,6 +108,8 @@ interface EditorState {
   sceneModelJob: string | null;
   /** The download of the voice separation model the user agreed to for an agent. */
   separationModelJob: string | null;
+  /** The download of the enhancing model the user agreed to for an agent. */
+  enhanceModelJob: string | null;
 
   /** `opened`: the snapshot of a project just opened, created or booted; others must belong to the open session. */
   setSnap: (snap: Snapshot, keepSelection?: boolean, opened?: boolean) => void;
@@ -452,7 +456,7 @@ function stopsFor(job: JobEvent, project: Project): boolean {
   const [kind, key] = [job.id.slice(0, at), job.id.slice(at + 1)];
   if (["captions", "transcript", "reframe", "follow", "faces", "reels", "cover-pick", "cover-mask", "split-sound"].includes(kind)) return true;
   if (["audio", "split", "voice", "dereverb", "level", "beats"].includes(kind)) return !project.assets.some((a) => a.id === key);
-  if (kind === "proxy" || kind === "matte" || kind === "eyes" || kind === "stabilize") return !project.assets.some((a) => a.path === key);
+  if (kind === "proxy" || kind === "matte" || kind === "eyes" || kind === "stabilize" || kind === "enhance") return !project.assets.some((a) => a.path === key);
   return false;
 }
 
@@ -508,10 +512,12 @@ export const useEditor = create<EditorState>((set, get) => ({
   visionModelQuestion: null,
   sceneModelQuestion: null,
   separationModelQuestion: null,
+  enhanceModelQuestion: null,
   aiChats: 0,
   visionModelJob: null,
   sceneModelJob: null,
   separationModelJob: null,
+  enhanceModelJob: null,
 
   setSnap: (snap, keepSelection = true, opened = false) => {
     const previous = get().snap;
@@ -1095,6 +1101,23 @@ export function setStabilize(ids: string[], stabilize: Stabilize, coalesce?: str
       return project.assets.some((a) => a.id === assetId && a.kind === "video") ? { type: "updateClip", clipId: c.id, stabilize } : null;
     },
     coalesce,
+  );
+}
+
+/** Shows the enhanced copies of these video and image clips, or their originals again (`crates/engine/src/enhance.rs`). */
+export function setEnhance(ids: string[], enhance: boolean) {
+  return editClips(ids, (c) => (c.content.type === "media" ? { type: "updateClip", clipId: c.id, enhance } : null));
+}
+
+/** Stops enhancing the files at `paths`: every clip of them shows its original again, as one undo step. What is made stays. */
+export function stopEnhancing(paths: string[]) {
+  const project = useEditor.getState().snap?.project;
+  if (!project) return;
+  const files = new Set(project.assets.filter((a) => paths.includes(a.path)).map((a) => a.id));
+  const clips = project.tracks.flatMap((t) => t.clips).filter((c) => c.content.type === "media" && files.has(c.content.assetId) && c.content.enhance);
+  void setEnhance(
+    clips.map((c) => c.id),
+    false,
   );
 }
 

@@ -154,37 +154,46 @@ pub enum Missed {
 
 impl VideoWorker {
     pub fn spawn(path: PathBuf) -> Self {
-        Self::start(path, None, false, false)
+        Self::start(path.clone(), None, false, move || VideoDecoder::open(&path))
     }
 
     /// For an HDR export, whose HDR frames it gives in 16-bit floats (`VideoDecoder::deep`).
     pub fn spawn_deep(path: PathBuf) -> Self {
-        Self::start(path, None, false, true)
+        Self::start(path.clone(), None, true, move || VideoDecoder::open(&path))
     }
 
     /// For the preview, which jumps around the file (`VideoDecoder::open_for_seeking`).
     pub fn spawn_for_seeking(path: PathBuf) -> Self {
-        Self::start(path, None, true, false)
+        Self::start(path.clone(), None, false, move || VideoDecoder::open_for_seeking(&path))
     }
 
     /// Decodes a preview proxy (`crate::proxy`), which gives the frames of its original at the same times.
     pub fn spawn_proxy(proxy: PathBuf) -> Self {
-        Self::start(proxy.clone(), Some(proxy), false, false)
+        Self::start(proxy.clone(), Some(proxy.clone()), false, move || VideoDecoder::open_proxy(&proxy))
     }
 
-    fn start(path: PathBuf, proxy: Option<PathBuf>, seeking: bool, deep: bool) -> Self {
+    /// Decodes an enhanced copy (`crate::enhance`), which gives larger frames than its original at the same times.
+    pub(crate) fn spawn_enhanced(copy: crate::enhance::Copy) -> Self {
+        Self::start(PathBuf::from(copy.id()), None, false, move || copy.open())
+    }
+
+    fn start(
+        path: PathBuf,
+        proxy: Option<PathBuf>,
+        deep: bool,
+        open: impl FnOnce() -> anyhow::Result<VideoDecoder> + Send + 'static,
+    ) -> Self {
         let state = State { deep, ..State::default() };
         let shared = Arc::new(Shared { state: Mutex::new(state), cv: Condvar::new() });
         let s = shared.clone();
         let activity = Arc::new(Activity::default());
         let a = activity.clone();
-        let is_proxy = proxy.is_some();
         let (ending, ended) = channel();
         let thread = std::thread::Builder::new()
             .name("video-decode".into())
             .spawn(move || {
                 let _ending = ending;
-                run(s, a, path, is_proxy, seeking, deep)
+                run(s, a, path, deep, open)
             })
             .expect("spawn decoder thread");
         Self {
@@ -321,13 +330,14 @@ impl Drop for VideoWorker {
     }
 }
 
-fn run(shared: Arc<Shared>, activity: Arc<Activity>, path: PathBuf, proxy: bool, seeking: bool, deep: bool) {
-    let opened = match (proxy, seeking) {
-        (true, _) => VideoDecoder::open_proxy(&path),
-        (false, true) => VideoDecoder::open_for_seeking(&path),
-        (false, false) => VideoDecoder::open(&path),
-    };
-    let mut decoder = match opened {
+fn run(
+    shared: Arc<Shared>,
+    activity: Arc<Activity>,
+    path: PathBuf,
+    deep: bool,
+    open: impl FnOnce() -> anyhow::Result<VideoDecoder>,
+) {
+    let mut decoder = match open() {
         Ok(mut d) => {
             d.deep = deep;
             d.activity = activity;

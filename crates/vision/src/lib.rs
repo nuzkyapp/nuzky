@@ -2,11 +2,12 @@
 //! frames are worth one and where the person is), for reframing clips to follow a face and for following what the user
 //! boxed in a clip (no model), and a scene model that
 //! tells agents what a file shows and where in it the thing some words name is; and finding the voice in a recording,
-//! to split its sound. Runs ONNX models on the CPU with
-//! ONNX Runtime; the models are downloaded by the app or the CLI, never here.
+//! to split its sound; and enlarging small or old footage. Runs ONNX models with ONNX Runtime, on the CPU but for
+//! enlarging on a Mac; the models are downloaded by the app or the CLI, never here.
 pub mod caption_place;
 pub mod clicks;
 pub mod covered;
+pub mod enhance;
 pub mod eyes;
 pub mod florence;
 pub mod follow;

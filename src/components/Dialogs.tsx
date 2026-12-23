@@ -1,6 +1,7 @@
 import { useStyle } from "../lib/style";
 import { useEditor } from "../lib/store";
 import { BugReportDialog } from "./BugReportDialog";
+import { EnhanceDialog } from "./EnhanceDialog";
 import { ExportDialog } from "./ExportDialog";
 import { HistoryDialog } from "./HistoryDialog";
 import { Launcher } from "./home/Launcher";
@@ -9,7 +10,7 @@ import { OpenedDraftDialog } from "./home/OpenedDraftDialog";
 import { ImproveDialog } from "./ImproveDialog";
 import { KeysQuestionDialog } from "./KeysQuestionDialog";
 import { SwitchDialog } from "./home/SwitchConfirm";
-import { ModelQuestionDialog, SplitSoundDialog } from "./ModelQuestionDialog";
+import { EnhanceModelDialog, ModelQuestionDialog, SplitSoundDialog } from "./ModelQuestionDialog";
 import { SettingsDialog } from "./settings/SettingsDialog";
 import { SetupDialog } from "./setup/SetupDialog";
 import { ShareDialog } from "./ShareDialog";
@@ -40,7 +41,10 @@ export default function Dialogs() {
       <ModelQuestionDialog kind="vision" />
       <ModelQuestionDialog kind="scene" />
       <ModelQuestionDialog kind="separation" />
+      <ModelQuestionDialog kind="enhance" />
       <SplitSoundDialog />
+      <EnhanceModelDialog />
+      <EnhanceDialog />
       <OpenedDraftDialog />
       <BugReportDialog />
       <ShareDialog />

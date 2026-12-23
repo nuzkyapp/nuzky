@@ -2505,6 +2505,13 @@ fn cover_tools_name_missing_models_and_never_download_them() {
     let before = c.call("get_state", json!({}))["revision"].clone();
     let split = c.error("split_voice", json!({"run_id":run,"clip_ids":[placed]}));
     assert!(split.contains("MODEL_MISSING") && split.contains("nuzky vision-models separation"), "{split}");
+    // So does enhancing, only for a picture and only inside a run unless it compares.
+    let sound = c.error("enhance_clip", json!({"run_id":run,"clip_id":placed}));
+    assert!(sound.contains("CANNOT_ENHANCE"), "{sound}");
+    let loose = c.error("enhance_clip", json!({"clip_id":still}));
+    assert!(loose.contains("INVALID_ARGUMENTS"), "{loose}");
+    let sharper = c.error("enhance_clip", json!({"clip_id":still,"compare_at_us":0}));
+    assert!(sharper.contains("MODEL_MISSING") && sharper.contains("nuzky vision-models enhance"), "{sharper}");
     assert_eq!(c.call("get_state", json!({}))["revision"], before);
     assert!(!c.dir.join("data/nuzky/models").exists(), "nothing was downloaded");
     c.finish();

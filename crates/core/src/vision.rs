@@ -24,6 +24,8 @@ pub struct ExportModels {
     pub eyes: bool,
     /// The model that splits the sound of clips playing the voice or the background alone.
     pub separation: bool,
+    /// The model that makes the copies of enhanced clips.
+    pub enhance: bool,
     pub size_mb: u64,
 }
 
@@ -39,13 +41,14 @@ pub struct VisionModels {
 }
 
 /// The models of a set: "background" for a clip's background, "person" for a person in a 3D scene, "eyes" for eye
-/// contact, "separation" for splitting sound, otherwise every model, which covers need.
+/// contact, "separation" for splitting sound, "enhance" for enhancing clips, otherwise every model, which covers need.
 pub fn set(set: Option<&str>) -> &'static [Model] {
     match set {
         Some("background") => vision::BACKGROUND,
         Some("person") => vision::PERSON,
         Some("eyes") => vision::EYES,
         Some("separation") => vision::SEPARATION,
+        Some("enhance") => vision::ENHANCE,
         _ => vision::ALL,
     }
 }
@@ -57,6 +60,7 @@ pub fn set_label(set: Option<&str>) -> (&'static str, &'static str) {
         Some("person") => ("Person models", "Downloading the person models"),
         Some("eyes") => ("Face models", "Downloading the face models"),
         Some("separation") => ("Voice separation model", "Downloading the voice separation model"),
+        Some("enhance") => ("Enhancing model", "Downloading the enhancing model"),
         _ => ("Cover models", "Downloading cover models"),
     }
 }
@@ -82,8 +86,8 @@ pub fn download(name: Option<&str>, repair: bool, cancel: &AtomicBool, report: R
     .map_err(|error| download_failed(error, &label.to_lowercase()))
 }
 
-/// The sets of models that finding the person behind the project's clip backgrounds and measuring the eyes of its
-/// clips with eye contact still need, with what they are called: each set whose work is not done and that is not
+/// The sets of models that finding the person behind the project's clip backgrounds, measuring the eyes of its clips
+/// with eye contact and enhancing clips still need, with what they are called: each set whose work is not done and that is not
 /// installed.
 fn models_to_get(project: &Project, cache: &Path) -> Vec<(&'static [Model], &'static str)> {
     let dir = models_dir();
@@ -94,6 +98,7 @@ fn models_to_get(project: &Project, cache: &Path) -> Vec<(&'static [Model], &'st
         (mattes, vision::BACKGROUND, "person model"),
         (held, vision::MASK, "subject model"),
         (eyes, vision::EYES, "face models"),
+        (!nuzky_engine::enhance::missing(cache, project).is_empty(), vision::ENHANCE, "enhancing model"),
     ]
     .into_iter()
     .filter(|&(needed, set, _)| needed && !vision::missing(set, &dir).is_empty())
@@ -102,8 +107,8 @@ fn models_to_get(project: &Project, cache: &Path) -> Vec<(&'static [Model], &'st
 }
 
 /// Finds the person behind whom the project's clip backgrounds go and measures the eyes of its clips with eye
-/// contact and the camera's motion of its stabilized ones, downloading the person and face models first when they need
-/// them, so an export or a cover has them as the preview shows them. A person in a 3D scene does without what they hold
+/// contact and the camera's motion of its stabilized ones and copies its enhanced ones, downloading the models first when
+/// they need them, so an export or a cover has them as the preview shows them. A person in a 3D scene does without what they hold
 /// when the subject model cannot be had.
 pub fn prepare_mattes(project: &Project, cache: &Path, cancel: &AtomicBool, report: Report) -> anyhow::Result<()> {
     if nuzky_engine::matte::prepared(cache, project) && !nuzky_engine::matte::held_unseen(cache, project) {
@@ -132,10 +137,95 @@ pub fn prepare_mattes(project: &Project, cache: &Path, cancel: &AtomicBool, repo
         }
     }
     nuzky_engine::matte::look_again();
+    // The copies take far longer than the rest, so they are a phase of their own.
+    let rest = nuzky_engine::enhance::off(project);
     let person = !nuzky_engine::matte::missing(cache, project).is_empty()
         || !nuzky_engine::eyes::missing(cache, project).is_empty();
     let phase = if person { "Finding the person" } else { "Measuring the camera's motion" };
-    nuzky_vision::matte::prepare(project, cache, &models_dir(), cancel, &mut |p| report(p, Some(phase)))
+    nuzky_vision::matte::prepare(&rest, cache, &models_dir(), cancel, &mut |p| report(p, Some(phase)))?;
+    nuzky_vision::matte::prepare(project, cache, &models_dir(), cancel, &mut |p| report(p, Some("Enhancing")))
+}
+
+/// How enhancing the clips of a project is getting on.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Serialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Enhancing {
+    /// Files whose copies wait to be made, whether or not a job works on them now.
+    pub waiting: Vec<String>,
+    /// What enhancing each clip asked for takes and came to, whether or not it is on.
+    pub clips: std::collections::HashMap<String, EnhancedClip>,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct EnhancedClip {
+    pub width: u32,
+    pub height: u32,
+    /// The size of the copy.
+    pub to_width: u32,
+    pub to_height: u32,
+    /// About how long making what is not made yet takes here, in seconds; 0 once all is made.
+    pub seconds: f64,
+    /// How many times steeper the edges became in what is made of it.
+    pub gain: Option<f32>,
+    /// Whether that much reads as sharper.
+    pub helps: Option<bool>,
+    /// Why this clip cannot be enhanced.
+    pub unfit: Option<String>,
+}
+
+pub fn enhancing(project: &Project, cache: &Path, clip_ids: &[String]) -> Enhancing {
+    use nuzky_engine::enhance::{HELPS, enlarged, gain, missing, only, unfit_file};
+    let about = |clip: &nuzky_engine::model::Clip| {
+        let nuzky_engine::model::ClipContent::Media { asset_id, .. } = &clip.content else { return None };
+        let asset = project.asset(asset_id)?;
+        let unfit = unfit_file(asset).map(str::to_owned);
+        let (to_width, to_height) = enlarged((asset.width, asset.height));
+        let left = missing(cache, &only(project, std::slice::from_ref(&clip.id)));
+        let gain = gain(cache, project, &clip.id);
+        Some(EnhancedClip {
+            width: asset.width,
+            height: asset.height,
+            to_width,
+            to_height,
+            seconds: nuzky_vision::enhance::seconds(cache, &left),
+            gain,
+            helps: gain.map(|gain| gain >= HELPS),
+            unfit,
+        })
+    };
+    let clips = project.tracks.iter().flat_map(|t| &t.clips).filter(|c| clip_ids.contains(&c.id));
+    Enhancing {
+        clips: clips.filter_map(|c| Some((c.id.clone(), about(c)?))).collect(),
+        waiting: missing(cache, project).into_iter().map(|(asset, _)| asset.path).collect(),
+    }
+}
+
+/// One picture of a clip before and after enhancing.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct EnhanceLook {
+    pub width: u32,
+    pub height: u32,
+    pub gain: f32,
+    pub helps: bool,
+}
+
+/// The picture the clip shows at `at_us` of the timeline, before and after, as straight RGBA one after the other.
+pub fn look_at_enhanced(
+    project: &Project,
+    cache: &Path,
+    clip_id: &str,
+    at_us: i64,
+    cancel: &AtomicBool,
+) -> anyhow::Result<(EnhanceLook, Vec<u8>)> {
+    let made = nuzky_mcp::enhance::look(project, cache, clip_id, at_us, cancel)?;
+    let helps = made.gain >= nuzky_engine::enhance::HELPS;
+    let look = EnhanceLook { width: made.size.0, height: made.size.1, gain: made.gain, helps };
+    Ok((look, [made.before, made.after].concat()))
 }
 
 /// How stabilizing the clips of a project is getting on.
@@ -176,6 +266,7 @@ pub fn export_models(project: &Project, cache: &Path) -> ExportModels {
         background: sets.iter().any(|(set, _)| *set == vision::BACKGROUND || *set == vision::MASK),
         eyes: sets.iter().any(|(set, _)| *set == vision::EYES),
         separation: sets.iter().any(|(set, _)| *set == vision::SEPARATION),
+        enhance: sets.iter().any(|(set, _)| *set == vision::ENHANCE),
         size_mb: bytes.div_ceil(1_000_000),
     }
 }

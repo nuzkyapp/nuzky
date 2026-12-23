@@ -43,6 +43,7 @@ import {
   SkipForward,
   SlidersHorizontal,
   Snowflake,
+  ScanSearch,
   Sparkles,
   SquareSplitHorizontal,
   Trash2,
@@ -63,6 +64,7 @@ import { usePreview } from "./preview";
 import { useReels } from "./reels";
 import { useSource } from "./source";
 import { openSettings } from "./settings";
+import { enhanceClips, isEnhanced } from "./enhance";
 import { SPLITTING, splitSound, useSplitSound } from "./splitSound";
 import { useSounds } from "./sounds";
 import { useStickers } from "./stickers";
@@ -297,6 +299,22 @@ export const COMMANDS: Command[] = [
       return why.some((w) => w === null) ? null : `${why[0]}.`;
     },
     run: () => void splitSound(useEditor.getState().selection),
+  },
+  {
+    id: "enhance",
+    label: "Enhance",
+    group: "Inspector",
+    icon: ScanSearch,
+    terms: "upscale sharpen enlarge restore old small blurry vylepšit zvětšit doostřit rozmazané staré video kvalita",
+    why: () => {
+      const { snap, selection } = useEditor.getState();
+      if (locked()) return AI_EDITING;
+      const clips = snap ? selection.map((id) => findClip(snap.project, id)) : [];
+      const pictures = clips.filter((f) => f?.clip.content.type === "media" && f.track.kind === "video");
+      if (pictures.length === 0) return "Select a video or image clip first.";
+      return pictures.some((f) => !isEnhanced(f!.clip)) ? null : "This clip is enhanced already.";
+    },
+    run: () => void enhanceClips(useEditor.getState().selection),
   },
   button("rotate", "Rotate 90°", "Timeline", RotateCwSquare, "turn otočit natočit", "[data-rotate]"),
   {

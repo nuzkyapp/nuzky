@@ -414,6 +414,7 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
                 chroma_key: c1,
                 stem: st1,
                 stabilize: steady1,
+                enhance: sharp1,
                 ..
             },
             ClipContent::Media {
@@ -438,6 +439,7 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
                 chroma_key: c2,
                 stem: st2,
                 stabilize: steady2,
+                enhance: sharp2,
                 ..
             },
         ) = (&o.content, &clip.content)
@@ -534,6 +536,9 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
                     (false, true) => "Turned off Stabilization for",
                     _ => "Changed the stabilization of",
                 });
+            }
+            if sharp1 != sharp2 {
+                push(if *sharp2 { "Enhanced" } else { "Turned off Enhance for" });
             }
             if c1 != c2 {
                 push(match (c1.is_none(), c2.is_none()) {

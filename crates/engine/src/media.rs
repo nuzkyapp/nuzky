@@ -961,9 +961,26 @@ pub struct VideoDecoder {
     pub deep: bool,
     pub activity: Arc<Activity>,
     card: Option<Box<Card>>,
+    pieces: Option<Pieces>,
 }
 
 unsafe impl Send for VideoDecoder {}
+
+/// A video kept in files of `span_us` each by the time of its frames, as an enhanced copy is (`crate::enhance`). Each
+/// file starts with the frame that still shows when its time begins.
+pub(crate) struct Pieces {
+    span_us: i64,
+    path: Box<dyn Fn(i64) -> PathBuf + Send>,
+    at: i64,
+    /// The time of the frame given last, which the next file starts with again.
+    last_us: i64,
+}
+
+impl Pieces {
+    pub(crate) fn new(span_us: i64, path: Box<dyn Fn(i64) -> PathBuf + Send>) -> Self {
+        Self { span_us, path, at: 0, last_us: i64::MIN }
+    }
+}
 
 /// Frame threading decodes one picture per thread, so the first picture after a seek, usually a large keyframe,
 /// decodes on one thread. For `seeking`, HEVC whose rows decode in parallel (`hevc::parallel_rows`; Apple's encoder
@@ -1037,7 +1054,29 @@ impl VideoDecoder {
             deep: false,
             activity: Arc::default(),
             card: None,
+            pieces: None,
         })
+    }
+
+    /// Opens the file `at` of `pieces`; reading and seeking go on into the others.
+    pub(crate) fn open_pieces(pieces: Pieces, at: i64) -> Result<Self> {
+        let mut decoder = Self::open_proxy(&(pieces.path)(at))?;
+        decoder.pieces = Some(Pieces { at, ..pieces });
+        Ok(decoder)
+    }
+
+    fn turn_to(&mut self, at: i64) -> Result<()> {
+        let Some(pieces) = self.pieces.take() else { return Ok(()) };
+        let mut next = Self::open_pieces(pieces, at)?;
+        (next.activity, next.deep) = (self.activity.clone(), self.deep);
+        *self = next;
+        Ok(())
+    }
+
+    /// Whether the pictures have transparency.
+    pub(crate) fn has_alpha(&self) -> bool {
+        let format = self.decoder.format().descriptor();
+        format.is_some_and(|d| unsafe { (*d.as_ptr()).flags } & ff::ffi::AV_PIX_FMT_FLAG_ALPHA as u64 != 0)
     }
 
     /// Opens a preview proxy (`crate::proxy`), whose frames are stored at the original's times.
@@ -1110,6 +1149,13 @@ impl VideoDecoder {
             self.image_rewound = self.image.is_some();
             return Ok(());
         }
+        if let Some(pieces) = &mut self.pieces {
+            pieces.last_us = i64::MIN;
+            let at = t_us.max(0) / pieces.span_us;
+            if at != pieces.at {
+                self.turn_to(at)?;
+            }
+        }
         // Demuxers without an index (MPEG-TS) search packet timestamps and can land after the
         // keyframe, so decoding starts at a later one, or finds none in the last GOP. Seek further
         // back until it does not.
@@ -1117,7 +1163,7 @@ impl VideoDecoder {
         loop {
             let target = t_us.saturating_sub(back);
             self.seek_from(target);
-            let first = self.next_frame()?;
+            let first = self.next_in_file()?;
             if first.as_ref().is_none_or(|(t, _)| *t > t_us) && target > 0 {
                 back = (back * 2).max(SEEK_BACK_OFF_US);
                 continue;
@@ -1167,6 +1213,25 @@ impl VideoDecoder {
 
     /// Decodes the next frame in display order. `None` at end of stream.
     pub fn next_frame(&mut self) -> Result<Option<(i64, frame::Video)>> {
+        loop {
+            let decoded = self.next_in_file()?;
+            let Some(pieces) = &mut self.pieces else { return Ok(decoded) };
+            match decoded {
+                Some((t, _)) if t <= pieces.last_us => {}
+                Some((t, f)) => {
+                    pieces.last_us = t;
+                    return Ok(Some((t, f)));
+                }
+                None if (pieces.path)(pieces.at + 1).exists() => {
+                    let next = pieces.at + 1;
+                    self.turn_to(next)?;
+                }
+                None => return Ok(None),
+            }
+        }
+    }
+
+    fn next_in_file(&mut self) -> Result<Option<(i64, frame::Video)>> {
         if std::mem::take(&mut self.image_rewound)
             && let Some((t, f)) = &self.image
         {

@@ -133,6 +133,7 @@ fn update_speed(id: &str, speed: f32) -> EditCmd {
         background: None,
         eye_contact: None,
         stabilize: None,
+        enhance: None,
         chroma_key: None,
         log: None,
         lut: None,

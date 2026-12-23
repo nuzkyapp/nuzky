@@ -191,7 +191,8 @@ pub fn waiting_mattes(project: &Project, thumbnail: &Thumbnail, cache: &Path) ->
     let missing = nuzky_engine::matte::missing(cache, project);
     let eyes = nuzky_engine::eyes::missing(cache, project);
     let motion = nuzky_engine::stabilize::missing(cache, project);
-    missing.iter().chain(&eyes).chain(&motion).map(|(_, chunks)| chunks.len()).sum()
+    let copies = nuzky_engine::enhance::missing(cache, project);
+    missing.iter().chain(&eyes).chain(&motion).chain(&copies).map(|(_, chunks)| chunks.len()).sum()
 }
 
 /// Names of the missing files of the pictures shown at `t_us`.

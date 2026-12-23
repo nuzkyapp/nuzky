@@ -96,6 +96,8 @@ pub struct AppState {
     eyes_failed: Mutex<std::collections::HashSet<String>>,
     /// Files whose camera motion could not be measured, by path; not tried again until the app restarts.
     motion_failed: Mutex<std::collections::HashSet<String>>,
+    /// Files whose enhanced copy could not be made.
+    copies_failed: Mutex<std::collections::HashSet<String>>,
     /// Preview proxies not to make: of video that decodes fast enough, that failed or that the user stopped.
     proxy_skipped: Mutex<std::collections::HashSet<PathBuf>>,
     /// Saving failed when the window was closed; the next close quits without retrying the warning.
@@ -1332,6 +1334,55 @@ fn eyes_missing(state: State<'_, AppState>) -> CmdResult<Vec<String>> {
     Ok(nuzky_engine::eyes::missing(&state.cache_dir, &project).into_iter().map(|(asset, _)| asset.path).collect())
 }
 
+/// What enhancing these clips of the open project takes and came to, and the files whose copies still wait.
+#[tauri::command]
+async fn enhancing(
+    app: AppHandle,
+    clip_ids: Vec<String>,
+    expected_epoch: Option<String>,
+) -> CmdResult<nuzky_core::vision::Enhancing> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let project =
+            lock_session(&state.session, expected_epoch.as_deref())?.host.session.state().map_err(err)?.project;
+        Ok(nuzky_core::vision::enhancing(&project, &state.cache_dir, &clip_ids))
+    })
+    .await
+    .map_err(err)?
+}
+
+/// One picture of a clip before and after enhancing: a little-endian u32 with the length of the `EnhanceLook` JSON, the
+/// JSON, then both pictures as straight RGBA. `cancel_job` with `job`, which the window names, stops it.
+#[tauri::command]
+async fn look_at_enhanced(
+    app: AppHandle,
+    job: String,
+    clip_id: String,
+    at_us: i64,
+    expected_epoch: Option<String>,
+) -> CmdResult<tauri::ipc::Response> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let project =
+            lock_session(&state.session, expected_epoch.as_deref())?.host.session.state().map_err(err)?.project;
+        let id = format!("enhance-look:{job}");
+        let cancel = state.jobs.register(&id).ok_or("Another picture is being enhanced. Try again in a moment.")?;
+        let made = jobs::catching(|| {
+            nuzky_core::vision::look_at_enhanced(&project, &state.cache_dir, &clip_id, at_us, &cancel)
+        });
+        state.jobs.unregister(&id);
+        let (look, pictures) = made.map_err(err)?;
+        let info = serde_json::to_vec(&look).map_err(err)?;
+        let mut bytes = Vec::with_capacity(4 + info.len() + pictures.len());
+        bytes.extend((info.len() as u32).to_le_bytes());
+        bytes.extend(info);
+        bytes.extend(pictures);
+        Ok(tauri::ipc::Response::new(bytes))
+    })
+    .await
+    .map_err(err)?
+}
+
 /// What stabilizing came to for these clips of the open project, and the files that still wait to be measured.
 #[tauri::command]
 async fn stabilizing(
@@ -1538,6 +1589,7 @@ pub fn run() {
                 matte_failed: Mutex::new(Default::default()),
                 eyes_failed: Mutex::new(Default::default()),
                 motion_failed: Mutex::new(Default::default()),
+                copies_failed: Mutex::new(Default::default()),
                 proxy_skipped: Mutex::new(Default::default()),
                 close_failed: AtomicBool::new(false),
                 quit_confirmed: AtomicBool::new(false),
@@ -1753,6 +1805,8 @@ pub fn run() {
             mattes_missing,
             eyes_missing,
             stabilizing,
+            enhancing,
+            look_at_enhanced,
             jobs::start_transcript,
             cover::cover_view,
             cover::cover_close,
@@ -2021,10 +2075,12 @@ fn quit_question(kinds: &[String]) -> Option<&'static str> {
         Some("A screen recording is not in the project yet. Quitting deletes it.")
     } else if kinds.iter().any(|kind| kind == "voiceover") {
         Some("A voiceover is not in the project yet. Quitting deletes it.")
-    } else if kinds
-        .iter()
-        .any(|kind| !matches!(kind.as_str(), "audio" | "proxy" | "matte" | "glance" | "eyes" | "stabilize" | "map"))
-    {
+    } else if kinds.iter().any(|kind| {
+        !matches!(
+            kind.as_str(),
+            "audio" | "proxy" | "matte" | "glance" | "eyes" | "stabilize" | "enhance" | "enhance-look" | "map"
+        )
+    }) {
         Some("Speech recognition or analysis is still running. Quitting cancels it.")
     } else {
         None

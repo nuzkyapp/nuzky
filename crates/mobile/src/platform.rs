@@ -106,7 +106,14 @@ impl Rest {
     pub fn new(kind: &str) -> Self {
         let light = matches!(
             kind,
-            "models" | "speech-model" | "vision-models" | "scene-model" | "separation-model" | "signIn" | "soundSearch"
+            "models"
+                | "speech-model"
+                | "vision-models"
+                | "scene-model"
+                | "separation-model"
+                | "enhance-model"
+                | "signIn"
+                | "soundSearch"
         );
         Self { worked: Instant::now(), rests: !light }
     }

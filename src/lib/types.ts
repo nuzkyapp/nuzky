@@ -613,6 +613,11 @@ export type ClipContent = {
    */
   stabilize?: Stabilize,
   /**
+   * Enhance (video and image clips): the picture plays from an enlarged, sharper copy a model made of what the
+   * clip shows (`crate::enhance`), once it is made.
+   */
+  enhance?: boolean,
+  /**
    * The log profile the camera recorded the clip in (video and image clips), turned into normal colour
    * before the LUT and the adjustments.
    */
@@ -1082,6 +1087,12 @@ export type EditCmd = {
    */
   stabilize?: Stabilize | null,
   /**
+   * Video and image clips up to Full HD: `true` shows an enlarged, sharper copy that a model makes of the part the
+   * clip shows, in the background; until it is made, and once `false`, the clip shows the original. Agents turn it
+   * on with `enhance_clip`, which gets the model, makes the copy first and says whether it helped.
+   */
+  enhance?: boolean | null,
+  /**
    * Video and image clips: the log profile the camera recorded in, such as `appleLog` for an iPhone's Apple
    * Log, turned into normal colour before the LUT and the adjustments; `none` shows the picture as recorded.
    */
@@ -1306,6 +1317,58 @@ export type EmptyClip = {
 export type EncoderChoice = "auto" | "hardware" | "software";
 
 /**
+ * One picture of a clip before and after enhancing.
+ */
+export type EnhanceLook = {
+  width: number,
+  height: number,
+  gain: number,
+  helps: boolean,
+};
+
+export type EnhancedClip = {
+  width: number,
+  height: number,
+  /**
+   * The size of the copy.
+   */
+  toWidth: number,
+  toHeight: number,
+  /**
+   * About how long making what is not made yet takes here, in seconds; 0 once all is made.
+   */
+  seconds: number,
+  /**
+   * How many times steeper the edges became in what is made of it.
+   */
+  gain: number | null,
+  /**
+   * Whether that much reads as sharper.
+   */
+  helps: boolean | null,
+  /**
+   * Why this clip cannot be enhanced.
+   */
+  unfit: string | null,
+};
+
+/**
+ * How enhancing the clips of a project is getting on.
+ */
+export type Enhancing = {
+  /**
+   * Files whose copies wait to be made, whether or not a job works on them now.
+   */
+  waiting: Array<string>,
+  /**
+   * What enhancing each clip asked for takes and came to, whether or not it is on.
+   */
+  clips: {
+    [key in string]: EnhancedClip
+  },
+};
+
+/**
  * The models exporting the open project downloads before it renders: the person model of its clip backgrounds, the
  * face models of its eye contact, the model of its split sound and their size. Neither when ONNX Runtime cannot load, as the export then downloads
  * nothing and fails saying why.
@@ -1317,6 +1380,10 @@ export type ExportModels = {
    * The model that splits the sound of clips playing the voice or the background alone.
    */
   separation: boolean,
+  /**
+   * The model that makes the copies of enhanced clips.
+   */
+  enhance: boolean,
   sizeMb: number,
 };
 
@@ -1461,7 +1528,7 @@ export type ImportedKeys = {
 
 export type JobEvent = {
   id: string,
-  kind: "audio" | "proxy" | "matte" | "eyes" | "stabilize" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "split-sound" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats",
+  kind: "audio" | "proxy" | "matte" | "eyes" | "stabilize" | "enhance" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "split-sound" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats",
   label: string,
   status: "running" | "done" | "failed" | "cancelled",
   progress: number,
@@ -1709,11 +1776,11 @@ export type MicLevel = {
  */
 export type MicWarning = "loud" | "quiet" | "silent";
 
-export type ModelKind = "speech" | "vision" | "scene" | "separation";
+export type ModelKind = "speech" | "vision" | "scene" | "separation" | "enhance";
 
 /**
- * What the user is asked, sent as `speech-model-question`, `vision-model-question`, `scene-model-question` or
- * `separation-model-question`; null
+ * What the user is asked, sent as `speech-model-question`, `vision-model-question`, `scene-model-question`,
+ * `separation-model-question` or `enhance-model-question`; null
  * closes it.
  */
 export type ModelQuestion = {
@@ -2586,7 +2653,7 @@ export type StorageGroup = {
   path: string | null,
 };
 
-export type StorageGroupId = "sound" | "pictures" | "youtube" | "models" | "data";
+export type StorageGroupId = "sound" | "pictures" | "youtube" | "enhanced" | "models" | "data";
 
 export type StorageUsage = {
   groups: Array<StorageGroup>,

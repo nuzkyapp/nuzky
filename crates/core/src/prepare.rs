@@ -1,6 +1,7 @@
 //! What the open project needs prepared in the background, file by file, and what of the work running no clip needs
 //! any more: its decoded sound, the sound its clips' Voice settings play, the preview proxies of heavy video, and the
-//! person, the eyes and the camera's motion in the frames clips with a background, eye contact or stabilization show.
+//! person, the eyes and the camera's motion in the frames clips with a background, eye contact or stabilization show,
+//! and the copies of enhanced clips.
 //! Each shell starts the jobs and keeps the files that failed, which are not tried again; missing media waits for
 //! relinking.
 
@@ -213,16 +214,17 @@ pub fn proxies_to_make(
 }
 
 /// What is found in the frames clips show, as a job per file: the person behind whom a clip's background goes, the eyes
-/// of a clip with eye contact, or how the camera of a stabilized one moved.
+/// of a clip with eye contact, how the camera of a stabilized one moved, or the sharper copy an enhanced one shows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum People {
     Mattes,
     Eyes,
     Motion,
+    Copies,
 }
 
 impl People {
-    pub const ALL: [People; 3] = [People::Motion, People::Eyes, People::Mattes];
+    pub const ALL: [People; 4] = [People::Motion, People::Eyes, People::Mattes, People::Copies];
 
     /// The kind of its jobs, whose ids go on with the file's path.
     pub fn kind(self) -> &'static str {
@@ -230,6 +232,7 @@ impl People {
             People::Mattes => "matte",
             People::Eyes => "eyes",
             People::Motion => "stabilize",
+            People::Copies => "enhance",
         }
     }
 
@@ -239,6 +242,7 @@ impl People {
             People::Mattes => format!("Finding the person in {name}"),
             People::Eyes => format!("Measuring the eyes in {name}"),
             People::Motion => format!("Measuring the camera's motion in {name}"),
+            People::Copies => format!("Enhancing {name}"),
         }
     }
 
@@ -247,6 +251,7 @@ impl People {
             People::Mattes => models::BACKGROUND,
             People::Eyes => models::EYES,
             People::Motion => &[],
+            People::Copies => models::ENHANCE,
         }
     }
 
@@ -263,6 +268,7 @@ impl People {
             People::Mattes => nuzky_engine::matte::missing(cache, project),
             People::Eyes => nuzky_engine::eyes::missing(cache, project),
             People::Motion => nuzky_engine::stabilize::missing(cache, project),
+            People::Copies => nuzky_engine::enhance::missing(cache, project),
         };
         let wanted: HashSet<&str> = missing.iter().map(|(asset, _)| asset.path.as_str()).collect();
         jobs.cancel_unwanted(self.kind(), |source| wanted.contains(source));
@@ -294,6 +300,9 @@ impl People {
             }
             People::Eyes => {
                 nuzky_vision::eyes::prepare_file(asset, chunks, cache, &models, cancel, progress).map(|()| true)
+            }
+            People::Copies => {
+                nuzky_vision::enhance::prepare_file(asset, chunks, cache, &models, cancel, progress).map(|()| true)
             }
             People::Motion => nuzky_engine::stabilize::prepare(cache, asset, chunks, &mut |p| {
                 check_cancelled(cancel)?;

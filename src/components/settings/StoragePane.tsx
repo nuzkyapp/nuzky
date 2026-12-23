@@ -12,11 +12,12 @@ const GROUPS: Record<StorageGroupId, { title: string; detail: string }> = {
   sound: { title: "Prepared sound of your videos", detail: "Made again when a video plays or exports" },
   pictures: { title: "Preview copies, cut-outs and project pictures", detail: "Made again as you work" },
   youtube: { title: "Videos from YouTube", detail: "What Nuzky downloaded to cut a part from" },
+  enhanced: { title: "Enhanced copies of clips", detail: "Take a while to make again" },
   models: { title: "Models", detail: "Remove one in Models" },
   data: { title: "Projects, sounds, plugins and your style", detail: "Never cleared here" },
 };
 
-const CLEARABLE = ["sound", "pictures", "youtube"] as const;
+const CLEARABLE = ["sound", "pictures", "youtube", "enhanced"] as const;
 type Clearable = (typeof CLEARABLE)[number];
 
 /** Settings › Storage: how much of the disk Nuzky takes, and Clear for what it makes again by itself. */

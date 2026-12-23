@@ -9,6 +9,7 @@ pub mod chapters;
 pub mod cut_level;
 mod cuts;
 pub mod editors;
+pub mod enhance;
 mod fonts;
 mod foresight;
 pub mod glossary;
@@ -308,6 +309,10 @@ fn catalog() -> Result<Vec<Tool>> {
         tool::<params::SplitVoice>(
             "split_voice",
             "Split the sound of clips into the voice and the background (music, the street, the room: everything but the voice) inside run_id as a job; wait with job action wait. clip_ids are video clips with sound or clips of audio tracks. A video clip goes silent and its voice and background become two clips on audio tracks, as detachAudio makes one; a sound clip becomes the voice, with its background beside it. Both keep playing in step with the picture when the main track is cut or changes speed, together they sound as before (voice settings such as cleanVoice stay on the voice alone), and captions and the transcript go on from the voice. Then edit each as any audio clip: updateClip volume (0 mutes) and duckDb, deleteClips to remove the music, replaceClip on the background for other music. In get_state their content has stem \"voice\" or \"background\". The whole file is split once on this computer, about 25 s per minute of sound on an M4 Pro and longer on slower ones, so tell the user before a long one; splitting another clip of the same file is instant. Applied as one edit, undone with the run. Result: clips [{clip_id, voice, background}], revision. When the model (219 MB) is missing, keep waiting while the open app asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without it. Not for steady noise alone: cleanVoice is quicker for that.",
+        )?,
+        tool::<params::EnhanceClip>(
+            "enhance_clip",
+            "Make a small, old or heavily compressed video or image clip sharper and larger with a model on this computer, as a job; wait with job action wait. Only for footage smaller than the canvas or visibly soft: it takes seconds to minutes per second of video. First call it with compare_at_us, a timeline time inside the clip, which changes nothing: the result has before_after_path (a PNG, the picture as it is left and enhanced right), seconds (about how long the clip takes here), sharper (how many times steeper its edges get) and helps; when helps is false the footage is blurred or already sharp, so leave it and say so. Then call it with run_id and without compare_at_us: the job copies the part the clip shows (phase enhancing, with progress) and turns enhance on for the clip; result: width, height, sharper, helps, revision. The original stays, and updateClip with enhance false shows it again. Cancel with job action cancel. When the model is missing, keep waiting while the open app asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without it. CANNOT_ENHANCE: the clip is larger than Full HD, HDR or transparent.",
         )?,
         tool::<params::Transcribe>(
             "transcribe",

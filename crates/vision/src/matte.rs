@@ -13,7 +13,7 @@ use crate::models;
 use crate::nets::{Matting, check_cancel};
 
 /// Makes every matte the project's backgrounds show that is not made yet, then measures the eyes its clips with eye
-/// contact show (`crate::eyes`) and the camera motion of its stabilized clips, file by file; `progress` gets 0..1.
+/// contact show (`crate::eyes`) the camera motion of its stabilized clips and the copies of its enhanced ones, file by file; `progress` gets 0..1.
 /// Fails with `MODEL_MISSING` before a file's work when the person or face models are not installed.
 pub fn prepare(
     project: &Project,
@@ -25,7 +25,8 @@ pub fn prepare(
     let mattes = matte::missing(cache_dir, project);
     let eyes = nuzky_engine::eyes::missing(cache_dir, project);
     let motion = nuzky_engine::stabilize::missing(cache_dir, project);
-    let files = (mattes.len() + eyes.len() + motion.len()) as f32;
+    let copies = nuzky_engine::enhance::missing(cache_dir, project);
+    let files = (mattes.len() + eyes.len() + motion.len() + copies.len()) as f32;
     for (i, (asset, chunks)) in mattes.iter().enumerate() {
         prepare_file(asset, chunks, cache_dir, models_dir, cancel, &mut |p| progress((i as f32 + p) / files))?;
     }
@@ -40,6 +41,11 @@ pub fn prepare(
             progress((done + p) / files);
             Ok(())
         })?;
+    }
+    for (i, (asset, chunks)) in copies.iter().enumerate() {
+        let done = files - (copies.len() - i) as f32;
+        let mut told = |p| progress((done + p) / files);
+        crate::enhance::prepare_file(asset, chunks, cache_dir, models_dir, cancel, &mut told)?;
     }
     Ok(())
 }
@@ -85,7 +91,7 @@ impl Drop for Claim {
 }
 
 /// Leaves the processor to the pictures someone waits for.
-fn give_way(cancel: &AtomicBool) -> Result<()> {
+pub(crate) fn give_way(cancel: &AtomicBool) -> Result<()> {
     while GLANCES.load(Ordering::SeqCst) > 0 {
         check_cancel(cancel)?;
         std::thread::sleep(std::time::Duration::from_millis(50));

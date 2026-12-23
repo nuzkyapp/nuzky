@@ -109,6 +109,7 @@ pub fn clip(id: &str, asset: &str, start: i64, duration: i64) -> Clip {
             background: Default::default(),
             eye_contact: false,
             stabilize: Default::default(),
+            enhance: false,
             chroma_key: Default::default(),
             stem: Default::default(),
             log: Default::default(),

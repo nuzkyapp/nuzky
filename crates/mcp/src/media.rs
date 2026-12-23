@@ -29,6 +29,29 @@ pub fn check_media(project: &Project) -> Result<()> {
     Ok(())
 }
 
+/// The enhanced clips of `project` that still show their original, as their copies are not made yet.
+pub fn not_enhanced_yet(project: &Project, cache_dir: &Path) -> Vec<String> {
+    let waiting = nuzky_engine::enhance::missing(cache_dir, project);
+    let clips = project.tracks.iter().flat_map(|t| &t.clips);
+    let waits = |clip: &&nuzky_engine::model::Clip| match &clip.content {
+        ClipContent::Media { enhance: true, asset_id, .. } => waiting.iter().any(|(asset, _)| asset.id == *asset_id),
+        _ => false,
+    };
+    clips.filter(waits).map(|clip| clip.id.clone()).collect()
+}
+
+/// One picture before and after enhancing side by side, as a PNG in the cache.
+pub fn before_after(made: &nuzky_vision::enhance::Compared, cache_dir: &Path) -> Result<std::path::PathBuf> {
+    let (w, h) = (made.size.0 as usize, made.size.1 as usize);
+    let rows = made.before.chunks(w * 4).zip(made.after.chunks(w * 4));
+    let both: Vec<u8> = rows.flat_map(|(before, after)| before.iter().chain(after).copied()).collect();
+    let dir = cache_dir.join("masks");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("enhanced-{}.png", nuzky_engine::edit::new_id()));
+    std::fs::write(&path, nuzky_engine::enhance::png(&both, 2 * w as u32, h as u32)?)?;
+    Ok(path)
+}
+
 /// What stabilizing came to for the clips of `project` whose camera motion is measured.
 pub fn stabilized(project: &Project, cache_dir: &Path) -> Vec<Value> {
     let mut cameras = Cameras::new(cache_dir.to_owned());

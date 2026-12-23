@@ -827,12 +827,18 @@ const MODELS = {
     downloading: "Downloading the voice separation model",
     stop: "The AI goes on without it",
   },
+  enhance: {
+    icon: Sparkles,
+    text: "The AI needs it to make small or old footage sharper and larger. It runs on this computer, a one-time download.",
+    downloading: "Downloading the enhancing model",
+    stop: "The AI goes on without it",
+  },
 } as const;
 
-const ASKED = { vision: "visionModelQuestion", scene: "sceneModelQuestion", separation: "separationModelQuestion" } as const;
-const GETTING = { vision: "visionModelJob", scene: "sceneModelJob", separation: "separationModelJob" } as const;
+const ASKED = { vision: "visionModelQuestion", scene: "sceneModelQuestion", separation: "separationModelQuestion", enhance: "enhanceModelQuestion" } as const;
+const GETTING = { vision: "visionModelJob", scene: "sceneModelJob", separation: "separationModelJob", enhance: "enhanceModelJob" } as const;
 
-/** An agent's job waits for the face and person, the scene or the voice separation model: Download here, and the agent goes on once they are in. */
+/** An agent's job waits for the face and person, the scene, the voice separation or the enhancing model: Download here, and the agent goes on once they are in. */
 function ModelsQuestion({ kind }: { kind: keyof typeof MODELS }) {
   const question = useEditor((s) => s[ASKED[kind]]);
   const job = useEditor((s) => {
@@ -911,6 +917,7 @@ function Conversation() {
   const visionQuestion = useEditor((s) => s.visionModelQuestion);
   const sceneQuestion = useEditor((s) => s.sceneModelQuestion);
   const separationQuestion = useEditor((s) => s.separationModelQuestion);
+  const enhanceQuestion = useEditor((s) => s.enhanceModelQuestion);
   // The editor's conversation asks for the face and person models and the scene model; Your style's is about the style.
   const project = useContext(About) === "project";
   useEffect(() => {
@@ -939,7 +946,7 @@ function Conversation() {
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
-  }, [items, visionQuestion, sceneQuestion, separationQuestion, working]);
+  }, [items, visionQuestion, sceneQuestion, separationQuestion, enhanceQuestion, working]);
   const member = useAgent((s) => s.member);
   // Another agent's tab opens at what it does now.
   useLayoutEffect(() => {
@@ -968,7 +975,7 @@ function Conversation() {
   const team = items[teamAt]?.kind === "team" ? items[teamAt] : null;
   const askedAt = items.slice(0, Math.max(0, teamAt)).findLastIndex((it) => it.kind === "user");
   const stepRunning = last?.kind === "steps" && last.steps.some((s) => s.status === "running");
-  const asking = project && (!!visionQuestion || !!sceneQuestion || !!separationQuestion);
+  const asking = project && (!!visionQuestion || !!sceneQuestion || !!separationQuestion || !!enhanceQuestion);
   // A reopened chat says when it was, and when today's part of it starts.
   const sentAt = (from: number) => {
     const user = items.slice(from).find((i) => i.kind === "user");
@@ -1015,6 +1022,7 @@ function Conversation() {
         {project && <ModelsQuestion kind="vision" />}
         {project && <ModelsQuestion kind="scene" />}
         {project && <ModelsQuestion kind="separation" />}
+        {project && <ModelsQuestion kind="enhance" />}
         {working && !asking && !team && <WorkingRow spinner={!stepRunning} />}
       </div>
       {scrolledUp && (
