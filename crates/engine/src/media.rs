@@ -532,6 +532,7 @@ pub fn probe(path: &Path, id: String) -> Result<Asset> {
         credit: None,
         part: None,
         empty_shot: false,
+        speech: None,
     };
 
     if let Some(grid) = tile_grid(&input) {
@@ -1835,6 +1836,7 @@ mod tests {
             credit: None,
             part: None,
             empty_shot: false,
+            speech: None,
         };
         let (out, w, h) = orient(&pixels, 3, 2, &asset);
         assert_eq!(

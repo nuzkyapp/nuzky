@@ -484,6 +484,7 @@ pub mod fixtures {
             credit: None,
             part: None,
             empty_shot: false,
+            speech: None,
         }
     }
 

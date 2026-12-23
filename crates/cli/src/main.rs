@@ -67,6 +67,14 @@ const USAGE: &str = "Usage:
   nuzky split-voice <project.json> [<clip id>...]
       splits the sound of the clips, or of every main-track clip, into clips of the voice and the background on audio
       tracks and saves the project, which must not be open in Nuzky; downloads the model first
+  nuzky voices                            the voices of read-aloud with their languages, as JSON
+  nuzky voices download <voice id>        download the model of a voice
+  nuzky read-aloud <project.json> <text | @file | -> --voice <voice id> [--at <seconds>] [--captions]
+      a voice reads the text, that of a file or of the standard input aloud on this computer; the speech goes on an audio
+      track at <seconds>, 0 by default, with captions of its words when asked for, and the project is saved, which must
+      not be open in Nuzky; downloads the voice first
+  nuzky read-aloud <project.json> <text | @file | -> --clip <clip id> [--voice <voice id>] [--captions]
+      reads the changed text in place of a clip read aloud before; its captions follow the new words
   nuzky thumbnail-frames <project.json> [--format 9:16|16:9]
       frames worth a cover, best first, as JSON; downloads missing face models first
   nuzky mask <project.json> <seconds> <out.png>
@@ -311,6 +319,78 @@ fn split_voice(path: &Path, ids: &[&str]) -> Result<()> {
     let split: Vec<_> =
         clips.iter().zip(made).map(|(clip, [voice, background])| serde_json::json!({"clipId": clip.id, "voice": voice, "background": background})).collect();
     println!("{}", serde_json::to_string_pretty(&split)?);
+    session.flush()?;
+    session.disconnect()?;
+    Ok(())
+}
+
+/// The text given on the command line: itself, a file's as `@file`, or the standard input's as `-`.
+fn given_text(arg: &str) -> Result<String> {
+    if let Some(file) = arg.strip_prefix('@') {
+        return std::fs::read_to_string(file).with_context(|| format!("Reading {file}"));
+    }
+    if arg == "-" {
+        return std::io::read_to_string(std::io::stdin()).context("Reading the standard input");
+    }
+    Ok(arg.to_owned())
+}
+
+/// Reads a text aloud into the project file, as one step, and prints the clip with the times of its words as JSON.
+fn read_aloud(path: &Path, text: &str, rest: &[&str]) -> Result<()> {
+    use nuzky_mcp::read_aloud::{self, Place};
+    let (mut voice, mut at, mut clip, mut captions) = (None, None, None, false);
+    let mut args = rest.iter();
+    while let Some(&arg) = args.next() {
+        let mut value = || args.next().copied().with_context(|| format!("{arg} needs a value"));
+        match arg {
+            "--voice" => voice = Some(read_aloud::voice(value()?)?),
+            "--at" => at = Some((value()?.parse::<f64>().context("--at takes seconds")? * 1e6) as i64),
+            "--clip" => clip = Some(value()?),
+            "--captions" => captions = true,
+            _ => bail!("{USAGE}"),
+        }
+    }
+    ensure!(at.is_none() || clip.is_none(), "The speech keeps its place with --clip, so leave out --at");
+    let text = given_text(text)?;
+    read_aloud::check_text(&text)?;
+    let session = nuzky_session::ProjectSession::open(path, nuzky_session::Mode::Write, None)
+        .with_context(|| format!("Cannot open {} for writing; close it in Nuzky first", path.display()))?;
+    let project = session.state()?.project;
+    let place = match clip {
+        Some(id) => {
+            let (.., speech) = read_aloud::spoken(&project, id)
+                .with_context(|| format!("Clip {id} is not in the project or was not read aloud from text"))?;
+            if voice.is_none() {
+                voice = Some(read_aloud::voice(&speech.voice)?);
+            }
+            Place::Instead(id.to_owned())
+        }
+        None => Place::At(at.unwrap_or(0)),
+    };
+    let voice = voice.context("Name a voice with --voice; `nuzky voices` lists them")?;
+    install_models(&voice.models())?;
+    let (cache, cancel, start) = (cache_dir(), AtomicBool::new(false), Instant::now());
+    let mut shown = 0;
+    let made = read_aloud::make(&text, voice, &cache, &cancel, &mut |done| {
+        let pct = (done * 100.0) as u32;
+        if pct >= shown + 10 {
+            shown = pct;
+            eprintln!("{pct}%  Reading aloud");
+        }
+    })?;
+    let transcripts = nuzky_session::transcripts::TranscriptStore::open()?;
+    let asset = read_aloud::keep(&made, &text, voice, &transcripts)?;
+    let edited = read_aloud::plan(&project, &project, &asset, &place, captions, (&transcripts, &cache), &cancel)
+        .and_then(|commands| session.edit(commands, None, nuzky_session::Expect::default()));
+    if let Err(error) = edited {
+        std::fs::remove_file(&asset.path).ok();
+        return Err(error);
+    }
+    eprintln!("Read {:.1} s aloud in {:.1} s", asset.duration_us as f64 / 1e6, start.elapsed().as_secs_f64());
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&read_aloud::answer(&session.state()?.project, &asset, &transcripts)?)?
+    );
     session.flush()?;
     session.disconnect()?;
     Ok(())
@@ -716,6 +796,9 @@ fn main() -> Result<()> {
         ["vision-models", "separation"] => install_models(nuzky_vision::models::SEPARATION)?,
         ["vision-models", "enhance"] => install_models(nuzky_vision::models::ENHANCE)?,
         ["split-voice", project, clips @ ..] => split_voice(Path::new(project), clips)?,
+        ["voices"] => println!("{}", serde_json::to_string_pretty(&nuzky_mcp::read_aloud::list())?),
+        ["voices", "download", voice] => install_models(&nuzky_mcp::read_aloud::voice(voice)?.models())?,
+        ["read-aloud", project, text, rest @ ..] => read_aloud(Path::new(project), text, rest)?,
         ["vision-models", "scene"] => install_models(nuzky_vision::models::SCENE)?,
         ["thumbnail-frames", project, rest @ ..] => {
             let format = match rest {

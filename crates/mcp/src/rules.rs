@@ -79,6 +79,8 @@ pub(crate) const TOOLS: &[Rules] = &[
     rules("split_voice", Never, false, false, true),
     // Comparing only draws one picture into the cache.
     rules("enhance_clip", When(|args| !args["compare_at_us"].is_null()), false, false, true),
+    // With clip_id it replaces what a clip says.
+    rules("add_speech", Never, true, false, true),
     rules("transcribe", Never, false, false, true),
     rules("get_transcript", Always, false, true, false),
     // Only reads the timeline and the stored words; with a path it writes them to a new file.
@@ -242,6 +244,7 @@ mod tests {
         assert_eq!(
             names(|r| r.destructive),
             set(&[
+                "add_speech",
                 "apply_edits",
                 "use_template",
                 "save_template",
@@ -315,6 +318,7 @@ mod tests {
                 "follow_object",
                 "split_voice",
                 "enhance_clip",
+                "add_speech",
                 "cut_to_beats",
                 "export_video",
                 "export_thumbnail",

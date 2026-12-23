@@ -2453,6 +2453,7 @@ pub(crate) mod tests {
                     credit: None,
                     part: None,
                     empty_shot: false,
+                    speech: None,
                 }],
             })
             .unwrap();
@@ -2542,6 +2543,7 @@ pub(crate) mod tests {
                     credit: None,
                     part: None,
                     empty_shot: false,
+                    speech: None,
                 }],
             })
             .unwrap();

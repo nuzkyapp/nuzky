@@ -29,7 +29,7 @@ pub struct JobEvent {
     #[cfg_attr(
         test,
         ts(
-            type = r#""audio" | "proxy" | "matte" | "eyes" | "stabilize" | "enhance" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "split-sound" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats""#
+            type = r#""audio" | "proxy" | "matte" | "eyes" | "stabilize" | "enhance" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "voice-model" | "split-sound" | "speech" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats""#
         )
     )]
     pub kind: &'static str,
@@ -52,7 +52,7 @@ pub(crate) struct Reporter {
 
 /// Work the person may leave the computer to, which keeps it awake until the job ends. Speech recognition downloads its
 /// model within its own job.
-const KEEPS_AWAKE: [&str; 5] = ["export", "captions", "transcript", "split-sound", "enhance"];
+const KEEPS_AWAKE: [&str; 6] = ["export", "captions", "transcript", "split-sound", "enhance", "speech"];
 
 impl Reporter {
     pub(crate) fn new(app: &AppHandle, id: &str, kind: &'static str, label: String) -> Self {
@@ -521,7 +521,7 @@ pub(crate) struct Opened {
 
 impl Opened {
     /// The open project, for a job started now.
-    fn of(app: &AppHandle, host: &Arc<Host>) -> Self {
+    pub(crate) fn of(app: &AppHandle, host: &Arc<Host>) -> Self {
         Self { app: app.clone(), host: Arc::downgrade(host) }
     }
 }
@@ -549,7 +549,7 @@ impl nuzky_core::jobs::Open for Opened {
 
 /// Starts the job `kind:<new id>` labelled `label` on its own thread: `work` gets its stop flag and its progress, and
 /// its answer is the job's output. `busy` is why it did not start, `starting` names it when no thread could start.
-fn start_job(
+pub(crate) fn start_job(
     app: &AppHandle,
     kind: &'static str,
     label: String,

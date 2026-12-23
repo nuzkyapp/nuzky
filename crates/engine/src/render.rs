@@ -2630,6 +2630,7 @@ mod tests {
             credit: None,
             part: None,
             empty_shot: false,
+            speech: None,
         });
         for (id, start, x) in [("a", 0, 0.3), ("b", 1_000_000, -0.3)] {
             project.tracks[0].clips.push(Clip::new(

@@ -4,7 +4,7 @@ import type { GalleryPlugin, GalleryState } from "./gallery";
 import type { StorageUsage, StyleSettings, TelemetryStatus } from "./types";
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
 import type { ColorLook, LutInfo } from "./color";
-import type { AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomSuggestions, ZoomsApplied, VoiceoverState } from "./types";
+import type { AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomSuggestions, ZoomsApplied, VoiceInfo, VoiceoverState } from "./types";
 import { WINDOWS } from "./system";
 
 /**
@@ -286,6 +286,16 @@ export const api = {
   exportModels: (epoch: Epoch) => invoke<ExportModels>("export_models", { expectedEpoch: epoch }),
   /** Downloads the missing cover models (or the "background" set) as a `vision-models` job; `repair` downloads damaged ones again too. */
   startVisionModels: (repair = false, set?: "background" | "person" | "eyes" | "separation" | "enhance") => invoke<string>("start_vision_models", { repair, set }),
+  /** The voices that read text aloud; fails when none can speak on this computer. */
+  voices: () => invoke<VoiceInfo[]>("voices"),
+  /** Reads the text aloud as a `speech` job, getting the voice first; its output names the sound for `speechPlay`. */
+  startSpeechPreview: (text: string, voice: string) => invoke<string>("start_speech_preview", { text, voice }),
+  /** Whether reading the clip again changes captions too. */
+  speechCaptioned: (clipId: string) => invoke<boolean>("speech_captioned", { clipId }),
+  speechPlay: (sound: string, id: string) => invoke<PreviewStarted>("speech_play", { sound, id }),
+  /** Reads the text aloud onto the timeline at `startUs`, or in the place of `clipId`, as a `speech` job; its output says which step to undo. */
+  startSpeech: (text: string, voice: string, startUs: number, clipId: string | null, captions: boolean, epoch: Epoch) =>
+    invoke<string>("start_speech", { text, voice, startUs, clipId, captions, expectedEpoch: epoch }),
   /** Splits the sound of the clips into voice and background as a `split-sound` job, getting the model first; its output says which step to undo. */
   startSplitSound: (clipIds: string[], epoch: Epoch) => invoke<string>("start_split_sound", { clipIds, expectedEpoch: epoch }),
   /** The files whose clips play the voice or the background alone and that are not split on this computer yet. */
@@ -583,6 +593,11 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
     detail.startsWith("person outline (rvm-mobilenetv3.onnx) not installed")
       ? "The background needs the person model. Download it in the clip's Background section."
       : "The face and person models are not installed. Pick for me downloads them.",
+  VOICES_UNAVAILABLE: (detail) => detail,
+  UNKNOWN_VOICE: "This Nuzky doesn't have that voice. Pick another one.",
+  NOTHING_TO_SAY: (detail) => detail,
+  TEXT_TOO_LONG: (detail) => detail,
+  NOT_READ_ALOUD: "That speech is no longer on the timeline. Add the text as a new one.",
   THUMBNAIL_MISSING: "This project has no cover in that format yet.",
   INVALID_RANGE: "The cover's frame is past the end of the video now. Choose its frame again.",
   NAME_INVALID: (detail) => sentence(detail) + ".",

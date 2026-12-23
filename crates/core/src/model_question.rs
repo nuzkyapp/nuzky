@@ -1,8 +1,8 @@
 //! When an agent's job needs models that are not installed, the app asks the user whether to download them and
 //! downloads them as the panels do: the speech model for a transcript, the face and person models for covers,
 //! reframing and clip backgrounds, the scene model for describing clips and following what words name, the voice
-//! separation model for splitting sound and the enhancing model. Jobs
-//! that need the same kind meanwhile wait for the same answer. Each shell shows the question its own way.
+//! separation model for splitting sound, the enhancing model and the voice that reads a text aloud. Jobs that need the
+//! same kind meanwhile wait for the same answer. Each shell shows the question its own way.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -13,6 +13,7 @@ use nuzky_engine::edit::new_id;
 use nuzky_mcp::transcript::{self, download_failed, download_speech};
 use nuzky_session::jobs::{Progress, check_cancel};
 use nuzky_vision::models::{self, Model};
+use nuzky_vision::speak;
 use serde::Serialize;
 
 use crate::jobs::{Jobs, Report};
@@ -31,11 +32,11 @@ pub enum ModelKind {
     Scene,
     Separation,
     Enhance,
+    Voice,
 }
 
 /// What the user is asked, sent as `speech-model-question`, `vision-model-question`, `scene-model-question`,
-/// `separation-model-question` or `enhance-model-question`; null
-/// closes it.
+/// `separation-model-question`, `enhance-model-question` or `voice-model-question`; null closes it.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -58,7 +59,7 @@ struct Round {
     outcome: Arc<OnceLock<Result<(), String>>>,
 }
 
-static ROUNDS: Mutex<[Option<Round>; 5]> = Mutex::new([None, None, None, None, None]);
+static ROUNDS: Mutex<[Option<Round>; 6]> = Mutex::new([None, None, None, None, None, None]);
 
 impl ModelKind {
     /// The event the question goes out as.
@@ -69,6 +70,7 @@ impl ModelKind {
             Self::Scene => "scene-model-question",
             Self::Separation => "separation-model-question",
             Self::Enhance => "enhance-model-question",
+            Self::Voice => "voice-model-question",
         }
     }
 
@@ -79,6 +81,7 @@ impl ModelKind {
             Self::Scene => "the scene model",
             Self::Separation => "the voice separation model",
             Self::Enhance => "the enhancing model",
+            Self::Voice => "the voice",
         }
     }
 
@@ -110,6 +113,11 @@ impl ModelKind {
                 "Do not call enhance_clip again in this conversation. Go on with the clip as recorded, and tell the \
                  user that Enhance in a clip's Video tab downloads it whenever they want."
             }
+            Self::Voice => {
+                "Do not call add_speech again in this conversation. Offer the user the text as a script to read \
+                 themselves, put in the voiceover panel with setScript, and tell them that Voiceover › Read aloud \
+                 downloads a voice whenever they want."
+            }
         }
     }
 
@@ -136,6 +144,7 @@ pub fn ask_vision(ui: &dyn Ui, needed: &[Model], cancel: &AtomicBool, progress: 
         _ if all_of(models::SCENE) => ModelKind::Scene,
         _ if all_of(models::SEPARATION) => ModelKind::Separation,
         _ if needed.contains(&models::ENLARGER) => ModelKind::Enhance,
+        _ if needed.iter().all(speak::is_part_of_a_voice) => ModelKind::Voice,
         _ => ModelKind::Vision,
     };
     // A question open for another tool's models may download fewer than this one needs; then it asks again.
@@ -212,6 +221,7 @@ fn ask(
             ModelKind::Scene => "downloading_scene_model",
             ModelKind::Separation => "downloading_separation_model",
             ModelKind::Enhance => "downloading_enhancing_model",
+            ModelKind::Voice => "downloading_voice",
         };
         progress.set(if downloading { phase } else { "waiting_for_user" }, None);
         std::thread::sleep(Duration::from_millis(100));
@@ -239,6 +249,7 @@ impl Download {
             ModelKind::Scene => ("scene-model", "Scene model"),
             ModelKind::Separation => ("separation-model", "Voice separation model"),
             ModelKind::Enhance => ("enhance-model", "Enhancing model"),
+            ModelKind::Voice => ("voice-model", "Voice"),
         }
     }
 
@@ -286,6 +297,14 @@ impl Download {
                 progress,
             )
             .map_err(|error| download_failed(error, "the enhancing model")),
+            ModelKind::Voice => nuzky_mcp::vision_models::download_models(
+                &self.vision,
+                false,
+                "Downloading the voice",
+                &self.cancel,
+                progress,
+            )
+            .map_err(|error| download_failed(error, "the voice")),
         }
     }
 
@@ -350,6 +369,7 @@ pub fn answer(
             (format!("separation-model:{id}"), "The voice separation model is already downloading")
         }
         ModelKind::Enhance => (format!("enhance-model:{id}"), "The enhancing model is already downloading"),
+        ModelKind::Voice => (format!("voice-model:{id}"), "A voice is already downloading"),
     };
     // Another download of the same models runs, e.g. the cover editor's: the question stays until it ends.
     let Some(cancel) = jobs.register(&job_id) else {

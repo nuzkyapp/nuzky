@@ -276,6 +276,9 @@ model duality_student_core_t1100.onnx 0198c50e408bf040522aa1b12042628e3218c61c95
   $separation/duality_student_core_t1100.onnx
 model duality_student_core_t1100.onnx.data d7bea7fae93748cbc210208b8b9728dc274e1cc9e0bdad852ad08294ee1c335b \
   $separation/duality_student_core_t1100.onnx.data
+# The Czech voice of Read aloud (tests/e2e/read_aloud.py).
+model voice-cs-jirka.onnx 9bc0b76bb8f26e1d542bf7ed2ce8a6c764605a5f6edcc7663bd637d0b684c5d9 \
+  https://huggingface.co/rhasspy/piper-voices/resolve/97f2183611472245675bc257b5849a85ad0e853e/cs/cs_CZ/jirka/medium/cs_CZ-jirka-medium.onnx
 florence=https://huggingface.co/onnx-community/Florence-2-base-ft/resolve/e88a44eaf3791a35eae0c5a47b3dbcd36e67eb6f
 model florence-2-base-ft-vision-int8.onnx d7876c1ab0f7ec11998942ca189e99a775c5a4a912b813c7745d0f6fa9343487 \
   $florence/onnx/vision_encoder_int8.onnx

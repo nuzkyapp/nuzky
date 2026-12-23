@@ -367,10 +367,12 @@ impl SpeechRequest {
         Ok(project.assets.into_iter().filter(|a| heard.contains(&a.id)).collect())
     }
 
-    /// The files of `assets` the job recognises: every one with `refresh`, else those without a transcript. One that
-    /// cannot be read is left out, and the transcript says why.
+    /// The files of `assets` the job recognises: every one with `refresh` but those read aloud from text, whose words are
+    /// known, else those without a transcript. One that cannot be read is left out, and the transcript says why.
     pub fn unheard(&self, store: &TranscriptStore, mut assets: Vec<Asset>) -> Vec<Asset> {
-        assets.retain(|asset| store.get(asset).is_ok_and(|stored| self.refresh || stored.is_none()));
+        assets.retain(|asset| {
+            store.get(asset).is_ok_and(|stored| self.refresh && asset.speech.is_none() || stored.is_none())
+        });
         assets
     }
 }

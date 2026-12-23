@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
 /// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
-pub const PROJECT_VERSION: u32 = 10;
+pub const PROJECT_VERSION: u32 = 11;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
@@ -534,6 +534,21 @@ pub struct Asset {
     /// `EditCmd::ReplaceClip` puts footage in its clip.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub empty_shot: bool,
+    /// What a sound made from text says and who reads it, so the text can be changed and read again
+    /// (`EditCmd::ReplaceSpeech`). None for every other file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speech: Option<Speech>,
+}
+
+/// The text a voice read aloud into a file, and the voice.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Speech {
+    pub text: String,
+    /// The id of the voice, such as "cs-jirka".
+    pub voice: String,
 }
 
 /// A span of a media file, in microseconds from its start.
@@ -2092,8 +2107,8 @@ impl Project {
         }
     }
 
-    /// The oldest format that holds the project: 10 while a clip is enhanced, else 9 while a shot of its template is empty
-    /// or it keeps a caption look, else 8 while a clip is stabilized, else 7 while one plays the voice or the
+    /// The oldest format that holds the project: 11 while a file of it was read aloud from text, else 10 while a clip is
+    /// enhanced, else 9 while a shot of its template is empty or it keeps a caption look, else 8 while a clip is stabilized, else 7 while one plays the voice or the
     /// background alone, else 6 while one has a chroma key, else 5 while one loops an animation, else 4 while it keeps
     /// transcript cuts, else 3 while a clip is a layer copy, else 2 once its tracks are unlinked, else 1.
     pub fn format(&self) -> u32 {
@@ -2102,7 +2117,9 @@ impl Project {
         let keyed = |c: &Clip| matches!(&c.content, ClipContent::Media { chroma_key, .. } if !chroma_key.is_none());
         let split = |c: &Clip| matches!(&c.content, ClipContent::Media { stem, .. } if !stem.is_full());
         let steadied = |c: &Clip| matches!(&c.content, ClipContent::Media { stabilize, .. } if !stabilize.is_none());
-        if clips().any(crate::enhance::is_on) {
+        if self.assets.iter().any(|a| a.speech.is_some()) {
+            11
+        } else if clips().any(crate::enhance::is_on) {
             10
         } else if self.caption_look.is_some() || self.assets.iter().any(|a| a.empty_shot) {
             9

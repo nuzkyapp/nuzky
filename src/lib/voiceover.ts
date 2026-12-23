@@ -7,6 +7,7 @@ import { US, formatTime } from "./time";
 import { closeSource } from "./source";
 import { actionOf, chordsOf } from "./keys";
 import { atPictureEnd, videoEndReason } from "./soundPlace";
+import { stopPreview, useSounds } from "./sounds";
 import type { MicLevel } from "./types";
 
 /**
@@ -15,8 +16,14 @@ import type { MicLevel } from "./types";
  */
 export type VoiceoverPhase = "closed" | "opening" | "ready" | "countdown" | "recording" | "stopping";
 
+export type VoiceoverMode = "record" | "read";
+
+const MODE_KEY = "nuzky.voiceoverMode";
+
 export const useVoiceover = create<{
   phase: VoiceoverPhase;
+  /** The creator's own voice from the microphone, or a voice that reads their text (`readAloud.ts`). */
+  mode: VoiceoverMode;
   /** The microphone listened to. */
   microphone: string | null;
   /** Why the microphone did not open, with what to do. */
@@ -29,7 +36,7 @@ export const useVoiceover = create<{
   unsaved: boolean;
   /** macOS asks the user whether Nuzky may use the microphone. */
   asking: boolean;
-}>(() => ({ phase: "closed", microphone: null, error: null, count: 3, startUs: 0, unsaved: false, asking: false }));
+}>(() => ({ phase: "closed", mode: localStorage.getItem(MODE_KEY) === "read" ? "read" : "record", microphone: null, error: null, count: 3, startUs: 0, unsaved: false, asking: false }));
 
 /** The meter's reading, 20 times a second: a store of its own, so only the meter draws again. */
 export const useMicLevel = create<{ level: MicLevel | null }>(() => ({ level: null }));
@@ -50,7 +57,8 @@ function listenOnce() {
     if (useVoiceover.getState().phase === "opening") useVoiceover.setState({ asking: true });
   });
   void listen("voiceover-microphone-lost", () => {
-    const { phase } = useVoiceover.getState();
+    const { phase, mode } = useVoiceover.getState();
+    if (mode !== "record") return;
     if (phase === "recording") void stopVoiceover(true, "The microphone was disconnected, so the voiceover stopped.");
     else if (phase !== "closed") {
       cancelCountdown();
@@ -67,12 +75,37 @@ const inTurn = <T>(call: () => Promise<T>) => {
   return next;
 };
 
-/** Shows the voiceover in the library's place and opens the microphone for its meter. */
+/** Shows the voiceover in the library's place; to record, it opens the microphone for its meter. */
 export async function openVoiceover() {
-  if (useVoiceover.getState().phase !== "closed") return;
-  listenOnce();
+  const { phase, mode } = useVoiceover.getState();
+  if (phase !== "closed") return;
   // The countdown shows over the timeline's picture, which an item shown from the library would hide.
   closeSource();
+  if (mode === "read") useVoiceover.setState({ phase: "ready", microphone: null, error: null, asking: false });
+  else await openMicrophone();
+}
+
+/** Shows the voiceover as `mode`, remembered for next time. Nothing listens to the microphone while a voice reads. */
+export async function setVoiceoverMode(mode: VoiceoverMode) {
+  const was = useVoiceover.getState();
+  if (was.phase === "countdown" || was.phase === "recording" || was.phase === "stopping") return;
+  localStorage.setItem(MODE_KEY, mode);
+  if (was.phase === "closed") {
+    useVoiceover.setState({ mode });
+    return openVoiceover();
+  }
+  if (was.mode === mode) return;
+  if (mode === "record") {
+    useVoiceover.setState({ mode });
+    return openMicrophone();
+  }
+  useVoiceover.setState({ mode, phase: "ready", microphone: null, error: null, asking: false });
+  useMicLevel.setState({ level: null });
+  await inTurn(api.voiceoverClose).catch(() => {});
+}
+
+async function openMicrophone() {
+  listenOnce();
   useMicLevel.setState({ level: null });
   useVoiceover.setState({ phase: "opening", error: null, asking: false });
   const still = () => useVoiceover.getState().phase === "opening";
@@ -88,15 +121,16 @@ export async function openVoiceover() {
 
 /** Closes the microphone and gives the library back; a take still recording goes on the timeline first. */
 export async function closeVoiceover() {
-  const { phase } = useVoiceover.getState();
+  const { phase, mode } = useVoiceover.getState();
   if (phase === "closed") return;
+  if (useSounds.getState().preview) stopPreview();
   cancelCountdown();
   if (phase === "recording") await stopVoiceover(true);
   if (useVoiceover.getState().unsaved)
     useEditor.getState().toast({ kind: "warning", text: "Your last voiceover is not on the timeline yet. Open the voiceover to add it or discard it." });
   useVoiceover.setState({ phase: "closed", microphone: null, error: null });
   useMicLevel.setState({ level: null });
-  await inTurn(api.voiceoverClose).catch(() => {});
+  if (mode === "record") await inTurn(api.voiceoverClose).catch(() => {});
 }
 
 /** Closes and opens the microphone again, as after the user fixed what kept it from opening. */

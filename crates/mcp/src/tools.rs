@@ -33,8 +33,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::{
-    activity, chapters, cuts, foresight, inputs, media, mix, pacing, params::*, phone, reels, transcript, translate,
-    video_map, vision_models, waveform,
+    activity, chapters, cuts, foresight, inputs, media, mix, pacing, params::*, phone, read_aloud, reels, transcript,
+    translate, video_map, vision_models, waveform,
 };
 
 const PREVIEW_CHARS: usize = 400;
@@ -182,6 +182,8 @@ pub struct Backend {
     separation_refused: vision_models::Refused,
     /// Why the enhancing model cannot be had.
     enhance_refused: vision_models::Refused,
+    /// As `vision_refused`, for the voices that read text aloud.
+    voice_refused: vision_models::Refused,
     /// How long a job this client's tool starts, or the sound it prepares, is waited for before the tool answers: the
     /// panel's own agents, which have a Stop of their own; an MCP client gets the job at once, to cancel it if it wants,
     /// but the sound a tool needs is waited for up to 10 s for it too.
@@ -235,6 +237,7 @@ impl Backend {
             scene_refused: Arc::default(),
             separation_refused: Arc::default(),
             enhance_refused: Arc::default(),
+            voice_refused: Arc::default(),
             answer_within: None,
             phone: None,
         })
@@ -682,6 +685,7 @@ impl Backend {
             "follow_object" => self.follow_object(parse(arguments)?, state),
             "split_voice" => self.split_voice(parse(arguments)?, state),
             "enhance_clip" => self.enhance_clip(parse(arguments)?, state),
+            "add_speech" => self.add_speech(parse(arguments)?, state),
             "transcribe" => self.transcribe(parse(arguments)?, state),
             "get_transcript" => self.get_transcript(parse(arguments)?, state),
             "get_cuts" => self.get_cuts(parse(arguments)?, state),
@@ -2035,6 +2039,60 @@ impl Backend {
                 let applied = host.session.apply_edits(&run_id, &new_id(), edit, Expect::default())?;
                 Ok(json!({"clip_id": args.clip_id, "width": width, "height": height, "sharper": sharper.map(crate::enhance::hundredths),
                     "helps": sharper.map(|gain| gain >= HELPS), "revision": applied.stamp.revision}))
+            },
+        )
+    }
+
+    /// Reads text aloud and puts it on the timeline, or in the place of speech there, as one edit of the run.
+    fn add_speech(&self, args: AddSpeech, state: &SessionState) -> Result<Value> {
+        owns_run(state, &args.run_id)?;
+        read_aloud::check_text(&args.text)?;
+        let place = match (&args.clip_id, args.start_us) {
+            (Some(_), Some(_)) => {
+                anyhow::bail!("INVALID_ARGUMENTS: speech with clip_id keeps its place; leave out start_us")
+            }
+            (Some(id), None) => read_aloud::Place::Instead(id.clone()),
+            (None, start) => read_aloud::Place::At(start.unwrap_or(0)),
+        };
+        let before = args.clip_id.as_deref().map(|id| {
+            read_aloud::spoken(&state.project, id).with_context(|| {
+                format!("NOT_READ_ALOUD: clip {id} is not in the project or was not read aloud from text")
+            })
+        });
+        let voice = match (&args.voice, before.transpose()?) {
+            (Some(id), _) => read_aloud::voice(id)?,
+            (None, Some((.., speech))) => read_aloud::voice(&speech.voice)?,
+            (None, None) => anyhow::bail!("INVALID_ARGUMENTS: new speech needs a voice"),
+        };
+        vision_models::check(&voice.models(), &self.voice_refused)?;
+        let refused = self.voice_refused.clone();
+        let host = Arc::downgrade(&self.host);
+        let (text, captions) = (args.text, args.captions);
+        let (cache, transcripts) = (self.host.cache_dir.clone(), self.host.transcripts.clone());
+        let (project_dir, run_id) = (self.project_dir.clone(), args.run_id.clone());
+        self.host.start_job(
+            &self.client.id,
+            Some(&args.run_id),
+            "speech",
+            state.stamp.clone(),
+            move |cancel, progress| {
+                vision_models::ensure(&voice.models(), &refused, &cancel, &progress)?;
+                let made = read_aloud::make(&text, voice, &cache, &cancel, &mut |part| {
+                    progress.set("reading_aloud", Some(part));
+                })?;
+                let host = host.upgrade().context("APP_CLOSED: project is closed")?;
+                let asset = read_aloud::keep(&made, &text, voice, &transcripts)?;
+                let applied = read_aloud::with_newest(&host.session, |state| {
+                    let media = with_full_paths(&state.project, &project_dir);
+                    let stores = (&transcripts, cache.as_path());
+                    let edits = read_aloud::plan(&state.project, &media, &asset, &place, captions, stores, &cancel)?;
+                    let expect = Expect { revision: Some(state.stamp.revision), ..Expect::default() };
+                    host.session.apply_edits(&run_id, &new_id(), edits, expect)
+                })
+                .inspect_err(|_| drop(std::fs::remove_file(&asset.path)))?;
+                let mut answer = read_aloud::answer(&host.session.state()?.project, &asset, &transcripts)?;
+                answer["revision"] = json!(applied.stamp.revision);
+                Ok(answer)
             },
         )
     }
@@ -4263,12 +4321,17 @@ impl Backend {
     }
 
     fn media_project(&self, project: &Project) -> Project {
-        let mut project = project.clone();
-        for asset in &mut project.assets {
-            asset.path = self.resolve(&asset.path).to_string_lossy().into_owned();
-        }
-        project
+        with_full_paths(project, &self.project_dir)
     }
+}
+
+/// `project` with the paths of its media from `dir`, the folder it lies in.
+fn with_full_paths(project: &Project, dir: &Path) -> Project {
+    let mut project = project.clone();
+    for asset in &mut project.assets {
+        asset.path = dir.join(&asset.path).to_string_lossy().into_owned();
+    }
+    project
 }
 
 /// The name build_captions gives the project: the one asked for, only while the project has its first name.
@@ -4298,13 +4361,25 @@ pub(crate) fn caption_plan(
         derived.untranscribed.iter().all(|id| needed.as_ref().is_some_and(|needed| !needed.contains(id))),
         "TRANSCRIPT_MISSING: transcribe all heard assets before captions"
     );
+    captions_of(args, project, media, &derived, scope.as_deref(), cache, stopped)
+}
+
+/// `caption_plan` from the words `derived` has that start in `scope`, whatever else is heard there.
+pub(crate) fn captions_of(
+    args: &Captions,
+    project: &Project,
+    media: &Project,
+    derived: &transcript::Derived,
+    scope: Option<&[TimeRange]>,
+    cache: &Path,
+    stopped: &dyn Fn() -> bool,
+) -> Result<(EditCmd, crate::style::Defaults)> {
     ensure!(!stopped(), "CANCELLED: job cancelled");
     let mut from = crate::style::Defaults::read(project.template.as_ref());
     let choices = crate::caption_choices::choose(args, project, &mut from)?;
     let energy = nuzky_analysis::prepared_word_energy(media, &derived.words, &derived.sources, cache)?;
     ensure!(!stopped(), "CANCELLED: job cancelled");
     let keys = nuzky_analysis::key_words(&derived.words, &energy);
-    let scope = scope.as_deref();
     let (edit, _) = transcript::caption_edit_in(
         &derived.words,
         &keys,
@@ -4647,6 +4722,9 @@ fn check_new_assets(edits: &[EditCmd]) -> Result<()> {
             }
             EditCmd::RelinkAssets { .. } => anyhow::bail!("INVALID_ARGUMENTS: relink missing media with relink_media"),
             EditCmd::UseTemplate { .. } => anyhow::bail!("INVALID_ARGUMENTS: use a template with use_template"),
+            EditCmd::ReplaceSpeech { .. } => {
+                anyhow::bail!("INVALID_ARGUMENTS: change what a clip says with add_speech and its clip_id")
+            }
             _ => {}
         }
     }
@@ -5121,6 +5199,7 @@ mod transcript_tests {
             scene_refused: Arc::default(),
             separation_refused: Arc::default(),
             enhance_refused: Arc::default(),
+            voice_refused: Arc::default(),
             answer_within: None,
             phone: None,
         };

@@ -106,6 +106,20 @@ pub struct EnhanceClip {
     pub compare_at_us: Option<i64>,
 }
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddSpeech {
+    pub run_id: String,
+    /// At most 60000 characters.
+    pub text: String,
+    /// Such as "cs-jirka"; with clip_id the clip's own when left out.
+    pub voice: Option<String>,
+    pub start_us: Option<i64>,
+    pub clip_id: Option<String>,
+    /// Also make captions of its words.
+    #[serde(default)]
+    pub captions: bool,
+}
+#[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EndAction {
     Keep,
@@ -839,6 +853,26 @@ pub struct Captions {
     pub transform: Option<TransformPatch>,
     /// At most 80 characters.
     pub project_name: Option<String>,
+}
+
+impl Captions {
+    /// Captions over these clips with everything else as the project and the creator's style have it.
+    pub fn over(clip_ids: Vec<String>) -> Self {
+        Self {
+            run_id: String::new(),
+            clip_ids: Some(clip_ids),
+            style: None,
+            style_preset: None,
+            max_words: None,
+            max_chars: None,
+            pause_us: None,
+            hold_us: None,
+            anim_in: None,
+            anim_out: None,
+            transform: None,
+            project_name: None,
+        }
+    }
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

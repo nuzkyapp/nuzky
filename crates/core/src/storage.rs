@@ -13,7 +13,7 @@ use serde::Serialize;
 /// The prepared 48 kHz sound with its peaks, loudness blocks, voice and background, cleaned and
 /// echo-free versions, and downloaded sounds
 /// not added yet.
-const SOUND: &[&str] = &["pcm", "stems", "voice", "dereverb", "sounds"];
+const SOUND: &[&str] = &["pcm", "stems", "voice", "dereverb", "sounds", "speech"];
 /// Preview copies of heavy video, outlines of the person, measured eyes and camera motion, cover masks, project cards,
 /// pictures sent to agents and what agents are told the files show.
 const PICTURES: &[&str] = &["proxy", "matte", "eyes", "motion", "masks", "posters", "attachments", "looks"];
@@ -188,6 +188,7 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
             "audio",
             "split",
             "split-sound",
+            "speech",
             "voice",
             "dereverb",
             "level",
@@ -202,7 +203,7 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
             "still",
             "filmstrip",
         ],
-        _ => &["audio", "split", "split-sound", "voice", "dereverb", "level"],
+        _ => &["audio", "split", "split-sound", "speech", "voice", "dereverb", "level"],
     };
     let never = [
         "speech-model",
@@ -210,6 +211,7 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
         "vision-models",
         "separation-model",
         "enhance-model",
+        "voice-model",
         "screen-recording",
         "voiceover",
         "signIn",
@@ -227,7 +229,9 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
         "export" | "cover-export" => "the export",
         "captions" | "transcript" | "transcription" => "speech recognition",
         "style" => "learning your style",
-        "audio" | "split" | "split-sound" | "voice" | "dereverb" | "level" => "Nuzky to finish preparing the sound",
+        "audio" | "split" | "split-sound" | "speech" | "voice" | "dereverb" | "level" => {
+            "Nuzky to finish preparing the sound"
+        }
         "proxy" => "the preview copy of your video",
         "matte" | "glance" | "cover-mask" | "cover-pick" => "Nuzky to finish finding the person",
         "eyes" => "Nuzky to finish measuring the eyes",
@@ -420,6 +424,7 @@ mod tests {
             credit: None,
             part: None,
             empty_shot: false,
+            speech: None,
         };
         let keep = kept(&cache, std::slice::from_ref(&open));
         let pcm = nuzky_engine::audio::pcm_path(&cache, &open);

@@ -10,6 +10,7 @@ import { useStyle } from "../lib/style";
 import { openTemplate, useTemplate } from "../lib/template";
 import { formatLength, when } from "../lib/time";
 import { editCopy } from "../lib/library";
+import { useVoiceover } from "../lib/voiceover";
 import { AI_EDITING, PLUGIN_RUN, READ_ONLY, openExport, projectDuration, restoreVersion, stopAiRun, stopEnhancing, stopStabilizing, useAiLocked, useEditor, whenIdle } from "../lib/store";
 import type { ProjectVersion } from "../lib/types";
 import { Button, IconButton, Menu, ProgressBar } from "./ui";
@@ -110,11 +111,13 @@ function ProjectsButton() {
 /** Background work. A model download shows first, with its Stop; export reopens its dialog; captions and transcripts open their tab; a preview proxy, measuring a camera's motion, enhancing a clip and work an AI agent started can be stopped. */
 export function JobIndicator() {
   const jobs = useEditor((s) => s.jobs);
+  // The voiceover panel has the Stop of what it reads aloud while it shows it.
+  const reading = useVoiceover((s) => s.phase !== "closed" && s.mode === "read");
   const running = Object.values(jobs).filter((j) => j.status === "running");
   if (running.length === 0) return null;
   const j =
     // Its Stop is here (and in Get set up for the download it started); an export and recognition have theirs in their dialog and tab.
-    running.find((x) => x.kind === "speech-model" || x.kind === "vision-models" || x.kind === "scene-model" || x.kind === "separation-model" || x.kind === "enhance-model") ??
+    running.find((x) => x.kind === "speech-model" || x.kind === "vision-models" || x.kind === "scene-model" || x.kind === "separation-model" || x.kind === "enhance-model" || x.kind === "voice-model") ??
     running.find((x) => x.kind === "export") ??
     running.find((x) => x.kind === "captions" || x.kind === "transcript") ??
     // Ahead of the audio prepared beside them, so their Stop is there.
@@ -132,14 +135,14 @@ export function JobIndicator() {
       {running.length > 1 && <span className="text-muted">+{running.length - 1}</span>}
     </>
   );
-  // A reframe, a follow or a split of sound shows its progress and Stop on the preview, making reels beside their button.
-  if (j.kind === "audio" || j.kind === "matte" || j.kind === "eyes" || j.kind === "reframe" || j.kind === "follow" || j.kind === "faces" || j.kind === "reels" || j.kind === "split-sound")
+  // A reframe, a follow or a split of sound shows its progress and Stop on the preview, making reels and reading text aloud beside their button.
+  if (j.kind === "audio" || j.kind === "matte" || j.kind === "eyes" || j.kind === "reframe" || j.kind === "follow" || j.kind === "faces" || j.kind === "reels" || j.kind === "split-sound" || (j.kind === "speech" && reading))
     return (
       <span className="bar flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-fg" role="status">
         {body}
       </span>
     );
-  if (j.kind === "proxy" || j.kind === "agent" || j.kind === "beats" || j.kind === "stabilize" || j.kind === "enhance")
+  if (j.kind === "proxy" || j.kind === "agent" || j.kind === "beats" || j.kind === "stabilize" || j.kind === "enhance" || j.kind === "speech")
     return (
       <span className="bar flex h-8 items-center gap-1.5 rounded-full pl-3 pr-1 text-[12px] font-medium text-fg" role="status">
         {body}
@@ -153,9 +156,11 @@ export function JobIndicator() {
                 ? "Stop finding the beat. Nothing in the video changes."
                 : j.kind === "stabilize"
                   ? "Stop measuring the camera's motion and turn Stabilization off for this video"
-                  : j.kind === "enhance"
-                    ? "Stop enhancing and show the original; what is done is kept"
-                    : "Stop preparing the preview. It keeps playing the original file, which can stutter."
+                  : j.kind === "speech"
+                    ? "Stop reading aloud. Nothing in the video changes."
+                    : j.kind === "enhance"
+                      ? "Stop enhancing and show the original; what is done is kept"
+                      : "Stop preparing the preview. It keeps playing the original file, which can stutter."
           }
           onClick={() => (j.kind === "stabilize" ? stopStabilizing([j.id.slice("stabilize:".length)]) : j.kind === "enhance" ? stopEnhancing([j.id.slice("enhance:".length)]) : void api.cancelJob(j.id))}
         >
@@ -163,8 +168,8 @@ export function JobIndicator() {
         </Button>
       </span>
     );
-  if (j.kind === "speech-model" || j.kind === "vision-models" || j.kind === "scene-model" || j.kind === "separation-model" || j.kind === "enhance-model") {
-    const stop = { "speech-model": "Stop downloading the speech model", "vision-models": "Stop downloading the face and person models", "scene-model": "Stop downloading the scene model", "separation-model": "Stop downloading the voice separation model", "enhance-model": "Stop downloading the enhancing model" }[j.kind];
+  if (j.kind === "speech-model" || j.kind === "vision-models" || j.kind === "scene-model" || j.kind === "separation-model" || j.kind === "enhance-model" || j.kind === "voice-model") {
+    const stop = { "speech-model": "Stop downloading the speech model", "vision-models": "Stop downloading the face and person models", "scene-model": "Stop downloading the scene model", "separation-model": "Stop downloading the voice separation model", "enhance-model": "Stop downloading the enhancing model", "voice-model": "Stop downloading the voice" }[j.kind];
     return (
       <span className="bar flex h-8 items-center gap-1.5 rounded-full pl-3 pr-1 text-[12px] font-medium text-fg" role="status">
         {body}

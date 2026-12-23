@@ -880,7 +880,7 @@ export function Timeline({ height }: { height: number }) {
         {!cover && (
           <IconButton
             round
-            label={voiceoverOpen ? "Close voiceover" : locked ? lockedLabel("Record voiceover") : "Record voiceover"}
+            label={voiceoverOpen ? "Close voiceover" : locked ? lockedLabel("Voiceover") : "Voiceover: record it or have text read aloud"}
             active={voiceoverOpen}
             disabled={voiceoverOpen ? voiceoverBusy : locked}
             onClick={() => void (voiceoverOpen ? closeVoiceover() : openVoiceover())}

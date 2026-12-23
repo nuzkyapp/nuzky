@@ -1,5 +1,6 @@
 //! The Audio panel's sound library: search, preview, add at the playhead, credits and the Freesound
 //! setting. Searching and downloading live in `nuzky_mcp::sounds`, shared with agents.
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -43,7 +44,9 @@ fn progress<'a>(app: &'a AppHandle, id: &'a str) -> impl FnMut(f32) + 'a {
     }
 }
 
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> CmdResult<T> {
+pub(crate) async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> CmdResult<T> {
     tauri::async_runtime::spawn_blocking(work).await.map_err(err)?.map_err(err)
 }
 
@@ -112,15 +115,28 @@ pub struct PreviewStarted {
 /// `sound_stop` or the end of the sound stops it; at the end `sound-preview-ended` names it.
 #[tauri::command]
 pub async fn sound_preview(app: AppHandle, id: String) -> CmdResult<PreviewStarted> {
+    let (app2, id2) = (app.clone(), id.clone());
+    play(app, id, move |cache, stop| {
+        Ok(sounds::fetch(&id2, cache, || stop.load(Ordering::Relaxed), progress(&app2, &id2))?.0)
+    })
+    .await
+}
+
+/// Plays the sound in the file `find` answers as `sound_preview` does, under the name `id`.
+pub(crate) async fn play(
+    app: AppHandle,
+    id: String,
+    find: impl FnOnce(&Path, &AtomicBool) -> anyhow::Result<PathBuf> + Send + 'static,
+) -> CmdResult<PreviewStarted> {
     let state = app.state::<AppState>();
     let stop = Arc::new(AtomicBool::new(false));
     if let Some(old) = state.sounds.preview.lock().unwrap().replace(stop.clone()) {
         old.store(true, Ordering::Relaxed);
     }
     let cache = state.cache_dir.clone();
-    let (app2, id2, stop2) = (app.clone(), id.clone(), stop.clone());
+    let stop2 = stop.clone();
     let (project, duration_us) = blocking(move || {
-        let (path, _) = sounds::fetch(&id2, &cache, || stop2.load(Ordering::Relaxed), progress(&app2, &id2))?;
+        let path = find(&cache, &stop2)?;
         nuzky_core::sounds::preview_project(&path, &cache, &stop2)
     })
     .await?;

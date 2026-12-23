@@ -252,6 +252,7 @@ fn asset() -> Asset {
         credit: None,
         part: None,
         empty_shot: false,
+        speech: None,
     }
 }
 fn media_clip() -> Clip {

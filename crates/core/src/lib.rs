@@ -18,6 +18,7 @@ pub mod library;
 pub mod luts;
 pub mod model_question;
 pub mod prepare;
+pub mod read_aloud;
 pub mod recap;
 pub mod reels;
 pub mod rest;

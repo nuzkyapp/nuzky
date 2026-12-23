@@ -155,6 +155,11 @@ export type Asset = {
    * `EditCmd::ReplaceClip` puts footage in its clip.
    */
   emptyShot?: boolean,
+  /**
+   * What a sound made from text says and who reads it, so the text can be changed and read again
+   * (`EditCmd::ReplaceSpeech`). None for every other file.
+   */
+  speech?: Speech | null,
 };
 
 export type AssetKind = "video" | "audio" | "image";
@@ -1154,6 +1159,10 @@ export type EditCmd = {
   "type": "splitSound",
   clipId: string,
 } | {
+  "type": "replaceSpeech",
+  clipId: string,
+  asset: Asset,
+} | {
   "type": "replaceClip",
   clipId: string,
   assetId: string,
@@ -1525,7 +1534,7 @@ export type ImportedKeys = {
 
 export type JobEvent = {
   id: string,
-  kind: "audio" | "proxy" | "matte" | "eyes" | "stabilize" | "enhance" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "split-sound" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats",
+  kind: "audio" | "proxy" | "matte" | "eyes" | "stabilize" | "enhance" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "voice-model" | "split-sound" | "speech" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats",
   label: string,
   status: "running" | "done" | "failed" | "cancelled",
   progress: number,
@@ -1773,12 +1782,11 @@ export type MicLevel = {
  */
 export type MicWarning = "loud" | "quiet" | "silent";
 
-export type ModelKind = "speech" | "vision" | "scene" | "separation" | "enhance";
+export type ModelKind = "speech" | "vision" | "scene" | "separation" | "enhance" | "voice";
 
 /**
  * What the user is asked, sent as `speech-model-question`, `vision-model-question`, `scene-model-question`,
- * `separation-model-question` or `enhance-model-question`; null
- * closes it.
+ * `separation-model-question`, `enhance-model-question` or `voice-model-question`; null closes it.
  */
 export type ModelQuestion = {
   id: string,
@@ -2458,6 +2466,17 @@ export type SoundSettings = {
   freesound: boolean,
   hasKey: boolean,
   youtubeRights: boolean,
+};
+
+/**
+ * The text a voice read aloud into a file, and the voice.
+ */
+export type Speech = {
+  text: string,
+  /**
+   * The id of the voice, such as "cs-jirka".
+   */
+  voice: string,
 };
 
 /**
@@ -3821,6 +3840,30 @@ export type VisionModels = {
    * Why covers cannot run on this computer at all, so nothing should be downloaded.
    */
   unavailable: string | null,
+};
+
+/**
+ * A voice as the panel lists it.
+ */
+export type VoiceInfo = {
+  id: string,
+  name: string,
+  /**
+   * ISO code of the language it speaks.
+   */
+  language: string,
+  /**
+   * The language and accent as people read them.
+   */
+  speaks: string,
+  /**
+   * What it says to be heard before there is a text.
+   */
+  sample: string,
+  /**
+   * What its first use downloads; 0 once it is here.
+   */
+  downloadMb: number,
 };
 
 export type VoiceoverState = {

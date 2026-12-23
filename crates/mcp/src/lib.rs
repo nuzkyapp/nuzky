@@ -36,6 +36,7 @@ pub mod plugin_system;
 mod plugin_tools;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod plugins;
+pub mod read_aloud;
 pub mod recap;
 pub mod reels;
 mod rules;
@@ -326,6 +327,10 @@ fn catalog() -> Result<Vec<Tool>> {
         tool::<params::EnhanceClip>(
             "enhance_clip",
             "Make a small or soft video or image clip twice as large and sharper, as a job (topic look). First with compare_at_us, which changes nothing: before_after_path, seconds, helps. Then with run_id, unless helps is false.",
+        )?,
+        tool::<params::AddSpeech>(
+            "add_speech",
+            "Have a voice on this computer read text aloud onto an audio track, only when the user asks for a voice; read the guide's voiceover topic first, which names the voices. A job inside run_id; wait with job action wait. New speech needs voice and start_us. With clip_id a clip read aloud before says the new text in its place, and its captions follow. Never transcribe it: its word times are known. Result: clip_id, track_id, asset_id, start_us, end_us, words, captions, talks_over, past_the_picture_us, revision. A missing voice asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without it.",
         )?,
         tool::<params::Transcribe>(
             "transcribe",

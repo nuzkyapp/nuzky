@@ -100,6 +100,8 @@ interface EditorState {
   separationModelQuestion: ModelQuestion | null;
   /** An agent needs the enhancing model and Nuzky asks whether to download it. */
   enhanceModelQuestion: ModelQuestion | null;
+  /** An agent needs a voice to read text aloud and Nuzky asks whether to download it. */
+  voiceModelQuestion: ModelQuestion | null;
   /** How many AI conversations are on screen; one asks for the face and person models instead of a dialog. */
   aiChats: number;
   /** The download of the face and person models the user agreed to for an agent. */
@@ -110,6 +112,8 @@ interface EditorState {
   separationModelJob: string | null;
   /** The download of the enhancing model the user agreed to for an agent. */
   enhanceModelJob: string | null;
+  /** The download of the voice the user agreed to for an agent. */
+  voiceModelJob: string | null;
 
   /** `opened`: the snapshot of a project just opened, created or booted; others must belong to the open session. */
   setSnap: (snap: Snapshot, keepSelection?: boolean, opened?: boolean) => void;
@@ -454,7 +458,7 @@ export function blobUrl(url: string): string {
 function stopsFor(job: JobEvent, project: Project): boolean {
   const at = job.id.indexOf(":");
   const [kind, key] = [job.id.slice(0, at), job.id.slice(at + 1)];
-  if (["captions", "transcript", "reframe", "follow", "faces", "reels", "cover-pick", "cover-mask", "split-sound"].includes(kind)) return true;
+  if (["captions", "transcript", "reframe", "follow", "faces", "reels", "cover-pick", "cover-mask", "split-sound", "speech"].includes(kind)) return true;
   if (["audio", "split", "voice", "dereverb", "level", "beats"].includes(kind)) return !project.assets.some((a) => a.id === key);
   if (kind === "proxy" || kind === "matte" || kind === "eyes" || kind === "stabilize" || kind === "enhance") return !project.assets.some((a) => a.path === key);
   return false;
@@ -513,11 +517,13 @@ export const useEditor = create<EditorState>((set, get) => ({
   sceneModelQuestion: null,
   separationModelQuestion: null,
   enhanceModelQuestion: null,
+  voiceModelQuestion: null,
   aiChats: 0,
   visionModelJob: null,
   sceneModelJob: null,
   separationModelJob: null,
   enhanceModelJob: null,
+  voiceModelJob: null,
 
   setSnap: (snap, keepSelection = true, opened = false) => {
     const previous = get().snap;

@@ -182,6 +182,7 @@ fn missing_models_fail_with_a_code_before_any_work() {
         credit: None,
         part: None,
         empty_shot: false,
+        speech: None,
     };
     let chunks = std::collections::BTreeSet::from([0]);
     let error =

@@ -120,6 +120,7 @@ mod tests {
             credit: None,
             part: None,
             empty_shot: false,
+            speech: None,
         };
         let store = host.transcripts.clone();
         let mut record = Record {

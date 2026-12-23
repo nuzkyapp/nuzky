@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { AudioWaveform, Blend, ChevronRight, ClipboardCopy, ClipboardPaste, Copy, FolderSearch, Layers2, LayoutGrid, ListChecks, Paintbrush, Replace, Scissors, ScissorsLineDashed, Snowflake, Trash2, Unlink } from "lucide-react";
+import { AudioWaveform, Blend, ChevronRight, ClipboardCopy, ClipboardPaste, Copy, FolderSearch, Layers2, LayoutGrid, ListChecks, Paintbrush, Replace, Scissors, ScissorsLineDashed, Snowflake, Speech, Trash2, Unlink } from "lucide-react";
 import { chose } from "../../lib/exit";
 import { shotOf } from "../../lib/shots";
 import { pickAndFill, pickAndRelink, pickAndReplace } from "../panel/assets";
 import { AI_EDITING, MAIN_TRACK, addTransition, kindsInUse, mainCuts, openCut, transitionName, nothingCopied, attributeTargets, canSplitClip, copySelection, cutSelection, deleteSelection, detachAudio, detachBlocker, duplicateAsLayer, duplicateSelection, findClip, freezeAtPlayhead, freezeBlocker, isFreeze, onVideoTrack, pasteAttributes, pasteAttributesBlocker, pasteClips, selectTrack, splitAtPlayhead, splitSoundBlocker, useAiLocked, useEditor } from "../../lib/store";
+import { editSpeech, speechOf } from "../../lib/readAloud";
 import { SPLITTING, splitSound, useSplitSound } from "../../lib/splitSound";
 import type { Clip } from "../../lib/types";
 import { useKeyLabels } from "../../lib/keys";
@@ -255,6 +256,7 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
         reason={locked ? AI_EDITING : detachReason}
         onSelect={run(() => detachAudio(detachable.map((c) => c.id)))}
       />
+      {n === 1 && speechOf(project, clip) && <Item icon={<Speech size={14} />} label="Change what it says…" disabled={locked} reason={AI_EDITING} onSelect={run(() => editSpeech(clip.id))} />}
       <Item
         icon={<AudioWaveform size={14} />}
         label={n === 1 || splitSounds.length === 0 ? "Split voice and background" : `Split voice of ${splitSounds.length} clip${splitSounds.length === 1 ? "" : "s"}`}

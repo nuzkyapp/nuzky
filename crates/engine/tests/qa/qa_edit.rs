@@ -19,6 +19,7 @@ fn asset(id: &str, duration: i64) -> Asset {
         credit: None,
         part: None,
         empty_shot: false,
+        speech: None,
     }
 }
 fn editor() -> Editor {

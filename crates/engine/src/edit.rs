@@ -579,6 +579,16 @@ pub enum EditCmd {
     SplitSound {
         clip_id: String,
     },
+    /// Puts speech read again from a changed text, `asset`, in place of the sound clip `clip_id` that plays text read
+    /// aloud. The clip keeps its id, start, speed, volume, fades and Voice settings, plays the new speech whole and is
+    /// as long as that is; where the next clip of its track is in the way, it moves to another audio track at the same
+    /// time. When the speech was cut into pieces, the one clip takes the place of all of them. The old file leaves the
+    /// project once nothing plays it. Agents change speech with `add_speech`.
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    ReplaceSpeech {
+        clip_id: String,
+        asset: Asset,
+    },
     /// Puts other media in a clip. The clip keeps its id, place, length, speed, size, position, keyframes,
     /// animations and effects, and reads the new media from its start, or from the part the user chose.
     /// A video track takes a video or an image, an audio track a file with sound. Media shorter than the
@@ -1885,6 +1895,7 @@ impl Project {
             | EditCmd::AddAdjustment { .. }
             | EditCmd::DetachAudio { .. }
             | EditCmd::SplitSound { .. }
+            | EditCmd::ReplaceSpeech { .. }
             | EditCmd::ReplaceClip { .. } => self.apply_media(cmd, &mut out, &mut moved)?,
             EditCmd::RelinkAssets { assets } => {
                 for asset in assets {
@@ -2056,6 +2067,7 @@ impl Project {
             name: if named_by_file { file.name } else { old.name.clone() },
             credit: old.credit.clone(),
             part: old.part,
+            speech: old.speech.clone(),
             ..file
         };
         if let Some(slot) = self.assets.iter_mut().find(|a| a.id == asset.id) {
@@ -2305,6 +2317,10 @@ impl Project {
                 out.select.extend([voice_id, rest.id.clone()]);
                 self.tracks[target].clips.push(rest);
             }
+            EditCmd::ReplaceSpeech { clip_id, asset } => {
+                self.replace_speech(&clip_id, asset, min)?;
+                out.select.push(clip_id);
+            }
             EditCmd::ReplaceClip { clip_id, asset_id, source_in_us: chosen } => {
                 let (ti, ci) = self.find_clip(&clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
                 let asset = self.asset(&asset_id).ok_or_else(|| anyhow!("Unknown media"))?.clone();
@@ -2394,6 +2410,63 @@ impl Project {
                 out.select.push(clip_id);
             }
             _ => unreachable!("command dispatched to the wrong edit group"),
+        }
+        Ok(())
+    }
+
+    fn replace_speech(&mut self, clip_id: &str, asset: Asset, min: i64) -> Result<()> {
+        ensure!(asset.speech.is_some() && asset.kind == AssetKind::Audio, "This file was not read aloud from text");
+        let (ti, ci) = self.find_clip(clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
+        let old = match &self.tracks[ti].clips[ci].content {
+            ClipContent::Media { asset_id, .. } if self.asset(asset_id).is_some_and(|a| a.speech.is_some()) => {
+                asset_id.clone()
+            }
+            _ => bail!("Only a clip read aloud from text can be read again"),
+        };
+        let plays = |clip: &Clip| match &clip.content {
+            ClipContent::Media { asset_id, source_in_us, speed, .. } if *asset_id == old => {
+                Some((*source_in_us, source_in_us + (clip.duration_us as f64 * f64::from(*speed)) as i64))
+            }
+            _ => None,
+        };
+        // A copy plays the same words again and stays; a piece plays others.
+        let mut said: Vec<(i64, i64)> = plays(&self.tracks[ti].clips[ci]).into_iter().collect();
+        let mut start = self.tracks[ti].clips[ci].start_us;
+        let mut pieces = Vec::new();
+        for piece in self.tracks[ti].clips.iter().filter(|c| c.id != clip_id) {
+            let Some((from, to)) = plays(piece) else { continue };
+            if said.iter().all(|&(a, b)| to <= a + min || b <= from + min) {
+                said.push((from, to));
+                start = start.min(piece.start_us);
+                pieces.push(piece.id.clone());
+            }
+        }
+        let mut clip = self.tracks[ti].clips.remove(ci);
+        self.tracks[ti].clips.retain(|c| !pieces.contains(&c.id));
+        let ClipContent::Media { asset_id, source_in_us, speed, ramp, reverse, stem, .. } = &mut clip.content else {
+            bail!("Only a clip read aloud from text can be read again")
+        };
+        *asset_id = asset.id.clone();
+        *source_in_us = 0;
+        *reverse = false;
+        *stem = Stem::Full;
+        ramp.clear();
+        clip.start_us = start;
+        clip.duration_us = ((asset.duration_us as f64 / f64::from(*speed)).floor() as i64).max(min);
+        let end = clip.end_us();
+        let track = if self.is_free(ti, start, end, None) {
+            ti
+        } else {
+            self.free_track(TrackKind::Audio, start, end, self.tracks[ti].keep_in_place)
+        };
+        self.tracks[track].clips.push(clip);
+        self.assets.retain(|a| a.id != asset.id);
+        self.assets.push(asset);
+        let kept = self.speech_cuts.iter().flat_map(|c| &c.tracks).flat_map(|t| &t.track.clips);
+        let mut clips = self.tracks.iter().flat_map(|t| &t.clips).chain(kept);
+        let used = clips.any(|c| matches!(&c.content, ClipContent::Media { asset_id, .. } if *asset_id == old));
+        if !used {
+            self.assets.retain(|a| a.id != old);
         }
         Ok(())
     }
@@ -4645,6 +4718,7 @@ mod tests {
             credit: None,
             part: None,
             empty_shot: false,
+            speech: None,
         }
     }
 
@@ -4780,6 +4854,42 @@ mod tests {
         assert!(panic.is_err());
         assert_eq!(editor.project.name, "second");
         assert_eq!(editor.revision, 4);
+    }
+
+    /// The speech was cut in two and a copy of it plays later; its new words are longer than the room before the next clip.
+    #[test]
+    fn speech_read_again_takes_the_place_of_its_pieces_and_never_covers_another_clip() {
+        let speech = |id: &str, secs: i64| Asset {
+            speech: Some(crate::model::Speech { text: id.into(), voice: "cs-jirka".into() }),
+            ..asset(id, AssetKind::Audio, secs)
+        };
+        let mut p = Project::new("speech");
+        p.apply(EditCmd::AddAssets { assets: vec![speech("old", 4), asset("song", AssetKind::Audio, 9)] }).unwrap();
+        let place = |p: &mut Project, id: &str, at: i64, track: Option<String>| {
+            let add = EditCmd::AddClip { asset_id: id.into(), start_us: Some(at * 1_000_000), track_id: track };
+            p.apply(add).unwrap().select[0].clone()
+        };
+        let clip = place(&mut p, "old", 1, None);
+        let track = p.tracks[p.find_clip(&clip).unwrap().0].id.clone();
+        let copy = place(&mut p, "old", 20, Some(track.clone()));
+        let song = place(&mut p, "song", 6, Some(track.clone()));
+        p.apply(EditCmd::SplitClip { clip_id: clip.clone(), at_us: 3_000_000 }).unwrap();
+        let (ti, ci) = p.find_clip(&clip).unwrap();
+        let second = p.tracks[ti].clips[ci + 1].id.clone();
+
+        p.apply(EditCmd::ReplaceSpeech { clip_id: second.clone(), asset: speech("new", 7) }).unwrap();
+        let (ti, ci) = p.find_clip(&second).unwrap();
+        let new = &p.tracks[ti].clips[ci];
+        assert_eq!((new.start_us, new.duration_us), (1_000_000, 7_000_000), "it starts where the first piece did");
+        assert_ne!(p.tracks[ti].id, track, "the song is in the way, so it is on another track");
+        assert!(p.find_clip(&clip).is_none(), "the other piece said words that are gone");
+        assert!(p.find_clip(&copy).is_some() && p.find_clip(&song).is_some());
+        assert!(p.asset("old").is_some(), "the copy still plays it");
+
+        p.apply(EditCmd::DeleteClips { clip_ids: vec![copy] }).unwrap();
+        p.apply(EditCmd::ReplaceSpeech { clip_id: second, asset: speech("newest", 2) }).unwrap();
+        assert!(p.asset("new").is_none() && p.asset("newest").is_some(), "nothing plays the old file any more");
+        assert!(p.apply(EditCmd::ReplaceSpeech { clip_id: song, asset: speech("more", 2) }).is_err());
     }
 
     #[test]

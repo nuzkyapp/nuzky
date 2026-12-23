@@ -48,7 +48,7 @@ def panel(r):
                 warningText: p.querySelector('[data-mic-warning]')?.textContent ?? null, error: p.querySelector('[data-mic-error]')?.textContent ?? null,
                 meter: parseFloat(p.querySelector('[data-meter-fill]')?.style.width ?? '0'), record: record && [record.textContent, record.getAttribute('aria-disabled')],
                 script: p.querySelector('[data-voiceover-script]')?.value ?? null, reading: p.querySelector('[data-voiceover-reading]')?.textContent ?? null,
-                buttons: [...p.querySelectorAll('button')].map((b) => b.textContent.trim())}}""", retries=3)
+                buttons: [...p.querySelectorAll('button:not([data-seg])')].map((b) => b.textContent.trim())}}""", retries=3)
 
 
 def phase(r):
@@ -56,7 +56,7 @@ def phase(r):
 
 
 def click(r, text):
-    r.s.run(f"[...{PANEL}.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith(arguments[0])).click()", text)
+    r.s.run(f"[...{PANEL}.querySelectorAll('button:not([data-seg])')].find((b) => b.textContent.trim().startsWith(arguments[0])).click()", text)
 
 
 def project(r):

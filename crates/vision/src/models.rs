@@ -204,6 +204,13 @@ pub fn require(models: &[Model], dir: &Path) -> Result<()> {
     if !missing.is_empty() {
         let names: Vec<_> = missing.iter().map(|m| format!("{} ({})", m.label, m.file)).collect();
         let mb = missing.iter().map(|m| m.size).sum::<u64>().div_ceil(1_000_000);
+        if let Some(voice) = crate::speak::VOICES.iter().find(|v| missing.iter().all(|m| v.models().contains(m))) {
+            bail!(
+                "MODEL_MISSING: the voice {} is not downloaded. Get it ({mb} MB) with `nuzky voices download {}`; tools never download models.",
+                voice.name,
+                voice.id
+            );
+        }
         let command = if missing.iter().all(|m| SCENE.contains(m)) {
             "nuzky vision-models scene"
         } else if missing.iter().all(|m| SEPARATION.contains(m)) {

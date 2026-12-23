@@ -116,6 +116,7 @@ const TITLES: Record<string, string> = {
   follow_object: "Keeping something in the frame",
   split_voice: "Splitting the voice from the background",
   enhance_clip: "Enhancing a clip",
+  add_speech: "Reading a commentary aloud",
   segment_subject: "Cutting out the subject",
   reframe: "Following the face",
   propose_reels: "Suggesting reels",
