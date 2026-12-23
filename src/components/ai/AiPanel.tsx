@@ -1226,6 +1226,16 @@ function Composer() {
   return (
     <div className="shrink-0 px-2.5 pb-2.5">
       {otherRun && <OtherRun label={otherRun} />}
+      {plan && !demo && (
+        <div className="mb-1.5 flex items-center gap-1.5 px-1 text-[12px] text-muted">
+          <ChatGptLogo size={12} className="shrink-0" />
+          Using ChatGPT plan
+          <span aria-hidden>·</span>
+          <button type="button" title="Review and limit what Nuzky uses, in ChatGPT's settings" onClick={() => openWebPage("chatGptUsage")} className="text-accent hover:underline">
+            Manage usage
+          </button>
+        </div>
+      )}
       {/* A click on the model menu or its button keeps the focus there, which the menu needs to stay open. */}
       <div data-tour="ai-field" onClick={(e) => !(e.target as Element).closest("[role=menu],[aria-haspopup=menu]") && field.current?.focus()} className="rounded-xl border border-white/[.08] bg-white/[.055] px-2.5 pb-1.5 pt-2 transition-colors duration-[120ms] has-[textarea:focus]:border-accent">
         {about === "style" && (
@@ -1415,16 +1425,6 @@ function Composer() {
           )}
         </div>
       </div>
-      {plan && !demo && (
-        <div className="mt-1.5 flex items-center gap-1.5 px-1 text-[12px] text-muted">
-          <ChatGptLogo size={12} className="shrink-0" />
-          Using ChatGPT plan
-          <span aria-hidden>·</span>
-          <button type="button" title="Review and limit what Nuzky uses, in ChatGPT's settings" onClick={() => openWebPage("chatGptUsage")} className="text-accent hover:underline">
-            Manage usage
-          </button>
-        </div>
-      )}
     </div>
   );
 }
