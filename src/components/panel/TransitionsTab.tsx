@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ArrowDown, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUp, ArrowUpToLine, Ban, Blend, ChevronsDown, ChevronsLeft, ChevronsRight, ChevronsUp, Circle, Droplet, FastForward, Flame, Focus, Grid2x2, Moon, Rewind, RotateCw, Sun, Trash2, UnfoldHorizontal, Zap, ZoomIn, ZoomOut, type LucideIcon } from "lucide-react";
 import { LIMITS } from "../../lib/limits";
@@ -6,6 +6,7 @@ import { DEFAULT_TRANSITION_US, TRANSITIONS } from "../../lib/presets";
 import { applyToAllBlocker, applyTransitionToAll, deleteSelection, editClip, mainClips, mainCuts, transitionTarget, useEditor, type Cut } from "../../lib/store";
 import { US, formatTime } from "../../lib/time";
 import type { TransitionKind } from "../../lib/types";
+import { useToastsAbove } from "../Toasts";
 import { Button, PictureGrid, PresetTile, Slider } from "../ui";
 import type { TileSource } from "../../lib/tiles";
 import { transitionScene } from "../../lib/tileScenes";
@@ -75,18 +76,7 @@ function TransitionEditor({ cut }: { cut: Cut }) {
     list.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest" });
   }, [cut.clipId]);
   // Toasts rise above the footer, so the one Apply shows never covers the button.
-  useLayoutEffect(() => {
-    const el = footer.current;
-    if (!el) return;
-    const lift = () => useEditor.setState({ toastLift: el.offsetHeight });
-    lift();
-    const resized = new ResizeObserver(lift);
-    resized.observe(el);
-    return () => {
-      resized.disconnect();
-      useEditor.setState({ toastLift: 0 });
-    };
-  }, []);
+  useToastsAbove(footer);
   const revision = useEditor((s) => s.snap?.revision);
   const picture = (kind: TransitionKind): TileSource => ({
     key: `transition ${epoch} ${revision} ${cut.clipId} ${kind} ${durationUs}`,

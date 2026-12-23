@@ -6,7 +6,7 @@ built in."""
 import time
 
 from e2e.corrections import Hands
-from e2e.harness import FIXTURES, LINUX, flow, leave_editor, pointer, press, wait
+from e2e.harness import FIXTURES, LINUX, MACOS, flow, leave_editor, pointer, press, wait
 from e2e.home import click, resize
 
 REQUEST = 'Cut the long pauses, then add captions.'
@@ -175,7 +175,7 @@ def flow_tour(r):
     p = project(r)
     r.check('the edit is undone, and the card says so and offers Redo with its shortcut',
             p['durationUs'] == before['durationUs'] and p['captions'] == 0 and 'Undone. The video is back as it was.' in (t['card'] or '')
-            and 'Ctrl+Shift+Z' in t['card'] and t['buttons'][-2:] == ['Redo', 'Next'], [p, t])
+            and f'{"Cmd" if MACOS else "Ctrl"}+Shift+Z' in t['card'] and t['buttons'][-2:] == ['Redo', 'Next'], [p, t])
     r.check('the run card says Undone', any(i['kind'] == 'run' and i['undone'] for i in agent(r)['items']), agent(r)['items'])
     r.shot('3-undone-1440')
     r.check('a real click reaches Redo', click_at(hands, card_button(r, 'Redo')))

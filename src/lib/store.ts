@@ -8,7 +8,7 @@ import { cutsToMatch, mainCuts, onAllCuts, type Cut } from "./transitions";
 import { soundStart } from "./soundPlace";
 import { clipAssets } from "./usage";
 import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, Stabilize, ModelQuestion, Stem, Track, Transform, TransitionKind, ZoomsApplied } from "./types";
-import { keysOf } from "./keys";
+import { shownKey } from "./keys";
 import { allClips, attributeTargets, copiesOf, duplicateEdits, findClip, isFreeze, lookNames, mainClips, MIN_ZOOM, onVideoTrack, perProject, projectDuration, rotateEdits, sideEdits, splitBlocker, splitEdits, splitTargets, transformEdit, type TransformPatch } from "./project";
 import { usePreview } from "./preview";
 import { captionLookCmds, captionTrack, restyleCaptionEdits, textScale, type CaptionLook, type StylePatch } from "./textStyle";
@@ -964,7 +964,7 @@ export async function cutSelection() {
   sayCopied(clips.length, "cut", undoAction(snap));
 }
 
-export const nothingCopied = () => `Nothing to paste. Copy clips${keysOf("copy")[0] ? ` with ${keysOf("copy")[0]}` : ""} first.`;
+export const nothingCopied = () => `Nothing to paste. Copy clips${shownKey("copy") ? ` with ${shownKey("copy")}` : ""} first.`;
 
 /** Pastes the copied clips at the playhead as one undo step; the pasted clips are selected. */
 export async function pasteClips() {

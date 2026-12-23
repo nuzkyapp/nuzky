@@ -79,12 +79,12 @@ pub struct Entry {
     /// The poster cache key: a new one draws its picture again.
     pub poster: String,
     pub collection: Option<String>,
-    /// `broken`: the file cannot be read. `busy`: another Nuzky window or an agent has it open.
-    /// `missing`: some of its media files are gone. `empty`: nothing on the timeline.
-    #[cfg_attr(feature = "ts", ts(type = r#""broken" | "busy" | "missing" | "empty" | null"#))]
+    /// `broken`: the file cannot be read. `newer`: only the newer Nuzky that saved it can read it. `busy`: another Nuzky
+    /// window or an agent has it open. `missing`: some of its media files are gone. `empty`: nothing on the timeline.
+    #[cfg_attr(feature = "ts", ts(type = r#""broken" | "newer" | "busy" | "missing" | "empty" | null"#))]
     pub state: Option<&'static str>,
     pub missing: usize,
-    /// Why a broken project cannot be read.
+    /// Why a broken or newer project cannot be read.
     pub error: Option<String>,
     /// The folder of the CapCut draft it was opened from.
     pub imported_from: Option<String>,
@@ -361,13 +361,14 @@ impl Library {
             let modified_ms = (modified(&meta) / 1_000_000) as u64;
             let collection =
                 index.members.get(&path_key).filter(|c| index.collections.iter().any(|x| &x.id == *c)).cloned();
-            let project = store::load(&path).and_then(|p| nuzky_session::validate(&p).map(|()| p));
-            let project = match project {
-                Ok(project) => project,
+            let project = match store::read_valid(&path) {
+                Ok(opened) => opened.project,
                 Err(error) => {
+                    let newer = store::needs_newer(&error);
+                    let file_name = || path.file_name().map(|n| n.to_string_lossy().into_owned());
                     projects.push(Entry {
                         path: path_key,
-                        name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                        name: newer.then(|| store::name_in(&path)).flatten().or_else(file_name).unwrap_or_default(),
                         modified_ms,
                         duration_us: 0,
                         width: 0,
@@ -375,7 +376,7 @@ impl Library {
                         cover: None,
                         poster: String::new(),
                         collection,
-                        state: Some("broken"),
+                        state: Some(if newer { "newer" } else { "broken" }),
                         missing: 0,
                         error: Some(format!("{error:#}")),
                         imported_from: None,

@@ -19,7 +19,7 @@ import { UpdateButton } from "./Updates";
 import { FeedbackButton } from "./Feedback";
 import { QualityChip } from "./QualityChip";
 import { useWindowButtons } from "../lib/window";
-import { useKeyLabels } from "../lib/keys";
+import { systemKey, useKeyLabels } from "../lib/keys";
 import { openSettings } from "../lib/settings";
 
 function SaveStatus() {
@@ -433,7 +433,7 @@ export function TopBar() {
             </>
           )}
           <VersionsButton />
-          <IconButton round aria-haspopup="dialog" label="Settings (Ctrl+,)" onClick={() => openSettings()}>
+          <IconButton round aria-haspopup="dialog" label={`Settings (${systemKey("Ctrl+,")})`} onClick={() => openSettings()}>
             <Settings size={16} />
           </IconButton>
         </div>

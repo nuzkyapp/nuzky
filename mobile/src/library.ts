@@ -42,11 +42,12 @@ export const nothingIn = ({ project, canUndo, canRedo, openRunLabel }: Snapshot)
   !openRunLabel &&
   !projectWork(useEngine.getState());
 
-/** Why a project cannot be opened, or null. */
-export const damaged = (p: HomeProject) =>
-  p.state === 'broken'
-    ? `This file can't be opened. It may be damaged, or saved by a newer Nuzky.${p.error?.startsWith('NEWER') ? ` ${message(p.error)}` : ''}`
-    : null;
+/** Why a project cannot be opened, or null: a damaged file, or one only a newer Nuzky reads. */
+export const unreadable = (p: HomeProject) =>
+  p.state === 'newer' ? message(p.error) : p.state === 'broken' ? "This file is damaged, so it can't be opened." : null;
+
+/** What the card of a project that cannot be opened says. */
+export const unreadableLabel = (p: HomeProject) => (p.state === 'newer' ? 'Needs a newer Nuzky' : 'Damaged file');
 
 /** Lowercase without accents, so "zapad" finds "Západ". */
 export const fold = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
@@ -212,7 +213,7 @@ export function collectionMenu(collection: Collection) {
 
 /** What can be done with one project, from its card. */
 export function projectMenu(p: HomeProject) {
-  const actions = p.state === 'broken' ? [] : (['Rename', 'Duplicate', 'Move to collection'] as const);
+  const actions = unreadable(p) ? [] : (['Rename', 'Duplicate', 'Move to collection'] as const);
   const options = [...actions, 'Select', 'Delete', 'Cancel'];
   showActionSheet(
     {
@@ -246,7 +247,7 @@ export async function open(p: HomeProject): Promise<boolean> {
 }
 
 async function tryOpen(p: HomeProject): Promise<boolean> {
-  const why = damaged(p);
+  const why = unreadable(p);
   if (why) {
     useEngine.setState({ error: why });
     return false;

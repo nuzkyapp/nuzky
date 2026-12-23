@@ -14,6 +14,8 @@ import {
   showHome,
   useLibrary,
   useSaidSearch,
+  unreadable,
+  unreadableLabel,
 } from "../../lib/library";
 import { loadPlugins, openPlugin, plainDetail, usePlugins } from "../../lib/plugins";
 import { FORMATS, formatLabel } from "../../lib/presets";
@@ -59,7 +61,7 @@ function detail(p: LibraryProject, collection: string | undefined): ReactNode {
         <Lock size={12} className="shrink-0" /> In use elsewhere
       </>
     );
-  if (p.state === "broken") return <span className="text-danger">Damaged file</span>;
+  if (unreadable(p)) return <span className={p.state === "broken" ? "text-danger" : ""}>{unreadableLabel(p)}</span>;
   if (p.state === "missing")
     return (
       <>

@@ -3,7 +3,7 @@ after Use it here, tooltips name the new key, a set of another editor (DaVinci R
 Premiere Pro file takes its keys over that set; a file of no editor changes nothing and says so."""
 import time
 
-from e2e.harness import FIXTURES, flow, press, wait
+from e2e.harness import FIXTURES, MACOS, flow, press, wait
 from e2e.home import resize
 
 OPEN = "return !!document.querySelector('[role=dialog][data-settings]')"
@@ -21,6 +21,11 @@ RECORD = "const b = document.querySelector(`[data-keys='${arguments[0]}']`); b.f
 CONFLICT = "return document.querySelector(`[data-keys-list] [role=alert]`)?.textContent ?? null"
 CLICK_TEXT = """const b = [...document.querySelectorAll('[role=dialog] button, [role=menu] [role^=menuitem]')]
   .find((el) => el.textContent.trim() === arguments[0]); b?.click(); return !!b;"""
+# What macOS calls the Ctrl and Alt a key is stored with, and what the other system's keys would be called here.
+CTRL, FOREIGN = ('Cmd', r'\b(Ctrl|Control|Alt)\b') if MACOS else ('Ctrl', r'\b(Cmd|Meta|Option)\b')
+FOREIGN_KEYS = f"""const all = [...document.querySelectorAll('[title], [aria-label], [aria-keyshortcuts], kbd')];
+return all.flatMap((el) => [el.title, el.getAttribute('aria-label'), el.getAttribute('aria-keyshortcuts'), el.matches('kbd') ? el.textContent : ''])
+  .filter((t) => t && /{FOREIGN}/.test(t));"""
 SPLIT_TIP = "return document.querySelector('[aria-label^=\"Split at playhead\"]')?.getAttribute('aria-label')"
 STATUS = "return document.querySelector('[role=dialog] [role=status]')?.textContent ?? null"
 LAUNCHER = 'return window.__nuzky.store.getState().launcherOpen'
@@ -62,7 +67,7 @@ def split_with(r, key, **modifiers):
 
 
 @flow('keys', 'Settings › Keyboard: record a key for Split, move a key from another action, a set of another editor, '
-      'a Premiere Pro file, and tooltips that name the keys as they are')
+      'a Premiere Pro file, and tooltips that name the keys as they are, as this system calls them')
 def keys(r):
     r.import_media(FIXTURES / 'talk.mp4')
     r.add_clip('talk.mp4')
@@ -74,6 +79,7 @@ def keys(r):
     r.check('its Keyboard pane lists the keys', wait(lambda: r.s.run(DIALOG) and r.s.run("return !!document.querySelector('[data-keys=split]')"), 5))
     time.sleep(0.5)
     r.shot('dialog')
+    r.check('the editor and its list of keys name only the keys of this system', not r.s.run(FOREIGN_KEYS), r.s.run(FOREIGN_KEYS))
     r.s.run(RECORD, 'split')
     r.check('clicking Split\'s keys waits for new ones', 'Press the new keys' in (r.s.run("return document.activeElement.textContent") or ''))
     r.shot('recording')
@@ -83,7 +89,7 @@ def keys(r):
     r.s.run(RECORD, 'split')
     r.key('k', ctrlKey=True)
     conflict = wait(lambda: r.s.run(CONFLICT), 3)
-    r.check('Ctrl+K asks first, as Projects holds it', conflict and 'Ctrl+K is the key of Projects' in conflict and 'Projects will have no key' in conflict, conflict)
+    r.check('Ctrl+K asks first, as Projects holds it', conflict and f'{CTRL}+K is the key of Projects' in conflict and 'Projects will have no key' in conflict, conflict)
     r.check('nothing moves before the answer', r.s.run(KEYS)['changed'].get('split') == ['Ctrl+B'], r.s.run(KEYS))
     time.sleep(0.5)
     r.shot('conflict')
@@ -95,7 +101,7 @@ def keys(r):
 
     r.key('Escape')
     r.check('Esc closes it', wait(lambda: not r.s.run(OPEN), 3))
-    r.check('the Split button\'s tooltip names Ctrl+K', r.s.run(SPLIT_TIP) == 'Split at playhead (Ctrl+K)', r.s.run(SPLIT_TIP))
+    r.check(f"the Split button's tooltip names {CTRL}+K", r.s.run(SPLIT_TIP) == f'Split at playhead ({CTRL}+K)', r.s.run(SPLIT_TIP))
     r.check('S no longer splits', not split_with(r, 's'))
     r.check('Ctrl+K splits and opens no launcher', split_with(r, 'k', ctrlKey=True) and not r.s.run(LAUNCHER))
 

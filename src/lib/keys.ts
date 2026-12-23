@@ -1,8 +1,9 @@
 import { create } from "zustand";
+import { MAC } from "./system";
 
 /**
- * The editor's keys the user can change. A key is stored as it is shown ("Ctrl+Shift+Z", "Shift+←", "Space"), so
- * tooltips draw it as a key cap. Ctrl also means Cmd, as everywhere in Nuzky.
+ * The editor's keys the user can change. A key is stored the same on every system ("Ctrl+Shift+Z", "Shift+←", "Space"),
+ * where Ctrl also means Cmd and Alt means Option; `systemKey` names it as this system does wherever it shows.
  */
 export const ACTIONS = [
   { id: "playPause", group: "Playback", label: "Play or pause" },
@@ -240,21 +241,30 @@ export function actionOf(chords: string[]): ActionId | null {
   return null;
 }
 
+/** A stored chord as this system's keyboard names it: "Cmd+Option+V" on a Mac, "Ctrl+Alt+V" elsewhere. */
+export const systemKey = (chord: string) => (MAC ? chord.replace(/\bCtrl\+/, "Cmd+").replace(/\bAlt\+/, "Option+") : chord);
+
+/** The action's first key as this system names it, or undefined when it has none. */
+export function shownKey(id: ActionId, s: Saved = useKeys.getState()) {
+  const key = keysOf(id, s)[0];
+  return key && systemKey(key);
+}
+
 /** "Split at playhead (S)" with the action's first key, or the label alone when it has none. */
 export function withKey(label: string, id: ActionId, s: Saved = useKeys.getState()) {
-  const key = keysOf(id, s)[0];
+  const key = shownKey(id, s);
   return key ? `${label} (${key})` : label;
 }
 
 /** Re-renders on a change of keys and returns withKey and the first key of an action. */
 export function useKeyLabels() {
   const s = useKeys();
-  return { withKey: (label: string, id: ActionId) => withKey(label, id, s), key: (id: ActionId) => keysOf(id, s)[0] };
+  return { withKey: (label: string, id: ActionId) => withKey(label, id, s), key: (id: ActionId) => shownKey(id, s) };
 }
 
-const ARIA: Record<string, string> = { Ctrl: "Control", "←": "ArrowLeft", "→": "ArrowRight", "↑": "ArrowUp", "↓": "ArrowDown", PgUp: "PageUp", PgDn: "PageDown", Esc: "Escape", "+": "Plus" };
+const ARIA: Record<string, string> = { Ctrl: "Control", Cmd: "Meta", Option: "Alt", "←": "ArrowLeft", "→": "ArrowRight", "↑": "ArrowUp", "↓": "ArrowDown", PgUp: "PageUp", PgDn: "PageDown", Esc: "Escape", "+": "Plus" };
 
-/** A chord as `aria-keyshortcuts` names it ("Control+I"). */
+/** A chord as this system names it, as `aria-keyshortcuts` writes it ("Control+I", "Meta+I" on a Mac). */
 export const ariaKeys = (chord: string | undefined) => chord?.split(/\+(?!$)/).map((k) => ARIA[k] ?? k).join("+");
 
 /** Gives `chord` to `id` alone; any other action that had it loses it. */

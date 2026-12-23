@@ -3,6 +3,7 @@ import { AlertTriangle } from "lucide-react";
 import { REEL_LIMIT_US, candidateOf, setBounds, toggleReelPlay, useReels } from "../../lib/reels";
 import { aiLocked, useEditor } from "../../lib/store";
 import { paragraphs, tokenAt, type Token } from "../../lib/transcript";
+import { MAC } from "../../lib/system";
 import { US, formatDuration, formatTime } from "../../lib/time";
 import type { Project, TranscriptWord } from "../../lib/types";
 import { useLockReason } from "../ui";
@@ -122,7 +123,7 @@ export function ReelTrim() {
           role="listbox"
           aria-label={`Words of “${c.title}”`}
           aria-activedescendant={caret !== null ? `reel-word-${caret}` : undefined}
-          aria-description={made ? undefined : "Shift-click a word, or press Alt or Shift with the arrows, to move the start or the end of the reel"}
+          aria-description={made ? undefined : `Shift-click a word, or press ${MAC ? "Option" : "Alt"} or Shift with the arrows, to move the start or the end of the reel`}
           tabIndex={0}
           onPointerDown={onPointerDown}
           onKeyDown={onKeyDown}

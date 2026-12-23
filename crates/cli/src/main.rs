@@ -156,9 +156,7 @@ fn cache_dir() -> PathBuf {
 
 /// A project a newer Nuzky saved is read as far as this one understands it, and says so.
 fn load(path: &str) -> Result<Project> {
-    let bytes = std::fs::read(path).with_context(|| format!("Cannot read {path}"))?;
-    let opened = nuzky_engine::format::read(&bytes).with_context(|| format!("{path} is not a valid project"))?;
-    nuzky_session::validate(&opened.project).with_context(|| format!("{path} is not a valid project"))?;
+    let opened = nuzky_session::store::read_valid(Path::new(path)).with_context(|| format!("Cannot open {path}"))?;
     if opened.newer() {
         let by = opened.saved_by.as_deref().map_or_else(|| "a newer Nuzky".into(), |v| format!("Nuzky {v}"));
         eprintln!(

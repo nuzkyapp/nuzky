@@ -1,6 +1,6 @@
 import { useEffect } from "react";
-import { CircleAlert, Film, Lock, Sparkles, TriangleAlert } from "lucide-react";
-import { loadPoster, useLibrary } from "../../lib/library";
+import { CircleAlert, CircleArrowDown, Film, Lock, Sparkles, TriangleAlert } from "lucide-react";
+import { loadPoster, unreadable, useLibrary } from "../../lib/library";
 import { formatLength } from "../../lib/time";
 import type { LibraryProject, ThumbnailFormat } from "../../lib/types";
 import { FadeImg } from "../ui";
@@ -27,11 +27,11 @@ export function Poster({ p, box, ai = false, compact = false }: { p: LibraryProj
   const poster = useLibrary((s) => s.posters[p.path]);
   useEffect(() => loadPoster(p), [p]);
 
-  if (p.state === "broken")
+  if (unreadable(p))
     return (
       <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-muted">
-        <CircleAlert size={compact ? 15 : 20} className="text-danger" />
-        {!compact && <span className="text-[12px]">Can't open</span>}
+        {p.state === "newer" ? <CircleArrowDown size={compact ? 15 : 20} /> : <CircleAlert size={compact ? 15 : 20} className="text-danger" />}
+        {!compact && <span className="text-[12px]">{p.state === "newer" ? "Update Nuzky to open" : "Can't open"}</span>}
       </div>
     );
   const frame = frameStyle(p, box, poster?.ratio);

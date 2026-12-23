@@ -64,12 +64,12 @@ export function changedRules(before: StyleView | null, now: StyleView | null): S
   return keys;
 }
 
-/** A project Nuzky learned from by itself is news when it brought new suggestions. */
+/** A project Nuzky learned from by itself is news when it brought new suggestions; it says what they are for, as the first export brings some. */
 export function learnedNews(before: StyleView | null, now: StyleView): string | null {
   const learned = now.sources[0];
   const more = before ? now.suggestions.length - before.suggestions.length : 0;
   if (learned?.kind !== "project" || learned.atMs === before?.sources[0]?.atMs || more <= 0) return null;
-  return `Learned from ${learned.title}: ${plural(more, "new suggestion")}`;
+  return `Nuzky noticed ${plural(more, "thing")} about how you edit. Choose what the AI should do in your next videos.`;
 }
 
 /** How learning from recordings with their finished videos ended, for when nobody watched it: one that was skipped counts. */

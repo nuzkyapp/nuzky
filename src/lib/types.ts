@@ -1642,13 +1642,13 @@ export type LibraryProject = {
   poster: string,
   collection: string | null,
   /**
-   * `broken`: the file cannot be read. `busy`: another Nuzky window or an agent has it open.
-   * `missing`: some of its media files are gone. `empty`: nothing on the timeline.
+   * `broken`: the file cannot be read. `newer`: only the newer Nuzky that saved it can read it. `busy`: another Nuzky
+   * window or an agent has it open. `missing`: some of its media files are gone. `empty`: nothing on the timeline.
    */
-  state: "broken" | "busy" | "missing" | "empty" | null,
+  state: "broken" | "newer" | "busy" | "missing" | "empty" | null,
   missing: number,
   /**
-   * Why a broken project cannot be read.
+   * Why a broken or newer project cannot be read.
    */
   error: string | null,
   /**

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Loader2, Play, Plus, Square, TriangleAlert } from "lucide-react";
 import { api } from "../../lib/api";
 import { addBlocker, addSpeech, draft, listen, loadVoices, pickVoice, selectedSpeech, setCaptions, stopSpeech, toggleSample, useReadAloud } from "../../lib/readAloud";
@@ -6,6 +6,7 @@ import { stopPreview, useSounds } from "../../lib/sounds";
 import { useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
 import type { VoiceInfo } from "../../lib/types";
+import { useToastsAbove } from "../Toasts";
 import { Button, Checkbox, IconButton, LockReason, ProgressBar, useLockReason } from "../ui";
 import { Select } from "./SpeechControls";
 import { SCRIPT, ScriptField } from "./ScriptField";
@@ -118,10 +119,7 @@ export function ReadAloud() {
   }, [job, playing]);
 
   // As in recording, toasts stay above the buttons.
-  useLayoutEffect(() => {
-    useEditor.setState({ toastLift: footer.current?.offsetHeight ?? 0 });
-  }, [job, failed, unspoken, edited?.clip.id, voice?.downloadMb]);
-  useEffect(() => () => useEditor.setState({ toastLift: 0 }), []);
+  useToastsAbove(footer, !unavailable && !!voices);
 
   if (unavailable)
     return (

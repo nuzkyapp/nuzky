@@ -1214,6 +1214,16 @@ fn a_project_a_newer_nuzky_saved_opens_only_to_read_and_stays_as_it_was() {
     newer["tracks"][0].as_object_mut().unwrap().remove("glow");
     fs::write(&f.0, serde_json::to_vec(&newer).unwrap()).unwrap();
     assert!(ProjectSession::open(&f.0, Mode::Write, None).err().unwrap().to_string().starts_with("NEWER_PROJECT:"));
+    // One with a value past what this Nuzky allows cannot be opened at all, and only an older one's is damaged.
+    for (saved_by, says) in [("9.0.0", "NEWER_FORMAT: “From the future”"), ("0.1.0", "INVALID_PROJECT:")] {
+        let mut beyond = serde_json::to_value(format::Saved::new(&Project::new("From the future"))).unwrap();
+        beyond["savedBy"] = saved_by.into();
+        beyond["canvas"]["fps"] = 100_000.into();
+        fs::write(&f.0, serde_json::to_vec(&beyond).unwrap()).unwrap();
+        let opened = ProjectSession::open(&f.0, Mode::Write, None).err().unwrap().to_string();
+        let listed = store::read_valid(&f.0).unwrap_err().to_string();
+        assert!(opened.starts_with(says) && listed.starts_with(says), "{opened} / {listed}");
+    }
     fs::write(&f.0, &bytes).unwrap();
     assert_eq!(fs::read(&f.0).unwrap(), bytes);
     assert!(backups(&f.0).is_empty());

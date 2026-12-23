@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { Check, Ellipsis } from "lucide-react";
-import { blocked, renameProject, useLibrary } from "../../lib/library";
+import { blocked, renameProject, unreadable, unreadableLabel, useLibrary } from "../../lib/library";
 import { whenLabel } from "../../lib/time";
 import { formatLabel } from "../../lib/presets";
 import { useEditor } from "../../lib/store";
@@ -13,7 +13,7 @@ const CARD_BOX = 4 / 5;
 /** The line under the name: when, and its collection; or what keeps it from opening. */
 function meta(p: LibraryProject, open: boolean, collection: string | undefined) {
   if (p.state === "busy") return "In use elsewhere";
-  if (p.state === "broken") return "Damaged file";
+  if (unreadable(p)) return unreadableLabel(p);
   const when = open ? "Open now" : whenLabel(p.modifiedMs);
   const shape = p.width > 0 && p.height > 0 ? `${formatLabel(p.width, p.height)} · ` : "";
   return shape + (collection ? `${when} · ${collection}` : when);

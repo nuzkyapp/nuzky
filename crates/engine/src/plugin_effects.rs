@@ -1019,6 +1019,8 @@ pub struct EffectIssue {
     pub plugin: String,
     pub effect: String,
     pub name: String,
+    /// It is one of Nuzky's own that this Nuzky does not have, so only a newer one draws it.
+    pub newer: bool,
     /// What is wrong with an installed effect; `None` when it is not installed.
     pub broken: Option<String>,
     pub clip_ids: Vec<String>,
@@ -1030,6 +1032,9 @@ impl EffectIssue {
     /// One sentence for the user.
     pub fn sentence(&self) -> String {
         match &self.broken {
+            None if self.newer => {
+                format!("{} needs a newer Nuzky, so the clip is drawn without it. Update Nuzky to see it.", self.name)
+            }
             None => format!("{} is not installed on this computer, so the clip is drawn without it.", self.name),
             Some(why) => format!("{} has an error, so the clip is drawn without it: {why}", self.name),
         }
@@ -1060,6 +1065,7 @@ pub fn issues_in(project: &Project, dir: Option<&Path>) -> Vec<EffectIssue> {
                     plugin: effect.plugin.clone(),
                     effect: effect.effect.clone(),
                     name: display_name(effect),
+                    newer: broken.is_none() && effect.plugin == BUILT_IN,
                     broken,
                     clip_ids: vec![clip.id.clone()],
                     message: String::new(),
@@ -1099,21 +1105,25 @@ pub fn exported_without(names: &[String], issues: &[EffectIssue]) -> String {
     if names.is_empty() {
         return String::new();
     }
-    let (missing, broken): (Vec<&String>, Vec<&String>) =
-        names.iter().partition(|name| issues.iter().any(|i| &i.name == *name && i.broken.is_none()));
     let all: Vec<&String> = names.iter().collect();
-    let why = match (missing.len(), broken.len()) {
-        (1, 0) => "it isn't installed on this computer".to_owned(),
-        (_, 0) => "they aren't installed on this computer".to_owned(),
-        (0, 1) => "it has an error".to_owned(),
-        (0, _) => "they have errors".to_owned(),
-        (m, b) => format!(
-            "{} {} installed on this computer, and {} {}",
-            listed(&missing),
-            if m == 1 { "isn't" } else { "aren't" },
-            listed(&broken),
-            if b == 1 { "has an error" } else { "have errors" }
-        ),
+    let absent = |name: &String| issues.iter().find(|i| &i.name == name && i.broken.is_none());
+    let (absent_ones, broken): (Vec<&String>, Vec<&String>) = names.iter().partition(|name| absent(name).is_some());
+    let (newer, missing): (Vec<&String>, Vec<&String>) =
+        absent_ones.into_iter().partition(|name| absent(name).is_some_and(|i| i.newer));
+    let reasons: Vec<(Vec<&String>, &str)> = [
+        (missing, "isn't installed on this computer", "aren't installed on this computer"),
+        (newer, "needs a newer Nuzky", "need a newer Nuzky"),
+        (broken, "has an error", "have errors"),
+    ]
+    .into_iter()
+    .filter(|(names, ..)| !names.is_empty())
+    .map(|(names, one, more)| if names.len() == 1 { (names, one) } else { (names, more) })
+    .collect();
+    let why = match &reasons[..] {
+        [(names, why)] => format!("{} {why}", if names.len() == 1 { "it" } else { "they" }),
+        several => {
+            several.iter().map(|(names, why)| format!("{} {why}", listed(names))).collect::<Vec<_>>().join(", and ")
+        }
     };
     format!("Exported without {}: {why}.", listed(&all))
 }
@@ -1295,14 +1305,17 @@ mod tests {
             plugin: name.to_lowercase(),
             effect: name.to_lowercase(),
             name: name.into(),
+            newer: name == "Hologram",
             broken: broken.map(Into::into),
             clip_ids: vec![],
             message: String::new(),
         };
-        let issues = [issue("VHS", None), issue("Grain", None), issue("Glitch", Some("effects/glitch.wgsl: time-out"))];
+        let glitch = issue("Glitch", Some("effects/glitch.wgsl: time-out"));
+        let issues = [issue("VHS", None), issue("Grain", None), issue("Hologram", None), glitch];
         let said = |names: &[&str]| exported_without(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>(), &issues);
         assert_eq!(said(&["VHS"]), "Exported without VHS: it isn't installed on this computer.");
         assert_eq!(said(&["VHS", "Grain"]), "Exported without VHS and Grain: they aren't installed on this computer.");
+        assert_eq!(said(&["Hologram"]), "Exported without Hologram: it needs a newer Nuzky.");
         assert_eq!(said(&["Glitch"]), "Exported without Glitch: it has an error.");
         // A name the issues no longer list stopped drawing during the export.
         assert_eq!(said(&["Glitch", "Fixed"]), "Exported without Glitch and Fixed: they have errors.");
@@ -1311,5 +1324,24 @@ mod tests {
             "Exported without VHS, Grain and Glitch: VHS and Grain aren't installed on this computer, and Glitch has an error."
         );
         assert_eq!(said(&[]), "");
+    }
+
+    /// Nobody can install one of Nuzky's own effects, so the project says which Nuzky has it instead.
+    #[test]
+    fn an_effect_of_a_newer_nuzky_asks_for_an_update_and_a_plugin_s_to_be_installed() {
+        let mut project = Project::new("Trip");
+        let clip = serde_json::json!({"id": "c", "startUs": 0, "durationUs": 1_000_000,
+            "content": {"type": "adjustment"}, "effects": [
+                {"plugin": BUILT_IN, "effect": "hologram", "name": "Hologram"},
+                {"plugin": "tape", "effect": "vhs", "name": "VHS"}]});
+        project.tracks[0].clips.push(serde_json::from_value(clip).unwrap());
+        let said: Vec<String> = issues_in(&project, None).iter().map(EffectIssue::sentence).collect();
+        assert_eq!(
+            said,
+            [
+                "Hologram needs a newer Nuzky, so the clip is drawn without it. Update Nuzky to see it.",
+                "VHS is not installed on this computer, so the clip is drawn without it."
+            ]
+        );
     }
 }

@@ -12,7 +12,6 @@ import { CrashNotice, useGreeting } from '../../src/greet';
 import {
   byName,
   collectionMenu,
-  damaged,
   moveToCollection,
   newCollection,
   open,
@@ -20,6 +19,8 @@ import {
   projectMenu,
   refresh,
   trashProjects,
+  unreadable,
+  unreadableLabel,
   useLibrary,
 } from '../../src/library';
 import { setSettings, useSettings } from '../../src/settings';
@@ -79,7 +80,7 @@ export default function Home() {
   const whole = !selecting && collection === null;
   const working = useWorking();
   const openPath = useEngine((s) => s.snapshot?.path);
-  const last = (working && projects?.find((p) => sameProject(p.path, openPath))) || projects?.find((p) => !damaged(p));
+  const last = (working && projects?.find((p) => sameProject(p.path, openPath))) || projects?.find((p) => !unreadable(p));
   const led = whole && (projects === null ? !listError : !!last);
   const tallest = useTallest();
   const [scrollY] = useState(() => new Animated.Value(0));
@@ -271,8 +272,8 @@ function Act({
   projects: HomeProject[];
   run: (p: HomeProject[]) => void;
 }) {
-  const movable = label === 'Move' ? projects.filter((p) => !damaged(p)) : projects;
-  const reason = projects.length === 0 ? 'Choose projects first.' : movable.length === 0 ? "A damaged file can't be moved." : null;
+  const movable = label === 'Move' ? projects.filter((p) => !unreadable(p)) : projects;
+  const reason = projects.length === 0 ? 'Choose projects first.' : movable.length === 0 ? "A project that can't be opened can't be moved." : null;
   return (
     <Button
       kind="raised"
@@ -333,7 +334,7 @@ function Card({
   selected: boolean | null;
   onPress: () => void;
 }) {
-  const broken = !!damaged(project);
+  const broken = !!unreadable(project);
   const menu = () => projectMenu(project);
   return (
     <Pressable
@@ -347,7 +348,7 @@ function Card({
       style={[styles.card, { width }]}>
       <View style={styles.thumb}>
         {project.poster && <Image source={{ uri: `file://${project.poster}` }} style={StyleSheet.absoluteFill} resizeMode="cover" />}
-        {(project.missing || broken) && <Lost label={broken ? 'Damaged file' : 'Media missing'} over={!!project.poster} />}
+        {(project.missing || broken) && <Lost label={broken ? unreadableLabel(project) : 'Media missing'} over={!!project.poster} />}
         {project.durationUs > 0 && (
           <View style={styles.duration}>
             <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.durationLabel}>
@@ -393,7 +394,7 @@ const styles = StyleSheet.create({
   emptyText: { color: color.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 21 },
   missing: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', gap: 8 },
   missingOver: { backgroundColor: '#00000080' },
-  missingText: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
+  missingText: { color: color.muted, fontFamily: font.medium, fontSize: 13, textAlign: 'center' },
   missingTextOver: { color: color.fg },
   reels: {
     minHeight: 60,

@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use crate::{Mode, ProjectSession, SessionEvent};
 use anyhow::{Context, Result};
-use nuzky_engine::{Project, edit::EditCmd};
+use nuzky_engine::{Project, edit::EditCmd, format::Opened};
 use serde::Serialize;
 
 pub const EXTENSION: &str = "nuzky";
@@ -60,10 +60,30 @@ pub struct ProjectSummary {
 
 /// The project at `path` as far as this Nuzky understands it, also one a newer Nuzky saved.
 pub fn load(path: &Path) -> Result<Project> {
+    Ok(read(path)?.project)
+}
+
+/// The project at `path`, sound enough to edit and draw here, with what its file says about it.
+pub fn read_valid(path: &Path) -> Result<Opened> {
+    read(path)?.checked(crate::validate)
+}
+
+/// Whether `load` or `read_valid` failed because only a newer Nuzky reads the project.
+pub fn needs_newer(error: &anyhow::Error) -> bool {
+    error.to_string().starts_with("NEWER_FORMAT:")
+}
+
+/// The name the file at `path` gives its project, also one this Nuzky cannot read.
+pub fn name_in(path: &Path) -> Option<String> {
+    let file: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    file["name"].as_str().map(str::to_owned)
+}
+
+fn read(path: &Path) -> Result<Opened> {
     let bytes = std::fs::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
     match nuzky_engine::format::read(&bytes) {
-        Ok(opened) => Ok(opened.project),
-        Err(error) if error.to_string().starts_with("NEWER_FORMAT:") => Err(error),
+        Ok(opened) => Ok(opened),
+        Err(error) if needs_newer(&error) => Err(error),
         Err(error) => Err(error).with_context(|| format!("{} is not a Nuzky project", path.display())),
     }
 }
@@ -111,11 +131,9 @@ pub fn list_in(dir: &Path) -> Vec<ProjectSummary> {
             let (name, duration_us) = match load(&e.path()) {
                 Ok(project) => (project.name.clone(), project.duration_us()),
                 // Listed all the same, so opening it says that a newer Nuzky saved it.
-                Err(error) if error.to_string().starts_with("NEWER_FORMAT:") => {
-                    let file: serde_json::Value =
-                        std::fs::read(e.path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+                Err(error) if needs_newer(&error) => {
                     let stem = || e.path().file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                    (file["name"].as_str().map_or_else(stem, str::to_owned), 0)
+                    (name_in(&e.path()).unwrap_or_else(stem), 0)
                 }
                 Err(_) => return None,
             };

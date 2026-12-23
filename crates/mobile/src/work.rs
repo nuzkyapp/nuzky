@@ -84,17 +84,17 @@ pub fn projects(library: &Arc<Library>, open: Option<&Path>) -> Result<Value> {
     let mut list = Vec::new();
     let listing = library.list(&open.map(key).unwrap_or_default());
     for mut entry in listing.projects {
-        let broken = entry.state == Some("broken");
-        if broken && let Ok(project) = store::load(Path::new(&entry.path)) {
+        let unreadable = matches!(entry.state, Some("broken" | "newer"));
+        if unreadable && let Ok(project) = store::load(Path::new(&entry.path)) {
             entry.name = project.name;
         }
         let file = library.poster_file(&entry);
         let draft = file.with_extension("draft.png");
-        let drawable = !broken && !file.exists() && entry.duration_us > 0 && !library.poster_failed(&entry);
+        let drawable = !unreadable && !file.exists() && entry.duration_us > 0 && !library.poster_failed(&entry);
         if drawable && (entry.missing == 0 || starts_here(Path::new(&entry.path))) {
             undrawn.push((PathBuf::from(&entry.path), draft.clone()));
         }
-        let poster = [file, draft].into_iter().find(|f| !broken && f.exists());
+        let poster = [file, draft].into_iter().find(|f| !unreadable && f.exists());
         let mut value = serde_json::to_value(&entry)?;
         value["path"] = json!(shown(&entry.path));
         value["poster"] = json!(poster);

@@ -157,7 +157,7 @@ let postersLoading = 0;
 
 /** Asks for the project's poster once per poster key, a draft cover again at each list; two render at a time. */
 export function loadPoster(p: LibraryProject) {
-  if (p.state === "broken" || p.state === "empty") return;
+  if (unreadable(p) || p.state === "empty") return;
   if (useLibrary.getState().posters[p.path]?.version === p.poster || requested.get(p.path) === p.poster) return;
   requested.set(p.path, p.poster);
   posterQueue.push(p);
@@ -216,9 +216,16 @@ export function periodOf(ms: number, now = Date.now()): string {
 /** Why a project cannot be opened here, for its card and its tooltip. */
 export function blocked(p: LibraryProject): string | null {
   if (p.state === "busy") return "This project is open in another Nuzky window or an AI agent is editing it. Close it there first.";
-  if (p.state === "broken") return `This file can't be opened. It may be damaged, or saved by a newer Nuzky. ${p.error ?? ""}`.trim();
+  if (p.state === "newer") return plainError(p.error ?? "");
+  if (p.state === "broken") return `This file is damaged, so it can't be opened. ${p.error ?? ""}`.trim();
   return null;
 }
+
+/** Nothing of the project can be read: a damaged file, or one only a newer Nuzky reads. */
+export const unreadable = (p: LibraryProject) => p.state === "broken" || p.state === "newer";
+
+/** What a card or a row says in place of the details of a project that cannot be read. */
+export const unreadableLabel = (p: LibraryProject) => (p.state === "newer" ? "Needs a newer Nuzky" : "Damaged file");
 
 /** Nothing in it yet: what New project and the first start create. */
 function pristine(project: Project) {

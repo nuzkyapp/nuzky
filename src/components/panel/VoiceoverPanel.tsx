@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 import { Mic, Square, TriangleAlert, X } from "lucide-react";
 import { useEditor } from "../../lib/store";
 import { MIC_ADVICE, videoEndReason } from "../../lib/soundPlace";
@@ -15,6 +15,7 @@ import {
   useVoiceover,
   voiceoverKeys,
 } from "../../lib/voiceover";
+import { useToastsAbove } from "../Toasts";
 import { Button, IconButton, LockReason, Segmented, useLockReason } from "../ui";
 import { MAC } from "../../lib/system";
 import { ReadAloud } from "./ReadAloud";
@@ -179,10 +180,7 @@ function Recorder() {
 
   // Toasts move above Record, Stop or Add while the voiceover shows, so an Undo toast never covers them.
   const footer = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    useEditor.setState({ toastLift: footer.current?.offsetHeight ?? 0 });
-  }, [phase, unsaved]);
-  useEffect(() => () => useEditor.setState({ toastLift: 0 }), []);
+  useToastsAbove(footer);
 
   const recordReason =
     lock ??

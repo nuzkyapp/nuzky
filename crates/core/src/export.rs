@@ -155,11 +155,12 @@ pub struct Export {
     transcripts: TranscriptStore,
 }
 
-/// What a video was drawn without, by name: effects that are not installed, effects that failed to draw, and LUTs that
-/// are not in the library.
+/// What a video was drawn without, by name: effects that are not installed, effects only a newer Nuzky has, effects that
+/// failed to draw, and LUTs that are not in the library.
 #[derive(Default, Serialize)]
 pub struct Without {
     pub effects: Vec<String>,
+    pub newer: Vec<String>,
     pub broken: Vec<String>,
     pub luts: Vec<String>,
 }
@@ -167,8 +168,12 @@ pub struct Without {
 impl Without {
     /// Adds what another video of the same export was drawn without, each name once.
     pub fn add(&mut self, other: Without) {
-        let kinds =
-            [(&mut self.effects, other.effects), (&mut self.broken, other.broken), (&mut self.luts, other.luts)];
+        let kinds = [
+            (&mut self.effects, other.effects),
+            (&mut self.newer, other.newer),
+            (&mut self.broken, other.broken),
+            (&mut self.luts, other.luts),
+        ];
         for (all, more) in kinds {
             for name in more {
                 if !all.contains(&name) {
@@ -257,8 +262,14 @@ impl Export {
         if !measured.drawn_without.is_empty() {
             let issues = nuzky_engine::plugin_effects::issues(&project);
             notes.push(nuzky_engine::plugin_effects::exported_without(&measured.drawn_without, &issues));
-            let missing = |name: &String| issues.iter().any(|i| i.name == *name && i.broken.is_none());
-            (without.effects, without.broken) = measured.drawn_without.into_iter().partition(missing);
+            for name in measured.drawn_without {
+                let kind = match issues.iter().find(|i| i.name == name && i.broken.is_none()) {
+                    Some(issue) if issue.newer => &mut without.newer,
+                    Some(_) => &mut without.effects,
+                    None => &mut without.broken,
+                };
+                kind.push(name);
+            }
         }
         if !options.audio_only {
             without.luts = nuzky_engine::color::missing_luts(&project, nuzky_engine::color::luts_dir().as_deref());

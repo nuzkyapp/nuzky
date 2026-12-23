@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState, type ComponentType, type KeyboardEvent } from "react";
 import { HardDrive, Keyboard, Music, Puzzle, Settings, Shield, Sparkles, Subtitles, UserRound, X } from "lucide-react";
 import { initial, useAccount } from "../../lib/account";
-import { ACTIONS, keysOf, useKeys } from "../../lib/keys";
+import { ACTIONS, keysOf, systemKey, useKeys } from "../../lib/keys";
 import { PANES, PANE_TITLES, closeSettings, useSettings, type Pane } from "../../lib/settings";
 import { useUpdates } from "../../lib/updates";
 import { IconButton, SearchField, trapTab } from "../ui";
@@ -79,11 +79,11 @@ function search(query: string, updates: boolean): Result[] {
   const hit = (text: string) => words.every((w) => fold(text).includes(w));
   // A copy that doesn't update itself has no update settings to find.
   const settings = ENTRIES.filter((e) => (updates || (e.target !== "updates" && e.target !== "auto-update")) && hit(`${e.label} ${PANE_TITLES[e.pane]} ${e.words ?? ""}`));
-  const keys = ACTIONS.filter((a) => hit(`${a.label} ${keysOf(a.id).join(" ")} shortcut key`)).map((a) => ({
+  const keys = ACTIONS.filter((a) => hit(`${a.label} ${keysOf(a.id).flatMap((k) => [k, systemKey(k)]).join(" ")} shortcut key`)).map((a) => ({
     label: a.label,
     pane: "keyboard" as const,
     target: `key:${a.id}`,
-    keys: keysOf(a.id),
+    keys: keysOf(a.id).map(systemKey),
   }));
   return [...settings, ...keys];
 }

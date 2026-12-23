@@ -250,11 +250,12 @@ export function listenPlugins() {
   });
 }
 
-/** An effect on the project's clips that this computer draws without: not installed, or broken. */
+/** An effect on the project's clips that this computer draws without: not installed, `newer` as only a newer Nuzky has it, or broken. */
 export interface EffectIssue {
   plugin: string;
   effect: string;
   name: string;
+  newer: boolean;
   broken: string | null;
   clipIds: string[];
   message: string;
@@ -277,12 +278,13 @@ export function useEffectsVersion() {
 
 /** What an effect's row in the clip inspector says about it. */
 export const issueRow = (i: EffectIssue) =>
-  i.broken ? `${i.name} has an error, so the clip is drawn without it.` : `${i.name} isn't installed on this computer, so the clip is drawn without it.`;
+  i.newer ? `${i.name} needs a newer Nuzky, so the clip is drawn without it. Update Nuzky to see it.` : i.broken ? `${i.name} has an error, so the clip is drawn without it.` : `${i.name} isn't installed on this computer, so the clip is drawn without it.`;
 
-/** The warning about effects the video plays without, all missing or all broken. */
+/** The warning about effects the video plays without, all missing, all of a newer Nuzky or all broken. */
 export function drawnWithout(issues: EffectIssue[]) {
   const one = issues.length === 1;
   const who = names(issues.map((i) => i.name));
+  if (issues[0].newer) return `${who} ${one ? "needs" : "need"} a newer Nuzky, so the video plays and exports without ${one ? "it" : "them"}. Update Nuzky to see ${one ? "it" : "them"}.`;
   return issues[0].broken
     ? `${who} ${one ? "has an error" : "have errors"}, so the video plays without ${one ? "it" : "them"}.`
     : `${who} ${one ? "isn't" : "aren't"} installed on this computer, so the video plays and exports without ${one ? "it" : "them"}.`;
@@ -306,7 +308,8 @@ function announceIssues(issues: EffectIssue[]) {
     for (const i of about) said[issueKey(i)] = id;
   };
   const broken = fresh.filter((i) => i.broken);
-  warn(fresh.filter((i) => !i.broken));
+  warn(fresh.filter((i) => !i.broken && !i.newer));
+  warn(fresh.filter((i) => i.newer));
   warn(broken, { label: "Fix with AI", run: () => fixEffectsWithAi(broken) });
   useEffectIssues.setState((s) => ({ toasted: { ...s.toasted, ...said } }));
 }
