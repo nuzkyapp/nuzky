@@ -9,6 +9,7 @@ import { hasNotes, openWhatsNew } from "../../lib/whatsNew";
 import { Button, Switch } from "../ui";
 import { UpdateNuzkyButton } from "../Updates";
 import { Group, Item } from "./parts";
+import { TerminalSection } from "./TerminalSection";
 
 /** Settings › General: which Nuzky this is and its updates, and the ways to get started again. */
 export function GeneralPane() {
@@ -125,6 +126,7 @@ export function GeneralPane() {
           </Button>
         </Item>
       </Group>
+      <TerminalSection />
     </div>
   );
 }

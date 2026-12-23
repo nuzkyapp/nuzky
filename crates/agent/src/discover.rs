@@ -92,10 +92,10 @@ pub fn agent_path() -> &'static OsString {
     static PATH: LazyLock<OsString> = LazyLock::new(|| {
         let current = user_var("PATH").unwrap_or_default();
         if sandbox().is_some() {
-            return login_shell_path().unwrap_or_else(|| "/usr/local/bin:/usr/bin".into());
+            return shell_path("-ilc").unwrap_or_else(|| "/usr/local/bin:/usr/bin".into());
         }
         #[cfg(target_os = "macos")]
-        if let Some(shell) = login_shell_path() {
+        if let Some(shell) = shell_path("-ilc") {
             let mut dirs: Vec<PathBuf> = Vec::new();
             // The app's own come first, so a start from a terminal keeps the terminal's order.
             for dir in std::env::split_paths(&current).chain(std::env::split_paths(&shell)) {
@@ -112,11 +112,18 @@ pub fn agent_path() -> &'static OsString {
     &PATH
 }
 
-fn login_shell_path() -> Option<OsString> {
+/// The `PATH` of a new terminal window, which starts a login shell on macOS only.
+#[cfg(unix)]
+pub fn terminal_path() -> OsString {
+    let options = if cfg!(target_os = "macos") { "-ilc" } else { "-ic" };
+    shell_path(options).or_else(|| user_var("PATH")).unwrap_or_default()
+}
+
+fn shell_path(options: &str) -> Option<OsString> {
     // Between markers, since an interactive shell's startup files may print too; `printenv`, since fish
     // joins its "$PATH" with spaces.
     let script = "printf '<nuzky-path>'; printenv PATH; printf '</nuzky-path>'";
-    let args: &[&str] = &["-ilc", script];
+    let args: &[&str] = &[options, script];
     let output = if sandbox().is_some() {
         // The sandbox has a shell of its own; only the system outside knows the user's.
         let shell = r#"shell=$(getent passwd "$(id -u)" | cut -d: -f7); exec "${shell:-/bin/sh}" "$@""#;

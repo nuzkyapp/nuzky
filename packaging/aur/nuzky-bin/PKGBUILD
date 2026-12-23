@@ -39,6 +39,12 @@ package() {
 export NUZKY_NO_UPDATE_CHECK=1
 exec /opt/nuzky/AppRun "$@"
 EOF
+  # AppRun changes the folder before Nuzky starts, which goes back to the one in OWD.
+  install -Dm755 /dev/stdin "$pkgdir/usr/bin/nuzky" <<'EOF'
+#!/bin/sh
+# Starts Nuzky, the video editor: https://nuzky.app
+OWD=$PWD exec /opt/nuzky/AppRun cli "$@"
+EOF
   # Named after the window's Wayland app_id, so Hyprland and launchers show its icon.
   install -Dm644 squashfs-root/Nuzky.desktop "$pkgdir/usr/share/applications/nuzky-app.desktop"
   local icon size

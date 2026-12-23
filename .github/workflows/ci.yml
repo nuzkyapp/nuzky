@@ -105,6 +105,31 @@ jobs:
             if (-not (Test-Path (Join-Path $dir $dll))) { throw "$dll is missing beside nuzky-app.exe" }
           }
           Get-ChildItem $dir -Filter *.dll | Select-Object Name, Length | Format-Table -AutoSize
+      # Every installer brings the `nuzky` command (docs/BUILDING.md, The nuzky command).
+      - name: Verify the command of the Windows installer
+        if: runner.os == 'Windows' && matrix.part == 'installers'
+        shell: pwsh
+        run: ./scripts/check-windows-command.ps1
+      - name: Verify the command of the .deb and the AppImage
+        if: runner.os == 'Linux' && matrix.part == 'installers'
+        run: |
+          image=$(realpath target/release/bundle/appimage/*.AppImage)
+          APPIMAGE_EXTRACT_AND_RUN=1 bash scripts/check-command.sh "$image" cli
+          sudo apt-get install -y "$(realpath target/release/bundle/deb/*.deb)"
+          bash scripts/check-command.sh nuzky
+      - name: Verify the command of the macOS app
+        if: runner.os == 'macOS' && matrix.part == 'installers'
+        run: |
+          mount=$(mktemp -d) app=$(mktemp -d) bin=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" target/release/bundle/dmg/*.dmg
+          ditto "$mount/Nuzky.app" "$app/Nuzky.app"
+          hdiutil detach "$mount"
+          ln -s "$app/Nuzky.app/Contents/Resources/bin/nuzky" "$bin/nuzky"
+          PATH="$bin:$PATH" bash scripts/check-command.sh nuzky
+          mkdir "$app/unpacked"
+          tar -xzf target/release/bundle/macos/*.app.tar.gz -C "$app/unpacked"
+          bash scripts/check-command.sh "$app/unpacked/Nuzky.app/Contents/Resources/bin/nuzky"
+          codesign --verify --deep --strict "$app/unpacked/Nuzky.app"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.part == 'installers'
         with:

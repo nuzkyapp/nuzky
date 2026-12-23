@@ -427,11 +427,11 @@ fn cli_page(problems: &mut Vec<String>) -> String {
             )
         ));
     }
-    let main = std::fs::read_to_string(root().join("crates/cli/src/main.rs")).unwrap();
+    let main = std::fs::read_to_string(root().join("crates/cli/src/lib.rs")).unwrap();
     let dispatch = &main[main
         .find(
             "
-fn main()",
+pub fn run(",
         )
         .unwrap()..];
     for word in dispatch.lines().filter_map(|line| line.strip_prefix("        [\"")?.split('"').next()) {

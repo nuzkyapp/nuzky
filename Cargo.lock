@@ -3899,6 +3899,7 @@ dependencies = [
  "nuzky-agent",
  "nuzky-analysis",
  "nuzky-chatgpt",
+ "nuzky-cli",
  "nuzky-core",
  "nuzky-engine",
  "nuzky-interchange",
@@ -3961,6 +3962,7 @@ dependencies = [
  "base64 0.23.1",
  "dirs 6.0.0",
  "dunce",
+ "libc",
  "log",
  "nuzky-agent",
  "nuzky-analysis",
@@ -3973,6 +3975,7 @@ dependencies = [
  "serde",
  "serde_json",
  "uds_windows",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4050,6 +4053,13 @@ dependencies = [
  "percent-encoding",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "nuzky-launcher"
+version = "0.1.21-alpha"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

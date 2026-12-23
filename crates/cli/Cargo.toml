@@ -4,12 +4,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+doctest = false
+
 [[bin]]
 name = "nuzky"
 path = "src/main.rs"
 test = false
 
 [dependencies]
+nuzky-agent.workspace = true
 nuzky-analysis.workspace = true
 nuzky-engine.workspace = true
 nuzky-mcp.workspace = true
@@ -25,11 +29,16 @@ dunce = "1.0.5"
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 nuzky-analysis = { workspace = true, features = ["gpu"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2.190"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Environment", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }
+
 [dev-dependencies]
 base64 = "0.23.1"
 log.workspace = true
 serde.workspace = true
-nuzky-agent.workspace = true
 roxmltree = "0.21.1"
 
 [target.'cfg(windows)'.dev-dependencies]

@@ -95,6 +95,9 @@ function carriedFFmpeg() {
   return { files, outside: [...outside], packages: [...packages], licenses: path.join(libdir, '..', 'licenses') };
 }
 
+// The `nuzky` command starts the app itself, which costs the installers a few kilobytes (crates/cli/src/command.rs).
+const command = path.join(root, 'packaging', 'command', 'nuzky');
+const onPath = { '/usr/bin/nuzky': command };
 switch (process.platform) {
   case 'linux': {
     if (flatpak) {
@@ -117,14 +120,14 @@ switch (process.platform) {
         for (const name of readdirSync(carried.licenses)) config.bundle.resources[path.join(carried.licenses, name)] = `licenses/ffmpeg/${name}`;
         // gst-launch-1.0 with these records the screen (src-tauri/src/screen/linux.rs).
         const recording = ['gstreamer1', 'gstreamer1-plugins-good', 'pipewire-gstreamer'];
-        config.bundle.linux = { rpm: { depends: [...sonames, ...carried.outside].map((name) => `${name}()(64bit)`), recommends: recording, compression: { type: 'none' } } };
+        config.bundle.linux = { rpm: { files: onPath, depends: [...sonames, ...carried.outside].map((name) => `${name}()(64bit)`), recommends: recording, compression: { type: 'none' } } };
         ffmpegSource = `FFmpeg in the .rpm: https://ffmpeg.org/releases/ffmpeg-${output('pkg-config', ['--variable=prefix', 'libavcodec']).split('-').pop()}.tar.xz, built by scripts/setup-fedora-deps.sh, with ${carried.packages.join(' and ')} from RPM Fusion.`;
         break;
       }
       for (const lib of FFMPEG) {
         sonames.push(`${lib}.so.${output('pkg-config', ['--modversion', lib]).split('.')[0]}`);
       }
-      config.bundle.linux = { rpm: { depends: sonames.map((name) => `${name}()(64bit)`) } };
+      config.bundle.linux = { rpm: { files: onPath, depends: sonames.map((name) => `${name}()(64bit)`) } };
       const libdir = output('pkg-config', ['--variable=libdir', 'libavcodec']);
       const avcodec = path.join(libdir, sonames.find((name) => name.startsWith('libavcodec')));
       const system = `${output('rpm', ['-qf', avcodec])} from ${output('rpm', ['-qf', '--qf', '%{SOURCERPM}', avcodec])}`;
@@ -137,7 +140,7 @@ switch (process.platform) {
       dependencies.push(lib + output('pkg-config', ['--modversion', lib]).split('.')[0]);
     }
     const recording = ['gstreamer1.0-tools', 'gstreamer1.0-plugins-good', 'gstreamer1.0-pipewire'];
-    config.bundle.linux = { deb: { depends: dependencies, recommends: recording, section: 'video' } };
+    config.bundle.linux = { deb: { files: onPath, depends: dependencies, recommends: recording, section: 'video' } };
     const avcodec = dependencies.find((name) => name.startsWith('libavcodec'));
     const [source, sourceVersion] = output('dpkg-query', ['-W', '-f=${source:Package} ${source:Version}', avcodec]).split(' ');
     ffmpegSource = `FFmpeg in the AppImage: Ubuntu's ${source} ${sourceVersion}, source https://launchpad.net/ubuntu/+source/${source}/${sourceVersion} (apt-get source ${source}=${sourceVersion}). The .deb uses the system's.`;
@@ -151,7 +154,9 @@ switch (process.platform) {
     if (process.arch !== 'arm64') throw new Error('Use an Apple Silicon host.');
     bundles = 'app';
     // The library itself goes to Contents/Frameworks through bundle-macos-libs.py below.
-    config.bundle.resources = notices;
+    // The command goes to Resources, where the app's signature covers a script; one beside the program would need a
+    // signature of its own, which archives lose.
+    config.bundle.resources = { ...notices, [command]: 'bin/nuzky' };
     break;
   case 'win32': {
     bundles = 'nsis';
@@ -164,6 +169,11 @@ switch (process.platform) {
     if (!dlls.some(name => name.startsWith('avcodec-'))) throw new Error('FFmpeg DLLs missing.');
     config.bundle.resources = Object.fromEntries(dlls.map(name => [path.join(ffmpeg, 'bin', name), name]));
     Object.assign(config.bundle.resources, { [ort.library]: path.basename(ort.library) }, notices);
+    // Linked with the C runtime, as the copy of it beside nuzky-app.exe is not where this one looks.
+    const launcher = path.join(target, 'launcher');
+    execFileSync('cargo', ['build', '--release', '--locked', '-p', 'nuzky-launcher', '--target-dir', launcher],
+      { stdio: 'inherit', env: { ...process.env, RUSTFLAGS: '-C target-feature=+crt-static' } });
+    config.bundle.resources[path.join(launcher, 'release', 'nuzky-launcher.exe')] = 'bin/nuzky.exe';
     for (const name of ['LICENSE.txt', 'LICENSE', 'README.txt']) {
       if (existsSync(path.join(ffmpeg, name))) config.bundle.resources[path.join(ffmpeg, name)] = `licenses/ffmpeg/${name}`;
     }
@@ -255,6 +265,7 @@ function installFlatpak() {
   const { FLATPAK_ID: id, FLATPAK_DEST: dest } = process.env;
   const put = (from, to, mode = '644') => run('install', [`-Dm${mode}`, from, path.join(dest, to)]);
   put(path.join(target, 'release', 'nuzky-app'), 'bin/nuzky-app', '755');
+  put(command, 'bin/nuzky', '755');
   for (const [from, to] of Object.entries(config.bundle.resources)) put(path.resolve('src-tauri', from), `lib/Nuzky/${to}`);
   put('LICENSE', `share/licenses/${id}/LICENSE`);
   put('src-tauri/icons/icon.png', `share/icons/hicolor/512x512/apps/${id}.png`);

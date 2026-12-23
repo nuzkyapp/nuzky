@@ -722,6 +722,8 @@ export type Collection = {
   name: string,
 };
 
+export type CommandState = "ready" | "missing" | "notOnPath" | "anotherNuzky" | "anotherProgram" | "byHand" | "inDiskImage";
+
 /**
  * A clip as it was copied, with the track it was on, which may be gone by the time it is pasted.
  */
@@ -3513,6 +3515,26 @@ export type TemplateView = {
   height: number,
   rules: Array<TemplateLesson>,
   unmeasured: Array<TemplateGap>,
+};
+
+/**
+ * The `nuzky` command of the user's terminal.
+ */
+export type TerminalCommand = {
+  state: CommandState,
+  /**
+   * The command found, or where it would go, with `~/` for the home folder.
+   */
+  path: string | null,
+  /**
+   * Whether adding it would make `nuzky` run this copy.
+   */
+  addable: boolean,
+  removable: boolean,
+  /**
+   * What the user runs in a terminal, in parts.
+   */
+  byHand: Array<string> | null,
 };
 
 /**

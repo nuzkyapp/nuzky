@@ -54,7 +54,7 @@
     },
     "windows": {
       "bundleVCRuntime": true,
-      "nsis": { "installerIcon": "icons/icon.ico" }
+      "nsis": { "installerIcon": "icons/icon.ico", "installerHooks": "windows-installer.nsh" }
     },
     "linux": {
       "deb": { "depends": ["libvulkan1"] }
