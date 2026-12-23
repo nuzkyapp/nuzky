@@ -1,12 +1,17 @@
+use std::borrow::Cow;
+
+use nuzky_engine::model::OWN_VOICE;
+
+use super::language::czech_or_english;
 use crate::models::Model;
 
 /// A voice text can be read aloud with.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Voice {
     /// Kept in projects with the text it read.
-    pub id: &'static str,
-    pub name: &'static str,
-    /// ISO code of the language it speaks.
+    pub id: Cow<'static, str>,
+    pub name: Cow<'static, str>,
+    /// ISO code of the language it speaks; of a person's own voice, the one they recorded it in.
     pub language: &'static str,
     /// The language and accent as people read them.
     pub speaks: &'static str,
@@ -18,12 +23,15 @@ pub struct Voice {
     pub caution: Option<&'static str>,
     /// What the person must agree to before it is downloaded.
     pub terms: Option<&'static Terms>,
-    /// It saying `sample_text`, to be heard before it is downloaded (scripts/build-voices.py).
+    /// It saying `sample_text`, to be heard before it is downloaded (scripts/build-voices.py); empty for a person's own.
     pub sample: &'static [u8],
 }
 
+/// What ZONOS3 Mini knows a voice by: 192 numbers of 32 bits.
+pub type Numbers = [u8; 768];
+
 /// What a voice speaks with.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Engine {
     Kokoro {
         /// eSpeak NG's name of the language.
@@ -32,8 +40,8 @@ pub enum Engine {
         style: Model,
     },
     Zonos {
-        /// What makes the voice, 192 numbers of 32 bits.
-        voice: &'static [u8; 768],
+        /// What makes the voice, `Numbers`.
+        voice: Cow<'static, [u8]>,
     },
     Supertonic {
         style: Model,
@@ -53,12 +61,40 @@ pub struct Terms {
 }
 
 impl Voice {
+    /// A voice made from a person's own recording in `language`; `id` starts with `OWN_VOICE`. One recorded in Czech reads
+    /// English as well as the others do, but one recorded in English gets every fifth Czech word wrong
+    /// (docs/research/2026-12-23-own-voice.md), so it reads English alone.
+    pub fn own(id: String, name: String, language: &'static str, numbers: Numbers) -> Self {
+        Self {
+            id: Cow::Owned(id),
+            name: Cow::Owned(name),
+            language,
+            speaks: if language == "cs" { "Czech and English" } else { "English" },
+            engine: Engine::Zonos { voice: Cow::Owned(numbers.to_vec()) },
+            optional: true,
+            caution: Some(
+                "This is a computer voice made from your recording, not you speaking. Check its words before you publish.",
+            ),
+            terms: None,
+            sample: &[],
+        }
+    }
+
+    pub fn is_own(&self) -> bool {
+        self.id.starts_with(OWN_VOICE)
+    }
+
+    /// The language it reads `text` in; a person's own voice that was recorded in Czech reads both.
+    pub fn reads(&self, text: &str) -> &'static str {
+        if self.is_own() && self.language == "cs" { czech_or_english(text) } else { self.language }
+    }
+
     /// The files it needs.
     pub fn models(&self) -> Vec<Model> {
-        match self.engine {
-            Engine::Kokoro { style, .. } => vec![KOKORO, style],
+        match &self.engine {
+            Engine::Kokoro { style, .. } => vec![KOKORO, *style],
             Engine::Zonos { .. } => vec![ZONOS, ZONOS_SOUND],
-            Engine::Supertonic { style } => [SUPERTONIC.as_slice(), &[style]].concat(),
+            Engine::Supertonic { style } => [SUPERTONIC.as_slice(), &[*style]].concat(),
         }
     }
 
@@ -98,6 +134,15 @@ pub const ZONOS_SOUND: Model = Model {
     url: "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/8843977b1f3340c2bd8d7082692809ad5189e33c/gguf/zac-keep2.gguf",
     size: 452_325_440,
     sha256: "834e5b70b88294afc3c702a478487e0664dcc6b574c16fc6167d72444aabeafd",
+};
+
+/// The part of ZONOS3 Mini that hears whose voice a recording is, to make a person's own voice.
+pub const ZONOS_PERSON: Model = Model {
+    file: "zonos3-mini-spk-encoder.gguf",
+    label: "voice model, listening part",
+    url: "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/8843977b1f3340c2bd8d7082692809ad5189e33c/gguf/spk-encoder.gguf",
+    size: 45_385_728,
+    sha256: "9539f340b70be246005403b9c254732e180e85e0b3c57fb1973f0d6bc6c59bdc",
 };
 
 /// Supertonic 3 by Supertone, OpenRAIL-M (`SUPERTONIC_TERMS`): how long a text takes, the text, the codes, the sound and
@@ -164,8 +209,8 @@ pub const SUPERTONIC_TERMS: Terms = Terms {
 /// (docs/research/2026-12-23-read-aloud.md). A voice in another language also needs `language::unspoken` to let its texts through.
 pub const VOICES: &[Voice] = &[
     Voice {
-        id: "en-heart",
-        name: "Heart",
+        id: Cow::Borrowed("en-heart"),
+        name: Cow::Borrowed("Heart"),
         language: "en",
         speaks: "English (US)",
         engine: Engine::Kokoro {
@@ -184,8 +229,8 @@ pub const VOICES: &[Voice] = &[
         sample: include_bytes!("../../../../assets/voices/en-heart.ogg"),
     },
     Voice {
-        id: "en-michael",
-        name: "Michael",
+        id: Cow::Borrowed("en-michael"),
+        name: Cow::Borrowed("Michael"),
         language: "en",
         speaks: "English (US)",
         engine: Engine::Kokoro {
@@ -204,8 +249,8 @@ pub const VOICES: &[Voice] = &[
         sample: include_bytes!("../../../../assets/voices/en-michael.ogg"),
     },
     Voice {
-        id: "en-emma",
-        name: "Emma",
+        id: Cow::Borrowed("en-emma"),
+        name: Cow::Borrowed("Emma"),
         language: "en",
         speaks: "English (UK)",
         engine: Engine::Kokoro {
@@ -226,11 +271,13 @@ pub const VOICES: &[Voice] = &[
     // Phones have neither the memory nor the room for the Czech voices.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     Voice {
-        id: "cs-klara",
-        name: "Klára",
+        id: Cow::Borrowed("cs-klara"),
+        name: Cow::Borrowed("Klára"),
         language: "cs",
         speaks: "Czech",
-        engine: Engine::Zonos { voice: include_bytes!("../../../../assets/voices/cs-klara.f32") },
+        engine: Engine::Zonos {
+            voice: Cow::Borrowed(include_bytes!("../../../../assets/voices/cs-klara.f32").as_slice()),
+        },
         optional: true,
         caution: Some(
             "Klára's Czech is not perfect: she stresses or says a word oddly now and then. Check the speech before you publish.",
@@ -240,8 +287,8 @@ pub const VOICES: &[Voice] = &[
     },
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     Voice {
-        id: "cs-marek",
-        name: "Marek",
+        id: Cow::Borrowed("cs-marek"),
+        name: Cow::Borrowed("Marek"),
         language: "cs",
         speaks: "Czech",
         engine: Engine::Supertonic {

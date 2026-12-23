@@ -4,7 +4,7 @@ import type { GalleryPlugin, GalleryState } from "./gallery";
 import type { StorageUsage, StyleSettings, TelemetryStatus } from "./types";
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
 import type { ColorLook, LutInfo } from "./color";
-import type { CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportFile, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomSuggestions, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
+import type { OwnVoiceSetup, OwnVoiceText, CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportFile, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomSuggestions, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
 import { WINDOWS } from "./system";
 
 /**
@@ -312,7 +312,18 @@ export const api = {
   agreeToVoiceTerms: (voice: string) => invoke<void>("agree_to_voice_terms", { voice }),
   /** Downloads the voice, going on where it stopped, as the job `voice-model:<voice>`; it fails with NO_SPACE when it does not fit. */
   startVoiceDownload: (voice: string) => invoke<string>("start_voice_download", { voice }),
-  /** Removes the voice and those that share its model, and answers what is left. */
+  /** Another text in `language` for the person to read; only a recording of the last one becomes their voice. */
+  ownVoiceText: (language: string) => invoke<OwnVoiceText>("own_voice_text", { language }),
+  /** What making a voice of a recording in `language` still downloads. */
+  ownVoiceSetup: (language: string) => invoke<OwnVoiceSetup>("own_voice_setup", { language }),
+  /** Downloads it as the job `voice-model:own`. */
+  startOwnVoiceDownload: (language: string) => invoke<string>("start_own_voice_download", { language }),
+  /** Keeps what the open microphone hears, in memory alone, until `startOwnVoice` or `ownVoiceRecordDiscard`. */
+  ownVoiceRecordStart: () => invoke<void>("own_voice_record_start"),
+  ownVoiceRecordDiscard: () => invoke<void>("own_voice_record_discard"),
+  /** Ends the recording and makes a voice of it as an `own-voice` job, whose output is its `VoiceInfo`. */
+  startOwnVoice: () => invoke<string>("start_own_voice"),
+  /** Removes the voice and those that share its model, or a person's own alone, and answers what is left. */
   removeVoice: (voice: string) => invoke<VoiceInfo[]>("remove_voice", { voice }),
   /** Reads the text aloud as a `speech` job, getting the voice first; its output names the sound for `speechPlay`. */
   startSpeechPreview: (text: string, voice: string) => invoke<string>("start_speech_preview", { text, voice }),
@@ -639,6 +650,11 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
   TEXT_TOO_LONG: (detail) => detail,
   LANGUAGE_NOT_SPOKEN: (detail) => detail,
   VOICE_NOT_DOWNLOADED: (detail) => detail,
+  NOTHING_HEARD: (detail) => detail,
+  NOT_AGREED: (detail) => detail,
+  OTHER_TEXT: (detail) => detail,
+  OTHER_PERSON: (detail) => detail,
+  TEXT_MISSING: (detail) => detail,
   TERMS_NOT_AGREED: (detail) => detail,
   NOT_READ_ALOUD: "That speech is no longer on the timeline. Add the text as a new one.",
   THUMBNAIL_MISSING: "This project has no cover in that format yet.",

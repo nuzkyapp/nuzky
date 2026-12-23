@@ -179,6 +179,8 @@ fn generate() -> String {
     types.visit::<crate::screen::ScreenRecording>();
     types.visit::<nuzky_core::read_aloud::VoiceInfo>();
     types.visit::<nuzky_mcp::read_aloud::NoVoice>();
+    types.visit::<nuzky_core::own_voice::OwnVoiceText>();
+    types.visit::<nuzky_core::own_voice::OwnVoiceSetup>();
     types.visit::<nuzky_core::voiceover::MicLevel>();
     types.visit::<nuzky_core::voiceover::VoiceoverState>();
     types.visit::<nuzky_core::beats::BeatPlans>();

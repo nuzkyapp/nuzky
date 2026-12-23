@@ -161,7 +161,7 @@
           "summary": "The voices that can read a text aloud.",
           "writes": "Nothing.",
           "unstable": "Added after Nuzky 0.1.21. The voices can change.",
-          "output": "JSON on the standard output: each voice with its `id`, language, size and whether it is `downloaded`.",
+          "output": "JSON on the standard output: each voice with its `id`, language, size and whether it is `downloaded`. A voice you made of your own in the app has `own` and comes first; no command makes one.",
           "errors": "None.",
           "example": "nuzky voices",
           "result": "[\n  {\n    \"caution\": null,\n    \"download_mb\": 0,\n    \"downloaded\": true,\n    \"id\": \"en-heart\",\n    \"language\": \"en\",\n    \"name\": \"Heart\",\n    …\n  },\n  …\n]"
@@ -212,7 +212,7 @@
           "writes": "Saves the change in the project file. The speech is kept in Nuzky's data folder. Downloads an English voice the first time.",
           "unstable": "Added after Nuzky 0.1.21.",
           "output": "The new clip as JSON, with its times in microseconds.",
-          "errors": "The project is open in Nuzky or used by an agent, or the clip id is not in it. A text in a language the voice does not speak fails too.",
+          "errors": "The project is open in Nuzky or used by an agent, or the clip id is not in it. A text in a language the voice does not speak fails too, and `--voice own` when you have made no voice of your own.",
           "example": "nuzky read-aloud video.nuzky \"Thanks for watching.\" --voice en-heart --at 40 --captions",
           "result": "{\n  \"asset_id\": \"47320fb8663d\",\n  \"captions\": 1,\n  \"clip_id\": \"c73a844ed0d1\",\n  \"end_us\": 41385000,\n  \"past_the_picture_us\": 0,\n  \"start_us\": 40000000,\n  \"talks_over\": [],\n  \"track_id\": \"b7f12d32f33f\",\n  \"words\": 3\n}"
         }

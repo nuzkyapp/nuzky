@@ -2190,7 +2190,12 @@ impl Backend {
             (None, Some((.., speech))) => read_aloud::voice(&speech.voice)?,
             (None, None) => anyhow::bail!("INVALID_ARGUMENTS: new speech needs a voice"),
         };
-        read_aloud::check_text(&args.text, voice)?;
+        read_aloud::check_text(&args.text, &voice)?;
+        ensure!(
+            !voice.is_own() || read_aloud::left(&voice) == 0,
+            "VOICE_NOT_DOWNLOADED: {} is the user's own voice and the model it speaks with was removed. Ask them to pick it in Voiceover › Read aloud, which downloads the model again, or use another voice.",
+            voice.name
+        );
         vision_models::check(&voice.models(), &self.voice_refused)?;
         let refused = self.voice_refused.clone();
         let host = Arc::downgrade(&self.host);
@@ -2204,11 +2209,11 @@ impl Backend {
             state.stamp.clone(),
             move |cancel, progress| {
                 vision_models::ensure(&voice.models(), &refused, &cancel, &progress)?;
-                let made = read_aloud::make(&text, voice, &cache, &cancel, &mut |part| {
+                let made = read_aloud::make(&text, &voice, &cache, &cancel, &mut |part| {
                     progress.set("reading_aloud", Some(part));
                 })?;
                 let host = host.upgrade().context("APP_CLOSED: project is closed")?;
-                let asset = read_aloud::keep(&made, &text, voice, &transcripts)?;
+                let asset = read_aloud::keep(&made, &text, &voice, &transcripts)?;
                 let applied = read_aloud::with_newest(&host.session, |state| {
                     let media = with_full_paths(&state.project, &project_dir);
                     let stores = (&transcripts, cache.as_path());

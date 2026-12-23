@@ -35,6 +35,10 @@ impl Gguf {
         Ok(value.to_string()?)
     }
 
+    pub fn has(&self, name: &str) -> bool {
+        self.content.tensor_infos.contains_key(name)
+    }
+
     pub fn weights(&mut self, name: &str) -> Result<Weights> {
         let info = self.content.tensor_infos.get(name).with_context(|| format!("The voice model lacks {name}"))?;
         let dims = info.shape.dims();

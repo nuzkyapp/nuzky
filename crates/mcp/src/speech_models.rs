@@ -107,6 +107,13 @@ pub fn automatic(language: &str) -> &'static str {
     most_accurate_downloaded().unwrap_or_else(|| recommended(language))
 }
 
+/// The model that checks what somebody said in `language`: the most accurate downloaded of those good in it, else the most
+/// accurate, still to be downloaded. The smallest heard 5 of 16 Czech refusals as a consent.
+pub fn trusted(language: &str) -> &'static str {
+    let good = |id: &&str| missing(id) == 0 && words_wrong(id, language).is_some_and(|wrong| wrong < GOOD);
+    MODELS.iter().rev().map(|(id, ..)| *id).find(good).unwrap_or(MOST_ACCURATE)
+}
+
 /// The model an agent or the command line recognises with when none is named: the one the user picked, unless it is not
 /// downloaded, else the most accurate downloaded; none when no model is.
 pub fn ready() -> Option<&'static str> {

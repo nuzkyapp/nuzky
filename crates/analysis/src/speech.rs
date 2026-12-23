@@ -70,7 +70,12 @@ pub fn use_gpu() -> bool {
 }
 
 pub enum AudioSource<'a> {
-    Asset { asset: &'a Asset, cache: &'a Path },
+    /// Mono at 16 kHz.
+    Samples(&'a [f32]),
+    Asset {
+        asset: &'a Asset,
+        cache: &'a Path,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -148,7 +153,9 @@ pub fn transcribe_by_region(
     crate::check_language(language)?;
     ensure!(model_path.is_file(), "Speech model not found: {}", model_path.display());
     let converted;
-    let audio = match source {
+    let whole = matches!(source, AudioSource::Samples(_));
+    let audio: &[f32] = match source {
+        AudioSource::Samples(samples) => samples,
         AudioSource::Asset { asset, cache } => {
             let pcm = open_pcm(asset, cache, &cancelled)?;
             converted = speech_rate(pcm.samples());
@@ -162,7 +169,11 @@ pub fn transcribe_by_region(
         return Ok((transcript, Vec::new()));
     }
     check()?;
-    let regions = voice_regions(audio, vad_model_path)?;
+    let mut regions = voice_regions(audio, vad_model_path)?;
+    // One person reading one text: a word alone between two pauses, such as "Souhlasím," was lost as silence.
+    if whole && let (Some(first), Some(last)) = (regions.first(), regions.last()) {
+        regions = vec![(first.0, last.1)];
+    }
     check()?;
     if regions.is_empty() {
         progress(1.0);
