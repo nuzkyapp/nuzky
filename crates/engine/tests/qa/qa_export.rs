@@ -841,7 +841,7 @@ fn prores_4444_leaves_the_canvas_background_out() {
         let out = d.join(format!("{encoder:?}.mov"));
         let options = ExportOptions { codec: VideoCodec::Prores4444, encoder, ..options() };
         export(&p, &d.join("cache"), &out, &options, &AtomicBool::new(false), |_| {}).unwrap();
-        let frame = raw(&out, &["-frames:v", "1", "-vf", "scale=in_color_matrix=bt709", "-pix_fmt", "rgba"]);
+        let frame = raw(&out, &["-frames:v", "1", "-pix_fmt", "rgba"]);
         let at = |x: usize, y: usize| <[u8; 4]>::try_from(&frame[(y * 320 + x) * 4..][..4]).unwrap();
         assert_eq!(at(20, 20), [0; 4], "{encoder:?}: nothing covers the corner");
         let middle = at(160, 160);

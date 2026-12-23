@@ -1279,7 +1279,7 @@ impl VideoWriter {
             h,
             to_yuv: to_yuv(w, h, yuv, hdr)?,
             rgba: frame::Video::new(if hdr { Pixel::RGBA64LE } else { Pixel::RGBA }, w, h),
-            yuv: frame::Video::new(yuv, w, h),
+            yuv: tagged_frame(yuv, &video.target),
             target: video.target,
             breaks_at: breaks_at().filter(|_| video.hardware()),
             aframe_size,
@@ -1306,7 +1306,7 @@ impl VideoWriter {
         }
         // An encoder with frames in flight still reads the last one.
         if unsafe { ff::ffi::av_frame_is_writable(self.yuv.as_mut_ptr()) } == 0 {
-            self.yuv = frame::Video::new(self.yuv.format(), self.w, self.h);
+            self.yuv = tagged_frame(self.yuv.format(), &self.target);
         }
         self.to_yuv.run(&self.rgba, &mut self.yuv).context("Converting the frame to YUV failed")?;
         self.yuv.set_pts(Some(index as i64));
@@ -1361,6 +1361,19 @@ impl VideoWriter {
         }
         Ok(())
     }
+}
+
+/// A frame for the encoder that says its colours itself: FFmpeg's ProRes encoder writes them into each picture from the
+/// frame alone, and players that read them there would show a picture without them in BT.601.
+fn tagged_frame(yuv: Pixel, target: &Target) -> frame::Video {
+    let (w, h, _) = target.size;
+    let mut frame = frame::Video::new(yuv, w, h);
+    let (space, primaries, transfer) = target.colors();
+    frame.set_color_space(space);
+    frame.set_color_primaries(primaries);
+    frame.set_color_transfer_characteristic(transfer);
+    frame.set_color_range(ff::color::Range::MPEG);
+    frame
 }
 
 /// The frame a debug build breaks the hardware encoder at, from `NUZKY_BREAK_HARDWARE_ENCODER`.

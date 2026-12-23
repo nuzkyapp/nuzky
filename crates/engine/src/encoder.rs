@@ -116,6 +116,15 @@ pub struct FormatOffer {
 }
 
 impl Target {
+    /// The matrix, primaries and transfer the file is written in.
+    pub(crate) fn colors(&self) -> (color::Space, color::Primaries, color::TransferCharacteristic) {
+        if self.hdr {
+            (color::Space::BT2020NCL, color::Primaries::BT2020, color::TransferCharacteristic::ARIB_STD_B67)
+        } else {
+            (color::Space::BT709, color::Primaries::BT709, color::TransferCharacteristic::BT709)
+        }
+    }
+
     /// The encoder `choice` stands for here, or the other kind where that one is missing.
     pub(crate) fn encoder(&self, choice: EncoderChoice) -> Option<ff::Codec> {
         init();
@@ -281,13 +290,7 @@ impl Video<'_> {
         let Target { codec: format, hdr, size: (w, h, fps) } = self.target;
         let name = self.codec.name();
         let mut venc = ff::codec::context::Context::new_with_codec(self.codec).encoder().video()?;
-        let (space, primaries, trc) = if hdr {
-            use ff::ffi::{AVColorPrimaries::AVCOL_PRI_BT2020, AVColorTransferCharacteristic::AVCOL_TRC_ARIB_STD_B67};
-            (color::Space::BT2020NCL, AVCOL_PRI_BT2020, AVCOL_TRC_ARIB_STD_B67)
-        } else {
-            use ff::ffi::{AVColorPrimaries::AVCOL_PRI_BT709, AVColorTransferCharacteristic::AVCOL_TRC_BT709};
-            (color::Space::BT709, AVCOL_PRI_BT709, AVCOL_TRC_BT709)
-        };
+        let (space, primaries, transfer) = self.target.colors();
         venc.set_width(w);
         venc.set_height(h);
         venc.set_format(self.pixel());
@@ -297,8 +300,8 @@ impl Video<'_> {
         venc.set_color_range(color::Range::MPEG);
         unsafe {
             let ctx = venc.as_mut_ptr();
-            (*ctx).color_primaries = primaries;
-            (*ctx).color_trc = trc;
+            (*ctx).color_primaries = primaries.into();
+            (*ctx).color_trc = transfer.into();
             if format == VideoCodec::Hevc && self.hardware() {
                 (*ctx).profile = if hdr { ff::ffi::AV_PROFILE_HEVC_MAIN_10 } else { ff::ffi::AV_PROFILE_HEVC_MAIN };
             }
