@@ -38,7 +38,7 @@ const SHARE: f32 = 0.8;
 const AT_ONCE: Duration = Duration::from_millis(50);
 /// Frames drawn in time before more detail is tried, and the most it goes up to while trying keeps failing.
 const STEADY: u32 = 15;
-const STEADY_MOST: u32 = 240;
+const STEADY_MOST: u32 = 900;
 
 /// What the frame just drawn took and was made of.
 #[derive(Clone, Copy)]
@@ -58,14 +58,16 @@ pub struct Pace {
     /// Frames in a row that took too long, and that were in time.
     slow: u32,
     steady: u32,
-    /// How many have to be in time before more detail is tried, and whether it is being tried.
-    patience: u32,
+    /// Whether more detail is being tried, the level where that came late with how many effects it drew, and how many frames
+    /// have to be in time before that one is tried again.
     trying: bool,
+    late: Option<(usize, f32)>,
+    patience: u32,
 }
 
 impl Default for Pace {
     fn default() -> Self {
-        Self { playing: 0, paused: 0, slow: 0, steady: 0, patience: STEADY, trying: false }
+        Self { playing: 0, paused: 0, slow: 0, steady: 0, trying: false, late: None, patience: STEADY }
     }
 }
 
@@ -90,16 +92,25 @@ impl Pace {
             (self.slow, self.steady) = (self.slow + 1, 0);
             // One frame can be held up by other work on the computer; one far too late is not waited out twice.
             if self.slow > 1 || drawn.gpu > left * 2 {
-                self.playing = fitting(drawn, at, (at + 1).min(LEVELS.len() - 1), left);
-                self.patience = if self.trying { (self.patience * 2).min(STEADY_MOST) } else { self.patience };
+                if self.trying {
+                    // The level before was in time.
+                    (self.playing, self.late) = (at + 1, Some((at, drawn.effects.passes)));
+                    self.patience = (self.patience * 2).min(STEADY_MOST);
+                } else {
+                    self.playing = fitting(drawn, at, (at + 1).min(LEVELS.len() - 1), left);
+                }
                 (self.slow, self.trying) = (0, false);
             }
         } else {
             (self.slow, self.steady) = (0, self.steady + 1);
-            if self.trying && self.steady >= STEADY {
-                (self.trying, self.patience) = (false, STEADY);
+            self.trying &= self.steady < STEADY;
+            // In time after all, or another picture, which says nothing about the one that was late.
+            if self.late.is_some_and(|(level, passes)| (!self.trying && at <= level) || passes != drawn.effects.passes)
+            {
+                (self.late, self.patience) = (None, STEADY);
             }
-            if at > 0 && self.steady >= self.patience && fitting(drawn, at, at - 1, left) < at {
+            let needed = if self.late.is_some_and(|(level, _)| level + 1 == at) { self.patience } else { STEADY };
+            if at > 0 && self.steady >= needed && fitting(drawn, at, at - 1, left) < at {
                 (self.playing, self.steady, self.trying) = (at - 1, 0, true);
             }
         }
@@ -126,8 +137,9 @@ impl Pace {
 /// How the renderer draws `level` of a frame `width` × `height` when whole, and at what size.
 pub fn drawn_at(level: usize, (width, height): (u32, u32)) -> ((u32, u32), Option<Simpler>) {
     let Level { effects: Some(effects), size, .. } = LEVELS[level] else { return ((width, height), None) };
-    let even = |side: u32| ((side as f32 * size).round() as u32).max(32) & !1;
-    let size = if size < 1.0 { (even(width), even(height)) } else { (width, height) };
+    let across = ((width as f32 * size).round() as u32).max(16);
+    let down = ((across as f32 * height as f32 / width as f32).round() as u32).max(16);
+    let size = if size < 1.0 { (across, down) } else { (width, height) };
     (size, Some(Simpler { effects, whole_width: width }))
 }
 
@@ -163,11 +175,11 @@ mod tests {
             let late = levels.iter().filter(|&&level| whole * as_told()[level] + 3.0 > 33.3).count();
             assert!(late <= 3, "{whole} ms: {late} of 300 frames were late: {levels:?}");
         }
-        // Effects on a clip zoomed in cost far more whole than the levels say, so trying them again must grow rare.
-        let steep = [1.0, 0.1, 0.05, 0.03, 0.02, 0.01];
+        // A whole frame that costs far more than the simpler ones say comes late each time it is tried.
+        let steep = [1.0, 0.04, 0.03, 0.02, 0.01, 0.01];
         let levels = play(&mut Pace::default(), 900, 200.0, 3.0, steep);
         let late = levels.iter().filter(|&&level| level == 0).count();
-        assert!(late <= 8, "{late} of 900 frames were late");
+        assert!((2..=7).contains(&late), "{late} of 900 frames were late");
     }
 
     #[test]

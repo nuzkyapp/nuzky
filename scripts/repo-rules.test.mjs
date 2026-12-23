@@ -104,6 +104,7 @@ const OWN_PROGRAMS = {
   'crates/core/src/sync.rs': 'scutil on macOS',
   'crates/mcp/src/plugins.rs': "Nuzky's own plugin sandbox, which needs the libraries Nuzky was started with",
   'crates/mcp/src/youtube.rs': 'ditto on macOS and taskkill on Windows',
+  'crates/preview/examples/preview_stacks.rs': 'ffmpeg, for the media of a benchmark no package has',
   'src-tauri/src/chatgpt.rs': "the UI flows' stand-in browser in debug builds",
   'src-tauri/src/screen.rs': 'screencapture and open on macOS',
   'src-tauri/src/voiceover.rs': 'open on macOS',

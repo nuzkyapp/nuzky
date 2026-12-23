@@ -938,9 +938,12 @@ pub struct EffectPass {
     pub key: u64,
     /// The layer's upright size in canvas pixels, the same in the preview and the export.
     pub size: [f32; 2],
-    /// The upright texels the effects draw, the same in the preview and the export, so a pattern of canvas pixels
-    /// comes out alike; the same for each effect of a layer.
+    /// The upright texels the effects draw, the same for each effect of a layer: `whole_grid`, or fewer in a preview
+    /// that cannot keep up.
     pub grid: [u32; 2],
+    /// The texels an export draws, and the preview when it draws the frame whole, so a pattern of canvas pixels comes
+    /// out alike.
+    pub whole_grid: [u32; 2],
     /// The upright pixels the layer takes in the output; a smaller output gets the effects' picture shrunk to it.
     pub shown: [u32; 2],
     /// Seconds since the clip started, on the timeline.
@@ -2911,8 +2914,6 @@ mod tests {
         }
     }
 
-    /// A transition that passes a picture on leaves its light as it was in an HDR export, highlights included, so the
-    /// picture does not jump where a transition starts and ends.
     #[test]
     fn a_mask_in_the_preview_leaves_out_no_side_that_shows() {
         let picture: Vec<u8> = (0..160 * 240).flat_map(|i| [(i % 251) as u8, (i / 160) as u8, 200, 255]).collect();
@@ -2992,6 +2993,7 @@ mod tests {
                     key: 1,
                     size: [size.0, size.1],
                     grid,
+                    whole_grid: grid,
                     shown,
                     time: 0.0,
                     duration: 1.0,
@@ -3013,6 +3015,8 @@ mod tests {
         }
     }
 
+    /// A transition that passes a picture on leaves its light as it was in an HDR export, highlights included, so the
+    /// picture does not jump where a transition starts and ends.
     #[test]
     fn a_transition_keeps_the_light_of_an_hdr_export() {
         let mut gpu = Gpu::with_range(true).unwrap();
@@ -3084,6 +3088,7 @@ mod tests {
             key: 1,
             size: [2.0; 2],
             grid: [2; 2],
+            whole_grid: [2; 2],
             shown: [2; 2],
             time: 0.0,
             duration: 1.0,

@@ -803,8 +803,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(60));
         }
         let edited = rests();
-        let whole = edited.iter().filter(|(height, ..)| *height == 960).count();
-        assert!(edited.len() >= 5 && whole == 1, "{} frames answered 5 edits, {whole} of them whole", edited.len());
+        assert!(edited.len() > 5 && edited[0].0 < 960, "{} frames answered 5 edits", edited.len());
     }
 
     /// Fails to draw as many frames as it is told to.

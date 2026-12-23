@@ -196,7 +196,7 @@ pub struct Simpler {
 type LutStamp = (u64, Option<std::time::SystemTime>);
 
 /// How a playing 3D scene is drawn, simplest first: the pictures averaged into one, the share of the view's sides it is
-/// drawn at and the side of its shadow maps. A paused frame and an export always take `THREE_STILL`.
+/// drawn at and the side of its shadow maps. A paused frame drawn whole and an export always take `THREE_STILL`.
 const THREE_PLAYING: [(u32, f32, u32); 5] =
     [(2, 0.5, 1024), (2, 0.75, 1024), (2, 1.0, 1024), (4, 1.0, 1024), (8, 1.0, 2048)];
 const THREE_STILL: (u32, f32, u32) = (32, 1.0, 2048);
@@ -629,7 +629,7 @@ fn placement_quad(project: &Project, place: &Placement, k: f32) -> Quad {
 fn full_hd_side(project: &Project, clip: &Clip, layer: &Layer, k: f32, max_side: u32) -> f32 {
     let full = 1.0 / project.canvas.unit();
     if let Some(effect) = layer.effects.first() {
-        let side = |axis: usize| (effect.shown[axis] as f32 * full / k).min(effect.grid[axis] as f32);
+        let side = |axis: usize| (effect.shown[axis] as f32 * full / k).min(effect.whole_grid[axis] as f32);
         return side(0).max(side(1));
     }
     let ClipContent::Media { asset_id, .. } = &clip.content else { return REFERENCE_SIDE as f32 };
@@ -854,7 +854,7 @@ impl Renderer {
             let wanted = shown[0] as f32 * simpler.effects / (size.0 * finer * side).max(1.0);
             2f32.powf((wanted.clamp(1.0 / 64.0, 1.0).log2() * 2.0).ceil() / 2.0)
         });
-        let grid = [texels(size.0 * finer * side * coarser), texels(size.1 * finer * side * coarser)];
+        let [whole_grid, grid] = [1.0, coarser].map(|part| [size.0, size.1].map(|n| texels(n * finer * side * part)));
         let texels_each = (finer * side / (scale * whole_k).max(1e-3)).powi(2);
         let mut passes = Vec::new();
         let own = clip.effects.iter().take(MAX_CLIP_EFFECTS).map(|effect| (effect, false));
@@ -874,6 +874,7 @@ impl Renderer {
                 key: loaded.key,
                 size: [size.0, size.1],
                 grid,
+                whole_grid,
                 shown,
                 time: (t_us - clip.start_us).max(0) as f32 / 1e6,
                 duration: clip.duration_us.max(0) as f32 / 1e6,
@@ -1707,7 +1708,11 @@ impl Renderer {
                 let fits = (self.gpu.max_texture_dimension() - 1) as f32 / size.0.max(size.1).max(1.0);
                 let scale = wanted.min(fits);
                 let image = if crate::graphics::has_three(clip) {
-                    let live = (playing || self.simpler.is_some()) && !matches!(wait, Wait::Exact);
+                    let name = format!("the 3D part of {}", crate::graphics::name(scene));
+                    let key = plugin_effects::seed(&format!("{name}{scene}")) as u64;
+                    // Paused, a scene too slow to play at all is still drawn, however long it takes.
+                    let resting = self.three_rest.contains(&key);
+                    let live = (playing || self.simpler.is_some() && !resting) && !matches!(wait, Wait::Exact);
                     let (samples, detail, shadow_side) =
                         if live { THREE_PLAYING[self.three_level] } else { THREE_STILL };
                     self.three_live = live;
@@ -1715,9 +1720,7 @@ impl Renderer {
                         return Ok(None);
                     };
                     (frame.detail, frame.shadow_side) = (detail, shadow_side);
-                    let name = format!("the 3D part of {}", crate::graphics::name(scene));
-                    let key = plugin_effects::seed(&format!("{name}{scene}")) as u64;
-                    let rests = live && self.three_rest.contains(&key);
+                    let rests = live && resting;
                     let ready = match plugin_effects::broken(key) {
                         Some(why) => Err(why),
                         None if rests => Err(String::new()),
