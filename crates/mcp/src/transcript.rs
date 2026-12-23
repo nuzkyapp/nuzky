@@ -424,6 +424,7 @@ fn recognise_with(
             .map(|s| Segment { start_us: s.start_us, end_us: s.end_us, text: s.text })
             .collect(),
         alignment: aligner.filter(|_| measured).map(|(_, m)| m.id.to_owned()),
+        heard: result.heard,
     };
     store.put(asset, &record)?;
     Ok(record)

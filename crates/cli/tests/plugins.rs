@@ -634,6 +634,7 @@ fn transcribe(f: &Fixture) {
         words: words.collect(),
         segments: vec![],
         alignment: None,
+        heard: None,
     };
     store.put(&asset, &record).unwrap();
 }

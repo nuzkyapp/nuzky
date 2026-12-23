@@ -40,6 +40,17 @@ pub struct Record {
     /// aligned to pauses.
     #[serde(default)]
     pub alignment: Option<String>,
+    /// The language clearly heard in it, also when another one was asked for; None when it was not clear or, as before
+    /// 24 Dec 2026 and on a processor, not looked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard: Option<String>,
+}
+
+impl Record {
+    /// The language it is spoken in when it was recognised in another one, so its words are wrong.
+    pub fn mistaken_for(&self) -> Option<&str> {
+        self.heard.as_deref().filter(|heard| *heard != self.language)
+    }
 }
 
 struct CachedFingerprint {
@@ -203,6 +214,7 @@ mod tests {
             words: vec![],
             segments: vec![],
             alignment: None,
+            heard: None,
         };
         store.put(&asset, &record).unwrap();
         let copy = dir.join("copy");
@@ -260,6 +272,7 @@ mod tests {
             words: vec![],
             segments: vec![],
             alignment: None,
+            heard: None,
         };
         store.put(&asset, &record).unwrap();
         asset.path = copy.to_string_lossy().into();

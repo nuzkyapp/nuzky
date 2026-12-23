@@ -132,6 +132,7 @@ mod tests {
             words: vec![],
             segments: vec![],
             alignment: None,
+            heard: None,
         };
         for _ in 0..2 {
             store.put(&asset, &record).unwrap();
