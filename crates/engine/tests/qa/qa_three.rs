@@ -155,6 +155,8 @@ fn a_scene_too_slow_to_play_is_still_whole_in_a_still() {
     let p = project("#000000", scene);
     let mut renderer = Renderer::new().unwrap();
     renderer.set_gpu_timeout(Duration::from_millis(200));
+    // Whole 3D frames may take a computer without a graphics card longer than the minute the preview gives them.
+    renderer.set_export_limits(Duration::from_secs(600), Duration::from_secs(600));
     let both = renderer.render(&p, 500_000, 270, 480, Wait::Exact, false).unwrap();
     assert!(mean(&both, 270, (75, 240, 80, 245))[0] > 60.0);
     renderer.hang_gpu(1);

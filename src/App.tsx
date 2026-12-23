@@ -43,7 +43,7 @@ import { startWhatsNew } from "./lib/whatsNew";
 import { useSounds } from "./lib/sounds";
 import { useStickers } from "./lib/stickers";
 import { useGallery } from "./lib/gallery";
-import { listenEffects, listenPlugins, runPlugin, usePlugins, warnExported } from "./lib/plugins";
+import { listenEffects, listenPlugins, loadEffectIssues, runPlugin, usePlugins, warnExported } from "./lib/plugins";
 import { exportVideo } from "./components/ExportDialog";
 import { addProjects, findDrafts, listenStyle, loadStyle, useStyle } from "./lib/style";
 import { listenTemplate, measure, useTemplate } from "./lib/template";
@@ -218,6 +218,8 @@ function onJob(job: JobEvent) {
   if (job.kind === "captions" && job.status === "done") toast({ kind: "success", text: `Added ${job.output ?? "captions"}` });
   // The dialog says what an export was drawn without; with it closed a toast does, unless one already names it.
   if (job.kind === "export" && job.status === "done" && job.message && !exportOpen) warnExported(job.message);
+  // An effect the export gave up on is no longer only too slow for the preview.
+  if (job.kind === "export" && job.status === "done" && job.message) void loadEffectIssues();
   // The panel shows the failure too, with Open logs folder. In another project the toast goes.
   const retry = { label: "Try again", run: () => retrySpeech(job.id), valid: () => canRetrySpeech(job.id) };
   if (job.kind === "captions" && job.status === "failed") toast({ kind: "error", text: `Captions failed: ${plainError(job.message ?? "")}`, action: retry });

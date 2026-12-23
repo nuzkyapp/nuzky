@@ -305,7 +305,7 @@ impl Export {
             let issues = nuzky_engine::plugin_effects::issues(&project);
             notes.push(nuzky_engine::plugin_effects::exported_without(&measured.drawn_without, &issues));
             for name in measured.drawn_without {
-                let kind = match issues.iter().find(|i| i.name == name && i.broken.is_none()) {
+                let kind = match issues.iter().find(|i| i.name == name && i.broken.is_none() && i.slow.is_none()) {
                     Some(issue) if issue.newer => &mut without.newer,
                     Some(_) => &mut without.effects,
                     None => &mut without.broken,

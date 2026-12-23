@@ -1021,7 +1021,7 @@ impl Renderer {
         }
         for (key, name, file) in std::mem::take(&mut self.frame_effects) {
             let why = format!("{file}: {error}");
-            if self.waits {
+            if self.waits || matches!(error.downcast_ref(), Some(GpuFault::Error(_))) {
                 plugin_effects::mark_broken(key, &why);
             } else {
                 plugin_effects::mark_slow(key, &why);
