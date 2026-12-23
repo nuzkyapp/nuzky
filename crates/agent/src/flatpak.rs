@@ -118,11 +118,12 @@ fn portal_path(path: &Path) -> Option<PathBuf> {
 }
 
 /// Why nobody would find a file an agent names at `path`, or puts there: the Flatpak does not see its folder, or has one
-/// of its own in that place, which goes when Nuzky quits. None outside a Flatpak.
+/// of its own in that place, which goes when Nuzky quits, or it is the folder of one file picked elsewhere, such as the
+/// project's, where another would vanish unseen. None outside a Flatpak.
 pub fn hidden(path: &Path) -> Option<String> {
     let sandbox = sandbox()?;
     let folder = path.ancestors().skip(1).find(|folder| folder.exists())?;
-    passing(folder).then(|| {
+    (passing(folder) || in_documents(path)).then(|| {
         format!(
             "FLATPAK_FOLDER: {} is out of reach: Nuzky runs in a Flatpak ({}). Of the user's folders it sees {}: copy a \
              file there before you import it, and export there",

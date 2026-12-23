@@ -125,7 +125,7 @@ What the sandbox keeps from Nuzky, the app says where the user meets it:
 
 - **Agents in the AI panel.** Claude Code, Codex, OpenCode and Gemini are programs of the computer, which a Flatpak neither sees nor starts. `flatpak override --user --talk-name=org.freedesktop.Flatpak app.nuzky.Nuzky` lets it, after a restart. That permission lets an app run anything outside its sandbox, so the Flatpak does not ask for it, and Flathub accepts it only with an exception; the AI panel and Settings › AI show the command. ChatGPT runs inside Nuzky and needs nothing.
 - **Agents outside Nuzky.** Their settings are hidden, so Connect becomes a command to copy, which adds `flatpak run --command=nuzky-app app.nuzky.Nuzky mcp --current` to the agent. It needs no permission: every start of the app shares `$XDG_RUNTIME_DIR/app/app.nuzky.Nuzky`, where its socket is.
-- **Files dropped on the window from outside Videos.** A drop gives Nuzky only the file's place, which it does not see. A toast says to choose the file with Import media, whose dialog lets it in.
+- **Media dropped on the window from outside Videos.** A drop gives Nuzky only the file's place, which it does not see. A toast says to choose the file with Import media, whose dialog lets it in.
 - **Paths from agents outside Videos.** `import_media` and the exports answer `FLATPAK_FOLDER` with the folder to use, and the agent's instructions name it from the start.
 - **Captions beside an export outside Videos.** The export says so before it starts.
 - **Quick Sync.** GNOME's runtime has no Intel encoder, so Intel graphics encode in software. NVENC works.
