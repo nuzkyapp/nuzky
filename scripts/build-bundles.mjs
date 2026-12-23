@@ -136,7 +136,8 @@ switch (process.platform) {
     for (const lib of FFMPEG) {
       dependencies.push(lib + output('pkg-config', ['--modversion', lib]).split('.')[0]);
     }
-    config.bundle.linux = { deb: { depends: dependencies, section: 'video' } };
+    const recording = ['gstreamer1.0-tools', 'gstreamer1.0-plugins-good', 'gstreamer1.0-pipewire'];
+    config.bundle.linux = { deb: { depends: dependencies, recommends: recording, section: 'video' } };
     const avcodec = dependencies.find((name) => name.startsWith('libavcodec'));
     const [source, sourceVersion] = output('dpkg-query', ['-W', '-f=${source:Package} ${source:Version}', avcodec]).split(' ');
     ffmpegSource = `FFmpeg in the AppImage: Ubuntu's ${source} ${sourceVersion}, source https://launchpad.net/ubuntu/+source/${source}/${sourceVersion} (apt-get source ${source}=${sourceVersion}). The .deb uses the system's.`;

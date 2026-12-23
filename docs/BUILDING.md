@@ -61,7 +61,7 @@ node scripts/build-bundles.mjs
 bash scripts/verify-linux-bundle.sh
 ```
 
-The AppImage bundles FFmpeg and the native libraries collected by linuxdeploy. The `.deb` uses system FFmpeg, ALSA, GTK and WebKitGTK. The script's Debian package names target Ubuntu 24.04; do not produce a distributable Ubuntu `.deb` on Fedora. Install the Ubuntu package with `sudo apt install ./Nuzky_*.deb` so apt resolves dependencies.
+The AppImage bundles FFmpeg and the native libraries collected by linuxdeploy. The `.deb` uses system FFmpeg, ALSA, GTK and WebKitGTK. The script's Debian package names target Ubuntu 24.04; do not produce a distributable Ubuntu `.deb` on Fedora. Install the Ubuntu package with `sudo apt install ./Nuzky_*.deb` so apt resolves dependencies. It also brings the recommended packages that record the screen, of which Kubuntu lacks `gstreamer1.0-tools`.
 
 For a local Fedora/Nobara AppImage, or a separate build directory:
 
