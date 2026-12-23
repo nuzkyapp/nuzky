@@ -1381,7 +1381,8 @@ mod tests {
                     "room" => serde_json::json!({"kind": "hall"}),
                     _ => 0.5.into(),
                 };
-                let changed: Project = serde_json::from_value(changed).unwrap();
+                let mut changed: Project = serde_json::from_value(changed).unwrap();
+                changed.version = changed.format();
                 if index == 1 {
                     validate(&changed).unwrap();
                 } else {

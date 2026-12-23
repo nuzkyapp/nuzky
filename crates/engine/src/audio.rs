@@ -1956,13 +1956,14 @@ mod tests {
     #[test]
     fn a_room_rings_on_past_its_clip_without_what_was_cut_away() {
         let cache = std::env::temp_dir().join(format!("nuzky-audio-room-{}", crate::edit::new_id()));
-        std::fs::create_dir_all(cache.join("pcm")).unwrap();
         let ring = |cut_away: f32| {
-            let mut project = take(&cache, |t| if t < 0.5 { syllables(t) } else { cut_away * syllables(t) });
-            cut(&mut project, 500_000, 2_000_000);
+            let cache = cache.join(cut_away.to_string());
+            std::fs::create_dir_all(cache.join("pcm")).unwrap();
+            let mut project = take(&cache, |t| if t < 0.6 { syllables(t) } else { cut_away * syllables(t) });
+            cut(&mut project, 600_000, 2_000_000);
             change(&mut project, 0, serde_json::json!({"room": {"kind": "largeRoom"}}));
             let mut silent = project.tracks[0].clips[0].clone();
-            (silent.id, silent.start_us, silent.duration_us) = ("next".into(), 500_000, 1_500_000);
+            (silent.id, silent.start_us, silent.duration_us) = ("next".into(), 600_000, 1_400_000);
             if let ClipContent::Media { volume, room, .. } = &mut silent.content {
                 (*volume, *room) = (0.0, Default::default());
             }
@@ -1972,16 +1973,16 @@ mod tests {
             Mixer::new(cache.clone()).mix(&project, 0, &mut out);
             out
         };
-        let (clean, loud) = (ring(0.0), ring(3.0));
+        let (clean, loud) = (ring(1.0), ring(3.0));
         let level = |of: &[f32], from: usize, to: usize| {
             (of[from * CHANNELS..to * CHANNELS].iter().map(|s| s * s).sum::<f32>() / ((to - from) * CHANNELS) as f32)
                 .sqrt()
         };
         let (spoken, early, late) =
-            (level(&clean, 0, 24_000), level(&clean, 25_000, 30_000), level(&clean, 48_000, 60_000));
+            (level(&clean, 0, 28_800), level(&clean, 30_000, 35_000), level(&clean, 53_000, 65_000));
         assert!(early > spoken * 0.03 && late < early * 0.3 && late > 0.0, "{spoken} then {early} then {late}");
-        assert_eq!(level(&clean, 74_000, 96_000), 0.0, "it never ends");
-        let gain = level(&loud, 0, 24_000) / spoken;
+        assert_eq!(level(&clean, 79_000, 96_000), 0.0, "it never ends");
+        let gain = level(&loud, 0, 28_800) / spoken;
         let most = clean.iter().zip(&loud).map(|(a, b)| (a * gain - b).abs()).fold(0.0f32, f32::max);
         std::fs::remove_dir_all(cache).unwrap();
         assert!(most < 1e-3, "what was cut away is heard in the room: {most}");
@@ -1991,25 +1992,28 @@ mod tests {
     #[test]
     fn sound_effects_keep_loudness_peaks_and_time() {
         let cache = std::env::temp_dir().join(format!("nuzky-audio-loudness-{}", crate::edit::new_id()));
-        std::fs::create_dir_all(cache.join("pcm")).unwrap();
-        let mix = |project: &Project| {
+        let of = |name: &str| {
+            std::fs::create_dir_all(cache.join(name).join("pcm")).unwrap();
+            cache.join(name)
+        };
+        let mix = |name: &str, project: &Project| {
             let mut out = vec![0.0; 96_000 * CHANNELS];
-            Mixer::new(cache.clone()).mix(project, 0, &mut out);
+            Mixer::new(cache.join(name)).mix(project, 0, &mut out);
             out
         };
         let lufs = |sound: &[f32]| level::integrated_lufs(&level::blocks_of(sound)).unwrap();
         let steps = |sound: &[f32]| -> Vec<f32> {
             sound.chunks(480 * CHANNELS).map(|c| c.iter().map(|s| s * s).sum::<f32>().sqrt()).collect()
         };
-        for (level, tame) in [(0.02f32, false), (3.0, true)] {
-            let project = take(&cache, |t| (level * syllables(t)).clamp(-1.0, 1.0));
-            let before = mix(&project);
+        for (name, level, tame) in [("whispered", 0.02f32, false), ("shouted", 3.0, true)] {
+            let project = take(&of(name), |t| (level * syllables(t)).clamp(-1.0, 1.0));
+            let before = mix(name, &project);
             let voices = ["higher", "lower", "robot", "telephone", "megaphone", "radio"].map(|k| ("voiceEffect", k));
             let rooms = ["echo", "smallRoom", "largeRoom", "hall"].map(|k| ("room", k));
             for (field, kind) in voices.into_iter().chain(rooms) {
                 let mut changed = project.clone();
                 change(&mut changed, 0, serde_json::json!({field: {"kind": kind}}));
-                let after = mix(&changed);
+                let after = mix(name, &changed);
                 let moved = lufs(&after) - lufs(&before);
                 let peak = after.iter().fold(0.0f32, |m, s| m.max(s.abs()));
                 assert!(peak <= db_to_gain(-1.0) * 1.0001, "{kind} peaks at {peak}");
@@ -2023,33 +2027,33 @@ mod tests {
             }
         }
         let mut noise = 1u32;
-        let mut sparse = take(&cache, |t| {
+        let mut sparse = take(&of("word"), |t| {
             noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let room = (noise >> 16) as f32 / 65_536.0 - 0.5;
             let clap = if (0.256..0.258).contains(&t) { 0.9 } else { 0.0 };
             0.004 * room + clap + if (1.52..1.74).contains(&t) { syllables(t) } else { 0.0 }
         });
         let spoken = |sound: &[f32]| lufs(&sound[62_400 * CHANNELS..91_200 * CHANNELS]);
-        let before = spoken(&mix(&sparse));
+        let before = spoken(&mix("word", &sparse));
         change(&mut sparse, 0, serde_json::json!({"voiceEffect": {"kind": "radio"}}));
-        let moved = spoken(&mix(&sparse)) - before;
-        let mut hummed = take(&cache, |t| {
+        let moved = spoken(&mix("word", &sparse)) - before;
+        let mut hummed = take(&of("hum"), |t| {
             let hum = 0.3 * (std::f64::consts::TAU * 50.0 * t).sin() as f32;
             hum + if (1.52..1.74).contains(&t) { syllables(t) } else { 0.0 }
         });
-        let raw = pcm_path(&cache, &hummed.assets[0]);
+        let raw = pcm_path(&cache.join("hum"), &hummed.assets[0]);
         std::fs::write(peaks_for(&raw), peaks(&Pcm::open(&raw).unwrap(), PEAKS_PER_SECOND)).unwrap();
         let cleaned: Vec<f32> = (0..96_000)
             .map(|n| n as f64 / 48_000.0)
             .flat_map(|t| [if (1.52..1.74).contains(&t) { syllables(t) } else { 0.0 }; CHANNELS])
             .collect();
-        let voice = crate::voice::path_for(&cache, &raw);
+        let voice = crate::voice::path_for(&cache.join("hum"), &raw);
         std::fs::create_dir_all(voice.parent().unwrap()).unwrap();
         std::fs::write(voice, bytemuck::cast_slice(&cleaned)).unwrap();
         change(&mut hummed, 0, serde_json::json!({"cleanVoice": true}));
-        let before = spoken(&mix(&hummed));
+        let before = spoken(&mix("hum", &hummed));
         change(&mut hummed, 0, serde_json::json!({"voiceEffect": {"kind": "radio"}}));
-        let without_hum = spoken(&mix(&hummed)) - before;
+        let without_hum = spoken(&mix("hum", &hummed)) - before;
         std::fs::remove_dir_all(cache).unwrap();
         assert!(without_hum.abs() < 3.0, "a word whose hum Clean voice took out moved by {without_hum:.1} LU");
         assert!(moved.abs() < 3.0, "a word in noise moved by {moved:.1} LU");

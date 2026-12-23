@@ -149,7 +149,7 @@ Two ways to make that conversation smaller were tried on the same recording and 
 
 On 22 Dec 2026 build_captions took over what an agent did after it, or nobody did: captions that break where the sense does, in a look and layout for the video's shape, clear of faces and text in the picture. Its description and parameters went from 5,433 to 3,901 characters although it takes more choices, all the tools from 148,551 to 147,255, and the cut-steps topic from 7,921 to 7,207. It answers with the captions' texts instead of the ids of their clips, so an agent no longer reads the project (4,000 characters and more) to see them. Measured with Claude Code on Claude Opus 5.6 at high effort, started as the panel starts it, on two recordings, against main of that day; Claude also judged each cut beside main's without knowing which was which:
 
-On 23 Dec 2026 `add_speech` came as one more tool of about 1,100 characters, its voices, Czech ones too since the same day, and how to write for them left to the guide's voiceover topic, and all the tools reached 151,099; the test's limit went from 150,000 to 151,500.
+On 23 Dec 2026 `add_speech` came as one more tool of about 1,100 characters, its voices, Czech ones too since the same day, and how to write for them left to the guide's voiceover topic, and all the tools reached 151,099; the test's limit went from 150,000 to 151,500. The voice changer, the equalizer and the rooms came the same day as three fields of `updateClip`, their values left to the guide's sound topic, and took all the tools from 151,453 to 151,707; the limit went to 152,000.
 
 | | main | after the change |
 |---|---|---|
