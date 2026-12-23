@@ -1099,7 +1099,13 @@ fn caption_preview_error(name: &str, style: TextStyle, scale: f32) -> f64 {
     let grey = d.join("grey.png");
     ff(&["-f", "lavfi", "-i", "color=0x808080:s=1080x1920", "-frames:v", "1"], &grey);
     let mut p = project(&grey, 1_000_000);
-    let segment = CaptionSegment { start_us: 0, end_us: 1_000_000, text: "Poslední dva".into(), words: Vec::new() };
+    let segment = CaptionSegment {
+        start_us: 0,
+        end_us: 1_000_000,
+        text: "Poslední dva".into(),
+        words: Vec::new(),
+        speech_asset_id: None,
+    };
     let transform = Some(TransformPatch { scale: Some(scale), ..TransformPatch::default() });
     p.apply(EditCmd::AddCaptions {
         segments: vec![segment],

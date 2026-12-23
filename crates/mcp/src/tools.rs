@@ -4429,8 +4429,9 @@ fn write_new(out: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 /// get_state's answer, which is also the project a plugin reads.
-fn leave_out_even_lines(track: &mut nuzky_engine::model::Track) {
+fn leave_out_unread(track: &mut nuzky_engine::model::Track) {
     for clip in &mut track.clips {
+        clip.speech_asset_id = None;
         if let ClipContent::Text { style, .. } = &mut clip.content {
             style.even_lines = false;
         }
@@ -4450,7 +4451,7 @@ pub(crate) fn state_value(state: &SessionState, args: State) -> Result<Value> {
             args.range.is_none_or(|r| clip.start_us < r.end_us && clip.end_us() > r.start_us)
                 && args.clip_ids.as_ref().is_none_or(|ids| ids.contains(&clip.id))
         });
-        leave_out_even_lines(track);
+        leave_out_unread(track);
     }
     let mut value = serde_json::to_value(state)?;
     let object = value.as_object_mut().context("Invalid state")?;

@@ -402,6 +402,10 @@ export type CaptionSegment = {
    * must be `text`. The clip stores them relative to its start.
    */
   words: Array<CaptionWord>,
+  /**
+   * The file read aloud from text that says the words, kept as `Clip::speech_asset_id`.
+   */
+  speechAssetId?: string | null,
 };
 
 /**
@@ -530,6 +534,11 @@ export type Clip = {
    * A copy that Duplicate as layer put over its clip, which a layout never takes for the clip's Stack copy.
    */
   layer?: boolean,
+  /**
+   * The file read aloud from text (`Asset::speech`) whose words this caption was made from. Reading it again replaces
+   * the caption, wherever either was moved since and whatever was written into it.
+   */
+  speechAssetId?: string | null,
 };
 
 export type ClipContent = {

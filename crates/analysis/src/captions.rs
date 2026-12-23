@@ -112,7 +112,13 @@ pub fn group_words(
                     marked: None,
                 })
                 .collect();
-            CaptionSegment { start_us: group[0].start_us, end_us: end.max(group[0].start_us + 1), text, words }
+            CaptionSegment {
+                start_us: group[0].start_us,
+                end_us: end.max(group[0].start_us + 1),
+                text,
+                words,
+                speech_asset_id: None,
+            }
         })
         .collect()
 }

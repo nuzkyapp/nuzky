@@ -189,6 +189,11 @@ pub struct CaptionSegment {
     /// must be `text`. The clip stores them relative to its start.
     #[serde(default)]
     pub words: Vec<CaptionWord>,
+    /// The file read aloud from text that says the words, kept as `Clip::speech_asset_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub speech_asset_id: Option<String>,
 }
 
 /// How a split screen divides the picture.
@@ -4283,9 +4288,9 @@ fn caption_clips(
             }
             Some(prev) => {
                 prev.end_us = prev.end_us.min(start_us);
-                merged.push(CaptionSegment { start_us, end_us: s.end_us, text, words: s.words });
+                merged.push(CaptionSegment { start_us, text, ..s });
             }
-            None => merged.push(CaptionSegment { start_us, end_us: s.end_us, text, words: s.words }),
+            None => merged.push(CaptionSegment { start_us, text, ..s }),
         }
     }
     Ok(merged
@@ -4301,7 +4306,8 @@ fn caption_clips(
                 })
                 .collect();
             let content = ClipContent::Text { text: s.text, style: style.clone(), transform, words };
-            Clip { anim_in, anim_out, ..Clip::new(new_id(), s.start_us, (s.end_us - s.start_us).max(min), content) }
+            let clip = Clip::new(new_id(), s.start_us, (s.end_us - s.start_us).max(min), content);
+            Clip { anim_in, anim_out, speech_asset_id: s.speech_asset_id, ..clip }
         })
         .collect())
 }
@@ -5150,8 +5156,13 @@ mod tests {
             max_lines: None,
             even_lines: false,
         };
-        let seg =
-            |start_us, end_us, text: &str| CaptionSegment { start_us, end_us, text: text.into(), words: Vec::new() };
+        let seg = |start_us, end_us, text: &str| CaptionSegment {
+            start_us,
+            end_us,
+            text: text.into(),
+            words: Vec::new(),
+            speech_asset_id: None,
+        };
         let segments = vec![seg(1_000_000, 2_000_000, "over a"), seg(6_000_000, 7_000_000, "over b")];
         p.apply(EditCmd::AddCaptions {
             segments,
@@ -5444,6 +5455,7 @@ mod tests {
                 end_us: 4_000_000,
                 text: "one two".into(),
                 words: vec![word("one", 2_100_000), word("two", 3_200_000)],
+                speech_asset_id: None,
             }],
             style: style.clone(),
             anim_in: None,
@@ -5539,6 +5551,7 @@ mod tests {
                 end_us: 3_000_000,
                 text: "one two".into(),
                 words: vec![word("one", 1_100_000), word("two", 2_200_000)],
+                speech_asset_id: None,
             }],
             style: style.clone(),
             anim_in: None,
@@ -6231,7 +6244,13 @@ mod tests {
             max_lines: None,
             even_lines: false,
         };
-        let seg = |s, e, t: &str| CaptionSegment { start_us: s, end_us: e, text: t.into(), words: Vec::new() };
+        let seg = |s, e, t: &str| CaptionSegment {
+            start_us: s,
+            end_us: e,
+            text: t.into(),
+            words: Vec::new(),
+            speech_asset_id: None,
+        };
         p.apply(EditCmd::AddCaptions {
             segments: vec![seg(0, 1_200_000, "Ahoj"), seg(1_000_000, 2_000_000, "světe")],
             style: style.clone(),
@@ -6321,6 +6340,7 @@ mod tests {
                 end_us: 5_000_000,
                 text: "ahoj svete".into(),
                 words: vec![word("ahoj", 1_000_000), word("svete", 4_500_000)],
+                speech_asset_id: None,
             }],
             style,
             anim_in: None,
@@ -6400,7 +6420,13 @@ mod tests {
             max_lines: None,
             even_lines: false,
         };
-        let seg = |s, e, t: &str| CaptionSegment { start_us: s, end_us: e, text: t.into(), words: Vec::new() };
+        let seg = |s, e, t: &str| CaptionSegment {
+            start_us: s,
+            end_us: e,
+            text: t.into(),
+            words: Vec::new(),
+            speech_asset_id: None,
+        };
         let clips = caption_clips(
             vec![seg(0, 1_000_000, "first"), seg(0, 2_000_000, "second"), seg(1_500_000, 3_000_000, "third")],
             &style,
@@ -6496,7 +6522,13 @@ mod tests {
             max_lines: None,
             even_lines: false,
         };
-        let seg = CaptionSegment { start_us: 1_000_000, end_us: 3_000_000, text: "jsem se".into(), words: Vec::new() };
+        let seg = CaptionSegment {
+            start_us: 1_000_000,
+            end_us: 3_000_000,
+            text: "jsem se".into(),
+            words: Vec::new(),
+            speech_asset_id: None,
+        };
         p.apply(EditCmd::AddCaptions {
             segments: vec![seg],
             style,
@@ -6558,6 +6590,7 @@ mod tests {
                     end_us: 3_000_000,
                     text: "aligned".into(),
                     words: Vec::new(),
+                    speech_asset_id: None,
                 }],
                 style,
                 anim_in: None,
@@ -6615,6 +6648,7 @@ mod tests {
                 word("ukážu", 2400, 2900),
                 word("jak", 3200, 3800),
             ],
+            speech_asset_id: None,
         };
         let out = p
             .apply(EditCmd::AddCaptions {
@@ -6735,6 +6769,7 @@ mod tests {
             end_us: start_us + 500_000,
             text: text.into(),
             words,
+            speech_asset_id: None,
         };
         let style: TextStyle =
             serde_json::from_value(serde_json::json!({"fontSize": 95.0, "color": "#ffffff", "highlight": "#ffe14d"}))

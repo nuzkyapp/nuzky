@@ -335,6 +335,7 @@ fn captions_where_reels_put_them_cover_a_close_selfie_and_the_suggested_place_do
             end_us: (i as i64 + 1) * 1_500_000,
             text: text.to_string(),
             words: Vec::new(),
+            speech_asset_id: None,
         })
         .collect();
     project

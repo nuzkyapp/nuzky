@@ -2702,8 +2702,13 @@ mod tests {
             even_lines: false,
         };
         // The longest reel caption, 15 characters, is wider than the safe area at 95 px and wraps.
-        let segment =
-            CaptionSegment { start_us: 0, end_us: 1_000_000, text: "Největší rozdíl".into(), words: Vec::new() };
+        let segment = CaptionSegment {
+            start_us: 0,
+            end_us: 1_000_000,
+            text: "Největší rozdíl".into(),
+            words: Vec::new(),
+            speech_asset_id: None,
+        };
         project
             .apply(EditCmd::AddCaptions {
                 segments: vec![segment],
@@ -2838,6 +2843,7 @@ mod tests {
             end_us: KARAOKE_START + 1_500_000,
             text: "Kůň úpěl ódy".into(),
             words: vec![word("Kůň", 100_000, 300_000), word("úpěl", 400_000, 700_000), word("ódy", 700_000, 1_000_000)],
+            speech_asset_id: None,
         };
         project
             .apply(EditCmd::AddCaptions {

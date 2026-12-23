@@ -37,20 +37,21 @@ UTMOS was trained mostly on English, so it may be unfair to other languages; a l
 
 ## Which language a text is in
 
-`speak::unspoken` puts the detector `whatlang` 0.18 together with how many of the words are common English ones and how many have an accent. **Run** on 3,000 sentences of Tatoeba a language, alone, two and four together, the share refused:
+`speak::unspoken` puts the detector `whatlang` 0.18 together with how many of the words are common English or Czech ones, how many have an accent, and the script. **Run** on 3,000 texts a language made of Tatoeba sentences, one, two and four together, the share refused:
 
 | Language | 1 sentence | 2 | 4 |
 |---|---|---|---|
-| English, refused by mistake | 0.7 % | 0.8 % | 0.1 % |
-| Czech | 84 % | 96 % | 100 % |
-| Czech typed without accents | 13 % | 44 % | 98 % |
-| Slovak | 68 % | 87 % | 99 % |
-| Polish | 90 % | 99 % | 100 % |
-| German | 82 % | 97 % | 100 % |
-| Spanish | 57 % | 88 % | 100 % |
-| French | 72 % | 96 % | 100 % |
+| English, refused by mistake | 0.4 % | 0.8 % | 0.1 % |
+| Czech | 90 % | 98 % | 100 % |
+| Czech typed without accents | 38 % | 55 % | 98 % |
+| Slovak | 74 % | 90 % | 99 % |
+| Polish | 91 % | 99 % | 100 % |
+| German | 83 % | 99 % | 100 % |
+| Spanish | 58 % | 89 % | 100 % |
+| French | 74 % | 95 % | 100 % |
+| Russian | 100 % | 100 % | 100 % |
 
-What gets through is short. The language is named only when it is likely enough: of two Czech sentences 2 % are called by another name.
+What gets through is short. The language is named only when it is likely enough: 1 % of two Czech sentences are called by another name.
 
 ## Licences
 

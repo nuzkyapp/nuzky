@@ -198,15 +198,14 @@ fn record(made: &Made, asset: &Asset, voice: &Voice, transcripts: &TranscriptSto
 pub fn spoken<'a>(project: &'a Project, id: &str) -> Option<(&'a Track, &'a Clip, &'a Speech)> {
     project.tracks.iter().find_map(|track| {
         let clip = track.clips.iter().find(|clip| clip.id == id)?;
-        let ClipContent::Media { asset_id, .. } = &clip.content else { return None };
-        Some((track, clip, project.asset(asset_id)?.speech.as_ref()?))
+        Some((track, clip, project.asset(played(clip)?)?.speech.as_ref()?))
     })
 }
 
 /// The clip that plays `asset`.
 pub fn clip_of<'a>(project: &'a Project, asset: &Asset) -> Option<&'a Clip> {
     let mut clips = project.tracks.iter().flat_map(|t| &t.clips);
-    clips.find(|c| matches!(&c.content, ClipContent::Media { asset_id, .. } if *asset_id == asset.id))
+    clips.find(|c| played(c) == Some(&asset.id))
 }
 
 /// The edits that put `asset`, made by `keep`, on the timeline of `project`. With `captions`,
@@ -361,104 +360,35 @@ pub fn with_newest<T>(session: &ProjectSession, mut edit: impl FnMut(&SessionSta
     }
 }
 
-/// How far from the speech, and then from each of its captions found, the others are looked for: moving, trimming or
-/// speeding up a sound leaves its captions where they were.
-const AROUND_US: i64 = 1_000_000;
-
-/// Whether captions there say what the clip `id`, read aloud, says, so reading it again changes them too.
+/// Whether reading the clip `id` again changes captions too, those made from what it says.
 pub fn captioned(project: &Project, id: &str) -> bool {
-    spoken(project, id).is_some_and(|(_, clip, speech)| !captions_saying(project, &[clip], &speech.text).is_empty())
+    let Some((_, clip, _)) = spoken(project, id) else { return false };
+    let Some(mut asset) = played(clip).and_then(|id| project.asset(id)).cloned() else { return false };
+    asset.id = new_id();
+    let mut after = project.clone();
+    let read = EditCmd::ReplaceSpeech { clip_id: id.to_owned(), asset };
+    after.apply(read).is_ok() && !old_captions(project, &after, id).is_empty()
 }
 
-/// The captions of what the speech `clip_id` and its pieces said before, with where they start.
+/// The captions made from what the speech `clip_id` said before, with where they start; those over a copy of it that
+/// still says it stay.
 fn old_captions(before: &Project, after: &Project, clip_id: &str) -> Vec<(i64, String)> {
-    let Some((track, clip, speech)) = spoken(before, clip_id) else { return Vec::new() };
-    let gone = |id: &str| !after.tracks.iter().flat_map(|t| &t.clips).any(|c| c.id == id);
-    let pieces: Vec<&Clip> = track.clips.iter().filter(|c| c.id == clip.id || gone(&c.id)).collect();
-    captions_saying(before, &pieces, &speech.text)
+    let Some(old) = spoken(before, clip_id).and_then(|(_, clip, _)| played(clip)) else { return Vec::new() };
+    let copies: Vec<&Clip> = after.tracks.iter().flat_map(|t| &t.clips).filter(|c| played(c) == Some(old)).collect();
+    let captions = before.tracks.iter().filter(|t| t.is_speech_captions()).flat_map(|t| &t.clips);
+    captions
+        .filter(|c| c.speech_asset_id.as_deref() == Some(old))
+        .filter(|c| !copies.iter().any(|copy| (copy.start_us..copy.end_us()).contains(&c.start_us)))
+        .map(|c| (c.start_us, c.id.clone()))
+        .collect()
 }
 
-/// The captions that read `text`, whatever became of `clips`, which say it, since they were made: from those around the
-/// clips on to those around every one found, until there are no more.
-fn captions_saying(project: &Project, clips: &[&Clip], text: &str) -> Vec<(i64, String)> {
-    let tracks = project.tracks.iter().filter(|t| t.is_speech_captions());
-    let mut captions: Vec<&Clip> = tracks.flat_map(|t| &t.clips).collect();
-    captions.sort_by_key(|c| c.start_us);
-    let said = plain(text);
-    let mut around: Vec<(i64, i64)> = clips.iter().map(|clip| (clip.start_us, clip.end_us())).collect();
-    let mut found: Vec<&Clip> = Vec::new();
-    loop {
-        let near = |caption: &&Clip| {
-            let (start, end) = (caption.start_us, caption.end_us());
-            around.iter().any(|(from, to)| start < to + AROUND_US && from - AROUND_US < end)
-        };
-        let more = reading(&captions.iter().copied().filter(near).collect::<Vec<_>>(), &said);
-        if more.len() <= found.len() {
-            return found.into_iter().map(|c| (c.start_us, c.id.clone())).collect();
-        }
-        around.extend(more.iter().map(|c| (c.start_us, c.end_us())));
-        found = more;
+/// The file the clip plays.
+fn played(clip: &Clip) -> Option<&str> {
+    match &clip.content {
+        ClipContent::Media { asset_id, .. } => Some(asset_id),
+        _ => None,
     }
-}
-
-/// Those of `captions` that read `said`: the words of all of them are laid along it in order, and those of a caption at
-/// least half of whose words fall in place are of it. Someone else's captions, such as of the video under it, share only
-/// a stray word with it.
-fn reading<'a>(captions: &[&'a Clip], said: &[String]) -> Vec<&'a Clip> {
-    let words = |caption: &Clip| match &caption.content {
-        ClipContent::Text { text, .. } => plain(text),
-        _ => Vec::new(),
-    };
-    let (mut written, mut owners) = (Vec::new(), Vec::new());
-    for (i, caption) in captions.iter().enumerate() {
-        let words = words(caption);
-        owners.extend(std::iter::repeat_n(i, words.len()));
-        written.extend(words);
-    }
-    let placed = in_order(&written, said);
-    let matched = placed.iter().filter(|placed| **placed).count();
-    let of_the_text = matched * 2 >= written.len() || matched * 2 >= said.len();
-    if matched < said.len().min(2) || !of_the_text {
-        return Vec::new();
-    }
-    let share = |i: usize| {
-        let of = |counted: bool| owners.iter().zip(&placed).filter(|(o, p)| **o == i && (**p || !counted)).count();
-        of(true) * 2 >= of(false) && of(true) > 0
-    };
-    captions.iter().enumerate().filter(|(i, _)| share(*i)).map(|(_, c)| *c).collect()
-}
-
-/// Which of `written` are in the longest sequence of words it has in common with `said`.
-fn in_order(written: &[String], said: &[String]) -> Vec<bool> {
-    let width = said.len() + 1;
-    let mut common = vec![0u16; (written.len() + 1) * width];
-    for i in (0..written.len()).rev() {
-        for j in (0..said.len()).rev() {
-            common[i * width + j] = if written[i] == said[j] {
-                common[(i + 1) * width + j + 1].saturating_add(1)
-            } else {
-                common[(i + 1) * width + j].max(common[i * width + j + 1])
-            };
-        }
-    }
-    let (mut i, mut j) = (0, 0);
-    let mut placed = vec![false; written.len()];
-    while i < written.len() && j < said.len() {
-        if written[i] == said[j] {
-            placed[i] = true;
-            (i, j) = (i + 1, j + 1);
-        } else if common[(i + 1) * width + j] >= common[i * width + j + 1] {
-            i += 1;
-        } else {
-            j += 1;
-        }
-    }
-    placed
-}
-
-/// The words of a text without what a caption may write differently: capitals and marks.
-fn plain(text: &str) -> Vec<String> {
-    text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
 }
 
 fn caption_ids(project: &Project, from: i64, to: i64) -> Vec<String> {
@@ -520,32 +450,41 @@ mod tests {
             captions.map(text).collect()
         };
 
-        let a = read(&mut project, &speech(&dir, &store, "a", "první věta a konec"), Place::At(0), true);
-        read(&mut project, &speech(&dir, &store, "bb", "druhý komentář"), Place::At(5_000_000), true);
-        let second: Vec<_> = texts(&project).into_iter().filter(|(at, _)| *at >= 5_000_000).collect();
+        let a = read(&mut project, &speech(&dir, &store, "a", "one more tip like this"), Place::At(0), true);
+        read(&mut project, &speech(&dir, &store, "bb", "this is it"), Place::At(5_100_000), true);
+        let second: Vec<_> = texts(&project).into_iter().filter(|(at, _)| *at >= 5_100_000).collect();
         assert!(!second.is_empty() && texts(&project).len() > second.len());
-        let longer = speech(&dir, &store, "ccc", "nová věta je teď mnohem delší než byla");
+        let longer = speech(&dir, &store, "ccc", "another tip that is now much longer like it");
         read(&mut project, &longer, Place::Instead(a.clone()), false);
         let after = texts(&project);
         assert!(second.iter().all(|caption| after.contains(caption)), "{second:?} in {after:?}");
-        assert!(after[0].1.starts_with("nová") && !after.iter().any(|(_, text)| text.contains("první")), "{after:?}");
+        assert!(after[0].1.starts_with("another") && !after.iter().any(|(_, text)| text.contains("one")), "{after:?}");
 
-        // Sped up and moved since, its captions stand where they were and are still its own.
+        // Sped up and moved far since, and one written anew, its captions stand where they were and are still its own.
         let faster = serde_json::json!({"type": "updateClip", "clipId": a, "speed": 1.25});
         project.apply(serde_json::from_value(faster).unwrap()).unwrap();
         let track = project.tracks.iter().find(|t| t.clips.iter().any(|c| c.id == a)).map(|t| t.id.clone());
-        let moved = EditCmd::MoveClip { clip_id: a.clone(), track_id: track, start_us: 3_000_000, new_track: None };
+        let moved = EditCmd::MoveClip { clip_id: a.clone(), track_id: track, start_us: 9_000_000, new_track: None };
         project.apply(moved).unwrap();
+        let first = project.tracks.iter_mut().find(|t| t.is_captions()).unwrap().clips.first_mut().unwrap();
+        let ClipContent::Text { text, .. } = &mut first.content else { unreachable!() };
+        *text = "by hand".into();
         assert!(captioned(&project, &a));
-        read(&mut project, &speech(&dir, &store, "ggggggg", "krátce"), Place::Instead(a), false);
+        read(&mut project, &speech(&dir, &store, "ggggggg", "this"), Place::Instead(a.clone()), false);
         let after = texts(&project);
         assert_eq!(after.iter().filter(|caption| !second.contains(caption)).count(), 1, "{after:?}");
         assert!(second.iter().all(|caption| after.contains(caption)), "{after:?}");
 
         let mut video = Project { tracks: project.tracks[..1].to_vec(), ..project.clone() };
-        let quiet = read(&mut video, &speech(&dir, &store, "dddd", "tohle a tamto"), Place::At(0), false);
+        let quiet = read(&mut video, &speech(&dir, &store, "dddd", "this and that"), Place::At(0), false);
         let style = crate::params::default_look().style;
-        let other = CaptionSegment { start_us: 1_400_000, end_us: 2_400_000, text: "a".into(), words: Vec::new() };
+        let other = CaptionSegment {
+            start_us: 1_400_000,
+            end_us: 2_400_000,
+            text: "a".into(),
+            words: Vec::new(),
+            speech_asset_id: None,
+        };
         let add = EditCmd::AddCaptions {
             segments: vec![other],
             style,
@@ -555,10 +494,10 @@ mod tests {
             translation: None,
         };
         video.apply(add).unwrap();
-        read(&mut video, &speech(&dir, &store, "eeeee", "něco jiného"), Place::Instead(quiet), false);
+        read(&mut video, &speech(&dir, &store, "eeeee", "something else"), Place::Instead(quiet), false);
         assert_eq!(texts(&video), [(1_400_000, "a".to_owned())]);
 
-        read(&mut video, &speech(&dir, &store, "ffffff", "jedna dvě tři čtyři pět"), Place::At(10_000_000), true);
+        read(&mut video, &speech(&dir, &store, "ffffff", "one two three four five"), Place::At(10_000_000), true);
         let end = video.tracks.iter().filter(|t| t.is_captions()).flat_map(|t| &t.clips).map(Clip::end_us).max();
         assert!(texts(&video).len() > 1 && end <= Some(12_000_000), "{:?}", texts(&video));
         std::fs::remove_dir_all(dir).ok();

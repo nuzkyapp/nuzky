@@ -710,6 +710,11 @@ pub struct Clip {
     /// A copy that Duplicate as layer put over its clip, which a layout never takes for the clip's Stack copy.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub layer: bool,
+    /// The file read aloud from text (`Asset::speech`) whose words this caption was made from. Reading it again replaces
+    /// the caption, wherever either was moved since and whatever was written into it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub speech_asset_id: Option<String>,
 }
 
 pub const MAX_CLIP_EFFECTS: usize = 4;
@@ -1041,6 +1046,7 @@ impl Clip {
             transition_in: None,
             effects: Vec::new(),
             layer: false,
+            speech_asset_id: None,
         }
     }
 
@@ -2107,7 +2113,7 @@ impl Project {
         }
     }
 
-    /// The oldest format that holds the project: 11 while a file of it was read aloud from text, else 10 while a clip is
+    /// The oldest format that holds the project: 11 while a file or a caption of it was read aloud from text, else 10 while a clip is
     /// enhanced, else 9 while a shot of its template is empty or it keeps a caption look, else 8 while a clip is stabilized, else 7 while one plays the voice or the
     /// background alone, else 6 while one has a chroma key, else 5 while one loops an animation, else 4 while it keeps
     /// transcript cuts, else 3 while a clip is a layer copy, else 2 once its tracks are unlinked, else 1.
@@ -2117,7 +2123,7 @@ impl Project {
         let keyed = |c: &Clip| matches!(&c.content, ClipContent::Media { chroma_key, .. } if !chroma_key.is_none());
         let split = |c: &Clip| matches!(&c.content, ClipContent::Media { stem, .. } if !stem.is_full());
         let steadied = |c: &Clip| matches!(&c.content, ClipContent::Media { stabilize, .. } if !stabilize.is_none());
-        if self.assets.iter().any(|a| a.speech.is_some()) {
+        if self.assets.iter().any(|a| a.speech.is_some()) || clips().any(|c| c.speech_asset_id.is_some()) {
             11
         } else if clips().any(crate::enhance::is_on) {
             10
