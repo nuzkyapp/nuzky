@@ -1543,7 +1543,6 @@ function AgentRail() {
               className={`relative h-8 shrink-0 rounded-lg px-2 text-left text-[13px] whitespace-nowrap transition-colors duration-[120ms] ease-out ${id === agent ? "font-medium text-fg" : "text-fg/70 hover:text-fg"}`}
             >
               {id === "claude" ? "Claude" : agentName(id, agents)}
-              {signIn && "…"}
             </button>
           );
         })}

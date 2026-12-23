@@ -453,7 +453,7 @@ def ai_panel_chatgpt(r):
                   and ('apply_edits' in {t['name'] for t in body['tools'][0]['tools']}) == (n > 0)
                   for n, (request, body) in enumerate(zip(requests, bodies))), {'requests': len(bodies), 'server_errors': server.errors})
         # The instructions are short: that there is a style, the guide's rules and its topics, then the style; no section.
-        note, topics, style = 'This creator has their own editing style', 'get_guide(topics)', STYLE.strip()
+        note, topics, style = 'This creator has their own editing style', 'get_guide(topics)', STYLE.split('\n\n')[1].strip()
         styled = lambda text: (all(part in text for part in (note, heading, topics, style))
                                and text.index(note) < text.index(heading) < text.index(topics) < text.index(style)
                                and '\n## ' not in text and len(text) < 6000)
