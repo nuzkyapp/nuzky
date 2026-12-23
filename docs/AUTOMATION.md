@@ -79,7 +79,7 @@ After connecting by hand, turn on **Agent access** in Settings › AI. Until you
 With `--project` and Nuzky closed, the server does everything itself: it cuts, adds captions and exports. You need two things first:
 
 - **A project file.** Make one in Nuzky and close it, or with `nuzky new`.
-- **A speech model**, for anything that works with words. Transcribe any video once in Nuzky's Transcript tab and it is there, or run `nuzky speech-models download large-v3-turbo-q5_0 en` with the language you speak. Without the app nobody can be asked about a download, so tools that lack a model answer `MODEL_MISSING` and say how to get it. There is one exception: `transcribe` downloads the model that times English or Czech words by itself (207 or 373 MB), also when the app is open.
+- **A speech model**, for anything that works with words. Transcribe any video once in Nuzky's Transcript tab and it is there, or run `nuzky speech-models download large-v3-turbo-q5_0 en` with the language you speak. Without the app nobody can be asked about a download, so tools that lack a model answer `MODEL_MISSING` and say how to get it. The tools that recognise speech, `transcribe` and `measure_template`, do download one thing without asking, with or without the app: the model that times English or Czech words (207 or 373 MB), unless it is there.
 
 While the server runs, it holds the project. Opening it for writing a second time fails with `PROJECT_BUSY`.
 
@@ -174,13 +174,13 @@ Look at `window-check.png` before you share the video: it is one frame, drawn th
 
 Nuzky does not ask you before each edit. You decide once, when you connect the agent.
 
-**Always.** Look at the project, its frames, sound and transcript. This works without `--allow-write` too.
+**Always.** Look at the project, its frames, sound and transcript. This works without `--allow-write` too. What Nuzky prepares for it, such as sound or outlines of people, stays in its own folders, and measuring a video with `measure_template` may download the model that times words.
 
 **With `--allow-write`, without asking again:**
 
 - Change the project. Everything between `begin_run` and `end_run` is one undo step in the open app, and one version you can go back from later.
 - Write new files, such as an export, beside the project or where its path says. It never replaces a file that is there.
-- Download a picture, a free sound from the sound library, or the model that times words.
+- Download a picture, a free sound from the sound library, or a YouTube video you gave the link to.
 - Change what Nuzky keeps for all your projects: your editing style, templates, plugins and how tight pauses are cut. Its instructions say to agree each change of your style with you first.
 
 **Only you, in the app.** Nuzky's MCP tools refuse an agent these:
@@ -205,9 +205,9 @@ Nuzky works on your computer, but the agent does not have to: what it reads, suc
 | Your videos, sounds and pictures | Never |
 | The project file, and its history beside it (`.history.jsonl`) | After every edit |
 | `.lock` and `.checkpoint.json` beside the project | While it is being edited. Do not delete them. |
-| Exports, covers, timelines, captions as `.srt` | When asked for. The tools always write a new file. `nuzky render`, `frame`, `mask` and `thumbnail` replace a file you name; `nuzky timeline` does not. |
+| Exports, covers, timelines, captions as `.srt` | When asked for. The tools always write a new file. On the command line it depends on the command, such as `nuzky render`, which replaces a file you name, and `nuzky timeline`, which does not. [Each command](CLI.md) says so under **Writes**. |
 | New projects | `make_reels`, `nuzky new`, `nuzky template use` |
-| Nuzky's own folder: transcripts, models, downloaded sounds and pictures, stickers, speech read aloud, style, templates, plugins | When a tool needs it |
+| Nuzky's own folder: transcripts, models, downloaded sounds, pictures and videos, stickers, speech read aloud, style, templates, plugins | When a tool needs it |
 
 Do not write into a project file yourself while an agent or Nuzky has it open. Use the tools: they check every edit and keep undo working.
 

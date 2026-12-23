@@ -278,7 +278,7 @@ saves what the clip sounds like alone before and after, to listen to; changes no
 
 **Not settled yet:** Added after Nuzky 0.1.21.
 
-**Writes:** Saves the change in the project file. With `--listen`, only the two sound files.
+**Writes:** Saves the change in the project file. With `--listen`, only the two sound files, which replace files of those names.
 
 **Output:** The settings as JSON on the standard output.
 
@@ -375,7 +375,7 @@ the picture at that time of the timeline before and after, with about how long t
 
 **Not settled yet:** Added after Nuzky 0.1.21.
 
-**Writes:** Saves the change in the project file. With `--compare`, only the two pictures. Downloads a model the first time.
+**Writes:** Saves the change in the project file. With `--compare`, only the two pictures, which replace files of those names. Downloads a model the first time.
 
 **Output:** JSON with how much `sharper` it is, whether it `helps` and, with `--compare`, about how many `seconds` the clip takes.
 
@@ -997,7 +997,7 @@ Learn how you edit from recordings and the videos you cut from them. Agents then
 nuzky style learn [--out <EDIT.md>] [--replace] [--lang auto|cs|en] [--from <timeline.otio|CapCut draft folder>]... [<recording> <cut>]...
 ```
 
-**Writes:** `EDIT.md` in Nuzky's data folder, or where `--out` says. It replaces one only with `--replace`.
+**Writes:** `EDIT.md` in Nuzky's data folder, or where `--out` says. It replaces one only with `--replace`. Transcripts, and the first time the model that times words, go into Nuzky's data folder.
 
 **Output:** Progress on the standard error.
 
@@ -1022,7 +1022,7 @@ How much of your own cut a project keeps, word by word.
 nuzky style compare [--lang auto|cs|en] <recording> <cut> <project.nuzky>
 ```
 
-**Writes:** Nothing.
+**Writes:** Nothing of yours. Transcripts, and the first time the model that times words, go into Nuzky's data folder.
 
 **Output:** JSON on the standard output: `precision` and `recall` from 0 to 1, and the words that differ.
 
@@ -1063,7 +1063,7 @@ nuzky style template [--json] [--leave-out <rule>]... [--add | --project <projec
 how a finished video is edited, measured on this computer as numbers only; --add puts it into your style,\
 --project makes one project cut like it
 
-**Writes:** Nothing. With `--add` your style, with `--project` that project.
+**Writes:** Nothing of yours, unless you add `--add` for your style or `--project` for that project. The first time it downloads the model that times words into Nuzky's data folder.
 
 **Output:** What was measured, on the standard output; with `--json` as JSON.
 
@@ -1213,7 +1213,7 @@ The MCP server an agent or a script starts. `--project` works on that file, or i
 nuzky mcp (--project <path> | --current) [--allow-write] [--cache <dir>]
 ```
 
-**Writes:** What the tools it is asked for change. Without `--allow-write`, nothing.
+**Writes:** What the tools it is asked for change. Without `--allow-write`, nothing of yours: only what Nuzky prepares in its own folders.
 
 **Output:** MCP messages on the standard output, one JSON a line. [MCP tools](MCP.md) has them all.
 

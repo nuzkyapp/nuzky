@@ -84,7 +84,7 @@
         {
           "name": "sound-effects",
           "summary": "Change how a clip sounds: a voice, a room and an equalizer.",
-          "writes": "Saves the change in the project file. With `--listen`, only the two sound files.",
+          "writes": "Saves the change in the project file. With `--listen`, only the two sound files, which replace files of those names.",
           "unstable": "Added after Nuzky 0.1.21.",
           "output": "The settings as JSON on the standard output.",
           "errors": "The project is open in Nuzky or used by an agent, or the clip id is not in it. An unknown voice or room fails too.",
@@ -114,7 +114,7 @@
         {
           "name": "enhance",
           "summary": "Make a small or old clip twice as large and sharper. Compare one frame first.",
-          "writes": "Saves the change in the project file. With `--compare`, only the two pictures. Downloads a model the first time.",
+          "writes": "Saves the change in the project file. With `--compare`, only the two pictures, which replace files of those names. Downloads a model the first time.",
           "unstable": "Added after Nuzky 0.1.21.",
           "output": "JSON with how much `sharper` it is, whether it `helps` and, with `--compare`, about how many `seconds` the clip takes.",
           "errors": "The project is open in Nuzky or used by an agent, or the clip id is not in it.",
@@ -305,7 +305,7 @@
         {
           "name": "style learn",
           "summary": "Learn how you edit from recordings and the videos you cut from them. Agents then follow it.",
-          "writes": "`EDIT.md` in Nuzky's data folder, or where `--out` says. It replaces one only with `--replace`.",
+          "writes": "`EDIT.md` in Nuzky's data folder, or where `--out` says. It replaces one only with `--replace`. Transcripts, and the first time the model that times words, go into Nuzky's data folder.",
           "output": "Progress on the standard error.",
           "errors": "The cut does not come from the recording, or `EDIT.md` exists.",
           "example": "nuzky style learn --out EDIT.md interview.mp4 reel.mp4",
@@ -314,7 +314,7 @@
         {
           "name": "style compare",
           "summary": "How much of your own cut a project keeps, word by word.",
-          "writes": "Nothing.",
+          "writes": "Nothing of yours. Transcripts, and the first time the model that times words, go into Nuzky's data folder.",
           "output": "JSON on the standard output: `precision` and `recall` from 0 to 1, and the words that differ.",
           "errors": "The cut does not come from the recording.",
           "example": "nuzky style compare interview.mp4 reel.mp4 video.nuzky",
@@ -323,7 +323,7 @@
         {
           "name": "style template",
           "summary": "Measure how a finished video is edited, and cut others like it.",
-          "writes": "Nothing. With `--add` your style, with `--project` that project.",
+          "writes": "Nothing of yours, unless you add `--add` for your style or `--project` for that project. The first time it downloads the model that times words into Nuzky's data folder.",
           "output": "What was measured, on the standard output; with `--json` as JSON.",
           "errors": "The file is no video, or a link comes without `--rights-confirmed`.",
           "example": "nuzky style template interview.mp4",
@@ -383,7 +383,7 @@
         {
           "name": "mcp",
           "summary": "The MCP server an agent or a script starts. `--project` works on that file, or in the app when it has it open; `--current` works on whatever project is open in the app.",
-          "writes": "What the tools it is asked for change. Without `--allow-write`, nothing.",
+          "writes": "What the tools it is asked for change. Without `--allow-write`, nothing of yours: only what Nuzky prepares in its own folders.",
           "output": "MCP messages on the standard output, one JSON a line. [MCP tools](MCP.md) has them all.",
           "errors": "The project does not exist, or something else has it open for writing.",
           "example": "nuzky mcp",

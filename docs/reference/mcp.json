@@ -344,7 +344,7 @@
         {
           "name": "job",
           "summary": "Wait for long work, read how far it is, or cancel it. Exports, speech recognition and other slow tools answer with a `job_id` for it.",
-          "output": "`status` (`running`, `done`, `failed` or `cancelled`), `phase`, `progress` and, once done, `result`. `wait` answers after 25 seconds, or after `timeout_s` up to 30, so call it again while the job runs.",
+          "output": "`status` (`running`, `done`, `failed` or `cancelled`), `phase`, `progress` and, once done, `result`. `wait` answers when the job ends, or after 25 seconds at the latest (`timeout_s`, up to 30), so call it again while the job runs.",
           "errors": ["UNKNOWN_JOB"],
           "arguments": {"job_id": "JOB_ID", "action": "wait"},
           "result": {
@@ -384,8 +384,8 @@
       "entries": [
         {
           "name": "import_media",
-          "summary": "Add local files to the project's media. It does not put them on the timeline; `apply_edits` with `addClip` does.",
-          "changes": ["project"],
+          "summary": "Add local files to the project's media. It does not put them on the timeline; `apply_edits` with `addClip` does. The files stay where they are, but a picture made by Codex is copied into Nuzky's own folder.",
+          "changes": ["project", "nuzky"],
           "output": "`asset_ids` in the order of the paths, and which videos came `without_sound`.",
           "errors": ["MEDIA_MISSING", "REQUEST_CONFLICT"],
           "arguments": {
@@ -1541,7 +1541,7 @@
         },
         {
           "name": "measure_template",
-          "summary": "Measure how a finished video is edited, to cut another one like it. It keeps numbers, never the picture or the words.",
+          "summary": "Measure how a finished video is edited, to cut another one like it. It keeps numbers, never the picture or the words. The first time for English or Czech it also downloads the model that times words (207 or 373 MB) without asking, also without `--allow-write`.",
           "changes": ["nuzky"],
           "output": "A job. Its result has the measured `rules`; use them with `use_template`.",
           "errors": ["UNREADABLE", "CANCELLED"],

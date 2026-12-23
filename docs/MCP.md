@@ -16,10 +16,10 @@ The inputs, the access and the full descriptions come from the running program, 
 | Only reads with some arguments, named at the tool | [`job`](#job), [`analyze`](#analyze), [`edit_transcript`](#edit_transcript), [`get_cuts`](#get_cuts), [`translate_captions`](#translate_captions), [`zoom_on_clicks`](#zoom_on_clicks), [`mark_object`](#mark_object), [`enhance_clip`](#enhance_clip), [`mix_sound`](#mix_sound), [`cut_to_beats`](#cut_to_beats), [`measure_template`](#measure_template), [`plugin_gallery`](#plugin_gallery), [`run_plugin`](#run_plugin) |
 | Changes the project | [`begin_run`](#begin_run), [`apply_edits`](#apply_edits), [`end_run`](#end_run), [`undo_run`](#undo_run), [`undo_to`](#undo_to), [`resolve_recovery`](#resolve_recovery), [`import_media`](#import_media), [`relink_media`](#relink_media), [`import_web_image`](#import_web_image), [`add_youtube_video`](#add_youtube_video), [`add_sticker`](#add_sticker), [`edit_transcript`](#edit_transcript), [`choose_take`](#choose_take), [`correct_words`](#correct_words), [`rough_cut`](#rough_cut), [`build_captions`](#build_captions), [`translate_captions`](#translate_captions), [`reframe`](#reframe), [`follow_object`](#follow_object), [`apply_zooms`](#apply_zooms), [`apply_motion`](#apply_motion), [`zoom_on_clicks`](#zoom_on_clicks), [`mark_object`](#mark_object), [`enhance_clip`](#enhance_clip), [`mix_sound`](#mix_sound), [`add_sound`](#add_sound), [`cut_to_beats`](#cut_to_beats), [`split_voice`](#split_voice), [`add_speech`](#add_speech), [`propose_chapters`](#propose_chapters), [`propose_reels`](#propose_reels), [`make_reels`](#make_reels), [`use_template`](#use_template), [`run_plugin`](#run_plugin) |
 | Writes new files | [`get_cuts`](#get_cuts), [`rough_cut`](#rough_cut), [`export_thumbnail`](#export_thumbnail), [`make_reels`](#make_reels), [`export_video`](#export_video), [`export_timeline`](#export_timeline) |
-| Changes Nuzky's own data on this computer | [`import_web_image`](#import_web_image), [`add_youtube_video`](#add_youtube_video), [`add_sticker`](#add_sticker), [`transcribe`](#transcribe), [`analyze`](#analyze), [`set_cut_level`](#set_cut_level), [`rough_cut`](#rough_cut), [`mix_sound`](#mix_sound), [`add_sound`](#add_sound), [`add_speech`](#add_speech), [`export_video`](#export_video), [`change_style`](#change_style), [`measure_template`](#measure_template), [`save_template`](#save_template), [`use_template`](#use_template), [`plugin_gallery`](#plugin_gallery), [`save_plugin`](#save_plugin), [`run_plugin`](#run_plugin) |
+| Changes Nuzky's own data on this computer | [`import_media`](#import_media), [`import_web_image`](#import_web_image), [`add_youtube_video`](#add_youtube_video), [`add_sticker`](#add_sticker), [`transcribe`](#transcribe), [`analyze`](#analyze), [`set_cut_level`](#set_cut_level), [`rough_cut`](#rough_cut), [`mix_sound`](#mix_sound), [`add_sound`](#add_sound), [`add_speech`](#add_speech), [`export_video`](#export_video), [`change_style`](#change_style), [`measure_template`](#measure_template), [`save_template`](#save_template), [`use_template`](#use_template), [`plugin_gallery`](#plugin_gallery), [`save_plugin`](#save_plugin), [`run_plugin`](#run_plugin) |
 | Uses the internet | [`import_web_image`](#import_web_image), [`add_youtube_video`](#add_youtube_video), [`mix_sound`](#mix_sound), [`search_sounds`](#search_sounds), [`add_sound`](#add_sound), [`measure_template`](#measure_template), [`plugin_gallery`](#plugin_gallery) |
 
-Everything but reading needs a server started with `--allow-write`; without it those calls fail with `READ_ONLY`. A model a tool lacks is downloaded only after the person agreed in the open app; without the app the tool answers `MODEL_MISSING`. The one exception is [`transcribe`](#transcribe), which downloads the model that times words by itself.
+Everything but reading needs a server started with `--allow-write`; without it those calls fail with `READ_ONLY`. A model a tool lacks is downloaded only after the person agreed in the open app; without the app the tool answers `MODEL_MISSING`. The tools that recognise speech, [`transcribe`](#transcribe) and [`measure_template`](#measure_template), download the model that times words without asking. Tools that only read may still keep what they prepared, such as sound or outlines of people, in Nuzky's own folders.
 
 ## Contents
 
@@ -892,7 +892,7 @@ Wait for long work, read how far it is, or cancel it. Exports, speech recognitio
 - `job_id` (string; required)
 - `timeout_s` (integer; optional)
 
-**Output:** `status` (`running`, `done`, `failed` or `cancelled`), `phase`, `progress` and, once done, `result`. `wait` answers after 25 seconds, or after `timeout_s` up to 30, so call it again while the job runs.
+**Output:** `status` (`running`, `done`, `failed` or `cancelled`), `phase`, `progress` and, once done, `result`. `wait` answers when the job ends, or after 25 seconds at the latest (`timeout_s`, up to 30), so call it again while the job runs.
 
 **Errors:** `UNKNOWN_JOB`
 
@@ -946,9 +946,9 @@ Files are used where they are and never changed. Pictures and sounds from the in
 
 ### import_media
 
-Add local files to the project's media. It does not put them on the timeline; `apply_edits` with `addClip` does.
+Add local files to the project's media. It does not put them on the timeline; `apply_edits` with `addClip` does. The files stay where they are, but a picture made by Codex is copied into Nuzky's own folder.
 
-**Access:** Changes the project.
+**Access:** Changes the project and changes Nuzky's own data on this computer.
 
 **Input**
 
@@ -3442,7 +3442,7 @@ Change the creator's editing style, which every agent follows in all their video
 
 ### measure_template
 
-Measure how a finished video is edited, to cut another one like it. It keeps numbers, never the picture or the words.
+Measure how a finished video is edited, to cut another one like it. It keeps numbers, never the picture or the words. The first time for English or Czech it also downloads the model that times words (207 or 373 MB) without asking, also without `--allow-write`.
 
 **Access:** Only reads without `link`. Otherwise it changes Nuzky's own data on this computer. Uses the internet.
 

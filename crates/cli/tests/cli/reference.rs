@@ -279,7 +279,9 @@ fn mcp_page(problems: &mut Vec<String>) -> String {
     out.push_str(
         "\nEverything but reading needs a server started with `--allow-write`; without it those calls fail with `READ_ONLY`. \
          A model a tool lacks is downloaded only after the person agreed in the open app; without the app the tool answers `MODEL_MISSING`. \
-         The one exception is [`transcribe`](#transcribe), which downloads the model that times words by itself.\n\n## Contents\n\n",
+         The tools \
+         that recognise speech, [`transcribe`](#transcribe) and [`measure_template`](#measure_template), download the model that times words without \
+         asking. Tools that only read may still keep what they prepared, such as sound or outlines of people, in Nuzky's own folders.\n\n## Contents\n\n",
     );
     for group in &notes.groups {
         let names: Vec<_> = group.entries.iter().map(|note| format!("[`{0}`](#{0})", note.name)).collect();
