@@ -1696,7 +1696,12 @@ impl Backend {
         let transcript = if matches!(args.kind, AnalysisKind::Fillers) {
             let record =
                 self.host.transcripts.get(&asset)?.context("TRANSCRIPT_MISSING: transcribe this asset first")?;
-            Some(nuzky_analysis::Transcript { language: record.language, words: record.words, segments: vec![] })
+            Some(nuzky_analysis::Transcript {
+                language: record.language,
+                words: record.words,
+                segments: vec![],
+                heard: None,
+            })
         } else {
             None
         };
@@ -5328,6 +5333,7 @@ mod transcript_tests {
                     words: sources["talk"].clone(),
                     segments: vec![],
                     alignment: None,
+                    heard: None,
                 },
             )
             .unwrap();

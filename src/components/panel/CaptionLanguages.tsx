@@ -3,6 +3,7 @@ import { useEffect, useId, useState } from "react";
 import { agentName, loadAgents, stop, translateBlocked, translateCaptions, useAgent } from "../../lib/agent";
 import { api } from "../../lib/api";
 import { useChatGpt } from "../../lib/chatgpt";
+import { useSpeech } from "../../lib/speech";
 import { languageName } from "../../lib/transcript";
 import { undoAction, useEditor } from "../../lib/store";
 import type { Track } from "../../lib/types";
@@ -16,6 +17,7 @@ const captions = (n: number) => `${n} ${n === 1 ? "caption" : "captions"}`;
 export function useSpeechLanguage(speech: Track | undefined): string | null {
   const [language, setLanguage] = useState<string | null>(null);
   const clips = speech?.clips.length;
+  const stored = useSpeech((s) => s.stored);
   useEffect(() => {
     if (clips === undefined) return;
     let live = true;
@@ -26,7 +28,7 @@ export function useSpeechLanguage(speech: Track | undefined): string | null {
     return () => {
       live = false;
     };
-  }, [speech?.id, clips]);
+  }, [speech?.id, clips, stored]);
   return language && languageName(language);
 }
 
@@ -50,7 +52,7 @@ export function CaptionLanguages({
 }) {
   const translating = useAgent((s) => (s.status !== "idle" ? s.translating : null));
   const agent = useAgent((s) => s.agent);
-  const missing = !translations.some((t) => t.translation === TRANSLATE_TO);
+  const missing = language !== languageName(TRANSLATE_TO) && !translations.some((t) => t.translation === TRANSLATE_TO);
   const order = [speech.id, ...translations.map((t) => t.id)];
   // ↑ and ↓ pick the row before or after, as in any group of radio buttons, and take the focus with them.
   const step = (from: string, by: number) => {

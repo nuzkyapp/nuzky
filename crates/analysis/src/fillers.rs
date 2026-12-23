@@ -129,6 +129,7 @@ mod tests {
         Transcript {
             language: "cs".into(),
             segments: vec![],
+            heard: None,
             words: text
                 .split_whitespace()
                 .enumerate()

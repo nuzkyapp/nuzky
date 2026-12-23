@@ -8,12 +8,12 @@ use std::sync::atomic::AtomicBool;
 use anyhow::Context;
 use nuzky_analysis::{CaptionGrouping, VAD_MODEL, models_dir};
 use nuzky_engine::edit::{CaptionPreset, TimeRange};
-use nuzky_engine::model::{Animation, Asset, Project, TextStyle};
+use nuzky_engine::model::{Animation, Asset, Project, TextStyle, language_name};
 pub use nuzky_mcp::model_download::free_bytes;
 pub use nuzky_mcp::speech_models::download_setup;
 use nuzky_mcp::speech_models::{self, mb};
 use nuzky_mcp::transcript::{self, MODELS, Timing, VAD_INTEGRITY, download_speech, missing_model_bytes};
-use nuzky_session::transcripts::TranscriptStore;
+use nuzky_session::transcripts::{Record, TranscriptStore};
 use serde::{Deserialize, Serialize};
 
 use crate::jobs::{Jobs, Open, Report, check_cancelled, count_label, kind};
@@ -239,12 +239,42 @@ impl SpeechRequest {
     }
 
     /// The files of `assets` the job recognises: every one with `refresh` but those read aloud from text, whose words are
-    /// known, else those without a transcript. One that cannot be read is left out, and the transcript says why.
+    /// known, else those without a transcript and those recognised in a language they are not spoken in, once theirs is
+    /// asked for. One that cannot be read is left out, and the transcript says why.
     pub fn unheard(&self, store: &TranscriptStore, mut assets: Vec<Asset>) -> Vec<Asset> {
+        let again = |stored: &Record| {
+            let spoken = stored.mistaken_for();
+            self.refresh || spoken.is_some_and(|spoken| self.language == "auto" || self.language == spoken)
+        };
         assets.retain(|asset| {
-            store.get(asset).is_ok_and(|stored| self.refresh && asset.speech.is_none() || stored.is_none())
+            store.get(asset).is_ok_and(|stored| stored.is_none_or(|stored| asset.speech.is_none() && again(&stored)))
         });
         assets
+    }
+
+    /// What to do when the words of `assets` are not in the language asked for or clearly not in that of their speech,
+    /// about the first such file; empty when all are fine.
+    fn advice(&self, store: &TranscriptStore, assets: &[Asset]) -> String {
+        let recognised: Vec<(&str, Record)> = assets
+            .iter()
+            .filter(|asset| asset.speech.is_none())
+            .filter_map(|asset| Some((asset.name.as_str(), store.get(asset).ok()??)))
+            .filter(|(_, stored)| !stored.words.is_empty())
+            .collect();
+        if let (Some(asked), Some((file, stored))) = (language_name(&self.language), recognised.first())
+            && recognised.iter().all(|(_, stored)| stored.language != self.language)
+        {
+            let was = language_name(&stored.language).unwrap_or("another language");
+            return format!(
+                ". {file} was recognised as {was}. If it is spoken in {asked}, choose Transcribe again in Transcript"
+            );
+        }
+        let spoken = recognised
+            .iter()
+            .find_map(|(file, stored)| Some(format!("{file} sounds like {}", language_name(stored.mistaken_for()?)?)));
+        spoken.map_or_else(String::new, |spoken| {
+            format!(". {spoken}: choose it under Spoken language, then make this again")
+        })
     }
 }
 
@@ -267,8 +297,10 @@ pub fn run_speech(
     report: Report,
 ) -> anyhow::Result<Option<String>> {
     const SWITCHED: &str = "Another project was opened, so the speech recognition result was not applied.";
-    let estimated = recognise(store, cache, request.unheard(store, assets), request, cancel, &mut *report)?;
+    let unheard = request.unheard(store, assets.clone());
+    let estimated = recognise(store, cache, unheard, request, cancel, &mut *report)?;
     check_cancelled(cancel)?;
+    let advice = request.advice(store, &assets);
     // Recognition goes on without the word timing model, for example offline; say so.
     let note = match request.timing {
         _ if !estimated => "",
@@ -288,7 +320,7 @@ pub fn run_speech(
     let Some(captions) = &request.captions else {
         let reasons: Vec<&str> = derived.unavailable.iter().map(|u| u.reason.as_str()).collect();
         let unavailable = if reasons.is_empty() { String::new() } else { format!(". {}", reasons.join(" ")) };
-        return Ok(Some(count_label(derived.words.len(), "word", "words") + note + &unavailable));
+        return Ok(Some(count_label(derived.words.len(), "word", "words") + note + &advice + &unavailable));
     };
     let scope = caption_scope(&view.project, captions.clip_ids.as_deref())?;
     if let Some(unavailable) = derived.unavailable.iter().find(|u| scope.heard.contains(&u.asset_id)) {
@@ -319,7 +351,7 @@ pub fn run_speech(
         transcript::apply_captions(&host.session, cmd, view.speech_layout_key.clone())
     })?;
     let clips = captions.clip_ids.as_ref().map(|ids| format!(" to {}", count_label(ids.len(), "clip", "clips")));
-    Ok(Some(count_label(count, "caption", "captions") + &clips.unwrap_or_default() + note))
+    Ok(Some(count_label(count, "caption", "captions") + &clips.unwrap_or_default() + note + &advice))
 }
 
 /// Recognises each file once, in its own time, storing every transcript as soon as it is ready.
@@ -371,4 +403,58 @@ fn recognise(
             && nuzky_analysis::align_model(&record.language).is_some();
     }
     Ok(estimated)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transcript::fixtures::{file, store_words};
+    use nuzky_engine::model::AssetKind;
+
+    #[test]
+    fn a_file_recognised_in_a_wrong_language_is_recognised_again_once_its_own_is_chosen() {
+        let dir = std::env::temp_dir().join(format!("app-speech-{}", nuzky_engine::edit::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = TranscriptStore::at(dir.join("transcripts")).unwrap();
+        // Recognised as Czech: one spoken in Czech, one in English, and one from before Nuzky looked.
+        let assets =
+            [("czech.mp4", Some("cs")), ("english.mp4", Some("en")), ("older.mp4", None)].map(|(name, heard)| {
+                let asset = file(&dir, name, AssetKind::Video);
+                store_words(&store, &asset);
+                let record = Record { heard: heard.map(str::to_owned), ..store.get(&asset).unwrap().unwrap() };
+                store.put(&asset, &record).unwrap();
+                asset
+            });
+        let request = |language: &str| SpeechRequest {
+            model: "fixture".into(),
+            language: language.into(),
+            refresh: false,
+            timing: Timing::Off,
+            captions: None,
+        };
+        let again = |language| {
+            let unheard = request(language).unheard(&store, assets.to_vec());
+            unheard.into_iter().map(|asset| asset.name).collect::<Vec<_>>()
+        };
+        for (language, files) in
+            [("cs", vec![]), ("de", vec![]), ("en", vec!["english.mp4"]), ("auto", vec!["english.mp4"])]
+        {
+            assert_eq!(again(language), files, "{language}");
+        }
+        let advice = |language, asset: usize| request(language).advice(&store, &assets[asset..=asset]);
+        assert_eq!(advice("cs", 0), "");
+        assert!(advice("cs", 1).contains("english.mp4 sounds like English"), "{}", advice("cs", 1));
+        assert_eq!(advice("cs", 2), "");
+        for asset in [0, 2] {
+            assert!(advice("en", asset).contains("If it is spoken in English, choose Transcribe again"), "{asset}");
+        }
+        let guessed =
+            Record { language: "ru".into(), heard: Some("ru".into()), ..store.get(&assets[2]).unwrap().unwrap() };
+        store.put(&assets[2], &guessed).unwrap();
+        assert!(advice("uk", 2).contains("If it is spoken in Ukrainian"), "a guess Nuzky does not offer");
+        let english = Record { language: "en".into(), ..store.get(&assets[1]).unwrap().unwrap() };
+        store.put(&assets[1], &english).unwrap();
+        assert_eq!(request("cs").advice(&store, &assets[..2]), "", "a video in two languages");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

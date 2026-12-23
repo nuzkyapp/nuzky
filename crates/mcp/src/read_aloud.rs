@@ -321,6 +321,7 @@ fn record(made: &Made, asset: &Asset, voice: &Voice, transcripts: &TranscriptSto
         words,
         segments,
         alignment: Some(MADE.into()),
+        heard: None,
     })
 }
 

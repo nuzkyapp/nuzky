@@ -10,6 +10,8 @@ def captions(r):
     r.s.run("window.__nuzky.speech.setState({model: 'small', language: 'en'})")
     r.s.run("[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.trim() === 'Captions').click()")
     time.sleep(0.5)
+    offered = r.s.run("return document.querySelector('[data-generate-captions]').innerText.trim()")
+    r.check('a clip selected only because it was just added leaves the captions to the whole video', offered == 'Generate captions', offered)
     r.s.run("[...document.querySelectorAll('button')].find((b) => b.textContent.includes('Generate captions')).click()")
     job = wait(lambda: next((j for j in r.state()['jobs'] if j['kind'] == 'captions' and j['status'] != 'running'), None), 600, 1)
     r.check('captions finish', job and job['status'] == 'done', job)

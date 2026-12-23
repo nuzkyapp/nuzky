@@ -507,6 +507,7 @@ pub mod fixtures {
             words,
             segments: vec![],
             alignment: None,
+            heard: None,
         };
         store.put(asset, &record).unwrap();
     }

@@ -150,6 +150,7 @@ mod tests {
             words,
             segments: vec![],
             alignment: None,
+            heard: None,
         };
         store.put(&asset, &record).unwrap();
         let session = ProjectSession::open(&file, Mode::Write, None).unwrap();

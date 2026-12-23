@@ -4,13 +4,13 @@ import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
 import { copyText } from "./clipboard";
 import { askExportPath } from "./exportFolder";
-import { aiLocked, currentEpoch, enqueue, undoAction, useEditor, whenIdle } from "./store";
+import { aiLocked, currentEpoch, enqueue, findClip, undoAction, useEditor, whenIdle } from "./store";
 import { CAPTION_STYLES } from "./presets";
 import { loadNames, rememberName, useNames } from "./names";
 import { DEFAULT_CUT_LEVEL, PAUSE_SPEEDS, SPEECH_LANGUAGES, SPEECH_MODEL_IDS, nameToSave, sameView } from "./transcript";
 import { formatDuration } from "./time";
 import type { CaptionLook } from "./textStyle";
-import type { CutLevelSource, TakeChosen, TranscriptCut, TranscriptView, WordsCorrected } from "./types";
+import type { CutLevelSource, Project, TakeChosen, TranscriptCut, TranscriptView, WordsCorrected } from "./types";
 
 const LANGUAGE_KEY = "nuzky.speechLanguage";
 
@@ -90,7 +90,7 @@ interface SpeechState {
   cutLevelSource: CutLevelSource | null;
   /** Counts changes to the stored transcripts and prepared sound, so the transcript is fetched again. */
   stored: number;
-  /** Generate captions the whole video although clips are selected, until the selection changes. */
+  /** Generate captions the whole video although clips are selected, until the user selects others. */
   captionsWhole: boolean;
   /** Cut words stay in the transcript, struck through. */
   showCuts: boolean;
@@ -133,9 +133,23 @@ export const useSpeech = create<SpeechState>(() => ({
 }));
 
 useEditor.subscribe((s, before) => {
-  // An edit gives the same selection anew, which leaves the choice alone.
+  if (s.snap !== before.snap) {
+    // Nobody picked a clip that was just added, nor the first piece of one cut up.
+    const added = s.selection.join(" ") !== before.selection.join(" ");
+    if (s.selection.length > 0 && (added || cutUp(before.snap?.project, s.snap?.project, s.selection))) useSpeech.setState({ captionsWhole: true });
+    return;
+  }
   if (s.selection.join(" ") !== before.selection.join(" ") && useSpeech.getState().captionsWhole) useSpeech.setState({ captionsWhole: false });
 });
+
+/** Whether one of the clips `ids` is only a piece of itself now, the rest of it beside it. */
+function cutUp(was: Project | undefined, now: Project | undefined, ids: string[]): boolean {
+  if (!was || !now) return false;
+  return ids.some((id) => {
+    const [whole, piece] = [findClip(was, id), findClip(now, id)];
+    return !!whole && !!piece && piece.clip.durationUs < whole.clip.durationUs && piece.track.clips.length > whole.track.clips.length;
+  });
+}
 
 /** A word for the transcript to select, by its start on the timeline, once it shows it; the tour picks the first word. */
 export const useWordPick = create<{ startUs: number | null }>(() => ({ startUs: null }));

@@ -252,7 +252,7 @@ pub(crate) fn same_again(
     let measured = record.alignment.is_some() || nuzky_analysis::align_model(&record.language).is_none();
     let names_since = crate::glossary::changed_at().zip(store.stored_at(asset)).is_some_and(|(names, at)| names > at);
     named.is_none_or(|model| record.model == model)
-        && (language == "auto" || language == record.language)
+        && (language == record.language || language == "auto" && record.mistaken_for().is_none())
         && measured
         && !names_since
 }
@@ -424,6 +424,7 @@ fn recognise_with(
             .map(|s| Segment { start_us: s.start_us, end_us: s.end_us, text: s.text })
             .collect(),
         alignment: aligner.filter(|_| measured).map(|(_, m)| m.id.to_owned()),
+        heard: result.heard,
     };
     store.put(asset, &record)?;
     Ok(record)

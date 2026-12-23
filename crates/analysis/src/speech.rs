@@ -91,6 +91,9 @@ pub struct Transcript {
     pub language: String,
     pub words: Vec<Word>,
     pub segments: Vec<Segment>,
+    /// The language Whisper clearly hears in it, whatever was requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard: Option<String>,
 }
 
 /// Local transcription, greedy decoding without random temperature fallback.
@@ -163,7 +166,7 @@ pub fn transcribe_by_region(
         }
     };
     ensure!(audio.iter().all(|s| s.is_finite()), "Speech audio contains non-finite samples");
-    let mut transcript = Transcript { language: language.into(), words: Vec::new(), segments: Vec::new() };
+    let mut transcript = Transcript { language: language.into(), words: Vec::new(), segments: Vec::new(), heard: None };
     if audio.is_empty() {
         progress(1.0);
         return Ok((transcript, Vec::new()));
@@ -180,16 +183,16 @@ pub fn transcribe_by_region(
         return Ok((transcript, regions));
     }
     let mut recogniser = Recogniser::load(model_path)?;
+    // Detect once on up to 30 s of speech: the first region alone may be a short
+    // greeting, and its guess would then decide every later region.
+    let enough = regions.iter().scan(0, |len, &(start, end)| {
+        (*len < WINDOW).then(|| {
+            *len += end - start + GAP;
+            (start, end)
+        })
+    });
+    let (speech, _) = compact_audio(audio, &enough.collect::<Vec<_>>());
     if transcript.language == "auto" {
-        // Detect once on up to 30 s of speech: the first region alone may be a short
-        // greeting, and its guess would then decide every later region.
-        let enough = regions.iter().scan(0, |len, &(start, end)| {
-            (*len < WINDOW).then(|| {
-                *len += end - start + GAP;
-                (start, end)
-            })
-        });
-        let (speech, _) = compact_audio(audio, &enough.collect::<Vec<_>>());
         // Its own state: recognising on the detecting one marked the first region as no speech.
         recogniser.new_state()?;
         let abort: &dyn Fn() -> bool = &cancelled;
@@ -203,6 +206,11 @@ pub fn transcribe_by_region(
         })?;
         transcript.language =
             whisper_rs::get_lang_str(detect.full_lang_id_from_state()).context("Missing detected language")?.into();
+        transcript.heard = Some(transcript.language.clone());
+        check()?;
+    } else if recogniser.on_gpu {
+        // On the processor this would take a short file about as long as its words.
+        transcript.heard = recogniser.hears(&speech)?;
         check()?;
     }
     let hint = hint_tokens(recogniser.context(), names);
@@ -306,6 +314,18 @@ impl<'a> Recogniser<'a> {
         Ok(())
     }
 
+    /// The language Whisper is sure `speech` is in. Leaves the state unfit for recognising.
+    fn hears(&mut self, speech: &[f32]) -> Result<Option<String>> {
+        const SURE: f32 = 0.8;
+        self.new_state()?;
+        let state = self.state.as_mut().expect("new_state comes first");
+        let Ok((id, chances)) = state.pcm_to_mel(speech, 4).and_then(|()| state.lang_detect(0, 4)) else {
+            return Ok(None);
+        };
+        let sure = chances.get(id as usize).is_some_and(|&chance| chance >= SURE);
+        Ok(whisper_rs::get_lang_str(id).filter(|_| sure).map(str::to_owned))
+    }
+
     /// Recognises `audio` with what `params` gives, and again when the GPU was taken away meanwhile or the card failed.
     pub(crate) fn recognise<'p, 'h>(
         &mut self,
@@ -377,7 +397,7 @@ pub(crate) fn recognise_again(
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Transcript> {
-    let mut transcript = Transcript { language: language.into(), words: Vec::new(), segments: Vec::new() };
+    let mut transcript = Transcript { language: language.into(), words: Vec::new(), segments: Vec::new(), heard: None };
     let hint = hint_tokens(recogniser.context(), names);
     let end_token = recogniser.context().token_eot();
     recogniser.new_state()?;
