@@ -107,10 +107,12 @@ pub fn speak(
         Engine::Moss { .. } => Breath { fill: 220, longest: 260 },
         _ => Breath { fill: 90, longest: 280 },
     };
-    let pieces = pieces(text, voice.language, breath);
+    let mut pieces = pieces(text, voice.language, breath);
     let (rate, said) = match voice.engine {
         Engine::Kokoro { reads, style } => {
-            (kokoro::RATE, read_english(&pieces, reads, &style.path(models), models, data, cancel, progress)?)
+            let reader = Reader::new(reads, data)?;
+            pieces = fitting(pieces, voice.language, |text| Ok(kokoro::length(&reader.read(text)?.1, reads)))?;
+            (kokoro::RATE, read_english(&pieces, &reader, reads, &style.path(models), models, cancel, progress)?)
         }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Engine::Zonos { voice } => (zonos::RATE as u32, read_with_zonos(&pieces, voice, models, cancel, progress)?),
@@ -169,16 +171,35 @@ impl<'a> Share<'a> {
     }
 }
 
+/// `pieces`, those too long for Kokoro in shorter ones: a price or a year is a few letters written and dozens said, and
+/// what does not fit was once left out without a word.
+fn fitting<'a>(
+    pieces: Vec<Piece<'a>>,
+    language: &str,
+    length: impl Fn(&str) -> Result<usize>,
+) -> Result<Vec<Piece<'a>>> {
+    let mut fit = Vec::new();
+    let mut rest: Vec<Piece> = pieces.into_iter().rev().collect();
+    while let Some(piece) = rest.pop() {
+        let halves = piece.halves(language);
+        if halves.len() < 2 || length(piece.text)? <= kokoro::LONGEST {
+            fit.push(piece);
+        } else {
+            rest.extend(halves.into_iter().rev());
+        }
+    }
+    Ok(fit)
+}
+
 fn read_english(
     pieces: &[Piece],
+    reader: &Reader,
     reads: &'static str,
     style: &Path,
     models: &Path,
-    data: &Path,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Vec<Option<Said>>> {
-    let reader = Reader::new(reads, data)?;
     let mut kokoro = Kokoro::load(reads, style, models)?;
     let mut share = Share::new(pieces, 0.0, 1.0, progress);
     let read = |(i, piece): (usize, &Piece)| {
@@ -422,7 +443,7 @@ mod kokoro {
     /// The samples of one step of the lengths.
     const STEP: usize = 600;
     const STYLE: usize = 256;
-    const LONGEST: usize = 509;
+    pub const LONGEST: usize = 509;
     /// Its letters, each at its number; a zero stands where no letter has the number.
     const SYMBOLS: &str = "$;:,.!?\0\0—…\"()“” \u{303}ʣʥʦʨᵝꭧAI\0\0\0\0\0O\0Q\0ST\0\0W\0Yᵊabcdef\0hijklmnopqrstuvwxyzɑɐɒæ\0\0βɔɕç\0ɖðʤə\0ɚɛɜ\0\0ɟ\0ɡ\0\0\0\0\0\0ɥ\0ɨɪʝ\0\0\0\0\0\0ɯɰŋɳɲɴø\0ɸθœ\0\0ɹ\0ɾɻ\0ʁɽʂʃʈʧ\0ʊʋ\0ʌɣɤ\0χʎ\0\0\0ʒʔ\0\0\0\0\0\0\0ˈˌː\0\0\0ʰ\0ʲ\0\0\0\0↓\0→↗↘\0\0\0ᵻ";
     /// How it writes what eSpeak NG writes with two letters, and the sounds it has no letter for.
@@ -468,6 +489,20 @@ mod kokoro {
         text.replace(['^', '-', '\u{329}'], "")
     }
 
+    /// Its numbers of what a sound says.
+    fn numbers(phonemes: &str, reads: &str) -> Vec<i64> {
+        let said = letters(phonemes, reads);
+        // eSpeak NG gives "I" no stress, and without one the voices swallow it at the start of a sentence.
+        let said = if said == "I" { format!("ˌ{said}") } else { said };
+        let number = |letter| SYMBOLS.chars().position(|s| s == letter && s != '\0').map(|n| n as i64);
+        said.chars().filter_map(number).collect()
+    }
+
+    /// How many of the `LONGEST` it may say at once `sounds` take.
+    pub fn length(sounds: &[Sound], reads: &str) -> usize {
+        sounds.iter().map(|sound| numbers(&sound.phonemes, reads).len()).sum()
+    }
+
     fn style(path: &Path) -> Result<Vec<f32>> {
         let bytes = std::fs::read(path).with_context(|| format!("Reading {}", path.display()))?;
         ensure!(bytes.len().is_multiple_of(STYLE * 4) && !bytes.is_empty(), "{} is damaged", path.display());
@@ -487,15 +522,12 @@ mod kokoro {
 
         /// Says `sounds`, those of the words `written`.
         pub fn say(&mut self, written: Vec<String>, sounds: &[Sound], cancel: &AtomicBool) -> Result<Said> {
-            let number = |letter| SYMBOLS.chars().position(|s| s == letter && s != '\0').map(|n| n as i64);
             let mut input = vec![0];
             let mut symbols = Vec::new();
             for sound in sounds {
                 let left = LONGEST + 1 - input.len();
-                let said = letters(&sound.phonemes, self.reads);
-                // eSpeak NG gives "I" no stress, and without one the voices swallow it at the start of a sentence.
-                let said = if said == "I" { format!("ˌ{said}") } else { said };
-                let numbers: Vec<i64> = said.chars().filter_map(number).take(left).collect();
+                // `fitting` leaves only a single endless word longer than fits.
+                let numbers: Vec<i64> = numbers(&sound.phonemes, self.reads).into_iter().take(left).collect();
                 symbols.push(numbers.len());
                 input.extend(numbers);
             }
@@ -527,5 +559,28 @@ mod kokoro {
             }
             Ok(Said { samples, written, spans })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Prices, sizes and years are short on paper and long when said: the end of such a text was left out, while its
+    /// captions stayed.
+    #[test]
+    fn an_english_voice_says_a_text_full_of_numbers_to_its_end() {
+        let data = std::env::temp_dir().join(format!("nuzky-numbers-{}", std::process::id()));
+        let reader = Reader::new("en-us", &data).unwrap();
+        let text = "In 1987 it cost $1,299.99, in 1994 $2,349.50 and in 2026 $3,899.95. ".repeat(6);
+        let length = |text: &str| Ok(kokoro::length(&reader.read(text)?.1, "en-us"));
+        let whole = pieces(&text, "en", Breath { fill: 400, longest: 400 });
+        assert!(whole.iter().any(|piece| length(piece.text).unwrap() > kokoro::LONGEST));
+        let fit = fitting(whole, "en", length).unwrap();
+        assert!(fit.iter().all(|piece| length(piece.text).unwrap() <= kokoro::LONGEST));
+        let words = |text: &str| text.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(fit.iter().flat_map(|piece| words(piece.text)).collect::<Vec<_>>(), words(&text));
+        assert!(fit.last().is_some_and(|piece| piece.ends_paragraph));
+        std::fs::remove_dir_all(data).ok();
     }
 }

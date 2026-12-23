@@ -154,6 +154,14 @@ pub fn left(voice: &Voice) -> u64 {
     files(voice).iter().map(|model| missing_model_bytes(&model.path(&dir), model.size)).sum()
 }
 
+/// Whether a download of the voice's own files stopped partway. Files it shares, such as the word timing model captions
+/// use, do not count: whoever has them has not said yes to the voice.
+pub fn started(voice: &Voice) -> bool {
+    let dir = nuzky_analysis::models_dir();
+    let left = |model: &Model| missing_model_bytes(&model.path(&dir), model.size);
+    voice.models().iter().any(|model| (1..model.size).contains(&left(model)))
+}
+
 /// Downloads the voice, going on where it stopped before. Whoever calls it has asked the person.
 pub fn download(voice: &Voice, cancel: &AtomicBool, progress: impl FnMut(f32, &str)) -> Result<()> {
     nuzky_vision::runtime::require()?;
@@ -182,7 +190,14 @@ pub fn remove(voice: &Voice) -> Result<()> {
     let turn = dir.join(NATURAL_TURN);
     let busy = "MODEL_IN_USE: Wait until the text is read aloud, then remove the voice.";
     let _turn = voice.natural().then(|| crate::speech_models::held(&turn, busy)).transpose()?;
-    for model in sharing(voice).flat_map(Voice::models) {
+    let shared: Vec<Model> = sharing(voice).flat_map(Voice::models).collect();
+    // A download on the command line would lose what it has and fail at its end.
+    let downloads = shared.iter().map(|model| {
+        let busy = "MODEL_IN_USE: Wait for the voice to download, then remove it.";
+        crate::speech_models::held(&dir.join(format!("{}.lock", model.file)), busy)
+    });
+    let _downloads = downloads.collect::<Result<Vec<_>>>()?;
+    for model in shared {
         for path in [model.path(&dir), dir.join(format!("{}.part", model.file))] {
             match std::fs::remove_file(&path) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
@@ -226,6 +241,15 @@ impl From<SpokenWord> for Said {
     }
 }
 
+/// How far reading aloud is.
+#[derive(Clone, Copy, Debug)]
+pub enum Reading {
+    /// Another natural voice reads on this computer, and this one waits for it.
+    Waiting,
+    /// The share of the text that is read.
+    At(f32),
+}
+
 /// Reads `text` aloud with `voice`, whose models are there, or answers what was made of them before: listening to a
 /// text and then adding it gives the same sound.
 pub fn make(
@@ -233,7 +257,7 @@ pub fn make(
     voice: &Voice,
     cache: &Path,
     cancel: &AtomicBool,
-    progress: &mut dyn FnMut(f32),
+    progress: &mut dyn FnMut(Reading),
 ) -> Result<Made> {
     let text = check_text(text, voice)?;
     let folder = cache.join("speech");
@@ -251,7 +275,9 @@ pub fn make(
     let spoken = if voice.natural() {
         speak_naturally(text, voice, &folder, cancel, progress)
     } else {
-        speak::speak(text, voice, &nuzky_analysis::models_dir(), &folder, None, cancel, progress)
+        speak::speak(text, voice, &nuzky_analysis::models_dir(), &folder, None, cancel, &mut |part| {
+            progress(Reading::At(part))
+        })
     }?;
     check_cancel(cancel)?;
     let words: Vec<Said> = spoken.words.into_iter().map(Said::from).collect();
@@ -269,12 +295,14 @@ fn speak_naturally(
     voice: &Voice,
     data: &Path,
     cancel: &AtomicBool,
-    progress: &mut dyn FnMut(f32),
+    progress: &mut dyn FnMut(Reading),
 ) -> Result<speak::Spoken> {
     require_here(voice)?;
     let models = nuzky_analysis::models_dir();
     nuzky_vision::models::require(&files(voice), &models)?;
-    let _turn = crate::transcript::recognition_slot(&models.join(NATURAL_TURN), cancel, |_| {})?;
+    let _turn = crate::transcript::recognition_slot(&models.join(NATURAL_TURN), cancel, |waiting| {
+        progress(if waiting { Reading::Waiting } else { Reading::At(0.0) });
+    })?;
     let timing = nuzky_analysis::align_model(voice.language).context("No model hears this voice's language")?;
     let aligner = Aligner::load(&models.join(timing.file))?;
     let listen = |words: &[&str], sound: &[f32]| {
@@ -289,7 +317,7 @@ fn speak_naturally(
             })
             .collect())
     };
-    speak::speak(text, voice, &models, data, Some(&listen), cancel, progress)
+    speak::speak(text, voice, &models, data, Some(&listen), cancel, &mut |part| progress(Reading::At(part)))
 }
 
 /// The sound `make` made under the name `sound`, for listening to it.

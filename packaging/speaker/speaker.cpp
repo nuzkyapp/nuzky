@@ -19,6 +19,10 @@
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
+#else
+#include <chrono>
+#include <thread>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -126,6 +130,15 @@ int main(int argc, char ** argv) {
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
     std::ios::sync_with_stdio(false);
+#ifndef _WIN32
+    // When Nuzky crashes, the rest of a sentence is not worth 7 GB of memory.
+    std::thread([parent = getppid()] {
+        while (getppid() == parent) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        }
+        _exit(1);
+    }).detach();
+#endif
     audiocpp_log_set(log_problems, nullptr);
 
     audiocpp_registry * registry = nullptr;

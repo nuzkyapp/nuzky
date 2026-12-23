@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use nuzky_engine::edit::EditCmd;
-use nuzky_mcp::read_aloud::{self, Made, Place};
+use nuzky_mcp::read_aloud::{self, Made, Place, Reading};
 use nuzky_session::Stamp;
 use nuzky_vision::models::Model;
 use nuzky_vision::speak::{VOICES, Voice};
@@ -44,6 +44,8 @@ pub struct VoiceInfo {
     pub size_mb: u32,
     /// What is left to download; 0 once it is here.
     pub download_mb: u32,
+    /// A download of it stopped partway, so it goes on without another question.
+    pub started: bool,
     /// The voices with the same one share a model and are removed together.
     pub model: String,
 }
@@ -82,6 +84,7 @@ impl From<&Voice> for VoiceInfo {
             }),
             size_mb: mb(models.iter().map(|model| model.size).sum()),
             download_mb: mb(read_aloud::left(voice)),
+            started: read_aloud::started(voice),
             model: models[0].file.into(),
         }
     }
@@ -148,8 +151,9 @@ fn read(
     }
     let from = if downloads { DOWNLOAD } else { 0.0 };
     report(from, Some("Reading aloud"));
-    let made = read_aloud::make(&request.text, voice, cache, cancel, &mut |part| {
-        report(from + part * (1.0 - from), Some("Reading aloud"));
+    let made = read_aloud::make(&request.text, voice, cache, cancel, &mut |now| match now {
+        Reading::Waiting => report(from, Some("Waiting for another natural voice to finish")),
+        Reading::At(part) => report(from + part * (1.0 - from), Some("Reading aloud")),
     })?;
     check_cancelled(cancel)?;
     Ok((voice, made))

@@ -26,6 +26,9 @@ START_US = 1_000_000
 
 
 def setup(r):
+    # Captions left their word timing model here, which a natural voice needs too: that is no download of the voice.
+    (r.work / 'data/nuzky/models').mkdir(parents=True, exist_ok=True)
+    (r.work / 'data/nuzky/models' / NATURAL[1]).symlink_to(MODELS / NATURAL[1])
     # Any bytes do, as the flow stops this download before it ends.
     half = r.work / 'czech-voice'
     half.write_bytes(bytes(3_700_147))
@@ -99,27 +102,28 @@ def natural_voices(r):
     if not natural:
         r.check('where the natural voices do not run, the list says why', 'run only on a Mac' in list_['text'] or 'need a Mac with 16 GB' in list_['text'], list_)
         return
-    r.check('the natural voices say what they need before anything is downloaded', len(natural) == 4 and '7.9 GB for all' in list_['text']
+    r.check('the natural voices say what they need before anything is downloaded', len(natural) == 4 and '7.5 GB download' in list_['text']
             and '7 GB of memory' in list_['text'] and 'work on this Mac' in list_['text'], list_)
     r.shot('read-aloud-voices-czech')
     label = lambda: r.s.run("return document.querySelector('#read-aloud-voices [data-voice-sample]').getAttribute('aria-label')")
     click(r, '#read-aloud-voices [data-voice-sample]')
+    wait(lambda: label() == 'Stop the sample of Jakub', 10)
+    r.shot('read-aloud-sample-playing')
     r.check('and are heard without a download', wait(lambda: label() == 'Stop the sample of Jakub', 10)
             and wait(lambda: label() == 'Play a sample of Jakub', 30) and not r.models.requests, [label(), r.models.requests])
     pick(r, 'Czech', 'cs-eliska')
-    r.check('picking one downloads nothing', 'Download Eliška' in panel(r)['text'] and '7.9 GB' in panel(r)['text'] and not r.models.requests, panel(r))
+    r.check('picking one downloads nothing', 'Download natural voices' in panel(r)['text'] and '7.5 GB' in panel(r)['text'] and not r.models.requests, panel(r))
     r.shot('read-aloud-natural-picked')
     click(r, '[data-get-voice]')
     asked = wait(lambda: r.s.run("const d = document.querySelector(arguments[0]); return d?.open ? d.innerText : ''", TERMS), 5)
-    r.check('Download asks with its size and memory', asked and '7.9 GB' in asked and '7 GB of memory' in asked, asked)
+    r.check('Download asks with its size and memory', asked and '7.5 GB' in asked and '7 GB of memory' in asked, asked)
     r.shot('read-aloud-natural-download')
     button(r, TERMS, 'Not now')
     r.check('Not now downloads nothing', not r.models.requests, r.models.requests)
 
 
 def reads_naturally(r):
-    for name in NATURAL:
-        (r.work / 'data/nuzky/models' / name).symlink_to(MODELS / name)
+    (r.work / 'data/nuzky/models' / NATURAL[0]).symlink_to(MODELS / NATURAL[0])
     r.s.run('window.__nuzky.store.getState().select([])')
     click(r, '[data-voiceover-button]')
     wait(lambda: not panel(r), 5)
@@ -233,6 +237,7 @@ def read_aloud(r):
     said = captions(r)
     words = ' '.join(c['text'].replace('\n', ' ') for c in said)
     inside = said and all(added[0]['startUs'] <= c['startUs'] < added[0]['startUs'] + added[0]['durationUs'] for c in said)
+    r.check('the voices stay closed to the picked one', not voices(r), voices(r))
     r.check('its captions say the text as it is written, while it is said', words == TEXT and inside, said)
     r.check('no speech model was needed for them', all(SOURCE in q['path'] for q in r.models.requests), r.models.requests)
     wait(lambda: 'Read again' in panel(r)['text'], 5)

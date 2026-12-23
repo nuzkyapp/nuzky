@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Loader2, Play, Plus, Square, TriangleAlert } from "lucide-react";
 import { api } from "../../lib/api";
-import { addBlocker, addSpeech, askForVoice, draft, listen, loadVoices, pickVoice, selectedSpeech, setCaptions, stopSpeech, useReadAloud, voiceJob } from "../../lib/readAloud";
+import { addBlocker, addSpeech, askForVoice, draft, listen, loadVoices, pickVoice, selectedSpeech, setCaptions, stopSpeech, useReadAloud, voiceDownload } from "../../lib/readAloud";
 import { stopPreview, useSounds } from "../../lib/sounds";
 import { useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
@@ -53,17 +53,18 @@ function Working({ phase, note, progress, onStop }: { phase: string; note?: stri
 
 /** What an optional voice that is not on this computer needs: its size and Download, in the place of the buttons. */
 function GetVoice({ voice }: { voice: VoiceInfo }) {
-  const job = useEditor((s) => s.jobs[voiceJob(voice.id)]);
-  if (job?.status === "running") return <Working phase={job.phase ?? `Downloading the voice ${voice.name}`} note="You can go on editing meanwhile." progress={job.progress} onStop={() => void api.cancelJob(job.id)} />;
-  const started = voice.downloadMb < voice.sizeMb;
+  const voices = useReadAloud((s) => s.voices);
+  const job = useEditor((s) => voiceDownload(s.jobs, voices, voice));
+  if (job) return <Working phase={voice.natural ? "Downloading the natural voices" : (job.phase ?? `Downloading the voice ${voice.name}`)} note="You can go on editing meanwhile." progress={job.progress} onStop={() => void api.cancelJob(job.id)} />;
+  const { started } = voice;
   const whole = formatBytes(voice.sizeMb * 1e6);
   return (
     <LockReason.Provider value={null}>
       <p className="tabular mb-2 text-[12px] leading-4 text-muted">
-        {started ? `${formatBytes((voice.sizeMb - voice.downloadMb) * 1e6)} of ${whole} downloaded.` : `A one-time download of ${whole}${voice.natural ? ", for all natural voices" : ""}.`} {voice.natural && naturalNeeds(voice)}
+        {started ? `${formatBytes((voice.sizeMb - voice.downloadMb) * 1e6)} of ${whole} downloaded.` : `A one-time download of ${formatBytes(voice.downloadMb * 1e6)}.`} {voice.natural && naturalNeeds(voice)}
       </p>
       <Button variant="primary" pill className="h-9 w-full" onClick={() => askForVoice(voice)} data-get-voice>
-        {started ? "Continue download" : `Download ${voice.name}…`}
+        {started ? "Continue download" : voice.natural ? "Download natural voices…" : `Download ${voice.name}…`}
       </Button>
     </LockReason.Provider>
   );
@@ -113,8 +114,13 @@ export function ReadAloud() {
   const unspoken = useNoVoice(text, voice?.id);
   const wanted = !!voice?.optional && voice.downloadMb > 0 && !voice.notHere;
   const error = wanted ? notDownloaded[voiceId] : failed;
-  const downloading = useEditor((s) => s.jobs[voiceJob(voiceId)]?.status === "running");
-  const pick = (id: string) => (edited ? draft(edited.clip.id, edited.speech, { voice: id }) : pickVoice(id));
+  const downloading = useEditor((s) => !!voiceDownload(s.jobs, voices, voice));
+  const [shown, setShown] = useState("English");
+  const pick = (id: string) => {
+    setListed(null);
+    if (edited) draft(edited.clip.id, edited.speech, { voice: id });
+    else pickVoice(id);
+  };
 
   useEffect(() => useReadAloud.setState({ failed: null }), [text, edited?.clip.id]);
 
@@ -146,7 +152,7 @@ export function ReadAloud() {
   };
   return (
     <div
-      className="-mx-1 -mt-1 flex min-h-0 flex-1 flex-col overflow-y-auto px-1 pt-1"
+      className="flex min-h-0 flex-1 flex-col"
       onKeyDown={(e) => {
         if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
         e.preventDefault();
@@ -154,9 +160,10 @@ export function ReadAloud() {
         add();
       }}
     >
-      <div className="flex flex-1 shrink-0 flex-col [&_textarea]:min-h-[88px]">
+      {/* The scrollbar lies in the panel's own margin, so nothing moves aside for it. */}
+      <div className="scroll-shown -mx-3.5 flex min-h-0 flex-1 flex-col overflow-y-scroll pr-1 pb-1 pl-3.5 [&_textarea]:min-h-[88px]">
       <LockReason.Provider value={null}>
-        <VoicePicker key={edited?.clip.id ?? "new"} voices={voices} value={voiceId} listed={listed} onChange={pick} />
+        <VoicePicker key={edited?.clip.id ?? "new"} voices={voices} value={voiceId} listed={listed} onChange={pick} onShown={setShown} />
       </LockReason.Provider>
       {edited && change ? (
         <>
@@ -183,7 +190,7 @@ export function ReadAloud() {
           />
         </>
       ) : (
-        <ScriptField disabled={lock} label="Text" placeholder={`Paste or write in ${voice?.speaks.split(" (")[0] ?? "English"} what the voice should say`} />
+        <ScriptField disabled={lock} label="Text" placeholder={`Paste or write in ${voice?.speaks.split(" (")[0] ?? shown} what the voice should say`} />
       )}
       </div>
 
@@ -221,14 +228,14 @@ export function ReadAloud() {
           </div>
         )}
         {job ? (
-          <Working phase={running?.phase ?? "Reading aloud"} note={voice?.natural ? "A natural voice takes about as long as the speech itself. You can go on editing meanwhile." : undefined} progress={running?.progress ?? 0} onStop={stopSpeech} />
+          <Working phase={running?.phase ?? "Reading aloud"} note={voice?.natural ? `About ${Math.max(1, Math.round(text.trim().length / 14))} s of speech, and a natural voice takes about as long to read it. You can go on editing meanwhile.` : undefined} progress={running?.progress ?? 0} onStop={stopSpeech} />
         ) : wanted ? (
           <GetVoice voice={voice} />
         ) : (
           <>
-            {!follows && <Checkbox label="Add captions" checked={captions} onChange={setCaptions} />}
+            {!follows && voice && <Checkbox label="Add captions" checked={captions} onChange={setCaptions} />}
             <p className={`mb-2 text-[12px] leading-4 text-muted ${follows ? "" : "mt-2"}`}>
-              {follows ? "The captions of this speech change too." : <>{edited ? "The new speech starts" : "Starts"} at <span className="tabular">{formatTime(edited?.clip.startUs ?? playhead)}</span>.</>}
+              {!voice ? "Pick a voice above to have your text read." : follows ? "The captions of this speech change too." : <>{edited ? "The new speech starts" : "Starts"} at <span className="tabular">{formatTime(edited?.clip.startUs ?? playhead)}</span>.</>}
               {!unspoken && !!voice?.downloadMb && ` The first time, the voice is downloaded (${voice.downloadMb} MB).`}
             </p>
             <div className="flex gap-2">

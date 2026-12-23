@@ -2210,8 +2210,9 @@ impl Backend {
             state.stamp.clone(),
             move |cancel, progress| {
                 vision_models::ensure(&read_aloud::files(voice), &refused, &cancel, &progress)?;
-                let made = read_aloud::make(&text, voice, &cache, &cancel, &mut |part| {
-                    progress.set("reading_aloud", Some(part));
+                let made = read_aloud::make(&text, voice, &cache, &cancel, &mut |now| match now {
+                    read_aloud::Reading::Waiting => progress.set("waiting_for_another_voice", None),
+                    read_aloud::Reading::At(part) => progress.set("reading_aloud", Some(part)),
                 })?;
                 let host = host.upgrade().context("APP_CLOSED: project is closed")?;
                 let asset = read_aloud::keep(&made, &text, voice, &transcripts)?;

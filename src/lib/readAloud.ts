@@ -184,7 +184,7 @@ export function toggleSample(voice: VoiceInfo) {
 /** Asks before a voice is downloaded; one stopped partway was agreed to already, so it goes on at once. */
 export function askForVoice(voice: VoiceInfo) {
   const agreed = !voice.terms || voice.terms.agreed;
-  if (agreed && voice.downloadMb < voice.sizeMb) void downloadVoice(voice);
+  if (agreed && voice.started) void downloadVoice(voice);
   else useReadAloud.setState({ asking: voice });
 }
 
@@ -206,6 +206,10 @@ async function downloadVoice(voice: VoiceInfo) {
   }
 }
 
+/** The job that downloads the voice, also when another one that shares its model was asked for. */
+export const voiceDownload = (jobs: Record<string, JobEvent>, voices: VoiceInfo[] | null, voice: VoiceInfo | undefined) =>
+  voices?.filter((v) => v.model === voice?.model).map((v) => jobs[voiceJob(v.id)]).find((j) => j?.status === "running");
+
 /** Whether the voiceover panel shows how far the job that downloads a voice is: an optional one, while nothing is read. */
 export function voiceShown(job: string) {
   const { phase, mode } = useVoiceover.getState();
@@ -213,7 +217,7 @@ export function voiceShown(job: string) {
   const { voice, voices, drafts, job: reading } = useReadAloud.getState();
   const edited = selectedSpeech(snap?.project, selection);
   const picked = edited ? (drafts[edited.clip.id]?.voice ?? edited.speech.voice) : voice;
-  return view === "editor" && phase !== "closed" && mode === "read" && !reading && job === voiceJob(picked) && !!voices?.find((v) => v.id === picked)?.optional;
+  return view === "editor" && phase !== "closed" && mode === "read" && !reading && !!voices?.some((v) => v.optional && job === voiceJob(v.id) && v.model === voices.find((p) => p.id === picked)?.model);
 }
 
 export async function onVoiceJob(job: JobEvent) {

@@ -37,7 +37,7 @@ function VoiceRow({ voices }: { voices: VoiceInfo[] }) {
   const notDownloaded = useReadAloud((s) => voices.map((v) => s.notDownloaded[v.id]).find(Boolean));
   const [kept, setKept] = useState<string | null>(null);
   const here = voices.some((v) => v.downloadMb === 0);
-  const started = !here && voice.downloadMb < voice.sizeMb;
+  const started = !here && voice.started;
   const [got, whole] = [voice.sizeMb - voice.downloadMb, voice.sizeMb].map((mb) => formatBytes(mb * 1e6));
   const state = here ? "" : started ? `, ${got} downloaded` : voice.optional ? ", not downloaded" : ", downloaded when one first reads";
   const remove = async () => {

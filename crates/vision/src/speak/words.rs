@@ -105,6 +105,16 @@ fn sentence_ends(text: &str, language: &str) -> Vec<usize> {
     ends
 }
 
+impl<'a> Piece<'a> {
+    /// The same text in shorter pieces, about halves.
+    pub fn halves(&self, language: &str) -> Vec<Piece<'a>> {
+        let parts = short(self.text, language, self.text.chars().count().div_ceil(2) + 1);
+        let last = parts.len().saturating_sub(1);
+        let piece = |(i, text)| Piece { text, ends_paragraph: self.ends_paragraph && i == last };
+        parts.into_iter().enumerate().map(piece).collect()
+    }
+}
+
 /// `sentence` in parts of at most `longest` characters, broken after a comma or another pause where there is one, else
 /// between words.
 fn short<'a>(sentence: &'a str, language: &str, longest: usize) -> Vec<&'a str> {

@@ -610,7 +610,11 @@ fn read_aloud(path: &Path, text: &str, rest: &[&str]) -> Result<()> {
     install_models(&voice.models())?;
     let (cache, cancel, start) = (cache_dir(), AtomicBool::new(false), Instant::now());
     let mut shown = 0;
-    let made = read_aloud::make(&text, voice, &cache, &cancel, &mut |done| {
+    let made = read_aloud::make(&text, voice, &cache, &cancel, &mut |now| {
+        let done = match now {
+            read_aloud::Reading::Waiting => return eprintln!("Waiting for another natural voice to finish"),
+            read_aloud::Reading::At(done) => done,
+        };
         let pct = (done * 100.0) as u32;
         if pct >= shown + 10 {
             shown = pct;

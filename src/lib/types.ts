@@ -4284,6 +4284,10 @@ export type VoiceInfo = {
    */
   downloadMb: number,
   /**
+   * A download of it stopped partway, so it goes on without another question.
+   */
+  started: boolean,
+  /**
    * The voices with the same one share a model and are removed together.
    */
   model: string,
