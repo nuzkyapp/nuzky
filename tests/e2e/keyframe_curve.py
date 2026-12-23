@@ -22,12 +22,18 @@ return h && {{x: h.x + h.width / 2, y: h.y + h.height / 2}};"""
 PLOT = f"return document.querySelector('{CONTROLS} [data-curve-plot]').getBoundingClientRect().height"
 POINTER = """document.elementFromPoint(arguments[1], arguments[2]).dispatchEvent(new PointerEvent(arguments[0],
   {bubbles: true, cancelable: true, button: 0, buttons: arguments[0] === 'pointerup' ? 0 : 1, clientX: arguments[1], clientY: arguments[2], pointerType: 'mouse'}));"""
+RULER = '[data-ruler]'
 PLAYHEAD = 'return window.__nuzky.store.getState().timeUs'
 TYPE = f"""const i = document.querySelector(`{CONTROLS} input[aria-label="${{arguments[0]}}"]`);
 i.focus();
 Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, arguments[1]);
 i.dispatchEvent(new Event('input', {{bubbles: true}}));
-if (arguments[2]) document.querySelector('aside[aria-label=Inspector] input[type=range]').dispatchEvent(new PointerEvent('pointerdown', {{bubbles: true, button: 0}}));
+const at = arguments[2] && document.querySelector(arguments[2]);
+if (at) {{
+  const r = at.getBoundingClientRect();
+  at.dispatchEvent(new PointerEvent('pointerdown', {{bubbles: true, cancelable: true, button: 0, pointerId: 1, clientX: r.left + (arguments[3] ?? r.width / 2), clientY: r.top + r.height / 2}}));
+  window.dispatchEvent(new PointerEvent('pointerup', {{bubbles: true, button: 0, pointerId: 1}}));
+}}
 i.blur();"""
 
 
@@ -81,9 +87,13 @@ def keyframe_curve(r):
     r.s.run(TYPE, 'End handle progress', '130')
     r.check('a typed number sets it exactly', wait(lambda: abs(eases()[0]['curve'][3] - 1.3) < 1e-6, 5), eases()[0])
     still()
-    r.s.run(TYPE, 'Start handle progress', '90', True)
+    r.s.run(TYPE, 'Start handle progress', '90', 'aside[aria-label=Inspector] input[type=range]')
     r.check('a number left by pressing Scale is kept and starts no pass under the slider', wait(lambda: abs(eases()[0]['curve'][1] - 0.9) < 1e-6, 5)
             and not wait(lambda: r.s.run(PLAYHEAD) != 0, 0.6), (eases()[0], r.s.run(PLAYHEAD)))
+    r.s.run(TYPE, 'Start handle progress', '80', RULER, 90)
+    r.check('a number left by pressing the ruler over the next move stays with its own move', wait(lambda: abs(eases()[0]['curve'][1] - 0.8) < 1e-6, 5)
+            and wait(lambda: r.s.run(PLAYHEAD) > 1_000_000, 3) and eases()[1] == 'linear', (eases(), r.s.run(PLAYHEAD)))
+    r.seek(0)
     shaped = eases()[0]
 
     r.key('Shift')

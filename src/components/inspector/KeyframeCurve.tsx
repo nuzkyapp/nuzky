@@ -55,7 +55,7 @@ export function KeyframeCurve({ clip, index }: { clip: Clip; index: number }) {
   };
   const everywhere = () =>
     void editClip(clip.id, (c) => {
-      const keyframes = withEaseEverywhere(c, ease);
+      const keyframes = withEaseEverywhere(c, c.keyframes.find((k) => k.tUs === tUs)?.ease ?? ease);
       return keyframes && { type: "setKeyframes", clipId: c.id, keyframes };
     });
   const number = (end: 0 | 1, axis: 0 | 1) => {

@@ -32,7 +32,17 @@ let sweep: Sweep | null = null;
 let elsewhere = false;
 const inControls = (e: Event) => !!(e.target as Element | null)?.closest?.("[data-curve-controls]");
 if (typeof window !== "undefined") {
-  window.addEventListener("pointerdown", (e) => (elsewhere = !inControls(e)), true);
+  window.addEventListener(
+    "pointerdown",
+    (e) => {
+      elsewhere = !inControls(e);
+      // A number still being typed belongs to the move it was typed for: it is kept before the press can move the
+      // playhead to another move or select another clip.
+      const field = document.activeElement;
+      if (elsewhere && field instanceof HTMLInputElement && field.closest("[data-curve-controls]")) field.blur();
+    },
+    true,
+  );
   window.addEventListener("keydown", () => (elsewhere = false), true);
 }
 
