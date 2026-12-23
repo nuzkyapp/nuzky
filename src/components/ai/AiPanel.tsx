@@ -61,6 +61,7 @@ import {
   stop,
   useAgent,
   type AgentErrorCode,
+  type AgentId,
   type AiAbout,
   type Attachment,
   type ChatItem,
@@ -82,7 +83,7 @@ import { chose } from "../../lib/exit";
 import { openSettings } from "../../lib/settings";
 import { AI_EDITING, openRecap, undoRun, useAiLocked, useEditor } from "../../lib/store";
 import { formatLength, formatTime, whenLabel } from "../../lib/time";
-import { Button, IconButton, LockReason, ProgressBar, Segmented, lockedProps } from "../ui";
+import { Button, IconButton, LockReason, ProgressBar, SegThumb, Segmented, lockedProps } from "../ui";
 import { MODEL_QUESTION, answerModelQuestion } from "../ModelQuestionDialog";
 import { LooksCard, MemberView, SharedPart, TeamDone, TeamMenu, TeamTabs } from "./Team";
 import { Markdown } from "./Markdown";
@@ -92,6 +93,7 @@ import { ContinueButton } from "../settings/ChatGptSection";
 import { openWebPage } from "../WebPage";
 import { continueWithChatGpt, openChatGpt, planReady, useChatGpt } from "../../lib/chatgpt";
 import { EFFORTS, chooseEffort, chooseModel, effortLabel, loadModels, ownDefault, ownDefaultLabel, resolved, useModels } from "../../lib/models";
+import type { AgentModel } from "../../lib/types";
 import { moveFloatBy, startMove } from "./AiDock";
 import { useKeyLabels } from "../../lib/keys";
 
@@ -145,6 +147,11 @@ export function Menu({
       window.removeEventListener("keydown", esc, true);
     };
   }, [open]);
+  const fitAboveTrigger = (menu: HTMLDivElement | null) => {
+    const panel = menu?.closest("aside");
+    if (!up || !menu || !panel || !triggerRef.current) return;
+    menu.style.maxHeight = `${triggerRef.current.getBoundingClientRect().top - panel.getBoundingClientRect().top - 16}px`;
+  };
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
     e.stopPropagation();
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -162,11 +169,12 @@ export function Menu({
       {trigger({ open, toggle: () => setOpen(!open), ref: triggerRef })}
       {open && (
         <div
+          ref={fitAboveTrigger}
           data-exit
           role="menu"
           aria-label={label}
           onKeyDown={onKey}
-          className={`overlay menu-in absolute ${place} z-50 rounded-xl p-1 ${width} ${up ? "bottom-9" : "top-9"} ${ORIGIN[`${up ? "bottom" : "top"}-${place?.includes("right") ? "right" : "left"}`]}`}
+          className={`overlay menu-in absolute flex flex-col overflow-y-auto ${place} z-50 rounded-xl p-1 ${width} ${up ? "bottom-9" : "top-9"} ${ORIGIN[`${up ? "bottom" : "top"}-${place?.includes("right") ? "right" : "left"}`]}`}
         >
           {children(close)}
         </div>
@@ -195,7 +203,7 @@ export function MenuItem({ checked, disabled, reason, tall = false, onClick, chi
               onClick();
             }
       }
-      className={`flex w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-fg hover:bg-white/[.08] ${tall ? "" : "h-8"} aria-disabled:cursor-not-allowed aria-disabled:text-muted aria-disabled:hover:bg-transparent`}
+      className={`flex w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-[13px] text-fg hover:bg-white/[.08] ${tall ? "" : "h-8"} aria-disabled:cursor-not-allowed aria-disabled:text-muted aria-disabled:hover:bg-transparent`}
     >
       <span className="flex w-4 shrink-0 justify-center">{checked && <Check size={14} className="text-accent" />}</span>
       {children}
@@ -256,6 +264,12 @@ function PlaceMenu({ panel }: { panel: React.RefObject<HTMLElement | null> }) {
   );
 }
 
+/** Signing in is how ChatGPT gets ready, so it is offered at once. */
+function pickAgent(agent: AgentId) {
+  chooseAgent(agent);
+  if (agent === "chatgpt" && !planReady(useChatGpt.getState().status)) openChatGpt();
+}
+
 function AgentMenu() {
   const agents = useAgent((s) => s.agents);
   const agent = useAgent((s) => s.agent);
@@ -289,7 +303,7 @@ function AgentMenu() {
               disabled={!a.path || busy}
               reason={!a.path ? `${agentName(a.id, agents)} is not installed` : "Wait for the answer, or stop it"}
               onClick={() => {
-                chooseAgent(a.id);
+                pickAgent(a.id);
                 close();
               }}
             >
@@ -302,10 +316,8 @@ function AgentMenu() {
             disabled={busy}
             reason="Wait for the answer, or stop it"
             onClick={() => {
-              chooseAgent("chatgpt");
+              pickAgent("chatgpt");
               close();
-              // Signing in is how ChatGPT gets ready, so it is offered at once.
-              if (!planReady(chatgpt)) openChatGpt();
             }}
           >
             <span className="flex-1">ChatGPT</span>
@@ -1223,6 +1235,16 @@ function Composer() {
   return (
     <div className="shrink-0 px-2.5 pb-2.5">
       {otherRun && <OtherRun label={otherRun} />}
+      {plan && !demo && (
+        <div className="mb-1.5 flex items-center gap-1.5 px-1 text-[12px] text-muted">
+          <ChatGptLogo size={12} className="shrink-0" />
+          Using ChatGPT plan
+          <span aria-hidden>·</span>
+          <button type="button" title="Review and limit what Nuzky uses, in ChatGPT's settings" onClick={() => openWebPage("chatGptUsage")} className="text-accent hover:underline">
+            Manage usage
+          </button>
+        </div>
+      )}
       {/* A click on the model menu or its button keeps the focus there, which the menu needs to stay open. */}
       <div data-tour="ai-field" onClick={(e) => !(e.target as Element).closest("[role=menu],[aria-haspopup=menu]") && field.current?.focus()} className="rounded-xl border border-white/[.08] bg-white/[.055] px-2.5 pb-1.5 pt-2 transition-colors duration-[120ms] has-[textarea:focus]:border-accent">
         {about === "style" && (
@@ -1412,26 +1434,14 @@ function Composer() {
           )}
         </div>
       </div>
-      {plan && !demo && (
-        <div className="mt-1.5 flex items-center gap-1.5 px-1 text-[12px] text-muted">
-          <ChatGptLogo size={12} className="shrink-0" />
-          Using ChatGPT plan
-          <span aria-hidden>·</span>
-          <button type="button" title="Review and limit what Nuzky uses, in ChatGPT's settings" onClick={() => openWebPage("chatGptUsage")} className="text-accent hover:underline">
-            Manage usage
-          </button>
-        </div>
-      )}
     </div>
   );
 }
 
-/** The model and effort the panel sends with: one button, and a menu with the models over the effort. */
+/** The agent, model and effort the panel sends with: one button, and a menu with the agents beside their models, over the effort. */
 function ModelMenu() {
-  const about = useContext(About);
   const agent = useAgent((s) => s.agent);
   const models = useModels();
-  const list = models.lists[agent];
   const error = models.errors[agent];
   const { model, effort, efforts } = resolved(agent, models);
   // Without a model Claude Code, OpenCode and Gemini use their own setting, and so does Codex when its list didn't load.
@@ -1440,9 +1450,9 @@ function ModelMenu() {
     <Menu
       label="Model"
       up
-      // From the field's edge, so it fits the narrowest panel, 300 px.
-      width="w-64"
-      place={about === "project" ? "-left-[72px]" : "-left-9"}
+      width="max-w-[344px]"
+      place="-inset-x-2"
+      row
       shrink
       trigger={({ open, toggle, ref }) => (
         <button
@@ -1451,7 +1461,7 @@ function ModelMenu() {
           aria-haspopup="menu"
           aria-expanded={open}
           aria-label={`Model: ${name}${effort ? `, effort: ${effortLabel(effort)}` : ""}`}
-          title="Choose the model and effort"
+          title="Choose the agent, model and effort"
           onClick={toggle}
           className={`flex h-7 min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 text-[12px] text-fg/85 hover:bg-white/[.08] ${open ? "bg-white/[.08]" : ""}`}
         >
@@ -1469,55 +1479,144 @@ function ModelMenu() {
       )}
     >
       {() => (
-        <>
-          <p className="px-2 pb-1 pt-1.5 text-[12px] font-semibold text-muted">Model</p>
-          {ownDefault(agent) && (
-            <MenuItem checked={!model} onClick={() => chooseModel(agent, null)}>
-              Default
-              <span className="ml-auto text-[12px] text-muted">{ownDefaultLabel(agent)}</span>
-            </MenuItem>
-          )}
-          {error ? (
-            <>
-              <p className="flex gap-1.5 px-2 py-1.5 text-[12px] leading-[17px] text-fg/85">
-                <AlertCircle size={13} className="mt-0.5 shrink-0 text-danger" />
-                {error}
-              </p>
-              <MenuItem onClick={() => void loadModels(agent, agent === "chatgpt" ? models.chatgptFor : null)}>Try again</MenuItem>
-            </>
-          ) : !list ? (
-            <p className="flex items-center gap-1.5 px-2 py-1.5 text-[12px] text-muted">
-              <Loader2 size={13} className="shrink-0 animate-spin text-accent" />
-              Loading models…
-            </p>
-          ) : (
-            list.map((m) => (
-              <MenuItem key={m.slug} checked={m.slug === model?.slug} onClick={() => chooseModel(agent, m.slug)}>
-                <span className="truncate">{m.displayName}</span>
-              </MenuItem>
-            ))
-          )}
+        <div className="flex h-[284px] min-h-[184px] shrink flex-col">
+          <div className="flex min-h-0 flex-1">
+            <AgentRail />
+            <div className="my-1 w-px shrink-0 bg-white/[.08]" />
+            <ModelList key={agent} />
+          </div>
           {efforts.length > 0 && (
-            <>
-              <div className="mx-1.5 my-1 h-px bg-white/[.08]" />
-              <p className="px-2 pb-1 pt-1.5 text-[12px] font-semibold text-muted">Effort</p>
-              <div className="px-1.5">
-                <Segmented
-                  compact
-                  label="Effort"
-                  value={effort}
-                  options={efforts.map((e) => ({ id: e, label: EFFORTS[e]?.short ?? effortLabel(e), title: effortLabel(e) }))}
-                  onChange={(e) => chooseEffort(agent, e)}
-                />
+            <div className="shrink-0 px-1 pb-1">
+              <div className="my-1 h-px bg-white/[.08]" />
+              <div className="flex items-baseline gap-3 px-1 pb-1.5 pt-1 text-[12px] leading-[16px]">
+                <span className="font-medium text-fg">Effort</span>
+                <span className="ml-auto min-w-0 truncate text-muted" aria-live="polite">
+                  {effort ? (EFFORTS[effort]?.hint ?? `${effortLabel(effort)} effort.`) : "Uses your Claude Code setting."}
+                </span>
               </div>
-              <p className="px-2 pb-1.5 pt-1.5 text-[12px] leading-[16px] text-muted" aria-live="polite">
-                {effort ? (EFFORTS[effort]?.hint ?? `${effortLabel(effort)} effort.`) : "Uses your Claude Code setting."}
-              </p>
-            </>
+              <Segmented
+                compact
+                label="Effort"
+                value={effort}
+                options={efforts.map((e) => ({ id: e, label: EFFORTS[e]?.short ?? effortLabel(e), title: effortLabel(e) }))}
+                onChange={(e) => chooseEffort(agent, e)}
+              />
+            </div>
           )}
-        </>
+        </div>
       )}
     </Menu>
+  );
+}
+
+const CHOSEN_MODEL = "[role=menuitemradio][aria-checked=true]";
+
+/** The agents of the model menu, one Tab stop: ↑/↓ move between them, → goes to the models. */
+function AgentRail() {
+  const agents = useAgent((s) => s.agents);
+  const agent = useAgent((s) => s.agent);
+  const left = useAgent((s) => s.jobs.some((j) => j.status === "running"));
+  const signedIn = useChatGpt((s) => planReady(s.status));
+  const ready: AgentId[] = [...(agents ?? []).filter((a) => a.path).map((a) => a.id), "chatgpt"];
+  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    const rows = [...e.currentTarget.querySelectorAll<HTMLElement>("button")];
+    const i = rows.indexOf(document.activeElement as HTMLElement);
+    const menu = e.currentTarget.closest("[role=menu]");
+    const to =
+      e.key === "ArrowRight"
+        ? (menu?.querySelector<HTMLElement>(CHOSEN_MODEL) ?? menu?.querySelector<HTMLElement>("[role^=menuitem]"))
+        : { ArrowDown: rows[(i + 1) % rows.length], ArrowUp: rows[(i + rows.length - 1) % rows.length], Home: rows[0], End: rows[rows.length - 1] }[e.key];
+    if (!to) return;
+    e.preventDefault();
+    e.stopPropagation();
+    to.focus();
+  };
+  return (
+    <div className="w-[92px] shrink-0 overflow-y-auto p-1">
+      <div role="group" aria-label="Agent" className="relative flex flex-col" onKeyDown={onKey}>
+        <SegThumb value={agent} className="rounded-lg" />
+        {ready.map((id) => {
+          const signIn = id === "chatgpt" && !signedIn;
+          return (
+            <button
+              key={id}
+              type="button"
+              data-seg={id}
+              aria-pressed={id === agent}
+              tabIndex={id === agent ? 0 : -1}
+              title={id === agent ? undefined : `${signIn ? "Opens signing in to ChatGPT and starts" : "Starts"} a new chat${left ? ", and stops what the agent is still doing" : ""}. Your message stays.`}
+              onClick={(e) => {
+                e.currentTarget.focus();
+                pickAgent(id);
+              }}
+              className={`relative h-8 shrink-0 rounded-lg px-2 text-left text-[13px] whitespace-nowrap transition-colors duration-[120ms] ease-out ${id === agent ? "font-medium text-fg" : "text-fg/70 hover:text-fg"}`}
+            >
+              {id === "claude" ? "Claude" : agentName(id, agents)}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** OpenCode names a model `provider/model`; the other agents name no provider. */
+const providerOf = (m?: AgentModel) => (m?.displayName.includes("/") ? m.displayName.slice(0, m.displayName.indexOf("/")) : "");
+
+/** The chosen agent's models, under their provider when they name one. ← goes to the agents. */
+function ModelList() {
+  const agent = useAgent((s) => s.agent);
+  const models = useModels();
+  const list = models.lists[agent];
+  const error = models.errors[agent];
+  const { model } = resolved(agent, models);
+  const scroller = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const box = scroller.current;
+    const chosen = box?.querySelector<HTMLElement>(CHOSEN_MODEL);
+    if (box && chosen) box.scrollTop = chosen.offsetTop - (box.clientHeight - chosen.offsetHeight) / 2;
+  }, [list]);
+  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "ArrowLeft") return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.closest("[role=menu]")?.querySelector<HTMLElement>("[aria-label=Agent] [aria-pressed=true]")?.focus();
+  };
+  return (
+    <div ref={scroller} onKeyDown={onKey} className="scroll-shown relative min-w-0 flex-1 scroll-py-1 overflow-y-auto p-1">
+      {ownDefault(agent) && (
+        <MenuItem checked={!model} onClick={() => chooseModel(agent, null)}>
+          <span className="flex-1" title={ownDefaultLabel(agent)}>
+            Default
+          </span>
+        </MenuItem>
+      )}
+      {error ? (
+        <>
+          <p className="flex gap-1.5 px-2 py-1.5 text-[12px] leading-[17px] text-fg/85">
+            <AlertCircle size={13} className="mt-0.5 shrink-0 text-danger" />
+            {error}
+          </p>
+          <MenuItem onClick={() => void loadModels(agent, agent === "chatgpt" ? models.chatgptFor : null)}>Try again</MenuItem>
+        </>
+      ) : !list ? (
+        <p className="flex h-8 items-center gap-2 px-2 text-[12px] text-muted">
+          <Loader2 size={14} className="shrink-0 animate-spin text-accent" />
+          Loading models…
+        </p>
+      ) : (
+        list.map((m, i) => (
+          <Fragment key={m.slug}>
+            {providerOf(m) !== providerOf(list[i - 1]) && <p className="truncate px-2 pb-1 pt-2 text-[12px] leading-[16px] text-muted">{providerOf(m)}</p>}
+            <MenuItem checked={m.slug === model?.slug} onClick={() => chooseModel(agent, m.slug)}>
+              <span className="truncate" title={m.displayName}>
+                {m.displayName.slice(providerOf(m) ? providerOf(m).length + 1 : 0)}
+              </span>
+            </MenuItem>
+          </Fragment>
+        ))
+      )}
+    </div>
   );
 }
 

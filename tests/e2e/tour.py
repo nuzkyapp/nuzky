@@ -35,7 +35,7 @@ return {demo: a.demo, status: a.status, draft: a.draft, chat: a.chat,
         items: a.items.map((i) => ({kind: i.kind, text: i.text ?? i.label ?? null, stopped: i.stopped ?? null, undone: i.undone ?? null,
                                     steps: i.steps?.map((s) => [s.title, s.status]) ?? null})),
         header: panel?.querySelector('header')?.innerText ?? null, agentMenu: !!panel?.querySelector('button[title="Choose the agent"]'),
-        modelMenu: !!panel?.querySelector('button[title="Choose the model and effort"]'), attach: !!panel?.querySelector('button[aria-label^="Attach"]'),
+        modelMenu: !!panel?.querySelector('button[title="Choose the agent, model and effort"]'), attach: !!panel?.querySelector('button[aria-label^="Attach"]'),
         separators: panel ? [...panel.querySelectorAll('[role=separator]')].map((s) => s.textContent.trim()) : [],
         undo: (() => { const b = panel?.querySelector('[data-run-card] button[title="Undo everything the AI did for this message"]'); return b ? b.getAttribute('aria-disabled') !== 'true' : null; })(),
         readOnly: panel?.querySelector('textarea')?.readOnly ?? null};"""

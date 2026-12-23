@@ -80,7 +80,7 @@ def alive(pid):
         return False
 
 
-MODEL = "return document.querySelector('aside[aria-label=AI] button[title=\"Choose the model and effort\"]')?.textContent.trim()"
+MODEL = "return document.querySelector('aside[aria-label=AI] button[title=\"Choose the agent, model and effort\"]')?.textContent.trim()"
 MODELS = "return [...document.querySelectorAll('[role=menu][aria-label=Model] [role^=menuitem]')].map((b) => b.textContent.trim())"
 EFFORT = """return [...document.querySelectorAll('[role=menu][aria-label=Model] [role=group][aria-label=Effort] button')]
   .map((b) => [b.textContent.trim(), b.getAttribute('aria-pressed')])"""
@@ -89,7 +89,7 @@ MENU = '[role=menu][aria-label=Model]'
 
 def open_models(r):
     """Focuses the button first, as a real click does, so a focus moving away would close the menu here too."""
-    r.s.run("const b = document.querySelector('aside[aria-label=AI] button[title=\"Choose the model and effort\"]'); b.focus(); b.click()")
+    r.s.run("const b = document.querySelector('aside[aria-label=AI] button[title=\"Choose the agent, model and effort\"]'); b.focus(); b.click()")
 
 
 def flag(argv, name):
@@ -453,7 +453,7 @@ def ai_panel_chatgpt(r):
                   and ('apply_edits' in {t['name'] for t in body['tools'][0]['tools']}) == (n > 0)
                   for n, (request, body) in enumerate(zip(requests, bodies))), {'requests': len(bodies), 'server_errors': server.errors})
         # The instructions are short: that there is a style, the guide's rules and its topics, then the style; no section.
-        note, topics, style = 'This creator has their own editing style', 'get_guide(topics)', STYLE.strip()
+        note, topics, style = 'This creator has their own editing style', 'get_guide(topics)', STYLE.split('\n\n')[1].strip()
         styled = lambda text: (all(part in text for part in (note, heading, topics, style))
                                and text.index(note) < text.index(heading) < text.index(topics) < text.index(style)
                                and '\n## ' not in text and len(text) < 6000)
@@ -649,7 +649,7 @@ def ai_panel_jobs(r):
 
     open_models(r)
     r.check("an older Claude Code that names no models still offers its aliases, with every effort",
-            wait(lambda: r.s.run(MODELS) == ['DefaultClaude Code setting', 'Fable', 'Opus', 'Sonnet', 'Haiku'], 10)
+            wait(lambda: r.s.run(MODELS) == ['Default', 'Fable', 'Opus', 'Sonnet', 'Haiku'], 10)
             and [e for e, _ in r.s.run(EFFORT)] == ['Low', 'Med', 'High', 'X-High', 'Max'],
             {'models': r.s.run(MODELS), 'effort': r.s.run(EFFORT)})
     r.key('Escape')
@@ -947,7 +947,7 @@ def ai_panel(r):
             {'button': r.s.run(MODEL), 'argv': first['argv']})
     open_models(r)
     r.check("the menu offers Default and each model Claude Code names, by its version and once, with no effort picked and the line saying why",
-            wait(lambda: r.s.run(MODELS) == ['DefaultClaude Code setting', 'Opus 5.5', 'Fable 5.1', 'Sonnet 5.5'], 10)
+            wait(lambda: r.s.run(MODELS) == ['Default', 'Opus 5.5', 'Fable 5.1', 'Sonnet 5.5'], 10)
             and [e for e, _ in r.s.run(EFFORT)] == ['Low', 'Med', 'High', 'X-High', 'Max']
             and all(pressed == 'false' for _, pressed in r.s.run(EFFORT))
             and 'Uses your Claude Code setting.' in r.s.run(f"return document.querySelector('{MENU}').innerText"),
