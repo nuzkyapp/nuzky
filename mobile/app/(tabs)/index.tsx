@@ -394,7 +394,7 @@ const styles = StyleSheet.create({
   emptyText: { color: color.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 21 },
   missing: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', gap: 8 },
   missingOver: { backgroundColor: '#00000080' },
-  missingText: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
+  missingText: { color: color.muted, fontFamily: font.medium, fontSize: 13, textAlign: 'center' },
   missingTextOver: { color: color.fg },
   reels: {
     minHeight: 60,
