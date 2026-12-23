@@ -554,7 +554,7 @@ fn voice_regions(audio: &[f32], model: &Path) -> Result<Vec<(usize, usize)>> {
     ensure!(!model.contains('\0'), "VAD model path contains a NUL byte");
     crate::ggml::ready()?;
     let mut context_params = WhisperVadContextParams::new();
-    context_params.set_n_threads(4);
+    context_params.set_n_threads(1);
     context_params.set_use_gpu(false);
     let mut context = WhisperVadContext::new(model, context_params).context("Loading voice detector")?;
     let mut params = WhisperVadParams::new();
@@ -722,6 +722,31 @@ fn is_annotation(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires the Silero model in tmp-test/xdg/data/nuzky/models"]
+    fn speech_is_found_within_a_moment_on_a_busy_computer() {
+        let model =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tmp-test/xdg/data/nuzky/models").join(crate::VAD_MODEL);
+        let sound: Vec<f32> = (0..16_000 * 20).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+        let done = AtomicBool::new(false);
+        let took = std::thread::scope(|scope| {
+            for _ in 0..std::thread::available_parallelism().unwrap().get() {
+                scope.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        std::hint::spin_loop()
+                    }
+                });
+            }
+            let started = std::time::Instant::now();
+            let found = voice_regions(&sound, &model);
+            let took = started.elapsed();
+            done.store(true, Ordering::Relaxed);
+            found.unwrap();
+            took
+        });
+        assert!(took < std::time::Duration::from_secs(2), "finding speech in 20 s of sound took {took:?}");
+    }
 
     #[test]
     #[ignore = "requires the small model in tmp-test/xdg/data/nuzky/models"]
