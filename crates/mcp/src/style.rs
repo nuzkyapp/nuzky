@@ -442,23 +442,20 @@ pub enum StyleAction {
         text: String,
         #[serde(default)]
         was: Option<String>,
-        /// What the rule is about, which decides where it goes and when an agent reads it. Left out, `text` says it
-        /// itself, or the rule is about editing in general.
+        /// What the rule is about; left out, editing in general.
         #[serde(default)]
         #[cfg_attr(feature = "ts", ts(optional, type = "string"))]
         topic: Option<Topic>,
-        /// The client, series or kind of video the rule is only for, in the creator's words, such as "Northwind" or
-        /// "podcasts". Left out, it holds for every video.
+        /// The client, series or kind of video it is only for, such as "podcasts"; left out, every video.
         #[serde(default)]
         #[cfg_attr(feature = "ts", ts(optional))]
         only_for: Option<String>,
-        /// The rule stands beside the similar one an answer SIMILAR_RULE named, since both hold.
+        /// Both this rule and the one SIMILAR_RULE named hold.
         #[serde(default)]
         #[cfg_attr(feature = "ts", ts(optional))]
         beside: Option<bool>,
     },
-    /// Sets a value Nuzky's tools apply by themselves, a row of Settings: a wish such a value covers is kept every
-    /// time, which a rule in words is not. Empty `value` removes it.
+    /// Sets a row of Settings, which Nuzky's tools apply by themselves; empty `value` removes it.
     SetValue {
         /// edit_transcript shorten_pauses_us, edit_transcript keep_before_word_us, edit_transcript keep_after_word_us,
         /// build_captions max_words, build_captions max_chars or build_captions y.

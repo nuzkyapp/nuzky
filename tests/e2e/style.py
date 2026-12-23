@@ -143,7 +143,7 @@ def rule_menu(r, title, item):
                'what the agent reads', before=setup, home=True, reuse_transcripts=True)
 def style(r):
     recording, cut = r.pair
-    r.s.run("document.querySelector('nav[aria-label=Collections] button[data-row]:nth-of-type(2)').click()")
+    r.s.run("document.querySelector('nav[aria-label=Collections] button[data-row]:nth-of-type(3)').click()")
     r.check('Your style opens from the sidebar', wait(lambda: r.s.run(f"return !!document.querySelector('{PAGE}')"), 10))
     r.check('without a style the page says how Nuzky learns', wait(lambda: r.s.run(f"return document.querySelector('{PAGE}').textContent.includes('Nuzky learns how you edit')"), 10))
     r.shot('empty')
@@ -173,7 +173,7 @@ def style(r):
     r.check('each says in how many videos and moments it holds', 'in 1 of 1 video' in page and 'moments' in page, page[:500])
     r.s.run(f"[...document.querySelectorAll('{PAGE} button')].find((b) => b.textContent.startsWith('Show moments')).click()")
     r.shot('suggestions')
-    count = r.s.run("return document.querySelector('nav[aria-label=Collections] button[data-row]:nth-of-type(2)').textContent")
+    count = r.s.run("return document.querySelector('nav[aria-label=Collections] button[data-row]:nth-of-type(3)').textContent")
     r.check('the sidebar counts the suggestions', str(len(view(r)['suggestions'])) in count, count)
 
     click(r, 'Accept all')
@@ -314,7 +314,7 @@ def style_update(r):
     r.check('the style is rewritten without the user', wait(lambda: '**Covers, only for Northwind:**' in (edit_md(r) or ''), 30), edit_md(r))
     now = edit_md(r)
     r.check('rules first, then settings, evidence last', now.index('## Your rules') < now.index('## Pauses') < now.index('## Settings') < now.index('## Evidence'))
-    r.s.run("document.querySelector('nav[aria-label=Collections] button[data-row]:nth-of-type(2)').click()")
+    r.s.run("document.querySelector('nav[aria-label=Collections] button[data-row]:nth-of-type(3)').click()")
     card = f"return document.querySelector('{PAGE} section[aria-labelledby=style-rewritten-title]')?.textContent"
     r.check('Your style says that it was rewritten', wait(lambda: 'rewrote your style' in (r.s.run(card) or ''), 10), r.s.run(card))
     r.shot('rewritten')

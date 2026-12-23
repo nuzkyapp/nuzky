@@ -2681,17 +2681,15 @@ export type StyleAction = {
   text: string,
   was: string | null,
   /**
-   * What the rule is about, which decides where it goes and when an agent reads it. Left out, `text` says it
-   * itself, or the rule is about editing in general.
+   * What the rule is about; left out, editing in general.
    */
   topic?: string,
   /**
-   * The client, series or kind of video the rule is only for, in the creator's words, such as "Northwind" or
-   * "podcasts". Left out, it holds for every video.
+   * The client, series or kind of video it is only for, such as "podcasts"; left out, every video.
    */
   onlyFor?: string,
   /**
-   * The rule stands beside the similar one an answer SIMILAR_RULE named, since both hold.
+   * Both this rule and the one SIMILAR_RULE named hold.
    */
   beside?: boolean,
 } | {
