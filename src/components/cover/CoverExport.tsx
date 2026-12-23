@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { showInFolder } from "../../lib/folder";
+import { savedTo, showInFolder } from "../../lib/folder";
 import { AlertCircle, AlertTriangle, CheckCircle2 } from "lucide-react";
 import { api, errorText, plainError } from "../../lib/api";
 import { COVER_FORMATS, coverFormat, openCover, thumbnailOf, useCover } from "../../lib/cover";
@@ -144,7 +144,7 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
         {done && (
           <div className="flex items-start gap-2 rounded-xl bg-ok/10 p-3 text-[13px] text-fg" role="status">
             <CheckCircle2 size={16} className="mt-px shrink-0 text-ok" />
-            <span className="break-all">Saved to {job.output}</span>
+            <span className="break-all">{job.output && savedTo(job.output)}</span>
           </div>
         )}
         {replacing && (
