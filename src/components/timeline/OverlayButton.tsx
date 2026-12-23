@@ -22,7 +22,7 @@ export function OverlayButton({ locked }: { locked: boolean }) {
   const lock = locked ? AI_EDITING : null;
   const button = useRef<HTMLButtonElement>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; keyboard: boolean } | null>(null);
-  const pictures = useEditor(useShallow((s) => s.snap?.project.assets.filter((a) => a.kind !== "audio" && !s.snap?.missing.includes(a.id)) ?? []));
+  const pictures = useEditor(useShallow((s) => s.snap?.project.assets.filter((a) => a.kind !== "audio" && !a.emptyShot && !s.snap?.missing.includes(a.id)) ?? []));
   return (
     <>
       <button

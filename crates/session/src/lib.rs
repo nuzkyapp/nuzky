@@ -20,7 +20,7 @@ mod validate;
 mod writer;
 
 pub use history::{
-    HISTORY_SUFFIX, HistoryList, MAX_VERSIONS, Restored, Target, VersionInfo, keep_made, other_versions,
+    HISTORY_SUFFIX, HistoryList, MAX_VERSIONS, Restored, Target, VersionInfo, is_voiceover, keep_made, other_versions,
 };
 pub use relink::{missing, relink};
 pub use storage::{

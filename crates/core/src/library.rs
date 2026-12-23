@@ -901,6 +901,11 @@ impl Library {
         Ok(Some(PosterPicture { png: poster.png, provisional: false }))
     }
 
+    /// The frame a card of `project` shows, as a PNG, without keeping it; `None` when it cannot be drawn.
+    pub fn picture_of(&self, project: Project) -> Option<Vec<u8>> {
+        self.render_poster(project, None).map(|poster| poster.png)
+    }
+
     /// One renderer draws posters one after another; it is freed after a while without requests.
     fn render_poster(&self, project: Project, cover: Option<ThumbnailFormat>) -> Option<Poster> {
         let (reply, answer) = mpsc::channel();

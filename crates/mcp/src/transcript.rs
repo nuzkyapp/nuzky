@@ -2222,9 +2222,20 @@ pub fn caption_edit_in(
 }
 
 /// `place` with what it leaves out from the captions of the speech there, when they were moved off their layout or some
-/// of them stay beside the ones made for `scope`, so all of them share one place.
+/// of them stay beside the ones made for `scope`, so all of them share one place; without captions, where the project's
+/// template has them.
 fn placed(place: TransformPatch, project: &Project, scope: Option<&[TimeRange]>) -> TransformPatch {
-    let Some(track) = project.tracks.iter().find(|t| t.is_speech_captions()) else { return place };
+    let Some(track) = project.tracks.iter().find(|t| t.is_speech_captions()) else {
+        let Some(look) = &project.caption_look else { return place };
+        let was = look.transform;
+        return TransformPatch {
+            x: place.x.or(Some(was.x)),
+            y: place.y.or(Some(was.y)),
+            scale: place.scale.or(Some(was.scale)),
+            rotation: place.rotation.or(Some(was.rotation)),
+            opacity: place.opacity,
+        };
+    };
     let some_stay = scope.is_some_and(|ranges| {
         track.clips.iter().any(|c| !ranges.iter().any(|r| r.start_us <= c.start_us && c.start_us < r.end_us))
     });
@@ -2440,6 +2451,7 @@ pub(crate) mod tests {
                     mirror: false,
                     credit: None,
                     part: None,
+                    empty_shot: false,
                 }],
             })
             .unwrap();
@@ -2528,6 +2540,7 @@ pub(crate) mod tests {
                     mirror: false,
                     credit: None,
                     part: None,
+                    empty_shot: false,
                 }],
             })
             .unwrap();

@@ -33,7 +33,7 @@ export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold
   const kind: Kind | null = backgrounds.every((b) => b.type === first.type) ? first.type : null;
   const own = new Set(clips.flatMap((c) => (c.content.type === "media" ? [c.content.assetId] : [])));
   // A picture is not put behind itself.
-  const images = project.assets.filter((a) => a.kind === "image" && !own.has(a.id));
+  const images = project.assets.filter((a) => a.kind === "image" && !a.emptyShot && !own.has(a.id));
   const paths = clips.flatMap((c) => {
     if (c.content.type !== "media" || backgroundOf(c).type === "none" || isKeyed(c)) return [];
     const assetId = c.content.assetId;

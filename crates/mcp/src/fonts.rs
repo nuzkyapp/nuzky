@@ -21,11 +21,12 @@ fn text_style(clip: &Clip) -> Option<&TextStyle> {
     }
 }
 
-/// Font families of the project's text clips and cover texts.
+/// Font families of the project's text clips, cover texts and the look its new captions take.
 pub fn families(project: &Project) -> impl Iterator<Item = &str> {
     let clips = project.tracks.iter().flat_map(|track| &track.clips).filter_map(text_style);
     let covers = project.thumbnails.iter().flat_map(|thumb| thumb.texts.iter().map(|text| &text.style));
-    clips.chain(covers).filter_map(|style| style.font_family.as_deref())
+    let captions = project.caption_look.iter().map(|look| &look.style);
+    clips.chain(covers).chain(captions).filter_map(|style| style.font_family.as_deref())
 }
 
 /// Font families the edit gives text, so a retry of the same edits names the same ones.

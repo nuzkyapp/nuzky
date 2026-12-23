@@ -32,8 +32,9 @@ pub const MIGRATIONS: &[Migration] = &[];
 /// tracks (`Project::unlinked`), 3 layer copies (`Clip::layer`), 4 transcript cuts kept to restore
 /// (`Project::speech_cuts`), 5 looping animations (`Clip::anim_loop`), 6 chroma keys (`ClipContent::Media::chroma_key`),
 /// 7 clips that play the voice or the background alone (`ClipContent::Media::stem`),
-/// 8 stabilization (`ClipContent::Media::stabilize`).
-const ADDS_ONLY: &[u32] = &[2, 3, 4, 5, 6, 7, 8];
+/// 8 stabilization (`ClipContent::Media::stabilize`), 9 a template's empty shots and caption look (`Asset::empty_shot`,
+/// `Project::caption_look`).
+const ADDS_ONLY: &[u32] = &[2, 3, 4, 5, 6, 7, 8, 9];
 
 /// The formats from `version` on that a step brings a file up from.
 fn steps(version: u32) -> impl Iterator<Item = u32> {

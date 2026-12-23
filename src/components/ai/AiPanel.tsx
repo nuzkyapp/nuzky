@@ -37,6 +37,7 @@ import {
   SquarePen,
   Undo2,
   X,
+  LayoutTemplate,
 } from "lucide-react";
 import { open as openFiles } from "@tauri-apps/plugin-dialog";
 import {
@@ -68,6 +69,8 @@ import {
 } from "../../lib/agent";
 import { grouped, replies, rowDetail } from "../../lib/agentSteps";
 import { openTemplate, stopUsing } from "../../lib/template";
+import { FILL_WITH_AI } from "../../lib/templates";
+import { emptyShots } from "../../lib/shots";
 import { demoBlocked, sendDemo, stopDemo } from "../../lib/demo";
 import { DOCK_LABELS, TOO_NARROW, useDock, useDockLayout, type DockMode } from "../../lib/dock";
 import { api, type WebPage } from "../../lib/api";
@@ -620,6 +623,8 @@ const STARTERS: [ReactNode, string][] = [
 ];
 /** First for a project opened from a CapCut draft; it puts the whole request in the field. */
 const DRAFT_STARTER: [ReactNode, string] = [<Sparkles size={14} />, "Finish this draft in my style"];
+/** First while a project made from a template has empty shots. */
+const FILL_STARTER: [ReactNode, string] = [<LayoutTemplate size={14} />, "Fill the empty shots"];
 const STYLE_STARTERS: [ReactNode, string][] = [
   [<MessageSquareText size={14} />, "What do you cut in my videos, and why?"],
   [<MessageSquareText size={14} />, "Never cut my sign-off at the end"],
@@ -670,6 +675,7 @@ function Empty() {
   const error = useAgent((s) => s.agentsError);
   const blocked = useEditor((s) => !!s.aiRun);
   const draft = useEditor((s) => !!s.snap?.project.imported) && about === "project";
+  const unfilled = useEditor((s) => !!s.snap && emptyShots(s.snap.project).length > 0);
   // The tour's request is already in the field, and no agent runs, so nothing here asks for one.
   const demo = useAgent((s) => s.demo) && about === "project";
   if (demo) return <p className="mt-auto mb-2 px-2 text-[12px] text-muted">Edits show up live. One Undo takes back all it did for a message, unless you edit in between.</p>;
@@ -681,7 +687,7 @@ function Empty() {
       <p className="mb-2 px-2 text-[12px] text-muted">
         {about === "style" ? "Tell the AI how you edit. Once you agree, your style changes here at once, with Undo." : "Edits show up live. One Undo takes back all it did for a message, unless you edit in between."}
       </p>
-      {(about === "style" ? STYLE_STARTERS : draft ? [DRAFT_STARTER, ...STARTERS] : STARTERS).map(([icon, text]) => (
+      {(about === "style" ? STYLE_STARTERS : draft ? [DRAFT_STARTER, ...STARTERS] : unfilled ? [FILL_STARTER, ...STARTERS] : STARTERS).map(([icon, text]) => (
         <button
           key={text}
           type="button"
@@ -693,7 +699,7 @@ function Empty() {
               : (e) => {
                   if (text === "Make a thumbnail") makeThumbnail();
                   else if (text === CUT_LIKE) return openTemplate();
-                  else useAgent.setState({ draft: text === DRAFT_STARTER[1] ? FINISH_DRAFT : text });
+                  else useAgent.setState({ draft: text === DRAFT_STARTER[1] ? FINISH_DRAFT : text === FILL_STARTER[1] ? FILL_WITH_AI : text });
                   // The field of this panel: the editor's stays mounted behind the home screen.
                   e.currentTarget.closest("aside")?.querySelector("textarea")?.focus();
                 }

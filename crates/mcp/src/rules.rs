@@ -140,9 +140,12 @@ pub(crate) const TOOLS: &[Rules] = &[
     rules("change_style", Never, false, false, false),
     // Reads a finished video and keeps only numbers; with a link it downloads the video into the cache first.
     rules("measure_template", When(|args| args["link"].is_null()), false, true, false),
-    // Sets the project's template, or puts its rules into the style as a version; the same call again changes
-    // nothing more.
-    rules("use_template", Never, false, true, false),
+    // Puts a saved template in place of the timeline, sets the rules measured from a video, or puts them into the style
+    // as a version.
+    rules("use_template", Never, true, false, false),
+    rules("list_templates", Always, false, true, false),
+    // Writes a file in Nuzky's data; the project is not touched.
+    rules("save_template", Never, true, false, false),
     // A setting of Nuzky's Transcript panel, not the project; setting the same level again changes nothing.
     rules("set_cut_level", Never, false, true, false),
     // Plugins live in Nuzky's data, not the project; saving keeps the files it replaces.
@@ -168,6 +171,8 @@ pub(crate) const NOT_ON_A_COPY: &[&str] = &[
     "set_cut_level",
     "save_plugin",
     "suggest_options",
+    "save_template",
+    "use_template",
 ];
 
 /// Tools that render or decode themselves while the agent waits, which on copies take turns. Most jobs take theirs too, so
@@ -221,6 +226,7 @@ mod tests {
                 "suggest_options",
                 "list_history",
                 "get_style",
+                "list_templates",
                 "text_styles",
                 "search_sounds",
                 "list_plugins",
@@ -235,6 +241,8 @@ mod tests {
             names(|r| r.destructive),
             set(&[
                 "apply_edits",
+                "use_template",
+                "save_template",
                 "edit_transcript",
                 "choose_take",
                 "rough_cut",
@@ -279,7 +287,7 @@ mod tests {
                 "get_style",
                 "set_cut_level",
                 "measure_template",
-                "use_template",
+                "list_templates",
                 "text_styles",
                 "search_sounds",
                 "list_plugins",

@@ -40,8 +40,8 @@ interface LibraryState {
   collections: Collection[];
   /** "all" or a collection id. */
   filter: string;
-  /** What the home screen shows: the projects, or the creator's style. */
-  page: "projects" | "style";
+  /** What the home screen shows: the projects, the templates, or the creator's style. */
+  page: "projects" | "templates" | "style";
   sort: Sort;
   /** Paths of the selected projects on the home screen. */
   selection: string[];
@@ -362,6 +362,11 @@ export function newSampleProject(then?: () => void) {
 /** A new project that `run` makes of the CapCut draft `name` and opens; the draft stays as it was. */
 export function newProjectFromDraft(name: string, run: () => Promise<Snapshot>, then?: () => void) {
   switchTo({ what: `open “${name}” from CapCut`, verb: "start", run, then });
+}
+
+/** A new project that `run` makes of the template `name` and opens, with its shots empty. */
+export function newProjectFromTemplate(name: string, run: () => Promise<Snapshot>, then?: () => void) {
+  switchTo({ what: `start from the template “${name}”`, verb: "start", run, then });
 }
 
 export async function pickVideosForNewProject() {

@@ -44,6 +44,7 @@ import {
   videoBps,
 } from "../lib/exportOptions";
 import { cancelExport, copyError, failedText, ranText, runBeforeExport, skippedText, usePlugins, type PassReport } from "../lib/plugins";
+import { emptyShots } from "../lib/shots";
 import { currentEpoch, projectDuration, stopAiRun, useEditor } from "../lib/store";
 import { CoverExport } from "./cover/CoverExport";
 import { TimelineExport } from "./TimelineExport";
@@ -75,6 +76,17 @@ function savedAudio(): { format: AudioFormat; loudness: AudioLoudness } {
   } catch {
     return { format: "wav", loudness: "project" };
   }
+}
+
+/** Closes the export on the first empty shot: selected, under the playhead and listed in Media. */
+function showEmptyShot() {
+  const { snap, seek, select } = useEditor.getState();
+  const [first] = snap ? emptyShots(snap.project) : [];
+  closeExport();
+  if (!first) return;
+  useEditor.setState({ panelTab: "media" });
+  seek(first.clip.startUs);
+  select([first.clip.id]);
 }
 
 /** Whether the files a question named ("reel.srt and reel.chapters.txt") end with the chapters file of `video`. */
@@ -608,7 +620,9 @@ export function ExportDialog() {
         : info.cuts === 0
           ? "Nothing was cut out, so a recap has nothing to show."
           : null;
-  const exportBlocked = what === "recap" ? recapBlocked : what === "audio" ? (heard(project) ? null : NO_SOUND) : blocked;
+  const waiting = emptyShots(project).length;
+  const unfilled = waiting === 0 ? null : `${waiting === 1 ? "1 shot is" : `${waiting} shots are`} still empty. Put your footage in, or delete ${waiting === 1 ? "it" : "them"}.`;
+  const exportBlocked = what === "recap" ? (unfilled ?? recapBlocked) : what === "audio" ? (heard(project) ? null : NO_SOUND) : (unfilled ?? blocked);
   const runLabel = (r: { label: string; atMs: number }) =>
     `${r.label} · ${new Date(r.atMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
   const shownRun = runs.find((r) => r.runId === recapRun);
@@ -1076,6 +1090,15 @@ export function ExportDialog() {
           {job?.status === "cancelled" && <p className="text-[12px] text-muted">Export cancelled. The partial file was removed.</p>}
         </div>
 
+        {unfilled && what !== "audio" && !running && !before && job?.status !== "done" && (
+          <div className="mt-4 flex shrink-0 items-start gap-2 text-[13px] text-fg" role="alert">
+            <AlertTriangle size={16} className="mt-px shrink-0 text-warn" />
+            <span className="min-w-0 flex-1">{unfilled}</span>
+            <Button className="h-7 shrink-0 px-2.5 text-[12px]" onClick={showEmptyShot}>
+              Show the first
+            </Button>
+          </div>
+        )}
         <div className="mt-6 flex shrink-0 items-center justify-between gap-3 border-t border-white/[.08] pt-4">
           {what === "recap" ? (
             <span className={`tabular min-w-0 text-[13px] text-muted ${settingsLocked ? "opacity-50" : ""}`}>

@@ -15,6 +15,7 @@ use nuzky_engine::thumbnail::ImageKind;
 use nuzky_engine::{Pending, Project, Renderer, Wait, proxy};
 
 mod style;
+mod template;
 
 const USAGE: &str = "Usage:
   nuzky mcp (--project <path> | --current) [--allow-write] [--cache <dir>]
@@ -735,7 +736,8 @@ fn main() -> Result<()> {
         ["chroma-key", project, clip, rest @ ..] => chroma_key(Path::new(project), clip, rest)?,
         ["stabilize", project, clip, rest @ ..] => stabilize(Path::new(project), clip, rest)?,
         ["style", ..] => style::run(&args[1..], &cache_dir())?,
-        _ => bail!("{USAGE}{}", style::USAGE),
+        ["template", ..] => template::run(&args[1..], &cache_dir())?,
+        _ => bail!("{USAGE}{}\n{}", style::USAGE, template::USAGE),
     }
     Ok(())
 }

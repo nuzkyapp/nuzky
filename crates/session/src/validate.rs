@@ -90,6 +90,19 @@ pub fn validate(project: &Project) -> Result<()> {
         project.script.chars().count() <= MAX_SCRIPT_CHARS,
         "INVALID_PROJECT: the voiceover script has more than {MAX_SCRIPT_CHARS} characters"
     );
+    for asset in project.assets.iter().filter(|a| a.empty_shot) {
+        ensure!(
+            asset.kind == AssetKind::Image && !asset.has_audio && asset.width > 0 && asset.height > 0,
+            "INVALID_PROJECT: the empty shot {} is a picture with a size",
+            asset.id
+        );
+    }
+    if let Some(look) = &project.caption_look {
+        text_style(&look.style, (project.canvas.width, project.canvas.height))
+            .context("INVALID_PROJECT: caption look")?;
+        transform(&look.transform)?;
+        ensure!(look.max_words != Some(0), "INVALID_PROJECT: captions of no words");
+    }
     if let Some(template) = &project.template {
         nuzky_engine::edit::check_template(template).context("INVALID_PROJECT: its template")?;
     }
@@ -550,7 +563,7 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
                 nuzky_engine::retime::MAX_RAMP_POINTS
             );
             ensure!(
-                !(*reverse || !ramp.is_empty()) || (!freeze && asset.kind != AssetKind::Image),
+                !(*reverse || !ramp.is_empty()) || (!freeze && (asset.kind != AssetKind::Image || asset.empty_shot)),
                 "INVALID_PROJECT: clip {} plays backwards or on a ramp without a source time",
                 clip.id
             );
@@ -581,7 +594,8 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
             );
             ensure!(
                 !(*clean_voice || *dereverb > 0.0 || *normalize || *leveler > 0.0 || !mono.is_off())
-                    || nuzky_engine::audio::has_audio(asset),
+                    || nuzky_engine::audio::has_audio(asset)
+                    || asset.empty_shot,
                 "INVALID_PROJECT: clip {} changes media without sound",
                 clip.id
             );
@@ -891,6 +905,7 @@ mod tests {
             mirror: false,
             credit: None,
             part: None,
+            empty_shot: false,
         };
         project.apply(EditCmd::AddAssets { assets: vec![asset] }).unwrap();
         project.apply(EditCmd::AddClip { asset_id: "image".into(), start_us: None, track_id: None }).unwrap();
@@ -950,6 +965,7 @@ mod tests {
             mirror: false,
             credit: None,
             part: None,
+            empty_shot: false,
         });
         validate(&project).unwrap();
         for path in [
@@ -1001,6 +1017,7 @@ mod tests {
                 url: "https://www.jamendo.com/track/317391".into(),
             }),
             part: None,
+            empty_shot: false,
         });
         validate(&project).unwrap();
         for bad in ["javascript:alert(1)", "file:///etc/passwd", "http://example.org", "https://a b"] {
@@ -1113,6 +1130,7 @@ mod tests {
             mirror: false,
             credit: None,
             part: None,
+            empty_shot: false,
         });
         let mut editor = nuzky_engine::edit::Editor::new(project.clone());
         let correct = |text: &str| vec![EditCmd::CorrectWords { corrections: vec![fix("word", text)] }];
@@ -1140,6 +1158,7 @@ mod tests {
             mirror: false,
             credit: None,
             part: None,
+            empty_shot: false,
         });
         project.apply(EditCmd::AddClip { asset_id: "ramp".into(), start_us: None, track_id: None }).unwrap();
         validate(&project).unwrap();
@@ -1300,6 +1319,7 @@ mod tests {
                 mirror: false,
                 credit: None,
                 part: None,
+                empty_shot: false,
             });
             project.apply(EditCmd::AddClip { asset_id: id.into(), start_us: None, track_id: None }).unwrap();
         }
@@ -1382,6 +1402,7 @@ mod tests {
             mirror: false,
             credit: None,
             part: None,
+            empty_shot: false,
         });
         project.apply(EditCmd::AddClip { asset_id: "take".into(), start_us: None, track_id: None }).unwrap();
         let effect = serde_json::json!({"plugin": "not-installed", "effect": "vhs", "name": "VHS", "version": "1.0.0",

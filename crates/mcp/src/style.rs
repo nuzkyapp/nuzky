@@ -2361,6 +2361,7 @@ mod tests {
             mirror: false,
             credit: None,
             part: None,
+            empty_shot: false,
         };
         let words = (0..6)
             .flat_map(|s: i64| {

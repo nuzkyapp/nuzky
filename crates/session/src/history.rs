@@ -251,7 +251,7 @@ fn action_summary_omits_private_text_and_limits_fields_and_commands() {
 }
 
 /// Whether the file is a voiceover Nuzky recorded, as `nuzky_core::voiceover` names it.
-fn is_take(path: &Path) -> bool {
+pub fn is_voiceover(path: &Path) -> bool {
     path.parent().is_some_and(|dir| dir.ends_with("recordings"))
         && path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("voiceover-"))
 }
@@ -267,6 +267,10 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
     if cmds.iter().any(|c| matches!(c, EditCmd::AddSticker { .. })) {
         return "Sticker";
     }
+    // A template goes in together with the shots that fill it.
+    if cmds.iter().any(|c| matches!(c, EditCmd::UseTemplate { .. })) {
+        return "Use a template";
+    }
     // So does media picked to replace a clip.
     if cmds.iter().any(|c| matches!(c, EditCmd::ReplaceClip { .. })) {
         return "Replace clip";
@@ -278,7 +282,7 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
     // A recorded take goes on the timeline together with its file.
     if let [EditCmd::AddAssets { assets }, EditCmd::AddClip { .. }] = cmds
         && let [asset] = &assets[..]
-        && is_take(Path::new(&asset.path))
+        && is_voiceover(Path::new(&asset.path))
     {
         return "Voiceover";
     }
@@ -347,6 +351,7 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
         EditCmd::SetScript { .. } => "Voiceover script",
         EditCmd::SetTemplate { template: Some(_) } => "Cut like a template",
         EditCmd::SetTemplate { template: None } => "Stop using the template",
+        EditCmd::UseTemplate { .. } => "Use a template",
         EditCmd::LinkTracks { linked: true } => "Link tracks",
         EditCmd::LinkTracks { linked: false } => "Unlink tracks",
         EditCmd::CorrectWords { .. } => "Correct words",

@@ -19,6 +19,7 @@ fn talk() -> Asset {
         mirror: false,
         credit: None,
         part: None,
+        empty_shot: false,
     }
 }
 

@@ -6,7 +6,7 @@ use nuzky_analysis::CaptionGrouping;
 use nuzky_engine::edit::{
     CAPTION_LAYOUTS, CaptionLayouts, CaptionPreset, TransformPatch, caption_layout, safe_caption_width,
 };
-use nuzky_engine::model::{Animation, Canvas, Clip, ClipContent, Project, TextStyle};
+use nuzky_engine::model::{Animation, Canvas, CaptionLook, Clip, ClipContent, Project, TextStyle, Transform};
 
 use crate::params::{Captions, default_look};
 use crate::style::Defaults;
@@ -25,7 +25,7 @@ fn captions(project: &Project) -> impl Iterator<Item = (&Clip, &str, &TextStyle)
     })
 }
 
-/// The look most captions of the project have, wrapping where this canvas wants it when their width no longer fits.
+/// The look most captions of the project have, or without captions the one its template gave it, wrapping where this canvas wants it when their width no longer fits.
 fn kept_look(project: &Project) -> Option<CaptionPreset> {
     let mut looks: Vec<(usize, &TextStyle, Option<Animation>, Option<Animation>)> = Vec::new();
     for (clip, _, style) in captions(project) {
@@ -34,7 +34,10 @@ fn kept_look(project: &Project) -> Option<CaptionPreset> {
             None => looks.push((1, style, clip.anim_in, clip.anim_out)),
         }
     }
-    let (_, style, anim_in, anim_out) = looks.into_iter().max_by_key(|look| look.0)?;
+    let most =
+        looks.into_iter().max_by_key(|look| look.0).map(|(_, style, anim_in, anim_out)| (style, anim_in, anim_out));
+    let of_template = || project.caption_look.as_ref().map(|look| (&look.style, look.anim_in, look.anim_out));
+    let (style, anim_in, anim_out) = most.or_else(of_template)?;
     let mut style = style.clone();
     let canvas = &project.canvas;
     let widest = usual_width(canvas, caption_layout(canvas).scale);
@@ -45,6 +48,9 @@ fn kept_look(project: &Project) -> Option<CaptionPreset> {
 /// How many words the captions of the project were made to hold, when that is fewer than a layout gives. A few typed
 /// longer by hand do not count, and a number written in groups counts as the one word it is kept as.
 fn kept_limits(project: &Project) -> Option<(usize, usize)> {
+    if let Some(look) = project.caption_look.as_ref().filter(|_| captions(project).next().is_none()) {
+        return look.max_words.map(|words| (words, 0));
+    }
     let most = |size: fn(&str) -> usize| {
         let mut sizes: Vec<usize> = captions(project).map(|(_, text, _)| size(text)).collect();
         sizes.sort_unstable();
@@ -52,6 +58,22 @@ fn kept_limits(project: &Project) -> Option<(usize, usize)> {
     };
     let (words, chars) = (most(words_in)?, most(|text| text.chars().count())?);
     (words <= SHORT_WORDS).then_some((words, chars))
+}
+
+/// The look, place and length of the captions of `project`, for a template to give to the next ones.
+pub fn look_of(project: &Project) -> Option<CaptionLook> {
+    let track = project.tracks.iter().find(|t| t.is_speech_captions() && !t.clips.is_empty())?;
+    let CaptionPreset { style, anim_in, anim_out, .. } = kept_look(project)?;
+    let place = crate::transcript::placement(track).unwrap_or_default();
+    let usual = caption_layout(&project.canvas);
+    let transform = Transform {
+        x: place.x.unwrap_or(0.0),
+        y: place.y.unwrap_or(usual.y),
+        scale: place.scale.unwrap_or(usual.scale),
+        rotation: place.rotation.unwrap_or(0.0),
+        ..Transform::default()
+    };
+    Some(CaptionLook { style, anim_in, anim_out, transform, max_words: kept_limits(project).map(|(words, _)| words) })
 }
 
 fn words_in(text: &str) -> usize {

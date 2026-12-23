@@ -119,6 +119,7 @@ mod tests {
             mirror: false,
             credit: None,
             part: None,
+            empty_shot: false,
         };
         let store = host.transcripts.clone();
         let mut record = Record {

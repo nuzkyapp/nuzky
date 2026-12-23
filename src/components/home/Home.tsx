@@ -16,6 +16,7 @@ import {
   Film,
   Info,
   LayoutGrid,
+  LayoutTemplate,
   ListChecks,
   Loader2,
   Pencil,
@@ -31,6 +32,8 @@ import { followPointer } from "../../lib/drag";
 import { addDraftFolder, useCapCut } from "../../lib/capcut";
 import { useStyle } from "../../lib/style";
 import { StylePage } from "../style/StylePage";
+import { openSaveTemplate, showTemplates, useTemplates } from "../../lib/templates";
+import { TemplatesPage, TemplatesSection } from "../templates/TemplatesPage";
 import { AiPanel } from "../ai/AiPanel";
 import {
   blocked,
@@ -91,6 +94,7 @@ function newProjectItems(): MenuEntry[] {
     ...FORMATS.map((f) => ({ label: `Empty ${f.label}`, shortcut: f.hint, icon: <FormatShape width={f.width} height={f.height} size={14} />, run: () => newProject(f.width, f.height) })),
     "separator" as const,
     { label: "From videos…", shortcut: "First video's format", icon: <Film size={15} />, run: () => void pickVideosForNewProject() },
+    { label: "From a template…", shortcut: "Your shots in a ready cut", icon: <LayoutTemplate size={15} />, run: showTemplates },
     { label: "From a CapCut draft…", shortcut: "Its cut, captions and zooms", icon: <FolderInput size={15} />, run: () => void addDraftFolder() },
     { label: "Reels from a long video…", shortcut: "AI finds the moments", icon: <GalleryVerticalEnd size={15} />, run: () => void pickOneVideo(openReelsToFind) },
   ];
@@ -247,6 +251,12 @@ export function Home() {
           { label: "New collection…", icon: <FolderPlus size={15} />, run: () => setCreating(sel) },
         ],
       },
+      {
+        label: "Save as a template…",
+        icon: <LayoutTemplate size={15} />,
+        run: () => openSaveTemplate(p),
+        disabled: many ? "Save one project at a time." : (reason ?? (p.durationUs > 0 ? null : "The project has nothing on its timeline.")),
+      },
       { label: "Show in folder", icon: <Folder size={15} />, run: () => void revealItemInDir(p.path), disabled: many ? "Show one project at a time." : null },
       "separator",
       {
@@ -352,16 +362,17 @@ export function Home() {
   // Keys of the home screen: Esc goes back to the editor, typing searches.
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
-      if (menu || useLibrary.getState().pendingSwitch || document.querySelector("dialog[open]") || useStyle.getState().learnOpen || useSetup.getState().open) return;
+      if (menu || useLibrary.getState().pendingSwitch || document.querySelector("dialog[open]") || useStyle.getState().learnOpen || useTemplates.getState().saving || useSetup.getState().open) return;
       const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
       // The style page has no search; its fields take what is typed.
       const style = useLibrary.getState().page === "style";
+      const searchable = useLibrary.getState().page === "projects";
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
       if (e.key === "Escape" && !typing) {
         if (useLibrary.getState().selection.length > 0) select([]);
         else showEditor();
-      } else if (mod && (key === "k" || key === "f") && !style) {
+      } else if (mod && (key === "k" || key === "f") && searchable) {
         e.preventDefault();
         searchField.current?.focus();
         searchField.current?.select();
@@ -378,7 +389,7 @@ export function Home() {
         e.preventDefault();
         const r = document.querySelector("[data-new-project]")?.getBoundingClientRect();
         if (r) showMenu(newProjectItems(), { x: r.right, y: r.bottom + 6, align: "end" }, "New project", true);
-      } else if (!typing && !style && !mod && !e.altKey && e.key.length === 1 && e.key !== " ") {
+      } else if (!typing && searchable && !mod && !e.altKey && e.key.length === 1 && e.key !== " ") {
         // Typing anywhere starts a search, as in the launcher.
         e.preventDefault();
         searchField.current?.focus();
@@ -422,9 +433,11 @@ export function Home() {
       </header>
       <div className="flex min-h-0 flex-1 gap-1.5 px-1.5 pb-1.5">
         <Sidebar drag={drag} creating={creating} setCreating={setCreating} showMenu={showMenu} />
-        <main className="pane relative flex min-w-0 flex-1 flex-col" aria-label={page === "style" ? "Your style" : title}>
+        <main className="pane relative flex min-w-0 flex-1 flex-col" aria-label={page === "style" ? "Your style" : page === "templates" ? "Templates" : title}>
           {page === "style" ? (
             <StylePage />
+          ) : page === "templates" ? (
+            <TemplatesPage />
           ) : (
             <>
           <div className="flex h-16 shrink-0 items-center gap-2 pl-6 pr-4">
@@ -477,6 +490,7 @@ export function Home() {
             {firstRun ? (
               <>
                 <FirstRun />
+                <TemplatesSection title="Or start from a template" className="mx-auto mt-12 max-w-[748px]" />
                 <DraftsSection title="Continue a CapCut draft" className="mx-auto mt-12 max-w-[748px]" />
               </>
             ) : projects === null ? (
@@ -832,6 +846,7 @@ function Sidebar({
     <div className="pane flex w-[232px] shrink-0 flex-col">
       <nav aria-label="Collections" className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2">
         <Row icon={<LayoutGrid size={16} />} label="All projects" count={empty ? 0 : projects?.length} on={page === "projects" && filter === "all"} onClick={() => pick("all")} onKeyDown={rowKeys} />
+        <Row icon={<LayoutTemplate size={16} />} label="Templates" count={undefined} on={page === "templates"} onClick={() => useLibrary.setState({ page: "templates", selection: [] })} onKeyDown={rowKeys} />
         <Row
           icon={<Scissors size={16} />}
           label="Your style"

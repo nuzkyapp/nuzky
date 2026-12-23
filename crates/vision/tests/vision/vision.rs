@@ -181,6 +181,7 @@ fn missing_models_fail_with_a_code_before_any_work() {
         mirror: false,
         credit: None,
         part: None,
+        empty_shot: false,
     };
     let chunks = std::collections::BTreeSet::from([0]);
     let error =

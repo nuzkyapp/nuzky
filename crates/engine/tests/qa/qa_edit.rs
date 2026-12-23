@@ -18,6 +18,7 @@ fn asset(id: &str, duration: i64) -> Asset {
         mirror: false,
         credit: None,
         part: None,
+        empty_shot: false,
     }
 }
 fn editor() -> Editor {
@@ -267,7 +268,7 @@ fn replacing_media_keeps_everything_but_the_source() {
     assert_eq!(before.duration_us, 2_000_000, "4 s at 2x play in 2 s");
 
     let replace = |e: &mut Editor, asset: &str| {
-        e.apply(EditCmd::ReplaceClip { clip_id: id.clone(), asset_id: asset.into() }, None)
+        e.apply(EditCmd::ReplaceClip { clip_id: id.clone(), asset_id: asset.into(), source_in_us: None }, None)
     };
     let project = e.project.clone();
     let err = replace(&mut e, "b").map(|_| ()).unwrap_err().to_string();

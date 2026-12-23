@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { AudioWaveform, Blend, ChevronRight, ClipboardCopy, ClipboardPaste, Copy, FolderSearch, Layers2, LayoutGrid, ListChecks, Paintbrush, Replace, Scissors, ScissorsLineDashed, Snowflake, Trash2, Unlink } from "lucide-react";
 import { chose } from "../../lib/exit";
-import { pickAndRelink, pickAndReplace } from "../panel/assets";
+import { shotOf } from "../../lib/shots";
+import { pickAndFill, pickAndRelink, pickAndReplace } from "../panel/assets";
 import { AI_EDITING, MAIN_TRACK, addTransition, kindsInUse, mainCuts, openCut, transitionName, nothingCopied, attributeTargets, canSplitClip, copySelection, cutSelection, deleteSelection, detachAudio, detachBlocker, duplicateAsLayer, duplicateSelection, findClip, freezeAtPlayhead, freezeBlocker, isFreeze, onVideoTrack, pasteAttributes, pasteAttributesBlocker, pasteClips, selectTrack, splitAtPlayhead, splitSoundBlocker, useAiLocked, useEditor } from "../../lib/store";
 import { SPLITTING, splitSound, useSplitSound } from "../../lib/splitSound";
 import type { Clip } from "../../lib/types";
@@ -108,6 +109,7 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
 
   if (!found || picked.length === 0) return null;
   const { clip } = found;
+  const shot = shotOf(project, clip.id);
   const n = picked.length;
   const many = (one: string, verb: string) => (n === 1 ? one : `${verb} ${n} clips`);
   const layers = picked.filter((c) => onVideoTrack(project, c.id)).length;
@@ -263,10 +265,10 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
       {gone && <Item icon={<FolderSearch size={14} />} label="Relink media…" disabled={locked} reason={AI_EDITING} onSelect={run(() => pickAndRelink(gone))} />}
       <Item
         icon={<Replace size={14} />}
-        label="Replace media…"
+        label={shot ? "Choose a video…" : "Replace media…"}
         disabled={locked || !!replaceReason}
         reason={locked ? AI_EDITING : replaceReason}
-        onSelect={run(() => pickAndReplace(clip.id, found.track.kind === "audio"))}
+        onSelect={run(() => (shot ? pickAndFill(shot.clip.id, false) : pickAndReplace(clip.id, found.track.kind === "audio")))}
       />
       <Item icon={<ListChecks size={14} />} label="Select all on track" onSelect={run(() => selectTrack(clip.id))} />
       <div className="mx-2 my-1 h-px bg-white/[.08]" />

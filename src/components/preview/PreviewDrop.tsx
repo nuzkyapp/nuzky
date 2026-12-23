@@ -1,9 +1,11 @@
 import { useEffect, useRef } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { pipBox } from "../../lib/presets";
+import { fillsShot, shotAt } from "../../lib/shots";
 import { aiLocked, useAiLocked, useEditor } from "../../lib/store";
 import type { Canvas } from "../../lib/types";
 import { addDropResolver, type DropTarget } from "../panel/assets";
+import { useDraggedPicture } from "../panel/EmptyShots";
 
 /**
  * Which part of the frame shown in `el` a point is over, by geometry, so it still answers once the drag has ended.
@@ -49,18 +51,32 @@ export function PreviewDrop({ canvas }: { canvas: Canvas }) {
         const { canvas } = snap.project;
         const shown = media?.width && media.height ? { w: media.width, h: media.height } : { w: canvas.width, h: canvas.height };
         const over = zoneAt(ref.current, label.current, canvas, x, y, shown.w, shown.h);
+        // The whole frame takes the shot it shows while that is empty.
+        const shot = over && shotAt(snap.project, timeUs);
+        if (shot) return { trackId: null, startUs: Math.round(timeUs), replaceId: null, fillId: shot.clip.id };
         return over ? { trackId: null, startUs: Math.round(timeUs), replaceId: null, over } : null;
       }),
     [],
   );
 
+  const shot = useEditor((s) => (picture && s.snap ? shotAt(s.snap.project, s.timeUs) : undefined));
+  const media = useDraggedPicture();
   const zone = picture && at ? zoneAt(ref.current, label.current, canvas, at.x, at.y, picture.w, picture.h) : null;
   const pip = picture && pipBox(canvas, picture.w, picture.h);
   const pct = (v: number, of: number) => `${(v / of) * 100}%`;
   const chip = "rounded-md bg-black/70 px-2 py-1 text-[12px] leading-tight font-semibold text-white";
   return (
     <div ref={ref} className="pointer-events-none absolute inset-0 z-30" data-testid="preview-drop">
-      {picture && pip && !locked && (
+      {shot && media && !locked && (
+        <div
+          data-zone="shot"
+          data-hot={zone ? true : undefined}
+          className={`absolute inset-1.5 flex items-center justify-center rounded-md border-2 ${!zone ? "border-dashed border-white/50" : fillsShot(media, shot) ? "border-accent bg-accent/15" : "border-danger bg-danger/15"}`}
+        >
+          <span className={chip}>{fillsShot(media, shot) ? shot.asset.name : `Too short for “${shot.asset.name}”`}</span>
+        </div>
+      )}
+      {picture && pip && !shot && !locked && (
         <>
           <div
             data-zone="overlay"

@@ -386,6 +386,7 @@ mod tests {
             mirror: false,
             credit: None,
             part: None,
+            empty_shot: false,
         };
         let keep = kept(&cache, std::slice::from_ref(&open));
         let pcm = nuzky_engine::audio::pcm_path(&cache, &open);
