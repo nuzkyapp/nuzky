@@ -153,7 +153,7 @@ pub fn sharing(voice: &Voice) -> impl Iterator<Item = &'static Voice> {
 }
 
 /// Deletes the files of the voice and of those that share its model, with what was downloaded of them. Of a person's own
-/// voice it deletes everything made of it but the speech on timelines, and leaves the model.
+/// voice it deletes the voice and the sounds kept from listening to it, and leaves the model and the speech in projects.
 pub fn remove(voice: &Voice, cache: &Path) -> Result<()> {
     if voice.is_own() {
         return own_voices::remove(voice, &cache.join("speech"));

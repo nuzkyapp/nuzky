@@ -1,6 +1,6 @@
 //! A person's own voice for reading text aloud, made at the microphone of the app and nowhere else: they read a text
 //! that starts with a sentence in which they agree, Nuzky checks that they said it, and ZONOS3 Mini turns the sound into
-//! the numbers it speaks with. The text is new every time, so an older recording of somebody cannot be played instead.
+//! the numbers it speaks with. The rest of the text is drawn anew, so an older recording of a reading seldom fits.
 //! The sound is never written to a file; once the numbers are there, it is gone.
 
 use std::path::Path;
@@ -29,12 +29,12 @@ pub const DOWNLOAD_JOB: &str = "voice-model:own";
 /// alike, and parts of two people's 0.70 at the most, 0.13 in the middle (docs/research/2026-12-23-own-voice.md).
 const SAME_PERSON: f32 = 0.75;
 
-/// A language a voice can be recorded in: the sentence that agrees, the letters of it that must be heard as they are and
-/// those that say the opposite, and sentences for the rest of the text.
+/// A language a voice can be recorded in: the sentence that agrees, the words of it that nothing else makes up for, the
+/// letters that say the opposite, and sentences for the rest of the text.
 struct Language {
     code: &'static str,
     agrees: &'static str,
-    must: &'static str,
+    must: [&'static str; 2],
     never: &'static [&'static str],
     reads: [&'static str; 8],
 }
@@ -43,8 +43,8 @@ const LANGUAGES: [Language; 2] = [
     Language {
         code: "en",
         agrees: "I agree that this app makes a computer voice from my recording, and this is my own voice.",
-        must: "agree",
-        never: &["notagree", "ntagree", "disagree", "neveragree", "notmy", "ntmy"],
+        must: ["iagree", "myown"],
+        never: &["notagree", "ntagree", "disagree", "neveragree", "refus", "notmy", "ntmy"],
         reads: [
             "Early this morning I walked along the river, before the city was awake.",
             "A baker carried warm bread across the street, and somewhere above me a window opened.",
@@ -59,8 +59,8 @@ const LANGUAGES: [Language; 2] = [
     Language {
         code: "cs",
         agrees: "Souhlasím, aby tahle aplikace z mé nahrávky vytvořila počítačový hlas, a tohle je můj vlastní hlas.",
-        must: "hlasim",
-        never: &["nesouhlas", "nesohlas", "nenimuj"],
+        must: ["souhlasim", "mujvl"],
+        never: &["neso", "nesa", "odmit", "nenimuj"],
         reads: [
             "Dnes brzy ráno jsem se prošel podél řeky, ještě než se město probudilo.",
             "Pekař nesl přes ulici teplý chléb a někde nade mnou se otevřelo okno.",
@@ -224,6 +224,9 @@ fn name() -> String {
 /// How much of the letters may be heard otherwise: of the sentence that agrees, and of the rest. Of 96 readings the three
 /// models that recognise speech heard 0.15 otherwise at the most, and of texts without that sentence 0.66 at the least.
 const MISHEARD: [f32; 2] = [0.25, 0.35];
+/// The same of each word the sentence must have: 0.22 at the most in those readings, and "his own" for
+/// "my own" is 0.4.
+const MISHEARD_WORD: f32 = 0.34;
 
 /// Checks that the words heard are the text, the sentence that agrees above all, and answers where that starts and ends.
 /// It compares letters, as a recogniser hears "aby tahle" as "ab tahle" and parts words otherwise than they are written.
@@ -237,16 +240,18 @@ fn said(text: &OwnVoiceText, heard: &[Word]) -> anyhow::Result<(i64, i64)> {
     );
     let agrees = nearest(&plain(text.agrees).collect::<Vec<_>>(), &spoken);
     // "Not" may come right before what is nearest to the sentence.
-    let sentence: String = spoken[agrees.from.saturating_sub(8)..agrees.to].iter().collect();
+    let sentence = &spoken[agrees.from.saturating_sub(8)..agrees.to];
+    let has = |word: &str| nearest(&word.chars().collect::<Vec<_>>(), sentence).otherwise <= MISHEARD_WORD;
+    let letters_said: String = sentence.iter().collect();
     ensure!(
         agrees.otherwise <= MISHEARD[0]
-            && sentence.contains(language.must)
-            && !language.never.iter().any(|never| sentence.contains(never)),
+            && language.must.iter().all(|word| has(word))
+            && !language.never.iter().any(|never| letters_said.contains(never)),
         "NOT_AGREED: Nuzky did not hear the first sentence, in which you agree. Read the whole text again as it is written."
     );
     let (reads, rest) = (plain(&text.reads).collect::<Vec<_>>(), &spoken[agrees.to..]);
     ensure!(
-        nearest(&reads, rest).otherwise <= MISHEARD[1] && rest.len() * 10 <= reads.len() * 13,
+        nearest(&reads, rest).otherwise <= MISHEARD[1] && rest.len() * 10 <= reads.len() * 17,
         "OTHER_TEXT: What Nuzky heard is not the text on the screen. Read all of it again as it is written."
     );
     Ok((letters[agrees.from].1.start_us, letters[agrees.to - 1].1.end_us))
@@ -331,9 +336,14 @@ mod tests {
             let misheard =
                 whole.replace("this app", "the sap").replace("aby tahle", "abdáhle").replace("z mé nah", "zména h");
             assert!(hears(&misheard).is_ok(), "{misheard}");
+            let twice = format!("{whole} {}", text.reads.split_inclusive(". ").next().unwrap_or_default());
+            assert!(hears(twice.trim()).is_ok(), "a sentence read again after a slip: {twice}");
             let refused = whole.replace("I agree", "I do not agree").replace("Souhlasím", "Nesouhlasím");
             let silent = whole.replace("I agree that this", "This").replace("Souhlasím, aby tahle", "Tahle");
-            for other in [&refused, &silent, text.agrees, &text.reads, &format!("{} {}", text.agrees, text.agrees)] {
+            let of_another = whole.replace("my own voice.", "his own voice.").replace("můj vlastní", "jeho vlastní");
+            for other in
+                [&refused, &silent, &of_another, text.agrees, &text.reads, &format!("{} {}", text.agrees, text.agrees)]
+            {
                 assert!(hears(other).is_err(), "{other}");
             }
             let another = OwnVoices::default().text(if language == "en" { "cs" } else { "en" });

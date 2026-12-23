@@ -52,7 +52,7 @@ function OwnVoiceRow({ voice }: { voice: VoiceInfo }) {
       <div className="flex min-h-[24px] items-center gap-2">
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="truncate text-[13px] font-medium text-fg">{voice.name}</span>
-          <span className="text-[12px] text-muted">{asking ? "Delete it for good? You would have to record it again." : `Your own voice · ${voice.speaks}`}</span>
+          <span className="text-[12px] text-muted">{asking ? "Delete it for good? Speech already in your projects stays." : `Your own voice · ${voice.speaks}`}</span>
         </div>
         {asking ? (
           <>

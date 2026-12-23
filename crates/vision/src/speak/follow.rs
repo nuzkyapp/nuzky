@@ -7,7 +7,7 @@ pub type Reading = Vec<Vec<f32>>;
 pub type Span = (usize, usize);
 
 /// The network looks at a word this long before it is done being heard, in seconds, and ZONOS3 Mini in English longer:
-/// with 0.1 half of its words started 73 ms or more too early (docs/research/2026-12-23-own-voice.md).
+/// with 0.1 its words started 87 ms off in the median (docs/research/2026-12-23-own-voice.md).
 pub const AHEAD: f64 = 0.1;
 pub const AHEAD_IN_ENGLISH: f64 = 0.18;
 /// Loudness is measured this often, over twice that.

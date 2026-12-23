@@ -130,11 +130,10 @@ export async function closeVoiceover() {
   if (phase === "recording") await stopVoiceover(true);
   if (useVoiceover.getState().unsaved)
     useEditor.getState().toast({ kind: "warning", text: "Your last voiceover is not on the timeline yet. Open the voiceover to add it or discard it." });
-  useVoiceover.setState({ phase: "closed", microphone: null, error: null });
+  // Making a voice starts from Read aloud each time.
+  useVoiceover.setState({ phase: "closed", mode: mode === "own" ? "read" : mode, microphone: null, error: null });
   useMicLevel.setState({ level: null });
   if (mode !== "read") await inTurn(api.voiceoverClose).catch(() => {});
-  // Making a voice starts from Read aloud each time.
-  if (mode === "own") useVoiceover.setState({ mode: "read" });
 }
 
 /** Closes and opens the microphone again, as after the user fixed what kept it from opening. */

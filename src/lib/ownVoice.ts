@@ -85,6 +85,8 @@ export async function recordOwnVoice() {
   const { phase, microphone } = useVoiceover.getState();
   if (recording || job || phase !== "ready" || !microphone) return;
   stopPreview();
+  // The microphone would hear the video from the speakers.
+  if (useEditor.getState().playing) void api.pause();
   useOwnVoice.setState({ failed: null });
   try {
     await api.ownVoiceRecordStart();
