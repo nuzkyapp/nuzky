@@ -24,7 +24,8 @@ use crate::matte::Mattes;
 use crate::media::{RgbaFrame, Transfer, VideoDecoder, decode_size, file_key, orient};
 use crate::model::{
     Adjust, Asset, AssetKind, Background, Clip, ClipContent, Crop, Cutout, Effect, EffectValue, Lut, MAX_BORDER_WIDTH,
-    MAX_CLIP_EFFECTS, Project, Track, TrackKind, Transform, TransitionKind, key_words, parse_color, spoken_word,
+    MAX_CLIP_EFFECTS, Project, REFERENCE_SIDE, Track, TrackKind, Transform, TransitionKind, key_words, parse_color,
+    spoken_word,
 };
 use crate::object::{Objects, Shown};
 use crate::plugin_effects::{self, Lookup};
@@ -60,8 +61,8 @@ const IDLE_WORKER: Duration = Duration::from_secs(5);
 const SHADOW_BLUR: f32 = 0.025;
 /// Blur of a cross zoom or a whip at the cut, as a share of the picture's longer side.
 const TRANSITION_BLUR: f32 = 0.012;
-/// The strongest blur of a blur transition, 12 px of a Full HD picture, as a share of its longer side.
-const DISSOLVE_BLUR: f32 = 12.0 / 1920.0;
+/// The strongest blur of a blur transition in a Full HD export, in texels of the picture as that export reads it.
+const DISSOLVE_BLUR: f32 = 12.0;
 pub(crate) const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
 pub(crate) type Quad = [[f32; 2]; 4];
@@ -594,6 +595,16 @@ fn placement_quad(project: &Project, place: &Placement, k: f32) -> Quad {
     quad(&transform, size, cw, ch, k)
 }
 
+/// The longer side of the clip's picture as a Full HD export reads it, so a blur stays the same share of the picture in the
+/// preview and in an export of any size.
+fn full_hd_side(project: &Project, clip: &Clip, gpu: &Gpu) -> f32 {
+    let ClipContent::Media { asset_id, .. } = &clip.content else { return REFERENCE_SIDE as f32 };
+    let Some(asset) = project.asset(asset_id) else { return REFERENCE_SIDE as f32 };
+    let k = 1.0 / project.canvas.unit();
+    let (w, h) = decode_resolution(project, clip, asset, k, gpu.max_texture_dimension(), 1.0, false);
+    w.max(h) as f32
+}
+
 /// `steadied`: how much stabilizing enlarges the clip's picture; `enhanced`: whether it plays from its enlarged copy.
 fn decode_resolution(
     project: &Project,
@@ -1039,6 +1050,10 @@ impl Renderer {
                     let mut layer = self.layer_for(project, visible, t_us, k, wait, playing, stop)?;
                     if let (None, Some(layer), Some(role)) = (&look, &mut layer, visible.transition) {
                         apply_transition(layer, role.kind, role.progress, role.incoming, out_w, out_h);
+                        if role.kind == TransitionKind::Blur {
+                            let strongest = DISSOLVE_BLUR / full_hd_side(project, visible.clip, &self.gpu);
+                            layer.blur = strongest * long_side(layer) * if role.incoming { 1.0 - p } else { p };
+                        }
                     }
                     pair[index] = layer;
                     crops[index] = Crop::visible(framing_at(visible.clip, t_us).crop);
@@ -2347,7 +2362,6 @@ fn apply_transition(layer: &mut Layer, kind: TransitionKind, p: f32, incoming: b
     (layer.corners, layer.opacity, layer.clip, layer.reveal) =
         transition_geometry(layer.corners, layer.opacity, kind, p, incoming, w, h);
     match kind {
-        TransitionKind::Blur => layer.blur = if incoming { 1.0 - p } else { p } * DISSOLVE_BLUR * long_side(layer),
         TransitionKind::CrossZoom | TransitionKind::WhipLeft | TransitionKind::WhipRight => {
             layer.blur = (std::f32::consts::PI * p).sin().powi(2) * TRANSITION_BLUR * long_side(layer);
         }
