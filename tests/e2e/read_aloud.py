@@ -1,5 +1,6 @@
 """Read aloud in the voiceover panel, for a creator who does not want to speak: the microphone stays closed, Stop during the download changes nothing, then the text goes on the timeline at the
-playhead with captions of its words as one undo step. A Czech text is not read by an English voice: the panel says there is none. Changed, it is read again at the same place and its captions follow; one
+playhead with captions of its words as one undo step. A Czech text is not read by an English voice: the panel offers a Czech one, which is heard before it is downloaded and downloaded only once its terms are
+agreed to; stopped, it goes on where it was. Changed, it is read again at the same place and its captions follow; one
 Undo takes that back. An agent has a commentary read aloud over MCP and undoing its run removes it."""
 import time
 
@@ -11,6 +12,8 @@ SOURCE = '/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81
 VOICE = 'voice-en-heart.bin'
 QUESTION = 'dialog[aria-labelledby="voice-model-title"]'
 PANEL = "document.querySelector('[data-voiceover]')"
+CZECH_SOURCE = '/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/duration_predictor.onnx'
+TERMS = 'dialog[aria-labelledby="choose-voice-model-title"]'
 CZECH = 'Tohle místo jsme hledali celý týden. Nakonec nám ho ukázal pan domácí.'
 TEXT = 'We looked for this place all week. In the end our landlord showed it to us.'
 CHANGED = 'We found this place on the very first day. The lady from the bakery on the corner showed it to us.'
@@ -18,8 +21,12 @@ START_US = 1_000_000
 
 
 def setup(r):
+    # Any bytes do, as the flow stops this download before it ends.
+    half = r.work / 'czech-voice'
+    half.write_bytes(bytes(3_700_147))
     r.models = Models({f'{SOURCE}/onnx/model_uint8f16.onnx': MODELS / 'kokoro-82m-v1.0-uint8f16.onnx',
-                       f'{SOURCE}/voices/af_heart.bin': MODELS / VOICE})
+                       f'{SOURCE}/voices/af_heart.bin': MODELS / VOICE,
+                       CZECH_SOURCE: half})
     r.env['NUZKY_MODEL_URL'] = f'http://127.0.0.1:{r.models.http.server_port}'
 
 
@@ -59,7 +66,48 @@ def undo(r):
     r.s.call('window.__nuzky.store.getState().undo()')
 
 
-@flow('read-aloud', 'Read aloud: Stop during the download, no English voice for a Czech text, an English one on the timeline with captions on its words as one '
+def button(r, root, text):
+    r.s.run("""[...document.querySelector(arguments[0]).querySelectorAll('button')]
+        .find((b) => b.textContent.trim().startsWith(arguments[1])).click()""", root, text)
+
+
+def czech_voice(r):
+    sample = lambda: r.s.run("return document.querySelector('[data-voiceover] [data-voice-sample]').getAttribute('aria-label')")
+    asked = lambda: r.s.run("const d = document.querySelector(arguments[0]); return d?.open ? d.innerText : ''", TERMS)
+    download = lambda: r.s.run("""return [...document.querySelector(arguments[0]).querySelectorAll('button')]
+        .find((b) => b.textContent.trim() === 'Download').getAttribute('aria-disabled')""", TERMS)
+    button(r, '[data-voiceover]', 'Use Marek · 399 MB')
+    picked = wait(lambda: 'Czech is not perfect' in (p := panel(r))['text'] and 'Download Marek' in p['text'] and p, 5)
+    r.check('a Czech voice says what to expect of it and its size', picked and '399 MB' in picked['text'] and 'speaks only' not in picked['text'], panel(r))
+    r.shot('read-aloud-marek')
+    click(r, '[data-voiceover] [data-voice-sample]')
+    r.check('it is heard without a download', wait(lambda: sample() == 'Stop the sample of Marek', 10)
+            and wait(lambda: sample() == 'Play a sample of Marek', 20) and not r.models.requests, [sample(), r.models.requests])
+    click(r, '[data-get-voice]')
+    terms = wait(asked, 5)
+    r.check('its terms come before the download', terms and 'a computer made the voice' in terms and 'posing as someone' in terms and download() == 'true', terms)
+    r.shot('read-aloud-terms')
+    r.models.rate = 500_000
+    r.s.run("document.querySelector(arguments[0]).querySelector('input[type=checkbox]').click()", TERMS)
+    wait(lambda: download() != 'true', 5)
+    button(r, TERMS, 'Download')
+    r.check('agreed to, it downloads with Stop', wait(lambda: 'Downloading the voice Marek' in panel(r)['text'], 10) and wait(lambda: r.models.requests, 10), panel(r))
+    time.sleep(2)
+    r.shot('read-aloud-marek-download')
+    button(r, '[data-speech-job]', 'Stop')
+    r.check('stopped, it can go on where it was', wait(lambda: 'Continue download' in panel(r)['text'] and 'of 399 MB downloaded' in panel(r)['text'], 10), panel(r))
+    r.shot('read-aloud-marek-stopped')
+    click(r, '[data-get-voice]')
+    r.check('and goes on without asking again', wait(lambda: r.models.requests[-1]['range'], 10) and not asked(), r.models.requests)
+    button(r, '[data-speech-job]', 'Stop')
+    wait(lambda: 'Continue download' in panel(r)['text'], 10)
+    r.models.rate, r.models.requests = 0, []
+    r.s.run("""const s = document.querySelector('[data-read-aloud-voice]');
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'en-heart');
+        s.dispatchEvent(new Event('change', {bubbles: true}))""")
+
+
+@flow('read-aloud', 'Read aloud: Stop during the download, a Czech voice offered for a Czech text and downloaded only after its terms, an English one on the timeline with captions on its words as one '
       'undo step, the text changed and read again at the same place, and an agent does the same over MCP', before=setup)
 def read_aloud(r):
     r.import_media(ROOT / 'assets/sample/spotlight-effect.mp4')
@@ -78,10 +126,11 @@ def read_aloud(r):
     r.check('the panel says what the first use downloads', wait(lambda: '115 MB' in panel(r)['text'], 5), panel(r))
     r.shot('read-aloud-empty')
     write(r, '[data-voiceover-script]', CZECH)
-    refused = wait(lambda: 'There is no Czech voice yet' in panel(r)['text'], 5)
+    refused = wait(lambda: 'This text is in Czech, and Heart speaks only English.' in panel(r)['text'], 5)
     listens = r.s.run("return document.querySelector('[data-listen]').getAttribute('aria-disabled')")
     r.check('a Czech text is not offered to an English voice', refused and panel(r)['add'] == listens == 'true' and not r.models.requests, panel(r))
     r.shot('read-aloud-czech')
+    czech_voice(r)
     write(r, '[data-voiceover-script]', TEXT)
     wait(lambda: store(r, 's.snap.project.script') == TEXT, 5)
     wait(lambda: panel(r)['add'] != 'true', 5)
@@ -149,10 +198,9 @@ def read_aloud(r):
     playing = lambda: r.s.run("return [...document.querySelectorAll('[data-voiceover] button')].some((b) => b.textContent.trim() === 'Stop')")
     r.check('Listen plays the speech and changes nothing', wait(playing, 20) and wait(lambda: not playing(), 30)
             and store(r, 's.snap.revision') == revision, revision)
-    # With the voice here, it says a sentence of its own.
     sample = lambda: r.s.run("return document.querySelector('[data-voice-sample]').getAttribute('aria-label')")
     click(r, '[data-voice-sample]')
-    r.check('the voice says its sample and nothing changes', wait(lambda: sample() == 'Stop the sample', 20)
+    r.check('the voice says its sample and nothing changes', wait(lambda: sample() == 'Stop the sample of Heart', 20)
             and wait(lambda: sample().startswith('Play a sample'), 20) and store(r, 's.snap.revision') == revision, sample())
 
     r.wait_saved()
@@ -163,7 +211,7 @@ def read_aloud(r):
     run = bridge.call('begin_run', {'label': 'Add a commentary'})['run_id']
     job = bridge.call('add_speech', {'run_id': run, 'text': 'And now let us have a look inside.', 'voice': 'en-heart', 'start_us': 7_000_000, 'captions': True})
     asked = wait(lambda: r.s.run("const d = document.querySelector(arguments[0]); return d?.open ? d.innerText : ''", QUESTION), 10)
-    r.check('the app asks before the agent gets a voice, with its size', asked and 'Download a voice?' in asked and '115 MB' in asked, asked)
+    r.check('the app asks before the agent gets a voice, with its size', asked and 'Download the voice Heart?' in asked and '115 MB' in asked, asked)
     r.shot('read-aloud-question')
     r.s.run("[...document.querySelector(arguments[0]).querySelectorAll('button')].find((b) => b.textContent.startsWith('Download')).click()", QUESTION)
     done = wait(lambda: (j := bridge.call('job', {'job_id': job['job_id'], 'action': 'wait'}))['status'] != 'running' and j, 60)

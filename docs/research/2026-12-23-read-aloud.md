@@ -5,7 +5,7 @@ Research by Claude Opus 5.6 for `crates/vision/src/speak`. **Run** marks what wa
 ## Decision
 
 - **Three English voices of Kokoro v1.0** (82 million parameters, Apache-2.0): Heart, Emma and Michael. It runs on the ONNX Runtime Nuzky already carries.
-- **No Czech voice, nor one of another language, yet.** The maintainer listened to the best Czech voice that could be used, Piper's Jirka, and found it unnatural and unusable, although it had passed the first bar (UTMOS from 3.3, at most 7 % wrong words). So the bar was too low, and every voice near Jirka went with it.
+- **No voice of another language than English yet.** Czech followed the same day with other models and a listener's yes ([Czech voices](2026-12-23-czech-voices.md)). The maintainer listened to the best Czech voice that could be used, Piper's Jirka, and found it unnatural and unusable, although it had passed the first bar (UTMOS from 3.3, at most 7 % wrong words). So the bar was too low, and every voice near Jirka went with it.
 - **A text in another language is refused, not read as English.** See Which language a text is in.
 - **The times of the words come from the voice.** Kokoro decides how long every phoneme takes before it makes its sound, and its export answers the lengths, so captions need no recognition.
 - **Phonemes from eSpeak NG's rules** in the Rust port `espeak-ng` 0.3.0, so no C library has to be built for five platforms.
@@ -61,8 +61,8 @@ What gets through is short. The language is named only when it is likely enough:
 |---|---|---|
 | Kokoro v1.0 | Apache-2.0, trained on permissive and public domain audio | used |
 | Piper voices | recordings CC0, their bases CC0 or CC BY 4.0 where documented | not natural enough |
-| Supertonic 3 | OpenRAIL-M: commercial use is allowed, but every user has to accept a list of forbidden uses and to say of everything published that a machine made it; the repository is archived | left out |
-| MOSS-TTS-Nano, ZONOS3-Mini | Apache-2.0, but they speak with a voice copied from a recording and need 650 MB and more | not tried |
+| Supertonic 3 | OpenRAIL-M: commercial use is allowed, but every user has to accept a list of forbidden uses and to say of everything published that a machine made it; the repository is archived | a Czech voice, see [Czech voices](2026-12-23-czech-voices.md) |
+| MOSS-TTS-Nano, ZONOS3-Mini | Apache-2.0, but they speak with a voice copied from a recording and need 650 MB and more | ZONOS3 Mini is a Czech voice, see [Czech voices](2026-12-23-czech-voices.md) |
 
 Concat (AGPL-3.0) gave the idea of reading text aloud on the computer; its code was not read.
 

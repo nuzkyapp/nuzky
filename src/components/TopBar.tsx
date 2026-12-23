@@ -10,6 +10,7 @@ import { useStyle } from "../lib/style";
 import { openTemplate, useTemplate } from "../lib/template";
 import { formatLength, when } from "../lib/time";
 import { editCopy } from "../lib/library";
+import { voiceShown } from "../lib/readAloud";
 import { useVoiceover } from "../lib/voiceover";
 import { AI_EDITING, PLUGIN_RUN, READ_ONLY, openExport, projectDuration, restoreVersion, stopAiRun, stopEnhancing, stopStabilizing, useAiLocked, useEditor, whenIdle } from "../lib/store";
 import type { ProjectVersion } from "../lib/types";
@@ -111,9 +112,9 @@ function ProjectsButton() {
 /** Background work. A model download shows first, with its Stop; export reopens its dialog; captions and transcripts open their tab; a preview proxy, measuring a camera's motion, enhancing a clip and work an AI agent started can be stopped. */
 export function JobIndicator() {
   const jobs = useEditor((s) => s.jobs);
-  // The voiceover panel has the Stop of what it reads aloud while it shows it.
+  // The voiceover panel has the Stop of what it reads aloud and of the voice it downloads while it shows them.
   const reading = useVoiceover((s) => s.phase !== "closed" && s.mode === "read");
-  const running = Object.values(jobs).filter((j) => j.status === "running");
+  const running = Object.values(jobs).filter((j) => j.status === "running" && !(j.kind === "voice-model" && voiceShown(j.id)));
   if (running.length === 0) return null;
   const j =
     // Its Stop is here (and in Get set up for the download it started); an export and recognition have theirs in their dialog and tab.

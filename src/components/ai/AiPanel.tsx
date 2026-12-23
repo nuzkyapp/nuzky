@@ -84,7 +84,9 @@ import { openSettings } from "../../lib/settings";
 import { AI_EDITING, openRecap, undoRun, useAiLocked, useEditor } from "../../lib/store";
 import { formatLength, formatTime, whenLabel } from "../../lib/time";
 import { Button, IconButton, LockReason, ProgressBar, SegThumb, Segmented, lockedProps } from "../ui";
-import { MODEL_QUESTION, answerModelQuestion } from "../ModelQuestionDialog";
+import { answerModelQuestion, questionTitle } from "../ModelQuestionDialog";
+import { formatBytes } from "../settings/parts";
+import { VoiceDetails } from "../VoiceTerms";
 import { LooksCard, MemberView, SharedPart, TeamDone, TeamMenu, TeamTabs } from "./Team";
 import { Markdown } from "./Markdown";
 import { IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from "../panel/assets";
@@ -859,7 +861,7 @@ const GETTING = { vision: "visionModelJob", scene: "sceneModelJob", separation: 
 
 /** An agent's job waits for the face and person, the scene, the voice separation or the enhancing model, or for a voice: Download here, and the agent goes on once they are in. */
 function ModelsQuestion({ kind }: { kind: keyof typeof MODELS }) {
-  const question = useEditor((s) => s[ASKED[kind]]);
+  const question = useEditor((s) => (s[ASKED[kind]]?.voice?.terms ? null : s[ASKED[kind]]));
   const job = useEditor((s) => {
     const id = s[GETTING[kind]];
     return id ? s.jobs[id] : undefined;
@@ -879,16 +881,17 @@ function ModelsQuestion({ kind }: { kind: keyof typeof MODELS }) {
         <copy.icon size={16} className="mt-px text-accent" />
         <div className="flex min-w-0 flex-col gap-0.5">
           <span id={`${kind}-question-title`} className="text-[13px] font-semibold text-fg">
-            {MODEL_QUESTION[kind].title}
+            {questionTitle(kind, question)}
           </span>
           <span>{copy.text}</span>
           {/* The agent waits for this answer, so the AI lock does not hold it. */}
           <LockReason.Provider value={null}>
+            {question.voice && <VoiceDetails voice={question.voice} />}
             <div className="mt-2 flex flex-wrap gap-1.5">
-              <Button variant="primary" className="h-7 px-2.5 text-[12px]" onClick={() => answerModelQuestion(kind, true)}>
-                Download {question.sizeMb} MB
+              <Button variant="primary" className="h-7 px-2.5 text-[12px]" onClick={() => void answerModelQuestion(kind, true)}>
+                Download {formatBytes((question.sizeMb ?? 0) * 1e6)}
               </Button>
-              <Button variant="ghost" className="h-7 px-2.5 text-[12px]" onClick={() => answerModelQuestion(kind, false)}>
+              <Button variant="ghost" className="h-7 px-2.5 text-[12px]" onClick={() => void answerModelQuestion(kind, false)}>
                 Not now
               </Button>
             </div>

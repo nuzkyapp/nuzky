@@ -3,6 +3,7 @@ import { api, errorText, plainError } from "./api";
 import { soundStart, videoEndReason, pictureEndUs } from "./soundPlace";
 import { previewSound, stopPreview, useSounds } from "./sounds";
 import { isCaptionTrack } from "./project";
+import { paneShown } from "./settings";
 import { showLane } from "./splitSound";
 import { aiLocked, currentEpoch, findClip, undoAction, useEditor, whenIdle } from "./store";
 import { formatDuration, formatTime } from "./time";
@@ -11,6 +12,9 @@ import { setVoiceoverMode, useVoiceover } from "./voiceover";
 
 const VOICE_KEY = "nuzky.readAloudVoice";
 const CAPTIONS_KEY = "nuzky.readAloudCaptions";
+
+/** The job that downloads a voice, also when an agent asked for it. */
+export const voiceJob = (voice: string) => `voice-model:${voice}`;
 
 interface Draft {
   text: string;
@@ -27,12 +31,16 @@ export const useReadAloud = create<{
   voice: string;
   /** Also make captions of the words. */
   captions: boolean;
-  /** The text being read, to go on the timeline or to be played under the name `plays`, with what was selected when it started. */
-  job: (Draft & { id: string; adds: boolean; plays: string; selection: string[] }) | null;
+  /** The text being read, to go on the timeline or to be played, with what was selected when it started. */
+  job: (Draft & { id: string; adds: boolean; selection: string[] }) | null;
   /** Why the last text could not be read. */
   failed: string | null;
   /** Changes to speech on the timeline that is not read again yet, by clip. */
   drafts: Record<string, Draft>;
+  /** The voice whose download waits for the person's yes. */
+  asking: VoiceInfo | null;
+  /** Why the last download of a voice failed, by voice. */
+  notDownloaded: Record<string, string>;
 }>(() => ({
   voices: null,
   unavailable: null,
@@ -41,6 +49,8 @@ export const useReadAloud = create<{
   job: null,
   failed: null,
   drafts: {},
+  asking: null,
+  notDownloaded: {},
 }));
 
 // Another project opened: its speech stopped with it (`jobs::stop_project_work`).
@@ -112,7 +122,7 @@ export function addBlocker(project: Project | undefined, timeUs: number, text: s
 /** Between a click and the job's id, when a second click would start another. */
 let starting = false;
 
-async function start(sent: Draft & { adds: boolean; plays: string }, begin: () => Promise<string>) {
+async function start(sent: Draft & { adds: boolean }, begin: () => Promise<string>) {
   if (starting || useReadAloud.getState().job) return;
   starting = true;
   stopPreview();
@@ -140,7 +150,7 @@ async function settled(clipText: string | null) {
 /** Reads the text and plays it, without touching the project: that of a clip, else the project's script. */
 export async function listen(clipText: string | null, voice: string) {
   const text = await settled(clipText);
-  if (words(text)) void start({ text, voice, adds: false, plays: "speech" }, () => api.startSpeechPreview(text, voice));
+  if (words(text)) void start({ text, voice, adds: false }, () => api.startSpeechPreview(text, voice));
 }
 
 /** Reads the project's script onto the timeline at the playhead, or a clip's changed text in its place, as one undo step. */
@@ -150,7 +160,7 @@ export async function addSpeech(clip: { id: string; text: string } | null, voice
   const { snap, timeUs } = useEditor.getState();
   if (!snap || !words(text)) return;
   const at = Math.round(soundStart(snap.project, timeUs));
-  void start({ text, voice, adds: true, plays: "" }, () => api.startSpeech(text, voice, at, clip?.id ?? null, captions, snap.sessionEpoch));
+  void start({ text, voice, adds: true }, () => api.startSpeech(text, voice, at, clip?.id ?? null, captions, snap.sessionEpoch));
 }
 
 export function stopSpeech() {
@@ -165,11 +175,59 @@ function stopSample() {
   if (useSounds.getState().preview?.id.startsWith(sampleOf(""))) stopPreview();
 }
 
-/** Has a voice say its sample, or stops it. */
+/** Has a voice say its sample, which comes with Nuzky. */
 export function toggleSample(voice: VoiceInfo) {
   const plays = sampleOf(voice.id);
-  if (useSounds.getState().preview?.id === plays) return stopPreview();
-  void start({ text: voice.sample, voice: voice.id, adds: false, plays }, () => api.startSpeechPreview(voice.sample, voice.id));
+  void previewSound(plays, () => api.voiceSample(voice.id, plays));
+}
+
+/** Asks before a voice is downloaded; one stopped partway was agreed to already, so it goes on at once. */
+export function askForVoice(voice: VoiceInfo) {
+  const agreed = !voice.terms || voice.terms.agreed;
+  if (agreed && voice.downloadMb < voice.sizeMb) void downloadVoice(voice);
+  else useReadAloud.setState({ asking: voice });
+}
+
+export function answerVoice(download: boolean) {
+  const { asking } = useReadAloud.getState();
+  stopSample();
+  useReadAloud.setState({ asking: null });
+  if (asking && download) void downloadVoice(asking);
+}
+
+async function downloadVoice(voice: VoiceInfo) {
+  const { [voice.id]: _, ...notDownloaded } = useReadAloud.getState().notDownloaded;
+  useReadAloud.setState({ notDownloaded });
+  try {
+    if (voice.terms) await api.agreeToVoiceTerms(voice.id);
+    await api.startVoiceDownload(voice.id);
+  } catch (e) {
+    useReadAloud.setState((s) => ({ notDownloaded: { ...s.notDownloaded, [voice.id]: plainError(errorText(e)) } }));
+  }
+}
+
+/** Whether the voiceover panel shows how far the job that downloads a voice is: an optional one, while nothing is read. */
+export function voiceShown(job: string) {
+  const { phase, mode } = useVoiceover.getState();
+  const { snap, selection, view } = useEditor.getState();
+  const { voice, voices, drafts, job: reading } = useReadAloud.getState();
+  const edited = selectedSpeech(snap?.project, selection);
+  const picked = edited ? (drafts[edited.clip.id]?.voice ?? edited.speech.voice) : voice;
+  return view === "editor" && phase !== "closed" && mode === "read" && !reading && job === voiceJob(picked) && !!voices?.find((v) => v.id === picked)?.optional;
+}
+
+export async function onVoiceJob(job: JobEvent) {
+  if (job.status === "running") return;
+  const id = job.id.slice(voiceJob("").length);
+  await loadVoices();
+  const { toast } = useEditor.getState();
+  const name = useReadAloud.getState().voices?.find((v) => v.id === id)?.name ?? "";
+  if (job.status === "failed") {
+    const why = plainError(job.message ?? "");
+    useReadAloud.setState((s) => ({ notDownloaded: { ...s.notDownloaded, [id]: why } }));
+    if (!voiceShown(job.id) && !paneShown("models")) toast({ kind: "error", text: `The voice ${name} was not downloaded: ${why}` });
+  }
+  if (job.status === "done" && !voiceShown(job.id) && !paneShown("models")) toast({ kind: "success", text: `The voice ${name} is downloaded and can read aloud` });
 }
 
 export function onSpeechJob(job: JobEvent) {
@@ -189,7 +247,7 @@ export function onSpeechJob(job: JobEvent) {
   if (job.status !== "done" || !job.output) return;
   if (!mine.adds) {
     const { sound } = JSON.parse(job.output) as { sound: string };
-    if (shown) void previewSound(mine.plays, () => api.speechPlay(sound, mine.plays));
+    if (shown) void previewSound("speech", () => api.speechPlay(sound, "speech"));
     return;
   }
   const out = JSON.parse(job.output) as { revision: number; sessionEpoch: string; clipId: string; startUs: number };

@@ -12,6 +12,11 @@ use crate::model::{Asset, AssetKind, Clip, ClipContent, Credit, License, Project
 /// Under this a trim is the file's own rounding, not a cut.
 const TRIM_TOLERANCE_US: i64 = 50_000;
 
+/// The voices whose licence asks everyone who publishes them to say that a computer made the speech
+/// (`nuzky_vision::speak`).
+const SAID_BY_A_COMPUTER: [&str; 1] = ["cs-marek"];
+const COMPUTER_VOICE: &str = "The voice-over was made by a computer, not spoken by a person.\n";
+
 /// What the video does to one credited file.
 #[derive(Default)]
 struct Changes {
@@ -77,7 +82,7 @@ fn line(credit: &Credit, changes: &Changes, sound: bool) -> String {
 }
 
 /// The credits of every credited file heard or seen in the exported video, footage first, each in the order
-/// it first plays. None when none of them needs credit.
+/// it first plays, and that a computer made the speech where its voice asks for that. None when nothing needs either.
 pub fn credits(project: &Project) -> Option<String> {
     let mut order: Vec<&Asset> = Vec::new();
     let mut changes: HashMap<&str, Changes> = HashMap::new();
@@ -160,10 +165,16 @@ pub fn credits(project: &Project) -> Option<String> {
             .filter(|(_, lines)| !lines.is_empty())
             .map(|(heading, lines)| format!("{heading}:\n{lines}"))
             .collect();
-    if sections.is_empty() {
+    let computer = heard_clips(project).any(|clip| {
+        let ClipContent::Media { asset_id, .. } = &clip.content else { return false };
+        let speech = project.asset(asset_id).and_then(|asset| asset.speech.as_ref());
+        speech.is_some_and(|speech| SAID_BY_A_COMPUTER.contains(&speech.voice.as_str()))
+    });
+    if sections.is_empty() && !computer {
         return None;
     }
-    let mut text = sections.join("\n");
+    let voice = computer.then(|| COMPUTER_VOICE.to_owned());
+    let mut text = voice.into_iter().chain(sections).collect::<Vec<_>>().join("\n");
     let courtesy = lines(License::Cc0, &[false, true]);
     if !courtesy.is_empty() {
         text += &format!("\nAlso used, no credit required:\n{courtesy}");
@@ -225,6 +236,16 @@ mod tests {
                 .unwrap();
         }
         project
+    }
+
+    /// The licence of Marek's voice has the creator say that a computer made it, and only that one's.
+    #[test]
+    fn a_voice_that_has_to_be_named_a_computers_is() {
+        for (voice, said) in [("cs-marek", Some(COMPUTER_VOICE)), ("cs-klara", None), ("en-heart", None)] {
+            let speech = Some(crate::model::Speech { text: "Ahoj".into(), voice: voice.into() });
+            let project = project(vec![Asset { credit: None, speech, ..sound("read", License::Cc0, "nuzky") }]);
+            assert_eq!(credits(&project).as_deref(), said, "{voice}");
+        }
     }
 
     #[test]

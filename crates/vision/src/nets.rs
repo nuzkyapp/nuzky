@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use ort::session::{RunOptions, Session, SessionInputValue, builder::GraphOptimizationLevel};
+use ort::session::{RunOptions, Session, SessionInputValue, builder::GraphOptimizationLevel, builder::SessionBuilder};
 use ort::value::{DynValue, Tensor, TensorRef};
 
 use crate::frame::{Frame, Rect};
@@ -17,6 +17,15 @@ pub(crate) fn ort_error<E: std::fmt::Display>(error: E) -> anyhow::Error {
 /// `threads` 0 lets ONNX Runtime use every core; the small models run one thread each, beside
 /// other workers.
 pub(crate) fn session(path: &Path, threads: usize) -> Result<Session> {
+    builder(threads)?.commit_from_file(path).map_err(ort_error).with_context(|| format!("Loading {}", path.display()))
+}
+
+/// The session of a model whose file is in memory.
+pub(crate) fn session_of(model: &[u8]) -> Result<Session> {
+    builder(0)?.commit_from_memory(model).map_err(ort_error).context("Loading a model")
+}
+
+fn builder(threads: usize) -> Result<SessionBuilder> {
     crate::runtime::require()?;
     let mut builder = Session::builder()
         .map_err(ort_error)?
@@ -26,8 +35,7 @@ pub(crate) fn session(path: &Path, threads: usize) -> Result<Session> {
         builder = builder.with_intra_threads(threads).map_err(ort_error)?;
     }
     // Threads that wait for each other in a loop take the processor from everything else, the most on a busy computer.
-    builder = builder.with_intra_op_spinning(false).map_err(ort_error)?;
-    builder.commit_from_file(path).map_err(ort_error).with_context(|| format!("Loading {}", path.display()))
+    builder.with_intra_op_spinning(false).map_err(ort_error)
 }
 
 pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<()> {

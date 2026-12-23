@@ -68,11 +68,12 @@ const USAGE: &str = "Usage:
       splits the sound of the clips, or of every main-track clip, into clips of the voice and the background on audio
       tracks and saves the project, which must not be open in Nuzky; downloads the model first
   nuzky voices                            the voices of read-aloud with their languages, as JSON
-  nuzky voices download <voice id>        download the model of a voice
+  nuzky voices download <voice id> [--agree-to-terms]
+      downloads the model of a voice; one with terms of use prints them and is downloaded only with --agree-to-terms
   nuzky read-aloud <project.json> <text | @file | -> --voice <voice id> [--at <seconds>] [--captions]
       a voice reads the text, that of a file or of the standard input aloud on this computer; the speech goes on an audio
       track at <seconds>, 0 by default, with captions of its words when asked for, and the project is saved, which must
-      not be open in Nuzky; downloads the voice first
+      not be open in Nuzky; downloads an English voice first, a Czech one has to be downloaded with nuzky voices
   nuzky read-aloud <project.json> <text | @file | -> --clip <clip id> [--voice <voice id>] [--captions]
       reads the changed text in place of a clip read aloud before; its captions follow the new words
   nuzky thumbnail-frames <project.json> [--format 9:16|16:9]
@@ -333,6 +334,30 @@ fn given_text(arg: &str) -> Result<String> {
     Ok(arg.to_owned())
 }
 
+/// Downloads a voice; one with terms of use only once whoever runs this agreed to them.
+fn download_voice(id: &str, agree: bool) -> Result<()> {
+    use nuzky_mcp::read_aloud;
+    let voice = read_aloud::voice(id)?;
+    if let Some(caution) = voice.caution {
+        eprintln!("{caution}");
+    }
+    if let Some(terms) = voice.terms {
+        eprintln!("\nThe voice {} comes under the {} licence:\n{}\n", voice.name, terms.name, terms.url);
+        eprintln!("{} What it says is your responsibility.\nNever use it for:", terms.duty);
+        terms.forbidden.iter().for_each(|never| eprintln!("  - {never}"));
+        if agree {
+            read_aloud::agree(voice)?;
+        }
+        ensure!(
+            read_aloud::agreed(voice),
+            "Run it again with --agree-to-terms to agree to these terms and download the voice"
+        );
+    }
+    nuzky_mcp::model_download::check_room(read_aloud::left(voice))
+        .map_err(|e| anyhow::anyhow!("There is not enough free space for the voice; free up more: {e}"))?;
+    install_models(&voice.models())
+}
+
 /// Reads a text aloud into the project file, as one step, and prints the clip with the times of its words as JSON.
 fn read_aloud(path: &Path, text: &str, rest: &[&str]) -> Result<()> {
     use nuzky_mcp::read_aloud::{self, Place};
@@ -350,7 +375,6 @@ fn read_aloud(path: &Path, text: &str, rest: &[&str]) -> Result<()> {
     }
     ensure!(at.is_none() || clip.is_none(), "The speech keeps its place with --clip, so leave out --at");
     let text = given_text(text)?;
-    read_aloud::check_text(&text)?;
     let session = nuzky_session::ProjectSession::open(path, nuzky_session::Mode::Write, None)
         .with_context(|| format!("Cannot open {} for writing; close it in Nuzky first", path.display()))?;
     let project = session.state()?.project;
@@ -366,6 +390,10 @@ fn read_aloud(path: &Path, text: &str, rest: &[&str]) -> Result<()> {
         None => Place::At(at.unwrap_or(0)),
     };
     let voice = voice.context("Name a voice with --voice; `nuzky voices` lists them")?;
+    read_aloud::check_text(&text, voice)?;
+    if voice.optional {
+        nuzky_vision::models::require(&voice.models(), &nuzky_analysis::models_dir())?;
+    }
     install_models(&voice.models())?;
     let (cache, cancel, start) = (cache_dir(), AtomicBool::new(false), Instant::now());
     let mut shown = 0;
@@ -795,7 +823,8 @@ fn main() -> Result<()> {
         ["vision-models", "enhance"] => install_models(nuzky_vision::models::ENHANCE)?,
         ["split-voice", project, clips @ ..] => split_voice(Path::new(project), clips)?,
         ["voices"] => println!("{}", serde_json::to_string_pretty(&nuzky_mcp::read_aloud::list())?),
-        ["voices", "download", voice] => install_models(&nuzky_mcp::read_aloud::voice(voice)?.models())?,
+        ["voices", "download", voice] => download_voice(voice, false)?,
+        ["voices", "download", voice, "--agree-to-terms"] => download_voice(voice, true)?,
         ["read-aloud", project, text, rest @ ..] => read_aloud(Path::new(project), text, rest)?,
         ["vision-models", "scene"] => install_models(nuzky_vision::models::SCENE)?,
         ["thumbnail-frames", project, rest @ ..] => {

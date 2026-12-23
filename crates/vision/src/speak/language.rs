@@ -24,14 +24,24 @@ const ACCENTED_IN: usize = 3;
 /// The detector is never sure of Czech without its accents, but a text this long without enough of them is not English.
 const LONG: usize = 12;
 
-/// The language of `text` when it is one no voice speaks, or "" when only that much is sure. A text too short to tell
-/// is let through: with these numbers, of 3,000 Tatoeba sentences a language, 0.4 % of single English ones are taken
+/// The language of `text` when a voice that speaks `language` cannot read it, or "" when only that much is sure. Whoever
+/// picked a Czech voice said that the text is Czech, so only one in other letters is refused.
+pub fn unspoken(text: &str, language: &str) -> Option<&'static str> {
+    if language == "en" { not_english(text) } else { in_other_letters(text) }
+}
+
+fn in_other_letters(text: &str) -> Option<&'static str> {
+    let found = detect(text).filter(|found| found.script() != Script::Latin)?;
+    Some(if found.confidence() >= LIKELY { found.lang().eng_name() } else { "" })
+}
+
+/// A text too short to tell is let through: with these numbers, of 3,000 Tatoeba sentences a language, 0.4 % of single English ones are taken
 /// for another language, and 12 % of single Czech ones, 3 % of two together and none of four pass as English.
-pub fn unspoken(text: &str) -> Option<&'static str> {
-    let found = detect(text)?;
-    if found.script() != Script::Latin {
-        return Some(if found.confidence() >= LIKELY { found.lang().eng_name() } else { "" });
+fn not_english(text: &str) -> Option<&'static str> {
+    if let Some(other) = in_other_letters(text) {
+        return Some(other);
     }
+    let found = detect(text)?;
     let sure = found.confidence() >= SURE;
     let accent = |word: &&str| word.contains(|c: char| c.is_alphabetic() && !c.is_ascii());
     let accented = text.split_whitespace().filter(accent).count();
@@ -69,7 +79,7 @@ mod tests {
 
     /// Czech read by an English voice is gibberish, and English that is refused leaves the creator without a voice.
     #[test]
-    fn only_texts_no_voice_speaks_are_refused() {
+    fn only_texts_a_voice_does_not_speak_are_refused() {
         for (text, language) in [
             ("Ahoj, dneska vám ukážu novou věc.", Some("Czech")),
             ("Tohle místo jsme hledali celý týden. Nakonec nám ho ukázal pan domácí z The North Face.", Some("Czech")),
@@ -81,7 +91,7 @@ mod tests {
             ("Dneska jdeme na oběd.", Some("Czech")),
             ("Dneska testujeme nový ChatGPT a Claude Code v praxi, je to fakt pecka.", Some("Czech")),
             ("Heute zeige ich euch einen Ort, den fast niemand kennt.", Some("German")),
-            (super::super::SAMPLE, None),
+            (super::super::voice("en-heart").unwrap().sample_text(), None),
             ("Subscribe now!", None),
             ("Pro tip: use filters.", None),
             ("Meet our co-founder.", None),
@@ -89,7 +99,12 @@ mod tests {
             ("Welcome to Prague, Dvořák's hometown.", None),
             ("iPhone 17 Pro Max versus Samsung Galaxy S26 Ultra", None),
         ] {
-            assert_eq!(unspoken(text), language, "{text}");
+            assert_eq!(unspoken(text, "en"), language, "{text}");
+        }
+        for (text, language) in
+            [("Subscribe now!", None), ("Dobrý den.", None), ("Сегодня мы идём на обед.", Some("Russian"))]
+        {
+            assert_eq!(unspoken(text, "cs"), language, "{text}");
         }
     }
 }

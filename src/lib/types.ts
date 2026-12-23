@@ -1805,6 +1805,10 @@ export type ModelQuestion = {
    * What the download adds up to; for the speech model the app says it, as it picks the model and the language.
    */
   sizeMb: number | null,
+  /**
+   * The voice asked for, with the terms the user has to agree to.
+   */
+  voice: VoiceInfo | null,
 };
 
 /**
@@ -1813,6 +1817,17 @@ export type ModelQuestion = {
 export type Mono = "off" | "both" | "left" | "right";
 
 export type MotionKind = "pushIn" | "pullOut" | "kenBurns";
+
+/**
+ * Why a voice may not read a text: it is in another language, and read as if it were its own it would be gibberish.
+ */
+export type NoVoice = {
+  why: string,
+  /**
+   * The voices that speak the text's language, or may when it is not known.
+   */
+  instead: Array<string>,
+};
 
 /**
  * A span of a media file, in microseconds from its start.
@@ -3863,13 +3878,39 @@ export type VoiceInfo = {
    */
   speaks: string,
   /**
-   * What it says to be heard before there is a text.
+   * It is downloaded only once the person said yes, not as it first reads.
    */
-  sample: string,
+  optional: boolean,
   /**
-   * What its first use downloads; 0 once it is here.
+   * What to expect of a voice that is not as good as the others.
+   */
+  caution: string | null,
+  /**
+   * What the person agrees to before it is downloaded.
+   */
+  terms: VoiceTerms | null,
+  sizeMb: number,
+  /**
+   * What is left to download; 0 once it is here.
    */
   downloadMb: number,
+  /**
+   * The voices with the same one share a model and are removed together.
+   */
+  model: string,
+};
+
+export type VoiceTerms = {
+  name: string,
+  /**
+   * What the person has to do.
+   */
+  duty: string,
+  /**
+   * What the voice must not be used for.
+   */
+  forbidden: Array<string>,
+  agreed: boolean,
 };
 
 export type VoiceoverState = {

@@ -1090,7 +1090,7 @@ export async function answerQuestion(kind: ModelKind, download: boolean) {
   if (download && (await onCellular()) && !(await confirmCellular(questionBytes(question)))) return;
   if (useAi.getState().questions[kind]?.id !== question.id) return;
   const { speechModel, exactTiming } = useSettings.getState();
-  if (download) set((s) => ({ downloads: { ...s.downloads, [kind]: `${QUESTION_JOB[kind]}:${question.id}` } }));
+  if (download) set((s) => ({ downloads: { ...s.downloads, [kind]: `${QUESTION_JOB[kind]}:${question.voice?.id ?? question.id}` } }));
   const speech = { ...(await speechArgs()), timing: exactTiming ? 'download' : 'off' };
   await call('answerModelQuestion', { id: question.id, download, model: speechModel, ...(download ? { speech } : {}) }).catch(tell);
 }

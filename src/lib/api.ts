@@ -4,7 +4,7 @@ import type { GalleryPlugin, GalleryState } from "./gallery";
 import type { StorageUsage, StyleSettings, TelemetryStatus } from "./types";
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
 import type { ColorLook, LutInfo } from "./color";
-import type { AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomSuggestions, ZoomsApplied, VoiceInfo, VoiceoverState } from "./types";
+import type { AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomSuggestions, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
 import { WINDOWS } from "./system";
 
 /**
@@ -14,7 +14,7 @@ import { WINDOWS } from "./system";
 type Epoch = string | undefined;
 
 export type FeedbackKind = "idea" | "message";
-export type WebPage = "chatGptUsage" | "claudeCodeSetup" | "codexSetup" | "openCodeSetup" | "antigravitySetup";
+export type WebPage = "chatGptUsage" | "claudeCodeSetup" | "codexSetup" | "openCodeSetup" | "antigravitySetup" | "supertonicTerms";
 
 export const api = {
   setUiContext: (selection: string[], playheadUs: number) => invoke<void>("set_ui_context", { selection, playheadUs: Math.round(playheadUs) }),
@@ -288,10 +288,18 @@ export const api = {
   startVisionModels: (repair = false, set?: "background" | "person" | "eyes" | "separation" | "enhance") => invoke<string>("start_vision_models", { repair, set }),
   /** The voices that read text aloud; fails when none can speak on this computer. */
   voices: () => invoke<VoiceInfo[]>("voices"),
+  /** Has the voice say its sample, which comes with Nuzky, as `soundPreview` plays a sound under the name `id`. */
+  voiceSample: (voice: string, id: string) => invoke<PreviewStarted>("voice_sample", { voice, id }),
+  /** Keeps that the person agreed to the voice's terms, without which its download is refused. */
+  agreeToVoiceTerms: (voice: string) => invoke<void>("agree_to_voice_terms", { voice }),
+  /** Downloads the voice, going on where it stopped, as the job `voice-model:<voice>`; it fails with NO_SPACE when it does not fit. */
+  startVoiceDownload: (voice: string) => invoke<string>("start_voice_download", { voice }),
+  /** Removes the voice and those that share its model, and answers what is left. */
+  removeVoice: (voice: string) => invoke<VoiceInfo[]>("remove_voice", { voice }),
   /** Reads the text aloud as a `speech` job, getting the voice first; its output names the sound for `speechPlay`. */
   startSpeechPreview: (text: string, voice: string) => invoke<string>("start_speech_preview", { text, voice }),
   /** Why no voice may read the text, when it is in a language none speaks. */
-  noVoiceFor: (text: string) => invoke<string | null>("no_voice_for", { text }),
+  noVoiceFor: (text: string, voice: string) => invoke<NoVoice | null>("no_voice_for", { text, voice }),
   /** Whether reading the clip again changes captions too. */
   speechCaptioned: (clipId: string) => invoke<boolean>("speech_captioned", { clipId }),
   speechPlay: (sound: string, id: string) => invoke<PreviewStarted>("speech_play", { sound, id }),
@@ -600,6 +608,8 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
   NOTHING_TO_SAY: (detail) => detail,
   TEXT_TOO_LONG: (detail) => detail,
   LANGUAGE_NOT_SPOKEN: (detail) => detail,
+  VOICE_NOT_DOWNLOADED: (detail) => detail,
+  TERMS_NOT_AGREED: (detail) => detail,
   NOT_READ_ALOUD: "That speech is no longer on the timeline. Add the text as a new one.",
   THUMBNAIL_MISSING: "This project has no cover in that format yet.",
   INVALID_RANGE: "The cover's frame is past the end of the video now. Choose its frame again.",

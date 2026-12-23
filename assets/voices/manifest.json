@@ -1,0 +1,37 @@
+[
+  {
+    "voice": "en-heart",
+    "file": "en-heart.ogg",
+    "says": "Hi there. This is how I would sound in your video.",
+    "durationUs": 2835000,
+    "sha256": "1e5cdce5a63a48966c2e651a98b1d63fb860bc987ebd3ddf2a64d8e6808f1004"
+  },
+  {
+    "voice": "en-michael",
+    "file": "en-michael.ogg",
+    "says": "Hi there. This is how I would sound in your video.",
+    "durationUs": 3135000,
+    "sha256": "f7e865250f0217b4b668b9afaf8943a0e9ad0ce8cffc057261d101cd9ffd8132"
+  },
+  {
+    "voice": "en-emma",
+    "file": "en-emma.ogg",
+    "says": "Hi there. This is how I would sound in your video.",
+    "durationUs": 3060000,
+    "sha256": "f0f0cac282c190be79eadaac1f8a5fa6f25db532be0229ab695aac1ed999d0e2"
+  },
+  {
+    "voice": "cs-klara",
+    "file": "cs-klara.ogg",
+    "says": "Ahoj. Takhle budu znít ve vašem videu.",
+    "durationUs": 2825011,
+    "sha256": "f2527dfab1086c7de550da2e35214f4a8b2c3526007f2b43f28e57e0c1638782"
+  },
+  {
+    "voice": "cs-marek",
+    "file": "cs-marek.ogg",
+    "says": "Ahoj. Takhle budu znít ve vašem videu.",
+    "durationUs": 2650000,
+    "sha256": "b15887b2a72a243a3d91f54ce9a9cf03faa965bb227ce8d65fc7537326f50444"
+  }
+]

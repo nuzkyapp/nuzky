@@ -7,7 +7,7 @@ import { api, errorText, plainError } from "./lib/api";
 import { setLimits } from "./lib/limits";
 import { onFacesJob } from "./lib/faces";
 import { onReframeJob } from "./lib/reframe";
-import { onSpeechJob } from "./lib/readAloud";
+import { onSpeechJob, onVoiceJob } from "./lib/readAloud";
 import { onSplitSoundJob } from "./lib/splitSound";
 import { onFollowJob } from "./lib/follow";
 import { canRetrySpeech, followDefaultModel, loadCutLevel, retrySpeech, useSpeech } from "./lib/speech";
@@ -209,6 +209,7 @@ function onJob(job: JobEvent) {
   if (job.kind === "faces") onFacesJob(job);
   if (job.kind === "split-sound") onSplitSoundJob(job);
   if (job.kind === "speech") onSpeechJob(job);
+  if (job.kind === "voice-model") void onVoiceJob(job);
   if (job.id.startsWith("split:") && job.status === "done") useEditor.getState().reloadWaveform(job.id.slice("split:".length));
   if (job.kind === "reels") onReelsJob(job);
   if (job.kind === "beats" && job.status === "done") onBeatsFound(job.id.slice("beats:".length));
@@ -269,7 +270,7 @@ function onJob(job: JobEvent) {
       action: { label: "Get set up", run: () => (useSetup.getState().showStep("vision"), useSetup.getState().openSetup()) },
     });
   // The AI went on without it; it asks again with the next message.
-  if (((job.kind === "vision-models" && (job.label === "Voice separation model" || job.label === "Enhancing model")) || job.kind === "separation-model" || job.kind === "enhance-model" || job.kind === "voice-model") && job.status === "failed")
+  if (((job.kind === "vision-models" && (job.label === "Voice separation model" || job.label === "Enhancing model")) || job.kind === "separation-model" || job.kind === "enhance-model") && job.status === "failed")
     toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}` });
   if (job.kind === "scene-model" && job.status === "failed") toast({ kind: "error", text: `Scene model failed: ${plainError(job.message ?? "")}` });
   // A cover shows the background once the person behind whom it goes is found, and the eyes and a steady picture once they are measured.
