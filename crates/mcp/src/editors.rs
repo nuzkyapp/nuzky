@@ -265,6 +265,7 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
                 log,
                 lut,
                 chroma_key,
+                cutout,
                 stem,
                 ..
             } = &clip.content
@@ -306,6 +307,7 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
                 (!stabilize.is_none(), "Stabilization"),
                 (*enhance, "Enhance"),
                 (!chroma_key.is_none(), "Chroma key"),
+                (!cutout.is_none(), "Cut out objects"),
                 (shape.is_some(), "Rounded corners, borders and shadows"),
             ] {
                 if on {

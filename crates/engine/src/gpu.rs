@@ -198,7 +198,7 @@ struct Layer {
     border: vec4<f32>, // premultiplied border colour
     shadow: vec4<f32>, // opacity, blur, offset down
     // fill behind the person: 0 none, 1 footage, 2 colour, 3 picture; footage: its own transfer, or picture scale; the
-    // fill shows wherever the picture is see-through (1), as a chroma key leaves it, instead of around the person
+    // fill shows wherever the picture is see-through (1), as a chroma key leaves it, instead of around the person, or both (2)
     matte: vec4<f32>,
     fill: vec4<f32>, // premultiplied fill colour
     color: vec4<f32>, // log profile on (1) or off, the LUT's strength, the LUT on (1) or off
@@ -479,6 +479,9 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
             for (var x = -2; x <= 2; x += 1) {
                 let offset = vec2<f32>(f32(x), f32(y)) * step;
                 var tap = sample_premultiplied(in.uv + offset);
+                if layer.matte.w > 1.5 {
+                    tap *= person(in.recorded + offset);
+                }
                 if layer.matte.w > 0.0 {
                     picked_fill += fill_at(in.recorded + offset, in.layer_uv + offset) * (1.0 - tap.a) / 25.0;
                 } else if matte {
@@ -501,6 +504,8 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
             // The blurred footage is the clip's own picture: tone mapped and adjusted with the person.
             c = c * person_a + fill_at(in.recorded, in.layer_uv) * (1.0 - person_a);
         }
+    } else if layer.matte.w > 1.5 {
+        c *= person(in.recorded);
     }
     var rgb = c.rgb;
     // Left of the compare line the clip shows as recorded, without its log profile, LUT and adjustments.
@@ -1581,7 +1586,11 @@ impl Gpu {
             }
             Some(Fill::Picture { scale, .. }) => ([3.0, scale[0], scale[1], 0.0], [0.0; 4]),
         };
-        matte[3] = layer.matte.as_ref().is_some_and(|m| m.alpha.is_none()) as u8 as f32;
+        matte[3] = match &layer.matte {
+            Some(m) if m.alpha.is_none() => 1.0,
+            Some(_) if layer.key.is_some() => 2.0,
+            _ => 0.0,
+        };
         let [cutout, cutout_at, cutout_half] = layer.shape_mask.map_or([[0.0; 4]; 3], |m| cutout(&m, size));
         let premultiplied = |[r, g, b, a]: [f32; 4]| [r * a, g * a, b * a, a];
         let [vector, vector_half, vector_fill, vector_stroke] = layer.vector.map_or([[0.0; 4]; 4], |v| {

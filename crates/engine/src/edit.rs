@@ -9,10 +9,11 @@ use std::collections::HashMap;
 
 use crate::model::{
     Adjust, Animation, Asset, AssetKind, Background, CAPTIONS_TRACK, Canvas, CaptionWord, Chapter, ChromaKey, Clip,
-    ClipContent, Crop, Cue, CutKind, Ease, Effect, Equalizer, GraphicValue, Keyframe, Keywords, LetterCase, LogProfile,
-    LoopAnimation, Lut, MAX_CANVAS_SIDE, MAX_CLIP_EFFECTS, MAX_FPS, MAX_SCRIPT_CHARS, Mono, Project, ProjectTemplate,
-    ReelCandidate, Room, Shape, ShapeKind, ShapeStyle, SpeedPoint, Stabilize, Stem, TextAlign, TextShadow, TextStyle,
-    Thumbnail, ThumbnailFormat, Track, TrackKind, Transform, Transition, VoiceEffect, WordCorrection, word_ranges,
+    ClipContent, Crop, Cue, CutKind, Cutout, Ease, Effect, Equalizer, GraphicValue, Keyframe, Keywords, LetterCase,
+    LogProfile, LoopAnimation, Lut, MAX_CANVAS_SIDE, MAX_CLIP_EFFECTS, MAX_FPS, MAX_SCRIPT_CHARS, Mono, Project,
+    ProjectTemplate, ReelCandidate, Room, Shape, ShapeKind, ShapeStyle, SpeedPoint, Stabilize, Stem, TextAlign,
+    TextShadow, TextStyle, Thumbnail, ThumbnailFormat, Track, TrackKind, Transform, Transition, VoiceEffect,
+    WordCorrection, word_ranges,
 };
 
 pub const MAIN_TRACK: &str = "main";
@@ -518,6 +519,9 @@ pub enum EditCmd {
         /// `"color": "auto"` to find the screen's colour in the footage; `{"type": "none"}` shows the picture as
         /// recorded. Send the whole key to change one of its values.
         chroma_key: Option<Box<ChromaKey>>,
+        /// Video and image clips: cuts out an object marked in the picture. Mark it with `mark_object`, which finds the
+        /// times and points; `{"type": "none"}` shows the picture as recorded. Sent whole, with every mark.
+        cutout: Option<Box<Cutout>>,
         /// Shape clips: their size, fill, outline and corners, all at once.
         shape_style: Option<ShapeStyle>,
     },
@@ -1141,6 +1145,7 @@ pub fn media(asset: &Asset, transform: Transform, shape: Option<Shape>) -> ClipC
         stabilize: Default::default(),
         enhance: false,
         chroma_key: Default::default(),
+        cutout: Default::default(),
         stem: Default::default(),
         log: Default::default(),
         lut: Default::default(),
@@ -1381,9 +1386,11 @@ impl Project {
             log,
             lut,
             chroma_key,
+            cutout,
             ..
         } = &mut sound.content
         {
+            *cutout = Cutout::None;
             *chroma_key = ChromaKey::None;
             *eye_contact = false;
             *stabilize = Stabilize::None;
@@ -2445,9 +2452,14 @@ impl Project {
                     stem,
                     stabilize,
                     enhance,
+                    cutout,
                     ..
                 } = &mut self.tracks[ti].clips[ci].content
                 {
+                    // The object was marked in the picture of the other media.
+                    if *a != asset.id {
+                        *cutout = Cutout::None;
+                    }
                     *enhance &= enlarges;
                     *a = asset.id;
                     *source_in_us = source_in;
@@ -2909,6 +2921,7 @@ impl Project {
                 log,
                 lut,
                 chroma_key,
+                cutout,
                 shape_style,
             } => {
                 let (ti, ci) = self.find_clip(&clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
@@ -2963,6 +2976,13 @@ impl Project {
                     picture || chroma_key.as_ref().is_none_or(|k| k.is_none()),
                     "Only video and image clips have a screen to remove"
                 );
+                if let Some(cutout) = cutout.as_ref().filter(|c| !c.is_none()) {
+                    ensure!(picture, "Only video and image clips have an object to cut out");
+                    ensure!(
+                        cutout.valid(),
+                        "A cutout needs its marks in order of time, the object in at least one of them, and points from 0 to 1"
+                    );
+                }
                 if eye_contact == Some(true) || stabilize.is_some_and(|s| !s.is_none()) {
                     let video = match &self.tracks[ti].clips[ci].content {
                         ClipContent::Media { asset_id, .. } => {
@@ -3065,6 +3085,7 @@ impl Project {
                         log: lg,
                         lut: lt,
                         chroma_key: ck,
+                        cutout: co,
                         ..
                     } => {
                         if let Some(x) = transform {
@@ -3078,6 +3099,9 @@ impl Project {
                         }
                         if let Some(x) = chroma_key {
                             *ck = bounded_key(*x);
+                        }
+                        if let Some(x) = cutout {
+                            *co = *x;
                         }
                         if let Some(x) = shape {
                             *sh = Some(x).filter(|x| *x != Shape::default());
@@ -5990,6 +6014,7 @@ mod tests {
             stabilize: None,
             enhance: None,
             chroma_key: None,
+            cutout: None,
             log: None,
             lut: None,
             shape_style: None,
@@ -6149,6 +6174,7 @@ mod tests {
             stabilize: None,
             enhance: None,
             chroma_key: None,
+            cutout: None,
             log: None,
             lut: None,
             shape_style: None,
@@ -6195,6 +6221,7 @@ mod tests {
             stabilize: None,
             enhance: None,
             chroma_key: None,
+            cutout: None,
             log: None,
             lut: None,
             shape_style: None,
@@ -6359,6 +6386,7 @@ mod tests {
                     stabilize: None,
                     enhance: None,
                     chroma_key: None,
+                    cutout: None,
                     log: None,
                     lut: None,
                     shape_style: None,

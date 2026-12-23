@@ -9,7 +9,7 @@ use crate::graphics::scene::needs_format_5;
 
 /// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
 /// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
-pub const PROJECT_VERSION: u32 = 13;
+pub const PROJECT_VERSION: u32 = 14;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
@@ -1237,6 +1237,10 @@ pub enum ClipContent {
         /// show through, or the colour or image of `background`, which then needs no person's outline.
         #[serde(default, skip_serializing_if = "ChromaKey::is_none")]
         chroma_key: ChromaKey,
+        /// An object marked in the picture (video and image clips), kept without its surroundings or taken out of them
+        /// (`crate::object`). `background` then fills what is gone; without one the tracks below show through.
+        #[serde(default, skip_serializing_if = "Cutout::is_none")]
+        cutout: Cutout,
         /// The part of its file's sound the clip plays (clips on audio tracks): all of it, or after `SplitSound` the
         /// voice or what is left without it (`crate::stems`). The two add up to the whole sound.
         #[serde(default, skip_serializing_if = "Stem::is_full")]
@@ -1947,6 +1951,67 @@ impl ChromaKey {
     }
 }
 
+/// An object cut out of a video or image clip (`crate::object`): it is marked in one or more frames and followed through
+/// the others.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Cutout {
+    /// The picture as recorded.
+    #[default]
+    None,
+    Object {
+        /// The frames it is marked in, by time; every other frame follows the nearest of them.
+        marks: Vec<CutoutMark>,
+        /// False keeps the object and takes out everything else, true takes the object out and keeps the rest.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        remove: bool,
+    },
+}
+
+/// What is the object in one frame of a clip's file. A mark without `add` says that it is not in the picture there.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CutoutMark {
+    /// The time in the file, not on the timeline; 0 in an image.
+    pub at_us: i64,
+    /// Points on the object, `[x, y]` from the left and the top of the clip's whole upright picture, 0 to 1.
+    pub add: Vec<[f32; 2]>,
+    /// Points that are not the object.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove: Vec<[f32; 2]>,
+}
+
+/// The latest time of a mark, two days, longer than any file: following reaches from there to what the clip shows.
+const MAX_CUTOUT_US: i64 = 48 * 3600 * 1_000_000;
+/// Most marked frames of one clip, and most points of either kind in one.
+pub const MAX_CUTOUT_MARKS: usize = 200;
+pub const MAX_CUTOUT_POINTS: usize = 128;
+
+impl Cutout {
+    pub fn is_none(&self) -> bool {
+        *self == Cutout::None
+    }
+
+    /// Whether every mark lies in the picture and they are in order, with the object in one at least.
+    pub fn valid(&self) -> bool {
+        let Cutout::Object { marks, .. } = self else { return true };
+        let inside = |p: &[f32; 2]| p.iter().all(|v| (0.0..=1.0).contains(v));
+        (1..=MAX_CUTOUT_MARKS).contains(&marks.len())
+            && marks.iter().any(|m| !m.add.is_empty())
+            && marks.windows(2).all(|m| m[0].at_us < m[1].at_us)
+            && marks.iter().all(|m| {
+                (0..=MAX_CUTOUT_US).contains(&m.at_us)
+                    && m.add.len().max(m.remove.len()) <= MAX_CUTOUT_POINTS
+                    && !(m.add.is_empty() && m.remove.is_empty())
+                    && m.add.iter().chain(&m.remove).all(inside)
+            })
+    }
+}
+
 /// The log profile a camera recorded in. Its picture looks grey and flat until it is turned into normal colour
 /// (`crate::color`), which is what the camera makers' Log to Rec.709 conversions do.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -2331,7 +2396,7 @@ impl Project {
         }
     }
 
-    /// The oldest format that holds the project: 13 while a clip has a voice effect, an equalizer or a room, else 12 while
+    /// The oldest format that holds the project: 14 while an object is cut out of a clip, else 13 while a clip has a voice effect, an equalizer or a room, else 12 while
     /// a keyframe has a curve of its own, else 11 while a file or a caption of it was read aloud from text, else 10
     /// while a clip is enhanced, else 9 while a shot of its template is empty or it keeps a caption look, else 8 while a
     /// clip is stabilized, else 7 while one plays the voice or the background alone, else 6 while one has a chroma key,
@@ -2347,7 +2412,9 @@ impl Project {
         let new_graphic = |c: &Clip| matches!(&c.content, ClipContent::Graphic { scene, .. } if needs_format_5(scene));
         let curved = |c: &Clip| c.keyframes.iter().any(|k| matches!(k.ease, Ease::Curve(_)));
         let changed = |c: &Clip| crate::sound_effects::Effects::of(c).is_some();
-        if clips().any(changed) {
+        if clips().any(|c| !crate::object::cutout_of(c).is_none()) {
+            14
+        } else if clips().any(changed) {
             13
         } else if clips().any(curved) {
             12

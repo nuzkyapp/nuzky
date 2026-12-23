@@ -5,8 +5,8 @@
 use nuzky_engine::Project;
 use nuzky_engine::edit::MAIN_TRACK;
 use nuzky_engine::model::{
-    Background, Clip, ClipContent, Crop, Keyframe, Mask, ReelStatus, ShapeKind, Thumbnail, ThumbnailFormat, Track,
-    TrackKind, language_name,
+    Background, Clip, ClipContent, Crop, Cutout, Keyframe, Mask, ReelStatus, ShapeKind, Thumbnail, ThumbnailFormat,
+    Track, TrackKind, language_name,
 };
 use nuzky_engine::recap::duration_text;
 use nuzky_engine::retime::Retime;
@@ -415,6 +415,7 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
                 log: lg1,
                 lut: lt1,
                 chroma_key: c1,
+                cutout: o1,
                 stem: st1,
                 stabilize: steady1,
                 enhance: sharp1,
@@ -443,6 +444,7 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
                 log: lg2,
                 lut: lt2,
                 chroma_key: c2,
+                cutout: o2,
                 stem: st2,
                 stabilize: steady2,
                 enhance: sharp2,
@@ -485,6 +487,14 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
                     (false, true) => "Added a mask to",
                     (true, false) => "Removed the mask of",
                     _ => "Changed the mask of",
+                });
+            }
+            if o1 != o2 {
+                push(match (o1.is_none(), o2) {
+                    (_, Cutout::None) => "Brought back what was cut out of",
+                    (true, Cutout::Object { remove: false, .. }) => "Cut an object out of",
+                    (true, Cutout::Object { remove: true, .. }) => "Took an object out of",
+                    _ => "Changed the object cut out of",
                 });
             }
             if st1 != st2 {

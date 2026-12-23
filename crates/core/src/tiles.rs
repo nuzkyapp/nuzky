@@ -210,6 +210,11 @@ impl Worker {
             nuzky_engine::enhance::missing(&job.cache, &job.project),
         );
         let waiting: usize = mattes.iter().chain(&eyes).chain(&motion).chain(&copies).map(|(_, c)| c.len()).sum();
+        let objects: usize = nuzky_engine::object::missing(&job.cache, &job.project)
+            .iter()
+            .map(|(asset, tracks)| nuzky_engine::object::chunks_left(&job.cache, asset, tracks))
+            .sum();
+        let waiting = waiting + objects;
         let base = hash(&(serde_json::to_vec(&job.project).unwrap_or_default(), waiting));
         let mut words: HashMap<Option<Vec<String>>, Option<Words>> = HashMap::new();
         job.requests

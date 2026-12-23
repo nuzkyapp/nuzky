@@ -79,6 +79,8 @@ pub(crate) const TOOLS: &[Rules] = &[
     rules("split_voice", Never, false, false, true),
     // Comparing only draws one picture into the cache.
     rules("enhance_clip", When(|args| !args["compare_at_us"].is_null()), false, false, true),
+    // A dry run only draws one picture into the cache; marking a frame again replaces its mark, the same one again.
+    rules("mark_object", When(|args| args["dry_run"] == true), false, true, true),
     // With clip_id it replaces what a clip says.
     rules("add_speech", Never, true, false, true),
     rules("transcribe", Never, false, false, true),
@@ -312,6 +314,7 @@ mod tests {
                 "quiet_point",
                 "describe_clip",
                 "track_object",
+                "mark_object",
                 "zoom_on_clicks"
             ])
         );
@@ -329,6 +332,7 @@ mod tests {
                 "follow_object",
                 "split_voice",
                 "enhance_clip",
+                "mark_object",
                 "add_speech",
                 "cut_to_beats",
                 "export_video",

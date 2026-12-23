@@ -102,6 +102,7 @@ impl Project {
                 stem,
                 stabilize,
                 enhance,
+                cutout,
                 clean_voice,
                 dereverb,
                 normalize,
@@ -118,6 +119,7 @@ impl Project {
             *asset_id = asset.id.clone();
             // Whether footage needs it is up to the footage.
             *enhance = false;
+            *cutout = Default::default();
             *keep_pitch |= plays.1 != 1.0;
             for point in ramp.iter_mut() {
                 point.speed = (point.speed * plays.1 / *speed).clamp(MIN_SPEED, MAX_SPEED);

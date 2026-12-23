@@ -9,6 +9,7 @@ const OF_THE_APP = new Set([
   'scene-model',
   'separation-model',
   'enhance-model',
+  'object-model',
   'voice-model',
   'export',
   'exportSound',
@@ -38,6 +39,7 @@ const LEFT: Record<string, string> = {
   matte: 'The clip shows as recorded; choose None in Background to export it.',
   eyes: 'The clip shows as recorded; turn Eye contact off to export it.',
   stabilize: 'The clip shows as recorded; turn Stabilization off to export it.',
+  object: 'The rest of the clip shows as recorded, and an export tries again.',
 };
 
 /** What to say of a piece of work that ended other than well when no screen shows it. The AI hears of its own jobs itself. */

@@ -28,6 +28,7 @@ pub mod loudness;
 pub mod matte;
 pub mod media;
 pub mod model;
+pub mod object;
 pub mod plugin_effects;
 pub mod pointer;
 pub mod proxy;

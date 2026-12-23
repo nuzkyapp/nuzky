@@ -52,6 +52,27 @@ pub fn before_after(made: &nuzky_vision::enhance::Compared, cache_dir: &Path) ->
     Ok(path)
 }
 
+/// The picture an object was marked in with what is selected in green, as a PNG in the cache.
+pub fn selection(
+    asset: &nuzky_engine::model::Asset,
+    look: &nuzky_vision::object::Look,
+    at_us: i64,
+    cache_dir: &Path,
+) -> Result<std::path::PathBuf> {
+    let mut picture = nuzky_vision::object::picture_at(asset, at_us, (look.width, look.height))?;
+    for (px, alpha) in picture.as_chunks_mut::<4>().0.iter_mut().zip(&look.alpha) {
+        let share = *alpha as f32 / 255.0 * 0.55;
+        for (value, green) in px.iter_mut().zip([40.0, 220.0, 90.0]) {
+            *value = (*value as f32 * (1.0 - share) + green * share) as u8;
+        }
+    }
+    let dir = cache_dir.join("masks");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("selection-{}.png", nuzky_engine::edit::new_id()));
+    std::fs::write(&path, nuzky_engine::enhance::png(&picture, look.width, look.height)?)?;
+    Ok(path)
+}
+
 /// What stabilizing came to for the clips of `project` whose camera motion is measured.
 pub fn stabilized(project: &Project, cache_dir: &Path) -> Vec<Value> {
     let mut cameras = Cameras::new(cache_dir.to_owned());

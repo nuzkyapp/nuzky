@@ -1779,6 +1779,7 @@ pub fn plan_correction(
         stabilize: None,
         enhance: None,
         chroma_key: None,
+        cutout: None,
         log: None,
         lut: None,
         shape_style: None,

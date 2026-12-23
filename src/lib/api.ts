@@ -4,7 +4,7 @@ import type { GalleryPlugin, GalleryState } from "./gallery";
 import type { StorageUsage, StyleSettings, TelemetryStatus } from "./types";
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
 import type { ColorLook, LutInfo } from "./color";
-import type { AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomSuggestions, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
+import type { CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomSuggestions, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
 import { WINDOWS } from "./system";
 
 /**
@@ -53,6 +53,17 @@ export const api = {
     const picture = (at: number) => new ImageData(new Uint8ClampedArray(buffer, 4 + length + at * bytes, bytes), look.width, look.height);
     return { look, before: picture(0), after: picture(1) };
   },
+  /** How far following the objects cut out of these clips is and where they need a look. */
+  following: (clipIds: string[], epoch: Epoch) => invoke<Following>("following", { clipIds, expectedEpoch: epoch }),
+  followObjectAgain: (path: string) => invoke<void>("follow_object_again", { path }),
+  /** What `mark` selects in the clip's picture at `tUs`, or what the clip has there without one, with the outline's alpha over the whole upright picture. */
+  lookAtObject: async (clipId: string, tUs: number, mark: CutoutMark | null, epoch: Epoch) => {
+    const buffer = await invoke<ArrayBuffer>("look_at_object", { clipId, tUs, mark, expectedEpoch: epoch });
+    const length = new DataView(buffer).getUint32(0, true);
+    const look = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, length))) as ObjectLook;
+    return { look, alpha: new Uint8Array(buffer, 4 + length) };
+  },
+  stopLookingAtObjects: () => invoke<void>("stop_looking_at_objects"),
   /** What came of stabilizing these clips, and the files whose camera motion waits to be measured. */
   stabilizing: (clipIds: string[], epoch: Epoch) => invoke<Stabilizing>("stabilizing", { clipIds, expectedEpoch: epoch }),
   importMedia: (paths: string[], epoch: Epoch) =>
@@ -281,11 +292,11 @@ export const api = {
   answerModelQuestion: (id: string, download: boolean, model?: string) => invoke<void>("answer_model_question", { id, download, model }),
   /** Whether the face and person models covers need, or with "background" the person model of clip backgrounds,
    * can run here, are installed and what is left to download. */
-  visionModels: (set?: "background" | "person" | "eyes" | "separation" | "enhance") => invoke<VisionModels>("vision_models", { set }),
+  visionModels: (set?: "background" | "person" | "eyes" | "separation" | "enhance" | "object") => invoke<VisionModels>("vision_models", { set }),
   /** The person and face models exporting the open project would download first, as its clip backgrounds and eye contact need them. */
   exportModels: (epoch: Epoch) => invoke<ExportModels>("export_models", { expectedEpoch: epoch }),
   /** Downloads the missing cover models (or the "background" set) as a `vision-models` job; `repair` downloads damaged ones again too. */
-  startVisionModels: (repair = false, set?: "background" | "person" | "eyes" | "separation" | "enhance") => invoke<string>("start_vision_models", { repair, set }),
+  startVisionModels: (repair = false, set?: "background" | "person" | "eyes" | "separation" | "enhance" | "object") => invoke<string>("start_vision_models", { repair, set }),
   /** The voices that read text aloud; fails when none can speak on this computer. */
   voices: () => invoke<VoiceInfo[]>("voices"),
   /** Has the voice say its sample, which comes with Nuzky, as `soundPreview` plays a sound under the name `id`. */
@@ -601,12 +612,15 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
   MODEL_INVALID: "The model did not download completely. Try again to download it anew.",
   NO_SPACE: (detail) => `There isn't enough free space for the download. Free up ${detail} more on this computer, then try again.`,
   NO_ROOM: (detail) => sentence(detail),
+  OBJECT_MISSING: "The object cut out of a clip isn't followed all the way. Choose Continue in the clip's Cut out object section, then try again.",
   MEDIA_MISSING: (detail) => `${detail.split(/[\\/]/).pop()} is missing. Relink it in Media, then try again.`,
   VISION_UNAVAILABLE:
     "Faces and people can't be found on this computer. Covers still let you choose the frame and add text, and a clip's background stays None.",
   MODEL_MISSING: (detail) =>
     detail.startsWith("person outline (rvm-mobilenetv3.onnx) not installed")
       ? "The background needs the person model. Download it in the clip's Background section."
+      : detail.startsWith("object model")
+        ? "Cutting out an object needs its model. Download it in the clip's Cut out object section."
       : "The face and person models are not installed. Pick for me downloads them.",
   VOICES_UNAVAILABLE: (detail) => detail,
   UNKNOWN_VOICE: "This Nuzky doesn't have that voice. Pick another one.",

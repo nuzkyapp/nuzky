@@ -22,7 +22,7 @@ use crate::effects::{source_time, transition_window};
 use crate::gpu::{Image, texture_uv};
 use crate::key::Key;
 use crate::media::{VideoDecoder, file_key};
-use crate::model::{Asset, AssetKind, Clip, ClipContent, Project, TrackKind};
+use crate::model::{Asset, AssetKind, Clip, ClipContent, Cutout, Project, TrackKind};
 use crate::render::{settled, visible_clips};
 use crate::retime::NEAR_US;
 use ffmpeg_next as ff;
@@ -38,7 +38,7 @@ pub(crate) const CHUNK_US: i64 = 2_000_000;
 /// Decoded before a run of chunks, so the model has seen the person before the first frame it keeps.
 const CONTEXT_US: i64 = 300_000;
 /// Most frames a chunk can hold: 2 s at 240 fps, with room for odd timestamps.
-const MAX_FRAMES: usize = 1024;
+pub(crate) const MAX_FRAMES: usize = 1024;
 /// The share of a frame a person covers at least: one an eighth as tall as the frame covers 1.3 %, and the specks the
 /// model sees in pictures without people came to 0.2 % at most.
 const PERSON_SHARE: f32 = 0.005;
@@ -90,11 +90,13 @@ fn cut_out(project: &Project) -> impl Fn(&Clip) -> Vec<(i64, i64)> + '_ {
     let fronts = scenes_of(project, |c| crate::graphics::behind_person(c) || crate::graphics::holds_person(c));
     let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK);
     move |clip| {
-        let ClipContent::Media { background, chroma_key, .. } = &clip.content else { return Vec::new() };
-        // A chroma key cuts the subject out itself.
-        if Key::of(chroma_key).is_some() {
+        let ClipContent::Media { background, chroma_key, cutout, .. } = &clip.content else { return Vec::new() };
+        // A chroma key or a marked object is what the background goes behind; only a graphic behind the person still
+        // needs them, unless the clip shows nothing but its object.
+        let object = matches!(cutout, Cutout::Object { remove: false, .. });
+        if Key::of(chroma_key).is_some() || object {
             Vec::new()
-        } else if !background.is_none() {
+        } else if cutout.is_none() && !background.is_none() {
             WHOLE_CLIP.to_vec()
         } else if main.is_some_and(|t| t.clips.iter().any(|c| c.id == clip.id)) {
             fronts.clone()
@@ -247,8 +249,9 @@ fn stands(project: &Project) -> impl Fn(&Clip) -> Vec<(i64, i64)> + '_ {
     let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK);
     move |clip| {
         let own = main.is_some_and(|t| t.clips.iter().any(|c| c.id == clip.id));
-        let keyed = matches!(&clip.content, ClipContent::Media { chroma_key, .. } if Key::of(chroma_key).is_some());
-        if own && !keyed { scenes.clone() } else { Vec::new() }
+        let cut = matches!(&clip.content, ClipContent::Media { chroma_key, cutout, .. }
+            if Key::of(chroma_key).is_some() || matches!(cutout, Cutout::Object { remove: false, .. }));
+        if own && !cut { scenes.clone() } else { Vec::new() }
     }
 }
 
@@ -462,7 +465,7 @@ fn eroded(alpha: &[u8], (w, h): (u32, u32), by: usize) -> Vec<u8> {
 pub type Segment<'a> = dyn FnMut(&[u8], (u32, u32), bool) -> Result<Vec<f32>> + 'a;
 
 /// The size of the mattes of a frame stored at `width` × `height`.
-fn matte_size((width, height): (u32, u32)) -> (u32, u32) {
+pub(crate) fn matte_size((width, height): (u32, u32)) -> (u32, u32) {
     let scale = (LONG_SIDE as f32 / width.max(height).max(1) as f32).min(1.0);
     ((width as f32 * scale).round().max(2.0) as u32, (height as f32 * scale).round().max(2.0) as u32)
 }
@@ -544,7 +547,8 @@ pub fn glance(
     })?;
     let size = matte_size(decoder.source_size());
     let frames = shown.map(|(t, alpha)| anyhow::Ok((t, encoded(&alpha, size)?))).transpose()?;
-    write_chunk(&path, size, &frames.into_iter().collect::<Vec<_>>())?;
+    let frames: Vec<(i64, &[u8])> = frames.iter().map(|(t, png)| (*t, &png[..])).collect();
+    write_chunk(&path, MAGIC, size, &frames, &[]).context("Writing the person's outline")?;
     nobody.unmark();
     Ok(())
 }
@@ -658,7 +662,7 @@ pub(crate) fn upright_pixels((w, h): (u32, u32), asset: &Asset) -> ((u32, u32), 
     ((uw, uh), shown)
 }
 
-fn encoded(alpha: &[u8], (width, height): (u32, u32)) -> Result<Vec<u8>> {
+pub(crate) fn encoded(alpha: &[u8], (width, height): (u32, u32)) -> Result<Vec<u8>> {
     let mut png = Vec::new();
     let mut encoder = png::Encoder::new(&mut png, width, height);
     encoder.set_color(png::ColorType::Grayscale);
@@ -667,9 +671,16 @@ fn encoded(alpha: &[u8], (width, height): (u32, u32)) -> Result<Vec<u8>> {
     Ok(png)
 }
 
-/// Writes the mattes of `frames` beside their final name and renames them into place.
-fn write_chunk(path: &Path, size: (u32, u32), frames: &[(i64, Vec<u8>)]) -> Result<()> {
-    let mut bytes = Vec::from(&MAGIC[..]);
+/// Writes the mattes of `frames`, with a byte for each in `notes` or none, beside their final name and renames them into
+/// place.
+pub(crate) fn write_chunk(
+    path: &Path,
+    magic: &[u8; 4],
+    size: (u32, u32),
+    frames: &[(i64, &[u8])],
+    notes: &[u8],
+) -> Result<()> {
+    let mut bytes = Vec::from(&magic[..]);
     for v in [size.0, size.1, frames.len() as u32] {
         bytes.extend(v.to_le_bytes());
     }
@@ -678,15 +689,16 @@ fn write_chunk(path: &Path, size: (u32, u32), frames: &[(i64, Vec<u8>)]) -> Resu
         bytes.extend((png.len() as u32).to_le_bytes());
     }
     for (_, png) in frames {
-        bytes.extend(png);
+        bytes.extend(*png);
     }
+    bytes.extend(notes);
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let tmp = path.with_file_name(format!(".{name}.{}.part", crate::edit::new_id()));
     let result = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, path));
     if result.is_err() {
         std::fs::remove_file(&tmp).ok();
     }
-    result.context("CACHE_UNAVAILABLE: writing the person's outline")?;
+    result.context("CACHE_UNAVAILABLE: writing an outline")?;
     remove_others(path);
     Ok(())
 }
@@ -725,7 +737,8 @@ impl ChunkWriter<'_> {
     /// start until a frame of its own.
     fn flush(&mut self) -> Result<()> {
         let path = chunk_path(self.dir, self.key, self.current);
-        write_chunk(&path, self.size, &self.frames)?;
+        let frames: Vec<(i64, &[u8])> = self.frames.iter().map(|(t, png)| (*t, &png[..])).collect();
+        write_chunk(&path, MAGIC, self.size, &frames, &[])?;
         self.current += 1;
         let shown = self.frames.pop();
         self.frames = shown.into_iter().collect();
@@ -754,7 +767,7 @@ pub(crate) fn remove_others(path: &Path) {
 }
 
 /// One chunk as read back: the size of its mattes, and each frame's time and where its PNG lies in `bytes`.
-struct Chunk {
+pub(crate) struct Chunk {
     bytes: Vec<u8>,
     size: (u32, u32),
     frames: Vec<(i64, std::ops::Range<usize>)>,
@@ -762,11 +775,11 @@ struct Chunk {
 
 impl Chunk {
     /// Every count, size and offset is checked: a damaged file reads as missing and is made again.
-    fn read(path: &Path) -> Option<Chunk> {
+    pub(crate) fn read(path: &Path, magic: &[u8; 4]) -> Option<Chunk> {
         let bytes = std::fs::read(path).ok()?;
         let u32_at = |at: usize| Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
         let size = (u32_at(4)?, u32_at(8)?);
-        if bytes.get(..4)? != MAGIC || size.0.max(size.1) > LONG_SIDE || size.0.min(size.1) < 2 {
+        if bytes.get(..4)? != magic || size.0.max(size.1) > LONG_SIDE || size.0.min(size.1) < 2 {
             return None;
         }
         let count = u32_at(12)? as usize;
@@ -782,16 +795,25 @@ impl Chunk {
             frames.push((t, offset..offset.checked_add(len)?));
             offset += len;
         }
-        (offset == bytes.len()).then_some(Chunk { bytes, size, frames })
+        // A chunk of an object ends with a byte for each frame.
+        (offset == bytes.len() || offset + count == bytes.len()).then_some(Chunk { bytes, size, frames })
     }
 
     /// The matte of the frame at `t_us`, or with `exact` false of the last one before it, as white RGBA with the
     /// person in alpha.
-    fn alpha(&self, t_us: i64, exact: bool) -> Option<Image> {
+    pub(crate) fn alpha(&self, t_us: i64, exact: bool) -> Option<Image> {
         let i = self.frames.partition_point(|(t, _)| *t <= t_us + NEAR_US).checked_sub(1)?;
         if exact && self.frames[i].0 < t_us - NEAR_US {
             return None;
         }
+        self.picture(i)
+    }
+
+    pub(crate) fn first(&self) -> Option<Image> {
+        (!self.frames.is_empty()).then(|| self.picture(0))?
+    }
+
+    fn picture(&self, i: usize) -> Option<Image> {
         let mut reader =
             png::Decoder::new(std::io::Cursor::new(&self.bytes[self.frames[i].1.clone()])).read_info().ok()?;
         let mut alpha = vec![0; reader.output_buffer_size()?];
@@ -850,7 +872,7 @@ impl Mattes {
         let chunk = match self.chunks.get(&path) {
             Some(chunk) => chunk.clone(),
             None => {
-                let chunk = Arc::new(Chunk::read(&path)?);
+                let chunk = Arc::new(Chunk::read(&path, MAGIC)?);
                 self.chunks.insert(path.clone(), chunk.clone());
                 chunk
             }
@@ -910,13 +932,14 @@ impl Mattes {
     }
 }
 
-/// The project with every background, eye contact, stabilization and enhanced copy off, for what looks at where the picture changes
+/// The project with every background, cut out object, eye contact, stabilization and enhanced copy off, for what looks at where the picture changes
 /// rather than how it is finished, so it needs nothing measured.
 pub fn without_backgrounds(project: &Project) -> Project {
     let mut plain = project.clone();
     for clip in plain.tracks.iter_mut().flat_map(|t| &mut t.clips) {
-        if let ClipContent::Media { background, eye_contact, stabilize, enhance, .. } = &mut clip.content {
+        if let ClipContent::Media { background, eye_contact, stabilize, enhance, cutout, .. } = &mut clip.content {
             *background = crate::model::Background::None;
+            *cutout = Cutout::None;
             *eye_contact = false;
             *stabilize = crate::model::Stabilize::None;
             *enhance = false;
@@ -933,22 +956,27 @@ pub fn without_backgrounds(project: &Project) -> Project {
     plain
 }
 
-/// Fails when a clip with a background shows a frame whose matte is not made yet, or a clip with eye contact one
+/// Fails when a clip with a background shows a frame whose matte is not made yet, or one with a cut out object a frame it
+/// is not followed to, or a clip with eye contact one
 /// whose eyes are not measured yet (`crate::eyes`), or a stabilized one whose camera motion is not
 /// (`crate::stabilize`), or an enhanced one a part whose copy is not made (`crate::enhance`), naming the file.
 pub fn check(cache_dir: &Path, project: &Project) -> Result<()> {
     if let Some((asset, _)) = missing(cache_dir, project).first() {
         bail!("MATTE_MISSING: the person's outline in {} is not prepared yet", asset.name);
     }
+    if let Some((asset, _)) = crate::object::missing(cache_dir, project).first() {
+        bail!("OBJECT_MISSING: the object in {} is not followed yet", asset.name);
+    }
     crate::eyes::check(cache_dir, project)?;
     crate::stabilize::check(cache_dir, project)?;
     crate::enhance::check(cache_dir, project)
 }
 
-/// Whether everything the person, eye and camera motion analyses and the enhanced clips of the project need is made, so
+/// Whether everything the person, object, eye and camera motion analyses and the enhanced clips of the project need is made, so
 /// nothing waits for them.
 pub fn prepared(cache_dir: &Path, project: &Project) -> bool {
     missing(cache_dir, project).is_empty()
+        && crate::object::missing(cache_dir, project).is_empty()
         && crate::eyes::missing(cache_dir, project).is_empty()
         && crate::stabilize::missing(cache_dir, project).is_empty()
         && crate::enhance::missing(cache_dir, project).is_empty()

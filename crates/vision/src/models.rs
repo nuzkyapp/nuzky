@@ -178,6 +178,44 @@ pub const RESTORER: Model = Model {
 /// What enhancing a clip reads. Not part of `ALL`, as `SCENE` is not.
 pub const ENHANCE: &[Model] = &[ENLARGER, RESTORER, YUNET];
 
+// EdgeTAM, which follows a marked object through a video (Apache-2.0, Meta, code and weights), as jax-image-tools at the
+// Jackson Laboratory exported it to ONNX and ClickUp keeps it with a decoder that answers all its outlines.
+
+pub const OBJECT_ENCODER: Model = Model {
+    file: "edgetam-vision-encoder.onnx",
+    label: "object model, picture part",
+    url: "https://huggingface.co/clickup/edgetam-video-onnx/resolve/f469adda8846e60f50e030c6860667d38464bbc8/vision_encoder.onnx",
+    size: 19_826_101,
+    sha256: "57fe1a2b3d500813fe4987c4209b856920f187ab0b7723d81586b607ea2cffc1",
+};
+
+pub const OBJECT_DECODER: Model = Model {
+    file: "edgetam-mask-decoder.onnx",
+    label: "object model, outline part",
+    url: "https://huggingface.co/clickup/edgetam-video-onnx/resolve/f469adda8846e60f50e030c6860667d38464bbc8/mask_decoder_tokens.onnx",
+    size: 21_940_882,
+    sha256: "9fb0ecbc5d2183a3b4397dfa6de26fc4902136cc260ad15fe62016de1eb259f7",
+};
+
+pub const OBJECT_ATTENTION: Model = Model {
+    file: "edgetam-memory-attention.onnx",
+    label: "object model, recalling part",
+    url: "https://huggingface.co/clickup/edgetam-video-onnx/resolve/f469adda8846e60f50e030c6860667d38464bbc8/memory_attention.onnx",
+    size: 20_914_958,
+    sha256: "6477d775639905945949508c08a2c652d01e5933c0eb00a02225ae5f6aa1602c",
+};
+
+pub const OBJECT_MEMORY: Model = Model {
+    file: "edgetam-memory-encoder.onnx",
+    label: "object model, remembering part",
+    url: "https://huggingface.co/clickup/edgetam-video-onnx/resolve/f469adda8846e60f50e030c6860667d38464bbc8/memory_encoder.onnx",
+    size: 6_692_568,
+    sha256: "035b30f8fb1f7c99211ada6eb9d72f0819de819ef94310b14e8147dc97f120ec",
+};
+
+/// What cutting a marked object out of a clip reads. Not part of `ALL`, as `SCENE` is not.
+pub const OBJECT: &[Model] = &[OBJECT_ENCODER, OBJECT_DECODER, OBJECT_ATTENTION, OBJECT_MEMORY];
+
 /// What choosing thumbnail frames reads.
 pub const FRAMES: &[Model] = &[YUNET, FACE_MESH, BLENDSHAPES, SELFIE];
 /// What cutting the person out of every frame for a clip's background reads.
@@ -222,6 +260,8 @@ pub fn require(models: &[Model], dir: &Path) -> Result<()> {
             "nuzky vision-models scene"
         } else if missing.iter().all(|m| SEPARATION.contains(m)) {
             "nuzky vision-models separation"
+        } else if missing.iter().all(|m| OBJECT.contains(m)) {
+            "nuzky vision-models object"
         } else if missing.contains(&ENLARGER) || missing.contains(&RESTORER) {
             "nuzky vision-models enhance"
         } else {

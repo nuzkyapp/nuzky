@@ -168,6 +168,8 @@ fn generate() -> String {
     types.visit::<nuzky_core::vision::Stabilizing>();
     types.visit::<nuzky_core::vision::Enhancing>();
     types.visit::<nuzky_core::vision::EnhanceLook>();
+    types.visit::<nuzky_core::vision::Following>();
+    types.visit::<nuzky_core::vision::ObjectLook>();
     types.visit::<nuzky_core::zooms::ZoomSuggestions>();
     types.visit::<crate::zooms::ZoomsApplied>();
     types.visit::<nuzky_core::broll::BrollSuggestions>();

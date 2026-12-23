@@ -20,6 +20,7 @@ pub mod mask;
 pub mod matte;
 pub mod models;
 mod nets;
+pub mod object;
 pub mod reframe;
 pub mod runtime;
 pub mod scene;

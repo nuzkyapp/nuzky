@@ -8,11 +8,13 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use nuzky_analysis::models_dir;
 use nuzky_engine::audio::{Chain, chains, has_audio};
 use nuzky_engine::model::{Asset, AssetKind, ClipContent, Project};
+use nuzky_engine::object::Track;
 use nuzky_vision::models::{self, Model};
 
 use crate::jobs::{Jobs, check_cancelled};
@@ -214,17 +216,51 @@ pub fn proxies_to_make(
 }
 
 /// What is found in the frames clips show, as a job per file: the person behind whom a clip's background goes, the eyes
-/// of a clip with eye contact, how the camera of a stabilized one moved, or the sharper copy an enhanced one shows.
+/// of a clip with eye contact, how the camera of a stabilized one moved, the sharper copy an enhanced one shows, or the
+/// object cut out of one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum People {
     Mattes,
     Eyes,
     Motion,
     Copies,
+    Objects,
+}
+
+/// The parts of a file one job works on.
+#[derive(Clone, Debug)]
+pub enum Parts {
+    /// Chunks of its time, as `nuzky_engine::matte` numbers them.
+    Chunks(BTreeSet<i64>),
+    /// Objects followed from where they are marked.
+    Objects(Vec<Track>),
+}
+
+/// The tracks each running job of an object follows, by its file.
+static FOLLOWING: Mutex<Vec<(String, Vec<Track>)>> = Mutex::new(Vec::new());
+
+fn following() -> MutexGuard<'static, Vec<(String, Vec<Track>)>> {
+    FOLLOWING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Tells `FOLLOWING` of a job for as long as it runs.
+struct Follows(String);
+
+impl Follows {
+    fn start(path: &str, tracks: &[Track]) -> Self {
+        following().push((path.to_owned(), tracks.to_vec()));
+        Self(path.to_owned())
+    }
+}
+
+impl Drop for Follows {
+    fn drop(&mut self) {
+        following().retain(|(path, _)| *path != self.0);
+    }
 }
 
 impl People {
-    pub const ALL: [People; 4] = [People::Motion, People::Eyes, People::Mattes, People::Copies];
+    pub const ALL: [People; 5] = [People::Motion, People::Eyes, People::Mattes, People::Objects, People::Copies];
 
     /// The kind of its jobs, whose ids go on with the file's path.
     pub fn kind(self) -> &'static str {
@@ -233,6 +269,7 @@ impl People {
             People::Eyes => "eyes",
             People::Motion => "stabilize",
             People::Copies => "enhance",
+            People::Objects => "object",
         }
     }
 
@@ -243,6 +280,7 @@ impl People {
             People::Eyes => format!("Measuring the eyes in {name}"),
             People::Motion => format!("Measuring the camera's motion in {name}"),
             People::Copies => format!("Enhancing {name}"),
+            People::Objects => format!("Following the object in {name}"),
         }
     }
 
@@ -252,6 +290,7 @@ impl People {
             People::Eyes => models::EYES,
             People::Motion => &[],
             People::Copies => models::ENHANCE,
+            People::Objects => models::OBJECT,
         }
     }
 
@@ -263,15 +302,31 @@ impl People {
         cache: &Path,
         jobs: &Jobs,
         failed: &HashSet<String>,
-    ) -> Vec<(Asset, BTreeSet<i64>)> {
+    ) -> Vec<(Asset, Parts)> {
+        let chunks = |files: Vec<(Asset, BTreeSet<i64>)>| -> Vec<(Asset, Parts)> {
+            files.into_iter().map(|(asset, chunks)| (asset, Parts::Chunks(chunks))).collect()
+        };
         let missing = match self {
-            People::Mattes => nuzky_engine::matte::missing(cache, project),
-            People::Eyes => nuzky_engine::eyes::missing(cache, project),
-            People::Motion => nuzky_engine::stabilize::missing(cache, project),
-            People::Copies => nuzky_engine::enhance::missing(cache, project),
+            People::Mattes => chunks(nuzky_engine::matte::missing(cache, project)),
+            People::Eyes => chunks(nuzky_engine::eyes::missing(cache, project)),
+            People::Motion => chunks(nuzky_engine::stabilize::missing(cache, project)),
+            People::Copies => chunks(nuzky_engine::enhance::missing(cache, project)),
+            People::Objects => nuzky_engine::object::missing(cache, project)
+                .into_iter()
+                .map(|(asset, tracks)| (asset, Parts::Objects(tracks)))
+                .collect(),
         };
         let wanted: HashSet<&str> = missing.iter().map(|(asset, _)| asset.path.as_str()).collect();
         jobs.cancel_unwanted(self.kind(), |source| wanted.contains(source));
+        if self == People::Objects {
+            // Marked again meanwhile, the object is not followed on from where it was marked before; the job that ends
+            // starts one for the marks there are now, and what it made so far stays.
+            for (path, tracks) in following().iter() {
+                if tracks.iter().any(|track| !nuzky_engine::object::wanted(project, path, track)) {
+                    jobs.cancel(&format!("{}:{path}", self.kind()));
+                }
+            }
+        }
         let models = self.models();
         if missing.is_empty() || (!models.is_empty() && models::require(models, &models_dir()).is_err()) {
             return Vec::new();
@@ -282,17 +337,25 @@ impl People {
             .collect()
     }
 
-    /// Looks for it in the parts `chunks` of `asset`, into `cache`, a part at a time. Answers whether a person is in the
+    /// Looks for it in `parts` of `asset`, into `cache`, a part at a time. Answers whether a person is in the
     /// file, whose clips show as recorded without one.
     pub fn prepare(
         self,
         asset: &Asset,
-        chunks: &BTreeSet<i64>,
+        parts: &Parts,
         cache: &Path,
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(f32),
     ) -> anyhow::Result<bool> {
         let models = models_dir();
+        let chunks = match parts {
+            Parts::Chunks(chunks) => chunks,
+            Parts::Objects(tracks) => {
+                let _follows = Follows::start(&asset.path, tracks);
+                return nuzky_vision::object::prepare_file(asset, tracks, cache, &models, cancel, progress)
+                    .map(|()| true);
+            }
+        };
         match self {
             People::Mattes => {
                 nuzky_vision::matte::prepare_file(asset, chunks, cache, &models, cancel, progress)?;
@@ -304,7 +367,7 @@ impl People {
             People::Copies => {
                 nuzky_vision::enhance::prepare_file(asset, chunks, cache, &models, cancel, progress).map(|()| true)
             }
-            People::Motion => nuzky_engine::stabilize::prepare(cache, asset, chunks, &mut |p| {
+            People::Motion | People::Objects => nuzky_engine::stabilize::prepare(cache, asset, chunks, &mut |p| {
                 check_cancelled(cancel)?;
                 progress(p);
                 Ok(())

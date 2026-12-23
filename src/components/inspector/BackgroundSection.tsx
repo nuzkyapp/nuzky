@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { AlertTriangle, ChevronDown } from "lucide-react";
 import { api, errorText, plainError } from "../../lib/api";
 import { isKeyed } from "../../lib/chromaKey";
+import { cutoutOf } from "../../lib/cutout";
 import { aiLocked, setBackground, useEditor, useJobs } from "../../lib/store";
 import type { Background, Clip } from "../../lib/types";
 import { IMAGE_EXTENSIONS, importPaths } from "../panel/assets";
@@ -35,13 +36,14 @@ export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold
   // A picture is not put behind itself.
   const images = project.assets.filter((a) => a.kind === "image" && !a.emptyShot && !own.has(a.id));
   const paths = clips.flatMap((c) => {
-    if (c.content.type !== "media" || backgroundOf(c).type === "none" || isKeyed(c)) return [];
+    if (c.content.type !== "media" || backgroundOf(c).type === "none" || isKeyed(c) || cutoutOf(c)) return [];
     const assetId = c.content.assetId;
     return project.assets.filter((a) => a.id === assetId).map((a) => a.path);
   });
   const job = useJobs("matte", paths);
-  // A chroma key cuts the subject out itself: a colour or image fills where its screen was, without the person model.
-  const on = clips.some((c) => backgroundOf(c).type !== "none" && !isKeyed(c));
+  // A chroma key or a marked object says itself what stays: the background fills the rest, without the person model.
+  const on = clips.some((c) => backgroundOf(c).type !== "none" && !isKeyed(c) && !cutoutOf(c));
+  const object = clips.every((c) => cutoutOf(c));
   const blurGone = clips.some((c) => backgroundOf(c).type === "blur" && isKeyed(c));
   const models = usePersonModel();
   const { waiting, nobody } = usePerson(paths, on && !!models?.downloaded && !job);
@@ -96,13 +98,13 @@ export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold
         label="Background"
         value={kind}
         onChange={choose}
-        disabled={!!unavailable && !on && !clips.every(isKeyed)}
+        disabled={!!unavailable && !on && !clips.every((c) => isKeyed(c) || cutoutOf(c))}
         disabledReason={unavailable ?? undefined}
         options={[
-          { id: "none", label: "None", title: "The picture as recorded" },
-          { id: "blur", label: "Blur", title: "Blur what is behind the person" },
-          { id: "color", label: "Color", title: "Put a color behind the person" },
-          { id: "image", label: "Image", title: "Put an image behind the person" },
+          { id: "none", label: "None", title: object ? "What is on the tracks below shows through" : "The picture as recorded" },
+          { id: "blur", label: "Blur", title: object ? "Blur what is cut out" : "Blur what is behind the person" },
+          { id: "color", label: "Color", title: object ? "Put a color where the picture is cut out" : "Put a color behind the person" },
+          { id: "image", label: "Image", title: object ? "Put an image where the picture is cut out" : "Put an image behind the person" },
         ]}
       />
       {kind === "blur" && first.type === "blur" && (

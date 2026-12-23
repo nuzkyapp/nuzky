@@ -48,6 +48,11 @@ const MODEL_QUESTION: Record<ModelKind, { title: string; text: (mb: number | nul
     text: (mb) =>
       `The AI needs it to make small or old footage sharper and larger. It runs on this computer, a one-time download${ofSize(mb)}. Once it is downloaded, the AI goes on by itself; with Not now, it goes on without it.`,
   },
+  object: {
+    title: "Download the object model?",
+    text: (mb) =>
+      `The AI needs it to cut an object out of your clip. It runs on this computer, a one-time download${ofSize(mb)}. Once it is downloaded, the AI goes on by itself; with Not now, it goes on without it.`,
+  },
   voice: {
     title: "Download a voice?",
     text: (mb) =>
@@ -58,10 +63,10 @@ const MODEL_QUESTION: Record<ModelKind, { title: string; text: (mb: number | nul
 /** The label of the download of the face and person models an agent asked for (src-tauri/src/model_question.rs). */
 export const AGENT_VISION_MODELS = "Face and person models";
 
-const QUESTION = { speech: "speechModelQuestion", vision: "visionModelQuestion", scene: "sceneModelQuestion", separation: "separationModelQuestion", enhance: "enhanceModelQuestion", voice: "voiceModelQuestion" } as const;
+const QUESTION = { speech: "speechModelQuestion", vision: "visionModelQuestion", scene: "sceneModelQuestion", separation: "separationModelQuestion", enhance: "enhanceModelQuestion", object: "objectModelQuestion", voice: "voiceModelQuestion" } as const;
 const question = (kind: ModelKind) => QUESTION[kind];
 /** The job of the download the user agreed to, as src-tauri/src/model_question.rs names it. */
-const DOWNLOAD = { vision: ["visionModelJob", "vision-models"], scene: ["sceneModelJob", "scene-model"], separation: ["separationModelJob", "separation-model"], enhance: ["enhanceModelJob", "enhance-model"], voice: ["voiceModelJob", "voice-model"] } as const;
+const DOWNLOAD = { vision: ["visionModelJob", "vision-models"], scene: ["sceneModelJob", "scene-model"], separation: ["separationModelJob", "separation-model"], enhance: ["enhanceModelJob", "enhance-model"], object: ["objectModelJob", "object-model"], voice: ["voiceModelJob", "voice-model"] } as const;
 
 /** Answers what an agent's job waits for; for the speech model, Download gets `model`. */
 export async function answerModelQuestion(kind: ModelKind, download: boolean, model?: string) {

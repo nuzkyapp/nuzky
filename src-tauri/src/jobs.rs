@@ -29,7 +29,7 @@ pub struct JobEvent {
     #[cfg_attr(
         test,
         ts(
-            type = r#""audio" | "proxy" | "matte" | "eyes" | "stabilize" | "enhance" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "voice-model" | "split-sound" | "speech" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats""#
+            type = r#""audio" | "proxy" | "matte" | "eyes" | "stabilize" | "enhance" | "object" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "object-model" | "voice-model" | "split-sound" | "speech" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats""#
         )
     )]
     pub kind: &'static str,
@@ -52,7 +52,7 @@ pub(crate) struct Reporter {
 
 /// Work the person may leave the computer to, which keeps it awake until the job ends. Speech recognition downloads its
 /// model within its own job.
-const KEEPS_AWAKE: [&str; 6] = ["export", "captions", "transcript", "split-sound", "enhance", "speech"];
+const KEEPS_AWAKE: [&str; 7] = ["export", "captions", "transcript", "split-sound", "enhance", "object", "speech"];
 
 impl Reporter {
     pub(crate) fn new(app: &AppHandle, id: &str, kind: &'static str, label: String) -> Self {
@@ -185,6 +185,7 @@ fn ensure_people(state: &AppState, project: &Project, what: People) {
         People::Eyes => &state.eyes_failed,
         People::Motion => &state.motion_failed,
         People::Copies => &state.copies_failed,
+        People::Objects => &state.objects_skipped,
     };
     if what == People::Copies {
         // Turned off, a clip whose copy failed is tried again once it is on.
@@ -201,6 +202,7 @@ fn ensure_people(state: &AppState, project: &Project, what: People) {
             People::Eyes => "eye-measure",
             People::Motion => "camera-motion",
             People::Copies => "enhance",
+            People::Objects => "object-follow",
         };
         let spawned = std::thread::Builder::new().name(thread.into()).spawn(move || {
             let (app, id) = (worker, job);
@@ -224,6 +226,7 @@ fn ensure_people(state: &AppState, project: &Project, what: People) {
                     People::Eyes => &state.eyes_failed,
                     People::Motion => &state.motion_failed,
                     People::Copies => &state.copies_failed,
+                    People::Objects => &state.objects_skipped,
                 };
                 failed.lock().unwrap().insert(asset.path.clone());
             }
@@ -236,7 +239,9 @@ fn ensure_people(state: &AppState, project: &Project, what: People) {
             if !quitting && let Ok(open) = state.project() {
                 match what {
                     People::Mattes => ensure_mattes(&state, &open),
-                    People::Eyes | People::Motion | People::Copies => ensure_people(&state, &open, what),
+                    People::Eyes | People::Motion | People::Copies | People::Objects => {
+                        ensure_people(&state, &open, what)
+                    }
                 }
             }
         });

@@ -54,7 +54,7 @@ pub(crate) fn ensure(needed: &[Model], refused: &Refused, cancel: &AtomicBool, p
     })
 }
 
-/// Finds the person in the frames the project's clip backgrounds show and measures the eyes its clips with eye
+/// Finds the person in the frames the project's clip backgrounds show, follows the objects cut out of clips and measures the eyes its clips with eye
 /// contact show and copies its enhanced clips, getting the models first; a person in a 3D scene does without the subject
 /// model.
 pub(crate) fn prepare_mattes(
@@ -74,12 +74,17 @@ pub(crate) fn prepare_mattes(
             asked?;
         }
     }
+    let objects = !nuzky_engine::object::missing(cache, project).is_empty();
+    if objects {
+        ensure(models::OBJECT, refused, cancel, progress)?;
+    }
     if !nuzky_engine::eyes::missing(cache, project).is_empty() {
         ensure(models::EYES, refused, cancel, progress)?;
     }
     let models = nuzky_analysis::models_dir();
     let rest = nuzky_engine::enhance::off(project);
-    nuzky_vision::matte::prepare(&rest, cache, &models, cancel, &mut |p| progress.set("finding_the_person", Some(p)))?;
+    let phase = if objects { "following_the_object" } else { "finding_the_person" };
+    nuzky_vision::matte::prepare(&rest, cache, &models, cancel, &mut |p| progress.set(phase, Some(p)))?;
     if !nuzky_engine::enhance::missing(cache, project).is_empty() {
         ensure(models::ENHANCE, refused, cancel, progress)?;
     }
