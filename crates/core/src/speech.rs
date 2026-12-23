@@ -262,10 +262,12 @@ impl SpeechRequest {
             .filter(|(_, stored)| !stored.words.is_empty())
             .collect();
         if let (Some(asked), Some((file, stored))) = (language_name(&self.language), recognised.first())
-            && let Some(was) = language_name(&stored.language)
             && recognised.iter().all(|(_, stored)| stored.language != self.language)
         {
-            return format!(". {file} was recognised as {was}. If it is spoken in {asked}, choose Transcribe again");
+            let was = language_name(&stored.language).unwrap_or("another language");
+            return format!(
+                ". {file} was recognised as {was}. If it is spoken in {asked}, choose Transcribe again in Transcript"
+            );
         }
         let spoken = recognised
             .iter()
@@ -446,6 +448,10 @@ mod tests {
         for asset in [0, 2] {
             assert!(advice("en", asset).contains("If it is spoken in English, choose Transcribe again"), "{asset}");
         }
+        let guessed =
+            Record { language: "ru".into(), heard: Some("ru".into()), ..store.get(&assets[2]).unwrap().unwrap() };
+        store.put(&assets[2], &guessed).unwrap();
+        assert!(advice("uk", 2).contains("If it is spoken in Ukrainian"), "a guess Nuzky does not offer");
         let english = Record { language: "en".into(), ..store.get(&assets[1]).unwrap().unwrap() };
         store.put(&assets[1], &english).unwrap();
         assert_eq!(request("cs").advice(&store, &assets[..2]), "", "a video in two languages");
