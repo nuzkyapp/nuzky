@@ -595,13 +595,17 @@ fn placement_quad(project: &Project, place: &Placement, k: f32) -> Quad {
     quad(&transform, size, cw, ch, k)
 }
 
-/// The longer side of the clip's picture as a Full HD export reads it, so a blur stays the same share of the picture in the
-/// preview and in an export of any size.
-fn full_hd_side(project: &Project, clip: &Clip, gpu: &Gpu) -> f32 {
+/// The longer side of the texture a Full HD export draws `layer`, the picture of `clip` at `k` output pixels per canvas
+/// pixel, from, so a blur stays the same share of the picture in the preview and in an export of any size.
+fn full_hd_side(project: &Project, clip: &Clip, layer: &Layer, k: f32, max_side: u32) -> f32 {
+    let full = 1.0 / project.canvas.unit();
+    if let Some(effect) = layer.effects.first() {
+        let side = |axis: usize| (effect.shown[axis] as f32 * full / k).min(effect.grid[axis] as f32);
+        return side(0).max(side(1));
+    }
     let ClipContent::Media { asset_id, .. } = &clip.content else { return REFERENCE_SIDE as f32 };
     let Some(asset) = project.asset(asset_id) else { return REFERENCE_SIDE as f32 };
-    let k = 1.0 / project.canvas.unit();
-    let (w, h) = decode_resolution(project, clip, asset, k, gpu.max_texture_dimension(), 1.0, false);
+    let (w, h) = decode_resolution(project, clip, asset, full, max_side, 1.0, false);
     w.max(h) as f32
 }
 
@@ -1051,7 +1055,8 @@ impl Renderer {
                     if let (None, Some(layer), Some(role)) = (&look, &mut layer, visible.transition) {
                         apply_transition(layer, role.kind, role.progress, role.incoming, out_w, out_h);
                         if role.kind == TransitionKind::Blur {
-                            let strongest = DISSOLVE_BLUR / full_hd_side(project, visible.clip, &self.gpu);
+                            let side = self.gpu.max_texture_dimension();
+                            let strongest = DISSOLVE_BLUR / full_hd_side(project, visible.clip, layer, k, side);
                             layer.blur = strongest * long_side(layer) * if role.incoming { 1.0 - p } else { p };
                         }
                     }
