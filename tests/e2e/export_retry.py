@@ -3,7 +3,7 @@ over, as the save dialog allows, into a folder that stops taking files, so the e
 import subprocess
 
 from e2e.export_formats import DIALOG, DIALOG_BUTTON, exported, save
-from e2e.export_part import close_dialog, open_dialog
+from e2e.export_part import PART, PRESSED, close_dialog, open_dialog
 from e2e.harness import FIXTURES, Bridge, deny, flow, wait
 from e2e.home import make
 from e2e.timelines import CHECK, CLICK, go, opened, pick
@@ -135,11 +135,30 @@ def export_retry(r):
     go(r, 'Timeline 1')
     r.check('and is back with it', wait(lambda: 'Retry' in r.s.run(OFFERED), 3), r.s.run(DIALOG))
     show(r.other, 'Other')
-    wait(lambda: 'Retry' not in r.s.run(OFFERED), 3)
+    r.check('with another project open the dialog says whose file it was', wait(lambda: 'This was an export of “Talk”' in r.s.run(DIALOG), 3)
+            and 'Retry' not in r.s.run(OFFERED), r.s.run(DIALOG))
     r.shot('cut-another-project')
     if r.s.run(DIALOG_BUTTON, 'Retry'):
         wait(lambda: 'Saved' in r.s.run(DIALOG), 5)
     r.check('cut-another-project: the finished file is as it was', (cut / 'talk.xml').read_text() == 'finished', (cut / 'talk.xml').read_text()[:300])
+    close_dialog(r)
+
+    # A part whose export could not even start: another project opens under the dialog, then its own again.
+    show(r.talk, 'Talk')
+    part = r.work / 'part'
+    part.mkdir()
+    open_dialog(r)
+    r.s.run(PART)
+    allow = deny(part, 0o500)
+    save(r, part / 'part.mp4')
+    failed = wait(lambda: 'Retry' in r.s.run(OFFERED), 20)
+    allow()
+    show(r.other, 'Other')
+    gone = wait(lambda: 'Retry' not in r.s.run(OFFERED), 3)
+    show(r.talk, 'Talk')
+    back = wait(lambda: r.s.run(PRESSED, 'Range') == 'Part' and r.s.run(DIALOG_BUTTON, 'Retry'), 5)
+    r.check('back in its project, Retry of a part writes the part', failed and gone and back and exported(r).get('status') == 'done'
+            and seconds(part / 'part.mp4') == 10, [failed, gone, back, seconds(part / 'part.mp4'), r.s.run(DIALOG)])
     close_dialog(r)
 
     # An agent's export writes only new files, of the project it was asked for, and leaves nothing to try again here.

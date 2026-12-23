@@ -343,6 +343,7 @@ export function ExportDialog() {
   /** The export shown, when Retry and Replace would write the same thing again. */
   const own = elsewhere ? null : shown;
   const startedAt = useRef(0);
+  const wasOpen = useRef(false);
   const dialog = useRef<HTMLDivElement>(null);
   const [presetMenu, setPresetMenu] = useState<{ x: number; y: number; width: number; keyboard: boolean } | null>(null);
   const presetButton = useRef<HTMLButtonElement>(null);
@@ -365,19 +366,21 @@ export function ExportDialog() {
 
   // Options start from the project each time the dialog opens, or another project under it; preset, resolution, quality, format, .srt and HDR are remembered.
   useEffect(() => {
+    const switched = open && wasOpen.current;
+    wasOpen.current = open;
     const { snap, exportPreset } = useEditor.getState();
     if (open && snap) {
       const saved = savedOptions();
       setOptions({ ...loadOptions(snap.project.canvas, exportPreset), srt: saved?.srt === true, chapters: saved?.chapters === true, hdr: saved?.hdr === true, ...(!exportPreset && savedFormat(saved)) });
     }
     if (open && exportPreset) useEditor.setState({ exportPreset: null });
-    // Reopened on an export it started, the dialog shows what that export writes, so Retry writes the same.
+    // Reopened on an export it started, or back in its project, the dialog shows what that export writes, so Retry writes the same.
     const { exportJobId, selection, timeUs } = useEditor.getState();
-    const reopened = exportJobId && last.current?.job === exportJobId ? last.current : null;
+    const reopened = (exportJobId || switched) && last.current?.job === exportJobId ? last.current : null;
     const again = reopened && !openedElse(reopened.origin, snap, !!reopened.files) ? reopened : null;
     if (open && again?.options && !exportPreset) setOptions(again.options);
     if (open) setPicked(openTimelineOf(snap)?.id ? [openTimelineOf(snap)!.id] : []);
-    if (open) setWhat(useCover.getState().open ? "cover" : (reopened?.what ?? "video"));
+    if (open && !switched) setWhat(useCover.getState().open ? "cover" : (reopened?.what ?? "video"));
     // Each export starts from the whole video; a part starts on the selected clips or at the playhead.
     if (open && snap) {
       setRange(again?.part ? "part" : "whole");
