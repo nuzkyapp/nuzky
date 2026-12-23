@@ -3851,6 +3851,11 @@ export type TimelineInfo = {
    * The media it uses, by id.
    */
   assetIds: Array<string>,
+  /**
+   * Whether it has captions, and chapters, to save beside its export.
+   */
+  captions: boolean,
+  chapters: boolean,
 };
 
 /**

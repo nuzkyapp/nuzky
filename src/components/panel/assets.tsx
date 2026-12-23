@@ -21,6 +21,8 @@ const extension = (path: string) => path.split(".").pop()?.toLowerCase() ?? "";
 export const mediaKind = (path: string): Asset["kind"] => (AUDIO_EXTENSIONS.includes(extension(path)) ? "audio" : IMAGE_EXTENSIONS.includes(extension(path)) ? "image" : "video");
 
 let importKey = 0;
+/** How long the engine shows a picture just added. */
+const PICTURE_US = 3_000_000;
 
 /** Says which files did not open, and which videos opened without their sound and why. */
 export function toastImport(res: { failed: { path: string; error: string }[]; silent: { path: string; error: string }[] }) {
@@ -62,7 +64,7 @@ export async function importPaths(paths: string[], place?: DropTarget | { replac
         const added = snap && findClip(snap.project, snap.select[0]);
         // On a timeline left meanwhile the clip is not in the snapshot, so the next one goes after its whole file.
         if (added) startUs = added.clip.startUs + added.clip.durationUs;
-        else if (snap) startUs += asset?.durationUs ?? 0;
+        else if (snap) startUs += asset?.kind === "image" ? PICTURE_US : (asset?.durationUs ?? 0);
       }
     }
     if (plugins && res.added.length > 0 && !(place && "replaceId" in place) && currentEpoch() === epoch) void runAutomatically("import");

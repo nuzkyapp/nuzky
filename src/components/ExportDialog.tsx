@@ -243,7 +243,7 @@ function filesFor(path: string, timelines: TimelineInfo[]): string[] {
 }
 
 /** Which timelines go out, each to a file of its own; only the open one until others are picked. */
-function TimelinesRow({ timelines, picked, onPick, files }: { timelines: TimelineInfo[]; picked: string[]; onPick: (ids: string[]) => void; files: string[] | null }) {
+function TimelinesRow({ timelines, picked, onPick, saves }: { timelines: TimelineInfo[]; picked: string[]; onPick: (ids: string[]) => void; /** How many files go out, each named after its timeline; null for the open one alone. */ saves: number | null }) {
   const full = timelines.filter((t) => t.clips > 0);
   const all = full.every((t) => picked.includes(t.id));
   return (
@@ -272,7 +272,7 @@ function TimelinesRow({ timelines, picked, onPick, files }: { timelines: Timelin
             {all ? "Only the open one" : "Select all"}
           </Button>
         )}
-        {files && files.length > 0 && <p className="break-words text-[12px] text-muted">{files.length === 1 ? `Saves ${files[0]}` : `Saves ${files.length} files: ${files.join(" · ")}`}</p>}
+        {!!saves && <p className="text-[12px] text-muted">{saves === 1 ? "Saves 1 file, named after its timeline" : `Saves ${saves} files, each named after its timeline`}</p>}
       </div>
     </>
   );
@@ -504,13 +504,13 @@ export function ExportDialog() {
 
   if (!open || !project || !options) return null;
   const duration = projectDuration(project);
-  /** The part that goes into the file, kept inside the video when it got shorter meanwhile; null for all of it. */
-  const span = range === "part" ? fitPart(part, duration) : null;
-  const length = span ? span.endUs - span.startUs : duration;
   /** Several timelines, or another than the open one, each to a file of its own. */
   const chosen = timelines.filter((t) => picked.includes(t.id));
   const several = (what === "video" || what === "audio") && timelines.length > 1 && !(chosen.length === 1 && chosen[0].id === openId);
   const misfits = several && what === "video" && options.preset ? chosen.filter((t) => !fits(options.preset!, t)) : [];
+  /** The part that goes into the file, kept inside the video when it got shorter meanwhile; null for all of it. */
+  const span = range === "part" && !several ? fitPart(part, duration) : null;
+  const length = span ? span.endUs - span.startUs : duration;
   const size = outputSize(project.canvas, options.resolution);
   const setOption = (patch: Partial<ExportRequest>) => {
     const next = changeOptions(options, patch);
@@ -524,6 +524,7 @@ export function ExportDialog() {
   const made: ExportRequest = { ...options, hdr, codec, bitrate: bitrateFor(codec, options.bitrate), ...(cannot && { encoder: "auto" }) };
   const offer = cannot ? offers?.find((o) => o.codec === "h264") : offered;
   const format = formatOf(made.codec);
+  const goingOut = chosen.length === 1 ? `“${chosen[0].name}”` : `${chosen.length} timelines`;
   /** How long all that goes out is, and what each timeline of several comes to. */
   const total = several ? chosen.reduce((sum, t) => sum + t.durationUs, 0) : length;
   const sizeOf = (t: TimelineInfo) => {
@@ -642,11 +643,11 @@ export function ExportDialog() {
   };
 
   /** The sound alone, of the whole video or its part. */
-  const soundOnly: ExportRequest = { ...options, preset: null, srt: false, chapters: false, hdr: false, audioOnly: true, audioLoudness: audio.loudness, range: several ? null : span };
+  const soundOnly: ExportRequest = { ...options, preset: null, srt: false, chapters: false, hdr: false, audioOnly: true, audioLoudness: audio.loudness, range: span };
   /** What each chosen timeline writes to `path`; one the preset does not fit goes out in its size without it. */
   const requests = (path: string): ExportFile[] => {
     const paths = filesFor(path, chosen);
-    return chosen.map((t, i) => ({ timelineId: t.id, path: paths[i], options: what === "audio" ? soundOnly : { ...made, preset: misfits.includes(t) ? null : made.preset, range: null } }));
+    return chosen.map((t, i) => ({ timelineId: t.id, path: paths[i], options: what === "audio" ? soundOnly : { ...made, srt: options.srt && t.captions, chapters: options.chapters && t.chapters, preset: misfits.includes(t) ? null : made.preset, range: null } }));
   };
 
   /** Export .srt only: the captions alone, as one file or one per language. */
@@ -692,8 +693,13 @@ export function ExportDialog() {
   })();
   const failed = asking || before ? null : (error ?? jobFailed);
   const settingsLocked = running || !!before || job?.status === "done" || !!savedCaptions;
-  const hasCaptions = captionNames.length > 0;
-  const noChapters = !chapterList.list?.chapters.length ? NO_CHAPTERS : (chapterList.list.problem ?? null);
+  const hasCaptions = several ? chosen.some((t) => t.captions) : captionNames.length > 0;
+  const noChapters = several ? (chosen.some((t) => t.chapters) ? null : NO_CHAPTERS) : !chapterList.list?.chapters.length ? NO_CHAPTERS : (chapterList.list.problem ?? null);
+  /** Which of several timelines have it, when not all do. */
+  const onlyOn = (has: (t: TimelineInfo) => boolean) => {
+    const those = chosen.filter(has);
+    return several && those.length > 0 && those.length < chosen.length ? `Only ${those.map((t) => `“${t.name}”`).join(", ")} ${those.length === 1 ? "has" : "have"} them.` : null;
+  };
   const info = recap.info;
   const recapBlocked =
     what !== "recap"
@@ -724,19 +730,20 @@ export function ExportDialog() {
         forgetLast();
         setPicked(ids);
       }}
-      files={several ? filesFor(`${safeName(project.name)}.${what === "audio" ? audio.format : format.ext}`, chosen) : null}
+      saves={several && job?.status !== "done" ? chosen.length : null}
     />
   );
-  const rangeRows = several ? (
-    timelinesRow
-  ) : (
+  const rangeRows = (
     <>
       {timelinesRow}
       <span className="text-right text-[13px] text-muted">Range</span>
       <Segmented
         label="Range"
-        value={range}
+        value={several ? "whole" : range}
         onChange={setRange}
+        disabled={several}
+        disabledReason="A part can be exported from the open timeline alone."
+
         options={[
           { id: "whole", label: "Whole video" },
           { id: "part", label: "Part", title: "Only the part between Start and End" },
@@ -781,9 +788,9 @@ export function ExportDialog() {
             </h2>
             <p className="tabular text-[12px] text-muted">
               {what === "video"
-                ? `${format.ext.toUpperCase()} · ${hdr ? "HEVC HDR" : flavour} + ${isProres(made.codec) ? "PCM" : "AAC"} · ${several ? `${chosen.length} timelines` : `${formatLabel(project.canvas.width, project.canvas.height)} · ${size.w}×${size.h}`} · ${formatTime(total)}`
+                ? `${format.ext.toUpperCase()} · ${hdr ? "HEVC HDR" : flavour} + ${isProres(made.codec) ? "PCM" : "AAC"} · ${several ? goingOut : `${formatLabel(project.canvas.width, project.canvas.height)} · ${size.w}×${size.h}`} · ${formatTime(total)}`
                 : what === "audio"
-                  ? `${audioFormat.facts} · ${several ? `${chosen.length} timelines · ` : ""}${formatTime(total)}`
+                  ? `${audioFormat.facts} · ${several ? `${goingOut} · ` : ""}${formatTime(total)}`
                   : what === "timeline"
                     ? timelineFacts
                     : what === "recap"
@@ -1014,7 +1021,8 @@ export function ExportDialog() {
                 onChange={(srt) => setOption({ srt })}
               />
               {/* One file is named like the video; only one per language needs saying. */}
-              {options.srt && !span && captionNames.length > 1 && <p className="col-start-2 -mt-1 text-[12px] text-muted">{captionNames.join(" · ")}</p>}
+              {onlyOn((t) => t.captions) && <p className="col-start-2 -mt-1 text-[12px] text-muted">{onlyOn((t) => t.captions)}</p>}
+              {options.srt && !span && !several && captionNames.length > 1 && <p className="col-start-2 -mt-1 text-[12px] text-muted">{captionNames.join(" · ")}</p>}
               <span className="text-right text-[13px] text-muted">Chapters</span>
               <Checkbox
                 label="Also save as .chapters.txt"
@@ -1023,6 +1031,7 @@ export function ExportDialog() {
                 title={span ? WHOLE_ONLY : (noChapters ?? undefined)}
                 onChange={(chapters) => setOption({ chapters })}
               />
+              {onlyOn((t) => t.chapters) && <p className="col-start-2 -mt-1 text-[12px] text-muted">{onlyOn((t) => t.chapters)}</p>}
             </div>
             <div ref={advancedBox} className="mt-3 border-t border-white/[.06] pt-2">
               <Disclosure flush title="Advanced" summary={setAside.join(" · ") || "Format, bit rate, encoder"} set={setAside.length > 0} open={advanced} onToggle={toggleAdvanced}>
@@ -1161,7 +1170,11 @@ export function ExportDialog() {
                     <span className="break-all">
                       Saved {last.current.files.length === 1 ? "1 file" : `${last.current.files.length} files`} to {last.current.path.replace(/[\\/][^\\/]*$/, "")}
                     </span>
-                    <span className="break-words text-muted">{last.current.files.map((f) => fileName(f.path)).join(" · ")}</span>
+                    {last.current.files.map((f) => (
+                      <span key={f.path} className="break-all text-muted">
+                        {fileName(f.path)}
+                      </span>
+                    ))}
                   </>
                 ) : (
                   <span className="break-all">Saved to {job.output}</span>
@@ -1297,7 +1310,7 @@ export function ExportDialog() {
             ) : (
               <>
                 {what === "video" ? (
-                  <Button pill disabled={!hasCaptions} disabledReason={hasCaptions ? undefined : NO_CAPTIONS} onClick={pickAndSaveCaptions}>
+                  <Button pill disabled={several || !hasCaptions} disabledReason={several ? "Choose only the open timeline to save its captions alone." : hasCaptions ? undefined : NO_CAPTIONS} onClick={pickAndSaveCaptions}>
                     Export .srt only…
                   </Button>
                 ) : (

@@ -62,11 +62,11 @@ def timelines(r):
     offered = wait(lambda: r.s.run(MENU), 5)
     r.shot('new-timeline-menu')
     r.check('New timeline offers an empty one, a copy and a copy in each other format',
-            [o.split('Reels')[0] for o in offered[:3]] == ['Empty timeline', 'Copy of this one', 'Copy in 9:16'] and len(offered) == 5, offered)
+            [o.split('Reels')[0] for o in offered[:3]] == ['Empty timeline', 'Duplicate this one', 'Duplicate in 9:16'] and len(offered) == 5, offered)
     long_clips = snap(r)['clips']
     r.seek(5_000_000)
     r.s.run('window.__nuzky.store.getState().setZoom(20)')
-    pick(r, 'Copy in 9:16')
+    pick(r, 'Duplicate in 9:16')
     copy = opened(r, 'Timeline 1 copy')
     r.check('the copy opens in 9:16 with every clip under an id of its own, at its start',
             copy and (copy['canvas']['width'], copy['canvas']['height']) == (1080, 1920) and len(copy['clips']) == len(long_clips)
@@ -76,7 +76,8 @@ def timelines(r):
 
     r.s.run(TAB + "t.dispatchEvent(new MouseEvent('dblclick', {bubbles: true})); return true;", 'Timeline 1 copy')
     named = wait(lambda: r.s.run(TYPE, 'Short'), 5)
-    r.check('a double click renames a tab', named and opened(r, 'Short'), r.s.run(TABS))
+    r.check('a double click renames a tab and leaves the keys to the editor', named and opened(r, 'Short')
+            and not r.s.run("return !!document.activeElement?.closest('[data-timelines]')"), r.s.run(TABS))
 
     # A cut and a place of its own on the short one.
     short = snap(r)
@@ -137,6 +138,7 @@ def timelines(r):
     # Deleted and back.
     r.s.run(CLICK, '[data-timeline-menu]')
     r.shot('tab-menu')
+    r.check('its menu leaves the tab in view', r.s.run("return document.querySelector('[role=menu]').getBoundingClientRect().bottom <= document.querySelector('[role=tab][aria-selected=true]').getBoundingClientRect().top"))
     pick(r, 'Delete')
     r.check('deleting one leaves the other without tabs', wait(lambda: r.s.run(TABS) == [], 5) and snap(r)['clips'] == long_clips, r.s.run(TABS))
     r.s.run('return window.__nuzky.store.getState().undo()')

@@ -6,6 +6,7 @@ import { useReframe } from "./reframe";
 import { aiLocked, currentEpoch, editClips, findClip, useEditor, whenIdle } from "./store";
 import { COMMON_GREEN, KEY_START, keyOf, hasHue, type ScreenKey } from "./screenKey";
 import type { Clip } from "./types";
+import { sameTimeline } from "./timelineViews";
 
 export { hasHue, isKeyed, keyOf, type ScreenKey } from "./screenKey";
 
@@ -24,6 +25,8 @@ export const useKey = create<KeyState>(() => ({ finding: [], notFound: [], picki
 
 useEditor.subscribe((s, prev) => {
   if (prev.snap && s.snap?.sessionEpoch !== prev.snap.sessionEpoch) useKey.setState({ finding: [], notFound: [], picking: null, last: {} });
+  // The clip being picked on is on the timeline left.
+  else if (prev.snap && s.snap && useKey.getState().picking && !sameTimeline(s.snap, prev.snap)) useKey.setState({ picking: null });
 });
 
 // The preview shows one thing to pick at a time.

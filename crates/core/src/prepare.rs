@@ -5,6 +5,7 @@
 //! Each shell starts the jobs and keeps the files that failed, which are not tried again; missing media waits for
 //! relinking.
 
+use std::cell::LazyCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -68,11 +69,11 @@ impl Sound {
         }
     }
 
-    /// What the clips of `project` need of it, per file: the chains to make, or for `Level` the chains to measure.
+    /// What the clips of `project`, on all its timelines, need of it, per file: the chains to make, or for `Level` the chains to measure.
     /// Taking the reverb out comes before cleaning what is left, as a step of its own.
     pub fn wanted(self, project: &Project) -> HashMap<String, Vec<Chain>> {
         let mut wanted: HashMap<String, Vec<Chain>> = HashMap::new();
-        for clip in project.tracks.iter().flat_map(|t| &t.clips) {
+        for clip in project.all_tracks().flat_map(|t| &t.clips) {
             let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
             let (mut chains, blocks) = chains(clip);
             if self == Sound::Split {
@@ -295,7 +296,8 @@ impl People {
     }
 
     /// The files of `project` it is not done for, each with the parts left, leaving out missing media and those that
-    /// `failed`; its jobs of files no clip needs it for any more stop. None while its models are not installed.
+    /// `failed`; its jobs of files no clip of any timeline needs it for any more stop, so looking at another timeline
+    /// stops none. None while its models are not installed.
     pub fn to_prepare(
         self,
         project: &Project,
@@ -306,7 +308,7 @@ impl People {
         let chunks = |files: Vec<(Asset, BTreeSet<i64>)>| -> Vec<(Asset, Parts)> {
             files.into_iter().map(|(asset, chunks)| (asset, Parts::Chunks(chunks))).collect()
         };
-        let missing = match self {
+        let missing_on = |project: &Project| match self {
             People::Mattes => chunks(nuzky_engine::matte::missing(cache, project)),
             People::Eyes => chunks(nuzky_engine::eyes::missing(cache, project)),
             People::Motion => chunks(nuzky_engine::stabilize::missing(cache, project)),
@@ -316,13 +318,25 @@ impl People {
                 .map(|(asset, tracks)| (asset, Parts::Objects(tracks)))
                 .collect(),
         };
+        let missing = missing_on(project);
         let wanted: HashSet<&str> = missing.iter().map(|(asset, _)| asset.path.as_str()).collect();
-        jobs.cancel_unwanted(self.kind(), |source| wanted.contains(source));
+        // Read only while a job works for one of them.
+        let closed = LazyCell::new(|| -> Vec<Project> {
+            project.closed().filter_map(|(timeline, _)| project.viewing(&timeline.id).ok()).collect()
+        });
+        let wanted_there = LazyCell::new(|| -> HashSet<String> {
+            closed.iter().flat_map(&missing_on).map(|(asset, _)| asset.path).collect()
+        });
+        jobs.cancel_unwanted(self.kind(), |source| wanted.contains(source) || wanted_there.contains(source));
         if self == People::Objects {
             // Marked again meanwhile, the object is not followed on from where it was marked before; the job that ends
             // starts one for the marks there are now, and what it made so far stays.
             for (path, tracks) in following().iter() {
-                if tracks.iter().any(|track| !nuzky_engine::object::wanted(project, path, track)) {
+                let follows = |track: &Track| {
+                    let wanted = |project: &Project| nuzky_engine::object::wanted(project, path, track);
+                    wanted(project) || closed.iter().any(wanted)
+                };
+                if !tracks.iter().all(follows) {
                     jobs.cancel(&format!("{}:{path}", self.kind()));
                 }
             }
@@ -374,5 +388,36 @@ impl People {
             })
             .map(|()| true),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nuzky_engine::edit::EditCmd;
+
+    use super::*;
+
+    /// Cleaning the voice of an hour of video takes minutes, which another timeline opened meanwhile must not throw away.
+    #[test]
+    fn looking_at_another_timeline_stops_no_preparation() {
+        let mut project = Project::new("Trip");
+        let asset = serde_json::json!({"id": "v", "name": "v", "path": "/tmp/v.mp4", "kind": "video",
+            "durationUs": 4_000_000, "width": 1080, "height": 1920, "fps": 30.0, "hasAudio": true});
+        project.apply(EditCmd::AddAssets { assets: vec![serde_json::from_value(asset).unwrap()] }).unwrap();
+        project.apply(EditCmd::AddClip { asset_id: "v".into(), start_us: None, track_id: None }).unwrap();
+        let clip = project.tracks[0].clips[0].id.clone();
+        let clean = serde_json::json!({"type": "updateClip", "clipId": clip, "cleanVoice": true});
+        project.apply(serde_json::from_value(clean).unwrap()).unwrap();
+        project.apply(EditCmd::AddTimeline { name: None, width: None, height: None }).unwrap();
+
+        let jobs = Jobs::default();
+        let stop = jobs.register("voice:v").unwrap();
+        let nothing = (Path::new("/nonexistent"), HashSet::new());
+        Sound::Voice.to_prepare(&project, nothing.0, &jobs, &nothing.1);
+        assert!(!stop.load(Ordering::Relaxed), "the timeline it is for is only closed");
+        let first = nuzky_engine::timelines::FIRST_TIMELINE.to_owned();
+        project.apply(EditCmd::DeleteTimeline { timeline_id: first }).unwrap();
+        Sound::Voice.to_prepare(&project, nothing.0, &jobs, &nothing.1);
+        assert!(stop.load(Ordering::Relaxed));
     }
 }

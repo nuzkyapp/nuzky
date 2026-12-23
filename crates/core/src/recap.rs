@@ -80,13 +80,29 @@ impl Count {
 /// changed nothing or is not kept.
 pub fn run_changes(host: &Host, run_id: &str, mut changes: Vec<RunChange>) -> Result<(Vec<RunChange>, bool)> {
     let (before, after) = host.session.run_pair(run_id)?;
+    // Of several timelines each line starts with its timeline's name.
+    let on =
+        after.has_timelines().then(|| after.open_timeline()).map(|(id, name)| (id.to_owned(), format!("{name}: ")));
     let (recap, _) = nuzky_mcp::recap::recap(before, after, &host.transcripts)?;
     if let Some(text) = nuzky_mcp::recap::line(&recap.totals()) {
-        let after = |prefixes: &[&str]| changes.iter().position(|c| prefixes.iter().any(|p| c.text.starts_with(p)));
+        let named = on.as_ref().map_or("", |(_, name)| name);
+        let after = |prefixes: &[&str]| {
+            changes.iter().position(|c| {
+                c.text.strip_prefix(named).is_some_and(|text| prefixes.iter().any(|prefix| text.starts_with(prefix)))
+            })
+        };
         let at = after(&["Cut out "])
             .or_else(|| after(&["Shortened the video ", "Lengthened the video "]))
             .map_or(0, |i| i + 1);
-        changes.insert(at, RunChange { text, clip_ids: Vec::new(), at_us: None, timeline_id: None });
+        changes.insert(
+            at,
+            RunChange {
+                text: format!("{named}{text}"),
+                clip_ids: Vec::new(),
+                at_us: None,
+                timeline_id: on.map(|(id, _)| id),
+            },
+        );
     }
     Ok((changes, !recap.cuts.is_empty()))
 }

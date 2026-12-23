@@ -16,7 +16,7 @@ import {
 import { useSetup } from "./setup";
 import { aiLocked, currentEpoch, openExport, projectDuration, undoAction, useEditor } from "./store";
 import type { CoverCandidate, CoverPick, JobEvent, Project, Thumbnail, ThumbnailFormat, ThumbnailOverlay, ThumbnailText, VisionModels } from "./types";
-import { sameTimeline } from "./timelineViews";
+import { openTimelineOf, sameTimeline } from "./timelineViews";
 
 export { COVER_FORMATS, COVER_PRESETS, COVERED_TOO_MUCH, MAX_OVERLAYS, NO_FACE, candidateReason, coverFormat, coverLook, duplicateText, frameAt, frameGone, lookOf, lookPatch, maxTextSize, newOutline, overlayPlace, presetText, thumbnailOf, type CoverLook } from "./coverParts";
 
@@ -28,7 +28,7 @@ interface CoverState {
   /** The playhead and clip selection from before the cover editor opened, given back when it closes. */
   before: { timeUs: number; selection: string[] } | null;
   /** What Pick for me found last, for either format, in the session it was picked in. */
-  picks: { epoch: string; candidates: CoverCandidate[] } | null;
+  picks: { epoch: string; on: string | undefined; candidates: CoverCandidate[] } | null;
   /** The jobs this editor started: picking frames, masking the person, the model download. */
   pickJob: string | null;
   maskJob: string | null;
@@ -40,7 +40,7 @@ interface CoverState {
   /** The last failure was a cover model that could not be loaded: downloading them again repairs it. */
   damaged: boolean;
   /** The project and the cover's frame when Pick for me started; a frame chosen meanwhile is kept. */
-  pickFrom: { epoch: string | undefined; format: ThumbnailFormat; timeUs: number | null } | null;
+  pickFrom: { epoch: string | undefined; on: string | undefined; format: ThumbnailFormat; timeUs: number | null } | null;
   /** Pick for me kept the frame chosen while it ran, for this format. */
   kept: ThumbnailFormat | null;
   /** Counts finished masks, so the canvas looks for the new mask in the cache. */
@@ -310,7 +310,7 @@ export async function deleteText(format: ThumbnailFormat, index: number) {
 export async function pick(format: ThumbnailFormat) {
   if (useEditor.getState().aiRun) return;
   const timeUs = thumbnailOf(useEditor.getState().snap?.project, format)?.timeUs ?? null;
-  useCover.setState({ failed: null, kept: null, pickFrom: { epoch: currentEpoch(), format, timeUs } });
+  useCover.setState({ failed: null, kept: null, pickFrom: { epoch: currentEpoch(), on: openTimelineOf(useEditor.getState().snap)?.id, format, timeUs } });
   try {
     useCover.setState({ pickJob: await api.startCoverPick(format, currentEpoch()) });
   } catch (e) {
@@ -399,8 +399,16 @@ export function onCoverJob(job: JobEvent) {
   const epoch = currentEpoch();
   // Picked in a project that is no longer open: its frames belong there.
   if (!epoch || s.pickFrom?.epoch !== epoch) return;
-  useCover.setState({ picks: { epoch, candidates: found.candidates } });
+  const { on } = s.pickFrom;
+  useCover.setState({ picks: { epoch, on, candidates: found.candidates } });
   const best = found.candidates[0];
+  const { snap, toast } = useEditor.getState();
+  // Another timeline is open by now: the frames are not of its video, and wait on theirs.
+  if (openTimelineOf(snap)?.id !== on) {
+    const there = snap?.timelines.find((t) => t.id === on);
+    if (there && best) toast({ kind: "info", text: `Frames for the cover of “${there.name}” are ready. Open it to choose one.` });
+    return;
+  }
   const now = thumbnailOf(useEditor.getState().snap?.project, found.format)?.timeUs ?? null;
   const from = s.pickFrom?.format === found.format ? s.pickFrom.timeUs : now;
   if (!best) return;
@@ -415,7 +423,8 @@ export function onCoverJob(job: JobEvent) {
  */
 export function useCandidates(): CoverCandidate[] {
   const epoch = useEditor((s) => s.snap?.sessionEpoch);
-  const picks = useCover((s) => (s.picks && s.picks.epoch === epoch ? s.picks.candidates : NONE));
+  const on = useEditor((s) => openTimelineOf(s.snap)?.id);
+  const picks = useCover((s) => (s.picks && s.picks.epoch === epoch && s.picks.on === on ? s.picks.candidates : NONE));
   return useMemo(() => goodFrames(picks), [picks]);
 }
 const NONE: CoverCandidate[] = [];

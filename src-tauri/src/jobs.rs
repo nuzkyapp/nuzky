@@ -402,14 +402,17 @@ pub fn start_export(
         let options =
             ExportOptions { replace_credits, replace_captions, replace_chapters, ..request.options(replace_existing) };
         let of = timeline_id.as_deref();
-        exports.push(nuzky_core::export::prepare(
-            &host,
-            of,
-            PathBuf::from(path),
-            options,
-            request.srt,
-            request.chapters,
-        )?);
+        // Questions about files that exist name them; anything else says which timeline it is about.
+        let about = |why: String| match (several, of.map(|id| host.session.state_on(id))) {
+            (true, Some(Ok(there))) if !why.contains("EXIST") => {
+                format!("“{}”: {why}", there.project.open_timeline().1)
+            }
+            _ => why,
+        };
+        exports.push(
+            nuzky_core::export::prepare(&host, of, PathBuf::from(path), options, request.srt, request.chapters)
+                .map_err(about)?,
+        );
     }
     let out = exports.first().ok_or("Choose a timeline to export")?.out.clone();
     drop(host);

@@ -33,7 +33,8 @@ pub fn make(
     let (made, edits) = reels::make(&path, &state.project, &derived, ids, framing, finish, stored, step, cancelled)?;
     let expect = state.unchanged();
     if let Err(error) = apply(edits, expect) {
-        reels::forget(&made, &host.session.state_on(state.project.open_timeline().0)?.project);
+        let now = host.session.state_on(state.project.open_timeline().0).or_else(|_| host.session.state())?;
+        reels::forget(&made, &now.project);
         return Err(error);
     }
     Ok(made)

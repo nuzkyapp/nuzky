@@ -8,6 +8,7 @@ import { useReframe } from "./reframe";
 import { aiLocked, currentEpoch, editClips, findClip, useEditor, whenIdle } from "./store";
 import { cutoutOf, reversed, strokePoints, withStroke, type Pt } from "./cutout";
 import type { Clip, Cutout, CutoutMark, Following } from "./types";
+import { sameTimeline } from "./timelineViews";
 
 export { cutoutOf } from "./cutout";
 
@@ -46,7 +47,7 @@ interface ObjectState {
 export const useObject = create<ObjectState>(() => ({ marking: null, wanted: null }));
 
 useEditor.subscribe((s, prev) => {
-  if (prev.snap && s.snap?.sessionEpoch !== prev.snap.sessionEpoch) {
+  if (prev.snap && s.snap !== prev.snap && !sameTimeline(s.snap, prev.snap)) {
     stopMarking();
     useObject.setState({ wanted: null });
   }

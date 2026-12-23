@@ -74,7 +74,7 @@ pub fn export(
     replace_timeline: bool,
     replace_captions: bool,
 ) -> Result<Exported> {
-    let Prepared { mut exported, text, captions, .. } = prepare(project, folder, format, path, speech, (true, false))?;
+    let Prepared { exported, text, captions, .. } = prepare(project, folder, format, path, speech, (true, false))?;
     let asked = (!replace_timeline).then_some(path).into_iter();
     let existing: Vec<String> = asked
         .chain(captions.iter().map(|(p, _)| p.as_path()).filter(|_| !replace_captions))
@@ -89,7 +89,6 @@ pub fn export(
     nuzky_engine::export::write_text(&text, path, replace_timeline)
         .with_context(|| format!("Cannot write {}", path.display()))?;
     nuzky_engine::subtitles::write(&captions, replace_captions)?;
-    exported.left_out.extend(project.has_timelines().then(|| crate::templates::other_timelines(project)));
     Ok(exported)
 }
 
@@ -131,6 +130,7 @@ fn prepare(
     rest.extend(written.unwritten);
     rest.sort();
     left_out.extend(rest);
+    left_out.extend(project.has_timelines().then(|| crate::templates::other_timelines(project)));
     let exported =
         Exported { path: path.to_path_buf(), captions: captions.iter().map(|(p, _)| p.clone()).collect(), left_out };
     Ok(Prepared { exported, text: written.text, captions, media })

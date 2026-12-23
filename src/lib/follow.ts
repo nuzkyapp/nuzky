@@ -4,6 +4,7 @@ import { followedText, type Box } from "./framing";
 import { useReframe } from "./reframe";
 import { aiLocked, currentEpoch, findClip, useEditor, whenIdle } from "./store";
 import type { JobEvent, Snapshot } from "./types";
+import { sameTimeline } from "./timelineViews";
 
 interface FollowState {
   /**
@@ -21,6 +22,8 @@ export const useFollow = create<FollowState>(() => ({ picking: null, job: null, 
 // Another project opened: following in the one before stopped with it (`jobs::stop_project_work`), and its clip is gone.
 useEditor.subscribe((s, prev) => {
   if (prev.snap && s.snap?.sessionEpoch !== prev.snap.sessionEpoch) useFollow.setState({ picking: null, job: null });
+  // The clip being picked on is on the timeline left.
+  else if (prev.snap && s.snap && useFollow.getState().picking && !sameTimeline(s.snap, prev.snap)) useFollow.setState({ picking: null });
 });
 
 /**

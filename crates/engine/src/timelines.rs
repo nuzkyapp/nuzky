@@ -159,6 +159,9 @@ pub struct TimelineInfo {
     pub clips: usize,
     /// The media it uses, by id.
     pub asset_ids: Vec<String>,
+    /// Whether it has captions, and chapters, to save beside its export.
+    pub captions: bool,
+    pub chapters: bool,
 }
 
 /// What an undo, a redo or a restored version did to the timelines.
@@ -250,9 +253,14 @@ impl Project {
     /// Every timeline, the only one of a project that has one included.
     pub fn list_timelines(&self) -> Vec<TimelineInfo> {
         let info = |id: &str, name: &str, content: Option<&Closed>| {
-            let (canvas, tracks, media) = match content {
-                None => (&self.canvas, &self.tracks, media_on(&self.tracks, &self.speech_cuts, &self.thumbnails)),
-                Some(c) => (&c.canvas, &c.tracks, media_on(&c.tracks, &c.speech_cuts, &c.thumbnails)),
+            let (canvas, tracks, media, chapters) = match content {
+                None => (
+                    &self.canvas,
+                    &self.tracks,
+                    media_on(&self.tracks, &self.speech_cuts, &self.thumbnails),
+                    &self.chapters,
+                ),
+                Some(c) => (&c.canvas, &c.tracks, media_on(&c.tracks, &c.speech_cuts, &c.thumbnails), &c.chapters),
             };
             TimelineInfo {
                 id: id.to_owned(),
@@ -264,6 +272,8 @@ impl Project {
                 duration_us: duration_of(tracks),
                 clips: tracks.iter().map(|t| t.clips.len()).sum(),
                 asset_ids: media.into_iter().collect(),
+                captions: tracks.iter().any(|t| t.is_captions() && !t.clips.is_empty()),
+                chapters: !chapters.is_empty(),
             }
         };
         if self.timelines.is_empty() {

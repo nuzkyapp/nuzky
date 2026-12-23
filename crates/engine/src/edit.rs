@@ -4406,7 +4406,6 @@ fn follow(base: &Transform, key: &Transform, to: &Transform) -> Transform {
     }
 }
 
-/// Clip ids added and removed between two versions, in timeline order.
 /// `clip` as it looks the same on `canvas`, whose unit is `k` times that of the canvas it was made for.
 fn scale_pixels(clip: &mut Clip, k: f32, canvas: &Canvas) {
     if k == 1.0 {
@@ -4436,6 +4435,7 @@ fn canvas_size(width: Option<u32>, height: Option<u32>) -> Result<Option<(u32, u
     Ok(width.zip(height))
 }
 
+/// Clip ids added and removed between two versions, in timeline order.
 fn clip_changes(before: &Project, after: &Project) -> (Vec<String>, Vec<String>) {
     fn ids<'a>(of: &'a Project, beside: &Project) -> Vec<&'a str> {
         of.tracks_beside(beside).flat_map(|t| t.clips.iter().map(|c| c.id.as_str())).collect()

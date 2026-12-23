@@ -4236,6 +4236,8 @@ impl Backend {
         const WITHIN: std::time::Duration = std::time::Duration::from_secs(90);
         if !edits.iter().any(|e| matches!(e, EditCmd::AddGraphic { scene, .. } if graphics::wants_head(scene)))
             || self.unfilled.lock().unwrap().as_deref() == Some(run_id)
+            // The footage it would fill is that of the timeline open before the batch, not of the one the fields are on.
+            || edits.iter().any(on_timelines)
         {
             return Ok(Vec::new());
         }
@@ -4329,30 +4331,46 @@ impl Backend {
         for edit in fill {
             project.apply(edit.clone())?;
         }
-        let mut wanted: Vec<(usize, (i64, i64))> = Vec::new();
+        // Each with the timeline it goes on, which the batch may open on its way.
+        let mut wanted: Vec<(usize, (i64, i64), String)> = Vec::new();
         for (k, edit) in edits.iter().enumerate() {
             if let EditCmd::AddGraphic { start_us, duration_us, .. } = edit
                 && wants(edit)
             {
                 let long = duration_us.unwrap_or(4_000_000);
-                wanted.push((k, (*start_us, start_us + long)));
+                wanted.push((k, (*start_us, start_us + long), project.open_timeline().0.to_owned()));
             }
             // An edit that cannot be applied fails the batch right after this.
             project.apply(edit.clone()).ok();
         }
         let cache = self.host.cache_dir.clone();
-        let ranges: Vec<(i64, i64)> = wanted.iter().map(|(_, range)| *range).collect();
-        let missing = || nuzky_engine::matte::missing_in(&cache, &project, &ranges);
+        let mut timelines: Vec<(String, Project, Vec<(i64, i64)>)> = Vec::new();
+        for (_, range, on) in &wanted {
+            match timelines.iter_mut().find(|(id, ..)| id == on) {
+                Some((.., ranges)) => ranges.push(*range),
+                // One the batch deletes again needs no heads.
+                None => timelines.extend(project.viewing(on).ok().map(|view| (on.clone(), view, vec![*range]))),
+            }
+        }
+        let missing = || -> Vec<_> {
+            timelines
+                .iter()
+                .flat_map(|(_, view, ranges)| nuzky_engine::matte::missing_in(&cache, view, ranges))
+                .collect()
+        };
         // Asking the user for the model takes as long as they do; `lay_out_round_speakers` then does this later.
         let models = nuzky_vision::models::missing(nuzky_vision::models::BACKGROUND, &nuzky_analysis::models_dir());
         if !missing().is_empty() && models.is_empty() && nuzky_vision::runtime::require().is_ok() {
             if let Some(job) = self.host.jobs.running_id(MATTE) {
                 self.host.jobs.wait_for(&self.client.id, &job, MATTES_WITHIN, &self.closed).ok();
             }
-            let (refused, dir, whole) = (self.vision_refused.clone(), cache.clone(), project.clone());
+            let views: Vec<Project> = timelines.iter().map(|(_, view, _)| view.clone()).collect();
+            let (refused, dir) = (self.vision_refused.clone(), cache.clone());
             let started =
                 self.host.start_job(&self.client.id, Some(run_id), MATTE, state.stamp, move |cancel, progress| {
-                    vision_models::prepare_mattes(&whole, &dir, &refused, &cancel, &progress)?;
+                    for view in &views {
+                        vision_models::prepare_mattes(view, &dir, &refused, &cancel, &progress)?;
+                    }
                     Ok(json!({"prepared": true}))
                 });
             let until = std::time::Instant::now() + HEADS_WITHIN;
@@ -4369,11 +4387,12 @@ impl Backend {
             };
             nuzky_session::turns::let_go(closed, look, |()| true);
         }
-        for (k, range) in wanted {
+        for (k, range, on) in wanted {
             let EditCmd::AddGraphic { scene, .. } = &mut edits[k] else { continue };
+            let Some((_, view, _)) = timelines.iter().find(|(id, ..)| *id == on) else { continue };
             graphics::fields::keep_shots(
                 &mut scene["fields"],
-                &nuzky_engine::render::shots_over(&project, &cache, &[range]),
+                &nuzky_engine::render::shots_over(view, &cache, &[range]),
             );
         }
         Ok(())

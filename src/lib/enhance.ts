@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
 import { aiLocked, currentEpoch, setEnhance, useEditor } from "./store";
 import type { Clip, Enhancing } from "./types";
+import { sameTimeline } from "./timelineViews";
 
 interface EnhanceState {
   /** The model is missing: what its download adds up to, asked before the clips are enhanced. */
@@ -14,7 +15,7 @@ interface EnhanceState {
 export const useEnhance = create<EnhanceState>(() => ({ asking: null, comparing: null }));
 
 useEditor.subscribe((s, prev) => {
-  if (prev.snap && s.snap?.sessionEpoch !== prev.snap.sessionEpoch) useEnhance.setState({ asking: null, comparing: null });
+  if (prev.snap && s.snap !== prev.snap && !sameTimeline(s.snap, prev.snap)) useEnhance.setState({ asking: null, comparing: null });
 });
 
 export const isEnhanced = (clip: Clip) => clip.content.type === "media" && !!clip.content.enhance;
