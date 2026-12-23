@@ -97,7 +97,7 @@ pub fn ask() -> CmdResult<Cast> {
     let started = request(&bus, "Start", |options| {
         bus.with_proxy(PORTAL, PATH, TIMEOUT).method_call(SCREENCAST, "Start", (&session, "", options))
     })?;
-    let node = started.get("streams").and_then(first_node).ok_or(NO_PORTAL)?;
+    let (node, shared) = started.get("streams").and_then(first_stream).ok_or(NO_PORTAL)?;
     let remote = || {
         let (pipewire,): (dbus::arg::OwnedFd,) = bus
             .with_proxy(PORTAL, PATH, TIMEOUT)
@@ -106,12 +106,22 @@ pub fn ask() -> CmdResult<Cast> {
         // SAFETY: the message gave this process its own copy of the descriptor, which nothing else closes.
         CmdResult::Ok(unsafe { OwnedFd::from_raw_fd(pipewire.into_fd()) })
     };
-    let size = picture_size(&remote()?, node);
+    let size = picture_size(&remote()?, node).map(|picture| file_size(picture, shared));
+    log::info!("Recording a picture of {size:?}");
     let pipewire = remote()?;
     Ok(Cast { bus: Mutex::new(bus), session, node, pipewire, size, encoder })
 }
 
-/// The size of the first picture, in pixels; the portal itself says it in the desktop's scaled units.
+/// The size of the file for a picture of that many pixels, even both ways. GNOME sends a window on a picture as big as
+/// its monitor, so the file takes the shape of what is shared, as large as the picture has room for.
+fn file_size((width, height): (u32, u32), shared: Option<(u32, u32)>) -> (u32, u32) {
+    let (w, h) = shared.filter(|&(w, h)| w > 0 && h > 0).unwrap_or((width, height));
+    let scale = (f64::from(width) / f64::from(w)).min(f64::from(height) / f64::from(h));
+    let even = |side: u32| ((f64::from(side) * scale / 2.0).round() as u32 * 2).max(2);
+    (even(w), even(h))
+}
+
+/// The size of the first picture, in pixels; what the portal says is in the desktop's scaled units.
 fn picture_size(pipewire: &OwnedFd, node: u32) -> Option<(u32, u32)> {
     let fd = pipewire.as_raw_fd();
     let mut command = nuzky_agent::user_command("timeout");
@@ -124,10 +134,7 @@ fn picture_size(pipewire: &OwnedFd, node: u32) -> Option<(u32, u32)> {
         let (_, rest) = said.split_once(&format!("{name}=(int)"))?;
         rest.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok()
     };
-    let even = |side: u32| (side & !1).max(2);
-    let size = (even(number("width")?), even(number("height")?));
-    log::info!("Recording a picture of {} x {}", size.0, size.1);
-    Some(size)
+    Some((number("width")?, number("height")?))
 }
 
 /// `gst-launch-1.0` writing what the user picked to `path` until it is interrupted, when it finishes the file.
@@ -140,9 +147,8 @@ pub fn recorder(cast: &Cast, path: &Path) -> Command {
         "do-timestamp=true",
         "keepalive-time=100",
         "!",
-        "videoconvert",
-        "!",
-        "videoscale",
+        // Both in one: this takes the window out of GNOME's picture, which converting alone does not.
+        "videoconvertscale",
         "add-borders=true",
     ]);
     // The encoders take an even size, a window can have an odd one, and the file cannot change its size on the way.
@@ -227,8 +233,38 @@ fn request(
     }
 }
 
-/// The PipeWire node of the first stream in `a(ua{sv})`.
-fn first_node(streams: &Variant<Box<dyn RefArg>>) -> Option<u32> {
+/// The PipeWire node of the first stream in `a(ua{sv})`, and how large the portal says it is.
+fn first_stream(streams: &Variant<Box<dyn RefArg>>) -> Option<(u32, Option<(u32, u32)>)> {
     let mut stream = streams.0.as_iter()?.next()?.as_iter()?;
-    stream.next()?.as_u64().and_then(|node| u32::try_from(node).ok())
+    let node = u32::try_from(stream.next()?.as_u64()?).ok()?;
+    let mut properties = stream.next()?.as_iter()?;
+    let mut size = None;
+    while let (Some(name), Some(value)) = (properties.next(), properties.next()) {
+        if name.as_str() == Some("size") {
+            size = sides(value);
+        }
+    }
+    Some((node, size))
+}
+
+/// The two numbers of `(ii)`, which may be wrapped in variants.
+fn sides(value: &dyn RefArg) -> Option<(u32, u32)> {
+    let mut inside = value.as_iter()?;
+    let first = inside.next()?;
+    let Some(width) = first.as_i64() else { return sides(first) };
+    Some((u32::try_from(width).ok()?, u32::try_from(inside.next()?.as_i64()?).ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recorded_window_keeps_its_shape_and_a_screen_its_pixels() {
+        assert_eq!(file_size((1600, 1000), Some((1600, 1000))), (1600, 1000));
+        // The same screen at twice the scale.
+        assert_eq!(file_size((3840, 2160), Some((1920, 1080))), (3840, 2160));
+        assert_eq!(file_size((1600, 1000), Some((700, 520))), (1346, 1000));
+        assert_eq!(file_size((641, 361), None), (642, 362));
+    }
 }
