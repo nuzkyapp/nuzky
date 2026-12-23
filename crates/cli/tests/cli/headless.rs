@@ -32,7 +32,8 @@ impl Client {
         let cache = dir.join("cache/nuzky");
         let home = dir.join("home");
         let runtime = dir.join("runtime");
-        for path in [&data, &cache, &home, &runtime] {
+        let projects = data.join("projects");
+        for path in [&projects, &cache, &home, &runtime] {
             std::fs::create_dir_all(path).unwrap();
         }
         #[cfg(target_os = "macos")]
@@ -45,10 +46,11 @@ impl Client {
         let mut command = Command::new(env!("CARGO_BIN_EXE_nuzky"));
         command
             .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
             .env("XDG_DATA_HOME", dir.join("data"))
             .env("XDG_CACHE_HOME", dir.join("cache"))
             .env("XDG_RUNTIME_DIR", runtime);
-        let project = dir.join("project.nuzky");
+        let project = projects.join("project.nuzky");
         let created = command.arg("new").arg(&project).output().unwrap();
         assert!(created.status.success(), "{}", String::from_utf8_lossy(&created.stderr));
         std::fs::create_dir_all(data.join("models")).unwrap();
@@ -192,13 +194,17 @@ fn headless_rough_cut_exports_reels_and_saves_captions() {
     c.call("end_run", json!({"run_id":run["run_id"],"action":"keep"}));
     // Unfiltered get_state shares the captions' common style; a range returns every clip as saved.
     let state = c.call("get_state", json!({"range":{"startUs":0,"endUs":i64::MAX}}));
-    let output = c.dir.join("rough-cut.mp4");
-    let job = c.call("export_video", json!({"path":output,"preset":"reels"}));
+    // Nuzky's own folder is hidden from the user, so a video named without a folder goes where theirs are.
+    let output =
+        c.dir.join("home").join(if cfg!(target_os = "macos") { "Movies" } else { "Videos" }).join("rough-cut.mp4");
+    let job = c.call("export_video", json!({"path":"rough-cut.mp4","preset":"reels"}));
     let exported = c.wait_job(job);
     assert_eq!(exported["result"]["duration_us"], state["duration_us"]);
+    assert!(output.is_file(), "{exported}");
     c.finish();
 
-    let saved: Project = serde_json::from_slice(&std::fs::read(c.dir.join("project.nuzky")).unwrap()).unwrap();
+    let saved: Project =
+        serde_json::from_slice(&std::fs::read(c.dir.join("data/nuzky/projects/project.nuzky")).unwrap()).unwrap();
     let duration = saved.duration_us();
     assert_eq!(json!(duration), state["duration_us"]);
     assert_eq!(json!(duration), cut["duration_us"]["after"]);
