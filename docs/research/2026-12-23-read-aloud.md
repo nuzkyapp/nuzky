@@ -42,8 +42,8 @@ UTMOS was trained mostly on English, so it may be unfair to other languages; a l
 | Language | 1 sentence | 2 | 4 |
 |---|---|---|---|
 | English, refused by mistake | 0.4 % | 0.8 % | 0.1 % |
-| Czech | 90 % | 98 % | 100 % |
-| Czech typed without accents | 38 % | 55 % | 98 % |
+| Czech | 88 % | 97 % | 100 % |
+| Czech typed without accents | 30 % | 50 % | 98 % |
 | Slovak | 74 % | 90 % | 99 % |
 | Polish | 91 % | 99 % | 100 % |
 | German | 83 % | 99 % | 100 % |

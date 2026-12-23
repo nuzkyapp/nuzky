@@ -8,8 +8,8 @@ const ENGLISH: &str = "the and you that it he she they your with this not what c
 /// name of an English brand.
 const ONE_IN: usize = 8;
 /// Words Czech is full of and English does not have: first those only Czech has, then those its relatives have too.
-const CZECH: &str = "jsem jsme jste jsi jsou není nebo dneska když proč tohle všichni taky ahoj";
-const SLAVIC: &str = "že už jak co na se si je ale dnes tady máme mám tak";
+const CZECH: &str = "jsem jsme jste jsi jsou není nebo dneska když proč tohle všichni taky ahoj dobrý";
+const SLAVIC: &str = "že už jak na si je dnes tady máme mám tak";
 /// Letters only Czech has.
 const CZECH_LETTERS: [char; 3] = ['ě', 'ř', 'ů'];
 /// A text without English words is not English when one in this many is one of those.
@@ -26,7 +26,7 @@ const LONG: usize = 12;
 
 /// The language of `text` when it is one no voice speaks, or "" when only that much is sure. A text too short to tell
 /// is let through: with these numbers, of 3,000 Tatoeba sentences a language, 0.4 % of single English ones are taken
-/// for another language, and 10 % of single Czech ones, 2 % of two together and none of four pass as English.
+/// for another language, and 12 % of single Czech ones, 3 % of two together and none of four pass as English.
 pub fn unspoken(text: &str) -> Option<&'static str> {
     let found = detect(text)?;
     if found.script() != Script::Latin {
@@ -84,6 +84,8 @@ mod tests {
             (super::super::SAMPLE, None),
             ("Subscribe now!", None),
             ("Pro tip: use filters.", None),
+            ("Meet our co-founder.", None),
+            ("Homemade ginger ale recipe.", None),
             ("Welcome to Prague, Dvořák's hometown.", None),
             ("iPhone 17 Pro Max versus Samsung Galaxy S26 Ultra", None),
         ] {

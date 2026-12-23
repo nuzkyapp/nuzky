@@ -370,15 +370,23 @@ pub fn captioned(project: &Project, id: &str) -> bool {
     after.apply(read).is_ok() && !old_captions(project, &after, id).is_empty()
 }
 
-/// The captions made from what the speech `clip_id` said before, with where they start; those over a copy of it that
-/// still says it stay.
+/// The captions made from what the speech `clip_id` said before, with where they start. Those nearer to a copy that
+/// still says it are the copy's.
 fn old_captions(before: &Project, after: &Project, clip_id: &str) -> Vec<(i64, String)> {
     let Some(old) = spoken(before, clip_id).and_then(|(_, clip, _)| played(clip)) else { return Vec::new() };
-    let copies: Vec<&Clip> = after.tracks.iter().flat_map(|t| &t.clips).filter(|c| played(c) == Some(old)).collect();
+    let playing = |project: &Project| -> Vec<(String, i64, i64)> {
+        let clips = project.tracks.iter().flat_map(|t| &t.clips).filter(|c| played(c) == Some(old));
+        clips.map(|c| (c.id.clone(), c.start_us, c.end_us())).collect()
+    };
+    let (mut read, copies) = (playing(before), playing(after));
+    read.retain(|clip| !copies.contains(clip));
+    let away = |clips: &[(String, i64, i64)], at: i64| {
+        clips.iter().map(|(_, start, end)| (start - at).max(at + 1 - end).max(0)).min().unwrap_or(i64::MAX)
+    };
     let captions = before.tracks.iter().filter(|t| t.is_speech_captions()).flat_map(|t| &t.clips);
     captions
         .filter(|c| c.speech_asset_id.as_deref() == Some(old))
-        .filter(|c| !copies.iter().any(|copy| (copy.start_us..copy.end_us()).contains(&c.start_us)))
+        .filter(|c| away(&read, c.start_us) <= away(&copies, c.start_us))
         .map(|c| (c.start_us, c.id.clone()))
         .collect()
 }
@@ -474,6 +482,23 @@ mod tests {
         let after = texts(&project);
         assert_eq!(after.iter().filter(|caption| !second.contains(caption)).count(), 1, "{after:?}");
         assert!(second.iter().all(|caption| after.contains(caption)), "{after:?}");
+
+        // A copy of a speech that was nudged since says something else: the captions of the first stay.
+        let mut twice = Project { tracks: project.tracks[..1].to_vec(), ..project.clone() };
+        let first = read(&mut twice, &speech(&dir, &store, "hhhhhhhh", "one more tip"), Place::At(2_000_000), true);
+        let captions = texts(&twice);
+        let track = twice.tracks.iter().find(|t| t.clips.iter().any(|c| c.id == first)).map(|t| t.id.clone());
+        let nudged =
+            EditCmd::MoveClip { clip_id: first.clone(), track_id: track, start_us: 2_300_000, new_track: None };
+        twice.apply(nudged).unwrap();
+        twice
+            .apply(serde_json::from_value(serde_json::json!({"type": "duplicateClip", "clipId": first})).unwrap())
+            .unwrap();
+        let copy = twice.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id != first && played(c) == Some("hhhhhhhh"));
+        let copy = copy.unwrap().id.clone();
+        assert!(!captioned(&twice, &copy) && captioned(&twice, &first));
+        read(&mut twice, &speech(&dir, &store, "iiiiiiiii", "now this"), Place::Instead(copy), false);
+        assert_eq!(texts(&twice), captions);
 
         let mut video = Project { tracks: project.tracks[..1].to_vec(), ..project.clone() };
         let quiet = read(&mut video, &speech(&dir, &store, "dddd", "this and that"), Place::At(0), false);

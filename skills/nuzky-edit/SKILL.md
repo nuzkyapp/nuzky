@@ -267,7 +267,7 @@ When the creator does not want to speak, or asks for a voice to read it, have a 
 - **Text**: write for the ear, in short sentences with full punctuation, which is where the voice pauses and changes its tone; an empty line pauses longer. Spell out what would be read wrong, such as abbreviations, symbols and foreign names, as it is said.
 - **Timing**: one call for each moment of the picture it belongs to. About 14 characters take a second, and the result says the exact `end_us`: start the next one after it. `talks_over` names other clips read aloud that sound at the same time: move one or shorten the text. Speech past the end of the picture is not exported; `past_the_picture_us` says how much of it that is.
 - **Captions**: `captions: true` makes them with it, or call `build_captions` with its clip in `clip_ids` for another look. The voice gives the times of the words; never `transcribe` it.
-- **Changing it**: the clip's asset has `speech` with its text and voice in get_state. Call `add_speech(run_id, text, clip_id)`: the new speech takes the clip's place, and captions over it follow.
+- **Changing it**: the clip's asset has `speech` with its text and voice in get_state. Call `add_speech(run_id, text, clip_id)`: the new speech takes the clip's place, and the captions made from it follow; captions you rewrote with replaceCaptions and translated ones do not, so make those again.
 - **The sound under it**: turn a talking or noisy video down with updateClip `volume`, and let music duck with `duckDb`.
 
 ## Runs and low-level edits
