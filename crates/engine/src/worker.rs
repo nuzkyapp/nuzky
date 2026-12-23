@@ -39,6 +39,8 @@ struct State {
     backward: bool,
     /// Ascending by time. frames[i] is shown for [frames[i].t, frames[i+1].t).
     frames: VecDeque<RgbaFrame>,
+    /// Where what can be read starts: later than 0 in a copy made of a part of a video.
+    start_us: i64,
     /// Time the queue was seeked to; frames[0] also covers [base_us, frames[0].t).
     base_us: i64,
     /// The decoder has no frames after the last queued one.
@@ -94,7 +96,7 @@ impl State {
     fn needs_more(&self) -> bool {
         if self.reads_backward() {
             let before = self.frames.iter().filter(|f| f.t_us <= self.want_us).count();
-            return self.base_us > 0 && before <= self.backward_frames() / 2;
+            return self.base_us > self.start_us && before <= self.backward_frames() / 2;
         }
         self.needs_ahead()
     }
@@ -174,7 +176,8 @@ impl VideoWorker {
 
     /// Decodes an enhanced copy (`crate::enhance`), which gives larger frames than its original at the same times.
     pub(crate) fn spawn_enhanced(copy: crate::enhance::Copy) -> Self {
-        Self::start(PathBuf::from(copy.id()), None, false, move || copy.open())
+        let state = State { start_us: copy.start_us(), ..State::default() };
+        Self::start_from(state, PathBuf::from(copy.id()), None, move || copy.open())
     }
 
     fn start(
@@ -183,7 +186,16 @@ impl VideoWorker {
         deep: bool,
         open: impl FnOnce() -> anyhow::Result<VideoDecoder> + Send + 'static,
     ) -> Self {
-        let state = State { deep, ..State::default() };
+        Self::start_from(State { deep, ..State::default() }, path, proxy, open)
+    }
+
+    fn start_from(
+        state: State,
+        path: PathBuf,
+        proxy: Option<PathBuf>,
+        open: impl FnOnce() -> anyhow::Result<VideoDecoder> + Send + 'static,
+    ) -> Self {
+        let deep = state.deep;
         let shared = Arc::new(Shared { state: Mutex::new(state), cv: Condvar::new() });
         let s = shared.clone();
         let activity = Arc::new(Activity::default());
@@ -352,7 +364,7 @@ fn run(
     };
 
     loop {
-        let (want, size, seek, epoch, backward, first, span) = {
+        let (want, size, seek, epoch, backward, first, span, start) = {
             let mut st = shared.state.lock().unwrap();
             while !st.shutdown && !st.has_work() {
                 st = shared.cv.wait(st).unwrap();
@@ -369,14 +381,15 @@ fn run(
                 st.reads_backward(),
                 st.frames.front().map(|f| f.t_us),
                 span,
+                st.start_us,
             )
         };
 
         let result = match (seek, backward, first) {
-            (true, true, _) => decode_piece(&mut decoder, (want - span).max(0), want, size),
+            (true, true, _) => decode_piece(&mut decoder, (want - span).max(start), want, size),
             (true, false, _) => seek_to(&mut decoder, want, size),
             (false, true, Some(first)) => {
-                decode_piece(&mut decoder, (first - span).max(0), first - 1, size).map(|step| match step {
+                decode_piece(&mut decoder, (first - span).max(start), first - 1, size).map(|step| match step {
                     Step::Piece { frames, base, .. } => {
                         Step::Before { frames: frames.into_iter().filter(|f| f.t_us < first).collect(), base, first }
                     }

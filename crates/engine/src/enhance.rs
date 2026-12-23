@@ -554,6 +554,11 @@ impl Copy {
         format!("{}#{first}-{last}", chunk_path(&self.dir, &self.key, first, self.kind).display())
     }
 
+    /// Nothing of the copy is before it.
+    pub(crate) fn start_us(&self) -> i64 {
+        self.chunks.0 * CHUNK_US
+    }
+
     pub(crate) fn open(&self) -> Result<VideoDecoder> {
         let copy = self.clone();
         if self.kind == AssetKind::Image {

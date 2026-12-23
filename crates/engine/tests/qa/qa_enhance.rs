@@ -104,7 +104,12 @@ fn an_enhanced_phone_clip_shows_its_copy_frame_for_frame_once_all_of_it_is_made(
         }
         c
     };
-    cuts.tracks[0].clips = vec![cut("x", 0, 0, 1_950_000), cut("y", 1_950_000, 4_000_000, 900_000)];
+    // The last plays backwards to right after the start of its first file, before which nothing is made.
+    let mut backwards = cut("z", 2_850_000, 4_050_000, 900_000);
+    if let ClipContent::Media { reverse, .. } = &mut backwards.content {
+        *reverse = true;
+    }
+    cuts.tracks[0].clips = vec![cut("x", 0, 0, 1_950_000), cut("y", 1_950_000, 4_000_000, 900_000), backwards];
     let mut plain = cuts.clone();
     for c in &mut plain.tracks[0].clips {
         if let ClipContent::Media { enhance, .. } = &mut c.content {
@@ -117,7 +122,7 @@ fn an_enhanced_phone_clip_shows_its_copy_frame_for_frame_once_all_of_it_is_made(
         enhance::prepare(&cache, &asset, &chunks, &mut inverted, &mut |_| Ok(())).unwrap();
     }
     let mut renderer = started();
-    for t in (0..84).map(|i| i * 33_333) {
+    for t in (0..111).map(|i| i * 33_333) {
         let off = mae(&frame(&mut renderer, &cuts, t), &negative(frame(&mut renderer, &plain, t)));
         assert!(off < 4.0, "cuts at {t}: {off}");
     }
