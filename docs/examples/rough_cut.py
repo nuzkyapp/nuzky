@@ -3,7 +3,8 @@
     uv run --with "mcp>=2,<3" rough_cut.py <nuzky program> <project.nuzky> <new-video.mp4>
 
 The program is `nuzky-app` of the installed app or `nuzky` built from source. The project has the video on its main
-track. The new video goes beside the project unless its path is absolute.
+track. The new video goes beside the project, or in your Videos folder when the project is in Nuzky's own,
+unless its path is absolute.
 """
 
 import asyncio

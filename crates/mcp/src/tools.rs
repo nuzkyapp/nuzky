@@ -3985,7 +3985,7 @@ impl Backend {
     /// Renders the thumbnail at its full size into a new file as a job, making the mask first when needed.
     fn export_timeline(&self, args: ExportTimeline, state: &SessionState) -> Result<Value> {
         ensure!(!state.read_only, "READ_ONLY: --allow-write is required to write an export");
-        let out = self.resolve(&args.path);
+        let out = self.export_path(&args.path)?;
         let format = crate::editors::Format::of(&out).context(
             "INVALID_ARGUMENTS: end path with .xml (Premiere Pro), .fcpxml (Final Cut Pro, DaVinci Resolve) or .otio (OpenTimelineIO)",
         )?;
@@ -4197,9 +4197,18 @@ impl Backend {
         Err(self.outline(job).into())
     }
 
-    /// Where a video or a picture the agent exports goes.
+    /// Where a video, a picture or a timeline the agent exports goes: a name alone into the user's Videos folder, as
+    /// from the app, when the project is in Nuzky's own folder, which systems hide, else beside the project.
     fn export_path(&self, path: &str) -> Result<PathBuf> {
-        self.phone.as_ref().map_or_else(|| Ok(self.resolve(path)), |phone| phone.export_path(path))
+        if let Some(phone) = &self.phone {
+            return phone.export_path(path);
+        }
+        let own =
+            dunce::canonicalize(nuzky_session::store::data_dir()).is_ok_and(|own| self.project_dir.starts_with(own));
+        Ok(match videos_dir().filter(|_| own && Path::new(path).is_relative()) {
+            Some(videos) => videos.join(path),
+            None => self.resolve(path),
+        })
     }
 
     fn resolve(&self, path: &str) -> PathBuf {
@@ -4816,13 +4825,21 @@ fn ensure_file(path: &Path) -> Result<()> {
     }
 }
 
+/// The user's Videos folder; Linux without desktop folders names none.
+fn videos_dir() -> Option<PathBuf> {
+    dirs::video_dir().or_else(|| dirs::home_dir().map(|home| home.join("Videos")))
+}
+
 /// The new file an agent asks for, in a folder that exists and where the user finds it.
 fn export_file(out: &Path) -> Result<PathBuf> {
     if let Some(hidden) = nuzky_agent::hidden(out) {
         anyhow::bail!(hidden);
     }
-    let parent =
-        dunce::canonicalize(out.parent().context("Output has no parent")?).context("Export directory must exist")?;
+    let parent = out.parent().context("Output has no parent")?;
+    if videos_dir().is_some_and(|videos| videos == parent) {
+        std::fs::create_dir_all(parent).context("Creating the Videos folder")?;
+    }
+    let parent = dunce::canonicalize(parent).context("Export directory must exist")?;
     Ok(parent.join(out.file_name().context("Output needs a filename")?))
 }
 
