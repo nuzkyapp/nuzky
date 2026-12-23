@@ -3167,6 +3167,9 @@ impl Project {
                 let k = self.canvas.unit() / before;
                 if k != 1.0 {
                     let canvas = self.canvas.clone();
+                    if let Some(look) = &mut self.caption_look {
+                        look.style.scale_pixels(k);
+                    }
                     // What transcript cuts keep comes back at the new size too.
                     let kept = self.speech_cuts.iter_mut().flat_map(|c| &mut c.tracks).flat_map(|t| &mut t.track.clips);
                     for clip in self.tracks.iter_mut().flat_map(|t| &mut t.clips).chain(kept) {
