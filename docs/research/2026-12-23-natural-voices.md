@@ -18,7 +18,7 @@ Research by Claude Opus 5.6 after the maintainer listened to [the English](2026-
 
 - Nuzky has 12 % less, and cutting the text into pieces takes most of it. The smaller weights take nothing. This is one text and one voice, and how much a pitch moves is no proof of a natural voice: [it once put Emma beside the unusable Jirka](2026-12-23-read-aloud.md).
 - Whisper does not hear the "I" of "I cut the first ten seconds" from Nuzky's Heart and Michael. It does from the authors' program. The phonemes are why: eSpeak writes that "I" without the light stress Misaki gives it, and even the authors' weights then lose it.
-- So most of what a listener hears is the model. **Read**, blind votes of listeners on [Artificial Analysis](https://artificialanalysis.ai/text-to-speech/leaderboard): Kokoro 1060, Eleven v4 1345, the best open model whose licence allows everything 1175. That one is Ming 3.0 with 0.5 billion parameters, the smaller sibling of the one tried here, which is not rated there.
+- The model itself is rated low too. How much of the robotic sound is Nuzky's and how much the model's was not measured; comparing the two by ear would tell. **Read**, blind votes of listeners on [Artificial Analysis](https://artificialanalysis.ai/text-to-speech/leaderboard): Kokoro 1060, Eleven v4 1345, the best open model whose licence allows everything 1175. That one is Ming 3.0 with 0.5 billion parameters, the smaller sibling of the one tried here, which is not rated there.
 
 **Czech (ZONOS3 Mini, Klára).** The authors' program in full precision with the full decoder and Klára's numbers makes the same mistakes ("video trvalo" runs together) and moves the pitch about as much. So Nuzky's port and the smaller weights are not the cause. What is left is the model, 100 million active parameters, and the voice, which was blended from artificial ones. Of two of the authors' own voices one, Imogen, said those words right and the other, Wyatt, did not, on this one text and one start of the draw, so a better voice may help and does not have to.
 
@@ -50,9 +50,9 @@ Apache-2.0 and MIT may be used with a GPL-3.0-or-later program, and neither asks
 | Ming 3.0 tiny, English | 17.4 s | 14.7 s (99.5 s), 4 runs | 11 GB | 4 % |
 | VoxCPM2, English | 19.8 s | 11.8 s, 1 run | 9 GB | 2 % |
 | MOSS 4.5B, Czech | 19.0 s | 10.9 s, 1 run | 11 GB | 5 % |
-| MOSS 8.5B, Czech | 19.1 s | 11.7 s; another take of 22 s took 139 s | 18 GB | 5 % |
+| MOSS 8.5B, Czech | 22.1 s | 139 s, 1 run; the best other take 11.7 s for 19.1 s | 18 GB | 5 % |
 
-Klára reads the same text with 10 % of the words wrong. Her speed on a quiet computer is on [her page](2026-12-23-czech-voices.md): 6 to 7 times faster than the speech plays, much faster than any of these.
+Klára reads the same text with 10 % of the words wrong. [Her page](2026-12-23-czech-voices.md) gives 6 to 7 times faster than the speech plays. Under the load of this table one run took 29.9 s for 21.3 s, so the speeds cannot be compared until all are run on a quiet computer.
 
 MOSS draws another voice with every seed, and its takes differ. Of eight Czech takes of the 4.5B four pause for 6 to 9 s in all and four for 11 to 20 s; Klára and Marek pause for 3 to 4 s. The sample is the take with the shortest pauses. So a take has to be checked, and a voice kept by giving the model a clip it made itself.
 
@@ -77,4 +77,4 @@ Its v4 was used as a bar to listen to, never as a source. **Read**, [Prohibited 
 
 ## Running them in Nuzky
 
-The samples were made with `mlx-audio` 0.6.13, which runs on Apple Silicon only. [audio.cpp](https://github.com/0xShug0/audio.cpp) (Apache-2.0) could run some of them elsewhere. **Read** in its documentation: MOSS 4.5B passes the language on; MOSS 8.5B is listed for English and Chinese only and takes about 16 times as long as the speech on a processor, so it needs an NVIDIA card; Ming is there as the 0.5B, for CUDA, Vulkan and the processor. It is built on ggml, of which Nuzky already links whisper.cpp's version, so it would run as a program of its own. **It was not tried here**, nor was any Windows or Linux computer.
+The samples were made with `mlx-audio` 0.6.13, which runs on Apple Silicon only. [audio.cpp](https://github.com/0xShug0/audio.cpp) (Apache-2.0) could run some of them elsewhere. **Read** in its documentation: MOSS 4.5B passes the language on; MOSS 8.5B is listed for English and Chinese only, and its page gives speeds only for an NVIDIA card (0.7 to 0.8 times the length of the speech, 14 to 18 GB when cloning) and a processor (about 16 times); other cards are not mentioned there. VoxCPM2 is supported. Ming is there as the 0.5B, for CUDA, Vulkan and the processor, and as Ming 3.0 Audio Tiny; the Ming 3.0 TTS tiny tried here is not listed. It is built on ggml, of which Nuzky already links whisper.cpp's version, so it would run as a program of its own. **It was not tried here**, nor was any Windows or Linux computer.
