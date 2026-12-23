@@ -55,7 +55,7 @@ const named = (names: string[]) => {
 export function shownText(shown: Shown | null | undefined): string | null {
   if (!shown) return null;
   const parts = [
-    shown.opened && `That was on ${named([shown.opened])}, so it's open now.`,
+    shown.opened && `That was on ${named([shown.opened])}, so it opened.`,
     shown.also.length > 0 && `It also changed ${named(shown.also)}.`,
     shown.gone.length > 0 && `It removed ${named(shown.gone)}.`,
   ].filter(Boolean);

@@ -99,7 +99,7 @@ def timelines(r):
     undone = opened(r, 'Short')
     said = wait(lambda: next((t for t in snap(r)['toasts'] if t.startswith('That was on')), None), 5)
     r.shot('undo-elsewhere')
-    r.check('undo goes to the timeline it changes and says so', undone and len(undone['clips']) == 2 and said == 'That was on “Short”, so it\'s open now.', [undone, said])
+    r.check('undo goes to the timeline it changes and says so', undone and len(undone['clips']) == 2 and said == 'That was on “Short”, so it opened.', [undone, said])
 
     # Copied by the clip menu to the end of the other, and by the clipboard.
     go(r, 'Timeline 1')

@@ -439,7 +439,7 @@ export function Timeline({ height }: { height: number }) {
     if (!peekShown || !project) return null;
     const elsewhere = shownText(peekShown.shown);
     // A step made on another timeline is told, as these lanes show none of it.
-    if (peekShown.shown.opened) return { draw: "now" as const, marks: new Map<string, PeekMark>(), lines: [elsewhere!.replace("so it's open now", "so it opens")] };
+    if (peekShown.shown.opened) return { draw: "now" as const, marks: new Map<string, PeekMark>(), lines: [elsewhere!.replace("so it opened", "so it opens")] };
     const here = describePeek(project, peekShown.project);
     return elsewhere ? { ...here, lines: [...here.lines, elsewhere] } : here;
   }, [peekShown, project]);
