@@ -58,16 +58,16 @@ pub fn request(
     Ok(answered)
 }
 
-/// Names the file to the portal without opening it: for one opened to read, the portal would not move it to the Trash.
-fn descriptor(path: &Path) -> Result<OwnedFd> {
-    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH).open(path)?;
+fn descriptor(path: &Path, flags: i32) -> Result<OwnedFd> {
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(flags).open(path)?;
     // SAFETY: the file gives its descriptor away, so only this closes it.
     Ok(unsafe { OwnedFd::from_raw_fd(file.into_raw_fd()) })
 }
 
 pub fn trash(path: &Path) -> Result<()> {
     let refused = "the desktop didn't move it to the Trash";
-    let file = descriptor(path)?;
+    // Only named: the portal does not move a file that is open to read alone. To show one, it wants it open.
+    let file = descriptor(path, libc::O_PATH)?;
     let bus = Connection::new_session()?;
     let (moved,): (u32,) = bus
         .with_proxy(NAME, PATH, TIMEOUT)
@@ -79,7 +79,7 @@ pub fn trash(path: &Path) -> Result<()> {
 
 /// Shows a file in the file manager.
 pub fn show_in_folder(path: &Path) -> Result<()> {
-    let file = descriptor(path)?;
+    let file = descriptor(path, 0)?;
     let bus = Connection::new_session()?;
     let answer = request(&bus, TIMEOUT, |options| {
         let desktop = bus.with_proxy(NAME, PATH, TIMEOUT);
