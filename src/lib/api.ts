@@ -287,6 +287,8 @@ export const api = {
   speechModels: () => invoke<SpeechModel[]>("speech_models"),
   /** What Get set up needs to know to offer the models for `language`: the GPU, the word timing model, what is missing and the free space. */
   speechSetup: (language: string) => invoke<SpeechSetup>("speech_setup", { language }),
+  /** Keeps the model the user picked, for agents too; the one Nuzky would use for `language` lets Nuzky choose again. */
+  pickSpeechModel: (model: string, language: string) => invoke<void>("pick_speech_model", { model, language }),
   /** Whether to say now that a crash moved speech recognition to the processor; true once a crash. */
   speechCardNotice: () => invoke<boolean>("speech_card_notice"),
   /** Recognises speech on the graphics card again after it crashed Nuzky. */
@@ -550,7 +552,7 @@ export const api = {
   setStyleSettings: (settings: StyleSettings) => invoke<StyleSettings>("set_style_settings", { settings }),
   /** The plugin must be allowed again before its next run; a run already going finishes. */
   revokePluginAccess: (id: string) => invoke<void>("revoke_plugin_access", { id }),
-  /** Deletes a downloaded speech model; fails with MODEL_IN_USE: while speech is recognised or a model downloads. */
+  /** Deletes a downloaded speech model, also the one in use, after which Nuzky chooses again; fails with MODEL_IN_USE: while speech is recognised or a model downloads. */
   removeSpeechModel: (id: string) => invoke<SpeechModel[]>("remove_speech_model", { id }),
 };
 
@@ -566,6 +568,7 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
   READ_ONLY: "This project is open to look at only. Edit a copy to change it.",
   NEWER_PROJECT: (detail) => detail,
   SETTINGS_UNREADABLE: (detail) => `${sentence(detail.split(":")[0])}. Check that Nuzky's data folder can be read, then try again.`,
+  SPEECH_MODEL_UNWRITABLE: "The captions model you picked could not be saved, so it holds until you close Nuzky. Free up space on this computer, then pick it again.",
   NEWER_FORMAT: (detail) => detail,
   RECOVERY_PENDING: "Choose what happens to the unfinished AI edit first.",
   RUN_ACTIVE: "AI is editing. Stop it to edit yourself.",

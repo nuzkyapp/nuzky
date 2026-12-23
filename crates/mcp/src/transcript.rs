@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 use crate::model_download::{self, Integrity, huggingface};
 use nuzky_analysis::{VAD_MODEL, models_dir};
 
+/// The caption models, quickest first and most accurate last: id, name, file.
 // File sizes and SHA-256 LFS object IDs from the publishers' Hugging Face repositories, checked 2026-10-06:
 // https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/main
 // https://huggingface.co/api/models/ggml-org/whisper-vad/tree/main
@@ -228,29 +229,35 @@ pub fn models(model: &str) -> Result<(PathBuf, PathBuf)> {
     Ok((path, vad))
 }
 
-const INSTALL_IN_APP: &str = "Tell the user to open Nuzky and transcribe a video once in the Transcript tab, which downloads the speech model, then call transcribe again without model.";
+const INSTALL_IN_APP: &str = "Tell the user to open Nuzky and transcribe a video once in the Transcript tab, which downloads the speech model, or to run `nuzky speech-models download` with a model of `nuzky speech-models`, then call transcribe again without model.";
 
-/// The Whisper models the app downloads, most accurate first; it offers the first.
-pub const SPEECH_MODELS: [&str; 3] = ["large-v3-turbo-q5_0", "small", "base"];
-
-/// The most accurate installed model, else the one the app offers.
+/// The model to recognise with when none is named, else the one the app offers.
 pub fn best_model() -> &'static str {
-    let dir = nuzky_analysis::models_dir();
-    SPEECH_MODELS.into_iter().find(|id| dir.join(format!("ggml-{id}.bin")).is_file()).unwrap_or(SPEECH_MODELS[0])
+    crate::speech_models::ready().unwrap_or(MODELS[MODELS.len() - 1].0)
 }
 
 type AskForModel = dyn Fn(&AtomicBool, &nuzky_session::jobs::Progress) -> Result<()> + Send + Sync;
 static ASK_FOR_MODEL: std::sync::OnceLock<Box<AskForModel>> = std::sync::OnceLock::new();
 
-/// Whether recognising `asset` with `model` in `language` would only make the transcript `record` again: the same model
-/// hears the same words, unless the names it is given changed since or the word timing model has yet to measure them.
-pub(crate) fn same_again(store: &TranscriptStore, asset: &Asset, record: &Record, model: &str, language: &str) -> bool {
+/// Whether the transcript `record` of `asset` stays: the same model hears the same words in `language`, unless the names
+/// it is given changed since or the word timing model has yet to measure them. A transcript by another model stays too
+/// unless that model was `named`, so changing the model in Settings changes no transcript by itself.
+pub(crate) fn same_again(
+    store: &TranscriptStore,
+    asset: &Asset,
+    record: &Record,
+    named: Option<&str>,
+    language: &str,
+) -> bool {
     let measured = record.alignment.is_some() || nuzky_analysis::align_model(&record.language).is_none();
     let names_since = crate::glossary::changed_at().zip(store.stored_at(asset)).is_some_and(|(names, at)| names > at);
-    record.model == model && (language == "auto" || language == record.language) && measured && !names_since
+    named.is_none_or(|model| record.model == model)
+        && (language == "auto" || language == record.language)
+        && measured
+        && !names_since
 }
 
-pub(crate) const SAME_AGAIN: &str = "This model already recognised these files in this language and would give the same words and times, so nothing ran; read get_transcript. Correct a misheard word with correct_words. When a word's time looks off at a cut, hear it with get_waveform and move the edge with trimClip to a quiet_point. Another model or language recognises them anew; pass again: true only when the user asks for it.";
+pub(crate) const SAME_AGAIN: &str = "These files already have a transcript in this language, and the same model would give the same words and times, so nothing ran; read get_transcript. Correct a misheard word with correct_words. When a word's time looks off at a cut, hear it with get_waveform and move the edge with trimClip to a quiet_point. Naming another model or language recognises them anew; pass again: true only when the user asks for it.";
 
 /// How the app gets the speech model an agent's transcription needs: it asks the user and downloads it when they
 /// agree, blocking until it is installed, and fails with what the agent should do when they do not. Without it,

@@ -10,6 +10,7 @@ use nuzky_core::speech::{self, CaptionRequest, PHRASE_MAX_WORDS, SpeechRequest};
 use nuzky_core::transcript::{self, PauseSpeed, Target};
 use nuzky_engine::edit::{CaptionPreset, caption_preset};
 use nuzky_mcp::glossary;
+use nuzky_mcp::speech_models;
 use nuzky_mcp::transcript::{
     MODELS, Tightness, Timing, VAD_INTEGRITY, cut_level, heard_assets, missing_model_bytes, model_path,
 };
@@ -95,8 +96,10 @@ fn models(language: &str) -> Value {
             json!({
                 "id": id, "label": label, "bytes": integrity.size, "kept": kept, "installed": kept == integrity.size,
                 "needsGb": platform::lacks_memory(integrity.size),
+                "wordsWrong": speech_models::words_wrong(id, language),
             })
         }).collect::<Vec<_>>(),
+        "recommended": speech_models::recommended(language),
         "voiceDetector": sizes(VAD_MODEL, VAD_INTEGRITY.size),
         "wordTiming": align_model(language).map(|model| sizes(model.file, model.size)),
         "timingInstalled": ALIGN_MODELS.iter().all(|model| kept(&dir.join(model.file), model.size) == model.size),

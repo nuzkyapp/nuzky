@@ -4,7 +4,7 @@ import { useEffect } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { MAX_NAMES, SPEECH_MODEL_IDS, SPEECH_WER, languageName, recommendSpeechModel } from '../../src/lib/transcript';
+import { MAX_NAMES, languageName } from '../../src/lib/transcript';
 import { prompt } from '../src/ActionSheet';
 import { DownloadProgress, DownloadStopped, useSpeechDownload } from '../src/components/SpeechDownload';
 import { say, sayWhy } from '../src/Messages';
@@ -72,7 +72,6 @@ export default function CaptionsModel() {
   const { running } = useSpeechDownload();
   const { online, cellular } = useOnline();
   const missing = missingBytes(speech, speechModel, exactTiming);
-  const recommended = speech && recommendSpeechModel(speechLanguage, speech);
   const timing = speech?.wordTiming;
 
   useEffect(() => {
@@ -80,11 +79,9 @@ export default function CaptionsModel() {
     loadNames();
   }, []);
 
-  /** How many words the model gets wrong in the spoken language, where that is known. */
-  const accuracy = (id: string, detail: string) => {
-    const wrong = SPEECH_WER[speechLanguage]?.[SPEECH_MODEL_IDS.indexOf(id)];
-    return wrong === undefined ? detail : `${Math.round(wrong)}% of words wrong in ${languageName(speechLanguage)}`;
-  };
+  /** How many words the model gets wrong in the spoken language, as Nuzky measured. */
+  const accuracy = (model: Model | undefined, detail: string) =>
+    typeof model?.wordsWrong === 'number' ? `${Math.round(model.wordsWrong)}% of words wrong in ${languageName(speechLanguage)}` : detail;
   const askName = () =>
     (names?.length ?? 0) >= MAX_NAMES
       ? sayWhy(`Nuzky keeps up to ${MAX_NAMES} names. Delete one you no longer say first.`)
@@ -105,8 +102,8 @@ export default function CaptionsModel() {
             const model = speech?.models.find((m) => m.id === choice.id);
             const on = choice.id === speechModel;
             const lacks = model?.needsGb && !model.installed ? `Needs a phone with ${model.needsGb} GB of memory` : null;
-            const detail = lacks ?? accuracy(choice.id, choice.detail);
-            const facts = [choice.id === recommended && !lacks && 'Recommended', model?.installed && 'On this phone']
+            const detail = lacks ?? accuracy(model, choice.detail);
+            const facts = [choice.id === speech?.recommended && !lacks && 'Recommended', model?.installed && 'On this phone']
               .filter(Boolean)
               .join(' · ');
             const removable = !!model && model.kept > 0 && !on;

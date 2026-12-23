@@ -2810,6 +2810,18 @@ export type SpeechSetup = {
   wordTimingMissingMb: number,
   voiceDetectorMissingMb: number,
   models: Array<SpeechSetupModel>,
+  /**
+   * The model for this computer and the language.
+   */
+  recommended: string,
+  /**
+   * The model captions use until the user picks one.
+   */
+  automatic: string,
+  /**
+   * The model the user picked; None while Nuzky chooses.
+   */
+  picked: string | null,
 };
 
 export type SpeechSetupModel = {
@@ -2818,6 +2830,18 @@ export type SpeechSetupModel = {
    * What is left of the model's own file.
    */
   missingMb: number,
+  /**
+   * Words out of 100 it gets wrong in the language, as Nuzky measured; None for a language not measured.
+   */
+  wordsWrong: number | null,
+  /**
+   * How many times quicker than the most accurate model it is on this kind of computer; None for that model.
+   */
+  quicker: number | null,
+  /**
+   * Codes of the languages it is good in, as `speech_models::good_in`.
+   */
+  goodIn: Array<string>,
 };
 
 /**
