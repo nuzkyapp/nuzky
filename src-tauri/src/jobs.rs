@@ -187,9 +187,13 @@ fn ensure_people(state: &AppState, project: &Project, what: People) {
         People::Copies => &state.copies_failed,
         People::Objects => &state.objects_skipped,
     };
-    if what == People::Copies {
-        // Turned off, a clip whose copy failed is tried again once it is on.
-        let wanted = nuzky_engine::enhance::needed(project);
+    // Turned off, a clip whose copy or measuring failed is tried again once it is on.
+    let wanted = match what {
+        People::Copies => Some(nuzky_engine::enhance::needed(project)),
+        People::Motion => Some(nuzky_engine::stabilize::needed(project)),
+        People::Mattes | People::Eyes | People::Objects => None,
+    };
+    if let Some(wanted) = wanted {
         failed.lock().unwrap().retain(|path| wanted.iter().any(|(asset, _)| asset.path == *path));
     }
     let failed = failed.lock().unwrap().clone();

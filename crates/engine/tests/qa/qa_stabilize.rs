@@ -3,6 +3,7 @@ use nuzky_engine::{
     Pending, Renderer, Wait,
     edit::EditCmd,
     export::{ExportOptions, export},
+    key::pick_color,
     media::probe,
     model::*,
     stabilize,
@@ -113,6 +114,18 @@ fn a_shaky_phone_video_stands_still_across_a_split_and_a_speed_change_in_the_pre
     }
     let shaken: f64 = times.iter().map(|&t| mae(&frame(&mut preview, &recorded, t), &first)).sum();
     assert!(shaken / times.len() as f64 > 15.0, "the recording shakes: {shaken}");
+
+    // While a chroma key's colour is picked, a click takes the colour that shows under it.
+    preview.set_unkeyed(Some("c".into()));
+    let shown = frame(&mut preview, &project, 1_000_000);
+    let spots: Vec<(u32, u32)> = (1..9).flat_map(|x| (1..9).map(move |y| (x * W / 9, y * H / 9))).collect();
+    let off = spots.iter().map(|&(x, y)| {
+        let at = [(x as f32 + 0.5) / W as f32, (y as f32 + 0.5) / H as f32];
+        let picked = parse_color(&pick_color(&cache, &project, "c", 1_000_000, at).unwrap())[1] * 255.0;
+        (picked - f32::from(shown[((y * W + x) * 4 + 1) as usize])).abs()
+    });
+    let off = off.sum::<f32>() / spots.len() as f32;
+    assert!(off < 10.0, "a click takes another colour than it shows: {off}");
 
     run(&project).unwrap();
     let exported = raw(&out, &[]);
