@@ -2146,8 +2146,12 @@ pub fn caption_edit_in(
             ClipContent::Media { asset_id, .. } => project.asset(asset_id).filter(|a| a.speech.is_some()),
             _ => None,
         };
-        // Each range of the scope is captioned on its own, so no caption runs from one into the next.
-        for part in said.chunk_by(|a, b| range_of(a.start_us) == range_of(b.start_us)) {
+        // Each range of the scope is captioned on its own, so no caption runs from one into the next, and so is each
+        // piece of a speech read aloud, as reading a piece again replaces its captions alone.
+        let together = |a: &TimelineWord, b: &TimelineWord| {
+            range_of(a.start_us) == range_of(b.start_us) && (read_aloud.is_none() || a.clip_id == b.clip_id)
+        };
+        for part in said.chunk_by(|a, b| together(a, b)) {
             let (from, to) = match range_of(part[0].start_us) {
                 Some(Some(r)) => (r.start_us.max(first.start_us), r.end_us.min(last.end_us())),
                 _ => (first.start_us, last.end_us()),
@@ -2174,15 +2178,14 @@ pub fn caption_edit_in(
                 group_words(&spoken, &cuts, grouping, language, min_caption_us, Some(wrap))
             };
             for segment in &mut grouped {
-                // A part of a word split over captions starts inside that word.
-                let said = |at: i64| &part[part.partition_point(|w| w.start_us <= at).saturating_sub(1)];
                 segment.said_by = read_aloud.map(|asset| nuzky_engine::model::SaidBy {
                     asset_id: asset.id.clone(),
-                    clip_id: said(segment.start_us).clip_id.clone(),
+                    clip_id: part[0].clip_id.clone(),
                 });
                 for word in &mut segment.words {
-                    let said = said(word.start_us);
-                    word.key = keyed.contains(&(said.clip_id.as_str(), said.start_us));
+                    // A part of a word split over captions starts inside that word.
+                    let said = part.partition_point(|w| w.start_us <= word.start_us).saturating_sub(1);
+                    word.key = keyed.contains(&(part[said].clip_id.as_str(), part[said].start_us));
                 }
                 segment.end_us = segment.end_us.min(to);
                 // The engine enforces a one-frame minimum; borrow time before a short tail word.

@@ -2459,14 +2459,34 @@ impl Project {
             }
             _ => None,
         };
-        // A copy plays the same words again and stays; a piece plays others.
-        let mut said: Vec<(i64, i64)> = plays(&self.tracks[ti].clips[ci]).into_iter().collect();
-        let mut start = self.tracks[ti].clips[ci].start_us;
+        // Where the whole file would start for the clip to play what it does: the same for the pieces of one speech.
+        let origin = |clip: &Clip| match &clip.content {
+            ClipContent::Media { source_in_us, speed, .. } => {
+                clip.start_us - (*source_in_us as f64 / f64::from(*speed)) as i64
+            }
+            _ => clip.start_us,
+        };
+        let apart = |(from, to): (i64, i64), (a, b): (i64, i64)| to <= a + min || b <= from + min;
+        // A copy plays the same words again and stays; a piece plays others, and goes with the copy it is in line with.
+        let read = &self.tracks[ti].clips[ci];
+        let mut said: Vec<(i64, i64)> = plays(read).into_iter().collect();
+        let copies: Vec<i64> = self
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .filter(|c| c.id != clip_id && plays(c).is_some_and(|span| !apart(span, said[0])))
+            .map(&origin)
+            .collect();
+        let mut others: Vec<&Clip> = self.tracks[ti].clips.iter().filter(|c| c.id != clip_id).collect();
+        others.sort_by_key(|c| (origin(c) - origin(read)).abs());
+        let mut start = read.start_us;
         let mut pieces = Vec::new();
-        for piece in self.tracks[ti].clips.iter().filter(|c| c.id != clip_id) {
-            let Some((from, to)) = plays(piece) else { continue };
-            if said.iter().all(|&(a, b)| to <= a + min || b <= from + min) {
-                said.push((from, to));
+        for piece in others {
+            let Some(span) = plays(piece) else { continue };
+            let off = |from: i64| (origin(piece) - from).abs();
+            if said.iter().all(|&taken| apart(span, taken)) && copies.iter().all(|&copy| off(origin(read)) <= off(copy))
+            {
+                said.push(span);
                 start = start.min(piece.start_us);
                 pieces.push(piece.id.clone());
             }
@@ -4927,6 +4947,36 @@ mod tests {
         assert!(p.find_clip(&clip).is_none(), "the other piece said words that are gone");
         assert!(p.find_clip(&copy).is_some() && p.find_clip(&song).is_some());
         assert!(p.asset("old").is_some(), "the copy still plays it");
+
+        // Of a speech in two pieces and a copy of them, each is read again with its own pieces, also when one is gone.
+        for copied in [2, 1] {
+            let mut p = Project::new("copies");
+            p.apply(EditCmd::AddAssets { assets: vec![speech("old", 4)] }).unwrap();
+            let first = place(&mut p, "old", 1, None);
+            p.apply(EditCmd::SplitClip { clip_id: first.clone(), at_us: 3_000_000 }).unwrap();
+            let ti = p.find_clip(&first).unwrap().0;
+            let (id, kind) = (p.tracks[ti].id.clone(), TrackKind::Audio);
+            let clips = p.tracks[ti].clips[..copied].iter().map(|clip| CopiedClip {
+                clip: clip.clone(),
+                track_id: id.clone(),
+                track_kind: kind,
+                keep_in_place: false,
+            });
+            let paste = EditCmd::PasteClips { clips: clips.collect(), at_us: 5_000_000 };
+            p.apply(paste).unwrap();
+            let pasted = p.tracks[ti].clips.iter().find(|c| c.start_us == 5_000_000).unwrap().id.clone();
+            let spans = |p: &Project| -> Vec<(i64, i64)> {
+                let mut spans: Vec<_> =
+                    p.tracks[ti].clips.iter().map(|c| (c.start_us / 1_000_000, c.end_us() / 1_000_000)).collect();
+                spans.sort();
+                spans
+            };
+            let mut other = p.clone();
+            p.apply(EditCmd::ReplaceSpeech { clip_id: pasted, asset: speech("new", 1) }).unwrap();
+            assert_eq!(spans(&p), [(1, 3), (3, 5), (5, 6)]);
+            other.apply(EditCmd::ReplaceSpeech { clip_id: first, asset: speech("new", 1) }).unwrap();
+            assert_eq!(spans(&other), [&[(1, 2), (5, 7)][..], &[(7, 9)][..copied - 1]].concat());
+        }
 
         p.apply(EditCmd::DeleteClips { clip_ids: vec![copy] }).unwrap();
         p.apply(EditCmd::ReplaceSpeech { clip_id: second, asset: speech("newest", 2) }).unwrap();

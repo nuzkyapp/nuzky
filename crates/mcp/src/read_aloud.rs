@@ -525,7 +525,7 @@ mod tests {
 
         // Captioned in two pieces and one moved to another track, either piece takes only what it said itself.
         let mut pieces = Project { tracks: project.tracks[..1].to_vec(), ..project.clone() };
-        let whole = speech(&dir, &store, "kkkkkkkkkkk", "one two three four five six");
+        let whole = speech(&dir, &store, "kkkkkkkkkkk", "we go to the big house");
         let left = read(&mut pieces, &whole, Place::At(1_000_000), false);
         let split = serde_json::json!({"type": "splitClip", "clipId": left, "atUs": 4_000_000});
         pieces.apply(serde_json::from_value(split).unwrap()).unwrap();
