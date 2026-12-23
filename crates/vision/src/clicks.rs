@@ -210,7 +210,7 @@ pub(crate) fn plan_for(
     all.extend(zoom_keys);
     all.sort_by_key(|k| k.0);
     all.dedup_by_key(|k| k.0);
-    let transform = |[x, y]: [f32; 2], scale: f32| Transform { x, y, scale, rotation: 0.0, ..*base };
+    let transform = |[x, y]: [f32; 2], scale: f32| Transform { x, y, scale, rotation: 0.0, ..base.clone() };
     let keyframes: Vec<Keyframe> = all
         .into_iter()
         .map(|(t_us, at, scale)| Keyframe { t_us, transform: transform(at, scale), ease: Ease::Smooth })

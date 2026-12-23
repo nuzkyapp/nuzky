@@ -240,7 +240,7 @@ fn closer(clip: &Clip, at: [f32; 2], scale: f64) -> Vec<EditCmd> {
         x: at[0] + (t.x - at[0]) * scale as f32,
         y: at[1] + (t.y - at[1]) * scale as f32,
         scale: t.scale * scale as f32,
-        ..*t
+        ..t.clone()
     };
     let update = json!({"type": "updateClip", "clipId": clip.id, "transform": zoomed(transform)});
     let mut edits: Vec<EditCmd> = serde_json::from_value(update).into_iter().collect();

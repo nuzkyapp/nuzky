@@ -1,3 +1,4 @@
+import { insideCorners, maskCorners } from "./maskShape";
 import { isLine } from "./shapes";
 import type { Clip, LayerBounds, Mask, ShapeKind } from "./types";
 
@@ -65,22 +66,42 @@ function inRounded(p: Pt, q: Pt[], radius: number) {
   return Math.hypot(x, y) <= r;
 }
 
+/** A layer's width and height in canvas pixels. */
+export const sidesOf = (frame: Pt[]): Pt => [Math.hypot(frame[1][0] - frame[0][0], frame[1][1] - frame[0][1]), Math.hypot(frame[3][0] - frame[0][0], frame[3][1] - frame[0][1])];
+
 /** The mask's half width and height in canvas pixels over `frame`. */
 export function maskHalf(frame: Pt[], m: Mask): Pt {
-  return [(m.width * Math.hypot(frame[1][0] - frame[0][0], frame[1][1] - frame[0][1])) / 2, (m.height * Math.hypot(frame[3][0] - frame[0][0], frame[3][1] - frame[0][1])) / 2];
+  const [w, h] = sidesOf(frame);
+  return [(m.width * w) / 2, (m.height * h) / 2];
 }
 
-/** Whether the mask shows the layer at `p`, so a click where it hides the picture reaches the layer below. */
-function inMask(p: Pt, frame: Pt[], m: Mask | null | undefined) {
-  if (!m) return true;
+/** `p` from the middle of the mask along its turned axes, in canvas pixels. */
+export function alongMask(p: Pt, frame: Pt[], m: Mask): Pt {
   const [u, v] = alongQuad(frame, p);
-  const [w, h] = [Math.hypot(frame[1][0] - frame[0][0], frame[1][1] - frame[0][1]), Math.hypot(frame[3][0] - frame[0][0], frame[3][1] - frame[0][1])];
+  const [w, h] = sidesOf(frame);
   const [dx, dy] = [(u - 0.5 - m.x) * w, (v - 0.5 - m.y) * h];
   const r = (m.rotation * Math.PI) / 180;
-  const [x, y] = [dx * Math.cos(r) + dy * Math.sin(r), dy * Math.cos(r) - dx * Math.sin(r)];
-  const [hw, hh] = maskHalf(frame, m);
-  const inside = m.kind === "linear" ? y <= 0 : m.kind === "rectangle" ? Math.abs(x) <= hw && Math.abs(y) <= hh : (x / Math.max(hw, 1e-6)) ** 2 + (y / Math.max(hh, 1e-6)) ** 2 <= 1;
-  return inside !== !!m.invert;
+  return [dx * Math.cos(r) + dy * Math.sin(r), dy * Math.cos(r) - dx * Math.sin(r)];
+}
+
+/** Whether `p` is in the mask's shape, whatever it does there; a linear mask's is the side it shows. */
+function inMask(p: Pt, frame: Pt[], m: Mask) {
+  const [x, y] = alongMask(p, frame, m);
+  const [hw, hh] = maskHalf(frame, m).map((half) => Math.max(half, 1e-6));
+  const corners = maskCorners(m);
+  if (corners) return insideCorners([x / hw / 2 + 0.5, y / hh / 2 + 0.5], corners);
+  if (m.kind === "linear") return y <= 0;
+  if (m.kind === "mirror") return Math.abs(y) <= hh;
+  return m.kind === "rectangle" ? Math.abs(x) <= hw && Math.abs(y) <= hh : (x / hw) ** 2 + (y / hh) ** 2 <= 1;
+}
+
+/** Whether the masks show the layer at `p`, so a click where they hide the picture reaches the layer below. */
+function inMasks(p: Pt, frame: Pt[], masks: Mask[]) {
+  if (masks.length === 0) return true;
+  return masks.reduce((shown, m) => {
+    const covers = inMask(p, frame, m) !== !!m.invert;
+    return m.mode === "subtract" ? shown && !covers : shown || covers;
+  }, masks[0].mode === "subtract");
 }
 
 /** A shape's kind and a rounded rectangle's corner radius, for clicks. */
@@ -98,12 +119,12 @@ export function shapeHit(clip: Clip | undefined): ShapeHit | null {
 export interface LayerEdge {
   /** Corner radius as a share of half the shorter visible side. */
   radius: number;
-  mask?: Mask | null;
+  masks?: Mask[];
   shape?: ShapeHit | null;
 }
 
 /** Whether a click at `p` lands on the layer; a line or an arrow catches one at least `least` pixels across. */
-export function onLayer(p: Pt, { corners, frame }: LayerBounds, { radius, mask, shape }: LayerEdge, least: number) {
+export function onLayer(p: Pt, { corners, frame }: LayerBounds, { radius, masks = [], shape }: LayerEdge, least: number) {
   const box = shape && isLine(shape.kind) ? widened(corners as Pt[], least) : (corners as Pt[]);
-  return inQuad(p, box) && inRounded(p, corners as Pt[], radius) && inMask(p, frame as Pt[], mask) && inShape(p, frame as Pt[], shape);
+  return inQuad(p, box) && inRounded(p, corners as Pt[], radius) && inMasks(p, frame as Pt[], masks) && inShape(p, frame as Pt[], shape);
 }

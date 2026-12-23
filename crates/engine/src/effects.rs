@@ -1,4 +1,6 @@
-use crate::model::{AnimationKind, Clip, ClipContent, Crop, Keyframe, LoopKind, Mask, Track, Transform, Transition};
+use crate::model::{
+    AnimationKind, Clip, ClipContent, Crop, Keyframe, LoopKind, Mask, Masks, Track, Transform, Transition,
+};
 
 const ZOOM_MAX_SCALE: f32 = 1.5;
 const POP_MAX_SCALE: f32 = 1.1;
@@ -12,7 +14,7 @@ const PULSE: f32 = 0.08;
 const JELLY: f32 = 0.1;
 
 /// How a clip is drawn at a moment: its own transform with its animations, and what they do that a transform cannot.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Pose {
     pub transform: Transform,
     /// The share of a text a typewriter has written.
@@ -133,14 +135,7 @@ pub fn transition_at(track: &Track, t_us: i64) -> Option<(&Clip, &Clip, &Transit
 
 /// The clip's own transform at a timeline time: its keyframes followed, without its animations.
 pub fn framing_at(clip: &Clip, t_us: i64) -> Transform {
-    let base = match clip.content {
-        ClipContent::Media { transform, .. }
-        | ClipContent::Text { transform, .. }
-        | ClipContent::Shape { transform, .. }
-        | ClipContent::Graphic { transform, .. } => transform,
-        ClipContent::Adjustment { .. } => Transform::default(),
-    };
-    keyframed(clip, t_us - clip.start_us).unwrap_or(base)
+    keyframed(clip, t_us - clip.start_us).or_else(|| clip.own_transform().cloned()).unwrap_or_default()
 }
 
 /// The clip's transform at a timeline time with its animations, and the share of its text a typewriter has written.
@@ -182,7 +177,7 @@ pub fn pose_at(clip: &Clip, t_us: i64) -> Pose {
 fn keyframed(clip: &Clip, u: i64) -> Option<Transform> {
     let first = clip.keyframes.first()?;
     if u <= first.t_us {
-        return Some(first.transform);
+        return Some(first.transform.clone());
     }
     for pair in clip.keyframes.windows(2) {
         let (a, b) = (&pair[0], &pair[1]);
@@ -191,7 +186,7 @@ fn keyframed(clip: &Clip, u: i64) -> Option<Transform> {
             return Some(between(a, b, a.ease.at((u - a.t_us) as f32 / (b.t_us - a.t_us).max(1) as f32)));
         }
     }
-    clip.keyframes.last().map(|k| k.transform)
+    clip.keyframes.last().map(|k| k.transform.clone())
 }
 
 /// The values `p` of the way from `a` to `b`; past either of them they stop where a layer could not be drawn.
@@ -207,18 +202,23 @@ fn between(a: &Keyframe, b: &Keyframe, p: f32) -> Transform {
             bottom: lerp(a.bottom, b.bottom),
         }
     });
-    // The shape and its inversion hold until the next keyframe; its place, size, turn and feather move.
-    let mask = match (a.transform.mask, b.transform.mask) {
-        (Some(m), Some(n)) if (m.kind, m.invert) == (n.kind, n.invert) => Some(Mask {
-            x: lerp(m.x, n.x),
-            y: lerp(m.y, n.y),
-            width: lerp(m.width, n.width),
-            height: lerp(m.height, n.height),
-            rotation: lerp(m.rotation, n.rotation),
-            feather: lerp(m.feather, n.feather),
-            ..m
-        }),
-        (mask, _) => mask,
+    let (from, to) = (&a.transform.masks, &b.transform.masks);
+    let masks = if from.len() == to.len() {
+        let moved = from.iter().zip(to.iter()).map(|(m, n)| match m.same_shape(n) {
+            true => Mask {
+                x: lerp(m.x, n.x),
+                y: lerp(m.y, n.y),
+                width: lerp(m.width, n.width),
+                height: lerp(m.height, n.height),
+                rotation: lerp(m.rotation, n.rotation),
+                feather: lerp(m.feather, n.feather),
+                ..m.clone()
+            },
+            false => m.clone(),
+        });
+        Masks(moved.collect())
+    } else {
+        from.clone()
     };
     let moved = Transform {
         x: lerp(a.transform.x, b.transform.x),
@@ -227,12 +227,12 @@ fn between(a: &Keyframe, b: &Keyframe, p: f32) -> Transform {
         rotation: lerp(a.transform.rotation, b.transform.rotation),
         opacity: lerp(a.transform.opacity, b.transform.opacity),
         crop,
-        mask,
+        masks,
     };
     if (0.0..=1.0).contains(&p) { moved } else { drawable(moved) }
 }
 
-/// The least size an overshoot leaves of a layer, its crop and its mask.
+/// The least size an overshoot leaves of a layer, its crop and its masks.
 const LEAST: f32 = 0.01;
 
 fn drawable(t: Transform) -> Transform {
@@ -248,19 +248,25 @@ fn drawable(t: Transform) -> Transform {
             let ((left, right), (top, bottom)) = (sides(c.left, c.right), sides(c.top, c.bottom));
             Crop { left, top, right, bottom }
         }),
-        mask: t.mask.map(|m| Mask {
-            width: m.width.max(LEAST),
-            height: m.height.max(LEAST),
-            feather: m.feather.clamp(0.0, 1.0),
-            ..m
-        }),
+        masks: Masks(
+            t.masks
+                .0
+                .into_iter()
+                .map(|m| Mask {
+                    width: m.width.max(LEAST),
+                    height: m.height.max(LEAST),
+                    feather: m.feather.clamp(0.0, 1.0),
+                    ..m
+                })
+                .collect(),
+        ),
         ..t
     }
 }
 
 /// Every transform a clip's keyframes lead through at its furthest: their own, and where a curve overshoots them.
 pub fn extremes(clip: &Clip) -> Vec<Transform> {
-    let mut out: Vec<Transform> = clip.keyframes.iter().map(|k| k.transform).collect();
+    let mut out: Vec<Transform> = clip.keyframes.iter().map(|k| k.transform.clone()).collect();
     for pair in clip.keyframes.windows(2) {
         let (low, high) = pair[0].ease.reach();
         out.extend(
@@ -430,13 +436,22 @@ mod tests {
             rotation: -90.0,
             opacity: 0.2,
             crop: Some(crop),
-            mask: Some(circle),
+            masks: circle.clone().into(),
         };
-        let wide = Mask { x: 0.3, width: 0.6, rotation: 90.0, ..circle };
-        let b = Transform { x: 0.5, y: 0.6, scale: 1.5, rotation: 90.0, opacity: 0.8, crop: None, mask: Some(wide) };
+        let linear_at = |x: f32| Mask { kind: MaskKind::Linear, x, ..Mask::default() };
+        let wide = Mask { x: 0.3, width: 0.6, rotation: 90.0, ..circle.clone() };
+        let b = Transform {
+            x: 0.5,
+            y: 0.6,
+            scale: 1.5,
+            rotation: 90.0,
+            opacity: 0.8,
+            crop: None,
+            masks: wide.clone().into(),
+        };
         c.keyframes = vec![
-            Keyframe { t_us: 0, transform: a, ease: Ease::Linear },
-            Keyframe { t_us: 2_000_000, transform: b, ease: Ease::Linear },
+            Keyframe { t_us: 0, transform: a.clone(), ease: Ease::Linear },
+            Keyframe { t_us: 2_000_000, transform: b.clone(), ease: Ease::Linear },
         ];
         assert_eq!(transform_at(&c, 0).0, a);
         assert_eq!(transform_at(&c, 5_000_000).0, b);
@@ -448,16 +463,22 @@ mod tests {
         c.keyframes[0].transform.crop = None;
         assert_eq!(transform_at(&c, 2_000_000).0.crop, None);
         // The mask moves, grows and turns; another shape or an inverted one holds until its keyframe.
-        let m = mid.mask.unwrap();
+        let m = &mid.masks[0];
         assert!((m.x - 0.2).abs() < 1e-6 && (m.width - 0.4).abs() < 1e-6 && m.rotation == 45.0 && m.height == 0.4);
-        let linear = Mask { kind: MaskKind::Linear, ..wide };
-        c.keyframes[1].transform.mask = Some(linear);
-        assert_eq!(transform_at(&c, 2_000_000).0.mask, Some(circle));
-        assert_eq!(transform_at(&c, 2_999_999).0.mask, Some(circle));
-        assert_eq!(transform_at(&c, 3_000_000).0.mask, Some(linear), "the keyframe's own frame shows its shape");
-        c.keyframes[1].transform.mask = Some(Mask { invert: true, ..wide });
-        assert_eq!(transform_at(&c, 2_000_000).0.mask, Some(circle));
-        c.keyframes[1].transform.mask = Some(wide);
+        let linear = Mask { kind: MaskKind::Linear, ..wide.clone() };
+        c.keyframes[1].transform.masks = linear.clone().into();
+        assert_eq!(transform_at(&c, 2_000_000).0.masks, circle.clone().into());
+        assert_eq!(transform_at(&c, 2_999_999).0.masks, circle.clone().into());
+        assert_eq!(transform_at(&c, 3_000_000).0.masks, linear.into(), "the keyframe's own frame shows its shape");
+        c.keyframes[1].transform.masks = Mask { invert: true, ..wide.clone() }.into();
+        assert_eq!(transform_at(&c, 2_000_000).0.masks, circle.clone().into());
+        c.keyframes[0].transform.masks = Masks(vec![linear_at(0.0), circle.clone()]);
+        c.keyframes[1].transform.masks = Masks(vec![Mask { invert: true, ..linear_at(1.0) }, wide.clone()]);
+        let both = transform_at(&c, 2_000_000).0.masks;
+        assert_eq!((both[0].x, both[1].rotation), (0.0, 45.0));
+        c.keyframes[1].transform.masks = wide.clone().into();
+        assert_eq!(transform_at(&c, 2_000_000).0.masks.len(), 2);
+        c.keyframes[0].transform.masks = circle.into();
         // A smooth keyframe starts and ends its way to the next one gently: a quarter of the time
         // covers 15.6 % of the way, half the time half of it.
         c.keyframes[0].ease = Ease::Smooth;
@@ -490,7 +511,9 @@ mod tests {
         (from.scale, to.scale, from.opacity, to.opacity) = (2.0, 0.1, 0.0, 1.0);
         let mut c = clip();
         let ease = Ease::Curve([0.0, 1.6, 0.4, 1.6]);
-        c.keyframes = [(0, from), (1_000_000, to)].map(|(t_us, transform)| Keyframe { t_us, transform, ease }).into();
+        c.keyframes = [(0, from.clone()), (1_000_000, to.clone())]
+            .map(|(t_us, transform)| Keyframe { t_us, transform, ease })
+            .into();
         let shown: Vec<Transform> = (0..=100).map(|i| transform_at(&c, 1_000_000 + i * 10_000).0).collect();
         let furthest = shown.iter().map(|t| t.x).fold(0.0, f32::max);
         assert!((furthest - 0.5 * ease.reach().1).abs() < 1e-3 && furthest > 0.6, "{furthest}");
@@ -500,7 +523,7 @@ mod tests {
             assert!(t.scale > 0.0 && (0.0..=1.0).contains(&t.opacity), "{t:?}");
             assert!(crop.left >= 0.0 && crop.right >= 0.0 && crop.left + crop.right < 1.0, "{t:?}");
         }
-        assert_eq!((shown[0], shown[100]), (from, to));
+        assert_eq!((&shown[0], &shown[100]), (&from, &to));
     }
 
     #[test]

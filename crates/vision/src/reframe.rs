@@ -224,7 +224,7 @@ pub fn reframe(
             let shot_looks: Vec<&(i64, &Look)> = mine.iter().filter(|(u, _)| (start..end).contains(u)).collect();
             let Some(&&(look, _)) = shot_looks.first() else { continue };
             // The shot's own framing: after a reframe each shot has its own crop and zoom, which a second one keeps.
-            let own = if clip.keyframes.is_empty() { base } else { framing_at(clip, clip.start_us + look) };
+            let own = if clip.keyframes.is_empty() { base.clone() } else { framing_at(clip, clip.start_us + look) };
             // Black bars around the picture are left out, as is what the clip's crop leaves out. A shot too dark to
             // tell its bars from its picture takes the narrowest of the clip's.
             let bars: Vec<Crop> = shot_looks.iter().filter_map(|(_, l)| l.bars).collect();
@@ -247,10 +247,10 @@ pub fn reframe(
                 None => vec![placement.centred(); times.len()],
             };
             // Upright, as the picture is placed to fill the frame.
-            let at = |[x, y]: [f32; 2]| Transform { x, y, scale: placement.scale, rotation: 0.0, crop, ..base };
+            let at = |[x, y]: [f32; 2]| Transform { x, y, scale: placement.scale, rotation: 0.0, crop, ..base.clone() };
             // A new shot keeps the framing when its face is where the last one was, and else jumps with the cut.
-            let from = match held {
-                Some((before, p)) if at(p) == before && within(p, positions[0], dead_zone) => p,
+            let from = match &held {
+                Some((before, p)) if at(*p) == *before && within(*p, positions[0], dead_zone) => *p,
                 _ => positions[0],
             };
             match held {

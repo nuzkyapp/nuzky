@@ -501,7 +501,7 @@ fn layer(image: Image, [x, y, w, h]: [f32; 4]) -> Layer {
         reveal: None,
         transfer: Transfer::Sdr,
         mask: None,
-        shape_mask: None,
+        shape_masks: Default::default(),
         matte: None,
         key: None,
         effects: Vec::new(),

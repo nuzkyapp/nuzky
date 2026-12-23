@@ -1820,6 +1820,11 @@ export type Limits = {
    * The longest side of a shape, in the canvas's shorter sides.
    */
   maxShapeSide: number,
+  /**
+   * The most masks a clip takes and the most corners of one drawn by them.
+   */
+  maxMasks: number,
+  maxMaskPoints: number,
 };
 
 /**
@@ -1887,11 +1892,11 @@ export type Mask = {
   y: number,
   /**
    * The shape's width as a fraction of the layer's width; a circle with the same width and height in pixels is
-   * round. A linear mask has no size.
+   * round. A linear or mirror mask has no width.
    */
   width: number,
   /**
-   * The shape's height as a fraction of the layer's height.
+   * The shape's height as a fraction of the layer's height; how thick the band of a mirror mask is.
    */
   height: number,
   /**
@@ -1907,9 +1912,20 @@ export type Mask = {
    * Shows the layer outside the shape and hides it inside.
    */
   invert?: boolean,
+  /**
+   * Whether what the shape shows joins what the masks before it show or is taken out of it.
+   */
+  mode?: MaskMode,
+  /**
+   * The corners of a path in order, 3 to 64 of them: [x, y] from [0, 0], the top left of `width` × `height`, to
+   * [1, 1]. Only a path has them.
+   */
+  points?: Array<[number, number]>,
 };
 
-export type MaskKind = "circle" | "rectangle" | "linear";
+export type MaskKind = "circle" | "rectangle" | "linear" | "mirror" | "heart" | "star" | "path";
+
+export type MaskMode = "add" | "subtract";
 
 /**
  * The microphone as the meter shows it, 20 times a second.
@@ -3996,9 +4012,14 @@ export type Transform = {
    */
   crop?: Crop | null,
   /**
-   * A shape that shows only part of the layer. Part of the transform, so keyframes can animate it.
+   * A single mask; several go in `masks`.
    */
   mask?: Mask | null,
+  /**
+   * Up to 8 masks in the order they apply: each adds to what the ones before it show or takes away from it. Give
+   * either `mask` or `masks`.
+   */
+  masks?: Array<Mask>,
 };
 
 /**

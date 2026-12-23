@@ -1,4 +1,4 @@
-import { clipOffset, cropAndMask, keyframeTolerance, ownTransform, transformAt, transformAtPlayhead, upsertKeyframe } from "./keyframes";
+import { clipOffset, cropAndMasks, keyframeTolerance, ownTransform, transformAt, transformAtPlayhead, upsertKeyframe } from "./keyframes";
 import { LIMITS } from "./limits";
 import { DEFAULT_TRANSFORM } from "./presets";
 import { US } from "./time";
@@ -250,11 +250,11 @@ export function captionPlace(canvas: Project["canvas"]) {
 
 /**
  * The edits that put a picture or text back where a new one goes and take its keyframes off. New text is centred;
- * captions sit low in the frame, where the engine puts them. The crop and mask at `timeUs` stay: they have sections and
+ * captions sit low in the frame, where the engine puts them. The crop and masks at `timeUs` stay: they have sections and
  * resets of their own.
  */
 export function resetEdits(clip: Clip, track: Track, timeUs: number, canvas: Project["canvas"]): EditCmd[] {
-  const transform = { ...DEFAULT_TRANSFORM, ...(isCaptionTrack(track) ? captionPlace(canvas) : {}), ...cropAndMask(transformAtPlayhead(clip, timeUs)) };
+  const transform = { ...DEFAULT_TRANSFORM, ...(isCaptionTrack(track) ? captionPlace(canvas) : {}), ...cropAndMasks(transformAtPlayhead(clip, timeUs)) };
   return [
     { type: "updateClip", clipId: clip.id, transform },
     { type: "setKeyframes", clipId: clip.id, keyframes: [] },

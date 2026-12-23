@@ -321,7 +321,7 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
             }
             let shown = std::iter::once(transform).chain(clip.keyframes.iter().map(|k| &k.transform));
             for t in shown {
-                if t.mask.is_some() {
+                if !t.masks.is_empty() {
                     left.kinds.add("Masks");
                 }
                 if t.crop.is_some() {

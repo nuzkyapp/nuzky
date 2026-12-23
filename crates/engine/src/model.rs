@@ -9,7 +9,7 @@ use crate::graphics::scene::needs_format_5;
 
 /// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
 /// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
-pub const PROJECT_VERSION: u32 = 14;
+pub const PROJECT_VERSION: u32 = 15;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
@@ -887,7 +887,7 @@ impl LoopAnimation {
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Keyframe {
     pub t_us: i64,
@@ -1088,6 +1088,21 @@ pub struct Adjust {
 }
 
 impl Clip {
+    /// Its own transform and those of its keyframes.
+    pub fn transforms(&self) -> impl Iterator<Item = &Transform> {
+        self.own_transform().into_iter().chain(self.keyframes.iter().map(|k| &k.transform))
+    }
+
+    pub fn own_transform(&self) -> Option<&Transform> {
+        match &self.content {
+            ClipContent::Media { transform, .. }
+            | ClipContent::Text { transform, .. }
+            | ClipContent::Shape { transform, .. }
+            | ClipContent::Graphic { transform, .. } => Some(transform),
+            ClipContent::Adjustment { .. } => None,
+        }
+    }
+
     /// The reading aloud a clip of speech or a caption is of (`Clip::reading`).
     pub fn reading_id(&self) -> Option<&str> {
         self.reading.as_deref().or(match &self.content {
@@ -1728,7 +1743,7 @@ pub fn key_words(text: &str, words: &[CaptionWord], pick: Option<KeywordPick>) -
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Transform {
     /// Offset of the layer centre from the canvas centre, as a fraction of canvas width.
@@ -1746,15 +1761,98 @@ pub struct Transform {
     /// Edges cut off the layer. Part of the transform, so keyframes can animate it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop: Option<Crop>,
-    /// A shape that shows only part of the layer. Part of the transform, so keyframes can animate it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional = nullable))]
-    pub mask: Option<Mask>,
+    /// The shapes that show only part of the layer. Part of the transform, so keyframes can animate them.
+    #[serde(flatten)]
+    #[cfg_attr(feature = "schema", schemars(with = "KeptMasks"))]
+    #[cfg_attr(feature = "ts", ts(flatten))]
+    pub masks: Masks,
 }
 
 impl Default for Transform {
     fn default() -> Self {
-        Self { x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0, opacity: 1.0, crop: None, mask: None }
+        Self { x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0, opacity: 1.0, crop: None, masks: Masks::default() }
+    }
+}
+
+/// A layer's masks from the first to the last, each adding to what the ones before it show or taking away from it.
+/// Without any the whole layer shows; a first mask that takes away starts from the whole layer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Masks(pub Vec<Mask>);
+
+impl std::ops::Deref for Masks {
+    type Target = [Mask];
+    fn deref(&self) -> &[Mask] {
+        &self.0
+    }
+}
+
+impl From<Mask> for Masks {
+    fn from(mask: Mask) -> Self {
+        Self(vec![mask])
+    }
+}
+
+impl Serialize for Masks {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        KeptMasks::from(self.clone()).serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Masks {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        KeptMasks::deserialize(deserializer)?.try_into().map_err(serde::de::Error::custom)
+    }
+}
+
+#[cfg(feature = "ts")]
+impl ts_rs::TS for Masks {
+    type WithoutGenerics = Self;
+    type OptionInnerType = Self;
+    fn name(cfg: &ts_rs::Config) -> String {
+        KeptMasks::name(cfg)
+    }
+    fn inline(cfg: &ts_rs::Config) -> String {
+        KeptMasks::inline(cfg)
+    }
+    fn inline_flattened(cfg: &ts_rs::Config) -> String {
+        KeptMasks::inline_flattened(cfg)
+    }
+    fn visit_dependencies(visitor: &mut impl ts_rs::TypeVisitor) {
+        KeptMasks::visit_dependencies(visitor);
+    }
+}
+
+/// Masks as a transform keeps them: a single one as Nuzky did before it took several.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct KeptMasks {
+    /// A single mask; several go in `masks`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    mask: Option<Mask>,
+    /// Up to 8 masks in the order they apply: each adds to what the ones before it show or takes away from it. Give
+    /// either `mask` or `masks`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<Mask>>"))]
+    masks: Vec<Mask>,
+}
+
+impl TryFrom<KeptMasks> for Masks {
+    type Error = &'static str;
+    fn try_from(kept: KeptMasks) -> Result<Self, Self::Error> {
+        match (kept.mask, kept.masks) {
+            (Some(_), masks) if !masks.is_empty() => Err("a transform takes either `mask` or `masks`, not both"),
+            (Some(mask), _) => Ok(mask.into()),
+            (None, masks) => Ok(Self(masks)),
+        }
+    }
+}
+
+impl From<Masks> for KeptMasks {
+    fn from(Masks(mut masks): Masks) -> Self {
+        if masks.len() == 1 { Self { mask: masks.pop(), masks } } else { Self { mask: None, masks } }
     }
 }
 
@@ -1762,7 +1860,7 @@ impl Default for Transform {
 /// fades out over `feather` at its edge. It moves, scales and turns with the layer.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Mask {
     pub kind: MaskKind,
@@ -1771,9 +1869,9 @@ pub struct Mask {
     /// Offset of the shape's centre from the layer's centre, as a fraction of the layer's height. Positive moves down.
     pub y: f32,
     /// The shape's width as a fraction of the layer's width; a circle with the same width and height in pixels is
-    /// round. A linear mask has no size.
+    /// round. A linear or mirror mask has no width.
     pub width: f32,
-    /// The shape's height as a fraction of the layer's height.
+    /// The shape's height as a fraction of the layer's height; how thick the band of a mirror mask is.
     pub height: f32,
     /// Degrees, clockwise, about the shape's centre.
     pub rotation: f32,
@@ -1783,6 +1881,27 @@ pub struct Mask {
     /// Shows the layer outside the shape and hides it inside.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub invert: bool,
+    /// Whether what the shape shows joins what the masks before it show or is taken out of it.
+    #[serde(default, skip_serializing_if = "MaskMode::is_add")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<MaskMode>"))]
+    pub mode: MaskMode,
+    /// The corners of a path in order, 3 to 64 of them: [x, y] from [0, 0], the top left of `width` × `height`, to
+    /// [1, 1]. Only a path has them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<[f32; 2]>>"))]
+    pub points: Vec<[f32; 2]>,
+}
+
+impl Mask {
+    /// The same shape doing the same, so only its place, size, turn and feather differ from `other`'s.
+    pub fn same_shape(&self, other: &Self) -> bool {
+        (self.kind, self.invert, self.mode) == (other.kind, other.invert, other.mode) && self.points == other.points
+    }
+
+    /// What a project of a format before 15 can hold.
+    fn is_plain(&self) -> bool {
+        matches!(self.kind, MaskKind::Circle | MaskKind::Rectangle | MaskKind::Linear) && self.mode.is_add()
+    }
 }
 
 impl Default for Mask {
@@ -1796,7 +1915,25 @@ impl Default for Mask {
             rotation: 0.0,
             feather: 0.0,
             invert: false,
+            mode: MaskMode::Add,
+            points: Vec::new(),
         }
+    }
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum MaskMode {
+    #[default]
+    Add,
+    Subtract,
+}
+
+impl MaskMode {
+    pub fn is_add(&self) -> bool {
+        *self == Self::Add
     }
 }
 
@@ -1813,12 +1950,59 @@ pub enum MaskKind {
     /// Everything on one side of a line through the centre: above it at rotation 0, to its right at 90. With a
     /// feather it is a linear gradient.
     Linear,
+    /// A band `height` thick across the whole layer, level at rotation 0, upright at 90.
+    Mirror,
+    /// A heart filling `width` × `height`.
+    Heart,
+    /// A star with five points filling `width` × `height`.
+    Star,
+    /// The shape through `points`, its sides straight.
+    Path,
+}
+
+impl Mask {
+    /// The shape's corners in `width` × `height`, from [0, 0] to [1, 1], of a heart, star or path; empty for the others,
+    /// which are drawn exactly.
+    pub fn outline(&self) -> Vec<[f32; 2]> {
+        match self.kind {
+            MaskKind::Heart => fill_box((0..HEART_POINTS).map(|i| {
+                let t = i as f32 / HEART_POINTS as f32 * std::f32::consts::TAU;
+                let y = 13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos();
+                [16.0 * t.sin().powi(3), -y]
+            })),
+            MaskKind::Star => fill_box((0..10).map(|i| {
+                let (turn, reach) = (i as f32 * std::f32::consts::PI / 5.0, if i % 2 == 0 { 1.0 } else { STAR_INNER });
+                [turn.sin() * reach, -turn.cos() * reach]
+            })),
+            MaskKind::Path => self.points.clone(),
+            MaskKind::Circle | MaskKind::Rectangle | MaskKind::Linear | MaskKind::Mirror => Vec::new(),
+        }
+    }
+}
+
+/// Enough that a heart as wide as a 4K picture shows no corners.
+const HEART_POINTS: usize = 128;
+/// How far a five-pointed star's inner corners reach, its points being 1: straight lines join every other point.
+const STAR_INNER: f32 = 0.381_966;
+
+/// The points moved and stretched so they reach every side of a box from [0, 0] to [1, 1].
+fn fill_box(points: impl Iterator<Item = [f32; 2]>) -> Vec<[f32; 2]> {
+    let points: Vec<_> = points.collect();
+    let range = |axis: usize| {
+        let values = || points.iter().map(move |p| p[axis]);
+        (values().fold(f32::MAX, f32::min), values().fold(f32::MIN, f32::max))
+    };
+    let ((left, right), (top, bottom)) = (range(0), range(1));
+    points.iter().map(|[x, y]| [(x - left) / (right - left), (y - top) / (bottom - top)]).collect()
 }
 
 /// The widest and tallest mask, as a fraction of the layer's width and height, and how far its centre may sit from
 /// the layer's.
 pub const MAX_MASK_SIZE: f32 = 4.0;
 pub const MAX_MASK_OFFSET: f32 = 2.0;
+/// The most masks a layer takes and the corners a path has.
+pub const MAX_MASKS: usize = 8;
+pub const MASK_POINTS: std::ops::RangeInclusive<usize> = 3..=64;
 
 /// How much of each edge is cut off, as a fraction of the layer's width (left, right) or height (top,
 /// bottom), on the picture as it shows after rotation and mirroring. The rest stays where it was.
@@ -2415,7 +2599,9 @@ impl Project {
         let new_graphic = |c: &Clip| matches!(&c.content, ClipContent::Graphic { scene, .. } if needs_format_5(scene));
         let curved = |c: &Clip| c.keyframes.iter().any(|k| matches!(k.ease, Ease::Curve(_)));
         let changed = |c: &Clip| crate::sound_effects::Effects::of(c).is_some();
-        if clips().any(|c| !crate::object::cutout_of(c).is_none()) {
+        if clips().any(|c| c.transforms().any(|t| t.masks.len() > 1 || !t.masks.iter().all(Mask::is_plain))) {
+            15
+        } else if clips().any(|c| !crate::object::cutout_of(c).is_none()) {
             14
         } else if clips().any(changed) {
             13
@@ -2590,7 +2776,7 @@ mod tests {
         assert_eq!(serde_json::from_value::<Option<Shape>>(json["shape"].clone()).unwrap(), shape);
         // A transform from before masks has none and saves without one; a mask given by its shape alone takes the
         // rest from the default.
-        assert!(saved["transform"].get("mask").is_none() && transform.mask.is_none());
+        assert!(saved["transform"].get("mask").is_none() && transform.masks.is_empty());
         let linear: Mask = serde_json::from_str(r#"{"kind":"linear","feather":0.3}"#).unwrap();
         assert_eq!(linear, Mask { kind: MaskKind::Linear, feather: 0.3, ..Mask::default() });
         assert!(serde_json::to_value(linear).unwrap().get("invert").is_none());

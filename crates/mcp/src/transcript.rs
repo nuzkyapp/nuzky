@@ -2259,7 +2259,7 @@ pub fn caption_edit_in(
 fn placed(place: TransformPatch, project: &Project, scope: Option<&[TimeRange]>) -> TransformPatch {
     let Some(track) = project.tracks.iter().find(|t| t.is_speech_captions()) else {
         let Some(look) = &project.caption_look else { return place };
-        let was = look.transform;
+        let was = &look.transform;
         return TransformPatch {
             x: place.x.or(Some(was.x)),
             y: place.y.or(Some(was.y)),
@@ -3206,7 +3206,7 @@ pub(crate) mod tests {
         let after = &project.tracks.last().unwrap().clips[1];
         assert_eq!((after.start_us, after.duration_us), (before[1].start_us, before[1].duration_us));
         let look = |c: &nuzky_engine::model::Clip| match &c.content {
-            ClipContent::Text { style, transform, .. } => (style.clone(), *transform),
+            ClipContent::Text { style, transform, .. } => (style.clone(), transform.clone()),
             ClipContent::Media { .. }
             | ClipContent::Adjustment { .. }
             | ClipContent::Shape { .. }
