@@ -353,7 +353,7 @@ fn a_plugin_transition_draws_between_two_clips_and_leaves_a_plain_one_without_it
     assert!(mae(&without, &dissolved) < 1.0, "a transition that hangs leaves the plain one");
     assert!(plugin_effects::issues(&swept)[0].sentence().starts_with("Sweep has an error, so its cut has a plain"));
 
-    std::fs::rename(&folder, d.join("sweep")).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
     assert!(mae(&draw(&swept, 400_000, w, h), &dissolved) < 0.01, "without the plugin the cut dissolves");
     let out = d.join("export.mp4");
     let options = ExportOptions { preset: "ultrafast".into(), replace_existing: true, ..Default::default() };
