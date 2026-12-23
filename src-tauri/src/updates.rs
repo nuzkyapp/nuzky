@@ -13,6 +13,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use semver::Version;
 use serde::{Deserialize, Serialize};
+#[cfg(all(target_os = "linux", not(debug_assertions)))]
+use tauri::utils::config::BundleType;
 use tauri::{AppHandle, Manager, State, ipc::Channel};
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::{Error as UpdateError, Update, Updater, UpdaterExt};
@@ -398,30 +400,42 @@ fn install(app: &AppHandle, update: &Update, bytes: &[u8]) -> tauri_plugin_updat
         Ok(std::fs::write(dir.join("installed"), bytes)?)
     }
     #[cfg(all(target_os = "linux", not(debug_assertions)))]
-    if way() == Way::Rpm {
-        update.verify(bytes)?;
-        return install_rpm(bytes);
+    match tauri::utils::platform::bundle_type() {
+        Some(BundleType::Deb) => {
+            update.verify(bytes)?;
+            match install_package(bytes, "nuzky.deb", &["apt-get", "install", "-y", "--allow-downgrades"]) {
+                // A desktop without a password window of its own, or without pkexec; the updater brings one.
+                Err(UpdateError::PackageInstallFailed) => {}
+                Err(UpdateError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
+                installed => return installed,
+            }
+        }
+        Some(BundleType::Rpm) => {
+            update.verify(bytes)?;
+            return install_package(bytes, "nuzky.rpm", &["dnf", "install", "-y"]);
+        }
+        _ => {}
     }
     #[cfg(not(debug_assertions))]
     update.install(bytes)
 }
 
-/// The updater's own `rpm -U` fails as soon as the new version needs a library the old one did not. dnf installs it too.
+/// Installs with the system's package manager, which also installs a library that only the new version needs; the
+/// updater's own `dpkg -i` and `rpm -U` fail there. `PackageInstallFailed`: the password was never asked for, or was
+/// wrong.
 #[cfg(all(target_os = "linux", not(debug_assertions)))]
-fn install_rpm(bytes: &[u8]) -> tauri_plugin_updater::Result<()> {
-    // What pkexec answers when the password question was closed or the password was wrong.
-    const REFUSED: [i32; 2] = [126, 127];
+fn install_package(bytes: &[u8], name: &str, command: &[&str]) -> tauri_plugin_updater::Result<()> {
     let dir = std::env::temp_dir().join(format!("nuzky-update-{}", uuid::Uuid::new_v4()));
     std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&dir)?;
-    let package = dir.join("nuzky.rpm");
-    let installed = std::fs::write(&package, bytes).and_then(|()| {
-        nuzky_agent::user_command("pkexec").args(["dnf", "install", "-y"]).arg(&package).stdin(Stdio::null()).output()
-    });
+    let package = dir.join(name);
+    let installed = std::fs::write(&package, bytes)
+        .and_then(|()| nuzky_agent::user_command("pkexec").args(command).arg(&package).stdin(Stdio::null()).output());
     std::fs::remove_dir_all(&dir).ok();
     let output = installed?;
     match output.status.code() {
         Some(0) => Ok(()),
-        Some(code) if REFUSED.contains(&code) => Err(UpdateError::AuthenticationFailed),
+        Some(126) => Err(UpdateError::AuthenticationFailed),
+        Some(127) => Err(UpdateError::PackageInstallFailed),
         _ => Err(UpdateError::Io(std::io::Error::other(String::from_utf8_lossy(&output.stderr).into_owned()))),
     }
 }
