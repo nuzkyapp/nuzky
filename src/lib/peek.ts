@@ -45,6 +45,7 @@ const TRANSFORM: [keyof Transform, string, ((v: number) => string) | null][] = [
   ["y", "Position", null],
   ["crop", "Crop and shape", null],
   ["mask", "Mask", null],
+  ["masks", "Mask", null],
 ];
 /** Names for the other fields that change, as the inspector calls them. */
 const FIELDS: Record<string, string> = {

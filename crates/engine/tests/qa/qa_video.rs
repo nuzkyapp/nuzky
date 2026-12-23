@@ -973,9 +973,9 @@ fn crop_and_shape(p: &mut Project, crop: Crop, shape: Option<Shape>) {
     *current = shape;
 }
 
-fn masked(p: &mut Project, mask: Option<Mask>) {
+fn masked(p: &mut Project, masks: Vec<Mask>) {
     let ClipContent::Media { transform, .. } = &mut p.tracks[0].clips[0].content else { unreachable!() };
-    transform.mask = mask;
+    transform.masks = Masks(masks);
 }
 
 /// The gradient over black with FFmpeg's alpha `a` (0 to 255 of X and Y, the pixel's top-left corner).
@@ -987,7 +987,7 @@ fn ffmpeg_mask(source: &Path, a: &str) -> Vec<u8> {
 }
 
 #[test]
-fn circle_rectangle_and_linear_masks_match_ffmpeg_in_preview_and_export() {
+fn masks_alone_and_together_match_ffmpeg_in_preview_and_export() {
     if !available() {
         return;
     }
@@ -1008,7 +1008,7 @@ fn circle_rectangle_and_linear_masks_match_ffmpeg_in_preview_and_export() {
 
     // A round circle of radius 48 px right of and above the middle, cut to the pixel.
     let circle = Mask { x: 0.1, y: -0.1, width: 0.3, height: 0.3 * 320.0 / 180.0, ..Mask::default() };
-    masked(&mut p, Some(circle));
+    masked(&mut p, vec![circle]);
     let ours = frame(&p, 320, 180);
     check("circle", &ours, &ffmpeg_mask(&source, "255*lte(hypot(X+0.5-192,Y+0.5-72),48)"), 1.0);
     // The preview at half the size draws the same circle, half as large.
@@ -1025,7 +1025,7 @@ fn circle_rectangle_and_linear_masks_match_ffmpeg_in_preview_and_export() {
     // A rectangle 160 × 72 px turned 30° clockwise, inverted: the picture shows only around it.
     let turned =
         Mask { kind: MaskKind::Rectangle, width: 0.5, height: 0.4, rotation: 30.0, invert: true, ..Mask::default() };
-    masked(&mut p, Some(turned));
+    masked(&mut p, vec![turned]);
     let (dx, dy) = ("(X+0.5-160)", "(Y+0.5-90)");
     let (c, s) = (30f64.to_radians().cos(), 30f64.to_radians().sin());
     let inside = format!("lte(abs({dx}*{c}+{dy}*{s}),80)*lte(abs({dy}*{c}-{dx}*{s}),36)");
@@ -1033,14 +1033,29 @@ fn circle_rectangle_and_linear_masks_match_ffmpeg_in_preview_and_export() {
 
     // A linear mask with half the shorter side of feather: the top shows, fading out over 90 px around the middle.
     let linear = Mask { kind: MaskKind::Linear, feather: 0.5, ..Mask::default() };
-    masked(&mut p, Some(linear));
+    masked(&mut p, vec![linear]);
     let t = "clip((Y+0.5-45)/90,0,1)";
     let fade = format!("255*(1-{t}*{t}*(3-2*{t}))");
-    let ours = frame(&p, 320, 180);
-    check("linear with feather", &ours, &ffmpeg_mask(&source, &fade), 1.0);
+    check("linear with feather", &frame(&p, 320, 180), &ffmpeg_mask(&source, &fade), 1.0);
 
-    // The export draws the same mask: the frame through BT.709 4:2:0 as FFmpeg's reference goes through it.
-    let out = d.join("linear.mp4");
+    let circle = Mask { width: 0.3, height: 0.3 * 320.0 / 180.0, ..Mask::default() };
+    let triangle = Mask {
+        kind: MaskKind::Path,
+        mode: MaskMode::Subtract,
+        width: 0.5,
+        height: 0.4,
+        points: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        ..Mask::default()
+    };
+    let band = Mask { kind: MaskKind::Mirror, height: 0.1, rotation: 90.0, ..Mask::default() };
+    let cut = "lte(hypot(X+0.5-160,Y+0.5-90),48)*(1-gte(X+0.5,80)*gte(Y+0.5,54)*lte((X+0.5-80)/160+(Y+0.5-54)/72,1))";
+    masked(&mut p, vec![circle, triangle, band]);
+    let ours = frame(&p, 320, 180);
+    let theirs = ffmpeg_mask(&source, &format!("255*max({cut},lte(abs(X+0.5-160),9))"));
+    check("circle less a triangle and a band", &ours, &theirs, 1.0);
+
+    // The export draws the same masks: the frame through BT.709 4:2:0 as FFmpeg's reference goes through it.
+    let out = d.join("masks.mp4");
     let options = nuzky_engine::export::ExportOptions {
         preset: "ultrafast".into(),
         replace_existing: true,
@@ -1048,8 +1063,8 @@ fn circle_rectangle_and_linear_masks_match_ffmpeg_in_preview_and_export() {
     };
     let cancel = std::sync::atomic::AtomicBool::new(false);
     nuzky_engine::export::export(&p, &d.join("cache"), &out, &options, &cancel, |_| {}).unwrap();
-    let reference = d.join("linear-reference.png");
-    std::fs::write(d.join("linear-reference.rgba"), &ours).unwrap();
+    let reference = d.join("masks-reference.png");
+    std::fs::write(d.join("masks-reference.rgba"), &ours).unwrap();
     ff(
         &[
             "-f",
@@ -1059,7 +1074,7 @@ fn circle_rectangle_and_linear_masks_match_ffmpeg_in_preview_and_export() {
             "-s",
             "320x180",
             "-i",
-            d.join("linear-reference.rgba").to_str().unwrap(),
+            d.join("masks-reference.rgba").to_str().unwrap(),
         ],
         &reference,
     );
@@ -1069,7 +1084,7 @@ fn circle_rectangle_and_linear_masks_match_ffmpeg_in_preview_and_export() {
     check("exported", &raw(&out, &["-frames:v", "1"]), &raw(&reference, &["-vf", &through_yuv]), 1.5);
 
     // Without a mask the clip shows whole again.
-    masked(&mut p, None);
+    masked(&mut p, vec![]);
     check("no mask", &frame(&p, 320, 180), &raw(&source, &["-vf", "format=rgba"]), 0.5);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

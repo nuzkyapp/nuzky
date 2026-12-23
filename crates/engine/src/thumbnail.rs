@@ -157,8 +157,8 @@ impl Renderer {
             quality_chosen: false,
         };
 
-        let t = thumbnail.frame;
-        let (frame_size, corners) = placed(frame, &t, (tw, th), k);
+        let t = &thumbnail.frame;
+        let (frame_size, corners) = placed(frame, t, (tw, th), k);
         let rect = Crop::visible(t.crop);
         let frame_step = step(frame, frame_size);
         let picture = shrink(frame, frame_step);
@@ -166,7 +166,7 @@ impl Renderer {
         let mut texts = Vec::with_capacity(thumbnail.texts.len());
         let mut bounds = Vec::with_capacity(thumbnail.texts.len());
         for text in &thumbnail.texts {
-            let t = text.transform;
+            let t = &text.transform;
             if t.opacity <= 0.0 || t.scale <= 0.0 {
                 texts.push(None);
                 bounds.push(None);
@@ -177,7 +177,7 @@ impl Renderer {
             let wrap = style.max_width.unwrap_or(tw as f32 * 0.9);
             let image = self.text.render(&text.text, &style, raster, wrap * raster);
             let size = (image.image.width as f32 / image.scale, image.image.height as f32 / image.scale);
-            let corners = quad(&t, (size.0 * t.scale * k, size.1 * t.scale * k), tw as f32, th as f32, k);
+            let corners = quad(t, (size.0 * t.scale * k, size.1 * t.scale * k), tw as f32, th as f32, k);
             bounds.push(Some(corners.map(|[x, y]| [x / k, y / k])));
             texts.push(Some(layer(image.image, corners, t.opacity, Crop::visible(t.crop))));
         }
@@ -186,7 +186,7 @@ impl Renderer {
         let mut overlays = Vec::with_capacity(thumbnail.overlays.len());
         let mut overlay_bounds = Vec::with_capacity(thumbnail.overlays.len());
         for overlay in &thumbnail.overlays {
-            let t = overlay.transform;
+            let t = &overlay.transform;
             if t.opacity <= 0.0 || t.scale <= 0.0 {
                 overlay_bounds.push(None);
                 continue;
@@ -197,7 +197,7 @@ impl Renderer {
                 .ok_or_else(|| anyhow!("INVALID_PROJECT: an image on the thumbnail is not an image of this project"))?;
             let image =
                 self.picture(asset).ok_or_else(|| anyhow!("Cannot decode {}, an image on the cover", asset.name))?;
-            let (size, corners) = placed(&image, &t, (tw, th), k);
+            let (size, corners) = placed(&image, t, (tw, th), k);
             let rect = Crop::visible(t.crop);
             overlay_bounds
                 .push(Some([crate::render::sub_quad(&corners, rect), corners].map(|q| q.map(|[x, y]| [x / k, y / k]))));
@@ -312,7 +312,7 @@ fn layer(image: Image, corners: Quad, opacity: f32, rect: [f32; 4]) -> Layer {
         reveal: None,
         transfer: Transfer::Sdr,
         mask,
-        shape_mask: None,
+        shape_masks: Default::default(),
         matte: None,
         key: None,
         effects: Vec::new(),

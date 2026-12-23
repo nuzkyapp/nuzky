@@ -10,6 +10,7 @@ import { stopPicking, useFollow } from "../../lib/follow";
 import { stopMarking, useObject } from "../../lib/object";
 import { toggleCompare, toggleFullPreview, toggleMuted, usePreview } from "../../lib/preview";
 import { isGraded } from "../../lib/looks";
+import { useMaskUi } from "../../lib/maskUi";
 import { togglePreviewWindow, usePreviewWindow } from "../../lib/previewWindow";
 import { pictureAspect, useReels } from "../../lib/reels";
 import { closeSource, seekSource, sourceDuration, toggleSourcePlay, useSource } from "../../lib/source";
@@ -24,6 +25,8 @@ import { IconButton, LockReason, RangeInput, trapTab } from "../ui";
 import { KindIcon } from "../panel/assets";
 import { FollowPicker, FollowStatus } from "./FollowPicker";
 import { LayerOverlay } from "./LayerOverlay";
+import { MaskOverlay } from "./MaskOverlay";
+import { MaskPen, MaskPenStatus } from "./MaskPen";
 import { ObjectBrush, ObjectBrushStatus } from "./ObjectBrush";
 import { EmptyShotHint } from "./EmptyShotHint";
 import { PreviewDrop } from "./PreviewDrop";
@@ -189,6 +192,7 @@ export function Preview() {
   const picking = useFollow((s) => !!s.picking);
   const pickingScreen = useKey((s) => !!s.picking);
   const marking = useObject((s) => !!s.marking);
+  const drawing = useMaskUi((s) => !!s.drawing);
   const { togglePlay, seek } = useEditor.getState();
   const sectionRef = useRef<HTMLElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -304,8 +308,9 @@ export function Preview() {
     setShowSafe(!showSafe);
   };
   // The brush's chip would cover the bottom of a tall picture, where feet and the base of a product are.
-  const room = marking ? Math.max(1, box.h - 2 * CHIP_ROOM) : box.h;
+  const room = marking || drawing ? Math.max(1, box.h - 2 * CHIP_ROOM) : box.h;
   const fit = box.w / room > aspect ? { h: room, w: room * aspect } : { w: box.w, h: box.w / aspect };
+  const bleed = { x: (box.w - fit.w) / 2, y: (box.h - fit.h) / 2 };
   const empty = duration === 0;
   const sourceAspect = sourcePreview ? sourcePreview.width / sourcePreview.height : source && source.width > 0 && source.height > 0 ? source.width / source.height : 16 / 9;
   const scrub = source && source.kind !== "image" ? SCRUB : 0;
@@ -345,6 +350,7 @@ export function Preview() {
         {!cover && <FollowStatus />}
         {!cover && <ScreenPickerStatus />}
         {!cover && <ObjectBrushStatus />}
+        {!cover && <MaskPenStatus />}
         {!cover && <FacesStatus />}
         {!cover && <SplitSoundStatus />}
         {source && (
@@ -397,8 +403,14 @@ export function Preview() {
             {!empty && !engineError && canvas && fit.w > 0 && !reels && compare === null && !cover && picking && <FollowPicker width={fit.w} height={fit.h} />}
             {!empty && !engineError && canvas && fit.w > 0 && !reels && compare === null && !cover && pickingScreen && <ScreenPicker width={fit.w} height={fit.h} />}
             {!empty && !engineError && canvas && fit.w > 0 && !reels && compare === null && !cover && marking && <ObjectBrush width={fit.w} height={fit.h} />}
-            {!empty && !engineError && canvas && fit.w > 0 && !reels && !looks && compare === null && !picking && !pickingScreen && !marking && <LayerOverlay width={fit.w} height={fit.h} bleed={{ x: (box.w - fit.w) / 2, y: (box.h - fit.h) / 2 }} />}
-            {!empty && !engineError && !reels && !looks && !cover && compare === null && !picking && !pickingScreen && !marking && <EmptyShotHint />}
+            {!empty && !engineError && canvas && fit.w > 0 && !reels && compare === null && !cover && drawing && <MaskPen width={fit.w} height={fit.h} />}
+            {!empty && !engineError && canvas && fit.w > 0 && !reels && !looks && compare === null && !picking && !pickingScreen && !marking && !drawing && (
+              <>
+                <LayerOverlay width={fit.w} height={fit.h} bleed={bleed} />
+                {!cover && <MaskOverlay width={fit.w} height={fit.h} bleed={bleed} />}
+              </>
+            )}
+            {!empty && !engineError && !reels && !looks && !cover && compare === null && !picking && !pickingScreen && !marking && !drawing && <EmptyShotHint />}
             {!empty && !engineError && canvas && !reels && !looks && !cover && <PreviewDrop canvas={canvas} />}
             {compare !== null && !empty && !engineError && !reels && !cover && !source && fit.w > 0 && <CompareDivider width={fit.w} />}
             <VoiceoverCountdown />

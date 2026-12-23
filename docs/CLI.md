@@ -20,7 +20,7 @@ The usage of each command is the program's own help, which `nuzky` without argum
 
 - **Projects:** [`new`](#nuzky-new), [`timelines`](#nuzky-timelines), [`probe`](#nuzky-probe)
 - **Look and export:** [`frame`](#nuzky-frame), [`render`](#nuzky-render), [`timeline`](#nuzky-timeline), [`bench`](#nuzky-bench)
-- **Change a clip:** [`chroma-key`](#nuzky-chroma-key), [`sound-effects`](#nuzky-sound-effects), [`cutout`](#nuzky-cutout), [`stabilize`](#nuzky-stabilize), [`enhance`](#nuzky-enhance), [`curve`](#nuzky-curve)
+- **Change a clip:** [`chroma-key`](#nuzky-chroma-key), [`sound-effects`](#nuzky-sound-effects), [`cutout`](#nuzky-cutout), [`stabilize`](#nuzky-stabilize), [`enhance`](#nuzky-enhance), [`clip-masks`](#nuzky-clip-masks), [`curve`](#nuzky-curve)
 - **Voice and sound:** [`split-voice`](#nuzky-split-voice), [`voices`](#nuzky-voices), [`voices download`](#nuzky-voices-download), [`speech-models`](#nuzky-speech-models), [`speech-models download`](#nuzky-speech-models-download), [`speech-models remove`](#nuzky-speech-models-remove), [`read-aloud`](#nuzky-read-aloud)
 - **Covers:** [`thumbnail-frames`](#nuzky-thumbnail-frames), [`mask`](#nuzky-mask), [`thumbnail`](#nuzky-thumbnail), [`vision-models`](#nuzky-vision-models)
 - **Templates and style:** [`template list`](#nuzky-template-list), [`template save`](#nuzky-template-save), [`template use`](#nuzky-template-use), [`template export`](#nuzky-template-export), [`template import`](#nuzky-template-import), [`style learn`](#nuzky-style-learn), [`style compare`](#nuzky-style-compare), [`style template`](#nuzky-style-template)
@@ -476,6 +476,38 @@ nuzky enhance video.nuzky a8574acaf99c --compare 44 before.png after.png
 
 ```text
 {"height":2160,"helps":false,"seconds":191.0,"sharper":1.0390856266021729,"width":3840}
+```
+
+### nuzky clip-masks
+
+Show a clip through shapes, each adding to the picture or taking away from it.
+
+```text
+nuzky clip-masks <project.json> <clip id> [<masks JSON | @file | -> | off]
+```
+
+the masks of a video or image clip as JSON, those of its first keyframe when it has any; with a list, that of a\
+file or of the standard input, the clip shows through those shapes instead, in every keyframe alike, and the\
+project is saved, which must not be open in Nuzky; off shows the whole picture. Up to 8, in the order they apply, each as agents send them:\
+[{"kind":"heart","width":0.6,"height":0.4},{"kind":"circle","mode":"subtract","feather":0.1}]\
+kinds: circle, rectangle, linear, mirror, heart, star, path with its points; the rest as `nuzky mcp` describes it
+
+**Not settled yet:** Added after Nuzky 0.1.21.
+
+**Writes:** Saves the change in the project file. Without a list of masks, nothing.
+
+**Output:** The masks as JSON on the standard output, the first one applied first.
+
+**Errors:** The project is open in Nuzky or used by an agent, the clip id is not in it, or it is not a video or an image. A list of more than 8 masks or a value out of range fails too.
+
+**Example**
+
+```sh
+nuzky clip-masks video.nuzky dcc76ce50852 '[{"kind":"heart","width":0.6,"height":0.4},{"kind":"circle","mode":"subtract","feather":0.1}]'
+```
+
+```text
+{"masks":[{"feather":0.0,"height":0.4000000059604645,"kind":"heart","rotation":0.0,"width":0.6000000238418579,"x":0.0,"y":0.0},{"feather":0.10000000149011612,"height":0.5,"kind":"circle","mode":"subtract","rotation":0.0,"width":0.5,"x":0.0,"y":0.0}]}
 ```
 
 ### nuzky curve

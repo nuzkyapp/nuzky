@@ -618,7 +618,8 @@ The low-level tool: apply a batch of edits, all or none. Anything the other tool
   ThumbnailFormat = "cover_9x16" | "youtube_16x9"
   TimeRange = {endUs: integer, startUs: integer}
   TrackSide = "above" | "below"
-  Transform = {crop?: {bottom?: number, left?: number, right?: number, top?: number}, mask?: {feather?: number, height?: number, invert?: boolean, kind?: "circle" | "rectangle" | "linear", rotation?: number, width?: number, x?: number, y?: number}, opacity: number, rotation: number, scale: number, x: number, y: number}
+  Transform = {crop?: {bottom?: number, left?: number, right?: number, top?: number}, mask?: Mask, masks?: Mask[], opacity: number, rotation: number, scale: number, x: number, y: number}
+  Mask = {feather?: number, height?: number, invert?: boolean, kind?: "circle" | "rectangle" | "linear" | "mirror" | "heart" | "star" | "path", mode?: "add" | "subtract", points?: number[][], rotation?: number, width?: number, x?: number, y?: number}
   TransformPatch = {opacity?: number, rotation?: number, scale?: number, x?: number, y?: number}
   Transition = {durationUs: integer, kind: "dissolve" | "fadeBlack" | "fadeWhite" | "slideLeft" | "slideUp" | "zoomIn" | "wipeLeft" | "blur" | "slideRight" | "slideDown" | "wipeRight" | "wipeUp" | "wipeDown" | "zoomOut" | "spin" | "whipLeft" | "whipRight" | "whipUp" | "whipDown" | "circle" | "split" | "crossZoom" | "glitch" | "mosaic" | "filmBurn", look?: Effect}
   VoiceEffect = {kind: "higher" | "lower" | "telephone" | "megaphone" | "none" | "robot" | "radio", strength?: number}
@@ -1133,7 +1134,8 @@ Put an emoji or one of Nuzky's stickers over the video.
 - `transform` (object; optional): Defaults to centred, longer side 30% of the canvas's shorter side.
 
   ```ts
-  {crop?: {bottom?: number, left?: number, right?: number, top?: number}, mask?: {feather?: number, height?: number, invert?: boolean, kind?: "circle" | "rectangle" | "linear", rotation?: number, width?: number, x?: number, y?: number}, opacity: number, rotation: number, scale: number, x: number, y: number} | null
+  {crop?: {bottom?: number, left?: number, right?: number, top?: number}, mask?: Mask, masks?: Mask[], opacity: number, rotation: number, scale: number, x: number, y: number} | null
+  Mask = {feather?: number, height?: number, invert?: boolean, kind?: "circle" | "rectangle" | "linear" | "mirror" | "heart" | "star" | "path", mode?: "add" | "subtract", points?: number[][], rotation?: number, width?: number, x?: number, y?: number}
   ```
 
 **Output:** The new `clip_id`, its time and place, and which `sticker` it is.

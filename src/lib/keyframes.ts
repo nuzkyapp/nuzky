@@ -101,17 +101,26 @@ export function moveHandle(curve: Curve, end: 0 | 1, x: number, y: number): Curv
 
 const MASK_VALUES = ["x", "y", "width", "height", "rotation", "feather"] as const;
 
-/** The mask between two keyframes, as the engine's `keyframed`: the shape and its inversion hold until the next one. */
-function lerpMask(a: Mask | null | undefined, b: Mask | null | undefined, m: (x: number, y: number) => number): Mask | null | undefined {
-  if (!a || !b || a.kind !== b.kind || !a.invert !== !b.invert) return a;
-  return { ...a, ...Object.fromEntries(MASK_VALUES.map((k) => [k, m(a[k], b[k])])) };
+/** A layer's masks from the first to the last; the project keeps a single one as `mask`. */
+export const masksOf = (t: Pick<Transform, "mask" | "masks"> | null | undefined): Mask[] => (t?.masks?.length ? t.masks : t?.mask ? [t.mask] : []);
+
+/** The part of a transform that gives it these masks in place of those it has. */
+export const withMasks = (masks: Mask[]): Pick<Transform, "mask" | "masks"> => ({ mask: undefined, masks });
+
+const samePoints = (a: Mask, b: Mask) => (a.points?.length ?? 0) === (b.points?.length ?? 0) && (a.points ?? []).every(([x, y], i) => x === b.points![i][0] && y === b.points![i][1]);
+const sameShape = (a: Mask, b: Mask) => a.kind === b.kind && !a.invert === !b.invert && (a.mode ?? "add") === (b.mode ?? "add") && samePoints(a, b);
+
+/** The masks between two keyframes, as the engine's `between`: a shape and what it does hold until the next one. */
+function lerpMasks(a: Mask[], b: Mask[], m: (x: number, y: number) => number): Mask[] {
+  if (a.length !== b.length) return a;
+  return a.map((mask, i) => (sameShape(mask, b[i]) ? { ...mask, ...Object.fromEntries(MASK_VALUES.map((k) => [k, m(mask[k], b[i][k])])) } : mask));
 }
 
 function lerp(a: Transform, b: Transform, f: number): Transform {
   const m = (x: number, y: number) => x + (y - x) * f;
   const t: Transform = { x: m(a.x, b.x), y: m(a.y, b.y), scale: m(a.scale, b.scale), rotation: m(a.rotation, b.rotation), opacity: m(a.opacity, b.opacity) };
-  const mask = lerpMask(a.mask, b.mask, m);
-  if (mask) t.mask = mask;
+  const masks = lerpMasks(masksOf(a), masksOf(b), m);
+  if (masks.length > 0) t.masks = masks;
   // A keyframe without a crop shows the whole layer.
   if (a.crop || b.crop) {
     const [ca, cb] = [a.crop ?? NO_CROP, b.crop ?? NO_CROP];
@@ -131,7 +140,7 @@ function drawable(t: Transform): Transform {
     return [a * fits, b * fits];
   };
   const out: Transform = { ...t, scale: Math.max(LEAST, t.scale), opacity: within(t.opacity) };
-  if (t.mask) out.mask = { ...t.mask, width: Math.max(LEAST, t.mask.width), height: Math.max(LEAST, t.mask.height), feather: within(t.mask.feather) };
+  if (t.masks) out.masks = t.masks.map((m) => ({ ...m, width: Math.max(LEAST, m.width), height: Math.max(LEAST, m.height), feather: within(m.feather) }));
   if (t.crop) {
     const [[left, right], [top, bottom]] = [sides(t.crop.left, t.crop.right), sides(t.crop.top, t.crop.bottom)];
     out.crop = { left, top, right, bottom };
@@ -187,14 +196,13 @@ function motionCentre(canvas: Canvas, kind: MotionKind): [number, number] {
 }
 
 const near = (a: number, b: number) => Math.abs(a - b) < 1e-4;
-const sameMask = (a: Mask | null | undefined, b: Mask | null | undefined) =>
-  !a || !b ? !a === !b : a.kind === b.kind && !a.invert === !b.invert && MASK_VALUES.every((k) => near(a[k], b[k]));
-/** The same transform, crop and mask included, so a keyframe edited by hand never passes for a preset. */
+const sameMasks = (a: Mask[], b: Mask[]) => a.length === b.length && a.every((m, i) => sameShape(m, b[i]) && MASK_VALUES.every((k) => near(m[k], b[i][k])));
+/** The same transform, crop and masks included, so a keyframe edited by hand never passes for a preset. */
 const close = (a: Transform, b: Transform) =>
   (["x", "y", "scale", "rotation", "opacity"] as const).every((k) => near(a[k], b[k])) &&
   !a.crop === !b.crop &&
   (!a.crop || !b.crop || (["left", "top", "right", "bottom"] as const).every((k) => near(a.crop![k], b.crop![k]))) &&
-  sameMask(a.mask, b.mask);
+  sameMasks(masksOf(a), masksOf(b));
 
 /**
  * The motion preset the clip's keyframes are, with its strength, or null for none or keyframes of
@@ -217,5 +225,5 @@ export function motionOf(clip: Clip, canvas: Canvas): { kind: MotionKind; streng
   return null;
 }
 
-/** A transform's crop and mask, which have sections of their own, so Reset transform keeps them. */
-export const cropAndMask = ({ crop, mask }: Transform): Pick<Transform, "crop" | "mask"> => ({ crop, mask });
+/** A transform's crop and masks, which have sections of their own, so Reset transform keeps them. */
+export const cropAndMasks = (t: Transform): Pick<Transform, "crop" | "mask" | "masks"> => ({ crop: t.crop, ...withMasks(masksOf(t)) });

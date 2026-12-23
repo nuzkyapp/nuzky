@@ -255,7 +255,7 @@ mod tests {
     fn a_shot_fits_its_time_and_one_too_short_is_refused() {
         let whole = Transform::default();
         let long = picture("long.mp4", AssetKind::Video, (1080, 1920), 9_000_000);
-        let (mut p, id) = project((1080, 1920), whole, &long);
+        let (mut p, id) = project((1080, 1920), whole.clone(), &long);
         let clip = fill(&mut p, &id, &long, Some(8_500_000)).unwrap();
         let ClipContent::Media { source_in_us, speed, .. } = clip.content else { panic!() };
         assert_eq!(
@@ -267,7 +267,7 @@ mod tests {
         assert_eq!(p.format(), 1);
 
         let short = picture("short.mp4", AssetKind::Video, (1080, 1920), 1_200_000);
-        let (mut p, id) = project((1080, 1920), whole, &short);
+        let (mut p, id) = project((1080, 1920), whole.clone(), &short);
         let clip = fill(&mut p, &id, &short, None).unwrap();
         let ClipContent::Media { speed, keep_pitch, .. } = clip.content else { panic!() };
         assert_eq!(clip.duration_us, 2_000_000, "the rhythm of the template stays");

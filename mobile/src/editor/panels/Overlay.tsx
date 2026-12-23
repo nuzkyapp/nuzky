@@ -15,7 +15,7 @@ import {
 import { StyleSheet, View } from 'react-native';
 
 import { fillScale } from '../../../../src/lib/framing';
-import { motionOf, ownTransform } from '../../../../src/lib/keyframes';
+import { masksOf, motionOf, ownTransform } from '../../../../src/lib/keyframes';
 import { keyOf } from '../../../../src/lib/screenKey';
 import { isPip, placedIn, rotated, splitsFor } from '../../../../src/lib/splitScreen';
 import { edit } from '../../engine';
@@ -236,7 +236,7 @@ export const PICTURE_TOOLS: ItemTool[] = [
     Icon: VenetianMask,
     kinds: ['video', 'overlay'],
     when: isMedia,
-    useOn: ({ clip }) => !!ownTransform(clip).mask || clip.keyframes.some((k) => !!k.transform.mask),
+    useOn: ({ clip }) => [ownTransform(clip), ...clip.keyframes.map((k) => k.transform)].some((t) => masksOf(t).length > 0),
     Panel: MaskPanel,
   },
   {

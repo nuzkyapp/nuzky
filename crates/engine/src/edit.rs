@@ -168,6 +168,9 @@ pub struct Limits {
     pub max_motion_strength: f64,
     /// The longest side of a shape, in the canvas's shorter sides.
     pub max_shape_side: f32,
+    /// The most masks a clip takes and the most corners of one drawn by them.
+    pub max_masks: usize,
+    pub max_mask_points: usize,
 }
 
 pub static LIMITS: std::sync::LazyLock<Limits> = std::sync::LazyLock::new(|| Limits {
@@ -179,6 +182,8 @@ pub static LIMITS: std::sync::LazyLock<Limits> = std::sync::LazyLock::new(|| Lim
     min_motion_strength: *MOTION_STRENGTHS.start(),
     max_motion_strength: *MOTION_STRENGTHS.end(),
     max_shape_side: crate::model::MAX_SHAPE_SIDE,
+    max_masks: crate::model::MAX_MASKS,
+    max_mask_points: *crate::model::MASK_POINTS.end(),
 });
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -265,7 +270,7 @@ pub fn cell_transform(canvas: &Canvas, asset: &Asset, [left, top, right, bottom]
         rotation: 0.0,
         opacity,
         crop: (x > 0.0 || y > 0.0).then_some(Crop { left: x, top: y, right: x, bottom: y }),
-        mask: None,
+        masks: Default::default(),
     }
 }
 
@@ -3875,12 +3880,12 @@ impl Project {
             let base = match &clip.content {
                 ClipContent::Media { transform, .. }
                 | ClipContent::Text { transform, .. }
-                | ClipContent::Shape { transform, .. } => *transform,
+                | ClipContent::Shape { transform, .. } => transform.clone(),
                 ClipContent::Adjustment { .. } | ClipContent::Graphic { .. } => continue,
             };
             // Scaled about (fx, fy), so the picture there stays where it is.
             let (x, y) = (base.x + (zoom - 1.0) * (base.x - fx), base.y + (zoom - 1.0) * (base.y - fy));
-            let zoomed = Transform { x, y, scale: base.scale * zoom, ..base };
+            let zoomed = Transform { x, y, scale: base.scale * zoom, ..base.clone() };
             let (from, to) = if kind == MotionKind::PullOut { (zoomed, base) } else { (base, zoomed) };
             // At the ends of the whole range, outside the clip where it is only a part, so the clips
             // under a range follow one curve.
@@ -3926,7 +3931,7 @@ impl Project {
             };
             parts.push((ti, ci, placed));
         }
-        for (i, &(ti, ci, placed)) in parts.iter().enumerate() {
+        for (i, (ti, ci, placed)) in parts.iter().cloned().enumerate() {
             let clip = &mut self.tracks[ti].clips[ci];
             if let ClipContent::Media { transform, shape, .. } = &mut clip.content {
                 *transform = placed;
@@ -4183,12 +4188,14 @@ impl Project {
                     let (max_width, even_lines) =
                         if caption { (s.max_width, s.even_lines) } else { (style.max_width, style.even_lines) };
                     *s = TextStyle { max_width, even_lines, ..style.clone() };
-                    *t = *transform;
-                    clip.keyframes = from.keyframes.iter().map(|k| Keyframe { t_us: stretch(k.t_us), ..*k }).collect();
+                    *t = transform.clone();
+                    clip.keyframes =
+                        from.keyframes.iter().map(|k| Keyframe { t_us: stretch(k.t_us), ..k.clone() }).collect();
                 }
                 (ClipContent::Graphic { transform, .. }, ClipContent::Graphic { transform: t, .. }) => {
-                    *t = *transform;
-                    clip.keyframes = from.keyframes.iter().map(|k| Keyframe { t_us: stretch(k.t_us), ..*k }).collect();
+                    *t = transform.clone();
+                    clip.keyframes =
+                        from.keyframes.iter().map(|k| Keyframe { t_us: stretch(k.t_us), ..k.clone() }).collect();
                 }
                 (
                     ClipContent::Media { adjust, background, shape, transform, log, lut, chroma_key, .. },
@@ -4208,7 +4215,7 @@ impl Project {
                     (*lg, *lt) = (*log, lut.clone());
                     *b = background.clone();
                     *sh = shape.clone();
-                    (t.crop, t.mask) = (transform.crop, transform.mask);
+                    (t.crop, t.masks) = (transform.crop, transform.masks.clone());
                     clip.effects = from.effects.clone();
                     let t = &*t;
                     clip.keyframes = from
@@ -4281,8 +4288,9 @@ impl Project {
                 ) => {
                     let look = ShapeStyle { width: s.width, height: s.height, ..style.clone() };
                     *s = look.bounded(*k, &self.canvas);
-                    *t = *transform;
-                    clip.keyframes = from.keyframes.iter().map(|k| Keyframe { t_us: stretch(k.t_us), ..*k }).collect();
+                    *t = transform.clone();
+                    clip.keyframes =
+                        from.keyframes.iter().map(|k| Keyframe { t_us: stretch(k.t_us), ..k.clone() }).collect();
                 }
                 _ => {
                     out.skipped.push(id);
@@ -4392,7 +4400,7 @@ impl Project {
 
 /// Where `key` takes a clip framed as `to` when it takes one framed as `base` there: zoomed as much about the same
 /// canvas point, so a motion keeps zooming into what it zoomed into; shifted, turned and faded as much; with the
-/// key's crop and mask.
+/// key's crop and masks.
 fn follow(base: &Transform, key: &Transform, to: &Transform) -> Transform {
     let zoom = if base.scale > 0.0 { key.scale / base.scale } else { 1.0 };
     Transform {
@@ -4402,7 +4410,7 @@ fn follow(base: &Transform, key: &Transform, to: &Transform) -> Transform {
         rotation: to.rotation + key.rotation - base.rotation,
         opacity: (to.opacity + key.opacity - base.opacity).clamp(0.0, 1.0),
         crop: key.crop,
-        mask: key.mask,
+        masks: key.masks.clone(),
     }
 }
 
@@ -4525,7 +4533,7 @@ fn caption_clips(
                     ..w
                 })
                 .collect();
-            let content = ClipContent::Text { text: s.text, style: style.clone(), transform, words };
+            let content = ClipContent::Text { text: s.text, style: style.clone(), transform: transform.clone(), words };
             let clip = Clip::new(new_id(), s.start_us, (s.end_us - s.start_us).max(min), content);
             Clip { anim_in, anim_out, reading: s.reading, ..clip }
         })

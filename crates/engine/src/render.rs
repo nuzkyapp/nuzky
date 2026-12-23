@@ -333,7 +333,7 @@ fn placement(
 /// Moves a video or picture of `size` canvas pixels to where the colour fields above it leave it room.
 fn push(project: &Project, clip: &Clip, t_us: i64, transform: &mut Transform, size: (f32, f32)) {
     let (w, h) = (project.canvas.width.max(1) as f32, project.canvas.height.max(1) as f32);
-    let place = Transform { rotation: 0.0, ..*transform };
+    let place = Transform { rotation: 0.0, ..transform.clone() };
     let own = quad(&place, (size.0 * place.scale, size.1 * place.scale), w, h, 1.0);
     let [corner, _, far, _] = sub_quad(&own, Crop::visible(place.crop));
     let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK);
@@ -357,7 +357,7 @@ fn push(project: &Project, clip: &Clip, t_us: i64, transform: &mut Transform, si
 /// Whether a video or picture over the footage is as large as it, so it is seen in its place, unlike a logo in a corner.
 fn stands_in(project: &Project, transform: &Transform, size: (f32, f32)) -> bool {
     let (w, h) = (project.canvas.width.max(1) as f32, project.canvas.height.max(1) as f32);
-    let place = Transform { rotation: 0.0, ..*transform };
+    let place = Transform { rotation: 0.0, ..transform.clone() };
     let own = quad(&place, (size.0 * place.scale, size.1 * place.scale), w, h, 1.0);
     let [corner, _, far, _] = sub_quad(&own, Crop::visible(place.crop));
     let (across, down) = ((far[0] - corner[0]) / w, (far[1] - corner[1]) / h);
@@ -427,7 +427,7 @@ fn headroom(project: &Project, clip: &Clip, asset: &Asset) -> f32 {
     let needed = |t: &Transform| {
         let corners = quad(t, (size.0 * t.scale, size.1 * t.scale), w, h, 1.0);
         let [topleft, _, bottomright, _] = sub_quad(&corners, Crop::visible(t.crop));
-        let covers = t.mask.is_none()
+        let covers = t.masks.is_empty()
             && t.rotation.rem_euclid(360.0) < 0.01
             && topleft.iter().all(|v| *v <= 1.0)
             && bottomright[0] >= w - 1.0
@@ -573,7 +573,7 @@ fn intersects_rect(corners: &Quad, rect: [f32; 4]) -> bool {
 }
 
 fn placement_quad(project: &Project, place: &Placement, k: f32) -> Quad {
-    let Pose { mut transform, stretch, shift, hinge, .. } = place.pose;
+    let Pose { mut transform, stretch, shift, hinge, .. } = place.pose.clone();
     let scale = transform.scale * k;
     let size = (place.size.0 * scale * stretch[0], place.size.1 * scale * stretch[1]);
     let (cw, ch) = (project.canvas.width as f32, project.canvas.height as f32);
@@ -602,13 +602,7 @@ fn decode_resolution(
     steadied: f32,
     enhanced: bool,
 ) -> (u32, u32) {
-    let base = match clip.content {
-        ClipContent::Media { transform, .. }
-        | ClipContent::Text { transform, .. }
-        | ClipContent::Shape { transform, .. }
-        | ClipContent::Graphic { transform, .. } => transform.scale,
-        ClipContent::Adjustment { .. } => 1.0,
-    };
+    let base = clip.own_transform().map_or(1.0, |t| t.scale);
     let keyed = clip.keyframes.iter().map(|key| key.transform.scale).reduce(f32::max);
     let past = extremes(clip).iter().map(|t| t.scale).reduce(f32::max);
     // An overshoot counts in steps too, so dragging a curve does not start the decoder over each time.
@@ -695,9 +689,9 @@ impl Renderer {
         self.compare = split.filter(|s| s.is_finite()).map(|s| s.clamp(0.0, 1.0));
     }
 
-    /// Draws this clip as recorded, without its chroma key, cut out object or background, so the user can pick the
-    /// screen's colour or mark an object in the picture. Only the
-    /// preview sets it; an export never does.
+    /// Draws this clip as recorded, without its chroma key, cut out object, background or masks, so the user can pick
+    /// the screen's colour, mark an object or draw a mask in the picture. Only the preview sets it; an export never
+    /// does.
     pub fn set_unkeyed(&mut self, clip_id: Option<String>) {
         self.unkeyed = clip_id;
     }
@@ -1275,7 +1269,7 @@ impl Renderer {
             reveal: layer.reveal,
             transfer: layer.transfer,
             mask,
-            shape_mask: None,
+            shape_masks: Default::default(),
             matte: None,
             key: None,
             effects: Vec::new(),
@@ -1543,7 +1537,7 @@ impl Renderer {
                 if *eye_contact && asset.kind == AssetKind::Video {
                     frame = self.eyes_for(project, asset, source_t, frame)?;
                 }
-                // The clip whose screen or object is being picked shows as recorded.
+                // The clip whose screen or object is being picked, or which gets a mask drawn, shows as recorded.
                 let picking = self.unkeyed.as_ref() == Some(&clip.id);
                 if !picking {
                     key = Key::of(chroma_key);
@@ -1661,7 +1655,11 @@ impl Renderer {
             reveal: None,
             transfer,
             mask: layer_mask(project, clip, &transform, k),
-            shape_mask: transform.mask,
+            shape_masks: if self.unkeyed.as_ref() == Some(&clip.id) {
+                Default::default()
+            } else {
+                transform.masks.clone()
+            },
             matte,
             effects,
             color,
@@ -2404,7 +2402,7 @@ pub(crate) fn solid(image: &Image, w: u32, h: u32) -> Layer {
         reveal: None,
         transfer: Transfer::Sdr,
         mask: None,
-        shape_mask: None,
+        shape_masks: Default::default(),
         matte: None,
         key: None,
         effects: Vec::new(),

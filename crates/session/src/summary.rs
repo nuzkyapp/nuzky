@@ -230,14 +230,8 @@ fn crop(clip: &Clip) -> Option<Crop> {
     }
 }
 
-fn mask(clip: &Clip) -> Option<Mask> {
-    match &clip.content {
-        ClipContent::Media { transform, .. }
-        | ClipContent::Text { transform, .. }
-        | ClipContent::Shape { transform, .. }
-        | ClipContent::Graphic { transform, .. } => transform.mask,
-        ClipContent::Adjustment { .. } => None,
-    }
+fn masks(clip: &Clip) -> &[Mask] {
+    clip.own_transform().map_or(&[], |t| &t.masks)
 }
 
 /// The file and the time in it the main track shows at `t_us`.
@@ -546,11 +540,14 @@ fn summarize_timeline(before: &Project, after: &Project) -> Vec<RunChange> {
             if sh1 != sh2 || (crop(clip) != crop(o) && clip.keyframes == o.keyframes && !framed) {
                 push("Changed the crop or shape of");
             }
-            if mask(clip) != mask(o) && clip.keyframes == o.keyframes {
-                push(match (mask(o).is_some(), mask(clip).is_some()) {
-                    (false, true) => "Added a mask to",
-                    (true, false) => "Removed the mask of",
-                    _ => "Changed the mask of",
+            if masks(clip) != masks(o) && clip.keyframes == o.keyframes {
+                push(match (masks(o).len(), masks(clip).len()) {
+                    (was, now) if now > was => "Added a mask to",
+                    (1, 0) => "Removed the mask of",
+                    (_, 0) => "Removed the masks of",
+                    (was, now) if now < was => "Removed a mask of",
+                    (1, _) => "Changed the mask of",
+                    _ => "Changed the masks of",
                 });
             }
             if o1 != o2 {

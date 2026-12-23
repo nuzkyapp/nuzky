@@ -6,12 +6,12 @@ use nuzky_engine::{
     Project,
     model::{
         Adjust, Asset, AssetKind, Background, CURVE_REACH, ChromaKey, Clip, ClipContent, Ease, EffectValue,
-        LETTER_SPACING, LINE_SPACING, LOOP_ROUND_US, Lut, MAX_BORDER_WIDTH, MAX_CANVAS_SIDE, MAX_CHAPTER_TITLE_CHARS,
-        MAX_CHAPTERS, MAX_CLIP_EFFECTS, MAX_CORRECTION_CHARS, MAX_FONT_HEIGHT_RATIO, MAX_LEFT_OUT, MAX_LEFT_OUT_CHARS,
-        MAX_MASK_OFFSET, MAX_MASK_SIZE, MAX_REEL_HOOK_CHARS, MAX_REEL_TITLE_CHARS, MAX_REEL_WHY_CHARS,
-        MAX_SCRIPT_CHARS, MAX_SHADOW, MAX_SHAPE_SIDE, MAX_SHAPE_STROKE, MAX_SPEECH_CUTS, MAX_TEXT_WIDTH_RATIO,
-        ReelCandidate, ReelStatus, Stabilize, TextStyle, Thumbnail, TrackKind, Transform, language_name,
-        max_stroke_width, unit_of,
+        LETTER_SPACING, LINE_SPACING, LOOP_ROUND_US, Lut, MASK_POINTS, MAX_BORDER_WIDTH, MAX_CANVAS_SIDE,
+        MAX_CHAPTER_TITLE_CHARS, MAX_CHAPTERS, MAX_CLIP_EFFECTS, MAX_CORRECTION_CHARS, MAX_FONT_HEIGHT_RATIO,
+        MAX_LEFT_OUT, MAX_LEFT_OUT_CHARS, MAX_MASK_OFFSET, MAX_MASK_SIZE, MAX_MASKS, MAX_REEL_HOOK_CHARS,
+        MAX_REEL_TITLE_CHARS, MAX_REEL_WHY_CHARS, MAX_SCRIPT_CHARS, MAX_SHADOW, MAX_SHAPE_SIDE, MAX_SHAPE_STROKE,
+        MAX_SPEECH_CUTS, MAX_TEXT_WIDTH_RATIO, MaskKind, ReelCandidate, ReelStatus, Stabilize, TextStyle, Thumbnail,
+        TrackKind, Transform, language_name, max_stroke_width, unit_of,
     },
     timelines::{Closed, MAX_TIMELINE_NAME_CHARS, MAX_TIMELINES},
 };
@@ -331,7 +331,8 @@ fn transform(value: &Transform) -> Result<()> {
             "INVALID_PROJECT: a crop must leave part of the layer visible"
         );
     }
-    if let Some(m) = value.mask {
+    ensure!(value.masks.len() <= MAX_MASKS, "INVALID_PROJECT: a clip takes up to {MAX_MASKS} masks");
+    for m in value.masks.iter() {
         ensure!(
             [m.x, m.y].iter().all(|v| v.is_finite() && v.abs() <= MAX_MASK_OFFSET)
                 && [m.width, m.height].iter().all(|v| v.is_finite() && *v > 0.0 && *v <= MAX_MASK_SIZE)
@@ -340,6 +341,16 @@ fn transform(value: &Transform) -> Result<()> {
             "INVALID_PROJECT: a mask's centre goes from -{MAX_MASK_OFFSET} to {MAX_MASK_OFFSET} of the layer, its width \
              and height above 0 up to {MAX_MASK_SIZE} times the layer's and its feather from 0 to 1"
         );
+        if m.kind == MaskKind::Path {
+            ensure!(
+                MASK_POINTS.contains(&m.points.len()) && m.points.iter().flatten().all(|v| (0.0..=1.0).contains(v)),
+                "INVALID_PROJECT: a path mask takes {} to {} points, each [x, y] from 0 to 1 of its width and height",
+                MASK_POINTS.start(),
+                MASK_POINTS.end()
+            );
+        } else {
+            ensure!(m.points.is_empty(), "INVALID_PROJECT: only a path mask has points");
+        }
     }
     Ok(())
 }

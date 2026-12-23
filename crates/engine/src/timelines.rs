@@ -754,13 +754,13 @@ mod tests {
     }
 
     #[test]
-    fn a_project_with_timelines_says_format_15_and_reads_back_whole() {
+    fn a_project_with_timelines_says_format_16_and_reads_back_whole() {
         let mut editor = talk();
         assert!(!serde_json::to_string(&editor.project).unwrap().contains("timelines"));
         editor.apply(vertical(FIRST_TIMELINE), None).unwrap();
         let saved = serde_json::to_vec(&crate::format::Saved::new(&editor.project)).unwrap();
         let opened = crate::format::read(&saved).unwrap();
-        assert_eq!((opened.version, opened.unknown.len()), (15, 0));
+        assert_eq!((opened.version, opened.unknown.len()), (16, 0));
         assert_eq!(opened.project, editor.project);
         // Something only a newer Nuzky knows is found on the timelines that are not open too.
         let mut newer: serde_json::Value = serde_json::from_slice(&saved).unwrap();

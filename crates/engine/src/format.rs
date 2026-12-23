@@ -37,8 +37,10 @@ pub const MIGRATIONS: &[Migration] = &[];
 /// `Project::caption_look`), 10 enhanced clips (`ClipContent::Media::enhance`), 11 the text a sound was read aloud from
 /// and the captions of it (`Asset::speech`, `Clip::reading`), 12 keyframe curves of the user's own (`Ease::Curve`), 13
 /// voice effects, equalizers and rooms (`ClipContent::Media::voice_effect`, `equalizer`, `room`), 14 objects cut out
-/// of clips (`ClipContent::Media::cutout`), 15 more than one timeline (`Project::timelines`).
-const ADDS_ONLY: &[u32] = &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+/// of clips (`ClipContent::Media::cutout`), 15 several masks on a clip, the mirror, heart, star and path among their
+/// shapes, and masks that take away (`Transform::masks`), 16 more than one timeline
+/// (`Project::timelines`).
+const ADDS_ONLY: &[u32] = &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
 
 /// The formats from `version` on that a step brings a file up from.
 fn steps(version: u32) -> impl Iterator<Item = u32> {
@@ -417,6 +419,48 @@ mod tests {
             set(serde_json::json!({"curve": [0.25, 1.5, 0.5, 1.0]})),
             (12, serde_json::json!({"curve": [0.25, 1.5, 0.5, 1.0]}))
         );
+    }
+
+    /// A project with one mask of the first three shapes is as every Nuzky saved it; what older Nuzky would drop or draw
+    /// otherwise needs format 15.
+    #[test]
+    fn one_plain_mask_saves_as_before_and_new_ones_in_format_15() {
+        let circle = serde_json::json!({"kind": "circle", "x": 0.1, "y": 0.0, "width": 0.5, "height": 0.25,
+            "rotation": 0.0, "feather": 0.5});
+        let with = |key: &str, value: Value| {
+            let mut file = today();
+            file["tracks"][1]["clips"][0]["content"]["transform"][key] = value;
+            file
+        };
+        let old = with("mask", circle.clone());
+        let opened = read(&serde_json::to_vec(&old).unwrap()).unwrap();
+        assert!(opened.unknown.is_empty() && !opened.newer());
+        assert_eq!(opened.project.version, 1);
+        let kept =
+            |p: &Project| serde_json::to_value(p).unwrap()["tracks"][1]["clips"][0]["content"]["transform"].clone();
+        assert_eq!(kept(&opened.project)["mask"]["kind"], "circle");
+        assert!(kept(&opened.project).get("masks").is_none());
+
+        let changed = |key: &str, value: Value| {
+            let mut mask = circle.clone();
+            mask[key] = value;
+            mask
+        };
+        for masks in [
+            vec![circle.clone(), circle.clone()],
+            vec![changed("kind", "heart".into())],
+            vec![changed("mode", "subtract".into())],
+        ] {
+            let opened = read(&serde_json::to_vec(&with("masks", masks.clone().into())).unwrap()).unwrap();
+            assert!(opened.unknown.is_empty() && !opened.newer(), "{:?}", opened.unknown);
+            assert_eq!(opened.project.version, 15);
+            let again = read(&serde_json::to_vec(&Saved::new(&opened.project)).unwrap()).unwrap();
+            assert_eq!(again.project, opened.project);
+            assert_eq!(again.project.tracks[1].clips[0].own_transform().unwrap().masks.len(), masks.len());
+        }
+        let mut both = with("mask", circle.clone());
+        both["tracks"][1]["clips"][0]["content"]["transform"]["masks"] = vec![circle.clone()].into();
+        assert!(format!("{:#}", read(&serde_json::to_vec(&both).unwrap()).unwrap_err()).contains("not both"));
     }
 
     /// Nuzky 0.1.21 reads formats up to 4 and exports the video without such a graphic, saying nothing.

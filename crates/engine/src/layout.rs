@@ -140,17 +140,7 @@ pub(crate) fn is_copy(copy: &Clip, of: &Clip) -> bool {
 
 /// The clip's own framing: its first keyframe when it has keyframes, which replace its transform.
 pub fn base(clip: &Clip) -> Transform {
-    match (&clip.content, clip.keyframes.first()) {
-        (_, Some(key)) => key.transform,
-        (
-            ClipContent::Media { transform, .. }
-            | ClipContent::Text { transform, .. }
-            | ClipContent::Shape { transform, .. }
-            | ClipContent::Graphic { transform, .. },
-            None,
-        ) => *transform,
-        (ClipContent::Adjustment { .. }, None) => Transform::default(),
-    }
+    clip.keyframes.first().map(|k| &k.transform).or(clip.own_transform()).cloned().unwrap_or_default()
 }
 
 /// The picture's size on the canvas at scale 1, which fits it inside.
