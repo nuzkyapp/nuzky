@@ -5,6 +5,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The name through which Flatpak starts a program outside the sandbox.
 const HOST: &str = "org.freedesktop.Flatpak";
@@ -85,16 +87,122 @@ fn in_documents(path: &Path) -> bool {
     matches!(parts[..], ["run", "flatpak", "doc", _, _] | ["run", "user", _, "doc", _, _])
 }
 
+/// Where the user's other programs find `path`: a file picked outside the folders the Flatpak sees is somewhere else for
+/// them.
+pub fn outside_path(path: PathBuf) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    if one_file_only(&path)
+        && let Some(outside) = portal_path(&path)
+    {
+        return outside;
+    }
+    path
+}
+
+/// What the document portal says about its file.
+#[cfg(target_os = "linux")]
+fn portal_path(path: &Path) -> Option<PathBuf> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut value = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: both names end in NUL, and the call writes at most the length it is given.
+    let length = unsafe {
+        let name = c"user.document-portal.host-path".as_ptr();
+        libc::getxattr(path.as_ptr(), name, value.as_mut_ptr().cast(), value.len())
+    };
+    value.truncate(usize::try_from(length).ok()?);
+    while value.last() == Some(&0) {
+        value.pop();
+    }
+    (!value.is_empty()).then(|| OsString::from_vec(value).into())
+}
+
+/// Why nobody would find a file an agent names at `path`, or puts there: the Flatpak does not see its folder, or has one
+/// of its own in that place, which goes when Nuzky quits. None outside a Flatpak.
+pub fn hidden(path: &Path) -> Option<String> {
+    let sandbox = sandbox()?;
+    let folder = path.ancestors().skip(1).find(|folder| folder.exists())?;
+    passing(folder).then(|| {
+        format!(
+            "FLATPAK_FOLDER: {} is out of reach: Nuzky runs in a Flatpak ({}). Of the user's folders it sees {}: copy a \
+             file there before you import it, and export there",
+            path.display(),
+            sandbox.id,
+            videos()
+        )
+    })
+}
+
+/// The user's Videos folder, by the name their system gives it.
+pub fn videos() -> String {
+    dirs::video_dir().map_or_else(|| "Videos".into(), |videos| videos.display().to_string())
+}
+
+/// Whether what is written in `folder` stays in the Flatpak's memory.
+fn passing(folder: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(folder) = std::ffi::CString::new(folder.as_os_str().as_bytes()) else { return false };
+        // SAFETY: statfs fills the structure it is given for a path that ends in NUL.
+        unsafe {
+            let mut about: libc::statfs = std::mem::zeroed();
+            libc::statfs(folder.as_ptr(), &mut about) == 0 && about.f_type == libc::TMPFS_MAGIC
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = folder;
+        false
+    }
+}
+
+/// The agent's processes outside the sandbox, which Nuzky does not see: the systemd scope they run in, where one that
+/// makes a process group of its own stays too.
+#[derive(Clone, Debug)]
+pub(crate) struct Scope(String);
+
+impl Scope {
+    /// Kills whatever is left of the agent.
+    pub(crate) fn kill(&self) {
+        let unit = format!("{}.scope", self.0);
+        let _ = Command::new("flatpak-spawn")
+            .args(["--host", "systemctl", "--user", "--quiet", "kill", "--signal=SIGKILL", &unit])
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+/// `on_host` for an agent that works a while, with the scope to end it by where the system has systemd.
+pub(crate) fn on_host_in_scope(command: Command) -> (Command, Option<Scope>) {
+    static SYSTEMD: LazyLock<bool> = LazyLock::new(|| {
+        let found = Command::new("flatpak-spawn").args(["--host", "sh", "-c", "command -v systemd-run"]).output();
+        found.is_ok_and(|output| output.status.success())
+    });
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    if !sandbox().is_some_and(|sandbox| sandbox.reaches_host) || !*SYSTEMD {
+        return (on_host(command), None);
+    }
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+    let scope = Scope(format!("nuzky-agent-{started}-{count}"));
+    // systemd-run becomes the program itself, so its pipes and signals stay the same.
+    let mut scoped = Command::new("systemd-run");
+    scoped.args(["--user", "--scope", "--quiet", "--collect", &format!("--unit={}", scope.0), "--"]);
+    (outside(&command, Some(scoped)), Some(scope))
+}
+
 /// `command`, to run outside the sandbox when the user lets Nuzky: with its folder and the variables it sets, and
 /// otherwise the user's own environment. Its pipes and process group are set on what this returns.
 pub fn on_host(command: Command) -> Command {
     match sandbox() {
-        Some(sandbox) if sandbox.reaches_host => outside(&command),
+        Some(sandbox) if sandbox.reaches_host => outside(&command, None),
         _ => command,
     }
 }
 
-fn outside(command: &Command) -> Command {
+/// `through`: a program outside that starts the command.
+fn outside(command: &Command, through: Option<Command>) -> Command {
     let option = |name: &str, value: &std::ffi::OsStr| {
         let mut option = OsString::from(name);
         option.push(value);
@@ -118,6 +226,9 @@ fn outside(command: &Command) -> Command {
             }
             None => without.push(option("--unset=", name)),
         }
+    }
+    if let Some(through) = through {
+        host.arg(through.get_program()).args(through.get_args());
     }
     if !without.is_empty() {
         host.arg("/usr/bin/env").args(without);
@@ -159,7 +270,7 @@ mod tests {
     fn a_program_outside_the_sandbox_keeps_its_folder_variables_and_arguments() {
         let mut command = Command::new("/home/me/.local/bin/claude");
         command.args(["-p", "a b"]).env("PATH", "/usr/bin").env_remove("CLAUDECODE").current_dir("/run/user/1000");
-        let host = outside(&command);
+        let host = outside(&command, None);
         assert_eq!(host.get_program(), "flatpak-spawn");
         let args: Vec<_> = host.get_args().map(|arg| arg.to_str().unwrap()).collect();
         assert_eq!(

@@ -1,5 +1,6 @@
 use crate::discover::AgentId;
 use crate::event::{AgentEvent, ErrorCode};
+use crate::flatpak::Scope;
 use crate::{antigravity, claude, codex, opencode};
 use anyhow::{Context, Result, bail};
 use std::collections::VecDeque;
@@ -144,6 +145,8 @@ pub(crate) enum Inbox {
 pub struct Turn {
     /// The CLI's process group, on Windows its process tree; None for ChatGPT, whose turn ends itself once it sees `stopping`.
     pub(crate) pid: Option<u32>,
+    /// Where the CLI runs outside Nuzky's Flatpak.
+    pub(crate) scope: Option<Scope>,
     pub(crate) agent: AgentId,
     pub(crate) stopping: Arc<AtomicBool>,
     pub(crate) finished: Arc<AtomicBool>,
@@ -209,7 +212,7 @@ impl Turn {
         };
         cmd.current_dir(&cwd);
         drop_parent_session(&mut cmd);
-        let mut cmd = crate::flatpak::on_host(cmd);
+        let (mut cmd, scope) = crate::flatpak::on_host_in_scope(cmd);
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
@@ -251,12 +254,13 @@ impl Turn {
             _ => |_| false,
         };
         let gone = finished.clone();
+        let (errors_scope, output_scope) = (scope.clone(), scope.clone());
         let bridge = Arc::new(Mutex::new(opencode::Bridge::default()));
         let bridge_log = bridge.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(stderr).lines().map_while(std::result::Result::ok) {
                 if wants_sign_in(&line) && !signing_in.swap(true, Ordering::AcqRel) {
-                    end(agent, pid, &gone);
+                    end(agent, pid, &errors_scope, &gone);
                 }
                 if agent == AgentId::Opencode && opencode::log_line(&line) {
                     bridge_log.lock().unwrap().line(&line);
@@ -294,7 +298,7 @@ impl Turn {
                         Step::Event(e) if failed.is_none() => emit(e),
                         Step::Fail(code, message) if failed.is_none() => {
                             failed = Some((code, message));
-                            end(agent, pid, &done_flag);
+                            end(agent, pid, &output_scope, &done_flag);
                         }
                         Step::ResultError(message) if failed.is_none() && !stop_flag.load(Ordering::Acquire) => {
                             failed = Some((ErrorCode::AgentFailed, message));
@@ -353,7 +357,7 @@ impl Turn {
             emit(end);
         });
         let inbox = if req.agent == AgentId::Claude { Inbox::Claude(inbox) } else { Inbox::Codex(kept) };
-        Ok(Turn { pid: Some(pid), agent, stopping, finished, inbox })
+        Ok(Turn { pid: Some(pid), scope, agent, stopping, finished, inbox })
     }
 
     /// Gives the working agent another message, which it takes at its next step. False when it cannot
@@ -387,7 +391,7 @@ impl Turn {
             drop(stdin.lock().unwrap().take());
         }
         let Some(pid) = self.pid else { return };
-        end(self.agent, pid, &self.finished);
+        end(self.agent, pid, &self.scope, &self.finished);
     }
 
     /// Ends the turn as `stop` does and waits for it, at most the grace a stopped agent gets, for an app that quits.
@@ -399,6 +403,10 @@ impl Turn {
         }
         if let Some(pid) = self.pid.filter(|_| self.running()) {
             signal(pid, true);
+        }
+        // Nuzky quits before the thread that waits for the grace would do it.
+        if let Some(scope) = &self.scope {
+            scope.kill();
         }
     }
 
@@ -414,7 +422,7 @@ impl Drop for Turn {
 }
 
 /// Asks the agent to end, and kills what is left of it after a short grace.
-fn end(agent: AgentId, pid: u32, finished: &Arc<AtomicBool>) {
+fn end(agent: AgentId, pid: u32, scope: &Option<Scope>, finished: &Arc<AtomicBool>) {
     // OpenCode 2 starts its private server, and that Nuzky's bridge, each in a process group of its own, which a
     // signal to OpenCode's group misses. Found now, as they can no longer be once OpenCode is gone.
     #[cfg(unix)]
@@ -427,7 +435,7 @@ fn end(agent: AgentId, pid: u32, finished: &Arc<AtomicBool>) {
     #[cfg(windows)]
     let _ = agent;
     signal(pid, false);
-    let finished = finished.clone();
+    let (finished, scope) = (finished.clone(), scope.clone());
     std::thread::spawn(move || {
         std::thread::sleep(STOP_GRACE);
         let running = !finished.load(Ordering::Acquire);
@@ -442,6 +450,10 @@ fn end(agent: AgentId, pid: u32, finished: &Arc<AtomicBool>) {
         }
         if running {
             signal(pid, true);
+        }
+        // Also after the agent itself has ended, for what it left behind.
+        if let Some(scope) = scope {
+            scope.kill();
         }
     });
 }

@@ -42,6 +42,8 @@ pub struct Cast {
     session: dbus::Path<'static>,
     node: u32,
     pipewire: OwnedFd,
+    /// The picture's size at the start, even both ways, which the file keeps when the window changes its own.
+    size: Option<(u32, u32)>,
     encoder: &'static [&'static str],
 }
 
@@ -59,7 +61,7 @@ impl Drop for Cast {
 /// installed, VP8 from GStreamer's good plugins.
 const ENCODERS: [&[&str]; 3] = [
     &["x264enc", "speed-preset=superfast", "tune=zerolatency", "pass=qual", "quantizer=20", "key-int-max=60"],
-    &["openh264enc", "rate-control=quality", "bitrate=16000000", "complexity=low", "gop-size=60"],
+    &["openh264enc", "rate-control=quality", "bitrate=16000000", "complexity=low", "gop-size=60", "!", "h264parse"],
     &["vp8enc", "deadline=1", "cpu-used=8", "threads=8", "target-bitrate=16000000", "keyframe-max-dist=60"],
 ];
 
@@ -72,7 +74,8 @@ fn has(element: &str) -> bool {
 
 /// Asks the desktop to let the user pick a screen or a window. Errs with `CANCELLED` when they close the question.
 pub fn ask() -> CmdResult<Cast> {
-    let encoder = ENCODERS.into_iter().find(|encoder| has(encoder[0])).filter(|_| has("pipewiresrc") && has("qtmux"));
+    let whole = |encoder: &&[&str]| encoder.split(|part| *part == "!").all(|element| has(element[0]));
+    let encoder = ENCODERS.into_iter().find(whole).filter(|_| has("pipewiresrc") && has("qtmux"));
     let encoder = encoder.ok_or(NO_GSTREAMER)?;
     let unavailable = |error: dbus::Error| {
         log::warn!("The desktop portal cannot record the screen: {error}");
@@ -95,13 +98,36 @@ pub fn ask() -> CmdResult<Cast> {
         bus.with_proxy(PORTAL, PATH, TIMEOUT).method_call(SCREENCAST, "Start", (&session, "", options))
     })?;
     let node = started.get("streams").and_then(first_node).ok_or(NO_PORTAL)?;
-    let (pipewire,): (dbus::arg::OwnedFd,) = bus
-        .with_proxy(PORTAL, PATH, TIMEOUT)
-        .method_call(SCREENCAST, "OpenPipeWireRemote", (&session, PropMap::new()))
-        .map_err(unavailable)?;
-    // SAFETY: the message gave this process its own copy of the descriptor, which nothing else closes.
-    let pipewire = unsafe { OwnedFd::from_raw_fd(pipewire.into_fd()) };
-    Ok(Cast { bus: Mutex::new(bus), session, node, pipewire, encoder })
+    let remote = || {
+        let (pipewire,): (dbus::arg::OwnedFd,) = bus
+            .with_proxy(PORTAL, PATH, TIMEOUT)
+            .method_call(SCREENCAST, "OpenPipeWireRemote", (&session, PropMap::new()))
+            .map_err(unavailable)?;
+        // SAFETY: the message gave this process its own copy of the descriptor, which nothing else closes.
+        CmdResult::Ok(unsafe { OwnedFd::from_raw_fd(pipewire.into_fd()) })
+    };
+    let size = picture_size(&remote()?, node);
+    let pipewire = remote()?;
+    Ok(Cast { bus: Mutex::new(bus), session, node, pipewire, size, encoder })
+}
+
+/// The size of the first picture, in pixels; the portal itself says it in the desktop's scaled units.
+fn picture_size(pipewire: &OwnedFd, node: u32) -> Option<(u32, u32)> {
+    let fd = pipewire.as_raw_fd();
+    let mut command = nuzky_agent::user_command("timeout");
+    command.args(["3", "gst-launch-1.0", "-v", "pipewiresrc", &format!("fd={fd}"), &format!("path={node}")]);
+    command.args(["num-buffers=1", "!", "video/x-raw", "!", "fakesink"]);
+    // SAFETY: one system call between fork and exec.
+    unsafe { command.pre_exec(move || inherit(fd)) };
+    let said = String::from_utf8_lossy(&command.output().ok()?.stdout).into_owned();
+    let number = |name: &str| {
+        let (_, rest) = said.split_once(&format!("{name}=(int)"))?;
+        rest.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok()
+    };
+    let even = |side: u32| (side & !1).max(2);
+    let size = (even(number("width")?), even(number("height")?));
+    log::info!("Recording a picture of {} x {}", size.0, size.1);
+    Some(size)
 }
 
 /// `gst-launch-1.0` writing what the user picked to `path` until it is interrupted, when it finishes the file.
@@ -117,11 +143,15 @@ pub fn recorder(cast: &Cast, path: &Path) -> Command {
         "videoconvert",
         "!",
         "videoscale",
-        "add-borders=false",
+        "add-borders=true",
     ]);
-    // The encoders take an even size; a window can have an odd one.
-    let format = "video/x-raw,format=I420,framerate=30/1,width=[2,16384,2],height=[2,16384,2]";
-    command.args(["!", "videorate", "!", format, "!", "queue", "max-size-buffers=60", "max-size-bytes=0", "!"]);
+    // The encoders take an even size, a window can have an odd one, and the file cannot change its size on the way.
+    let size = cast.size.map_or_else(
+        || "width=[2,16384,2],height=[2,16384,2]".to_owned(),
+        |(width, height)| format!("width={width},height={height},pixel-aspect-ratio=1/1"),
+    );
+    let format = format!("video/x-raw,format=I420,framerate=30/1,{size}");
+    command.args(["!", "videorate", "!", &format, "!", "queue", "max-size-buffers=60", "max-size-bytes=0", "!"]);
     command.args(cast.encoder).args(["!", "queue", "!", "qtmux"]);
     // Readable at any moment, as the desktop's own Stop ends the picture without a word; an ordinary file once finished.
     command.args(["fragment-duration=1000", "fragment-mode=first-moov-then-finalise", "!", "filesink"]);

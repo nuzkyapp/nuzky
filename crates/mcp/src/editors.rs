@@ -334,7 +334,7 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
             if format == Format::Otio && sound && asset.has_audio {
                 left.kinds.add("Volume and sound fades");
             }
-            let path = resolve(folder, &asset.path);
+            let path = nuzky_agent::outside_path(resolve(folder, &asset.path));
             let speed = if freeze { 0.0 } else { f64::from(*speed) };
             let transition_in = (index == 0).then_some(clip.transition_in.as_ref()).flatten().map(|t| {
                 let own = serde_json::to_value(t.kind).ok().and_then(|v| v.as_str().map(str::to_owned));
@@ -402,7 +402,7 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
             false => guessed,
         };
         out.media.push(Media {
-            path,
+            path: nuzky_agent::outside_path(path),
             name: asset.name.clone(),
             duration_us: asset.duration_us,
             fps: (asset.kind == AssetKind::Video && asset.fps > 0.0).then_some(asset.fps),
