@@ -298,6 +298,39 @@ fn nuzky_source(uv: vec2<f32>) -> vec4<f32> {
     let bottom = mix(nuzky_texel(i + vec2<i32>(0, 1), size), nuzky_texel(i + 1, size), f.x);
     let c = mix(top, bottom, f.y);
     var rgb = select(vec3<f32>(0.0), c.rgb / c.a, c.a > 0.0);
+"#;
+
+const EFFECT_PIXEL: &str = r#"
+fn nuzky_frame() -> vec4<f32> {
+    return nuzky_effect.frame;
+}
+
+fn nuzky_pixel(uv: vec2<f32>) -> Pixel {
+    var p: Pixel;
+    p.uv = uv;
+    p.color = nuzky_source(p.uv);
+    return p;
+}
+"#;
+
+/// The end of `nuzky_source`: an effect gets SDR.
+const READ: &str = r#"
+    if nuzky_effect.info.w > 0.0 {
+        rgb = nuzky_hdr_to_sdr(rgb, nuzky_effect.info.w);
+    }
+    return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), c.a);
+}
+"#;
+const SHOWN: &str = r#"
+fn nuzky_shown(c: vec4<f32>) -> vec4<f32> {
+    return clamp(c, vec4<f32>(0.0), vec4<f32>(1.0));
+}
+"#;
+
+/// The same for the effects of built-in transitions: in an HDR export they get the picture's own light and give it back
+/// encoded as it was, so a transition changes no brightness. Plugins are checked without it, as each read would count
+/// against what they may cost.
+const LIGHT_READ: &str = r#"
     if nuzky_effect.clip.z > 0.0 {
         return vec4<f32>(nuzky_open(rgb, nuzky_effect.info.w), c.a);
     }
@@ -306,7 +339,8 @@ fn nuzky_source(uv: vec2<f32>) -> vec4<f32> {
     }
     return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), c.a);
 }
-
+"#;
+const LIGHT_SHOWN: &str = r#"
 // The inverse of `nuzky_bt709_to_bt2020` to the last digit: HLG's square root near black shows an error of 0.0001.
 const nuzky_open_bt709 = mat3x3<f32>(
     vec3<f32>(1.66051121, -0.12456141, -0.01816769),
@@ -314,9 +348,8 @@ const nuzky_open_bt709 = mat3x3<f32>(
     vec3<f32>(-0.07280062, -0.00839911, 1.11872828),
 );
 
-// PQ or HLG as the effect of a built-in transition sees it in an HDR export: BT.709 encoded as SDR is, 1 at reference
-// white, with brighter light above 1 and colours outside BT.709 below 0. `nuzky_close` is its exact inverse, so what
-// the effect passes on keeps its light.
+// PQ or HLG as BT.709 encoded as SDR is, 1 at reference white, with brighter light above 1 and colours outside BT.709
+// below 0. `nuzky_close` is its inverse, but next to black.
 fn nuzky_open(rgb: vec3<f32>, transfer: f32) -> vec3<f32> {
     let e = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     var display: vec3<f32>;
@@ -339,22 +372,11 @@ fn nuzky_close(c: vec3<f32>, transfer: f32) -> vec3<f32> {
     return nuzky_display_to_hlg(display);
 }
 
-fn nuzky_frame() -> vec4<f32> {
-    return nuzky_effect.frame;
-}
-
 fn nuzky_shown(c: vec4<f32>) -> vec4<f32> {
     if nuzky_effect.clip.z > 0.0 {
         return vec4<f32>(nuzky_close(c.rgb, nuzky_effect.info.w), clamp(c.a, 0.0, 1.0));
     }
     return clamp(c, vec4<f32>(0.0), vec4<f32>(1.0));
-}
-
-fn nuzky_pixel(uv: vec2<f32>) -> Pixel {
-    var p: Pixel;
-    p.uv = uv;
-    p.color = nuzky_source(p.uv);
-    return p;
 }
 "#;
 
@@ -494,7 +516,19 @@ fn nuzky_fs(in: nuzky_vertex) -> @location(0) vec4<f32> {
 
 /// The whole shader of an effect: its function first, so naga's lines are the file's.
 pub fn shader(kind: EffectKind, source: &str) -> String {
-    let own = if kind == EffectKind::Transition { TRANSITION } else { EFFECT };
+    let own = match kind {
+        EffectKind::Transition => TRANSITION.to_owned(),
+        EffectKind::Effect | EffectKind::Color => format!("{EFFECT}{READ}{EFFECT_PIXEL}{SHOWN}"),
+    };
+    wrapped(kind, source, &own)
+}
+
+/// `shader` for the effect a built-in transition draws.
+fn transition_shader(source: &str) -> String {
+    wrapped(EffectKind::Effect, source, &format!("{EFFECT}{LIGHT_READ}{EFFECT_PIXEL}{LIGHT_SHOWN}"))
+}
+
+fn wrapped(kind: EffectKind, source: &str, own: &str) -> String {
     let shared = SHARED.replace("nuzky_function", kind.function());
     format!("{source}\n{COMMON}{own}{shared}{}", crate::gpu::HDR_WGSL)
 }
@@ -1043,11 +1077,13 @@ const BUILT_IN_SOURCES: [(&str, &str); 17] = [
     ("mirror", include_str!("../../../assets/effects/mirror.wgsl")),
     ("halftone", include_str!("../../../assets/effects/halftone.wgsl")),
 ];
-/// What transitions draw over the whole frame, by how far each has got; not effects for a clip, so no list offers them.
-const TRANSITION_SOURCES: [(&str, &str); 3] = [
+/// What transitions draw, by how far each has got and for a glitch how strong it is; not effects for a clip, so no
+/// list offers them.
+const TRANSITION_SOURCES: [(&str, &str); 4] = [
     ("mosaic", include_str!("../../../assets/effects/mosaic.wgsl")),
     ("film-burn", include_str!("../../../assets/effects/film-burn.wgsl")),
     ("whip", include_str!("../../../assets/effects/whip.wgsl")),
+    ("glitch-cut", include_str!("../../../assets/effects/glitch.wgsl")),
 ];
 
 static BUILT_INS: LazyLock<Vec<Arc<Loaded>>> = LazyLock::new(|| {
@@ -1056,7 +1092,8 @@ static BUILT_INS: LazyLock<Vec<Arc<Loaded>>> = LazyLock::new(|| {
         .map(|def| {
             let (_, source) =
                 BUILT_IN_SOURCES.iter().find(|(id, _)| *id == def.id).expect("a built-in effect's shader");
-            built_in_effect(def, source)
+            let shader = shader(def.kind, source);
+            built_in_effect(def, shader)
         })
         .collect()
 });
@@ -1077,11 +1114,11 @@ static TRANSITIONS: LazyLock<Vec<Arc<Loaded>>> = LazyLock::new(|| {
         kind: EffectKind::Effect,
         params: vec![progress.clone()],
     };
-    TRANSITION_SOURCES.iter().map(|(id, source)| built_in_effect(def(id), source)).collect()
+    TRANSITION_SOURCES.iter().map(|(id, source)| built_in_effect(def(id), transition_shader(source))).collect()
 });
 
-fn built_in_effect(def: EffectDef, source: &str) -> Arc<Loaded> {
-    let shader: Arc<str> = shader(def.kind, source).into();
+fn built_in_effect(def: EffectDef, shader: String) -> Arc<Loaded> {
+    let shader: Arc<str> = shader.into();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (BUILT_IN, def.id.as_str(), &*shader).hash(&mut hasher);
     Arc::new(Loaded { def, key: hasher.finish(), shader, version: None })

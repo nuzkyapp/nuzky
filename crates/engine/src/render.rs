@@ -2280,7 +2280,8 @@ fn long_side(layer: &Layer) -> f32 {
 /// Nuzky's own Glitch effect, which a Glitch transition draws over both clips, strongest at the cut.
 fn transition_glitch(role: TransitionRole) -> Option<Effect> {
     let amount = 1.0 - (2.0 * role.progress - 1.0).abs();
-    (role.kind == TransitionKind::Glitch && amount > 0.0).then(|| own_effect("glitch", "Glitch", "amount", amount))
+    (role.kind == TransitionKind::Glitch && amount > 0.0)
+        .then(|| own_effect("glitch-cut", "Glitch", "progress", amount))
 }
 
 /// What a transition that changes the picture as one draws over the whole frame, whatever the size and place of its
