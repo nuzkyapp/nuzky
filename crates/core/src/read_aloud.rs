@@ -27,6 +27,14 @@ pub struct VoiceInfo {
     pub name: String,
     /// The language and accent as people read them.
     pub speaks: String,
+    /// "Woman" or "Man".
+    pub sounds: String,
+    /// It sounds like a person, from a model only some computers run.
+    pub natural: bool,
+    /// The memory it takes while it reads.
+    pub memory_mb: u32,
+    /// Why it cannot speak on this computer.
+    pub not_here: Option<String>,
     /// It is downloaded only once the person said yes, not as it first reads.
     pub optional: bool,
     /// What to expect of a voice that is not as good as the others.
@@ -55,11 +63,15 @@ pub struct VoiceTerms {
 impl From<&Voice> for VoiceInfo {
     fn from(voice: &Voice) -> Self {
         let mb = |bytes: u64| bytes.div_ceil(1_000_000) as u32;
-        let models: Vec<Model> = voice.models();
+        let models: Vec<Model> = read_aloud::files(voice);
         Self {
             id: voice.id.into(),
             name: voice.name.into(),
             speaks: voice.speaks.into(),
+            sounds: voice.sounds.into(),
+            natural: voice.natural(),
+            memory_mb: voice.memory_mb(),
+            not_here: read_aloud::unavailable(voice),
             optional: voice.optional,
             caution: voice.caution.map(Into::into),
             terms: voice.terms.map(|terms| VoiceTerms {
@@ -124,6 +136,7 @@ fn read(
     let voice = read_aloud::voice(&request.voice)?;
     read_aloud::check_text(&request.text, voice)?;
     nuzky_vision::runtime::require()?;
+    read_aloud::require_here(voice)?;
     let downloads = read_aloud::left(voice) > 0;
     anyhow::ensure!(
         !downloads || !voice.optional,

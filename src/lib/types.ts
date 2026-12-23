@@ -4251,6 +4251,22 @@ export type VoiceInfo = {
    */
   speaks: string,
   /**
+   * "Woman" or "Man".
+   */
+  sounds: string,
+  /**
+   * It sounds like a person, from a model only some computers run.
+   */
+  natural: boolean,
+  /**
+   * The memory it takes while it reads.
+   */
+  memoryMb: number,
+  /**
+   * Why it cannot speak on this computer.
+   */
+  notHere: string | null,
+  /**
    * It is downloaded only once the person said yes, not as it first reads.
    */
   optional: boolean,

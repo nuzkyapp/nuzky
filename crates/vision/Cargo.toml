@@ -20,8 +20,8 @@ png = "0.18.1"
 realfft = "3.5.0"
 # eSpeak NG's pronunciation rules (GPL-3.0-or-later) in Rust, with the languages of the voices in src/speak/voices.rs.
 espeak-ng = { version = "0.3.0", features = ["bundled-data-en"] }
-# Czech numbers, dates and abbreviations in words (MIT AND Apache-2.0 AND Unicode-3.0), for the Czech voices.
-zyphra-textnorm = { version = "0.3.2", default-features = false, features = ["lang-cs", "prepass"] }
+# Numbers, dates and abbreviations in words (MIT AND Apache-2.0 AND Unicode-3.0), for the voices that read letters.
+zyphra-textnorm = { version = "0.3.2", default-features = false, features = ["lang-cs", "lang-en", "prepass"] }
 unicode-normalization = "0.1.25"
 # The GGUF file and the matrix products of the Czech voice in src/speak/zonos; the versions nuzky-analysis has.
 candle-core = { version = "0.11.0", default-features = false }
@@ -36,6 +36,8 @@ ort = { version = "=2.0.0-rc.13", default-features = false, features = ["load-dy
 
 # Its build for the Mac runs the enlarging model on the graphics chip through Core ML.
 [target.'cfg(target_os = "macos")'.dependencies]
+# How much memory the Mac has (src/speak/natural.rs).
+libc = "0.2"
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["coreml"] }
 
 # Microsoft's build for iOS is a static library, so there it is linked into the app: scripts/ios/build-engine.sh.

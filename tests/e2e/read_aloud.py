@@ -1,4 +1,7 @@
-"""Read aloud in the voiceover panel, for a creator who does not want to speak: the microphone stays closed, Stop during the download changes nothing, then the text goes on the timeline at the
+"""Read aloud in the voiceover panel, for a creator who does not want to speak: the voices stand open by language until one
+is picked, each heard without a download, and what a natural one needs is said before it is downloaded, where the computer
+can run it, or why it cannot; with the real model in the fixtures' models folder, too large for CI, one reads a Czech text
+with a number, whole and with its captions, and Stop ends it. The microphone stays closed, Stop during the download changes nothing, then the text goes on the timeline at the
 playhead with captions of its words as one undo step. A Czech text is not read by an English voice: the panel offers a Czech one, which is heard before it is downloaded and downloaded only once its terms are
 agreed to; stopped, it goes on where it was. Changed, it is read again at the same place and its captions follow; one
 Undo takes that back. An agent has a commentary read aloud over MCP and undoing its run removes it."""
@@ -15,6 +18,8 @@ PANEL = "document.querySelector('[data-voiceover]')"
 CZECH_SOURCE = '/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/duration_predictor.onnx'
 TERMS = 'dialog[aria-labelledby="choose-voice-model-title"]'
 CZECH = 'Tohle místo jsme hledali celý týden. Nakonec nám ho ukázal pan domácí.'
+NATURAL = ('moss-tts-local-v1.5-q8_0.gguf', 'wav2vec2-xls-r-300m-cs-250-q8_0.gguf')
+NATURAL_TEXT = 'Stříhat tohle video trvalo 3 týdny. A upřímně? Málem skončilo v koši.'
 TEXT = 'We looked for this place all week. In the end our landlord showed it to us.'
 CHANGED = 'We found this place on the very first day. The lady from the bakery on the corner showed it to us.'
 START_US = 1_000_000
@@ -66,6 +71,79 @@ def undo(r):
     r.s.call('window.__nuzky.store.getState().undo()')
 
 
+def voices(r):
+    """The list of voices as it stands open, or None."""
+    return r.s.run("""const l = document.querySelector('#read-aloud-voices'); return l && {text: l.innerText,
+        ids: [...l.querySelectorAll('[data-pick-voice]')].map((b) => b.dataset.pickVoice)}""", retries=3)
+
+
+def show_voices(r, language):
+    if not voices(r):
+        click(r, '[data-voices-toggle]')
+        wait(lambda: voices(r), 5)
+    r.s.run("[...document.querySelectorAll('#read-aloud-voices [data-seg]')].find((b) => b.dataset.seg === arguments[0]).click()", language)
+
+
+def pick(r, language, voice):
+    show_voices(r, language)
+    wait(lambda: voice in voices(r)['ids'], 5)
+    click(r, f'[data-pick-voice="{voice}"]')
+    wait(lambda: not voices(r), 5)
+
+
+def natural_voices(r):
+    """Those that sound like a person: listed with what they need where they run, and downloaded only on Download."""
+    show_voices(r, 'Czech')
+    list_ = wait(lambda: (v := voices(r)) and 'cs-klara' in v['ids'] and v, 5)
+    natural = [v for v in ('cs-jakub', 'cs-eliska', 'cs-ondrej', 'cs-tereza') if v in list_['ids']]
+    if not natural:
+        r.check('where the natural voices do not run, the list says why', 'run only on a Mac' in list_['text'] or 'need a Mac with 16 GB' in list_['text'], list_)
+        return
+    r.check('the natural voices say what they need before anything is downloaded', len(natural) == 4 and '7.9 GB for all' in list_['text']
+            and '7 GB of memory' in list_['text'] and 'work on this Mac' in list_['text'], list_)
+    r.shot('read-aloud-voices-czech')
+    label = lambda: r.s.run("return document.querySelector('#read-aloud-voices [data-voice-sample]').getAttribute('aria-label')")
+    click(r, '#read-aloud-voices [data-voice-sample]')
+    r.check('and are heard without a download', wait(lambda: label() == 'Stop the sample of Jakub', 10)
+            and wait(lambda: label() == 'Play a sample of Jakub', 30) and not r.models.requests, [label(), r.models.requests])
+    pick(r, 'Czech', 'cs-eliska')
+    r.check('picking one downloads nothing', 'Download Eliška' in panel(r)['text'] and '7.9 GB' in panel(r)['text'] and not r.models.requests, panel(r))
+    r.shot('read-aloud-natural-picked')
+    click(r, '[data-get-voice]')
+    asked = wait(lambda: r.s.run("const d = document.querySelector(arguments[0]); return d?.open ? d.innerText : ''", TERMS), 5)
+    r.check('Download asks with its size and memory', asked and '7.9 GB' in asked and '7 GB of memory' in asked, asked)
+    r.shot('read-aloud-natural-download')
+    button(r, TERMS, 'Not now')
+    r.check('Not now downloads nothing', not r.models.requests, r.models.requests)
+
+
+def reads_naturally(r):
+    for name in NATURAL:
+        (r.work / 'data/nuzky/models' / name).symlink_to(MODELS / name)
+    r.s.run('window.__nuzky.store.getState().select([])')
+    click(r, '[data-voiceover-button]')
+    wait(lambda: not panel(r), 5)
+    click(r, '[data-voiceover-button]')
+    wait(lambda: panel(r), 5)
+    pick(r, 'Czech', 'cs-eliska')
+    write(r, '[data-voiceover-script]', NATURAL_TEXT)
+    wait(lambda: panel(r)['add'] != 'true', 10)
+    before = len(speech(r))
+    click(r, '[data-add-speech]')
+    wait(lambda: r.s.run("return !!document.querySelector('[data-speech-job]')"), 5)
+    time.sleep(3)
+    r.shot('read-aloud-natural-reading')
+    button(r, '[data-speech-job]', 'Stop')
+    r.check('Stop ends a natural voice at once', wait(lambda: not r.s.run("return !!document.querySelector('[data-speech-job]')"), 3) and len(speech(r)) == before, speech(r))
+    click(r, '[data-add-speech]')
+    added = wait(lambda: len(s := speech(r)) == before + 1 and s, 240)
+    mine = next((s for s in added or [] if s['voice'] == 'cs-eliska'), None)
+    said = [c for c in captions(r) if mine and mine['startUs'] <= c['startUs'] < mine['startUs'] + mine['durationUs']]
+    r.check('a natural voice reads the text whole, with captions as it is written', mine and 4_000_000 < mine['durationUs'] < 9_000_000
+            and ' '.join(c['text'].replace('\n', ' ') for c in said) == NATURAL_TEXT, [mine, said])
+    r.shot('read-aloud-natural-added')
+
+
 def button(r, root, text):
     r.s.run("""[...document.querySelector(arguments[0]).querySelectorAll('button')]
         .find((b) => b.textContent.trim().startsWith(arguments[1])).click()""", root, text)
@@ -76,7 +154,10 @@ def czech_voice(r):
     asked = lambda: r.s.run("const d = document.querySelector(arguments[0]); return d?.open ? d.innerText : ''", TERMS)
     download = lambda: r.s.run("""return [...document.querySelector(arguments[0]).querySelectorAll('button')]
         .find((b) => b.textContent.trim() === 'Download').getAttribute('aria-disabled')""", TERMS)
-    button(r, '[data-voiceover]', 'Use Marek · 399 MB')
+    if r.s.run("return !!document.querySelector('[data-other-voices]')"):
+        click(r, '[data-other-voices]')
+        r.check('a Czech text leads to the Czech voices', wait(lambda: (v := voices(r)) and 'cs-marek' in v['ids'], 5), voices(r))
+    pick(r, 'Czech', 'cs-marek')
     picked = wait(lambda: 'Czech is not perfect' in (p := panel(r))['text'] and 'Download Marek' in p['text'] and p, 5)
     r.check('a Czech voice says what to expect of it and its size', picked and '399 MB' in picked['text'] and 'speaks only' not in picked['text'], panel(r))
     r.shot('read-aloud-marek')
@@ -102,9 +183,7 @@ def czech_voice(r):
     button(r, '[data-speech-job]', 'Stop')
     wait(lambda: 'Continue download' in panel(r)['text'], 10)
     r.models.rate, r.models.requests = 0, []
-    r.s.run("""const s = document.querySelector('[data-read-aloud-voice]');
-        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'en-heart');
-        s.dispatchEvent(new Event('change', {bubbles: true}))""")
+    pick(r, 'English', 'en-heart')
 
 
 @flow('read-aloud', 'Read aloud: Stop during the download, a Czech voice offered for a Czech text and downloaded only after its terms, an English one on the timeline with captions on its words as one '
@@ -120,9 +199,10 @@ def read_aloud(r):
     shown = wait(lambda: (p := panel(r)) and 'Voice' in p['text'] and p, 10)
     voiceover = lambda: r.s.run('const v = window.__nuzky.voiceover.getState(); return [v.phase, v.mode, v.microphone]')
     r.check('Read aloud keeps the microphone closed', shown and wait(lambda: voiceover() == ['ready', 'read', None], 5), voiceover())
-    r.s.run("""const s = document.querySelector('[data-read-aloud-voice]');
-        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'en-heart');
-        s.dispatchEvent(new Event('change', {bubbles: true}))""")
+    r.check('the voices stand open until one is picked', voices(r) and 'en-heart' in voices(r)['ids'] and panel(r)['add'] == 'true', voices(r))
+    r.shot('read-aloud-voices')
+    natural_voices(r)
+    pick(r, 'English', 'en-heart')
     r.check('the panel says what the first use downloads', wait(lambda: '115 MB' in panel(r)['text'], 5), panel(r))
     r.shot('read-aloud-empty')
     write(r, '[data-voiceover-script]', CZECH)
@@ -222,6 +302,11 @@ def read_aloud(r):
     bridge.call('end_run', {'run_id': run, 'action': 'keep'})
     bridge.call('undo_run', {'run_id': run})
     bridge.close()
+    if all((MODELS / name).is_file() for name in NATURAL):
+        undone = wait(lambda: len(speech(r)) == 1, 5)
+        reads_naturally(r)
+        undo(r)
+        wait(lambda: undone and len(speech(r)) == 1, 5)
     r.check('undoing its run removes it with its captions', wait(lambda: len(speech(r)) == 1, 5)
             and ' '.join(c['text'].replace('\n', ' ') for c in captions(r)) == TEXT, [speech(r), captions(r)])
     r.check('no error toast', not r.errors(), r.errors())

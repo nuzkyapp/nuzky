@@ -27,7 +27,7 @@ export const useReadAloud = create<{
   voices: VoiceInfo[] | null;
   /** Why no voice can speak on this computer. */
   unavailable: string | null;
-  /** The voice picked last, for new speech. */
+  /** The voice picked last, for new speech; empty until one is. */
   voice: string;
   /** Also make captions of the words. */
   captions: boolean;
@@ -63,7 +63,7 @@ export async function loadVoices() {
   try {
     const voices = await api.voices();
     const { voice } = useReadAloud.getState();
-    useReadAloud.setState({ voices, unavailable: null, voice: voices.some((v) => v.id === voice) ? voice : (voices[0]?.id ?? "") });
+    useReadAloud.setState({ voices, unavailable: null, voice: voices.some((v) => v.id === voice) ? voice : "" });
   } catch (e) {
     useReadAloud.setState({ unavailable: plainError(errorText(e)) });
   }

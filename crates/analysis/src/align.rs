@@ -40,6 +40,9 @@ const CONTEXT: usize = 2 * RATE;
 const MAX_DISAGREEMENT: f32 = 1.0;
 /// A word whose letters the model hears less surely than this keeps Whisper's estimate.
 const MIN_WORD_PROBABILITY: f32 = 0.1;
+/// The same for a word somebody should have said: at 0.1 "spolu" passed for "doma". Of 319 words said right, none was
+/// under this.
+const MIN_FOLLOWED_PROBABILITY: f32 = 0.25;
 /// The least share of a gap an unmeasured word gets, whatever Whisper's estimate of its length.
 const MIN_SHARE_US: i64 = 100_000;
 /// Further than this from Whisper's estimate, the path found some other sound.
@@ -107,6 +110,18 @@ impl Heard {
     }
 }
 
+/// Where a word was heard by [`Aligner::follow`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Followed {
+    At {
+        start_us: i64,
+        end_us: i64,
+    },
+    /// Not said, or not clearly.
+    Lost,
+    Unspelled,
+}
+
 impl Aligner {
     pub fn load(path: &Path) -> Result<Self> {
         let model = Wav2Vec2::load(path)?;
@@ -125,6 +140,29 @@ impl Aligner {
         progress: &mut dyn FnMut(f32),
     ) -> Result<Vec<bool>> {
         self.align_heard(words, audio, None, cancelled, progress, None)
+    }
+
+    /// Where 16 kHz mono `audio` says each of `words`, which are all it should say, in microseconds. Unlike `align` it
+    /// takes no estimates, and tells a word that was not said from one the model cannot spell.
+    pub fn follow(&self, words: &[&str], audio: &[f32], cancelled: &dyn Fn() -> bool) -> Result<Vec<Followed>> {
+        if audio.len() <= RECEPTIVE {
+            return Ok(vec![Followed::Lost; words.len()]);
+        }
+        let emissions = self.emissions(audio, cancelled)?;
+        let words: Vec<Word> = words
+            .iter()
+            .map(|word| Word { start_us: 0, end_us: 0, text: (*word).to_owned(), probability: 1.0 })
+            .collect();
+        let placed = self.place(&words, &emissions, 0, MIN_FOLLOWED_PROBABILITY);
+        Ok(words
+            .iter()
+            .zip(placed)
+            .map(|(word, place)| match (place, self.alphabet.spell(&word.text)) {
+                (Some((start_us, end_us)), _) => Followed::At { start_us, end_us },
+                (None, Spelling::Letters(_)) => Followed::Lost,
+                (None, _) => Followed::Unspelled,
+            })
+            .collect())
     }
 
     /// Hears the spans of `words`, the transcript so far, that later words have closed, in the sound `align` will
@@ -193,7 +231,9 @@ impl Aligner {
             }
             let local = &mut placed[span.clone()];
             let words = &mut words[span];
-            for (i, time) in self.place(words, &emissions, sample_us(first)).into_iter().enumerate() {
+            for (i, time) in
+                self.place(words, &emissions, sample_us(first), MIN_WORD_PROBABILITY).into_iter().enumerate()
+            {
                 if let Some((start, end)) = time
                     && (start - words[i].start_us).abs() <= MAX_SHIFT_US
                 {
@@ -319,9 +359,9 @@ impl Aligner {
     }
 
     /// Start and end of each word in the stretch whose frames begin at `origin_us`, where the path
-    /// measured it. None for words it could not spell or did not hear clearly, and for all words
+    /// measured it. None for words it could not spell or heard less surely than `least`, and for all words
     /// when the text and the sound disagree.
-    fn place(&self, words: &[Word], emissions: &Emissions, origin_us: i64) -> Vec<Option<(i64, i64)>> {
+    fn place(&self, words: &[Word], emissions: &Emissions, origin_us: i64, least: f32) -> Vec<Option<(i64, i64)>> {
         let mut labels = Vec::new();
         let mut owner = Vec::new();
         let mut spellable = Vec::with_capacity(words.len());
@@ -352,7 +392,7 @@ impl Aligner {
                 continue;
             }
             let probability = ks.iter().map(|&k| path.probability[k]).sum::<f32>() / ks.len() as f32;
-            if probability < MIN_WORD_PROBABILITY {
+            if probability < least {
                 continue;
             }
             let start = origin_us + path.spans[a].0 as i64 * FRAME_US;

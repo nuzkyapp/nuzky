@@ -22,7 +22,7 @@ pub mod style;
 mod voice_check;
 mod wav2vec2;
 
-pub use align::{ALIGN_MODELS, AlignModel, Aligner, Heard, align_model};
+pub use align::{ALIGN_MODELS, AlignModel, Aligner, Followed, Heard, align_model};
 pub use audio::{
     ProgramLoudness, SilenceParams, loudness, loudness_cancellable, program_loudness, program_loudness_cancellable,
     silences, silences_cancellable,

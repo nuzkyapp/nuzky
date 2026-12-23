@@ -23,10 +23,15 @@ pub struct Sound {
     pub word: Option<usize>,
 }
 
-/// Longer sentences are read in parts, broken where they pause.
-const LONGEST: usize = 280;
-/// Shorter sentences are read together with the next one of their paragraph: the voices say a few at once best.
-const FILL: usize = 90;
+/// How much of a text a voice says at once, in characters.
+#[derive(Clone, Copy)]
+pub struct Breath {
+    /// Shorter sentences are read together with the next one of their paragraph: the voices say a few at once best.
+    pub fill: usize,
+    /// But not past this. Longer sentences are read in parts, broken where they pause.
+    pub longest: usize,
+}
+
 /// Joins the letters of one phoneme, such as the affricate in "church", which the voices tell from two.
 const TIE: char = '^';
 const MARKS: [char; 6] = ['.', ',', '!', '?', ';', ':'];
@@ -50,16 +55,21 @@ fn goes_on(before: &str, after: &str, language: &str) -> bool {
 }
 
 /// The sentences of `text` in `language`, short ones together.
-pub fn pieces<'a>(text: &'a str, language: &str) -> Vec<Piece<'a>> {
+pub fn pieces<'a>(text: &'a str, language: &str, breath: Breath) -> Vec<Piece<'a>> {
     let mut pieces: Vec<Piece> = Vec::new();
     for paragraph in text.split(['\n', '\r']).map(str::trim).filter(|p| !p.is_empty()) {
+        let length = |text: &str| text.trim().chars().count();
         let mut from = 0;
-        for end in sentence_ends(paragraph, language) {
-            let sentence = &paragraph[from..end];
-            if sentence.trim().chars().count() < FILL && end < paragraph.len() {
+        let ends = sentence_ends(paragraph, language);
+        for (i, &end) in ends.iter().enumerate() {
+            let next = ends.get(i + 1);
+            if length(&paragraph[from..end]) < breath.fill
+                && next.is_some_and(|&next| length(&paragraph[from..next]) <= breath.longest)
+            {
                 continue;
             }
-            pieces.extend(short(sentence, language).into_iter().map(|text| Piece { text, ends_paragraph: false }));
+            let parts = short(&paragraph[from..end], language, breath.longest);
+            pieces.extend(parts.into_iter().map(|text| Piece { text, ends_paragraph: false }));
             from = end;
         }
         if let Some(last) = pieces.last_mut() {
@@ -95,13 +105,13 @@ fn sentence_ends(text: &str, language: &str) -> Vec<usize> {
     ends
 }
 
-/// `sentence` in parts of at most `LONGEST` characters, broken after a comma or another pause where there is one, else
+/// `sentence` in parts of at most `longest` characters, broken after a comma or another pause where there is one, else
 /// between words.
-fn short<'a>(sentence: &'a str, language: &str) -> Vec<&'a str> {
+fn short<'a>(sentence: &'a str, language: &str, longest: usize) -> Vec<&'a str> {
     let mut parts = Vec::new();
     let mut rest = sentence.trim();
-    while rest.chars().count() > LONGEST {
-        let reach = rest.char_indices().nth(LONGEST).map_or(rest.len(), |(at, _)| at);
+    while rest.chars().count() > longest {
+        let reach = rest.char_indices().nth(longest).map_or(rest.len(), |(at, _)| at);
         let spaces = || rest[..reach].char_indices().filter(|(at, c)| c.is_whitespace() && *at > 0).map(|(at, _)| at);
         let pause = spaces().rfind(|&at| {
             at > reach / 3 && rest[..at].ends_with(is_mark) && !goes_on(&rest[..at], &rest[at..], language)
@@ -242,7 +252,8 @@ mod tests {
         assert_eq!(sounds.last().map(|s| s.phonemes.as_str()), Some("."));
         let long = "It costs approx. five crowns at every one of the shops we went to in the old town that whole day.";
         let text = format!("{long} We came at five!\n\nBye");
-        let read: Vec<(&str, bool)> = pieces(&text, "en").iter().map(|p| (p.text, p.ends_paragraph)).collect();
+        let read: Vec<(&str, bool)> =
+            pieces(&text, "en", Breath { fill: 90, longest: 280 }).iter().map(|p| (p.text, p.ends_paragraph)).collect();
         assert_eq!(read, [(long, false), ("We came at five!", true), ("Bye", true)]);
         std::fs::remove_dir_all(data).ok();
     }

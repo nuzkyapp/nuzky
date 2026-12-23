@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpat
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { COMMIT as ORT_COMMIT, VERSION as ORT_VERSION, fetchOnnxRuntime } from './fetch-onnxruntime.mjs';
+import { buildSpeaker, speakerRuns } from './build-speaker.mjs';
 import { createDmg } from './macos-signing.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -28,11 +29,14 @@ let fedoraRpm = false;
 let ffmpegSource;
 // ONNX Runtime ships beside the app and is opened only when covers run (crates/vision/src/runtime.rs).
 const ort = await fetchOnnxRuntime();
+// The program of the natural voices (crates/vision/src/speak/natural.rs).
+const speaker = speakerRuns() ? buildSpeaker() : null;
 // The emoji and stickers (assets/stickers), the CC BY sample video (assets/sample) and the fonts (assets/fonts) are
 // built into the binary; their licences, and the sample's attribution, go with it, and so do the credits of the voices
 // Read aloud downloads (assets/voices).
 const notices = Object.fromEntries([
   ...ort.notices.map((n) => [n, `licenses/onnxruntime/${path.basename(n)}`]),
+  ...(speaker?.notices ?? []).map((n) => [n, `licenses/nuzky-speaker/${path.basename(n)}`]),
   ...['stickers', 'sample', 'voices'].flatMap((dir) => readdirSync(`assets/${dir}`).filter((n) => n.endsWith('.txt'))
     .map((n) => [path.join(root, 'assets', dir, n), `licenses/${dir}/${n}`])),
   ...readdirSync('assets/fonts', { withFileTypes: true }).filter((d) => d.isDirectory())
@@ -153,7 +157,7 @@ switch (process.platform) {
   case 'darwin':
     if (process.arch !== 'arm64') throw new Error('Use an Apple Silicon host.');
     bundles = 'app';
-    // The library itself goes to Contents/Frameworks through bundle-macos-libs.py below.
+    // The library itself and nuzky-speaker go to Contents/Frameworks through bundle-macos-libs.py below.
     // The command goes to Resources, where the app's signature covers a script; one beside the program would need a
     // signature of its own, which archives lose.
     config.bundle.resources = { ...notices, [command]: 'bin/nuzky' };
@@ -283,7 +287,7 @@ function installFlatpak() {
 
 if (process.platform === 'darwin') {
   const app = path.join(bundle, 'macos', 'Nuzky.app');
-  run('python3', ['scripts/bundle-macos-libs.py', app, ort.library]);
+  run('python3', ['scripts/bundle-macos-libs.py', app, ort.library, speaker.program]);
   execFileSync('tar', ['--no-mac-metadata', '-czf', path.join(bundle, 'macos', `Nuzky_${version}_aarch64.app.tar.gz`), '-C', path.dirname(app), 'Nuzky.app'], { stdio: 'inherit', env: { ...process.env, COPYFILE_DISABLE: '1' } });
   // It lists where each copied library came from, so it names the exact Homebrew FFmpeg.
   const libs = readFileSync(path.join(app, 'Contents/Resources/bundled-libraries.txt'), 'utf8');
@@ -299,6 +303,7 @@ const info = [
   ...(fedoraRpm ? [] : [output('ffmpeg', ['-version'])]),
   ffmpegSource,
   `ONNX Runtime ${ORT_VERSION} from ${ort.url} (SHA-256 ${ort.sha256}), source https://github.com/microsoft/onnxruntime/tree/${ORT_COMMIT} with the dependencies its cmake/deps.txt pins.`,
+  ...(speaker ? [`nuzky-speaker from ${speaker.source} with packaging/speaker/audio.cpp.patch.`] : []),
   'The rest of the corresponding source is collected by hand: docs/BUILDING.md, Redistribution.',
 ];
 if (process.platform === 'darwin') {

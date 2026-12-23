@@ -1,15 +1,19 @@
-//! Reads written text aloud on this computer. English: Kokoro, one model with many voices, on ONNX Runtime from the
-//! phonemes of eSpeak NG's rules (`words`); it decides how long every phoneme takes before it makes its sound. Czech: two
-//! models that read letters, `zonos` and `supertonic`, from text whose numbers are written out (`czech`); when each word
-//! is said comes from where they look in the text (`follow`). So no voice has to be listened to for its words' times.
+//! Reads written text aloud on this computer. The natural voices, English and Czech, come from one large model in a
+//! program of its own (`natural`), and are listened to for their words' times and mistakes. The light ones run here:
+//! English on Kokoro, one model with many voices, on ONNX Runtime from the phonemes of eSpeak NG's rules (`words`); it
+//! decides how long every phoneme takes before it makes its sound. Czech on two models that read letters, `zonos` and
+//! `supertonic`; when each word is said comes from where they look in the text (`follow`). Those that read letters get
+//! a text whose numbers are written out (`letters`).
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod chance;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
-mod czech;
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod follow;
 mod language;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod letters;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod natural;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod supertonic;
 mod voices;
@@ -27,11 +31,11 @@ use ort::value::TensorRef;
 use crate::nets::{cancellable, check_cancel, ort_error};
 use kokoro::Kokoro;
 pub use language::unspoken;
-pub use voices::{Engine, KOKORO, SUPERTONIC_TERMS, Terms, VOICES, Voice, voice, voice_of};
-use words::{Piece, Reader, Sound, pieces};
+pub use voices::{Engine, KOKORO, NATURAL_NEEDS, SUPERTONIC_TERMS, Terms, VOICES, Voice, voice, voice_of};
+use words::{Breath, Piece, Reader, Sound, pieces};
 
 /// Raised whenever the same text and voice sound different, so what was made before is made again.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// Speech made from text.
 #[derive(Debug)]
@@ -50,6 +54,30 @@ pub struct SpokenWord {
     pub end_us: i64,
 }
 
+/// Where a word was heard in a sound, by whoever listens to it (`speak`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Heard {
+    /// From and to, in seconds.
+    At(f64, f64),
+    /// Not said, or not so that it can be understood.
+    Lost,
+    /// The listener cannot spell it.
+    Unknown,
+}
+
+/// Listens to 16 kHz mono sound for the words that should be in it, in their order.
+pub type Listen<'a> = dyn Fn(&[&str], &[f32]) -> Result<Vec<Heard>> + 'a;
+
+/// Why the natural voices do not run on this computer.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub use natural::unavailable as naturally_unavailable;
+
+/// A phone has none of them in `VOICES`.
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub fn naturally_unavailable() -> Option<String> {
+    Some("The natural voices do not run on a phone.".into())
+}
+
 const BETWEEN_SENTENCES: f64 = 0.22;
 const BETWEEN_PARAGRAPHS: f64 = 0.6;
 /// What stays of the quiet before the first word and after the last one of a piece.
@@ -60,17 +88,26 @@ const LEVEL: f32 = 0.125;
 const PEAK: f32 = 0.84;
 
 /// Reads `text` aloud with `voice`, whose models are in the folder `models`; `data` keeps the pronunciation rules.
-/// `progress` hears the share done after every sentence.
+/// `progress` hears the share done after every sentence. A natural voice needs `listen`, as its model does not say when it
+/// says what, nor whether it said it all.
 pub fn speak(
     text: &str,
     voice: &Voice,
     models: &Path,
     data: &Path,
+    listen: Option<&Listen>,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Spoken> {
     crate::models::require(&voice.models(), models)?;
-    let pieces = pieces(text, voice.language);
+    let breath = match voice.engine {
+        // Kokoro's authors give it as much as it takes at once: cut shorter, its melody was flatter
+        // (docs/research/2026-12-23-natural-voices.md).
+        Engine::Kokoro { .. } => Breath { fill: 400, longest: 400 },
+        Engine::Moss { .. } => Breath { fill: 220, longest: 260 },
+        _ => Breath { fill: 90, longest: 280 },
+    };
+    let pieces = pieces(text, voice.language, breath);
     let (rate, said) = match voice.engine {
         Engine::Kokoro { reads, style } => {
             (kokoro::RATE, read_english(&pieces, reads, &style.path(models), models, data, cancel, progress)?)
@@ -80,6 +117,12 @@ pub fn speak(
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Engine::Supertonic { style } => {
             (supertonic::RATE, read_with_supertonic(&pieces, &style.path(models), models, cancel, progress)?)
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Engine::Moss { codes, .. } => {
+            let listen = listen.context("A natural voice needs somebody to listen to it")?;
+            let model = voices::MOSS.path(models);
+            (natural::RATE, natural::read(&pieces, voice.language, codes, &model, listen, cancel, progress)?)
         }
         #[cfg(any(target_os = "ios", target_os = "android"))]
         _ => anyhow::bail!("VOICES_UNAVAILABLE: this voice does not run on a phone"),
@@ -160,7 +203,7 @@ fn read_with_supertonic(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Vec<Option<Said>>> {
-    let czech = czech::Czech::new();
+    let czech = letters::Letters::new("cs");
     let [length, text, codes, sound, letters] = voices::SUPERTONIC.map(|model| model.path(models));
     let files =
         supertonic::Files { length: &length, text: &text, codes: &codes, sound: &sound, letters: &letters, style };
@@ -196,15 +239,15 @@ fn read_with_zonos(
     const LEAD: &str = "Tak dobře, poslouchejte, prosím, tohle.";
     /// Codes made into sound at once: more takes less time a second, but more memory.
     const AT_ONCE: usize = 40 * zonos::RATE / zonos::HOP;
-    let czech = czech::Czech::new();
+    let czech = letters::Letters::new("cs");
     let voice = std::array::from_fn(|i| {
         f32::from_le_bytes([voice[4 * i], voice[4 * i + 1], voice[4 * i + 2], voice[4 * i + 3]])
     });
-    let long = |text: czech::Said| {
+    let long = |text: letters::Said| {
         let letters = text.text.chars().filter(|c| c.is_alphanumeric()).count();
         if (1..SHORT).contains(&letters) { text.after(LEAD) } else { text }
     };
-    let texts: Vec<czech::Said> = pieces.iter().map(|piece| long(czech.read(piece.text))).collect();
+    let texts: Vec<letters::Said> = pieces.iter().map(|piece| long(czech.read(piece.text))).collect();
     let mut takes = Vec::new();
     {
         let zonos = zonos::Zonos::load(&voices::ZONOS.path(models))?;
@@ -282,13 +325,13 @@ fn read_with_zonos(
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
-fn letters(text: &czech::Said, places: &[std::ops::Range<usize>]) -> Vec<usize> {
+fn letters(text: &letters::Said, places: &[std::ops::Range<usize>]) -> Vec<usize> {
     places.iter().map(|place| text.text[place.clone()].chars().count()).collect()
 }
 
 /// Where each written word is, from where the spoken ones are.
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
-fn written_spans(text: &czech::Said, words: &[(usize, usize)]) -> Vec<Option<(usize, usize)>> {
+fn written_spans(text: &letters::Said, words: &[(usize, usize)]) -> Vec<Option<(usize, usize)>> {
     let span = |range: &std::ops::Range<usize>| {
         let own = words.get(range.clone())?;
         Some((own.first()?.0, own.last()?.1))
@@ -449,8 +492,10 @@ mod kokoro {
             let mut symbols = Vec::new();
             for sound in sounds {
                 let left = LONGEST + 1 - input.len();
-                let numbers: Vec<i64> =
-                    letters(&sound.phonemes, self.reads).chars().filter_map(number).take(left).collect();
+                let said = letters(&sound.phonemes, self.reads);
+                // eSpeak NG gives "I" no stress, and without one the voices swallow it at the start of a sentence.
+                let said = if said == "I" { format!("ˌ{said}") } else { said };
+                let numbers: Vec<i64> = said.chars().filter_map(number).take(left).collect();
                 symbols.push(numbers.len());
                 input.extend(numbers);
             }

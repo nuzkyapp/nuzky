@@ -37,6 +37,7 @@ export function VoiceDetails({ voice }: { voice: VoiceInfo }) {
   const { terms } = voice;
   return (
     <div className="mt-2 flex flex-col gap-3">
+      {voice.natural && <p>The other natural voices come with it. Reading takes about {Math.round(voice.memoryMb / 1000)} GB of memory.</p>}
       {voice.caution && <p>{voice.caution}</p>}
       <VoiceSample voice={voice} named />
       {terms && (

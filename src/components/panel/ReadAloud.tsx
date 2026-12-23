@@ -9,53 +9,8 @@ import type { NoVoice, VoiceInfo } from "../../lib/types";
 import { formatBytes } from "../settings/parts";
 import { useToastsAbove } from "../Toasts";
 import { Button, Checkbox, LockReason, ProgressBar, useLockReason } from "../ui";
-import { TermsLink, VoiceSample } from "../VoiceTerms";
-import { Select } from "./SpeechControls";
 import { SCRIPT, ScriptField } from "./ScriptField";
-
-const option = (v: VoiceInfo) => [v.name, v.speaks, v.optional && v.downloadMb > 0 && formatBytes(v.sizeMb * 1e6)].filter(Boolean).join(" · ");
-
-/** The voice to read with, by language, its sample, and what to know of one that is not as good or has terms. */
-function VoicePicker({ voices, value, onChange }: { voices: VoiceInfo[]; value: string; onChange: (id: string) => void }) {
-  const voice = voices.find((v) => v.id === value);
-  const languages = [...new Set(voices.map((v) => v.speaks))];
-  return (
-    <div className="shrink-0">
-      <label htmlFor="read-aloud-voice" className="mb-1.5 block text-[12px] leading-4 text-muted">
-        Voice
-      </label>
-      <div className="flex items-center gap-1.5">
-        <div className="min-w-0 flex-1">
-          <Select id="read-aloud-voice" data-read-aloud-voice aria-describedby={voice?.caution ? "read-aloud-caution" : undefined} value={value} onChange={(e) => onChange(e.target.value)}>
-            {!voice && <option value={value}>A voice this Nuzky does not have</option>}
-            {languages.map((speaks) => (
-              <optgroup key={speaks} label={speaks}>
-                {voices
-                  .filter((v) => v.speaks === speaks)
-                  .map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {option(v)}
-                    </option>
-                  ))}
-              </optgroup>
-            ))}
-          </Select>
-        </div>
-        {voice && <VoiceSample voice={voice} />}
-      </div>
-      {voice?.caution && (
-        <p id="read-aloud-caution" className="mt-2 text-[12px] leading-4 text-muted">
-          {voice.caution}
-        </p>
-      )}
-      {voice?.terms && voice.downloadMb === 0 && (
-        <p className="mt-2 text-[12px] leading-4 text-fg">
-          {voice.terms.duty} <TermsLink>Licence</TermsLink>
-        </p>
-      )}
-    </div>
-  );
-}
+import { VoicePicker, naturalNeeds, type Listed } from "./VoicePicker";
 
 /** Why the voice may not read the text, asked once the creator stops typing for a moment. */
 function useNoVoice(text: string, voice: string | undefined) {
@@ -105,7 +60,7 @@ function GetVoice({ voice }: { voice: VoiceInfo }) {
   return (
     <LockReason.Provider value={null}>
       <p className="tabular mb-2 text-[12px] leading-4 text-muted">
-        {started ? `${formatBytes((voice.sizeMb - voice.downloadMb) * 1e6)} of ${whole} downloaded.` : `A one-time download of ${whole}.`}
+        {started ? `${formatBytes((voice.sizeMb - voice.downloadMb) * 1e6)} of ${whole} downloaded.` : `A one-time download of ${whole}${voice.natural ? ", for all natural voices" : ""}.`} {voice.natural && naturalNeeds(voice)}
       </p>
       <Button variant="primary" pill className="h-9 w-full" onClick={() => askForVoice(voice)} data-get-voice>
         {started ? "Continue download" : `Download ${voice.name}…`}
@@ -152,9 +107,11 @@ export function ReadAloud() {
   const text = change?.text ?? project?.script ?? "";
   const voiceId = change?.voice ?? picked;
   const voice = voices?.find((v) => v.id === voiceId);
+  // The language whose voices were asked for under a text no picked voice speaks.
+  const [listed, setListed] = useState<Listed | null>(null);
   const follows = useCaptioned(edited?.clip.id);
   const unspoken = useNoVoice(text, voice?.id);
-  const wanted = !!voice?.optional && voice.downloadMb > 0;
+  const wanted = !!voice?.optional && voice.downloadMb > 0 && !voice.notHere;
   const error = wanted ? notDownloaded[voiceId] : failed;
   const downloading = useEditor((s) => s.jobs[voiceJob(voiceId)]?.status === "running");
   const pick = (id: string) => (edited ? draft(edited.clip.id, edited.speech, { voice: id }) : pickVoice(id));
@@ -180,7 +137,9 @@ export function ReadAloud() {
     );
   if (!voices) return null;
 
-  const noVoice = voice ? (unspoken?.why ?? null) : "Pick a voice first";
+  const noVoice = voice ? (voice.notHere ?? unspoken?.why ?? null) : "Pick a voice first";
+  const others = voices.filter((v) => unspoken?.instead.includes(v.id));
+  const showVoices = (of: VoiceInfo) => setListed({ language: of.speaks.split(" (")[0], times: (listed?.times ?? 0) + 1 });
   const blocker = noVoice ?? addBlocker(project, playhead, text, edited ? !!drafts[edited.clip.id] || (captions && !follows) : null);
   const add = () => {
     if (!blocker && !lock && !job && !wanted) void addSpeech(edited && { id: edited.clip.id, text }, voiceId, captions && !follows);
@@ -197,7 +156,7 @@ export function ReadAloud() {
     >
       <div className="flex flex-1 shrink-0 flex-col [&_textarea]:min-h-[88px]">
       <LockReason.Provider value={null}>
-        <VoicePicker voices={voices} value={voiceId} onChange={pick} />
+        <VoicePicker key={edited?.clip.id ?? "new"} voices={voices} value={voiceId} listed={listed} onChange={pick} />
       </LockReason.Provider>
       {edited && change ? (
         <>
@@ -245,9 +204,13 @@ export function ReadAloud() {
             </p>
             <LockReason.Provider value={null}>
               <div className="flex flex-wrap gap-1.5 empty:hidden">
-                {voices
-                  .filter((v) => unspoken.instead.includes(v.id))
-                  .map((v) => (
+                {others.length > 2 && (
+                  <Button className="h-7 px-2.5 text-[12px]" onClick={() => showVoices(others[0])} data-other-voices>
+                    See the {others[0].speaks.split(" (")[0]} voices
+                  </Button>
+                )}
+                {others.length <= 2 &&
+                  others.map((v) => (
                     <Button key={v.id} className="h-7 px-2.5 text-[12px]" onClick={() => pick(v.id)}>
                       Use {v.name}
                       {v.downloadMb > 0 && ` · ${formatBytes(v.sizeMb * 1e6)}`}
@@ -258,7 +221,7 @@ export function ReadAloud() {
           </div>
         )}
         {job ? (
-          <Working phase={running?.phase ?? "Reading aloud"} progress={running?.progress ?? 0} onStop={stopSpeech} />
+          <Working phase={running?.phase ?? "Reading aloud"} note={voice?.natural ? "A natural voice takes about as long as the speech itself. You can go on editing meanwhile." : undefined} progress={running?.progress ?? 0} onStop={stopSpeech} />
         ) : wanted ? (
           <GetVoice voice={voice} />
         ) : (

@@ -509,7 +509,11 @@ fn measure(
 /// One speech recognition at a time on this computer: the app and agents, attached or headless,
 /// would otherwise each load a Whisper model. Later ones wait and stay cancellable. The slot is
 /// best effort; recognition still runs when the lock file cannot be opened.
-fn recognition_slot(path: &Path, cancel: &AtomicBool, mut waiting: impl FnMut(bool)) -> Result<Option<File>> {
+pub(crate) fn recognition_slot(
+    path: &Path,
+    cancel: &AtomicBool,
+    mut waiting: impl FnMut(bool),
+) -> Result<Option<File>> {
     let lock = path
         .parent()
         .map(std::fs::create_dir_all)
