@@ -1,6 +1,6 @@
 # AI architecture
 
-Nuzky is built around AI the user brings: any MCP-capable agent can edit a project, live in the open app, and the in-app AI panel runs the user's installed Claude Code, Codex, OpenCode or Gemini, as Google's Antigravity CLI (Gemini, below), under their own login. People without any of them sign in with their ChatGPT account in Nuzky itself, and the panel runs ChatGPT on their plan. Connect agent covers Claude Code, Codex and Antigravity CLI in a terminal, and copies the same server for Claude, Cursor, OpenCode and any other agent. Research behind these decisions: [docs/research](research).
+Nuzky is built around AI the user brings: any MCP-capable agent can edit a project, live in the open app, and the in-app AI panel runs the user's installed Claude Code, Codex, OpenCode or Gemini, as Google's Antigravity CLI (Gemini, below), under their own login. People without any of them sign in with their ChatGPT account in Nuzky itself, and the panel runs ChatGPT on their plan. Connect agent covers Claude Code, Codex and Antigravity CLI in a terminal, and copies the same server for Claude, Cursor, OpenCode and any other agent. How to connect and use them is in [AUTOMATION.md](AUTOMATION.md), every tool in [MCP.md](MCP.md); this page says why they are built the way they are. Research behind these decisions: [docs/research](research).
 
 Decided on 6 Oct 2026 after two independent proposals and a cross-critique, and refined the same day after the headless MCP landed (two more proposals and a cross-critique).
 

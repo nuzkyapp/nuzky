@@ -133,7 +133,7 @@ pub enum CutoutMode {
 #[serde(deny_unknown_fields)]
 pub struct AddSpeech {
     pub run_id: String,
-    /// In English, at most 60000 characters.
+    /// In English or Czech, at most 60000 characters.
     pub text: String,
     /// Such as "en-heart"; with clip_id the clip's own when left out.
     pub voice: Option<String>,

@@ -52,7 +52,7 @@ This README describes the `main` branch; the [release notes](https://github.com/
 - **Finish the cut in another editor.** Choose Timeline in Export to save the cut for Premiere Pro (.xml), Final Cut Pro and DaVinci Resolve (.fcpxml) or as OpenTimelineIO (.otio): the main, overlay and audio tracks with their cuts, speed, freeze frames, volume and sound fades, pointing at your original files. Captions go beside it as .srt. Before you save, the dialog lists what stays in Nuzky, such as titles, effects, colour and masks. An .otio file opens in Nuzky again as the same cut.
 - **Cut the shorts beside the long video.** One project holds several timelines, each with its own format and length, over the same media, transcript and corrections. Copy the long cut in 9:16, trim it, copy clips between them and export them all at once.
 - **Keep a format as a template.** Save a finished video as a template: its titles, caption look, animations, transitions, music and layout stay, and its shots wait for new footage. Drop your clips in and each fits its shot, or ask the AI to pick the moments and put the cuts on the beat. A template is one file you can open on another computer, and three made by Nuzky are there to try.
-- **Let an AI agent edit.** Sign in with ChatGPT in the AI panel or use Claude Code, Codex, OpenCode or Gemini (Antigravity CLI). Connect Claude Code, Codex or Gemini in Settings. Other MCP clients can edit the open project too when Agent access is on. Each run undoes as one step. With Claude Code, up to five agents can share the work on one video or make a version each to compare and pick from.
+- **Let an AI agent edit.** Sign in with ChatGPT in the AI panel or use Claude Code, Codex, OpenCode or Gemini (Antigravity CLI). Connect Claude Code, Codex or Gemini in Settings. Other MCP clients can edit the open project too when Agent access is on. [Automate Nuzky](docs/AUTOMATION.md) shows how, for your own scripts too. Each run undoes as one step. With Claude Code, up to five agents can share the work on one video or make a version each to compare and pick from.
 - **Learn a creator's style.** From raw recordings and their finished cuts, or from timelines cut in another editor: CapCut drafts as they are, or exported as OpenTimelineIO (.otio), on Your style in the app or with `nuzky style learn`. Nuzky writes an `EDIT.md` that agents follow, takes the creator's own rules in plain words, and lets them talk the style through with the AI.
 
 Editing, transcription and export run on your computer. Nuzky goes online for model downloads, updates and features such as sound search and YouTube imports. Signing in to an optional Nuzky account syncs your caption styles and your entire EDIT.md, which can include recording names and quotes from transcripts. An AI agent can send your messages, project details, transcripts and frames to its provider. Sharing diagnostics and AI conversations with Nuzky is opt-in. See the [privacy policy](https://nuzky.app/privacy).
@@ -109,7 +109,11 @@ On Ubuntu, `bash scripts/setup-ubuntu-deps.sh` installs the packages CI uses. Fo
 
 `npm run tauri dev` opens your own projects. To work on Nuzky without touching them, run it as [CONTRIBUTING.md](CONTRIBUTING.md) describes.
 
-## Command line
+## Agents, scripts and the command line
+
+- [Automate Nuzky](docs/AUTOMATION.md): connect Claude Code, Codex or any MCP client, three whole edits from a project to an export, and what an agent may do without asking.
+- [MCP tools](docs/MCP.md): every tool with its inputs, answer, errors and an example.
+- [Command line](docs/CLI.md): every command of `nuzky`. A few of them, from a checkout:
 
 ```sh
 cargo run -p nuzky-cli -- probe clip.mov
@@ -156,7 +160,7 @@ The engine uses no other Nuzky crate. The desktop app and CLI share the engine, 
 - Audio of each file is decoded once into a 48 kHz cache. Playback, export and captions all mix from it. Waveform peaks are written beside it while it decodes, and the timeline loads them in blocks around what is on screen.
 - The Rust side owns the project. The UI sends edit commands and receives the new project back, and AI agents and the CLI go through the same editing authority.
 
-More detail: [docs/INTERACTION.md](docs/INTERACTION.md) (behaviour), [DESIGN.md](DESIGN.md) (look), [docs/AI-ARCHITECTURE.md](docs/AI-ARCHITECTURE.md) (agents).
+More detail: [docs/INTERACTION.md](docs/INTERACTION.md) (behaviour), [DESIGN.md](DESIGN.md) (look), [docs/AI-ARCHITECTURE.md](docs/AI-ARCHITECTURE.md) (how agents are built in).
 
 ## Contributing
 

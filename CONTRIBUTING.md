@@ -72,6 +72,14 @@ Every file directly in `crates/*/tests` links the whole engine into an executabl
 NUZKY_WRITE_TYPES=1 cargo test --workspace --locked typescript_types
 ```
 
+`docs/MCP.md` and `docs/CLI.md` are generated from the MCP tools and the CLI help. After changing a tool, its inputs or a command, write them again:
+
+```sh
+NUZKY_WRITE_REFERENCE=1 cargo test --workspace --locked --test cli reference
+```
+
+It names what a new tool or command still needs in `docs/reference/`.
+
 A new Tauri command goes into `src-tauri/src/commands.rs` as well as `generate_handler!` in `src-tauri/src/lib.rs`. Tauri lets only the editor's own page, the local `main` webview, call app commands, and only those listed there (`src-tauri/capabilities/default.json`). Any other webview, such as a later plugin panel, and any remote page get none. `cargo test --workspace acl_tests` fails until the two lists match.
 
 ## Send a pull request
