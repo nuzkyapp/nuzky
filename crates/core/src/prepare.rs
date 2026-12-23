@@ -260,7 +260,8 @@ impl Drop for Follows {
     }
 }
 
-/// The parts of each file that clips of any timeline of the open project show enhanced and that are not made yet.
+/// The parts of each file that clips of the open project show enhanced and that are not made yet; those of its closed
+/// timelines only while a job makes some.
 static TO_ENHANCE: Mutex<Vec<(String, BTreeSet<i64>)>> = Mutex::new(Vec::new());
 
 fn to_enhance() -> MutexGuard<'static, Vec<(String, BTreeSet<i64>)>> {
@@ -327,7 +328,7 @@ impl People {
         };
         let missing = missing_on(project);
         let wanted: HashSet<&str> = missing.iter().map(|(asset, _)| asset.path.as_str()).collect();
-        // Read only while a job works for one of them.
+        // Read only while a job runs that may be for one of them.
         let closed = LazyCell::new(|| -> Vec<Project> {
             project.closed().filter_map(|(timeline, _)| project.viewing(&timeline.id).ok()).collect()
         });
