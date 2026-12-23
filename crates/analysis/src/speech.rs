@@ -15,13 +15,14 @@ use crate::{
     Range,
     audio::{open_pcm, speech_rate},
     card::Watch,
+    windows::{Region, recognise_regions},
 };
 
-const RATE: usize = 16_000;
+pub(crate) const RATE: usize = 16_000;
 const CS: usize = RATE / 100;
 const GAP: usize = RATE / 5;
 /// Audio Whisper encodes in one pass.
-const WINDOW: usize = 30 * RATE;
+pub(crate) const WINDOW: usize = 30 * RATE;
 /// Most tokens of the user's names one recognition reads: whisper.cpp keeps at most half of its 448-token text
 /// context as the prompt and drops its start beyond that, which would cut the oldest name in half.
 const HINT_TOKENS: usize = 200;
@@ -132,11 +133,11 @@ pub fn transcribe_with_regions(
     cancelled: impl Fn() -> bool,
     progress: impl FnMut(f32),
 ) -> Result<(Transcript, Vec<(usize, usize)>)> {
-    transcribe_by_region(source, model_path, vad_model_path, language, names, cancelled, progress, |_| {})
+    transcribe_by_region(source, model_path, vad_model_path, language, names, cancelled, progress, |_, _| {})
 }
 
-/// [`transcribe_with_regions`] that hands `recognised` the transcript so far after each region but the last, as the
-/// word timing model hears it while Whisper recognises the next (`Aligner::hear_closed`).
+/// [`transcribe_with_regions`] that hands `recognised` the transcript so far after each region, and whether Whisper
+/// recognises more of them, beside which the word timing model can hear these words (`Aligner::hear_closed`).
 #[allow(clippy::too_many_arguments)]
 pub fn transcribe_by_region(
     source: AudioSource<'_>,
@@ -146,7 +147,7 @@ pub fn transcribe_by_region(
     names: &[String],
     cancelled: impl Fn() -> bool,
     mut progress: impl FnMut(f32),
-    mut recognised: impl FnMut(&Transcript),
+    mut recognised: impl FnMut(&Transcript, bool),
 ) -> Result<(Transcript, Vec<(usize, usize)>)> {
     let check = || {
         ensure!(!cancelled(), "CANCELLED: transcription cancelled");
@@ -196,9 +197,10 @@ pub fn transcribe_by_region(
         // Its own state: recognising on the detecting one marked the first region as no speech.
         recogniser.new_state()?;
         let abort: &dyn Fn() -> bool = &cancelled;
-        let detect = recogniser.recognise(&speech, abort, "Detecting the spoken language", || {
+        let threads = recogniser.threads();
+        let detect = recogniser.recognise(&speech, abort, "Detecting the spoken language", None, || {
             // Without the names, which are often English and would pull a Czech take towards English.
-            let mut params = recognition_params("auto", &[]);
+            let mut params = recognition_params("auto", &[], threads);
             params.set_detect_language(true);
             // SAFETY: `abort` outlives `recognise`, which returns once no callback runs any more.
             unsafe { stop_on(&mut params, &abort) };
@@ -215,39 +217,16 @@ pub fn transcribe_by_region(
     }
     let hint = hint_tokens(recogniser.context(), names);
     recogniser.new_state()?;
-    let end_token = recogniser.context().token_eot();
-    // Independent decoding prevents tokens from drifting across compacted pauses.
-    let total: usize = regions.iter().map(|(start, end)| end - start).sum();
-    let mut done = 0;
-    for (index, &region) in regions.iter().enumerate() {
-        check()?;
-        let (compact, mapping) = compact_audio(audio, &[region]);
-        // A long region without a pause would otherwise report nothing until it is done.
-        let length = region.1 - region.0;
-        let mut within =
-            |percent: i32| progress((done + length * percent.clamp(0, 100) as usize / 100) as f32 / total as f32);
-        let mut within: &mut dyn FnMut(i32) = &mut within;
-        let abort: &dyn Fn() -> bool = &cancelled;
-        let state = recogniser.recognise(&compact, abort, "Recognising speech region", || {
-            let mut params = recognition_params(&transcript.language, &hint);
-            // SAFETY: `abort` and `within` outlive `recognise`, which returns once no callback runs any more.
-            unsafe {
-                stop_on(&mut params, &abort);
-                report_on(&mut params, &mut within);
-            }
-            params
-        })?;
-        check()?;
-        transcript.language =
-            whisper_rs::get_lang_str(state.full_lang_id_from_state()).context("Missing detected language")?.into();
-        append_segments(state, end_token, &mapping, &mut transcript, &cancelled)?;
-        // After the last region nothing goes on beside it.
-        if index + 1 < regions.len() {
-            recognised(&transcript);
-        }
-        done += length;
-        progress(done as f32 / total as f32);
-    }
+    recognise_regions(
+        &mut recogniser,
+        audio,
+        &regions,
+        &hint,
+        &mut transcript,
+        &cancelled,
+        &mut progress,
+        &mut recognised,
+    )?;
     Ok((transcript, regions))
 }
 
@@ -260,13 +239,17 @@ pub(crate) struct Recogniser<'a> {
     context: Option<WhisperContext>,
     watch: Option<Watch>,
     on_gpu: bool,
+    windows: usize,
+    /// The window whose audio the state holds encoded.
+    encoded: Option<usize>,
 }
 
 impl<'a> Recogniser<'a> {
     pub(crate) fn load(model: &'a Path) -> Result<Self> {
         crate::ggml::ready()?;
         let gpu = use_gpu();
-        let mut recogniser = Self { model, state: None, context: None, watch: None, on_gpu: gpu };
+        let mut recogniser =
+            Self { model, state: None, context: None, watch: None, on_gpu: gpu, windows: 0, encoded: None };
         if !gpu {
             if crate::card_failed() {
                 warn(
@@ -296,7 +279,7 @@ impl<'a> Recogniser<'a> {
     }
 
     pub(crate) fn new_state(&mut self) -> Result<()> {
-        self.state = None;
+        (self.state, self.encoded) = (None, None);
         let made = match self.fails_for_test("state") {
             true => Err(WhisperError::InitError),
             false => self.context().create_state(),
@@ -314,6 +297,52 @@ impl<'a> Recogniser<'a> {
         Ok(())
     }
 
+    /// Threads for what runs on the processor. Recognition there takes half of the processor's threads, which leaves
+    /// the rest to the editor, but never fewer than four nor more than eight, which gain nothing.
+    pub(crate) fn threads(&self) -> i32 {
+        match self.on_gpu {
+            true => 4,
+            false => std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).clamp(4, 8) as i32),
+        }
+    }
+
+    /// Encoding several regions at once pays off when the encoder takes most of the time: always on the processor, on
+    /// the graphics card only with a model that decodes with few layers, as the most accurate one. There the others
+    /// take as long to write each region twice as the encoder saves (docs/PERFORMANCE.md).
+    pub(crate) fn gains_by_windows(&self) -> bool {
+        !self.on_gpu || self.context().model_n_audio_layer() >= 4 * self.context().model_n_text_layer()
+    }
+
+    pub(crate) fn next_window(&mut self) -> usize {
+        self.windows += 1;
+        self.windows
+    }
+
+    /// What `recognise` heard, placed by `mapping`, with how many tokens it took and their mean log-probability.
+    pub(crate) fn said(
+        &self,
+        mapping: &[Mapping],
+        alone: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(Transcript, usize, f32)> {
+        let state = self.state.as_ref().expect("recognise comes first");
+        let language =
+            whisper_rs::get_lang_str(state.full_lang_id_from_state()).context("Missing detected language")?;
+        let mut said = Transcript { language: language.into(), words: Vec::new(), segments: Vec::new(), heard: None };
+        let end_token = self.context().token_eot();
+        append_segments(state, end_token, mapping, alone, &mut said, &cancelled)?;
+        let (mut tokens, mut sure) = (0, 0.0);
+        for segment in state.as_iter() {
+            for token in (0..segment.n_tokens()).filter_map(|i| segment.get_token(i)) {
+                if token.token_id() < end_token {
+                    tokens += 1;
+                    sure += token.token_data().plog;
+                }
+            }
+        }
+        Ok((said, tokens, sure / tokens.max(1) as f32))
+    }
+
     /// The language Whisper is sure `speech` is in. Leaves the state unfit for recognising.
     fn hears(&mut self, speech: &[f32]) -> Result<Option<String>> {
         const SURE: f32 = 0.8;
@@ -326,12 +355,14 @@ impl<'a> Recogniser<'a> {
         Ok(whisper_rs::get_lang_str(id).filter(|_| sure).map(str::to_owned))
     }
 
-    /// Recognises `audio` with what `params` gives, and again when the GPU was taken away meanwhile or the card failed.
+    /// Recognises `audio`, or one `region` of it, with what `params` gives, and again when the GPU was taken away
+    /// meanwhile or the card failed.
     pub(crate) fn recognise<'p, 'h>(
         &mut self,
         audio: &[f32],
         cancelled: &dyn Fn() -> bool,
         doing: &'static str,
+        region: Option<&Region<'_>>,
         mut params: impl FnMut() -> FullParams<'p, 'h>,
     ) -> Result<&WhisperState> {
         loop {
@@ -342,7 +373,11 @@ impl<'a> Recogniser<'a> {
             }
             let failing = self.fails_for_test("recognition");
             let state = self.state.as_mut().expect("new_state comes first");
+            if let Some(region) = region {
+                state.decode_region(region.from, region.len, self.encoded == Some(region.window), region.heard);
+            }
             let result = if failing { Err(WhisperError::FailedToEncode) } else { state.full(params(), audio) };
+            self.encoded = region.filter(|_| result.is_ok()).map(|region| region.window);
             let Err(error) = result else { break };
             if cancelled() {
                 anyhow::bail!("CANCELLED: transcription cancelled");
@@ -363,7 +398,7 @@ impl<'a> Recogniser<'a> {
     fn use_processor(&mut self, error: &WhisperError) -> Result<()> {
         warn(&format!("Speech recognition failed on the graphics card ({error}); going on on the processor"));
         (self.state, self.context) = (None, None);
-        (self.watch, self.on_gpu) = (None, false);
+        (self.watch, self.on_gpu, self.encoded) = (None, false, None);
         self.context = Some(processor_context(self.model).context("Loading speech model on CPU after GPU failure")?);
         Ok(())
     }
@@ -399,25 +434,8 @@ pub(crate) fn recognise_again(
 ) -> Result<Transcript> {
     let mut transcript = Transcript { language: language.into(), words: Vec::new(), segments: Vec::new(), heard: None };
     let hint = hint_tokens(recogniser.context(), names);
-    let end_token = recogniser.context().token_eot();
     recogniser.new_state()?;
-    for (i, &piece) in pieces.iter().enumerate() {
-        ensure!(!cancelled(), "CANCELLED: transcription cancelled");
-        let (audio, mapping) = compact_audio(audio, &[piece]);
-        let mut within =
-            |percent: i32| progress((i as f32 + percent.clamp(0, 100) as f32 / 100.0) / pieces.len() as f32);
-        let mut within: &mut dyn FnMut(i32) = &mut within;
-        let state = recogniser.recognise(&audio, cancelled, "Recognising speech restart", || {
-            let mut params = recognition_params(language, &hint);
-            // SAFETY: both callbacks outlive `recognise`, which returns once neither runs any more.
-            unsafe {
-                stop_on(&mut params, &cancelled);
-                report_on(&mut params, &mut within);
-            }
-            params
-        })?;
-        append_segments(state, end_token, &mapping, &mut transcript, &cancelled)?;
-    }
+    recognise_regions(recogniser, audio, pieces, &hint, &mut transcript, cancelled, progress, &mut |_, _| {})?;
     Ok(transcript)
 }
 
@@ -425,7 +443,7 @@ pub(crate) fn recognise_again(
 ///
 /// # Safety
 /// `abort` must stay alive until every `full` call that uses `params` has returned.
-unsafe fn stop_on(params: &mut FullParams<'_, '_>, abort: &&dyn Fn() -> bool) {
+pub(crate) unsafe fn stop_on(params: &mut FullParams<'_, '_>, abort: &&dyn Fn() -> bool) {
     unsafe extern "C" fn poll(data: *mut std::ffi::c_void) -> bool {
         // SAFETY: `data` is the `&&dyn Fn` passed to `stop_on`, alive for the whole `full` call.
         unsafe { (*(data as *const &dyn Fn() -> bool))() }
@@ -440,7 +458,7 @@ unsafe fn stop_on(params: &mut FullParams<'_, '_>, abort: &&dyn Fn() -> bool) {
 ///
 /// # Safety
 /// `progress` must stay alive until every `full` call that uses `params` has returned.
-unsafe fn report_on(params: &mut FullParams<'_, '_>, progress: &mut &mut dyn FnMut(i32)) {
+pub(crate) unsafe fn report_on(params: &mut FullParams<'_, '_>, progress: &mut &mut dyn FnMut(i32)) {
     use whisper_rs::whisper_rs_sys::{whisper_context, whisper_state};
     unsafe extern "C" fn report(
         _: *mut whisper_context,
@@ -490,12 +508,12 @@ fn hint_tokens(context: &WhisperContext, names: &[String]) -> Vec<i32> {
         .unwrap_or_default()
 }
 
-fn recognition_params<'a, 'b>(language: &'a str, hint: &'b [i32]) -> FullParams<'a, 'b> {
+pub(crate) fn recognition_params<'a, 'b>(language: &'a str, hint: &'b [i32], threads: i32) -> FullParams<'a, 'b> {
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
     if !hint.is_empty() {
         params.set_tokens(hint);
     }
-    params.set_n_threads(4);
+    params.set_n_threads(threads);
     params.set_language((language != "auto").then_some(language));
     params.set_token_timestamps(true);
     params.set_split_on_word(true);
@@ -512,10 +530,13 @@ fn recognition_params<'a, 'b>(language: &'a str, hint: &'b [i32]) -> FullParams<
     params
 }
 
+/// With `alone` the decoder heard no speech but the region of `mapping`, so every word is said there, even when its
+/// estimated time is past the region's end.
 fn append_segments(
     state: &whisper_rs::WhisperState,
     end_token: i32,
     mapping: &[Mapping],
+    alone: bool,
     transcript: &mut Transcript,
     cancelled: &impl Fn() -> bool,
 ) -> Result<()> {
@@ -539,7 +560,11 @@ fn append_segments(
         let compact_words = words.finish();
         let mut segment_words = Vec::new();
         for mut word in compact_words {
-            if let Some(range) = original_range(mapping, word.start_us, word.end_us) {
+            let range = match (alone, mapping) {
+                (true, [region]) => Some(region.nearest(word.start_us, word.end_us)),
+                _ => original_range(mapping, word.start_us, word.end_us),
+            };
+            if let Some(range) = range {
                 word.start_us = range.start_us;
                 word.end_us = range.end_us;
                 segment_words.push(word);
@@ -587,13 +612,21 @@ fn voice_regions(audio: &[f32], model: &Path) -> Result<Vec<(usize, usize)>> {
     Ok(regions)
 }
 
-struct Mapping {
-    compact_start: usize,
-    source_start: usize,
-    len: usize,
+pub(crate) struct Mapping {
+    pub compact_start: usize,
+    pub source_start: usize,
+    pub len: usize,
 }
 
-fn compact_audio(audio: &[f32], regions: &[(usize, usize)]) -> (Vec<f32>, Vec<Mapping>) {
+impl Mapping {
+    fn nearest(&self, start_us: i64, end_us: i64) -> Range {
+        let (from, to) = (sample_us(self.source_start), sample_us(self.source_start + self.len));
+        let place = |us: i64| (us - sample_us(self.compact_start) + from).clamp(from, to);
+        Range { start_us: place(start_us), end_us: place(end_us) }
+    }
+}
+
+pub(crate) fn compact_audio(audio: &[f32], regions: &[(usize, usize)]) -> (Vec<f32>, Vec<Mapping>) {
     let mut joined = Vec::new();
     let mut mapping = Vec::new();
     for &(start, end) in regions {
@@ -772,8 +805,8 @@ mod tests {
             true
         };
         let abort: &dyn Fn() -> bool = &cancelled;
-        let recognised = recogniser.recognise(&tone, abort, "Recognising", || {
-            let mut params = recognition_params("en", &[]);
+        let recognised = recogniser.recognise(&tone, abort, "Recognising", None, || {
+            let mut params = recognition_params("en", &[], 4);
             // SAFETY: `abort` outlives `recognise`.
             unsafe { stop_on(&mut params, &abort) };
             params

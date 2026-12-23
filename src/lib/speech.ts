@@ -10,7 +10,7 @@ import { loadNames, rememberName, useNames } from "./names";
 import { DEFAULT_CUT_LEVEL, PAUSE_SPEEDS, SPEECH_LANGUAGES, SPEECH_MODEL_IDS, nameToSave, sameView } from "./transcript";
 import { formatDuration } from "./time";
 import type { CaptionLook } from "./textStyle";
-import type { CutLevelSource, Project, TakeChosen, TranscriptCut, TranscriptView, WordsCorrected } from "./types";
+import type { CutLevelSource, HeardWord, HeardWords, Project, TakeChosen, TranscriptCut, TranscriptView, WordsCorrected } from "./types";
 
 const LANGUAGE_KEY = "nuzky.speechLanguage";
 
@@ -154,6 +154,20 @@ function cutUp(was: Project | undefined, now: Project | undefined, ids: string[]
 /** A word for the transcript to select, by its start on the timeline, once it shows it; the tour picks the first word. */
 export const useWordPick = create<{ startUs: number | null }>(() => ({ startUs: null }));
 
+/** The words the running recognition has found so far, in timeline order, until the transcript itself is there. */
+export const useHeard = create<{ epoch: string | null; timelineId: string | null; words: HeardWord[] }>(() => ({ epoch: null, timelineId: null, words: [] }));
+
+export const forgetHeard = () => useHeard.setState({ epoch: null, timelineId: null, words: [] });
+
+export function onSpeechHeard({ sessionEpoch, timelineId, words }: HeardWords) {
+  if (sessionEpoch !== currentEpoch()) return;
+  useHeard.setState((s) => {
+    const before = s.epoch === sessionEpoch && s.timelineId === timelineId ? s.words : [];
+    // The next file may play before this one, and one file in several places.
+    return { epoch: sessionEpoch, timelineId, words: [...before, ...words].sort((a, b) => a.startUs - b.startUs) };
+  });
+}
+
 /** Moves of the slider so far and those still being saved: a step read before or during a move is older than it. */
 let moves = 0;
 let saving = 0;
@@ -246,6 +260,7 @@ export async function startSpeech(captions: CaptionLook | null, refresh = false,
   const { model, language, captionWords } = useSpeech.getState();
   // The backend transcribes the project as it is when the job starts; wait for queued edits.
   await whenIdle();
+  forgetHeard();
   try {
     const job = captions
       ? await api.startCaptions(model, language, captions, maxCaptionWords(captionWords), clipIds, epoch)

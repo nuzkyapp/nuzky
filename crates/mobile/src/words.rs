@@ -173,7 +173,7 @@ fn recognise(args: &Args, open: &Open, cache: &Path, captions: Option<CaptionReq
     let (host, cache) = (Opened::of(open.host.clone()), cache.to_path_buf());
     jobs::spawn(kind, move |cancel, report| {
         let report = &mut |p, phase: Option<&str>| report(p, phase.unwrap_or_default());
-        let note = speech::run_speech(&host, (&store, &cache), assets, &request, cancel, report)
+        let note = speech::run_speech(&host, (&store, &cache), assets, &request, cancel, report, &mut |_| {})
             .map_err(said(explain_recognition))?;
         Ok(json!({ "note": note }))
     })

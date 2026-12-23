@@ -829,8 +829,11 @@ fn start_speech(app: AppHandle, request: SpeechRequest, expected_epoch: Option<&
     };
     let assets = request.assets(project)?;
     let busy = ("Speech recognition is already running", "Starting speech recognition");
+    let window = app.clone();
     start_job(&app, request.kind(), request.label(), busy, move |cancel, report| {
-        nuzky_core::speech::run_speech(&open, (&store, &cache), assets, &request, cancel, report)
+        nuzky_core::speech::run_speech(&open, (&store, &cache), assets, &request, cancel, report, &mut |words| {
+            window.emit("speech-heard", words).ok();
+        })
     })
 }
 

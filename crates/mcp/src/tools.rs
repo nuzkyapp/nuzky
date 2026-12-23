@@ -2433,9 +2433,10 @@ impl Backend {
                         continue;
                     }
                     let models = model_paths.as_ref().context("MODEL_MISSING: transcription model")?;
-                    let stage = |stage| match stage {
+                    let stage = |stage: transcript::Stage| match stage {
                         transcript::Stage::Waiting => progress.set("waiting_for_other_transcription", fraction(0.0)),
                         transcript::Stage::Recognising(part) => progress.set("transcribing", fraction(part * 0.5)),
+                        transcript::Stage::Heard(_) => {}
                         transcript::Stage::DownloadingAligner(_) => {
                             progress.set("downloading_word_timing_model", fraction(0.5))
                         }
@@ -2522,6 +2523,7 @@ impl Backend {
                 &cancel,
                 |stage| match stage {
                     transcript::Stage::Waiting => progress.set("waiting_for_other_transcription", None),
+                    transcript::Stage::Heard(_) => {}
                     _ => progress.set("recognising_speech", None),
                 },
                 &mut |part| progress.set("reading_the_picture", Some(part)),

@@ -26,6 +26,7 @@ import type { Clip, Project, Tightness, TranscriptCutView, TranscriptView, Unava
 import { Button, Checkbox, IconButton, Menu, RangeInput, Segmented, type MenuEntry } from "../ui";
 import { pickAndRelink } from "./assets";
 import { JobError, SpeechFields, SpeechJobCard, useSpeechJobs } from "./SpeechControls";
+import { HeardText, useHeardWords } from "./HeardText";
 import { TranscriptText } from "./TranscriptText";
 import { SuggestZoomsButton, ZoomBar, useZoomSuggestions } from "./TranscriptZooms";
 import { BrollBar, SuggestBrollButton, useBrollSuggestions } from "./TranscriptBroll";
@@ -330,6 +331,7 @@ export function TranscriptTab() {
   const preparing = useEditor((s) => Object.entries(s.jobs).some(([id, j]) => id.startsWith("audio:") && j.status === "running"));
   const retakesBlocker = tightBlocker ?? (preparing ? "Wait until the sound is prepared" : view?.roughCutError) ?? null;
   const busy = !!running;
+  const heard = useHeardWords();
   const zooms = useZoomSuggestions(view);
   const broll = useBrollSuggestions(view);
 
@@ -362,10 +364,11 @@ export function TranscriptTab() {
 
   // Fetching takes a moment; showing nothing until then keeps the intro from flashing.
   if (!view && !error) return null;
-  if (!view || (view.words.length === 0 && view.cuts.length === 0))
+  if (!view || (view.words.length === 0 && view.cuts.length === 0)) {
+    const reading = busy && heard.length > 0;
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        <div className="flex flex-col gap-3.5 overflow-y-auto p-3.5">
+        <div className={`flex flex-col gap-3.5 overflow-y-auto p-3.5 ${reading ? "shrink-0" : ""}`}>
           <p className="text-[12px] text-muted">Transcribe the timeline, then cut the video by deleting words.</p>
           <SpeechFields disabled={busy} />
           {running ? (
@@ -381,14 +384,18 @@ export function TranscriptTab() {
           {!running && <JobError job={last} />}
           {view && <UnavailableNotes view={view} project={project} busy={busy} />}
           {errorNote}
-          <div className="flex gap-2 self-start">
-            <ReelsButton project={project} />
-            <ChaptersButton />
-          </div>
+          {!reading && (
+            <div className="flex gap-2 self-start">
+              <ReelsButton project={project} />
+              <ChaptersButton />
+            </div>
+          )}
         </div>
+        {reading && <HeardText words={heard} />}
         <ChaptersBar />
       </div>
     );
+  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">

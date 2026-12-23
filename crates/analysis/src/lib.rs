@@ -21,6 +21,7 @@ mod still;
 pub mod style;
 mod voice_check;
 mod wav2vec2;
+mod windows;
 
 pub use align::{ALIGN_MODELS, AlignModel, Aligner, Followed, Heard, align_model};
 pub use audio::{

@@ -46,15 +46,20 @@ that preserves both size and mtime is not detected; this is not a content hash.
   be missed. Resolution changes within a stream depend on engine decoder support.
 - Transcription uses local Whisper and Silero files; no downloads or network calls.
   Silero regions have 120 ms padding and a 300 ms minimum silence. Each region is
-  compacted and decoded separately, then token ranges are mapped to source time.
+  decoded separately, then token ranges are mapped to source time.
   This prevents a token spanning a removed pause from being assigned to the wrong
-  side. The context is loaded once, with four CPU threads, greedy decoding and no
-  temperature fallback. Output is repeatable for a fixed model/build/hardware;
-  cross-platform floating-point bit identity is not promised. Region isolation
-  costs encoder runs and loses inter-region linguistic context. Decoding nearby
-  regions together was measured 1.7-3x faster with fewer word errors, but its word
-  boundaries were 3-5x further off, so regions stay separate. With `auto`, the
-  language is detected once on up to 30 s of speech and used for every region.
+  side. The context is loaded once, with greedy decoding and no temperature fallback;
+  on the processor it takes half of its threads, four to eight. Output is repeatable
+  for a fixed model/build/hardware; cross-platform floating-point bit identity is not
+  promised. With `auto`, the language is detected once on up to 30 s of speech and used
+  for every region.
+- Whisper's encoder always works on 30 s, so regions up to 28 s together share one run of
+  it (`windows.rs`), 2 s of silence between them, on the processor and with a model that
+  decodes with few layers (`large-v3-turbo`). The decoder still writes each region on its
+  own and does not hear the speech of the others (whisper.cpp is patched for it,
+  `docs/BUILDING.md`). A region's text counts once two of its decodings, which hear
+  different parts of the silence, agree in 94 % of their letters; one that loops, repeats
+  itself or gets no such agreement is recognised alone, with its own run of the encoder.
 - Subword bytes are joined before UTF-8 decoding, preserving Czech characters.
   Non-speech annotation spans and segments with high no-speech probability are
   omitted. Word probability is the mean of text-token probabilities. Token timing

@@ -224,7 +224,7 @@ export function sentenceAt(tokens: Token[], i: number): [number, number] {
   return [lo, hi];
 }
 
-export function paragraphs(tokens: Token[]): [number, number][] {
+export function paragraphs(tokens: { kind: string; startUs: number; endUs: number; text?: string }[]): [number, number][] {
   const out: [number, number][] = [];
   let start = 0;
   let words = 0;
@@ -239,7 +239,7 @@ export function paragraphs(tokens: Token[]): [number, number][] {
       words = 0;
     }
     words++;
-    last = { endUs: t.endUs, text: t.text };
+    last = { endUs: t.endUs, text: t.text ?? "" };
   });
   if (start < tokens.length) out.push([start, tokens.length]);
   return out;

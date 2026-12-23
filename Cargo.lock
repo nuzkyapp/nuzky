@@ -1361,6 +1361,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "diffy"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3e3dc2f773b6aaa63b1a7684b8589f670a8a0146a510b74d23a401c882364b49"
+dependencies = [
+ "hashbrown 0.17.1",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7888,7 +7897,7 @@ dependencies = [
 [[package]]
 name = "whisper-rs"
 version = "0.16.0"
-source = "git+https://github.com/nuzkyapp/whisper-rs?rev=36c36405b3a65d480c2d2f1040a990be8c8da55f#36c36405b3a65d480c2d2f1040a990be8c8da55f"
+source = "git+https://github.com/nuzkyapp/whisper-rs?rev=2da676180f70237d77874b93a50129a45ff061c5#2da676180f70237d77874b93a50129a45ff061c5"
 dependencies = [
  "libc",
  "whisper-rs-sys",
@@ -7897,11 +7906,12 @@ dependencies = [
 [[package]]
 name = "whisper-rs-sys"
 version = "0.15.0"
-source = "git+https://github.com/nuzkyapp/whisper-rs?rev=36c36405b3a65d480c2d2f1040a990be8c8da55f#36c36405b3a65d480c2d2f1040a990be8c8da55f"
+source = "git+https://github.com/nuzkyapp/whisper-rs?rev=2da676180f70237d77874b93a50129a45ff061c5#2da676180f70237d77874b93a50129a45ff061c5"
 dependencies = [
  "bindgen 0.72.1",
  "cfg-if",
  "cmake",
+ "diffy",
  "fs_extra",
  "semver",
 ]
