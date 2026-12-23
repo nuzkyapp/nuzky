@@ -23,6 +23,13 @@ The UI, the engine, the MCP tools, the CLI and the export share one project, and
 - A new `EditCmd` that agents can send but `skills/nuzky-edit/SKILL.md` does not explain, or that the frontend (`src/lib/api.ts`, `src/lib/store.ts`) does not handle.
 - A new control that ignores the AI lock (`useLockReason`, `lockedProps` in `src/components/ui.tsx`), has no keyboard path or does not say why it is disabled.
 - An async operation tied to a project that does not carry the project epoch (`sessionEpoch` in the frontend, `expected_epoch` in Tauri commands and jobs) and check it before it writes and again before the frontend uses the answer; the same for an account switch.
+- A tool or command whose answer changed while its entry in `docs/reference/` still shows the old one. `docs/MCP.md` and `docs/CLI.md` are generated from the tools, their access rules and the CLI help, and CI fails when they are out of date. After changing any of those, write them again and commit them:
+
+  ```sh
+  NUZKY_WRITE_REFERENCE=1 cargo test --workspace --locked --test cli reference
+  ```
+
+  A new tool or command first needs an entry in `docs/reference/mcp.json` or `docs/reference/cli.json`; the command prints one to fill in. Run its example for real, with data from `scripts/isolated.sh`, and put in what it answered. When these pages conflict in a merge, take either side and run the command.
 - New media reading without a test on phone media (rotation, VFR, HEVC) against an FFmpeg reference.
 
 ## Code review rules

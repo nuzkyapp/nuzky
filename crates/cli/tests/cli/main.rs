@@ -4,6 +4,7 @@ mod files;
 mod headless;
 mod ipc_bridge;
 mod mcp_stdio;
+mod reference;
 mod slow_decoding;
 mod timeline_export;
 mod token_usage;
