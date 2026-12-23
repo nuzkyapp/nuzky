@@ -660,7 +660,17 @@ impl Mixer {
         let clips = &track.clips[index..=last];
         let (clip, ending) = (&clips[0], &clips[clips.len() - 1]);
         let ClipContent::Media {
-            asset_id, volume, speed, duck_db, dereverb, normalize, leveler, mono, keep_pitch, ..
+            asset_id,
+            volume,
+            speed,
+            duck_db,
+            dereverb,
+            normalize,
+            leveler,
+            mono,
+            keep_pitch,
+            stem,
+            ..
         } = &clip.content
         else {
             return;
@@ -752,7 +762,8 @@ impl Mixer {
                     "{:?} {:?} {dereverb} {normalize} {leveler} {mono:?} {}",
                     key.files.0, key.files.1, key.files.2
                 );
-                let calibration: Calibration = calibrate(&file, effects, pitch, pcm.frames(), |at| {
+                let peaks = || stem.is_full().then(|| prepared_peaks(&self.cache_dir, asset)).flatten();
+                let calibration: Calibration = calibrate(&file, effects, pitch, pcm.frames(), peaks, |at| {
                     let gain = level(at as f64);
                     heard(*mono, blend(&|samples, channel| samples[at * CHANNELS + channel])).map(|s| s * gain)
                 });
@@ -1285,7 +1296,7 @@ fn peak(loudest: f32) -> u8 {
 
 /// Waveform peaks per second of sound: each is the loudest sample of either channel over 20 ms.
 pub const PEAKS_PER_SECOND: u32 = 50;
-const PEAK_FRAMES: usize = (SAMPLE_RATE / PEAKS_PER_SECOND) as usize;
+pub(crate) const PEAK_FRAMES: usize = (SAMPLE_RATE / PEAKS_PER_SECOND) as usize;
 
 /// Writes the waveform peaks of samples as they are extracted. They reach the file every second of
 /// sound, so a reader sees the decoded part grow.
@@ -2021,15 +2032,15 @@ mod tests {
         let mut sparse = take(&cache, |t| {
             noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let room = (noise >> 16) as f32 / 65_536.0 - 0.5;
-            let clap = if (0.2..0.202).contains(&t) { 0.9 } else { 0.0 };
-            0.004 * room + clap + if (1.4..1.9).contains(&t) { syllables(t) } else { 0.0 }
+            let clap = if (0.256..0.258).contains(&t) { 0.9 } else { 0.0 };
+            0.004 * room + clap + if (1.52..1.74).contains(&t) { syllables(t) } else { 0.0 }
         });
-        let spoken = |sound: &[f32]| lufs(&sound[67_200 * CHANNELS..91_200 * CHANNELS]);
+        let spoken = |sound: &[f32]| lufs(&sound[62_400 * CHANNELS..91_200 * CHANNELS]);
         let before = spoken(&mix(&sparse));
         change(&mut sparse, 0, serde_json::json!({"voiceEffect": {"kind": "radio"}}));
         let moved = spoken(&mix(&sparse)) - before;
         std::fs::remove_dir_all(cache).unwrap();
-        assert!(moved.abs() < 3.0, "half a second of speech in noise moved by {moved:.1} LU");
+        assert!(moved.abs() < 3.0, "a word in noise moved by {moved:.1} LU");
     }
 
     /// Ducking hears speech wherever the mix plays it: in every block of a sped-up clip, and before a clip's

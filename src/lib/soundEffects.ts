@@ -93,9 +93,9 @@ interface Listening {
 /** Why nothing is heard of the clips, or null. */
 export function silence(project: Project, clips: Clip[], previewMuted: boolean) {
   if (previewMuted) return "The preview is muted, so you hear nothing. Turn its sound on beside Play.";
-  if (clips.every((c) => findClip(project, c.id)?.track.muted)) return "The track is muted, so you hear nothing.";
-  if (clips.every((c) => media(c)?.volume === 0)) return "The volume is at 0, so you hear nothing.";
-  return null;
+  const mute = (c: Clip) => !!findClip(project, c.id)?.track.muted;
+  if (!clips.every((c) => mute(c) || media(c)?.volume === 0)) return null;
+  return clips.some(mute) ? "The track is muted, so you hear nothing." : "The volume is at 0, so you hear nothing.";
 }
 
 /** The choice the preview plays the clips with, without changing the project. */

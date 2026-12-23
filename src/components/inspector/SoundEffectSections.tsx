@@ -59,6 +59,12 @@ function Choices({ label, clips, group, options }: { label: string; clips: Clip[
   const project = useEditor((s) => s.snap!.project);
   const listening = useListening((s) => s.now?.choice.group === group);
   const muted = usePreview((s) => s.muted);
+  useEffect(
+    () => () => {
+      if (useListening.getState().now?.choice.group === group) stopListening();
+    },
+    [group],
+  );
   const why = listening ? silence(project, clips, muted) : null;
   return (
     <>

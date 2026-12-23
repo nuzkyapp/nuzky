@@ -15,6 +15,7 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use realfft::num_complex::Complex32;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 
+use crate::audio::PEAK_FRAMES;
 use crate::level;
 use crate::loudness::db_to_gain;
 use crate::model::{Clip, ClipContent, Equalizer, Room, RoomKind, SAMPLE_RATE, VoiceEffect, VoiceEffectKind};
@@ -55,11 +56,11 @@ const HOLD: usize = 480;
 /// The loudness an effect changes is measured on this many half seconds of a file where it is loud.
 const LOUD_LOOKS: usize = 6;
 const LOOK: usize = 6 * GRID;
-/// They are found by at most this many glances of 20 ms, whose power is within 12 dB of the loudest.
-const GLANCES: usize = 4096;
-const GLANCE: usize = SAMPLE_RATE as usize / 50;
-const STANDS_OUT: f64 = 16.0;
-const CLAPS: usize = 2;
+/// Peaks this near the word they are in make it a word, 60 ms of it; stored peaks all under this one are too coarse to
+/// tell, and without stored ones at most this many are read, 10 min of them.
+const WORD_PEAKS: usize = 3;
+const COARSE_PEAK: u8 = 16;
+const PEAKS_READ: usize = 30_000;
 const MAKEUP_DB: (f64, f64) = (-18.0, 18.0);
 
 /// What a clip's sound goes through.
@@ -101,13 +102,14 @@ pub(crate) struct Calibration {
     gain: f32,
 }
 
-/// Measures `effects` on a file of `frames` frames that `read` reads, once for each `file`, which names the file and all
+/// Measures `effects` on a file of `frames` frames that `read` reads, with its waveform's `peaks` when it has them, once for each `file`, which names the file and all
 /// that changes how it sounds before its effects. `rate` is how fast the sound is read, as a pitch does.
 pub(crate) fn calibrate(
     file: &str,
     effects: &Effects,
     rate: f64,
     frames: usize,
+    peaks: impl FnOnce() -> Option<Vec<u8>>,
     read: impl Fn(usize) -> Frame,
 ) -> Calibration {
     static KNOWN: Mutex<Option<HashMap<String, Calibration>>> = Mutex::new(None);
@@ -120,7 +122,7 @@ pub(crate) fn calibrate(
     }
     let before = heard().iter().find(|(known, _)| known == file).map(|(_, sound)| sound.clone());
     let sound = before.unwrap_or_else(|| {
-        let sound = Arc::new(loud_parts(frames, read));
+        let sound = Arc::new(loud_parts(frames, peaks(), read));
         let mut heard = heard();
         heard.insert(0, (file.to_owned(), sound.clone()));
         heard.truncate(8);
@@ -170,27 +172,43 @@ fn level_of(sound: &[Frame]) -> f32 {
     mean(&loud).sqrt() as f32
 }
 
-/// The loud parts of a file, one after another: its speech, however little of it there is, found by glances of 20 ms
-/// spread over the whole file. A clap, which stands far over all the rest for a glance or two, is no measure of a voice.
-fn loud_parts(frames: usize, read: impl Fn(usize) -> Frame) -> Vec<Frame> {
-    let look = LOOK.min(frames);
-    let glance = GLANCE.min(frames);
-    let apart = (LOOK / 4).max(frames / GLANCES);
-    let mut glances: Vec<(f64, usize)> = (0..frames.saturating_sub(glance).max(1).min(frames))
-        .step_by(apart)
-        .map(|from| (power_of(&(from..from + glance).step_by(4).map(&read).collect::<Vec<_>>()), from))
-        .collect();
-    glances.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let claps = match glances.get(CLAPS) {
-        Some(rest) => glances[..CLAPS].iter().filter(|glance| glance.0 > rest.0 * STANDS_OUT).count(),
-        None => 0,
+/// Up to `LOUD_LOOKS` parts of a file where it is loud, one after another: its speech, however little of it there is, and
+/// of all of it rather than its loudest shout. `peaks` are the file's peaks over 20 ms, all of them, so not even one word
+/// is missed; without them they are read here. A clap is over sooner than any word and is no measure of a voice.
+fn loud_parts(frames: usize, peaks: Option<Vec<u8>>, read: impl Fn(usize) -> Frame) -> Vec<Frame> {
+    let all = frames.div_ceil(PEAK_FRAMES);
+    let stored = peaks.filter(|peaks| peaks.len() == all && peaks.iter().any(|&peak| peak >= COARSE_PEAK));
+    let apart = if stored.is_some() { 1 } else { all.div_ceil(PEAKS_READ).max(1) };
+    let peaks: Vec<f32> = match stored {
+        Some(peaks) => peaks.into_iter().map(f32::from).collect(),
+        None => (0..all)
+            .step_by(apart)
+            .map(|index| index * PEAK_FRAMES..((index + 1) * PEAK_FRAMES).min(frames))
+            .map(|part| part.step_by(4).flat_map(&read).fold(0f32, |most, s| most.max(s.abs())))
+            .collect(),
     };
-    let loud = &glances[claps..];
-    let spoken = loud.iter().take_while(|glance| glance.0 * STANDS_OUT >= loud[0].0).count();
+    let lasts = |index: usize| {
+        let near = &peaks[index.saturating_sub(5)..(index + 6).min(peaks.len())];
+        apart > 1 || near.iter().filter(|&&peak| peak >= peaks[index] / 4.0).count() >= WORD_PEAKS.min(peaks.len())
+    };
+    let mut loud: Vec<usize> = (0..peaks.len()).filter(|&index| peaks[index] > 0.0).collect();
+    if loud.iter().any(|&index| lasts(index)) {
+        loud.retain(|&index| lasts(index));
+    }
+    loud.sort_by(|&a, &b| peaks[b].total_cmp(&peaks[a]));
+    let Some(loudest) = loud.first().map(|&index| peaks[index]) else { return Vec::new() };
+    let mut ranked = peaks.clone();
+    ranked.sort_by(f32::total_cmp);
+    let room = ranked[ranked.len() / 10];
+    let bar = if loudest >= room * 4.0 { (loudest / 10.0).max(room * 3.16) } else { loudest / 4.0 };
+    loud.retain(|&index| peaks[index] >= bar);
+
+    let look = LOOK.min(frames);
+    let step = (loud.len() / LOUD_LOOKS).max(1);
     let mut chosen: Vec<usize> = Vec::new();
-    for rank in (0..7).flat_map(|first| (first..spoken).step_by(7)) {
-        let place = loud[rank].1;
-        let from = (place + glance / 2).saturating_sub(look / 2).min(frames - look);
+    for rank in (step / 2..step).chain(0..step / 2).flat_map(|first| (first..loud.len()).step_by(step)) {
+        let middle = loud[rank] * apart * PEAK_FRAMES + PEAK_FRAMES / 2;
+        let from = middle.saturating_sub(look / 2).min(frames - look);
         if chosen.iter().all(|&other| from.abs_diff(other) >= look) {
             chosen.push(from);
         }

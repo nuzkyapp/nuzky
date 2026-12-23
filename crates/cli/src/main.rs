@@ -11,8 +11,8 @@ use nuzky_engine::export::{
 };
 use nuzky_engine::media::probe;
 use nuzky_engine::model::{
-    AssetKind, ChromaKey, Clip, ClipContent, Ease, Equalizer, Room, RoomKind, Stabilize, Stem, ThumbnailFormat, TrackKind,
-    VoiceEffect, VoiceEffectKind,
+    AssetKind, ChromaKey, Clip, ClipContent, Ease, Equalizer, Room, RoomKind, Stabilize, Stem, ThumbnailFormat,
+    TrackKind, VoiceEffect, VoiceEffectKind,
 };
 use nuzky_engine::thumbnail::ImageKind;
 use nuzky_engine::{Pending, Project, Renderer, Wait, proxy};
