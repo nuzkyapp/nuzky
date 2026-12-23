@@ -131,7 +131,7 @@ export function Toasts({
 }) {
   const width = Math.min(WIDTH, room);
   const toasts = useEditor((s) => s.toasts);
-  const lift = useEditor((s) => s.toastLift);
+  const lift = useEditor((s) => (s.view === "home" ? 0 : s.toastLift));
   const dismiss = useEditor((s) => s.dismissToast);
   // An action checks what it depends on each render, so it goes once it no longer applies: Undo once the history moved on,
   // Restart now once work started, Update once the update downloads.
