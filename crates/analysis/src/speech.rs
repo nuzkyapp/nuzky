@@ -735,9 +735,11 @@ mod tests {
                 scope.spawn(|| while !done.load(Ordering::Relaxed) {});
             }
             let started = std::time::Instant::now();
-            voice_regions(&sound, &model).unwrap();
+            let found = voice_regions(&sound, &model);
+            let took = started.elapsed();
             done.store(true, Ordering::Relaxed);
-            started.elapsed()
+            found.unwrap();
+            took
         });
         assert!(took < std::time::Duration::from_secs(2), "finding speech in 20 s of sound took {took:?}");
     }
