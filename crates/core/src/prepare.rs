@@ -260,7 +260,8 @@ impl Drop for Follows {
     }
 }
 
-/// The parts of each file that clips of the open project show enhanced and that are not made yet.
+/// The parts of each file that clips of the open project show enhanced, on any of its timelines, and that are not made yet;
+/// a file is listed once for each timeline.
 static TO_ENHANCE: Mutex<Vec<(String, BTreeSet<i64>)>> = Mutex::new(Vec::new());
 
 fn to_enhance() -> MutexGuard<'static, Vec<(String, BTreeSet<i64>)>> {
@@ -349,8 +350,9 @@ impl People {
             }
         }
         if self == People::Copies {
-            let parts = missing.iter().filter_map(|(asset, parts)| match parts {
-                Parts::Chunks(chunks) => Some((asset.path.clone(), chunks.clone())),
+            let elsewhere = closed.iter().flat_map(&missing_on);
+            let parts = missing.iter().cloned().chain(elsewhere).filter_map(|(asset, parts)| match parts {
+                Parts::Chunks(chunks) => Some((asset.path, chunks)),
                 Parts::Objects(_) => None,
             });
             *to_enhance() = parts.collect();
@@ -431,9 +433,17 @@ mod tests {
         let clip = project.tracks[0].clips[0].id.clone();
         let clean = serde_json::json!({"type": "updateClip", "clipId": clip, "cleanVoice": true});
         project.apply(serde_json::from_value(clean).unwrap()).unwrap();
+        let enhance = serde_json::json!({"type": "updateClip", "clipId": clip, "enhance": true});
+        project.apply(serde_json::from_value(enhance).unwrap()).unwrap();
         project.apply(EditCmd::AddTimeline { name: None, width: None, height: None }).unwrap();
 
         let jobs = Jobs::default();
+        let (whole, asset) = (Parts::Chunks(BTreeSet::from([0, 1])), project.assets[0].clone());
+        let enhancing_stops = |project: &Project| {
+            People::Copies.to_prepare(project, Path::new("/nonexistent"), &jobs, &HashSet::new());
+            People::Copies.outdated(&asset, &whole, Path::new("/nonexistent"))
+        };
+        assert!(!enhancing_stops(&project), "the timeline that shows the clip enhanced is only closed");
         let stop = jobs.register("voice:v").unwrap();
         let nothing = (Path::new("/nonexistent"), HashSet::new());
         Sound::Voice.to_prepare(&project, nothing.0, &jobs, &nothing.1);
@@ -442,5 +452,6 @@ mod tests {
         project.apply(EditCmd::DeleteTimeline { timeline_id: first }).unwrap();
         Sound::Voice.to_prepare(&project, nothing.0, &jobs, &nothing.1);
         assert!(stop.load(Ordering::Relaxed));
+        assert!(enhancing_stops(&project), "no timeline shows it any more");
     }
 }
