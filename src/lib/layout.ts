@@ -10,6 +10,8 @@ export const PANE_MIN: Record<Pane, number> = { library: 280, inspector: 300, ti
 const SHARE: Record<Pane, number> = { library: 0.21, inspector: 0.22, timeline: 0.26 };
 /** The timeline's default height never goes under this, so a small window still shows two tracks whole. */
 const TIMELINE_DEFAULT_MIN = 200;
+/** The row of timeline tabs, once a project has two. */
+const TABS_H = 32;
 /** The narrowest preview whose transport still shows the current time in full; it keeps 300 px of height. */
 export const PREVIEW_MIN = 340;
 const PREVIEW_MIN_H = 300;
@@ -36,13 +38,13 @@ export function setPane(pane: Pane, size: number | null) {
  * window `h` high, and the most each may take now. When the preview would get under 340 px, the
  * inspector gives up space first, then the library; each gets its size back when there is room.
  */
-export function paneLayout(saved: Record<Pane, number | null>, editorW: number, h: number) {
+export function paneLayout(saved: Record<Pane, number | null>, editorW: number, h: number, tabs = false) {
   const room = editorW - 4 * GAP - PREVIEW_MIN;
   const wanted = (pane: "library" | "inspector") => Math.max(PANE_MIN[pane], saved[pane] ?? Math.round(editorW * SHARE[pane]));
   const inspector = Math.max(PANE_MIN.inspector, Math.min(wanted("inspector"), room - wanted("library")));
   const library = Math.max(PANE_MIN.library, Math.min(wanted("library"), room - inspector));
   const timelineMax = Math.max(PANE_MIN.timeline, h - TOP_BAR - PREVIEW_MIN_H - 2 * GAP);
-  const timeline = Math.min(timelineMax, Math.max(PANE_MIN.timeline, saved.timeline ?? Math.max(TIMELINE_DEFAULT_MIN, Math.round(h * SHARE.timeline))));
+  const timeline = Math.min(timelineMax, Math.max(PANE_MIN.timeline, saved.timeline ?? Math.max(TIMELINE_DEFAULT_MIN + (tabs ? TABS_H : 0), Math.round(h * SHARE.timeline))));
   return {
     library,
     inspector,

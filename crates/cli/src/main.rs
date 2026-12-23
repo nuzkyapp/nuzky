@@ -30,11 +30,20 @@ const USAGE: &str = "Usage:
   nuzky timeline <project.json> <out.otio | out.fcpxml | out.xml>
       the cut for another editor, its clips naming the original media: .otio is OpenTimelineIO, .fcpxml Final Cut
       Pro and DaVinci Resolve, .xml Premiere Pro; captions go beside it as .srt, and what does not come over is listed
+  nuzky timelines <project.json>          the project's timelines as JSON, the open one marked
+  nuzky timelines <project.json> add <name> [--size 1080x1920]
+  nuzky timelines <project.json> duplicate <timeline> <name> [--size 1080x1920]
+  nuzky timelines <project.json> rename <timeline> <name>
+  nuzky timelines <project.json> delete <timeline>
+  nuzky timelines <project.json> open <timeline>
+      another video cut from the same media, with its own size, length and clips; <timeline> is a name or an id, and only
+      open changes which one is open; every command that reads or changes a project works on the open one, or with
+      --timeline <name or id> on another, which leaves the open one open
   nuzky frame <project.json> <seconds> <out.png> [width]
   nuzky bench <project.json> [width] [seconds] [--proxy]
       plays and scrubs the preview; --proxy first makes the preview proxies of heavy video and plays from them
   nuzky render <project.json> <out.mp4|out.mov> [resolution] [fps] [--preset <name>] [--codec <name>]
-      [--quality high|recommended|small] [--bitrate <Mbps>] [--encoder auto|hardware|software] [--hdr] [--range <from> <to>]
+      [--quality high|recommended|small] [--bitrate <Mbps>] [--encoder auto|hardware|software] [--hdr] [--range <from> <to>] [--all-timelines]
       --codec: h264 (the default), hevc, av1, prores_422 or prores_4444, which has a transparent background; ProRes is
       saved as .mov, in 422 HQ, 422 or 422 LT by the quality
       --bitrate: the picture's average bit rate in megabits per second, in place of the quality, up to 500, or 100
@@ -42,6 +51,7 @@ const USAGE: &str = "Usage:
       --encoder: auto, the default, takes the hardware encoder for hevc, av1 and ProRes where the computer has one, and
       software for h264 and HDR; one that fails is replaced by software
       --hdr: 10-bit HEVC in HLG, keeping the light of HDR footage; the project needs HDR footage
+      --all-timelines: every timeline in turn, each to a file named after it: out - Timeline 1.mp4
       --range: only the timeline from <from> to <to> seconds, as it shows and plays there
       reels: Instagram Reels and TikTok, 1080x1920 at 30 fps, sound levelled to -14 LUFS (9:16 only)
       shorts: YouTube Shorts, 1080x1920 at project or given fps (max 60), sound levelled to -14 LUFS (9:16 only)
@@ -190,8 +200,18 @@ fn cache_dir() -> PathBuf {
     dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("nuzky")
 }
 
-/// A project a newer Nuzky saved is read as far as this one understands it, and says so.
+/// The project at `path` on the timeline the command works on.
 fn load(path: &str) -> Result<Project> {
+    let mut project = read(path)?;
+    match TIMELINE.get() {
+        Some(named) => project.open(&project.find_timeline(named)?)?,
+        None => say_timeline(&project),
+    }
+    Ok(project)
+}
+
+/// A project a newer Nuzky saved is read as far as this one understands it, and says so.
+fn read(path: &str) -> Result<Project> {
     let opened = nuzky_session::store::read_valid(Path::new(path)).with_context(|| format!("Cannot open {path}"))?;
     if opened.newer() {
         let by = opened.saved_by.as_deref().map_or_else(|| "a newer Nuzky".into(), |v| format!("Nuzky {v}"));
@@ -201,6 +221,144 @@ fn load(path: &str) -> Result<Project> {
         );
     }
     Ok(opened.project)
+}
+
+/// The timeline `--timeline` names, by its id or name; the project's open one when it is not given.
+static TIMELINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn say_timeline(project: &Project) {
+    if project.has_timelines() {
+        eprintln!(
+            "This project has {} timelines; working on the open one, “{}”. --timeline <name or id> takes another.",
+            project.timelines.len(),
+            project.open_timeline().1
+        );
+    }
+}
+
+/// A project open for one command, on the timeline it works on. Closing it opens the user's own again.
+struct Editing {
+    session: nuzky_session::ProjectSession,
+    back_to: Option<String>,
+}
+
+impl std::ops::Deref for Editing {
+    type Target = nuzky_session::ProjectSession;
+    fn deref(&self) -> &Self::Target {
+        &self.session
+    }
+}
+
+impl Drop for Editing {
+    fn drop(&mut self) {
+        if let Some(open) = &self.back_to
+            && let Err(error) = self.session.open_timeline(open).and_then(|_| self.session.flush())
+        {
+            eprintln!("Warning: the project stays open on another timeline: {error:#}");
+        }
+    }
+}
+
+fn open_to_edit(path: &Path, mode: nuzky_session::Mode) -> Result<Editing> {
+    let session = nuzky_session::ProjectSession::open(path, mode, None)
+        .with_context(|| format!("Cannot open {} for writing; close it in Nuzky first", path.display()))?;
+    let project = session.state()?.project;
+    let mut back_to = None;
+    match TIMELINE.get() {
+        Some(named) => {
+            session.open_timeline(&project.find_timeline(named)?)?;
+            back_to = Some(project.open_timeline().0.to_owned());
+        }
+        None => say_timeline(&project),
+    }
+    Ok(Editing { session, back_to })
+}
+
+/// `nuzky timelines`: the project's timelines as JSON, after the change asked for.
+fn timelines(path: &Path, rest: &[&str]) -> Result<()> {
+    if rest.is_empty() {
+        let project = nuzky_session::store::read_valid(path)?.project;
+        println!("{}", serde_json::to_string_pretty(&project.list_timelines())?);
+        return Ok(());
+    }
+    let session = nuzky_session::ProjectSession::open(path, nuzky_session::Mode::Write, None)
+        .with_context(|| format!("Cannot open {} for writing; close it in Nuzky first", path.display()))?;
+    let project = session.state()?.project;
+    let id = |named: &str| project.find_timeline(named);
+    let size = |side: &[&str]| -> Result<(Option<u32>, Option<u32>)> {
+        match side {
+            [] => Ok((None, None)),
+            ["--size", size] => {
+                let (w, h) = size.split_once('x').context("--size is a width and a height, as 1080x1920")?;
+                Ok((Some(w.parse()?), Some(h.parse()?)))
+            }
+            _ => bail!("{USAGE}"),
+        }
+    };
+    let open = project.open_timeline().0.to_owned();
+    let mut edits = match rest {
+        ["open", which] => {
+            session.open_timeline(&id(which)?)?;
+            Vec::new()
+        }
+        ["add", name, rest @ ..] => {
+            let (width, height) = size(rest)?;
+            vec![EditCmd::AddTimeline { name: Some((*name).to_owned()), width, height }]
+        }
+        ["duplicate", which, name, rest @ ..] => {
+            let (width, height) = size(rest)?;
+            let name = Some((*name).to_owned());
+            vec![EditCmd::DuplicateTimeline { timeline_id: id(which)?, name, width, height }]
+        }
+        ["rename", which, name] => {
+            vec![EditCmd::RenameTimeline { timeline_id: id(which)?, name: (*name).to_owned() }]
+        }
+        ["delete", which] => vec![EditCmd::DeleteTimeline { timeline_id: id(which)? }],
+        _ => bail!("{USAGE}"),
+    };
+    if matches!(rest[0], "add" | "duplicate") {
+        edits.push(EditCmd::OpenTimeline { timeline_id: open });
+    }
+    if !edits.is_empty() {
+        session.edit(edits, None, nuzky_session::Expect::default())?;
+    }
+    session.flush()?;
+    println!("{}", serde_json::to_string_pretty(&session.state()?.project.list_timelines())?);
+    session.disconnect()
+}
+
+/// `name` as a part of a file name.
+fn in_file_name(name: &str) -> String {
+    let safe: String =
+        name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '-' } else { c }).collect();
+    safe.trim().trim_end_matches('.').to_owned()
+}
+
+/// `out` for each timeline with something on it: `out` itself, or with `all` one file each, named after its timeline.
+fn renders(path: &str, out: &str, all: bool) -> Result<Vec<(Project, PathBuf)>> {
+    if !all {
+        return Ok(vec![(load(path)?, PathBuf::from(out))]);
+    }
+    let project = read(path)?;
+    let out = Path::new(out);
+    let stem = out.file_stem().context("Output needs a filename")?.to_string_lossy().into_owned();
+    let extension = out.extension().context("The output needs an extension, such as .mp4")?.to_string_lossy();
+    let mut taken = std::collections::HashSet::new();
+    let mut found = Vec::new();
+    for timeline in project.list_timelines() {
+        if timeline.clips == 0 {
+            eprintln!("“{}” is empty, so it is left out", timeline.name);
+            continue;
+        }
+        let base = format!("{stem} - {}", in_file_name(&timeline.name));
+        let name = std::iter::once(base.clone())
+            .chain((2..).map(|n| format!("{base} {n}")))
+            .find(|name| taken.insert(name.to_lowercase()))
+            .expect("some number is free");
+        found.push((project.viewing(&timeline.id)?, out.with_file_name(format!("{name}.{extension}"))));
+    }
+    ensure!(!found.is_empty(), "No timeline has anything on it");
+    Ok(found)
 }
 
 /// Frames must fit the renderer's textures, like the canvas itself.
@@ -310,8 +468,7 @@ fn install_models(models: &[nuzky_vision::models::Model]) -> Result<()> {
 /// Splits the sound of the clips `ids`, or of every main-track clip with sound, in the project file, and prints the new
 /// clips as JSON.
 fn split_voice(path: &Path, ids: &[&str]) -> Result<()> {
-    let session = nuzky_session::ProjectSession::open(path, nuzky_session::Mode::Write, None)
-        .with_context(|| format!("Cannot open {} for writing; close it in Nuzky first", path.display()))?;
+    let session = open_to_edit(path, nuzky_session::Mode::Write)?;
     let project = session.state()?.project;
     let heard = |clip: &Clip| match &clip.content {
         ClipContent::Media { asset_id, volume, .. } if *volume > 0.0 => {
@@ -424,8 +581,7 @@ fn read_aloud(path: &Path, text: &str, rest: &[&str]) -> Result<()> {
     }
     ensure!(at.is_none() || clip.is_none(), "The speech keeps its place with --clip, so leave out --at");
     let text = given_text(text)?;
-    let session = nuzky_session::ProjectSession::open(path, nuzky_session::Mode::Write, None)
-        .with_context(|| format!("Cannot open {} for writing; close it in Nuzky first", path.display()))?;
+    let session = open_to_edit(path, nuzky_session::Mode::Write)?;
     let project = session.state()?.project;
     let place = match clip {
         Some(id) => {
@@ -473,8 +629,7 @@ fn read_aloud(path: &Path, text: &str, rest: &[&str]) -> Result<()> {
 
 /// Sets, changes or removes the chroma key of one clip in the project file.
 fn chroma_key(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
-    let session = nuzky_session::ProjectSession::open(path, nuzky_session::Mode::Write, None)
-        .with_context(|| format!("Cannot open {} for writing; close it in Nuzky first", path.display()))?;
+    let session = open_to_edit(path, nuzky_session::Mode::Write)?;
     let project = session.state()?.project;
     let clip = project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == clip_id);
     let clip = clip.with_context(|| format!("Unknown clip {clip_id}"))?;
@@ -571,8 +726,7 @@ fn sound_effects(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
         }
     }
     let mode = if listen.is_some() { nuzky_session::Mode::ReadOnly } else { nuzky_session::Mode::Write };
-    let session = nuzky_session::ProjectSession::open(path, mode, None)
-        .with_context(|| format!("Cannot open {}; close it in Nuzky first", path.display()))?;
+    let session = open_to_edit(path, mode)?;
     let project = session.state()?.project;
     let clip = project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == clip_id);
     let clip = clip.with_context(|| format!("Unknown clip {clip_id}"))?;
@@ -629,8 +783,7 @@ fn export_alone(project: &Project, clip_id: &str, out: &Path) -> Result<()> {
 /// Marks an object in one clip in the project file and follows it, or shows the clip as recorded again.
 fn cutout(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
     use nuzky_engine::object::{cutout_of, near_us, report, with_mark};
-    let session = nuzky_session::ProjectSession::open(path, nuzky_session::Mode::Write, None)
-        .with_context(|| format!("Cannot open {} for writing; close it in Nuzky first", path.display()))?;
+    let session = open_to_edit(path, nuzky_session::Mode::Write)?;
     let project = session.state()?.project;
     let (clip, asset) = nuzky_vision::object::clip_of(&project, clip_id)?;
     let (mut mode, mut at, mut add, mut not) = (None, None, Vec::new(), Vec::new());
@@ -678,8 +831,7 @@ fn cutout(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
 
 /// Stabilizes one video clip in the project file, or shows it as recorded again.
 fn stabilize(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
-    let session = nuzky_session::ProjectSession::open(path, nuzky_session::Mode::Write, None)
-        .with_context(|| format!("Cannot open {} for writing; close it in Nuzky first", path.display()))?;
+    let session = open_to_edit(path, nuzky_session::Mode::Write)?;
     let how = match rest {
         [] | ["smooth"] => Stabilize::Smooth { strength: 0.5 },
         ["--strength", strength] | ["smooth", "--strength", strength] => {
@@ -712,8 +864,7 @@ fn curve(path: &Path, clip_id: &str, keyframe: &str, ease: &str) -> Result<()> {
     } else {
         named("curve", Some(&ease), "linear, easeIn, easeOut, smooth or x1,y1,x2,y2", serde_json::from_value)?
     };
-    let session = nuzky_session::ProjectSession::open(path, nuzky_session::Mode::Write, None)
-        .with_context(|| format!("Cannot open {} for writing; close it in Nuzky first", path.display()))?;
+    let session = open_to_edit(path, nuzky_session::Mode::Write)?;
     let project = session.state()?.project;
     let clip = project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == clip_id);
     let mut keyframes = clip.with_context(|| format!("Unknown clip {clip_id}"))?.keyframes.clone();
@@ -772,8 +923,7 @@ fn clip_masks(path: &Path, clip_id: &str, masks: Option<&str>) -> Result<()> {
 /// Enhances one clip in the project file, shows its original again, or only compares one of its pictures.
 fn enhance(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
     use nuzky_engine::enhance::{HELPS, enlarged, gain, missing, only};
-    let session = nuzky_session::ProjectSession::open(path, nuzky_session::Mode::Write, None)
-        .with_context(|| format!("Cannot open {} for writing; close it in Nuzky first", path.display()))?;
+    let session = open_to_edit(path, nuzky_session::Mode::Write)?;
     let set = |on: bool| serde_json::json!({"type": "updateClip", "clipId": clip_id, "enhance": on});
     let mut after = session.state()?.project;
     let on = !matches!(rest, ["off"]);
@@ -917,11 +1067,45 @@ impl<P: PartialEq + Copy + std::fmt::Debug> PhaseClock<P> {
     }
 }
 
+fn render(project: &Project, out: &Path, options: ExportOptions) -> Result<()> {
+    prepare_mattes(project)?;
+    if !nuzky_engine::stems::missing(&cache_dir(), project).is_empty() {
+        install_models(nuzky_vision::models::SEPARATION)?;
+    }
+    let start = Instant::now();
+    let cancel = AtomicBool::new(false);
+    let mut last = None;
+    let Exported { measured, options, note } = export_again(project, &cache_dir(), out, options, &cancel, |p| {
+        let pct = (p.fraction * 100.0) as u32;
+        if last.is_none_or(|(phase, at)| phase != p.phase || pct >= at + 10) {
+            last = Some((p.phase, pct));
+            eprintln!("{pct}%  {} ({}/{} frames)", p.phase.label(), p.frame, p.total_frames);
+        }
+    })?;
+    let encoder = if options.encoder == EncoderChoice::Hardware { "hardware" } else { "software" };
+    let codec = if options.hdr { "HEVC HDR" } else { options.codec.label() };
+    eprintln!("Exported {} in {:?}: {codec}, {encoder} encoder", out.display(), start.elapsed());
+    if let Some(note) = note {
+        eprintln!("Warning: {note}");
+    }
+    if !measured.drawn_without.is_empty() {
+        let issues = nuzky_engine::plugin_effects::issues(project);
+        eprintln!("Warning: {}", nuzky_engine::plugin_effects::exported_without(&measured.drawn_without, &issues));
+    }
+    warn_effects(project);
+    Ok(())
+}
+
 fn main() -> Result<()> {
     // SAFETY: no other thread exists yet.
     unsafe { nuzky_analysis::keep_vulkan_fp32() };
     nuzky_vision::separate::install(nuzky_analysis::models_dir);
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(at) = args.iter().position(|arg| arg == "--timeline") {
+        ensure!(at + 1 < args.len(), "--timeline needs the name or the id of a timeline");
+        let named = args.drain(at..at + 2).nth(1).expect("checked above");
+        TIMELINE.set(named).expect("set once");
+    }
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["mcp", ..] => nuzky_mcp::bridge::run_args(&args[1..], cache_dir())?,
         ["plugin-sandbox"] => nuzky_mcp::plugins::sandbox_main()?,
@@ -1053,38 +1237,16 @@ fn main() -> Result<()> {
             println!("scrub: {SCRUB_JUMPS} jumps, avg {avg:.2} ms, p95 {p95:.2} ms");
         }
         ["render", project, out, rest @ ..] => {
-            let options = render_options(rest)?;
-            check_render_output(Path::new(project), Path::new(out))?;
-            let project = load(project)?;
-            prepare_mattes(&project)?;
-            if !nuzky_engine::stems::missing(&cache_dir(), &project).is_empty() {
-                install_models(nuzky_vision::models::SEPARATION)?;
+            let all = rest.contains(&"--all-timelines");
+            ensure!(!all || TIMELINE.get().is_none(), "Give --timeline or --all-timelines, not both");
+            let rest: Vec<&str> = rest.iter().copied().filter(|arg| *arg != "--all-timelines").collect();
+            let renders = renders(project, out, all)?;
+            for (_, out) in &renders {
+                check_render_output(Path::new(project), out)?;
             }
-            let start = Instant::now();
-            let cancel = AtomicBool::new(false);
-            let mut last = None;
-            let Exported { measured, options, note } =
-                export_again(&project, &cache_dir(), Path::new(out), options, &cancel, |p| {
-                    let pct = (p.fraction * 100.0) as u32;
-                    if last.is_none_or(|(phase, at)| phase != p.phase || pct >= at + 10) {
-                        last = Some((p.phase, pct));
-                        eprintln!("{pct}%  {} ({}/{} frames)", p.phase.label(), p.frame, p.total_frames);
-                    }
-                })?;
-            let encoder = if options.encoder == EncoderChoice::Hardware { "hardware" } else { "software" };
-            let codec = if options.hdr { "HEVC HDR" } else { options.codec.label() };
-            eprintln!("Exported {out} in {:?}: {codec}, {encoder} encoder", start.elapsed());
-            if let Some(note) = note {
-                eprintln!("Warning: {note}");
+            for (project, out) in &renders {
+                render(project, out, render_options(&rest)?)?;
             }
-            if !measured.drawn_without.is_empty() {
-                let issues = nuzky_engine::plugin_effects::issues(&project);
-                eprintln!(
-                    "Warning: {}",
-                    nuzky_engine::plugin_effects::exported_without(&measured.drawn_without, &issues)
-                );
-            }
-            warn_effects(&project);
         }
         ["vision-models"] => install_models(&[nuzky_vision::models::BACKGROUND, nuzky_vision::models::ALL].concat())?,
         ["vision-models", "separation"] => install_models(nuzky_vision::models::SEPARATION)?,
@@ -1206,6 +1368,7 @@ fn main() -> Result<()> {
         ["clip-masks", project, clip, masks] => clip_masks(Path::new(project), clip, Some(masks))?,
         ["curve", project, clip, keyframe, ease] => curve(Path::new(project), clip, keyframe, ease)?,
         ["enhance", project, clip, rest @ ..] => enhance(Path::new(project), clip, rest)?,
+        ["timelines", project, rest @ ..] => timelines(Path::new(project), rest)?,
         ["gallery", rest @ ..] => gallery::run(rest)?,
         ["style", ..] => style::run(&args[1..], &cache_dir())?,
         ["template", ..] => template::run(&args[1..], &cache_dir())?,

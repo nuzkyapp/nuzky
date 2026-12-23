@@ -11,7 +11,7 @@ use nuzky_engine::edit::EditCmd;
 use nuzky_engine::model::{Asset, Clip, ClipContent, Project, Stem, Track};
 use nuzky_mcp::transcript::download_failed;
 use nuzky_mcp::vision_models::download_models;
-use nuzky_session::{Expect, SessionState, Stamp};
+use nuzky_session::{SessionState, Stamp};
 use nuzky_vision::models::{self, SEPARATION};
 
 use crate::jobs::{Open, Report, check_cancelled};
@@ -94,10 +94,11 @@ pub fn split_sound(
     anyhow::ensure!(!files.is_empty(), "This clip has no sound to split");
     split_files(&files, cache, cancel, report)?;
     let edited = open.edit("Another project was opened, so the sound was not split.", &mut |host| {
-        let clips = to_split(&view.project, clip_ids, &host.session.state()?.project);
+        let now = host.session.state_on(open.timeline())?.project;
+        let clips = to_split(&view.project, clip_ids, &now);
         anyhow::ensure!(!clips.is_empty(), "The clip is no longer there, so its sound was not split");
         let commands = clips.into_iter().map(|clip_id| EditCmd::SplitSound { clip_id }).collect();
-        host.session.edit(commands, None, Expect::default())
+        host.session.edit(commands, None, view.same_timeline())
     })?;
     Ok((edited.stamp, edited.outcome.select))
 }

@@ -68,7 +68,7 @@ function detail(p: LibraryProject, collection: string | undefined): ReactNode {
         <TriangleAlert size={12} className="shrink-0 text-warn" /> {p.missing} {p.missing === 1 ? "file" : "files"} missing
       </>
     );
-  const parts = [collection, formatLabel(p.width, p.height), p.state === "empty" ? "Empty" : formatLength(p.durationUs)].filter(Boolean);
+  const parts = [collection, formatLabel(p.width, p.height), p.state === "empty" ? "Empty" : formatLength(p.durationUs), p.timelines > 1 && `${p.timelines} timelines`].filter(Boolean);
   return <span className="tabular">{parts.join(" · ")}</span>;
 }
 

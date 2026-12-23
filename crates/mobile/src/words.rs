@@ -170,7 +170,7 @@ fn recognise(args: &Args, open: &Open, cache: &Path, captions: Option<CaptionReq
     if !ready && !request.unheard(&store, assets.clone()).is_empty() {
         bail!("MODEL_MISSING: Download the captions model first.");
     }
-    let (host, cache) = (Opened(open.host.clone()), cache.to_path_buf());
+    let (host, cache) = (Opened::of(open.host.clone()), cache.to_path_buf());
     jobs::spawn(kind, move |cancel, report| {
         let report = &mut |p, phase: Option<&str>| report(p, phase.unwrap_or_default());
         let note = speech::run_speech(&host, (&store, &cache), assets, &request, cancel, report)

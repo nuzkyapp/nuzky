@@ -135,6 +135,7 @@ fn prepare(
     rest.extend(written.unwritten);
     rest.sort();
     left_out.extend(rest);
+    left_out.extend(project.has_timelines().then(|| crate::templates::other_timelines(project)));
     let exported =
         Exported { path: path.to_path_buf(), captions: captions.iter().map(|(p, _)| p.clone()).collect(), left_out };
     Ok(Prepared { exported, text: written.text, captions, media })

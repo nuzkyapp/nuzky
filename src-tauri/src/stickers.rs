@@ -1,5 +1,4 @@
 use nuzky_mcp::stickers::{self, StickerCatalog};
-use nuzky_session::Expect;
 use tauri::{AppHandle, Manager};
 
 use crate::{AppState, CmdResult, Snapshot, err};
@@ -28,6 +27,7 @@ pub async fn sticker_add(
     expected_epoch: Option<String>,
 ) -> CmdResult<Snapshot> {
     let state = app.state::<AppState>();
+    let here = state.here()?;
     let assets = state.project()?.assets.clone();
     let prepared = tauri::async_runtime::spawn_blocking(move || {
         stickers::prepare(stickers::find(&key)?, &assets, start_us.max(0), None, None)
@@ -35,7 +35,7 @@ pub async fn sticker_add(
     .await
     .map_err(err)?
     .map_err(err)?;
-    let snap = state.apply_batch(prepared.edits, None, Expect::default(), expected_epoch.as_deref())?;
+    let snap = state.apply_batch(prepared.edits, None, here, expected_epoch.as_deref())?;
     crate::jobs::prepare_media(&state, &snap.project);
     Ok(snap)
 }

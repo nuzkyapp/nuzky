@@ -8,6 +8,8 @@ export interface RunChange {
   clipIds: string[];
   /** Where on the timeline to look. */
   atUs: number | null;
+  /** The timeline it is about, once the project has more than one. */
+  timelineId?: string;
 }
 
 export interface Step {

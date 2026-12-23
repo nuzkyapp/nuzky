@@ -6,7 +6,7 @@
 Every tool of Nuzky's MCP server, `nuzky-app mcp` in the installed app and `nuzky mcp` in a build from source: 71 tools.
 New to this? Start with [Automate Nuzky](AUTOMATION.md), which connects an agent and goes through three whole edits.
 
-The inputs, the access and the full descriptions come from the running program, so they are what an agent gets. Every example was run against the real server. Ids and keys in them are replaced by names in capitals such as `CLIP_ID`, long numbers are rounded and `"…"` stands for what was left out. A tool that starts a job answers with its `job_id` at once; its example shows the job once [`job`](#job) says it is done. `session_epoch`, which comes with every answer, is not shown.
+The inputs, the access and the full descriptions come from the running program, so they are what an agent gets. Every example was run against the real server. Ids and keys in them are replaced by names in capitals such as `CLIP_ID`, long numbers are rounded and `"…"` stands for what was left out. A tool that starts a job answers with its `job_id` at once; its example shows the job once [`job`](#job) says it is done. `session_epoch`, which comes with every answer, is not shown. Neither is `timeline`, which every answer about a project with several timelines has: the id and name of the one it is about.
 
 ## What a tool may touch
 
@@ -87,6 +87,7 @@ Read Nuzky's editing guide by topic: the steps, numbers and exact edits for a ki
 - cover: a cover or YouTube thumbnail
 - reels: several reels from one recording
 - chapters: chapters or a YouTube description
+- timelines: get_state lists timelines, or a short or another format of the video beside it in the same project
 - hooks: a file per recorded hook
 - moment: a part of the video as its own file
 - editors: the cut for Premiere Pro, Final Cut Pro or Resolve
@@ -141,7 +142,11 @@ The project as it is now: its media, tracks and clips, canvas, open run and revi
   {endUs: integer, startUs: integer} | null
   ```
 
-**Output:** `assets`, `tracks` with their `clips`, `canvas`, `duration_us`, `revision`, `open_run`, `selection` and more. Long projects leave out the details of clips; ask for those with `clip_ids` or `range`.
+- `timeline` (string; optional): Another timeline than the open one, by id or name.
+
+**Output:** `assets`, `tracks` with their `clips`, `canvas`, `duration_us`, `revision`, `open_run`, `selection` and more. Long projects leave out the details of clips; ask for those with `clip_ids` or `range`. A project with several timelines also lists `timelines`, with which one is `open`.
+
+**Errors:** `UNKNOWN_TIMELINE`
 
 **Example**
 
@@ -207,7 +212,7 @@ The project as it is now: its media, tracks and clips, canvas, open run and revi
 <details>
 <summary>Full description, as agents read it</summary>
 
-Read compact project assets (soundOnlyIn: "left" or "right" on a file whose prepared sound is on that side only; play it in both ears with updateClip mono), tracks and clips, thumbnails, reel_candidates (see propose_reels), imported (the CapCut draft the project was opened from and what did not come over; see the guide's Finish a draft from CapCut), unlinked (true when the user unlinked the tracks: trimClip, deleteClips, addClip, duplicateClip, freezeFrame and speed of main-track clips then change the main track alone; see the guide's edits topic), selection (empty headless), playhead (0 headless), timeline-layout speech_layout_key (for apply_edits), revision, session_epoch, open_run and recovery_checkpoint. Times are integer microseconds; ranges are [start,end). Without filters, text tracks put their most common style and transform in shared_style and shared_transform (clips keep overrides) and omit timed words with words_omitted: true; get_transcript gives speech words. Clips then leave out what is null, empty or as every clip starts (adjust, transform, fades, speed 1), and when the state would pass 45000 characters the tracks with the longest clips, text tracks first, give clips_omitted (their count) instead of clips: read those with range. Assets and script always come whole. Optional range or clip_ids returns full clips including style, transform and words; read every clip you need in one call, not one call per clip. A 3D scene comes whole only with clip_ids, else as the #ids and [places] of its objects for updateGraphic.set. duration_us, caption_stats (count, max_chars, max_words) and missing_fonts (font families of text clips and covers that this computer does not have, so that text is drawn in Inter) always describe the full timeline. Use caption_stats after manual text corrections. Media source out = sourceInUs + durationUs \* speed; speed 0 is a freeze frame, the frame at sourceInUs held for the whole clip without sound. reverse plays that part of the file from its end, sound included; ramp [{at, speed}] makes the speed move evenly between points along the clip (at 0 its start, 1 its end), and speed is then the ramp's average. The main track is magnetic: edits pack clips back-to-back from zero. Read the guide's topic with get_guide before editing.
+Read compact project assets (soundOnlyIn: "left" or "right" on a file whose prepared sound is on that side only; play it in both ears with updateClip mono), tracks and clips, thumbnails, reel_candidates (see propose_reels), imported (the CapCut draft the project was opened from and what did not come over; see the guide's Finish a draft from CapCut), timelines (only when the project has several: id, name, canvas, duration_us, clips and which is open; everything else here is of the open one, or of timeline; see the guide's timelines topic), unlinked (true when the user unlinked the tracks: trimClip, deleteClips, addClip, duplicateClip, freezeFrame and speed of main-track clips then change the main track alone; see the guide's edits topic), selection (empty headless), playhead (0 headless), timeline-layout speech_layout_key (for apply_edits), revision, session_epoch, open_run and recovery_checkpoint. Times are integer microseconds; ranges are [start,end). Without filters, text tracks put their most common style and transform in shared_style and shared_transform (clips keep overrides) and omit timed words with words_omitted: true; get_transcript gives speech words. Clips then leave out what is null, empty or as every clip starts (adjust, transform, fades, speed 1), and when the state would pass 45000 characters the tracks with the longest clips, text tracks first, give clips_omitted (their count) instead of clips: read those with range. Assets and script always come whole. Optional range or clip_ids returns full clips including style, transform and words; read every clip you need in one call, not one call per clip. A 3D scene comes whole only with clip_ids, else as the #ids and [places] of its objects for updateGraphic.set. duration_us, caption_stats (count, max_chars, max_words) and missing_fonts (font families of text clips and covers that this computer does not have, so that text is drawn in Inter) always describe the full timeline. Use caption_stats after manual text corrections. Media source out = sourceInUs + durationUs \* speed; speed 0 is a freeze frame, the frame at sourceInUs held for the whole clip without sound. reverse plays that part of the file from its end, sound included; ramp [{at, speed}] makes the speed move evenly between points along the clip (at 0 its start, 1 its end), and speed is then the ramp's average. The main track is magnetic: edits pack clips back-to-back from zero. Read the guide's topic with get_guide before editing.
 
 </details>
 
@@ -485,7 +490,7 @@ Open a run. Its `run_id` goes with every call that changes the project.
 
 - `label` (string; required)
 
-**Output:** `run_id` and the `revision` the run starts from.
+**Output:** `run_id` and the `revision` the run starts from. In a project with several timelines, also the open `timeline`.
 
 **Errors:** `READ_ONLY`, `RECOVERY_PENDING`, `RUN_BUSY`
 
@@ -502,7 +507,7 @@ Open a run. Its `run_id` goes with every call that changes the project.
 <details>
 <summary>Full description, as agents read it</summary>
 
-Begin one reversible editing run and persist its checkpoint. Requires --allow-write. Only this run may mutate the project. End with keep or discard. Five minutes without tool calls from this client auto-keeps the run; plan or transcribe before opening a run. Every response includes revision and session_epoch. Revision changes only when the project changes; beginning a run leaves it unchanged.
+Begin one reversible editing run and persist its checkpoint. Requires --allow-write. Only this run may mutate the project. End with keep or discard. Five minutes without tool calls from this client auto-keeps the run; plan or transcribe before opening a run. Every response includes revision and session_epoch and, in a project with several timelines, timeline: the one it worked on. Revision changes only when the project changes; beginning a run leaves it unchanged.
 
 </details>
 
@@ -546,9 +551,9 @@ The low-level tool: apply a batch of edits, all or none. Anything the other tool
   {type: "setEffects", clipId: string, effects: Effect[]}
   {type: "duplicateClip", clipId: string}
   {type: "duplicateAsLayer", clipIds: string[]}
-  {type: "pasteClips", atUs: integer, clips: CopiedClip[]}
+  {type: "pasteClips", atUs: integer, clips: CopiedClip[], unit?: number}
   {type: "replaceMainClips", clips: Clip[]}
-  {type: "pasteAttributes", clipIds: string[], source: CopiedClip}
+  {type: "pasteAttributes", clipIds: string[], source: CopiedClip, unit?: number}
   {type: "detachAudio", clipId: string}
   {type: "replaceClip", assetId: string, clipId: string, sourceInUs?: integer}
   {type: "updateTrack", hidden?: boolean, keepInPlace?: boolean, muted?: boolean, trackId: string}
@@ -572,6 +577,13 @@ The low-level tool: apply a batch of edits, all or none. Anything the other tool
   {type: "setReelCandidates", candidates: ReelCandidate[]}
   {type: "updateReelCandidate", candidate: ReelCandidate}
   {type: "setChapters", chapters: {assetId: string, sourceUs: integer, title: string}[]}
+  {type: "addTimeline", height?: integer, name?: string, width?: integer}
+  {type: "duplicateTimeline", height?: integer, name?: string, timelineId: string, width?: integer}
+  {type: "renameTimeline", name: string, timelineId: string}
+  {type: "moveTimeline", index: integer, timelineId: string}
+  {type: "deleteTimeline", timelineId: string}
+  {type: "openTimeline", timelineId: string}
+  {type: "copyClipsToTimeline", atUs?: integer, clipIds: string[], timelineId: string}
   Adjust = {brightness?: number, contrast?: number, exposure?: number, fade?: number, highlights?: number, saturation?: number, shadows?: number, temperature?: number, tint?: number, vignette?: number}
   Animation = {durationUs: integer, kind: "fade" | "zoomIn" | "zoomOut" | "slideUp" | "slideDown" | "slideLeft" | "slideRight" | "pop" | "typewriter" | "blur" | "spin" | "swing" | "bounce" | "flip" | "wipe" | "rise"}
   Background = {type: "none"} | {type: "blur", strength: number} | {type: "color", color: string} | {type: "image", assetId: string}
@@ -617,9 +629,9 @@ The low-level tool: apply a batch of edits, all or none. Anything the other tool
 - `expected_speech_layout_key` (string; optional)
 - `fix` (object; optional): Instead of edits, after a rejected batch: only what was wrong in it, by path (`edits[1].scene.three.fov`), and the rest is applied as sent.
 
-**Output:** The ids that were `created`, `changed` and `removed`, and those `clips` as they are now.
+**Output:** The ids that were `created`, `changed` and `removed`, and those `clips` as they are now. In a project with several timelines, also the `timeline` open after them.
 
-**Errors:** `EDIT_REJECTED`, `GRAPHIC_BROKEN`, `INVALID_ARGUMENTS`, `INVALID_RUN`, `REQUEST_CONFLICT`, `RUN_STOPPED`, `SCREEN_NOT_FOUND`, `SPEECH_CHANGED`, `STALE_REVISION`
+**Errors:** `EDIT_REJECTED`, `GRAPHIC_BROKEN`, `INVALID_ARGUMENTS`, `INVALID_RUN`, `REQUEST_CONFLICT`, `RUN_STOPPED`, `SCREEN_NOT_FOUND`, `SPEECH_CHANGED`, `STALE_REVISION`, `UNKNOWN_TIMELINE`
 
 **Example**
 
@@ -737,7 +749,7 @@ Take back a whole run you kept, when nothing was done after it and the server st
 
 - `run_id` (string; required)
 
-**Output:** The new `revision`.
+**Output:** The new `revision`. When it changed a timeline that was not open, `timelines_changed` names the one it `opened`, those it `also` changed and those it `removed`.
 
 **Errors:** `INVALID_RUN`, `RUN_ACTIVE`, `UNDO_UNAVAILABLE`
 
@@ -804,7 +816,7 @@ The kept versions of the project, newest first.
 <details>
 <summary>Full description, as agents read it</summary>
 
-List the kept versions of the project, newest first: index (stays with the version), hash (first 12 hex digits of the SHA-256 of the project's compact JSON), label, at_ms (Unix time in ms) and run_id for a version an agent's run made (none for the user's own steps). A version is the project after each kept run, each of the user's steps, each undo, redo and restore, and as it was opened. The user's step still in progress (a drag) leads the list under the index it will keep. current_hash is the project now, so the version with that hash is the current one, and older counts versions kept but not listed. Versions outlive restarts, up to the newest 200. Read-only; works while a run is open, but an open run becomes a version only when it ends.
+List the kept versions of the project, newest first: index (stays with the version), hash (first 12 hex digits of the SHA-256 of the project's compact JSON), label, at_ms (Unix time in ms) and run_id for a version an agent's run made (none for the user's own steps). A version is the project after each kept run, each of the user's steps, each undo, redo and restore, and as it was opened, with all its timelines. The user's step still in progress (a drag) leads the list under the index it will keep. current_hash is the project now, so the version with that hash is the current one, and older counts versions kept but not listed. Versions outlive restarts, up to the newest 200. Read-only; works while a run is open, but an open run becomes a version only when it ends.
 
 </details>
 
@@ -819,7 +831,7 @@ Go back to a kept version. That is a new undo step, so nothing is lost.
 - `hash` (string; optional): 4 or more hex digits from the start of the version's hash.
 - `index` (integer; optional): The version's index from list_history. Give index or hash.
 
-**Output:** Whether it `changed` and which version was `restored`.
+**Output:** Whether it `changed` and which version was `restored`. `timelines_changed` is as in `undo_run`.
 
 **Errors:** `RUN_ACTIVE`, `UNKNOWN_VERSION`
 
@@ -1360,10 +1372,11 @@ What is said and shown, with the time of every word.
 - `detail` (one of `"full"`, `"sentences"`; optional): sentences leaves out words and pauses, to read a long video cheaply.
 - `limit` (integer; optional): Sentences per page, 1-500 (100 with a cursor); a page also ends at about 45000 characters.
 - `range_us` (array of integers; optional): Half-open timeline interval; word indices remain global.
+- `timeline` (string; optional): Another timeline than the open one, by id or name.
 
 **Output:** `words` as `[number, start, end, text]`, `sentences`, `pauses`, a `map` of the picture and the `transcript_key`. A long video comes in pages; pass `next_cursor` for the next one.
 
-**Errors:** `SPEECH_CHANGED`
+**Errors:** `SPEECH_CHANGED`, `UNKNOWN_TIMELINE`
 
 **Example**
 
@@ -1662,10 +1675,11 @@ Every cut of the main track with its words and what lies over it. With `path` it
 - `clip_ids` (array of strings; optional): Only these clips of the main track; every one when left out.
 - `cursor` (string; optional): next_cursor of the page before, with the same clip_ids.
 - `path` (string; optional): A NEW .json file to write every cut to at once instead of answering a page of them; relative paths resolve beside the project. Requires --allow-write.
+- `timeline` (string; optional): Another timeline than the open one, by id or name.
 
 **Output:** `cuts`, or with `path` where the file is.
 
-**Errors:** `CUTS_CHANGED`, `OUTPUT_EXISTS`
+**Errors:** `CUTS_CHANGED`, `OUTPUT_EXISTS`, `UNKNOWN_TIMELINE`
 
 **Example**
 
@@ -1865,7 +1879,7 @@ Finished captions of the speech, placed clear of faces and in the look you choos
 
 **Output:** How many captions there are and their texts.
 
-**Errors:** `AMBIGUOUS_CAPTIONS`, `INVALID_GROUPING`, `NO_CAPTIONS`, `TRANSCRIPT_MISSING`
+**Errors:** `AMBIGUOUS_CAPTIONS`, `INVALID_GROUPING`, `NO_CAPTIONS`, `TIMELINE_NOT_OPEN`, `TRANSCRIPT_MISSING`
 
 **Example**
 
@@ -2828,12 +2842,13 @@ See frames of the timeline as they will be exported, or of a finished export.
 - `range_us` (array of integers; optional): With sample "changes": half-open timeline range, the whole timeline when left out.
 - `safe_area` (boolean; optional)
 - `sample` (one of `"changes"`; optional): "changes": pick the frames that look different within range_us instead of given times.
+- `timeline` (string; optional): Another timeline than the open one, by id or name.
 - `times_us` (array of integers; optional): 1 to 16 timeline times. Leave out with sample "changes".
 - `width` (integer; optional)
 
 **Output:** A line of JSON with the times, and one PNG with all the frames.
 
-**Errors:** `EXPORT_NOT_DONE`, `INVALID_RANGE`, `MATTE_NOT_READY`, `MODEL_DECLINED`
+**Errors:** `EXPORT_NOT_DONE`, `INVALID_RANGE`, `MATTE_NOT_READY`, `MODEL_DECLINED`, `UNKNOWN_TIMELINE`
 
 **Example**
 
@@ -2962,11 +2977,12 @@ See the cover or YouTube thumbnail as it will be written.
 
 - `format` (one of `"cover_9x16"`, `"youtube_16x9"`; required)
 - `safe_zones` (boolean; optional): Shades what the apps cover: outside the Reels safe area and the 3:4 profile grid on a cover, the duration badge on a YouTube thumbnail.
+- `timeline` (string; optional): Another timeline than the open one, by id or name.
 - `width` (integer; optional): Pixels, 96 to the thumbnail's own width; half of it by default.
 
 **Output:** A line of JSON with how much of each text the person hides, and one PNG.
 
-**Errors:** `INVALID_RANGE`, `MASK_NOT_READY`, `MEDIA_MISSING`, `MODEL_DECLINED`, `THUMBNAIL_MISSING`, `VISION_UNAVAILABLE`
+**Errors:** `INVALID_RANGE`, `MASK_NOT_READY`, `MEDIA_MISSING`, `MODEL_DECLINED`, `THUMBNAIL_MISSING`, `UNKNOWN_TIMELINE`, `VISION_UNAVAILABLE`
 
 **Example**
 
@@ -3006,10 +3022,11 @@ Write the cover or YouTube thumbnail as an image.
 
 - `format` (one of `"cover_9x16"`, `"youtube_16x9"`; required)
 - `path` (string; required): A new .png, .jpg or .jpeg file; a relative path as in export_video.
+- `timeline` (string; optional): Another timeline than the open one, by id or name.
 
 **Output:** A job. Its result has the path and size.
 
-**Errors:** `MODEL_DECLINED`, `OUTPUT_EXISTS`, `THUMBNAIL_MISSING`
+**Errors:** `MODEL_DECLINED`, `OUTPUT_EXISTS`, `THUMBNAIL_MISSING`, `UNKNOWN_TIMELINE`
 
 **Example**
 
@@ -3048,9 +3065,13 @@ The video's YouTube chapters with their times as the video plays now.
 
 **Access:** Only reads.
 
-**Input:** none.
+**Input**
+
+- `timeline` (string; optional): Another timeline than the open one, by id or name.
 
 **Output:** `chapters`, and `text` ready for the description.
+
+**Errors:** `UNKNOWN_TIMELINE`
 
 **Example**
 
@@ -3276,10 +3297,11 @@ Write the video, or only its sound, to a new file.
 - `quality` (one of `"high"`, `"recommended"`, `"small"`; optional): Defaults to recommended.
 - `range_us` (array of integers; optional): Only this timeline range [start_us, end_us) goes into the file, as the project shows and plays it there, such as a moment to use elsewhere. A video starts on the first frame at or after start_us. Not with leave_out_us or chapters.
 - `resolution` (integer; optional): Short side in pixels, e.g. 1080 for a 1080x1920 reel. Required without preset; with a preset leave it out or give the preset's own value.
+- `timeline` (string; optional): Another timeline than the open one, by id or name.
 
-**Output:** A job. Its result has the path, and `check`: what Nuzky found wrong when it read the file again.
+**Output:** A job. Its result has the path, and `check`: what Nuzky found wrong when it read the file again. One call exports one timeline.
 
-**Errors:** `EMPTY_SHOTS`, `HDR_UNAVAILABLE`, `MEDIA_MISSING`, `MODEL_DECLINED`, `NOT_WRITABLE`, `OUTPUT_EXISTS`
+**Errors:** `EMPTY_SHOTS`, `HDR_UNAVAILABLE`, `MEDIA_MISSING`, `MODEL_DECLINED`, `NOT_WRITABLE`, `OUTPUT_EXISTS`, `UNKNOWN_TIMELINE`
 
 **Example**
 
@@ -3330,10 +3352,11 @@ Write the cut for Premiere Pro, Final Cut Pro, DaVinci Resolve or another editor
 **Input**
 
 - `path` (string; required): A new file; its extension picks the editor: .xml for Premiere Pro, .fcpxml for Final Cut Pro and DaVinci Resolve, .otio for OpenTimelineIO. A relative path as in export_video.
+- `timeline` (string; optional): Another timeline than the open one, by id or name.
 
-**Output:** The path, the caption files beside it, and what the other editor does not get.
+**Output:** The path, the caption files beside it, and what the other editor does not get. It holds one timeline of the project and names the others among them.
 
-**Errors:** `INVALID_ARGUMENTS`, `NOTHING_TO_EXPORT`, `OUTPUT_EXISTS`
+**Errors:** `INVALID_ARGUMENTS`, `NOTHING_TO_EXPORT`, `OUTPUT_EXISTS`, `UNKNOWN_TIMELINE`
 
 **Example**
 
@@ -3631,7 +3654,7 @@ Keep this project as a template for more videos like it.
 
 - `replace` (boolean; optional): Replace the user's template of this name, once they agreed.
 
-**Output:** The `template`, what `stays` in it and what was `left_out`.
+**Output:** The `template`, what `stays` in it and what was `left_out`. It keeps the open timeline and names the others in `left_out`.
 
 **Errors:** `INVALID_NAME`, `TEMPLATE_EXISTS`
 
@@ -4179,6 +4202,7 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `TEMPLATE_NOT_READY` | The measuring still runs or failed. Wait for its job. |
 | `TEXT_TOO_LONG` | A voice reads at most 60,000 characters at once. |
 | `THUMBNAIL_MISSING` | The project has no cover of this format. Set it with `apply_edits` and `setThumbnail`. |
+| `TIMELINE_NOT_OPEN` | The tool works on the open timeline and `timeline` named another. Open it first with an `openTimeline` edit in your run. |
 | `TOOL_FAILED` | Something else went wrong. The message says what. |
 | `TOO_LARGE` | The picture is too large to download. |
 | `TOO_LONG` | A rule of the style is too long. |
@@ -4191,6 +4215,7 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `UNKNOWN_REEL` | The project has no such reel. |
 | `UNKNOWN_RULE` | The style has no such rule. |
 | `UNKNOWN_TEMPLATE` | There is no such template. |
+| `UNKNOWN_TIMELINE` | The project has no timeline of that id or name; the words list those it has. |
 | `UNKNOWN_TRACK` | This is not a caption track of the speech. |
 | `UNKNOWN_VERSION` | This version is not kept. |
 | `UNKNOWN_VOICE` | There is no such voice. The message lists them. |

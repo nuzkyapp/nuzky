@@ -12,6 +12,7 @@ use nuzky_core::beats::{self, BeatCuts, Rhythm};
 use nuzky_core::voiceover::Recorder;
 use nuzky_engine::edit::EditCmd;
 use nuzky_engine::model::{Asset, AssetKind};
+use nuzky_session::Expect;
 use serde_json::{Value, json};
 
 use crate::args::{Area, Args};
@@ -102,7 +103,8 @@ fn relink(args: &Args, open: &Open, _: &Path) -> Result<Value> {
             return Ok(json!({ "other": picked }));
         }
         let relinked: Vec<String> = assets.iter().map(|a| a.id.clone()).collect();
-        let snapshot = media::place(&host, epoch.as_deref(), vec![EditCmd::RelinkAssets { assets }])?;
+        let snapshot =
+            media::place(&host, epoch.as_deref(), vec![EditCmd::RelinkAssets { assets }], Expect::default())?;
         Ok(json!({ "snapshot": snapshot, "relinked": relinked }))
     })
 }
@@ -190,7 +192,7 @@ fn preview_muted(args: &Args, open: &Open, _: &Path) -> Result<Value> {
 
 /// Starts writing what the microphone hears, to go on the timeline at `startUs`.
 fn voiceover_start(args: &Args, open: &Open, _: &Path) -> Result<Value> {
-    RECORDER.start(args.int("startUs")?, open.path.clone()).map_err(Error::msg)?;
+    RECORDER.start(args.int("startUs")?, open.path.clone(), open.host.session.timeline().0).map_err(Error::msg)?;
     Ok(Value::Null)
 }
 
@@ -202,7 +204,7 @@ fn voiceover_stop(args: &Args, open: &Open, _: &Path) -> Result<Value> {
     jobs::spawn("voiceover", move |_, _| {
         let failed = |error: Error| format!("{error:#}");
         let assets = || Ok(host.session.state().map_err(failed)?.project.assets);
-        let add = |edits| media::place(&host, epoch.as_deref(), edits).map_err(failed);
+        let add = |edits, there| media::place(&host, epoch.as_deref(), edits, there).map_err(failed);
         Ok(json!(RECORDER.settle(take, keep, &path, assets, add).map_err(Error::msg)?))
     })
 }

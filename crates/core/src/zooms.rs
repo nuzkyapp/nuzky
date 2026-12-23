@@ -7,7 +7,7 @@ use nuzky_mcp::{
     transcript,
     zooms::{self, WordZoom},
 };
-use nuzky_session::{Expect, host::Host};
+use nuzky_session::host::Host;
 use serde::Serialize;
 
 /// A sentence said with emphasis, proposed for a punch-in.
@@ -59,11 +59,7 @@ pub fn apply(host: &Host, key: &str, zooms: &[WordZoom]) -> Result<(bool, usize)
     let derived = transcript::derive(&state.project, &host.transcripts)?;
     transcript::check_key(&state.project, &derived, key)?;
     let ranges = zooms::ranges(&state.project, &derived.words, zooms)?;
-    let edited = host.session.edit(
-        vec![EditCmd::ZoomRanges { ranges }],
-        None,
-        Expect { revision: None, speech_layout_key: Some(state.speech_layout_key) },
-    )?;
+    let edited = host.session.edit(vec![EditCmd::ZoomRanges { ranges }], None, state.same_speech())?;
     Ok((edited.stamp.revision != state.stamp.revision, edited.outcome.skipped.len()))
 }
 

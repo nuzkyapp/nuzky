@@ -685,7 +685,8 @@ export default function App() {
   const win = useWindowSize();
   // A column docked at either edge narrows the editor; in the inspector's place the panel is the inspector's width.
   const column = dock.open && (dock.mode === "left" || dock.mode === "right") ? dock.width + 6 : 0;
-  const panes = paneLayout(usePanes(), win.w - column, win.h);
+  const tabs = useEditor((s) => (s.snap?.timelines.length ?? 1) > 1);
+  const panes = paneLayout(usePanes(), win.w - column, win.h, tabs);
   useShortcuts();
   useBackendEvents();
   useUiContext();

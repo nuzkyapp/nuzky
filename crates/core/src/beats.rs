@@ -11,7 +11,7 @@ use nuzky_engine::audio::{ensure_pcm, pcm_path};
 use nuzky_engine::edit::MAIN_TRACK;
 use nuzky_engine::model::{Asset, AssetKind, Clip, ClipContent, Project, TrackKind};
 use nuzky_mcp::beats::{self as planner, Every, MIN_CONFIDENCE, Options, Plan};
-use nuzky_session::{Expect, host::Host};
+use nuzky_session::host::Host;
 use serde::{Deserialize, Serialize};
 
 /// Each song's beat by its sound cache, which belongs to the file's path, size and time. Kept until Nuzky quits:
@@ -414,7 +414,7 @@ pub fn cut(cuts: &BeatCuts, host: &Host, clip_id: &str, rhythm: Rhythm, keep_sou
     let replace = cuts.last(host, &state.project, &epoch, clip_id).filter(|l| l.1).map(|l| l.0);
     let base = replace.as_ref().map_or(&state.project, |l| &l.before);
     let (plan, planned) = dry_run(base, &beats, clip_id, rhythm, keep_sound)?;
-    let expect = Expect { revision: Some(state.stamp.revision), speech_layout_key: None };
+    let expect = state.unchanged();
     let done = match &replace {
         Some(last) => session.replace_newest(&last.before, plan.edits.clone(), expect)?,
         None => session.edit(plan.edits.clone(), None, expect)?,

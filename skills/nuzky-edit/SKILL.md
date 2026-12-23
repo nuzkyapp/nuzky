@@ -147,6 +147,20 @@ When the user asks for chapters, or for a YouTube description of a video with sp
 2. In a run, `propose_chapters(transcript_key, chapters: [{from, title}])` in the order they play: `from` is the first word of the sentence that opens the chapter, the title a few words in the language of the video, as a viewer would scan them ("Why I switched", not "Chapter 2"). The first chapter starts at 00:00 whatever its word, so let it be the opening. YouTube shows chapters only when there are 3 or more, each 10 s or longer, so the tool refuses a list that breaks that with CHAPTERS_INVALID naming the chapters to merge or move, and a video under 30 s gets none: tell the user. Never compute or write the times yourself. Proposing again replaces the chapters. Then `end_run` keep.
 3. The result's `text` is the list for the description, one `time title` line each. Give it to the user as it is. Chapters belong to their first words, so they follow later cuts and speed changes; read `get_chapters` again after editing, where `leftOut` says which chapter a cut brought within 10 s of another and `problem` says when fewer than 3 are left. `export_video(…, chapters: true)` writes the list beside the video as `<name>.chapters.txt`, timed on that file.
 
+## Several timelines in one project
+
+A project can hold several timelines: videos of their own cut from the same media, such as a long landscape video and the vertical shorts made of it. Each has its own canvas, tracks, covers, chapters, reel candidates and script; the media, transcripts, word corrections and template serve all of them, so nothing is imported or transcribed twice. get_state lists `timelines` once there are two, and every result then has `timeline`, the one it worked on. A project without that list has one timeline and needs none of this.
+
+One timeline is open: the app shows it, and every tool works on it unless told otherwise. When the user names another one, or asks for "a vertical version" or "a short from this" and wants it in the same project:
+
+1. In a run, `{"type":"duplicateTimeline","timelineId":…,"name":"Short 1","width":1080,"height":1920}` copies a timeline with everything on it and opens the copy, whose clips have new ids; `{"type":"addTimeline","name":…,"width":…,"height":…}` opens an empty one. The copy's pictures fit its canvas as after setCanvas, so `reframe` it. Then cut it as any video: the timeline it was made from stays as it was.
+2. `{"type":"openTimeline","timelineId":…}` goes to another one, also in the middle of a batch. The user's app goes there too, so open again the one they were on before `end_run`, unless the new one is what they asked for, and say which timeline you changed.
+3. `{"type":"copyClipsToTimeline","clipIds":[…],"timelineId":…}` puts copies of clips of the open timeline at the end of another, or at `atUs`, and leaves the open one alone.
+4. To only look, pass `timeline` (an id or a name) to get_state, get_transcript, get_cuts, get_chapters, inspect_frames or inspect_thumbnail. Any other tool answers TIMELINE_NOT_OPEN: open it in your run first. Clip ids belong to one timeline.
+5. To export several, call `export_video` once for each with `timeline`, each to its own new file named after it.
+
+`renameTimeline`, `moveTimeline` and `deleteTimeline` do what they say; delete one only when the user asks. removeAsset takes the media out of every timeline, so check that no other uses it. Undo, `undo_run` and `undo_to` cover the whole project: `timelines_changed` in their result names the timelines they opened, changed or removed. `export_timeline` and `save_template` take one timeline and name the others in `left_out`. When the user wants several reels found in a long recording, propose_reels and make_reels still make each a project of its own.
+
 ## Hook variants
 
 When the user recorded several hooks (openings) for one video and wants a file per hook, say to try them as Instagram Trial Reels, keep everything after the hook the same in every file.

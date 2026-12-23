@@ -5,6 +5,7 @@ import { usePreview } from "./preview";
 import { MAIN_TRACK, PLUGIN_RUN, type PanelTab, findClip, isCaptionTrack, useEditor } from "./store";
 import { US } from "./time";
 import type { Clip, Project } from "./types";
+import { sameTimeline } from "./timelineViews";
 
 /**
  * The agent's pointer: while an AI agent edits, a pointer with its name acts out each change on the timeline and
@@ -933,7 +934,7 @@ useEditor.subscribe((s, prev) => {
     useAgentCursor.setState({ inspected: null });
   }
   const started = agentRun(s.aiRun) && !agentRun(prev.aiRun);
-  if (s.snap && prev.snap && s.snap.sessionEpoch !== prev.snap.sessionEpoch) return flush();
+  if (s.snap && prev.snap && !sameTimeline(s.snap, prev.snap)) return flush();
   // Playing, moving the playhead or dragging media in needs the timeline as it is.
   const busy = (s.playing && !prev.playing) || s.seeks !== prev.seeks || (!!s.fileDrag && !prev.fileDrag) || (!!s.assetDrag && !prev.assetDrag);
   // Clips the pointer has yet to put in wait hidden even once the timeline holds nothing back.

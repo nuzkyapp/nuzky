@@ -33,9 +33,10 @@ useEngine.subscribe((s, before) => {
 });
 
 /** Whether the open project is as New project made it, with nothing picked: no step to undo, and no work or AI on it. */
-export const nothingIn = ({ project, canUndo, canRedo, openRunLabel }: Snapshot) =>
+export const nothingIn = ({ project, timelines, canUndo, canRedo, openRunLabel }: Snapshot) =>
   project.name === 'Untitled project' &&
   project.assets.length === 0 &&
+  timelines.length === 1 &&
   project.tracks.every((t) => t.clips.length === 0) &&
   !canUndo &&
   !canRedo &&

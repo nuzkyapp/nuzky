@@ -1273,6 +1273,11 @@ fn check(project: &Project, edits: &[EditCmd], files: &[Asset]) -> Result<Projec
             "PLUGIN_FORBIDDEN_EDIT: edit {i} ({}): a plugin cannot add files to the project or point it at one; place its own files by their assetId in ctx.files",
             kind(edit)
         );
+        ensure!(
+            !crate::tools::on_timelines(edit),
+            "PLUGIN_FORBIDDEN_EDIT: edit {i} ({}): a plugin works on the open timeline and cannot change the project's timelines",
+            kind(edit)
+        );
         after.apply(edit.clone()).map_err(|e| anyhow!("PLUGIN_BAD_EDIT: edit {i} ({}): {e:#}", kind(edit)))?;
         // Duplicating a clip copies its text and restyling a track copies a style into every clip, so the project is
         // measured often enough that what grows between two checks stays small.
@@ -1338,7 +1343,7 @@ fn apply(
     let tools: Vec<String> = tool_names(&output).into_iter().map(str::to_owned).collect();
     if count > 0 {
         let before = host.session.state()?.project;
-        let expect = Expect { revision: Some(revision), speech_layout_key: None };
+        let expect = Expect { revision: Some(revision), ..Expect::default() };
         let edits = add.into_iter().chain(output.edits).chain(output.planned).collect();
         host.session.apply_edits(run_id, &new_id(), edits, expect)?;
         // Edits that leave the project as it was make no undo step.

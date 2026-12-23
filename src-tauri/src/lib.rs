@@ -372,7 +372,7 @@ impl OpenSession {
                             // needs its sound prepared too; prepared sources are skipped.
                             jobs::prepare_media(&state, &snap.project);
                             // User edits already return this snapshot; agent undo also reaches the UI.
-                            if !matches!(origin, Origin::User) {
+                            if !matches!(origin, Origin::User | Origin::Opened) {
                                 app.emit("project-changed", snap).ok();
                             }
                         }
@@ -462,6 +462,12 @@ impl AppState {
         let current = lock_session(&self.session, expected_epoch)?;
         let result = current.host.session.edit(cmds, coalesce, expect).map_err(err)?;
         current.snapshot(result.outcome.select)
+    }
+
+    /// For edits of an async command: the timeline open now, where they land also when the user goes to another one
+    /// while the command works.
+    pub(crate) fn here(&self) -> CmdResult<Expect> {
+        Ok(self.session.lock().unwrap().host.session.state().map_err(err)?.same_timeline())
     }
 
     fn asset_preview<T: Clone>(
@@ -595,12 +601,13 @@ fn apply_edit(
     coalesce: Option<String>,
     expected_revision: Option<u64>,
     expected_speech_layout_key: Option<String>,
+    timeline_id: Option<String>,
     expected_epoch: Option<String>,
 ) -> CmdResult<Snapshot> {
     state.apply_batch(
         vec![cmd],
         coalesce,
-        Expect { revision: expected_revision, speech_layout_key: expected_speech_layout_key },
+        Expect { revision: expected_revision, speech_layout_key: expected_speech_layout_key, timeline: timeline_id },
         expected_epoch.as_deref(),
     )
 }
@@ -612,12 +619,13 @@ fn apply_edits(
     coalesce: Option<String>,
     expected_revision: Option<u64>,
     expected_speech_layout_key: Option<String>,
+    timeline_id: Option<String>,
     expected_epoch: Option<String>,
 ) -> CmdResult<Snapshot> {
     state.apply_batch(
         cmds,
         coalesce,
-        Expect { revision: expected_revision, speech_layout_key: expected_speech_layout_key },
+        Expect { revision: expected_revision, speech_layout_key: expected_speech_layout_key, timeline: timeline_id },
         expected_epoch.as_deref(),
     )
 }
@@ -642,6 +650,23 @@ fn preview_edits(
     let shown = cmds.and_then(|cmds| timeline::with_edits(&project, cmds)).unwrap_or(project);
     state.engine.send(Msg::Project(Arc::new(shown)));
     Ok(())
+}
+
+/// Opens another timeline of the project with the playhead at `at_us`, paused, which is no undo step.
+#[tauri::command]
+fn open_timeline(
+    state: State<'_, AppState>,
+    timeline_id: String,
+    at_us: i64,
+    expected_epoch: Option<String>,
+) -> CmdResult<Snapshot> {
+    let current = lock_session(&state.session, expected_epoch.as_deref())?;
+    current.host.session.open_timeline(&timeline_id).map_err(err)?;
+    // Together, so the preview goes straight to the frame at the playhead; the session's event publishes it again.
+    state.engine.send(Msg::Pause);
+    state.publish_project(&current.host.session.state().map_err(err)?.project);
+    state.engine.send(Msg::Seek(at_us));
+    current.snapshot(Vec::new())
 }
 
 #[tauri::command]
@@ -671,6 +696,8 @@ pub struct HistoryPeek {
     // With the safe area, as in `Snapshot`.
     #[serde(serialize_with = "snapshot_project")]
     project: Project,
+    /// The timelines it would go to or change besides the open one.
+    shown: nuzky_engine::timelines::Shown,
 }
 
 #[tauri::command]
@@ -685,6 +712,7 @@ fn peek_history(
         ai: peek.ai,
         revision: peek.revision,
         project: peek.project,
+        shown: peek.shown,
     }))
 }
 
@@ -1214,7 +1242,23 @@ fn start_export(
 ) -> CmdResult<String> {
     let (replace, credits) = (replace_existing.unwrap_or(true), replace_credits.unwrap_or(false));
     let sidecars = (replace_captions.unwrap_or(false), replace_chapters.unwrap_or(false));
-    jobs::start_export(&app, PathBuf::from(path), options, replace, credits, sidecars, expected_epoch.as_deref())
+    let file = jobs::ExportFile::open(path, options);
+    jobs::start_export(&app, vec![file], replace, credits, sidecars, expected_epoch.as_deref())
+}
+
+/// Exports several timelines as one job, each to its own file. `replace_*` answer for all the files.
+#[tauri::command]
+fn start_exports(
+    app: AppHandle,
+    files: Vec<jobs::ExportFile>,
+    replace_existing: bool,
+    replace_credits: bool,
+    replace_captions: bool,
+    replace_chapters: bool,
+    expected_epoch: Option<String>,
+) -> CmdResult<String> {
+    let sidecars = (replace_captions, replace_chapters);
+    jobs::start_export(&app, files, replace_existing, replace_credits, sidecars, expected_epoch.as_deref())
 }
 
 /// Saves only the captions as `.srt` files beside `path` and returns them.
@@ -1826,6 +1870,7 @@ pub fn run() {
             tiles::tile_frames,
             tiles::tile_motion,
             undo,
+            open_timeline,
             redo,
             peek_history,
             list_versions,
@@ -1882,6 +1927,7 @@ pub fn run() {
             library::restore_collection,
             library::set_collection,
             start_export,
+            start_exports,
             export_captions,
             caption_files,
             editors::timeline_export_plan,

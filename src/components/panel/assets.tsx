@@ -8,6 +8,7 @@ import { fileName, importFailures, relinkedText, withoutSound } from "../../lib/
 import { MAIN_TRACK, aiLocked, currentEpoch, findClip, soundStartUs, undoAction, useEditor } from "../../lib/store";
 import type { Asset, EditCmd } from "../../lib/types";
 import { fillShots } from "../../lib/templates";
+import { openTimelineOf } from "../../lib/timelineViews";
 import { clipsOf, removedText } from "../../lib/usage";
 import { lockedProps, useLockReason } from "../ui";
 
@@ -20,6 +21,8 @@ const extension = (path: string) => path.split(".").pop()?.toLowerCase() ?? "";
 export const mediaKind = (path: string): Asset["kind"] => (AUDIO_EXTENSIONS.includes(extension(path)) ? "audio" : IMAGE_EXTENSIONS.includes(extension(path)) ? "image" : "video");
 
 let importKey = 0;
+/** How long the engine shows a picture just added. */
+const PICTURE_US = 3_000_000;
 
 /** Says which files did not open, and which videos opened without their sound and why. */
 export function toastImport(res: { failed: { path: string; error: string }[]; silent: { path: string; error: string }[] }) {
@@ -36,6 +39,7 @@ export async function importPaths(paths: string[], place?: DropTarget | { replac
   const { setSnap, toast, edit } = useEditor.getState();
   if (paths.length === 0 || aiLocked()) return [];
   const epoch = currentEpoch();
+  const on = openTimelineOf(useEditor.getState().snap)?.id;
   // Placeholders show at once, while the files are probed.
   const pending = paths.map((p) => ({ key: ++importKey, name: fileName(p), kind: mediaKind(p) }));
   useEditor.setState({ importing: [...useEditor.getState().importing, ...pending] });
@@ -47,18 +51,20 @@ export async function importPaths(paths: string[], place?: DropTarget | { replac
     toastImport(res);
     // Placing waits for the import; another project may have opened meanwhile.
     if (place && "fillId" in place && place.fillId) {
-      if (currentEpoch() === epoch) await fillShots(res.added, place.fillId);
+      if (currentEpoch() === epoch && openTimelineOf(useEditor.getState().snap)?.id === on) await fillShots(res.added, place.fillId);
     } else if (place && "replaceId" in place && place.replaceId) {
-      if (currentEpoch() === epoch && res.added[0]) zoomPlaced(await edit({ type: "replaceClip", clipId: place.replaceId, assetId: res.added[0] }));
+      if (currentEpoch() === epoch && res.added[0]) zoomPlaced(await edit({ type: "replaceClip", clipId: place.replaceId, assetId: res.added[0] }, undefined, on));
     } else if (place && "startUs" in place && currentEpoch() === epoch) {
       let startUs = place.startUs;
       for (const id of res.added) {
         if (currentEpoch() !== epoch) break;
-        const kind = useEditor.getState().snap?.project.assets.find((a) => a.id === id)?.kind;
-        const snap = await edit(dropEdit(id, kind, { ...place, startUs }));
+        const asset = useEditor.getState().snap?.project.assets.find((a) => a.id === id);
+        const snap = await edit(dropEdit(id, asset?.kind, { ...place, startUs }), undefined, on);
         zoomPlaced(snap);
         const added = snap && findClip(snap.project, snap.select[0]);
+        // On a timeline left meanwhile the clip is not in the snapshot, so the next one goes after its whole file.
         if (added) startUs = added.clip.startUs + added.clip.durationUs;
+        else if (snap) startUs += asset?.kind === "image" ? PICTURE_US : (asset?.durationUs ?? 0);
       }
     }
     if (plugins && res.added.length > 0 && !(place && "replaceId" in place) && currentEpoch() === epoch) void runAutomatically("import");
@@ -311,6 +317,7 @@ export function KindIcon({ kind, size = 14 }: { kind: Asset["kind"]; size?: numb
 export async function removeAsset(asset: Asset) {
   const { snap: before, edit, toast } = useEditor.getState();
   const n = before ? clipsOf(before.project, asset.id) : 0;
+  const others = (before?.timelines ?? []).filter((t) => !t.open && t.assetIds.includes(asset.id)).map((t) => t.name);
   const snap = await edit({ type: "removeAsset", assetId: asset.id });
-  if (snap) toast({ kind: "info", text: removedText(asset.name, n), action: undoAction(snap) });
+  if (snap) toast({ kind: "info", text: `${removedText(asset.name, n)}${others.length ? `, also from ${others.map((name) => `“${name}”`).join(", ")}` : ""}`, action: undoAction(snap) });
 }

@@ -15,6 +15,7 @@ use nuzky_engine::audio::wav_header;
 use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_engine::model::{Asset, AssetKind};
 use nuzky_preview::microphone::{self, Microphone};
+use nuzky_session::Expect;
 use serde::Serialize;
 
 /// The microphone as the meter shows it, 20 times a second.
@@ -110,20 +111,21 @@ pub struct Take {
     rate: u32,
     frames: u64,
     pub start_us: i64,
-    /// The project it was recorded in, the only one it is added to.
+    /// The project it was recorded in, the only one it is added to, and the timeline by id.
     pub project: PathBuf,
+    pub timeline: String,
     failed: Option<String>,
 }
 
 impl Take {
-    /// A new take in Nuzky's recordings folder, to go on the timeline of `project` at `start_us`.
-    pub fn create(start_us: i64, rate: u32, project: PathBuf) -> std::io::Result<Self> {
+    /// A new take in Nuzky's recordings folder, to go on `timeline` of `project` at `start_us`.
+    pub fn create(start_us: i64, rate: u32, project: PathBuf, timeline: String) -> std::io::Result<Self> {
         let dir = nuzky_session::store::data_dir().join("recordings");
         std::fs::create_dir_all(&dir)?;
         let path = dir.join(format!("voiceover-{}.wav", new_id()));
         let mut file = BufWriter::new(File::create_new(&path)?);
         file.write_all(&wav_header(rate, 0))?;
-        Ok(Self { file, path, rate, frames: 0, start_us, project, failed: None })
+        Ok(Self { file, path, rate, frames: 0, start_us, project, timeline, failed: None })
     }
 
     pub fn write(&mut self, samples: &[f32]) {
@@ -251,6 +253,7 @@ struct Unsaved {
     asset: Asset,
     start_us: i64,
     project: PathBuf,
+    timeline: String,
 }
 
 /// Takes shorter than this are a slip of the finger.
@@ -335,8 +338,8 @@ impl Recorder {
         }
     }
 
-    /// Starts writing what the microphone hears, to go on the timeline of `project` at `start_us`.
-    pub fn start(&self, start_us: i64, project: PathBuf) -> Result<(), String> {
+    /// Starts writing what the microphone hears, to go on `timeline` of `project` at `start_us`.
+    pub fn start(&self, start_us: i64, project: PathBuf, timeline: String) -> Result<(), String> {
         if self.unsaved.lock().unwrap().is_some() {
             return Err("VOICEOVER_BUSY: Add or discard the last voiceover first.".into());
         }
@@ -346,7 +349,7 @@ impl Recorder {
         if take.is_some() {
             return Err("VOICEOVER_BUSY: A voiceover is already being recorded.".into());
         }
-        *take = Some(Take::create(start_us.max(0), mic.rate, project).map_err(|e| e.to_string())?);
+        *take = Some(Take::create(start_us.max(0), mic.rate, project, timeline).map_err(|e| e.to_string())?);
         Ok(())
     }
 
@@ -381,11 +384,11 @@ impl Recorder {
         keep: bool,
         open: &Path,
         assets: impl FnOnce() -> Result<Vec<Asset>, String>,
-        add: impl FnOnce(Vec<EditCmd>) -> Result<T, String>,
+        add: impl FnOnce(Vec<EditCmd>, Expect) -> Result<T, String>,
     ) -> Result<Option<T>, String> {
         let unsaved = match take {
             Some(take) => {
-                let (start_us, project) = (take.start_us, take.project.clone());
+                let (start_us, project, timeline) = (take.start_us, take.project.clone(), take.timeline.clone());
                 let (path, length) = take.finish().map_err(|(path, error)| {
                     std::fs::remove_file(path).ok();
                     error
@@ -394,7 +397,7 @@ impl Recorder {
                     std::fs::remove_file(&path).ok();
                     return if keep { Err("Nothing was recorded. Record a little longer.".into()) } else { Ok(None) };
                 }
-                Unsaved { asset: take_asset(&path, &assets()?)?, start_us, project }
+                Unsaved { asset: take_asset(&path, &assets()?)?, start_us, project, timeline }
             }
             None => match self.unsaved.lock().unwrap().take() {
                 Some(unsaved) => unsaved,
@@ -412,7 +415,8 @@ impl Recorder {
                 "VOICEOVER_BUSY: The last voiceover was recorded in another project, {name}. Open it to add the voiceover, or discard it."
             ));
         }
-        match add(add_edits(&unsaved.asset, unsaved.start_us)) {
+        let there = Expect { timeline: Some(unsaved.timeline.clone()), ..Expect::default() };
+        match add(add_edits(&unsaved.asset, unsaved.start_us), there) {
             Ok(done) => Ok(Some(done)),
             Err(error) => {
                 *self.unsaved.lock().unwrap() = Some(unsaved);
@@ -513,6 +517,7 @@ mod tests {
             frames: 0,
             start_us: 0,
             project: PathBuf::new(),
+            timeline: String::new(),
             failed: None,
         };
         take.file.write_all(&wav_header(44_100, 0)).unwrap();

@@ -229,9 +229,11 @@ function ProjectSettings() {
 export function ProjectSection() {
   const project = useEditor((s) => s.snap!.project);
   const { fps } = project.canvas;
+  // Its length, format and background are the open timeline's.
+  const timeline = useEditor((s) => (s.snap!.timelines.length > 1 ? s.snap!.timelines.find((t) => t.open)?.name : undefined));
   return (
     <>
-      <InspectorHeader icon={Film} title="Project" detail={`${formatLength(projectDuration(project))} · ${fps} fps`} />
+      <InspectorHeader icon={Film} title={timeline ?? "Project"} detail={`${formatLength(projectDuration(project))} · ${fps} fps`} />
       <div className="scroll-shown min-h-0 flex-1 overflow-y-auto">
         {/* The steps only open the tab that does the work; that tab is locked while the AI edits. */}
         <ProjectStatus project={project} />

@@ -250,6 +250,10 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 "snapshot" => open.snapshot(),
                 "edit" => open.edit(given.read("cmds")?, args["key"].as_str(), given.epoch()),
                 "resolveRecovery" => open.resolve_recovery(given.flag("restore"), given.epoch()),
+                "openTimeline" => {
+                    open.check_epoch(given.epoch())?;
+                    open.show_timeline(&text("timelineId")?)
+                }
                 "undo" => open.undo(false, given.epoch()),
                 "redo" => open.undo(true, given.epoch()),
                 "suggestZooms" => zooms::suggest_zooms(&open.host).map_err(said(nuzky_core::zooms::explain)),

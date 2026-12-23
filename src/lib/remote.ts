@@ -337,7 +337,8 @@ function pageState() {
   const project = snap?.project;
   const job = exportJob ? jobs[exportJob.id] : null;
   return {
-    project: project?.name ?? "",
+    // A project with several timelines says which one the phone works on.
+    project: project && snap && snap.timelines.length > 1 ? `${project.name} · ${snap.timelines.find((t) => t.open)?.name}` : (project?.name ?? ""),
     canvas: project ? { width: project.canvas.width, height: project.canvas.height } : null,
     durationUs: project ? projectDuration(project) : 0,
     timeUs,

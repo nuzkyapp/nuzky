@@ -1,3 +1,4 @@
+import { openTimelineOf } from '../../../../src/lib/timelineViews';
 import { useMemo } from 'react';
 import { create } from 'zustand';
 
@@ -269,7 +270,7 @@ export async function withPerson(change: () => void) {
   }
 }
 
-type Picks = { epoch: string | undefined; candidates: CoverPick['candidates'] };
+type Picks = { epoch: string | undefined; on: string | undefined; candidates: CoverPick['candidates'] };
 
 /** The frames Pick for me found last, for either format, in the project they were found in. */
 const usePicked = create<{ picks: Picks | null }>(() => ({ picks: null }));
@@ -277,17 +278,20 @@ const usePicked = create<{ picks: Picks | null }>(() => ({ picks: null }));
 /** The found frames worth showing that the video still has, best first. */
 export function usePicks(project: Project) {
   const epoch = useEngine((s) => s.snapshot?.sessionEpoch);
+  const on = useEngine((s) => openTimelineOf(s.snapshot)?.id);
   const picks = usePicked((s) => s.picks);
   return useMemo(() => {
     const last = lastCoverFrame(project);
-    return picks && picks.epoch === epoch ? goodFrames(picks.candidates).filter((c) => c.timeUs <= last) : [];
-  }, [picks, epoch, project]);
+    return picks && picks.epoch === epoch && picks.on === on ? goodFrames(picks.candidates).filter((c) => c.timeUs <= last) : [];
+  }, [picks, epoch, on, project]);
 }
 
 /** Finds the frames that suit the cover on screen best and takes the best one, unless another frame was chosen meanwhile. */
 export async function pickFrames() {
   const { format } = useCover.getState();
   const epoch = sessionEpoch();
+  const timelineNow = () => openTimelineOf(useEngine.getState().snapshot);
+  const on = timelineNow();
   const frameNow = () => {
     const cover = thumbnailOf(useEngine.getState().snapshot?.project, format);
     return cover ? (cover.image ?? cover.timeUs) : null;
@@ -300,9 +304,11 @@ export async function pickFrames() {
     if (epoch !== sessionEpoch() || job.cancelled) return;
     if (job.error) return void useEngine.setState({ error: message(job.error) });
     const { candidates }: CoverPick = job.result;
-    usePicked.setState({ picks: { epoch, candidates } });
+    usePicked.setState({ picks: { epoch, on: on?.id, candidates } });
     const [best] = candidates;
     if (!best) return;
+    // Another timeline is open by now: the frames are not of its video, and wait on theirs.
+    if (timelineNow()?.id !== on?.id) return void useEngine.setState({ info: `Frames for the cover of “${on?.name}” are ready. Open it to choose one.` });
     if (frameNow() !== before) return set({ kept: format });
     if (useEngine.getState().snapshot?.openRunLabel) return void useEngine.setState({ error: AI_EDITING });
     await editNext((project) => {

@@ -38,8 +38,9 @@ pub const MIGRATIONS: &[Migration] = &[];
 /// and the captions of it (`Asset::speech`, `Clip::reading`), 12 keyframe curves of the user's own (`Ease::Curve`), 13
 /// voice effects, equalizers and rooms (`ClipContent::Media::voice_effect`, `equalizer`, `room`), 14 objects cut out
 /// of clips (`ClipContent::Media::cutout`), 15 several masks on a clip, the mirror, heart, star and path among their
-/// shapes, and masks that take away (`Transform::masks`).
-const ADDS_ONLY: &[u32] = &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+/// shapes, and masks that take away (`Transform::masks`), 16 more than one timeline
+/// (`Project::timelines`).
+const ADDS_ONLY: &[u32] = &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
 
 /// The formats from `version` on that a step brings a file up from.
 fn steps(version: u32) -> impl Iterator<Item = u32> {

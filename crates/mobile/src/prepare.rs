@@ -54,7 +54,7 @@ pub fn go_on() {
 /// Videos that are not on the timeline wait until they are, as their sound takes room on the phone.
 fn decode_sound(skipped: &Arc<Skipped>, project: &Project, cache: &Path) {
     let failed = skipped.sound.lock().unwrap().clone();
-    let clips = project.tracks.iter().flat_map(|t| &t.clips);
+    let clips = project.all_tracks().flat_map(|t| &t.clips);
     let placed: HashSet<&str> = clips
         .filter_map(|clip| match &clip.content {
             ClipContent::Media { asset_id, .. } => Some(asset_id.as_str()),

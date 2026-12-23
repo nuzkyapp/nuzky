@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use nuzky_engine::{Project, edit::EditOutcome, model::Clip};
+use nuzky_engine::{Project, edit::EditOutcome, model::Clip, timelines::Shown};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,8 +47,29 @@ pub struct SessionState {
     pub recovery_checkpoint: Option<PathBuf>,
     pub selection: Vec<String>,
     pub playhead_us: i64,
+    /// What the undo, redo or restore that made this revision did to timelines other than the open one.
+    #[serde(skip)]
+    pub shown: Option<Shown>,
     pub undo_run_id: Option<String>,
     pub read_only: bool,
+}
+
+impl SessionState {
+    /// For edits worked out from this state, on the timeline it had open: they apply while nothing changed since, also
+    /// after the user went to look at another timeline.
+    pub fn unchanged(&self) -> Expect {
+        Expect { revision: Some(self.stamp.revision), ..self.same_timeline() }
+    }
+
+    /// For edits timed by the speech of this state's open timeline: they apply while it plays the same.
+    pub fn same_speech(&self) -> Expect {
+        Expect { speech_layout_key: Some(self.speech_layout_key.clone()), ..self.same_timeline() }
+    }
+
+    /// For edits meant for this state's open timeline, wherever the user is by then.
+    pub fn same_timeline(&self) -> Expect {
+        Expect { timeline: Some(self.project.open_timeline().0.to_owned()), ..Expect::default() }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -89,11 +110,15 @@ pub struct RunResult {
 pub struct Expect {
     pub revision: Option<u64>,
     pub speech_layout_key: Option<String>,
+    /// The timeline the edits are for, by id, when it may not be the open one; that one stays open.
+    pub timeline: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Origin {
     User,
+    /// The user went to another timeline; nothing on any of them changed.
+    Opened,
     Run {
         run_id: String,
         label: String,

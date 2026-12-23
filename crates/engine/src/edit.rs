@@ -5,6 +5,7 @@ use anyhow::{Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::layout::{DEFAULT_BACKGROUND_BLUR, Layout};
+use crate::timelines::Shown;
 use std::collections::HashMap;
 
 use crate::model::{
@@ -575,6 +576,11 @@ pub enum EditCmd {
     PasteClips {
         clips: Vec<CopiedClip>,
         at_us: i64,
+        /// The size unit of the canvas they were copied from, its shorter side over 1080, so texts and outlines keep
+        /// their size on the picture of a canvas of another resolution.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        unit: Option<f32>,
     },
     /// Puts these video and picture clips on the main track in place of all its clips, back to back from 0 in the
     /// order given, with new ids. Nothing else moves: the other tracks, their keyframes and cover frames keep their
@@ -591,6 +597,10 @@ pub enum EditCmd {
     PasteAttributes {
         source: CopiedClip,
         clip_ids: Vec<String>,
+        /// As in `PasteClips`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        unit: Option<f32>,
     },
     /// Moves a video clip's sound to an audio track and silences the video clip.
     DetachAudio {
@@ -814,6 +824,50 @@ pub enum EditCmd {
     /// Replaces the video's chapters for YouTube; none removes them.
     SetChapters {
         chapters: Vec<Chapter>,
+    },
+    /// Adds an empty timeline after the others and opens it: another video cut from the project's media, with its own
+    /// canvas, tracks, covers, chapters and script. `name` defaults to the next "Timeline 2", the canvas to that of the
+    /// open timeline. Every edit after it, in the same batch too, works on the new timeline.
+    #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
+    AddTimeline {
+        name: Option<String>,
+        width: Option<u32>,
+        height: Option<u32>,
+    },
+    /// Copies a whole timeline right after it and opens the copy, whose clips have new ids. With `width` and `height`
+    /// the copy gets that canvas, as `setCanvas` would, such as a vertical version of a landscape video.
+    #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
+    DuplicateTimeline {
+        timeline_id: String,
+        name: Option<String>,
+        width: Option<u32>,
+        height: Option<u32>,
+    },
+    RenameTimeline {
+        timeline_id: String,
+        name: String,
+    },
+    /// Moves a timeline to place `index` in the list, from 0. The order changes nothing in any video.
+    MoveTimeline {
+        timeline_id: String,
+        index: usize,
+    },
+    /// Deletes a timeline with everything on it; the project's media stays. The open one gives way to the next. The
+    /// only timeline cannot be deleted.
+    DeleteTimeline {
+        timeline_id: String,
+    },
+    /// Opens a timeline, so every edit after it works there, in the same batch too, and the app shows it.
+    OpenTimeline {
+        timeline_id: String,
+    },
+    /// Copies clips of the open timeline to another one with new ids, as copying and pasting them there would, at
+    /// `at_us` or after everything on it. The open timeline stays open and as it is.
+    #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
+    CopyClipsToTimeline {
+        clip_ids: Vec<String>,
+        timeline_id: String,
+        at_us: Option<i64>,
     },
 }
 
@@ -1225,7 +1279,7 @@ fn overlay_duration(asset: &Asset, duration_us: Option<i64>, min: i64) -> i64 {
 }
 
 impl Project {
-    fn find_clip(&self, id: &str) -> Option<(usize, usize)> {
+    pub(crate) fn find_clip(&self, id: &str) -> Option<(usize, usize)> {
         self.tracks.iter().enumerate().find_map(|(ti, t)| t.clips.iter().position(|c| c.id == id).map(|ci| (ti, ci)))
     }
 
@@ -1985,17 +2039,20 @@ impl Project {
                 let kept = self.kept_tracks(keep_track_ids.as_deref())?;
                 self.speed_up_ranges(ranges, speed, &kept)?
             }
-            EditCmd::PasteClips { clips, at_us } => self.paste_clips(clips, at_us, &mut out)?,
+            EditCmd::PasteClips { clips, at_us, unit } => self.paste_clips(clips, at_us, unit, &mut out)?,
             EditCmd::SplitScreen { clip_ids, layout } => self.split_screen(&clip_ids, layout)?,
             EditCmd::SetLayout { width, height, clip_ids, layout } => {
                 self.set_layout(width, height, clip_ids.as_deref(), layout)?
             }
             EditCmd::ReplaceMainClips { clips } => self.replace_main_clips(clips)?,
-            EditCmd::PasteAttributes { source, clip_ids } => self.paste_attributes(source, clip_ids, &mut out)?,
+            EditCmd::PasteAttributes { mut source, clip_ids, unit } => {
+                scale_from(&mut source.clip, unit, &self.canvas)?;
+                self.paste_attributes(source, clip_ids, &mut out)?
+            }
             EditCmd::RestyleTrack { track_id, style, transform } => {
                 self.restyle_track(&track_id, style, transform, &mut out)?
             }
-            EditCmd::UseTemplate { timeline } => self.use_template(*timeline),
+            EditCmd::UseTemplate { timeline } => self.use_template(*timeline)?,
             EditCmd::CorrectWords { corrections } => self.correct_words(corrections)?,
             EditCmd::MarkKeyWord { clip_id, word, marked } => {
                 let (ti, ci) = self.find_clip(&clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
@@ -2035,6 +2092,17 @@ impl Project {
             EditCmd::SetChapters { chapters } => {
                 self.chapters =
                     chapters.into_iter().map(|c| Chapter { title: c.title.trim().to_owned(), ..c }).collect()
+            }
+            EditCmd::AddTimeline { name, width, height } => self.add_timeline(name, canvas_size(width, height)?)?,
+            EditCmd::DuplicateTimeline { timeline_id, name, width, height } => {
+                self.duplicate_timeline(&timeline_id, name, canvas_size(width, height)?)?
+            }
+            EditCmd::RenameTimeline { timeline_id, name } => self.rename_timeline(&timeline_id, &name)?,
+            EditCmd::MoveTimeline { timeline_id, index } => self.move_timeline(&timeline_id, index)?,
+            EditCmd::DeleteTimeline { timeline_id } => self.delete_timeline(&timeline_id)?,
+            EditCmd::OpenTimeline { timeline_id } => self.open(&timeline_id)?,
+            EditCmd::CopyClipsToTimeline { clip_ids, timeline_id, at_us } => {
+                self.copy_clips_to(&clip_ids, &timeline_id, at_us, &mut out)?
             }
         }
         // A clip added in between main-track clips pushes the clips after it along, so the other tracks open the same
@@ -2087,19 +2155,18 @@ impl Project {
             old.name
         );
         if file.kind != AssetKind::Image {
-            let frame = self.frame_duration_us().ceil();
             let kept = self.speech_cuts.iter().flat_map(|c| &c.tracks).flat_map(|t| &t.track.clips);
-            let needed = self
-                .tracks
-                .iter()
-                .flat_map(|t| &t.clips)
-                .chain(kept)
-                .filter_map(|c| match &c.content {
+            let here = self.tracks.iter().flat_map(|t| &t.clips).chain(kept).map(|c| (c, self.canvas.fps));
+            let closed = self.closed().flat_map(|(_, content)| content.clips().map(|c| (c, content.canvas.fps)));
+            let needed = here
+                .chain(closed)
+                .filter_map(|(c, fps)| match &c.content {
                     ClipContent::Media { asset_id, source_in_us, speed, .. } if *asset_id == file.id => {
                         Some(if c.is_freeze() {
                             *source_in_us as f64 + 1.0
                         } else {
-                            *source_in_us as f64 + (c.duration_us as f64 - frame) * *speed as f64
+                            *source_in_us as f64
+                                + (c.duration_us as f64 - (1e6 / f64::from(fps.max(1))).ceil()) * *speed as f64
                         })
                     }
                     _ => None,
@@ -2130,6 +2197,50 @@ impl Project {
         Ok(())
     }
 
+    /// Takes the media out of the open timeline: its clips, and what else shows it.
+    pub(crate) fn remove_media(&mut self, asset_id: &str) -> Result<()> {
+        self.delete_clips(
+            |c| match &c.content {
+                ClipContent::Media { asset_id: a, .. } => a == asset_id,
+                ClipContent::Graphic { scene, .. } => crate::graphics::scene::images(scene).contains(asset_id),
+                _ => false,
+            },
+            min_duration(self),
+        );
+        for t in &mut self.tracks {
+            // An image behind a person goes with the image; the person stays.
+            for c in &mut t.clips {
+                if let ClipContent::Media { background, .. } = &mut c.content
+                    && matches!(background, Background::Image { asset_id: a } if a == asset_id)
+                {
+                    *background = Background::None;
+                }
+            }
+        }
+        for t in &mut self.thumbnails {
+            if t.image.as_deref() == Some(asset_id) {
+                t.image = None;
+            }
+            t.overlays.retain(|o| o.asset_id != asset_id);
+        }
+        // A cut that would bring the media back, or is found by it, cannot come back without it.
+        self.speech_cuts.retain(|cut| {
+            let uses = |a: &String| a == asset_id;
+            !cut.before.iter().chain(&cut.after).any(|e| uses(&e.asset_id))
+                && !cut.tracks.iter().flat_map(|t| &t.track.clips).any(|c| match &c.content {
+                    ClipContent::Media { asset_id: a, background, .. } => {
+                        uses(a) || matches!(background, Background::Image { asset_id: a } if uses(a))
+                    }
+                    ClipContent::Graphic { scene, .. } => crate::graphics::scene::images(scene).contains(asset_id),
+                    _ => false,
+                })
+        });
+        self.pack_main(None);
+        self.tidy();
+        self.clamp_timing_windows();
+        Ok(())
+    }
+
     fn apply_media(&mut self, cmd: EditCmd, out: &mut EditOutcome, moved: &mut Option<(String, i64)>) -> Result<()> {
         let min = min_duration(self);
         match cmd {
@@ -2142,44 +2253,8 @@ impl Project {
             }
             EditCmd::RemoveAsset { asset_id } => {
                 self.assets.retain(|a| a.id != asset_id);
-                self.delete_clips(
-                    |c| match &c.content {
-                        ClipContent::Media { asset_id: a, .. } => *a == asset_id,
-                        ClipContent::Graphic { scene, .. } => crate::graphics::scene::images(scene).contains(&asset_id),
-                        _ => false,
-                    },
-                    min,
-                );
-                for t in &mut self.tracks {
-                    // An image behind a person goes with the image; the person stays.
-                    for c in &mut t.clips {
-                        if let ClipContent::Media { background, .. } = &mut c.content
-                            && matches!(background, Background::Image { asset_id: a } if *a == asset_id)
-                        {
-                            *background = Background::None;
-                        }
-                    }
-                }
-                for t in &mut self.thumbnails {
-                    if t.image.as_deref() == Some(asset_id.as_str()) {
-                        t.image = None;
-                    }
-                    t.overlays.retain(|o| o.asset_id != asset_id);
-                }
-                // A cut that would bring the media back, or is found by it, cannot come back without it.
-                self.speech_cuts.retain(|cut| {
-                    let uses = |a: &String| *a == asset_id;
-                    !cut.before.iter().chain(&cut.after).any(|e| uses(&e.asset_id))
-                        && !cut.tracks.iter().flat_map(|t| &t.track.clips).any(|c| match &c.content {
-                            ClipContent::Media { asset_id: a, background, .. } => {
-                                uses(a) || matches!(background, Background::Image { asset_id: a } if uses(a))
-                            }
-                            ClipContent::Graphic { scene, .. } => {
-                                crate::graphics::scene::images(scene).contains(&asset_id)
-                            }
-                            _ => false,
-                        })
-                });
+                self.remove_media(&asset_id)?;
+                self.remove_from_closed(&asset_id)?;
             }
             EditCmd::AddClip { asset_id, start_us, track_id } => {
                 let asset = self.asset(&asset_id).ok_or_else(|| anyhow!("Unknown media"))?.clone();
@@ -2533,7 +2608,7 @@ impl Project {
         let kept = self.speech_cuts.iter().flat_map(|c| &c.tracks).flat_map(|t| &t.track.clips);
         let mut clips = self.tracks.iter().flat_map(|t| &t.clips).chain(kept);
         let used = clips.any(|c| matches!(&c.content, ClipContent::Media { asset_id, .. } if *asset_id == old));
-        if !used {
+        if !used && !self.used_on_closed(&old) {
             self.assets.retain(|a| a.id != old);
         }
         Ok(())
@@ -3371,17 +3446,7 @@ impl Project {
                     // What transcript cuts keep comes back at the new size too.
                     let kept = self.speech_cuts.iter_mut().flat_map(|c| &mut c.tracks).flat_map(|t| &mut t.track.clips);
                     for clip in self.tracks.iter_mut().flat_map(|t| &mut t.clips).chain(kept) {
-                        match &mut clip.content {
-                            ClipContent::Text { style, .. } => style.scale_pixels(k),
-                            ClipContent::Shape { kind, style, .. } => {
-                                style.scale_pixels(k);
-                                *style = style.bounded(*kind, &canvas);
-                            }
-                            ClipContent::Media { shape: Some(shape), .. } => shape.border_width *= k,
-                            ClipContent::Media { .. }
-                            | ClipContent::Adjustment { .. }
-                            | ClipContent::Graphic { .. } => {}
-                        }
+                        scale_pixels(clip, k, &canvas);
                     }
                 }
                 if let Some(beside) = beside {
@@ -3950,8 +4015,17 @@ impl Project {
         Ok(())
     }
 
-    fn paste_clips(&mut self, clips: Vec<CopiedClip>, at_us: i64, out: &mut EditOutcome) -> Result<()> {
+    fn paste_clips(
+        &mut self,
+        mut clips: Vec<CopiedClip>,
+        at_us: i64,
+        unit: Option<f32>,
+        out: &mut EditOutcome,
+    ) -> Result<()> {
         ensure!(!clips.is_empty(), "Copy clips first");
+        for copied in &mut clips {
+            scale_from(&mut copied.clip, unit, &self.canvas)?;
+        }
         for copied in &clips {
             let kind_fits = match &copied.clip.content {
                 ClipContent::Text { .. } => copied.track_kind == TrackKind::Text,
@@ -4340,13 +4414,46 @@ fn follow(base: &Transform, key: &Transform, to: &Transform) -> Transform {
     }
 }
 
+/// `clip` as it looks the same on `canvas`, whose unit is `k` times that of the canvas it was made for.
+fn scale_pixels(clip: &mut Clip, k: f32, canvas: &Canvas) {
+    if k == 1.0 {
+        return;
+    }
+    match &mut clip.content {
+        ClipContent::Text { style, .. } => style.scale_pixels(k),
+        ClipContent::Shape { kind, style, .. } => {
+            style.scale_pixels(k);
+            *style = style.bounded(*kind, canvas);
+        }
+        ClipContent::Media { shape: Some(shape), .. } => shape.border_width *= k,
+        ClipContent::Media { .. } | ClipContent::Adjustment { .. } | ClipContent::Graphic { .. } => {}
+    }
+}
+
+/// `scale_pixels` of a clip copied from a canvas of `unit`; none is this canvas's own.
+fn scale_from(clip: &mut Clip, unit: Option<f32>, canvas: &Canvas) -> Result<()> {
+    let Some(unit) = unit else { return Ok(()) };
+    ensure!(unit.is_finite() && unit > 0.0, "The unit of the copied clips' canvas is above 0");
+    scale_pixels(clip, canvas.unit() / unit, canvas);
+    Ok(())
+}
+
+fn canvas_size(width: Option<u32>, height: Option<u32>) -> Result<Option<(u32, u32)>> {
+    ensure!(width.is_some() == height.is_some(), "Give both the width and the height of the timeline, or neither");
+    Ok(width.zip(height))
+}
+
 /// Clip ids added and removed between two versions, in timeline order.
 fn clip_changes(before: &Project, after: &Project) -> (Vec<String>, Vec<String>) {
-    let ids = |p: &Project| p.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id.clone())).collect::<Vec<_>>();
-    let (old, new) = (ids(before), ids(after));
-    let created = new.iter().filter(|id| !old.contains(id)).cloned().collect();
-    let removed = old.iter().filter(|id| !new.contains(id)).cloned().collect();
-    (created, removed)
+    fn ids<'a>(of: &'a Project, beside: &Project) -> Vec<&'a str> {
+        of.tracks_beside(beside).flat_map(|t| t.clips.iter().map(|c| c.id.as_str())).collect()
+    }
+    let (old, new) = (ids(before, after), ids(after, before));
+    let missing = |from: &[&str], ids: &[&str]| {
+        let there: std::collections::HashSet<&str> = ids.iter().copied().collect();
+        from.iter().filter(|id| !there.contains(*id)).map(|id| (*id).to_owned()).collect()
+    };
+    (missing(&new, &old), missing(&old, &new))
 }
 
 /// Sorted, non-empty, non-overlapping ranges.
@@ -4737,6 +4844,12 @@ impl Editor {
         if self.project == before {
             return;
         }
+        // Going to another timeline is no step to undo.
+        if self.project.same_as(&before) {
+            self.coalesce = coalesce.filter(|key| self.coalesce.as_ref() == Some(key));
+            self.revision += 1;
+            return;
+        }
         let merge = coalesce.is_some() && coalesce == self.coalesce;
         if !merge {
             self.undo.push(Step { project: before, key: coalesce.clone(), label: String::new() });
@@ -4749,22 +4862,37 @@ impl Editor {
         self.revision += 1;
     }
 
-    pub fn undo(&mut self) -> bool {
-        let Some(step) = self.undo.pop() else { return false };
+    /// Opens a timeline to look at or edit, which is no step to undo and keeps what redo offers.
+    pub fn open(&mut self, timeline_id: &str) -> Result<bool> {
+        if self.project.open_timeline().0 == timeline_id {
+            return Ok(false);
+        }
+        self.project.open(timeline_id)?;
+        self.coalesce = None;
+        self.revision += 1;
+        Ok(true)
+    }
+
+    /// Takes back the newest step and opens the timeline it changed, unless that is the open one; None when there is no
+    /// step.
+    pub fn undo(&mut self) -> Option<Shown> {
+        let step = self.undo.pop()?;
         let current = std::mem::replace(&mut self.project, step.project);
+        let shown = self.project.show_change(&current);
         self.redo.push(Step { project: current, key: step.key, label: step.label });
         self.coalesce = None;
         self.revision += 1;
-        true
+        Some(shown)
     }
 
-    pub fn redo(&mut self) -> bool {
-        let Some(step) = self.redo.pop() else { return false };
+    pub fn redo(&mut self) -> Option<Shown> {
+        let step = self.redo.pop()?;
         let current = std::mem::replace(&mut self.project, step.project);
+        let shown = self.project.show_change(&current);
         self.undo.push(Step { project: current, key: step.key, label: step.label });
         self.coalesce = None;
         self.revision += 1;
-        true
+        Some(shown)
     }
 
     /// Ends the current undo step, so the next edit starts a new one even with the same key.
@@ -5043,7 +5171,7 @@ mod tests {
             };
             let clips = p.tracks[ti].clips[..copied].iter().map(copy).collect();
             let own: Vec<String> = p.tracks[ti].clips.iter().map(|c| c.id.clone()).collect();
-            p.apply(EditCmd::PasteClips { clips, at_us: paste_at * 1_000_000 }).unwrap();
+            p.apply(EditCmd::PasteClips { clips, at_us: paste_at * 1_000_000, unit: None }).unwrap();
             let clips = |p: &Project| -> Vec<Clip> { p.tracks[1..].iter().flat_map(|t| t.clips.clone()).collect() };
             let (mine, pasted): (Vec<Clip>, Vec<Clip>) = clips(&p).into_iter().partition(|c| own.contains(&c.id));
             assert_eq!((mine.len(), pasted.len()), (2, copied));
@@ -5070,7 +5198,7 @@ mod tests {
         cut.apply(EditCmd::DeleteClips { clip_ids: vec![clip.id.clone()] }).unwrap();
         let piece = CopiedClip { clip, track_id, track_kind: TrackKind::Audio, keep_in_place: false };
         for at_us in [20_000_000, 30_000_000] {
-            cut.apply(EditCmd::PasteClips { clips: vec![piece.clone()], at_us }).unwrap();
+            cut.apply(EditCmd::PasteClips { clips: vec![piece.clone()], at_us, unit: None }).unwrap();
         }
         let starts = |p: &Project| -> Vec<i64> {
             let mut starts: Vec<i64> =
@@ -5121,7 +5249,7 @@ mod tests {
         editor.replace_project_checked(before, None, |_| Ok(())).unwrap();
         let replacement = project();
         editor.replace_project_checked(replacement.clone(), Some("gesture".into()), |_| Ok(())).unwrap();
-        assert!(editor.undo());
+        assert!(editor.undo().is_some());
         assert_eq!(editor.project, original);
         assert!(!editor.can_undo());
         assert!(editor.replace_project_checked(project(), None, |_| bail!("invalid")).is_err());
@@ -5129,7 +5257,7 @@ mod tests {
         assert_eq!(editor.revision, 3);
         assert!(!editor.can_undo());
         assert!(editor.can_redo());
-        assert!(editor.redo());
+        assert!(editor.redo().is_some());
         assert_eq!(editor.project, replacement);
     }
 
@@ -5394,7 +5522,7 @@ mod tests {
         let music = p.tracks.iter().find(|t| t.kind == TrackKind::Audio).unwrap();
         assert_eq!((music.clips[0].start_us, music.clips[0].duration_us), (0, 20_000_000));
         // Pasting the clip back opens its time again, so the caption returns over its picture.
-        p.apply(EditCmd::PasteClips { clips: vec![cut], at_us: 0 }).unwrap();
+        p.apply(EditCmd::PasteClips { clips: vec![cut], at_us: 0, unit: None }).unwrap();
         assert_eq!(main_layout(&p), vec![(0, 5000), (5000, 3000)]);
         assert_eq!(spans(&p), vec![(6_000_000, 7_000_000)]);
     }
@@ -5829,7 +5957,7 @@ mod tests {
         assert_eq!(media(p, &sound), (0, 2_500_000, 0, 2.0, true), "detached sound plays with its picture");
         assert_eq!(media(p, &music), media(&start, &music), "music kept in place stays");
         same_picture(&start, p, "2x");
-        assert!(e.undo());
+        assert!(e.undo().is_some());
         assert_eq!(e.project, start, "one undo step brings everything back");
 
         // Half as fast: what is over a takes twice the time.
@@ -5847,7 +5975,7 @@ mod tests {
         let p = &e.project;
         assert_eq!((caption(p), title(p)), (caption(&start), title(&start)));
         assert_eq!(media(p, &broll), (1_000_000, 3_000_000, 0, 1.0, true));
-        while e.undo() {}
+        while e.undo().is_some() {}
 
         // On a ramp the picture moves unevenly, and so does what is over it.
         let ramp = serde_json::json!([{"at": 0.0, "speed": 0.5}, {"at": 0.5, "speed": 3.0}, {"at": 1.0, "speed": 1.0}]);
@@ -5863,13 +5991,13 @@ mod tests {
         // Faster again on the ramp, then several main-track clips at once in one undo step.
         e.apply(cmd(serde_json::json!({"type": "updateClip", "clipId": a, "speed": 3.0})), None).unwrap();
         same_picture(&start, &e.project, "faster ramp");
-        while e.undo() {}
+        while e.undo().is_some() {}
         let both = [&a, &b].map(|id| cmd(serde_json::json!({"type": "updateClip", "clipId": id, "speed": 2.0})));
         e.apply_batch(both.into(), None).unwrap();
         assert_eq!(main_layout(&e.project), vec![(0, 2500), (2500, 1500)]);
         assert_eq!(title(&e.project), (2_000_000, 3_500_000, vec![2_000_000, 3_000_000]));
         same_picture(&start, &e.project, "both");
-        assert!(e.undo());
+        assert!(e.undo().is_some());
         assert_eq!(e.project, start);
         // Set in one batch with it, main track first as the inspector sends them, its detached sound plays with it at
         // the speed asked for.
@@ -5877,7 +6005,7 @@ mod tests {
             [&a, &sound].map(|id| cmd(serde_json::json!({"type": "updateClip", "clipId": id, "speed": 2.0})));
         e.apply_batch(together.into(), None).unwrap();
         assert_eq!(media(&e.project, &sound), (0, 2_500_000, 0, 2.0, true));
-        assert!(e.undo());
+        assert!(e.undo().is_some());
 
         // Speed on another track changes only that clip, as before.
         e.apply(cmd(serde_json::json!({"type": "updateClip", "clipId": broll, "speed": 2.0})), None).unwrap();
@@ -6432,11 +6560,11 @@ mod tests {
         assert_eq!(e.project, before);
         e.apply_batch(vec![split(1_000_000), split(500_000)], None).unwrap();
         assert_eq!(e.project.tracks[0].clips.len(), 3);
-        assert!(e.undo());
+        assert!(e.undo().is_some());
         assert_eq!(e.project, before);
         for name in ["typed", "typed after undo"] {
             e.apply(EditCmd::RenameProject { name: name.into() }, Some("typing".into())).unwrap();
-            assert!(e.undo());
+            assert!(e.undo().is_some());
             assert_eq!(e.project, before);
         }
     }
@@ -7212,7 +7340,7 @@ mod tests {
 
         // The take and its title, pasted at 6.4 s: the take goes in at the cut at 5 s and the title keeps its 1 s from it.
         let clips = vec![copied(&p, &a), copied(&p, &title)];
-        let out = p.apply(EditCmd::PasteClips { clips: clips.clone(), at_us: 6_400_000 }).unwrap();
+        let out = p.apply(EditCmd::PasteClips { clips: clips.clone(), at_us: 6_400_000, unit: None }).unwrap();
         assert_eq!(main_layout(&p), vec![(0, 5000), (5000, 5000), (10000, 3000)]);
         assert_eq!(p.tracks[0].clips[2].id, b);
         assert!(p.tracks[0].clips[1].transition_in.is_none());
@@ -7221,16 +7349,16 @@ mod tests {
         assert_eq!(out.select, [p.tracks[0].clips[1].id.clone(), p.tracks[1].clips[1].id.clone()]);
 
         // Pasted there again, the title's track is taken: it goes on a new text track right above.
-        p.apply(EditCmd::PasteClips { clips: clips[1..].to_vec(), at_us: 6_000_000 }).unwrap();
+        p.apply(EditCmd::PasteClips { clips: clips[1..].to_vec(), at_us: 6_000_000, unit: None }).unwrap();
         assert_eq!((p.tracks[2].kind, p.tracks[2].clips[0].start_us), (TrackKind::Text, 6_000_000));
 
         // Clips that were next to each other keep the transition between them; the block's first one has none.
         let ab = vec![copied(&p, &a), copied(&p, &p.tracks[0].clips[1].id.clone())];
-        p.apply(EditCmd::PasteClips { clips: ab, at_us: i64::MAX / 4 }).unwrap();
+        p.apply(EditCmd::PasteClips { clips: ab, at_us: i64::MAX / 4, unit: None }).unwrap();
         let last = &p.tracks[0].clips[3..];
         assert!(last[0].transition_in.is_none() && last[1].transition_in.is_none());
         let ab = vec![copied(&p, &p.tracks[0].clips[1].id.clone()), copied(&p, &b)];
-        p.apply(EditCmd::PasteClips { clips: ab, at_us: 0 }).unwrap();
+        p.apply(EditCmd::PasteClips { clips: ab, at_us: 0, unit: None }).unwrap();
         assert_eq!(main_layout(&p)[..2], [(0, 5000), (5000, 3000)]);
         assert_eq!(p.tracks[0].clips[1].transition_in, Some(dissolve));
 
@@ -7238,12 +7366,12 @@ mod tests {
         let only = copied(&p, &p.tracks[2].clips[0].id.clone());
         p.apply(EditCmd::DeleteClips { clip_ids: vec![only.clip.id.clone()] }).unwrap();
         let tracks = p.tracks.len();
-        p.apply(EditCmd::PasteClips { clips: vec![only], at_us: 9_000_000 }).unwrap();
+        p.apply(EditCmd::PasteClips { clips: vec![only], at_us: 9_000_000, unit: None }).unwrap();
         assert_eq!(p.tracks.len(), tracks + 1);
         let before = p.clone();
         p.apply(EditCmd::RemoveAsset { asset_id: "b".into() }).unwrap();
         let gone = before.tracks[0].clips.iter().find(|c| c.id == b).unwrap().id.clone();
-        assert!(p.apply(EditCmd::PasteClips { clips: vec![copied(&before, &gone)], at_us: 0 }).is_err());
+        assert!(p.apply(EditCmd::PasteClips { clips: vec![copied(&before, &gone)], at_us: 0, unit: None }).is_err());
     }
 
     #[test]

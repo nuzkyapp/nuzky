@@ -57,6 +57,7 @@ import {
   ZoomOut,
   type LucideIcon,
   Brush,
+  Rows3,
 } from "lucide-react";
 import { showObject } from "../components/inspector/Inspector";
 import { api } from "./api";
@@ -64,6 +65,7 @@ import { startMarking } from "./object";
 import { RESTS_IN_COVER, RESTS_IN_FULL, WORKS_IN_REELS, runAction } from "./actions";
 import { openCover, useCover } from "./cover";
 import { ACTIONS, type ActionId } from "./keys";
+import { switchBlocked } from "./timelines";
 import { fold } from "./library";
 import { usePreview } from "./preview";
 import { useReels } from "./reels";
@@ -126,6 +128,9 @@ function whyNot(action: ActionId): string | null {
     }
     case "addTransition":
       return mainCuts(project).length ? null : "Put two clips on the main track first.";
+    case "nextTimeline":
+    case "previousTimeline":
+      return s.snap.timelines.length > 1 ? (switchBlocked() ?? (s.aiRun && s.lockShown ? AI_EDITING : null)) : "This project has one timeline.";
     case "delete":
       return s.selection.length || s.cut ? null : "Select a clip first.";
     case "duplicate":
@@ -177,6 +182,8 @@ const KEYED: Partial<Record<ActionId, { group: string; icon: LucideIcon; terms: 
   redo: { group: "Timeline", icon: Redo2, terms: "znovu opakovat krok" },
   zoomIn: { group: "Timeline", icon: ZoomIn, terms: "přiblížit časovou osu zvětšit" },
   zoomOut: { group: "Timeline", icon: ZoomOut, terms: "oddálit časovou osu zmenšit" },
+  nextTimeline: { group: "Timeline", icon: ArrowRightToLine, terms: "sequence tab switch další časová osa přepnout" },
+  previousTimeline: { group: "Timeline", icon: ArrowLeftToLine, terms: "sequence tab switch předchozí časová osa přepnout" },
   import: { group: "Media tab", icon: Upload, terms: "add files video photo importovat přidat soubory média video fotky" },
   export: { group: "Top bar", icon: Download, terms: "render save video exportovat uložit vyrenderovat" },
   aiPanel: { group: "Top bar", icon: Sparkles, terms: "agent chat claude codex chatgpt umělá inteligence asistent" },
@@ -272,6 +279,7 @@ export const COMMANDS: Command[] = [
   tab("videoEffects", "Effects", "effects", Aperture, "vhs glitch glow blur shake flash fisheye look efekty vzhled záblesk rozmazání třes", undefined),
   tab("filters", "Filters and LUTs", "filters", Palette, "color colour log lut grade filtr barvy barevné korekce", undefined),
   tab("adjustment", "Add adjustment layer", "filters", SlidersHorizontal, "adjustment layer grade colour over all clips vrstva úprav barevná korekce přes všechny klipy", "[data-add-adjustment]"),
+  button("newTimeline", "New timeline", "Timeline", Rows3, "sequence second video vertical version duplicate nová časová osa druhé video na výšku kopie", "[data-new-timeline], [data-add-timeline]"),
   {
     id: "splitScreen",
     label: "Split screen",

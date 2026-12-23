@@ -4,7 +4,7 @@
 use anyhow::{Result, ensure};
 use nuzky_engine::edit::EditCmd;
 use nuzky_mcp::{broll, transcript};
-use nuzky_session::{Expect, host::Host};
+use nuzky_session::host::Host;
 use serde::{Deserialize, Serialize};
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -89,8 +89,7 @@ pub fn add(host: &Host, key: &str, choices: &[BrollChoice]) -> Result<Vec<String
             duration_us: Some(end_us - start_us),
         });
     }
-    let edited =
-        host.session.edit(edits, None, Expect { revision: None, speech_layout_key: Some(state.speech_layout_key) })?;
+    let edited = host.session.edit(edits, None, state.same_speech())?;
     Ok(edited.outcome.select)
 }
 

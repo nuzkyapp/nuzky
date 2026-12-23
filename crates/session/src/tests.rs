@@ -82,25 +82,47 @@ fn retries_are_idempotent_and_conflicting_content_is_rejected() {
     let s = f.open();
     let run = s.begin_run("a".into()).unwrap();
     let rev = Some(run.stamp.revision);
-    let first =
-        s.apply_edits(&run.run_id, "req", rename("First"), Expect { revision: rev, speech_layout_key: None }).unwrap();
+    let first = s
+        .apply_edits(
+            &run.run_id,
+            "req",
+            rename("First"),
+            Expect { revision: rev, speech_layout_key: None, ..Expect::default() },
+        )
+        .unwrap();
     apply(&s, &run.run_id, "Second");
-    let retry =
-        s.apply_edits(&run.run_id, "req", rename("First"), Expect { revision: rev, speech_layout_key: None }).unwrap();
+    let retry = s
+        .apply_edits(
+            &run.run_id,
+            "req",
+            rename("First"),
+            Expect { revision: rev, speech_layout_key: None, ..Expect::default() },
+        )
+        .unwrap();
     assert_eq!(serde_json::to_value(first).unwrap(), serde_json::to_value(retry).unwrap());
     assert_eq!(f.disk().name, "Second");
     assert!(
-        s.apply_edits(&run.run_id, "req", rename("Other"), Expect { revision: rev, speech_layout_key: None })
-            .unwrap_err()
-            .to_string()
-            .contains("REQUEST_CONFLICT")
+        s.apply_edits(
+            &run.run_id,
+            "req",
+            rename("Other"),
+            Expect { revision: rev, speech_layout_key: None, ..Expect::default() }
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("REQUEST_CONFLICT")
     );
     s.end_run(&run.run_id, EndAction::Keep).unwrap();
     assert!(
-        s.apply_edits(&run.run_id, "req", rename("First"), Expect { revision: rev, speech_layout_key: None })
-            .unwrap_err()
-            .to_string()
-            .contains("INVALID_RUN")
+        s.apply_edits(
+            &run.run_id,
+            "req",
+            rename("First"),
+            Expect { revision: rev, speech_layout_key: None, ..Expect::default() }
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("INVALID_RUN")
     );
 }
 
@@ -114,7 +136,7 @@ fn stale_revision_and_wrong_or_expired_run_do_not_mutate() {
             &r.run_id,
             "a",
             rename("Bad"),
-            Expect { revision: Some(r.stamp.revision + 1), speech_layout_key: None }
+            Expect { revision: Some(r.stamp.revision + 1), speech_layout_key: None, ..Expect::default() }
         )
         .unwrap_err()
         .to_string()
@@ -656,26 +678,38 @@ fn speech_expectation_allows_caption_restyle_but_rejects_moved_speech() {
         "style": {"fontSize": 80, "color": "#ffffff", "bold": true, "strokeWidth": 0, "strokeColor": "#000000"}
     }))
     .unwrap();
-    s.edit(vec![restyle], None, Expect { revision: None, speech_layout_key: Some(key.clone()) }).unwrap();
+    s.edit(vec![restyle], None, Expect { revision: None, speech_layout_key: Some(key.clone()), ..Expect::default() })
+        .unwrap();
     let run = s.begin_run("speech".into()).unwrap().run_id;
     s.apply_edits(
         &run,
         "caption",
         rename("Unrelated"),
-        Expect { revision: None, speech_layout_key: Some(key.clone()) },
+        Expect { revision: None, speech_layout_key: Some(key.clone()), ..Expect::default() },
     )
     .unwrap();
     let speed = serde_json::from_value(serde_json::json!({"type": "updateClip", "clipId": "c", "speed": 2})).unwrap();
-    s.apply_edits(&run, "speed", vec![speed], Expect { revision: None, speech_layout_key: Some(key.clone()) }).unwrap();
+    s.apply_edits(
+        &run,
+        "speed",
+        vec![speed],
+        Expect { revision: None, speech_layout_key: Some(key.clone()), ..Expect::default() },
+    )
+    .unwrap();
     assert!(
-        s.apply_edits(&run, "stale", rename("Bad"), Expect { revision: None, speech_layout_key: Some(key.clone()) })
-            .unwrap_err()
-            .to_string()
-            .contains("SPEECH_CHANGED")
+        s.apply_edits(
+            &run,
+            "stale",
+            rename("Bad"),
+            Expect { revision: None, speech_layout_key: Some(key.clone()), ..Expect::default() }
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("SPEECH_CHANGED")
     );
     s.end_run(&run, EndAction::Keep).unwrap();
     assert!(
-        s.edit(rename("Bad"), None, Expect { revision: None, speech_layout_key: Some(key) })
+        s.edit(rename("Bad"), None, Expect { revision: None, speech_layout_key: Some(key), ..Expect::default() })
             .unwrap_err()
             .to_string()
             .contains("SPEECH_CHANGED")
@@ -837,7 +871,7 @@ fn stale_user_revision_and_reserved_run_key_do_not_commit() {
     let f = Fixture::new();
     let s = f.open();
     assert!(
-        s.edit(rename("Bad"), None, Expect { revision: Some(1), speech_layout_key: None })
+        s.edit(rename("Bad"), None, Expect { revision: Some(1), speech_layout_key: None, ..Expect::default() })
             .unwrap_err()
             .to_string()
             .contains("STALE_REVISION")
@@ -1076,7 +1110,11 @@ fn replace_newest_is_one_step_and_refuses_as_a_whole() {
     let s = f.open();
     let original = s.state().unwrap().project;
     s.edit(rename("Cut"), None, Expect::default()).unwrap();
-    let at = |s: &ProjectSession| Expect { revision: Some(s.state().unwrap().stamp.revision), speech_layout_key: None };
+    let at = |s: &ProjectSession| Expect {
+        revision: Some(s.state().unwrap().stamp.revision),
+        speech_layout_key: None,
+        ..Expect::default()
+    };
 
     // An agent's run opened after the UI read the project: nothing changes, the cut and its undo stay.
     let expect = at(&s);
@@ -1320,4 +1358,91 @@ fn a_replaced_project_must_be_valid_and_the_run_must_own_it() {
     assert_eq!(f.disk().name, "New");
     s.stop_run().unwrap();
     assert!(s.replace_in_run(&run, f.disk()).unwrap_err().to_string().starts_with("RUN_STOPPED"));
+}
+
+/// A long video and its vertical copy, with the copy open.
+fn two_timelines(s: &ProjectSession) -> String {
+    let long = nuzky_engine::timelines::FIRST_TIMELINE.to_owned();
+    let copy = EditCmd::DuplicateTimeline {
+        timeline_id: long,
+        name: Some("Short".into()),
+        width: Some(1920),
+        height: Some(1080),
+    };
+    s.edit(vec![copy], None, Expect::default()).unwrap();
+    s.state().unwrap().project.open_timeline().0.to_owned()
+}
+
+fn script(text: &str) -> Vec<EditCmd> {
+    vec![EditCmd::SetScript { text: text.into() }]
+}
+
+/// Work that began on one timeline ends there after the user went to another, and going there is no undo step, no
+/// version and no reason to refuse the work.
+#[test]
+fn looking_at_another_timeline_changes_nothing_and_work_ends_on_the_one_it_began_on() {
+    let long = nuzky_engine::timelines::FIRST_TIMELINE;
+    let f = Fixture::new();
+    let s = f.open();
+    let short = two_timelines(&s);
+    let began = s.state().unwrap();
+    let versions = s.list_history(50).unwrap();
+    s.open_timeline(long).unwrap();
+    s.flush().unwrap();
+    assert_eq!(f.disk().open_timeline().0, long, "the project opens where it was left");
+    let now = s.list_history(50).unwrap();
+    assert_eq!((now.versions.len(), &now.current_hash), (versions.versions.len(), &versions.current_hash));
+    assert!(
+        s.edit(script("late"), None, Expect { revision: began.unchanged().revision, ..Expect::default() }).is_err()
+    );
+
+    s.edit(script("late"), None, began.unchanged()).unwrap();
+    let state = s.state().unwrap();
+    assert_eq!((state.project.open_timeline().0, state.project.script.as_str()), (long, ""));
+    assert_eq!(state.project.viewing(&short).unwrap().script, "late");
+    assert!(s.edit(script("later"), None, began.unchanged()).is_err(), "the timeline changed since");
+
+    // Undo goes where the change was made and says so once.
+    s.undo().unwrap();
+    let state = s.state().unwrap();
+    assert_eq!((state.project.open_timeline().0, state.project.script.as_str()), (short.as_str(), ""));
+    assert_eq!(state.shown.unwrap().opened.as_deref(), Some("Short"));
+    s.open_timeline(long).unwrap();
+    assert!(s.state().unwrap().shown.is_none());
+    s.undo().unwrap();
+    assert_eq!(s.state().unwrap().shown.unwrap().gone, ["Short"], "it was taken away unseen");
+}
+
+#[test]
+fn an_ai_run_across_timelines_is_one_step_and_a_discarded_one_leaves_the_user_where_they_were() {
+    let long = nuzky_engine::timelines::FIRST_TIMELINE;
+    let f = Fixture::new();
+    let s = f.open();
+    let short = two_timelines(&s);
+    s.open_timeline(long).unwrap();
+    let before = s.state().unwrap().project;
+    let open = |id: &str| EditCmd::OpenTimeline { timeline_id: id.into() };
+    for end in [EndAction::Discard, EndAction::Keep] {
+        let run = s.begin_run("AI edit".into()).unwrap().run_id;
+        assert!(s.open_timeline(&short).unwrap_err().to_string().contains("RUN_ACTIVE"));
+        s.apply_edits(&run, "a", script("long"), Expect::default()).unwrap();
+        s.apply_edits(&run, "b", vec![open(&short)], Expect::default()).unwrap();
+        s.apply_edits(&run, "c", script("short"), Expect::default()).unwrap();
+        s.end_run(&run, end).unwrap();
+        if matches!(end, EndAction::Discard) {
+            assert_eq!(s.state().unwrap().project, before);
+        } else {
+            assert_eq!(s.state().unwrap().project.open_timeline().0, short);
+            let (was, now) = s.run_pair(&run).unwrap();
+            assert_eq!((was.script.as_str(), now.script.as_str()), ("", "long"));
+            s.undo().unwrap();
+            assert!(s.state().unwrap().project.same_as(&before));
+        }
+    }
+    // A run that only looked around leaves the user's step the newest.
+    let run = s.begin_run("Look".into()).unwrap().run_id;
+    let other = if s.state().unwrap().project.open_timeline().0 == long { &short } else { long };
+    s.apply_edits(&run, "look", vec![open(other)], Expect::default()).unwrap();
+    s.end_run(&run, EndAction::Keep).unwrap();
+    assert_eq!(s.peek(false).unwrap().label, "Duplicate timeline");
 }

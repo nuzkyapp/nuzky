@@ -227,9 +227,9 @@ fn seeded_sequences(with_speed: bool) {
             }
             let after = e.project.clone();
             if after != before {
-                assert!(e.undo());
+                assert!(e.undo().is_some());
                 assert_eq!(e.project, before);
-                assert!(e.redo());
+                assert!(e.redo().is_some());
                 assert_eq!(e.project, after);
             }
             if let Err(error) = invariants(&e.project) {
@@ -296,7 +296,7 @@ fn replacing_media_keeps_everything_but_the_source() {
         *normalize = false;
     }
     assert_eq!(after, expected, "only the media and its sound settings change");
-    assert!(e.undo());
+    assert!(e.undo().is_some());
     assert_eq!(e.project.tracks[0].clips[0], before);
 
     replace(&mut e, "chosen").unwrap();

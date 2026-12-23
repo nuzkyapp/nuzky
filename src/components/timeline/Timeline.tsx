@@ -35,7 +35,7 @@ import { fillsShot, shotOf } from "../../lib/shots";
 import { US, formatDuration, formatTime, tickStep } from "../../lib/time";
 import type { Clip, EditCmd, Project, Track } from "../../lib/types";
 import { candidateReason, thumbnailOf, useCandidates, useCover } from "../../lib/cover";
-import { describePeek } from "../../lib/peek";
+import { describePeek, type PeekMark } from "../../lib/peek";
 import { playRelease, useAgentCursor } from "../../lib/agentCursor";
 import { usePlugins } from "../../lib/plugins";
 import { usePreview } from "../../lib/preview";
@@ -48,6 +48,8 @@ import { BAND_H, ChapterBand, useChapterBandShown } from "./ChapterBand";
 import { chaptersBlocked, openChapters, useChapters } from "../../lib/chapters";
 import { HistoryButton, type Peek } from "./HistoryButton";
 import { OverlayButton } from "./OverlayButton";
+import { TimelineTabs, NewTimelineButton } from "./TimelineTabs";
+import { openTimelineOf, scrolled, shownText, viewOf } from "../../lib/timelineViews";
 import { TrackHeader } from "./TrackHeader";
 import { SNAP_PX, dragFade, dragResult, isFade, keepSelection, useTimelineGestures, type Drag } from "./useTimelineGestures";
 import { useKeyLabels } from "../../lib/keys";
@@ -380,13 +382,24 @@ export function Timeline({ height }: { height: number }) {
   const [view, setView] = useState({ left: 0, width: 1000 });
   const readView = useCallback(() => {
     const el = scroller.current;
+    if (el) Object.assign(scrolled, { left: el.scrollLeft, top: el.scrollTop });
     if (el) setView((v) => (v.left === el.scrollLeft && v.width === el.clientWidth ? v : { left: el.scrollLeft, width: el.clientWidth }));
   }, []);
   const readViewBeforePaint = useCallback(() => flushSync(readView), [readView]);
   const zoomAnchor = useRef<{ t: number; px: number } | null>(null);
   const [shownZoom, setShownZoom] = useState(zoom);
   const zoomedLeft = useRef(0);
-  if (shownZoom !== zoom) {
+  // Another timeline shows where the user left it.
+  const openId = openTimelineOf(snap0)?.id;
+  // Projects with one timeline share a key, as nothing is kept for them.
+  const openKey = snap0 && snap0.timelines.length > 1 ? `${snap0.path}#${openId}` : "";
+  const [shownTimeline, setShownTimeline] = useState(openKey);
+  if (shownTimeline !== openKey) {
+    zoomedLeft.current = (snap0 && openId ? viewOf(snap0.path, openId)?.left : 0) ?? 0;
+    setShownTimeline(openKey);
+    setShownZoom(zoom);
+    setView({ left: zoomedLeft.current, width: view.width });
+  } else if (shownZoom !== zoom) {
     const lane = view.width - HEADER_W;
     const t = useEditor.getState().timeUs / US;
     const px = t * shownZoom - view.left;
@@ -422,7 +435,14 @@ export function Timeline({ height }: { height: number }) {
   // the button never shows it, since the box selects the clips drawn.
   const [peek, setPeek] = useState<Peek | null>(null);
   const peekShown = peek && !locked && !box && project && peek.revision === snap0?.revision ? peek : null;
-  const described = useMemo(() => (peekShown && project ? describePeek(project, peekShown.project) : null), [peekShown, project]);
+  const described = useMemo(() => {
+    if (!peekShown || !project) return null;
+    const elsewhere = shownText(peekShown.shown);
+    // A step made on another timeline is told, as these lanes show none of it.
+    if (peekShown.shown.opened) return { draw: "now" as const, marks: new Map<string, PeekMark>(), lines: [elsewhere!.replace("so it opened", "so it opens")] };
+    const here = describePeek(project, peekShown.project);
+    return elsewhere ? { ...here, lines: [...here.lines, elsewhere] } : here;
+  }, [peekShown, project]);
   const drawn = peekShown && described?.draw === "then" ? peekShown.project : shownProject;
   // While a plugin is open, the clips its run would change are marked where they are now; editing goes on.
   const pluginPreview = usePlugins((s) => s.preview);
@@ -527,6 +547,16 @@ export function Timeline({ height }: { height: number }) {
     readView();
   }, [zoom, readView]);
 
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    const { snap } = useEditor.getState();
+    if (!el || !snap) return;
+    const there = viewOf(snap.path, openTimelineOf(snap)?.id ?? "");
+    el.scrollLeft = there?.left ?? 0;
+    el.scrollTop = there?.top ?? 0;
+    readView();
+  }, [openKey, readView]);
+
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
@@ -587,11 +617,13 @@ export function Timeline({ height }: { height: number }) {
   }, [project, select]);
 
   const placed = useRef({ project, selection });
+  const placedOn = useRef(openKey);
   useLayoutEffect(() => {
     const { project: prev, selection: prevSelection } = placed.current;
     placed.current = { project, selection };
     const el = scroller.current;
     if (!el || !prev || !project || prev === project || agentHeld || useEditor.getState().aiRun) return;
+    if (placedOn.current !== openKey) return void (placedOn.current = openKey);
     const trackOf = (p: Project, id: string) => findClip(p, id)?.track.id;
     const id = [...(snap0?.select ?? []), ...prevSelection, ...selection].find((id) => trackOf(project, id) && trackOf(project, id) !== trackOf(prev, id));
     const clip = id && el.querySelector<HTMLElement>(`[data-clip-id="${id}"]`);
@@ -601,7 +633,7 @@ export function Timeline({ height }: { height: number }) {
     const [top, bottom] = [view.top + lanesTopNow.current, view.top + el.clientHeight];
     if (r.top < top) el.scrollTop -= top - r.top;
     else if (r.bottom > bottom) el.scrollTop += r.bottom - bottom;
-  }, [project, snap0, agentHeld, selection]);
+  }, [project, snap0, openKey, agentHeld, selection]);
 
   // A preview can take the focused clip off screen for a moment; when it ends, the clip gets focus back.
   useEffect(() => {
@@ -801,6 +833,7 @@ export function Timeline({ height }: { height: number }) {
 
   return (
     <section className="pane flex shrink-0 flex-col overflow-hidden bg-well" style={{ height }} aria-label="Timeline">
+      {!cover && <TimelineTabs />}
       <div data-tips-above className="flex h-11 shrink-0 items-center gap-1.5 px-2.5 [@media(max-height:720px)]:h-9">
         {cover ? (
           <p className="truncate pl-1.5 text-[12px] text-muted">
@@ -868,6 +901,7 @@ export function Timeline({ height }: { height: number }) {
           </div>
         )}
         <div className="flex-1" />
+        {!cover && <NewTimelineButton />}
         {!cover && (
           <IconButton
             round

@@ -172,6 +172,15 @@ impl Open {
         Ok(snapshot)
     }
 
+    /// Opens another timeline of the project, paused at its start.
+    pub fn show_timeline(&self, timeline_id: &str) -> Result<Value> {
+        self.host.session.open_timeline(timeline_id)?;
+        self.engine.send(Msg::Pause);
+        self.engine.send(Msg::Project(Arc::new(self.project()?)));
+        self.engine.send(Msg::Seek(0));
+        self.snapshot()
+    }
+
     /// Answers what to do with an AI edit that did not finish: keep what it changed, or go back to before it.
     pub fn resolve_recovery(&self, restore: bool, epoch: Option<&str>) -> Result<Value> {
         self.check_epoch(epoch)?;

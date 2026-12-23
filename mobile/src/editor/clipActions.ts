@@ -1,3 +1,4 @@
+import { canvasUnit } from '../../../src/lib/presets';
 import {
   allClips,
   attributeTargets,
@@ -41,7 +42,7 @@ export function selectMade(done: Snapshot) {
 export function copyClips(ids: string[]) {
   const copied = copiesOf(latest(), ids);
   if (copied.length === 0) return;
-  useEditor.setState({ clipboard: copied });
+  useEditor.setState({ clipboard: copied, clipboardUnit: canvasUnit(latest().canvas) });
   say(copied.length === 1 ? 'Clip copied' : `${copied.length} clips copied`);
 }
 
@@ -66,7 +67,7 @@ export async function cutClips(ids: string[]) {
   if (copied.length === 0) return;
   const done = await edit([{ type: 'deleteClips', clipIds: copied.map((c) => c.clip.id) }]);
   if (!isOpen(done)) return;
-  useEditor.setState({ clipboard: copied });
+  useEditor.setState({ clipboard: copied, clipboardUnit: canvasUnit(latest().canvas) });
   select(null);
   const what = copied.length === 1 ? 'Clip cut' : `${copied.length} clips cut`;
   const also = alsoGone(before, done.project, ids);
@@ -78,9 +79,9 @@ export const NOTHING_COPIED = 'Nothing to paste. Select a clip and copy it first
 
 /** Pastes the copied clips at the playhead, each on its own track or a new one, and selects them. */
 export async function pasteClips() {
-  const { clipboard } = useEditor.getState();
+  const { clipboard, clipboardUnit: unit } = useEditor.getState();
   if (!clipboard) throw new Error(NOTHING_COPIED);
-  const done = await edit([{ type: 'pasteClips', clips: clipboard, atUs: playhead() }]);
+  const done = await edit([{ type: 'pasteClips', clips: clipboard, atUs: playhead(), unit }]);
   selectMade(done);
 }
 
@@ -101,7 +102,7 @@ export async function pasteLook(ids: string[]) {
   if (why) throw new Error(why);
   const groups = attributeTargets(project, ids, useEditor.getState().clipboard);
   const was = useEngine.getState().snapshot?.revision;
-  const done = await edit(groups.map(({ source, clipIds }) => ({ type: 'pasteAttributes', source, clipIds })));
+  const done = await edit(groups.map(({ source, clipIds }) => ({ type: 'pasteAttributes', source, clipIds, unit: useEditor.getState().clipboardUnit })));
   const pasted = groups.reduce((n, g) => n + g.clipIds.length, 0);
   if (done.revision === was) return say(pasted === 1 ? 'The clip already looks like that' : 'The clips already look like that');
   const left = ids.length - pasted;

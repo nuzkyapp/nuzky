@@ -176,6 +176,8 @@ struct Work {
     host: Arc<Host>,
     /// The open project's run that keeps it locked.
     run: String,
+    /// The project with all its timelines, as the copies were made.
+    whole: Project,
     base: Project,
     members: Vec<Member>,
     looks: Vec<Look>,
@@ -311,7 +313,9 @@ impl Team {
             Mode::Looks => format!("Making {} versions", self.ask.agents),
         };
         let run = host.session.begin_panel_run(label, None, owner)?.run_id;
-        let base = host.session.state()?.project;
+        // The copies are of the open timeline alone; what comes of them goes back in its place (`Project::with_open`).
+        let whole = host.session.state()?.project;
+        let base = whole.only(whole.open_timeline().0)?;
         let plan = plan::plan(written, self.ask, &base);
         let queue = Queue::for_this_computer();
         let work = Copies::new().and_then(|copies| {
@@ -324,6 +328,7 @@ impl Team {
             Ok(Work {
                 host: host.clone(),
                 run: run.clone(),
+                whole: whole.clone(),
                 base: base.clone(),
                 members,
                 looks: Vec::new(),
@@ -644,7 +649,7 @@ impl Work {
         let Some(project) = self.project(i) else { return };
         let member = &self.members[i];
         let label = format!("Version {} · {}", i + 1, member.share.name);
-        match self.host.session.keep_beside(&project, &label) {
+        match self.host.session.keep_beside(&self.whole.with_open(project), &label) {
             Ok(version) => self.looks.push(Look {
                 member: i,
                 name: member.share.name.clone(),
@@ -675,8 +680,10 @@ impl Work {
         if parts.is_empty() {
             return Finished::default();
         }
-        let merged = merge(&self.base, &parts)
-            .and_then(|merged| self.host.session.replace_in_run(&self.run, merged.project).map(|_| merged.left_out));
+        let merged = merge(&self.base, &parts).and_then(|merged| {
+            let project = self.whole.with_open(merged.project);
+            self.host.session.replace_in_run(&self.run, project).map(|_| merged.left_out)
+        });
         match merged {
             Ok(left_out) => Finished {
                 made: parts.len(),

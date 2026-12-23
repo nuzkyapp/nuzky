@@ -308,7 +308,7 @@ pub fn run_speech(
         _ => ". Word times are estimated: the word timing model could not be loaded",
     };
     let (view, derived) = open.read(SWITCHED, &mut |host| {
-        let view = host.session.state()?;
+        let view = host.session.state_on(open.timeline())?;
         let derived = transcript::derive(&view.project, &host.transcripts)?;
         Ok((view, derived))
     })?;
@@ -348,7 +348,7 @@ pub fn run_speech(
     let mut cmd = Some(cmd);
     open.edit(SWITCHED, &mut |host| {
         let cmd = cmd.take().context("captions applied twice")?;
-        transcript::apply_captions(&host.session, cmd, view.speech_layout_key.clone())
+        transcript::apply_captions(&host.session, cmd, &view)
     })?;
     let clips = captions.clip_ids.as_ref().map(|ids| format!(" to {}", count_label(ids.len(), "clip", "clips")));
     Ok(Some(count_label(count, "caption", "captions") + &clips.unwrap_or_default() + note + &advice))

@@ -1,5 +1,6 @@
 use anyhow::Result;
 use nuzky_engine::Project;
+use nuzky_engine::timelines::{Shown, TimelineInfo};
 use serde::Serialize;
 
 use crate::ProjectSession;
@@ -11,6 +12,10 @@ pub struct Snapshot {
     // ts-rs warns that it ignores this; `SnapshotCanvas` in typescript.rs adds the safe area to the TypeScript type.
     #[serde(serialize_with = "snapshot_project")]
     pub project: Project,
+    /// Every timeline of the project, in the user's order; the project's own tracks are the open one's.
+    timelines: Vec<TimelineInfo>,
+    /// What the undo, redo or restore that made this revision did to timelines other than the open one.
+    shown: Option<Shown>,
     revision: u64,
     session_epoch: String,
     /// Label of the AI run editing the project.
@@ -41,13 +46,16 @@ pub fn snapshot_project<S: serde::Serializer>(project: &Project, serializer: S) 
     // The clips transcript cuts keep would grow every snapshot; the Transcript reads the cuts from its view.
     if let Some(object) = value.as_object_mut() {
         object.remove("speechCuts");
+        // `Snapshot::timelines` lists them; the clips of those not open would grow every snapshot too.
+        object.remove("timelines");
     }
     value.serialize(serializer)
 }
 
 impl ProjectSession {
-    pub fn snapshot(&self, select: Vec<String>, agent_bridge_error: Option<String>) -> Result<Snapshot> {
+    pub fn snapshot(&self, mut select: Vec<String>, agent_bridge_error: Option<String>) -> Result<Snapshot> {
         let (state, can_undo, can_redo) = self.view()?;
+        select.retain(|id| state.project.tracks.iter().any(|t| t.clips.iter().any(|c| c.id == *id)));
         Ok(Snapshot {
             revision: state.stamp.revision,
             session_epoch: state.stamp.session_epoch,
@@ -64,6 +72,8 @@ impl ProjectSession {
             agent_bridge_error,
             read_only: state.read_only,
             missing: crate::missing(&state.project),
+            timelines: state.project.list_timelines(),
+            shown: state.shown,
             project: state.project,
         })
     }

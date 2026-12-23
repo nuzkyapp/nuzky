@@ -1,3 +1,4 @@
+import { shownText } from '../../src/lib/timelineViews';
 import { Paths } from 'expo-file-system';
 import { Alert, Platform } from 'react-native';
 import { create } from 'zustand';
@@ -354,19 +355,25 @@ export async function edit(cmds: object[], key?: string) {
   return snapshot;
 }
 
+/** Shows another timeline of the project, from its start; no step to undo. */
+export async function openTimeline(timelineId: string) {
+  const snapshot = await call<Snapshot>('openTimeline', { timelineId, epoch: useEngine.getState().snapshot?.sessionEpoch });
+  if (isOpen(snapshot)) acceptSnapshot(snapshot);
+}
+
 /** Answers an AI edit that did not finish before Nuzky closed: keep what it changed, or go back to before it. */
 export async function resolveRecovery(restore: boolean) {
   acceptSnapshot(await call<Snapshot>('resolveRecovery', { restore, epoch: useEngine.getState().snapshot?.sessionEpoch }));
 }
 
 /** A step of the history as Undo names it: "Split", or the request of a whole AI run. */
-export type Step = { label: string; ai: boolean };
+export type Step = { label: string; ai: boolean; /** What it did to timelines other than the open one, in words. */ elsewhere?: string | null };
 
 async function step(method: 'undo' | 'redo') {
   const snapshot = await call<Snapshot & { step: Step | null }>(method, { epoch: useEngine.getState().snapshot?.sessionEpoch });
   if (!isOpen(snapshot)) return null;
   acceptSnapshot(snapshot);
-  return snapshot.step;
+  return snapshot.step && { ...snapshot.step, elsewhere: shownText(snapshot.shown) };
 }
 
 /** Takes the newest step back; resolves with what it was. */

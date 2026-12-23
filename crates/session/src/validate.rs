@@ -13,6 +13,7 @@ use nuzky_engine::{
         MAX_SPEECH_CUTS, MAX_TEXT_WIDTH_RATIO, MaskKind, ReelCandidate, ReelStatus, Stabilize, TextStyle, Thumbnail,
         TrackKind, Transform, language_name, max_stroke_width, unit_of,
     },
+    timelines::{Closed, MAX_TIMELINE_NAME_CHARS, MAX_TIMELINES},
 };
 
 /// More words than any caption shows; bounds the per-frame search for the spoken word.
@@ -21,8 +22,49 @@ const MAX_TEXT_LINES: u8 = 20;
 /// A LUT's name is its file's name, which file systems keep under 256 characters.
 const MAX_LUT_NAME: usize = 255;
 
-/// Structural validity; missing media is reported by media tools, not by editing.
+/// Structural validity of the project and all its timelines; missing media is reported by media tools, not by editing.
 pub fn validate(project: &Project) -> Result<()> {
+    timelines(project)?;
+    for (timeline, _) in project.closed() {
+        validate_open(&project.viewing(&timeline.id)?).with_context(|| in_timeline(&timeline.name))?;
+    }
+    validate_open(project)
+}
+
+/// As `validate`, of a project an edit made from `before`: the timelines it left alone are as sound as they were, so
+/// an edit costs the same however many there are.
+pub(crate) fn validate_since(project: &Project, before: &Project) -> Result<()> {
+    timelines(project)?;
+    let left_alone = |content: &Closed| before.closed().any(|(_, old)| old.is(content));
+    for (timeline, _) in project.closed().filter(|(_, content)| !left_alone(content)) {
+        validate_open(&project.viewing(&timeline.id)?).with_context(|| in_timeline(&timeline.name))?;
+    }
+    validate_open(project)
+}
+
+fn in_timeline(name: &str) -> String {
+    format!("On the timeline “{name}”")
+}
+
+fn timelines(project: &Project) -> Result<()> {
+    ensure!(project.timelines.len() <= MAX_TIMELINES, "INVALID_PROJECT: more than {MAX_TIMELINES} timelines");
+    ensure!(
+        project.timelines.is_empty() || project.timelines.iter().filter(|t| t.content.is_none()).count() == 1,
+        "INVALID_PROJECT: one timeline is open, the others keep their content"
+    );
+    unique(project.timelines.iter().map(|t| t.id.as_str()), "timeline")?;
+    for timeline in &project.timelines {
+        ensure!(
+            !timeline.id.is_empty()
+                && !timeline.name.trim().is_empty()
+                && timeline.name.chars().count() <= MAX_TIMELINE_NAME_CHARS,
+            "INVALID_PROJECT: a timeline has an id and a name of at most {MAX_TIMELINE_NAME_CHARS} characters"
+        );
+    }
+    Ok(())
+}
+
+fn validate_open(project: &Project) -> Result<()> {
     ensure!(project.version == project.format(), "INVALID_PROJECT: unsupported version");
     ensure!(
         (16..=MAX_CANVAS_SIDE).contains(&project.canvas.width)

@@ -58,9 +58,10 @@ import { LayerGestures } from '../src/editor/LayerGestures';
 import { VoiceoverGuard } from '../src/editor/panels/Voiceover';
 import { DOCK_TOOLS, ITEM_TOOLS, ItemToolbar } from '../src/editor/tools';
 import { closeVoiceover } from '../src/editor/voiceover';
-import { Preview, call, closeProject, message, redo, seek, undo, useEngine, resolveRecovery, type Step } from '../src/engine';
-import { sayWhy } from '../src/Messages';
+import { Preview, call, closeProject, message, openTimeline, redo, seek, undo, useEngine, resolveRecovery, type Step } from '../src/engine';
+import { say, sayWhy } from '../src/Messages';
 import { Glass } from '../src/Glass';
+import { showActionSheet } from '../src/ActionSheet';
 import { nothingIn, renameOpen } from '../src/library';
 import { refreshModels } from '../src/models';
 import { useKeyboardHeight } from '../src/phone';
@@ -191,15 +192,32 @@ export default function Editor() {
     router.back();
   }
 
-  const metaText = `${time(durationUs)} · ${format(project)}`;
+  const timelines = snapshot.timelines;
+  const openName = timelines.length > 1 ? timelines.find((t) => t.open)?.name : null;
+  /** The project's timelines to go to. New ones are made on the computer, which the sheet says. */
+  const pickTimeline = () =>
+    showActionSheet(
+      {
+        title: 'Timelines',
+        message: 'Videos from the same media in one project. Add, rename or delete them in Nuzky on the computer.',
+        options: [...timelines.map((t) => `${t.open ? '✓ ' : ''}${t.name} · ${time(t.durationUs)}`), 'Rename project', 'Cancel'],
+        cancelButtonIndex: timelines.length + 1,
+      },
+      (i) => {
+        if (i === timelines.length) return renameOpen(project.name);
+        const chosen = timelines[i];
+        if (chosen && !chosen.open) void closeVoiceover().then(() => openTimeline(chosen.id)).catch((e) => sayWhy(message(e)));
+      },
+    );
+  const metaText = `${openName ? `${openName} · ` : ''}${time(durationUs)} · ${format(project)}`;
   const saveState = saveFailed ? 'Not saved' : saved ? 'Saved' : 'Saving…';
   const meta = `${metaText} · ${saveState}`;
   const renaming = {
     accessibilityRole: 'button' as const,
     accessibilityLabel: `${project.name}, ${lock ? 'AI is editing' : meta}`,
-    accessibilityHint: lock ?? 'Renames the project',
+    accessibilityHint: lock ?? (openName ? 'Opens another timeline or renames the project' : 'Renames the project'),
     accessibilityState: { disabled: !!lock },
-    onPress: () => (lock ? sayWhy(lock) : renameOpen(project.name)),
+    onPress: () => (lock ? sayWhy(lock) : openName ? pickTimeline() : renameOpen(project.name)),
   };
   const metaState = (
     <View style={styles.meta} accessible accessibilityLabel={meta}>
@@ -259,6 +277,7 @@ export default function Editor() {
         if (!done) return;
         const text = `${verb} ${done.ai ? 'AI run' : done.label}`;
         setUndone(text);
+        if (done.elsewhere) say(done.elsewhere);
         AccessibilityInfo.announceForAccessibility(text);
         if (undoneFor.current) clearTimeout(undoneFor.current);
         undoneFor.current = setTimeout(() => setUndone(null), UNDONE_MS);

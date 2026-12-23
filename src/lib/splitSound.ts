@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
 import { aiLocked, currentEpoch, splitSoundBlocker, useEditor, whenIdle, findClip } from "./store";
 import type { JobEvent, Snapshot } from "./types";
+import { sameTimeline } from "./timelineViews";
 
 interface SplitSoundState {
   /** The running split and the clips it was started for. */
@@ -18,6 +19,8 @@ export const useSplitSound = create<SplitSoundState>(() => ({ job: null, clipIds
 // Another project opened: a split of the one before stopped with it (`jobs::stop_project_work`).
 useEditor.subscribe((s, prev) => {
   if (prev.snap && s.snap?.sessionEpoch !== prev.snap.sessionEpoch) useSplitSound.setState({ job: null, clipIds: [], asking: null, done: null });
+  // The clips asked about are on the timeline left.
+  else if (prev.snap && useSplitSound.getState().asking && !sameTimeline(s.snap, prev.snap)) useSplitSound.setState({ asking: null });
 });
 
 /** Why no clip can be split now, whatever is selected. */

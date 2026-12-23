@@ -1765,6 +1765,14 @@ pub fn plan_correction(
         edits.push(EditCmd::CorrectWords { corrections: corrections.into_iter().map(|(_, c)| c).collect() });
     }
     let changed = captions.iter().map(|(id, _)| id.clone()).collect();
+    edits.extend(caption_edits(captions));
+    edits.extend(corrections_elsewhere(project, derived, &words)?);
+    Ok(Correction { edits, words, captions: changed, captions_kept })
+}
+
+/// The edits that give captions the texts `caption_corrections` found; one with nothing left to show goes.
+fn caption_edits(captions: Vec<(String, String)>) -> Vec<EditCmd> {
+    let mut edits = Vec::new();
     let (emptied, captions): (Vec<_>, Vec<_>) = captions.into_iter().partition(|(_, text)| text.is_empty());
     if !emptied.is_empty() {
         edits.push(EditCmd::DeleteClips { clip_ids: emptied.into_iter().map(|(id, _)| id).collect() });
@@ -1802,7 +1810,45 @@ pub fn plan_correction(
         lut: None,
         shape_style: None,
     }));
-    Ok(Correction { edits, words, captions: changed, captions_kept })
+    edits
+}
+
+/// The edits that correct the captions of the project's other timelines, as a corrected word reads so in all of them.
+/// They leave the open timeline open.
+fn corrections_elsewhere(
+    project: &Project,
+    derived: &Derived,
+    corrected: &[(usize, String, String)],
+) -> Result<Vec<EditCmd>> {
+    let new_text = |word: &TimelineWord| {
+        corrected.iter().find_map(|(i, _, text)| {
+            let same = &derived.words[*i];
+            (same.asset_id == word.asset_id && same.source_start_us == word.source_start_us && same.text == word.text)
+                .then_some(text.as_str())
+        })
+    };
+    let mut edits = Vec::new();
+    for (timeline, _) in project.closed() {
+        let there = project.viewing(&timeline.id)?;
+        let heard = Derived {
+            sources: derived.sources.clone(),
+            originals: derived.originals.clone(),
+            words: nuzky_engine::speech::map_words(&there, &derived.sources),
+            ..Derived::default()
+        };
+        let changes: Vec<(usize, &str)> =
+            heard.words.iter().enumerate().filter_map(|(i, word)| Some((i, new_text(word)?))).collect();
+        let (captions, _) = caption_corrections(&there, &heard, &changes);
+        if captions.is_empty() {
+            continue;
+        }
+        edits.push(EditCmd::OpenTimeline { timeline_id: timeline.id.clone() });
+        edits.extend(caption_edits(captions));
+    }
+    if !edits.is_empty() {
+        edits.push(EditCmd::OpenTimeline { timeline_id: project.open_timeline().0.to_owned() });
+    }
+    Ok(edits)
 }
 
 /// Text compared without case, the punctuation around it and how wide its spaces are.
@@ -2386,10 +2432,13 @@ pub fn prepare_captions(
     Ok((edit, count))
 }
 
-pub fn apply_captions(session: &nuzky_session::ProjectSession, cmd: EditCmd, speech_layout_key: String) -> Result<()> {
-    session
-        .edit(vec![cmd], None, nuzky_session::Expect { revision: None, speech_layout_key: Some(speech_layout_key) })
-        .context("Applying captions")?;
+/// Puts captions made from the speech of `state` on the timeline it had open.
+pub fn apply_captions(
+    session: &nuzky_session::ProjectSession,
+    cmd: EditCmd,
+    state: &nuzky_session::SessionState,
+) -> Result<()> {
+    session.edit(vec![cmd], None, state.same_speech()).context("Applying captions")?;
     Ok(())
 }
 
@@ -3221,6 +3270,19 @@ pub(crate) mod tests {
         assert!(plan.captions.is_empty());
         assert_eq!(caption_texts(&project), ["something else"]);
         assert_eq!(project.word_corrections.len(), 1);
+
+        // The captions of a timeline that is not open say the word too.
+        let mut project = fixture().0;
+        add_captions(&mut project, &[(3_000_000, 6_000_000, "word3 word4 word5.")]);
+        let first = project.open_timeline().0.to_owned();
+        let copy = EditCmd::DuplicateTimeline { timeline_id: first.clone(), name: None, width: None, height: None };
+        project.apply(copy).unwrap();
+        let open = project.open_timeline().0.to_owned();
+        correct(&mut project, &sources, &[(3, "fixed")]).unwrap();
+        assert_eq!(project.open_timeline().0, open);
+        for id in [open, first] {
+            assert_eq!(caption_texts(&project.viewing(&id).unwrap()), ["fixed word4 word5."]);
+        }
     }
 
     #[test]

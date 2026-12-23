@@ -678,6 +678,20 @@ fn prompt(text: &str, context: &PromptContext, project: &nuzky_engine::Project) 
             template.name
         ));
     }
+    if project.has_timelines() && !context.style {
+        let list: Vec<String> = project
+            .list_timelines()
+            .iter()
+            .map(|t| {
+                let open = if t.open { ", open now" } else { "" };
+                format!("{:?} ({}, {}x{}, {}{open})", t.name, t.id, t.width, t.height, timecode(t.duration_us))
+            })
+            .collect();
+        lines.push(format!(
+            "[Nuzky] This project has several timelines, each a video of its own from the same media: {}. The user sees the open one and means it unless they name another; the tools work on it. Read the guide's timelines topic before you open, add or copy to another.",
+            list.join("; ")
+        ));
+    }
     let empty = project.empty_shots().len();
     if empty > 0 && !context.style {
         lines.push(format!(

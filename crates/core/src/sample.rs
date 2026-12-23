@@ -166,7 +166,7 @@ fn edit(host: &Host, run_id: &str, samples: &[Asset], breath: Duration) -> Resul
     )?;
     if !ranges.is_empty() {
         let cut = transcript::plan_cut(&state.project, &derived, ranges)?;
-        let expect = Expect { revision: Some(state.stamp.revision), speech_layout_key: Some(state.speech_layout_key) };
+        let expect = Expect { speech_layout_key: Some(state.speech_layout_key.clone()), ..state.unchanged() };
         host.session.apply_edits(run_id, &new_id(), vec![cut.edit], expect)?;
     }
     let until = Instant::now() + breath;
@@ -187,7 +187,7 @@ fn edit(host: &Host, run_id: &str, samples: &[Asset], breath: Duration) -> Resul
         look,
         crate::speech::grouping(&state.project, None, None),
     )?;
-    let expect = Expect { revision: Some(state.stamp.revision), speech_layout_key: None };
+    let expect = state.unchanged();
     host.session.apply_edits(run_id, &new_id(), vec![captions], expect)?;
     Ok(())
 }

@@ -932,7 +932,7 @@ fn place_music(
     pieces.iter_mut().for_each(|piece| piece.start_us += from);
     let lanes = [new_id(), new_id()];
     let clips = pieces.iter().map(|piece| copied(asset, piece, volume, duck, &lanes[piece.lane], true)).collect();
-    edits.push(EditCmd::PasteClips { clips, at_us: from });
+    edits.push(EditCmd::PasteClips { clips, at_us: from, unit: None });
     trial.apply(edits)?;
     said["range_us"] = json!([from, to]);
     if !gone.is_empty() {
@@ -1225,7 +1225,7 @@ fn place_effects(
             edits.push(EditCmd::AddAssets { assets });
         }
         let at_us = clips.iter().map(|copied| copied.clip.start_us).min().unwrap_or(0);
-        edits.push(EditCmd::PasteClips { clips, at_us });
+        edits.push(EditCmd::PasteClips { clips, at_us, unit: None });
         trial.apply(edits)?;
     }
     Ok((placed, already))
