@@ -28,16 +28,6 @@ const isPart = (v: unknown): v is LayoutPart => {
 export const readLayouts = (kept: unknown): SavedLayout[] =>
   Array.isArray(kept) ? kept.filter((l): l is SavedLayout => typeof l?.name === "string" && Array.isArray(l.parts) && l.parts.length >= 2 && l.parts.length <= 4 && l.parts.every(isPart)) : [];
 
-/** A layout's name as two names that are the same compare: "My_Layout" and "my layout". */
-const normalized = (name: string) => name.trim().replace(/[_-]/g, " ").toLowerCase();
-
-/** Why `name` cannot name a layout other than `except`, or null. */
-export function refusal(layouts: SavedLayout[], name: string, except: string | null): string | null {
-  if (name.length < 1 || name.length > 40) return "A layout name needs 1 to 40 characters.";
-  const taken = layouts.some((l) => l.name !== except && normalized(l.name) === normalized(name));
-  return taken ? `A layout named “${name}” already exists.` : null;
-}
-
 /** The picture's size in canvas pixels at scale 1, which fits it inside the canvas, as the engine's `fitted`. */
 function fitted(canvas: Canvas, asset: Asset): [number, number] {
   const [w, h] = [Math.max(1, asset.width), Math.max(1, asset.height)];

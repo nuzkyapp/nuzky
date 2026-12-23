@@ -15,7 +15,7 @@ import { StabilizeSection } from "./StabilizeSection";
 import { DuckingRow, MonoRow, VoiceSection, speedSlider } from "./MediaSections";
 import { StyleSection } from "./TextSection";
 import { useKeyLabels } from "../../lib/keys";
-import { byPart, overlapping, placeIn, useSavedLayouts } from "../../lib/savedLayouts";
+import { byPart, overlapping, placeIn, savedLayouts } from "../../lib/savedLayouts";
 import { MyLayouts } from "./MyLayouts";
 
 type Found = { clip: Clip; track: Track };
@@ -141,7 +141,7 @@ function SplitScreenRows({ found }: { found: Found[] }) {
   const chosen = current && placed(current);
   const next = chosen && rotated(chosen);
   const under = (split: Split, clips: Clip[]) => cornerUnder(project, split, clips);
-  const layouts = useSavedLayouts((s) => s.layouts);
+  const layouts = savedLayouts.useItems();
   const own = layouts.map((l) => ({ parts: l.parts, clips: byPart(project, ordered, l.parts) })).find((o) => o.clips);
   const ownSwaps = !!own && !overlapping(own.parts);
   const apply = (split: Split, clips: Clip[]) => edit({ type: "splitScreen", clipIds: clips.map((c) => c.id), layout: split.layout });

@@ -9,7 +9,7 @@ use crate::graphics::scene::needs_format_5;
 
 /// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
 /// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
-pub const PROJECT_VERSION: u32 = 11;
+pub const PROJECT_VERSION: u32 = 12;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
@@ -908,7 +908,7 @@ pub struct SpeedPoint {
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub enum Ease {
     /// At an even pace.
@@ -920,7 +920,13 @@ pub enum Ease {
     EaseIn,
     /// Starts fast and slows down to the next keyframe (cubic).
     EaseOut,
+    /// A curve of its own, `[x1, y1, x2, y2]` as CSS `cubic-bezier`: x is the share of the time (0 to 1), y the share of
+    /// the way (-0.6 to 1.6). A y over 1 overshoots the next keyframe and comes back, one under 0 first moves away.
+    Curve([f32; 4]),
 }
+
+/// How far the handles of `Ease::Curve` reach before the first keyframe's values and past the next one's.
+pub const CURVE_REACH: std::ops::RangeInclusive<f32> = -0.6..=1.6;
 
 impl Ease {
     /// The share of the way to the next keyframe at `p` of the time between them, both 0..=1.
@@ -930,8 +936,40 @@ impl Ease {
             Ease::Smooth => p * p * (3.0 - 2.0 * p),
             Ease::EaseIn => p * p * p,
             Ease::EaseOut => 1.0 - (1.0 - p).powi(3),
+            Ease::Curve([x1, y1, x2, y2]) => {
+                let (mut from, mut to) = (0.0_f64, 1.0_f64);
+                for _ in 0..32 {
+                    let middle = (from + to) / 2.0;
+                    if bezier(x1, x2, middle) < f64::from(p) {
+                        from = middle;
+                    } else {
+                        to = middle;
+                    }
+                }
+                bezier(y1, y2, (from + to) / 2.0) as f32
+            }
         }
     }
+
+    /// The least and the most of the way `at` gives over the whole time: 0 and 1 unless a curve overshoots.
+    pub fn reach(self) -> (f32, f32) {
+        let Ease::Curve([_, y1, _, y2]) = self else { return (0.0, 1.0) };
+        let (y1, y2) = (f64::from(y1), f64::from(y2));
+        // Where the curve turns: the roots of its derivative, a t² + b t + c.
+        let (a, b, c) = (3.0 * (1.0 + 3.0 * y1 - 3.0 * y2), 6.0 * (y2 - 2.0 * y1), 3.0 * y1);
+        let root = (b * b - 4.0 * a * c).max(0.0).sqrt();
+        let turns = if a.abs() < 1e-6 { [-c / b, -c / b] } else { [(-b - root) / (2.0 * a), (-b + root) / (2.0 * a)] };
+        turns.into_iter().filter(|t| (0.0..=1.0).contains(t)).fold((0.0_f32, 1.0_f32), |(low, high), t| {
+            let way = bezier(y1 as f32, y2 as f32, t) as f32;
+            (low.min(way), high.max(way))
+        })
+    }
+}
+
+/// One axis of a cubic Bézier curve from 0 to 1 with its handles at `a` and `b`, at `t`.
+fn bezier(a: f32, b: f32, t: f64) -> f64 {
+    let (a, b, u) = (f64::from(a), f64::from(b), 1.0 - t);
+    3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -2137,7 +2175,10 @@ impl Project {
         let split = |c: &Clip| matches!(&c.content, ClipContent::Media { stem, .. } if !stem.is_full());
         let steadied = |c: &Clip| matches!(&c.content, ClipContent::Media { stabilize, .. } if !stabilize.is_none());
         let new_graphic = |c: &Clip| matches!(&c.content, ClipContent::Graphic { scene, .. } if needs_format_5(scene));
-        if self.assets.iter().any(|a| a.speech.is_some()) || clips().any(|c| c.reading.is_some()) {
+        let curved = |c: &Clip| c.keyframes.iter().any(|k| matches!(k.ease, Ease::Curve(_)));
+        if clips().any(curved) {
+            12
+        } else if self.assets.iter().any(|a| a.speech.is_some()) || clips().any(|c| c.reading.is_some()) {
             11
         } else if clips().any(crate::enhance::is_on) {
             10

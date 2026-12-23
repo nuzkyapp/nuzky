@@ -10,7 +10,7 @@ use nuzky_engine::export::{
     Delivery, EncoderChoice, ExportOptions, Exported, Quality, VideoCodec, check_source_path, export_again,
 };
 use nuzky_engine::media::probe;
-use nuzky_engine::model::{AssetKind, ChromaKey, Clip, ClipContent, Stabilize, Stem, ThumbnailFormat};
+use nuzky_engine::model::{AssetKind, ChromaKey, Clip, ClipContent, Ease, Stabilize, Stem, ThumbnailFormat};
 use nuzky_engine::thumbnail::ImageKind;
 use nuzky_engine::{Pending, Project, Renderer, Wait, proxy};
 
@@ -60,6 +60,10 @@ const USAGE: &str = "Usage:
       project, which must not be open in Nuzky; downloads the model first and prints how much sharper it came out
   nuzky enhance <project.json> <clip id> --compare <seconds> <before.png> <after.png>
       the picture at that time of the timeline before and after, with about how long the clip would take; changes nothing
+  nuzky curve <project.json> <clip id> <keyframe | all> <linear | easeIn | easeOut | smooth | x1,y1,x2,y2>
+      how a clip moves from a keyframe, 1 being its first, to the next one, or between all of them, and saves the
+      project, which must not be open in Nuzky; the numbers are those of a CSS cubic-bezier, x from 0 to 1 and y from
+      -0.6 to 1.6, where a y over 1 overshoots: 0.34,1.56,0.64,1
   nuzky vision-models                     download the face, person and subject models
   nuzky vision-models scene               download the scene model of describe_clip and track_object
   nuzky vision-models separation          download the model of split-voice
@@ -507,6 +511,39 @@ fn stabilize(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// Sets how one clip in the project file moves from one of its keyframes, or from all of them, to the next.
+fn curve(path: &Path, clip_id: &str, keyframe: &str, ease: &str) -> Result<()> {
+    let ease: Ease = if ease.contains(',') {
+        let handles: Vec<f32> =
+            ease.split(',').map(|n| n.trim().parse()).collect::<Result<_, _>>().context("A curve is x1,y1,x2,y2")?;
+        Ease::Curve(handles.try_into().ok().context("A curve is four numbers: x1,y1,x2,y2")?)
+    } else {
+        named("curve", Some(&ease), "linear, easeIn, easeOut, smooth or x1,y1,x2,y2", serde_json::from_value)?
+    };
+    let session = nuzky_session::ProjectSession::open(path, nuzky_session::Mode::Write, None)
+        .with_context(|| format!("Cannot open {} for writing; close it in Nuzky first", path.display()))?;
+    let project = session.state()?.project;
+    let clip = project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == clip_id);
+    let mut keyframes = clip.with_context(|| format!("Unknown clip {clip_id}"))?.keyframes.clone();
+    let moves = keyframes.len().saturating_sub(1);
+    ensure!(moves > 0, "The clip needs two keyframes to move between");
+    let chosen = if keyframe == "all" {
+        0..moves
+    } else {
+        let number = keyframe.parse().ok().filter(|n| (1..=moves).contains(n));
+        let number = number.with_context(|| format!("The keyframe is all or a number from 1 to {moves}"))?;
+        number - 1..number
+    };
+    keyframes[chosen].iter_mut().for_each(|k| k.ease = ease);
+    let edit = EditCmd::SetKeyframes { clip_id: clip_id.to_owned(), keyframes: keyframes.clone() };
+    session.edit(vec![edit], None, nuzky_session::Expect::default())?;
+    session.flush()?;
+    session.disconnect()?;
+    let eases: Vec<_> = keyframes[..moves].iter().map(|k| k.ease).collect();
+    println!("{}", serde_json::json!({"curves": eases}));
+    Ok(())
+}
+
 /// Enhances one clip in the project file, shows its original again, or only compares one of its pictures.
 fn enhance(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
     use nuzky_engine::enhance::{HELPS, enlarged, gain, missing, only};
@@ -924,6 +961,7 @@ fn main() -> Result<()> {
         }
         ["chroma-key", project, clip, rest @ ..] => chroma_key(Path::new(project), clip, rest)?,
         ["stabilize", project, clip, rest @ ..] => stabilize(Path::new(project), clip, rest)?,
+        ["curve", project, clip, keyframe, ease] => curve(Path::new(project), clip, keyframe, ease)?,
         ["enhance", project, clip, rest @ ..] => enhance(Path::new(project), clip, rest)?,
         ["style", ..] => style::run(&args[1..], &cache_dir())?,
         ["template", ..] => template::run(&args[1..], &cache_dir())?,

@@ -35,8 +35,8 @@ pub const MIGRATIONS: &[Migration] = &[];
 /// 7 clips that play the voice or the background alone (`ClipContent::Media::stem`),
 /// 8 stabilization (`ClipContent::Media::stabilize`), 9 a template's empty shots and caption look (`Asset::empty_shot`,
 /// `Project::caption_look`), 10 enhanced clips (`ClipContent::Media::enhance`), 11 the text a sound was read aloud from
-/// and the captions of it (`Asset::speech`, `Clip::reading`).
-const ADDS_ONLY: &[u32] = &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+/// and the captions of it (`Asset::speech`, `Clip::reading`), 12 keyframe curves of the user's own (`Ease::Curve`).
+const ADDS_ONLY: &[u32] = &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
 /// The formats from `version` on that a step brings a file up from.
 fn steps(version: u32) -> impl Iterator<Item = u32> {
@@ -389,6 +389,32 @@ mod tests {
         // Without stabilization the split sound is all it holds, which format 7 says.
         project.apply(steady(Stabilize::None)).unwrap();
         assert_eq!(project.version, 7);
+    }
+
+    #[test]
+    fn a_keyframe_curve_of_its_own_saves_in_format_12_and_the_presets_as_before() {
+        let mut project = read(OLD.as_bytes()).unwrap().project;
+        let mut set = |ease: Value| {
+            let transform = crate::model::Transform::default();
+            let keys = serde_json::json!([{"tUs": 0, "transform": transform, "ease": ease},
+                {"tUs": 500_000, "transform": transform}]);
+            let edit = serde_json::json!({"type": "setKeyframes", "clipId": "c", "keyframes": keys});
+            project.apply(serde_json::from_value(edit).unwrap()).unwrap();
+            let opened = read(&serde_json::to_vec(&Saved::new(&project)).unwrap()).unwrap();
+            assert!(opened.unknown.is_empty() && !opened.migrated() && !opened.newer());
+            assert_eq!(opened.project, project);
+            (
+                opened.version,
+                serde_json::to_value(&opened.project).unwrap()["tracks"][1]["clips"][0]["keyframes"][0]["ease"].clone(),
+            )
+        };
+        for ease in ["linear", "smooth", "easeIn", "easeOut"] {
+            assert_eq!(set(ease.into()), (1, ease.into()));
+        }
+        assert_eq!(
+            set(serde_json::json!({"curve": [0.25, 1.5, 0.5, 1.0]})),
+            (12, serde_json::json!({"curve": [0.25, 1.5, 0.5, 1.0]}))
+        );
     }
 
     /// Nuzky 0.1.21 reads formats up to 4 and exports the video without such a graphic, saying nothing.

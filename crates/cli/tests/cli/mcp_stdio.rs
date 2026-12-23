@@ -2366,6 +2366,24 @@ fn apply_motion_moves_clips_on_a_smooth_curve_and_skips_keyed_ones_over_stdio() 
     assert_eq!(keys[0]["transform"]["scale"], 1.0);
     assert!((keys[1]["transform"]["scale"].as_f64().unwrap() - 1.1).abs() < 1e-6, "{keys}");
 
+    // The same move on a curve of its own, one that overshoots; a curve that turns back in time is refused.
+    let curved = |curve: Value| {
+        let mut keys = keys.clone();
+        keys[0]["ease"] = json!({"curve": curve});
+        json!([{"type":"setKeyframes","clipId":first,"keyframes":keys}])
+    };
+    let refused =
+        c.error("apply_edits", json!({"run_id":run,"request_id":"back","edits":curved(json!([1.2, 0, 0.5, 1]))}));
+    assert!(refused.contains("x from 0 to 1 and y from -0.6 to 1.6"), "{refused}");
+    let overshoot = json!([0.25, 1.5, 0.5, 1.0]);
+    c.call("apply_edits", json!({"run_id":run,"request_id":"curve","edits":curved(overshoot.clone())}));
+    assert_eq!(clips(&mut c)[0]["keyframes"][0]["ease"], json!({"curve": overshoot}));
+    c.call(
+        "apply_edits",
+        json!({"run_id":run,"request_id":"smooth","edits":[
+        {"type":"setKeyframes","clipId":first,"keyframes":keys}]}),
+    );
+
     let pushed_keys = keys;
     // A "sentence" from 2.5 s to 3.5 s: the first clip already moves; the second gets the move
     // from the start of the range, before the clip, so it starts halfway into it at the cut.

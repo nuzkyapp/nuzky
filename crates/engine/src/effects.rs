@@ -1,4 +1,4 @@
-use crate::model::{AnimationKind, Clip, ClipContent, Crop, LoopKind, Mask, Track, Transform, Transition};
+use crate::model::{AnimationKind, Clip, ClipContent, Crop, Keyframe, LoopKind, Mask, Track, Transform, Transition};
 
 const ZOOM_MAX_SCALE: f32 = 1.5;
 const POP_MAX_SCALE: f32 = 1.1;
@@ -188,43 +188,86 @@ fn keyframed(clip: &Clip, u: i64) -> Option<Transform> {
         let (a, b) = (&pair[0], &pair[1]);
         // At a keyframe's own time it holds, mask shape and inversion included.
         if u < b.t_us {
-            let p = a.ease.at((u - a.t_us) as f32 / (b.t_us - a.t_us).max(1) as f32);
-            let lerp = |a: f32, b: f32| a + (b - a) * p;
-            // A keyframe without a crop shows the whole layer.
-            let crop = (a.transform.crop.is_some() || b.transform.crop.is_some()).then(|| {
-                let (a, b) = (a.transform.crop.unwrap_or_default(), b.transform.crop.unwrap_or_default());
-                Crop {
-                    left: lerp(a.left, b.left),
-                    top: lerp(a.top, b.top),
-                    right: lerp(a.right, b.right),
-                    bottom: lerp(a.bottom, b.bottom),
-                }
-            });
-            // The shape and its inversion hold until the next keyframe; its place, size, turn and feather move.
-            let mask = match (a.transform.mask, b.transform.mask) {
-                (Some(m), Some(n)) if (m.kind, m.invert) == (n.kind, n.invert) => Some(Mask {
-                    x: lerp(m.x, n.x),
-                    y: lerp(m.y, n.y),
-                    width: lerp(m.width, n.width),
-                    height: lerp(m.height, n.height),
-                    rotation: lerp(m.rotation, n.rotation),
-                    feather: lerp(m.feather, n.feather),
-                    ..m
-                }),
-                (mask, _) => mask,
-            };
-            return Some(Transform {
-                x: lerp(a.transform.x, b.transform.x),
-                y: lerp(a.transform.y, b.transform.y),
-                scale: lerp(a.transform.scale, b.transform.scale),
-                rotation: lerp(a.transform.rotation, b.transform.rotation),
-                opacity: lerp(a.transform.opacity, b.transform.opacity),
-                crop,
-                mask,
-            });
+            return Some(between(a, b, a.ease.at((u - a.t_us) as f32 / (b.t_us - a.t_us).max(1) as f32)));
         }
     }
     clip.keyframes.last().map(|k| k.transform)
+}
+
+/// The values `p` of the way from `a` to `b`; past either of them they stop where a layer could not be drawn.
+fn between(a: &Keyframe, b: &Keyframe, p: f32) -> Transform {
+    let lerp = |a: f32, b: f32| a + (b - a) * p;
+    // A keyframe without a crop shows the whole layer.
+    let crop = (a.transform.crop.is_some() || b.transform.crop.is_some()).then(|| {
+        let (a, b) = (a.transform.crop.unwrap_or_default(), b.transform.crop.unwrap_or_default());
+        Crop {
+            left: lerp(a.left, b.left),
+            top: lerp(a.top, b.top),
+            right: lerp(a.right, b.right),
+            bottom: lerp(a.bottom, b.bottom),
+        }
+    });
+    // The shape and its inversion hold until the next keyframe; its place, size, turn and feather move.
+    let mask = match (a.transform.mask, b.transform.mask) {
+        (Some(m), Some(n)) if (m.kind, m.invert) == (n.kind, n.invert) => Some(Mask {
+            x: lerp(m.x, n.x),
+            y: lerp(m.y, n.y),
+            width: lerp(m.width, n.width),
+            height: lerp(m.height, n.height),
+            rotation: lerp(m.rotation, n.rotation),
+            feather: lerp(m.feather, n.feather),
+            ..m
+        }),
+        (mask, _) => mask,
+    };
+    let moved = Transform {
+        x: lerp(a.transform.x, b.transform.x),
+        y: lerp(a.transform.y, b.transform.y),
+        scale: lerp(a.transform.scale, b.transform.scale),
+        rotation: lerp(a.transform.rotation, b.transform.rotation),
+        opacity: lerp(a.transform.opacity, b.transform.opacity),
+        crop,
+        mask,
+    };
+    if (0.0..=1.0).contains(&p) { moved } else { drawable(moved) }
+}
+
+/// The least size an overshoot leaves of a layer, its crop and its mask.
+const LEAST: f32 = 0.01;
+
+fn drawable(t: Transform) -> Transform {
+    let sides = |from: f32, to: f32| {
+        let (from, to) = (from.max(0.0), to.max(0.0));
+        let fits = ((1.0 - LEAST) / (from + to).max(LEAST)).min(1.0);
+        (from * fits, to * fits)
+    };
+    Transform {
+        scale: t.scale.max(LEAST),
+        opacity: t.opacity.clamp(0.0, 1.0),
+        crop: t.crop.map(|c| {
+            let ((left, right), (top, bottom)) = (sides(c.left, c.right), sides(c.top, c.bottom));
+            Crop { left, top, right, bottom }
+        }),
+        mask: t.mask.map(|m| Mask {
+            width: m.width.max(LEAST),
+            height: m.height.max(LEAST),
+            feather: m.feather.clamp(0.0, 1.0),
+            ..m
+        }),
+        ..t
+    }
+}
+
+/// Every transform a clip's keyframes lead through at its furthest: their own, and where a curve overshoots them.
+pub fn extremes(clip: &Clip) -> Vec<Transform> {
+    let mut out: Vec<Transform> = clip.keyframes.iter().map(|k| k.transform).collect();
+    for pair in clip.keyframes.windows(2) {
+        let (low, high) = pair[0].ease.reach();
+        out.extend(
+            [low, high].into_iter().filter(|p| !(0.0..=1.0).contains(p)).map(|p| between(&pair[0], &pair[1], p)),
+        );
+    }
+    out
 }
 
 /// Puts `kind` on the pose at `progress` of its time and `p` of its way, both 0..=1.
@@ -330,7 +373,7 @@ fn repeat(pose: &mut Pose, kind: LoopKind, phase: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Ease, Keyframe, LoopAnimation, MaskKind};
+    use crate::model::{Ease, LoopAnimation, MaskKind};
 
     fn clip() -> Clip {
         Clip::new(
@@ -423,6 +466,36 @@ mod tests {
             assert!((transform_at(&c, 2_000_000).0.scale - half).abs() < 1e-6, "{ease:?}");
             assert_eq!(transform_at(&c, 3_000_000).0, b, "{ease:?}");
         }
+        // The handles Smooth stands for draw Smooth, so a curve starts from the preset it is dragged out of.
+        for t_us in (1_000_000..3_000_000).step_by(50_000) {
+            c.keyframes[0].ease = Ease::Smooth;
+            let smooth = transform_at(&c, t_us).0.scale;
+            c.keyframes[0].ease = Ease::Curve([1.0 / 3.0, 0.0, 2.0 / 3.0, 1.0]);
+            assert!((transform_at(&c, t_us).0.scale - smooth).abs() < 1e-5, "{t_us}");
+        }
+    }
+
+    /// An overshoot carries the layer past the next keyframe and back, and a layer that shrinks or fades out stops
+    /// where it could no longer be drawn instead of turning inside out.
+    #[test]
+    fn a_curve_overshoots_and_stops_where_a_layer_cannot_be_drawn() {
+        let (mut from, mut to) = (Transform::default(), Transform { x: 0.5, ..Transform::default() });
+        (from.crop, to.crop) =
+            (Some(Crop { left: 0.4, ..Crop::default() }), Some(Crop { right: 0.9, ..Crop::default() }));
+        (from.scale, to.scale, from.opacity, to.opacity) = (2.0, 0.1, 0.0, 1.0);
+        let mut c = clip();
+        let ease = Ease::Curve([0.0, 1.6, 0.4, 1.6]);
+        c.keyframes = [(0, from), (1_000_000, to)].map(|(t_us, transform)| Keyframe { t_us, transform, ease }).into();
+        let shown: Vec<Transform> = (0..=100).map(|i| transform_at(&c, 1_000_000 + i * 10_000).0).collect();
+        let furthest = shown.iter().map(|t| t.x).fold(0.0, f32::max);
+        assert!((furthest - 0.5 * ease.reach().1).abs() < 1e-3 && furthest > 0.6, "{furthest}");
+        assert!(extremes(&c).iter().any(|t| (t.x - furthest).abs() < 1e-3));
+        for t in &shown {
+            let crop = t.crop.unwrap();
+            assert!(t.scale > 0.0 && (0.0..=1.0).contains(&t.opacity), "{t:?}");
+            assert!(crop.left >= 0.0 && crop.right >= 0.0 && crop.left + crop.right < 1.0, "{t:?}");
+        }
+        assert_eq!((shown[0], shown[100]), (from, to));
     }
 
     #[test]

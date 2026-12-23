@@ -5,8 +5,8 @@
 use nuzky_engine::Project;
 use nuzky_engine::edit::MAIN_TRACK;
 use nuzky_engine::model::{
-    Background, Clip, ClipContent, Crop, Mask, ReelStatus, ShapeKind, Thumbnail, ThumbnailFormat, Track, TrackKind,
-    language_name,
+    Background, Clip, ClipContent, Crop, Keyframe, Mask, ReelStatus, ShapeKind, Thumbnail, ThumbnailFormat, Track,
+    TrackKind, language_name,
 };
 use nuzky_engine::recap::duration_text;
 use nuzky_engine::retime::Retime;
@@ -561,7 +561,13 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
             push("Changed the look of");
         }
         if clip.keyframes != o.keyframes {
-            push(if clip.keyframes.is_empty() { "Removed the motion of" } else { "Added motion to" });
+            let same = |(k, was): (&Keyframe, &Keyframe)| k.t_us == was.t_us && k.transform == was.transform;
+            let eased = clip.keyframes.len() == o.keyframes.len() && clip.keyframes.iter().zip(&o.keyframes).all(same);
+            push(match (clip.keyframes.is_empty(), eased) {
+                (true, _) => "Removed the motion of",
+                (_, true) => "Changed the keyframe curves of",
+                _ => "Added motion to",
+            });
         }
         let round = |c: &Clip| c.anim_loop.map(|looped| (looped.kind, looped.duration_us));
         if (&clip.anim_in, &clip.anim_out) != (&o.anim_in, &o.anim_out) || round(clip) != round(o) {

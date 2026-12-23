@@ -10,8 +10,8 @@ use anyhow::{Result, bail};
 
 use crate::color::{self, Lut3d};
 use crate::effects::{
-    Pose, framing_at, loop_headroom, looped_at, max_animation_scale, pose_at, source_time, transform_at, transition_at,
-    transition_window,
+    Pose, extremes, framing_at, loop_headroom, looped_at, max_animation_scale, pose_at, source_time, transform_at,
+    transition_at, transition_window,
 };
 use crate::enhance::{Copies, Copy as Enhanced};
 use crate::eyes::{Eyes, Found};
@@ -423,11 +423,7 @@ fn headroom(project: &Project, clip: &Clip, asset: &Asset) -> f32 {
     if clip.keyframes.is_empty() {
         return needed(transform).unwrap_or(1.0);
     }
-    clip.keyframes
-        .iter()
-        .map(|key| needed(&key.transform))
-        .try_fold(1.0_f32, |most, needed| Some(most.max(needed?)))
-        .unwrap_or(1.0)
+    extremes(clip).iter().map(needed).try_fold(1.0_f32, |most, needed| Some(most.max(needed?))).unwrap_or(1.0)
 }
 
 /// How far a layer of `size` that rests as `rest` moves, in canvas pixels, so that the middle of what its crop leaves
@@ -592,7 +588,11 @@ fn decode_resolution(
         | ClipContent::Graphic { transform, .. } => transform.scale,
         ClipContent::Adjustment { .. } => 1.0,
     };
-    let mut scale = clip.keyframes.iter().map(|key| key.transform.scale).reduce(f32::max).unwrap_or(base);
+    let keyed = clip.keyframes.iter().map(|key| key.transform.scale).reduce(f32::max);
+    let past = extremes(clip).iter().map(|t| t.scale).reduce(f32::max);
+    // An overshoot counts in steps too, so dragging a curve does not start the decoder over each time.
+    let past = past.map(|s| (s * 4.0 - 1e-3).ceil() / 4.0).filter(|_| past > keyed);
+    let mut scale = past.or(keyed).unwrap_or(base);
     scale *= max_animation_scale(clip) * headroom(project, clip, asset);
     // In steps, so moving the strength does not start the decoder over each time.
     scale *= (steadied * 10.0 - 1e-3).ceil() / 10.0;

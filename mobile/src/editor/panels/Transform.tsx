@@ -9,7 +9,6 @@ import {
   curveIndex,
   keyframeIndexAt,
   keyframeTolerance,
-  noCurve,
   transformAtPlayhead,
   upsertKeyframe,
   withEase,
@@ -132,7 +131,7 @@ function KeyframesPanel({ project, item }: { project: Project; item: Item }) {
       prev: clip.keyframes.findLastIndex((k) => k.tUs < t - tol),
       next: clip.keyframes.findIndex((k) => k.tUs > t + tol),
       inside,
-      curve: inside ? curveIndex(clip, t, tol) : -1,
+      curve: curveIndex(clip, t, tol),
       scale: Math.round(transformAtPlayhead(clip, tUs).scale * 100) / 100,
     };
   });
@@ -181,10 +180,10 @@ function KeyframesPanel({ project, item }: { project: Project; item: Item }) {
         </Pressable>
       </View>
       {count > 1 && (
-        <Dimmed why={lock ?? (from ? null : noCurve(at === count - 1))}>
+        <Dimmed why={lock}>
           <ChipRow
-            label={from ? `Curve ${curve + 1} → ${curve + 2}` : 'Curve'}
-            items={EASES}
+            label={`Move ${curve + 1} → ${curve + 2}`}
+            items={typeof from?.ease === 'object' ? [...EASES, { id: from.ease, label: 'Custom' }] : EASES}
             current={from?.ease ?? null}
             onPick={setCurve}
           />

@@ -15,8 +15,37 @@ export function keyframeTolerance(fps: number) {
   return US / fps / 2;
 }
 
+/** The handles of a curve between two keyframes, `[x1, y1, x2, y2]` as CSS `cubic-bezier`. */
+export type Curve = Extract<Ease, object>["curve"];
+
+/** How far a curve's handles reach before one keyframe's values and past the next one's, as the engine's `CURVE_REACH`. */
+export const CURVE_REACH = [-0.6, 1.6] as const;
+
+/** The handles that draw each preset exactly, so a curve starts from the preset it is dragged out of. */
+const PRESET_CURVES: Record<Exclude<Ease, object>, Curve> = {
+  linear: [1 / 3, 1 / 3, 2 / 3, 2 / 3],
+  easeIn: [1 / 3, 0, 2 / 3, 0],
+  easeOut: [1 / 3, 1, 2 / 3, 1],
+  smooth: [1 / 3, 0, 2 / 3, 1],
+};
+
+/** Without the noise of the engine's 32-bit numbers, which would put a handle at the limit just past it. */
+export const curveOf = (ease: Ease): Curve => (typeof ease === "object" ? (ease.curve.map((v) => Math.round(v * 1e5) / 1e5) as Curve) : PRESET_CURVES[ease]);
+
+const bezier = (a: number, b: number, t: number) => 3 * (1 - t) ** 2 * t * a + 3 * (1 - t) * t * t * b + t ** 3;
+
 /** Share of the way to the next keyframe at `p` of the time between them, as the engine's `Ease::at`. */
 export function eased(ease: Ease, p: number) {
+  if (typeof ease === "object") {
+    const [x1, y1, x2, y2] = ease.curve;
+    let [from, to] = [0, 1];
+    for (let i = 0; i < 32; i++) {
+      const middle = (from + to) / 2;
+      if (bezier(x1, x2, middle) < p) from = middle;
+      else to = middle;
+    }
+    return bezier(y1, y2, (from + to) / 2);
+  }
   switch (ease) {
     case "smooth":
       return p * p * (3 - 2 * p);
@@ -30,16 +59,16 @@ export function eased(ease: Ease, p: number) {
 }
 
 /**
- * The keyframe whose curve leads from the playhead's place onwards: the one at the playhead, else the one before it,
- * when another keyframe follows; -1 when the playhead is past the last one or before the first.
+ * The keyframe whose curve the playhead is nearest: the one at the playhead, else the one before it; the first curve
+ * before them all, and from the last keyframe on the curve that leads to it. -1 without two keyframes.
  */
 export function curveIndex(clip: Clip, offsetUs: number, tol: number) {
   const at = keyframeIndexAt(clip, offsetUs, tol);
   const i = at >= 0 ? at : clip.keyframes.findLastIndex((k) => k.tUs < offsetUs);
-  return i >= 0 && i < clip.keyframes.length - 1 ? i : -1;
+  return Math.min(Math.max(i, 0), clip.keyframes.length - 2);
 }
 
-export const EASES: { id: Ease; label: string }[] = [
+export const EASES: { id: Exclude<Ease, object>; label: string }[] = [
   { id: "linear", label: "Linear" },
   { id: "easeIn", label: "Ease in" },
   { id: "easeOut", label: "Ease out" },
@@ -52,8 +81,23 @@ export function withEase(clip: Clip, tUs: number, ease: Ease): Keyframe[] | null
   return i < 0 || i >= clip.keyframes.length - 1 ? null : clip.keyframes.map((k, j) => (j === i ? { ...k, ease } : k));
 }
 
-/** Why the curve cannot be chosen where the playhead is: `last` when it is on the last keyframe. */
-export const noCurve = (last: boolean) => (last ? "No keyframe after this one to curve to" : "Move the playhead to a keyframe or between two");
+export const sameEase = (a: Ease, b: Ease) =>
+  typeof a === "object" && typeof b === "object" ? a.curve.every((v, i) => Math.abs(v - b.curve[i]) < 1e-4) : a === b;
+
+/** The keyframes with every curve between two of them set to `ease`; null when they all are. */
+export function withEaseEverywhere(clip: Clip, ease: Ease): Keyframe[] | null {
+  const between = clip.keyframes.slice(0, -1);
+  return between.every((k) => sameEase(k.ease, ease)) ? null : clip.keyframes.map((k, i) => (i < between.length ? { ...k, ease } : k));
+}
+
+const rounded = (v: number) => Math.round(v * 1000) / 1000;
+
+/** The curve with handle `end` moved to `x` of the time and `y` of the way, held to what the engine accepts. */
+export function moveHandle(curve: Curve, end: 0 | 1, x: number, y: number): Curve {
+  const [low, high] = CURVE_REACH;
+  const [cx, cy] = [rounded(Math.min(1, Math.max(0, x))), rounded(Math.min(high, Math.max(low, y)))];
+  return end === 0 ? [cx, cy, curve[2], curve[3]] : [curve[0], curve[1], cx, cy];
+}
 
 const MASK_VALUES = ["x", "y", "width", "height", "rotation", "feather"] as const;
 
@@ -69,9 +113,30 @@ function lerp(a: Transform, b: Transform, f: number): Transform {
   const mask = lerpMask(a.mask, b.mask, m);
   if (mask) t.mask = mask;
   // A keyframe without a crop shows the whole layer.
-  if (!a.crop && !b.crop) return t;
-  const [ca, cb] = [a.crop ?? NO_CROP, b.crop ?? NO_CROP];
-  return { ...t, crop: { left: m(ca.left, cb.left), top: m(ca.top, cb.top), right: m(ca.right, cb.right), bottom: m(ca.bottom, cb.bottom) } };
+  if (a.crop || b.crop) {
+    const [ca, cb] = [a.crop ?? NO_CROP, b.crop ?? NO_CROP];
+    t.crop = { left: m(ca.left, cb.left), top: m(ca.top, cb.top), right: m(ca.right, cb.right), bottom: m(ca.bottom, cb.bottom) };
+  }
+  return f >= 0 && f <= 1 ? t : drawable(t);
+}
+
+const LEAST = 0.01;
+
+/** An overshoot stopped where a layer could not be drawn, as the engine's `drawable`. */
+function drawable(t: Transform): Transform {
+  const within = (v: number) => Math.min(1, Math.max(0, v));
+  const sides = (from: number, to: number) => {
+    const [a, b] = [Math.max(0, from), Math.max(0, to)];
+    const fits = Math.min(1, (1 - LEAST) / Math.max(LEAST, a + b));
+    return [a * fits, b * fits];
+  };
+  const out: Transform = { ...t, scale: Math.max(LEAST, t.scale), opacity: within(t.opacity) };
+  if (t.mask) out.mask = { ...t.mask, width: Math.max(LEAST, t.mask.width), height: Math.max(LEAST, t.mask.height), feather: within(t.mask.feather) };
+  if (t.crop) {
+    const [[left, right], [top, bottom]] = [sides(t.crop.left, t.crop.right), sides(t.crop.top, t.crop.bottom)];
+    out.crop = { left, top, right, bottom };
+  }
+  return out;
 }
 
 /** Same rule as the renderer: along each keyframe's ease to the next, nearest one holds outside them. */
