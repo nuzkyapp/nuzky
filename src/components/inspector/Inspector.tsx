@@ -21,6 +21,7 @@ import { BackgroundSection } from "./BackgroundSection";
 import { ChromaKeySection } from "./ChromaKeySection";
 import { EnhanceSection } from "./EnhanceSection";
 import { EyeContactSection } from "./EyeContactSection";
+import { SoundEffectSections } from "./SoundEffectSections";
 import { StabilizeSection } from "./StabilizeSection";
 import { BeatsSection } from "./BeatsSection";
 import { EffectsSection } from "./EffectsSection";
@@ -140,6 +141,7 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
               <AudioSection clip={clip} content={c} />
               {music && asset && <BeatsSection clip={clip} asset={asset} />}
               {c.stem !== "background" && <VoiceSection clips={[clip]} coalesce={clip.id} />}
+              <SoundEffectSections clips={[clip]} coalesce={clip.id} />
               {kind === "audio" && <SpeedSection clip={clip} content={c} asset={asset} />}
             </>
           )}

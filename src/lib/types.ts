@@ -613,6 +613,19 @@ export type ClipContent = {
    */
   mono?: Mono,
   /**
+   * Voice changer: the clip sounds higher, lower or like another voice or device (`crate::sound_effects`), as
+   * long and as loud as before.
+   */
+  voiceEffect?: VoiceEffect,
+  /**
+   * Equalizer: more or less of the low, middle and high frequencies, after the voice changer.
+   */
+  equalizer?: Equalizer,
+  /**
+   * The echo or the room the clip sounds in, after its fades; it rings on past the clip's end.
+   */
+  room?: Room,
+  /**
    * Blur or replace what is behind the person (video and image clips).
    */
   background?: Background,
@@ -1080,6 +1093,22 @@ export type EditCmd = {
    */
   duckDb?: number | null,
   /**
+   * Clips with sound: a voice changer, `{"kind": "robot", "strength": 0.7}`, or `higher`, `lower`, `telephone`,
+   * `megaphone`, `radio`; `{"kind": "none"}` turns it off. The clip stays as long and as loud, and the words
+   * where they are.
+   */
+  voiceEffect?: VoiceEffect | null,
+  /**
+   * Clips with sound: more or less of the low, middle and high frequencies in dB from -12 to 12, `{"bassDb": -4,
+   * "midDb": 0, "trebleDb": 4}`; a band left out is 0, and `{}` turns it off.
+   */
+  equalizer?: Equalizer | null,
+  /**
+   * Clips with sound: the echo or room it sounds in, `{"kind": "hall", "strength": 0.5}`, or `echo`, `smallRoom`,
+   * `largeRoom`; `{"kind": "none"}` turns it off. It rings on over what follows the clip, up to the video's end.
+   */
+  room?: Room | null,
+  /**
    * Clips with sound: play one sound in both ears, from both sides of the file (`both`) or from
    * one (`left`, `right`) when the microphone recorded on one side only; `off` plays it as recorded.
    */
@@ -1384,6 +1413,24 @@ export type Enhancing = {
   clips: {
     [key in string]: EnhancedClip
   },
+};
+
+/**
+ * How much louder or quieter the low, middle and high frequencies of a clip play, in dB from -12 to 12.
+ */
+export type Equalizer = {
+  /**
+   * Below about 200 Hz: the body of a voice, and its boom.
+   */
+  bassDb: number,
+  /**
+   * Around 1 kHz.
+   */
+  midDb: number,
+  /**
+   * Above about 4 kHz: the clarity of words, and air.
+   */
+  trebleDb: number,
 };
 
 /**
@@ -2230,6 +2277,19 @@ export type RhythmPlan = {
    */
   error: string | null,
 };
+
+/**
+ * The echo or the room a clip sounds in, and how much of it.
+ */
+export type Room = {
+  kind: RoomKind,
+  /**
+   * 0 to 1: how loud the room is beside the sound itself.
+   */
+  strength: number,
+};
+
+export type RoomKind = "none" | "echo" | "smallRoom" | "largeRoom" | "hall";
 
 /**
  * Where Instagram Reels and TikTok draw nothing over a vertical video, in canvas pixels: clear of
@@ -3875,6 +3935,20 @@ export type VisionModels = {
    */
   unavailable: string | null,
 };
+
+/**
+ * What the voice changer makes of a clip's sound, and how much of it.
+ */
+export type VoiceEffect = {
+  kind: VoiceEffectKind,
+  /**
+   * 0 to 1. For `higher` and `lower` how far the pitch moves, up to 8 semitones up and 7 down; for the others 0.7 has
+   * all of the character and more drives it harder.
+   */
+  strength: number,
+};
+
+export type VoiceEffectKind = "none" | "higher" | "lower" | "robot" | "telephone" | "megaphone" | "radio";
 
 /**
  * A voice as the panel lists it.

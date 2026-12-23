@@ -9,7 +9,7 @@ use crate::graphics::scene::needs_format_5;
 
 /// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
 /// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
-pub const PROJECT_VERSION: u32 = 12;
+pub const PROJECT_VERSION: u32 = 13;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
@@ -1114,6 +1114,14 @@ impl Clip {
         self.start_us + self.duration_us
     }
 
+    /// How long the room it sounds in rings on after it.
+    pub fn tail_us(&self) -> i64 {
+        match &self.content {
+            ClipContent::Media { room, volume, .. } if *volume > 0.0 => room.tail_us(),
+            _ => 0,
+        }
+    }
+
     pub fn contains(&self, t_us: i64) -> bool {
         t_us >= self.start_us && t_us < self.end_us()
     }
@@ -1191,6 +1199,16 @@ pub enum ClipContent {
         /// one, for a microphone recorded on one side.
         #[serde(default, skip_serializing_if = "Mono::is_off")]
         mono: Mono,
+        /// Voice changer: the clip sounds higher, lower or like another voice or device (`crate::sound_effects`), as
+        /// long and as loud as before.
+        #[serde(default, skip_serializing_if = "VoiceEffect::is_none")]
+        voice_effect: VoiceEffect,
+        /// Equalizer: more or less of the low, middle and high frequencies, after the voice changer.
+        #[serde(default, skip_serializing_if = "Equalizer::is_flat")]
+        equalizer: Equalizer,
+        /// The echo or the room the clip sounds in, after its fades; it rings on past the clip's end.
+        #[serde(default, skip_serializing_if = "Room::is_none")]
+        room: Room,
         /// Blur or replace what is behind the person (video and image clips).
         #[serde(default, skip_serializing_if = "Background::is_none")]
         background: Background,
@@ -1480,6 +1498,146 @@ pub enum Mono {
 impl Mono {
     pub fn is_off(&self) -> bool {
         *self == Mono::Off
+    }
+}
+
+/// What the voice changer makes of a clip's sound, and how much of it.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceEffect {
+    pub kind: VoiceEffectKind,
+    /// 0 to 1. For `higher` and `lower` how far the pitch moves, up to 8 semitones up and 7 down; for the others 0.7 has
+    /// all of the character and more drives it harder.
+    #[serde(default = "voice_effect_strength")]
+    pub strength: f32,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum VoiceEffectKind {
+    /// The sound as it is.
+    #[default]
+    None,
+    Higher,
+    Lower,
+    /// One pitch throughout, the words still clear.
+    Robot,
+    Telephone,
+    Megaphone,
+    /// An old radio, with a little hiss.
+    Radio,
+}
+
+fn voice_effect_strength() -> f32 {
+    0.7
+}
+
+impl Default for VoiceEffect {
+    fn default() -> Self {
+        Self { kind: VoiceEffectKind::None, strength: voice_effect_strength() }
+    }
+}
+
+impl VoiceEffect {
+    pub fn is_none(&self) -> bool {
+        self.kind == VoiceEffectKind::None
+    }
+
+    /// With a strength in its range; without a strength it is no effect.
+    pub fn bounded(self) -> Self {
+        let strength = if self.strength.is_finite() { self.strength.clamp(0.0, 1.0) } else { voice_effect_strength() };
+        if self.is_none() || strength == 0.0 { Self::default() } else { Self { strength, ..self } }
+    }
+}
+
+/// The echo or the room a clip sounds in, and how much of it.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Room {
+    pub kind: RoomKind,
+    /// 0 to 1: how loud the room is beside the sound itself.
+    #[serde(default = "half")]
+    pub strength: f32,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum RoomKind {
+    /// No room beside the one it was recorded in.
+    #[default]
+    None,
+    /// The sound repeats every third of a second, quieter each time.
+    Echo,
+    SmallRoom,
+    LargeRoom,
+    Hall,
+}
+
+impl Default for Room {
+    fn default() -> Self {
+        Self { kind: RoomKind::None, strength: half() }
+    }
+}
+
+impl Room {
+    pub fn is_none(&self) -> bool {
+        self.kind == RoomKind::None
+    }
+
+    /// With a strength in its range; without a strength it is no room.
+    pub fn bounded(self) -> Self {
+        let strength = if self.strength.is_finite() { self.strength.clamp(0.0, 1.0) } else { half() };
+        if self.is_none() || strength == 0.0 { Self::default() } else { Self { strength, ..self } }
+    }
+
+    /// How long it rings on after the clip.
+    pub fn tail_us(&self) -> i64 {
+        match self.kind {
+            RoomKind::None => 0,
+            RoomKind::Echo => 2_000_000,
+            RoomKind::SmallRoom => 400_000,
+            RoomKind::LargeRoom => 1_000_000,
+            RoomKind::Hall => 2_300_000,
+        }
+    }
+}
+
+/// How much louder or quieter the low, middle and high frequencies of a clip play, in dB from -12 to 12.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Equalizer {
+    /// Below about 200 Hz: the body of a voice, and its boom.
+    pub bass_db: f32,
+    /// Around 1 kHz.
+    pub mid_db: f32,
+    /// Above about 4 kHz: the clarity of words, and air.
+    pub treble_db: f32,
+}
+
+impl Equalizer {
+    pub const MAX_DB: f32 = 12.0;
+
+    pub fn is_flat(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn bands(&self) -> [f32; 3] {
+        [self.bass_db, self.mid_db, self.treble_db]
+    }
+
+    pub fn bounded(self) -> Self {
+        let within = |db: f32| if db.is_finite() { db.clamp(-Self::MAX_DB, Self::MAX_DB) } else { 0.0 };
+        Self { bass_db: within(self.bass_db), mid_db: within(self.mid_db), treble_db: within(self.treble_db) }
     }
 }
 
@@ -2173,7 +2331,8 @@ impl Project {
         }
     }
 
-    /// The oldest format that holds the project: 12 while a keyframe has a curve of its own, else 11 while a file or a caption of it was read aloud from text, else 10
+    /// The oldest format that holds the project: 13 while a clip has a voice effect, an equalizer or a room, else 12 while
+    /// a keyframe has a curve of its own, else 11 while a file or a caption of it was read aloud from text, else 10
     /// while a clip is enhanced, else 9 while a shot of its template is empty or it keeps a caption look, else 8 while a
     /// clip is stabilized, else 7 while one plays the voice or the background alone, else 6 while one has a chroma key,
     /// else 5 while one loops an animation or is a graphic older Nuzky cannot draw (`graphics::scene::needs_format_5`),
@@ -2187,7 +2346,10 @@ impl Project {
         let steadied = |c: &Clip| matches!(&c.content, ClipContent::Media { stabilize, .. } if !stabilize.is_none());
         let new_graphic = |c: &Clip| matches!(&c.content, ClipContent::Graphic { scene, .. } if needs_format_5(scene));
         let curved = |c: &Clip| c.keyframes.iter().any(|k| matches!(k.ease, Ease::Curve(_)));
-        if clips().any(curved) {
+        let changed = |c: &Clip| crate::sound_effects::Effects::of(c).is_some();
+        if clips().any(changed) {
+            13
+        } else if clips().any(curved) {
             12
         } else if self.assets.iter().any(|a| a.speech.is_some()) || clips().any(|c| c.reading.is_some()) {
             11
@@ -2239,15 +2401,15 @@ impl Project {
     }
 
     /// End of the last clip on any track.
-    /// Where the video ends: at the last picture or text, or at the last sound when there is
-    /// no picture. Music running past the picture is cut, as in CapCut, so an export never ends
+    /// Where the video ends: at the last picture or text, or when there is no picture at the last sound with what its
+    /// room rings on. Music running past the picture is cut, as in CapCut, so an export never ends
     /// on black.
     pub fn duration_us(&self) -> i64 {
         let end = |audio: bool| {
             self.tracks
                 .iter()
                 .filter(|t| (t.kind == TrackKind::Audio) == audio)
-                .flat_map(|t| t.clips.iter().map(Clip::end_us))
+                .flat_map(|t| t.clips.iter().map(|c| c.end_us() + if audio { c.tail_us() } else { 0 }))
                 .max()
         };
         end(false).or(end(true)).unwrap_or(0)

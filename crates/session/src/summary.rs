@@ -405,6 +405,9 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
                 dereverb: dr1,
                 normalize: n1,
                 leveler: l1,
+                voice_effect: ve1,
+                equalizer: eq1,
+                room: rm1,
                 shape: sh1,
                 duck_db: d1,
                 mono: m1,
@@ -430,6 +433,9 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
                 dereverb: dr2,
                 normalize: n2,
                 leveler: l2,
+                voice_effect: ve2,
+                equalizer: eq2,
+                room: rm2,
                 shape: sh2,
                 duck_db: d2,
                 mono: m2,
@@ -507,6 +513,22 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
                     (false, true) => "Turned on Even out volume for",
                     (true, false) => "Turned off Even out volume for",
                     _ => "Changed how much the volume is evened out in",
+                });
+            }
+            if ve1 != ve2 {
+                push(match (ve1.is_none(), ve2.is_none()) {
+                    (false, true) => "Turned off the voice changer for",
+                    _ => "Changed the voice of",
+                });
+            }
+            if eq1 != eq2 {
+                push(if eq2.is_flat() { "Turned off the equalizer for" } else { "Equalized the sound of" });
+            }
+            if rm1 != rm2 {
+                push(match (rm1.is_none(), rm2.is_none()) {
+                    (true, false) => "Added echo to",
+                    (false, true) => "Removed the echo of",
+                    _ => "Changed the echo of",
                 });
             }
             if d1 != d2 {

@@ -20,6 +20,7 @@ CutTrack: index joins track
 Ease: curve
 Effect: effect name plugin
 EffectValue:
+Equalizer:
 GraphicValue:
 Imported: editor leftOut path
 Keyframe: tUs transform
@@ -39,6 +40,8 @@ Project: assets canvas name tracks version
 ProjectTemplate: name text
 ReelCandidate: durationUs endUs from hook id score startUs status title to why
 ReelStatus:
+Room: kind
+RoomKind:
 Shape:
 ShapeKind:
 ShapeStyle: strokeColor strokeWidth width
@@ -61,4 +64,6 @@ TrackKind:
 Transform: opacity rotation scale x y
 Transition: durationUs kind
 TransitionKind:
+VoiceEffect: kind
+VoiceEffectKind:
 WordCorrection: assetId original sourceStartUs text

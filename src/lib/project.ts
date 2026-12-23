@@ -2,7 +2,7 @@ import { clipOffset, cropAndMask, keyframeTolerance, ownTransform, transformAt, 
 import { LIMITS } from "./limits";
 import { DEFAULT_TRANSFORM } from "./presets";
 import { US } from "./time";
-import type { Clip, CopiedClip, EditCmd, Project, TimeRange, Track, Transform } from "./types";
+import type { Clip, CopiedClip, EditCmd, Project, RoomKind, TimeRange, Track, Transform } from "./types";
 
 // What a project holds and the edits the actions on its clips make, without the app around them: the phone's editor
 // (mobile/src/editor) uses these too, so nothing here may reach for Tauri, the page or the store.
@@ -22,13 +22,21 @@ export function perProject<T>(derive: (project: Project) => T): (project: Projec
 
 export const allClips: (project: Project) => Clip[] = perProject((project) => project.tracks.flatMap((t) => t.clips));
 
+/** How long each room rings on after its clip, as in the engine (`Room::tail_us`). */
+export const ROOM_TAIL_US: Record<RoomKind, number> = { none: 0, echo: 2_000_000, smallRoom: 400_000, largeRoom: 1_000_000, hall: 2_300_000 };
+
+/** How long the clip's sound rings on after it. */
+export const tailUs = ({ content: c }: Clip) => (c.type === "media" && c.volume > 0 ? ROOM_TAIL_US[c.room?.kind ?? "none"] : 0);
+
 /**
  * Where the video ends: at the last picture or text, or at the last sound when there is no
  * picture. Music running past the picture is cut, like the engine's `Project::duration_us`.
  */
 export const projectDuration: (project: Project) => number = perProject((project) => {
   const end = (audio: boolean) =>
-    project.tracks.filter((t) => (t.kind === "audio") === audio).reduce((m, t) => t.clips.reduce((n, c) => Math.max(n, c.startUs + c.durationUs), m), 0);
+    project.tracks
+      .filter((t) => (t.kind === "audio") === audio)
+      .reduce((m, t) => t.clips.reduce((n, c) => Math.max(n, c.startUs + c.durationUs + (audio ? tailUs(c) : 0)), m), 0);
   return end(false) || end(true);
 });
 

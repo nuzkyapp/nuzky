@@ -541,6 +541,9 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
             dereverb,
             normalize,
             leveler,
+            voice_effect,
+            equalizer,
+            room,
             shape,
             duck_db,
             mono,
@@ -608,7 +611,15 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
                 clip.id
             );
             ensure!(
-                !(*clean_voice || *dereverb > 0.0 || *normalize || *leveler > 0.0 || !mono.is_off())
+                (0.0..=1.0).contains(&voice_effect.strength)
+                    && (0.0..=1.0).contains(&room.strength)
+                    && *equalizer == equalizer.bounded(),
+                "INVALID_PROJECT: clip {} sound effects",
+                clip.id
+            );
+            let effects = !voice_effect.is_none() || !equalizer.is_flat() || !room.is_none();
+            ensure!(
+                !(*clean_voice || *dereverb > 0.0 || *normalize || *leveler > 0.0 || !mono.is_off() || effects)
                     || nuzky_engine::audio::has_audio(asset)
                     || asset.empty_shot,
                 "INVALID_PROJECT: clip {} changes media without sound",
@@ -1359,15 +1370,19 @@ mod tests {
             project.apply(EditCmd::AddClip { asset_id: id.into(), start_us: None, track_id: None }).unwrap();
         }
         validate(&project).unwrap();
-        for field in ["cleanVoice", "dereverb", "normalize", "leveler", "mono"] {
+        for field in ["cleanVoice", "dereverb", "normalize", "leveler", "mono", "voiceEffect", "equalizer", "room"] {
             for index in [0, 1] {
                 let mut changed = serde_json::to_value(&project).unwrap();
                 changed["tracks"][0]["clips"][index]["content"][field] = match field {
                     "cleanVoice" | "normalize" => true.into(),
                     "mono" => "left".into(),
+                    "voiceEffect" => serde_json::json!({"kind": "robot"}),
+                    "equalizer" => serde_json::json!({"trebleDb": 6.0}),
+                    "room" => serde_json::json!({"kind": "hall"}),
                     _ => 0.5.into(),
                 };
-                let changed: Project = serde_json::from_value(changed).unwrap();
+                let mut changed: Project = serde_json::from_value(changed).unwrap();
+                changed.version = changed.format();
                 if index == 1 {
                     validate(&changed).unwrap();
                 } else {

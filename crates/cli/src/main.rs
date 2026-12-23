@@ -10,7 +10,10 @@ use nuzky_engine::export::{
     Delivery, EncoderChoice, ExportOptions, Exported, Quality, VideoCodec, check_source_path, export_again,
 };
 use nuzky_engine::media::probe;
-use nuzky_engine::model::{AssetKind, ChromaKey, Clip, ClipContent, Ease, Stabilize, Stem, ThumbnailFormat};
+use nuzky_engine::model::{
+    AssetKind, ChromaKey, Clip, ClipContent, Ease, Equalizer, Room, RoomKind, Stabilize, Stem, ThumbnailFormat,
+    TrackKind, VoiceEffect, VoiceEffectKind,
+};
 use nuzky_engine::thumbnail::ImageKind;
 use nuzky_engine::{Pending, Project, Renderer, Wait, proxy};
 
@@ -53,6 +56,13 @@ const USAGE: &str = "Usage:
   nuzky chroma-key <project.json> <clip id> [auto|#rrggbb|off] [--strength <0-1>] [--softness <0-1>] [--spill <0-1>]
       takes the green or blue screen out of a video or image clip and saves the project, which must not be open in
       Nuzky; auto, the default, finds the screen's colour; what is not given stays as the clip has it, 0.5 at first
+  nuzky sound-effects <project.json> <clip id> [--voice <name>|off] [--strength <0-1>] [--room <name>|off]
+      [--room-strength <0-1>] [--equalizer <bass> <mid> <treble>]
+      changes how a clip with sound sounds and saves the project, which must not be open in Nuzky; what is not given
+      stays as the clip has it. Voices: higher, lower, robot, telephone, megaphone, radio; rooms: echo, smallRoom,
+      largeRoom, hall; the equalizer takes decibels from -12 to 12. The clip stays as long and as loud
+  nuzky sound-effects <project.json> <clip id> [the same] --listen <before.wav> <after.wav>
+      saves what the clip sounds like alone before and after, to listen to; changes nothing in the project
   nuzky stabilize <project.json> <clip id> [smooth|tripod|off] [--strength <0-1>]
       takes the camera's shake out of a video clip, or holds it still as on a tripod, and saves the project, which must
       not be open in Nuzky; prints how much the picture is enlarged and how much it shakes before and after
@@ -482,6 +492,103 @@ fn chroma_key(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
     session.edit(vec![edit], None, nuzky_session::Expect::default())?;
     session.flush()?;
     session.disconnect()?;
+    Ok(())
+}
+
+/// Changes the voice, the equalizer and the room of one clip in the project file, or only saves how it would sound.
+fn sound_effects(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
+    let mut edit = serde_json::json!({"type": "updateClip", "clipId": clip_id});
+    let mut listen = None;
+    let (mut voice, mut room) = (None, None);
+    let (mut strength, mut room_strength) = (None, None);
+    let mut args = rest.iter();
+    while let Some(&arg) = args.next() {
+        let mut next = |what: &str| args.next().copied().with_context(|| format!("{arg} needs {what}"));
+        let kind = |name: &str| if name == "off" { "none".to_owned() } else { name.to_owned() };
+        match arg {
+            "--voice" => {
+                const NAMES: &str = "higher, lower, robot, telephone, megaphone, radio, off";
+                let name = kind(next(NAMES)?);
+                voice = Some(named("voice", Some(&name.as_str()), NAMES, serde_json::from_value::<VoiceEffectKind>)?);
+            }
+            "--room" => {
+                const NAMES: &str = "echo, smallRoom, largeRoom, hall, off";
+                let name = kind(next(NAMES)?);
+                room = Some(named("room", Some(&name.as_str()), NAMES, serde_json::from_value::<RoomKind>)?);
+            }
+            "--strength" | "--room-strength" => {
+                let value: f32 = next("a number from 0 to 1")?.parse()?;
+                ensure!((0.0..=1.0).contains(&value), "{arg} takes a number from 0 to 1");
+                *if arg == "--strength" { &mut strength } else { &mut room_strength } = Some(value);
+            }
+            "--equalizer" => {
+                let mut band = || -> Result<f32> {
+                    let db: f32 = next("three numbers from -12 to 12: bass, mid and treble")?.parse()?;
+                    ensure!(db.abs() <= Equalizer::MAX_DB, "--equalizer takes decibels from -12 to 12");
+                    Ok(db)
+                };
+                let equalizer = Equalizer { bass_db: band()?, mid_db: band()?, treble_db: band()? };
+                edit["equalizer"] = serde_json::to_value(equalizer)?;
+            }
+            "--listen" => {
+                listen = Some([PathBuf::from(next("two .wav files")?), PathBuf::from(next("two .wav files")?)])
+            }
+            _ => bail!("{USAGE}"),
+        }
+    }
+    let mode = if listen.is_some() { nuzky_session::Mode::ReadOnly } else { nuzky_session::Mode::Write };
+    let session = nuzky_session::ProjectSession::open(path, mode, None)
+        .with_context(|| format!("Cannot open {}; close it in Nuzky first", path.display()))?;
+    let project = session.state()?.project;
+    let clip = project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == clip_id);
+    let clip = clip.with_context(|| format!("Unknown clip {clip_id}"))?;
+    let ClipContent::Media { voice_effect: now, room: now_in, .. } = &clip.content else {
+        bail!("Only clips with sound have sound effects")
+    };
+    if voice.is_some() || strength.is_some() {
+        let kind = voice.unwrap_or(now.kind);
+        let kept = if kind == now.kind { now.strength } else { VoiceEffect::default().strength };
+        edit["voiceEffect"] = serde_json::to_value(VoiceEffect { kind, strength: strength.unwrap_or(kept) })?;
+    }
+    if room.is_some() || room_strength.is_some() {
+        let kind = room.unwrap_or(now_in.kind);
+        let kept = if kind == now_in.kind { now_in.strength } else { Room::default().strength };
+        edit["room"] = serde_json::to_value(Room { kind, strength: room_strength.unwrap_or(kept) })?;
+    }
+    let edit: EditCmd = serde_json::from_value(edit)?;
+    let mut after = project.clone();
+    after.apply(edit.clone())?;
+    if let Some(files) = listen {
+        for (project, out) in [&project, &after].into_iter().zip(files) {
+            check_render_output(path, &out)?;
+            export_alone(project, clip_id, &out)?;
+        }
+    } else {
+        session.edit(vec![edit], None, nuzky_session::Expect::default())?;
+        session.flush()?;
+    }
+    let changed = after.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == clip_id);
+    if let Some(ClipContent::Media { voice_effect, equalizer, room, .. }) = changed.map(|c| &c.content) {
+        println!("{}", serde_json::json!({"voiceEffect": voice_effect, "equalizer": equalizer, "room": room}));
+    }
+    session.disconnect()?;
+    Ok(())
+}
+
+/// Exports the sound of one clip of `project` by itself, from its start until its room has rung out.
+fn export_alone(project: &Project, clip_id: &str, out: &Path) -> Result<()> {
+    let mut alone = project.clone();
+    for track in &mut alone.tracks {
+        track.clips.retain(|c| c.id == clip_id);
+        for clip in &mut track.clips {
+            (clip.start_us, clip.transition_in) = (0, None);
+        }
+        if !track.clips.is_empty() {
+            (track.kind, track.muted) = (TrackKind::Audio, false);
+        }
+    }
+    let options = ExportOptions { audio_only: true, replace_existing: true, ..ExportOptions::default() };
+    nuzky_engine::export::export(&alone, &cache_dir(), out, &options, &AtomicBool::new(false), |_| {})?;
     Ok(())
 }
 
@@ -959,6 +1066,7 @@ fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&result)?);
         }
         ["chroma-key", project, clip, rest @ ..] => chroma_key(Path::new(project), clip, rest)?,
+        ["sound-effects", project, clip, rest @ ..] => sound_effects(Path::new(project), clip, rest)?,
         ["stabilize", project, clip, rest @ ..] => stabilize(Path::new(project), clip, rest)?,
         ["curve", project, clip, keyframe, ease] => curve(Path::new(project), clip, keyframe, ease)?,
         ["enhance", project, clip, rest @ ..] => enhance(Path::new(project), clip, rest)?,

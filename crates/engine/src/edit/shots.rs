@@ -106,6 +106,9 @@ impl Project {
                 dereverb,
                 normalize,
                 leveler,
+                voice_effect,
+                equalizer,
+                room,
                 mono,
                 ..
             } = &mut clip.content
@@ -126,6 +129,7 @@ impl Project {
             }
             if !sound {
                 (*mono, *clean_voice, *dereverb, *normalize, *leveler) = (Mono::Off, false, 0.0, false, 0.0);
+                (*voice_effect, *equalizer, *room) = Default::default();
             }
         }
         // A transcript cut may bring back a piece that shows it.

@@ -24,6 +24,7 @@ struct Changes {
     faded: bool,
     volume: bool,
     mono: bool,
+    effects: bool,
     speed: bool,
     reversed: bool,
 }
@@ -35,6 +36,7 @@ impl Changes {
             (self.faded, "faded"),
             (self.volume, "volume changed"),
             (self.mono, "made mono"),
+            (self.effects, "sound effects added"),
             (self.speed, "speed changed"),
             (self.reversed, "reversed"),
         ]
@@ -51,6 +53,7 @@ impl Changes {
             (self.faded, "faded"),
             (self.volume, "volume changed"),
             (self.mono, "made mono"),
+            (self.effects, "sound effects added"),
             (self.speed, "speed changed"),
             (self.reversed, "reversed"),
         ]
@@ -122,6 +125,9 @@ pub fn credits(project: &Project) -> Option<String> {
             duck_db,
             normalize,
             leveler,
+            voice_effect,
+            equalizer,
+            room,
             mono,
             ..
         } = &clip.content
@@ -148,6 +154,7 @@ pub fn credits(project: &Project) -> Option<String> {
             entry.faded |= *fade_in_us > 0 || *fade_out_us > 0;
             entry.volume |= *volume != 1.0 || *duck_db != 0.0 || *normalize || *leveler > 0.0;
             entry.mono |= !mono.is_off();
+            entry.effects |= !voice_effect.is_none() || !equalizer.is_flat() || !room.is_none();
         }
     }
     let lines = |license: License, kinds: &[bool]| -> String {
