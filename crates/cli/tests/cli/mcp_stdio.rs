@@ -1288,6 +1288,8 @@ fn an_agent_makes_a_video_by_a_template_and_one_undo_takes_it_back() {
         |name: &str| before["assets"].as_array().unwrap().iter().find(|a| a["name"] == name).unwrap()["id"].clone();
     let (long, short) = (id("long.mov"), id("short.mp4"));
     let shots = json!([{"asset_id": long, "source_in_us": 1_500_000}, {"asset_id": short}]);
+    // Used again after a first try, it finds its own music in the project.
+    c.call("use_template", json!({"run_id": run, "template": "Mine"}));
     let made = c.call("use_template", json!({"run_id": run, "template": "Mine", "shots": shots}));
     assert_eq!(
         (made["music"]["cuts_moved_to_beat"].as_i64(), made["shots"][0]["duration_us"].as_i64()),

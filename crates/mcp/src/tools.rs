@@ -4569,6 +4569,7 @@ fn check_new_assets(edits: &[EditCmd]) -> Result<()> {
                 }
             }
             EditCmd::RelinkAssets { .. } => anyhow::bail!("INVALID_ARGUMENTS: relink missing media with relink_media"),
+            EditCmd::UseTemplate { .. } => anyhow::bail!("INVALID_ARGUMENTS: use a template with use_template"),
             _ => {}
         }
     }

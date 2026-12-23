@@ -517,6 +517,8 @@ pub fn save(project: &Project, name: &str, empty: Option<&[EmptyClip]>, replace:
 
 fn write(file: &mut std::fs::File, name: &str, template: &Project) -> Result<()> {
     let mut template = template.clone();
+    // The project's own name may be a client's, and the file goes to other people.
+    template.name = name.to_owned();
     let mut zip = zip::ZipWriter::new(file);
     let options =
         || zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored).large_file(true);
@@ -896,7 +898,7 @@ mod tests {
             }
             Clip::new(new_id(), start, duration, content)
         };
-        let mut project = Project::new("Trip");
+        let mut project = Project::new("Novak s.r.o.");
         project.script = "What Jana says".into();
         project.tracks[0].clips = vec![
             clip(&talk, 0, 2_000_000, 1_000_000),
@@ -946,7 +948,10 @@ mod tests {
         crate::sounds::publish(&file, |to| write(to, "Trip", &template)).unwrap();
         let bytes = std::fs::read(&file).unwrap();
         let holds = |text: &str| bytes.windows(text.len()).any(|w| w == text.as_bytes());
-        assert!(holds("logo.png") && !holds("Jana") && !holds(&dir.to_string_lossy()), "footage or a path got in");
+        assert!(
+            holds("logo.png") && !holds("Jana") && !holds("Novak s.r.o.") && !holds(&dir.to_string_lossy()),
+            "footage or a path got in"
+        );
 
         // Another computer: the song plays from Nuzky's own folder.
         let (name, timeline) = timeline_in(&file).unwrap();

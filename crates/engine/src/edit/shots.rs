@@ -32,7 +32,12 @@ pub struct TemplateTimeline {
 impl Project {
     pub(super) fn use_template(&mut self, timeline: TemplateTimeline) {
         self.assets.retain(|a| !a.empty_shot);
-        self.assets.extend(timeline.assets);
+        // A template keeps the ids of its media, so used again it finds them here.
+        for asset in timeline.assets {
+            if self.asset(&asset.id).is_none() {
+                self.assets.push(asset);
+            }
+        }
         self.canvas = timeline.canvas;
         self.tracks = timeline.tracks;
         self.thumbnails = timeline.thumbnails;
@@ -120,7 +125,9 @@ impl Project {
                 (*mono, *clean_voice, *dereverb, *normalize, *leveler) = (Mono::Off, false, 0.0, false, 0.0);
             }
         }
-        let used = self.tracks.iter().flat_map(|t| &t.clips);
+        // A transcript cut may bring back a piece that shows it.
+        let cut = self.speech_cuts.iter().flat_map(|c| &c.tracks).flat_map(|t| &t.track.clips);
+        let used = self.tracks.iter().flat_map(|t| &t.clips).chain(cut);
         if !used.into_iter().any(|c| matches!(&c.content, ClipContent::Media { asset_id, .. } if asset_id == empty)) {
             self.assets.retain(|a| a.id != *empty);
         }
@@ -176,7 +183,8 @@ fn frame_as(canvas: &Canvas, from: (u32, u32), to: (u32, u32), clip: &mut Clip) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::edit::{EditCmd, cell_transform, media, new_id};
+    use crate::edit::{EditCmd, SpeechCutRange, cell_transform, media, new_id};
+    use crate::model::CutKind;
 
     fn picture(name: &str, kind: AssetKind, (width, height): (u32, u32), duration_us: i64) -> Asset {
         Asset {
@@ -253,6 +261,26 @@ mod tests {
         let (mut p, id) = project((1080, 1920), whole, &flash);
         let refused = fill(&mut p, &id, &flash, None).unwrap_err().to_string();
         assert_eq!(refused, "flash.mp4 is 0.7 s and Shot 1 needs 2.0 s. Pick a longer shot.");
+    }
+
+    /// A pause cut under an overlay's empty shot keeps a piece of that shot to restore.
+    #[test]
+    fn a_shot_a_transcript_cut_went_through_still_fills() {
+        let sea = picture("sea.mp4", AssetKind::Video, (1080, 1920), 9_000_000);
+        let (mut p, id) = project((1080, 1920), Transform::default(), &sea);
+        let cut = SpeechCutRange { start_us: 500_000, end_us: 1_000_000, kind: CutKind::Pause };
+        p.apply(EditCmd::CutSpeech { cuts: vec![cut], keep_track_ids: Vec::new() }).unwrap();
+        for clip in p.tracks[0].clips.clone() {
+            fill(&mut p, &clip.id, &sea, None).unwrap();
+        }
+        let shown = p.speech_cuts.iter().flat_map(|c| &c.tracks).flat_map(|t| &t.track.clips);
+        assert!(shown.count() > 0 && p.empty_shots().is_empty() && !id.is_empty());
+        let restore = p.speech_cuts.iter().map(|c| c.id.clone()).collect();
+        p.apply(EditCmd::RestoreSpeechCuts { ids: restore }).unwrap();
+        for clip in p.tracks.iter().flat_map(|t| &t.clips) {
+            let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
+            assert!(p.asset(asset_id).is_some(), "a clip lost its media");
+        }
     }
 
     #[test]
