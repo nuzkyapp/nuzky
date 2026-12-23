@@ -712,7 +712,7 @@ pub struct Clip {
     pub layer: bool,
     /// Which reading of a text aloud (`Asset::speech`) the clip is of: the pieces of the speech and the captions made
     /// from it share it, wherever they are moved, and reading the text again replaces them all. A copy is a reading of
-    /// its own. Speech that names none is the first of its file (`Clip::reading_id`).
+    /// its own, as a reading says every word of its file at most once. Speech that names none is the first of its file (`Clip::reading_id`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub reading: Option<String>,

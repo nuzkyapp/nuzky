@@ -537,7 +537,7 @@ export type Clip = {
   /**
    * Which reading of a text aloud (`Asset::speech`) the clip is of: the pieces of the speech and the captions made
    * from it share it, wherever they are moved, and reading the text again replaces them all. A copy is a reading of
-   * its own. Speech that names none is the first of its file (`Clip::reading_id`).
+   * its own, as a reading says every word of its file at most once. Speech that names none is the first of its file (`Clip::reading_id`).
    */
   reading?: string | null,
 };
