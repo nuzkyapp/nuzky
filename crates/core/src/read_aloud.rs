@@ -11,7 +11,7 @@ use nuzky_mcp::transcript::download_failed;
 use nuzky_mcp::vision_models::download_models;
 use nuzky_session::{Expect, Stamp};
 use nuzky_vision::models;
-use nuzky_vision::speak::{VOICES, Voice};
+use nuzky_vision::speak::{SAMPLE, VOICES, Voice};
 use serde::Serialize;
 
 use crate::jobs::{Open, Report, check_cancelled};
@@ -27,8 +27,6 @@ const DOWNLOAD: f32 = 0.7;
 pub struct VoiceInfo {
     pub id: String,
     pub name: String,
-    /// ISO code of the language it speaks.
-    pub language: String,
     /// The language and accent as people read them.
     pub speaks: String,
     /// What it says to be heard before there is a text.
@@ -48,9 +46,8 @@ pub fn voices() -> Result<Vec<VoiceInfo>, String> {
     let info = |voice: &Voice| VoiceInfo {
         id: voice.id.into(),
         name: voice.name.into(),
-        language: voice.language.into(),
         speaks: voice.speaks.into(),
-        sample: voice.sample.into(),
+        sample: SAMPLE.into(),
         download_mb: models::missing(&voice.models(), &dir).iter().map(|m| m.size).sum::<u64>().div_ceil(1_000_000)
             as u32,
     };
@@ -83,7 +80,7 @@ fn read(
     if downloads {
         let phase = format!("Downloading the voice {}", voice.name);
         download_models(&needed, false, &phase, cancel, |value, phase| report(value * DOWNLOAD, Some(phase)))
-            .map_err(|error| download_failed(error, "the voice"))?;
+            .map_err(|error| download_failed(error, "voice"))?;
     }
     let from = if downloads { DOWNLOAD } else { 0.0 };
     report(from, Some("Reading aloud"));

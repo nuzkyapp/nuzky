@@ -304,7 +304,7 @@ impl Download {
                 &self.cancel,
                 progress,
             )
-            .map_err(|error| download_failed(error, "the voice")),
+            .map_err(|error| download_failed(error, "voice")),
         }
     }
 

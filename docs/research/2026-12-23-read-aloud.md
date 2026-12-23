@@ -1,13 +1,56 @@
 # Voices that read text aloud (23 Dec 2026)
 
-Research by Claude Opus 5.6 for `crates/vision/src/speak`. **Run** marks what was measured here, **Read** what comes from elsewhere. An agent cannot hear: nobody listened to the voices for this page. What stands in for a listener is Whisper large-v3-turbo writing down what a voice said and UTMOS, a model that predicts how natural people would rate a voice. Recordings of every voice are in the pull request, to be listened to.
+Research by Claude Opus 5.6 for `crates/vision/src/speak`. **Run** marks what was measured here, **Read** what comes from elsewhere. An agent cannot hear. What stands in for a listener is Whisper large-v3-turbo writing down what a voice said and UTMOS, a model that predicts how natural people would rate a voice, from 1 to 5.
 
 ## Decision
 
-- **Kokoro v1.0** (82 million parameters, Apache-2.0) for English, French, Italian, Brazilian Portuguese and Spanish, and **Piper's voices** (VITS, 63 MB each) for Czech, Dutch, German, Polish and Romanian. Both run on the ONNX Runtime Nuzky already carries.
-- **The times of the words come from the voice.** Both models decide how long every phoneme takes before they make its sound, so captions need no recognition. Kokoro's export answers the lengths. Piper's do not, but a protobuf message goes on in the bytes after it, so `piper::load` names the inner tensor as one more output of the untouched file.
+- **Three English voices of Kokoro v1.0** (82 million parameters, Apache-2.0): Heart, Emma and Michael. It runs on the ONNX Runtime Nuzky already carries.
+- **No Czech voice, nor one of another language, yet.** The maintainer listened to the best Czech voice that could be used, Piper's Jirka, and found it unnatural and unusable, although it had passed the first bar (UTMOS from 3.3, at most 7 % wrong words). So the bar was too low, and every voice near Jirka went with it.
+- **A text in another language is refused, not read as English.** See Which language a text is in.
+- **The times of the words come from the voice.** Kokoro decides how long every phoneme takes before it makes its sound, and its export answers the lengths, so captions need no recognition.
 - **Phonemes from eSpeak NG's rules** in the Rust port `espeak-ng` 0.3.0, so no C library has to be built for five platforms.
-- **No copying of a person's voice.** Kokoro and Piper have fixed voices.
+- **No copying of a person's voice.** Kokoro has fixed voices.
+
+## Which voices
+
+The bar is a mean UTMOS of **at least 4.0, "good" on the scale people rate voices with, measured on what Nuzky itself makes**. The first measurement was on 12 short sentences made with the models' own Python code and flattered most voices.
+
+**Run**: 16 sentences of Tatoeba of 45 to 110 characters in each language, read by `nuzky read-aloud`. ± is the standard error of the mean. **Read**: the grade Kokoro's authors give each voice for the quality and amount of its recordings ([VOICES.md](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md)).
+
+| Language | Voice | UTMOS in Nuzky | Its authors' grade | |
+|---|---|---|---|---|
+| English (US) | Heart | 4.38 ± 0.02 | A | offered |
+| English (UK) | Emma | 4.27 ± 0.02 | B- | offered |
+| English (US) | Michael | 4.08 ± 0.03 | C+ | offered |
+| English (UK) | George | 3.88 ± 0.03 | C | below the bar |
+| Italian | Sara, Nicola | 3.79 ± 0.05, 3.73 ± 0.05 | C, C | below the bar |
+| Portuguese (Brazil) | Dora, Alex | 3.46 ± 0.06, 3.21 ± 0.06 | none | below the bar |
+| French | Siwis | 3.42 ± 0.06 | B- | below the bar |
+| Spanish | Dora, Alex | 3.31 ± 0.05, 3.17 ± 0.05 | none | below the bar |
+| **Czech** | **Jirka** (Piper) | **3.29 ± 0.04** | | **listened to: unusable** |
+
+The other Piper voices were rated only in the first measurement, where Jirka had 3.55 and none reached 4.0: Dutch 3.70 and 3.69, German 3.63 and 3.37, Polish 3.61 and 3.58, Norwegian 3.61, Finnish 3.57, Romanian 3.45, Ukrainian 3.12, Slovak 2.33 and Hungarian 3.98, of whose words Whisper got 15 % wrong.
+
+UTMOS was trained mostly on English, so it may be unfair to other languages; a language comes back when someone who speaks it has listened to a voice and likes it, not on a number alone. Two other measures were tried and not used: NISQA-TTS rated Jirka 4.2, above Heart, against what a listener said, and how much the pitch moves put Emma beside Jirka.
+
+**Run**, the words of the three voices as Whisper wrote them down from 40 sentences: 2.8 % wrong for Heart, 0.8 % for Emma and 2.8 % for Michael, Whisper's own mistakes and differently written numbers included.
+
+## Which language a text is in
+
+`speak::unspoken` puts the detector `whatlang` 0.18 together with how many of the words are common English ones and how many have an accent. **Run** on 3,000 sentences of Tatoeba a language, alone, two and four together, the share refused:
+
+| Language | 1 sentence | 2 | 4 |
+|---|---|---|---|
+| English, refused by mistake | 0.7 % | 0.8 % | 0.1 % |
+| Czech | 84 % | 96 % | 100 % |
+| Czech typed without accents | 13 % | 44 % | 98 % |
+| Slovak | 68 % | 87 % | 99 % |
+| Polish | 90 % | 99 % | 100 % |
+| German | 82 % | 97 % | 100 % |
+| Spanish | 57 % | 88 % | 100 % |
+| French | 72 % | 96 % | 100 % |
+
+What gets through is short. The language is named only when it is likely enough: of two Czech sentences 2 % are called by another name.
 
 ## Licences
 
@@ -16,53 +59,20 @@ Research by Claude Opus 5.6 for `crates/vision/src/speak`. **Run** marks what wa
 | Model | Licence | |
 |---|---|---|
 | Kokoro v1.0 | Apache-2.0, trained on permissive and public domain audio | used |
-| Piper voices on CC0 recordings, fine-tuned from rdh (CC0) or Hi-Fi TTS reader 92 (CC BY 4.0) | the whole chain allows commercial use | used |
-| Piper voices that descend from lessac or ryan, or whose base is not documented (Kasandra, Czech) | research or non-commercial recordings, or unknown | left out |
+| Piper voices | recordings CC0, their bases CC0 or CC BY 4.0 where documented | not natural enough |
 | Supertonic 3 | OpenRAIL-M: commercial use is allowed, but every user has to accept a list of forbidden uses and to say of everything published that a machine made it; the repository is archived | left out |
 | MOSS-TTS-Nano, ZONOS3-Mini | Apache-2.0, but they speak with a voice copied from a recording and need 650 MB and more | not tried |
 
 Concat (AGPL-3.0) gave the idea of reading text aloud on the computer; its code was not read.
 
-## Which voices
-
-**Run**: 40 sentences of Tatoeba in each language, read by every voice and written down by Whisper; WER is the share of words that came back different, CER of characters, Whisper's own mistakes and differently written numbers included. UTMOS is the mean over 12 sentences, from 1 to 5; it was trained mostly on English, so it compares voices of one language better than languages. A voice is offered with a WER up to 7 % and a UTMOS from 3.3.
-
-| Language | Voice | WER | CER | UTMOS | |
-|---|---|---|---|---|---|
-| English | Heart, Michael (US) | 2.8 %, 2.8 % | 1.1 %, 1.3 % | 4.45, 4.19 | offered |
-| English | Emma, George (UK) | 0.8 %, 2.5 % | 0.4 %, 1.1 % | 4.28, 4.23 | offered |
-| Spanish | Dora, Alex | 0.7 %, 0.7 % | 0.1 %, 0.1 % | 3.73, 3.48 | offered |
-| Italian | Sara, Nicola | 0.9 %, 0.9 % | 0.5 %, 0.5 % | 4.05, 4.08 | offered |
-| French | Siwis | 2.1 % | 0.7 % | 3.68 | offered |
-| Portuguese (Brazil) | Dora, Alex | 2.2 %, 2.5 % | 0.4 %, 0.5 % | 3.79, 3.53 | offered |
-| Polish | Gosia, Darkman | 1.4 %, 4.6 % | 0.5 %, 1.2 % | 3.61, 3.58 | offered |
-| German | Kerstin, Thorsten | 5.5 %, 3.8 % | 1.7 %, 1.0 % | 3.63, 3.37 | offered |
-| Dutch | Pim, Alex | 5.2 %, 5.8 % | 1.2 %, 2.4 % | 3.70, 3.69 | offered |
-| **Czech** | **Jirka** | **6.3 %** | **1.8 %** | **3.55** | offered |
-| Romanian | Mihai | 6.9 % | 2.0 % | 3.45 | offered |
-| Ukrainian | Lada | 6.5 % | 2.0 % | 3.12 | sounds too synthetic |
-| Norwegian | Talesyntese | 8.7 % | 2.7 % | 3.61 | left out |
-| Finnish | Harri | 10.0 % | 2.6 % | 3.57 | left out |
-| Hungarian | Anna | 15.0 % | 3.2 % | 3.98 | left out |
-| Slovak | Lili | 31.9 % | 11.4 % | 2.33 | cannot be understood |
-| Swedish | Nst | | | | not tried: 19 % of the words get other phonemes than from eSpeak NG in C |
-
-Whisper itself mishears Finnish and Hungarian more than the others, so those two may be better than they look; a speaker of the language should judge.
-
-**Run**, with the finished code on 30 other sentences: every offered voice came back with a WER of 1.8 to 7.3 %, Czech with 4.5 % (CER 0.8 %).
-
-### Czech
-
-Jirka is easy to understand and says dates, numbers and prepositions right, and its captions sit on the words. It is a plain voice, clearly below the English ones: made from about 550 recorded sentences, it has one calm tone for everything and little melody, so a lively video sounds flat with it. There is one voice, a man's. Supertonic 3 scored 4.15 and 4.09 in Czech, about as natural as the English voices, and would be the one to use if its licence were acceptable.
-
 ## Speed and size
 
-**Run** on an M4 Pro. Piper reads 27 to 40 times faster than the speech plays, Kokoro 4 to 8 times. ONNX Runtime 1.28 packs the 8-bit convolutions of Kokoro's smallest exports on one core: the 92 MB one ran at 3.4 times, the 114 MB one with 8 and 16-bit weights at 9.2 times and with the same scores, so that is the one used.
+**Run** on an M4 Pro. Kokoro reads 4 to 8 times faster than the speech plays. ONNX Runtime 1.28 packs the 8-bit convolutions of its smallest exports on one core: the 92 MB one ran at 3.4 times, the 114 MB one with 8 and 16-bit weights at 9.2 times and with the same scores, so that is the one used.
 
 ## Word times
 
-**Run**: against Nuzky's own word timing models, which measure words in the sound, Czech words start 29 ms and end 22 ms apart in the median (90 % within 114 and 103 ms, 82 words), English ones 55 and 25 ms (90 % within 90 and 310 ms, 77 words).
+**Run**: against Nuzky's own word timing model, which measures words in the sound, English words start 55 ms and end 25 ms apart in the median (90 % within 90 and 310 ms, 77 words).
 
 ## Phonemes
 
-**Run**: the Rust port against eSpeak NG 1.52 in C on 400 sentences a language. Words with other phonemes: Czech 0.2 %, Spanish and Italian under 0.1 %, Portuguese 0.1 %, Romanian 0.5 %, French 0.7 %, German 0.9 %, Dutch 1.0 %, English 1.7 %, Polish 2.6 %, mostly a stress more or less. 16,500 texts of random letters, emoji, links and marks in 11 languages made it fail in none.
+**Run**: the Rust port against eSpeak NG 1.52 in C on 400 English sentences: 1.7 % of the words got other phonemes, mostly a stress more or less. Texts of random letters, emoji, links and marks made it fail in none.

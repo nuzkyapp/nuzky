@@ -25,20 +25,24 @@ pub struct Sound {
 
 /// Longer sentences are read in parts, broken where they pause.
 const LONGEST: usize = 280;
+/// Shorter sentences are read together with the next one of their paragraph: the voices say a few at once best.
+const FILL: usize = 90;
+/// Joins the letters of one phoneme, such as the affricate in "church", which the voices tell from two.
+const TIE: char = '^';
 const MARKS: [char; 6] = ['.', ',', '!', '?', ';', ':'];
 
 fn is_mark(c: char) -> bool {
     MARKS.contains(&c) || c == '…'
 }
 
-/// The sentences of `text`, those shorter than `fill` characters read together with the next one of their paragraph.
-pub fn pieces(text: &str, fill: usize) -> Vec<Piece<'_>> {
+/// The sentences of `text`, short ones together.
+pub fn pieces(text: &str) -> Vec<Piece<'_>> {
     let mut pieces: Vec<Piece> = Vec::new();
     for paragraph in text.split(['\n', '\r']).map(str::trim).filter(|p| !p.is_empty()) {
         let mut from = 0;
         for end in sentence_ends(paragraph) {
             let sentence = &paragraph[from..end];
-            if sentence.trim().chars().count() < fill && end < paragraph.len() {
+            if sentence.trim().chars().count() < FILL && end < paragraph.len() {
                 continue;
             }
             pieces.extend(short(sentence).into_iter().map(|text| Piece { text, ends_paragraph: false }));
@@ -51,8 +55,8 @@ pub fn pieces(text: &str, fill: usize) -> Vec<Piece<'_>> {
     pieces
 }
 
-/// Where the sentences of a paragraph end. A dot ends one only before a capital, a digit or a quote, so "12. května"
-/// and "např. dnes" stay whole.
+/// Where the sentences of a paragraph end. A dot ends one only before a capital, a digit or a quote, so "approx.
+/// five" stays whole.
 fn sentence_ends(text: &str) -> Vec<usize> {
     let mut ends = Vec::new();
     let mut chars = text.char_indices().peekable();
@@ -99,12 +103,11 @@ fn short(sentence: &str) -> Vec<&str> {
 pub struct Reader(Translator);
 
 impl Reader {
-    /// `tie` joins the letters of one phoneme, such as the affricate in "church", where a model tells them apart.
-    pub fn new(language: &str, data: &Path, tie: Option<char>) -> Result<Self> {
+    pub fn new(language: &str, data: &Path) -> Result<Self> {
         let folder = pronunciations(data)?;
         let mut translator =
             Translator::new(language, Some(&folder)).map_err(|e| anyhow!("Reading {language}: {e}"))?;
-        translator.options.ipa_tie = tie;
+        translator.options.ipa_tie = Some(TIE);
         Ok(Self(translator))
     }
 
@@ -162,7 +165,7 @@ fn mark(sounds: &mut Vec<Sound>, between: &str) {
     }
 }
 
-/// eSpeak names the language of a foreign word in brackets around it: "(en)" and "(cs)".
+/// eSpeak names the language of a foreign word in brackets around it: "(fr)" and "(en)".
 fn without_flags(phonemes: &str) -> String {
     let mut said = String::new();
     let mut inside = false;
@@ -182,16 +185,14 @@ fn pronunciations(data: &Path) -> Result<PathBuf> {
     static WRITING: Mutex<()> = Mutex::new(());
     let _turn = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let folder = data.join(concat!("espeak-ng-0.3.0-", env!("CARGO_PKG_VERSION")));
-    let dictionaries = super::ESPEAK_LANGUAGES.iter().map(|language| format!("{language}_dict"));
-    let files = ["phontab", "phonindex", "phondata"].map(String::from).into_iter().chain(dictionaries);
-    if files.into_iter().all(|file| folder.join(file).is_file()) {
+    if ["phontab", "phonindex", "phondata", "en_dict"].into_iter().all(|file| folder.join(file).is_file()) {
         return Ok(folder);
     }
     let _ = std::fs::remove_dir_all(&folder);
     let part = data.join(format!("espeak-ng.{}.part", std::process::id()));
     let _ = std::fs::remove_dir_all(&part);
     std::fs::create_dir_all(&part).with_context(|| format!("Creating {}", part.display()))?;
-    espeak_ng::install_bundled_languages(&part, super::ESPEAK_LANGUAGES).context("Writing the pronunciation rules")?;
+    espeak_ng::install_bundled_languages(&part, &["en"]).context("Writing the pronunciation rules")?;
     // Another Nuzky may have written it meanwhile.
     if let Err(error) = std::fs::rename(&part, &folder)
         && !folder.is_dir()
@@ -211,21 +212,22 @@ mod tests {
     #[test]
     fn every_written_word_keeps_its_sound() {
         let data = std::env::temp_dir().join(format!("nuzky-words-{}", std::process::id()));
-        let reader = Reader::new("cs", &data, None).unwrap();
-        let (words, sounds) = reader.read("Zasmál se, a za 25 minut – prý – bylo hotovo.").unwrap();
-        assert_eq!(words, ["Zasmál", "se,", "a", "za", "25", "minut –", "prý –", "bylo", "hotovo."]);
+        let reader = Reader::new("en-us", &data).unwrap();
+        let (words, sounds) = reader.read("One of the shops, open since 1925 – finally – was ready.").unwrap();
+        assert_eq!(words, ["One", "of", "the", "shops,", "open", "since", "1925 –", "finally –", "was", "ready."]);
         let of = |word: &str| {
             let index = words.iter().position(|w| w == word);
             sounds.iter().filter(|s| s.word == index).map(|s| s.phonemes.as_str()).collect::<String>()
         };
-        assert!(of("25").contains("pjˈet"), "a number is said as words: {}", of("25"));
-        assert!(!of("minut –").is_empty() && !of("hotovo.").is_empty());
+        assert!(of("1925 –").contains("nˈa^ɪnti"), "a number is said as words: {}", of("1925 –"));
+        assert!(!of("finally –").is_empty() && !of("ready.").is_empty());
         let marks: Vec<&str> = sounds.iter().filter(|s| s.word.is_none()).map(|s| s.phonemes.trim()).collect();
         assert_eq!(marks.iter().filter(|m| **m == ",").count(), 1, "{sounds:?}");
         assert_eq!(sounds.last().map(|s| s.phonemes.as_str()), Some("."));
-        let text = "Dnes je 12. května. Přijedeme v pět!\n\nTak ahoj";
-        let read: Vec<(&str, bool)> = pieces(text, 0).iter().map(|p| (p.text, p.ends_paragraph)).collect();
-        assert_eq!(read, [("Dnes je 12. května.", false), ("Přijedeme v pět!", true), ("Tak ahoj", true)]);
+        let long = "It costs approx. five crowns at every one of the shops we went to in the old town that whole day.";
+        let text = format!("{long} We came at five!\n\nBye");
+        let read: Vec<(&str, bool)> = pieces(&text).iter().map(|p| (p.text, p.ends_paragraph)).collect();
+        assert_eq!(read, [(long, false), ("We came at five!", true), ("Bye", true)]);
         std::fs::remove_dir_all(data).ok();
     }
 }

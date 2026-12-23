@@ -1484,7 +1484,7 @@ checksum = "fac5fca71e65e94cc718a6e2af65d6e0f9c6027751c2aa562fbb5087fda639bc"
 dependencies = [
  "bit-set 0.8.0",
  "cssparser",
- "foldhash",
+ "foldhash 0.2.0",
  "html5ever",
  "precomputed-hash",
  "selectors",
@@ -1693,79 +1693,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77cfecfb115abbc618f27c9b7f6d520d65e6a99f1f8d42e0f45f2b651fd32f01"
 dependencies = [
  "bitflags 2.13.2",
- "espeak-ng-data-dict-cs",
- "espeak-ng-data-dict-de",
  "espeak-ng-data-dict-en",
- "espeak-ng-data-dict-es",
- "espeak-ng-data-dict-fr",
- "espeak-ng-data-dict-it",
- "espeak-ng-data-dict-nl",
- "espeak-ng-data-dict-pl",
- "espeak-ng-data-dict-pt",
- "espeak-ng-data-dict-ro",
  "espeak-ng-data-phonemes",
  "thiserror 1.0.69",
 ]
-
-[[package]]
-name = "espeak-ng-data-dict-cs"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "06fabb584eda591d0527389e82250f7094cbccaf8e08326ae5358515494e5d68"
-
-[[package]]
-name = "espeak-ng-data-dict-de"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c5975aa062bc7d7609e53e0f9dbe3d91d1af8cacfd030a2a2327880c4bd61dd"
 
 [[package]]
 name = "espeak-ng-data-dict-en"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e68c36e5f6fa31d0da74b66bd356478540ae87dba31a3f43fe24966797f5aa0f"
-
-[[package]]
-name = "espeak-ng-data-dict-es"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fdd289d5e5709b88e9a3afa74047598b768d5e85353d83725fd1323b1948be2"
-
-[[package]]
-name = "espeak-ng-data-dict-fr"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69ad3bcfac67a80ad1254850f477cb5e0b9ed4a19ce83d1e9cd460fda40389f4"
-
-[[package]]
-name = "espeak-ng-data-dict-it"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb526dedbeeae716cce99332bda8407006e66f706ce1e94c0afb69e4122bbef4"
-
-[[package]]
-name = "espeak-ng-data-dict-nl"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aef9801fdc86523a698a0d1ffb60c15a49ecffd59312aca9f18146faea209fe0"
-
-[[package]]
-name = "espeak-ng-data-dict-pl"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7ee67f3705c5faffef9435aaa818b06c5aab4f2376bc7980a6fba0aca951ec27"
-
-[[package]]
-name = "espeak-ng-data-dict-pt"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "45a6ee2309ff3f69b823fc49d21eae7b02328a45b37d252b58e0d830ea2e87b8"
-
-[[package]]
-name = "espeak-ng-data-dict-ro"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "871945191a945e8056331b8586756175ef4826b8db60f3c6f431b674fecd163d"
 
 [[package]]
 name = "espeak-ng-data-phonemes"
@@ -1913,6 +1850,12 @@ name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
+
+[[package]]
+name = "foldhash"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
 
 [[package]]
 name = "foldhash"
@@ -2609,13 +2552,24 @@ checksum = "8a9ee70c43aaf417c914396645a0fa852624801b24ebb7ae78fe8272889ac888"
 
 [[package]]
 name = "hashbrown"
+version = "0.15.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
+dependencies = [
+ "allocator-api2",
+ "equivalent",
+ "foldhash 0.1.5",
+]
+
+[[package]]
+name = "hashbrown"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
 dependencies = [
  "allocator-api2",
  "equivalent",
- "foldhash",
+ "foldhash 0.2.0",
  "serde",
  "serde_core",
 ]
@@ -2628,7 +2582,7 @@ checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 dependencies = [
  "allocator-api2",
  "equivalent",
- "foldhash",
+ "foldhash 0.2.0",
 ]
 
 [[package]]
@@ -4208,7 +4162,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.0",
- "unicode-normalization",
+ "whatlang",
 ]
 
 [[package]]
@@ -7888,6 +7842,15 @@ dependencies = [
  "raw-window-handle",
  "static_assertions",
  "web-sys",
+]
+
+[[package]]
+name = "whatlang"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5e8f38b596e2a359b755342473520a99421e43658548c79489ee221b728c107"
+dependencies = [
+ "hashbrown 0.15.5",
 ]
 
 [[package]]

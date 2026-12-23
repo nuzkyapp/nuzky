@@ -2517,13 +2517,16 @@ fn cover_tools_name_missing_models_and_never_download_them() {
     assert!(loose.contains("INVALID_ARGUMENTS"), "{loose}");
     let sharper = c.error("enhance_clip", json!({"clip_id":still,"compare_at_us":0}));
     assert!(sharper.contains("MODEL_MISSING") && sharper.contains("nuzky vision-models enhance"), "{sharper}");
-    // A voice is named, and only a clip read aloud says another text.
-    let speech = json!({"run_id":run,"text":"Ahoj.","voice":"cs-jirka","start_us":0});
+    // A voice is named, reads only what it speaks, and only a clip read aloud says another text.
+    let speech = json!({"run_id":run,"text":"Hello.","voice":"en-heart","start_us":0});
     let voice = c.error("add_speech", speech);
-    assert!(voice.contains("MODEL_MISSING") && voice.contains("nuzky voices download cs-jirka"), "{voice}");
-    let unknown = c.error("add_speech", json!({"run_id":run,"text":"Ahoj.","voice":"cs-nobody"}));
-    assert!(unknown.contains("UNKNOWN_VOICE") && unknown.contains("cs-jirka (Czech)"), "{unknown}");
-    let tone = c.error("add_speech", json!({"run_id":run,"text":"Ahoj.","clip_id":placed}));
+    assert!(voice.contains("MODEL_MISSING") && voice.contains("nuzky voices download en-heart"), "{voice}");
+    let unknown = c.error("add_speech", json!({"run_id":run,"text":"Hello.","voice":"cs-jirka"}));
+    assert!(unknown.contains("UNKNOWN_VOICE") && unknown.contains("en-heart (English (US))"), "{unknown}");
+    let czech = json!({"run_id":run,"text":"Ahoj, dneska vám ukážu novou věc.","voice":"en-heart","start_us":0});
+    let czech = c.error("add_speech", czech);
+    assert!(czech.contains("LANGUAGE_NOT_SPOKEN") && czech.contains("no Czech voice"), "{czech}");
+    let tone = c.error("add_speech", json!({"run_id":run,"text":"Hello.","clip_id":placed}));
     assert!(tone.contains("NOT_READ_ALOUD"), "{tone}");
     assert_eq!(c.call("get_state", json!({}))["revision"], before);
     assert!(!c.dir.join("data/nuzky/models").exists(), "nothing was downloaded");

@@ -1696,6 +1696,7 @@ pub fn run() {
             read_aloud::start_speech_preview,
             read_aloud::speech_play,
             read_aloud::start_speech,
+            read_aloud::no_voice_for,
             read_aloud::speech_captioned,
             voiceover::voiceover_open,
             voiceover::voiceover_close,

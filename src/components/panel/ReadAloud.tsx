@@ -48,6 +48,25 @@ function VoicePicker({ voices, value, onChange }: { voices: VoiceInfo[]; value: 
   );
 }
 
+/** Why no voice may read the text, asked once the creator stops typing for a moment. */
+function useNoVoice(text: string) {
+  const [refused, setRefused] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    const wait = setTimeout(() => {
+      api.noVoiceFor(text).then(
+        (why) => live && setRefused(why),
+        () => live && setRefused(null),
+      );
+    }, 250);
+    return () => {
+      live = false;
+      clearTimeout(wait);
+    };
+  }, [text]);
+  return text.trim() ? refused : null;
+}
+
 /** Whether captions say what the clip says and change with it, asked again after every edit. */
 function useCaptioned(clipId: string | undefined) {
   const revision = useEditor((s) => s.snap?.revision);
@@ -87,6 +106,7 @@ export function ReadAloud() {
   const voiceId = change?.voice ?? picked;
   const voice = voices?.find((v) => v.id === voiceId);
   const follows = useCaptioned(edited?.clip.id);
+  const unspoken = useNoVoice(text);
 
   useEffect(() => useReadAloud.setState({ failed: null }), [text, edited?.clip.id]);
 
@@ -100,7 +120,7 @@ export function ReadAloud() {
   // As in recording, toasts stay above the buttons.
   useLayoutEffect(() => {
     useEditor.setState({ toastLift: footer.current?.offsetHeight ?? 0 });
-  }, [job, failed, edited?.clip.id, voice?.downloadMb]);
+  }, [job, failed, unspoken, edited?.clip.id, voice?.downloadMb]);
   useEffect(() => () => useEditor.setState({ toastLift: 0 }), []);
 
   if (unavailable)
@@ -112,7 +132,7 @@ export function ReadAloud() {
     );
   if (!voices) return null;
 
-  const noVoice = voice ? null : "Pick a voice first";
+  const noVoice = voice ? unspoken : "Pick a voice first";
   const blocker = noVoice ?? addBlocker(project, playhead, text, edited ? !!drafts[edited.clip.id] || (captions && !follows) : null);
   const add = () => {
     if (!blocker && !lock && !job) void addSpeech(edited && { id: edited.clip.id, text }, voiceId, captions && !follows);
@@ -157,7 +177,7 @@ export function ReadAloud() {
           />
         </>
       ) : (
-        <ScriptField disabled={lock} label="Text" placeholder="Paste or write what the voice should say" />
+        <ScriptField disabled={lock} label="Text" placeholder="Paste or write in English what the voice should say" />
       )}
 
       <div ref={footer} className="shrink-0 pt-3 pb-3.5" onClickCapture={() => (held.current = !!footer.current?.contains(document.activeElement))}>
@@ -165,6 +185,12 @@ export function ReadAloud() {
           <p role="alert" data-speech-error className="mb-2 flex items-start gap-1.5 text-[12px] leading-4 text-fg">
             <TriangleAlert size={14} className="mt-px shrink-0 text-danger" />
             <span>{failed}</span>
+          </p>
+        )}
+        {unspoken && !failed && !job && (
+          <p role="status" data-no-voice className="mb-2 flex items-start gap-1.5 text-[12px] leading-4 text-fg">
+            <TriangleAlert size={14} className="mt-px shrink-0 text-warn" />
+            <span>{unspoken} You can say it yourself with Record.</span>
           </p>
         )}
         {job ? (
@@ -185,7 +211,7 @@ export function ReadAloud() {
             {!follows && <Checkbox label="Add captions" checked={captions} onChange={setCaptions} />}
             <p className={`mb-2 text-[12px] leading-4 text-muted ${follows ? "" : "mt-2"}`}>
               {follows ? "The captions of this speech change too." : <>{edited ? "The new speech starts" : "Starts"} at <span className="tabular">{formatTime(edited?.clip.startUs ?? playhead)}</span>.</>}
-              {!!voice?.downloadMb && ` The first time, the voice is downloaded (${voice.downloadMb} MB).`}
+              {!unspoken && !!voice?.downloadMb && ` The first time, the voice is downloaded (${voice.downloadMb} MB).`}
             </p>
             <div className="flex gap-2">
               <LockReason.Provider value={null}>

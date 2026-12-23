@@ -1,20 +1,12 @@
 The voices of Read aloud
 ========================
 
-The voices of Read aloud are made with the models below, which are downloaded when a voice is first used. Every licence here allows commercial use of what a voice says and asks nothing of the videos made with it
-beyond the credit named, which this file gives for the voices themselves.
+The voices of Read aloud are made with the model below, which is downloaded when a voice is first used. Its licence
+allows commercial use of what a voice says and asks nothing of the videos made with it.
 
-English, French, Italian, Portuguese and Spanish: Kokoro v1.0 by hexgrad, Apache License 2.0,
-https://huggingface.co/hexgrad/Kokoro-82M, exported to ONNX by onnx-community. Its training data includes SIWIS
-(https://datashare.ed.ac.uk/handle/10283/2353, CC BY 4.0) and Koniwa (https://github.com/koniwa/koniwa, CC BY 3.0).
-
-Czech (Jirka), Dutch (Pim, Alex), German (Kerstin, Thorsten), Polish (Gosia, Darkman) and Romanian (Mihai): voices of
-the Piper project, https://huggingface.co/rhasspy/piper-voices, trained on recordings released under CC0:
-https://github.com/OHF-Voice/voice-datasets and https://github.com/thorstenMueller/Thorsten-Voice. They were fine-tuned
-from one of two voices:
-- rdh, https://github.com/r-dh/dutch-vl-tts, CC0 (Pim, Alex, Thorsten, Darkman, Mihai);
-- Cori Samuel, reader 92 of the Hi-Fi Multi-Speaker English TTS Dataset, NVIDIA Corporation,
-  https://www.openslr.org/109/, CC BY 4.0 (Jirka, Kerstin, Gosia).
+Heart, Michael and Emma: Kokoro v1.0 by hexgrad, Apache License 2.0, https://huggingface.co/hexgrad/Kokoro-82M,
+exported to ONNX by onnx-community. Its training data includes SIWIS (https://datashare.ed.ac.uk/handle/10283/2353,
+CC BY 4.0) and Koniwa (https://github.com/koniwa/koniwa, CC BY 3.0).
 
 Pronunciation: the rules and dictionaries of eSpeak NG, https://github.com/espeak-ng/espeak-ng, in the Rust port
 https://github.com/eugenehp/espeak-ng-rs, both GPL-3.0-or-later.

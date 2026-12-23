@@ -547,7 +547,7 @@ pub struct Asset {
 #[serde(rename_all = "camelCase")]
 pub struct Speech {
     pub text: String,
-    /// The id of the voice, such as "cs-jirka".
+    /// The id of the voice, such as "en-heart".
     pub voice: String,
 }
 

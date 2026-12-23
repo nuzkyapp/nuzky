@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use nuzky_engine::Project;
 use nuzky_engine::edit::{EditCmd, TimeRange, new_id};
 use nuzky_engine::model::{Asset, AssetKind, Clip, ClipContent, MAX_SCRIPT_CHARS, Speech, Track, TrackKind};
@@ -41,7 +41,7 @@ pub fn voice(id: &str) -> Result<&'static Voice> {
     })
 }
 
-/// The text a voice reads: something, and no more than a voiceover script may hold.
+/// The text a voice reads: something in English, and no more than a voiceover script may hold.
 pub fn check_text(text: &str) -> Result<&str> {
     let text = text.trim();
     ensure!(!text.is_empty(), "NOTHING_TO_SAY: Write what the voice should say.");
@@ -49,7 +49,18 @@ pub fn check_text(text: &str) -> Result<&str> {
         text.chars().count() <= MAX_SCRIPT_CHARS,
         "TEXT_TOO_LONG: A voice reads at most {MAX_SCRIPT_CHARS} characters at once."
     );
+    if let Some(why) = no_voice_for(text) {
+        bail!("LANGUAGE_NOT_SPOKEN: {why}");
+    }
     Ok(text)
+}
+
+/// Why no voice may read the text: it is in a language none speaks, and read as if it were English it would be gibberish.
+pub fn no_voice_for(text: &str) -> Option<String> {
+    speak::unspoken(text).map(|language| match language {
+        "" => "This text does not look English, and the voices speak only English.".to_owned(),
+        language => format!("There is no {language} voice yet. The voices speak only English."),
+    })
 }
 
 /// The sound of a text with a voice, in the cache.
@@ -469,14 +480,14 @@ mod tests {
         sound.resize(44 + frames as usize * 2, id.len() as u8);
         std::fs::write(&path, sound).unwrap();
         let mut asset = nuzky_engine::media::probe(&path, id.into()).unwrap();
-        asset.speech = Some(Speech { text: words.into(), voice: "cs-jirka".into() });
+        asset.speech = Some(Speech { text: words.into(), voice: "en-heart".into() });
         let said = |(i, word): (usize, &&str)| Said {
             text: (*word).into(),
             start_us: i as i64 * 1_000_000,
             end_us: i as i64 * 1_000_000 + 800_000,
         };
         let made = Made { path, words: written.iter().enumerate().map(said).collect() };
-        store.put(&asset, &record(&made, &asset, speak::voice("cs-jirka").unwrap(), store).unwrap()).unwrap();
+        store.put(&asset, &record(&made, &asset, speak::voice("en-heart").unwrap(), store).unwrap()).unwrap();
         asset
     }
 

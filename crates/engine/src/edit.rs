@@ -4860,7 +4860,7 @@ mod tests {
     #[test]
     fn speech_read_again_takes_the_place_of_its_pieces_and_never_covers_another_clip() {
         let speech = |id: &str, secs: i64| Asset {
-            speech: Some(crate::model::Speech { text: id.into(), voice: "cs-jirka".into() }),
+            speech: Some(crate::model::Speech { text: id.into(), voice: "en-heart".into() }),
             ..asset(id, AssetKind::Audio, secs)
         };
         let mut p = Project::new("speech");

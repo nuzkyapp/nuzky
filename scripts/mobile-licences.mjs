@@ -155,7 +155,7 @@ const groups = [
         assets('sample', 'ATTRIBUTION.txt'),
         assets('sample', 'CC-BY-3.0.txt'),
       ]),
-      fromFiles({ name: 'Voices of Read aloud', licence: 'Apache-2.0, CC0-1.0 and CC-BY-4.0' }, [assets('voices', 'CREDITS.txt')]),
+      fromFiles({ name: 'Voices of Read aloud', licence: 'Apache-2.0' }, [assets('voices', 'CREDITS.txt')]),
       fromFiles({ name: 'Songs and sound effects', licence: 'CC0-1.0' }, [assets('sounds', 'CC0-1.0.txt')]),
       fromFiles({ name: 'Simple Icons', licence: 'CC0-1.0', url: 'https://simpleicons.org' }, [assets('sounds', 'CC0-1.0.txt')]),
     ],

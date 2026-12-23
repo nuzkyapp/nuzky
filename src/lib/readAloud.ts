@@ -53,17 +53,10 @@ export async function loadVoices() {
   try {
     const voices = await api.voices();
     const { voice } = useReadAloud.getState();
-    useReadAloud.setState({ voices, unavailable: null, voice: voices.some((v) => v.id === voice) ? voice : firstVoice(voices) });
+    useReadAloud.setState({ voices, unavailable: null, voice: voices.some((v) => v.id === voice) ? voice : (voices[0]?.id ?? "") });
   } catch (e) {
     useReadAloud.setState({ unavailable: plainError(errorText(e)) });
   }
-}
-
-/** The first voice of the computer's language, else of English. */
-function firstVoice(voices: VoiceInfo[]) {
-  const speaks = (language: string) => voices.find((v) => v.language === language)?.id;
-  const system = (navigator.languages?.[0] ?? navigator.language ?? "").slice(0, 2).toLowerCase();
-  return speaks(system) ?? speaks("en") ?? voices[0]?.id ?? "";
 }
 
 /** What a clip says when it was read aloud from text. */

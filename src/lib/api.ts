@@ -290,6 +290,8 @@ export const api = {
   voices: () => invoke<VoiceInfo[]>("voices"),
   /** Reads the text aloud as a `speech` job, getting the voice first; its output names the sound for `speechPlay`. */
   startSpeechPreview: (text: string, voice: string) => invoke<string>("start_speech_preview", { text, voice }),
+  /** Why no voice may read the text, when it is in a language none speaks. */
+  noVoiceFor: (text: string) => invoke<string | null>("no_voice_for", { text }),
   /** Whether reading the clip again changes captions too. */
   speechCaptioned: (clipId: string) => invoke<boolean>("speech_captioned", { clipId }),
   speechPlay: (sound: string, id: string) => invoke<PreviewStarted>("speech_play", { sound, id }),
@@ -597,6 +599,7 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
   UNKNOWN_VOICE: "This Nuzky doesn't have that voice. Pick another one.",
   NOTHING_TO_SAY: (detail) => detail,
   TEXT_TOO_LONG: (detail) => detail,
+  LANGUAGE_NOT_SPOKEN: (detail) => detail,
   NOT_READ_ALOUD: "That speech is no longer on the timeline. Add the text as a new one.",
   THUMBNAIL_MISSING: "This project has no cover in that format yet.",
   INVALID_RANGE: "The cover's frame is past the end of the video now. Choose its frame again.",

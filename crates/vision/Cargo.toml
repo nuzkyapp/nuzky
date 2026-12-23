@@ -18,9 +18,10 @@ sha2 = "0.11.0"
 png = "0.18.1"
 # Real FFT (MIT OR Apache-2.0) for the spectrum the voice separation reads; the engine already builds it.
 realfft = "3.5.0"
-unicode-normalization = "0.1.25"
 # eSpeak NG's pronunciation rules (GPL-3.0-or-later) in Rust, with the languages of the voices in src/speak/voices.rs.
-espeak-ng = { version = "0.3.0", features = ["bundled-data-cs", "bundled-data-de", "bundled-data-en", "bundled-data-es", "bundled-data-fr", "bundled-data-it", "bundled-data-nl", "bundled-data-pl", "bundled-data-pt", "bundled-data-ro"] }
+espeak-ng = { version = "0.3.0", features = ["bundled-data-en"] }
+# Which language a text is in, so no voice reads one it does not speak (src/speak/language.rs).
+whatlang = "0.18.0"
 
 # Loaded at run time, never linked: see src/runtime.rs.
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]

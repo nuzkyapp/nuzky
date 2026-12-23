@@ -2474,7 +2474,7 @@ export type SoundSettings = {
 export type Speech = {
   text: string,
   /**
-   * The id of the voice, such as "cs-jirka".
+   * The id of the voice, such as "en-heart".
    */
   voice: string,
 };
@@ -3848,10 +3848,6 @@ export type VisionModels = {
 export type VoiceInfo = {
   id: string,
   name: string,
-  /**
-   * ISO code of the language it speaks.
-   */
-  language: string,
   /**
    * The language and accent as people read them.
    */

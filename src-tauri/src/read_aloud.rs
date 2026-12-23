@@ -65,6 +65,12 @@ pub fn start_speech(
     })
 }
 
+/// Why no voice may read the text, when it is in a language none speaks.
+#[tauri::command]
+pub async fn no_voice_for(text: String) -> CmdResult<Option<String>> {
+    blocking(move || Ok(nuzky_mcp::read_aloud::no_voice_for(&text))).await
+}
+
 /// Whether reading the clip again changes captions too: those there that say what it says.
 #[tauri::command]
 pub async fn speech_captioned(app: AppHandle, clip_id: String) -> CmdResult<bool> {

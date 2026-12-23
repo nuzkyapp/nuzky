@@ -244,6 +244,7 @@ pub const COMMANDS: &[&str] = &[
     "import_template",
     "list_templates",
     "new_project_from_template",
+    "no_voice_for",
     "rename_template",
     "save_template",
     "template_plan",
