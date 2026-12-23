@@ -754,7 +754,15 @@ async fn probe_media(
             .map(|p| {
                 // FFmpeg would open URLs and protocol prefixes; only local files are media.
                 let local = nuzky_session::local_media_path(&p).and_then(|()| {
-                    anyhow::ensure!(Path::new(&p).is_file(), "{p} is not a file");
+                    let path = Path::new(&p);
+                    // A file dropped on the window comes with its place alone, which the sandbox does not see.
+                    anyhow::ensure!(
+                        path.is_file() || nuzky_agent::hidden(path).is_none(),
+                        "Flatpak doesn't let Nuzky open a file dropped from there. Choose it with Import media, or drop \
+                         it from {}.",
+                        nuzky_agent::videos()
+                    );
+                    anyhow::ensure!(path.is_file(), "{p} is not a file");
                     Ok(())
                 });
                 let result = local.and_then(|()| probe(Path::new(&p), new_id()));
