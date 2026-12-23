@@ -30,7 +30,8 @@ pub const MIGRATIONS: &[Migration] = &[];
 
 /// Formats that only add what files of the format before leave out, so those files read as they are: 2 adds unlinked
 /// tracks (`Project::unlinked`), 3 layer copies (`Clip::layer`), 4 transcript cuts kept to restore
-/// (`Project::speech_cuts`), 5 looping animations (`Clip::anim_loop`), 6 chroma keys (`ClipContent::Media::chroma_key`),
+/// (`Project::speech_cuts`), 5 looping animations (`Clip::anim_loop`) and 3D scenes, colour fields and marked images in
+/// graphics (`scene::needs_format_5`), 6 chroma keys (`ClipContent::Media::chroma_key`),
 /// 7 clips that play the voice or the background alone (`ClipContent::Media::stem`),
 /// 8 stabilization (`ClipContent::Media::stabilize`), 9 a template's empty shots and caption look (`Asset::empty_shot`,
 /// `Project::caption_look`), 10 enhanced clips (`ClipContent::Media::enhance`), 11 the text a sound was read aloud from
@@ -367,6 +368,21 @@ mod tests {
         // Without stabilization the split sound is all it holds, which format 7 says.
         project.apply(steady(Stabilize::None)).unwrap();
         assert_eq!(project.version, 7);
+    }
+
+    /// Nuzky 0.1.21 reads formats up to 4 and exports the video without such a graphic, saying nothing.
+    #[test]
+    fn graphics_older_nuzky_leaves_out_save_in_format_5() {
+        let flat = serde_json::json!({"artboard": {"anchor": "center"}, "root": {"type": "text", "text": "Hi"}});
+        let deep = serde_json::json!({"three": {"objects": [{"type": "box"}]}});
+        let marked = serde_json::json!({"artboard": {"anchor": "center"}, "root": {"type": "stack", "children": [
+            {"type": "image", "assetId": "a", "parts": [[0.0, 0.0, 0.5, 0.5]], "mark": {}}]}});
+        for (scene, format) in [(flat, 1), (deep, 5), (marked, 5)] {
+            let mut file = today();
+            file["tracks"][0]["clips"] = serde_json::json!([{"id": "g", "startUs": 0, "durationUs": 1_000_000,
+                "content": {"type": "graphic", "sceneUs": 1_000_000, "scene": scene}}]);
+            assert_eq!(read(&serde_json::to_vec(&file).unwrap()).unwrap().project.version, format, "{scene}");
+        }
     }
 
     #[test]

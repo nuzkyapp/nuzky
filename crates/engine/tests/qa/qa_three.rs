@@ -3,8 +3,12 @@
 //! without losing the graphic's flat part when it cannot be drawn.
 use nuzky_engine::{Renderer, Wait, edit::EditCmd, model::*};
 use serde_json::{Value, json};
+use std::time::Duration;
 
 const LENGTH_US: i64 = 4_000_000;
+/// These tests check the picture, not the time it takes: Windows without a graphics card draws `busy` at 540×960 for
+/// 48 s when nothing else runs.
+const PATIENCE: Duration = Duration::from_secs(600);
 
 fn project(background: &str, scene: Value) -> Project {
     let mut p = Project::new("Three");
@@ -40,12 +44,26 @@ fn busy() -> Value {
             {"type": "sphere", "radius": 1.5, "position": [0, -4, 1], "glass": 1, "roughness": 0.05}]}})
 }
 
+fn renderer(hdr: bool) -> Renderer {
+    let mut renderer = Renderer::with_range(hdr).unwrap();
+    renderer.set_frame_limit(PATIENCE);
+    renderer.set_gpu_timeout(PATIENCE);
+    renderer
+}
+
 fn frame(p: &Project, t_us: i64, (w, h): (u32, u32), wait: Wait, playing: bool) -> Vec<u8> {
-    let mut renderer = Renderer::new().unwrap();
+    let mut renderer = renderer(false);
     // The first frame of playback is as detailed on every computer; the next ones follow how fast it draws.
     let out = renderer.render(p, t_us, w, h, wait, playing).unwrap();
     assert!(renderer.skipped_effects().is_empty(), "{:?}", renderer.skipped_effects());
     out
+}
+
+/// The size of an export, or `less` on Windows without a graphics card, whose software driver draws `busy` for 90 s at
+/// 1080×1920 and for over 6 minutes in 4K.
+fn export_size(size: (u32, u32), less: (u32, u32)) -> (u32, u32) {
+    let software = Renderer::new().unwrap().adapter_name().contains("Microsoft Basic Render Driver");
+    if software { less } else { size }
 }
 
 fn mean(rgba: &[u8], w: u32, (x0, y0, x1, y1): (u32, u32, u32, u32)) -> [f32; 3] {
@@ -77,10 +95,11 @@ fn difference(a: &[u8], (aw, ah): (u32, u32), b: &[u8], bw: u32, block: u32) -> 
 #[test]
 fn a_small_preview_and_playback_show_what_the_export_does() {
     let p = project("#000000", busy());
-    let full = frame(&p, 1_000_000, (1080, 1920), Wait::Exact, false);
+    let size = export_size((1080, 1920), (540, 960));
+    let full = frame(&p, 1_000_000, size, Wait::Exact, false);
     let small = frame(&p, 1_000_000, (270, 480), Wait::Exact, false);
-    let (average, most) = difference(&small, (270, 480), &full, 1080, 10);
-    assert!(average < 1.5 && most < 14.0, "a quarter of the size differs by {average}, at most {most}");
+    let (average, most) = difference(&small, (270, 480), &full, size.0, 10);
+    assert!(average < 1.5 && most < 14.0, "a small preview differs by {average}, at most {most}");
     let playing = frame(&p, 1_000_000, (270, 480), Wait::Ready, true);
     let (average, most) = difference(&playing, (270, 480), &small, 270, 10);
     assert!(average < 2.5 && most < 24.0, "playback differs by {average}, at most {most}");
@@ -89,7 +108,7 @@ fn a_small_preview_and_playback_show_what_the_export_does() {
 #[test]
 fn a_scene_draws_at_the_sizes_thumbnails_and_measuring_ask_for() {
     let p = project("#000000", busy());
-    for size in [(9, 16), (36, 64), (60, 106), (2160, 3840)] {
+    for size in [(9, 16), (36, 64), (60, 106), export_size((2160, 3840), (270, 480))] {
         let out = frame(&p, 1_000_000, size, Wait::Exact, false);
         assert!(mean(&out, size.0, (0, 0, size.0, size.1))[1] > 40.0, "{size:?}");
     }
@@ -124,7 +143,7 @@ fn glass_shows_the_footage_behind_it_and_a_shadow_falls_on_it() {
 fn an_hdr_frame_draws_the_scene_at_the_light_of_sdr_white() {
     let scene = json!({"three": {"background": "#808080", "objects": []}});
     let p = project("#000000", scene);
-    let mut renderer = Renderer::with_range(true).unwrap();
+    let mut renderer = renderer(true);
     let out = renderer.render(&p, 0, 270, 480, Wait::Exact, false).unwrap();
     let texel = |i: usize| f32::from(u16::from_le_bytes([out[i], out[i + 1]])) / 65535.0;
     let middle = texel((240 * 270 + 135) * 8);
@@ -136,8 +155,8 @@ fn a_scene_too_slow_to_play_is_still_whole_in_a_still() {
     let scene = json!({"name": "Broken 3D", "three": {"objects": [{"type": "sphere", "radius": 4, "color": "#ff0000"}]},
         "artboard": {"anchor": "center"}, "root": {"type": "box", "w": 200, "h": 200, "fill": "#00ff00"}});
     let p = project("#000000", scene);
-    let mut renderer = Renderer::new().unwrap();
-    renderer.set_gpu_timeout(std::time::Duration::from_millis(200));
+    let mut renderer = renderer(false);
+    renderer.set_gpu_timeout(Duration::from_millis(200));
     let both = renderer.render(&p, 500_000, 540, 960, Wait::Exact, false).unwrap();
     assert!(mean(&both, 540, (150, 480, 160, 490))[0] > 60.0);
     renderer.hang_gpu(1);

@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::graphics::scene::needs_format_5;
+
 /// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
 /// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
 pub const PROJECT_VERSION: u32 = 11;
@@ -2122,16 +2124,19 @@ impl Project {
         }
     }
 
-    /// The oldest format that holds the project: 11 while a file or a caption of it was read aloud from text, else 10 while a clip is
-    /// enhanced, else 9 while a shot of its template is empty or it keeps a caption look, else 8 while a clip is stabilized, else 7 while one plays the voice or the
-    /// background alone, else 6 while one has a chroma key, else 5 while one loops an animation, else 4 while it keeps
-    /// transcript cuts, else 3 while a clip is a layer copy, else 2 once its tracks are unlinked, else 1.
+    /// The oldest format that holds the project: 11 while a file or a caption of it was read aloud from text, else 10
+    /// while a clip is enhanced, else 9 while a shot of its template is empty or it keeps a caption look, else 8 while a
+    /// clip is stabilized, else 7 while one plays the voice or the background alone, else 6 while one has a chroma key,
+    /// else 5 while one loops an animation or is a graphic older Nuzky cannot draw (`graphics::scene::needs_format_5`),
+    /// else 4 while it keeps transcript cuts, else 3 while a clip is a layer copy, else 2 once its tracks are unlinked,
+    /// else 1.
     pub fn format(&self) -> u32 {
         let kept = self.speech_cuts.iter().flat_map(|c| &c.tracks).map(|t| &t.track);
         let clips = || self.tracks.iter().chain(kept.clone()).flat_map(|t| &t.clips);
         let keyed = |c: &Clip| matches!(&c.content, ClipContent::Media { chroma_key, .. } if !chroma_key.is_none());
         let split = |c: &Clip| matches!(&c.content, ClipContent::Media { stem, .. } if !stem.is_full());
         let steadied = |c: &Clip| matches!(&c.content, ClipContent::Media { stabilize, .. } if !stabilize.is_none());
+        let new_graphic = |c: &Clip| matches!(&c.content, ClipContent::Graphic { scene, .. } if needs_format_5(scene));
         if self.assets.iter().any(|a| a.speech.is_some()) || clips().any(|c| c.reading.is_some()) {
             11
         } else if clips().any(crate::enhance::is_on) {
@@ -2144,7 +2149,7 @@ impl Project {
             7
         } else if clips().any(keyed) {
             6
-        } else if clips().any(|c| c.anim_loop.is_some()) {
+        } else if clips().any(|c| c.anim_loop.is_some() || new_graphic(c)) {
             5
         } else if !self.speech_cuts.is_empty() {
             4
