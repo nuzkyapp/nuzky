@@ -68,9 +68,10 @@ jobs:
         run: node scripts/fetch-onnxruntime.mjs
       - run: cargo test --workspace --locked --test qa --test qa_effects --no-run
       - name: Memory and processor
+        continue-on-error: true
         shell: pwsh
         run: |
-          Start-Process pwsh -ArgumentList '-Command', "while (`$true) { `$o = Get-CimInstance Win32_OperatingSystem; `$q = Get-Process qa* -ErrorAction SilentlyContinue; \"`$(Get-Date -Format o) free `$([int](`$o.FreePhysicalMemory/1024)) MB, commit free `$([int](`$o.FreeVirtualMemory/1024)) MB, test `$([int]((`$q | Measure-Object WorkingSet64 -Sum).Sum/1MB)) MB, private `$([int]((`$q | Measure-Object PrivateMemorySize64 -Sum).Sum/1MB)) MB, cpu `$([int]((`$q | Measure-Object CPU -Sum).Sum)) s, threads `$((`$q | ForEach-Object { `$_.Threads.Count } | Measure-Object -Sum).Sum)\" | Add-Content memory.txt; Start-Sleep 10 }"
+          Start-Process pwsh -ArgumentList '-File', '.github/measure.ps1'
       - name: All engine tests
         if: matrix.machine <= 6
         shell: bash
@@ -82,13 +83,6 @@ jobs:
           for i in 1 2 3 4 5 6 7 8; do
             echo "ROUND $i"
             cargo test --workspace --locked --test qa qa_three -- --nocapture 2>&1 | while IFS= read -r l; do echo "$(date +%T) $l"; done || true
-          done
-      - name: Effects
-        if: always()
-        shell: bash
-        run: |
-          for i in 1 2 3; do
-            cargo test --workspace --locked --test qa_effects -- --nocapture 2>&1 | while IFS= read -r l; do echo "$(date +%T) $l"; done || true
           done
       - if: always()
         shell: bash
