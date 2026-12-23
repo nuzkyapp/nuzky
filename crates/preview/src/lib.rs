@@ -791,6 +791,7 @@ mod tests {
             }
             shown.0.lock().unwrap().drain(..).collect::<Vec<_>>()
         };
+        engine.send(Msg::Redraw);
         rests();
         engine.muted.store(true, std::sync::atomic::Ordering::Relaxed);
         engine.send(Msg::Play);
