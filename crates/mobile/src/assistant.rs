@@ -224,6 +224,7 @@ fn kind_of(kind: ModelKind) -> &'static str {
         ModelKind::Separation => "separation-model",
         ModelKind::Enhance => "enhance-model",
         ModelKind::Voice => "voice-model",
+        ModelKind::Object => "object-model",
     }
 }
 

@@ -107,6 +107,30 @@ pub struct EnhanceClip {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct MarkObject {
+    pub run_id: Option<String>,
+    pub clip_id: String,
+    /// Timeline microseconds inside the clip.
+    pub at_us: i64,
+    /// Points on the object, [x, y] from the left and top of the clip's whole upright picture, 0 to 1.
+    #[serde(default)]
+    pub object: Vec<[f32; 2]>,
+    /// Points that are not the object.
+    #[serde(default)]
+    pub not_object: Vec<[f32; 2]>,
+    /// Keep the object, or remove it and keep the rest.
+    pub mode: Option<CutoutMode>,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+#[derive(Deserialize, JsonSchema, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum CutoutMode {
+    Keep,
+    Remove,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AddSpeech {
     pub run_id: String,
     /// In English, at most 60000 characters.

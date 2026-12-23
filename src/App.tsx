@@ -240,6 +240,8 @@ function onJob(job: JobEvent) {
     toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}. The clip shows as recorded; turn Stabilization off to export it.` });
   if (job.kind === "enhance" && job.status === "failed")
     toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}. The clip shows the original; turn Enhance off to export it.` });
+  if (job.kind === "object" && job.status === "failed")
+    toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}. The rest of the clip shows as recorded; try again or clear Cut out object to export it.` });
   // The cover editor reports its own model downloads.
   if (job.kind === "vision-models" && job.label === "Person model" && job.status === "failed")
     toast({
@@ -270,11 +272,11 @@ function onJob(job: JobEvent) {
       action: { label: "Get set up", run: () => (useSetup.getState().showStep("vision"), useSetup.getState().openSetup()) },
     });
   // The AI went on without it; it asks again with the next message.
-  if (((job.kind === "vision-models" && (job.label === "Voice separation model" || job.label === "Enhancing model")) || job.kind === "separation-model" || job.kind === "enhance-model") && job.status === "failed")
+  if (((job.kind === "vision-models" && (job.label === "Voice separation model" || job.label === "Enhancing model" || job.label === "Object model")) || job.kind === "separation-model" || job.kind === "enhance-model" || job.kind === "object-model") && job.status === "failed")
     toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}` });
   if (job.kind === "scene-model" && job.status === "failed") toast({ kind: "error", text: `Scene model failed: ${plainError(job.message ?? "")}` });
   // A cover shows the background once the person behind whom it goes is found, and the eyes and a steady picture once they are measured.
-  if ((job.kind === "matte" || job.kind === "eyes" || job.kind === "stabilize" || job.kind === "enhance") && job.status === "done") useCover.setState((s) => ({ masks: s.masks + 1 }));
+  if ((job.kind === "matte" || job.kind === "eyes" || job.kind === "stabilize" || job.kind === "enhance" || job.kind === "object") && job.status === "done") useCover.setState((s) => ({ masks: s.masks + 1 }));
   // The dialog shows the result itself; with it closed, a toast reports it.
   if (job.kind === "export" && job.id === exportJobId && !exportOpen) {
     if (job.status === "done") {
@@ -314,6 +316,7 @@ function useBackendEvents() {
     offs.push(listen<ModelQuestion | null>("scene-model-question", (e) => useEditor.setState({ sceneModelQuestion: e.payload })));
     offs.push(listen<ModelQuestion | null>("separation-model-question", (e) => useEditor.setState({ separationModelQuestion: e.payload })));
     offs.push(listen<ModelQuestion | null>("enhance-model-question", (e) => useEditor.setState({ enhanceModelQuestion: e.payload })));
+    offs.push(listen<ModelQuestion | null>("object-model-question", (e) => useEditor.setState({ objectModelQuestion: e.payload })));
     offs.push(listen<ModelQuestion | null>("voice-model-question", (e) => useEditor.setState({ voiceModelQuestion: e.payload })));
     // Whether Get set up still offers the face and person models.
     void loadVisionModels();

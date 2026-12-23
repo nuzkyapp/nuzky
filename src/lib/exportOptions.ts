@@ -228,9 +228,9 @@ export function rememberOptions(canvas: Canvas, next: ExportRequest, patch: Part
   return { resolution, quality: next.quality, preset: next.preset ?? null, srt: next.srt, chapters: next.chapters, hdr: next.hdr, codec: next.codec, encoder: next.encoder, bitrate: next.bitrate };
 }
 
-/** What Export downloads before it renders, as the clips' backgrounds, a person in a 3D graphic, eye contact, split sound and enhanced clips need it. */
-export function downloadNote({ background, eyes, separation, enhance, sizeMb }: ExportModels) {
-  const models = [background && "person", eyes && "face", separation && "voice separation", enhance && "enhancing"].filter((m) => m !== false);
+/** What Export downloads before it renders, as the clips' backgrounds, a person in a 3D graphic, eye contact, split sound, enhanced clips and cut out objects need it. */
+export function downloadNote({ background, eyes, separation, enhance, object, sizeMb }: ExportModels) {
+  const models = [background && "person", eyes && "face", separation && "voice separation", enhance && "enhancing", object && "object"].filter((m) => m !== false);
   const what =
     models.length > 1
       ? `the ${models.slice(0, -1).join(", ")} and ${models.at(-1)} models the video needs`
@@ -240,6 +240,8 @@ export function downloadNote({ background, eyes, separation, enhance, sizeMb }: 
           ? "the face models eye contact needs"
           : enhance
             ? "the model enhanced clips need"
-            : "the voice separation model the split sound needs";
+            : object
+              ? "the model a cut out object needs"
+              : "the voice separation model the split sound needs";
   return `Export first downloads ${what} (${sizeMb} MB, once).`;
 }

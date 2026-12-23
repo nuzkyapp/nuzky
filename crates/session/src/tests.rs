@@ -285,6 +285,7 @@ fn media_clip() -> Clip {
             stabilize: Default::default(),
             enhance: false,
             chroma_key: Default::default(),
+            cutout: Default::default(),
             stem: Default::default(),
             log: Default::default(),
             lut: Default::default(),

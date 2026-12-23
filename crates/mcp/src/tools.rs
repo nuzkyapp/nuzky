@@ -138,7 +138,7 @@ impl std::fmt::Display for Outline {
         };
         write!(
             f,
-            "MATTE_NOT_READY: finding the person behind whom the clips' backgrounds go and measuring the eyes of clips \
+            "MATTE_NOT_READY: finding the person behind whom the clips' backgrounds go, following the objects cut out of clips and measuring the eyes of clips \
              with eye contact and the camera's motion of stabilized ones, as job {}; {how_far}; wait with job action wait until done, then try again",
             self.job
         )
@@ -182,6 +182,8 @@ pub struct Backend {
     separation_refused: vision_models::Refused,
     /// Why the enhancing model cannot be had.
     enhance_refused: vision_models::Refused,
+    /// Why the object model cannot be had.
+    object_refused: vision_models::Refused,
     /// As `vision_refused`, for the voices that read text aloud.
     voice_refused: vision_models::Refused,
     /// How long a job this client's tool starts, or the sound it prepares, is waited for before the tool answers: the
@@ -237,6 +239,7 @@ impl Backend {
             scene_refused: Arc::default(),
             separation_refused: Arc::default(),
             enhance_refused: Arc::default(),
+            object_refused: Arc::default(),
             voice_refused: Arc::default(),
             answer_within: None,
             phone: None,
@@ -697,6 +700,7 @@ impl Backend {
             "follow_object" => self.follow_object(parse(arguments)?, state),
             "split_voice" => self.split_voice(parse(arguments)?, state),
             "enhance_clip" => self.enhance_clip(parse(arguments)?, state),
+            "mark_object" => self.mark_object(parse(arguments)?, state),
             "add_speech" => self.add_speech(parse(arguments)?, state),
             "transcribe" => self.transcribe(parse(arguments)?, state),
             "get_transcript" => self.get_transcript(parse(arguments)?, state),
@@ -2053,6 +2057,75 @@ impl Backend {
                     "helps": sharper.map(|gain| gain >= HELPS), "revision": applied.stamp.revision}))
             },
         )
+    }
+
+    /// Draws what points select in a clip's picture, or marks the object there as one edit of the run and follows it.
+    fn mark_object(&self, args: MarkObject, state: &SessionState) -> Result<Value> {
+        use nuzky_engine::model::Cutout;
+        use nuzky_engine::object::{cutout_of, near_us, only, report, with_mark};
+        use nuzky_vision::object::{clip_of, look, mark_at, prepare_file};
+        let project = self.media_project(&state.project);
+        let (clip, asset) = clip_of(&project, &args.clip_id).context("INVALID_ARGUMENTS")?;
+        ensure!(Path::new(&asset.path).is_file(), "MEDIA_MISSING: {}", asset.path);
+        ensure!(
+            clip.contains(args.at_us),
+            "INVALID_RANGE: the clip shows from {} to {} us",
+            clip.start_us,
+            clip.end_us()
+        );
+        let run_id = match (&args.run_id, args.dry_run) {
+            (_, true) => None,
+            (Some(run_id), false) => {
+                owns_run(state, run_id)?;
+                Some(run_id.clone())
+            }
+            (None, false) => anyhow::bail!("INVALID_ARGUMENTS: pass run_id, or dry_run to only see the selection"),
+        };
+        vision_models::check(nuzky_vision::models::OBJECT, &self.object_refused)?;
+        let refused = self.object_refused.clone();
+        let host = Arc::downgrade(&self.host);
+        let cache = self.host.cache_dir.clone();
+        let run = run_id.clone().or_else(|| state.open_run.as_ref().map(|run| run.run_id.clone()));
+        self.host.start_job(&self.client.id, run.as_deref(), "object", state.stamp.clone(), move |cancel, progress| {
+            vision_models::ensure(nuzky_vision::models::OBJECT, &refused, &cancel, &progress)?;
+            let models = nuzky_analysis::models_dir();
+            let (clip, asset) = clip_of(&project, &args.clip_id)?;
+            progress.set("selecting", None);
+            let mark = mark_at((clip, asset), args.at_us, (&args.object, &args.not_object), &cache)?;
+            let mut result = json!({"clip_id": args.clip_id, "at_us": args.at_us});
+            if !mark.add.is_empty() {
+                let seen = look(asset, &mark, &models, &cancel);
+                // Following it, or nobody, keeps the model.
+                nuzky_vision::object::stop_looking();
+                let seen = seen?;
+                result["selection_path"] = json!(media::selection(asset, &seen, mark.at_us, &cache)?);
+                result["share"] = json!(crate::enhance::hundredths(seen.share));
+                result["sure"] = json!(seen.sure);
+            }
+            let Some(run_id) = run_id else { return Ok(result) };
+            check_cancel(&cancel)?;
+            let host = host.upgrade().context("APP_CLOSED: project is closed")?;
+            // Marked meanwhile elsewhere, as by the user, the clip keeps those marks.
+            let now = host.session.state()?.project;
+            let (now, _) = clip_of(&now, &args.clip_id)?;
+            let mut cutout = with_mark(cutout_of(now), mark, near_us(asset));
+            if let (Cutout::Object { remove, .. }, Some(mode)) = (&mut cutout, args.mode) {
+                *remove = mode == CutoutMode::Remove;
+            }
+            ensure!(cutout.valid(), "NO_OBJECT: mark the object in one frame before saying where it is gone");
+            let edit = json!({"type": "updateClip", "clipId": args.clip_id, "cutout": cutout});
+            let edit = vec![serde_json::from_value(edit)?];
+            let applied = host.session.apply_edits(&run_id, &new_id(), edit, Expect::default())?;
+            result["revision"] = json!(applied.stamp.revision);
+            let after = host.session.state()?.project;
+            for (asset, tracks) in nuzky_engine::object::missing(&cache, &only(&after, &args.clip_id)) {
+                prepare_file(&asset, &tracks, &cache, &models, &cancel, &mut |p| progress.set("following", Some(p)))?;
+            }
+            let (clip, _) = clip_of(&after, &args.clip_id)?;
+            let report = report(&cache, &after, clip).unwrap_or_default();
+            (result["unsure_us"], result["not_seen_us"]) = (json!(report.unsure), json!(report.gone));
+            Ok(result)
+        })
     }
 
     /// Reads text aloud and puts it on the timeline, or in the place of speech there, as one edit of the run.
@@ -4001,7 +4074,11 @@ impl Backend {
         let measuring = !nuzky_engine::eyes::missing(cache, project).is_empty()
             || !nuzky_engine::stabilize::missing(cache, project).is_empty();
         let whole = || measuring || self.speakers_unmeasured(project);
-        let ready = || !whole() && nuzky_engine::matte::missing_at(cache, project, times).is_empty();
+        let ready = || {
+            !whole()
+                && nuzky_engine::matte::missing_at(cache, project, times).is_empty()
+                && nuzky_engine::object::missing_at(cache, project, times).is_empty()
+        };
         if ready() {
             return Ok(());
         }
@@ -4034,7 +4111,11 @@ impl Backend {
     /// them or cannot start, such as while the app still asks the user for the models.
     fn glance(&self, project: &Project, state: &SessionState, times: &[i64]) -> Option<String> {
         let models = nuzky_analysis::models_dir();
-        if !nuzky_vision::models::missing(nuzky_vision::models::BACKGROUND, &models).is_empty() {
+        let cache = &self.host.cache_dir;
+        let lacks = |set, needed: bool| needed && !nuzky_vision::models::missing(set, &models).is_empty();
+        if lacks(nuzky_vision::models::BACKGROUND, !nuzky_engine::matte::missing_at(cache, project, times).is_empty())
+            || lacks(nuzky_vision::models::OBJECT, !nuzky_engine::object::missing_at(cache, project, times).is_empty())
+        {
             return None;
         }
         let mut glances = self.glances.lock().unwrap();
@@ -4077,6 +4158,9 @@ impl Backend {
         }
         if !nuzky_engine::matte::missing(&cache, project).is_empty() {
             vision_models::check(nuzky_vision::models::BACKGROUND, &self.vision_refused)?;
+        }
+        if !nuzky_engine::object::missing(&cache, project).is_empty() {
+            vision_models::check(nuzky_vision::models::OBJECT, &self.object_refused)?;
         }
         if !nuzky_engine::eyes::missing(&cache, project).is_empty() {
             vision_models::check(nuzky_vision::models::EYES, &self.vision_refused)?;
@@ -5225,6 +5309,7 @@ mod transcript_tests {
             scene_refused: Arc::default(),
             separation_refused: Arc::default(),
             enhance_refused: Arc::default(),
+            object_refused: Arc::default(),
             voice_refused: Arc::default(),
             answer_within: None,
             phone: None,

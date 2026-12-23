@@ -264,6 +264,16 @@ model rvm-mobilenetv3.onnx 88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c38
   https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx
 model birefnet-lite.onnx 8fd304fd859a8dc999a4a93f1fb58f4c9a6bf575de64d95c2a78027e7964d7be \
   https://github.com/tomasmach/nuzky-models/releases/download/birefnet-lite-1/birefnet-lite.onnx
+# The object model of cut out objects, pinned the same way.
+object_models=https://huggingface.co/clickup/edgetam-video-onnx/resolve/f469adda8846e60f50e030c6860667d38464bbc8
+model edgetam-vision-encoder.onnx 57fe1a2b3d500813fe4987c4209b856920f187ab0b7723d81586b607ea2cffc1 \
+  $object_models/vision_encoder.onnx
+model edgetam-mask-decoder.onnx 9fb0ecbc5d2183a3b4397dfa6de26fc4902136cc260ad15fe62016de1eb259f7 \
+  $object_models/mask_decoder_tokens.onnx
+model edgetam-memory-attention.onnx 6477d775639905945949508c08a2c652d01e5933c0eb00a02225ae5f6aa1602c \
+  $object_models/memory_attention.onnx
+model edgetam-memory-encoder.onnx 035b30f8fb1f7c99211ada6eb9d72f0819de819ef94310b14e8147dc97f120ec \
+  $object_models/memory_encoder.onnx
 # The model of Enhance (tests/e2e/enhance.py), pinned like the app pins it.
 model 2x-nomosuni-compact-multijpg.safetensors ea51bc7aa05c801e42c85aa84007b8bb1dcd3f11d85d5979b26b29e4c8610401 \
   https://huggingface.co/Phips/2xNomosUni_compact_multijpg/resolve/4774921957bcbd222e7e4861728b02ebb3502c31/2xNomosUni_compact_multijpg.safetensors

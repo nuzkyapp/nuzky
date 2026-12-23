@@ -84,7 +84,7 @@ fn look_at_screens(
 }
 
 /// The paths of the files whose clips with a background wait for their person (`matte`), and of those whose clips with
-/// eye contact wait for their eyes (`eyes`) or stabilized ones for their camera's motion (`stabilize`), whether or not
+/// eye contact wait for their eyes (`eyes`) stabilized ones for their camera's motion (`stabilize`) or an object to be followed through them (`object`), whether or not
 /// a job works on them now; and of the files with a background in which no person was found (`nobody`).
 fn people_missing(open: &Open, cache: &Path) -> Result<Value> {
     let project = open.project()?;
@@ -98,5 +98,6 @@ fn people_missing(open: &Open, cache: &Path) -> Result<Value> {
         "matte": paths(nuzky_engine::matte::missing(cache, &project)),
         "eyes": paths(nuzky_engine::eyes::missing(cache, &project)),
         "stabilize": paths(nuzky_engine::stabilize::missing(cache, &project)),
+        "object": nuzky_engine::object::missing(cache, &project).into_iter().map(|(asset, _)| asset.path).collect::<Vec<_>>(),
     }))
 }

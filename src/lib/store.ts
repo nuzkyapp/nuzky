@@ -100,6 +100,7 @@ interface EditorState {
   separationModelQuestion: ModelQuestion | null;
   /** An agent needs the enhancing model and Nuzky asks whether to download it. */
   enhanceModelQuestion: ModelQuestion | null;
+  objectModelQuestion: ModelQuestion | null;
   /** An agent needs a voice to read text aloud and Nuzky asks whether to download it. */
   voiceModelQuestion: ModelQuestion | null;
   /** How many AI conversations are on screen; one asks for the face and person models instead of a dialog. */
@@ -112,6 +113,7 @@ interface EditorState {
   separationModelJob: string | null;
   /** The download of the enhancing model the user agreed to for an agent. */
   enhanceModelJob: string | null;
+  objectModelJob: string | null;
   /** The download of the voice the user agreed to for an agent. */
   voiceModelJob: string | null;
 
@@ -460,7 +462,7 @@ function stopsFor(job: JobEvent, project: Project): boolean {
   const [kind, key] = [job.id.slice(0, at), job.id.slice(at + 1)];
   if (["captions", "transcript", "reframe", "follow", "faces", "reels", "cover-pick", "cover-mask", "split-sound", "speech"].includes(kind)) return true;
   if (["audio", "split", "voice", "dereverb", "level", "beats"].includes(kind)) return !project.assets.some((a) => a.id === key);
-  if (kind === "proxy" || kind === "matte" || kind === "eyes" || kind === "stabilize" || kind === "enhance") return !project.assets.some((a) => a.path === key);
+  if (kind === "proxy" || kind === "matte" || kind === "eyes" || kind === "stabilize" || kind === "enhance" || kind === "object") return !project.assets.some((a) => a.path === key);
   return false;
 }
 
@@ -517,12 +519,14 @@ export const useEditor = create<EditorState>((set, get) => ({
   sceneModelQuestion: null,
   separationModelQuestion: null,
   enhanceModelQuestion: null,
+  objectModelQuestion: null,
   voiceModelQuestion: null,
   aiChats: 0,
   visionModelJob: null,
   sceneModelJob: null,
   separationModelJob: null,
   enhanceModelJob: null,
+  objectModelJob: null,
   voiceModelJob: null,
 
   setSnap: (snap, keepSelection = true, opened = false) => {

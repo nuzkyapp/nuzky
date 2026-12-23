@@ -99,6 +99,8 @@ pub struct AppState {
     motion_failed: Mutex<std::collections::HashSet<String>>,
     /// Files whose enhanced copy could not be made.
     copies_failed: Mutex<std::collections::HashSet<String>>,
+    /// Files whose objects are not followed: following failed, or the user stopped it.
+    objects_skipped: Mutex<std::collections::HashSet<String>>,
     /// Preview proxies not to make: of video that decodes fast enough, that failed or that the user stopped.
     proxy_skipped: Mutex<std::collections::HashSet<PathBuf>>,
     /// Saving failed when the window was closed; the next close quits without retrying the warning.
@@ -327,6 +329,7 @@ impl OpenSession {
                             "activity" => "Scanning picture and sound",
                             "analysis" => "Analysing media",
                             "segment" | "matte" | "glance" => "Finding the person",
+                            "object" => "Following the object",
                             "reframe" => "Reframing",
                             "split" => "Splitting voice and background",
                             "map" => "Looking at your videos",
@@ -1384,6 +1387,69 @@ async fn look_at_enhanced(
     .map_err(err)?
 }
 
+/// How following the objects cut out of these clips of the open project is getting on.
+#[tauri::command]
+async fn following(
+    app: AppHandle,
+    clip_ids: Vec<String>,
+    expected_epoch: Option<String>,
+) -> CmdResult<nuzky_core::vision::Following> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let project =
+            lock_session(&state.session, expected_epoch.as_deref())?.host.session.state().map_err(err)?.project;
+        let stopped = state.objects_skipped.lock().unwrap().clone();
+        Ok(nuzky_core::vision::following(&project, &state.cache_dir, &clip_ids, &stopped))
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Goes on following the object of a file after the user stopped it or it failed.
+#[tauri::command]
+fn follow_object_again(state: State<'_, AppState>, path: String) -> CmdResult<()> {
+    state.objects_skipped.lock().unwrap().remove(&path);
+    let project = state.project()?;
+    jobs::ensure_mattes(&state, &project);
+    Ok(())
+}
+
+/// What a mark of the brush selects at `t_us` of the timeline, or what the clip has there without one: a little-endian
+/// u32 with the length of the `ObjectLook` JSON, the JSON, then the outline's alpha, a byte a pixel.
+#[tauri::command]
+async fn look_at_object(
+    app: AppHandle,
+    clip_id: String,
+    t_us: i64,
+    mark: Option<nuzky_engine::model::CutoutMark>,
+    expected_epoch: Option<String>,
+) -> CmdResult<tauri::ipc::Response> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let project =
+            lock_session(&state.session, expected_epoch.as_deref())?.host.session.state().map_err(err)?.project;
+        let never = AtomicBool::new(false);
+        let (look, alpha) = jobs::catching(|| {
+            nuzky_core::vision::look_at_object(&project, &state.cache_dir, &clip_id, t_us, mark, &never)
+        })
+        .map_err(err)?;
+        let info = serde_json::to_vec(&look).map_err(err)?;
+        let mut bytes = Vec::with_capacity(4 + info.len() + alpha.len());
+        bytes.extend((info.len() as u32).to_le_bytes());
+        bytes.extend(info);
+        bytes.extend(alpha);
+        Ok(tauri::ipc::Response::new(bytes))
+    })
+    .await
+    .map_err(err)?
+}
+
+/// The brush was put away: the model it kept goes to following the object, or lets go of its memory.
+#[tauri::command]
+async fn stop_looking_at_objects() {
+    tauri::async_runtime::spawn_blocking(nuzky_vision::object::stop_looking).await.ok();
+}
+
 /// What stabilizing came to for these clips of the open project, and the files that still wait to be measured.
 #[tauri::command]
 async fn stabilizing(
@@ -1413,6 +1479,10 @@ fn cancel_job(state: State<'_, AppState>, id: String) {
         if let Some(source) = id.strip_prefix("proxy:") {
             let proxy = nuzky_engine::proxy::proxy_path(&state.cache_dir, Path::new(source));
             state.proxy_skipped.lock().unwrap().insert(proxy);
+        }
+        // An object the user stopped following is followed again when they say so.
+        if let Some(source) = id.strip_prefix("object:") {
+            state.objects_skipped.lock().unwrap().insert(source.to_owned());
         }
     }
 }
@@ -1591,6 +1661,7 @@ pub fn run() {
                 eyes_failed: Mutex::new(Default::default()),
                 motion_failed: Mutex::new(Default::default()),
                 copies_failed: Mutex::new(Default::default()),
+                objects_skipped: Mutex::new(Default::default()),
                 proxy_skipped: Mutex::new(Default::default()),
                 close_failed: AtomicBool::new(false),
                 quit_confirmed: AtomicBool::new(false),
@@ -1818,6 +1889,10 @@ pub fn run() {
             stabilizing,
             enhancing,
             look_at_enhanced,
+            following,
+            look_at_object,
+            stop_looking_at_objects,
+            follow_object_again,
             jobs::start_transcript,
             cover::cover_view,
             cover::cover_close,
@@ -2094,7 +2169,17 @@ fn quit_question(kinds: &[String]) -> Option<&'static str> {
     } else if kinds.iter().any(|kind| {
         !matches!(
             kind.as_str(),
-            "audio" | "proxy" | "matte" | "glance" | "eyes" | "stabilize" | "enhance" | "enhance-look" | "map"
+            "audio"
+                | "proxy"
+                | "matte"
+                | "glance"
+                | "eyes"
+                | "stabilize"
+                | "enhance"
+                | "enhance-look"
+                | "object"
+                | "object-look"
+                | "map"
         )
     }) {
         Some("Speech recognition or analysis is still running. Quitting cancels it.")

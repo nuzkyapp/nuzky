@@ -5,6 +5,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { useShallow } from 'zustand/react/shallow';
 
 import { isKeyed } from '../../../../src/lib/screenKey';
+import { cutoutOf } from '../../../../src/lib/cutout';
 import type { Background } from '../../../../src/lib/types';
 import { call, edit, latestJob, sessionEpoch, useEngine } from '../../engine';
 import { getVision, refreshVision, useModels } from '../../models';
@@ -24,6 +25,8 @@ type Props = { project: Project; items: Item[] };
 type Kind = Background['type'];
 
 const NONE: Background = { type: 'none' };
+/** A chroma key or an object marked on the computer says itself what stays, so the background needs no person. */
+const cutsItself = (clip: Clip) => isKeyed(clip) || !!cutoutOf(clip);
 /** The blur and the colour the desktop's Background starts with. */
 const BLUR = 0.5;
 const COLOR = '#1c1c1e';
@@ -178,7 +181,7 @@ export function BackgroundPanel({ project, items }: Props) {
   const kind: Kind | 'mixed' = all.every((b) => b.type === first.type) ? first.type : 'mixed';
   const paths = assetsOf(
     project,
-    clips.filter((c) => backgroundOf(c).type !== 'none' && !isKeyed(c)),
+    clips.filter((c) => backgroundOf(c).type !== 'none' && !cutsItself(c)),
   ).map((a) => a.path);
   const finding = useFinding('matte', paths);
   const after = useAfterModels(ids, finding);
@@ -188,14 +191,14 @@ export function BackgroundPanel({ project, items }: Props) {
   const pictures = project.assets.filter((a) => a.kind === 'image' && !own.includes(a));
 
   const set = (background: Background, key?: string) =>
-    after(setMedia({ background }), background.type !== 'none' && !clips.every(isKeyed), key);
+    after(setMedia({ background }), background.type !== 'none' && !clips.every(cutsItself), key);
   const addPicture = async () => {
     if (importing) return;
     setImporting(true);
     const epoch = sessionEpoch();
     try {
       const asset = await pickPicture();
-      if (!asset || !(clips.every(isKeyed) || (await finding.get())) || epoch !== sessionEpoch()) return;
+      if (!asset || !(clips.every(cutsItself) || (await finding.get())) || epoch !== sessionEpoch()) return;
       const now = useEngine.getState().snapshot!.project;
       const background: Background = { type: 'image', assetId: asset.id };
       await edit([...newAssets(now, [asset]), ...ids.map((clipId) => ({ type: 'updateClip', clipId, background }))]);

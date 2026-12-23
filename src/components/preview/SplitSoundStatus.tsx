@@ -1,5 +1,6 @@
 import { useSplitSound } from "../../lib/splitSound";
 import { useKey } from "../../lib/chromaKey";
+import { useObject } from "../../lib/object";
 import { useFaces } from "../../lib/faces";
 import { useFollow } from "../../lib/follow";
 import { useReframe } from "../../lib/reframe";
@@ -12,7 +13,8 @@ export function SplitSoundStatus() {
   const done = useSplitSound((s) => s.done);
   const reframe = useReframe((s) => !!s.job || (!!s.done && !!undoAction(s.done.snap).valid?.()));
   const follow = useFollow((s) => !!s.picking || !!s.job || (!!s.done && !!undoAction(s.done.snap).valid?.()));
-  const picking = useKey((s) => !!s.picking);
+  const marking = useObject((s) => !!s.marking);
+  const picking = useKey((s) => !!s.picking) || marking;
   const faces = useFaces((s) => !!s.job || !!s.found || !!s.moved);
   const under = Number(reframe || follow || picking) + Number(faces);
   return (

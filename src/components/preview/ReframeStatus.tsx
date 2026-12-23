@@ -12,7 +12,7 @@ export const CHIP =
   "absolute bottom-2 left-1/2 z-20 flex h-7 max-w-[calc(100%-16px)] -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-lg bg-black/70 pl-2 pr-1 text-[12px] text-fg";
 
 /** A small capsule of the status chip. */
-export function ChipButton({ children, ...rest }: { onClick: () => void; children: ReactNode; title?: string; disabled?: boolean; disabledReason?: string }) {
+export function ChipButton({ children, ...rest }: { onClick: () => void; children: ReactNode; title?: string; variant?: "primary"; disabled?: boolean; disabledReason?: string }) {
   return (
     <Button pill className="h-5 shrink-0 px-2 text-[11px]" {...rest}>
       {children}

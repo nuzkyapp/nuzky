@@ -59,6 +59,7 @@ const FIELDS: Record<string, string> = {
   fadeOutUs: "Fade out",
   shape: "Crop and shape",
   background: "Background",
+  cutout: "Cut out object",
   sourceInUs: "Start in the source",
   cleanVoice: "Voice",
   dereverb: "Voice",

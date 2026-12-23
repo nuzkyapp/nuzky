@@ -23,9 +23,10 @@ use crate::key::Key;
 use crate::matte::Mattes;
 use crate::media::{RgbaFrame, Transfer, VideoDecoder, decode_size, file_key, orient};
 use crate::model::{
-    Adjust, Asset, AssetKind, Background, Clip, ClipContent, Crop, Effect, EffectValue, Lut, MAX_BORDER_WIDTH,
+    Adjust, Asset, AssetKind, Background, Clip, ClipContent, Crop, Cutout, Effect, EffectValue, Lut, MAX_BORDER_WIDTH,
     MAX_CLIP_EFFECTS, Project, Track, TrackKind, Transform, TransitionKind, key_words, parse_color, spoken_word,
 };
+use crate::object::{Objects, Shown};
 use crate::plugin_effects::{self, Lookup};
 use crate::retime::NEAR_US;
 use crate::stabilize::{Cameras, Found as Camera};
@@ -111,8 +112,12 @@ pub struct Renderer {
     proxies: Option<PathBuf>,
     /// The person mattes of clips with a background (`crate::matte`), and what to draw while one is not made.
     mattes: Option<(Mattes, Pending)>,
+    /// The outlines of objects cut out of clips (`crate::object`), read beside the mattes.
+    objects: Option<Objects>,
     /// The person drawn now stands in a 3D scene and brings what they hold.
     holding: bool,
+    /// Draws the person of a clip whose object is taken out, without that object, in front of a graphic.
+    in_front: bool,
     /// The step of `THREE_PLAYING` this GPU keeps up with, and whether this frame has such a scene.
     three_level: usize,
     three_live: bool,
@@ -514,6 +519,11 @@ pub(crate) fn sub_quad(q: &Quad, rect: [f32; 4]) -> Quad {
     [at(left, top), at(right, top), at(right, bottom), at(left, bottom)]
 }
 
+/// Whether the layer shows nothing where its subject is not.
+fn unfilled(layer: &Layer) -> bool {
+    layer.matte.as_ref().is_some_and(|m| matches!(m.fill, Fill::Color([.., a]) if a <= 0.0))
+}
+
 /// The crop and edge of a layer, or `None` when it shows whole with plain edges.
 fn layer_mask(project: &Project, clip: &Clip, transform: &Transform, k: f32) -> Option<Mask> {
     let shape = match &clip.content {
@@ -646,7 +656,9 @@ impl Renderer {
             solids: [[0, 0, 0, 0], [0, 0, 0, 255], [255; 4]].map(|c| Image::new(1, 1, Arc::new(c.to_vec()))),
             proxies: None,
             mattes: None,
+            objects: None,
             holding: false,
+            in_front: false,
             three_level: 3,
             three_live: false,
             three_rest: HashSet::new(),
@@ -683,7 +695,8 @@ impl Renderer {
         self.compare = split.filter(|s| s.is_finite()).map(|s| s.clamp(0.0, 1.0));
     }
 
-    /// Draws this clip without its chroma key, so the user can pick the screen's colour from the picture. Only the
+    /// Draws this clip as recorded, without its chroma key, cut out object or background, so the user can pick the
+    /// screen's colour or mark an object in the picture. Only the
     /// preview sets it; an export never does.
     pub fn set_unkeyed(&mut self, clip_id: Option<String>) {
         self.unkeyed = clip_id;
@@ -941,6 +954,7 @@ impl Renderer {
         self.eyes = Some(Eyes::new(cache_dir.clone()));
         self.cameras = Some(Cameras::new(cache_dir.clone()));
         self.copies = Some(Copies::new(cache_dir.clone()));
+        self.objects = Some(Objects::new(cache_dir.clone()));
         self.mattes = Some((Mattes::new(cache_dir), pending));
     }
 
@@ -1049,7 +1063,7 @@ impl Renderer {
                 }
                 if canvas.background_blur > 0.0 {
                     let backgrounds = [0, 1].map(|i| match &pair[i] {
-                        Some(layer) if layer.key.is_none() => {
+                        Some(layer) if layer.key.is_none() && !unfilled(layer) => {
                             self.background(layer, crops[i], canvas.background_blur, out_w, out_h, &mut blur_used)
                         }
                         _ => solid(&self.solids[0], out_w, out_h),
@@ -1077,8 +1091,12 @@ impl Renderer {
                     draws.push(Draw::Adjustment(layer));
                 }
             } else if let Some(layer) = self.layer_for(project, first, t_us, k, wait, playing, stop)? {
-                // The blurred copy would bring back the screen a key took out.
-                if track.id == crate::edit::MAIN_TRACK && canvas.background_blur > 0.0 && layer.key.is_none() {
+                // The blurred copy would bring back the screen a key took out, or what is around an object.
+                if track.id == crate::edit::MAIN_TRACK
+                    && canvas.background_blur > 0.0
+                    && layer.key.is_none()
+                    && !unfilled(&layer)
+                {
                     draws.push(Draw::Layer(self.background(
                         &layer,
                         Crop::visible(framing_at(first.clip, t_us).crop),
@@ -1382,8 +1400,9 @@ impl Renderer {
         let ClipContent::Media { asset_id, .. } = &shown.clip.content else { return Ok(None) };
         let Some(asset) = project.asset(asset_id) else { return Ok(None) };
         let mut clip = shown.clip.clone();
-        if let ClipContent::Media { background, .. } = &mut clip.content {
+        if let ClipContent::Media { background, cutout, .. } = &mut clip.content {
             *background = Background::None;
+            *cutout = Cutout::None;
         }
         let visible = VisibleClip { clip: &clip, transition: None };
         let Some(layer) = self.layer_for(project, visible, t_us, k, wait, playing, stop)? else { return Ok(None) };
@@ -1421,14 +1440,15 @@ impl Renderer {
         let Some(main) = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK) else { return Ok(None) };
         let Some(shown) = visible_clips(main, t_us).next().filter(|v| v.transition.is_none()) else { return Ok(None) };
         let mut clip = shown.clip.clone();
-        let ClipContent::Media { background, chroma_key, .. } = &mut clip.content else { return Ok(None) };
+        let ClipContent::Media { background, chroma_key, cutout, .. } = &mut clip.content else { return Ok(None) };
         if Key::of(chroma_key).is_none() {
             *background = Background::Color { color: "#00000000".into() };
         }
+        self.in_front = matches!(cutout, Cutout::Object { remove: true, .. }) && Key::of(chroma_key).is_none();
         self.holding = held;
         let layer =
             self.layer_for(project, VisibleClip { clip: &clip, transition: None }, t_us, k, wait, playing, stop);
-        self.holding = false;
+        (self.holding, self.in_front) = (false, false);
         Ok(layer?.filter(|layer| layer.matte.is_some() || layer.key.is_some()))
     }
 
@@ -1456,7 +1476,7 @@ impl Renderer {
         let mut fields = None;
         let mut key = None;
         let (image, (rotation, mirror), adjust, transfer) = match &clip.content {
-            ClipContent::Media { asset_id, adjust, background, eye_contact, log, lut, chroma_key, .. } => {
+            ClipContent::Media { asset_id, adjust, background, eye_contact, log, lut, chroma_key, cutout, .. } => {
                 let Some(asset) = project.asset(asset_id) else { return Ok(None) };
                 // A stable conversion size avoids flushing the decoder queue on every animation frame.
                 let camera = self.camera(project, clip);
@@ -1523,14 +1543,33 @@ impl Renderer {
                 if *eye_contact && asset.kind == AssetKind::Video {
                     frame = self.eyes_for(project, asset, source_t, frame)?;
                 }
-                if self.unkeyed.as_ref() != Some(&clip.id) {
+                // The clip whose screen or object is being picked shows as recorded.
+                let picking = self.unkeyed.as_ref() == Some(&clip.id);
+                if !picking {
                     key = Key::of(chroma_key);
                 }
-                if key.is_some() {
+                if picking {
+                    warp = None;
+                } else if !cutout.is_none() && !self.in_front {
+                    // A key takes out what Blur would blur.
+                    let background = if key.is_some() && matches!(background, Background::Blur { .. }) {
+                        &Background::None
+                    } else {
+                        background
+                    };
+                    matte = self.object_for(project, asset, source_t, &frame, (cutout, background), size)?;
+                } else if key.is_some() {
                     let fill = self.fill_for(project, asset, background, size)?;
                     matte = fill.map(|fill| Box::new(Matte { alpha: None, fill }));
                 } else if !background.is_none() && Key::of(chroma_key).is_none() {
                     matte = self.matte_for(project, asset, source_t, &frame, background, size)?;
+                    if self.in_front
+                        && let Some(person) = &mut matte
+                    {
+                        // The person comes back in front of a graphic without the object taken out of the clip.
+                        let Some(kept) = self.kept_of(asset, cutout, source_t, &frame)? else { return Ok(None) };
+                        person.alpha = person.alpha.as_ref().map(|person| crate::object::both(person, &kept));
+                    }
                 }
                 let image = Image { texels: frame.texels, ..Image::new(frame.width, frame.height, frame.data) };
                 let glitch = visible.transition.and_then(transition_glitch);
@@ -1632,9 +1671,9 @@ impl Renderer {
             three,
             key,
         };
-        // Under the picture, a shadow would darken the track below wherever the key took the screen out.
-        if layer.key.is_some()
-            && layer.matte.is_none()
+        // Under the picture, a shadow would darken the track below wherever the key took the screen out, or around an
+        // object.
+        if (layer.key.is_some() && layer.matte.is_none() || unfilled(&layer))
             && let Some(mask) = &mut layer.mask
         {
             mask.shadow = 0.0;
@@ -1738,7 +1777,21 @@ impl Renderer {
             Some((mattes, _)) if self.holding => mattes.with_held(&asset.path, frame.t_us, &alpha),
             _ => alpha,
         };
-        let fill = match background {
+        let fill = self.fill_behind(project, asset, frame, &alpha, background, size)?;
+        Ok(fill.map(|fill| Box::new(Matte { alpha: Some(alpha), fill })))
+    }
+
+    /// What shows of `background` around the part of `frame` that `alpha` keeps.
+    fn fill_behind(
+        &mut self,
+        project: &Project,
+        asset: &Asset,
+        frame: &RgbaFrame,
+        alpha: &Image,
+        background: &Background,
+        size: (f32, f32),
+    ) -> Result<Option<Fill>> {
+        Ok(match background {
             Background::Blur { strength } => {
                 let radius = (1.0 + strength.clamp(0.0, 1.0) * (BEHIND_MAX_RADIUS - 1.0)).round() as usize;
                 let key = (Arc::as_ptr(&frame.data) as usize, Arc::as_ptr(&alpha.data) as usize, radius);
@@ -1746,15 +1799,47 @@ impl Renderer {
                 let behind = self
                     .behind
                     .entry(key)
-                    .or_insert_with(|| (image.clone(), alpha.clone(), behind_person(&image, &alpha, radius)));
-                Fill::Footage(behind.2.clone())
+                    .or_insert_with(|| (image.clone(), alpha.clone(), behind_person(&image, alpha, radius)));
+                Some(Fill::Footage(behind.2.clone()))
             }
             Background::None | Background::Color { .. } | Background::Image { .. } => {
-                let Some(fill) = self.fill_for(project, asset, background, size)? else { return Ok(None) };
-                fill
+                self.fill_for(project, asset, background, size)?
             }
-        };
-        Ok(Some(Box::new(Matte { alpha: Some(alpha), fill })))
+        })
+    }
+
+    /// What of `frame` stays under the clip's cutout; `None` while its outline is not made, when the renderer may.
+    fn kept_of(&mut self, asset: &Asset, cutout: &Cutout, source_t: i64, frame: &RgbaFrame) -> Result<Option<Image>> {
+        let shown = self.objects.as_mut().map_or(Shown::Missing, |o| o.shown(asset, cutout, source_t, frame.t_us));
+        Ok(match shown {
+            Shown::Kept(alpha) => Some(alpha),
+            Shown::Gone => {
+                let remove = matches!(cutout, Cutout::Object { remove: true, .. });
+                Some(self.solids[if remove { 2 } else { 0 }].clone())
+            }
+            Shown::Missing if matches!(self.mattes, Some((_, Pending::Original))) => None,
+            Shown::Missing => bail!(
+                "OBJECT_MISSING: the object in {} at {:.2} s is not followed yet",
+                asset.name,
+                frame.t_us as f64 / 1e6
+            ),
+        })
+    }
+
+    /// The object of `frame`, or the rest of it, and what shows in place of what is gone: the clip's background, or
+    /// nothing. `None` draws the frame as recorded while the outline is not made, when the renderer may.
+    fn object_for(
+        &mut self,
+        project: &Project,
+        asset: &Asset,
+        source_t: i64,
+        frame: &RgbaFrame,
+        (cutout, background): (&Cutout, &Background),
+        size: (f32, f32),
+    ) -> Result<Option<Box<Matte>>> {
+        let Some(alpha) = self.kept_of(asset, cutout, source_t, frame)? else { return Ok(None) };
+        let fill = self.fill_behind(project, asset, frame, &alpha, background, size)?;
+        Ok(Some(Box::new(Matte { alpha: Some(alpha), fill: fill.unwrap_or(Fill::Color([0.0; 4])) })))
     }
 
     /// The colour or image picked to show behind the subject of a layer of upright `size`; `None` for the others.
@@ -2767,6 +2852,7 @@ mod tests {
                     stabilize: Default::default(),
                     enhance: false,
                     chroma_key: Default::default(),
+                    cutout: Default::default(),
                     stem: Default::default(),
                     log: Default::default(),
                     lut: Default::default(),

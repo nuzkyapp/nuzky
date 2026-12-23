@@ -11,7 +11,7 @@ use nuzky_engine::export::{
 };
 use nuzky_engine::media::probe;
 use nuzky_engine::model::{
-    AssetKind, ChromaKey, Clip, ClipContent, Ease, Equalizer, Room, RoomKind, Stabilize, Stem, ThumbnailFormat,
+    AssetKind, ChromaKey, Clip, ClipContent, Cutout, Ease, Equalizer, Room, RoomKind, Stabilize, Stem, ThumbnailFormat,
     TrackKind, VoiceEffect, VoiceEffectKind,
 };
 use nuzky_engine::thumbnail::ImageKind;
@@ -63,6 +63,13 @@ const USAGE: &str = "Usage:
       largeRoom, hall; the equalizer takes decibels from -12 to 12. The clip stays as long and as loud
   nuzky sound-effects <project.json> <clip id> [the same] --listen <before.wav> <after.wav>
       saves what the clip sounds like alone before and after, to listen to; changes nothing in the project
+  nuzky cutout <project.json> <clip id> [keep|remove|off] [--at <seconds> [--object <x,y>]... [--not <x,y>]...]
+      cuts an object out of a video or image clip and saves the project, which must not be open in Nuzky: marks it in the
+      frame at that time of the timeline by points on it, and by points that are not it, each from the left and the top of
+      the clip's whole upright picture, 0 to 1; without points the object is not in the picture there; keep, the default,
+      keeps the object and takes out everything else, remove the other way round, off shows the clip as recorded;
+      downloads the model first, follows the object through the clip and prints where it is not sure of the outline and
+      where it does not see the object, in seconds, to mark it there too
   nuzky stabilize <project.json> <clip id> [smooth|tripod|off] [--strength <0-1>]
       takes the camera's shake out of a video clip, or holds it still as on a tripod, and saves the project, which must
       not be open in Nuzky; prints how much the picture is enlarged and how much it shakes before and after
@@ -78,6 +85,7 @@ const USAGE: &str = "Usage:
   nuzky vision-models                     download the face, person and subject models
   nuzky vision-models scene               download the scene model of describe_clip and track_object
   nuzky vision-models separation          download the model of split-voice
+  nuzky vision-models object              download the model of cutout
   nuzky vision-models enhance             download the model of enhance
   nuzky split-voice <project.json> [<clip id>...]
       splits the sound of the clips, or of every main-track clip, into clips of the voice and the background on audio
@@ -592,6 +600,56 @@ fn export_alone(project: &Project, clip_id: &str, out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Marks an object in one clip in the project file and follows it, or shows the clip as recorded again.
+fn cutout(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
+    use nuzky_engine::object::{cutout_of, near_us, report, with_mark};
+    let session = nuzky_session::ProjectSession::open(path, nuzky_session::Mode::Write, None)
+        .with_context(|| format!("Cannot open {} for writing; close it in Nuzky first", path.display()))?;
+    let project = session.state()?.project;
+    let (clip, asset) = nuzky_vision::object::clip_of(&project, clip_id)?;
+    let (mut mode, mut at, mut add, mut not) = (None, None, Vec::new(), Vec::new());
+    let mut args = rest.iter();
+    while let Some(&arg) = args.next() {
+        let mut value = || args.next().with_context(|| format!("{arg} needs a value"));
+        match arg {
+            "keep" | "remove" | "off" => mode = Some(arg),
+            "--at" => at = Some((value()?.parse::<f64>().context("--at takes seconds")? * 1e6).round() as i64),
+            "--object" | "--not" => {
+                let point = value()?.split_once(',').and_then(|(x, y)| Some([x.parse().ok()?, y.parse().ok()?]));
+                let point: [f32; 2] = point.with_context(|| format!("{arg} takes a point such as 0.5,0.4"))?;
+                if arg == "--object" { &mut add } else { &mut not }.push(point);
+            }
+            _ => bail!("{USAGE}"),
+        }
+    }
+    let mut cutout = cutout_of(clip).clone();
+    if mode == Some("off") {
+        cutout = Cutout::None;
+    } else {
+        if let Some(at) = at {
+            install_models(nuzky_vision::models::OBJECT)?;
+            let mark = nuzky_vision::object::mark_at((clip, asset), at, (&add, &not), &cache_dir())?;
+            cutout = with_mark(&cutout, mark, near_us(asset));
+        }
+        let Cutout::Object { remove, .. } = &mut cutout else { bail!("Mark the object first with --at and --object") };
+        *remove = mode.map_or(*remove, |mode| mode == "remove");
+    }
+    let edit = serde_json::json!({"type": "updateClip", "clipId": clip_id, "cutout": cutout});
+    session.edit(vec![serde_json::from_value(edit)?], None, nuzky_session::Expect::default())?;
+    session.flush()?;
+    let project = session.state()?.project;
+    session.disconnect()?;
+    prepare_mattes(&project)?;
+    let clip = project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == clip_id);
+    let report = clip.and_then(|clip| report(&cache_dir(), &project, clip));
+    let seconds = |parts: Vec<(i64, i64)>| -> Vec<[f64; 2]> {
+        parts.into_iter().map(|(from, to)| [from as f64 / 1e6, to as f64 / 1e6]).collect()
+    };
+    let report = report.map(|r| serde_json::json!({"unsure": seconds(r.unsure), "gone": seconds(r.gone)}));
+    println!("{}", serde_json::json!({"cutout": cutout, "report": report}));
+    Ok(())
+}
+
 /// Stabilizes one video clip in the project file, or shows it as recorded again.
 fn stabilize(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
     let session = nuzky_session::ProjectSession::open(path, nuzky_session::Mode::Write, None)
@@ -711,7 +769,7 @@ fn enhance(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// Finds the person in the frames that clips with a background show and measures the eyes clips with eye contact
+/// Finds the person in the frames that clips with a background show, follows the objects cut out of clips and measures the eyes clips with eye contact
 /// show, downloading the person and face models first, measures the camera's motion of stabilized clips and makes the
 /// copies of enhanced ones.
 fn prepare_mattes(project: &Project) -> Result<()> {
@@ -719,7 +777,11 @@ fn prepare_mattes(project: &Project) -> Result<()> {
     let eyes = nuzky_engine::eyes::missing(&cache_dir(), project);
     let motion = nuzky_engine::stabilize::missing(&cache_dir(), project);
     let copies = nuzky_engine::enhance::missing(&cache_dir(), project);
-    if missing.is_empty() && eyes.is_empty() && motion.is_empty() && copies.is_empty() {
+    let objects = nuzky_engine::object::missing(&cache_dir(), project);
+    if !objects.is_empty() {
+        install_models(nuzky_vision::models::OBJECT)?;
+    }
+    if missing.is_empty() && objects.is_empty() && eyes.is_empty() && motion.is_empty() && copies.is_empty() {
         return Ok(());
     }
     if !copies.is_empty() {
@@ -738,6 +800,8 @@ fn prepare_mattes(project: &Project) -> Result<()> {
     }
     let what = if !missing.is_empty() || !eyes.is_empty() {
         "Finding the person"
+    } else if !objects.is_empty() {
+        "Following the object"
     } else if !motion.is_empty() {
         "Measuring the camera's motion"
     } else {
@@ -745,6 +809,8 @@ fn prepare_mattes(project: &Project) -> Result<()> {
     };
     let seconds: usize =
         missing.iter().chain(&eyes).chain(&motion).chain(&copies).map(|(_, chunks)| chunks.len() * 2).sum();
+    let followed = |(asset, tracks): &(_, Vec<_>)| nuzky_engine::object::chunks_left(&cache_dir(), asset, tracks) * 2;
+    let seconds = seconds + objects.iter().map(followed).sum::<usize>();
     let (start, cancel, mut shown) = (Instant::now(), AtomicBool::new(false), 0);
     nuzky_vision::matte::prepare(project, &cache_dir(), &nuzky_analysis::models_dir(), &cancel, &mut |done| {
         let pct = (done * 100.0) as u32;
@@ -963,6 +1029,7 @@ fn main() -> Result<()> {
         }
         ["vision-models"] => install_models(&[nuzky_vision::models::BACKGROUND, nuzky_vision::models::ALL].concat())?,
         ["vision-models", "separation"] => install_models(nuzky_vision::models::SEPARATION)?,
+        ["vision-models", "object"] => install_models(nuzky_vision::models::OBJECT)?,
         ["vision-models", "enhance"] => install_models(nuzky_vision::models::ENHANCE)?,
         ["split-voice", project, clips @ ..] => split_voice(Path::new(project), clips)?,
         ["voices"] => println!("{}", serde_json::to_string_pretty(&nuzky_mcp::read_aloud::list())?),
@@ -1067,6 +1134,7 @@ fn main() -> Result<()> {
         }
         ["chroma-key", project, clip, rest @ ..] => chroma_key(Path::new(project), clip, rest)?,
         ["sound-effects", project, clip, rest @ ..] => sound_effects(Path::new(project), clip, rest)?,
+        ["cutout", project, clip, rest @ ..] => cutout(Path::new(project), clip, rest)?,
         ["stabilize", project, clip, rest @ ..] => stabilize(Path::new(project), clip, rest)?,
         ["curve", project, clip, keyframe, ease] => curve(Path::new(project), clip, keyframe, ease)?,
         ["enhance", project, clip, rest @ ..] => enhance(Path::new(project), clip, rest)?,

@@ -80,8 +80,8 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic("sound", "How a voice and music sound", "what a recording needs: noise, echo, loudness, one ear; a WAV"),
     topic(
         "look",
-        "Log footage, green screens and what is behind a person",
-        "log footage, LUT, a green or blue screen, a blurred or replaced background",
+        "Log footage, green screens, objects and what is behind a person",
+        "log footage, LUT, a green or blue screen, a blurred or replaced background, an object to cut out",
     ),
     topic("speed", "Freeze, speed, slow motion and reverse", "a freeze frame, speed, slow motion, reverse"),
 ];

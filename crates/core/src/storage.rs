@@ -14,9 +14,9 @@ use serde::Serialize;
 /// echo-free versions, and downloaded sounds
 /// not added yet.
 const SOUND: &[&str] = &["pcm", "stems", "voice", "dereverb", "sounds", "speech"];
-/// Preview copies of heavy video, outlines of the person, measured eyes and camera motion, cover masks, project cards,
+/// Preview copies of heavy video, outlines of the person and of objects, measured eyes and camera motion, cover masks, project cards,
 /// pictures sent to agents and what agents are told the files show.
-const PICTURES: &[&str] = &["proxy", "matte", "eyes", "motion", "masks", "posters", "attachments", "looks"];
+const PICTURES: &[&str] = &["proxy", "matte", "object", "eyes", "motion", "masks", "posters", "attachments", "looks"];
 const YOUTUBE: &[&str] = &["youtube"];
 /// The sharper copies of enhanced clips, apart as they are large and take minutes to make again.
 const ENHANCED: &[&str] = &["enhanced"];
@@ -168,6 +168,8 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
         StorageGroupId::Sound => &[
             "proxy",
             "matte",
+            "object",
+            "object-look",
             "glance",
             "eyes",
             "stabilize",
@@ -194,6 +196,8 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
             "level",
             "proxy",
             "matte",
+            "object",
+            "object-look",
             "glance",
             "eyes",
             "stabilize",
@@ -211,6 +215,7 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
         "vision-models",
         "separation-model",
         "enhance-model",
+        "object-model",
         "voice-model",
         "screen-recording",
         "voiceover",
@@ -233,6 +238,7 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
             "Nuzky to finish preparing the sound"
         }
         "proxy" => "the preview copy of your video",
+        "object" | "object-look" => "Nuzky to finish following the object",
         "matte" | "glance" | "cover-mask" | "cover-pick" => "Nuzky to finish finding the person",
         "eyes" => "Nuzky to finish measuring the eyes",
         "stabilize" => "Nuzky to finish measuring the camera's motion",

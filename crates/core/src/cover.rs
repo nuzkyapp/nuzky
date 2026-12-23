@@ -182,7 +182,7 @@ pub fn draw(
     Ok((renderer.render_thumbnail(project, thumbnail, frame, mask, width)?, false))
 }
 
-/// How many chunks of person outlines the project's clip backgrounds still wait for, which a cover's frame shows as
+/// How many chunks of person and object outlines the project's clips still wait for, which a cover's frame shows as
 /// recorded until they are made; none for a cover made from an image.
 pub fn waiting_mattes(project: &Project, thumbnail: &Thumbnail, cache: &Path) -> usize {
     if thumbnail.image.is_some() {
@@ -192,7 +192,11 @@ pub fn waiting_mattes(project: &Project, thumbnail: &Thumbnail, cache: &Path) ->
     let eyes = nuzky_engine::eyes::missing(cache, project);
     let motion = nuzky_engine::stabilize::missing(cache, project);
     let copies = nuzky_engine::enhance::missing(cache, project);
-    missing.iter().chain(&eyes).chain(&motion).chain(&copies).map(|(_, chunks)| chunks.len()).sum()
+    let objects: usize = nuzky_engine::object::missing(cache, project)
+        .iter()
+        .map(|(asset, tracks)| nuzky_engine::object::chunks_left(cache, asset, tracks))
+        .sum();
+    missing.iter().chain(&eyes).chain(&motion).chain(&copies).map(|(_, chunks)| chunks.len()).sum::<usize>() + objects
 }
 
 /// Names of the missing files of the pictures shown at `t_us`.

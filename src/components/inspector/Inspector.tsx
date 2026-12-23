@@ -21,6 +21,8 @@ import { BackgroundSection } from "./BackgroundSection";
 import { ChromaKeySection } from "./ChromaKeySection";
 import { EnhanceSection } from "./EnhanceSection";
 import { EyeContactSection } from "./EyeContactSection";
+import { openFold } from "./folds";
+import { ObjectSection } from "./ObjectSection";
 import { SoundEffectSections } from "./SoundEffectSections";
 import { StabilizeSection } from "./StabilizeSection";
 import { BeatsSection } from "./BeatsSection";
@@ -75,6 +77,14 @@ export const showCaptionText = () => useChosen.setState({ caption: "text" });
 /** Shows a clip's Adjust tab, where its effects' settings are, the next time a video or picture is in the inspector. */
 export const showAdjust = () => useChosen.setState({ video: "adjust", image: "adjust" });
 
+/** Shows a clip's Cut out object section, the next time a video or picture is in the inspector. */
+export const showObject = () => {
+  useChosen.setState({ video: "video", image: "video" });
+  openFold("object");
+  // Its place is below the other sections, out of sight in a low window.
+  requestAnimationFrame(() => document.querySelector("[data-object-section]")?.scrollIntoView({ block: "nearest" }));
+};
+
 function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: Clip; kind: Kind; asset?: Asset; /** A song on a music track, which the video can be cut to. */ music: boolean; chosen: Chosen; onChoose: (c: Chosen) => void }) {
   const c = clip.content;
   const hasSound = kind === "video" && !!asset?.hasAudio;
@@ -118,6 +128,7 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
               <ShapeSection clip={clip} content={c} />
               {asset && <MaskSection clip={clip} asset={asset} />}
               <BackgroundSection clips={[clip]} fold />
+              {asset && <ObjectSection clip={clip} />}
               <ChromaKeySection clips={[clip]} fold />
               {asset?.kind === "video" && <EyeContactSection clips={[clip]} fold />}
               <MotionSection clip={clip} />

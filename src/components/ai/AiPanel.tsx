@@ -33,7 +33,7 @@ import {
   ScanEye,
   ScanFace,
   Scissors,
-  Sparkles,
+  Brush, Sparkles,
   Speech,
   SquarePen,
   Undo2,
@@ -848,6 +848,12 @@ const MODELS = {
     downloading: "Downloading the enhancing model",
     stop: "The AI goes on without it",
   },
+  object: {
+    icon: Brush,
+    text: "The AI needs it to cut an object out of your clip. It runs on this computer, a one-time download.",
+    downloading: "Downloading the object model",
+    stop: "The AI goes on without it",
+  },
   voice: {
     icon: Speech,
     text: "The AI needs it to read a commentary aloud. The voice speaks on this computer, a one-time download.",
@@ -856,8 +862,8 @@ const MODELS = {
   },
 } as const;
 
-const ASKED = { vision: "visionModelQuestion", scene: "sceneModelQuestion", separation: "separationModelQuestion", enhance: "enhanceModelQuestion", voice: "voiceModelQuestion" } as const;
-const GETTING = { vision: "visionModelJob", scene: "sceneModelJob", separation: "separationModelJob", enhance: "enhanceModelJob", voice: "voiceModelJob" } as const;
+const ASKED = { vision: "visionModelQuestion", scene: "sceneModelQuestion", separation: "separationModelQuestion", enhance: "enhanceModelQuestion", object: "objectModelQuestion", voice: "voiceModelQuestion" } as const;
+const GETTING = { vision: "visionModelJob", scene: "sceneModelJob", separation: "separationModelJob", enhance: "enhanceModelJob", object: "objectModelJob", voice: "voiceModelJob" } as const;
 
 /** An agent's job waits for the face and person, the scene, the voice separation or the enhancing model, or for a voice: Download here, and the agent goes on once they are in. */
 function ModelsQuestion({ kind }: { kind: keyof typeof MODELS }) {
@@ -940,6 +946,7 @@ function Conversation() {
   const sceneQuestion = useEditor((s) => s.sceneModelQuestion);
   const separationQuestion = useEditor((s) => s.separationModelQuestion);
   const enhanceQuestion = useEditor((s) => s.enhanceModelQuestion);
+  const objectQuestion = useEditor((s) => s.objectModelQuestion);
   const voiceQuestion = useEditor((s) => s.voiceModelQuestion);
   // The editor's conversation asks for the face and person models and the scene model; Your style's is about the style.
   const project = useContext(About) === "project";
@@ -969,7 +976,7 @@ function Conversation() {
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
-  }, [items, visionQuestion, sceneQuestion, separationQuestion, enhanceQuestion, voiceQuestion, working]);
+  }, [items, visionQuestion, sceneQuestion, separationQuestion, enhanceQuestion, objectQuestion, voiceQuestion, working]);
   const member = useAgent((s) => s.member);
   // Another agent's tab opens at what it does now.
   useLayoutEffect(() => {
@@ -998,7 +1005,7 @@ function Conversation() {
   const team = items[teamAt]?.kind === "team" ? items[teamAt] : null;
   const askedAt = items.slice(0, Math.max(0, teamAt)).findLastIndex((it) => it.kind === "user");
   const stepRunning = last?.kind === "steps" && last.steps.some((s) => s.status === "running");
-  const asking = project && (!!visionQuestion || !!sceneQuestion || !!separationQuestion || !!enhanceQuestion || !!voiceQuestion);
+  const asking = project && (!!visionQuestion || !!sceneQuestion || !!separationQuestion || !!enhanceQuestion || !!objectQuestion || !!voiceQuestion);
   // A reopened chat says when it was, and when today's part of it starts.
   const sentAt = (from: number) => {
     const user = items.slice(from).find((i) => i.kind === "user");
@@ -1046,6 +1053,7 @@ function Conversation() {
         {project && <ModelsQuestion kind="scene" />}
         {project && <ModelsQuestion kind="separation" />}
         {project && <ModelsQuestion kind="enhance" />}
+        {project && <ModelsQuestion kind="object" />}
         {project && <ModelsQuestion kind="voice" />}
         {working && !asking && !team && <WorkingRow spinner={!stepRunning} />}
       </div>

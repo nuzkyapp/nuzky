@@ -391,9 +391,19 @@ pub fn make(project: &Project, empty: &[EmptyClip]) -> Result<(Project, Vec<Stri
             }
             let clip = &mut track.clips[at];
             let over_itself = over_same_footage(project, &track.id, shot);
-            if let ClipContent::Media { asset_id, source_in_us, speed, ramp, eye_contact, stabilize, volume, .. } =
-                &mut clip.content
+            if let ClipContent::Media {
+                asset_id,
+                source_in_us,
+                speed,
+                ramp,
+                eye_contact,
+                stabilize,
+                volume,
+                cutout,
+                ..
+            } = &mut clip.content
             {
+                *cutout = Default::default();
                 if !over_itself && *volume == 0.0 {
                     *volume = detached_volume(&heard, shot);
                 }

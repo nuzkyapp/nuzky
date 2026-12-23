@@ -26,6 +26,8 @@ pub struct ExportModels {
     pub separation: bool,
     /// The model that makes the copies of enhanced clips.
     pub enhance: bool,
+    /// The model that follows the objects cut out of clips.
+    pub object: bool,
     pub size_mb: u64,
 }
 
@@ -41,12 +43,13 @@ pub struct VisionModels {
 }
 
 /// The models of a set: "background" for a clip's background, "person" for a person in a 3D scene, "eyes" for eye
-/// contact, "separation" for splitting sound, "enhance" for enhancing clips, otherwise every model, which covers need.
+/// contact, "object" for cutting an object out of a clip, "separation" for splitting sound, "enhance" for enhancing clips, otherwise every model, which covers need.
 pub fn set(set: Option<&str>) -> &'static [Model] {
     match set {
         Some("background") => vision::BACKGROUND,
         Some("person") => vision::PERSON,
         Some("eyes") => vision::EYES,
+        Some("object") => vision::OBJECT,
         Some("separation") => vision::SEPARATION,
         Some("enhance") => vision::ENHANCE,
         _ => vision::ALL,
@@ -59,6 +62,7 @@ pub fn set_label(set: Option<&str>) -> (&'static str, &'static str) {
         Some("background") => ("Person model", "Downloading the person model"),
         Some("person") => ("Person models", "Downloading the person models"),
         Some("eyes") => ("Face models", "Downloading the face models"),
+        Some("object") => ("Object model", "Downloading the object model"),
         Some("separation") => ("Voice separation model", "Downloading the voice separation model"),
         Some("enhance") => ("Enhancing model", "Downloading the enhancing model"),
         _ => ("Cover models", "Downloading cover models"),
@@ -97,6 +101,7 @@ fn models_to_get(project: &Project, cache: &Path) -> Vec<(&'static [Model], &'st
     [
         (mattes, vision::BACKGROUND, "person model"),
         (held, vision::MASK, "subject model"),
+        (!nuzky_engine::object::missing(cache, project).is_empty(), vision::OBJECT, "object model"),
         (eyes, vision::EYES, "face models"),
         (!nuzky_engine::enhance::missing(cache, project).is_empty(), vision::ENHANCE, "enhancing model"),
     ]
@@ -141,7 +146,12 @@ pub fn prepare_mattes(project: &Project, cache: &Path, cancel: &AtomicBool, repo
     let rest = nuzky_engine::enhance::off(project);
     let person = !nuzky_engine::matte::missing(cache, project).is_empty()
         || !nuzky_engine::eyes::missing(cache, project).is_empty();
-    let phase = if person { "Finding the person" } else { "Measuring the camera's motion" };
+    let object = !nuzky_engine::object::missing(cache, project).is_empty();
+    let phase = match (person, object) {
+        (_, true) => "Following the object",
+        (true, false) => "Finding the person",
+        (false, false) => "Measuring the camera's motion",
+    };
     nuzky_vision::matte::prepare(&rest, cache, &models_dir(), cancel, &mut |p| report(p, Some(phase)))?;
     nuzky_vision::matte::prepare(project, cache, &models_dir(), cancel, &mut |p| report(p, Some("Enhancing")))
 }
@@ -201,6 +211,110 @@ pub fn enhancing(project: &Project, cache: &Path, clip_ids: &[String]) -> Enhanc
         clips: clips.filter_map(|c| Some((c.id.clone(), about(c)?))).collect(),
         waiting: missing(cache, project).into_iter().map(|(asset, _)| asset.path).collect(),
     }
+}
+
+/// How following the objects cut out of the clips of a project is getting on.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Serialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Following {
+    /// Files whose objects are not followed through all their clips show, whether or not a job works on them now.
+    pub waiting: Vec<String>,
+    /// Those of them the user stopped, or that failed.
+    pub stopped: Vec<String>,
+    pub clips: std::collections::HashMap<String, FollowedClip>,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowedClip {
+    /// Parts of the timeline, from and to, where the model is not sure of the outline.
+    pub unsure: Vec<(i64, i64)>,
+    /// Parts where it does not see the object.
+    pub gone: Vec<(i64, i64)>,
+}
+
+pub fn following(
+    project: &Project,
+    cache: &Path,
+    clip_ids: &[String],
+    stopped: &std::collections::HashSet<String>,
+) -> Following {
+    use nuzky_engine::object::{missing, report};
+    let about = |clip: &nuzky_engine::model::Clip| {
+        let report = report(cache, project, clip)?;
+        Some(FollowedClip { unsure: report.unsure, gone: report.gone })
+    };
+    let clips = project.tracks.iter().flat_map(|t| &t.clips).filter(|c| clip_ids.contains(&c.id));
+    let waiting: Vec<String> = missing(cache, project).into_iter().map(|(asset, _)| asset.path).collect();
+    Following {
+        clips: clips.filter_map(|c| Some((c.id.clone(), about(c)?))).collect(),
+        stopped: waiting.iter().filter(|path| stopped.contains(*path)).cloned().collect(),
+        waiting,
+    }
+}
+
+/// What a mark selects in a clip's picture, for the brush.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectLook {
+    /// The mark in the frame at the playhead. Before the first stroke it is the one saved there, or one that selects
+    /// again what following the object gave the frame; without points when there is neither.
+    pub mark: nuzky_engine::model::CutoutMark,
+    pub width: u32,
+    pub height: u32,
+    /// Whether the model is sure of the outline.
+    pub sure: bool,
+}
+
+/// What `mark`, or what the clip has at `t_us` of the timeline without one, selects in the picture there: the look and
+/// the outline's alpha over the whole upright picture.
+pub fn look_at_object(
+    project: &Project,
+    cache: &Path,
+    clip_id: &str,
+    t_us: i64,
+    mark: Option<nuzky_engine::model::CutoutMark>,
+    cancel: &AtomicBool,
+) -> anyhow::Result<(ObjectLook, Vec<u8>)> {
+    use nuzky_engine::model::CutoutMark;
+    use nuzky_engine::object::{marks_of, shown_at};
+    use nuzky_vision::object::{clip_of, followed, look, points_of};
+    let (clip, asset) = clip_of(project, clip_id)?;
+    anyhow::ensure!(clip.contains(t_us), "INVALID_RANGE: move the playhead over the clip");
+    let at_us = shown_at(clip, asset, t_us);
+    // Two playheads on one frame of the file mean one mark.
+    let near = nuzky_engine::object::near_us(asset);
+    let own = marks_of(clip).iter().find(|m| (m.at_us - at_us).abs() <= near);
+    let empty = |at_us| {
+        let mark = CutoutMark { at_us, add: Vec::new(), remove: Vec::new() };
+        (ObjectLook { mark, width: 0, height: 0, sure: true }, Vec::new())
+    };
+    let mark = match mark.or_else(|| own.cloned()) {
+        Some(mark) => mark,
+        None => match followed(asset, marks_of(clip), at_us, cache)? {
+            Some(there) => {
+                let mark = CutoutMark { at_us, add: points_of(&there), remove: Vec::new() };
+                let look = ObjectLook { mark, width: there.width, height: there.height, sure: true };
+                return Ok((look, there.alpha));
+            }
+            None => {
+                // The first stroke finds the frame read and the model loaded.
+                if vision::missing(vision::OBJECT, &models_dir()).is_empty() {
+                    nuzky_vision::object::warm(asset, at_us, &models_dir(), cancel)?;
+                }
+                return Ok(empty(at_us));
+            }
+        },
+    };
+    if mark.add.is_empty() {
+        let (look, alpha) = empty(mark.at_us);
+        return Ok((ObjectLook { mark, ..look }, alpha));
+    }
+    let there = look(asset, &mark, &models_dir(), cancel)?;
+    Ok((ObjectLook { mark, width: there.width, height: there.height, sure: there.sure }, there.alpha))
 }
 
 /// One picture of a clip before and after enhancing.
@@ -267,6 +381,7 @@ pub fn export_models(project: &Project, cache: &Path) -> ExportModels {
         eyes: sets.iter().any(|(set, _)| *set == vision::EYES),
         separation: sets.iter().any(|(set, _)| *set == vision::SEPARATION),
         enhance: sets.iter().any(|(set, _)| *set == vision::ENHANCE),
+        object: sets.iter().any(|(set, _)| *set == vision::OBJECT),
         size_mb: bytes.div_ceil(1_000_000),
     }
 }

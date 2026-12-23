@@ -56,7 +56,11 @@ import {
   ZoomIn,
   ZoomOut,
   type LucideIcon,
+  Brush,
 } from "lucide-react";
+import { showObject } from "../components/inspector/Inspector";
+import { api } from "./api";
+import { startMarking } from "./object";
 import { RESTS_IN_COVER, RESTS_IN_FULL, WORKS_IN_REELS, runAction } from "./actions";
 import { openCover, useCover } from "./cover";
 import { ACTIONS, type ActionId } from "./keys";
@@ -317,6 +321,25 @@ export const COMMANDS: Command[] = [
       return pictures.some((f) => !isEnhanced(f!.clip)) ? null : "This clip is enhanced already.";
     },
     run: () => void enhanceClips(useEditor.getState().selection),
+  },
+  {
+    id: "cut-out-object",
+    label: "Cut out object",
+    group: "Inspector",
+    icon: Brush,
+    terms: "mask rotoscope brush remove background object vyříznout objekt štětec odstranit pozadí maska auto pes",
+    why: () => {
+      const { snap, selection } = useEditor.getState();
+      if (locked()) return AI_EDITING;
+      const found = snap && selection.length === 1 ? findClip(snap.project, selection[0]) : undefined;
+      return found?.clip.content.type === "media" && found.track.kind === "video" ? null : "Select one video or image clip first.";
+    },
+    run: () => {
+      const [clipId] = useEditor.getState().selection;
+      // Without its model the section says how large that is and offers the download.
+      showObject();
+      void api.visionModels("object").then((m) => m.downloaded && !m.unavailable && startMarking(clipId));
+    },
   },
   button("rotate", "Rotate 90°", "Timeline", RotateCwSquare, "turn otočit natočit", "[data-rotate]"),
   {

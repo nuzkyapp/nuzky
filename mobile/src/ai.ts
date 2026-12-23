@@ -1074,7 +1074,7 @@ export async function makeCover() {
   if (useAi.getState().turn) set({ cover: false });
 }
 
-const QUESTION_JOB: Record<ModelKind, string> = { speech: 'speech-model', vision: 'vision-models', scene: 'scene-model', separation: 'separation-model', enhance: 'enhance-model', voice: 'voice-model' };
+const QUESTION_JOB: Record<ModelKind, string> = { speech: 'speech-model', vision: 'vision-models', scene: 'scene-model', separation: 'separation-model', enhance: 'enhance-model', object: 'object-model', voice: 'voice-model' };
 
 /** What the download a question asks about adds up to, in bytes; for the speech model, with what the spoken language needs. */
 export function questionBytes(question: ModelQuestion, speech = useModels.getState().speech) {

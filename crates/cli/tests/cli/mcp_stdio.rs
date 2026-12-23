@@ -714,7 +714,7 @@ fn initialize_list_state_edit_end_undo_over_stdio() {
     let mut c = Client::new(true);
     let list = c.rpc("tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 69);
+    assert_eq!(tools.len(), 70);
     let styles = tools.iter().find(|t| t["name"] == "text_styles").unwrap();
     assert_eq!(styles["annotations"]["readOnlyHint"], true);
     let beats = tools.iter().find(|t| t["name"] == "cut_to_beats").unwrap();
@@ -2535,6 +2535,10 @@ fn cover_tools_name_missing_models_and_never_download_them() {
     assert!(loose.contains("INVALID_ARGUMENTS"), "{loose}");
     let sharper = c.error("enhance_clip", json!({"clip_id":still,"compare_at_us":0}));
     assert!(sharper.contains("MODEL_MISSING") && sharper.contains("nuzky vision-models enhance"), "{sharper}");
+    let nowhere = c.error("mark_object", json!({"clip_id":still,"at_us":0,"object":[[0.5,0.5]]}));
+    assert!(nowhere.contains("pass run_id"), "{nowhere}");
+    let marked = c.error("mark_object", json!({"clip_id":still,"at_us":0,"object":[[0.5,0.5]],"dry_run":true}));
+    assert!(marked.contains("MODEL_MISSING") && marked.contains("nuzky vision-models object"), "{marked}");
     // A voice is named, reads only what it speaks, and only a clip read aloud says another text.
     let speech = json!({"run_id":run,"text":"Hello.","voice":"en-heart","start_us":0});
     let voice = c.error("add_speech", speech);

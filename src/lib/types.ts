@@ -661,6 +661,11 @@ export type ClipContent = {
    */
   chromaKey?: ChromaKey,
   /**
+   * An object marked in the picture (video and image clips), kept without its surroundings or taken out of them
+   * (`crate::object`). `background` then fills what is gone; without one the tracks below show through.
+   */
+  cutout?: Cutout,
+  /**
    * The part of its file's sound the clip plays (clips on audio tracks): all of it, or after `SplitSound` the
    * voice or what is left without it (`crate::stems`). The two add up to the whole sound.
    */
@@ -898,6 +903,42 @@ export type CutTrack = {
    * such as a caption whose words were all cut, is kept whole, with the silence around its words.
    */
   leadUs?: number,
+};
+
+/**
+ * An object cut out of a video or image clip (`crate::object`): it is marked in one or more frames and followed through
+ * the others.
+ */
+export type Cutout = {
+  "type": "none"
+} | {
+  "type": "object",
+  /**
+   * The frames it is marked in, by time; every other frame follows the nearest of them.
+   */
+  marks: Array<CutoutMark>,
+  /**
+   * False keeps the object and takes out everything else, true takes the object out and keeps the rest.
+   */
+  remove?: boolean,
+};
+
+/**
+ * What is the object in one frame of a clip's file. A mark without `add` says that it is not in the picture there.
+ */
+export type CutoutMark = {
+  /**
+   * The time in the file, not on the timeline; 0 in an image.
+   */
+  atUs: number,
+  /**
+   * Points on the object, `[x, y]` from the left and the top of the clip's whole upright picture, 0 to 1.
+   */
+  add: Array<[number, number]>,
+  /**
+   * Points that are not the object.
+   */
+  remove?: Array<[number, number]>,
 };
 
 /**
@@ -1151,6 +1192,11 @@ export type EditCmd = {
    * recorded. Send the whole key to change one of its values.
    */
   chromaKey?: ChromaKey | null,
+  /**
+   * Video and image clips: cuts out an object marked in the picture. Mark it with `mark_object`, which finds the
+   * times and points; `{"type": "none"}` shows the picture as recorded. Sent whole, with every mark.
+   */
+  cutout?: Cutout | null,
   /**
    * Shape clips: their size, fill, outline and corners, all at once.
    */
@@ -1449,6 +1495,10 @@ export type ExportModels = {
    * The model that makes the copies of enhanced clips.
    */
   enhance: boolean,
+  /**
+   * The model that follows the objects cut out of clips.
+   */
+  object: boolean,
   sizeMb: number,
 };
 
@@ -1518,6 +1568,34 @@ export type Filmstrip = {
    */
   intervalUs: number,
   count: number,
+};
+
+export type FollowedClip = {
+  /**
+   * Parts of the timeline, from and to, where the model is not sure of the outline.
+   */
+  unsure: Array<[number, number]>,
+  /**
+   * Parts where it does not see the object.
+   */
+  gone: Array<[number, number]>,
+};
+
+/**
+ * How following the objects cut out of the clips of a project is getting on.
+ */
+export type Following = {
+  /**
+   * Files whose objects are not followed through all their clips show, whether or not a job works on them now.
+   */
+  waiting: Array<string>,
+  /**
+   * Those of them the user stopped, or that failed.
+   */
+  stopped: Array<string>,
+  clips: {
+    [key in string]: FollowedClip
+  },
 };
 
 /**
@@ -1593,7 +1671,7 @@ export type ImportedKeys = {
 
 export type JobEvent = {
   id: string,
-  kind: "audio" | "proxy" | "matte" | "eyes" | "stabilize" | "enhance" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "voice-model" | "split-sound" | "speech" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats",
+  kind: "audio" | "proxy" | "matte" | "eyes" | "stabilize" | "enhance" | "object" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "object-model" | "voice-model" | "split-sound" | "speech" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats",
   label: string,
   status: "running" | "done" | "failed" | "cancelled",
   progress: number,
@@ -1841,11 +1919,11 @@ export type MicLevel = {
  */
 export type MicWarning = "loud" | "quiet" | "silent";
 
-export type ModelKind = "speech" | "vision" | "scene" | "separation" | "enhance" | "voice";
+export type ModelKind = "speech" | "vision" | "scene" | "separation" | "enhance" | "voice" | "object";
 
 /**
  * What the user is asked, sent as `speech-model-question`, `vision-model-question`, `scene-model-question`,
- * `separation-model-question`, `enhance-model-question` or `voice-model-question`; null closes it.
+ * `separation-model-question`, `enhance-model-question`, `voice-model-question` or `object-model-question`; null closes it.
  */
 export type ModelQuestion = {
   id: string,
@@ -1876,6 +1954,23 @@ export type NoVoice = {
    * The voices that speak the text's language, or may when it is not known.
    */
   instead: Array<string>,
+};
+
+/**
+ * What a mark selects in a clip's picture, for the brush.
+ */
+export type ObjectLook = {
+  /**
+   * The mark in the frame at the playhead. Before the first stroke it is the one saved there, or one that selects
+   * again what following the object gave the frame; without points when there is neither.
+   */
+  mark: CutoutMark,
+  width: number,
+  height: number,
+  /**
+   * Whether the model is sure of the outline.
+   */
+  sure: boolean,
 };
 
 /**

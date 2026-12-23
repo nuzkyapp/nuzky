@@ -15,6 +15,7 @@ mod qa_layout;
 mod qa_level;
 mod qa_log;
 mod qa_matte;
+mod qa_object;
 mod qa_proxy;
 mod qa_recap;
 mod qa_retime;

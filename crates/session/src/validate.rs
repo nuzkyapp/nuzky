@@ -554,6 +554,7 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
             log,
             lut,
             chroma_key,
+            cutout,
             stem,
         } => {
             let asset =
@@ -681,6 +682,16 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
                     clip.id
                 );
             }
+            ensure!(
+                cutout.is_none() || picture,
+                "INVALID_PROJECT: clip {} cuts an object out of media without a picture",
+                clip.id
+            );
+            ensure!(
+                cutout.valid(),
+                "INVALID_PROJECT: the cutout of {} needs its marks in order of time, the object in at least one of them, and points from 0 to 1",
+                clip.id
+            );
             adjustments(adjust)?;
         }
         ClipContent::Adjustment { adjust, lut } => {

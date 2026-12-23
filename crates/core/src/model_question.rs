@@ -1,7 +1,7 @@
 //! When an agent's job needs models that are not installed, the app asks the user whether to download them and
 //! downloads them as the panels do: the speech model for a transcript, the face and person models for covers,
 //! reframing and clip backgrounds, the scene model for describing clips and following what words name, the voice
-//! separation model for splitting sound, the enhancing model and the voice that reads a text aloud. Jobs that need the
+//! separation model for splitting sound, the enhancing model, the object model and the voice that reads a text aloud. Jobs that need the
 //! same kind meanwhile wait for the same answer. Each shell shows the question its own way.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,10 +34,11 @@ pub enum ModelKind {
     Separation,
     Enhance,
     Voice,
+    Object,
 }
 
 /// What the user is asked, sent as `speech-model-question`, `vision-model-question`, `scene-model-question`,
-/// `separation-model-question`, `enhance-model-question` or `voice-model-question`; null closes it.
+/// `separation-model-question`, `enhance-model-question`, `voice-model-question` or `object-model-question`; null closes it.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -63,7 +64,7 @@ struct Round {
     outcome: Arc<OnceLock<Result<(), String>>>,
 }
 
-static ROUNDS: Mutex<[Option<Round>; 6]> = Mutex::new([None, None, None, None, None, None]);
+static ROUNDS: Mutex<[Option<Round>; 7]> = Mutex::new([None, None, None, None, None, None, None]);
 
 impl ModelKind {
     /// The event the question goes out as.
@@ -75,6 +76,7 @@ impl ModelKind {
             Self::Separation => "separation-model-question",
             Self::Enhance => "enhance-model-question",
             Self::Voice => "voice-model-question",
+            Self::Object => "object-model-question",
         }
     }
 
@@ -86,6 +88,7 @@ impl ModelKind {
             Self::Separation => "the voice separation model",
             Self::Enhance => "the enhancing model",
             Self::Voice => "the voice",
+            Self::Object => "the object model",
         }
     }
 
@@ -116,6 +119,10 @@ impl ModelKind {
             Self::Enhance => {
                 "Do not call enhance_clip again in this conversation. Go on with the clip as recorded, and tell the \
                  user that Enhance in a clip's Video tab downloads it whenever they want."
+            }
+            Self::Object => {
+                "Do not call mark_object again in this conversation. Go on with the clip as recorded, and tell the \
+                 user that Cut out object in a clip's Video tab downloads it whenever they want."
             }
             Self::Voice => {
                 "Do not ask for a voice again in this conversation. Offer the user the text as a script to read \
@@ -149,6 +156,7 @@ pub fn ask_vision(ui: &dyn Ui, needed: &[Model], cancel: &AtomicBool, progress: 
         _ if all_of(models::SCENE) => ModelKind::Scene,
         _ if all_of(models::SEPARATION) => ModelKind::Separation,
         _ if needed.contains(&models::ENLARGER) => ModelKind::Enhance,
+        _ if all_of(models::OBJECT) => ModelKind::Object,
         _ if voice.is_some() => ModelKind::Voice,
         _ => ModelKind::Vision,
     };
@@ -229,6 +237,7 @@ fn ask(
             ModelKind::Separation => "downloading_separation_model",
             ModelKind::Enhance => "downloading_enhancing_model",
             ModelKind::Voice => "downloading_voice",
+            ModelKind::Object => "downloading_object_model",
         };
         progress.set(if downloading { phase } else { "waiting_for_user" }, None);
         std::thread::sleep(Duration::from_millis(100));
@@ -258,6 +267,7 @@ impl Download {
             ModelKind::Separation => ("separation-model", "Voice separation model"),
             ModelKind::Enhance => ("enhance-model", "Enhancing model"),
             ModelKind::Voice => ("voice-model", "Voice"),
+            ModelKind::Object => ("object-model", "Object model"),
         }
     }
 
@@ -305,6 +315,14 @@ impl Download {
                 progress,
             )
             .map_err(|error| download_failed(error, "the enhancing model")),
+            ModelKind::Object => nuzky_mcp::vision_models::download_models(
+                &self.vision,
+                false,
+                "Downloading the object model",
+                &self.cancel,
+                progress,
+            )
+            .map_err(|error| download_failed(error, "the object model")),
             ModelKind::Voice => {
                 let voice = self.voice.ok_or_else(|| anyhow::anyhow!("The question names no voice"))?;
                 nuzky_mcp::read_aloud::download(voice, &self.cancel, progress)
@@ -379,6 +397,7 @@ pub fn answer(
             (format!("separation-model:{id}"), "The voice separation model is already downloading")
         }
         ModelKind::Enhance => (format!("enhance-model:{id}"), "The enhancing model is already downloading"),
+        ModelKind::Object => (format!("object-model:{id}"), "The object model is already downloading"),
         ModelKind::Voice => {
             (voice.map_or_else(|| format!("voice-model:{id}"), download_job), "The voice is already downloading")
         }

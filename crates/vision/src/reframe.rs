@@ -456,9 +456,19 @@ pub(crate) fn solo(project: &Project, clip: &Clip, asset: &Asset, side: u32) -> 
         transition_in: None,
         ..clip.clone()
     };
-    if let ClipContent::Media { transform, shape, background, eye_contact, stabilize, enhance, chroma_key, .. } =
-        &mut clip.content
+    if let ClipContent::Media {
+        transform,
+        shape,
+        background,
+        eye_contact,
+        stabilize,
+        enhance,
+        chroma_key,
+        cutout,
+        ..
+    } = &mut clip.content
     {
+        *cutout = Default::default();
         *transform = Transform::default();
         *shape = None;
         *background = Background::None;
@@ -664,6 +674,7 @@ pub(crate) fn update(clip_id: &str, transform: Transform) -> EditCmd {
         stabilize: None,
         enhance: None,
         chroma_key: None,
+        cutout: None,
         log: None,
         lut: None,
         shape_style: None,
