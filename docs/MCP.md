@@ -3,7 +3,7 @@
 
 # MCP tools
 
-Every tool of Nuzky's MCP server, `nuzky-app mcp` in the installed app and `nuzky mcp` in a build from source: 71 tools.
+Every tool of Nuzky's MCP server, `nuzky mcp` or `nuzky-app mcp`: 71 tools.
 New to this? Start with [Automate Nuzky](AUTOMATION.md), which connects an agent and goes through three whole edits.
 
 The inputs, the access and the full descriptions come from the running program, so they are what an agent gets. Every example was run against the real server. Ids and keys in them are replaced by names in capitals such as `CLIP_ID`, long numbers are rounded and `"…"` stands for what was left out. A tool that starts a job answers with its `job_id` at once; its example shows the job once [`job`](#job) says it is done. `session_epoch`, which comes with every answer, is not shown. Neither is `timeline`, which every answer about a project with several timelines has: the id and name of the one it is about.

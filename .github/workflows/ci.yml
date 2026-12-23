@@ -114,7 +114,11 @@ jobs:
         if: runner.os == 'Linux' && matrix.part == 'installers'
         run: |
           image=$(realpath target/release/bundle/appimage/*.AppImage)
-          APPIMAGE_EXTRACT_AND_RUN=1 bash scripts/check-command.sh "$image" cli
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          bash scripts/check-command.sh "$image" cli
+          home=$(mktemp -d)
+          HOME=$home PATH="$home/.local/bin:$PATH" "$image" cli command add
+          bash scripts/check-command.sh "$home/.local/bin/nuzky"
           sudo apt-get install -y "$(realpath target/release/bundle/deb/*.deb)"
           bash scripts/check-command.sh nuzky
       - name: Verify the command of the macOS app

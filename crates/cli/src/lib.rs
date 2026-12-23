@@ -130,7 +130,7 @@ const USAGE: &str = "Usage:
   nuzky thumbnail <project.json> cover_9x16|youtube_16x9 <out.png|out.jpg>
       the project's cover or YouTube thumbnail at full size; downloads the mask model first when it needs one
   nuzky command add|remove
-      makes `nuzky` run this copy of Nuzky in every terminal, or takes that back, as Terminal command in Settings does;
+      makes `nuzky` run this copy of Nuzky in every terminal, or takes that back, as Settings › General › Terminal does;
       never replaces another program called nuzky
 ";
 

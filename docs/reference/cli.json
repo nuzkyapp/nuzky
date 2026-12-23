@@ -410,6 +410,30 @@
           "result": "Error: INVALID_ARGUMENTS: mcp requires --project <path> or --current"
         }
       ]
+    },
+    {
+      "title": "The command itself",
+      "about": "How `nuzky` gets into your terminal with each installer: [Automate Nuzky](AUTOMATION.md#the-command-line).",
+      "entries": [
+        {
+          "name": "version",
+          "summary": "The version of Nuzky that `nuzky` runs.",
+          "writes": "Nothing.",
+          "output": "One line on the standard output.",
+          "errors": "None.",
+          "example": "nuzky version",
+          "result": "nuzky 0.1.21-alpha"
+        },
+        {
+          "name": "command",
+          "summary": "Put `nuzky` into your terminal, or take it out again. The first time you start it through the app itself, such as the AppImage with `cli` before the command. Settings › General › Terminal does the same with a click.",
+          "writes": "With `add`, a link in `/usr/local/bin` on macOS, after your password, a script in `~/.local/bin` for the AppImage and the Flatpak, and the folder of `nuzky.exe` in your `PATH` on Windows. `remove` takes only that away.",
+          "output": "A line on the standard output with where the command is, and what to do when your terminal does not look there.",
+          "errors": "Another program called `nuzky` is in that place, a package brought the command and has to remove it, Nuzky runs from its disk image, or it was built from source.",
+          "example": "~/Applications/Nuzky.AppImage cli command add",
+          "result": "nuzky runs this Nuzky, from /home/me/.local/bin/nuzky."
+        }
+      ]
     }
   ]
 }
