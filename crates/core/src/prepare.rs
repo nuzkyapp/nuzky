@@ -259,6 +259,13 @@ impl Drop for Follows {
     }
 }
 
+/// The parts of each file that clips of the open project show enhanced and that are not made yet.
+static TO_ENHANCE: Mutex<Vec<(String, BTreeSet<i64>)>> = Mutex::new(Vec::new());
+
+fn to_enhance() -> MutexGuard<'static, Vec<(String, BTreeSet<i64>)>> {
+    TO_ENHANCE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 impl People {
     pub const ALL: [People; 5] = [People::Motion, People::Eyes, People::Mattes, People::Objects, People::Copies];
 
@@ -327,6 +334,13 @@ impl People {
                 }
             }
         }
+        if self == People::Copies {
+            let parts = missing.iter().filter_map(|(asset, parts)| match parts {
+                Parts::Chunks(chunks) => Some((asset.path.clone(), chunks.clone())),
+                Parts::Objects(_) => None,
+            });
+            *to_enhance() = parts.collect();
+        }
         let models = self.models();
         if missing.is_empty() || (!models.is_empty() && models::require(models, &models_dir()).is_err()) {
             return Vec::new();
@@ -335,6 +349,15 @@ impl People {
             .into_iter()
             .filter(|(asset, _)| Path::new(&asset.path).is_file() && !failed.contains(&asset.path))
             .collect()
+    }
+
+    /// Whether a job making `parts` of `asset` works on one that no clip shows any more, such as after the start of a long
+    /// take was cut off. It stops then, and the one after it makes only what clips show now. Enhancing takes far longer
+    /// than the video plays, so only it asks.
+    pub fn outdated(self, asset: &Asset, parts: &Parts, cache: &Path) -> bool {
+        let (People::Copies, Parts::Chunks(chunks)) = (self, parts) else { return false };
+        let Some(next) = nuzky_engine::enhance::next_chunk(cache, asset, chunks) else { return false };
+        !to_enhance().iter().any(|(path, wanted)| *path == asset.path && wanted.contains(&next))
     }
 
     /// Looks for it in `parts` of `asset`, into `cache`, a part at a time. Answers whether a person is in the

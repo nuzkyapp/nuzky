@@ -2440,7 +2440,6 @@ impl Project {
                     self.tracks[ti].clips[ci].reading = reading;
                 }
                 let sound = crate::audio::has_audio(&asset);
-                let enlarges = crate::enhance::unfit(&asset).is_none();
                 if let ClipContent::Media {
                     asset_id: a,
                     source_in_us,
@@ -2461,11 +2460,11 @@ impl Project {
                     ..
                 } = &mut self.tracks[ti].clips[ci].content
                 {
-                    // The object was marked in the picture of the other media.
+                    // The object was marked in the picture of the other media, and whether footage needs enhancing is up
+                    // to the footage.
                     if *a != asset.id {
-                        *cutout = Cutout::None;
+                        (*cutout, *enhance) = (Cutout::None, false);
                     }
-                    *enhance &= enlarges;
                     *a = asset.id;
                     *source_in_us = source_in;
                     // A picture has no time to play backwards or on a ramp, and no camera that moves.

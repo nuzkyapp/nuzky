@@ -215,6 +215,9 @@ fn ensure_people(state: &AppState, project: &Project, what: People) {
             let result = catching(|| {
                 what.prepare(&asset, &chunks, &cache, &flag, &mut |p| {
                     rep.progress(p, None);
+                    if what.outdated(&asset, &chunks, &cache) {
+                        flag.store(true, Ordering::Relaxed);
+                    }
                     // A paused preview shows each part as it gets done.
                     if drawn.elapsed() > Duration::from_secs(1) {
                         drawn = Instant::now();
