@@ -1139,7 +1139,8 @@ export function setEnhance(ids: string[], enhance: boolean) {
   return editClips(ids, (c) => (c.content.type === "media" ? { type: "updateClip", clipId: c.id, enhance } : null));
 }
 
-/** Stops enhancing the files at `paths`: every clip of them shows its original again, as one undo step. What is made stays. */
+/** Stops enhancing the files at `paths`: every clip of them on the open timeline shows its original again, as one undo step.
+ * What is made stays, and a clip of another timeline goes on once that one is open. */
 export function stopEnhancing(paths: string[]) {
   const project = useEditor.getState().snap?.project;
   if (!project) return;
@@ -1148,10 +1149,11 @@ export function stopEnhancing(paths: string[]) {
   void setEnhance(
     clips.map((c) => c.id),
     false,
-  );
+  ).then(() => paths.forEach((path) => void api.cancelJob(`enhance:${path}`)));
 }
 
-/** Stops measuring how the camera moved in the files at `paths`: every clip of them shows as recorded again, as one undo step. */
+/** Stops measuring how the camera moved in the files at `paths`: every clip of them on the open timeline shows as recorded
+ * again, as one undo step. A clip of another timeline goes on once that one is open. */
 export function stopStabilizing(paths: string[]) {
   const project = useEditor.getState().snap?.project;
   if (!project) return;
@@ -1160,7 +1162,7 @@ export function stopStabilizing(paths: string[]) {
   void setStabilize(
     clips.map((c) => c.id),
     { type: "none" },
-  );
+  ).then(() => paths.forEach((path) => void api.cancelJob(`stabilize:${path}`)));
 }
 
 /**

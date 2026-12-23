@@ -328,7 +328,7 @@ impl People {
         };
         let missing = missing_on(project);
         let wanted: HashSet<&str> = missing.iter().map(|(asset, _)| asset.path.as_str()).collect();
-        // Read only while a job works for one of them.
+        // Read only when needed: each is a copy of the project.
         let closed = LazyCell::new(|| -> Vec<Project> {
             project.closed().filter_map(|(timeline, _)| project.viewing(&timeline.id).ok()).collect()
         });
@@ -350,11 +350,16 @@ impl People {
             }
         }
         if self == People::Copies {
-            let elsewhere = closed.iter().flat_map(&missing_on);
-            let parts = missing.iter().cloned().chain(elsewhere).filter_map(|(asset, parts)| match parts {
-                Parts::Chunks(chunks) => Some((asset.path, chunks)),
-                Parts::Objects(_) => None,
-            });
+            // Each closed timeline is a copy of the project to look at, so only while one has an enhanced clip.
+            let mut clips = project.closed().flat_map(|(_, content)| &content.tracks).flat_map(|t| &t.clips);
+            let elsewhere = clips.any(nuzky_engine::enhance::is_on).then(|| closed.iter().flat_map(&missing_on));
+            let parts =
+                missing.iter().cloned().chain(elsewhere.into_iter().flatten()).filter_map(
+                    |(asset, parts)| match parts {
+                        Parts::Chunks(chunks) => Some((asset.path, chunks)),
+                        Parts::Objects(_) => None,
+                    },
+                );
             *to_enhance() = parts.collect();
         }
         let models = self.models();

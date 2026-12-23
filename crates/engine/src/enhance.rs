@@ -55,7 +55,7 @@ fn gain_path(dir: &Path, key: &str, chunk: i64) -> PathBuf {
     folder(dir).join(format!("{key}.{chunk}.{ENHANCE_VERSION}.gain"))
 }
 
-pub(crate) fn is_on(clip: &Clip) -> bool {
+pub fn is_on(clip: &Clip) -> bool {
     matches!(clip.content, ClipContent::Media { enhance: true, .. })
 }
 
