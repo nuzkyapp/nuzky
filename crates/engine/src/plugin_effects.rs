@@ -298,10 +298,45 @@ fn nuzky_source(uv: vec2<f32>) -> vec4<f32> {
     let bottom = mix(nuzky_texel(i + vec2<i32>(0, 1), size), nuzky_texel(i + 1, size), f.x);
     let c = mix(top, bottom, f.y);
     var rgb = select(vec3<f32>(0.0), c.rgb / c.a, c.a > 0.0);
+    if nuzky_effect.clip.z > 0.0 {
+        return vec4<f32>(nuzky_open(rgb, nuzky_effect.info.w), c.a);
+    }
     if nuzky_effect.info.w > 0.0 {
         rgb = nuzky_hdr_to_sdr(rgb, nuzky_effect.info.w);
     }
     return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), c.a);
+}
+
+// The inverse of `nuzky_bt709_to_bt2020` to the last digit: HLG's square root near black shows an error of 0.0001.
+const nuzky_open_bt709 = mat3x3<f32>(
+    vec3<f32>(1.66051121, -0.12456141, -0.01816769),
+    vec3<f32>(-0.58771059, 1.13296051, -0.10056060),
+    vec3<f32>(-0.07280062, -0.00839911, 1.11872828),
+);
+
+// PQ or HLG as the effect of a built-in transition sees it in an HDR export: BT.709 encoded as SDR is, 1 at reference
+// white, with brighter light above 1 and colours outside BT.709 below 0. `nuzky_close` is its exact inverse, so what
+// the effect passes on keeps its light.
+fn nuzky_open(rgb: vec3<f32>, transfer: f32) -> vec3<f32> {
+    let e = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    var display: vec3<f32>;
+    if transfer < 1.5 {
+        display = nuzky_pq_to_nits(e) / 1000.0;
+    } else {
+        let scene = select((exp((e - 0.55991073) / 0.17883277) + 0.28466892) / 12.0, e * e / 3.0, e <= vec3<f32>(0.5));
+        display = scene * pow(max(dot(scene, nuzky_bt2020_luma), 1e-6), 0.2);
+    }
+    let light = nuzky_open_bt709 * display / 0.203;
+    return sign(light) * pow(abs(light), vec3<f32>(1.0 / 2.4));
+}
+
+fn nuzky_close(c: vec3<f32>, transfer: f32) -> vec3<f32> {
+    let display = max(nuzky_bt709_to_bt2020 * (sign(c) * pow(abs(c), vec3<f32>(2.4))) * 0.203, vec3<f32>(0.0));
+    if transfer < 1.5 {
+        let p = pow(min(display / 10.0, vec3<f32>(1.0)), vec3<f32>(0.1593017578125));
+        return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), vec3<f32>(78.84375));
+    }
+    return nuzky_display_to_hlg(display);
 }
 
 fn nuzky_frame() -> vec4<f32> {
@@ -309,6 +344,9 @@ fn nuzky_frame() -> vec4<f32> {
 }
 
 fn nuzky_shown(c: vec4<f32>) -> vec4<f32> {
+    if nuzky_effect.clip.z > 0.0 {
+        return vec4<f32>(nuzky_close(c.rgb, nuzky_effect.info.w), clamp(c.a, 0.0, 1.0));
+    }
     return clamp(c, vec4<f32>(0.0), vec4<f32>(1.0));
 }
 
