@@ -3,7 +3,7 @@
 
 # MCP tools
 
-Every tool of Nuzky's MCP server, `nuzky-app mcp` in the installed app and `nuzky mcp` in a build from source: 70 tools.
+Every tool of Nuzky's MCP server, `nuzky-app mcp` in the installed app and `nuzky mcp` in a build from source: 71 tools.
 New to this? Start with [Automate Nuzky](AUTOMATION.md), which connects an agent and goes through three whole edits.
 
 The inputs, the access and the full descriptions come from the running program, so they are what an agent gets. Every example was run against the real server. Ids and keys in them are replaced by names in capitals such as `CLIP_ID`, long numbers are rounded and `"…"` stands for what was left out. A tool that starts a job answers with its `job_id` at once; its example shows the job once [`job`](#job) says it is done. `session_epoch`, which comes with every answer, is not shown.
@@ -12,7 +12,7 @@ The inputs, the access and the full descriptions come from the running program, 
 
 | Access | Tools |
 | --- | --- |
-| Only reads | [`get_guide`](#get_guide), [`get_state`](#get_state), [`clip_metadata`](#clip_metadata), [`frame_sheet`](#frame_sheet), [`inspect_image`](#inspect_image), [`describe_clip`](#describe_clip), [`track_object`](#track_object), [`list_history`](#list_history), [`find_broll`](#find_broll), [`get_transcript`](#get_transcript), [`text_styles`](#text_styles), [`get_waveform`](#get_waveform), [`quiet_point`](#quiet_point), [`search_sounds`](#search_sounds), [`inspect_frames`](#inspect_frames), [`activity`](#activity), [`segment_subject`](#segment_subject), [`inspect_thumbnail`](#inspect_thumbnail), [`get_chapters`](#get_chapters), [`get_style`](#get_style), [`list_templates`](#list_templates), [`list_plugins`](#list_plugins), [`suggest_options`](#suggest_options) |
+| Only reads | [`get_guide`](#get_guide), [`get_state`](#get_state), [`clip_metadata`](#clip_metadata), [`frame_sheet`](#frame_sheet), [`inspect_image`](#inspect_image), [`describe_clip`](#describe_clip), [`track_object`](#track_object), [`list_history`](#list_history), [`find_broll`](#find_broll), [`list_speech_models`](#list_speech_models), [`get_transcript`](#get_transcript), [`text_styles`](#text_styles), [`get_waveform`](#get_waveform), [`quiet_point`](#quiet_point), [`search_sounds`](#search_sounds), [`inspect_frames`](#inspect_frames), [`activity`](#activity), [`segment_subject`](#segment_subject), [`inspect_thumbnail`](#inspect_thumbnail), [`get_chapters`](#get_chapters), [`get_style`](#get_style), [`list_templates`](#list_templates), [`list_plugins`](#list_plugins), [`suggest_options`](#suggest_options) |
 | Only reads with some arguments, named at the tool | [`job`](#job), [`analyze`](#analyze), [`edit_transcript`](#edit_transcript), [`get_cuts`](#get_cuts), [`translate_captions`](#translate_captions), [`zoom_on_clicks`](#zoom_on_clicks), [`mark_object`](#mark_object), [`enhance_clip`](#enhance_clip), [`mix_sound`](#mix_sound), [`cut_to_beats`](#cut_to_beats), [`measure_template`](#measure_template), [`plugin_gallery`](#plugin_gallery), [`run_plugin`](#run_plugin) |
 | Changes the project | [`begin_run`](#begin_run), [`apply_edits`](#apply_edits), [`end_run`](#end_run), [`undo_run`](#undo_run), [`undo_to`](#undo_to), [`resolve_recovery`](#resolve_recovery), [`import_media`](#import_media), [`relink_media`](#relink_media), [`import_web_image`](#import_web_image), [`add_youtube_video`](#add_youtube_video), [`add_sticker`](#add_sticker), [`edit_transcript`](#edit_transcript), [`choose_take`](#choose_take), [`correct_words`](#correct_words), [`rough_cut`](#rough_cut), [`build_captions`](#build_captions), [`translate_captions`](#translate_captions), [`reframe`](#reframe), [`follow_object`](#follow_object), [`apply_zooms`](#apply_zooms), [`apply_motion`](#apply_motion), [`zoom_on_clicks`](#zoom_on_clicks), [`mark_object`](#mark_object), [`enhance_clip`](#enhance_clip), [`mix_sound`](#mix_sound), [`add_sound`](#add_sound), [`cut_to_beats`](#cut_to_beats), [`split_voice`](#split_voice), [`add_speech`](#add_speech), [`propose_chapters`](#propose_chapters), [`propose_reels`](#propose_reels), [`make_reels`](#make_reels), [`use_template`](#use_template), [`run_plugin`](#run_plugin) |
 | Writes new files | [`get_cuts`](#get_cuts), [`rough_cut`](#rough_cut), [`export_thumbnail`](#export_thumbnail), [`make_reels`](#make_reels), [`export_video`](#export_video), [`export_timeline`](#export_timeline) |
@@ -26,7 +26,7 @@ Everything but reading needs a server started with `--allow-write`; without it t
 - **Look at the project:** [`get_guide`](#get_guide), [`get_state`](#get_state), [`clip_metadata`](#clip_metadata), [`frame_sheet`](#frame_sheet), [`inspect_image`](#inspect_image), [`describe_clip`](#describe_clip), [`track_object`](#track_object)
 - **Runs, edits and undo:** [`begin_run`](#begin_run), [`apply_edits`](#apply_edits), [`end_run`](#end_run), [`undo_run`](#undo_run), [`list_history`](#list_history), [`undo_to`](#undo_to), [`resolve_recovery`](#resolve_recovery), [`job`](#job)
 - **Add media:** [`import_media`](#import_media), [`relink_media`](#relink_media), [`import_web_image`](#import_web_image), [`add_youtube_video`](#add_youtube_video), [`add_sticker`](#add_sticker), [`find_broll`](#find_broll)
-- **Speech and cuts:** [`transcribe`](#transcribe), [`get_transcript`](#get_transcript), [`analyze`](#analyze), [`edit_transcript`](#edit_transcript), [`choose_take`](#choose_take), [`correct_words`](#correct_words), [`get_cuts`](#get_cuts), [`set_cut_level`](#set_cut_level), [`rough_cut`](#rough_cut)
+- **Speech and cuts:** [`list_speech_models`](#list_speech_models), [`transcribe`](#transcribe), [`get_transcript`](#get_transcript), [`analyze`](#analyze), [`edit_transcript`](#edit_transcript), [`choose_take`](#choose_take), [`correct_words`](#correct_words), [`get_cuts`](#get_cuts), [`set_cut_level`](#set_cut_level), [`rough_cut`](#rough_cut)
 - **Captions and titles:** [`build_captions`](#build_captions), [`translate_captions`](#translate_captions), [`text_styles`](#text_styles)
 - **Picture and camera:** [`reframe`](#reframe), [`follow_object`](#follow_object), [`apply_zooms`](#apply_zooms), [`apply_motion`](#apply_motion), [`zoom_on_clicks`](#zoom_on_clicks), [`mark_object`](#mark_object), [`enhance_clip`](#enhance_clip)
 - **Sound:** [`get_waveform`](#get_waveform), [`quiet_point`](#quiet_point), [`mix_sound`](#mix_sound), [`search_sounds`](#search_sounds), [`add_sound`](#add_sound), [`cut_to_beats`](#cut_to_beats), [`split_voice`](#split_voice), [`add_speech`](#add_speech)
@@ -1222,6 +1222,88 @@ Find B-roll in the project's screen recordings: where the speaker names an app, 
 
 Speech is recognised on this computer. Words are numbered from 0, ranges of words include both ends, and `transcript_key` says which state of the video the numbers belong to.
 
+### list_speech_models
+
+The models `transcribe` can use, with their size and how many words each gets wrong. Only the person downloads or removes one.
+
+**Access:** Only reads.
+
+**Not settled yet:** Added after Nuzky 0.1.21.
+
+**Input**
+
+- `language` (string; optional): Language spoken in the video, such as cs, which recommended depends on; auto when left out.
+
+**Output:** `models` with their `id`, and `used_without_model`, the one `transcribe` takes by itself.
+
+**Example**
+
+```json
+{"name": "list_speech_models", "arguments": {}}
+```
+
+```json
+{
+  "language": "auto",
+  "models": [
+    {
+      "download_mb": 141,
+      "downloaded": false,
+      "good_in": ["en", "es"],
+      "id": "base",
+      "name": "Fast",
+      "recommended": false,
+      "size_mb": 141,
+      "times_quicker_than_most_accurate": 6,
+      "words_wrong_percent": {
+        "cs": 74.9,
+        "de": 25.2,
+        "en": 8.8,
+        "es": 12.9,
+        "fr": 52.6,
+        "it": 18.2,
+        "pl": 38.8,
+        "sk": 68.6,
+        "uk": 44.3
+      }
+    },
+    {
+      "download_mb": 0,
+      "downloaded": true,
+      "good_in": ["en", "de", "es", "it"],
+      "id": "small",
+      "name": "Balanced",
+      "recommended": false,
+      "size_mb": 465,
+      "times_quicker_than_most_accurate": 3,
+      "words_wrong_percent": {
+        "cs": 46.4,
+        "de": 11.3,
+        "en": 6.4,
+        "es": 6.8,
+        "fr": 15.3,
+        "it": 6.8,
+        "pl": 20.4,
+        "sk": 42.9,
+        "uk": 19.7
+      }
+    },
+    "…"
+  ],
+  "picked_by_user": null,
+  "recognises_on": "graphics card",
+  "revision": 0,
+  "used_without_model": "large-v3-turbo-q5_0"
+}
+```
+
+<details>
+<summary>Full description, as agents read it</summary>
+
+The models transcribe can use, as Settings › Models compares them: size, downloaded, recommended for this computer and language, words of 100 each gets wrong and how much quicker it is. used_without_model is transcribe's default. Read it only when the user asks about the models or a transcript is poor. Only the user picks, downloads or removes one, in Settings › Models.
+
+</details>
+
 ### transcribe
 
 Recognise what is said, with a time for every word. Needed once for each recording before anything that works with words.
@@ -1233,7 +1315,7 @@ Recognise what is said, with a time for every word. Needed once for each recordi
 - `again` (boolean; optional): Recognise again with the same model and language, which gives the same; only when the user asks for it.
 - `asset_ids` (array of strings; optional)
 - `language` (string; optional)
-- `model` (string; optional): Installed model name or absolute local .bin path. Defaults to best installed.
+- `model` (string; optional): Id of an installed model from list_speech_models or absolute local .bin path. Defaults to the user's.
 
 **Output:** A job. Its result lists each file with the number of words and the language. Read them with `get_transcript`.
 
@@ -1260,7 +1342,7 @@ Recognise what is said, with a time for every word. Needed once for each recordi
 <details>
 <summary>Full description, as agents read it</summary>
 
-Recognise source files locally and store reusable word timestamps. Omit asset_ids to recognise every heard asset lacking a stored transcript (includes detached sound and the user's own sound files such as a voice-over; sound library music and effects are never heard). Supply asset_ids to recognise them again with another model or language; with the same ones the answer says that nothing would change. language defaults to auto. model defaults to the most accurate installed Whisper model (large-v3-turbo-q5_0, small, base); an absolute local model path is accepted. When none is installed and model is left out, the open Nuzky app asks the user whether to download one: the job's phase is waiting_for_user, then downloading_speech_model, and it goes on by itself; keep waiting. MODEL_DECLINED: the user said no or stopped the download; do not call transcribe again, tell the user what you can do without a transcript. Without the app MODEL_MISSING says what to tell the user. The word timing model of the recognised language (Czech, English) is downloaded once, then word times are measured in the sound; without it they are Whisper's estimates aligned to pauses. Returns job_id; wait with job action wait and call it again while running (phases transcribing, downloading_word_timing_model, measuring_word_times). Result assets lists asset_id, words count, language and word_times: measured or estimated; skipped lists heard assets left out because their file cannot be read, {asset_id, error} (MEDIA_MISSING: relink it with relink_media). Then use get_transcript.
+Recognise source files locally and store reusable word timestamps. Omit asset_ids to recognise every heard asset lacking a stored transcript (includes detached sound and the user's own sound files such as a voice-over; sound library music and effects are never heard). Supply asset_ids and name another model or language to recognise them again, only when the user wants that; otherwise a file with a transcript keeps it and the answer says so. language defaults to auto. model defaults to the one the user picked in Settings, else the most accurate installed (list_speech_models); an absolute local model path is accepted. When none is installed and model is left out, the open Nuzky app asks the user whether to download one: the job's phase is waiting_for_user, then downloading_speech_model, and it goes on by itself; keep waiting. MODEL_DECLINED: the user said no or stopped the download; do not call transcribe again, tell the user what you can do without a transcript. Without the app MODEL_MISSING says what to tell the user. The word timing model of the recognised language (Czech, English) is downloaded once, then word times are measured in the sound; without it they are Whisper's estimates aligned to pauses. Returns job_id; wait with job action wait and call it again while running (phases transcribing, downloading_word_timing_model, measuring_word_times). Result assets lists asset_id, words count, language and word_times: measured or estimated; skipped lists heard assets left out because their file cannot be read, {asset_id, error} (MEDIA_MISSING: relink it with relink_media). Then use get_transcript.
 
 </details>
 

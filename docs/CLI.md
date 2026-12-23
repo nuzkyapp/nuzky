@@ -20,7 +20,7 @@ The usage of each command is the program's own help, which `nuzky` without argum
 - **Projects:** [`new`](#nuzky-new), [`probe`](#nuzky-probe)
 - **Look and export:** [`frame`](#nuzky-frame), [`render`](#nuzky-render), [`timeline`](#nuzky-timeline), [`bench`](#nuzky-bench)
 - **Change a clip:** [`chroma-key`](#nuzky-chroma-key), [`sound-effects`](#nuzky-sound-effects), [`cutout`](#nuzky-cutout), [`stabilize`](#nuzky-stabilize), [`enhance`](#nuzky-enhance), [`curve`](#nuzky-curve)
-- **Voice and sound:** [`split-voice`](#nuzky-split-voice), [`voices`](#nuzky-voices), [`voices download`](#nuzky-voices-download), [`read-aloud`](#nuzky-read-aloud)
+- **Voice and sound:** [`split-voice`](#nuzky-split-voice), [`voices`](#nuzky-voices), [`voices download`](#nuzky-voices-download), [`speech-models`](#nuzky-speech-models), [`speech-models download`](#nuzky-speech-models-download), [`speech-models remove`](#nuzky-speech-models-remove), [`read-aloud`](#nuzky-read-aloud)
 - **Covers:** [`thumbnail-frames`](#nuzky-thumbnail-frames), [`mask`](#nuzky-mask), [`thumbnail`](#nuzky-thumbnail), [`vision-models`](#nuzky-vision-models)
 - **Templates and style:** [`template list`](#nuzky-template-list), [`template save`](#nuzky-template-save), [`template use`](#nuzky-template-use), [`template export`](#nuzky-template-export), [`template import`](#nuzky-template-import), [`style learn`](#nuzky-style-learn), [`style compare`](#nuzky-style-compare), [`style template`](#nuzky-style-template)
 - **The gallery:** [`gallery`](#nuzky-gallery), [`gallery install`](#nuzky-gallery-install), [`gallery prepare`](#nuzky-gallery-prepare), [`gallery index`](#nuzky-gallery-index)
@@ -492,6 +492,100 @@ nuzky voices download <voice id> [--agree-to-terms]
 
 ```sh
 nuzky voices download en-heart
+```
+
+### nuzky speech-models
+
+The models that recognise speech, how good each is and which fits this computer.
+
+```text
+nuzky speech-models [<language>]        the models of transcripts and captions with their size, how many words they get
+    wrong, how quick they are and the one for this computer and the language, such as cs, as JSON
+```
+
+**Not settled yet:** Added after Nuzky 0.1.21.
+
+**Writes:** Nothing.
+
+**Output:** JSON on the standard output.
+
+**Errors:** A language Nuzky does not know.
+
+**Example**
+
+```sh
+nuzky speech-models en
+```
+
+```text
+{
+  "language": "en",
+  "models": [
+    {
+      "download_mb": 141,
+      "downloaded": false,
+      "good_in": [
+        "en",
+        "es"
+      ],
+      "id": "base",
+      "name": "Fast",
+      …
+    },
+    …
+  ],
+  …
+}
+```
+
+### nuzky speech-models download
+
+Download one of those models. Needed once before anything that works with words.
+
+```text
+nuzky speech-models download <model id> [<language>]
+    downloads a model and what recognising the language needs beside it; one that was stopped goes on
+```
+
+**Not settled yet:** Added after Nuzky 0.1.21.
+
+**Writes:** The model in Nuzky's data folder.
+
+**Output:** Progress on the standard error.
+
+**Errors:** There is no such model, no connection or no room on the disk.
+
+**Example**
+
+```sh
+nuzky speech-models download base en
+```
+
+```text
+10%  Downloading speech model
+…
+```
+
+### nuzky speech-models remove
+
+Delete a downloaded model.
+
+```text
+nuzky speech-models remove <model id>   deletes a downloaded model; transcripts and captions made with it stay
+```
+
+**Not settled yet:** Added after Nuzky 0.1.21.
+
+**Writes:** Removes the model from Nuzky's data folder. Transcripts and captions made with it stay.
+
+**Output:** Nothing.
+
+**Errors:** There is no model with this id.
+
+**Example**
+
+```sh
+nuzky speech-models remove base
 ```
 
 ### nuzky read-aloud

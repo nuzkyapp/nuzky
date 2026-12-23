@@ -79,7 +79,7 @@ After connecting by hand, turn on **Agent access** in Settings › AI. Until you
 With `--project` and Nuzky closed, the server does everything itself: it cuts, adds captions and exports. You need two things first:
 
 - **A project file.** Make one in Nuzky and close it, or with `nuzky new`.
-- **The speech model**, for anything that works with words. Transcribe any video once in Nuzky's Transcript tab and it is there. Without the app nobody can be asked about a download, so tools that lack a model answer `MODEL_MISSING` and say how to get it.
+- **A speech model**, for anything that works with words. Transcribe any video once in Nuzky's Transcript tab and it is there, or run `nuzky speech-models download`. Without the app nobody can be asked about a download, so tools that lack a model answer `MODEL_MISSING` and say how to get it.
 
 While the server runs, it holds the project. Opening it for writing a second time fails with `PROJECT_BUSY`.
 
@@ -256,6 +256,6 @@ target/debug/nuzky probe clip.mov
 | `READ_ONLY` | Add `--allow-write`. |
 | `PROJECT_BUSY` | Close the project in Nuzky, or stop the other agent or script. |
 | `RUN_BUSY` | Another agent is editing, or yours forgot `end_run`. |
-| `MODEL_MISSING` | The message says which model and how to get it. For speech, transcribe a video once in Nuzky. |
+| `MODEL_MISSING` | The message says which model and how to get it. For speech, transcribe a video once in Nuzky or run `nuzky speech-models download`. |
 | `OUTPUT_EXISTS` | Choose another file name. |
 | A tool from the reference is missing | Your Nuzky is older than `main`. Update it, or build it from source. |

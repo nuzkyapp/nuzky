@@ -167,6 +167,36 @@
           "result": ""
         },
         {
+          "name": "speech-models",
+          "summary": "The models that recognise speech, how good each is and which fits this computer.",
+          "writes": "Nothing.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "JSON on the standard output.",
+          "errors": "A language Nuzky does not know.",
+          "example": "nuzky speech-models en",
+          "result": "{\n  \"language\": \"en\",\n  \"models\": [\n    {\n      \"download_mb\": 141,\n      \"downloaded\": false,\n      \"good_in\": [\n        \"en\",\n        \"es\"\n      ],\n      \"id\": \"base\",\n      \"name\": \"Fast\",\n      …\n    },\n    …\n  ],\n  …\n}"
+        },
+        {
+          "name": "speech-models download",
+          "summary": "Download one of those models. Needed once before anything that works with words.",
+          "writes": "The model in Nuzky's data folder.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "Progress on the standard error.",
+          "errors": "There is no such model, no connection or no room on the disk.",
+          "example": "nuzky speech-models download base en",
+          "result": "10%  Downloading speech model\n…"
+        },
+        {
+          "name": "speech-models remove",
+          "summary": "Delete a downloaded model.",
+          "writes": "Removes the model from Nuzky's data folder. Transcripts and captions made with it stay.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "Nothing.",
+          "errors": "There is no model with this id.",
+          "example": "nuzky speech-models remove base",
+          "result": ""
+        },
+        {
           "name": "read-aloud",
           "summary": "Have a voice read a text into the project, with captions if you want them.",
           "writes": "Saves the change in the project file. The speech is kept in Nuzky's data folder. Downloads an English voice the first time.",

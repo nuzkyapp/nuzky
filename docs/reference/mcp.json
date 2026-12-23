@@ -507,6 +507,65 @@
       "about": "Speech is recognised on this computer. Words are numbered from 0, ranges of words include both ends, and `transcript_key` says which state of the video the numbers belong to.",
       "entries": [
         {
+          "name": "list_speech_models",
+          "summary": "The models `transcribe` can use, with their size and how many words each gets wrong. Only the person downloads or removes one.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "`models` with their `id`, and `used_without_model`, the one `transcribe` takes by itself.",
+          "arguments": {},
+          "result": {
+            "language": "auto",
+            "models": [
+              {
+                "download_mb": 141,
+                "downloaded": false,
+                "good_in": ["en", "es"],
+                "id": "base",
+                "name": "Fast",
+                "recommended": false,
+                "size_mb": 141,
+                "times_quicker_than_most_accurate": 6,
+                "words_wrong_percent": {
+                  "cs": 74.9,
+                  "de": 25.2,
+                  "en": 8.8,
+                  "es": 12.9,
+                  "fr": 52.6,
+                  "it": 18.2,
+                  "pl": 38.8,
+                  "sk": 68.6,
+                  "uk": 44.3
+                }
+              },
+              {
+                "download_mb": 0,
+                "downloaded": true,
+                "good_in": ["en", "de", "es", "it"],
+                "id": "small",
+                "name": "Balanced",
+                "recommended": false,
+                "size_mb": 465,
+                "times_quicker_than_most_accurate": 3,
+                "words_wrong_percent": {
+                  "cs": 46.4,
+                  "de": 11.3,
+                  "en": 6.4,
+                  "es": 6.8,
+                  "fr": 15.3,
+                  "it": 6.8,
+                  "pl": 20.4,
+                  "sk": 42.9,
+                  "uk": 19.7
+                }
+              },
+              "…"
+            ],
+            "picked_by_user": null,
+            "recognises_on": "graphics card",
+            "revision": 0,
+            "used_without_model": "large-v3-turbo-q5_0"
+          }
+        },
+        {
           "name": "transcribe",
           "summary": "Recognise what is said, with a time for every word. Needed once for each recording before anything that works with words.",
           "changes": ["nuzky"],
