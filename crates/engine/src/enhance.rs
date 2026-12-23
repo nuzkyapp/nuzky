@@ -359,20 +359,29 @@ pub fn png(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// A file being written, removed when it was not moved into its place.
+struct Part(PathBuf);
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        std::fs::remove_file(&self.0).ok();
+    }
+}
+
 /// Writes one chunk of a copy, under a name of its own until it is whole, with the colours a picture of the original
 /// names.
 struct Writer<'a> {
     into: &'a Into<'a>,
     chunk: i64,
-    tmp: PathBuf,
     encoder: ff::encoder::video::Encoder,
     scaler: scaling::Context,
     rgba: frame::Video,
     yuv: frame::Video,
     output: ff::format::context::Output,
+    /// After `output`, which closes the file first: Windows neither moves nor removes an open one.
+    tmp: Part,
     frame_us: i64,
     gains: (f32, u32),
-    whole: bool,
 }
 
 impl<'a> Writer<'a> {
@@ -411,9 +420,9 @@ impl<'a> Writer<'a> {
         let encoder = encoder.open_with(options).context("Opening the H.264 encoder for the enhanced copy failed")?;
         let mut scaler = scaling::Context::get(Pixel::RGBA, w, h, Pixel::YUV420P, w, h, scaling::Flags::BICUBIC)?;
         set_sws_colorspace(&mut scaler, sws_colorspace(space), true, sws_colorspace(space), false);
-        let tmp = folder(into.dir).join(format!(".{}.{}.part", into.key, crate::edit::new_id()));
+        let tmp = Part(folder(into.dir).join(format!(".{}.{}.part", into.key, crate::edit::new_id())));
         let mut output =
-            ff::format::output_as(&tmp, "mp4").with_context(|| format!("Cannot create {}", tmp.display()))?;
+            ff::format::output_as(&tmp.0, "mp4").with_context(|| format!("Cannot create {}", tmp.0.display()))?;
         let mut stream = output.add_stream(codec)?;
         stream.set_parameters(ff::codec::Parameters::from(&encoder));
         stream.set_time_base(TIME_BASE);
@@ -424,15 +433,14 @@ impl<'a> Writer<'a> {
         Ok(Self {
             into,
             chunk,
-            tmp,
             encoder,
             scaler,
             rgba: frame::Video::new(Pixel::RGBA, w, h),
             yuv: frame::Video::new(Pixel::YUV420P, w, h),
             output,
+            tmp,
             frame_us,
             gains: (0.0, 0),
-            whole: false,
         })
     }
 
@@ -469,18 +477,9 @@ impl<'a> Writer<'a> {
         self.encoder.send_eof()?;
         self.write_packets()?;
         self.output.write_trailer()?;
-        let gain = self.gains.0 / self.gains.1.max(1) as f32;
-        self.into.keep(self.chunk, AssetKind::Video, gain, &self.tmp)?;
-        self.whole = true;
-        Ok(())
-    }
-}
-
-impl Drop for Writer<'_> {
-    fn drop(&mut self) {
-        if !self.whole {
-            std::fs::remove_file(&self.tmp).ok();
-        }
+        let Self { into, chunk, output, tmp, gains, .. } = self;
+        drop(output);
+        into.keep(chunk, AssetKind::Video, gains.0 / gains.1.max(1) as f32, &tmp.0)
     }
 }
 
