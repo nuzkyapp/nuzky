@@ -3,7 +3,7 @@ import type { GalleryPlugin, GalleryState } from "./gallery";
 import type { StorageUsage, StyleSettings, TelemetryStatus } from "./types";
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
 import type { ColorLook, LutInfo } from "./color";
-import type { AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, ExportModels, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplatePreview, TemplateView, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomSuggestions, ZoomsApplied, VoiceoverState } from "./types";
+import type { AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, ExportModels, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomSuggestions, ZoomsApplied, VoiceoverState } from "./types";
 import { WINDOWS } from "./system";
 
 /**
@@ -132,6 +132,18 @@ export const api = {
   /** The tour's AI edit of the open sample, as one run; CANCELLED when Stop ended it. */
   sampleRun: (epoch: Epoch) => invoke<SampleRun>("sample_run", { expectedEpoch: epoch }),
   /** The CapCut draft in that folder as a new project, opened at once; the draft stays as it was. */
+  listTemplates: () => invoke<TemplateInfo[]>("list_templates"),
+  /** The picture of a template's card as a data URL; null when it cannot be drawn. */
+  templatePoster: (id: string) => invoke<string | null>("template_poster", { id }),
+  /** What saving the project at `path` as a template would keep and leave out. */
+  templatePlan: (path: string) => invoke<TemplatePlan>("template_plan", { path }),
+  /** `empty`: the clips that become empty shots, with what belongs there. */
+  saveTemplate: (path: string, name: string, empty: EmptyClip[], replace: boolean) => invoke<TemplateInfo>("save_template", { path, name, empty, replace }),
+  newProjectFromTemplate: (id: string) => invoke<Snapshot>("new_project_from_template", { id }),
+  importTemplate: (path: string) => invoke<TemplateInfo>("import_template", { path }),
+  exportTemplate: (id: string, path: string) => invoke<void>("export_template", { id, path }),
+  renameTemplate: (id: string, name: string) => invoke<TemplateInfo>("rename_template", { id, name }),
+  trashTemplate: (id: string) => invoke<void>("trash_template", { id }),
   openCapCutDraft: (path: string) => invoke<Snapshot>("open_capcut_draft", { path }),
   /** A PNG data URL of the picture CapCut keeps of a draft, or null. */
   capCutDraftCover: (path: string) => invoke<string | null>("capcut_draft_cover", { path }),

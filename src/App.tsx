@@ -45,6 +45,7 @@ import { listenEffects, listenPlugins, runPlugin, usePlugins, warnExported } fro
 import { exportVideo } from "./components/ExportDialog";
 import { addProjects, findDrafts, listenStyle, loadStyle, useStyle } from "./lib/style";
 import { listenTemplate, measure, useTemplate } from "./lib/template";
+import { TEMPLATE_EXTENSION, importTemplate } from "./lib/templates";
 import { closeCover, closeExport, deleteOverlay, deleteText, loadModels as loadVisionModels, onCoverJob, selectedOverlay, useCover } from "./lib/cover";
 import { answerNextSave, savesAsked } from "./lib/exportFolder";
 import { candidateOf, closeReels, onReelsJob, openReelsToFind, playEnding, toggleReelPlay, useReels } from "./lib/reels";
@@ -413,6 +414,8 @@ function useBackendEvents() {
         if ((p.type === "enter" || p.type === "over") && hasMedia) useEditor.setState({ fileDrag: { x: p.position.x / dpr, y: p.position.y / dpr, kind: single, several } });
         if (p.type === "leave" || p.type === "drop") useEditor.setState({ fileDrag: null });
         if (p.type !== "drop" || useEditor.getState().snap?.recovery) return;
+        const template = p.paths.find((path) => path.toLowerCase().endsWith(`.${TEMPLATE_EXTENSION}`));
+        if (template) return void importTemplate(template);
         // On the home screen a dropped project opens, and dropped videos start a new project.
         if (useEditor.getState().view === "home") {
           const project = p.paths.find((path) => path.toLowerCase().endsWith(".nuzky"));

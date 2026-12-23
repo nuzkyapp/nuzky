@@ -1,5 +1,5 @@
 import { memo, useEffect } from "react";
-import { AudioLines, Film, Gauge, Image as ImageIcon, Layers, Rewind, Shapes, SlidersHorizontal, Snowflake, TriangleAlert, Type } from "lucide-react";
+import { AudioLines, Film, Gauge, Image as ImageIcon, Layers, Plus, Rewind, Shapes, SlidersHorizontal, Snowflake, TriangleAlert, Type } from "lucide-react";
 import { retime, type Timing } from "../../lib/retime";
 import { graphicName } from "../../lib/graphics";
 import { shapeName } from "../../lib/shapes";
@@ -145,7 +145,8 @@ export const ClipView = memo(function ClipView({
   const asset = clipAsset(project, clip);
   // Detached sound keeps pointing at the video file; the audio track decides how it looks.
   const sound = track.kind === "audio" || asset?.kind === "audio";
-  const visual = !!asset && !sound;
+  const empty = !!asset?.emptyShot;
+  const visual = !!asset && !sound && !empty;
   const thumb = useEditor((s) => (visual ? s.thumbs[asset.id] : undefined));
   const strip = useEditor((s) => (visual && asset.kind === "video" ? s.filmstrips[asset.id] : undefined));
   const missing = useEditor((s) => !!asset && !!s.snap?.missing.includes(asset.id));
@@ -163,7 +164,7 @@ export const ClipView = memo(function ClipView({
   const innerH = height - 8;
   const isCaption = c.type === "text" && isCaptionTrack(track);
   // Captions run the video's length, so they are a quiet tint of their colour with a full-colour top edge; selected, solid.
-  const bg = c.type === "adjustment" ? "bg-clip-adjustment" : c.type === "shape" ? "bg-clip-shape" : c.type === "graphic" ? "bg-clip-graphic" : c.type === "text" ? (isCaption ? (selected ? "bg-clip-captions" : "bg-clip-captions/55 caption-edge") : "bg-clip-title") : sound ? "bg-clip-audio" : asset?.kind === "image" ? "bg-clip-image" : "bg-clip-video";
+  const bg = c.type === "adjustment" ? "bg-clip-adjustment" : c.type === "shape" ? "bg-clip-shape" : c.type === "graphic" ? "bg-clip-graphic" : c.type === "text" ? (isCaption ? (selected ? "bg-clip-captions" : "bg-clip-captions/55 caption-edge") : "bg-clip-title") : sound ? "bg-clip-audio" : empty ? "bg-panel" : asset?.kind === "image" ? "bg-clip-image" : "bg-clip-video";
   const speed = c.type === "media" ? c.speed : 1;
   const Icon = c.type === "adjustment" ? SlidersHorizontal : c.type === "shape" ? Shapes : c.type === "graphic" ? Layers : c.type === "text" ? Type : sound ? AudioLines : asset?.kind === "image" ? ImageIcon : speed === 0 ? Snowflake : Film;
   const stem = stemName(clip);
@@ -207,7 +208,8 @@ export const ClipView = memo(function ClipView({
         backgroundSize: "auto 100%",
         backgroundRepeat: "repeat-x",
       }}
-      aria-label={`${label}, ${formatDuration(durationUs)}${missing ? ", file missing" : ""}`}
+      title={empty && !ghost ? `${label}, ${formatDuration(durationUs)}. Drop a video or picture here` : undefined}
+      aria-label={`${label}, ${formatDuration(durationUs)}${missing ? ", file missing" : ""}${empty ? ", empty shot" : ""}`}
     >
       {strip && c.type === "media" && <FilmstripTiles strip={strip} timing={{ ...c, sourceInUs }} durationUs={durationUs} zoom={zoom} width={width} height={innerH} visible={local} />}
       {sound && asset && c.type === "media" && (
@@ -240,7 +242,15 @@ export const ClipView = memo(function ClipView({
         </div>
       )}
 
-      {c.type !== "media" ? (
+      {empty ? (
+        // An empty shot is a gap in the film: no picture, what belongs there and how long it is.
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center gap-1.5 text-[11px] font-medium text-fg">
+          {/* The name goes last as the gap narrows: it ties the gap to its row in Media. */}
+          {(labelWidth(label, 500) + 30 <= width || labelWidth(label, 500) + 12 > width) && <Plus size={12} className="shrink-0 text-muted" />}
+          {labelWidth(label, 500) + 12 <= width && <span className="whitespace-nowrap">{label}</span>}
+          {labelWidth(label, 500) + 74 <= width && <span className="tabular shrink-0 font-normal text-muted">{formatDuration(durationUs)}</span>}
+        </div>
+      ) : c.type !== "media" ? (
         // Text, shapes and adjustment layers sit straight on their colour, centred; caption clips are short and the track header carries their icon, so the text gets the room.
         <div className={`pointer-events-none absolute inset-0 flex items-center gap-1.5 text-[11px] text-fg ${isCaption ? "px-1" : "px-2 font-medium"}`}>
           {!isCaption && <Icon size={11} className="shrink-0" />}
@@ -286,7 +296,7 @@ export const ClipView = memo(function ClipView({
       )}
 
       {/* The edge goes over the frames: a hairline with its top and bottom edges, or the selection ring. */}
-      {!mark && !replacing && !selected && <span aria-hidden className="clip-bevel pointer-events-none absolute inset-0 overflow-hidden rounded-[4px]" />}
+      {!mark && !replacing && !selected && !empty && <span aria-hidden className="clip-bevel pointer-events-none absolute inset-0 overflow-hidden rounded-[4px]" />}
       <span
         className={`pointer-events-none absolute inset-0 rounded-[4px] ${
           mark === "back"
@@ -299,15 +309,17 @@ export const ClipView = memo(function ClipView({
                   ? "inset-ring-2 inset-ring-accent"
                 : selected
                   ? "inset-ring-2 inset-ring-accent"
-                  : "border border-white/10 group-hover:border-white/30"
+                  : empty
+                    ? "border border-dashed border-white/35 group-hover:border-white/60"
+                    : "border border-white/10 group-hover:border-white/30"
         }`}
       />
 
-      {(mark || replacing) && width > 56 && (
+      {(mark || replacing) && width > (empty ? 62 : 56) && (
         <span
-          className={`pointer-events-none absolute right-1 top-1 flex h-[17px] items-center rounded-[5px] px-1.5 text-[10px] font-semibold ${mark === "gone" || replacing === "short" ? "bg-black/75 text-danger" : "bg-accent-strong text-white"}`}
+          className={`pointer-events-none absolute right-1 top-1 flex h-[17px] items-center whitespace-nowrap rounded-[5px] px-1.5 text-[10px] font-semibold ${mark === "gone" || replacing === "short" ? "bg-black/75 text-danger" : "bg-accent-strong text-white"}`}
         >
-          {mark ? PEEK_WORDS[mark] : replacing === "short" ? "Too short" : "Replace"}
+          {mark ? PEEK_WORDS[mark] : replacing === "short" ? "Too short" : empty ? "Fill" : "Replace"}
         </span>
       )}
       {missing && !mark && !replacing && width > 56 && (

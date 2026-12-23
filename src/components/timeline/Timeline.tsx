@@ -30,6 +30,7 @@ import {
 } from "../../lib/store";
 import { blockFloor, blockLength, blockSpan, blockStart, mainInsertIndex, mainSlot, packs, snap } from "../../lib/moves";
 import { heardUs } from "../../lib/soundPlace";
+import { fillsShot, shotOf } from "../../lib/shots";
 import { US, formatDuration, formatTime, tickStep } from "../../lib/time";
 import type { Clip, EditCmd, Project, Track } from "../../lib/types";
 import { candidateReason, thumbnailOf, useCandidates, useCover } from "../../lib/cover";
@@ -445,6 +446,17 @@ export function Timeline({ height }: { height: number }) {
     [project, peeking, minUs],
   );
 
+  /** The empty shot a point is over, the whole of it, whose clip dragged media fills; several files go on in the next ones. */
+  const fillTarget = useCallback(
+    (x: number, y: number, media: DropMedia | null) => {
+      const el = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-clip-id]");
+      if (peeking || media?.kind === "audio" || !project || !el || !scroller.current?.contains(el)) return null;
+      const shot = shotOf(project, el.dataset.clipId!);
+      return shot ? { clipId: shot.clip.id, short: !!media && !media.several && !fillsShot(media, shot) } : null;
+    },
+    [project, peeking],
+  );
+
   const playing = useEditor((s) => s.playing);
   // Where media dropped at a point lands. Over a track beside the main one, which takes video at a cut, it snaps
   // like a moved clip, but not to a playing playhead, which moves on without redrawing the drop line.
@@ -475,9 +487,11 @@ export function Timeline({ height }: { height: number }) {
     () =>
       addDropResolver((x, y, media) => {
         const place = dropAt(x, y);
-        return place && { ...place, replaceId: replaceTarget(x, y, media)?.clipId ?? null };
+        if (!place) return null;
+        const fill = fillTarget(x, y, media)?.clipId;
+        return fill ? { ...place, replaceId: null, fillId: fill } : { ...place, replaceId: replaceTarget(x, y, media)?.clipId ?? null };
       }),
-    [dropAt, replaceTarget],
+    [dropAt, replaceTarget, fillTarget],
   );
 
   useLayoutEffect(() => {
@@ -653,7 +667,7 @@ export function Timeline({ height }: { height: number }) {
     ));
   const gapBelow = drag?.moved && drag.target && typeof drag.target === "object" ? drag.target.below : null;
   const ghostTrackId = drag?.moved && !gapBelow ? (drag.target === undefined ? drag.trackId : (drag.target as string | null)) : null;
-  const replacing = assetDrag ? replaceTarget(assetDrag.x, assetDrag.y, dragMedia) : null;
+  const replacing = assetDrag ? (fillTarget(assetDrag.x, assetDrag.y, dragMedia) ?? replaceTarget(assetDrag.x, assetDrag.y, dragMedia)) : null;
   // Media dropped on the magnetic main track goes in at a cut, so the line shows that cut.
   const place = assetDrag && !replacing ? dropAt(assetDrag.x, assetDrag.y) : null;
   const dropTime = !place

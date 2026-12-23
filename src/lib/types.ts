@@ -150,6 +150,11 @@ export type Asset = {
    * the footage around it stays hidden until a clip's edge is dragged out over it.
    */
   part?: Part | null,
+  /**
+   * A place a template keeps for the user's own footage: a plain picture the size of the shot that was there, until
+   * `EditCmd::ReplaceClip` puts footage in its clip.
+   */
+  emptyShot?: boolean,
 };
 
 export type AssetKind = "video" | "audio" | "image";
@@ -352,6 +357,20 @@ export type CaptionLayouts = {
   vertical: CaptionLayout,
   wide: CaptionLayout,
   other: CaptionLayout,
+};
+
+/**
+ * The look, place and length of captions, without their words.
+ */
+export type CaptionLook = {
+  style: TextStyle,
+  animIn?: Animation | null,
+  animOut?: Animation | null,
+  transform: Transform,
+  /**
+   * The most words a caption holds, for captions kept short.
+   */
+  maxWords?: number | null,
 };
 
 /**
@@ -1130,6 +1149,7 @@ export type EditCmd = {
   "type": "replaceClip",
   clipId: string,
   assetId: string,
+  sourceInUs?: number | null,
 } | {
   "type": "relinkAssets",
   assets: Array<Asset>,
@@ -1196,6 +1216,9 @@ export type EditCmd = {
 } | {
   "type": "setTemplate",
   template: ProjectTemplate | null,
+} | {
+  "type": "useTemplate",
+  timeline: TemplateTimeline,
 } | {
   "type": "correctWords",
   corrections: Array<WordCorrection>,
@@ -1265,6 +1288,17 @@ export type Effect = {
  * A number, a toggle, or a colour written #RRGGBB.
  */
 export type EffectValue = boolean | number | string;
+
+/**
+ * A clip that becomes an empty shot.
+ */
+export type EmptyClip = {
+  clipId: string,
+  /**
+   * What belongs there, such as "You: the hook"; "Shot 1" and so on without one.
+   */
+  name?: string | null,
+};
 
 /**
  * What encodes the video.
@@ -1735,6 +1769,28 @@ export type PlacedChapter = {
   leftOut: string | null,
 };
 
+/**
+ * A video or picture of the project: an empty shot of the template, or part of it.
+ */
+export type PlannedClip = {
+  /**
+   * The clip, and the pieces of the same take and copies over it that go with it.
+   */
+  clipIds: Array<string>,
+  assetId: string,
+  name: string,
+  startUs: number,
+  durationUs: number,
+  /**
+   * What belongs there, for a shot that is still empty.
+   */
+  shotName: string | null,
+  /**
+   * Suggested as an empty shot: footage is, a picture laid over the video, such as a logo, stays.
+   */
+  empty: boolean,
+};
+
 export type PlannedRecording = {
   path: string,
   name: string,
@@ -1813,6 +1869,10 @@ export type Project = {
    * How another finished video is cut, which the AI follows in this project instead of the creator's style.
    */
   template?: ProjectTemplate | null,
+  /**
+   * How captions look while the project has none, as the template it was made from had them.
+   */
+  captionLook?: CaptionLook | null,
 };
 
 /**
@@ -2911,9 +2971,56 @@ export type TemplateGap = {
   why: string,
 };
 
+/**
+ * A template as the app, the agents and the CLI list it.
+ */
+export type TemplateInfo = {
+  id: string,
+  name: string,
+  /**
+   * Made by Nuzky, so it cannot be renamed or removed.
+   */
+  builtIn: boolean,
+  /**
+   * The empty shots in the order they play.
+   */
+  shots: Array<TemplateShot>,
+  durationUs: number,
+  width: number,
+  height: number,
+  /**
+   * The song it plays, by name.
+   */
+  music: string | null,
+  /**
+   * What this computer lacks, one line each, and what happens without it.
+   */
+  missing: Array<string>,
+  /**
+   * Why it cannot be used, for a file that does not open.
+   */
+  error: string | null,
+  modifiedMs: number,
+};
+
 export type TemplateLesson = {
   title: string,
   summary: string,
+};
+
+/**
+ * What saving a project as a template would keep, for the user to change before it is saved.
+ */
+export type TemplatePlan = {
+  clips: Array<PlannedClip>,
+  /**
+   * What stays, in words: "3 texts", "Dancing".
+   */
+  stays: Array<string>,
+  /**
+   * What does not go into the template, in words.
+   */
+  leftOut: Array<string>,
 };
 
 /**
@@ -2932,6 +3039,25 @@ export type TemplatePreview = {
    * The template's rules that replace one the style has, by title.
    */
   replaces: Array<string>,
+};
+
+export type TemplateShot = {
+  name: string,
+  startUs: number,
+  durationUs: number,
+};
+
+/**
+ * What a template puts in place of a project's timeline. Its media has ids of its own.
+ */
+export type TemplateTimeline = {
+  canvas: Canvas,
+  assets: Array<Asset>,
+  tracks: Array<Track>,
+  thumbnails: Array<Thumbnail>,
+  template?: ProjectTemplate | null,
+  captionLook?: CaptionLook | null,
+  unlinked: boolean,
 };
 
 /**

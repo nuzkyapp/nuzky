@@ -84,7 +84,13 @@ function useCaptions(track: Track | undefined): { clips: Clip[]; look: CaptionLo
 export function CaptionsTab() {
   const lock = useLockReason();
   const captionWords = useSpeech((s) => s.captionWords);
-  const pending = useSpeech((s) => s.captionLook);
+  const epoch = useEditor((s) => s.snap?.sessionEpoch ?? null);
+  const unit = useCanvasUnit();
+  // A project made from a template waits with the captions of the template until a style is picked here.
+  const ofTemplate = useEditor((s) => s.snap?.project.captionLook);
+  const chosen = useSpeech((s) => s.captionLook);
+  const picks = useSpeech((s) => s.captionLookFor === epoch);
+  const pending: CaptionLook = ofTemplate && !picks ? { style: scaleStyle(ofTemplate.style, 1 / unit), animIn: ofTemplate.animIn ?? null, animOut: ofTemplate.animOut ?? null } : chosen;
   const tracks = useEditor((s) => s.snap?.project.tracks);
   const speech = tracks?.find(isSpeechCaptionTrack);
   const translations = tracks?.filter((t) => isCaptionTrack(t) && !!t.translation) ?? [];
@@ -98,7 +104,6 @@ export function CaptionsTab() {
   const { running, last } = useSpeechJobs("captions");
   const blocker = useEditor((s) => (s.snap ? speechBlocker(s.snap.project) : null));
   const hasCaptions = onTimeline !== null;
-  const unit = useCanvasUnit();
   // The look Generate gives: that of the captions on the timeline, or the one waiting, made for 1080p like a preset.
   const shown = onTimeline ?? { ...pending, style: scaleStyle(pending.style, unit) };
   const lines = useSpeech((s) => s.captionLines) ?? shown.style.maxLines ?? 0;
@@ -125,7 +130,7 @@ export function CaptionsTab() {
   const start = () => startSpeech(look, false, ids.length > 0 ? ids : null);
   // Before there are captions, a style is the look waiting for Generate; a style without its own font or case keeps the one waiting.
   const choose = (preset: CaptionPreset) =>
-    useSpeech.setState({ captionLook: { style: presetOver(preset.style, pending.style, 1), animIn: preset.animIn ?? null, animOut: preset.animOut ?? null } });
+    useSpeech.setState({ captionLookFor: epoch, captionLook: { style: presetOver(preset.style, pending.style, 1), animIn: preset.animIn ?? null, animOut: preset.animOut ?? null } });
   const generated = useGenerateSource(ids.length > 0 ? ids : null);
   // What Generate would give the captions after a click on the tile: the style over the look waiting, for this canvas.
   const tile: Tile = (preset, own) => (

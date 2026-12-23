@@ -7,6 +7,7 @@ import { runAutomatically } from "../../lib/plugins";
 import { fileName, importFailures, relinkedText, withoutSound } from "../../lib/importText";
 import { MAIN_TRACK, aiLocked, currentEpoch, findClip, soundStartUs, undoAction, useEditor } from "../../lib/store";
 import type { Asset, EditCmd } from "../../lib/types";
+import { fillShots } from "../../lib/templates";
 import { clipsOf, removedText } from "../../lib/usage";
 import { lockedProps, useLockReason } from "../ui";
 
@@ -45,7 +46,9 @@ export async function importPaths(paths: string[], place?: DropTarget | { replac
     done();
     toastImport(res);
     // Placing waits for the import; another project may have opened meanwhile.
-    if (place && "replaceId" in place && place.replaceId) {
+    if (place && "fillId" in place && place.fillId) {
+      if (currentEpoch() === epoch) await fillShots(res.added, place.fillId);
+    } else if (place && "replaceId" in place && place.replaceId) {
       if (currentEpoch() === epoch && res.added[0]) zoomPlaced(await edit({ type: "replaceClip", clipId: place.replaceId, assetId: res.added[0] }));
     } else if (place && "startUs" in place && currentEpoch() === epoch) {
       let startUs = place.startUs;
@@ -146,6 +149,14 @@ export async function pickAndReplace(clipId: string, audioOnly: boolean) {
   if (typeof picked === "string") await importPaths([picked], { replaceId: clipId });
 }
 
+/** Opens the file picker for footage of the empty shots, from the one of the clip `from` on; one file for one shot, or several in a row. */
+export async function pickAndFill(from: string, multiple: boolean) {
+  if (aiLocked()) return;
+  const epoch = currentEpoch();
+  const picked = await open({ multiple, filters: [{ name: "Video and images", extensions: [...VIDEO_EXTENSIONS, ...IMAGE_EXTENSIONS] }] });
+  if (picked && currentEpoch() === epoch) await importPaths(Array.isArray(picked) ? picked : [picked], { trackId: null, startUs: 0, replaceId: null, fillId: from });
+}
+
 const KIND_EXTENSIONS = { video: VIDEO_EXTENSIONS, audio: AUDIO_EXTENSIONS, image: IMAGE_EXTENSIONS };
 
 /** Reads again which media files are gone, as a folder renamed while the project was open leaves them. */
@@ -228,6 +239,8 @@ export interface DropTarget {
   startUs: number;
   replaceId: string | null;
   over?: "overlay" | "pictureInPicture";
+  /** The clip of the empty shot it fills; several files go in the shots after it. */
+  fillId?: string;
 }
 
 /** The edit that puts dropped media where the target says. Sound has no picture to put over the video. */
@@ -280,7 +293,8 @@ export function assetDragHandler(assetId: string) {
       if (!dragging || !drag) return;
       const asset = useEditor.getState().snap?.project.assets.find((a) => a.id === assetId);
       const target = resolveDrop(ev.clientX, ev.clientY, asset ?? null);
-      if (target) void useEditor.getState().edit(dropEdit(assetId, asset?.kind, target)).then(zoomPlaced);
+      if (target?.fillId) void fillShots([assetId], target.fillId);
+      else if (target) void useEditor.getState().edit(dropEdit(assetId, asset?.kind, target)).then(zoomPlaced);
     };
     // A cancelled drag drops nothing.
     followPointer({ move, up, cancel: () => useEditor.setState({ assetDrag: null }) });

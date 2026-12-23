@@ -393,7 +393,7 @@ impl Library {
             {
                 continue;
             }
-            let missing = project.assets.iter().filter(|a| !Path::new(&a.path).exists()).count();
+            let missing = project.assets.iter().filter(|a| !a.empty_shot && !Path::new(&a.path).exists()).count();
             let duration_us = project.duration_us();
             let state = if path_key != current && busy(&path) {
                 Some("busy")
@@ -899,6 +899,11 @@ impl Library {
             }
         }
         Ok(Some(PosterPicture { png: poster.png, provisional: false }))
+    }
+
+    /// The frame a card of `project` shows, as a PNG, without keeping it; `None` when it cannot be drawn.
+    pub fn picture_of(&self, project: Project) -> Option<Vec<u8>> {
+        self.render_poster(project, None).map(|poster| poster.png)
     }
 
     /// One renderer draws posters one after another; it is freed after a while without requests.

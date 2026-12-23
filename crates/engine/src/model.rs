@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
 /// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
-pub const PROJECT_VERSION: u32 = 8;
+pub const PROJECT_VERSION: u32 = 9;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
@@ -55,6 +55,31 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub template: Option<ProjectTemplate>,
+    /// How captions look while the project has none, as the template it was made from had them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub caption_look: Option<CaptionLook>,
+}
+
+/// The look, place and length of captions, without their words.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptionLook {
+    pub style: TextStyle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub anim_in: Option<Animation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub anim_out: Option<Animation>,
+    #[serde(default)]
+    pub transform: Transform,
+    /// The most words a caption holds, for captions kept short.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub max_words: Option<usize>,
 }
 
 /// A finished video the user chose to cut this project like, as rules an agent follows: only how it is edited,
@@ -505,6 +530,10 @@ pub struct Asset {
     /// the footage around it stays hidden until a clip's edge is dragged out over it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part: Option<Part>,
+    /// A place a template keeps for the user's own footage: a plain picture the size of the shot that was there, until
+    /// `EditCmd::ReplaceClip` puts footage in its clip.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub empty_shot: bool,
 }
 
 /// A span of a media file, in microseconds from its start.
@@ -2055,10 +2084,12 @@ impl Project {
             unlinked: false,
             speech_cuts: Vec::new(),
             template: None,
+            caption_look: None,
         }
     }
 
-    /// The oldest format that holds the project: 8 while a clip is stabilized, else 7 while one plays the voice or the
+    /// The oldest format that holds the project: 9 while a shot of its template is empty or it keeps a caption look,
+    /// else 8 while a clip is stabilized, else 7 while one plays the voice or the
     /// background alone, else 6 while one has a chroma key, else 5 while one loops an animation, else 4 while it keeps
     /// transcript cuts, else 3 while a clip is a layer copy, else 2 once its tracks are unlinked, else 1.
     pub fn format(&self) -> u32 {
@@ -2067,7 +2098,9 @@ impl Project {
         let keyed = |c: &Clip| matches!(&c.content, ClipContent::Media { chroma_key, .. } if !chroma_key.is_none());
         let split = |c: &Clip| matches!(&c.content, ClipContent::Media { stem, .. } if !stem.is_full());
         let steadied = |c: &Clip| matches!(&c.content, ClipContent::Media { stabilize, .. } if !stabilize.is_none());
-        if clips().any(steadied) {
+        if self.caption_look.is_some() || self.assets.iter().any(|a| a.empty_shot) {
+            9
+        } else if clips().any(steadied) {
             8
         } else if clips().any(split) {
             7
@@ -2094,6 +2127,22 @@ impl Project {
         self.assets.iter().find(|a| a.id == id)
     }
 
+    /// The clips that wait for footage, one for each shot, in the order they play: the lowest of those on top of each
+    /// other that share it.
+    pub fn empty_shots(&self) -> Vec<&Clip> {
+        let mut shots: Vec<(&Clip, &str)> = Vec::new();
+        for clip in self.tracks.iter().flat_map(|t| &t.clips) {
+            if let ClipContent::Media { asset_id, .. } = &clip.content
+                && self.asset(asset_id).is_some_and(|a| a.empty_shot)
+                && !shots.iter().any(|(c, id)| id == asset_id && same_time(c, clip))
+            {
+                shots.push((clip, asset_id));
+            }
+        }
+        shots.sort_by_key(|(c, _)| c.start_us);
+        shots.into_iter().map(|(c, _)| c).collect()
+    }
+
     /// End of the last clip on any track.
     /// Where the video ends: at the last picture or text, or at the last sound when there is
     /// no picture. Music running past the picture is cut, as in CapCut, so an export never ends
@@ -2112,6 +2161,11 @@ impl Project {
     pub fn frame_duration_us(&self) -> f64 {
         1_000_000.0 / self.canvas.fps.max(1) as f64
     }
+}
+
+/// Whether two clips play over exactly the same time, as a layer copy does over its original.
+pub fn same_time(a: &Clip, b: &Clip) -> bool {
+    a.start_us == b.start_us && a.duration_us == b.duration_us
 }
 
 /// Parses `#rgb`, `#rrggbb` or `#rrggbbaa` into straight RGBA in 0..1. Anything else,

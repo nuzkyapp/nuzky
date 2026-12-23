@@ -16,6 +16,7 @@ import { ShareDialog } from "./ShareDialog";
 import { LearnDialog } from "./style/LearnDialog";
 import { TemplateDialog } from "./TemplateDialog";
 import { useTemplate } from "../lib/template";
+import { SaveTemplateDialog } from "./templates/SaveTemplateDialog";
 import { WhatsNewDialog } from "./WhatsNewDialog";
 import { YoutubeDialog } from "./YoutubeDialog";
 
@@ -32,6 +33,7 @@ export default function Dialogs() {
       <SetupDialog />
       {learnOpen && <LearnDialog />}
       {templateOpen && <TemplateDialog />}
+      <SaveTemplateDialog />
       <SwitchDialog />
       <NewerProjectDialog />
       <ModelQuestionDialog kind="speech" />

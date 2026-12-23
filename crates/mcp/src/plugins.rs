@@ -1241,7 +1241,7 @@ fn check(project: &Project, edits: &[EditCmd], files: &[Asset]) -> Result<Projec
     }
     for (i, edit) in edits.iter().enumerate() {
         let forbidden = match edit {
-            EditCmd::AddAssets { .. } | EditCmd::RelinkAssets { .. } => true,
+            EditCmd::AddAssets { .. } | EditCmd::RelinkAssets { .. } | EditCmd::UseTemplate { .. } => true,
             EditCmd::SetReelCandidates { candidates } => candidates.iter().any(|c| new_path(&c.project_path)),
             EditCmd::UpdateReelCandidate { candidate } => new_path(&candidate.project_path),
             _ => false,
@@ -1299,7 +1299,7 @@ fn apply(
     ensure!(!cancel.load(Ordering::Relaxed), "CANCELLED: job cancelled");
     // The sandbox refuses them too; only files Nuzky copied itself may join the project.
     ensure!(
-        !output.edits.iter().any(|edit| matches!(edit, EditCmd::AddAssets { .. })),
+        !output.edits.iter().any(|edit| matches!(edit, EditCmd::AddAssets { .. } | EditCmd::UseTemplate { .. })),
         "PLUGIN_FORBIDDEN_EDIT: a plugin cannot add files to the project"
     );
     let count = output.edits.len() + output.planned.len();

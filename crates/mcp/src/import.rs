@@ -224,6 +224,7 @@ fn assets(timeline: &timeline::ImportedTimeline, project: &Project, left: &mut L
                     mirror: false,
                     credit: None,
                     part: None,
+                    empty_shot: false,
                 }
             });
             out.by_path.insert(key, asset.id.clone());

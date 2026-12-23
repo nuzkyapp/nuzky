@@ -394,6 +394,7 @@ fn export_ignores_missing_unused_muted_and_zero_volume_audio() {
             mirror: false,
             credit: None,
             part: None,
+            empty_shot: false,
         });
     }
     let mut muted = p.tracks[0].clone();

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { AppWindow, AudioLines, Check, Eye, Film, FolderSearch, Layers2, Link2, Monitor, MonitorDot, PictureInPicture2, Plus, Trash2, TriangleAlert } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 import { closeSource, openSource, useSource } from "../../lib/source";
 import { usedAssets, useEditor } from "../../lib/store";
 import { formatDuration } from "../../lib/time";
@@ -10,6 +11,7 @@ import type { ScreenWindow } from "../../lib/types";
 import type { Asset } from "../../lib/types";
 import { FadeImg, Menu, ProgressBar, lockedProps, useLockReason } from "../ui";
 import { ImportPlaceholder, ImportTile, KindIcon, addAtPlayhead, addOverlay, addPictureInPicture, assetDragHandler, pickAndImport, pickAndRelink, removeAsset } from "./assets";
+import { EmptyShots, useEmptyShots } from "./EmptyShots";
 import { ariaKeys, useKeyLabels } from "../../lib/keys";
 import { MAC } from "../../lib/system";
 
@@ -262,10 +264,14 @@ function RecordTile({ compact = false, className = "" }: { compact?: boolean; cl
 
 export function MediaTab() {
   const { key } = useKeyLabels();
-  const assets = useEditor((s) => s.snap?.project.assets ?? []);
+  const assets = useEditor(useShallow((s) => s.snap?.project.assets.filter((a) => !a.emptyShot) ?? []));
   const importing = useEditor((s) => s.importing);
+  // While shots wait for footage, the videos and pictures to drag there come before the template's music.
+  const filling = useEmptyShots().length > 0;
+  const listed = filling ? [...assets].sort((a, b) => Number(a.kind === "audio") - Number(b.kind === "audio")) : assets;
   return (
     <div className="@container flex min-h-0 flex-1 flex-col gap-3.5 pt-3.5">
+      <EmptyShots />
       {assets.length === 0 && importing.length === 0 ? (
         // Empty: one invitation in the middle, rather than an import tile above a second frame saying the same.
         <div className="mx-3.5 mb-3.5 flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
@@ -284,7 +290,7 @@ export function MediaTab() {
             <RecordTile compact />
           </div>
           <div className="scroll-shown grid min-h-0 grid-cols-[repeat(auto-fill,minmax(106px,1fr))] content-start gap-x-2 gap-y-3 overflow-y-auto px-3.5 pb-6">
-            {assets.map((a) => (
+            {listed.map((a) => (
               <MediaItem key={a.id} asset={a} />
             ))}
             {importing.map((i) => (

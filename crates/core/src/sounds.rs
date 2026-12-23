@@ -46,7 +46,7 @@ pub fn add_edits(existing: Option<String>, downloaded: Option<Asset>, start_us: 
 /// The edits that put a sound in the clip `clip_id` in place of its own as one undo step: the project's `existing`
 /// asset, or the `downloaded` one, which joins the project with it.
 pub fn replace_edits(existing: Option<String>, downloaded: Option<Asset>, clip_id: String) -> Vec<EditCmd> {
-    with_asset(existing, downloaded, |asset_id| EditCmd::ReplaceClip { clip_id, asset_id })
+    with_asset(existing, downloaded, |asset_id| EditCmd::ReplaceClip { clip_id, asset_id, source_in_us: None })
 }
 
 fn with_asset(

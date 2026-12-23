@@ -18,6 +18,7 @@ import {
   History,
   Image,
   Keyboard,
+  LayoutTemplate,
   Link2,
   Maximize,
   Mic,
@@ -69,6 +70,7 @@ import { AI_EDITING, READ_ONLY, findClip, freezeBlocker, mainCuts, nothingCopied
 import { useVoiceover } from "./voiceover";
 import { hasNotes, openWhatsNew, useWhatsNew } from "./whatsNew";
 import { openTemplate } from "./template";
+import { openSaveTemplate, showTemplates } from "./templates";
 import { openYoutube } from "./youtube";
 
 /** An editor action the launcher finds by name: it runs, or the keyboard goes to the control that does it. */
@@ -331,6 +333,22 @@ export const COMMANDS: Command[] = [
     why: () => (useEditor.getState().snap ? null : "Open a project first."),
     run: openTemplate,
   },
+  {
+    id: "saveTemplate",
+    label: "Save as a template…",
+    group: "Templates",
+    icon: LayoutTemplate,
+    terms: "template preset reuse format slots šablona uložit formát znovu použít",
+    why: () => {
+      const { snap } = useEditor.getState();
+      return snap && projectDuration(snap.project) > 0 ? null : "Add a video or picture first.";
+    },
+    run: () => {
+      const { snap } = useEditor.getState();
+      if (snap) openSaveTemplate({ path: snap.path, name: snap.project.name });
+    },
+  },
+  { id: "templates", label: "New video from a template…", group: "Templates", icon: LayoutTemplate, terms: "template start preset šablona nové video začít", why: () => null, run: showTemplates },
   { id: "settings", label: "Settings", group: "Top bar", icon: Settings, terms: "preferences options nastavení předvolby", why: () => null, run: () => openSettings() },
   { id: "keys", label: "Keyboard shortcuts", group: "Settings", icon: Keyboard, terms: "keys hotkeys klávesové zkratky klávesy", why: () => null, run: () => openSettings("keyboard") },
   {

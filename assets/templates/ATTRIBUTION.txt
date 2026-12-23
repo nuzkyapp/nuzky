@@ -1,0 +1,20 @@
+Pictures of the templates made by Nuzky
+=======================================
+
+Each picture is a frame of its template with these photos in its shots, rendered by Nuzky. The photos are public
+domain under CC0 1.0 (https://creativecommons.org/publicdomain/zero/1.0/) and need no credit; the templates themselves
+hold no photos.
+
+quick-cuts.jpg
+  "Lisbon Tram", rawpixel
+  https://www.rawpixel.com/image/8811981/lisbon-tram
+
+before-and-after.jpg
+  "plate pasta dish next wine", rawpixel; the Before half is the same photo, darker and with less colour
+  https://www.rawpixel.com/image/3304296/free-photo-image-dish-pasta-wine
+
+three-tips.jpg
+  "A woman drinking coffee outdoors", freestocks.org
+  https://www.flickr.com/photos/135396164@N05/38133778104
+
+Music and sounds of the templates are the CC0 ones in assets/sounds.

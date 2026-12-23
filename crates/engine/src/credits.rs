@@ -210,6 +210,7 @@ mod tests {
                 url: format!("https://example.org/{id}"),
             }),
             part: None,
+            empty_shot: false,
         }
     }
 

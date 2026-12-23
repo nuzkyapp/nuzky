@@ -68,6 +68,8 @@ interface SpeechState {
   captionLines: number | null;
   /** Look of new captions while none are on the timeline, font included. */
   captionLook: CaptionLook;
+  /** The project a style was picked in, over the look its template gave it. */
+  captionLookFor: string | null;
   /** The step of the slider from Natural (1) to Aggressive (5) the transcript's pauses and cuts follow; null until read. */
   cutLevel: number | null;
   cutLevelSource: CutLevelSource | null;
@@ -106,6 +108,7 @@ export const useSpeech = create<SpeechState>(() => ({
   captionWords: 0,
   captionLines: null,
   captionLook: { style: { ...CAPTION_STYLES[0].style, fontFamily: null }, animIn: CAPTION_STYLES[0].animIn ?? null, animOut: CAPTION_STYLES[0].animOut ?? null },
+  captionLookFor: null,
   cutLevel: null,
   cutLevelSource: null,
   stored: 0,

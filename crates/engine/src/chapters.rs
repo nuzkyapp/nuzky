@@ -255,6 +255,7 @@ mod tests {
             mirror: false,
             credit: None,
             part: None,
+            empty_shot: false,
         }
     }
 

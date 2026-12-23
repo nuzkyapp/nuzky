@@ -46,6 +46,7 @@ mod store;
 mod style;
 mod sync;
 mod telemetry;
+mod templates;
 #[cfg(all(target_os = "macos", debug_assertions))]
 pub mod test_bridge;
 mod tiles;
@@ -1697,6 +1698,15 @@ pub fn run() {
             sample::open_sample,
             sample::sample_run,
             open_capcut_draft,
+            templates::list_templates,
+            templates::template_poster,
+            templates::template_plan,
+            templates::save_template,
+            templates::new_project_from_template,
+            templates::import_template,
+            templates::export_template,
+            templates::rename_template,
+            templates::trash_template,
             open_project,
             library::library,
             library::project_poster,

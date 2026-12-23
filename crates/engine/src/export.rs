@@ -357,6 +357,11 @@ pub fn export(
     let span = span(project, options)?;
     check_extension(out, options)?;
     let sound = sound_format(out, options)?;
+    let empty = project.empty_shots().iter().filter(|c| c.start_us < span.end && c.end_us() > span.start).count();
+    if sound.is_none() && empty > 0 {
+        let shots = if empty == 1 { "1 shot is".to_owned() } else { format!("{empty} shots are") };
+        bail!("EMPTY_SHOTS: {shots} still empty. Put your footage in, or delete them.");
+    }
     check_source_path(project, out)?;
     // CC BY sounds and footage go out with their credits, beside the video and under the same consent.
     let credits = crate::credits::credits(project);

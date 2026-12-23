@@ -408,6 +408,7 @@ mod tests {
             mirror: false,
             credit: None,
             part: None,
+            empty_shot: false,
         };
         project.apply(EditCmd::AddAssets { assets: vec![asset] }).unwrap();
         project.apply(EditCmd::AddClip { asset_id: "screen".into(), start_us: None, track_id: None }).unwrap();

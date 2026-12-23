@@ -23,6 +23,7 @@ import { IconButton, LockReason, RangeInput, trapTab } from "../ui";
 import { KindIcon } from "../panel/assets";
 import { FollowPicker, FollowStatus } from "./FollowPicker";
 import { LayerOverlay } from "./LayerOverlay";
+import { EmptyShotHint } from "./EmptyShotHint";
 import { PreviewDrop } from "./PreviewDrop";
 import { ScreenPicker, ScreenPickerStatus } from "./ScreenPicker";
 import { RatioMenu } from "./RatioMenu";
@@ -385,6 +386,7 @@ export function Preview() {
             {!empty && !engineError && canvas && fit.w > 0 && !reels && compare === null && !cover && picking && <FollowPicker width={fit.w} height={fit.h} />}
             {!empty && !engineError && canvas && fit.w > 0 && !reels && compare === null && !cover && pickingScreen && <ScreenPicker width={fit.w} height={fit.h} />}
             {!empty && !engineError && canvas && fit.w > 0 && !reels && !looks && compare === null && !picking && !pickingScreen && <LayerOverlay width={fit.w} height={fit.h} bleed={{ x: (box.w - fit.w) / 2, y: (box.h - fit.h) / 2 }} />}
+            {!empty && !engineError && !reels && !looks && !cover && compare === null && !picking && !pickingScreen && <EmptyShotHint />}
             {!empty && !engineError && canvas && !reels && !looks && !cover && <PreviewDrop canvas={canvas} />}
             {compare !== null && !empty && !engineError && !reels && !cover && !source && fit.w > 0 && <CompareDivider width={fit.w} />}
             <VoiceoverCountdown />

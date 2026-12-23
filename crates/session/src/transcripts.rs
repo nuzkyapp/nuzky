@@ -190,6 +190,7 @@ mod tests {
             mirror: false,
             credit: None,
             part: None,
+            empty_shot: false,
         };
         let fingerprint = store.fingerprint(&asset).unwrap();
         let record = Record {
@@ -245,6 +246,7 @@ mod tests {
             mirror: false,
             credit: None,
             part: None,
+            empty_shot: false,
         };
         let fingerprint = store.fingerprint(&asset).unwrap();
         let record = Record {

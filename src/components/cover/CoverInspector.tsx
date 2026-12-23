@@ -101,7 +101,7 @@ async function importOverlay(format: ThumbnailFormat) {
 /** Add image: Import image… and the project's images in a menu, or straight to the file dialog without any. */
 function AddImage({ format, count }: { format: ThumbnailFormat; count: number }) {
   const assets = useEditor((s) => s.snap?.project.assets);
-  const images = assets?.filter((a) => a.kind === "image") ?? [];
+  const images = assets?.filter((a) => a.kind === "image" && !a.emptyShot) ?? [];
   const [menu, setMenu] = useState<{ x: number; y: number; keyboard: boolean } | null>(null);
   const button = useRef<HTMLButtonElement | null>(null);
   return (

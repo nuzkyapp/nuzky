@@ -583,9 +583,15 @@ pub enum EditCmd {
     /// A video track takes a video or an image, an audio track a file with sound. Media shorter than the
     /// clip at its speed is refused, except a sound that lasts until the video ends: the clip then ends with it.
     /// Sound settings drop off when the new media has no sound.
+    /// In an empty shot of a template the media is the shot: the clip keeps its time, a longer video plays from
+    /// `source_in_us` (its start when left out), a shorter one plays slower, down to half speed, and its picture covers
+    /// what the empty one covered, whatever its shape. `source_in_us` also chooses where any other clip starts reading.
+    #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
     ReplaceClip {
         clip_id: String,
         asset_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_in_us: Option<i64>,
     },
     /// Points media whose file was moved or renamed at the file in its new place: each asset names the media by its
     /// id and is the new file as `import_media` reads it. The media keeps its id, credit and chosen part, so every
@@ -707,6 +713,13 @@ pub enum EditCmd {
     /// instead of the creator's style.
     SetTemplate {
         template: Option<ProjectTemplate>,
+    },
+    /// Puts a template's timeline in place of this one: its canvas, tracks, covers and caption look, with its empty shots
+    /// waiting for footage. The project's media stays; its cuts, chapters and reel candidates go with the timeline.
+    /// Agents use a template with `use_template`.
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    UseTemplate {
+        timeline: Box<TemplateTimeline>,
     },
     /// Sets how recognised words read, each found by its media file, its start in the file and
     /// its recognised text. Setting a word back to its recognised text removes the correction.
@@ -867,8 +880,10 @@ pub struct TransformPatch {
 }
 
 mod caption_color;
+mod shots;
 mod speech_cuts;
 mod translation_place;
+pub use shots::{MIN_FILL_SPEED, TemplateTimeline};
 pub use translation_place::translation_y;
 
 /// Tells a field given as null (`Some(None)`) from one left out (`None`).
@@ -1911,6 +1926,7 @@ impl Project {
             EditCmd::RestyleTrack { track_id, style, transform } => {
                 self.restyle_track(&track_id, style, transform, &mut out)?
             }
+            EditCmd::UseTemplate { timeline } => self.use_template(*timeline),
             EditCmd::CorrectWords { corrections } => self.correct_words(corrections)?,
             EditCmd::MarkKeyWord { clip_id, word, marked } => {
                 let (ti, ci) = self.find_clip(&clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
@@ -2285,13 +2301,20 @@ impl Project {
                 out.select.extend([voice_id, rest.id.clone()]);
                 self.tracks[target].clips.push(rest);
             }
-            EditCmd::ReplaceClip { clip_id, asset_id } => {
+            EditCmd::ReplaceClip { clip_id, asset_id, source_in_us: chosen } => {
                 let (ti, ci) = self.find_clip(&clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
                 let asset = self.asset(&asset_id).ok_or_else(|| anyhow!("Unknown media"))?.clone();
+                ensure!(chosen.is_none_or(|t| t >= 0), "sourceInUs is a time in the file, 0 or more");
                 let clip = &self.tracks[ti].clips[ci];
-                let ClipContent::Media { speed, .. } = clip.content else {
+                let ClipContent::Media { speed, asset_id: old, .. } = &clip.content else {
                     bail!("Only video, image and sound clips take other media")
                 };
+                let speed = *speed;
+                if self.asset(old).is_some_and(|a| a.empty_shot) {
+                    self.fill_shot(ti, ci, &asset, chosen)?;
+                    out.select.push(clip_id);
+                    return Ok(());
+                }
                 ensure!(
                     !clip.is_freeze(),
                     "A freeze frame holds a frame of its video; freeze a frame of the other media instead"
@@ -2322,7 +2345,7 @@ impl Project {
                         needed as f64 / 1e6,
                         if speed == 1.0 { String::new() } else { format!(" at {speed}x") }
                     );
-                    source_span(&asset).0.min(available - needed).max(0)
+                    chosen.unwrap_or(source_span(&asset).0).min(available - needed).max(0)
                 };
                 if shorter {
                     let left = ((available - source_in) as f64 / speed as f64).floor() as i64;
@@ -3144,6 +3167,9 @@ impl Project {
                 let k = self.canvas.unit() / before;
                 if k != 1.0 {
                     let canvas = self.canvas.clone();
+                    if let Some(look) = &mut self.caption_look {
+                        look.style.scale_pixels(k);
+                    }
                     // What transcript cuts keep comes back at the new size too.
                     let kept = self.speech_cuts.iter_mut().flat_map(|c| &mut c.tracks).flat_map(|t| &mut t.track.clips);
                     for clip in self.tracks.iter_mut().flat_map(|t| &mut t.clips).chain(kept) {
@@ -4598,6 +4624,7 @@ mod tests {
             mirror: false,
             credit: None,
             part: None,
+            empty_shot: false,
         }
     }
 
@@ -4944,7 +4971,7 @@ mod tests {
             change(&still, "volume", 1.0.into()),
             change(&still, "cleanVoice", true.into()),
             EditCmd::DetachAudio { clip_id: still.clone() },
-            EditCmd::ReplaceClip { clip_id: still.clone(), asset_id: "b".into() },
+            EditCmd::ReplaceClip { clip_id: still.clone(), asset_id: "b".into(), source_in_us: None },
             EditCmd::FreezeFrame { clip_id: still.clone(), at_us: 5_000_000, duration_us: None },
         ] {
             assert!(p.clone().apply(refused.clone()).is_err(), "{refused:?}");

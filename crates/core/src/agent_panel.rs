@@ -678,6 +678,12 @@ fn prompt(text: &str, context: &PromptContext, project: &nuzky_engine::Project) 
             template.name
         ));
     }
+    let empty = project.empty_shots().len();
+    if empty > 0 && !context.style {
+        lines.push(format!(
+            "[Nuzky] This project was made from a template and {empty} of its shots are empty (get_state's empty_shots): use_template with shots and no template fills them with the user's footage. Read the guide's template topic first."
+        ));
+    }
     if let Some(ids) = context.selection.as_ref().filter(|ids| !ids.is_empty()) {
         let clips: Vec<_> = project
             .tracks

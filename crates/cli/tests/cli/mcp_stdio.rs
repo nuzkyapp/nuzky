@@ -714,7 +714,7 @@ fn initialize_list_state_edit_end_undo_over_stdio() {
     let mut c = Client::new(true);
     let list = c.rpc("tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 64);
+    assert_eq!(tools.len(), 66);
     let styles = tools.iter().find(|t| t["name"] == "text_styles").unwrap();
     assert_eq!(styles["annotations"]["readOnlyHint"], true);
     let beats = tools.iter().find(|t| t["name"] == "cut_to_beats").unwrap();
@@ -1242,6 +1242,82 @@ fn an_agent_measures_a_template_and_uses_it_for_the_project_and_the_style() {
     reader.finish();
 }
 
+/// An agent saves a format as a template and makes the next video by it: the cuts go to the beat of its song, the
+/// footage fits its shots, an empty shot holds back the export, and one undo takes it all back.
+#[test]
+fn an_agent_makes_a_video_by_a_template_and_one_undo_takes_it_back() {
+    let mut c = Client::start(true, None, Some(None));
+    let listed = c.call("list_templates", json!({}));
+    let quick = listed["templates"].as_array().unwrap().iter().find(|t| t["name"] == "Quick cuts").unwrap().clone();
+    assert_eq!(
+        (quick["shots"].as_array().unwrap().len(), quick["shots"][0]["duration_us"].as_i64()),
+        (10, Some(2_000_000))
+    );
+
+    // A format of its own, cut a little off the beat and cut like a video the user likes.
+    let run = c.call("begin_run", json!({"label": "format"}))["run_id"].clone();
+    let made = c.call("use_template", json!({"run_id": run, "template": "quick cuts", "on_beat": false}));
+    assert_eq!(made["empty_shots"], 10);
+    let first = made["shots"][0]["clip_id"].clone();
+    c.call(
+        "apply_edits",
+        json!({"run_id": run, "request_id": "off-beat", "edits": [
+            {"type": "trimClip", "clipId": first, "startUs": 0, "durationUs": 2_133_333, "sourceInUs": null},
+            {"type": "setTemplate", "template": {"name": "reel.mp4", "summaries": ["Fast"], "text": "# Template: reel.mp4\n"}}
+        ]}),
+    );
+    c.call("end_run", json!({"run_id": run, "action": "keep"}));
+    c.call("save_template", json!({"name": "Mine"}));
+    assert!(c.error("save_template", json!({"name": "mine"})).contains("TEMPLATE_EXISTS"));
+    c.finish();
+
+    // The next video.
+    let project = c.dir.join("next.nuzky");
+    std::fs::write(&project, serde_json::to_vec(&Project::new("Next")).unwrap()).unwrap();
+    let dir = c.dir.clone();
+    // The folder is this client's now, so the first one must not remove it.
+    c.dir = PathBuf::from("gone");
+    let mut c = Client::spawn_at(dir, &project, true, Some(None));
+    let long = tone_video(&c, "long.mov", 6, 0, 440, 6);
+    let short =
+        ffmpeg_media(&c, "short.mp4", &["testsrc2=s=640x360:r=30:d=0.7"], &["-c:v", "libx264", "-preset", "ultrafast"]);
+    let run = c.call("begin_run", json!({"label": "by the template"}))["run_id"].clone();
+    c.call("import_media", json!({"run_id": run, "paths": [long, short]}));
+    let before = c.call("get_state", json!({}));
+    let id =
+        |name: &str| before["assets"].as_array().unwrap().iter().find(|a| a["name"] == name).unwrap()["id"].clone();
+    let (long, short) = (id("long.mov"), id("short.mp4"));
+    let shots = json!([{"asset_id": long, "source_in_us": 1_500_000}, {"asset_id": short}]);
+    // Used again after a first try, it finds its own music in the project.
+    c.call("use_template", json!({"run_id": run, "template": "Mine"}));
+    let made = c.call("use_template", json!({"run_id": run, "template": "Mine", "shots": shots}));
+    assert_eq!(
+        (made["music"]["cuts_moved_to_beat"].as_i64(), made["shots"][0]["duration_us"].as_i64()),
+        (Some(1), Some(2_000_000))
+    );
+    assert_eq!(made["shots"][0]["source_in_us"], 1_500_000);
+    assert!((made["shots"][1]["speed"].as_f64().unwrap() - 0.7).abs() < 0.02, "{}", made["shots"][1]);
+    assert_eq!(made["empty_shots"], 8);
+    let state = c.call("get_state", json!({}));
+    assert_eq!(
+        (state["template"]["name"].as_str(), state["empty_shots"].as_array().unwrap().len()),
+        (Some("reel.mp4"), 8)
+    );
+    let rest: Vec<Value> = (0..8).map(|n| json!({"asset_id": long, "source_in_us": n * 400_000})).collect();
+    let twice = [rest.clone(), rest.clone()].concat();
+    assert!(c.error("use_template", json!({"run_id": run, "shots": twice})).contains("TOO_MANY_SHOTS"));
+    let filled = c.call("use_template", json!({"run_id": run, "shots": rest}));
+    assert_eq!(filled["empty_shots"], 0);
+    c.call("end_run", json!({"run_id": run, "action": "keep"}));
+    c.call("undo_run", json!({"run_id": run}));
+    let state = c.call("get_state", json!({}));
+    assert!(
+        state["empty_shots"].is_null() && state["duration_us"] == 0 && state["assets"].as_array().unwrap().is_empty(),
+        "{state}"
+    );
+    c.finish();
+}
+
 /// The Transcript slider's step starts from the style's pauses, an agent reads it with the transcript and moves it for
 /// every project, and a client that cannot write cannot move it.
 #[test]
@@ -1511,6 +1587,7 @@ fn place_take(c: &mut Client, duration_us: i64, said: &[(&str, i64, i64)], run_i
         mirror: false,
         credit: None,
         part: None,
+        empty_shot: false,
     };
     let words = said
         .iter()

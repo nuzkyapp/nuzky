@@ -202,6 +202,9 @@ fn generate() -> String {
     types.visit::<crate::shortcuts::ImportedKeys>();
     types.visit::<nuzky_core::style::StyleTimelineResult>();
     types.visit::<nuzky_mcp::style::TimelinePlan>();
+    types.visit::<nuzky_mcp::templates::TemplateInfo>();
+    types.visit::<nuzky_mcp::templates::TemplatePlan>();
+    types.visit::<nuzky_mcp::templates::EmptyClip>();
     types.visit::<nuzky_mcp::style::TemplateView>();
     types.visit::<nuzky_mcp::style::TemplatePreview>();
     types.visit::<crate::style::CapCutDraft>();

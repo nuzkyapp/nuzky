@@ -587,6 +587,25 @@ impl Backend {
             }
             "measure_template" => self.measure_template(parse(arguments)?, state),
             "use_template" => self.use_template(parse(arguments)?, state),
+            "list_templates" => {
+                let _: ListTemplates = parse(arguments)?;
+                let templates: Vec<Value> = crate::templates::list()
+                    .iter()
+                    .map(|t| {
+                        json!({"id": t.id, "name": t.name, "made_by_nuzky": t.built_in, "duration_us": t.duration_us,
+                            "canvas": [t.width, t.height], "music": t.music, "missing": t.missing, "error": t.error,
+                            "shots": t.shots.iter().map(|s| json!({"name": s.name, "duration_us": s.duration_us})).collect::<Vec<_>>()})
+                    })
+                    .collect();
+                Ok(json!({"templates": templates}))
+            }
+            "save_template" => {
+                let a: SaveTemplate = parse(arguments)?;
+                let project = self.media_project(&state.project);
+                let plan = crate::templates::plan(&project)?;
+                let info = crate::templates::save(&project, &a.name, a.empty.as_deref(), a.replace)?;
+                Ok(json!({"template": info, "stays": plan.stays, "left_out": plan.left_out}))
+            }
             "set_cut_level" => {
                 let a: SetCutLevel = parse(arguments)?;
                 Ok(json!({"cut_level": crate::cut_level::set(a.level)?}))
@@ -2250,10 +2269,16 @@ impl Backend {
         Ok(answer)
     }
 
-    /// Uses a measured template for this project, as one edit of the run, or puts it into the creator's style.
+    /// Uses a template: a saved one, or what `measure_template` learned from a finished video.
     fn use_template(&self, args: UseTemplate, state: &SessionState) -> Result<Value> {
-        let job = self.host.jobs.get(&args.job_id, false)?;
-        ensure!(job["kind"] == "template", "INVALID_ARGUMENTS: job {} did not measure a template", args.job_id);
+        let Some(job_id) = args.job_id.clone() else { return self.use_saved_template(args, state) };
+        ensure!(
+            args.template.is_none() && args.shots.is_none() && args.on_beat.is_none(),
+            "INVALID_ARGUMENTS: job_id goes with target and leave_out; template, shots and on_beat are for a saved template"
+        );
+        let target = args.target.context("INVALID_ARGUMENTS: job_id needs target, project or style")?;
+        let job = self.host.jobs.get(&job_id, false)?;
+        ensure!(job["kind"] == "template", "INVALID_ARGUMENTS: job {job_id} did not measure a template");
         ensure!(
             job["status"] == "done",
             "TEMPLATE_NOT_READY: the template is {}; wait for the job with job action wait",
@@ -2268,7 +2293,7 @@ impl Backend {
             .map(String::as_str)
             .collect();
         ensure!(unknown.is_empty(), "INVALID_ARGUMENTS: the template has no rule {}", unknown.join(", "));
-        match args.target {
+        match target {
             TemplateTarget::Project => {
                 let run_id = args.run_id.context("INVALID_ARGUMENTS: target project needs run_id")?;
                 owns_run(state, &run_id)?;
@@ -2291,6 +2316,114 @@ impl Backend {
                 crate::style::for_agent(&view)
             }
         }
+    }
+
+    /// Puts a saved template in place of the timeline, moves its cuts to the beat of its song and puts footage in its
+    /// empty shots, all as one edit of the run. Without a template, the empty shots the project has now.
+    fn use_saved_template(&self, args: UseTemplate, state: &SessionState) -> Result<Value> {
+        ensure!(
+            args.leave_out.is_empty() && args.target.is_none(),
+            "INVALID_ARGUMENTS: leave_out and target go with job_id"
+        );
+        let run_id = args.run_id.clone().context("INVALID_ARGUMENTS: run_id is required")?;
+        owns_run(state, &run_id)?;
+        let shots = args.shots.clone().unwrap_or_default();
+        ensure!(
+            args.template.is_some() || !shots.is_empty(),
+            "INVALID_ARGUMENTS: give template, a saved one's name, or shots for the empty shots of this project, or job_id"
+        );
+        let request_id = args.request_id.clone().unwrap_or_else(new_id);
+        let key = (run_id.clone(), request_id.clone());
+        let arguments = json!({"use_template": {"template": args.template, "shots": shots, "on_beat": args.on_beat}});
+        let mut requests = self.transcript_requests.lock().unwrap();
+        requests.retain(|(run, _), _| run == &run_id);
+        if let Some(prepared) = requests.get(&key) {
+            ensure!(prepared.arguments == arguments, "REQUEST_CONFLICT: request_id was used with different arguments");
+            return self.apply_transcript_edit(&run_id, &request_id, prepared);
+        }
+        let mut project = state.project.clone();
+        let mut edits = Vec::new();
+        let mut apply = |project: &mut Project, edit: EditCmd| -> Result<()> {
+            project.apply(edit.clone()).map_err(|e| anyhow!("EDIT_REJECTED: {e:#}"))?;
+            edits.push(edit);
+            Ok(())
+        };
+        let mut answer = json!({});
+        if let Some(which) = &args.template {
+            let info = crate::templates::find(which)?;
+            let (name, timeline) = crate::templates::timeline(&info.id)?;
+            apply(&mut project, EditCmd::UseTemplate { timeline: Box::new(timeline) })?;
+            answer["template"] = json!(name);
+            answer["missing"] = json!(info.missing);
+        }
+        let empty: Vec<String> = project.empty_shots().iter().map(|c| c.id.clone()).collect();
+        ensure!(!empty.is_empty(), "NO_SHOTS: this project has no empty shots; give template");
+        // The shots still hold a picture here, which can be any length, so every cut can go to its beat.
+        if args.on_beat != Some(false) {
+            let mut resolved = self.media_project(&project);
+            let stopped = || self.closed.load(Ordering::Acquire) || self.host.session.check_run(&run_id).is_err();
+            let (cuts, song) = crate::templates::to_beat(&mut resolved, &self.host.cache_dir, stopped)?;
+            for edit in cuts {
+                apply(&mut project, edit)?;
+            }
+            answer["music"] = json!(song);
+        }
+        let mut open: Vec<Option<&String>> = empty.iter().map(Some).collect();
+        for fill in &shots {
+            let at = match fill.shot {
+                Some(n) => n.checked_sub(1).filter(|&i| i < open.len()).with_context(|| {
+                    format!("INVALID_ARGUMENTS: shot {n} is not one of the {} empty shots, counted from 1", open.len())
+                })?,
+                None => open.iter().position(Option::is_some).with_context(|| {
+                    format!("TOO_MANY_SHOTS: there are {} empty shots and {} were given", empty.len(), shots.len())
+                })?,
+            };
+            let clip_id =
+                open[at].take().with_context(|| format!("INVALID_ARGUMENTS: shot {} is given twice", at + 1))?;
+            apply(
+                &mut project,
+                EditCmd::ReplaceClip {
+                    clip_id: clip_id.clone(),
+                    asset_id: fill.asset_id.clone(),
+                    source_in_us: fill.source_in_us,
+                },
+            )
+            .with_context(|| format!("shot {}", at + 1))?;
+        }
+        nuzky_session::validate(&project)?;
+        let clips: Vec<Value> = empty
+            .iter()
+            .enumerate()
+            .filter_map(|(i, id)| {
+                let clip = project.tracks.iter().flat_map(|t| &t.clips).find(|c| &c.id == id)?;
+                let ClipContent::Media { asset_id, source_in_us, speed, .. } = &clip.content else { return None };
+                let asset = project.asset(asset_id)?;
+                let mut shot =
+                    json!({"shot": i + 1, "clip_id": id, "start_us": clip.start_us, "duration_us": clip.duration_us});
+                if asset.empty_shot {
+                    shot["empty"] = json!(asset.name);
+                } else {
+                    (shot["asset_id"], shot["source_in_us"], shot["speed"]) =
+                        (json!(asset_id), json!(source_in_us), json!(speed));
+                }
+                Some(shot)
+            })
+            .collect();
+        let left = open.iter().flatten().count();
+        answer["shots"] = json!(clips);
+        answer["empty_shots"] = json!(left);
+        if left > 0 {
+            answer["next"] = json!(
+                "Fill the rest with use_template(shots) without template, or tell the user which shots are still empty; a video with empty shots does not export."
+            );
+        }
+        let prepared = requests.entry(key).or_insert(PreparedTranscriptEdit {
+            arguments,
+            edits,
+            expect: Expect { revision: Some(state.stamp.revision), speech_layout_key: None },
+            response: answer,
+        });
+        self.apply_transcript_edit(&run_id, &request_id, prepared)
     }
 
     fn find_broll(&self, args: FindBroll, state: &SessionState) -> Result<Value> {
@@ -4187,6 +4320,23 @@ pub(crate) fn state_value(state: &SessionState, args: State) -> Result<Value> {
                 "note": "This project is cut like this template: where it gives a rule or a number, follow it instead of the creator's style; the creator's own rules (Your rules) still win. Take only how it is edited, never anything of that video."}),
         );
     }
+    let empty: Vec<Value> = state
+        .project
+        .empty_shots()
+        .iter()
+        .enumerate()
+        .map(|(i, c)| json!({"shot": i + 1, "clip_id": c.id, "start_us": c.start_us, "duration_us": c.duration_us}))
+        .collect();
+    if !empty.is_empty() {
+        object.insert("empty_shots".into(), json!(empty));
+        object.insert(
+            "empty_shots_note".into(),
+            json!("This project was made from a template and these shots wait for the user's footage. Fill them with use_template(shots)."),
+        );
+    }
+    if let Some(look) = &project.caption_look {
+        object.insert("caption_look".into(), json!(look));
+    }
     object.insert("unlinked".into(), json!(project.unlinked));
     object.insert("duration_us".into(), json!(state.project.duration_us()));
     object.insert("caption_stats".into(), caption_stats(&state.project));
@@ -4419,6 +4569,7 @@ fn check_new_assets(edits: &[EditCmd]) -> Result<()> {
                 }
             }
             EditCmd::RelinkAssets { .. } => anyhow::bail!("INVALID_ARGUMENTS: relink missing media with relink_media"),
+            EditCmd::UseTemplate { .. } => anyhow::bail!("INVALID_ARGUMENTS: use a template with use_template"),
             _ => {}
         }
     }
