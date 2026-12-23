@@ -771,7 +771,7 @@ fn effect_statuses(id: &str, manifest: &Manifest) -> Vec<EffectStatus> {
         .iter()
         .map(|effect| {
             let error = match dir.as_deref().map(|dir| plugin_effects::lookup(dir, id, &effect.id)) {
-                Some(Lookup::Ready(_)) => None,
+                Some(Lookup::Ready(_) | Lookup::Slow(..)) => None,
                 Some(Lookup::Broken(why)) => Some(why),
                 None | Some(Lookup::Missing) => Some(format!("effects/{}.wgsl: missing", effect.id)),
             };

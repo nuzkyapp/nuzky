@@ -1044,6 +1044,9 @@ pub enum Lookup {
     Missing,
     /// It is there but does not load or draw; why, naming the file.
     Broken(String),
+    /// The preview and other pictures nobody keeps go without it, as the GPU did not finish it in time or stopped; why.
+    /// An export still draws it.
+    Slow(Arc<Loaded>, String),
 }
 
 type Stamp = Vec<Option<(SystemTime, u64)>>;
@@ -1051,8 +1054,10 @@ type Stamp = Vec<Option<(SystemTime, u64)>>;
 /// Effects as last read, with the times and sizes of their files, so a change to a plugin is read again.
 type Library = HashMap<(PathBuf, String, String), (Stamp, Lookup)>;
 static LIBRARY: LazyLock<Mutex<Library>> = LazyLock::new(Mutex::default);
-/// Effects that timed out, lost the GPU or failed to draw in this process, by key, with why.
+/// Effects that do not build or that an export gave up on in this process, by key, with why.
 static BROKEN: LazyLock<Mutex<HashMap<u64, String>>> = LazyLock::new(Mutex::default);
+/// Effects that timed out or lost the GPU anywhere but in an export, by key, with why.
+static SLOW: LazyLock<Mutex<HashMap<u64, String>>> = LazyLock::new(Mutex::default);
 
 /// The plugin id of the effects built into Nuzky, which no plugin of the user's may take.
 pub const BUILT_IN: &str = "nuzky";
@@ -1138,16 +1143,23 @@ pub fn find(dir: Option<&Path>, plugin: &str, effect: &str) -> Option<Lookup> {
     let Some(loaded) = BUILT_INS.iter().chain(&*TRANSITIONS).find(|loaded| loaded.def.id == effect) else {
         return Some(Lookup::Missing);
     };
-    Some(match BROKEN.lock().unwrap().get(&loaded.key) {
-        Some(why) => Lookup::Broken(why.clone()),
-        None => Lookup::Ready(loaded.clone()),
-    })
+    Some(as_it_drew(loaded.clone()))
+}
+
+fn as_it_drew(loaded: Arc<Loaded>) -> Lookup {
+    match (broken(loaded.key), slow(loaded.key)) {
+        (Some(why), _) => Lookup::Broken(why),
+        (None, Some(why)) => Lookup::Slow(loaded, why),
+        (None, None) => Lookup::Ready(loaded),
+    }
 }
 
 /// `find` for a place that takes a transition, or one that takes anything but.
 pub fn find_for(dir: Option<&Path>, effect: &Effect, transition: bool) -> Option<Lookup> {
     match find(dir, &effect.plugin, &effect.effect) {
-        Some(Lookup::Ready(loaded)) if (loaded.def.kind == EffectKind::Transition) != transition => {
+        Some(Lookup::Ready(loaded) | Lookup::Slow(loaded, _))
+            if (loaded.def.kind == EffectKind::Transition) != transition =>
+        {
             let (is, wanted) =
                 if transition { ("not a transition", "a cut") } else { ("a transition", "a clip's effects") };
             Some(Lookup::Broken(format!("effects/{}.wgsl: it is {is}, so it cannot be {wanted}", effect.effect)))
@@ -1183,10 +1195,7 @@ pub fn lookup(dir: &Path, plugin: &str, effect: &str) -> Lookup {
         lookup
     });
     match lookup {
-        Lookup::Ready(loaded) => match BROKEN.lock().unwrap().get(&loaded.key) {
-            Some(why) => Lookup::Broken(why.clone()),
-            None => Lookup::Ready(loaded),
-        },
+        Lookup::Ready(loaded) => as_it_drew(loaded),
         other => other,
     }
 }
@@ -1267,6 +1276,19 @@ pub fn mark_broken(key: u64, why: &str) {
     }
 }
 
+/// Why the preview goes without an effect in this process, if it does.
+pub(crate) fn slow(key: u64) -> Option<String> {
+    SLOW.lock().unwrap().get(&key).cloned()
+}
+
+/// Keeps an effect from drawing again in this process anywhere but in an export.
+pub fn mark_slow(key: u64, why: &str) {
+    if let std::collections::hash_map::Entry::Vacant(entry) = SLOW.lock().unwrap().entry(key) {
+        log::warn!("An effect is left to the export: {why}");
+        entry.insert(why.to_owned());
+    }
+}
+
 /// An effect on the project's clips or a transition between them that this computer draws without, and why, or one it
 /// draws in another version than the project was made with.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -1283,6 +1305,8 @@ pub struct EffectIssue {
     pub newer: bool,
     /// What is wrong with an installed effect; `None` when it is not installed.
     pub broken: Option<String>,
+    /// Why the preview goes without an effect that an export still draws.
+    pub slow: Option<String>,
     /// The version installed here, when it is another one. The effect draws, but may look different.
     pub installed: Option<String>,
     pub clip_ids: Vec<String>,
@@ -1298,6 +1322,11 @@ impl EffectIssue {
             let version = &self.version;
             return format!(
                 "{name} may look different here: the project was made with version {version}, and {installed} is installed."
+            );
+        }
+        if let Some(why) = &self.slow {
+            return format!(
+                "{name} is too slow for the preview on this computer, so the preview goes without it; an export still draws it: {why}"
             );
         }
         let without =
@@ -1328,6 +1357,7 @@ pub fn issues(project: &Project) -> Vec<EffectIssue> {
 pub fn issues_in(project: &Project, dir: Option<&Path>) -> Vec<EffectIssue> {
     let mut out: Vec<EffectIssue> = Vec::new();
     for (clip, effect, transition) in used(project) {
+        let mut slow = None;
         let (broken, installed) = match find_for(dir, effect, transition) {
             Some(Lookup::Ready(loaded)) => match &loaded.version {
                 Some(installed) if !effect.version.is_empty() && *installed != effect.version => {
@@ -1337,6 +1367,10 @@ pub fn issues_in(project: &Project, dir: Option<&Path>) -> Vec<EffectIssue> {
             },
             None | Some(Lookup::Missing) => (None, None),
             Some(Lookup::Broken(why)) => (Some(why), None),
+            Some(Lookup::Slow(_, why)) => {
+                slow = Some(why);
+                (None, None)
+            }
         };
         let same = |i: &&mut EffectIssue| {
             (&i.plugin, &i.effect, i.transition) == (&effect.plugin, &effect.effect, transition)
@@ -1354,8 +1388,9 @@ pub fn issues_in(project: &Project, dir: Option<&Path>) -> Vec<EffectIssue> {
                 name: display_name(effect),
                 version: effect.version.clone(),
                 transition,
-                newer: broken.is_none() && installed.is_none() && effect.plugin == BUILT_IN,
+                newer: broken.is_none() && slow.is_none() && installed.is_none() && effect.plugin == BUILT_IN,
                 broken,
+                slow,
                 installed,
                 clip_ids: vec![clip.id.clone()],
                 message: String::new(),
@@ -1379,6 +1414,7 @@ pub fn stamp(project: &Project) -> String {
                 format!("{:016x}{}", loaded.key, serde_json::to_string(&loaded.def).unwrap_or_default())
             }
             Some(Lookup::Broken(why)) => format!("broken {why}"),
+            Some(Lookup::Slow(_, why)) => format!("slow {why}"),
             None | Some(Lookup::Missing) => "missing".into(),
         };
         out += &format!("{}/{}: {state}\n", effect.plugin, effect.effect);
@@ -1614,6 +1650,7 @@ mod tests {
             version: String::new(),
             transition: false,
             newer: name == "Hologram",
+            slow: None,
             broken: broken.map(Into::into),
             installed: None,
             clip_ids: vec![],
