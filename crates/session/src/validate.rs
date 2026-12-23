@@ -5,12 +5,13 @@ use anyhow::{Context, Result, ensure};
 use nuzky_engine::{
     Project,
     model::{
-        Adjust, Asset, AssetKind, Background, ChromaKey, Clip, ClipContent, EffectValue, LETTER_SPACING, LINE_SPACING,
-        LOOP_ROUND_US, Lut, MAX_BORDER_WIDTH, MAX_CANVAS_SIDE, MAX_CHAPTER_TITLE_CHARS, MAX_CHAPTERS, MAX_CLIP_EFFECTS,
-        MAX_CORRECTION_CHARS, MAX_FONT_HEIGHT_RATIO, MAX_LEFT_OUT, MAX_LEFT_OUT_CHARS, MAX_MASK_OFFSET, MAX_MASK_SIZE,
-        MAX_REEL_HOOK_CHARS, MAX_REEL_TITLE_CHARS, MAX_REEL_WHY_CHARS, MAX_SCRIPT_CHARS, MAX_SHADOW, MAX_SHAPE_SIDE,
-        MAX_SHAPE_STROKE, MAX_SPEECH_CUTS, MAX_TEXT_WIDTH_RATIO, ReelCandidate, ReelStatus, Stabilize, TextStyle,
-        Thumbnail, TrackKind, Transform, language_name, max_stroke_width, unit_of,
+        Adjust, Asset, AssetKind, Background, CURVE_REACH, ChromaKey, Clip, ClipContent, Ease, EffectValue,
+        LETTER_SPACING, LINE_SPACING, LOOP_ROUND_US, Lut, MAX_BORDER_WIDTH, MAX_CANVAS_SIDE, MAX_CHAPTER_TITLE_CHARS,
+        MAX_CHAPTERS, MAX_CLIP_EFFECTS, MAX_CORRECTION_CHARS, MAX_FONT_HEIGHT_RATIO, MAX_LEFT_OUT, MAX_LEFT_OUT_CHARS,
+        MAX_MASK_OFFSET, MAX_MASK_SIZE, MAX_REEL_HOOK_CHARS, MAX_REEL_TITLE_CHARS, MAX_REEL_WHY_CHARS,
+        MAX_SCRIPT_CHARS, MAX_SHADOW, MAX_SHAPE_SIDE, MAX_SHAPE_STROKE, MAX_SPEECH_CUTS, MAX_TEXT_WIDTH_RATIO,
+        ReelCandidate, ReelStatus, Stabilize, TextStyle, Thumbnail, TrackKind, Transform, language_name,
+        max_stroke_width, unit_of,
     },
 };
 
@@ -728,6 +729,14 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
             "INVALID_PROJECT: keyframe order or time overflow"
         );
         transform(&key.transform)?;
+        if let Ease::Curve([x1, y1, x2, y2]) = key.ease {
+            ensure!(
+                [x1, x2].iter().all(|x| (0.0..=1.0).contains(x)) && [y1, y2].iter().all(|y| CURVE_REACH.contains(y)),
+                "INVALID_PROJECT: a keyframe's curve is [x1, y1, x2, y2] with x from 0 to 1 and y from {} to {}",
+                CURVE_REACH.start(),
+                CURVE_REACH.end()
+            );
+        }
         last_key = Some(key.t_us);
     }
     for animation in [clip.anim_in, clip.anim_out].into_iter().flatten() {

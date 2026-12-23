@@ -906,7 +906,9 @@ export type DeletedCollection = {
  */
 export type Delivery = "reels" | "shorts" | "youtube_1080p" | "youtube_4k" | "instagram_feed" | "square";
 
-export type Ease = "linear" | "smooth" | "easeIn" | "easeOut";
+export type Ease = "linear" | "smooth" | "easeIn" | "easeOut" | {
+  "curve": [number, number, number, number]
+};
 
 export type EditCmd = {
   "type": "addAssets",

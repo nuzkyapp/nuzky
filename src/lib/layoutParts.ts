@@ -31,11 +31,11 @@ export const readLayouts = (kept: unknown): SavedLayout[] =>
 /** A layout's name as two names that are the same compare: "My_Layout" and "my layout". */
 const normalized = (name: string) => name.trim().replace(/[_-]/g, " ").toLowerCase();
 
-/** Why `name` cannot name a layout other than `except`, or null. */
-export function refusal(layouts: SavedLayout[], name: string, except: string | null): string | null {
-  if (name.length < 1 || name.length > 40) return "A layout name needs 1 to 40 characters.";
-  const taken = layouts.some((l) => l.name !== except && normalized(l.name) === normalized(name));
-  return taken ? `A layout named “${name}” already exists.` : null;
+/** Why `name` cannot name a `what` (a layout, a curve) of `items` other than `except`, or null. */
+export function refusal(items: { name: string }[], name: string, except: string | null, what = "layout"): string | null {
+  if (name.length < 1 || name.length > 40) return `A ${what} name needs 1 to 40 characters.`;
+  const taken = items.some((l) => l.name !== except && normalized(l.name) === normalized(name));
+  return taken ? `A ${what} named “${name}” already exists.` : null;
 }
 
 /** The picture's size in canvas pixels at scale 1, which fits it inside the canvas, as the engine's `fitted`. */

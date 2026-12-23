@@ -1,12 +1,14 @@
-import { useRef, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { ChevronDown, ChevronLeft, ChevronRight, Diamond, Maximize, Minimize, RotateCcw } from "lucide-react";
+import { ChevronLeft, ChevronRight, Diamond, Maximize, Minimize, RotateCcw } from "lucide-react";
 import { fillScale, framingOf } from "../../lib/framing";
-import { EASES, clipOffset, curveIndex, keyframeIndexAt, keyframeTolerance, noCurve, ownTransform, transformAt, upsertKeyframe, withEase } from "../../lib/keyframes";
+import { clipOffset, curveIndex, keyframeIndexAt, keyframeTolerance, ownTransform, transformAt, upsertKeyframe } from "../../lib/keyframes";
+import { useSweep } from "../../lib/moveSweep";
 import { editClip, readoutTime, resetEdits, setClipTransform, useEditor } from "../../lib/store";
-import type { Asset, Clip, Ease, EditCmd, Transform } from "../../lib/types";
-import { Button, IconButton, Menu, Section, Segmented, Slider } from "../ui";
+import type { Asset, Clip, EditCmd, Transform } from "../../lib/types";
+import { IconButton, Section, Segmented, Slider } from "../ui";
 import { FollowButton } from "./FollowButton";
+import { KeyframeCurve } from "./KeyframeCurve";
 import { ZoomOnClicksButton } from "./ZoomOnClicksButton";
 import { summaryOf, useFold } from "./folds";
 import { QUIET } from "./Header";
@@ -51,87 +53,31 @@ function KeyframeControls({ clip, at }: { clip: Clip; at: AtPlayhead }) {
   );
 }
 
-/**
- * How the values move from the keyframe at or before the playhead on to the next one: a menu that names the two
- * keyframes, so it is clear which part of the clip it changes.
- */
-function CurveMenu({ clip, index: at, last }: { clip: Clip; index: number; /** The playhead is on the last keyframe. */ last: boolean }) {
-  const button = useRef<HTMLButtonElement>(null);
-  // The keyframe the menu was opened for, so a playhead that moves on while it is open cannot change another one.
-  const [menu, setMenu] = useState<{ x: number; y: number; keyboard: boolean; tUs: number } | null>(null);
-  // Built from the latest confirmed keyframes, as the diamond is.
-  const set = (ease: Ease, tUs: number) =>
-    editClip(clip.id, (c) => {
-      const keyframes = withEase(c, tUs, ease);
-      return keyframes && { type: "setKeyframes", clipId: c.id, keyframes };
-    });
-  // While the menu is open it stays on the keyframes it was opened for, though the playhead may move on.
-  const index = menu ? clip.keyframes.findIndex((k) => k.tUs === menu.tUs) : at;
-  const ease = index >= 0 ? EASES.find((c) => c.id === clip.keyframes[index].ease) : undefined;
-  return (
-    <>
-      <Button
-        variant="ghost"
-        aria-haspopup="menu"
-        aria-expanded={!!menu}
-        aria-label={ease ? `Curve from keyframe ${index + 1} to ${index + 2}: ${ease.label}` : "Curve to next keyframe"}
-        title={ease ? `How the picture moves from keyframe ${index + 1} to ${index + 2}` : undefined}
-        disabled={index < 0}
-        disabledReason={noCurve(last)}
-        className="-mr-1.5 h-6 gap-1 px-1.5 text-[12px]"
-        onClick={(e) => {
-          button.current = e.currentTarget;
-          const r = e.currentTarget.getBoundingClientRect();
-          setMenu({ x: r.right, y: r.bottom + 4, keyboard: e.detail === 0, tUs: clip.keyframes[index].tUs });
-        }}
-      >
-        {ease && <span className="tabular text-muted">{`${index + 1} → ${index + 2}`}</span>}
-        <span>{ease?.label ?? "Curve"}</span>
-        <ChevronDown size={13} className="text-muted" />
-      </Button>
-      {menu && (
-        <Menu
-          label="Curve to next keyframe"
-          at={{ x: menu.x, y: menu.y, align: "end" }}
-          keyboard={menu.keyboard}
-          minWidth={160}
-          onClose={() => {
-            setMenu(null);
-            requestAnimationFrame(() => button.current?.focus());
-          }}
-          items={EASES.map((c) => ({ label: c.label, checked: c.id === ease?.id, run: () => set(c.id, menu.tUs) }))}
-        />
-      )}
-    </>
-  );
-}
-
 type Moves = Pick<Transform, "x" | "y" | "scale" | "rotation" | "opacity">;
 
 /** What the playhead decides in the Transform section, as plain values. */
-interface AtPlayhead extends Moves {
+interface AtPlayhead {
   inside: boolean;
   atIndex: number;
-  /** The keyframe whose curve the playhead is on (`curveIndex`), or -1. */
+  /** The keyframe whose curve the playhead is nearest (`curveIndex`), or -1. */
   curve: number;
   prevUs: number | null;
   nextUs: number | null;
+}
+
+function movesAt(clip: Clip, timeUs: number): Moves {
+  const { x, y, scale, rotation, opacity } = transformAt(clip, ownTransform(clip), clipOffset(clip, timeUs));
+  return { x, y, scale, rotation, opacity };
 }
 
 function atPlayhead(clip: Clip, timeUs: number, fps: number): AtPlayhead {
   const offset = clipOffset(clip, timeUs);
   const tol = keyframeTolerance(fps);
   const inside = timeUs >= clip.startUs && timeUs <= clip.startUs + clip.durationUs;
-  const { x, y, scale, rotation, opacity } = transformAt(clip, ownTransform(clip), offset);
   return {
-    x,
-    y,
-    scale,
-    rotation,
-    opacity,
     inside,
     atIndex: inside ? keyframeIndexAt(clip, offset, tol) : -1,
-    curve: inside ? curveIndex(clip, offset, tol) : -1,
+    curve: curveIndex(clip, offset, tol),
     prevUs: [...clip.keyframes].reverse().find((k) => k.tUs < offset - tol)?.tUs ?? null,
     nextUs: clip.keyframes.find((k) => k.tUs > offset + tol)?.tUs ?? null,
   };
@@ -156,9 +102,11 @@ function summary(t: Moves, keyframes: number) {
 export function TransformSection({ clip, asset, caption = false, fold = false, follow = false }: { clip: Clip; asset?: Asset; caption?: boolean; fold?: boolean; follow?: boolean }) {
   const canvas = useEditor((s) => s.snap!.project.canvas);
   // Plain values, so playback re-renders the section only when a keyframed value moves or a keyframe is passed.
-  const at = useEditor(useShallow((s) => atPlayhead(clip, readoutTime(s), canvas.fps)));
+  const transform = useEditor(useShallow((s) => movesAt(clip, readoutTime(s))));
+  // While a move is shown the playhead runs along it and comes back; what an edit does is told from there.
+  const homeUs = useSweep((s) => (s.clipId === clip.id ? s.homeUs : null));
+  const at = useEditor(useShallow((s) => atPlayhead(clip, homeUs ?? readoutTime(s), canvas.fps)));
   const { atIndex } = at;
-  const transform = at;
   const set = (patch: Partial<Transform>, key: string) => setClipTransform(clip.id, patch, `${clip.id}:${key}`);
   const keyed = clip.keyframes.length > 0;
   const fill = fillScale(asset, canvas);
@@ -185,9 +133,10 @@ export function TransformSection({ clip, asset, caption = false, fold = false, f
       {keyed && (
         <div className="-mt-1 flex min-h-6 items-center justify-between gap-2">
           <p className="tabular text-[12px] text-muted">{atIndex >= 0 ? `Edits change keyframe ${atIndex + 1}` : "Edits add a keyframe"}</p>
-          {clip.keyframes.length > 1 && <CurveMenu clip={clip} index={at.curve} last={atIndex === clip.keyframes.length - 1} />}
+          {at.curve >= 0 && <span className="tabular text-[12px] text-muted">{`Move ${at.curve + 1} → ${at.curve + 2}`}</span>}
         </div>
       )}
+      {at.curve >= 0 && <KeyframeCurve clip={clip} index={at.curve} />}
       <Slider label="Scale" neutral={100} value={transform.scale * 100} min={10} max={400} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => set({ scale: v / 100 }, "scale")} />
       <Slider label="Position X" neutral={0} value={transform.x * 100} min={-100} max={100} step={0.5} unit="%" format={(v) => v.toFixed(1)} onChange={(v) => set({ x: v / 100 }, "x")} />
       <Slider label="Position Y" neutral={0} value={transform.y * 100} min={-100} max={100} step={0.5} unit="%" format={(v) => v.toFixed(1)} onChange={(v) => set({ y: v / 100 }, "y")} />

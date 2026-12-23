@@ -195,6 +195,17 @@ fn new_transitions_and_keyframe_curves_export_as_previewed() {
     let differs = mae(&eased, &frame(&even, curve_at));
     assert!(differs > 2.0, "ease in moves the clip elsewhere than linear: MAE {differs}");
 
+    // A curve of its own that has the clip past the place it lands on, 1.2 times the way at half the time.
+    let mut past = p.clone();
+    past.tracks[0].clips[1].keyframes[0].ease = Ease::Curve([0.2, 1.6, 0.5, 1.2]);
+    let differs = mae(&frame(&past, curve_at), &frame(&even, 1_800_000));
+    assert!(differs > 2.0, "the curve overshoots the next keyframe: MAE {differs}");
+    for (exported, shown) in exported_and_previewed(&past, &d, &[curve_at]) {
+        let error = mae(&exported, &shown);
+        eprintln!("QA looks: overshoot export MAE {error:.2}");
+        assert!(error < 3.0, "the export overshoots as the preview does: MAE {error}");
+    }
+
     for (exported, shown) in exported_and_previewed(&p, &d, &[spin_at, curve_at]) {
         let error = mae(&exported, &shown);
         eprintln!("QA looks: transition and curve export MAE {error:.2}");
