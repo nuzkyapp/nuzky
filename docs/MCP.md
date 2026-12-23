@@ -142,7 +142,7 @@ The project as it is now: its media, tracks and clips, canvas, open run and revi
   {endUs: integer, startUs: integer} | null
   ```
 
-- `timeline` (string; optional): Another timeline of the project, by id or name; the open one when left out.
+- `timeline` (string; optional): Another timeline than the open one, by id or name.
 
 **Output:** `assets`, `tracks` with their `clips`, `canvas`, `duration_us`, `revision`, `open_run`, `selection` and more. Long projects leave out the details of clips; ask for those with `clip_ids` or `range`. A project with several timelines also lists `timelines`, with which one is `open`.
 
@@ -1370,7 +1370,7 @@ What is said and shown, with the time of every word.
 - `detail` (one of `"full"`, `"sentences"`; optional): sentences leaves out words and pauses, to read a long video cheaply.
 - `limit` (integer; optional): Sentences per page, 1-500 (100 with a cursor); a page also ends at about 45000 characters.
 - `range_us` (array of integers; optional): Half-open timeline interval; word indices remain global.
-- `timeline` (string; optional): Another timeline of the project, by id or name; the open one when left out.
+- `timeline` (string; optional): Another timeline than the open one, by id or name.
 
 **Output:** `words` as `[number, start, end, text]`, `sentences`, `pauses`, a `map` of the picture and the `transcript_key`. A long video comes in pages; pass `next_cursor` for the next one.
 
@@ -1673,7 +1673,7 @@ Every cut of the main track with its words and what lies over it. With `path` it
 - `clip_ids` (array of strings; optional): Only these clips of the main track; every one when left out.
 - `cursor` (string; optional): next_cursor of the page before, with the same clip_ids.
 - `path` (string; optional): A NEW .json file to write every cut to at once instead of answering a page of them; relative paths resolve beside the project. Requires --allow-write.
-- `timeline` (string; optional): Another timeline of the project, by id or name; the open one when left out.
+- `timeline` (string; optional): Another timeline than the open one, by id or name.
 
 **Output:** `cuts`, or with `path` where the file is.
 
@@ -2840,7 +2840,7 @@ See frames of the timeline as they will be exported, or of a finished export.
 - `range_us` (array of integers; optional): With sample "changes": half-open timeline range, the whole timeline when left out.
 - `safe_area` (boolean; optional)
 - `sample` (one of `"changes"`; optional): "changes": pick the frames that look different within range_us instead of given times.
-- `timeline` (string; optional): Another timeline of the project, by id or name; the open one when left out.
+- `timeline` (string; optional): Another timeline than the open one, by id or name.
 - `times_us` (array of integers; optional): 1 to 16 timeline times. Leave out with sample "changes".
 - `width` (integer; optional)
 
@@ -2975,7 +2975,7 @@ See the cover or YouTube thumbnail as it will be written.
 
 - `format` (one of `"cover_9x16"`, `"youtube_16x9"`; required)
 - `safe_zones` (boolean; optional): Shades what the apps cover: outside the Reels safe area and the 3:4 profile grid on a cover, the duration badge on a YouTube thumbnail.
-- `timeline` (string; optional): Another timeline of the project, by id or name; the open one when left out.
+- `timeline` (string; optional): Another timeline than the open one, by id or name.
 - `width` (integer; optional): Pixels, 96 to the thumbnail's own width; half of it by default.
 
 **Output:** A line of JSON with how much of each text the person hides, and one PNG.
@@ -3020,7 +3020,7 @@ Write the cover or YouTube thumbnail as an image.
 
 - `format` (one of `"cover_9x16"`, `"youtube_16x9"`; required)
 - `path` (string; required): A new .png, .jpg or .jpeg file; relative paths resolve beside the project.
-- `timeline` (string; optional): Another timeline of the project, by id or name; the open one when left out.
+- `timeline` (string; optional): Another timeline than the open one, by id or name.
 
 **Output:** A job. Its result has the path and size.
 
@@ -3065,7 +3065,7 @@ The video's YouTube chapters with their times as the video plays now.
 
 **Input**
 
-- `timeline` (string; optional): Another timeline of the project, by id or name; the open one when left out.
+- `timeline` (string; optional): Another timeline than the open one, by id or name.
 
 **Output:** `chapters`, and `text` ready for the description.
 
@@ -3295,7 +3295,7 @@ Write the video, or only its sound, to a new file.
 - `quality` (one of `"high"`, `"recommended"`, `"small"`; optional): Defaults to recommended.
 - `range_us` (array of integers; optional): Only this timeline range [start_us, end_us) goes into the file, as the project shows and plays it there, such as a moment to use elsewhere. A video starts on the first frame at or after start_us. Not with leave_out_us or chapters.
 - `resolution` (integer; optional): Short side in pixels, e.g. 1080 for a 1080x1920 reel. Required without preset; with a preset leave it out or give the preset's own value.
-- `timeline` (string; optional): Another timeline of the project, by id or name; the open one when left out.
+- `timeline` (string; optional): Another timeline than the open one, by id or name.
 
 **Output:** A job. Its result has the path, and `check`: what Nuzky found wrong when it read the file again. One call exports one timeline.
 
@@ -3350,7 +3350,7 @@ Write the cut for Premiere Pro, Final Cut Pro, DaVinci Resolve or another editor
 **Input**
 
 - `path` (string; required): A new file; its extension picks the editor: .xml for Premiere Pro, .fcpxml for Final Cut Pro and DaVinci Resolve, .otio for OpenTimelineIO. Relative paths resolve beside the project.
-- `timeline` (string; optional): Another timeline of the project, by id or name; the open one when left out.
+- `timeline` (string; optional): Another timeline than the open one, by id or name.
 
 **Output:** The path, the caption files beside it, and what the other editor does not get. It holds one timeline of the project and names the others among them.
 

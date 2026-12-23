@@ -182,7 +182,7 @@ pub(crate) fn edit_types(names: &[String]) -> Result<String> {
 }
 
 /// The argument `tools::look_at_timeline` takes before the tool reads its own.
-const TIMELINE_ARGUMENT: &str = "Another timeline of the project, by id or name; the open one when left out.";
+const TIMELINE_ARGUMENT: &str = "Another timeline than the open one, by id or name.";
 
 fn tool<T: JsonSchema>(name: &'static str, description: &'static str) -> Result<Tool> {
     let mut schema = schema_for!(T).to_value();

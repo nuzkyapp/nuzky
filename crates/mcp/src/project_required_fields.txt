@@ -11,6 +11,7 @@ Chapter: assetId sourceUs title
 ChromaKey: color type
 Clip: content durationUs id startUs
 ClipContent: assetId kind scene sceneUs sourceInUs style text type
+Closed:
 Credit: author id license licenseUrl licenseVersion source title
 Crop:
 Cue: name
@@ -61,6 +62,8 @@ ThumbnailFormat:
 ThumbnailOutline: color width
 ThumbnailOverlay: assetId transform
 ThumbnailText: style text
+Timeline: id name
+TimelineContent: canvas tracks
 Track: clips id kind
 TrackKind:
 Transform: opacity rotation scale x y
