@@ -649,7 +649,7 @@ def ai_panel_jobs(r):
 
     open_models(r)
     r.check("an older Claude Code that names no models still offers its aliases, with every effort",
-            wait(lambda: r.s.run(MODELS) == ['DefaultClaude Code setting', 'Fable', 'Opus', 'Sonnet', 'Haiku'], 10)
+            wait(lambda: r.s.run(MODELS) == ['Default', 'Fable', 'Opus', 'Sonnet', 'Haiku'], 10)
             and [e for e, _ in r.s.run(EFFORT)] == ['Low', 'Med', 'High', 'X-High', 'Max'],
             {'models': r.s.run(MODELS), 'effort': r.s.run(EFFORT)})
     r.key('Escape')
@@ -947,7 +947,7 @@ def ai_panel(r):
             {'button': r.s.run(MODEL), 'argv': first['argv']})
     open_models(r)
     r.check("the menu offers Default and each model Claude Code names, by its version and once, with no effort picked and the line saying why",
-            wait(lambda: r.s.run(MODELS) == ['DefaultClaude Code setting', 'Opus 5.5', 'Fable 5.1', 'Sonnet 5.5'], 10)
+            wait(lambda: r.s.run(MODELS) == ['Default', 'Opus 5.5', 'Fable 5.1', 'Sonnet 5.5'], 10)
             and [e for e, _ in r.s.run(EFFORT)] == ['Low', 'Med', 'High', 'X-High', 'Max']
             and all(pressed == 'false' for _, pressed in r.s.run(EFFORT))
             and 'Uses your Claude Code setting.' in r.s.run(f"return document.querySelector('{MENU}').innerText"),
