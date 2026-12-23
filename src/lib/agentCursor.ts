@@ -576,7 +576,7 @@ async function change(a: Extract<Action, { kind: "change" }>, before: Project, a
   if (was && now) follow = () => settings(was, now);
 }
 
-const AUDIO = ["volume", "fadeInUs", "fadeOutUs", "cleanVoice", "dereverb", "normalize", "leveler", "duckDb", "mono"];
+const AUDIO = ["volume", "fadeInUs", "fadeOutUs", "cleanVoice", "dereverb", "normalize", "leveler", "voiceEffect", "equalizer", "room", "duckDb", "mono"];
 const SPEED = ["speed", "keepPitch", "reverse", "ramp"];
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 

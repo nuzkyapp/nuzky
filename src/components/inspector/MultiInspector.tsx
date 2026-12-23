@@ -11,6 +11,7 @@ import { BackgroundSection } from "./BackgroundSection";
 import { ChromaKeySection } from "./ChromaKeySection";
 import { EnhanceSection } from "./EnhanceSection";
 import { EyeContactSection } from "./EyeContactSection";
+import { SoundEffectSections } from "./SoundEffectSections";
 import { StabilizeSection } from "./StabilizeSection";
 import { DuckingRow, MonoRow, VoiceSection, speedSlider } from "./MediaSections";
 import { StyleSection } from "./TextSection";
@@ -316,6 +317,7 @@ export function MultiInspector({ ids }: { ids: string[] }) {
         {all("speed") && <SpeedRows found={found} coalesce={coalesce} />}
         {all("sound") && <VolumeRow found={found} coalesce={coalesce} />}
         {all("sound") && found.every((f) => f.clip.content.type !== "media" || f.clip.content.stem !== "background") && <VoiceSection clips={found.map((f) => f.clip)} coalesce={coalesce} />}
+        {all("sound") && <SoundEffectSections clips={found.map((f) => f.clip)} coalesce={coalesce} />}
       </div>
     </>
   );

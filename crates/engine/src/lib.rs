@@ -35,6 +35,7 @@ pub mod recap;
 pub mod render;
 pub mod replace;
 pub mod retime;
+mod sound_effects;
 pub mod speech;
 pub mod stabilize;
 pub mod stems;

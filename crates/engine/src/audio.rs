@@ -15,6 +15,7 @@ use crate::loudness::db_to_gain;
 use crate::media::extract_pcm_with_peaks;
 use crate::model::{Asset, AssetKind, CHANNELS, Clip, ClipContent, Mono, Project, SAMPLE_RATE, Stem, Track, TrackKind};
 use crate::retime::Retime;
+use crate::sound_effects::{Calibration, Effects, Frame, GRID, Rack, Resample, calibrate};
 use crate::speech::is_heard;
 use crate::stems::{ensure_stem, stem_path};
 use crate::stretch::Stretch;
@@ -342,6 +343,8 @@ pub struct Mixer {
     /// Gains of Match loudness and Even out volume per block of a file, by the caches they were
     /// measured from, the share of the one without reverb and the settings.
     levels: HashMap<LevelKey, Arc<Vec<f32>>>,
+    /// The effects of the clips played last, with the sound they made, the latest first.
+    racks: Vec<(RackKey, Playing)>,
     /// Mixes only this track, by its place in the project, as it sounds in the whole mix, ducking included.
     pub(crate) only: Option<usize>,
 }
@@ -355,6 +358,7 @@ impl Mixer {
             speech: HashMap::new(),
             stretches: HashMap::new(),
             levels: HashMap::new(),
+            racks: Vec::new(),
             only: None,
         }
     }
@@ -442,15 +446,16 @@ impl Mixer {
                     fade_out_us,
                     duck_db,
                     dereverb,
-                    normalize,
-                    leveler,
                     mono,
-                    stem,
                     ..
                 } = &clip.content
                 else {
                     continue;
                 };
+                if let Some(effects) = Effects::of(clip) {
+                    self.mix_effects(project, track, index, &effects, start, &mut ducking, out);
+                    continue;
+                }
                 let c0 = us_to_samples(clip.start_us);
                 let c1 = us_to_samples(clip.end_us());
                 let previous = index.checked_sub(1).map(|i| &track.clips[i]);
@@ -479,27 +484,12 @@ impl Mixer {
                     continue;
                 }
                 let Some(map) = Retime::of(clip) else { continue };
-                let Some((chain, path, pcm)) = self.source(asset, *stem, cleans_voice(clip)) else { continue };
-                let wet = (*dereverb > 0.0).then(|| self.dereverbed(asset, chain)).flatten();
-                let levels = (*normalize || *leveler > 0.0)
-                    .then(|| self.levels(&path, wet.as_ref().map(|w| w.0.as_path()), *dereverb, *normalize, *leveler))
-                    .flatten();
+                let Some(Prepared { path, pcm, wet, levels }) = self.prepared(asset, clip) else { continue };
                 let samples = pcm.samples();
-                let wet = wet.map(|(_, pcm)| pcm);
-                let wet = wet.as_ref().map(|pcm| pcm.samples());
+                let wet = wet.as_ref().map(|(_, pcm)| pcm.samples());
                 let src0 = *source_in_us as f64 * SAMPLE_RATE as f64 / 1_000_000.0;
                 let origin = clip.start_us as f64 * SAMPLE_RATE as f64 / 1_000_000.0;
-                // PCM cannot hold an edge sample like video holds a frame.
-                let (available_start, available_end) = if map.is_retimed() {
-                    let at = |sample: f64| origin + map.offset_of(samples_to_us_f64(sample)) * SAMPLE_RATE as f64 / 1e6;
-                    let (a, b) = (at(0.0), at(pcm.frames() as f64));
-                    (a.min(b).ceil() as i64, a.max(b).ceil() as i64)
-                } else {
-                    (
-                        (origin - src0 / *speed as f64).ceil() as i64,
-                        (origin + (pcm.frames() as f64 - src0) / *speed as f64).ceil() as i64,
-                    )
-                };
+                let (available_start, available_end) = available(&map, src0, origin, *speed as f64, pcm.frames());
                 let begin = begin.max(available_start);
                 let finish = finish.min(available_end);
                 // A split leaves pieces that play on seamlessly; ramping there would dip the sound.
@@ -512,34 +502,16 @@ impl Mixer {
                     continue;
                 }
                 let stretch = keeps_pitch(clip).then(|| {
-                    // Pieces split from one clip share its stretch, so their sound plays on seamlessly. Its
-                    // pieces read only the part of the file the pieces play, so sound cut away stays away.
                     let run = |i: &usize| continues(&track.clips[*i], &track.clips[*i + 1]);
                     let first = (0..index).rev().take_while(run).last().unwrap_or(index);
                     let last = (index..track.clips.len() - 1).take_while(run).last().map_or(index, |i| i + 1);
-                    let source_at = |clip: &Clip, us: i64| {
-                        let ClipContent::Media { source_in_us, .. } = &clip.content else { unreachable!() };
-                        let source_us = *source_in_us as f64 + (us - clip.start_us) as f64 * *speed as f64;
-                        source_us * SAMPLE_RATE as f64 / 1_000_000.0
-                    };
                     let heard_from = self.incoming(project, track, first).map(|w| w.0);
                     let heard_until = self.outgoing(project, track, last).map(|w| w.1);
                     let (first, last) = (&track.clips[first], &track.clips[last]);
                     let (heard_from, heard_until) =
                         (heard_from.unwrap_or(first.start_us), heard_until.unwrap_or(last.end_us()));
-                    let kept =
-                        (source_at(first, heard_from).floor() as i64, source_at(last, heard_until).ceil() as i64);
-                    let ClipContent::Media { source_in_us, .. } = &first.content else { unreachable!() };
-                    let origin = first.start_us as f64 * SAMPLE_RATE as f64 / 1_000_000.0;
-                    let place = origin.round();
-                    let src0 = *source_in_us as f64 * SAMPLE_RATE as f64 / 1_000_000.0;
-                    let anchor = (src0 + (place - origin) * *speed as f64).round() as i64;
-                    let key = (path, anchor, speed.to_bits());
-                    if self.stretches.len() >= 256 && !self.stretches.contains_key(&key) {
-                        self.stretches.clear();
-                    }
-                    let stretch = self.stretches.entry(key).or_insert_with(|| Stretch::new(anchor, *speed as f64));
-                    let place = place as i64;
+                    let Run { place, anchor, kept } = run_of(first, last, heard_from, heard_until, *speed as f64);
+                    let stretch = self.stretch(path, anchor, *speed as f64);
                     stretch.reach(samples, from - place, to - place);
                     (place, &*stretch, kept)
                 });
@@ -573,6 +545,323 @@ impl Mixer {
             }
         }
     }
+}
+
+/// The sound a clip plays: its cache, the one without reverb when it plays that too, and the gain of each block of the
+/// file.
+struct Prepared {
+    path: PathBuf,
+    pcm: Arc<Pcm>,
+    wet: Option<(PathBuf, Arc<Pcm>)>,
+    levels: Option<Arc<Vec<f32>>>,
+}
+
+/// Pieces split from one clip, whose sound plays on from one to the next: where the first starts on the timeline, the
+/// frame of the file it starts at and the part of the file they play, so sound cut away stays away.
+struct Run {
+    place: i64,
+    anchor: i64,
+    kept: (i64, i64),
+}
+
+fn run_of(first: &Clip, last: &Clip, heard_from: i64, heard_until: i64, speed: f64) -> Run {
+    let source_in = |clip: &Clip| match &clip.content {
+        ClipContent::Media { source_in_us, .. } => *source_in_us as f64,
+        _ => unreachable!("only media has sound"),
+    };
+    let source_at = |clip: &Clip, us: i64| {
+        (source_in(clip) + (us - clip.start_us) as f64 * speed) * SAMPLE_RATE as f64 / 1_000_000.0
+    };
+    let kept = (source_at(first, heard_from).floor() as i64, source_at(last, heard_until).ceil() as i64);
+    let origin = first.start_us as f64 * SAMPLE_RATE as f64 / 1_000_000.0;
+    let place = origin.round();
+    let src0 = source_in(first) * SAMPLE_RATE as f64 / 1_000_000.0;
+    Run { place: place as i64, anchor: (src0 + (place - origin) * speed).round() as i64, kept }
+}
+
+/// The timeline samples a file of `frames` frames can sound at: PCM cannot hold an edge sample like video holds a frame.
+fn available(map: &Retime, src0: f64, origin: f64, speed: f64, frames: usize) -> (i64, i64) {
+    if map.is_retimed() {
+        let at = |sample: f64| origin + map.offset_of(samples_to_us_f64(sample)) * SAMPLE_RATE as f64 / 1e6;
+        let (a, b) = (at(0.0), at(frames as f64));
+        (a.min(b).ceil() as i64, a.max(b).ceil() as i64)
+    } else {
+        ((origin - src0 / speed).ceil() as i64, (origin + (frames as f64 - src0) / speed).ceil() as i64)
+    }
+}
+
+/// All that the sound of a run of clips with effects follows from, besides its volume and ducking.
+#[derive(PartialEq)]
+struct RackKey {
+    effects: Effects,
+    /// The caches it plays and whether their loudness is measured.
+    files: (PathBuf, Option<PathBuf>, bool),
+    /// Each clip's start and length, start in the file, speed, whether it plays backwards, ramp and fades.
+    clips: Vec<Timing>,
+    /// Reduce echo, Match loudness, Even out volume, Mono and Keep pitch.
+    settings: (f32, bool, f32, Mono, bool),
+    /// Where the crossfades on both sides start and end.
+    crossfades: [Option<(i64, i64)>; 2],
+}
+
+/// The effects of a run of clips while it plays.
+struct Playing {
+    rack: Rack,
+    pitch: Option<Resample>,
+    /// The sound of a run played backwards or on a ramp whose pitch moves, from its first frame on, and its pieces.
+    retimed: Option<(Vec<f32>, Stretch)>,
+}
+
+impl Mixer {
+    fn prepared(&mut self, asset: &Asset, clip: &Clip) -> Option<Prepared> {
+        let ClipContent::Media { stem, clean_voice, dereverb, normalize, leveler, .. } = &clip.content else {
+            return None;
+        };
+        let (chain, path, pcm) = self.source(asset, *stem, *clean_voice)?;
+        let wet = (*dereverb > 0.0).then(|| self.dereverbed(asset, chain)).flatten();
+        let levels = (*normalize || *leveler > 0.0)
+            .then(|| self.levels(&path, wet.as_ref().map(|w| w.0.as_path()), *dereverb, *normalize, *leveler))
+            .flatten();
+        Some(Prepared { path, pcm, wet, levels })
+    }
+
+    fn stretch(&mut self, path: PathBuf, anchor: i64, speed: f64) -> &mut Stretch {
+        let key = (path, anchor, (speed as f32).to_bits());
+        if self.stretches.len() >= 256 && !self.stretches.contains_key(&key) {
+            self.stretches.clear();
+        }
+        self.stretches.entry(key).or_insert_with(|| Stretch::new(anchor, speed))
+    }
+
+    /// Adds the sound of a clip with effects to `out`, which starts at `start`: at the first of the clips split from one,
+    /// all of them as the one sound they are, and what their room rings on with after the last.
+    #[allow(clippy::too_many_arguments)]
+    fn mix_effects(
+        &mut self,
+        project: &Project,
+        track: &Track,
+        index: usize,
+        effects: &Effects,
+        start: i64,
+        ducking: &mut Option<Vec<f32>>,
+        out: &mut [f32],
+    ) {
+        let end = start + (out.len() / CHANNELS) as i64;
+        let plays_on = |i: usize| {
+            track
+                .clips
+                .get(i + 1)
+                .is_some_and(|next| continues(&track.clips[i], next) && transition_into(track, next).is_none())
+        };
+        if index > 0 && plays_on(index - 1) {
+            return;
+        }
+        let last = (index..track.clips.len()).find(|&i| !plays_on(i)).unwrap_or(index);
+        let clips = &track.clips[index..=last];
+        let (clip, ending) = (&clips[0], &clips[clips.len() - 1]);
+        let ClipContent::Media {
+            asset_id, volume, speed, duck_db, dereverb, normalize, leveler, mono, keep_pitch, ..
+        } = &clip.content
+        else {
+            return;
+        };
+        let reach = us_to_samples(CUT_FADE_US);
+        let earliest = match transition_into(track, clip) {
+            Some((from, _)) if index > 0 => us_to_samples(from),
+            _ => us_to_samples(clip.start_us) - reach,
+        };
+        let latest = match track.clips.get(last + 1).and_then(|next| transition_into(track, next)) {
+            Some((_, until)) => us_to_samples(until),
+            None => us_to_samples(ending.end_us()) + reach,
+        };
+        if start.max(earliest) >= end.min(latest + effects.tail()) || *volume <= 0.0 {
+            return;
+        }
+        let incoming = self.incoming(project, track, index);
+        let outgoing = self.outgoing(project, track, last);
+        let Some(asset) = project.asset(asset_id).filter(|asset| has_audio(asset)) else { return };
+        let Some(maps) = clips.iter().map(Retime::of).collect::<Option<Vec<_>>>() else { return };
+        let Some(Prepared { path, pcm, wet, levels }) = self.prepared(asset, clip) else { return };
+        let speed = *speed as f64;
+        let samples = pcm.samples();
+        let origins: Vec<(f64, f64)> = clips
+            .iter()
+            .map(|clip| {
+                let ClipContent::Media { source_in_us, .. } = &clip.content else { unreachable!("clips of one sound") };
+                let samples = |us: i64| us as f64 * SAMPLE_RATE as f64 / 1_000_000.0;
+                (samples(*source_in_us), samples(clip.start_us))
+            })
+            .collect();
+        let speeds: Vec<f64> = clips
+            .iter()
+            .map(|clip| match &clip.content {
+                ClipContent::Media { speed, .. } => *speed as f64,
+                _ => 1.0,
+            })
+            .collect();
+        let starts: Vec<i64> = clips.iter().map(|clip| us_to_samples(clip.start_us)).collect();
+        let of = |i: i64| starts.partition_point(|&s| s <= i).max(1) - 1;
+        let final_piece = clips.len() - 1;
+        let windows = [incoming, outgoing].map(|w| w.map(|(a, b)| (us_to_samples(a), us_to_samples(b))));
+        let begin = windows[0].map_or(starts[0], |w| w.0);
+        let finish = windows[1].map_or(us_to_samples(ending.end_us()), |w| w.1);
+        let begin = begin.max(available(&maps[0], origins[0].0, origins[0].1, speeds[0], pcm.frames()).0);
+        let (src0, origin) = origins[final_piece];
+        let finish = finish.min(available(&maps[final_piece], src0, origin, speeds[final_piece], pcm.frames()).1);
+        let (from, to) = (start.max(begin), end.min(finish + effects.tail()));
+        if begin >= finish || from >= to {
+            return;
+        }
+        if *duck_db > 0.0 && ducking.is_none() {
+            *ducking = Some(self.ducking(project, start, end));
+        }
+
+        let retimed = maps[0].is_retimed();
+        let run = run_of(
+            clip,
+            ending,
+            incoming.map_or(clip.start_us, |w| w.0),
+            outgoing.map_or(ending.end_us(), |w| w.1),
+            speed,
+        );
+        let pitch = effects.pitch();
+        let keeps = keeps_pitch(clip);
+        let key = RackKey {
+            effects: *effects,
+            files: (path.clone(), wet.as_ref().map(|w| w.0.clone()), levels.is_some()),
+            clips: clips.iter().filter_map(timing).collect(),
+            settings: (*dereverb, *normalize, *leveler, *mono, *keep_pitch),
+            crossfades: [incoming, outgoing],
+        };
+        let wet = wet.as_ref().map(|(_, pcm)| pcm.samples());
+        let blend = |read: &dyn Fn(&[f32], usize) -> f32| -> Frame {
+            std::array::from_fn(|channel| {
+                let sample = read(samples, channel);
+                wet.map_or(sample, |wet| sample + (read(wet, channel) - sample) * *dereverb)
+            })
+        };
+        let level = |src: f64| levels.as_ref().map_or(1.0, |levels| level::gain_at(levels, src));
+        let source = |i: i64| {
+            let piece = of(i);
+            file_sample(&maps[piece], origins[piece].0, origins[piece].1, speeds[piece], i as f64)
+        };
+        let mut playing = match self.racks.iter().position(|(known, _)| *known == key) {
+            Some(place) => self.racks.remove(place).1,
+            None => {
+                let how = format!(
+                    "{:?} {:?} {dereverb} {normalize} {leveler} {mono:?} {} {effects:?}",
+                    key.files.0, key.files.1, key.files.2
+                );
+                let calibration: Calibration = calibrate(how, effects, pitch, pcm.frames(), |at| {
+                    let gain = level(at as f64);
+                    heard(*mono, blend(&|samples, channel| samples[at * CHANNELS + channel])).map(|s| s * gain)
+                });
+                let rate = if keeps || retimed { pitch } else { pitch * speed };
+                Playing {
+                    rack: Rack::new(*effects, calibration),
+                    pitch: (pitch != 1.0).then(|| Resample::new(rate)),
+                    retimed: None,
+                }
+            }
+        };
+
+        let as_played = |from: i64, frames: &mut [Frame], mixer: &mut Self| {
+            frames.fill([0.0; CHANNELS]);
+            let (a, b) = (from.max(begin), (from + frames.len() as i64).min(finish));
+            if a >= b {
+                return;
+            }
+            let stretch = keeps.then(|| {
+                let stretch = mixer.stretch(path.clone(), run.anchor, speed);
+                stretch.reach(samples, a - run.place, b - run.place);
+                &*stretch
+            });
+            for i in a..b {
+                let src = source(i);
+                let frame = blend(&|samples, channel| match stretch {
+                    Some(stretch) => stretch.sample(samples, i - run.place, channel, run.kept),
+                    None => sample_at(samples, src, channel),
+                });
+                let gain = level(src);
+                frames[(i - from) as usize] = heard(*mono, frame).map(|s| s * gain);
+            }
+        };
+        if retimed && pitch != 1.0 && playing.retimed.is_none() {
+            let mut whole = vec![[0f32; CHANNELS]; (finish - begin) as usize];
+            as_played(begin, &mut whole, self);
+            playing.retimed = Some((whole.into_flattened(), Stretch::new(0, 1.0 / pitch)));
+        }
+        let Playing { rack, pitch: resample, retimed: whole } = &mut playing;
+        let mut plain = |from: i64, frames: &mut [Frame]| {
+            let Some(resample) = resample else { return as_played(from, frames, self) };
+            frames.fill([0.0; CHANNELS]);
+            let (a, b) = (from.max(begin), (from + frames.len() as i64).min(finish));
+            if a >= b {
+                return;
+            }
+            let place = if whole.is_some() { begin } else { run.place };
+            let (first, past) = resample.needs(a - place, b - place);
+            let stretched: Vec<Frame> = match whole {
+                Some((whole, stretch)) => {
+                    stretch.reach(whole, first, past);
+                    let kept = (0, finish - begin);
+                    (first..past).map(|at| std::array::from_fn(|c| stretch.sample(whole, at, c, kept))).collect()
+                }
+                None => {
+                    let slower = if keeps { speed / pitch } else { 1.0 / pitch };
+                    let stretch = self.stretch(path.clone(), run.anchor, slower);
+                    stretch.reach(samples, first, past);
+                    (first..past)
+                        .map(|at| blend(&|samples, channel| stretch.sample(samples, at, channel, run.kept)))
+                        .map(|frame| heard(*mono, frame))
+                        .collect()
+                }
+            };
+            for i in a..b {
+                let gain = if whole.is_some() { 1.0 } else { level(source(i)) };
+                frames[(i - from) as usize] = resample.frame(&stretched, first, i - place).map(|s| s * gain);
+            }
+        };
+        let fades: Vec<(i64, i64, i64, i64)> = clips
+            .iter()
+            .map(|clip| {
+                let ClipContent::Media { fade_in_us, fade_out_us, .. } = &clip.content else { return (0, 0, 0, 0) };
+                let at = us_to_samples;
+                (at(clip.start_us), at(clip.end_us()), at(*fade_in_us), at(*fade_out_us))
+            })
+            .collect();
+        let fade = |i: i64| {
+            let (from, until, fade_in, fade_out) = fades[of(i)];
+            gain_at(i, begin, finish, (EDGE_FADE, EDGE_FADE), windows[0], windows[1])
+                * fade_gain(i, from, until, fade_in, fade_out)
+        };
+        let mut i = from;
+        while i < to {
+            let n = i.div_euclid(GRID as i64);
+            let block = rack.block(n, &mut plain, &fade);
+            for (frame, at) in block[i.rem_euclid(GRID as i64) as usize..].iter().zip(i..to) {
+                let o = (at - start) as usize;
+                let duck = ducking.as_ref().filter(|_| *duck_db > 0.0);
+                let gain = volume * duck.map_or(1.0, |duck| db_to_gain(-(*duck_db * duck[o]) as f64));
+                for (channel, s) in frame.iter().enumerate() {
+                    out[o * CHANNELS + channel] += s * gain;
+                }
+            }
+            i = (n + 1) * GRID as i64;
+        }
+        self.racks.insert(0, (key, playing));
+        self.racks.truncate(16);
+    }
+}
+
+type Timing = (i64, i64, i64, f32, bool, Vec<crate::model::SpeedPoint>, i64, i64);
+
+/// Where and how a clip plays its file, and its fades.
+fn timing(clip: &Clip) -> Option<Timing> {
+    let ClipContent::Media { source_in_us, speed, reverse, ramp, fade_in_us, fade_out_us, .. } = &clip.content else {
+        return None;
+    };
+    Some((clip.start_us, clip.duration_us, *source_in_us, *speed, *reverse, ramp.clone(), *fade_in_us, *fade_out_us))
 }
 
 impl Mixer {
@@ -698,6 +987,7 @@ fn continues(clip: &Clip, next: &Clip) -> bool {
         && mono_a == mono_b
         && stem_a == stem_b
         && (dereverb_a, normalize_a, leveler_a) == (dereverb_b, normalize_b, leveler_b)
+        && Effects::of(clip) == Effects::of(next)
         && cleans_voice(clip) == cleans_voice(next)
         && keeps_pitch(clip) == keeps_pitch(next)
 }
@@ -1336,6 +1626,9 @@ mod tests {
                     dereverb: 0.0,
                     normalize: false,
                     leveler: 0.0,
+                    voice_effect: Default::default(),
+                    equalizer: Default::default(),
+                    room: Default::default(),
                     shape: None,
                     duck_db: 0.0,
                     mono: Default::default(),
@@ -1420,6 +1713,9 @@ mod tests {
                     dereverb: 0.0,
                     normalize: false,
                     leveler: 0.0,
+                    voice_effect: Default::default(),
+                    equalizer: Default::default(),
+                    room: Default::default(),
                     shape: None,
                     duck_db: 0.0,
                     mono: Default::default(),
@@ -1596,6 +1892,132 @@ mod tests {
         let mean = out.as_chunks::<CHANNELS>().0.iter().map(|f| f[0]).sum::<f32>() / 960.0;
         std::fs::remove_dir_all(cache).unwrap();
         assert!(mean.abs() < 0.02, "the deleted word sounds at the cut: offset {mean}");
+    }
+
+    /// A voice at 130 Hz that says four syllables a second, 0.02 loud between them.
+    fn syllables(t: f64) -> f32 {
+        let loud = 0.02 + 0.98 * (std::f64::consts::PI * 4.0 * t).sin().powi(2);
+        let voice: f64 = (1..30).map(|k| (std::f64::consts::TAU * 130.0 * k as f64 * t).sin() / k as f64).sum();
+        (0.12 * loud * voice) as f32
+    }
+
+    fn change(project: &mut Project, clip: usize, change: serde_json::Value) {
+        let mut edit = serde_json::json!({"type": "updateClip", "clipId": project.tracks[0].clips[clip].id});
+        edit.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        project.apply(serde_json::from_value(edit).unwrap()).unwrap();
+    }
+
+    /// Playback from any place, in buffers of any size, backwards too, is the export's sound to the bit, and splitting a
+    /// clip changes nothing.
+    #[test]
+    fn sound_effects_are_the_same_from_every_buffer_and_across_a_split() {
+        let cache = std::env::temp_dir().join(format!("nuzky-audio-effects-{}", crate::edit::new_id()));
+        std::fs::create_dir_all(cache.join("pcm")).unwrap();
+        let effects = |voice: &str| serde_json::json!({"voiceEffect": {"kind": voice}, "room": {"kind": "hall"}, "equalizer": {"bassDb": -4, "trebleDb": 5}});
+        let ways = [
+            ("higher", serde_json::json!({})),
+            ("robot", serde_json::json!({"speed": 1.25})),
+            ("lower", serde_json::json!({"speed": 0.8, "keepPitch": false})),
+            ("higher", serde_json::json!({"reverse": true})),
+            ("radio", serde_json::json!({"ramp": [{"at": 0.0, "speed": 0.7}, {"at": 1.0, "speed": 1.6}]})),
+        ];
+        for (voice, how) in ways {
+            let mut project = take(&cache, syllables);
+            change(&mut project, 0, effects(voice));
+            change(&mut project, 0, how.clone());
+            let frames = us_to_samples(project.duration_us()) as usize;
+            let mut whole = vec![0.0; frames * CHANNELS];
+            Mixer::new(cache.clone()).mix(&project, 0, &mut whole);
+            assert!(whole.iter().any(|s| s.abs() > 0.05), "{voice} {how}: silent");
+            let mut backwards = whole.clone();
+            backwards.fill(0.0);
+            let mut mixer = Mixer::new(cache.clone());
+            for (index, part) in backwards.chunks_mut(1000 * CHANNELS).enumerate().rev() {
+                mixer.mix(&project, index as i64 * 1000, part);
+            }
+            assert!(backwards == whole, "{voice} {how}: the sound depends on the buffers");
+            let id = project.tracks[0].clips[0].id.clone();
+            let at_us = project.duration_us() * 2 / 5;
+            project.apply(crate::edit::EditCmd::SplitClip { clip_id: id, at_us }).unwrap();
+            let mut split = vec![0.0; frames * CHANNELS];
+            Mixer::new(cache.clone()).mix(&project, 0, &mut split);
+            let most = whole.iter().zip(&split).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(most < 2e-3, "{voice} {how}: a split changed the sound by {most}");
+        }
+        std::fs::remove_dir_all(cache).unwrap();
+    }
+
+    /// A room rings on over the next clip and then falls silent, and holds nothing of what was cut away.
+    #[test]
+    fn a_room_rings_on_past_its_clip_without_what_was_cut_away() {
+        let cache = std::env::temp_dir().join(format!("nuzky-audio-room-{}", crate::edit::new_id()));
+        std::fs::create_dir_all(cache.join("pcm")).unwrap();
+        let ring = |cut_away: f32| {
+            let mut project = take(&cache, |t| if t < 0.5 { syllables(t) } else { cut_away * syllables(t) });
+            cut(&mut project, 500_000, 2_000_000);
+            change(&mut project, 0, serde_json::json!({"room": {"kind": "largeRoom"}}));
+            let mut silent = project.tracks[0].clips[0].clone();
+            (silent.id, silent.start_us, silent.duration_us) = ("next".into(), 500_000, 1_500_000);
+            if let ClipContent::Media { volume, room, .. } = &mut silent.content {
+                (*volume, *room) = (0.0, Default::default());
+            }
+            project.tracks[0].clips.push(silent);
+            assert_eq!(project.duration_us(), 2_000_000);
+            let mut out = vec![0.0; 96_000 * CHANNELS];
+            Mixer::new(cache.clone()).mix(&project, 0, &mut out);
+            out
+        };
+        let (clean, loud) = (ring(0.0), ring(3.0));
+        let level = |of: &[f32], from: usize, to: usize| {
+            (of[from * CHANNELS..to * CHANNELS].iter().map(|s| s * s).sum::<f32>() / ((to - from) * CHANNELS) as f32)
+                .sqrt()
+        };
+        let (spoken, early, late) =
+            (level(&clean, 0, 24_000), level(&clean, 25_000, 30_000), level(&clean, 48_000, 60_000));
+        assert!(early > spoken * 0.03 && late < early * 0.3 && late > 0.0, "{spoken} then {early} then {late}");
+        assert_eq!(level(&clean, 74_000, 96_000), 0.0, "it never ends");
+        let gain = level(&loud, 0, 24_000) / spoken;
+        let most = clean.iter().zip(&loud).map(|(a, b)| (a * gain - b).abs()).fold(0.0f32, f32::max);
+        std::fs::remove_dir_all(cache).unwrap();
+        assert!(most < 1e-3, "what was cut away is heard in the room: {most}");
+    }
+
+    /// Every effect leaves a voice as loud as it was, whispered or shouted, with its peaks held and its words in place.
+    #[test]
+    fn sound_effects_keep_loudness_peaks_and_time() {
+        let cache = std::env::temp_dir().join(format!("nuzky-audio-loudness-{}", crate::edit::new_id()));
+        std::fs::create_dir_all(cache.join("pcm")).unwrap();
+        let mix = |project: &Project| {
+            let mut out = vec![0.0; 96_000 * CHANNELS];
+            Mixer::new(cache.clone()).mix(project, 0, &mut out);
+            out
+        };
+        let lufs = |sound: &[f32]| level::integrated_lufs(&level::blocks_of(sound)).unwrap();
+        let steps = |sound: &[f32]| -> Vec<f32> {
+            sound.chunks(480 * CHANNELS).map(|c| c.iter().map(|s| s * s).sum::<f32>().sqrt()).collect()
+        };
+        for (level, tame) in [(0.02f32, false), (3.0, true)] {
+            let project = take(&cache, |t| (level * syllables(t)).clamp(-1.0, 1.0));
+            let before = mix(&project);
+            let voices = ["higher", "lower", "robot", "telephone", "megaphone", "radio"].map(|k| ("voiceEffect", k));
+            let rooms = ["echo", "smallRoom", "largeRoom", "hall"].map(|k| ("room", k));
+            for (field, kind) in voices.into_iter().chain(rooms) {
+                let mut changed = project.clone();
+                change(&mut changed, 0, serde_json::json!({field: {"kind": kind}}));
+                let after = mix(&changed);
+                let moved = lufs(&after) - lufs(&before);
+                let peak = after.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+                assert!(peak <= db_to_gain(-1.0) * 1.0001, "{kind} peaks at {peak}");
+                assert!(moved < 2.0 && (moved > -2.5 || tame), "{kind} at {level} moved by {moved:.1} LU");
+                if field == "voiceEffect" {
+                    let (a, b) = (steps(&before), steps(&after));
+                    let like = |lag: i64| (20..180).map(|i| a[i as usize] * b[(i + lag) as usize]).sum::<f32>();
+                    let lag = (-10..=10).max_by(|&x, &y| like(x).total_cmp(&like(y))).unwrap();
+                    assert!(lag.abs() <= 1, "{kind} is {lag}0 ms late");
+                }
+            }
+        }
+        std::fs::remove_dir_all(cache).unwrap();
     }
 
     /// Ducking hears speech wherever the mix plays it: in every block of a sped-up clip, and before a clip's

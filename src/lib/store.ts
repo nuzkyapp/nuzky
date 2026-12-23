@@ -1208,6 +1208,12 @@ export function showEdit(cmds: EditCmd[]) {
   api.previewEdits(++previewId, cmds, snap.sessionEpoch).catch((e) => console.error("preview_edits", e));
 }
 
+/** Has the preview play and draw the project with `cmds` applied until it gets `null`, also while it plays, unlike `previewEdit`. */
+export function sendPreview(cmds: EditCmd[] | null) {
+  const epoch = useEditor.getState().snap?.sessionEpoch;
+  return api.previewEdits(++previewId, cmds, epoch).catch((e) => console.error("preview_edits", e));
+}
+
 /** Keeps what the preview draws but drops a preview still waiting: a tile's click applies the change it previews. */
 export function settlePreview() {
   window.clearTimeout(previewTimer);

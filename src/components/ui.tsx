@@ -617,7 +617,7 @@ export function Slider({
         />
         {/* The unit sits inside the field, after the number, so the column of fields ends on one edge. */}
         <span className="relative flex shrink-0 items-center">
-          <NumberInput label={`${name} value`} value={value} min={min} max={max} step={step} onChange={onChange} format={format} parse={parse} disabled={disabled} mixed={mixed} className={`${narrow ? "w-12" : "w-16"} ${unit ? "pr-[18px]" : ""}`} />
+          <NumberInput label={`${name} value`} value={value} min={min} max={max} step={step} onChange={onChange} format={format} parse={parse} disabled={disabled} mixed={mixed} className={`${narrow ? "w-12" : "w-16"} ${unit.length > 1 ? "pr-6" : unit ? "pr-[18px]" : ""}`} />
           {unit && <span aria-hidden className="pointer-events-none absolute right-1.5 text-[11px] text-muted">{unit}</span>}
         </span>
       </div>

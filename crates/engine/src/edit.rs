@@ -9,10 +9,10 @@ use std::collections::HashMap;
 
 use crate::model::{
     Adjust, Animation, Asset, AssetKind, Background, CAPTIONS_TRACK, Canvas, CaptionWord, Chapter, ChromaKey, Clip,
-    ClipContent, Crop, Cue, CutKind, Ease, Effect, GraphicValue, Keyframe, Keywords, LetterCase, LogProfile,
+    ClipContent, Crop, Cue, CutKind, Ease, Effect, Equalizer, GraphicValue, Keyframe, Keywords, LetterCase, LogProfile,
     LoopAnimation, Lut, MAX_CANVAS_SIDE, MAX_CLIP_EFFECTS, MAX_FPS, MAX_SCRIPT_CHARS, Mono, Project, ProjectTemplate,
-    ReelCandidate, Shape, ShapeKind, ShapeStyle, SpeedPoint, Stabilize, Stem, TextAlign, TextShadow, TextStyle,
-    Thumbnail, ThumbnailFormat, Track, TrackKind, Transform, Transition, WordCorrection, word_ranges,
+    ReelCandidate, Room, Shape, ShapeKind, ShapeStyle, SpeedPoint, Stabilize, Stem, TextAlign, TextShadow, TextStyle,
+    Thumbnail, ThumbnailFormat, Track, TrackKind, Transform, Transition, VoiceEffect, WordCorrection, word_ranges,
 };
 
 pub const MAIN_TRACK: &str = "main";
@@ -481,6 +481,16 @@ pub enum EditCmd {
         /// Ducking: how many dB the clip goes down while speech is heard, in a video's own sound or a
         /// voice-over, up to 40; 0 turns it off. 12 suits music under speech.
         duck_db: Option<f32>,
+        /// Clips with sound: a voice changer, `{"kind": "robot", "strength": 0.7}`, or `higher`, `lower`, `telephone`,
+        /// `megaphone`, `radio`; `{"kind": "none"}` turns it off. The clip stays as long and as loud, and the words
+        /// where they are.
+        voice_effect: Option<VoiceEffect>,
+        /// Clips with sound: more or less of the low, middle and high frequencies in dB from -12 to 12, `{"bassDb": -4,
+        /// "midDb": 0, "trebleDb": 4}`; a band left out is 0, and `{}` turns it off.
+        equalizer: Option<Equalizer>,
+        /// Clips with sound: the echo or room it sounds in, `{"kind": "hall", "strength": 0.5}`, or `echo`, `smallRoom`,
+        /// `largeRoom`; `{"kind": "none"}` turns it off. It rings on over what follows the clip, up to the video's end.
+        room: Option<Room>,
         /// Clips with sound: play one sound in both ears, from both sides of the file (`both`) or from
         /// one (`left`, `right`) when the microphone recorded on one side only; `off` plays it as recorded.
         mono: Option<Mono>,
@@ -1120,6 +1130,9 @@ pub fn media(asset: &Asset, transform: Transform, shape: Option<Shape>) -> ClipC
         dereverb: 0.0,
         normalize: false,
         leveler: 0.0,
+        voice_effect: Default::default(),
+        equalizer: Default::default(),
+        room: Default::default(),
         shape,
         duck_db: 0.0,
         mono: Mono::Off,
@@ -2341,8 +2354,11 @@ impl Project {
                 let (start, end) = (voice.start_us, voice.end_us());
                 let mut rest = Clip::new(new_id(), start, voice.duration_us, voice.content.clone());
                 rest.reading.clone_from(&voice.reading);
-                if let ClipContent::Media { stem, clean_voice, dereverb, normalize, leveler, .. } = &mut rest.content {
+                if let ClipContent::Media { stem, clean_voice, dereverb, normalize, leveler, voice_effect, .. } =
+                    &mut rest.content
+                {
                     *stem = Stem::Background;
+                    *voice_effect = VoiceEffect::default();
                     (*clean_voice, *dereverb, *normalize, *leveler) = (false, 0.0, false, 0.0);
                 }
                 let target = self.free_track(TrackKind::Audio, start, end, self.tracks[ti].keep_in_place);
@@ -2420,6 +2436,9 @@ impl Project {
                     dereverb,
                     normalize,
                     leveler,
+                    voice_effect,
+                    equalizer,
+                    room,
                     mono,
                     reverse,
                     ramp,
@@ -2445,6 +2464,7 @@ impl Project {
                         *dereverb = 0.0;
                         *normalize = false;
                         *leveler = 0.0;
+                        (*voice_effect, *equalizer, *room) = Default::default();
                     }
                 }
                 out.select.push(clip_id);
@@ -2763,6 +2783,9 @@ impl Project {
                     dereverb,
                     normalize,
                     leveler,
+                    voice_effect,
+                    equalizer,
+                    room,
                     duck_db,
                     mono,
                     reverse,
@@ -2770,6 +2793,7 @@ impl Project {
                     ..
                 } = &mut still.content
                 {
+                    (*voice_effect, *equalizer, *room) = Default::default();
                     *mono = Mono::Off;
                     *source_in_us = crate::effects::source_time(&clip, at_us).min(last);
                     *reverse = false;
@@ -2872,6 +2896,9 @@ impl Project {
                 dereverb,
                 normalize,
                 leveler,
+                voice_effect,
+                equalizer,
+                room,
                 shape,
                 duck_db,
                 mono,
@@ -2989,6 +3016,9 @@ impl Project {
                     || dereverb.is_some_and(|x| x > 0.0)
                     || normalize == Some(true)
                     || leveler.is_some_and(|x| x > 0.0)
+                    || voice_effect.is_some_and(|x| !x.is_none())
+                    || equalizer.is_some_and(|x| !x.is_flat())
+                    || room.is_some_and(|x| !x.is_none())
                     || mono.is_some_and(|m| !m.is_off())
                 {
                     let clip = &self.tracks[ti].clips[ci];
@@ -3022,6 +3052,9 @@ impl Project {
                         dereverb: dr,
                         normalize: n,
                         leveler: l,
+                        voice_effect: ve,
+                        equalizer: eq,
+                        room: rm,
                         shape: sh,
                         duck_db: duck,
                         mono: mo,
@@ -3072,6 +3105,15 @@ impl Project {
                         }
                         if let Some(x) = leveler {
                             *l = x.clamp(0.0, 1.0);
+                        }
+                        if let Some(x) = voice_effect {
+                            *ve = x.bounded();
+                        }
+                        if let Some(x) = equalizer {
+                            *eq = x.bounded();
+                        }
+                        if let Some(x) = room {
+                            *rm = x.bounded();
                         }
                         if let Some(x) = duck_db {
                             *duck = x.clamp(0.0, MAX_DUCK_DB);
@@ -4090,6 +4132,9 @@ impl Project {
                         dereverb,
                         normalize,
                         leveler,
+                        voice_effect,
+                        equalizer,
+                        room,
                         duck_db,
                         mono,
                         ..
@@ -4102,6 +4147,9 @@ impl Project {
                         dereverb: dr,
                         normalize: n,
                         leveler: l,
+                        voice_effect: ve,
+                        equalizer: eq,
+                        room: rm,
                         duck_db: d,
                         mono: mo,
                         stem,
@@ -4114,8 +4162,10 @@ impl Project {
                     *d = *duck_db;
                     if sound {
                         *mo = *mono;
+                        (*eq, *rm) = (*equalizer, *room);
                     }
                     if sound && *stem != Stem::Background {
+                        *ve = *voice_effect;
                         (*cv, *dr, *n, *l) = (*clean_voice, *dereverb, *normalize, *leveler);
                     }
                     pasted += 1;
@@ -5929,6 +5979,9 @@ mod tests {
             dereverb: None,
             normalize: None,
             leveler: None,
+            voice_effect: None,
+            equalizer: None,
+            room: None,
             shape: None,
             duck_db: None,
             mono: None,
@@ -6085,6 +6138,9 @@ mod tests {
             dereverb: None,
             normalize: None,
             leveler: None,
+            voice_effect: None,
+            equalizer: None,
+            room: None,
             shape: None,
             duck_db: None,
             mono: None,
@@ -6128,6 +6184,9 @@ mod tests {
             dereverb: None,
             normalize: None,
             leveler: None,
+            voice_effect: None,
+            equalizer: None,
+            room: None,
             shape: None,
             duck_db: None,
             mono: None,
@@ -6289,6 +6348,9 @@ mod tests {
                     dereverb: None,
                     normalize: None,
                     leveler: None,
+                    voice_effect: None,
+                    equalizer: None,
+                    room: None,
                     shape: None,
                     duck_db: None,
                     mono: None,
