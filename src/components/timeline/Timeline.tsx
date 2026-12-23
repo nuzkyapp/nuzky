@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { Copy, Link2, Link2Off, ListVideo, Magnet, Maximize2, Mic, PanelLeftClose, PanelRightClose, RotateCwSquare, Scissors, Snowflake, Trash2, Unlink, ZoomIn, ZoomOut } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import {
@@ -377,6 +378,23 @@ export function Timeline({ height }: { height: number }) {
   const overlayLane = useRef<HTMLDivElement>(null);
   const [snapping, setSnapping] = useState(true);
   const [view, setView] = useState({ left: 0, width: 1000 });
+  const readView = useCallback(() => {
+    const el = scroller.current;
+    if (el) setView((v) => (v.left === el.scrollLeft && v.width === el.clientWidth ? v : { left: el.scrollLeft, width: el.clientWidth }));
+  }, []);
+  const readViewBeforePaint = useCallback(() => flushSync(readView), [readView]);
+  const zoomAnchor = useRef<{ t: number; px: number } | null>(null);
+  const [shownZoom, setShownZoom] = useState(zoom);
+  const zoomedLeft = useRef(0);
+  if (shownZoom !== zoom) {
+    const lane = view.width - HEADER_W;
+    const t = useEditor.getState().timeUs / US;
+    const px = t * shownZoom - view.left;
+    const anchor = zoomAnchor.current ?? { t, px: px >= 0 && px <= lane ? px : lane / 2 };
+    zoomedLeft.current = Math.max(0, anchor.t * zoom - anchor.px);
+    setShownZoom(zoom);
+    setView({ left: zoomedLeft.current, width: view.width });
+  }
   const [menu, setMenu] = useState<MenuAt | null>(null);
   /** The clip keyboard focus was on last; it stays the timeline's tab stop. */
   const [focusId, setFocusId] = useState<string | null>(null);
@@ -497,32 +515,17 @@ export function Timeline({ height }: { height: number }) {
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    const update = () => setView({ left: el.scrollLeft, width: el.clientWidth });
-    update();
-    const ro = new ResizeObserver(update);
+    readView();
+    const ro = new ResizeObserver(readViewBeforePaint);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [readView, readViewBeforePaint]);
 
-  // Zooming keeps one moment where it is on screen: the one under the pointer for Ctrl + wheel,
-  // otherwise the playhead, which comes to the middle when it was out of view.
-  const zoomAnchor = useRef<{ t: number; px: number } | null>(null);
-  const shownZoom = useRef(zoom);
   useLayoutEffect(() => {
-    const el = scroller.current;
-    const before = shownZoom.current;
-    shownZoom.current = zoom;
-    if (!el || before === zoom) return;
-    const lane = el.clientWidth - HEADER_W;
-    let anchor = zoomAnchor.current;
     zoomAnchor.current = null;
-    if (!anchor) {
-      const t = useEditor.getState().timeUs / US;
-      const px = t * before - el.scrollLeft;
-      anchor = { t, px: px >= 0 && px <= lane ? px : lane / 2 };
-    }
-    el.scrollLeft = Math.max(0, anchor.t * zoom - anchor.px);
-  }, [zoom]);
+    if (scroller.current) scroller.current.scrollLeft = zoomedLeft.current;
+    readView();
+  }, [zoom, readView]);
 
   useEffect(() => {
     const el = scroller.current;
@@ -932,7 +935,7 @@ export function Timeline({ height }: { height: number }) {
         data-timeline
         data-header={HEADER_W}
         className="relative mx-px mb-px min-h-0 flex-1 overflow-auto overscroll-none"
-        onScroll={(e) => setView({ left: e.currentTarget.scrollLeft, width: e.currentTarget.clientWidth })}
+        onScroll={readViewBeforePaint}
       >
         {/*
           Layers, bottom to top: lanes and clips, the ruler (40), the playhead (45), the track header
