@@ -76,7 +76,7 @@ def czech_voice(r):
     asked = lambda: r.s.run("const d = document.querySelector(arguments[0]); return d?.open ? d.innerText : ''", TERMS)
     download = lambda: r.s.run("""return [...document.querySelector(arguments[0]).querySelectorAll('button')]
         .find((b) => b.textContent.trim() === 'Download').getAttribute('aria-disabled')""", TERMS)
-    button(r, '[data-voiceover]', 'Use Marek')
+    button(r, '[data-voiceover]', 'Use Marek · 399 MB')
     picked = wait(lambda: 'Czech is not perfect' in (p := panel(r))['text'] and 'Download Marek' in p['text'] and p, 5)
     r.check('a Czech voice says what to expect of it and its size', picked and '399 MB' in picked['text'] and 'speaks only' not in picked['text'], panel(r))
     r.shot('read-aloud-marek')
@@ -95,7 +95,7 @@ def czech_voice(r):
     time.sleep(2)
     r.shot('read-aloud-marek-download')
     button(r, '[data-speech-job]', 'Stop')
-    r.check('stopped, it can go on where it was', wait(lambda: 'Continue download' in panel(r)['text'] and 'partly downloaded' in panel(r)['text'], 10), panel(r))
+    r.check('stopped, it can go on where it was', wait(lambda: 'Continue download' in panel(r)['text'] and 'of 399 MB downloaded' in panel(r)['text'], 10), panel(r))
     r.shot('read-aloud-marek-stopped')
     click(r, '[data-get-voice]')
     r.check('and goes on without asking again', wait(lambda: r.models.requests[-1]['range'], 10) and not asked(), r.models.requests)

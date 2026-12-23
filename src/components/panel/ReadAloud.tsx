@@ -13,7 +13,7 @@ import { TermsLink, VoiceSample } from "../VoiceTerms";
 import { Select } from "./SpeechControls";
 import { SCRIPT, ScriptField } from "./ScriptField";
 
-const option = (v: VoiceInfo) => [v.name, v.speaks, v.optional && v.downloadMb > 0 && formatBytes(v.downloadMb * 1e6)].filter(Boolean).join(" · ");
+const option = (v: VoiceInfo) => [v.name, v.speaks, v.optional && v.downloadMb > 0 && formatBytes(v.sizeMb * 1e6)].filter(Boolean).join(" · ");
 
 /** The voice to read with, by language, its sample, and what to know of one that is not as good or has terms. */
 function VoicePicker({ voices, value, onChange }: { voices: VoiceInfo[]; value: string; onChange: (id: string) => void }) {
@@ -46,12 +46,11 @@ function VoicePicker({ voices, value, onChange }: { voices: VoiceInfo[]; value: 
       {voice?.caution && (
         <p id="read-aloud-caution" className="mt-2 text-[12px] leading-4 text-muted">
           {voice.caution}
-          {voice.terms && voice.downloadMb === 0 && (
-            <>
-              {" "}
-              {voice.terms.duty} <TermsLink voice={voice} />
-            </>
-          )}
+        </p>
+      )}
+      {voice?.terms && voice.downloadMb === 0 && (
+        <p className="mt-2 text-[12px] leading-4 text-fg">
+          {voice.terms.duty} <TermsLink>Licence</TermsLink>
         </p>
       )}
     </div>
@@ -79,7 +78,7 @@ function useNoVoice(text: string, voice: string | undefined) {
 }
 
 /** How far the work is, with Stop, in the place of the buttons. */
-function Working({ phase, progress, onStop }: { phase: string; progress: number; onStop: () => void }) {
+function Working({ phase, note, progress, onStop }: { phase: string; note?: string; progress: number; onStop: () => void }) {
   return (
     <LockReason.Provider value={null}>
       <div role="status" data-speech-job>
@@ -88,6 +87,7 @@ function Working({ phase, progress, onStop }: { phase: string; progress: number;
           <span className="tabular">{progress > 0 ? `${Math.round(progress * 100)}%` : ""}</span>
         </p>
         <ProgressBar value={progress} label={phase} />
+        {note && <p className="mt-2 text-[12px] leading-4 text-muted">{note}</p>}
         <Button pill className="mt-3 h-9 w-full" onClick={onStop}>
           Stop
         </Button>
@@ -99,13 +99,13 @@ function Working({ phase, progress, onStop }: { phase: string; progress: number;
 /** What an optional voice that is not on this computer needs: its size and Download, in the place of the buttons. */
 function GetVoice({ voice }: { voice: VoiceInfo }) {
   const job = useEditor((s) => s.jobs[voiceJob(voice.id)]);
-  if (job?.status === "running") return <Working phase={job.phase ?? `Downloading the voice ${voice.name}`} progress={job.progress} onStop={() => void api.cancelJob(job.id)} />;
+  if (job?.status === "running") return <Working phase={job.phase ?? `Downloading the voice ${voice.name}`} note="You can go on editing meanwhile." progress={job.progress} onStop={() => void api.cancelJob(job.id)} />;
   const started = voice.downloadMb < voice.sizeMb;
-  const [left, whole] = [voice.downloadMb, voice.sizeMb].map((mb) => formatBytes(mb * 1e6));
+  const whole = formatBytes(voice.sizeMb * 1e6);
   return (
     <LockReason.Provider value={null}>
       <p className="tabular mb-2 text-[12px] leading-4 text-muted">
-        {started ? `${voice.name} is partly downloaded, ${left} of ${whole} left.` : `${voice.name} is a one-time download of ${whole} and then reads on this computer.`}
+        {started ? `${formatBytes((voice.sizeMb - voice.downloadMb) * 1e6)} of ${whole} downloaded.` : `A one-time download of ${whole}.`}
       </p>
       <Button variant="primary" pill className="h-9 w-full" onClick={() => askForVoice(voice)} data-get-voice>
         {started ? "Continue download" : `Download ${voice.name}…`}
@@ -187,7 +187,7 @@ export function ReadAloud() {
   };
   return (
     <div
-      className="flex min-h-0 flex-1 flex-col"
+      className="-mx-1 -mt-1 flex min-h-0 flex-1 flex-col overflow-y-auto px-1 pt-1"
       onKeyDown={(e) => {
         if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
         e.preventDefault();
@@ -195,6 +195,7 @@ export function ReadAloud() {
         add();
       }}
     >
+      <div className="flex flex-1 shrink-0 flex-col [&_textarea]:min-h-[88px]">
       <LockReason.Provider value={null}>
         <VoicePicker voices={voices} value={voiceId} onChange={pick} />
       </LockReason.Provider>
@@ -225,6 +226,7 @@ export function ReadAloud() {
       ) : (
         <ScriptField disabled={lock} label="Text" placeholder={`Paste or write in ${voice?.speaks.split(" (")[0] ?? "English"} what the voice should say`} />
       )}
+      </div>
 
       <div ref={footer} className="shrink-0 pt-3 pb-3.5" onClickCapture={() => (held.current = !!footer.current?.contains(document.activeElement))}>
         {error && !job && !(wanted && downloading) && (
@@ -234,23 +236,26 @@ export function ReadAloud() {
           </p>
         )}
         {unspoken && !error && !job && (
-          <p role="status" data-no-voice className="mb-2 flex items-start gap-1.5 text-[12px] leading-4 text-fg">
-            <TriangleAlert size={14} className="mt-px shrink-0 text-warn" />
-            <span className="min-w-0">
-              {unspoken.why} {!unspoken.instead.length && "You can say it yourself with Record."}
-              <LockReason.Provider value={null}>
-                <span className="mt-2 flex flex-wrap gap-1.5 empty:hidden">
-                  {voices
-                    .filter((v) => unspoken.instead.includes(v.id))
-                    .map((v) => (
-                      <Button key={v.id} className="h-7 px-2.5 text-[12px]" onClick={() => pick(v.id)}>
-                        Use {v.name}
-                      </Button>
-                    ))}
-                </span>
-              </LockReason.Provider>
-            </span>
-          </p>
+          <div role="status" data-no-voice className="mb-3 flex flex-col gap-2">
+            <p className="flex items-start gap-1.5 text-[12px] leading-4 text-fg">
+              <TriangleAlert size={14} className="mt-px shrink-0 text-warn" />
+              <span>
+                {unspoken.why} {!unspoken.instead.length && "You can say it yourself with Record."}
+              </span>
+            </p>
+            <LockReason.Provider value={null}>
+              <div className="flex flex-wrap gap-1.5 empty:hidden">
+                {voices
+                  .filter((v) => unspoken.instead.includes(v.id))
+                  .map((v) => (
+                    <Button key={v.id} className="h-7 px-2.5 text-[12px]" onClick={() => pick(v.id)}>
+                      Use {v.name}
+                      {v.downloadMb > 0 && ` · ${formatBytes(v.sizeMb * 1e6)}`}
+                    </Button>
+                  ))}
+              </div>
+            </LockReason.Provider>
+          </div>
         )}
         {job ? (
           <Working phase={running?.phase ?? "Reading aloud"} progress={running?.progress ?? 0} onStop={stopSpeech} />

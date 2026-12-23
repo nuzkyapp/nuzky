@@ -386,6 +386,9 @@ pub fn answer(
     // Another download of the same models runs, e.g. the cover editor's: the question stays until it ends.
     let Some(cancel) = jobs.register(&job_id) else {
         ui.show(kind, Some(&current.question));
+        if kind == ModelKind::Voice && !jobs.lock().unwrap().contains_key(&job_id) {
+            return Err("Another voice is downloading. Answer again once it is done.".into());
+        }
         return Err(format!("{busy}. The AI goes on once it is done."));
     };
     kind.close(ui);

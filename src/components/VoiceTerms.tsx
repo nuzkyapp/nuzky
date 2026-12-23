@@ -3,7 +3,7 @@ import { Loader2, Play, Square } from "lucide-react";
 import { toggleSample } from "../lib/readAloud";
 import { stopPreview, useSounds } from "../lib/sounds";
 import type { VoiceInfo } from "../lib/types";
-import { Button, Checkbox, IconButton } from "./ui";
+import { Button, IconButton } from "./ui";
 import { BrowserFailed, openWebPage } from "./WebPage";
 
 /** Has the voice say its sample, which comes with Nuzky, so it can be heard before it is downloaded. */
@@ -23,43 +23,38 @@ export function VoiceSample({ voice, named = false }: { voice: VoiceInfo; named?
   );
 }
 
-export function TermsLink({ voice, onFailed }: { voice: VoiceInfo; onFailed?: (url: string) => void }) {
+export function TermsLink({ children, onFailed }: { children: string; onFailed?: (url: string) => void }) {
   return (
     <button type="button" className="font-medium text-accent hover:underline" onClick={() => openWebPage("supertonicTerms", onFailed)}>
-      {voice.terms?.name} licence
+      {children}
     </button>
   );
 }
 
-/** What to know of a voice before it is downloaded: how it sounds, what to expect, and the terms to agree to. */
-export function VoiceTerms({ voice, agreed = false, onAgree }: { voice: VoiceInfo; agreed?: boolean; onAgree?: (agreed: boolean) => void }) {
+/** What to know of a voice before it is downloaded: what to expect, how it sounds, and its terms. */
+export function VoiceDetails({ voice }: { voice: VoiceInfo }) {
   const [failed, setFailed] = useState<string | null>(null);
   const { terms } = voice;
   return (
-    <div className="mt-3 flex flex-col gap-3 text-[12px] leading-[18px] text-fg/85">
-      <VoiceSample voice={voice} named />
+    <div className="mt-2 flex flex-col gap-3">
       {voice.caution && <p>{voice.caution}</p>}
+      <VoiceSample voice={voice} named />
       {terms && (
-        <>
-          <div>
-            <p className="font-medium text-fg">Terms of this voice</p>
-            <p className="mt-0.5">{terms.duty} What it says is your responsibility.</p>
-            <p className="mt-2">Never use it for:</p>
-            <ul className="mt-0.5 list-disc pl-4 marker:text-muted">
-              {terms.forbidden.map((use) => (
-                <li key={use}>{use}</li>
-              ))}
-            </ul>
-            <p className="mt-2">
-              This is a summary. What counts is the <TermsLink voice={voice} onFailed={setFailed} />.
-            </p>
-          </div>
+        <div className="text-[12px] leading-[18px]">
+          <p className="font-medium text-fg">Terms of this voice</p>
+          <p className="mt-0.5">{terms.duty} What it says is your responsibility.</p>
+          <p className="mt-2">Never use it for:</p>
+          <ul className="mt-0.5 list-disc pl-4 marker:text-muted">
+            {terms.forbidden.map((use) => (
+              <li key={use}>{use}</li>
+            ))}
+          </ul>
+          <p className="mt-2">
+            This is a summary. What counts is the <TermsLink onFailed={setFailed}>{`${terms.name} licence`}</TermsLink>.
+          </p>
           {failed && <BrowserFailed url={failed} />}
-          {onAgree && <Checkbox label="I agree to these terms" checked={agreed} onChange={onAgree} />}
-        </>
+        </div>
       )}
     </div>
   );
 }
-
-export const AGREE_FIRST = "Agree to the terms of this voice first";

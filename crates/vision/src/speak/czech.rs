@@ -6,7 +6,7 @@ use std::ops::Range;
 use zyphra_textnorm::Normalizer;
 
 /// What the rules for Czech do not know or read wrong.
-const OWN: [(&str, &str); 15] = [
+const OWN: [(&str, &str); 14] = [
     ("s.r.o.", "es er ó"),
     ("s. r. o.", "es er ó"),
     ("a.s.", "á es"),
@@ -15,7 +15,6 @@ const OWN: [(&str, &str); 15] = [
     ("na ul.", "na ulici"),
     ("tel.", "telefon"),
     ("max.", "maximálně"),
-    ("min.", "minimálně"),
     ("tzv.", "takzvaně"),
     ("mj.", "mimo jiné"),
     ("popř.", "popřípadě"),
@@ -69,6 +68,13 @@ pub struct Said {
 }
 
 impl Said {
+    /// The same text said after `lead`, whose words belong to none of the written ones.
+    pub fn after(self, lead: &str) -> Self {
+        let first = words(lead).count();
+        let words = self.words.into_iter().map(|range| range.start + first..range.end + first).collect();
+        Self { text: format!("{lead} {}", self.text), written: self.written, words }
+    }
+
     /// Where each spoken word lies in the text, without the marks around it.
     pub fn places(&self) -> Vec<Range<usize>> {
         words(&self.text)
@@ -98,13 +104,16 @@ impl Czech {
     }
 
     fn spoken(&self, text: &str) -> String {
-        let mut text = format!(" {text} ");
+        let said = |c: &char| !is_picture(*c);
+        let mut text = format!(" {} ", text.chars().filter(said).collect::<String>());
         for (short, long) in OWN {
             // Only whole words, whatever follows them.
             for before in [' ', '('] {
                 text = text.replace(&format!("{before}{short}"), &format!("{before}{long}"));
+                text = text.replace(&format!("{before}{}", capital(short)), &format!("{before}{}", capital(long)));
             }
         }
+        let text = text.replace("https://", "").replace("http://", "");
         let text = self.0.normalize(&self.with_units(&text), "cs");
         // A text all in capitals has no abbreviations to tell apart.
         let spells = text.contains(char::is_lowercase);
@@ -112,7 +121,7 @@ impl Czech {
         said.collect::<Vec<_>>().join(" ")
     }
 
-    /// 90 s in seconds and 2x as twice, which the rules leave as they are.
+    /// 90 s in seconds, 2x as twice and min. as at least where no number is before it, which the rules do not tell.
     fn with_units(&self, text: &str) -> String {
         let words: Vec<&str> = text.split_whitespace().collect();
         let number = |word: &str| word.parse::<u32>().ok();
@@ -134,6 +143,7 @@ impl Czech {
                     };
                     format!("{seconds}{marks}")
                 }
+                (_, None) if word.trim_start_matches('(') == "min." => word.replace("min.", "minimálně"),
                 _ => (*word).to_owned(),
             }
         });
@@ -190,6 +200,17 @@ impl Czech {
     }
 }
 
+/// Emoji and what joins them, which are seen and not said.
+fn is_picture(c: char) -> bool {
+    matches!(c, '\u{2600}'..='\u{27bf}' | '\u{2b00}'..='\u{2bff}' | '\u{1f000}'..='\u{1faff}' | '\u{fe0f}' | '\u{200d}' | '\u{20e3}')
+}
+
+/// The word as it starts a sentence.
+fn capital(word: &str) -> String {
+    let mut letters = word.chars();
+    letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
+}
+
 /// An abbreviation that cannot be read as a word, such as ČR or DPH, by its letters.
 fn spelled(word: &str) -> String {
     let start = word.find(char::is_alphanumeric).unwrap_or(0);
@@ -237,6 +258,17 @@ fn in_common(a: &[String], b: &[String]) -> Vec<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::Czech;
+
+    /// A long sentence is said in parts, and one that parted a date would say its day and month as two numbers.
+    #[test]
+    fn a_date_and_an_abbreviation_stay_in_their_sentence() {
+        let start =
+            "Zveme vás na velké setkání všech, kdo s námi letos natáčeli krátká videa, které se koná ve čtvrtek";
+        for rest in ["24. 12. 2026 v Praze.", "s panem Ing. Dvořákem.", "ve firmě s. r. o. Alfa."] {
+            let text = format!("{start} {rest}");
+            assert_eq!(super::super::words::pieces(&text, "cs").len(), 1, "{text}");
+        }
+    }
 
     /// Captions show 24. 12. 2026 while the voice says it, so each written word must know which spoken ones are its own.
     #[test]
@@ -303,6 +335,8 @@ mod tests {
         );
         for (text, spoken) in [
             ("Firma s.r.o. v ul. Dlouhá", "Firma es er ó v ulici Dlouhá."),
+            ("Počkejte 5 min. a vemte min. 3 lidi.", "Počkejte pět minut a vemte minimálně tři lidi."),
+            ("Tel. najdete na https://nuzky.cz 🎉", "Telefon najdete na nuzky tečka cz."),
             ("Trvá to 90 s.", "Trvá to devadesát sekund."),
             ("Přišel ve 3 s kamarádem.", "Přišel ve tři s kamarádem."),
         ] {

@@ -206,14 +206,14 @@ async function downloadVoice(voice: VoiceInfo) {
   }
 }
 
-/** Whether the voiceover panel shows the voice, and with it how its download goes. */
-function voiceShown(id: string) {
+/** Whether the voiceover panel shows the voice the job downloads, and with it how far it is. */
+export function voiceShown(job: string) {
   const { phase, mode } = useVoiceover.getState();
   const { snap, selection, view } = useEditor.getState();
   const { voice, drafts } = useReadAloud.getState();
   const edited = selectedSpeech(snap?.project, selection);
   const picked = edited ? (drafts[edited.clip.id]?.voice ?? edited.speech.voice) : voice;
-  return view === "editor" && phase !== "closed" && mode === "read" && picked === id;
+  return view === "editor" && phase !== "closed" && mode === "read" && job === voiceJob(picked);
 }
 
 export async function onVoiceJob(job: JobEvent) {
@@ -225,9 +225,9 @@ export async function onVoiceJob(job: JobEvent) {
   if (job.status === "failed") {
     const why = plainError(job.message ?? "");
     useReadAloud.setState((s) => ({ notDownloaded: { ...s.notDownloaded, [id]: why } }));
-    if (!voiceShown(id) && !paneShown("models")) toast({ kind: "error", text: `The voice ${name} was not downloaded: ${why}` });
+    if (!voiceShown(job.id) && !paneShown("models")) toast({ kind: "error", text: `The voice ${name} was not downloaded: ${why}` });
   }
-  if (job.status === "done" && !voiceShown(id) && !paneShown("models")) toast({ kind: "success", text: `The voice ${name} is downloaded and can read aloud` });
+  if (job.status === "done" && !voiceShown(job.id) && !paneShown("models")) toast({ kind: "success", text: `The voice ${name} is downloaded and can read aloud` });
 }
 
 export function onSpeechJob(job: JobEvent) {

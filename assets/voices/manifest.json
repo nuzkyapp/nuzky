@@ -24,8 +24,8 @@
     "voice": "cs-klara",
     "file": "cs-klara.ogg",
     "says": "Ahoj. Takhle budu znít ve vašem videu.",
-    "durationUs": 3220000,
-    "sha256": "9bc5830723700e92e0b04dcdc4d6cfa97f74d150c0e55e323a033e0e01d3a02f"
+    "durationUs": 2825011,
+    "sha256": "f5f11b5b4fa327b7e3cceddab4ca6c8a6534bef9de953aa86d46d05d34356719"
   },
   {
     "voice": "cs-marek",

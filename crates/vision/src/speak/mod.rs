@@ -70,7 +70,7 @@ pub fn speak(
     progress: &mut dyn FnMut(f32),
 ) -> Result<Spoken> {
     crate::models::require(&voice.models(), models)?;
-    let pieces = pieces(text);
+    let pieces = pieces(text, voice.language);
     let (rate, said) = match voice.engine {
         Engine::Kokoro { reads, style } => {
             (kokoro::RATE, read_english(&pieces, reads, &style.path(models), models, data, cancel, progress)?)
@@ -189,13 +189,20 @@ fn read_with_zonos(
 ) -> Result<Vec<Option<Said>>> {
     /// Another try when the network lost its way in the text, which it does now and then.
     const TRIES: u64 = 4;
+    /// The network babbles on after a text of fewer letters, so it says one with a sentence before it that is cut off.
+    const SHORT: usize = 40;
+    const LEAD: &str = "Tak dobře, poslouchejte, prosím, tohle.";
     /// Codes made into sound at once: more takes less time a second, but more memory.
     const AT_ONCE: usize = 40 * zonos::RATE / zonos::HOP;
     let czech = czech::Czech::new();
     let voice = std::array::from_fn(|i| {
         f32::from_le_bytes([voice[4 * i], voice[4 * i + 1], voice[4 * i + 2], voice[4 * i + 3]])
     });
-    let texts: Vec<czech::Said> = pieces.iter().map(|piece| czech.read(piece.text)).collect();
+    let long = |text: czech::Said| {
+        let letters = text.text.chars().filter(|c| c.is_alphanumeric()).count();
+        if (1..SHORT).contains(&letters) { text.after(LEAD) } else { text }
+    };
+    let texts: Vec<czech::Said> = pieces.iter().map(|piece| long(czech.read(piece.text))).collect();
     let mut takes = Vec::new();
     {
         let zonos = zonos::Zonos::load(&voices::ZONOS.path(models))?;
@@ -253,9 +260,17 @@ fn read_with_zonos(
             said.push(take.as_ref().map(|(take, reading, letters)| {
                 let from = (at + zonos::QUIET) * zonos::HOP;
                 at += take.frames.len();
-                let samples = sound[from.min(sound.len())..(at * zonos::HOP).min(sound.len())].to_vec();
+                let to = (at * zonos::HOP).min(sound.len());
+                let samples = sound[from.min(to)..to].to_vec();
                 let frame = zonos::HOP as f64 / zonos::RATE as f64;
-                let words = follow::spans(reading, frame, letters, &samples, zonos::RATE as u32);
+                let mut words = follow::spans(reading, frame, letters, &samples, zonos::RATE as u32);
+                if let (Some(last), Some(letters)) = (words.last_mut(), letters.last()) {
+                    last.1 = last.1.min(last.0 + (follow::longest_last(*letters) * zonos::RATE as f64) as usize);
+                }
+                if let Some(first) = text.words.first().map(|word| word.start).filter(|first| *first > 0) {
+                    let lead = words[first - 1];
+                    words[first].0 = follow::quietest(&samples, (lead.0 + lead.1) / 2..words[first].0, zonos::RATE);
+                }
                 Said { samples, spans: written_spans(text, &words), written: text.written.clone() }
             }));
         }

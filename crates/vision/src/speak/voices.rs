@@ -144,7 +144,7 @@ pub const SUPERTONIC: [Model; 5] = [
 pub const SUPERTONIC_TERMS: Terms = Terms {
     name: "BigScience Open RAIL-M",
     url: "https://huggingface.co/Supertone/supertonic-3/blob/3cadd1ee6394adea1bd021217a0e650ede09a323/LICENSE",
-    duty: "Say clearly, wherever you publish the speech, that a computer made the voice.",
+    duty: "Wherever you publish the speech, say clearly that a computer made the voice.",
     forbidden: &[
         "breaking the law",
         "exploiting or harming minors",
@@ -159,9 +159,6 @@ pub const SUPERTONIC_TERMS: Terms = Terms {
         "justice, law enforcement, immigration or asylum, such as predicting that someone will commit a crime",
     ],
 };
-
-const CZECH: &str =
-    "Czech is not perfect yet: a word may be stressed or said oddly now and then. Listen before you publish.";
 
 /// Those that sound natural enough: a mean of at least 4 of 5 from a model that predicts how people rate a voice
 /// (docs/research/2026-12-23-read-aloud.md). A voice in another language also needs `language::unspoken` to let its texts through.
@@ -235,7 +232,9 @@ pub const VOICES: &[Voice] = &[
         speaks: "Czech",
         engine: Engine::Zonos { voice: include_bytes!("../../../../assets/voices/cs-klara.f32") },
         optional: true,
-        caution: Some(CZECH),
+        caution: Some(
+            "Klára's Czech is not perfect: she stresses or says a word oddly now and then. Check the speech before you publish.",
+        ),
         terms: None,
         sample: include_bytes!("../../../../assets/voices/cs-klara.ogg"),
     },
@@ -255,7 +254,9 @@ pub const VOICES: &[Voice] = &[
             },
         },
         optional: true,
-        caution: Some(CZECH),
+        caution: Some(
+            "Marek's Czech is not perfect: he stresses or says a word oddly now and then. Check the speech before you publish.",
+        ),
         terms: Some(&SUPERTONIC_TERMS),
         sample: include_bytes!("../../../../assets/voices/cs-marek.ogg"),
     },

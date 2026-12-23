@@ -86,7 +86,7 @@ import { formatLength, formatTime, whenLabel } from "../../lib/time";
 import { Button, IconButton, LockReason, ProgressBar, SegThumb, Segmented, lockedProps } from "../ui";
 import { answerModelQuestion, questionTitle } from "../ModelQuestionDialog";
 import { formatBytes } from "../settings/parts";
-import { VoiceTerms } from "../VoiceTerms";
+import { VoiceDetails } from "../VoiceTerms";
 import { LooksCard, MemberView, SharedPart, TeamDone, TeamMenu, TeamTabs } from "./Team";
 import { Markdown } from "./Markdown";
 import { IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from "../panel/assets";
@@ -886,7 +886,7 @@ function ModelsQuestion({ kind }: { kind: keyof typeof MODELS }) {
           <span>{copy.text}</span>
           {/* The agent waits for this answer, so the AI lock does not hold it. */}
           <LockReason.Provider value={null}>
-            {question.voice && <VoiceTerms voice={question.voice} />}
+            {question.voice && <VoiceDetails voice={question.voice} />}
             <div className="mt-2 flex flex-wrap gap-1.5">
               <Button variant="primary" className="h-7 px-2.5 text-[12px]" onClick={() => void answerModelQuestion(kind, true)}>
                 Download {formatBytes((question.sizeMb ?? 0) * 1e6)}

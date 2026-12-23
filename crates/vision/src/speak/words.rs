@@ -35,17 +35,31 @@ fn is_mark(c: char) -> bool {
     MARKS.contains(&c) || c == '…'
 }
 
-/// The sentences of `text`, short ones together.
-pub fn pieces(text: &str) -> Vec<Piece<'_>> {
+/// Czech abbreviations a name or a number follows, so the dot after them ends no sentence.
+const CZECH_SHORT: &str = "dr ing mgr bc prof doc judr mudr phdr např tj tzv mj ul nám č čp str sv tel max min cca resp popř příp vč hl obr kap čl odst r s o a";
+
+/// Whether the sentence goes on after the dot `before` ends with: in Czech in a date, such as 24. 12. 2026, and after an
+/// abbreviation.
+fn goes_on(before: &str, after: &str, language: &str) -> bool {
+    let Some(word) = before.trim_end().strip_suffix('.').filter(|_| language == "cs") else { return false };
+    let word = word.rsplit(|c: char| c.is_whitespace() || matches!(c, '(' | '.')).next().unwrap_or(word);
+    let number = !word.is_empty() && word.chars().all(|c| c.is_ascii_digit());
+    let word = word.to_lowercase();
+    (number && after.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+        || CZECH_SHORT.split(' ').any(|s| s == word)
+}
+
+/// The sentences of `text` in `language`, short ones together.
+pub fn pieces<'a>(text: &'a str, language: &str) -> Vec<Piece<'a>> {
     let mut pieces: Vec<Piece> = Vec::new();
     for paragraph in text.split(['\n', '\r']).map(str::trim).filter(|p| !p.is_empty()) {
         let mut from = 0;
-        for end in sentence_ends(paragraph) {
+        for end in sentence_ends(paragraph, language) {
             let sentence = &paragraph[from..end];
             if sentence.trim().chars().count() < FILL && end < paragraph.len() {
                 continue;
             }
-            pieces.extend(short(sentence).into_iter().map(|text| Piece { text, ends_paragraph: false }));
+            pieces.extend(short(sentence, language).into_iter().map(|text| Piece { text, ends_paragraph: false }));
             from = end;
         }
         if let Some(last) = pieces.last_mut() {
@@ -57,7 +71,7 @@ pub fn pieces(text: &str) -> Vec<Piece<'_>> {
 
 /// Where the sentences of a paragraph end. A dot ends one only before a capital, a digit or a quote, so "approx.
 /// five" stays whole.
-fn sentence_ends(text: &str) -> Vec<usize> {
+fn sentence_ends(text: &str, language: &str) -> Vec<usize> {
     let mut ends = Vec::new();
     let mut chars = text.char_indices().peekable();
     while let Some((_, c)) = chars.next() {
@@ -73,7 +87,7 @@ fn sentence_ends(text: &str) -> Vec<usize> {
             continue;
         }
         let starts = text[at..].trim_start().chars().next().is_some_and(|c| !c.is_lowercase());
-        if c != '.' || starts {
+        if c != '.' || (starts && !goes_on(&text[..at], &text[at..], language)) {
             ends.push(at);
         }
     }
@@ -83,13 +97,15 @@ fn sentence_ends(text: &str) -> Vec<usize> {
 
 /// `sentence` in parts of at most `LONGEST` characters, broken after a comma or another pause where there is one, else
 /// between words.
-fn short(sentence: &str) -> Vec<&str> {
+fn short<'a>(sentence: &'a str, language: &str) -> Vec<&'a str> {
     let mut parts = Vec::new();
     let mut rest = sentence.trim();
     while rest.chars().count() > LONGEST {
         let reach = rest.char_indices().nth(LONGEST).map_or(rest.len(), |(at, _)| at);
         let spaces = || rest[..reach].char_indices().filter(|(at, c)| c.is_whitespace() && *at > 0).map(|(at, _)| at);
-        let pause = spaces().rfind(|&at| at > reach / 3 && rest[..at].ends_with(is_mark));
+        let pause = spaces().rfind(|&at| {
+            at > reach / 3 && rest[..at].ends_with(is_mark) && !goes_on(&rest[..at], &rest[at..], language)
+        });
         let at = pause.or_else(|| spaces().next_back()).unwrap_or(reach);
         parts.push(rest[..at].trim());
         rest = rest[at..].trim();
@@ -226,7 +242,7 @@ mod tests {
         assert_eq!(sounds.last().map(|s| s.phonemes.as_str()), Some("."));
         let long = "It costs approx. five crowns at every one of the shops we went to in the old town that whole day.";
         let text = format!("{long} We came at five!\n\nBye");
-        let read: Vec<(&str, bool)> = pieces(&text).iter().map(|p| (p.text, p.ends_paragraph)).collect();
+        let read: Vec<(&str, bool)> = pieces(&text, "en").iter().map(|p| (p.text, p.ends_paragraph)).collect();
         assert_eq!(read, [(long, false), ("We came at five!", true), ("Bye", true)]);
         std::fs::remove_dir_all(data).ok();
     }

@@ -75,18 +75,43 @@ pub fn spans(reading: &Reading, frame: f64, letters: &[usize], sound: &[f32], ra
     spans.into_iter().map(|(start, end)| (sample(start), sample(end.max(start)))).collect()
 }
 
+/// Where in `span` of the sound the last quiet before what follows ends: a word may start as quietly as an s, so where the
+/// network starts to look at it can be too late to cut before it.
+pub fn quietest(sound: &[f32], span: std::ops::Range<usize>, rate: usize) -> usize {
+    let measure = rate / 50;
+    let end = span.end.min(sound.len());
+    let start = span.start.min(end);
+    let loud = |at: usize| sound[at..(at + measure).min(sound.len())].iter().map(|s| s.abs()).fold(0.0, f32::max);
+    let places: Vec<(usize, f32)> = (start..end).step_by(measure / 2).map(|at| (at, loud(at))).collect();
+    let least = places.iter().map(|(_, loud)| *loud).fold(f32::INFINITY, f32::min);
+    places.iter().rfind(|(_, loud)| *loud <= least * 2.0 + 1e-3).map_or(end, |(at, _)| at + measure / 2)
+}
+
+/// How long a word may take for each of its letters at the most.
+const SLOW_LETTER: f64 = 0.15;
+
+/// How long the last word may take, which no pause follows: what comes later is the network going on in no language.
+pub fn longest_last(letters: usize) -> f64 {
+    0.6 + SLOW_LETTER * letters as f64
+}
+
 /// How many words the network ran past or got stuck at, so it may have left some out or said some twice.
 pub fn lost(reading: &Reading, letters: &[usize], frame: f64) -> usize {
-    /// A word of four letters or more is never this short, and none takes this long, a pause after it included.
+    /// A word of four letters or more is never this short, and none takes longer than this and so much for each of its
+    /// letters, a pause after it included.
     const SHORT: f64 = 0.08;
-    const LONG: f64 = 3.0;
+    const LONG: f64 = 1.2;
     if reading.is_empty() || letters.is_empty() {
         return letters.len();
     }
     let ends = ends(reading, letters.len());
     let starts = std::iter::once(0.0).chain(ends.iter().copied());
     let times = ends.iter().zip(starts).map(|(end, start)| (end - start) * frame);
-    times.zip(letters).filter(|(time, letters)| (**letters > 3 && *time < SHORT) || *time > LONG).count()
+    let wrong = |&(i, (time, letters)): &(usize, (f64, &usize))| {
+        let most = if i + 1 == ends.len() { longest_last(*letters) } else { LONG + SLOW_LETTER * *letters as f64 };
+        (*letters > 3 && time < SHORT) || time > most
+    };
+    times.zip(letters).enumerate().filter(wrong).count()
 }
 
 /// The frame each word ends in, with the part of it: the likeliest way through the words one after another.

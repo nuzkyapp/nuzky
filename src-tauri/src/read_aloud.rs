@@ -35,7 +35,8 @@ pub async fn agree_to_voice_terms(voice: String) -> CmdResult<()> {
 pub fn start_voice_download(app: AppHandle, voice: String) -> Result<String, String> {
     let voice = nuzky_mcp::read_aloud::voice(&voice).map_err(err)?;
     let id = nuzky_core::read_aloud::download_job(voice);
-    let cancel = register(&app, &id).ok_or("The voice is already downloading")?;
+    let cancel =
+        register(&app, &id).ok_or("Another voice is downloading. Wait until it is done, then download this one.")?;
     let (worker_app, job_id) = (app.clone(), id.clone());
     let spawn = std::thread::Builder::new().name("voice-model".into()).spawn(move || {
         let mut rep = Reporter::new(&worker_app, &job_id, "voice-model", format!("Voice {}", voice.name));

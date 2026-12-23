@@ -19,7 +19,7 @@ ZONOS3 Mini speaks with the voice of a sample, as 192 numbers. The sample the ma
 | | UTMOS | Words Whisper wrote otherwise |
 |---|---|---|
 | The sample the maintainer heard | 4.22 ± 0.03 | 4.3 % |
-| **Klára** | **4.20 ± 0.03** | 7.7 % |
+| **Klára** | **4.20 ± 0.03** | 7.1 % |
 | **Marek** | 3.97 ± 0.03 | 3.7 % |
 
 Klára was chosen on these sentences, so she was measured on 23 others too: 4.19 ± 0.05 and 5.9 % against 4.24 ± 0.03 and 4.2 %. On the text the maintainer listened to she has 4.25 and the sample 3.99. About a third of the differences are spelling (7 for seven); the rest is mostly her slight accent, such as "vyráže jí" for "vyrážejí".
@@ -32,11 +32,15 @@ Klára was chosen on these sentences, so she was measured on 23 others too: 4.19
 - Attachment A lists what neither the model nor its output may be used for, among it speech published without saying that a machine made it (e). Section 5 has whoever gives the model to others require them to keep to these restrictions, and section 6 holds what the model says to them too.
 - Section 7 asks for reasonable efforts to use the latest version of the model.
 
-How Nuzky meets it: it does not ship the model, a person downloads it from Supertone's own page on Hugging Face. Before that the app shows the duty and every forbidden use in plain words with a link to the licence, and Download waits for the box I agree to these terms; the command line prints the same and needs `--agree-to-terms`; an agent cannot agree for them. `nuzky_mcp::read_aloud::download` refuses the voice until the agreement to this version of the terms is kept in the data folder. Then the panel keeps the duty beside the voice, and the credits written beside an export say that a computer made the voice-over. The revision is pinned, as every model is; a new version means a new pin and a new agreement.
+How Nuzky meets it: it does not ship the model, a person downloads it from Supertone's own page on Hugging Face. Before that the app shows the duty and every forbidden use in plain words with a link to the licence, and Download waits for the box I agree to these terms; the command line prints the same and needs `--agree-to-terms`; an agent cannot agree for them. `nuzky_mcp::read_aloud::download` and the command line refuse the voice until the agreement to this version of the terms is kept in the data folder. Then the panel keeps the duty beside the voice, and the credits written beside an export say that a computer made the voice-over. The revision is pinned, as every model is; a new version means a new pin and a new agreement.
 
 ## Czech text
 
 The models read letters, so numbers have to be words. `zyphra-textnorm` writes out numbers, dates, times, amounts, units and many abbreviations in the right case; `czech.rs` adds what it misses, such as s.r.o., v ul., 90 s, 2x and abbreviations without a vowel (ČR, DPH) by their letters. Captions show the text as it was written: each written word knows which spoken ones are its own.
+
+## Short texts
+
+Zonos goes on in no language after a text of a word or two: "Super." took 4 seconds, and other seeds did no better. So Nuzky has it say a text of under 40 letters after a sentence that is cut off in the quiet between them, and cuts a last word that takes longer than any word can. **Run**, 24 texts such as "Dobrou chuť!" and "Pět minut", with four such sentences: none went on any more, and with the best sentence Whisper wrote 19 down right and five a letter or two off. A single letter still comes out odd. Supertonic does not do this.
 
 ## Word times
 
@@ -55,6 +59,6 @@ Words end 70 ms later than the aligner says in the median. Among the numbers the
 
 ## Speed
 
-**Run** on an M4 Pro, how many times faster than the speech plays: Klára 6 to 8 times, Marek 4 to 5 times, with loading the model for every text.
+**Run** on an M4 Pro, how many times faster than the speech plays: Klára 6 to 7 times, Marek 4 to 5 times, with loading the model for every text.
 
 Zonos runs in Nuzky's own code on three processor cores: its authors' program needs a newer ggml than the one whisper.cpp brings, and two versions of it cannot be linked into one binary. ONNX Runtime runs Supertonic on the processor too. Neither uses the graphics card, so a computer without one is as fast.
