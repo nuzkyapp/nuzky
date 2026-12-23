@@ -4,3 +4,6 @@ src/lib/types.ts linguist-generated=true text eol=lf
 # Nuzky's MCP server builds the agent guide in from this file and splits its topics at LF line ends, so a Windows
 # checkout with core.autocrlf must not turn them into CRLF.
 skills/nuzky-edit/SKILL.md text eol=lf
+# Written by crates/cli/tests/cli/reference.rs and compared with what the program says.
+docs/MCP.md linguist-generated=true text eol=lf
+docs/CLI.md linguist-generated=true text eol=lf
