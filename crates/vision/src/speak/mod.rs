@@ -187,6 +187,8 @@ fn read_with_zonos(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Vec<Option<Said>>> {
+    /// Of six tried on 37 texts, the start of the draw whose worst text sounded best.
+    const FIRST: u64 = 5;
     /// Another try when the network lost its way in the text, which it does now and then.
     const TRIES: u64 = 4;
     /// The network babbles on after a text of fewer letters, so it says one with a sentence before it that is cut off.
@@ -215,7 +217,7 @@ fn read_with_zonos(
             }
             let letters = letters(text, &places);
             let mut best: Option<(usize, zonos::Take, follow::Reading)> = None;
-            for seed in SEED..SEED + TRIES {
+            for seed in FIRST..FIRST + TRIES {
                 let take = zonos.say(&text.text, &voice, seed, cancel, &mut |part| share.at(i, part))?;
                 let reading = follow::by_word(&take.reading, &take.tokens, &places);
                 let lost =

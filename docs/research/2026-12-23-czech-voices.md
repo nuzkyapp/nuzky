@@ -19,10 +19,10 @@ ZONOS3 Mini speaks with the voice of a sample, as 192 numbers. The sample the ma
 | | UTMOS | Words Whisper wrote otherwise |
 |---|---|---|
 | The sample the maintainer heard | 4.22 ± 0.03 | 4.3 % |
-| **Klára** | **4.20 ± 0.03** | 7.1 % |
+| **Klára** | **4.18 ± 0.02** | 6.2 % |
 | **Marek** | 3.97 ± 0.03 | 3.7 % |
 
-Klára was chosen on these sentences, so she was measured on 23 others too: 4.19 ± 0.05 and 5.9 % against 4.24 ± 0.03 and 4.2 %. On the text the maintainer listened to she has 4.25 and the sample 3.99. About a third of the differences are spelling (7 for seven); the rest is mostly her slight accent, such as "vyráže jí" for "vyrážejí".
+Klára was chosen on these sentences, so she was measured on 23 others too: 4.19 ± 0.05 and 5.9 % against 4.24 ± 0.03 and 4.2 %. On the text the maintainer listened to she has 4.24 and the sample 3.99. Six starts of the random draw were compared on 37 texts; their means were 4.14 to 4.22, and the one whose worst text sounded best is used. About a third of the differences are spelling (7 for seven); the rest is mostly her slight accent, such as "vyráže jí" for "vyrážejí".
 
 ## The licence of Supertonic 3
 
@@ -40,7 +40,7 @@ The models read letters, so numbers have to be words. `zyphra-textnorm` writes o
 
 ## Short texts
 
-Zonos goes on in no language after a text of a word or two: "Super." took 4 seconds, and other seeds did no better. So Nuzky has it say a text of under 40 letters after a sentence that is cut off in the quiet between them, and cuts a last word that takes longer than any word can. **Run**, 24 texts such as "Dobrou chuť!" and "Pět minut", with four such sentences: none went on any more, and with the best sentence Whisper wrote 19 down right and five a letter or two off. A single letter still comes out odd. Supertonic does not do this.
+Zonos goes on in no language after a text of a word or two: "Super." took 4 seconds, and other seeds did no better. So Nuzky has it say a text of under 40 letters after a sentence that is cut off in the quiet between them, and cuts a last word that takes longer than any word can. **Run**, 24 texts such as "Dobrou chuť!" and "Pět minut", with four such sentences: none went on any more, and Whisper wrote 15 down right and nine a letter or two off. A single letter still comes out odd. Supertonic does not do this.
 
 ## Word times
 
