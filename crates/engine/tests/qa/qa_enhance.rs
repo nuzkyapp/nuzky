@@ -93,4 +93,32 @@ fn an_enhanced_phone_clip_shows_its_copy_frame_for_frame_once_all_of_it_is_made(
         // The frame next to it differs by more than 8.
         assert!(off < 4.0, "{t}: {off}");
     }
+
+    // Cuts of one file whose copy has a gap between them: the last takes nothing over from the first, which ends right
+    // before the gap.
+    let mut cuts = recorded.clone();
+    let cut = |id: &str, start: i64, from: i64, length: i64| {
+        let mut c = clip(id, "a", start, length);
+        if let ClipContent::Media { source_in_us, enhance, .. } = &mut c.content {
+            (*source_in_us, *enhance) = (from, true);
+        }
+        c
+    };
+    cuts.tracks[0].clips = vec![cut("x", 0, 0, 1_950_000), cut("y", 1_950_000, 4_000_000, 900_000)];
+    let mut plain = cuts.clone();
+    for c in &mut plain.tracks[0].clips {
+        if let ClipContent::Media { enhance, .. } = &mut c.content {
+            *enhance = false;
+        }
+    }
+    let _ = std::fs::remove_dir_all(&cache);
+    for (asset, chunks) in enhance::missing(&cache, &cuts) {
+        assert_eq!(chunks, BTreeSet::from([0, 2]));
+        enhance::prepare(&cache, &asset, &chunks, &mut inverted, &mut |_| Ok(())).unwrap();
+    }
+    let mut renderer = started();
+    for t in (0..84).map(|i| i * 33_333) {
+        let off = mae(&frame(&mut renderer, &cuts, t), &negative(frame(&mut renderer, &plain, t)));
+        assert!(off < 4.0, "cuts at {t}: {off}");
+    }
 }

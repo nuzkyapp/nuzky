@@ -285,6 +285,8 @@ pub fn pick(
     report: Report,
     still: &mut dyn FnMut(u32, u32, Vec<u8>) -> anyhow::Result<String>,
 ) -> anyhow::Result<CoverPick> {
+    // Which frame suits a cover does not depend on how sharp it is, and copies take minutes.
+    let project = &nuzky_engine::enhance::off(project);
     if mattes {
         crate::vision::prepare_mattes(project, cache, cancel, report)?;
     }
@@ -378,7 +380,8 @@ pub fn mask(
         }
         MaskOf::Frame(time_us) => {
             if mattes {
-                crate::vision::prepare_mattes(project, cache, cancel, report)?;
+                let around = nuzky_engine::enhance::around(project, *time_us);
+                crate::vision::prepare_mattes(&around, cache, cancel, report)?;
             }
             nuzky_vision::segment_subject(project, *time_us, &models_dir(), cache, cancel, &mut mask_progress(report))?
         }
@@ -443,7 +446,8 @@ impl CoverExport {
     pub fn run(&self, cache: &Path, cancel: &AtomicBool, report: Report) -> anyhow::Result<(RenderedThumbnail, usize)> {
         let (project, thumbnail) = (&self.project, &self.thumbnail);
         if thumbnail.image.is_none() {
-            crate::vision::prepare_mattes(project, cache, cancel, report)?;
+            let around = nuzky_engine::enhance::around(project, thumbnail.time_us);
+            crate::vision::prepare_mattes(&around, cache, cancel, report)?;
         }
         report(0.0, Some("Rendering"));
         let mut renderer = Renderer::new().context("Starting the cover renderer")?;

@@ -605,7 +605,7 @@ fn main() -> Result<()> {
             let width: u32 = rest.first().map(|w| w.parse()).transpose()?.unwrap_or(project.canvas.width);
             let (width, height) = frame_size(&project, width)?;
             let t = (secs.parse::<f64>()? * 1e6) as i64;
-            prepare_mattes(&project)?;
+            prepare_mattes(&nuzky_engine::enhance::around(&project, t))?;
             let mut renderer = Renderer::new()?;
             renderer.use_mattes(cache_dir(), Pending::Fail);
             let start = Instant::now();
@@ -745,8 +745,8 @@ fn main() -> Result<()> {
             let project = load(project)?;
             check_source_path(&project, Path::new(out))?;
             install_models(nuzky_vision::models::MASK)?;
-            prepare_mattes(&project)?;
             let t = (secs.parse::<f64>()? * 1e6) as i64;
+            prepare_mattes(&nuzky_engine::enhance::around(&project, t))?;
             let (start, cancel) = (Instant::now(), AtomicBool::new(false));
             let mut clock = PhaseClock { phase: None };
             let mask = nuzky_vision::segment_subject(
@@ -779,7 +779,7 @@ fn main() -> Result<()> {
             check_source_path(&project, Path::new(out))?;
             let thumbnail = project.thumbnail(format).context("The project has no thumbnail in this format")?;
             if thumbnail.image.is_none() {
-                prepare_mattes(&project)?;
+                prepare_mattes(&nuzky_engine::enhance::around(&project, thumbnail.time_us))?;
             }
             let mut renderer = Renderer::new()?;
             renderer.use_mattes(cache_dir(), Pending::Fail);

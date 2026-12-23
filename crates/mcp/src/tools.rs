@@ -2085,7 +2085,8 @@ impl Backend {
                         nuzky_vision::segment_picture(rgba, (still.width, still.height), &models, &cache, &cancel, &mut phases)?
                     }
                     None => {
-                        vision_models::prepare_mattes(&project, &cache, &refused, &cancel, &progress)?;
+                        let around = nuzky_engine::enhance::around(&project, t);
+                        vision_models::prepare_mattes(&around, &cache, &refused, &cancel, &progress)?;
                         nuzky_vision::segment_subject(&project, t, &models, &cache, &cancel, &mut phases)?
                     }
                 };
@@ -3875,7 +3876,8 @@ impl Backend {
                     vision_models::ensure(nuzky_vision::models::MASK, &refused, &cancel, &progress)?;
                 }
                 if thumbnail.image.is_none() {
-                    vision_models::prepare_mattes(&project, &cache, &refused, &cancel, &progress)?;
+                    let around = nuzky_engine::enhance::around(&project, thumbnail.time_us);
+                    vision_models::prepare_mattes(&around, &cache, &refused, &cancel, &progress)?;
                 }
                 progress.set("rendering", None);
                 let mut renderer = Renderer::new().context("Starting frame renderer")?;

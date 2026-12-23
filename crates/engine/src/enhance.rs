@@ -139,6 +139,20 @@ pub fn off(project: &Project) -> Project {
     only(project, &[])
 }
 
+/// The project with only the clips that show around `t_us` enhanced, for one frame of it. A transition shows a clip up to
+/// this long before its start and past its end.
+pub fn around(project: &Project, t_us: i64) -> Project {
+    const NEAR_US: i64 = 3_000_000;
+    let mut own = project.clone();
+    for clip in own.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+        let near = clip.start_us - NEAR_US <= t_us && t_us < clip.end_us() + NEAR_US;
+        if let ClipContent::Media { enhance, .. } = &mut clip.content {
+            *enhance &= near;
+        }
+    }
+    own
+}
+
 /// How many pictures of `asset` the `chunks` hold.
 pub fn pictures(asset: &Asset, chunks: &BTreeSet<i64>) -> f64 {
     if asset.kind == AssetKind::Image {
@@ -518,7 +532,7 @@ impl Copies {
             }
             self.whole.insert(run);
         }
-        Some(Copy { dir: self.dir.clone(), key, first, kind: asset.kind })
+        Some(Copy { dir: self.dir.clone(), key, chunks: (first, last), kind: asset.kind })
     }
 }
 
@@ -527,14 +541,17 @@ impl Copies {
 pub(crate) struct Copy {
     dir: PathBuf,
     key: String,
-    first: i64,
+    /// The first and the last the clip shows.
+    chunks: (i64, i64),
     kind: AssetKind,
 }
 
 impl Copy {
-    /// What tells its decoder from the original's.
+    /// What tells its decoder from the original's, and from that of another part of the copy: one that read to the end
+    /// of its part takes it for the end of the video.
     pub(crate) fn id(&self) -> String {
-        chunk_path(&self.dir, &self.key, 0, self.kind).to_string_lossy().into_owned()
+        let (first, last) = self.chunks;
+        format!("{}#{first}-{last}", chunk_path(&self.dir, &self.key, first, self.kind).display())
     }
 
     pub(crate) fn open(&self) -> Result<VideoDecoder> {
@@ -543,6 +560,6 @@ impl Copy {
             return VideoDecoder::open(&chunk_path(&self.dir, &self.key, 0, self.kind));
         }
         let path = move |chunk| chunk_path(&copy.dir, &copy.key, chunk, copy.kind);
-        VideoDecoder::open_pieces(Pieces::new(CHUNK_US, Box::new(path)), self.first)
+        VideoDecoder::open_pieces(Pieces::new(CHUNK_US, Box::new(path)), self.chunks.0)
     }
 }

@@ -29,8 +29,14 @@ export async function enhanceClips(clipIds: string[], seconds = 0) {
     const models = await api.visionModels("enhance");
     if (currentEpoch() !== epoch) return;
     if (models.unavailable) return fail(models.unavailable);
-    if (!models.downloaded) return useEnhance.setState({ asking: { clipIds, sizeMb: models.sizeMb, seconds, epoch } });
-    await setEnhance(clipIds, true);
+    // One clip that cannot be enhanced would keep the others from it.
+    const { clips } = await api.enhancing(clipIds, epoch);
+    if (currentEpoch() !== epoch) return;
+    const fit = clipIds.filter((id) => clips[id] && !clips[id].unfit);
+    if (fit.length === 0) return fail(clipIds.map((id) => clips[id]?.unfit).find(Boolean) ?? "Only video and image clips can be enhanced");
+    const about = seconds || fit.reduce((sum, id) => sum + clips[id].seconds, 0);
+    if (!models.downloaded) return useEnhance.setState({ asking: { clipIds: fit, sizeMb: models.sizeMb, seconds: about, epoch } });
+    await setEnhance(fit, true);
   } catch (e) {
     fail(e);
   }
