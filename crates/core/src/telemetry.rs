@@ -436,6 +436,9 @@ pub fn forget_file(path: &Path) {
 
 fn names_of(project: &Project) -> Vec<String> {
     let mut names = vec![project.name.clone()];
+    // One nobody named, such as Timeline 2, says nothing.
+    let own = |name: &String| !name.strip_prefix("Timeline ").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()));
+    names.extend(project.timelines.iter().map(|t| t.name.clone()).filter(own));
     names.extend(project.template.iter().flat_map(|template| file_names(Path::new(&template.name))));
     for asset in &project.assets {
         names.push(asset.name.clone());

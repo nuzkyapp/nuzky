@@ -2,8 +2,8 @@ import { createContext, useContext } from 'react';
 import { useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { create } from 'zustand';
 
-import { canvasUnit } from '../../../src/lib/presets';
 import { MAIN_TRACK, displayTracks, findClip, isCaptionTrack, mainClips, projectDuration } from '../../../src/lib/project';
+import { sameTimeline } from '../../../src/lib/timelineViews';
 import type { CopiedClip } from '../../../src/lib/types';
 import { useEngine } from '../engine';
 import type { Clip, Project, Track } from '../types';
@@ -51,6 +51,8 @@ type EditorState = {
   snapping: boolean;
   /** Clips copied or cut in the open project, whose media belongs to it. */
   clipboard: CopiedClip[] | null;
+  /** The `canvasUnit` of the canvas they were copied from. */
+  clipboardUnit: number;
   transcriptTab: TranscriptTab;
 };
 
@@ -64,13 +66,14 @@ export const useEditor = create<EditorState>(() => ({
   zoom: DEFAULT_ZOOM,
   snapping: true,
   clipboard: null,
+  clipboardUnit: 1,
   transcriptTab: 'words',
 }));
 
 useEngine.subscribe(({ snapshot: now }, { snapshot: before }) => {
   if (now === before) return;
   if (now?.sessionEpoch !== before?.sessionEpoch) useEditor.setState({ zoom: DEFAULT_ZOOM, clipboard: null, picked: null });
-  else if (now && before && canvasUnit(now.project.canvas) !== canvasUnit(before.project.canvas)) useEditor.setState({ clipboard: null });
+  else if (!sameTimeline(now, before)) useEditor.setState({ selection: null, cut: null, picked: null, marked: null });
 });
 
 /** The panel a selected text opens with: its words with the keyboard up, font, style and the rest. */

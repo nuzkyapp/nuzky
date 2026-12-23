@@ -252,8 +252,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 "resolveRecovery" => open.resolve_recovery(given.flag("restore"), given.epoch()),
                 "openTimeline" => {
                     open.check_epoch(given.epoch())?;
-                    open.host.session.open_timeline(&text("timelineId")?)?;
-                    open.snapshot()
+                    open.show_timeline(&text("timelineId")?)
                 }
                 "undo" => open.undo(false, given.epoch()),
                 "redo" => open.undo(true, given.epoch()),

@@ -321,6 +321,9 @@ pub fn project_lines(
         tracks(TrackKind::Text),
         project.assets.len(),
     );
+    if project.has_timelines() {
+        line.push_str(&format!(" · the open one of {} timelines", project.timelines.len()));
+    }
     if ai_editing {
         line.push_str(" · an AI edit is running");
     }
@@ -333,7 +336,7 @@ pub fn project_lines(
             ClipContent::Graphic { scene, .. } => nuzky_engine::graphics::scene::images(scene).contains(id),
             _ => false,
         };
-        project.tracks.iter().flat_map(|t| &t.clips).filter(media).count()
+        project.all_tracks().flat_map(|t| &t.clips).filter(media).count()
     };
     let files = project.assets.iter().take(MAX_FILES).enumerate().map(|(i, asset)| {
         let kind = format!("{:?}", asset.kind).to_lowercase();

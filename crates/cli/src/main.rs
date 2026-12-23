@@ -185,8 +185,18 @@ fn cache_dir() -> PathBuf {
     dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("nuzky")
 }
 
-/// A project a newer Nuzky saved is read as far as this one understands it, and says so.
+/// The project at `path` on the timeline the command works on.
 fn load(path: &str) -> Result<Project> {
+    let mut project = read(path)?;
+    match TIMELINE.get() {
+        Some(named) => project.open(&project.find_timeline(named)?)?,
+        None => say_timeline(&project),
+    }
+    Ok(project)
+}
+
+/// A project a newer Nuzky saved is read as far as this one understands it, and says so.
+fn read(path: &str) -> Result<Project> {
     let opened = nuzky_session::store::read_valid(Path::new(path)).with_context(|| format!("Cannot open {path}"))?;
     if opened.newer() {
         let by = opened.saved_by.as_deref().map_or_else(|| "a newer Nuzky".into(), |v| format!("Nuzky {v}"));
@@ -195,12 +205,7 @@ fn load(path: &str) -> Result<Project> {
             nuzky_engine::format::NUZKY_VERSION
         );
     }
-    let mut project = opened.project;
-    match TIMELINE.get() {
-        Some(named) => project.open(&project.find_timeline(named)?)?,
-        None => say_timeline(&project),
-    }
-    Ok(project)
+    Ok(opened.project)
 }
 
 /// The timeline `--timeline` names, by its id or name; the project's open one when it is not given.
@@ -316,10 +321,10 @@ fn in_file_name(name: &str) -> String {
 
 /// `out` for each timeline with something on it: `out` itself, or with `all` one file each, named after its timeline.
 fn renders(path: &str, out: &str, all: bool) -> Result<Vec<(Project, PathBuf)>> {
-    let project = load(path)?;
     if !all {
-        return Ok(vec![(project, PathBuf::from(out))]);
+        return Ok(vec![(load(path)?, PathBuf::from(out))]);
     }
+    let project = read(path)?;
     let out = Path::new(out);
     let stem = out.file_stem().context("Output needs a filename")?.to_string_lossy().into_owned();
     let extension = out.extension().context("The output needs an extension, such as .mp4")?.to_string_lossy();

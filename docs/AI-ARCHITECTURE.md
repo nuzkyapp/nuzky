@@ -45,6 +45,7 @@ A run groups one agent turn. There is one linear history: a run is one entry in 
 - User edits are saved shortly after they stop; run batches are saved before they are acknowledged.
 - On open, a leftover checkpoint means a run did not finish: the app asks to keep the AI changes or restore the version before, as an undoable edit. Headless mode refuses writes until that is resolved.
 - Agents never set the user's selection.
+- A project can hold several timelines (`crates/engine/src/timelines.rs`). The open one is the project's own `canvas` and `tracks`, so every tool works on it without knowing of the others, which wait in `Project::timelines` as shared copies that an edit or an undo step does not copy again. `openTimeline` in a run moves both the agent and the user's view. It is no undo step by itself, and Undo opens the timeline whose content it changed (`Project::show_change`). Once a project has two, every result names the timeline it worked on, and the reading and exporting tools take `timeline` to work on a closed one (`look_at_timeline` in `crates/mcp/src/tools.rs`). A job that ends with an edit carries the timeline it began on (`Expect::timeline`, `Open::timeline`), so its result lands there wherever the user is by then. Versions are hashed with the first timeline open, so looking at another one makes no version. Several agents on one message work on copies of the open timeline alone (`Project::only`, `with_open`).
 
 ## Several agents on one message
 

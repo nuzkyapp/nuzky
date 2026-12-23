@@ -41,6 +41,11 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic("cover", "Pick a cover frame", "a cover or YouTube thumbnail"),
     topic("reels", "Reels from a long video", "several reels from one recording"),
     topic("chapters", "YouTube chapters", "chapters or a YouTube description"),
+    topic(
+        "timelines",
+        "Several timelines in one project",
+        "get_state lists timelines, or a short or another format of the video beside it in the same project",
+    ),
     topic("hooks", "Hook variants", "a file per recorded hook"),
     topic("moment", "One moment as a file of its own", "a part of the video as its own file"),
     topic("editors", "Finish the cut in another editor", "the cut for Premiere Pro, Final Cut Pro or Resolve"),
