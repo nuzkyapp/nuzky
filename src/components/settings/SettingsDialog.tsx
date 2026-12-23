@@ -48,6 +48,7 @@ const ENTRIES: { label: string; pane: Pane; target: string; words?: string }[] =
   { label: "Get set up", pane: "general", target: "setup", words: "start models download" },
   { label: "Take the tour", pane: "general", target: "tour", words: "sample video help learn" },
   { label: "Keys from another editor", pane: "general", target: "keys-question", words: "ask again capcut premiere final cut davinci resolve shortcuts" },
+  { label: "Terminal command", pane: "general", target: "terminal", words: "cli command line shell script nuzky path" },
   { label: "ChatGPT account", pane: "ai", target: "chatgpt", words: "openai sign in out plan usage" },
   { label: "Agent access", pane: "ai", target: "agent-access", words: "mcp agents outside edit" },
   { label: "Connect Claude Code, Codex or Gemini", pane: "ai", target: "agents", words: "agent cursor opencode claude desktop mcp setup copy" },

@@ -189,6 +189,7 @@ fn generate() -> String {
     types.visit::<crate::connect::Connection>();
     types.visit::<crate::AgentStatus>();
     types.visit::<SignIn>();
+    types.visit::<crate::terminal::TerminalCommand>();
     types.visit::<crate::connect::Access>();
     types.visit::<crate::connect::Setup>();
     types.visit::<nuzky_mcp::style::StyleView>();

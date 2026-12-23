@@ -69,6 +69,10 @@ verify_rpm() {
     echo 'nuzky-app missing from the rpm' >&2
     exit 1
   fi
+  if ! grep -Eq '^-rwxr-xr-x.* /usr/bin/nuzky$' "$target/release/rpm-contents.txt"; then
+    echo 'The nuzky command is missing from the rpm' >&2
+    exit 1
+  fi
   rpm -qpR "${rpms[0]}" | tee "$target/release/rpm-requires.txt"
   # Every library the binary and the FFmpeg it may carry link must be in the package or a requirement, or the package
   # installs where it cannot start.
@@ -169,6 +173,7 @@ verify_deb() {
     rm -rf "$unpacked"
     exit 1
   }
+  "$unpacked/usr/bin/nuzky" version
   rm -rf "$unpacked"
   for lib in "${ggml_libs[@]}"; do
     grep -Eq "^-.* (\./)?usr/lib/Nuzky/${lib//./\\.}\$" "$target/release/deb-contents.txt" || {

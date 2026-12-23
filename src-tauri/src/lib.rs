@@ -50,6 +50,7 @@ mod style;
 mod sync;
 mod telemetry;
 mod templates;
+pub mod terminal;
 #[cfg(all(target_os = "macos", debug_assertions))]
 pub mod test_bridge;
 mod tiles;
@@ -1619,6 +1620,12 @@ pub fn run() {
     // Toasts say which settings files were kept aside, so they may be.
     nuzky_session::show_set_aside();
     telemetry::init();
+    #[cfg(target_os = "linux")]
+    std::thread::spawn(|| {
+        if let Err(error) = nuzky_cli::command::follow_this_appimage() {
+            log::warn!("The nuzky command still starts another AppImage: {error:#}");
+        }
+    });
     nuzky_vision::separate::install(nuzky_analysis::models_dir);
     let (builder, context) = (tauri::Builder::default(), tauri::generate_context!());
     #[cfg(all(target_os = "macos", debug_assertions))]
@@ -1984,6 +1991,8 @@ pub fn run() {
             beats::find_beats,
             beats::beat_plans,
             beats::cut_to_beat,
+            terminal::terminal_command,
+            terminal::set_terminal_command,
             agent_connections,
             agent_status,
             verify_agent,

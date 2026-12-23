@@ -3,7 +3,7 @@
 
 # Command line
 
-Every command of `nuzky`, the program that works on project files without a window. The installers do not carry it yet, so you build it from this repository: [Automate Nuzky](AUTOMATION.md#the-command-line) says how. The installed app has only `nuzky-app mcp`, which is the same as `nuzky mcp`.
+Every command of `nuzky`, the program that works on project files without a window. It comes with Nuzky from 0.1.22 on: [Automate Nuzky](AUTOMATION.md#the-command-line) says how to get it into your terminal. `nuzky mcp` is the same as `nuzky-app mcp`.
 
 The usage of each command is the program's own help, which `nuzky` without arguments prints. Every example was run; `…` stands for output that was left out.
 
@@ -26,6 +26,7 @@ The usage of each command is the program's own help, which `nuzky` without argum
 - **Templates and style:** [`template list`](#nuzky-template-list), [`template save`](#nuzky-template-save), [`template use`](#nuzky-template-use), [`template export`](#nuzky-template-export), [`template import`](#nuzky-template-import), [`style learn`](#nuzky-style-learn), [`style compare`](#nuzky-style-compare), [`style template`](#nuzky-style-template)
 - **The gallery:** [`gallery`](#nuzky-gallery), [`gallery install`](#nuzky-gallery-install), [`gallery prepare`](#nuzky-gallery-prepare), [`gallery index`](#nuzky-gallery-index)
 - **Agents:** [`mcp`](#nuzky-mcp)
+- **The command itself:** [`version`](#nuzky-version), [`command`](#nuzky-command)
 
 ## Projects
 
@@ -1346,4 +1347,61 @@ nuzky mcp
 
 ```text
 Error: INVALID_ARGUMENTS: mcp requires --project <path> or --current
+```
+
+## The command itself
+
+How `nuzky` gets into your terminal with each installer: [Automate Nuzky](AUTOMATION.md#the-command-line).
+
+### nuzky version
+
+The version of Nuzky that `nuzky` runs.
+
+```text
+nuzky version
+```
+
+the version of this Nuzky, as --version does
+
+**Writes:** Nothing.
+
+**Output:** One line on the standard output.
+
+**Errors:** None.
+
+**Example**
+
+```sh
+nuzky version
+```
+
+```text
+nuzky 0.1.21-alpha
+```
+
+### nuzky command
+
+Put `nuzky` into your terminal, or take it out again. The first time you start it through the app itself, such as the AppImage with `cli` before the command. Settings › General › Terminal does the same with a click.
+
+```text
+nuzky command add|remove
+```
+
+makes `nuzky` run this copy of Nuzky in every terminal, or takes that back, as Settings › General › Terminal does;\
+never replaces another program called nuzky
+
+**Writes:** With `add`, a link in `/usr/local/bin` on macOS, after your password, a script in `~/.local/bin` for the AppImage and the Flatpak, and the folder of `nuzky.exe` in your `PATH` on Windows. `remove` takes only that away.
+
+**Output:** A line on the standard output with where the command is, and what to do when your terminal does not look there.
+
+**Errors:** Another program called `nuzky` is in that place, a package brought the command and has to remove it, Nuzky runs from its disk image, or it was built from source.
+
+**Example**
+
+```sh
+~/Applications/Nuzky.AppImage cli command add
+```
+
+```text
+nuzky runs this Nuzky, from /home/me/.local/bin/nuzky.
 ```

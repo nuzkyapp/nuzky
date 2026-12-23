@@ -80,6 +80,8 @@ Download the installer for your system from [Releases](https://github.com/nuzkya
 
 On a Mac with Homebrew, `brew install nuzkyapp/tap/nuzky` installs the same app.
 
+From 0.1.22 on, Nuzky also brings `nuzky`, a command to edit and export from a terminal or a script. On Windows, with the `.deb` or `.rpm`, from the AUR and with Homebrew it is there after the install. With the `.dmg` and the AppImage, press Add in Settings › General › Terminal; for the Flatpak the same place gives you a command to copy. [More about it](docs/AUTOMATION.md#the-command-line).
+
 The Flatpak keeps its projects apart from any other Nuzky on the computer and can't start Claude Code or Codex in its AI panel until you let it with one command, which the panel shows. [docs/BUILDING.md](docs/BUILDING.md#flatpak-permissions) lists what it may do and why.
 
 Or paste this into Claude Code, Codex or another AI agent, and it installs the right file for your computer:
@@ -119,21 +121,21 @@ On Ubuntu, `bash scripts/setup-ubuntu-deps.sh` installs the packages CI uses. Fo
 
 - [Automate Nuzky](docs/AUTOMATION.md): connect Claude Code, Codex or any MCP client, three whole edits from a project to an export, and what an agent may do without asking.
 - [MCP tools](docs/MCP.md): every tool with its inputs, answer, errors and an example.
-- [Command line](docs/CLI.md): every command of `nuzky`. A few of them, from a checkout:
+- [Command line](docs/CLI.md): every command of `nuzky`, which [comes with Nuzky](docs/AUTOMATION.md#the-command-line) from 0.1.22 on. In a checkout, `cargo run -p nuzky-cli --` stands for it. A few of them:
 
 ```sh
-cargo run -p nuzky-cli -- probe clip.mov
-cargo run -p nuzky-cli -- new project.nuzky a.mp4 b.mov
-cargo run -p nuzky-cli -- frame project.nuzky 2.5 frame.png 540
-cargo run -p nuzky-cli -- render project.nuzky out.mp4
-cargo run -p nuzky-cli -- render project.nuzky reel.mp4 --preset reels
-cargo run -p nuzky-cli -- render project.nuzky video.mp4 --preset youtube_1080p
-cargo run -p nuzky-cli -- timeline project.nuzky cut.xml
-cargo run -p nuzky-cli -- new back.nuzky --from cut.otio
-cargo run -p nuzky-cli -- style learn raw.mov reel.mp4 raw2.mov reel2.mp4
-cargo run -p nuzky-cli -- style learn --from reel.otio --from reel2.otio
-cargo run -p nuzky-cli -- style learn --from "$HOME/Movies/CapCut/User Data/Projects/com.lveditor.draft/0928"
-cargo run -p nuzky-cli -- style compare raw.mov reel.mp4 project.nuzky
+nuzky probe clip.mov
+nuzky new project.nuzky a.mp4 b.mov
+nuzky frame project.nuzky 2.5 frame.png 540
+nuzky render project.nuzky out.mp4
+nuzky render project.nuzky reel.mp4 --preset reels
+nuzky render project.nuzky video.mp4 --preset youtube_1080p
+nuzky timeline project.nuzky cut.xml
+nuzky new back.nuzky --from cut.otio
+nuzky style learn raw.mov reel.mp4 raw2.mov reel2.mp4
+nuzky style learn --from reel.otio --from reel2.otio
+nuzky style learn --from "$HOME/Movies/CapCut/User Data/Projects/com.lveditor.draft/0928"
+nuzky style compare raw.mov reel.mp4 project.nuzky
 ```
 
 `timeline` writes the cut for another editor, its format chosen by the extension: `.xml` for Premiere Pro, `.fcpxml` for Final Cut Pro and DaVinci Resolve, `.otio` for OpenTimelineIO. It prints the captions it saved beside it and what stays in Nuzky. `new --from` opens an `.otio` timeline or a CapCut draft as a project.
@@ -154,7 +156,8 @@ crates/session  editing authority, undo runs, autosave, crash recovery and trans
 crates/mcp      agent tools, stdio bridge and live-app IPC
 crates/agent    ChatGPT, Claude Code, Codex, OpenCode and Gemini for the AI panel
 crates/preview  preview thread and audio output
-crates/cli      `nuzky` headless CLI and MCP entry point
+crates/cli      `nuzky` headless CLI and MCP entry point, and how the command gets into the terminal
+crates/launcher `nuzky.exe` of the Windows installer, which starts the app as the command
 src-tauri       desktop shell, background jobs and session events
 src             React + TypeScript UI
 ```

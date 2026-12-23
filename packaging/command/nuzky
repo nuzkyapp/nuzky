@@ -1,0 +1,5 @@
+#!/bin/sh
+# Starts Nuzky, the video editor: https://nuzky.app
+here=$(dirname "$(readlink -f "$0")")
+[ -x "$here/nuzky-app" ] || here=$(cd "$here/../../MacOS" && pwd)
+exec "$here/nuzky-app" cli "$@"

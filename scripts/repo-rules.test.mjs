@@ -98,6 +98,7 @@ test("the phone app has the workspace's version", () => {
 
 // Programs that are not started for the user: Nuzky itself and the system's own tools on macOS and Windows.
 const OWN_PROGRAMS = {
+  'crates/launcher/src/main.rs': 'nuzky-app.exe, on Windows only',
   'crates/agent/src/discover.rs': 'taskkill on Windows',
   'crates/agent/src/flatpak.rs': 'flatpak-spawn, which gives a program outside the Flatpak the environment there',
   'crates/agent/src/user_env.rs': 'user_command itself',

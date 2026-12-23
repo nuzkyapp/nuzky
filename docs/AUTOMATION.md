@@ -35,6 +35,7 @@ Agents start the installed app's own program with `mcp`:
 | Linux, `.deb` | `/usr/bin/nuzky-app` |
 | Linux, AUR | `/opt/nuzky/usr/bin/nuzky-app` |
 | Linux, AppImage | the AppImage itself |
+| Any of them, with [the `nuzky` command](#the-command-line) | `nuzky` |
 | Windows, or if you are not sure | In Settings › AI, copy the setup for **Other agent**. It has the right path in it. |
 
 **Claude Code**
@@ -221,7 +222,7 @@ Nuzky is in alpha. Any release may rename a tool, an input or a field of an answ
 - Parse only the JSON a command prints. The lines about progress change.
 - Keep one version of Nuzky for a script that has to work every day.
 
-The parts most likely to change are marked **Not settled yet** in both references. Most are tools newer than Nuzky 0.1.21, tools that rely on a small model that can be wrong, and plugins. The command line is not in the installers yet.
+The parts most likely to change are marked **Not settled yet** in both references. Most are tools newer than Nuzky 0.1.21, tools that rely on a small model that can be wrong, and plugins. The `nuzky` command comes with the installers from 0.1.22 on.
 
 ## Write your own client
 
@@ -239,14 +240,42 @@ The server also has resources to read (`nuzky://guide`, the editing guide; `nuzk
 
 ## The command line
 
-The installers do not carry `nuzky` yet. Build it from this repository, with [the tools BUILDING.md lists](BUILDING.md) installed:
+From 0.1.22 on, every Nuzky brings the `nuzky` command. It starts the installed app without its window, so it is always the same version and has the same models, style and templates.
+
+| You installed | How you get `nuzky` | How it goes away |
+| --- | --- | --- |
+| Windows `-setup.exe` | It is there. Open a new terminal. | With Nuzky |
+| `.deb`, `.rpm` or AUR | It is there. | With Nuzky |
+| Homebrew | It is there. If you installed Nuzky before 0.1.22 and it updated itself since, press **Add** as below. | With `brew uninstall nuzky`. If you pressed **Add**, press **Remove** first. |
+| macOS `.dmg` | In Nuzky open **Settings › General › Terminal** and press **Add**. macOS asks for your password, as the command goes to `/usr/local/bin`. | Press **Remove** there before you delete Nuzky, or run `sudo rm /usr/local/bin/nuzky` |
+| AppImage | In the same place, press **Add**. The command goes to `~/.local/bin`. | Press **Remove** there, or run `rm ~/.local/bin/nuzky` |
+| Flatpak | Run the command below once; the same place in Settings has it too. | `rm ~/.local/bin/nuzky` |
+
+```sh
+flatpak run --filesystem=~/.local/bin:create --command=nuzky app.nuzky.Nuzky command add
+```
+
+Open a new terminal and check it:
+
+```sh
+nuzky version
+```
+
+- **It says `command not found`.** On some Linux systems terminals look in `~/.local/bin` only after you log out and back in, or once you add that folder to your `PATH`. Nuzky does not change your shell's settings.
+- **You have another program called `nuzky`.** Nuzky never replaces it. On Windows, yours stays first and Settings says so. Homebrew stops the install and names the file; move it away first.
+- **You moved Nuzky or use two copies.** Settings says which copy `nuzky` runs, and **Use this Nuzky** changes it. An AppImage does that by itself when you open it.
+- **You go back to a version before 0.1.22.** That version has no command. Press **Remove** in Settings before you go back. Otherwise `nuzky` on Windows or with an AppImage opens that version's window, and on Windows `nuzky.exe` and its folder in your `PATH` stay when you uninstall it.
+
+With the Flatpak, `nuzky` reads and writes the files you name in your home folder, on other disks and in `/tmp`, which `nuzky mcp` leaves out. The app itself still sees only what you open in it.
+
+`nuzky` without arguments prints its help, and [the reference](CLI.md) explains each command. `nuzky mcp` is the same server as `nuzky-app mcp`, so you can use it everywhere on this page.
+
+To use the newest `main` instead, build it from this repository, with [the tools BUILDING.md lists](BUILDING.md) installed:
 
 ```sh
 cargo build --workspace --bin nuzky
 target/debug/nuzky probe clip.mov
 ```
-
-`nuzky` without arguments prints its help, and [the reference](CLI.md) explains each command. `nuzky mcp` is the same server as `nuzky-app mcp`, so you can use it everywhere on this page. It also shares its models, style and templates with the installed app.
 
 ## When something goes wrong
 

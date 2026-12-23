@@ -9,8 +9,10 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/workflows/linux-packages.yml
+      - packaging/command/**
       - packaging/flatpak/**
       - scripts/build-bundles.mjs
+      - scripts/check-command.sh
       - scripts/fetch-onnxruntime.mjs
       - scripts/setup-fedora-deps.sh
       - scripts/verify-linux-bundle.sh
@@ -64,6 +66,7 @@ jobs:
     container: registry.fedoraproject.org/fedora:45
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nuzky-fedora
@@ -74,6 +77,7 @@ jobs:
           said=$(nuzky-app mcp 2>&1) || true
           echo "$said"
           grep -q INVALID_ARGUMENTS <<< "$said"
+          bash scripts/check-command.sh nuzky
   flatpak:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
@@ -95,6 +99,14 @@ jobs:
           git config --global --add safe.directory '*'
           packaging/flatpak/build.sh
           tar -C packaging/flatpak/build -czf "packaging/flatpak/build/flathub.tar.gz" flathub
+      # As a user gets it: the command Settings gives them to copy, then `nuzky` from their terminal.
+      - name: Install the Flatpak and add its command
+        run: |
+          flatpak install --system --noninteractive packaging/flatpak/build/*.flatpak
+          export HOME=/root XDG_RUNTIME_DIR=$(mktemp -d)
+          dbus-run-session flatpak run --filesystem=~/.local/bin:create --command=nuzky app.nuzky.Nuzky command add
+          cat ~/.local/bin/nuzky
+          PATH="$HOME/.local/bin:$PATH" dbus-run-session bash scripts/check-command.sh nuzky
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nuzky-flatpak

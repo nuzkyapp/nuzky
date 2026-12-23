@@ -124,6 +124,7 @@ Everything else goes through the desktop's portals, which need no permission: op
 What the sandbox keeps from Nuzky, the app says where the user meets it:
 
 - **Agents in the AI panel.** Claude Code, Codex, OpenCode and Gemini are programs of the computer, which a Flatpak neither sees nor starts. `flatpak override --user --talk-name=org.freedesktop.Flatpak app.nuzky.Nuzky` lets it, after a restart. That permission lets an app run anything outside its sandbox, so the Flatpak does not ask for it, and Flathub accepts it only with an exception; the AI panel and Settings › AI show the command. ChatGPT runs inside Nuzky and needs nothing.
+- **The terminal's folders.** The Flatpak cannot put `nuzky` where a terminal looks. Settings › General gives a command to copy, which starts Nuzky once with access to `~/.local/bin` and writes the script there. That script starts Nuzky with `--filesystem=host --filesystem=/tmp`, as the user names the files; the app itself keeps the permissions above.
 - **Agents outside Nuzky.** Their settings are hidden, so Connect becomes a command to copy, which adds `flatpak run --command=nuzky-app app.nuzky.Nuzky mcp --current` to the agent. It needs no permission: every start of the app shares `$XDG_RUNTIME_DIR/app/app.nuzky.Nuzky`, where its socket is.
 - **Media dropped on the window from outside Videos.** A drop gives Nuzky only the file's place, which it does not see. A toast says to choose the file with Import media, whose dialog lets it in.
 - **Paths from agents outside Videos.** `import_media` and the exports answer `FLATPAK_FOLDER` with the folder to use, and the agent's instructions name it from the start.
@@ -282,7 +283,7 @@ hdiutil detach /Volumes/Nuzky
 
 ### Homebrew
 
-Users install the app with `brew install nuzkyapp/tap/nuzky`. The cask is `packaging/homebrew/nuzky.rb`, and `nuzkyapp/homebrew-tap` holds a copy with the release's version and the dmg's checksum. It says `auto_updates true`, so `brew upgrade` leaves Nuzky to its own updater. `brew uninstall --zap nuzky` moves the caches to the Trash and leaves the data folder, which holds the projects.
+Users install the app with `brew install nuzkyapp/tap/nuzky`. The cask is `packaging/homebrew/nuzky.rb`, and `nuzkyapp/homebrew-tap` holds a copy with the release's version and the dmg's checksum. It says `auto_updates true`, so `brew upgrade` leaves Nuzky to its own updater. `brew uninstall --zap nuzky` moves the caches to the Trash and leaves the data folder, which holds the projects. The cask also links the `nuzky` command; `homebrew.yml` leaves that out for a version before 0.1.22, which has none.
 
 `.github/workflows/homebrew.yml` puts each published release into the tap. To fix the cask for a version already out, change it in a pull request and, once it is merged, run the workflow by hand with that release's tag. Its `HOMEBREW_TAP_SSH_PRIVATE_KEY` secret is the private half of a deploy key with write access in the tap (Settings › Deploy keys); the `nuzkyapp` organization allows deploy keys for it. Homebrew's own cask repository takes a cask its author submits once the repository has 225 stars, 90 forks or 90 watchers.
 
@@ -349,6 +350,17 @@ The phone app (`mobile/`) is the exception. Microsoft's build for iOS, in the sa
 `NUZKY_ONNXRUNTIME=<file>` replaces the lookup, for packagers and release builds run outside an install. When the library cannot load, the app works as before and the cover tools answer `VISION_UNAVAILABLE` with the reason, before any model is downloaded. Telemetry, which Microsoft's Windows build turns on by default, is switched off as it loads. The library adds about 4 MB to the NSIS installer, 7–9 MB to the AppImage and deb and 11 MB to the dmg (compressed sizes of the library); the executables do not grow.
 
 Only CI or real hardware shows the macOS relocation and signing with the extra library, the NSIS layout and Windows on a CPU without AVX.
+
+## The nuzky command
+
+Every installer brings `nuzky`, and all of them start the app's own program as `nuzky-app cli`, which runs `crates/cli`. A second program would have added its own copy of the engine, fonts and stickers to each installer and could have been of another version. `crates/cli/src/command.rs` says how it gets into the terminal:
+
+- **`.deb`, `.rpm`, Flatpak, macOS.** `packaging/command/nuzky`, a script that finds the app beside itself: `/usr/bin/nuzky`, `/app/bin/nuzky` and `Nuzky.app/Contents/Resources/bin/nuzky`. In the macOS app it is a resource, as `codesign` keeps the signature of a script beside the program in extended attributes, which the update's archive loses. Homebrew links it, and Settings links it from `/usr/local/bin`.
+- **AppImage and Flatpak on the computer.** `~/.local/bin/nuzky`, a script Nuzky writes when asked. AppImages start in their own folder, so Nuzky goes back to the one the user was in, which `PWD` still names, first.
+- **Windows.** `bin\nuzky.exe` (`crates/launcher`), since a terminal neither waits for a program made for a window nor shows what it says. It has a folder of its own because everything beside `nuzky-app.exe`, such as FFmpeg's DLLs, would otherwise be on `PATH` too. The installer runs `nuzky-app.exe installed`, which adds that folder to the end of the user's `PATH`, and the uninstaller `nuzky-app.exe uninstalling` (`src-tauri/windows-installer.nsh`). NSIS itself would cut a long `PATH` off. A folder the user took out of `PATH` stays out after an update.
+- **AUR.** `PKGBUILD` writes `/usr/bin/nuzky`.
+
+Nuzky knows its own scripts by their second line, so keep it the same in all of them. `ci.yml` and `linux-packages.yml` install or unpack every package and run the command with `scripts/check-command.sh`, on Windows also in a real console (`scripts/check-windows-command.ps1`).
 
 ## CI, release and remaining platform checks
 
