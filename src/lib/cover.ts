@@ -1,4 +1,4 @@
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { showInFolder } from "./folder";
 import { useMemo } from "react";
 import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
@@ -379,7 +379,7 @@ export function onCoverJob(job: JobEvent) {
   if (job.status === "running") return;
   if (job.id === s.exportJob && !useEditor.getState().exportOpen) {
     const { toast } = useEditor.getState();
-    if (job.status === "done") toast({ kind: "success", text: "Cover exported", action: job.output ? { label: "Show in folder", run: () => void revealItemInDir(job.output!) } : undefined });
+    if (job.status === "done") toast({ kind: "success", text: "Cover exported", action: job.output ? { label: "Show in folder", run: () => void showInFolder(job.output!) } : undefined });
     if (job.status === "failed") toast({ kind: "error", text: `Cover export failed: ${plainError(job.message ?? "")}`, action: { label: "Details", run: () => useEditor.setState({ exportOpen: true }) } });
     if (job.status !== "failed") useCover.setState({ exportJob: null });
   }

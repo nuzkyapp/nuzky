@@ -88,7 +88,7 @@ export function ConnectRows({ agent, name, run, now }: { agent: AgentKind; name:
 }
 
 /** A command to paste, which wraps only between its parts, and Copy. A part starting with `/` goes on the one before without a space, so a long URL or path can wrap there. */
-export function Command({ parts, label = "Copy the command" }: { parts: string[]; label?: string }) {
+export function Command({ parts, label = "Copy the command", onCopied }: { parts: string[]; label?: string; onCopied?: () => void }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -99,7 +99,10 @@ export function Command({ parts, label = "Copy the command" }: { parts: string[]
   const text = parts.map((part, i) => joined(part, i) + part).join("");
   const copy = () =>
     copyText(text, "The clipboard is not available here. Select the command and copy it.").then(
-      () => setCopied(true),
+      () => {
+        setCopied(true);
+        onCopied?.();
+      },
       (e: Error) => useEditor.getState().toast({ kind: "error", text: e.message }),
     );
   return (

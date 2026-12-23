@@ -1,3 +1,4 @@
+use crate::flatpak::{on_host, sandbox};
 use crate::user_env::{user_command, user_var};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
@@ -85,10 +86,14 @@ fn executable(path: &Path) -> bool {
 
 /// The `PATH` agents are looked for and run with. An app started from the Dock or Finder gets only
 /// launchd's `PATH`, which misses CLIs from version managers such as vite-plus or nvm, and a Node CLI
-/// found anyway could not start `node`. The login shell's `PATH` adds the folders the user's terminal has.
+/// found anyway could not start `node`. The login shell's `PATH` adds the folders the user's terminal has. In a Flatpak it is
+/// the login shell's outside the sandbox, where the agents run.
 pub fn agent_path() -> &'static OsString {
     static PATH: LazyLock<OsString> = LazyLock::new(|| {
         let current = user_var("PATH").unwrap_or_default();
+        if sandbox().is_some() {
+            return login_shell_path().unwrap_or_else(|| "/usr/local/bin:/usr/bin".into());
+        }
         #[cfg(target_os = "macos")]
         if let Some(shell) = login_shell_path() {
             let mut dirs: Vec<PathBuf> = Vec::new();
@@ -107,13 +112,20 @@ pub fn agent_path() -> &'static OsString {
     &PATH
 }
 
-#[cfg(target_os = "macos")]
 fn login_shell_path() -> Option<OsString> {
-    let shell = std::env::var_os("SHELL")?;
     // Between markers, since an interactive shell's startup files may print too; `printenv`, since fish
     // joins its "$PATH" with spaces.
     let script = "printf '<nuzky-path>'; printenv PATH; printf '</nuzky-path>'";
-    let output = run_in(Path::new(&shell), &["-ilc", script], &[], None, None, Duration::from_secs(5), None).ok()??;
+    let args: &[&str] = &["-ilc", script];
+    let output = if sandbox().is_some() {
+        // The sandbox has a shell of its own; only the system outside knows the user's.
+        let shell = r#"shell=$(getent passwd "$(id -u)" | cut -d: -f7); exec "${shell:-/bin/sh}" "$@""#;
+        let args = [&["-c", shell, "sh"], args].concat();
+        run_in(Path::new("/bin/sh"), &args, &[], None, None, Duration::from_secs(5), None)
+    } else {
+        run_in(Path::new(&std::env::var_os("SHELL")?), args, &[], None, None, Duration::from_secs(5), None)
+    };
+    let output = output.ok()??;
     let text = String::from_utf8_lossy(&output.stdout);
     let (_, rest) = text.rsplit_once("<nuzky-path>")?;
     Some(rest.split_once("</nuzky-path>")?.0.trim_end().into())
@@ -121,6 +133,9 @@ fn login_shell_path() -> Option<OsString> {
 
 fn locate(id: AgentId) -> Option<PathBuf> {
     let (program, override_var) = id.program()?;
+    if sandbox().is_some_and(|sandbox| !sandbox.reaches_host) {
+        return None;
+    }
     if let Some(path) = std::env::var_os(override_var) {
         return Some(PathBuf::from(path)).filter(|p| executable(p));
     }
@@ -132,10 +147,21 @@ fn locate(id: AgentId) -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     #[cfg(windows)]
     let home = std::env::home_dir();
-    path.into_iter()
+    let mut places = path
+        .into_iter()
         .chain(known_dirs(home.as_deref()))
-        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
-        .find(|p| executable(p))
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)));
+    if sandbox().is_some() { first_on_host(places) } else { places.find(|p| executable(p)) }
+}
+
+/// The first of `places` with a program, outside the Flatpak's sandbox, which does not show them.
+fn first_on_host(places: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
+    let find = r#"for p; do if [ -f "$p" ] && [ -x "$p" ]; then printf %s "$p"; exit; fi; done"#;
+    let places: Vec<String> = places.filter_map(|place| place.into_os_string().into_string().ok()).collect();
+    let args: Vec<&str> = ["-c", find, "sh"].into_iter().chain(places.iter().map(String::as_str)).collect();
+    let output = run_in(Path::new("/bin/sh"), &args, &[], None, None, Duration::from_secs(5), None).ok()??;
+    let found = String::from_utf8(output.stdout).ok()?;
+    (!found.is_empty()).then(|| found.into())
 }
 
 /// The first version-looking word of `--version`: "2.1.292 (Claude Code)", "codex-cli 0.160.1", "opencode v2.6.6".
@@ -201,7 +227,8 @@ fn run_in(
 }
 
 /// Runs `command` to its end like `run`.
-pub(crate) fn finish(mut command: Command, input: Option<&[u8]>, timeout: Duration) -> std::io::Result<Option<Output>> {
+pub(crate) fn finish(command: Command, input: Option<&[u8]>, timeout: Duration) -> std::io::Result<Option<Output>> {
+    let mut command = on_host(command);
     command
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())

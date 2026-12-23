@@ -1,0 +1,190 @@
+//! The desktop portal's ScreenCast, which works on Wayland and in a Flatpak without any permission of Nuzky's own: the
+//! desktop asks the user which screen or window to share and shows that it is being recorded. PipeWire hands over the
+//! picture, and GStreamer, which WebKitGTK brings along, writes it to a file.
+
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::Command;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use dbus::arg::{PropMap, RefArg, Variant};
+use dbus::blocking::Connection;
+
+use crate::{CmdResult, portal};
+
+const SCREENCAST: &str = "org.freedesktop.portal.ScreenCast";
+const TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the user has to pick what to record.
+const PATIENCE: Duration = Duration::from_secs(5 * 60);
+const MONITOR_OR_WINDOW: u32 = 1 | 2;
+/// The pointer drawn into the picture.
+const EMBEDDED: u32 = 2;
+
+const NO_PORTAL: &str = "SCREEN_UNSUPPORTED: This desktop doesn't let apps record the screen. It needs \
+                         xdg-desktop-portal with screen sharing, which GNOME and KDE Plasma have. Record it with another \
+                         app and import the video.";
+const NO_GSTREAMER: &str = "SCREEN_UNSUPPORTED: Recording the screen needs GStreamer's gst-launch-1.0 with its PipeWire \
+                            and good plugins. Install them (Fedora: gstreamer1 pipewire-gstreamer \
+                            gstreamer1-plugins-good; Ubuntu: gstreamer1.0-tools gstreamer1.0-pipewire \
+                            gstreamer1.0-plugins-good), then try again.";
+
+/// What the user let Nuzky record. The desktop stops sharing it once this goes.
+pub struct Cast {
+    bus: Mutex<Connection>,
+    session: dbus::Path<'static>,
+    node: u32,
+    pipewire: OwnedFd,
+    /// The picture's size at the start, even both ways, which the file keeps when the window changes its own.
+    size: Option<(u32, u32)>,
+    encoder: &'static [&'static str],
+}
+
+impl Drop for Cast {
+    fn drop(&mut self) {
+        let bus = self.bus.lock().unwrap();
+        let session = bus.with_proxy(portal::NAME, &self.session, TIMEOUT);
+        if let Err(error) = session.method_call::<(), _, _, _>("org.freedesktop.portal.Session", "Close", ()) {
+            log::debug!("Closing the screen recording's session: {error}");
+        }
+    }
+}
+
+/// Best first. Each writes what Nuzky reads on every system; H.264 comes from the Flatpak's runtime or a plugin the user
+/// installed, VP8 from GStreamer's good plugins.
+const ENCODERS: [&[&str]; 3] = [
+    &["x264enc", "speed-preset=superfast", "tune=zerolatency", "pass=qual", "quantizer=20", "key-int-max=60"],
+    &["openh264enc", "rate-control=quality", "bitrate=16000000", "complexity=low", "gop-size=60", "!", "h264parse"],
+    &["vp8enc", "deadline=1", "cpu-used=8", "threads=8", "target-bitrate=16000000", "keyframe-max-dist=60"],
+];
+
+fn has(element: &str) -> bool {
+    nuzky_agent::user_command("gst-inspect-1.0")
+        .args(["--exists", element])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Asks the desktop to let the user pick a screen or a window. Errs with `CANCELLED` when they close the question.
+pub fn ask() -> CmdResult<Cast> {
+    let whole = |encoder: &&[&str]| encoder.split(|part| *part == "!").all(|element| has(element[0]));
+    let encoder = ENCODERS.into_iter().find(whole).filter(|_| has("pipewiresrc") && has("qtmux"));
+    let encoder = encoder.ok_or(NO_GSTREAMER)?;
+    let unavailable = |error: dbus::Error| {
+        log::warn!("The desktop portal cannot record the screen: {error}");
+        NO_PORTAL.to_owned()
+    };
+    let bus = Connection::new_session().map_err(unavailable)?;
+    let session_token = portal::token();
+    let created = request(&bus, "CreateSession", |mut options| {
+        options.insert("session_handle_token".into(), portal::text(&session_token));
+        bus.with_proxy(portal::NAME, portal::PATH, TIMEOUT).method_call(SCREENCAST, "CreateSession", (options,))
+    })?;
+    let session = created.get("session_handle").and_then(|handle| handle.as_str()).ok_or(NO_PORTAL)?.to_owned();
+    let session = dbus::Path::new(session).map_err(|_| NO_PORTAL)?;
+    request(&bus, "SelectSources", |mut options| {
+        options.insert("types".into(), Variant(Box::new(MONITOR_OR_WINDOW)));
+        options.insert("cursor_mode".into(), Variant(Box::new(EMBEDDED)));
+        bus.with_proxy(portal::NAME, portal::PATH, TIMEOUT).method_call(
+            SCREENCAST,
+            "SelectSources",
+            (&session, options),
+        )
+    })?;
+    let started = request(&bus, "Start", |options| {
+        bus.with_proxy(portal::NAME, portal::PATH, TIMEOUT).method_call(SCREENCAST, "Start", (&session, "", options))
+    })?;
+    let node = started.get("streams").and_then(first_node).ok_or(NO_PORTAL)?;
+    let remote = || {
+        let (pipewire,): (dbus::arg::OwnedFd,) = bus
+            .with_proxy(portal::NAME, portal::PATH, TIMEOUT)
+            .method_call(SCREENCAST, "OpenPipeWireRemote", (&session, PropMap::new()))
+            .map_err(unavailable)?;
+        // SAFETY: the message gave this process its own copy of the descriptor, which nothing else closes.
+        CmdResult::Ok(unsafe { OwnedFd::from_raw_fd(pipewire.into_fd()) })
+    };
+    let size = picture_size(&remote()?, node);
+    let pipewire = remote()?;
+    Ok(Cast { bus: Mutex::new(bus), session, node, pipewire, size, encoder })
+}
+
+/// The size of the first picture in pixels, made even; the portal itself says it in the desktop's scaled units.
+fn picture_size(pipewire: &OwnedFd, node: u32) -> Option<(u32, u32)> {
+    let fd = pipewire.as_raw_fd();
+    let mut command = nuzky_agent::user_command("timeout");
+    command.args(["3", "gst-launch-1.0", "-v", "pipewiresrc", &format!("fd={fd}"), &format!("path={node}")]);
+    command.args(["num-buffers=1", "!", "video/x-raw", "!", "fakesink"]);
+    // SAFETY: one system call between fork and exec.
+    unsafe { command.pre_exec(move || inherit(fd)) };
+    let said = String::from_utf8_lossy(&command.output().ok()?.stdout).into_owned();
+    let number = |name: &str| {
+        let (_, rest) = said.split_once(&format!("{name}=(int)"))?;
+        rest.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok()
+    };
+    let even = |side: u32| (side & !1).max(2);
+    let size = (even(number("width")?), even(number("height")?));
+    log::info!("Recording a picture of {} x {}", size.0, size.1);
+    Some(size)
+}
+
+/// `gst-launch-1.0` writing what the user picked to `path` until it is interrupted, when it finishes the file.
+pub fn recorder(cast: &Cast, path: &Path) -> Command {
+    let fd = cast.pipewire.as_raw_fd();
+    let mut command = nuzky_agent::user_command("gst-launch-1.0");
+    // A screen where nothing moves sends no new pictures, so the last one is sent again.
+    command.args(["-q", "-e", "pipewiresrc", &format!("fd={fd}"), &format!("path={}", cast.node)]);
+    command.args(["do-timestamp=true", "keepalive-time=100", "!", "videoconvertscale", "add-borders=true"]);
+    // The encoders take an even size, a window can have an odd one, and the file cannot change its size on the way.
+    let size = cast.size.map_or_else(
+        || "width=[2,16384,2],height=[2,16384,2]".to_owned(),
+        |(width, height)| format!("width={width},height={height},pixel-aspect-ratio=1/1"),
+    );
+    let format = format!("video/x-raw,format=I420,framerate=30/1,{size}");
+    command.args(["!", "videorate", "!", &format, "!", "queue", "max-size-buffers=60", "max-size-bytes=0", "!"]);
+    command.args(cast.encoder).args(["!", "queue", "!", "qtmux"]);
+    // Readable at any moment, as the desktop's own Stop ends the picture without a word; an ordinary file once finished.
+    command.args(["fragment-duration=1000", "fragment-mode=first-moov-then-finalise", "!", "filesink"]);
+    let mut location = std::ffi::OsString::from("location=");
+    location.push(path);
+    command.arg(location);
+    // SAFETY: one system call between fork and exec.
+    unsafe { command.pre_exec(move || inherit(fd)) };
+    command
+}
+
+/// Lets the child keep `fd`, which every descriptor of Nuzky's otherwise loses.
+fn inherit(fd: RawFd) -> std::io::Result<()> {
+    // SAFETY: fcntl only changes this descriptor's flag.
+    match unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } {
+        -1 => Err(std::io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+/// The portal's answer to a request, or why nothing is recorded.
+fn request(
+    bus: &Connection,
+    what: &str,
+    call: impl FnOnce(PropMap) -> Result<(dbus::Path<'static>,), dbus::Error>,
+) -> CmdResult<PropMap> {
+    match portal::request(bus, PATIENCE, call) {
+        Ok(Some((0, results))) => Ok(results),
+        // The user closed the question, or left it.
+        Ok(Some((1, _)) | None) => Err("CANCELLED: nothing was picked to record".into()),
+        Ok(Some((code, _))) => {
+            log::warn!("The desktop portal refused {what} ({code})");
+            Err(NO_PORTAL.into())
+        }
+        Err(error) => {
+            log::warn!("The desktop portal's {what} failed: {error:#}");
+            Err(NO_PORTAL.into())
+        }
+    }
+}
+
+/// The PipeWire node of the first stream in `a(ua{sv})`.
+fn first_node(streams: &Variant<Box<dyn RefArg>>) -> Option<u32> {
+    let mut stream = streams.0.as_iter()?.next()?.as_iter()?;
+    stream.next()?.as_u64().and_then(|node| u32::try_from(node).ok())
+}

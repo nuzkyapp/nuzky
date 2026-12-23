@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AlertCircle, Check, ChevronRight, Loader2 } from "lucide-react";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { showInFolder } from "../../lib/folder";
 import { api, errorText, plainError } from "../../lib/api";
 import { useSettings } from "../../lib/settings";
 import { useEditor } from "../../lib/store";
@@ -145,7 +145,7 @@ function Row({ group: g, clearing, cleared, onClear }: { group: StorageGroup; cl
         </Button>
       ) : (
         g.path && (
-          <Button pill onClick={() => void revealItemInDir(g.path!)}>
+          <Button pill onClick={() => void showInFolder(g.path!)}>
             Show in folder
           </Button>
         )

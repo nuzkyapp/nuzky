@@ -1,5 +1,5 @@
 import { Fragment, type ReactNode } from "react";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { api } from "../../lib/api";
 import { blocks, inline, linkAddress, localFile, type Block } from "../../lib/markdown";
 import { useEditor } from "../../lib/store";
 
@@ -70,7 +70,7 @@ function Table({ head, rows, align }: Extract<Block, { kind: "table" }>) {
 }
 
 function showFile(path: string) {
-  revealItemInDir(path).catch(() =>
+  api.showInFolder(path).catch(() =>
     useEditor.getState().toast({ kind: "error", text: `Can't find ${path.split(/[\\/]/).pop()}. Ask the AI where it saved it.` }),
   );
 }

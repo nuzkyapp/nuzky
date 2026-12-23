@@ -10,6 +10,7 @@ import { languageName } from "./transcript";
 import { HIDDEN, OFFER, chatTitle, describeContext, jobTitle, offered, settled, toolName, withCall, type Attachment, type ChatSummary as Summary, type Choice, type PromptContext, type RunChange, type Step } from "./agentSteps";
 import { isTeamEvent, teamContext, withTeam, withTeamsEnded, type LooksItem, type TeamAsk, type TeamEvent, type TeamItem, type TeamMode } from "./agentTeam";
 import { useEditor } from "./store";
+import { useSandbox } from "./system";
 import type { Snapshot } from "./types";
 
 export type { Attachment, Choice, PromptContext, RunChange, Step } from "./agentSteps";
@@ -382,6 +383,9 @@ export function detach(path: string) {
   useAgent.setState((s) => ({ attachments: s.attachments.filter((a) => a.path !== path) }));
 }
 
+/** Why the panel can't run an agent that has no path. */
+export const missingAgent = (id: AgentId) => (useSandbox.getState().allowPrograms ? `Flatpak keeps Nuzky from starting ${agentName(id)}` : `${agentName(id)} is not installed`);
+
 /** Why a message cannot be sent right now, or null; `thumbnail`: whether it asks for one. */
 export function sendBlocked(thumbnail = useAgent.getState().thumbnail): string | null {
   const s = useAgent.getState();
@@ -392,7 +396,7 @@ export function sendBlocked(thumbnail = useAgent.getState().thumbnail): string |
     if (status?.state !== "signedIn") return "Sign in to ChatGPT first";
     if (!status.plan) return "Allow Nuzky to use your ChatGPT plan first";
     if (!resolved("chatgpt").model) return error ? `Your ChatGPT models didn't load. ${error}` : "Loading your ChatGPT models…";
-  } else if (s.agents && !s.agents.find((a) => a.id === s.agent)?.path) return `${agentName(s.agent)} is not installed`;
+  } else if (s.agents && !s.agents.find((a) => a.id === s.agent)?.path) return missingAgent(s.agent);
   if (!seesPictures(s.agent) && s.attachments.length) return `${agentName(s.agent)} can't see pictures here. Remove them to send`;
   if (s.status !== "idle") return "Wait for the answer, or stop it";
   if (useEditor.getState().comparing !== null) return "Use a version or keep the project as it is first";

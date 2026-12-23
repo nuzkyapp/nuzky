@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { savedTo, showInFolder } from "../lib/folder";
 import { AlertCircle, CheckCircle2, CircleMinus, TriangleAlert } from "lucide-react";
 import { api, errorText, plainError } from "../lib/api";
 import { askExportPath } from "../lib/exportFolder";
@@ -163,7 +163,7 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
           <div className="flex items-start gap-2 rounded-xl bg-ok/10 p-3 text-[13px] text-fg" role="status">
             <CheckCircle2 size={16} className="mt-px shrink-0 text-ok" />
             <span className="flex min-w-0 flex-col gap-0.5">
-              <span className="break-all">Saved to {saved.path}</span>
+              <span className="break-all">{savedTo(saved.path)}</span>
               {saved.captions.length > 0 && <span className="break-words text-muted">Captions saved beside it: {saved.captions.map(fileName).join(" · ")}</span>}
             </span>
           </div>
@@ -184,7 +184,7 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
       <div className="mt-6 flex items-center justify-end gap-2.5 border-t border-white/[.08] pt-4">
         {saved ? (
           <>
-            <Button pill onClick={() => revealItemInDir(saved.path)}>
+            <Button pill onClick={() => showInFolder(saved.path)}>
               Show in folder
             </Button>
             <Button pill variant="primary" data-autofocus onClick={close}>

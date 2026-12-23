@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { AlertCircle } from "lucide-react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { showInFolder } from "./lib/folder";
 import { api, errorText, plainError } from "./lib/api";
 import { setLimits } from "./lib/limits";
 import { onFacesJob } from "./lib/faces";
@@ -37,6 +37,7 @@ import { Button, DisabledHint, Tooltip } from "./components/ui";
 import { Home } from "./components/home/Home";
 import { openDraft, useCapCut, openDraftFolder } from "./lib/capcut";
 import { newProjectFromMedia, openProject, refreshLibrary, showHome, trashProjects, useLibrary } from "./lib/library";
+import { useSandbox } from "./lib/system";
 import { checkForUpdates, startUpdates, useUpdates } from "./lib/updates";
 import { startWhatsNew } from "./lib/whatsNew";
 import { useSounds } from "./lib/sounds";
@@ -280,7 +281,7 @@ function onJob(job: JobEvent) {
   // The dialog shows the result itself; with it closed, a toast reports it.
   if (job.kind === "export" && job.id === exportJobId && !exportOpen) {
     if (job.status === "done") {
-      toast({ kind: "success", text: "Export finished", action: job.output ? { label: "Show in folder", run: () => revealItemInDir(job.output!) } : undefined });
+      toast({ kind: "success", text: "Export finished", action: job.output ? { label: "Show in folder", run: () => showInFolder(job.output!) } : undefined });
       useEditor.setState({ exportJobId: null });
     }
     if (job.status === "failed") toast({ kind: "error", text: `Export failed: ${plainError(job.message ?? "")}`, action: { label: "Details", run: () => useEditor.setState({ exportOpen: true }) } });
@@ -548,7 +549,8 @@ async function startEditor() {
   useEditor.getState().setSnap(boot.snapshot, true, true);
   useEditor.setState({ saveState: "saved" });
   startWhatsNew(boot.version);
-  startUpdates(boot.version, boot.updateChecks, boot.updateNote);
+  useSandbox.setState({ allowPrograms: boot.allowPrograms });
+  startUpdates(boot.version, boot.updateChecks, boot.updateWay, boot.updateNote);
   startTelemetry(boot.telemetry);
   void checkYtdlp();
   void followModel();

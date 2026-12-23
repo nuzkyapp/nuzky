@@ -102,6 +102,8 @@ function Agents() {
     (document.querySelector<HTMLElement>("#setup-panel .btn-prominent") ?? document.querySelector<HTMLElement>("#setup-panel footer button:not([data-sample])"))?.focus();
   });
 
+  // Nuzky's Flatpak sees neither the agents nor their settings, so each is connected from a terminal.
+  if (Object.values(status).some((s) => s.connection.state === "hidden")) return <FromTerminal agents={status} />;
   return (
     <div className="flex flex-col gap-3 pt-3">
       <p className="text-[13px] leading-[18px] text-fg">
@@ -141,6 +143,30 @@ function Agents() {
           </Button>
         </StepActions>
       )}
+    </div>
+  );
+}
+
+/** In a Flatpak: the command that connects each agent, which the person runs. Copying one also lets it edit. */
+function FromTerminal({ agents }: { agents: Partial<Record<AgentKind, AgentStatus>> }) {
+  const copied = () =>
+    api.setAgentAccess(true, true).then(
+      () => useSetup.getState().finishStep("ai"),
+      (e) => useEditor.getState().toast({ kind: "error", text: errorText(e) }),
+    );
+  return (
+    <div className="flex flex-col gap-3 pt-3">
+      <p className="text-[13px] leading-[18px] text-fg">
+        Claude Code or Codex can cut your videos.
+        <span className="block text-muted">Flatpak hides them from Nuzky, so connect the one you use from a terminal: {PASTE}, press {RETURN}, then restart the agent.</span>
+      </p>
+      {AGENTS.filter((agent) => agent !== "antigravity").map((agent) => (
+        <div key={agent} role="group" aria-label={NAME[agent]} className="rounded-xl bg-white/[.055] px-3.5 py-3 shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)]">
+          <span className="text-[13px] font-medium leading-4 text-fg">{NAME[agent]}</span>
+          <Command parts={agents[agent]?.connection.byHand?.split(" ") ?? []} onCopied={() => void copied()} />
+        </div>
+      ))}
+      <p className="text-[12px] leading-4 text-muted">Gemini and other agents: Settings › AI has a setup to copy.</p>
     </div>
   );
 }

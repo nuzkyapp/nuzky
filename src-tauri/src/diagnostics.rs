@@ -6,7 +6,6 @@ use std::sync::{Mutex, PoisonError};
 
 use nuzky_core::diagnostics::{self as core, Computer, Report, logs_dir};
 use tauri::{AppHandle, Manager};
-use tauri_plugin_opener::OpenerExt;
 
 use crate::{AppState, CmdResult, jobs, updates};
 
@@ -214,12 +213,12 @@ pub async fn report_bug(app: AppHandle, description: String) -> CmdResult<SavedR
 
 /// Shows the saved report in the file manager, to drag into the issue.
 #[tauri::command]
-pub fn show_bug_report(app: AppHandle) -> CmdResult<()> {
+pub async fn show_bug_report(app: AppHandle) -> CmdResult<()> {
     let path = LAST_REPORT.lock().unwrap_or_else(PoisonError::into_inner).clone().ok_or("No report was saved yet")?;
     if cfg!(debug_assertions) && std::env::var_os("NUZKY_OPENED_URLS").is_some() {
         return updates::open(&app, &format!("reveal {}", path.display()));
     }
-    app.opener().reveal_item_in_dir(&path).map_err(crate::err)
+    updates::reveal(&app, &path).map_err(crate::err)
 }
 
 #[tauri::command]

@@ -24,7 +24,7 @@ jobs:
             manifest=$(curl -fsSL --proto '=https' --max-filesize 65536 "$URL") || manifest=
             version=$(jq -r .version <<< "$manifest") || version=
             if [ "v$version" = "$TAG" ] && urls=$(jq -er '
-              [.platforms["darwin-aarch64-app", "darwin-aarch64", "windows-x86_64-nsis", "windows-x86_64", "linux-x86_64-appimage", "linux-x86_64-deb"]] |
+              [.platforms["darwin-aarch64-app", "darwin-aarch64", "windows-x86_64-nsis", "windows-x86_64", "linux-x86_64-appimage", "linux-x86_64-deb", "linux-x86_64-rpm"]] |
               if all(.[]; (.url | type == "string" and length > 0) and (.signature | type == "string" and length > 0))
               then .[].url else error("Missing update URL or signature") end' <<< "$manifest"); then
               reachable=true

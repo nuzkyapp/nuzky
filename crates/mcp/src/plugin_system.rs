@@ -362,7 +362,7 @@ fn exec<'js>(
         options.as_ref().and_then(|o| o.get::<_, JsValue>(key).ok()).filter(|v| !v.is_undefined() && !v.is_null())
     };
     let mut command = nuzky_agent::user_command(program);
-    command.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.args(&args);
     if let Some(cwd) = get("cwd").and_then(|v| v.as_string().cloned()) {
         command.current_dir(cwd.to_string()?);
     }
@@ -373,6 +373,8 @@ fn exec<'js>(
             command.env(name, value);
         }
     }
+    let mut command = nuzky_agent::on_host(command);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
     let input = match get("input") {
@@ -381,7 +383,17 @@ fn exec<'js>(
     };
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(error) => return fail(ctx, "nuzky.exec", format!("{program}: {error}")),
+        Err(error) => {
+            let hint = match nuzky_agent::sandbox().filter(|sandbox| !sandbox.reaches_host) {
+                Some(sandbox) => format!(
+                    ". Flatpak keeps Nuzky from programs on the computer; to let it, run `{}` in a terminal and \
+                     reopen Nuzky",
+                    sandbox.allow_command()
+                ),
+                None => String::new(),
+            };
+            return fail(ctx, "nuzky.exec", format!("{program}: {error}{hint}"));
+        }
     };
     let mut stdin = child.stdin.take();
     // Written beside the reading, so a program that answers before it has read everything never waits on us.

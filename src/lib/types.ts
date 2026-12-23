@@ -66,9 +66,10 @@ export type AgentConnection = {
   path: string,
   /**
    * `connected`: the entry runs this app. `other`: a `nuzky` entry runs something else. `missing`: no
-   * `nuzky` entry. `unreadable`: the file is not valid, and connecting would not touch it.
+   * `nuzky` entry. `unreadable`: the file is not valid, and connecting would not touch it. `hidden`: Flatpak keeps
+   * the file from Nuzky.
    */
-  state: "connected" | "other" | "missing" | "unreadable",
+  state: "connected" | "other" | "missing" | "unreadable" | "hidden",
   /**
    * Why the file could not be read.
    */
@@ -77,6 +78,11 @@ export type AgentConnection = {
    * The copies made before the last change, in order.
    */
   backups: Array<string>,
+  /**
+   * What the user copies when the agent's settings are `hidden`: a command for a terminal, or for Gemini, which has
+   * none, the setup to paste.
+   */
+  byHand: string | null,
 };
 
 export type AgentKind = "claudeCode" | "codex" | "antigravity";
@@ -94,7 +100,7 @@ export type AgentModel = {
 /**
  * An agent Nuzky cannot connect itself, which gets the server and a first message to paste.
  */
-export type AgentSetup = "claude" | "cursor" | "opencode" | "other";
+export type AgentSetup = "claude" | "cursor" | "opencode" | "antigravity" | "other";
 
 export type AgentStatus = {
   installed: boolean,
@@ -248,9 +254,15 @@ export type Boot = {
   startupNotice: string | null,
   version: string,
   /**
-   * False when `NUZKY_NO_UPDATE_CHECK=1`: Nuzky then never asks whether a newer version exists.
+   * False when `NUZKY_NO_UPDATE_CHECK=1` or Flathub updates this copy: Nuzky then never asks whether a newer version
+   * exists.
    */
   updateChecks: boolean,
+  updateWay: UpdateWay,
+  /**
+   * In a Flatpak that keeps the computer's programs from Nuzky, the command that lets it start them.
+   */
+  allowPrograms: string | null,
   /**
    * The Nuzky that ran before this one ended without quitting.
    */
@@ -4140,6 +4152,11 @@ export type UnavailableTranscript = {
    */
   reason: string,
 };
+
+/**
+ * How this copy gets another version, where that is not Nuzky's own updater or a build of the user's.
+ */
+export type UpdateWay = "nuzky" | "rpm" | "flathub" | "flatpakFile";
 
 /**
  * The format of an exported video.

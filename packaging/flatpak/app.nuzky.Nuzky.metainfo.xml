@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>app.nuzky.Nuzky</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Nuzky</name>
+  <summary>Cut talking videos by their words</summary>
+  <developer id="app.nuzky">
+    <name>Tomáš Mach</name>
+  </developer>
+  <description>
+    <p>Nuzky is a video editor for people who talk to a camera. It writes out what you say, and deleting words from the text cuts them from the video. Editing, speech recognition and export run on your computer, and your original videos are never changed.</p>
+    <ul>
+      <li>Remove repeated sentences, filler words and long pauses with one click, and bring any of them back</li>
+      <li>Captions in many languages, with the spoken word lit up, in a style you choose</li>
+      <li>A timeline with titles, music, overlays, transitions, effects and keyframes</li>
+      <li>Reframe to 9:16 with the speaker kept in the picture, and covers from a frame of the video</li>
+      <li>Export to MP4 with H.264, HEVC or AV1, to ProRes, or as a timeline for other editors</li>
+      <li>Let ChatGPT, Claude Code, Codex or another AI agent make the edits, each one an undo step</li>
+    </ul>
+    <p>Nuzky is an early version, so expect rough edges. The first transcription downloads a speech model.</p>
+  </description>
+  <launchable type="desktop-id">app.nuzky.Nuzky.desktop</launchable>
+  <icon type="stock">app.nuzky.Nuzky</icon>
+  <url type="homepage">https://nuzky.app</url>
+  <url type="bugtracker">https://github.com/nuzkyapp/nuzky/issues</url>
+  <url type="vcs-browser">https://github.com/nuzkyapp/nuzky</url>
+  <url type="contribute">https://github.com/nuzkyapp/nuzky/blob/main/CONTRIBUTING.md</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Edit on a timeline with titles and music</caption>
+      <image>https://raw.githubusercontent.com/nuzkyapp/nuzky/975353a160e36cea6a9ddc732841301c01c93299/assets/readme/editor.webp</image>
+    </screenshot>
+    <screenshot>
+      <caption>Captions written on your computer, with the spoken word lit up</caption>
+      <image>https://raw.githubusercontent.com/nuzkyapp/nuzky/975353a160e36cea6a9ddc732841301c01c93299/assets/readme/captions.webp</image>
+    </screenshot>
+    <screenshot>
+      <caption>Covers from a frame of your video, with the title behind the person</caption>
+      <image>https://raw.githubusercontent.com/nuzkyapp/nuzky/975353a160e36cea6a9ddc732841301c01c93299/assets/readme/cover.webp</image>
+    </screenshot>
+    <screenshot>
+      <caption>Export with a preset for each platform</caption>
+      <image>https://raw.githubusercontent.com/nuzkyapp/nuzky/975353a160e36cea6a9ddc732841301c01c93299/assets/readme/export.webp</image>
+    </screenshot>
+  </screenshots>
+  <branding>
+    <color type="primary" scheme_preference="light">#cfe6ff</color>
+    <color type="primary" scheme_preference="dark">#0b2a4a</color>
+  </branding>
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">1024</display_length>
+  </requires>
+</component>

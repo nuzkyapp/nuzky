@@ -394,6 +394,9 @@ pub fn start_export(
     let state = app.state::<AppState>();
     let host = crate::lock_session(&state.session, expected_epoch)?.host.clone();
     let several = files.len() > 1;
+    if several {
+        nuzky_core::export::takes_several(Path::new(&files[0].path))?;
+    }
     let mut exports = Vec::new();
     for ExportFile { timeline_id, path, options: mut request } in files {
         if timeline_id.is_some() {
