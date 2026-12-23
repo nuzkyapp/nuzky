@@ -487,12 +487,9 @@ pub enum EditCmd {
         eye_contact: Option<bool>,
         /// Video clips: takes the camera's shake out. `{"type": "smooth", "strength": 0.5}` keeps the camera's own
         /// moves, strength from 0 (only the jitter goes) to 1 (only slow moves stay, with the most cropped); `{"type":
-        /// "tripod"}` holds the picture still; `{"type": "none"}` shows it as recorded. The picture is enlarged as
-        /// little as hides its edges. The camera's motion is measured once per file in the background.
+        /// "tripod"}` holds the picture still; `{"type": "none"}` shows it as recorded.
         stabilize: Option<Stabilize>,
-        /// Video and image clips up to Full HD: `true` shows an enlarged, sharper copy that a model makes of the part the
-        /// clip shows, in the background; until it is made, and once `false`, the clip shows the original. Agents turn it
-        /// on with `enhance_clip`, which gets the model, makes the copy first and says whether it helped.
+        /// Video and image clips: plays a sharper copy, `false` the original. Turn it on with `enhance_clip`.
         enhance: Option<bool>,
         /// Video and image clips: the log profile the camera recorded in, such as `appleLog` for an iPhone's Apple
         /// Log, turned into normal colour before the LUT and the adjustments; `none` shows the picture as recorded.
