@@ -58,6 +58,7 @@ python3 -m pip install --user Pillow numpy
 | Every frame and the sound of exports, in every frame rate, speed, transition and preset (the quick part runs with the other tests) | `cargo test --workspace --test qa qa_frames:: -- --include-ignored --nocapture` (about a minute; names each frame that is missing, repeated or out of order) |
 | A UI flow in the real app | `python3 scripts/repro.py <flow>` (`--list` shows them) |
 | Speed on a long phone project | `NUZKY_REPRO_RELEASE=1 python3 scripts/repro.py long_project` ([docs/PERFORMANCE.md](docs/PERFORMANCE.md)) |
+| Speed of the preview under masks, effects and other looks | `cargo run --release -p nuzky-preview --example preview_stacks` ([docs/PERFORMANCE.md](docs/PERFORMANCE.md#the-preview-under-stacked-looks)) |
 | Everything local before a release (GitHub runs the audits and the check without AVX2) | `scripts/check.sh` (tens of minutes) |
 
 `scripts/repro.py` runs the app with its own data folders, so it never touches your projects, and out of your way: in a headless gamescope on Linux, off screen and never in front on macOS. Run the CLI and `nuzky mcp` by hand from the terminal where you exported the variables above, so they use the same folders and find that app.

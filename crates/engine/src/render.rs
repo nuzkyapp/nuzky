@@ -156,6 +156,8 @@ pub struct Renderer {
     lut_files: HashMap<String, (Option<LutStamp>, Option<Arc<Lut3d>>)>,
     gpu_timeout: Duration,
     frame_limit: Duration,
+    /// How long the GPU took to draw the last frame, its textures brought to it and the picture back included.
+    drawing: Duration,
     /// The device still holds a frame that was stopped. A new one takes seconds to make, which a cancelled export
     /// should not wait for, so the next frame makes it.
     stale_gpu: bool,
@@ -170,6 +172,25 @@ pub struct Renderer {
     unkeyed: Option<Whole>,
     /// The preview plays the timeline backwards, so each clip reads its file the other way.
     reverse: bool,
+    simpler: Option<Simpler>,
+    effect_work: EffectWork,
+}
+
+/// How many effects a frame draws, and the texels they draw when it is whole for each pixel their clips take, summed.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EffectWork {
+    pub passes: f32,
+    pub texels: f32,
+}
+
+/// How the preview draws a frame it has no time to draw whole, which an export never does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Simpler {
+    /// The texels a clip's effects draw for each output pixel it shows at, instead of as many as in an export.
+    pub effects: f32,
+    /// How wide the frame is drawn when whole. Video is still read for that size, as another would start its decoder
+    /// over.
+    pub whole_width: u32,
 }
 
 type LutStamp = (u64, Option<std::time::SystemTime>);
@@ -666,8 +687,24 @@ impl Renderer {
     /// `hdr` draws HLG BT.2020 frames of 16-bit RGBA for an HDR export (`Gpu::with_range`); HDR footage keeps its light
     /// and SDR sits at reference white. The preview always draws SDR.
     pub fn with_range(hdr: bool) -> Result<Self> {
-        Ok(Self {
-            gpu: Gpu::with_range(hdr)?,
+        Ok(Self::on(Gpu::with_range(hdr)?))
+    }
+
+    /// A renderer for the preview alone, a little quicker than the one of an export (`Gpu::for_preview`). In a debug
+    /// build `NUZKY_TEST_SLOW_GPU` names how many times slower than it is the GPU acts.
+    pub fn for_preview() -> Result<Self> {
+        let mut renderer = Self::on(Gpu::for_preview()?);
+        if cfg!(debug_assertions)
+            && let Some(times) = std::env::var("NUZKY_TEST_SLOW_GPU").ok().and_then(|times| times.parse().ok())
+        {
+            renderer.slow_gpu(times);
+        }
+        Ok(renderer)
+    }
+
+    fn on(gpu: Gpu) -> Self {
+        Self {
+            gpu,
             text: TextRenderer::new(),
             workers: HashMap::new(),
             needed: HashSet::new(),
@@ -693,6 +730,7 @@ impl Renderer {
             lut_files: HashMap::new(),
             gpu_timeout: Duration::from_secs(10),
             frame_limit: FRAME_LIMIT,
+            drawing: Duration::ZERO,
             stale_gpu: false,
             frame_effects: Vec::new(),
             skipped: Vec::new(),
@@ -700,7 +738,19 @@ impl Renderer {
             compare: None,
             unkeyed: None,
             reverse: false,
-        })
+            simpler: None,
+            effect_work: EffectWork::default(),
+        }
+    }
+
+    /// Draws the next frames more simply, or whole. Only the preview sets it; an export never does.
+    pub fn set_simpler(&mut self, simpler: Option<Simpler>) {
+        self.simpler = simpler;
+    }
+
+    /// What the effects of the last frame cost, and whether it had a 3D scene.
+    pub fn drew(&self) -> (EffectWork, bool) {
+        (self.effect_work, self.frame_effects.iter().any(|(.., file)| file == THREE))
     }
 
     /// Whether the timeline plays backwards in the preview, so decoders read ahead towards the start.
@@ -757,6 +807,12 @@ impl Renderer {
         self.gpu.lose_device();
     }
 
+    /// Draws every frame `times` times, so this GPU takes as long as one that many times slower.
+    #[doc(hidden)]
+    pub fn slow_gpu(&mut self, times: u32) {
+        self.gpu.repeats = times.max(1);
+    }
+
     /// Makes the GPU act as if it never finished the next `frames` frames, as a hung driver would.
     #[doc(hidden)]
     pub fn hang_gpu(&mut self, frames: u32) {
@@ -773,7 +829,8 @@ impl Renderer {
     }
 
     /// The clip's effects that draw on this computer; the others are skipped by name. `size` is the clip's in canvas
-    /// pixels, `frame` the part of it the canvas shows, `scale` its transform's, and `k` output pixels per canvas pixel.
+    /// pixels, `frame` the part of it the canvas shows, `scale` its transform's, `k` output pixels per canvas pixel
+    /// and `whole_k` those of the whole frame.
     #[allow(clippy::too_many_arguments)]
     fn effect_passes(
         &mut self,
@@ -782,7 +839,7 @@ impl Renderer {
         size: (f32, f32),
         frame: [f32; 4],
         scale: f32,
-        k: f32,
+        [k, whole_k]: [f32; 2],
         t_us: i64,
     ) -> Vec<EffectPass> {
         // Their grid does not depend on the output, so the preview shows what the export does, only smaller. A clip
@@ -791,8 +848,14 @@ impl Renderer {
         let side =
             (MAX_EFFECT_SIDE.min(self.gpu.max_texture_dimension()) as f32 / (size.0.max(size.1) * finer)).min(1.0);
         let texels = |n: f32| (n.round() as u32).max(1);
-        let grid = [texels(size.0 * finer * side), texels(size.1 * finer * side)];
         let shown = [(size.0 * scale * k).ceil() as u32, (size.1 * scale * k).ceil() as u32].map(|n| n.max(1));
+        // In steps too, for the same reason.
+        let coarser = self.simpler.map_or(1.0, |simpler| {
+            let wanted = shown[0] as f32 * simpler.effects / (size.0 * finer * side).max(1.0);
+            2f32.powf((wanted.clamp(1.0 / 64.0, 1.0).log2() * 2.0).ceil() / 2.0)
+        });
+        let grid = [texels(size.0 * finer * side * coarser), texels(size.1 * finer * side * coarser)];
+        let texels_each = (finer * side / (scale * whole_k).max(1e-3)).powi(2);
         let mut passes = Vec::new();
         let own = clip.effects.iter().take(MAX_CLIP_EFFECTS).map(|effect| (effect, false));
         for (effect, transition) in own.chain(transition.iter().map(|effect| (effect, true))) {
@@ -820,6 +883,8 @@ impl Renderer {
                 transition,
             });
             self.frame_effects.push((loaded.key, name, format!("effects/{}.wgsl", effect.effect)));
+            self.effect_work.passes += 1.0;
+            self.effect_work.texels += texels_each;
         }
         passes
     }
@@ -955,8 +1020,9 @@ impl Renderer {
 
     /// A new device for one busy with a frame it failed on.
     fn renew_gpu(&mut self) -> Result<()> {
-        let mut fresh = Gpu::with_range(self.gpu.is_hdr())?;
+        let mut fresh = if self.gpu.quick { Gpu::for_preview() } else { Gpu::with_range(self.gpu.is_hdr()) }?;
         fresh.hung_frames = self.gpu.hung_frames;
+        fresh.repeats = self.gpu.repeats;
         fresh.compare = self.gpu.compare;
         fresh.effect_shaders = std::mem::take(&mut self.gpu.effect_shaders);
         let old = std::mem::replace(&mut self.gpu, fresh);
@@ -980,6 +1046,10 @@ impl Renderer {
     /// only: export keeps a renderer without, so it reads the originals.
     pub fn use_proxies(&mut self, cache_dir: PathBuf) {
         self.proxies = Some(cache_dir);
+    }
+
+    pub fn drawing(&self) -> Duration {
+        self.drawing
     }
 
     pub fn adapter_name(&self) -> &str {
@@ -1034,6 +1104,7 @@ impl Renderer {
         self.needed.clear();
         self.skipped.clear();
         self.frame_effects.clear();
+        self.effect_work = EffectWork::default();
         self.three_live = false;
         for track in &project.tracks {
             let visible = visible_clips(track, t_us).map(|v| v.clip);
@@ -1175,7 +1246,7 @@ impl Renderer {
             }
         }
         if playing {
-            self.prefetch(project, t_us, k);
+            self.prefetch(project, t_us, self.read_scale(project, k));
         }
         self.blurred.retain(|key, _| blur_used.contains(key));
         let behind_used: Vec<(usize, usize)> = draws
@@ -1201,7 +1272,10 @@ impl Renderer {
             .map(|layer| Arc::as_ptr(&layer.image.data) as usize)
             .collect();
         self.eye_fixed.retain(|_, [_, fixed]| drawn.contains(&(Arc::as_ptr(&fixed.data) as usize)));
-        self.composite(out_w, out_h, parse_color(&canvas.background), &mut draws, stop)
+        let started = Instant::now();
+        let frame = self.composite(out_w, out_h, parse_color(&canvas.background), &mut draws, stop);
+        self.drawing = started.elapsed();
+        frame
     }
 
     /// Decoders of removed or relinked clips go at once, others after idling. Runs before drawing,
@@ -1310,6 +1384,11 @@ impl Renderer {
         }
     }
 
+    /// Output pixels per canvas pixel that video is read for in a frame drawn at `k` of them.
+    fn read_scale(&self, project: &Project, k: f32) -> f32 {
+        self.simpler.map_or(k, |simpler| simpler.whole_width as f32 / project.canvas.width.max(1) as f32)
+    }
+
     fn prefetch(&mut self, project: &Project, t_us: i64, k: f32) {
         let reverse = self.reverse;
         for (clip, first) in project.tracks.iter().flat_map(|track| upcoming(track, t_us, reverse)) {
@@ -1393,7 +1472,15 @@ impl Renderer {
             return None;
         }
         let canvas = (project.canvas.width as f32, project.canvas.height as f32);
-        let effects = self.effect_passes(clip, transition, canvas, [0.0, 0.0, 1.0, 1.0], 1.0, k, t_us);
+        let effects = self.effect_passes(
+            clip,
+            transition,
+            canvas,
+            [0.0, 0.0, 1.0, 1.0],
+            1.0,
+            [k, self.read_scale(project, k)],
+            t_us,
+        );
         let color = ClipColor { log: None, lut: self.lut(lut) };
         if *adjust == Adjust::default() && color.lut.is_none() && effects.is_empty() {
             return None;
@@ -1505,7 +1592,8 @@ impl Renderer {
                 let camera = self.camera(project, clip);
                 let steadied = camera.as_ref().map_or(1.0, Camera::zoom);
                 let side = self.gpu.max_texture_dimension();
-                let decoded = |enhanced| decode_resolution(project, clip, asset, k, side, steadied, enhanced);
+                let read_k = self.read_scale(project, k);
+                let decoded = |enhanced| decode_resolution(project, clip, asset, read_k, side, steadied, enhanced);
                 let source_t = if asset.kind == AssetKind::Image {
                     0
                 } else {
@@ -1597,7 +1685,7 @@ impl Renderer {
                 let image = Image { texels: frame.texels, ..Image::new(frame.width, frame.height, frame.data) };
                 let glitch = visible.transition.and_then(transition_glitch);
                 let on_canvas = frame_on(project, clip, size, t_us);
-                effects = self.effect_passes(clip, glitch, size, on_canvas, transform.scale, k, t_us);
+                effects = self.effect_passes(clip, glitch, size, on_canvas, transform.scale, [k, read_k], t_us);
                 color = ClipColor { log: color::log_conversion(*log), lut: self.lut(lut) };
                 // A log profile says how the picture encodes light, whatever its file's metadata claims.
                 let transfer = if log.is_none() { frame.transfer } else { Transfer::Sdr };
@@ -1619,7 +1707,7 @@ impl Renderer {
                 let fits = (self.gpu.max_texture_dimension() - 1) as f32 / size.0.max(size.1).max(1.0);
                 let scale = wanted.min(fits);
                 let image = if crate::graphics::has_three(clip) {
-                    let live = playing && !matches!(wait, Wait::Exact);
+                    let live = (playing || self.simpler.is_some()) && !matches!(wait, Wait::Exact);
                     let (samples, detail, shadow_side) =
                         if live { THREE_PLAYING[self.three_level] } else { THREE_STILL };
                     self.three_live = live;

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow};
 use nuzky_engine::export::frame_time_us;
 use nuzky_engine::gpu::GpuFault;
+use nuzky_engine::render::Simpler;
 use nuzky_engine::{DecodeStalled, FramePending, Pending, Project, Renderer, Wait, Whole};
 use serde::Serialize;
 
@@ -18,6 +19,7 @@ pub use audio_out::{AudioOut, on_sound};
 
 mod audio_out;
 pub mod microphone;
+mod pace;
 pub const FLAG_PLAYING: u32 = 1;
 
 pub trait FrameSink: Send + Sync + 'static {
@@ -96,6 +98,11 @@ trait Frames {
     fn unkeyed(&mut self, _clip: Option<Whole>) {}
     fn reverse(&mut self, _reverse: bool) {}
     fn reload_fonts(&mut self) {}
+    fn simpler(&mut self, _simpler: Option<Simpler>) {}
+    /// What the last frame, which took `whole`, was made of.
+    fn drawn(&self, whole: Duration) -> Drawn {
+        Drawn { whole, gpu: Duration::ZERO, effects: Default::default(), three: false }
+    }
 }
 
 impl Frames for Renderer {
@@ -121,6 +128,15 @@ impl Frames for Renderer {
 
     fn reverse(&mut self, reverse: bool) {
         self.set_reverse(reverse);
+    }
+
+    fn simpler(&mut self, simpler: Option<Simpler>) {
+        self.set_simpler(simpler);
+    }
+
+    fn drawn(&self, whole: Duration) -> Drawn {
+        let (effects, three) = self.drew();
+        Drawn { whole, gpu: self.drawing(), effects, three }
     }
 }
 
@@ -170,7 +186,7 @@ impl Engine {
 
 pub fn renderer(cache_dir: PathBuf) -> impl Fn() -> Result<Renderer> + Send + 'static {
     move || {
-        let mut renderer = Renderer::new()?;
+        let mut renderer = Renderer::for_preview()?;
         log::info!("Preview renderer on {}", renderer.adapter_name());
         renderer.use_proxies(cache_dir.clone());
         // Clips with a background show as recorded until their person outline is made.
@@ -213,6 +229,8 @@ struct State {
     /// Microseconds since `PACE_START` minus the sound's time over the speed, smoothed over the frames drawn while
     /// playing.
     pace: Option<f64>,
+    /// When a paused picture drawn simply is drawn whole, unless something changes before.
+    whole_at: Option<Instant>,
     generation: u32,
 }
 
@@ -266,6 +284,8 @@ fn run<F: Frames>(
     let mut failed = 0;
     let mut skipped: Vec<String> = Vec::new();
     let mut sound_failed = false;
+    let mut detail = Pace::default();
+    let mut three = false;
     let mut st = State {
         shared_project: Arc::new(Mutex::new(project.clone())),
         project,
@@ -280,6 +300,7 @@ fn run<F: Frames>(
         unkeyed: None,
         drawn: None,
         pace: None,
+        whole_at: None,
         generation: 0,
     };
 
@@ -312,6 +333,12 @@ fn run<F: Frames>(
                 Ok(m) => Some(m),
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => return,
+            }
+        } else if let Some(at) = st.whole_at {
+            match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                Ok(m) => Some(m),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
             }
         } else {
             match rx.recv() {
@@ -436,6 +463,9 @@ fn run<F: Frames>(
             if state_changed {
                 st.generation = st.generation.wrapping_add(1);
                 (st.drawn, st.pace) = (None, None);
+                if st.audio.is_some() {
+                    detail.plays(three);
+                }
                 emit(&st);
             }
             let Some(renderer) = &mut renderer else { return };
@@ -454,8 +484,11 @@ fn run<F: Frames>(
                 (Some((_, due_us)), Some(audio)) => due_at(&mut st.pace, audio, due_us),
                 _ => Instant::now(),
             };
-            if playing || st.dirty {
-                let (w, h) = render_size(&st.project, st.box_size, st.window_box);
+            let settled = !playing && !st.dirty && st.whole_at.is_some_and(|at| at <= Instant::now());
+            if playing || st.dirty || settled {
+                let level = if settled { 0 } else { detail.level(playing) };
+                let whole = render_size(&st.project, st.box_size, st.window_box);
+                let ((w, h), simpler) = drawn_at(level, whole);
                 let t_us = ahead.map_or(st.t_us, |(t, _)| t);
                 if playing {
                     st.drawn = Some(t_us);
@@ -465,6 +498,8 @@ fn run<F: Frames>(
                 st.decoding = false;
                 renderer.compare(st.compare);
                 renderer.unkeyed(st.unkeyed.clone());
+                renderer.simpler(simpler);
+                st.whole_at = None;
                 match renderer.frame(&st.project, last_frame_at_end(&st.project, t_us), w, h, wait, playing) {
                     Ok(rgba) => {
                         let flags = if playing { FLAG_PLAYING } else { 0 };
@@ -480,11 +515,20 @@ fn run<F: Frames>(
                         if took > Duration::from_millis(40) {
                             log::debug!("Slow preview frame: {took:?}");
                         }
+                        let drawn = renderer.drawn(took);
+                        three = drawn.three;
+                        if let Some(audio) = &st.audio {
+                            let frame = Duration::from_micros(st.project.frame_duration_us() as u64);
+                            detail.played(drawn, frame.div_f64(audio.rate().abs().max(1.0)));
+                        } else {
+                            detail.stood(drawn, level);
+                            st.whole_at = (level > 0).then(|| Instant::now() + SETTLED);
+                        }
                         st.dirty = false;
                         failed = 0;
                     }
                     // The picture shown stays until the frame is decoded; the next turn asks for it again.
-                    Err(e) if e.is::<FramePending>() => st.decoding = true,
+                    Err(e) if e.is::<FramePending>() => (st.decoding, st.dirty) = (true, true),
                     Err(e) => {
                         log::error!("Preview render failed: {e:#}");
                         failed += 1;
@@ -512,7 +556,7 @@ fn run<F: Frames>(
             catch_unwind(AssertUnwindSafe(move || drop(broken))).ok();
             renderer = open_renderer();
             st.audio = None;
-            (st.dirty, st.decoding) = (false, false);
+            (st.dirty, st.decoding, st.whole_at) = (false, false, None);
             emit(&st);
         }
     }
@@ -572,6 +616,10 @@ fn due_at(pace: &mut Option<f64>, audio: &AudioOut, t_us: i64) -> Instant {
 
 /// How long a paused frame waits for its video before the preview handles what came meanwhile and waits again.
 const PATIENCE: Duration = Duration::from_millis(500);
+
+/// How long nothing changes before a paused picture drawn simply is drawn whole: longer than between the steps of a
+/// dragged slider or playhead, so a slow graphics card is free for the next one.
+const SETTLED: Duration = Duration::from_millis(150);
 
 const REOPEN_AFTER: Duration = Duration::from_secs(2);
 
@@ -689,6 +737,74 @@ mod tests {
         engine.send(Msg::Seek(0));
         assert_eq!(said(&events, 3).last(), Some(&None));
         assert!(engine.error.lock().unwrap().is_none());
+    }
+
+    /// Takes 200 ms to draw a whole frame of 540 × 960, less with fewer pixels, as a weak graphics card does.
+    #[derive(Default)]
+    struct Slow(Duration);
+
+    impl Frames for Slow {
+        fn frame(&mut self, _: &Project, _: i64, w: u32, h: u32, _: Wait, _: bool) -> Result<Vec<u8>> {
+            self.0 = Duration::from_millis(200).mul_f32((w * h) as f32 / (540.0 * 960.0));
+            std::thread::sleep(self.0);
+            Ok(vec![0; (w * h * 4) as usize])
+        }
+
+        fn drawn(&self, whole: Duration) -> Drawn {
+            Drawn { whole, gpu: self.0, effects: Default::default(), three: false }
+        }
+    }
+
+    /// The height of each frame shown, whether it played and when it came.
+    #[derive(Default)]
+    struct Heights(Mutex<Vec<(u32, bool, Instant)>>);
+
+    impl FrameSink for Heights {
+        fn publish(&self, _: u32, height: u32, flags: u32, _: i64, _: Instant, _: u32, _: &[u8]) {
+            self.0.lock().unwrap().push((height, flags & FLAG_PLAYING != 0, Instant::now()));
+        }
+    }
+
+    #[test]
+    fn a_slow_card_plays_simpler_frames_answers_edits_at_once_and_shows_the_whole_picture_when_it_rests() {
+        let shown = Arc::new(Heights::default());
+        let mut project = Project::new("project");
+        (project.canvas.width, project.canvas.height) = (1080, 1920);
+        project.tracks[0].clips.push(nuzky_engine::model::Clip::new(
+            "clip".into(),
+            0,
+            60_000_000,
+            nuzky_engine::model::ClipContent::Adjustment { adjust: Default::default(), lut: Default::default() },
+        ));
+        let project = Arc::new(project);
+        let engine =
+            Engine::start_with(Recorder(Arc::default()), shown.clone(), project.clone(), std::env::temp_dir(), || {
+                Ok(Slow::default())
+            });
+        let rests = || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !matches!(shown.0.lock().unwrap().last(), Some((960, false, at)) if at.elapsed() > Duration::from_millis(400))
+            {
+                assert!(Instant::now() < deadline, "the picture at rest is not whole");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            shown.0.lock().unwrap().drain(..).collect::<Vec<_>>()
+        };
+        rests();
+        engine.muted.store(true, std::sync::atomic::Ordering::Relaxed);
+        engine.send(Msg::Play);
+        std::thread::sleep(Duration::from_millis(1500));
+        engine.send(Msg::Pause);
+        let played = rests().into_iter().filter(|(_, playing, _)| *playing).collect::<Vec<_>>();
+        assert!(played.len() > 10 && played.last().unwrap().0 < 960, "{} frames played", played.len());
+
+        for _ in 0..5 {
+            engine.send(Msg::Project(project.clone()));
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        let edited = rests();
+        let whole = edited.iter().filter(|(height, ..)| *height == 960).count();
+        assert!(edited.len() >= 5 && whole == 1, "{} frames answered 5 edits, {whole} of them whole", edited.len());
     }
 
     /// Fails to draw as many frames as it is told to.

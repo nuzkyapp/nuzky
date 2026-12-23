@@ -183,6 +183,71 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 /// wide takes three steps.
 const SHRINK_STEP: u32 = 4;
 
+/// How an export and a saved frame find how far a point is from a mask's edge. A graphics driver rounds `NEAR_SIDES`
+/// differently, which moves a few pixels of the edge by a level, so an export keeps to this one.
+const EVERY_SIDE: &str = r#"
+// Distance from the straight-sided shape through a mask's corners, negative inside: the nearest of its sides, and
+// inside where a line from `p` crosses them an odd number of times. A shape the same on both sides, from its first
+// corner at the top, needs only the right one.
+fn corners_distance(at: vec2<f32>, half: vec2<f32>, mask: Cut, even: bool) -> f32 {
+    let first = i32(mask.role.y);
+    let count = i32(mask.role.z);
+    let p = vec2<f32>(select(at.x, abs(at.x), even), at.y);
+    let sides = select(count, count / 2, even);
+    var nearest = 1e20;
+    var inside = false;
+    var a = (cut_point(first) * 2.0 - 1.0) * half;
+    for (var i = 1; i <= sides; i += 1) {
+        let b = (cut_point(first + i % count) * 2.0 - 1.0) * half;
+        let side = b - a;
+        let to = p - a;
+        let off = to - side * clamp(dot(to, side) / max(dot(side, side), 1e-6), 0.0, 1.0);
+        nearest = min(nearest, dot(off, off));
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + side.x * (p.y - a.y) / side.y {
+            inside = !inside;
+        }
+        a = b;
+    }
+    return select(sqrt(nearest), -sqrt(nearest), inside);
+}
+"#;
+
+/// The same for the preview, several times faster.
+const NEAR_SIDES: &str = r#"
+// As `EVERY_SIDE`, looking only at the sides near the band `p` lies in; the others are farther than the mask's edge
+// fades, where the exact distance shows nothing.
+fn corners_distance(at: vec2<f32>, half: vec2<f32>, mask: Cut, even: bool) -> f32 {
+    let p = vec2<f32>(select(at.x, abs(at.x), even), at.y);
+    let first = i32(mask.role.y);
+    let count = i32(mask.role.z);
+    let band = i32(mask.role.w) + clamp(i32(floor((p.y - mask.bands.x) * mask.bands.y)), 0, BANDS - 1);
+    let pair = layer.cut_bands[band / 2];
+    var near = select(pair.xy, pair.zw, band % 2 == 1);
+    var nearest = 1e20;
+    var inside = false;
+    while any(near != vec2<u32>(0u)) {
+        var i = 0;
+        if near.x != 0u {
+            i = i32(firstTrailingBit(near.x));
+            near.x &= near.x - 1u;
+        } else {
+            i = 32 + i32(firstTrailingBit(near.y));
+            near.y &= near.y - 1u;
+        }
+        let a = (cut_point(first + i) * 2.0 - 1.0) * half;
+        let b = (cut_point(first + (i + 1) % count) * 2.0 - 1.0) * half;
+        let side = b - a;
+        let to = p - a;
+        let off = to - side * clamp(dot(to, side) / max(dot(side, side), 1e-6), 0.0, 1.0);
+        nearest = min(nearest, dot(off, off));
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + side.x * (p.y - a.y) / side.y {
+            inside = !inside;
+        }
+    }
+    return select(sqrt(nearest), -sqrt(nearest), inside);
+}
+"#;
+
 const SHADER: &str = r#"
 struct Layer {
     corners: array<vec4<f32>, 4>, // xy = clip-space position, zw = uv
@@ -215,13 +280,15 @@ struct Layer {
     reveal: vec4<f32>,
     cuts: array<Cut, MAX_MASKS>,
     cut_points: array<vec4<f32>, MAX_MASKS * CORNERS_EACH / 2>, // the corners of the masks drawn by them, two in each, 0..1 of the mask's box
+    cut_bands: array<vec4<u32>, MAX_MASKS * BANDS / 2>, // the sides near each band across those masks as bits, two bands in each
 };
 // One of the layer's masks.
 struct Cut {
     // 1 circle, 2 rectangle, 3 linear, 4 mirror, 5 through its corners, 6 the same on both sides; inverted (1); feather in output pixels; turn in radians
     shape: vec4<f32>,
     at: vec4<f32>, // its centre in the whole layer, upright, 0..1; its half width and height in output pixels
-    role: vec4<f32>, // takes away (1); its first corner and how many it has
+    role: vec4<f32>, // takes away (1); its first corner, how many it has and its first band
+    bands: vec4<f32>, // where the bands across the mask start, in output pixels from its centre, and how many go into a pixel
 };
 @group(0) @binding(0) var<uniform> layer: Layer;
 @group(0) @binding(1) var tex: texture_2d<f32>;
@@ -261,29 +328,6 @@ fn cut_point(i: i32) -> vec2<f32> {
     return select(pair.xy, pair.zw, i % 2 == 1);
 }
 
-// Distance from the straight-sided shape through a mask's corners, negative inside: the nearest of its sides, and
-// inside where a line from `p` crosses them an odd number of times. A shape the same on both sides, from its first
-// corner at the top, needs only the right one.
-fn corners_distance(at: vec2<f32>, half: vec2<f32>, first: i32, count: i32, even: bool) -> f32 {
-    let p = vec2<f32>(select(at.x, abs(at.x), even), at.y);
-    let sides = select(count, count / 2, even);
-    var nearest = 1e20;
-    var inside = false;
-    var a = (cut_point(first) * 2.0 - 1.0) * half;
-    for (var i = 1; i <= sides; i += 1) {
-        let b = (cut_point(first + i % count) * 2.0 - 1.0) * half;
-        let side = b - a;
-        let to = p - a;
-        let off = to - side * clamp(dot(to, side) / max(dot(side, side), 1e-6), 0.0, 1.0);
-        nearest = min(nearest, dot(off, off));
-        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + side.x * (p.y - a.y) / side.y {
-            inside = !inside;
-        }
-        a = b;
-    }
-    return select(sqrt(nearest), -sqrt(nearest), inside);
-}
-
 // How much of the layer one mask shows at `layer_uv`, the edge fading over the feather centred on it.
 fn cut(mask: Cut, layer_uv: vec2<f32>) -> f32 {
     let offset = (layer_uv - mask.at.xy) * layer.cutout.yz;
@@ -304,7 +348,7 @@ fn cut(mask: Cut, layer_uv: vec2<f32>) -> f32 {
     } else if mask.shape.x > 4.5 {
         d = length(max(abs(p) - half, vec2<f32>(0.0)));
         if d < w {
-            d = corners_distance(p, half, i32(mask.role.y), i32(mask.role.z), mask.shape.x > 5.5);
+            d = corners_distance(p, half, mask, mask.shape.x > 5.5);
         }
     } else if mask.shape.x > 3.5 {
         d = abs(p.y) - half.y;
@@ -712,12 +756,15 @@ struct LayerUniform {
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Cuts {
-    masks: [[[f32; 4]; 3]; MAX_MASKS],
+    masks: [[[f32; 4]; 4]; MAX_MASKS],
     points: [[[[f32; 2]; 2]; CORNERS_EACH / 2]; MAX_MASKS],
+    bands: [[[u32; 2]; BANDS]; MAX_MASKS],
 }
 
 /// The corners each mask has room for: a heart's, more than a path takes.
 const CORNERS_EACH: usize = 128;
+/// The bands across a mask that know which of its sides are near.
+const BANDS: usize = 64;
 
 /// The part of the output a layer shows during a transition: within `radius` output pixels of `centre`, measured
 /// both ways (a circle) or only across (a band down the centre), or only beyond it when `outside`.
@@ -830,6 +877,43 @@ impl Layer {
     fn recorded(&self, at: [f32; 2]) -> Option<[f32; 2]> {
         let [u, v] = self.warp?.recorded(at);
         Some(texture_uv(u, v, self.uv_rotation, self.mirror))
+    }
+
+    /// The part of its picture, `size` texels in the image's own orientation, that shows on an output of this size: left,
+    /// top, width and height. Its blur reads that much farther.
+    fn part_shown(&self, (out_w, out_h): (u32, u32), (w, h): (u32, u32)) -> [u32; 4] {
+        let [corner, right, _, down] = self.corners;
+        let (across, along) =
+            ([right[0] - corner[0], right[1] - corner[1]], [down[0] - corner[0], down[1] - corner[1]]);
+        let area = across[0] * along[1] - across[1] * along[0];
+        let whole = [0, 0, w, h];
+        if !area.is_finite() || area.abs() < 1.0 {
+            return whole;
+        }
+        let (mut low, mut high) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for (x, y) in [(0.0, 0.0), (out_w as f32, 0.0), (0.0, out_h as f32), (out_w as f32, out_h as f32)] {
+            let from = [x - corner[0], y - corner[1]];
+            let (u, v) =
+                ((from[0] * along[1] - from[1] * along[0]) / area, (across[0] * from[1] - across[1] * from[0]) / area);
+            let at = texture_uv(u, v, self.uv_rotation, self.mirror);
+            for axis in 0..2 {
+                (low[axis], high[axis]) = (low[axis].min(at[axis]), high[axis].max(at[axis]));
+            }
+        }
+        // A blur's taps lie up to twice its length away in the picture as shown, and each reads the texels around it.
+        let shown = self.texture_size();
+        let reach = |side: u32, shown: u32| {
+            let each = side as f32 / shown.max(1) as f32;
+            2.0 * self.blur * each + 4.0 * each.max(1.0)
+        };
+        let span = |axis: usize, side: u32, shown: u32| {
+            let from = (low[axis] * side as f32 - reach(side, shown)).floor().clamp(0.0, side as f32 - 1.0) as u32;
+            let to =
+                (high[axis] * side as f32 + reach(side, shown)).ceil().clamp(from as f32 + 1.0, side as f32) as u32;
+            (from, to - from)
+        };
+        let ((left, width), (top, height)) = (span(0, w, shown.0), span(1, h, shown.1));
+        [left, top, width, height]
     }
 
     /// The texels the layer draws from: its image's, or the result of its effects, no larger than it is shown.
@@ -998,10 +1082,11 @@ fn cuts(masks: &model::Masks, size: [f32; 2]) -> ([f32; 4], Cuts) {
             Path => 5.0,
             Heart | Star => 6.0,
         };
-        let corners = mask.outline();
-        let kept = corners.len().min(CORNERS_EACH);
-        for (at, corner) in corners[..kept].iter().enumerate() {
-            cuts.points[i][at / 2][at % 2] = corner.map(|v| bounded(v, 0.0, 1.0));
+        let mut corners = mask.outline();
+        corners.truncate(CORNERS_EACH);
+        for (at, corner) in corners.iter_mut().enumerate() {
+            *corner = corner.map(|v| bounded(v, 0.0, 1.0));
+            cuts.points[i][at / 2][at % 2] = *corner;
         }
         cuts.masks[i] = [
             [
@@ -1016,10 +1101,38 @@ fn cuts(masks: &model::Masks, size: [f32; 2]) -> ([f32; 4], Cuts) {
                 bounded(mask.width, 0.0, side) * size[0] / 2.0,
                 bounded(mask.height, 0.0, side) * size[1] / 2.0,
             ],
-            [!mask.mode.is_add() as u8 as f32, (i * CORNERS_EACH) as f32, kept as f32, 0.0],
+            [!mask.mode.is_add() as u8 as f32, (i * CORNERS_EACH) as f32, corners.len() as f32, (i * BANDS) as f32],
+            [0.0; 4],
         ];
+        if !corners.is_empty() {
+            let [shape, at, ..] = cuts.masks[i];
+            (cuts.masks[i][3], cuts.bands[i]) = bands(&corners, at[3].max(1e-3), shape[2].max(1.0), kind > 5.5);
+        }
     }
     ([count as f32, size[0], size[1], 0.0], cuts)
+}
+
+/// Where the bands across a mask start and how many go into a pixel, and the sides each band is near, bit by bit: those
+/// that a point in it could be within half of `fade` of, or level with. `half` is half the mask's height in output
+/// pixels, `even` a shape the same on both sides, which needs only the right one.
+fn bands(corners: &[[f32; 2]], half: f32, fade: f32, even: bool) -> ([f32; 4], [[u32; 2]; BANDS]) {
+    let reach = half + fade;
+    let height = 2.0 * reach / BANDS as f32;
+    // Beyond what rounding in the shader can move a point by.
+    let margin = fade / 2.0 + height * 0.05 + 0.01;
+    let mut near = [[0; 2]; BANDS];
+    let y = |i: usize| (corners[i % corners.len()][1] * 2.0 - 1.0) * half;
+    let sides = if even { corners.len() / 2 } else { corners.len() };
+    for side in 0..sides.min(64) {
+        let (top, bottom) = (y(side).min(y(side + 1)) - margin, y(side).max(y(side + 1)) + margin);
+        for (band, near) in near.iter_mut().enumerate() {
+            let start = band as f32 * height - reach;
+            if top <= start + height && bottom >= start {
+                near[side / 32] |= 1 << (side % 32);
+            }
+        }
+    }
+    ([-reach, 1.0 / height, 0.0, 0.0], near)
 }
 
 /// How far a shadow falls below the layer, as a share of its blur.
@@ -1093,6 +1206,15 @@ pub struct Gpu {
     /// Frames whose wait acts as if the GPU never answered, for tests of a hung driver.
     #[doc(hidden)]
     pub hung_frames: u32,
+    /// How many times each frame is drawn, so this GPU takes as long as one that many times slower: `preview_stacks`
+    /// and the UI flows measure with it.
+    #[doc(hidden)]
+    pub repeats: u32,
+    /// Draws masks as only the preview may (`NEAR_SIDES`).
+    pub quick: bool,
+    /// Draws effects where the output does not show them too, for a test that nothing of them is missed.
+    #[cfg(test)]
+    unseen_too: bool,
     /// Output x left of which layers draw without their adjustments, for the preview's before and after; 0 for none.
     pub compare: f32,
     /// Errors wgpu reported outside an error scope during the frame, which by default would panic.
@@ -1297,9 +1419,18 @@ impl Gpu {
         Self::with_range(false)
     }
 
+    /// Draws a little quicker than an export, which differs from it by a level in a few pixels of a mask's edge.
+    pub fn for_preview() -> Result<Self> {
+        Self::start(false, true)
+    }
+
     /// `hdr` draws frames as HLG BT.2020 and `render` returns them as 16-bit RGBA (`Texels::Rgba16Float` read back
     /// as unsigned 16-bit integers), for an HDR export.
     pub fn with_range(hdr: bool) -> Result<Self> {
+        Self::start(hdr, false)
+    }
+
+    fn start(hdr: bool, quick: bool) -> Result<Self> {
         // Debug builds name every GPU object by default. Vulkan loaders before 1.4.345 look the device
         // up for each name without the lock that guards another renderer's new instance freeing unused
         // drivers, so preview and export starting together crashed. WGPU_DEBUG=1 still names them.
@@ -1312,12 +1443,12 @@ impl Gpu {
         let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
         adapters.sort_by_key(|adapter| preference(adapter.get_info().device_type));
         open_first(adapters.iter().map(|adapter| (gpu_name(&adapter.get_info()), adapter)), |adapter| {
-            Self::open(adapter, hdr)
+            Self::open(adapter, hdr, quick)
         })
     }
 
     /// The renderer on `adapter`; fails when its driver opens no device or refuses what every frame needs.
-    fn open(adapter: &wgpu::Adapter, hdr: bool) -> Result<Self> {
+    fn open(adapter: &wgpu::Adapter, hdr: bool, quick: bool) -> Result<Self> {
         let frame_format = if hdr { Texels::Rgba16Float } else { Texels::Rgba8 }.format();
         let info = adapter.get_info();
         let adapter_name = gpu_name(&info);
@@ -1350,10 +1481,11 @@ impl Gpu {
             *gone.lock().unwrap() = Some(format!("{reason:?}: {message}"));
         });
 
+        let sides = if quick { NEAR_SIDES } else { EVERY_SIDE };
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("compositor"),
             source: wgpu::ShaderSource::Wgsl(
-                format!("const MAX_MASKS = {MAX_MASKS};\nconst CORNERS_EACH = {CORNERS_EACH};\n{SHADER}{HDR_WGSL}")
+                format!("const MAX_MASKS = {MAX_MASKS};\nconst CORNERS_EACH = {CORNERS_EACH};\nconst BANDS = {BANDS};\n{SHADER}{sides}{HDR_WGSL}")
                     .into(),
             ),
         });
@@ -1484,6 +1616,10 @@ impl Gpu {
             keyed: Vec::new(),
             effect_targets: Vec::new(),
             hung_frames: 0,
+            repeats: 1,
+            quick,
+            #[cfg(test)]
+            unseen_too: false,
             compare: 0.0,
             errors,
             lost,
@@ -1775,7 +1911,8 @@ impl Gpu {
     }
 
     /// The textures a layer draws from, keeping each one's image for the next frame. Its effects draw into the
-    /// next pair of effect textures, whose last one it then draws from.
+    /// next pair of effect textures, whose last one it then draws from; `output` is the size of what it draws into.
+    #[allow(clippy::too_many_arguments)]
     fn layer_textures(
         &mut self,
         layer: &Layer,
@@ -1784,6 +1921,7 @@ impl Gpu {
         encoder: &mut wgpu::CommandEncoder,
         effect_slots: &mut usize,
         key_slots: &mut usize,
+        output: (u32, u32),
     ) -> Result<[wgpu::Texture; 5]> {
         let mut images = [picture.is_none().then_some(&layer.image), None, None];
         if let Some(matte) = &layer.matte {
@@ -1805,7 +1943,7 @@ impl Gpu {
             *key_slots += 1;
         }
         if !layer.effects.is_empty() {
-            textures[0] = self.draw_effects(encoder, layer, textures[0].clone(), *effect_slots)?;
+            textures[0] = self.draw_effects(encoder, layer, textures[0].clone(), *effect_slots, output)?;
             *effect_slots += 1;
         }
         let log = match &layer.color.log {
@@ -2006,6 +2144,7 @@ impl Gpu {
         layer: &Layer,
         image: wgpu::Texture,
         slot: usize,
+        output: (u32, u32),
     ) -> Result<wgpu::Texture> {
         let (w, h) = layer.upright(layer.effects[0].grid);
         let shown = layer.texture_size();
@@ -2074,7 +2213,17 @@ impl Gpu {
                 params: std::array::from_fn(|row| std::array::from_fn(|column| p[row * 4 + column])),
             };
             let target = &passes[i % 2];
-            self.whole_texture_pass(encoder, pipeline, bytemuck::bytes_of(&uniform), &source, target, (w, h));
+            // What the output leaves out is not drawn, but an effect may read it from the one before.
+            let part = if i + 1 == layer.effects.len() { layer.part_shown(output, (w, h)) } else { [0, 0, w, h] };
+            self.part_pass(
+                encoder,
+                pipeline,
+                bytemuck::bytes_of(&uniform),
+                [&source, &self.blank],
+                target,
+                (w, h),
+                part,
+            );
             source = target.clone();
             transfer = 0.0;
         }
@@ -2087,7 +2236,9 @@ impl Gpu {
             let target = if to == shown { &shrunk } else { &spare };
             let uniform: [f32; 4] =
                 [from.0 as f32 / to.0 as f32, from.1 as f32 / to.1 as f32, from.0 as f32, from.1 as f32];
-            self.whole_texture_pass(encoder, &self.shrink, bytemuck::bytes_of(&uniform), &source, target, to);
+            let part = if to == shown { layer.part_shown(output, to) } else { [0, 0, to.0, to.1] };
+            let inputs = [&source, &self.blank];
+            self.part_pass(encoder, &self.shrink, bytemuck::bytes_of(&uniform), inputs, target, to, part);
             if to == shown {
                 return Ok(shrunk);
             }
@@ -2161,6 +2312,23 @@ impl Gpu {
         target: &wgpu::Texture,
         (width, height): (u32, u32),
     ) {
+        self.part_pass(encoder, pipeline, contents, inputs, target, (width, height), [0, 0, width, height]);
+    }
+
+    /// `two_texture_pass` that draws only the `part` of it: left, top, width and height.
+    #[allow(clippy::too_many_arguments)]
+    fn part_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        pipeline: &wgpu::RenderPipeline,
+        contents: &[u8],
+        inputs: [&wgpu::Texture; 2],
+        target: &wgpu::Texture,
+        (width, height): (u32, u32),
+        [left, top, across, down]: [u32; 4],
+    ) {
+        #[cfg(test)]
+        let [left, top, across, down] = if self.unseen_too { [0, 0, width, height] } else { [left, top, across, down] };
         let buffer = self.uniform_buffer("effect", contents);
         let [input, next] = inputs.map(|input| input.create_view(&Default::default()));
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -2190,6 +2358,7 @@ impl Gpu {
             multiview_mask: None,
         });
         pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+        pass.set_scissor_rect(left, top, across, down);
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..4, 0..1);
@@ -2276,6 +2445,76 @@ impl Gpu {
             bail!("This resolution is larger than your GPU supports (max {max} px)");
         }
         let Some(_drawing) = crate::hold::drawing(stop) else { return Err(GpuFault::Stopped.into()) };
+        let hung = self.hung_frames > 0;
+        self.hung_frames = self.hung_frames.saturating_sub(1);
+        for _ in 1..self.repeats {
+            let (encoder, _) = self.encode(w, h, background, layers)?;
+            self.queue.submit(Some(encoder.finish()));
+        }
+        let (mut encoder, own_shaders) = self.encode(w, h, background, layers)?;
+        let target = self.target.as_ref().expect("encoding a frame makes its target");
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &target.readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(target.padded_row),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        self.queue.submit(Some(encoder.finish()));
+
+        let slice = target.readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            tx.send(r).ok();
+        });
+        wait(&self.device, hung, limit, stop)?;
+        if let Some(why) = self.lost.lock().unwrap().clone() {
+            return Err(GpuFault::Lost(why).into());
+        }
+        let errors = std::mem::take(&mut *self.errors.lock().unwrap());
+        if !errors.is_empty() {
+            return Err(GpuFault::Error(errors.join("; ")).into());
+        }
+        let mapped = rx.recv_timeout(limit.unwrap_or(Duration::from_secs(60)));
+        let mapped = mapped.map_err(|_| GpuFault::Lost("no answer from the GPU".into()))?;
+        if mapped.is_err() && own_shaders {
+            return Err(GpuFault::Lost("the frame could not be read back".into()).into());
+        }
+        mapped.context("Mapping readback buffer failed")?;
+        let row = (w * self.frame_texel_bytes()) as usize;
+        let mut out = Vec::with_capacity(row * h as usize);
+        {
+            let data = slice.get_mapped_range().context("Reading back the frame failed")?;
+            for y in 0..h as usize {
+                let start = y * target.padded_row as usize;
+                out.extend_from_slice(&data[start..start + row]);
+            }
+        }
+        target.readback.unmap();
+        if self.hdr {
+            half_to_u16(&mut out);
+        }
+        Ok(out)
+    }
+
+    /// The commands that draw the frame into `target`, and whether they run the shaders of plugins.
+    fn encode(
+        &mut self,
+        w: u32,
+        h: u32,
+        background: [f32; 4],
+        layers: &[Draw],
+    ) -> Result<(wgpu::CommandEncoder, bool)> {
         let background = Self::output_color(background, self.hdr);
         let mut used = Vec::new();
         let mut bind_groups = Vec::new();
@@ -2286,8 +2525,6 @@ impl Gpu {
         let mut key_slots = 0;
         let mut three_slots = 0;
         let mut looks = false;
-        let hung = self.hung_frames > 0;
-        self.hung_frames = self.hung_frames.saturating_sub(1);
         for draw in layers {
             // A 3D scene mirrors and bends the frame below it, so that is drawn first.
             let scenes = match draw {
@@ -2305,7 +2542,8 @@ impl Gpu {
                 let blank = Image::new(1, 1, Arc::new(vec![0; 4]));
                 let transfer = if self.hdr { Transfer::Hlg } else { Transfer::Sdr };
                 let plain = Layer { transfer, ..crate::render::solid(&blank, w, h) };
-                let textures = self.layer_textures(&plain, Some(&below), &mut used, &mut encoder, &mut 0, &mut 0)?;
+                let textures =
+                    self.layer_textures(&plain, Some(&below), &mut used, &mut encoder, &mut 0, &mut 0, (w, h))?;
                 bind_groups.push(self.bind(&plain, textures.each_ref(), w, h, true));
                 for (layer, drawn) in scenes.iter().zip(&mut drawn) {
                     if let Some(frame) = &layer.fields {
@@ -2318,6 +2556,7 @@ impl Gpu {
                                     &mut encoder,
                                     &mut effect_slots,
                                     &mut key_slots,
+                                    (w, h),
                                 )?;
                                 let group = self.bind(person, textures.each_ref(), w, h, false);
                                 let cut = self.adjusted_target(adjusted_index, w, h);
@@ -2354,6 +2593,7 @@ impl Gpu {
                         &mut encoder,
                         &mut effect_slots,
                         &mut key_slots,
+                        (pw, ph),
                     )?;
                     let group = self.bind(&moved, textures.each_ref(), pw, ph, below_too.is_some());
                     let view = person.create_view(&Default::default());
@@ -2387,6 +2627,7 @@ impl Gpu {
                         &mut encoder,
                         &mut effect_slots,
                         &mut key_slots,
+                        (w, h),
                     )?;
                     bind_groups.push(self.bind(layer, textures.each_ref(), w, h, false));
                 }
@@ -2406,11 +2647,18 @@ impl Gpu {
                             ..crate::render::solid(&layer.image, w, h)
                         };
                         let textures =
-                            self.layer_textures(&plain, Some(&below), &mut used, &mut encoder, &mut 0, &mut 0)?;
+                            self.layer_textures(&plain, Some(&below), &mut used, &mut encoder, &mut 0, &mut 0, (w, h))?;
                         bind_groups.push(self.bind(&plain, textures.each_ref(), w, h, true));
                     }
-                    let textures =
-                        self.layer_textures(layer, Some(&below), &mut used, &mut encoder, &mut effect_slots, &mut 0)?;
+                    let textures = self.layer_textures(
+                        layer,
+                        Some(&below),
+                        &mut used,
+                        &mut encoder,
+                        &mut effect_slots,
+                        &mut 0,
+                        (w, h),
+                    )?;
                     bind_groups.push(self.bind(layer, textures.each_ref(), w, h, true));
                 }
                 Draw::Look { sides, pass } => {
@@ -2425,6 +2673,7 @@ impl Gpu {
                                 &mut encoder,
                                 &mut effect_slots,
                                 &mut key_slots,
+                                (w, h),
                             )?;
                             groups.push(self.bind(layer, textures.each_ref(), w, h, false));
                         }
@@ -2445,7 +2694,7 @@ impl Gpu {
                     let transfer = if self.hdr { Transfer::Hlg } else { Transfer::Sdr };
                     let plain = Layer { transfer, ..crate::render::solid(&blank, w, h) };
                     let textures =
-                        self.layer_textures(&plain, Some(&shown), &mut used, &mut encoder, &mut 0, &mut 0)?;
+                        self.layer_textures(&plain, Some(&shown), &mut used, &mut encoder, &mut 0, &mut 0, (w, h))?;
                     bind_groups.push(self.bind(&plain, textures.each_ref(), w, h, false));
                 }
                 Draw::Transition(pair) => {
@@ -2458,6 +2707,7 @@ impl Gpu {
                             &mut encoder,
                             &mut effect_slots,
                             &mut key_slots,
+                            (w, h),
                         )?;
                         groups.push(self.bind(layer, textures.each_ref(), w, h, false));
                     }
@@ -2542,58 +2792,7 @@ impl Gpu {
         self.target(w, h);
         let target = self.target.as_ref().unwrap();
         self.draw_pass(&mut encoder, &target.view, background, &bind_groups, false);
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &target.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &target.readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(target.padded_row),
-                    rows_per_image: None,
-                },
-            },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        );
-        self.queue.submit(Some(encoder.finish()));
-
-        let slice = target.readback.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            tx.send(r).ok();
-        });
-        wait(&self.device, hung, limit, stop)?;
-        if let Some(why) = self.lost.lock().unwrap().clone() {
-            return Err(GpuFault::Lost(why).into());
-        }
-        let errors = std::mem::take(&mut *self.errors.lock().unwrap());
-        if !errors.is_empty() {
-            return Err(GpuFault::Error(errors.join("; ")).into());
-        }
-        let mapped = rx.recv_timeout(limit.unwrap_or(Duration::from_secs(60)));
-        let mapped = mapped.map_err(|_| GpuFault::Lost("no answer from the GPU".into()))?;
-        if mapped.is_err() && (effect_slots > 0 || looks) {
-            return Err(GpuFault::Lost("the frame could not be read back".into()).into());
-        }
-        mapped.context("Mapping readback buffer failed")?;
-        let row = (w * self.frame_texel_bytes()) as usize;
-        let mut out = Vec::with_capacity(row * h as usize);
-        {
-            let data = slice.get_mapped_range().context("Reading back the frame failed")?;
-            for y in 0..h as usize {
-                let start = y * target.padded_row as usize;
-                out.extend_from_slice(&data[start..start + row]);
-            }
-        }
-        target.readback.unmap();
-        if self.hdr {
-            half_to_u16(&mut out);
-        }
-        Ok(out)
+        Ok((encoder, effect_slots > 0 || looks))
     }
 }
 
@@ -2697,7 +2896,7 @@ mod tests {
         assert_eq!(adapters[0].get_info(), chosen.get_info());
         for (adapter, hdr) in adapters.iter().flat_map(|adapter| [(adapter, false), (adapter, true)]) {
             let name = gpu_name(&adapter.get_info());
-            let mut gpu = match Gpu::open(adapter, hdr) {
+            let mut gpu = match Gpu::open(adapter, hdr, false) {
                 Ok(gpu) => gpu,
                 Err(e) if adapter.get_info() != chosen.get_info() => {
                     println!("{name}, HDR {hdr}, does not open: {e:#}");
@@ -2714,6 +2913,106 @@ mod tests {
 
     /// A transition that passes a picture on leaves its light as it was in an HDR export, highlights included, so the
     /// picture does not jump where a transition starts and ends.
+    #[test]
+    fn a_mask_in_the_preview_leaves_out_no_side_that_shows() {
+        let picture: Vec<u8> = (0..160 * 240).flat_map(|i| [(i % 251) as u8, (i / 160) as u8, 200, 255]).collect();
+        let image = Image::new(160, 240, Arc::new(picture));
+        let ring = |n: usize, inner: f32| -> Vec<[f32; 2]> {
+            let turn = |i: usize| i as f32 / n as f32 * std::f32::consts::TAU;
+            let reach = |i: usize| if i.is_multiple_of(2) { 0.5 } else { inner };
+            (0..n).map(|i| [0.5 + turn(i).cos() * reach(i), 0.5 + turn(i).sin() * reach(i)]).collect()
+        };
+        let crossed = vec![[0.0, 0.0], [1.0, 1.0], [1.0, 0.0], [0.0, 1.0], [0.5, 0.5], [0.5, 0.0]];
+        let shapes = [
+            (model::MaskKind::Heart, vec![]),
+            (model::MaskKind::Star, vec![]),
+            (model::MaskKind::Path, ring(64, 0.2)),
+            (model::MaskKind::Path, ring(63, 0.49)),
+            (model::MaskKind::Path, crossed),
+        ];
+        let mut gpus = [Gpu::new().unwrap(), Gpu::for_preview().unwrap()];
+        for (kind, points) in &shapes {
+            for (size, rotation, feather) in [
+                (0.9, 0.0, 0.0),
+                (0.9, 33.0, 0.02),
+                (1.7, 90.0, 0.3),
+                (0.5, 180.0, 1.0),
+                (4.0, 7.0, 0.1),
+                (0.01, 45.0, 0.0),
+            ] {
+                let mask = |x: f32, invert| model::Mask {
+                    kind: *kind,
+                    points: points.clone(),
+                    width: size,
+                    height: size * 0.8,
+                    x,
+                    rotation,
+                    feather,
+                    invert,
+                    ..Default::default()
+                };
+                let mut layer = crate::render::solid(&image, 480, 720);
+                layer.shape_masks = model::Masks(vec![mask(0.0, false), mask(0.2, true)]);
+                let [exported, shown] = gpus
+                    .each_mut()
+                    .map(|gpu| gpu.render(480, 720, [0.0, 0.0, 0.0, 1.0], &[Draw::Layer(layer.clone())]).unwrap());
+                let off = exported.iter().zip(&shown).map(|(a, b)| a.abs_diff(*b)).max();
+                assert!(off <= Some(2), "{kind:?} {} corners, {size} {rotation} {feather}: {off:?}", points.len());
+            }
+        }
+    }
+
+    #[test]
+    fn effects_left_undrawn_outside_the_picture_change_no_pixel_of_an_export() {
+        let picture: Vec<u8> = (0..160 * 90).flat_map(|i| [(i * 7 % 251) as u8, (i / 160) as u8, 200, 255]).collect();
+        let image = Image::new(160, 90, Arc::new(picture));
+        let smear = "fn effect(p: Pixel) -> vec4<f32> {
+            return (nuzky_source(p.uv + vec2<f32>(0.05, 0.1)) + nuzky_source(p.uv - vec2<f32>(0.1, 0.05))) * 0.5;
+        }";
+        let shader = crate::plugin_effects::shader(Default::default(), smear);
+        let (w, h) = (270, 480);
+        for hdr in [false, true] {
+            let mut gpu = Gpu::with_range(hdr).unwrap();
+            gpu.prepare_effect(1, &shader).unwrap();
+            for (scale, turn, x, uv_rotation, blur) in [
+                (1.0, 0.0, 0.0, 0, 0.0),
+                (3.2, 0.0, 0.0, 0, 0.0),
+                (3.2, 0.0, 300.0, 180, 0.0),
+                (3.6, 31.0, -200.0, 90, 0.0),
+                (1.4, 270.0, 90.0, 270, 9.0),
+                (0.4, 200.0, 120.0, 0, 3.0),
+            ] {
+                let upright = if uv_rotation % 180 == 90 { (90.0, 160.0) } else { (160.0, 90.0) };
+                let fit = w as f32 / upright.0;
+                let t = model::Transform { x: x / w as f32, scale, rotation: turn, ..Default::default() };
+                let size = (upright.0 * fit * scale, upright.1 * fit * scale);
+                let shown = [size.0.ceil() as u32, size.1.ceil() as u32];
+                let grid = shown.map(|side| side * 2);
+                let pass = EffectPass {
+                    key: 1,
+                    size: [size.0, size.1],
+                    grid,
+                    shown,
+                    time: 0.0,
+                    duration: 1.0,
+                    seed: 1,
+                    frame: [0.0, 0.0, 1.0, 1.0],
+                    params: [0.0; 16],
+                    transition: false,
+                };
+                let mut layer = crate::render::solid(&image, w, h);
+                layer.corners = crate::render::quad(&t, size, w as f32, h as f32, 1.0);
+                (layer.uv_rotation, layer.mirror, layer.blur) = (uv_rotation, scale > 3.0, blur);
+                layer.effects = vec![pass.clone(), pass];
+                let [some, all] = [false, true].map(|unseen_too| {
+                    gpu.unseen_too = unseen_too;
+                    gpu.render(w, h, [0.0, 0.0, 0.0, 1.0], &[Draw::Layer(layer.clone())]).unwrap()
+                });
+                assert!(some == all, "scale {scale}, turned {turn}, moved {x}, stored {uv_rotation}, blur {blur}");
+            }
+        }
+    }
+
     #[test]
     fn a_transition_keeps_the_light_of_an_hdr_export() {
         let mut gpu = Gpu::with_range(true).unwrap();
