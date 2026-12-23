@@ -1,4 +1,4 @@
-import { AudioLines, ScanEye, ScanFace, type LucideIcon } from 'lucide-react-native';
+import { AudioLines, ScanEye, ScanFace, Sparkles, type LucideIcon } from 'lucide-react-native';
 import { Platform, StyleSheet, Text, View } from 'react-native';
 import { FullWindowOverlay } from 'react-native-screens';
 
@@ -12,7 +12,7 @@ import { color, font } from '../../theme';
 import { Progress, megabytes } from '../../ui';
 import { Card, CardButton } from './Cards';
 
-const KINDS: ModelKind[] = ['speech', 'vision', 'scene', 'separation'];
+const KINDS: ModelKind[] = ['speech', 'vision', 'scene', 'separation', 'enhance'];
 
 const ASK: Record<ModelKind, { Icon: LucideIcon; title: string; text: string; downloading: string }> = {
   speech: {
@@ -38,6 +38,12 @@ const ASK: Record<ModelKind, { Icon: LucideIcon; title: string; text: string; do
     title: 'Download the voice separation model?',
     text: 'The AI needs it to split the voice from the music or noise behind it. The AI goes on by itself after either answer.',
     downloading: 'Downloading the voice separation model',
+  },
+  enhance: {
+    Icon: Sparkles,
+    title: 'Download the enhancing model?',
+    text: 'The AI needs it to make small or old footage sharper and larger. The AI goes on by itself after either answer.',
+    downloading: 'Downloading the enhancing model',
   },
 };
 

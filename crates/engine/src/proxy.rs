@@ -70,7 +70,7 @@ pub fn wanted(path: &Path) -> Result<bool> {
 }
 
 /// libx264, or a phone's own H.264 encoder: the phone's FFmpeg has no libx264.
-fn encoder() -> Option<ff::Codec> {
+pub(crate) fn encoder() -> Option<ff::Codec> {
     ["libx264", "h264_videotoolbox", "h264_mediacodec"].into_iter().find_map(ff::encoder::find_by_name)
 }
 

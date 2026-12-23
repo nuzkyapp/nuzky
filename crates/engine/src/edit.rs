@@ -487,9 +487,10 @@ pub enum EditCmd {
         eye_contact: Option<bool>,
         /// Video clips: takes the camera's shake out. `{"type": "smooth", "strength": 0.5}` keeps the camera's own
         /// moves, strength from 0 (only the jitter goes) to 1 (only slow moves stay, with the most cropped); `{"type":
-        /// "tripod"}` holds the picture still; `{"type": "none"}` shows it as recorded. The picture is enlarged as
-        /// little as hides its edges. The camera's motion is measured once per file in the background.
+        /// "tripod"}` holds the picture still; `{"type": "none"}` shows it as recorded.
         stabilize: Option<Stabilize>,
+        /// Video and image clips: plays a sharper copy, `false` the original. Turn it on with `enhance_clip`.
+        enhance: Option<bool>,
         /// Video and image clips: the log profile the camera recorded in, such as `appleLog` for an iPhone's Apple
         /// Log, turned into normal colour before the LUT and the adjustments; `none` shows the picture as recorded.
         log: Option<LogProfile>,
@@ -1108,6 +1109,7 @@ pub fn media(asset: &Asset, transform: Transform, shape: Option<Shape>) -> ClipC
         background: Default::default(),
         eye_contact: false,
         stabilize: Default::default(),
+        enhance: false,
         chroma_key: Default::default(),
         stem: Default::default(),
         log: Default::default(),
@@ -1323,6 +1325,7 @@ impl Project {
             background,
             eye_contact,
             stabilize,
+            enhance,
             log,
             lut,
             chroma_key,
@@ -1332,6 +1335,7 @@ impl Project {
             *chroma_key = ChromaKey::None;
             *eye_contact = false;
             *stabilize = Stabilize::None;
+            *enhance = false;
             *transform = Transform::default();
             *adjust = Adjust::default();
             *shape = None;
@@ -2352,6 +2356,7 @@ impl Project {
                     self.tracks[ti].clips[ci].duration_us = left.max(min);
                 }
                 let sound = crate::audio::has_audio(&asset);
+                let enlarges = crate::enhance::unfit(&asset).is_none();
                 if let ClipContent::Media {
                     asset_id: a,
                     source_in_us,
@@ -2364,9 +2369,11 @@ impl Project {
                     ramp,
                     stem,
                     stabilize,
+                    enhance,
                     ..
                 } = &mut self.tracks[ti].clips[ci].content
                 {
+                    *enhance &= enlarges;
                     *a = asset.id;
                     *source_in_us = source_in;
                     // A picture has no time to play backwards or on a ramp, and no camera that moves.
@@ -2764,6 +2771,7 @@ impl Project {
                 background,
                 eye_contact,
                 stabilize,
+                enhance,
                 log,
                 lut,
                 chroma_key,
@@ -2833,6 +2841,14 @@ impl Project {
                         (video && picture) || stabilize.is_none_or(|s| s.is_none()),
                         "Only video clips can be stabilized"
                     );
+                }
+                if enhance == Some(true) {
+                    let asset = match &self.tracks[ti].clips[ci].content {
+                        ClipContent::Media { asset_id, .. } if picture => self.asset(asset_id),
+                        _ => None,
+                    };
+                    let unfit = asset.map_or(Some("Only video and image clips can be enhanced"), crate::enhance::unfit);
+                    ensure!(unfit.is_none(), "{}", unfit.unwrap_or_default());
                 }
                 if let Some(background) = background.as_ref().filter(|b| !b.is_none()) {
                     ensure!(picture, "Only video and image clips have a background");
@@ -2905,6 +2921,7 @@ impl Project {
                         background: bg,
                         eye_contact: ec,
                         stabilize: st,
+                        enhance: en,
                         log: lg,
                         lut: lt,
                         chroma_key: ck,
@@ -2968,6 +2985,9 @@ impl Project {
                                 },
                                 other => other,
                             };
+                        }
+                        if let Some(x) = enhance {
+                            *en = x;
                         }
                         if let Some(x) = keep_pitch {
                             *kp = x;
@@ -5669,6 +5689,7 @@ mod tests {
             background: None,
             eye_contact: None,
             stabilize: None,
+            enhance: None,
             chroma_key: None,
             log: None,
             lut: None,
@@ -5824,6 +5845,7 @@ mod tests {
             background: None,
             eye_contact: None,
             stabilize: None,
+            enhance: None,
             chroma_key: None,
             log: None,
             lut: None,
@@ -5866,6 +5888,7 @@ mod tests {
             background: None,
             eye_contact: None,
             stabilize: None,
+            enhance: None,
             chroma_key: None,
             log: None,
             lut: None,
@@ -6029,6 +6052,7 @@ mod tests {
                     background: None,
                     eye_contact: None,
                     stabilize: None,
+                    enhance: None,
                     chroma_key: None,
                     log: None,
                     lut: None,

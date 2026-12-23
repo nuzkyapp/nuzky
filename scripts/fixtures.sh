@@ -264,6 +264,11 @@ model rvm-mobilenetv3.onnx 88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c38
   https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx
 model birefnet-lite.onnx 8fd304fd859a8dc999a4a93f1fb58f4c9a6bf575de64d95c2a78027e7964d7be \
   https://github.com/tomasmach/nuzky-models/releases/download/birefnet-lite-1/birefnet-lite.onnx
+# The model of Enhance (tests/e2e/enhance.py), pinned like the app pins it.
+model 2x-nomosuni-compact-multijpg.safetensors ea51bc7aa05c801e42c85aa84007b8bb1dcd3f11d85d5979b26b29e4c8610401 \
+  https://huggingface.co/Phips/2xNomosUni_compact_multijpg/resolve/4774921957bcbd222e7e4861728b02ebb3502c31/2xNomosUni_compact_multijpg.safetensors
+model 2x-nomosuni-compact-otf-medium.safetensors 4082ee58d31c565e5790984cede8f896873de30db15f4418caab6b7a411fd537 \
+  https://huggingface.co/Phips/2xNomosUni_compact_otf_medium/resolve/3241c877a6e09036f9e466c840822bb066f11c44/2xNomosUni_compact_otf_medium.safetensors
 # The scene model agents describe clips and follow what words name with, pinned like the app pins it.
 # The model of Split voice and background (tests/e2e/split_sound.py).
 separation=https://huggingface.co/musetric/mel-band-roformer-duality-student-onnx/resolve/741b477ba585290d0a5ca6310ad44230be544c62

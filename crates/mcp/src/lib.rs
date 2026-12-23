@@ -9,6 +9,7 @@ pub mod chapters;
 pub mod cut_level;
 mod cuts;
 pub mod editors;
+pub mod enhance;
 mod fonts;
 mod foresight;
 pub mod glossary;
@@ -307,7 +308,11 @@ fn catalog() -> Result<Vec<Tool>> {
         )?,
         tool::<params::SplitVoice>(
             "split_voice",
-            "Split the sound of clips into the voice and the background (music, the street, the room: everything but the voice) inside run_id as a job; wait with job action wait. clip_ids are video clips with sound or clips of audio tracks. A video clip goes silent and its voice and background become two clips on audio tracks, as detachAudio makes one; a sound clip becomes the voice, with its background beside it. Both keep playing in step with the picture when the main track is cut or changes speed, together they sound as before (voice settings such as cleanVoice stay on the voice alone), and captions and the transcript go on from the voice. Then edit each as any audio clip: updateClip volume (0 mutes) and duckDb, deleteClips to remove the music, replaceClip on the background for other music. In get_state their content has stem \"voice\" or \"background\". The whole file is split once on this computer, about 25 s per minute of sound on an M4 Pro and longer on slower ones, so tell the user before a long one; splitting another clip of the same file is instant. Applied as one edit, undone with the run. Result: clips [{clip_id, voice, background}], revision. When the model (219 MB) is missing, keep waiting while the open app asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without it. Not for steady noise alone: cleanVoice is quicker for that.",
+            "Split the sound of clips into the voice and the background (music, the street, the room: everything but the voice) inside run_id as a job; wait with job action wait. clip_ids are video clips with sound or clips of audio tracks. A video clip goes silent and its voice and background become two clips on audio tracks, as detachAudio makes one; a sound clip becomes the voice, with its background beside it. Both stay in step with the picture and together sound as before; captions and the transcript go on from the voice. Edit each as any audio clip (topic sound). It reads the whole file once, so tell the user before a long one. Applied as one edit, undone with the run. Result: clips [{clip_id, voice, background}], revision. When the model (219 MB) is missing, keep waiting while the open app asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without it.",
+        )?,
+        tool::<params::EnhanceClip>(
+            "enhance_clip",
+            "Make a small or soft video or image clip twice as large and sharper, as a job (topic look). First with compare_at_us, which changes nothing: before_after_path, seconds, helps. Then with run_id, unless helps is false.",
         )?,
         tool::<params::Transcribe>(
             "transcribe",

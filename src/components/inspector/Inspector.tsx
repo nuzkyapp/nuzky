@@ -19,6 +19,7 @@ import { AiLock, TabBar, TabPanel } from "../ui";
 import { AnimationSection } from "./AnimationSection";
 import { BackgroundSection } from "./BackgroundSection";
 import { ChromaKeySection } from "./ChromaKeySection";
+import { EnhanceSection } from "./EnhanceSection";
 import { EyeContactSection } from "./EyeContactSection";
 import { StabilizeSection } from "./StabilizeSection";
 import { BeatsSection } from "./BeatsSection";
@@ -112,6 +113,7 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
           {tab === "video" && c.type === "media" && (
             <>
               {asset?.kind === "video" && <StabilizeSection clips={[clip]} fold />}
+              <EnhanceSection clips={[clip]} fold />
               <ShapeSection clip={clip} content={c} />
               {asset && <MaskSection clip={clip} asset={asset} />}
               <BackgroundSection clips={[clip]} fold />

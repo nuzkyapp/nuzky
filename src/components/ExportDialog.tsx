@@ -184,7 +184,7 @@ function useExportModels(asked: boolean) {
     };
   }, [asked, project, ended]);
   const models = asked && known.epoch === epoch ? known.models : null;
-  return models?.background || models?.eyes ? models : null;
+  return models?.background || models?.eyes || models?.separation || models?.enhance ? models : null;
 }
 
 function usePluginBeforeExport() {

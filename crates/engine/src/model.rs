@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
 /// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
-pub const PROJECT_VERSION: u32 = 9;
+pub const PROJECT_VERSION: u32 = 10;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
@@ -1122,6 +1122,10 @@ pub enum ClipContent {
         /// is measured once per file in the background.
         #[serde(default, skip_serializing_if = "Stabilize::is_none")]
         stabilize: Stabilize,
+        /// Enhance (video and image clips): the picture plays from an enlarged, sharper copy a model made of what the
+        /// clip shows (`crate::enhance`), once it is made.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        enhance: bool,
         /// The log profile the camera recorded the clip in (video and image clips), turned into normal colour
         /// before the LUT and the adjustments.
         #[serde(default, skip_serializing_if = "LogProfile::is_none")]
@@ -2088,8 +2092,8 @@ impl Project {
         }
     }
 
-    /// The oldest format that holds the project: 9 while a shot of its template is empty or it keeps a caption look,
-    /// else 8 while a clip is stabilized, else 7 while one plays the voice or the
+    /// The oldest format that holds the project: 10 while a clip is enhanced, else 9 while a shot of its template is empty
+    /// or it keeps a caption look, else 8 while a clip is stabilized, else 7 while one plays the voice or the
     /// background alone, else 6 while one has a chroma key, else 5 while one loops an animation, else 4 while it keeps
     /// transcript cuts, else 3 while a clip is a layer copy, else 2 once its tracks are unlinked, else 1.
     pub fn format(&self) -> u32 {
@@ -2098,7 +2102,9 @@ impl Project {
         let keyed = |c: &Clip| matches!(&c.content, ClipContent::Media { chroma_key, .. } if !chroma_key.is_none());
         let split = |c: &Clip| matches!(&c.content, ClipContent::Media { stem, .. } if !stem.is_full());
         let steadied = |c: &Clip| matches!(&c.content, ClipContent::Media { stabilize, .. } if !stabilize.is_none());
-        if self.caption_look.is_some() || self.assets.iter().any(|a| a.empty_shot) {
+        if clips().any(crate::enhance::is_on) {
+            10
+        } else if self.caption_look.is_some() || self.assets.iter().any(|a| a.empty_shot) {
             9
         } else if clips().any(steadied) {
             8

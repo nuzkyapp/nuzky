@@ -77,6 +77,8 @@ pub(crate) const TOOLS: &[Rules] = &[
     // Replaces the keyframes of the clip it moves.
     rules("follow_object", Never, true, false, true),
     rules("split_voice", Never, false, false, true),
+    // Comparing only draws one picture into the cache.
+    rules("enhance_clip", When(|args| !args["compare_at_us"].is_null()), false, false, true),
     rules("transcribe", Never, false, false, true),
     rules("get_transcript", Always, false, true, false),
     // Only reads the timeline and the stored words; with a path it writes them to a new file.
@@ -312,6 +314,7 @@ mod tests {
                 "reframe",
                 "follow_object",
                 "split_voice",
+                "enhance_clip",
                 "cut_to_beats",
                 "export_video",
                 "export_thumbnail",

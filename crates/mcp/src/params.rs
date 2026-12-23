@@ -98,6 +98,14 @@ pub struct SplitVoice {
     pub clip_ids: Vec<String>,
 }
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EnhanceClip {
+    pub run_id: Option<String>,
+    pub clip_id: String,
+    /// Timeline microseconds inside the clip.
+    pub compare_at_us: Option<i64>,
+}
+#[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EndAction {
     Keep,

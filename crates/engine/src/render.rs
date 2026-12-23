@@ -13,6 +13,7 @@ use crate::effects::{
     Pose, framing_at, loop_headroom, looped_at, max_animation_scale, pose_at, source_time, transform_at, transition_at,
     transition_window,
 };
+use crate::enhance::{Copies, Copy as Enhanced};
 use crate::eyes::{Eyes, Found};
 use crate::gpu::{ClipColor, Draw, EffectPass, Fill, Gpu, GpuFault, Image, Layer, Mask, Matte, Reveal, Texels, Vector};
 use crate::graphics::fields::{Head, Shot};
@@ -123,6 +124,8 @@ pub struct Renderer {
     eye_fixed: HashMap<(usize, [u32; 2]), [RgbaFrame; 2]>,
     /// The steady cameras of stabilized clips (`crate::stabilize`), read beside the mattes.
     cameras: Option<Cameras>,
+    /// The enhanced copies clips show (`crate::enhance`), read beside the mattes.
+    copies: Option<Copies>,
     /// Background images, upright, by the file as it is now (`media::file_key`), so an image saved again is read again.
     pictures: HashMap<String, Image>,
     pub late_layers: u64,
@@ -571,7 +574,7 @@ fn placement_quad(project: &Project, place: &Placement, k: f32) -> Quad {
     quad(&transform, size, cw, ch, k)
 }
 
-/// `steadied`: how much stabilizing enlarges the clip's picture.
+/// `steadied`: how much stabilizing enlarges the clip's picture; `enhanced`: whether it plays from its enlarged copy.
 fn decode_resolution(
     project: &Project,
     clip: &Clip,
@@ -579,6 +582,7 @@ fn decode_resolution(
     k: f32,
     max_side: u32,
     steadied: f32,
+    enhanced: bool,
 ) -> (u32, u32) {
     let base = match clip.content {
         ClipContent::Media { transform, .. }
@@ -603,6 +607,7 @@ fn decode_resolution(
     let fit =
         (project.canvas.width as f32 / asset.width as f32).min(project.canvas.height as f32 / asset.height as f32);
     let src = if asset.rotation % 180 == 90 { (asset.height, asset.width) } else { (asset.width, asset.height) };
+    let src = if enhanced { crate::enhance::enlarged(src) } else { src };
     let display = (asset.width as f32 * fit * scale * k, asset.height as f32 * fit * scale * k);
     decode_size(src, asset.rotation, display, max_side)
 }
@@ -637,6 +642,7 @@ impl Renderer {
             eyes: None,
             eye_fixed: HashMap::new(),
             cameras: None,
+            copies: None,
             pictures: HashMap::new(),
             late_layers: 0,
             plugins: plugin_effects::plugins_dir(),
@@ -873,10 +879,12 @@ impl Renderer {
     }
 
     /// Reads person mattes, measured eyes and camera motion from `cache_dir`. Without it a clip with a background fails
-    /// with `MATTE_MISSING`, one with eye contact with `EYES_MISSING` and a stabilized one with `MOTION_MISSING`.
+    /// with `MATTE_MISSING`, one with eye contact with `EYES_MISSING` and a stabilized one with `MOTION_MISSING`. An
+    /// enhanced clip shows its original while its copy is not there.
     pub fn use_mattes(&mut self, cache_dir: PathBuf, pending: Pending) {
         self.eyes = Some(Eyes::new(cache_dir.clone()));
         self.cameras = Some(Cameras::new(cache_dir.clone()));
+        self.copies = Some(Copies::new(cache_dir.clone()));
         self.mattes = Some((Mattes::new(cache_dir), pending));
     }
 
@@ -1081,22 +1089,30 @@ impl Renderer {
         if self.workers.is_empty() {
             return;
         }
-        let current: HashSet<(&str, &str)> = project
+        let copies = &mut self.copies;
+        let current: HashSet<(&str, String)> = project
             .tracks
             .iter()
             .flat_map(|t| &t.clips)
             .filter_map(|c| match &c.content {
-                ClipContent::Media { asset_id, .. } => Some((c.id.as_str(), project.asset(asset_id)?.path.as_str())),
+                ClipContent::Media { asset_id, .. } => Some((c, project.asset(asset_id)?)),
                 ClipContent::Text { .. }
                 | ClipContent::Adjustment { .. }
                 | ClipContent::Shape { .. }
                 | ClipContent::Graphic { .. } => None,
             })
+            .flat_map(|(c, asset)| {
+                let copy = copies.as_mut().and_then(|copies| copies.find(project, c, asset));
+                [Some(asset.path.clone()), copy.map(|copy| copy.id())]
+                    .into_iter()
+                    .flatten()
+                    .map(|path| (c.id.as_str(), path))
+            })
             .collect();
         let stale: Vec<VideoWorker> = self
             .workers
             .extract_if(|(clip_id, path), w| {
-                w.last_used.elapsed() >= IDLE_WORKER || !current.contains(&(clip_id.as_str(), path.as_str()))
+                w.last_used.elapsed() >= IDLE_WORKER || !current.contains(&(clip_id.as_str(), path.clone()))
             })
             .map(|(_, worker)| worker)
             .collect();
@@ -1183,9 +1199,11 @@ impl Renderer {
                 continue;
             };
             let steadied = self.camera(project, clip).map_or(1.0, |camera| camera.zoom());
-            let size = decode_resolution(project, clip, asset, k, self.gpu.max_texture_dimension(), steadied);
+            let copy = self.copy(project, clip, asset);
+            let side = self.gpu.max_texture_dimension();
+            let size = decode_resolution(project, clip, asset, k, side, steadied, copy.is_some());
             let backward = crate::retime::Retime::of(clip).is_some_and(|map| map.reverse()) != reverse;
-            self.worker(&clip.id, &asset.path, false)
+            self.worker(&clip.id, &asset.path, copy.as_ref(), false)
                 .get(source_time(clip, first).min((asset.duration_us - 1).max(0)), size, false, None, backward)
                 .ok();
         }
@@ -1196,13 +1214,18 @@ impl Renderer {
     /// and the next piece usually continues where the previous one stopped.
     /// A decoder reads the file's proxy once there is one. One made before switches only when `switch`
     /// (a paused frame): a new decoder has no frame ready at once, so playback would miss the clip.
-    fn worker(&mut self, clip_id: &str, path: &str, switch: bool) -> &mut VideoWorker {
+    /// One that reads the enhanced copy is a decoder of its own.
+    fn worker(&mut self, clip_id: &str, path: &str, copy: Option<&Enhanced>, switch: bool) -> &mut VideoWorker {
+        let copied = copy.map(Enhanced::id);
+        let path = copied.as_deref().unwrap_or(path);
         let key = (clip_id.to_owned(), path.to_owned());
-        let proxy = self.proxies.as_deref().and_then(|dir| crate::proxy::ready(dir, Path::new(path)));
+        let proxies = self.proxies.as_deref().filter(|_| copy.is_none());
+        let proxy = proxies.and_then(|dir| crate::proxy::ready(dir, Path::new(path)));
         // Only the preview reads proxies, and it jumps around; export reads straight through.
         let preview = self.proxies.is_some();
         let hdr = self.gpu.is_hdr();
         let spawn = |proxy: Option<PathBuf>| match proxy {
+            _ if copy.is_some() => VideoWorker::spawn_enhanced(copy.unwrap().clone()),
             Some(proxy) => VideoWorker::spawn_proxy(proxy),
             None if preview => VideoWorker::spawn_for_seeking(PathBuf::from(path)),
             None if hdr => VideoWorker::spawn_deep(PathBuf::from(path)),
@@ -1348,7 +1371,8 @@ impl Renderer {
                 // A stable conversion size avoids flushing the decoder queue on every animation frame.
                 let camera = self.camera(project, clip);
                 let steadied = camera.as_ref().map_or(1.0, Camera::zoom);
-                let decoded = decode_resolution(project, clip, asset, k, self.gpu.max_texture_dimension(), steadied);
+                let side = self.gpu.max_texture_dimension();
+                let decoded = |enhanced| decode_resolution(project, clip, asset, k, side, steadied, enhanced);
                 let source_t = if asset.kind == AssetKind::Image {
                     0
                 } else {
@@ -1360,8 +1384,18 @@ impl Renderer {
                     Wait::Exact => Some(Patience { stop, within: None }),
                     Wait::Within(within) => Some(Patience { stop, within: Some(within) }),
                 };
-                let worker = self.worker(&clip.id, &asset.path, patience.is_some());
-                let got = worker.get(source_t, decoded, playing, patience, backward);
+                let mut copy = self.copy(project, clip, asset);
+                if copy.is_some() && patience.is_none() {
+                    let size = decoded(true);
+                    let worker = self.worker(&clip.id, &asset.path, copy.as_ref(), false);
+                    // Made while the clip plays, the copy takes over once its decoder has a picture.
+                    if !matches!(worker.get(source_t, size, playing, None, backward), Ok(Some(_))) {
+                        copy = None;
+                    }
+                }
+                let size_read = decoded(copy.is_some());
+                let worker = self.worker(&clip.id, &asset.path, copy.as_ref(), patience.is_some());
+                let got = worker.get(source_t, size_read, playing, patience, backward);
                 if patience.is_some()
                     && let Some(error) = worker.error()
                 {
@@ -1543,6 +1577,11 @@ impl Renderer {
             }
         };
         loaded.map(|lut| (lut, strength.clamp(0.0, 1.0)))
+    }
+
+    /// The enhanced copy the clip shows, once it is made.
+    fn copy(&mut self, project: &Project, clip: &Clip, asset: &Asset) -> Option<Enhanced> {
+        self.copies.as_mut().and_then(|copies| copies.find(project, clip, asset))
     }
 
     /// The steady camera of a stabilized clip; `None` for one shown as recorded.
@@ -2617,6 +2656,7 @@ mod tests {
                     background: Default::default(),
                     eye_contact: false,
                     stabilize: Default::default(),
+                    enhance: false,
                     chroma_key: Default::default(),
                     stem: Default::default(),
                     log: Default::default(),

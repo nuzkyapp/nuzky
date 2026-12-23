@@ -52,7 +52,7 @@ fn fields(bytes: &[u8]) -> Option<Vec<Field<'_>>> {
     Some(out)
 }
 
-fn put_varint(out: &mut Vec<u8>, mut value: u64) {
+pub(crate) fn put_varint(out: &mut Vec<u8>, mut value: u64) {
     while value >= 0x80 {
         out.push(value as u8 | 0x80);
         value >>= 7;
@@ -60,7 +60,7 @@ fn put_varint(out: &mut Vec<u8>, mut value: u64) {
     out.push(value as u8);
 }
 
-fn put(out: &mut Vec<u8>, number: u64, body: &[u8]) {
+pub(crate) fn put(out: &mut Vec<u8>, number: u64, body: &[u8]) {
     put_varint(out, number << 3 | 2);
     put_varint(out, body.len() as u64);
     out.extend_from_slice(body);

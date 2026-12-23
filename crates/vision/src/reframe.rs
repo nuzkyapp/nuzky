@@ -456,7 +456,7 @@ pub(crate) fn solo(project: &Project, clip: &Clip, asset: &Asset, side: u32) -> 
         transition_in: None,
         ..clip.clone()
     };
-    if let ClipContent::Media { transform, shape, background, eye_contact, stabilize, chroma_key, .. } =
+    if let ClipContent::Media { transform, shape, background, eye_contact, stabilize, enhance, chroma_key, .. } =
         &mut clip.content
     {
         *transform = Transform::default();
@@ -464,6 +464,7 @@ pub(crate) fn solo(project: &Project, clip: &Clip, asset: &Asset, side: u32) -> 
         *background = Background::None;
         *eye_contact = false;
         *stabilize = Default::default();
+        *enhance = false;
         *chroma_key = Default::default();
     }
     solo.tracks[0].clips = vec![clip];
@@ -658,6 +659,7 @@ pub(crate) fn update(clip_id: &str, transform: Transform) -> EditCmd {
         background: None,
         eye_contact: None,
         stabilize: None,
+        enhance: None,
         chroma_key: None,
         log: None,
         lut: None,

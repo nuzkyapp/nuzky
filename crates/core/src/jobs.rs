@@ -120,13 +120,16 @@ fn busy(jobs: &HashMap<String, Arc<AtomicBool>>, id: &str) -> bool {
             _ if RECOGNITION.contains(&kind) => RECOGNITION.contains(&running) && !stopping,
             // The phone shows one sign-in page at a time, whoever's it is.
             "signIn" => running == "signIn",
-            "vision-models" | "scene-model" | "separation-model" | "cover-pick" | "cover-mask" | "cover-export"
-            | "reframe" | "follow" | "faces" | "reels" | "split-sound" => running == kind && !stopping,
+            "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "cover-pick" | "cover-mask"
+            | "cover-export" | "reframe" | "follow" | "faces" | "reels" | "split-sound" => running == kind && !stopping,
             // Each one decodes a whole video; the next file waits, so the preview keeps some of the machine.
             "proxy" => running == "proxy",
             "matte" => running == "matte",
             "eyes" => running == "eyes",
             "stabilize" => running == "stabilize",
+            // Another file's copy waits, and so does a second look at one picture.
+            "enhance" => running == "enhance",
+            "enhance-look" => running == "enhance-look",
             _ => false,
         }
     };

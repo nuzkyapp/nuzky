@@ -3,7 +3,7 @@ import type { GalleryPlugin, GalleryState } from "./gallery";
 import type { StorageUsage, StyleSettings, TelemetryStatus } from "./types";
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
 import type { ColorLook, LutInfo } from "./color";
-import type { AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, ExportModels, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomSuggestions, ZoomsApplied, VoiceoverState } from "./types";
+import type { AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomSuggestions, ZoomsApplied, VoiceoverState } from "./types";
 import { WINDOWS } from "./system";
 
 /**
@@ -41,6 +41,17 @@ export const api = {
   /** The files that wait for their person, and those no person was found in. */
   mattesMissing: () => invoke<[string[], string[]]>("mattes_missing"),
   eyesMissing: () => invoke<string[]>("eyes_missing"),
+  /** What enhancing these clips takes and came to, and the files whose copies wait to be made. */
+  enhancing: (clipIds: string[], epoch: Epoch) => invoke<Enhancing>("enhancing", { clipIds, expectedEpoch: epoch }),
+  /** The picture the clip shows at `atUs` before and after Enhance; `cancelJob("enhance-look:<job>")` stops it. */
+  lookAtEnhanced: async (job: string, clipId: string, atUs: number, epoch: Epoch) => {
+    const buffer = await invoke<ArrayBuffer>("look_at_enhanced", { job, clipId, atUs, expectedEpoch: epoch });
+    const length = new DataView(buffer).getUint32(0, true);
+    const look = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, length))) as EnhanceLook;
+    const bytes = look.width * look.height * 4;
+    const picture = (at: number) => new ImageData(new Uint8ClampedArray(buffer, 4 + length + at * bytes, bytes), look.width, look.height);
+    return { look, before: picture(0), after: picture(1) };
+  },
   /** What came of stabilizing these clips, and the files whose camera motion waits to be measured. */
   stabilizing: (clipIds: string[], epoch: Epoch) => invoke<Stabilizing>("stabilizing", { clipIds, expectedEpoch: epoch }),
   importMedia: (paths: string[], epoch: Epoch) =>
@@ -269,11 +280,11 @@ export const api = {
   answerModelQuestion: (id: string, download: boolean, model?: string) => invoke<void>("answer_model_question", { id, download, model }),
   /** Whether the face and person models covers need, or with "background" the person model of clip backgrounds,
    * can run here, are installed and what is left to download. */
-  visionModels: (set?: "background" | "person" | "eyes" | "separation") => invoke<VisionModels>("vision_models", { set }),
+  visionModels: (set?: "background" | "person" | "eyes" | "separation" | "enhance") => invoke<VisionModels>("vision_models", { set }),
   /** The person and face models exporting the open project would download first, as its clip backgrounds and eye contact need them. */
   exportModels: (epoch: Epoch) => invoke<ExportModels>("export_models", { expectedEpoch: epoch }),
   /** Downloads the missing cover models (or the "background" set) as a `vision-models` job; `repair` downloads damaged ones again too. */
-  startVisionModels: (repair = false, set?: "background" | "person" | "eyes" | "separation") => invoke<string>("start_vision_models", { repair, set }),
+  startVisionModels: (repair = false, set?: "background" | "person" | "eyes" | "separation" | "enhance") => invoke<string>("start_vision_models", { repair, set }),
   /** Splits the sound of the clips into voice and background as a `split-sound` job, getting the model first; its output says which step to undo. */
   startSplitSound: (clipIds: string[], epoch: Epoch) => invoke<string>("start_split_sound", { clipIds, expectedEpoch: epoch }),
   /** The files whose clips play the voice or the background alone and that are not split on this computer yet. */
@@ -486,7 +497,7 @@ export const api = {
   /** Disk use by group. Clear keeps what the open project uses (`keptBytes`); `blocked` says why Clear waits. */
   storageUsage: () => invoke<StorageUsage>("storage_usage"),
   /** Clears a group Nuzky makes again by itself and returns the usage after it; fails with STORAGE_BUSY: while it waits for work. */
-  clearStorage: (group: "sound" | "pictures" | "youtube") => invoke<StorageUsage>("clear_storage", { group }),
+  clearStorage: (group: "sound" | "pictures" | "youtube" | "enhanced") => invoke<StorageUsage>("clear_storage", { group }),
   styleSettings: () => invoke<StyleSettings>("style_settings"),
   setStyleSettings: (settings: StyleSettings) => invoke<StyleSettings>("set_style_settings", { settings }),
   /** The plugin must be allowed again before its next run; a run already going finishes. */

@@ -166,6 +166,8 @@ fn generate() -> String {
     types.visit::<crate::clicks::RecordedClicks>();
     types.visit::<crate::clicks::ZoomedOnClicks>();
     types.visit::<nuzky_core::vision::Stabilizing>();
+    types.visit::<nuzky_core::vision::Enhancing>();
+    types.visit::<nuzky_core::vision::EnhanceLook>();
     types.visit::<nuzky_core::zooms::ZoomSuggestions>();
     types.visit::<crate::zooms::ZoomsApplied>();
     types.visit::<nuzky_core::broll::BrollSuggestions>();

@@ -908,15 +908,16 @@ impl Mattes {
     }
 }
 
-/// The project with every background, eye contact and stabilization off, for what looks at where the picture changes
+/// The project with every background, eye contact, stabilization and enhanced copy off, for what looks at where the picture changes
 /// rather than how it is finished, so it needs nothing measured.
 pub fn without_backgrounds(project: &Project) -> Project {
     let mut plain = project.clone();
     for clip in plain.tracks.iter_mut().flat_map(|t| &mut t.clips) {
-        if let ClipContent::Media { background, eye_contact, stabilize, .. } = &mut clip.content {
+        if let ClipContent::Media { background, eye_contact, stabilize, enhance, .. } = &mut clip.content {
             *background = crate::model::Background::None;
             *eye_contact = false;
             *stabilize = crate::model::Stabilize::None;
+            *enhance = false;
         }
         if let ClipContent::Graphic { scene, .. } = &mut clip.content
             && let Some(three) = scene.get_mut("three").and_then(serde_json::Value::as_object_mut)
@@ -932,21 +933,23 @@ pub fn without_backgrounds(project: &Project) -> Project {
 
 /// Fails when a clip with a background shows a frame whose matte is not made yet, or a clip with eye contact one
 /// whose eyes are not measured yet (`crate::eyes`), or a stabilized one whose camera motion is not
-/// (`crate::stabilize`), naming the file.
+/// (`crate::stabilize`), or an enhanced one a part whose copy is not made (`crate::enhance`), naming the file.
 pub fn check(cache_dir: &Path, project: &Project) -> Result<()> {
     if let Some((asset, _)) = missing(cache_dir, project).first() {
         bail!("MATTE_MISSING: the person's outline in {} is not prepared yet", asset.name);
     }
     crate::eyes::check(cache_dir, project)?;
-    crate::stabilize::check(cache_dir, project)
+    crate::stabilize::check(cache_dir, project)?;
+    crate::enhance::check(cache_dir, project)
 }
 
-/// Whether everything the person, eye and camera motion analyses of the project need is made, so nothing waits for
-/// them.
+/// Whether everything the person, eye and camera motion analyses and the enhanced clips of the project need is made, so
+/// nothing waits for them.
 pub fn prepared(cache_dir: &Path, project: &Project) -> bool {
     missing(cache_dir, project).is_empty()
         && crate::eyes::missing(cache_dir, project).is_empty()
         && crate::stabilize::missing(cache_dir, project).is_empty()
+        && crate::enhance::missing(cache_dir, project).is_empty()
 }
 
 #[cfg(test)]

@@ -93,6 +93,8 @@ pub const COMMANDS: &[&str] = &[
     "mattes_missing",
     "eyes_missing",
     "stabilizing",
+    "enhancing",
+    "look_at_enhanced",
     "maximize_window",
     "missing_media",
     "new_project",

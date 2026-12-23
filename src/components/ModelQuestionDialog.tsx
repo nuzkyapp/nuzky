@@ -3,6 +3,7 @@ import { api, errorText, plainError } from "../lib/api";
 import { usePreview } from "../lib/preview";
 import { useSpeech } from "../lib/speech";
 import { languageName } from "../lib/transcript";
+import { aboutTime, answerEnhance, useEnhance } from "../lib/enhance";
 import { answerSplitSound, useSplitSound } from "../lib/splitSound";
 import { useEditor } from "../lib/store";
 import type { ModelKind, ModelQuestion } from "../lib/types";
@@ -31,15 +32,20 @@ export const MODEL_QUESTION: Record<ModelKind, { title: string; text: (mb: numbe
     text: (mb) =>
       `The AI needs it to split the voice from the music or noise behind it. It runs on this computer, a one-time download${ofSize(mb)}. Once it is downloaded, the AI goes on by itself; with Not now, it goes on without it.`,
   },
+  enhance: {
+    title: "Download the enhancing model?",
+    text: (mb) =>
+      `The AI needs it to make small or old footage sharper and larger. It runs on this computer, a one-time download${ofSize(mb)}. Once it is downloaded, the AI goes on by itself; with Not now, it goes on without it.`,
+  },
 };
 
 /** The label of the download of the face and person models an agent asked for (src-tauri/src/model_question.rs). */
 export const AGENT_VISION_MODELS = "Face and person models";
 
-const QUESTION = { speech: "speechModelQuestion", vision: "visionModelQuestion", scene: "sceneModelQuestion", separation: "separationModelQuestion" } as const;
+const QUESTION = { speech: "speechModelQuestion", vision: "visionModelQuestion", scene: "sceneModelQuestion", separation: "separationModelQuestion", enhance: "enhanceModelQuestion" } as const;
 const question = (kind: ModelKind) => QUESTION[kind];
 /** The job of the download the user agreed to, as src-tauri/src/model_question.rs names it. */
-const DOWNLOAD = { vision: ["visionModelJob", "vision-models"], scene: ["sceneModelJob", "scene-model"], separation: ["separationModelJob", "separation-model"] } as const;
+const DOWNLOAD = { vision: ["visionModelJob", "vision-models"], scene: ["sceneModelJob", "scene-model"], separation: ["separationModelJob", "separation-model"], enhance: ["enhanceModelJob", "enhance-model"] } as const;
 
 /** Answers what an agent's job waits for; for the speech model, Download gets `model`. */
 export function answerModelQuestion(kind: ModelKind, download: boolean, model?: string) {
@@ -96,6 +102,17 @@ export function SplitSoundDialog() {
     text: `Nuzky finds the voice with it on this computer, so your sound stays here. It is a one-time download of ${asking.sizeMb} MB. The sound splits as soon as it is downloaded.`,
   };
   return <DownloadDialog name="split-sound" asked={text} onAnswer={answerSplitSound} />;
+}
+
+/** Asks for the model of Enhance the first time the user turns it on. */
+export function EnhanceModelDialog() {
+  const asking = useEnhance((s) => s.asking);
+  const text = asking && {
+    key: asking.clipIds.join(),
+    title: "Download the enhancing model?",
+    text: `Nuzky sharpens and enlarges with it on this computer, so your footage stays here. It is a one-time download of ${asking.sizeMb} MB. Enhancing starts as soon as it is downloaded${asking.seconds > 0 ? ` and takes about ${aboutTime(asking.seconds)}` : ""}.`,
+  };
+  return <DownloadDialog name="enhance-clip" asked={text} onAnswer={answerEnhance} />;
 }
 
 /** A question whether to download a model, open while `asked` says one. */

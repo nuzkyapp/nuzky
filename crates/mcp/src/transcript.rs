@@ -1774,6 +1774,7 @@ pub fn plan_correction(
         background: None,
         eye_contact: None,
         stabilize: None,
+        enhance: None,
         chroma_key: None,
         log: None,
         lut: None,

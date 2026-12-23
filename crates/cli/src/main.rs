@@ -47,16 +47,23 @@ const USAGE: &str = "Usage:
       square: Square post, 1080x1080 at 30 fps, sound levelled to -14 LUFS (1:1 only)
       a preset leaves the sound under -14 LUFS where more would bring quiet music up to loud speech
       frame, bench, render, mask and thumbnail first find the person behind whom clip backgrounds go,
-      downloading the person model when it is missing, and measure how the camera of stabilized clips moved
+      downloading the person model when it is missing, measure how the camera of stabilized clips moved and make the
+      copies of enhanced clips
   nuzky chroma-key <project.json> <clip id> [auto|#rrggbb|off] [--strength <0-1>] [--softness <0-1>] [--spill <0-1>]
       takes the green or blue screen out of a video or image clip and saves the project, which must not be open in
       Nuzky; auto, the default, finds the screen's colour; what is not given stays as the clip has it, 0.5 at first
   nuzky stabilize <project.json> <clip id> [smooth|tripod|off] [--strength <0-1>]
       takes the camera's shake out of a video clip, or holds it still as on a tripod, and saves the project, which must
       not be open in Nuzky; prints how much the picture is enlarged and how much it shakes before and after
+  nuzky enhance <project.json> <clip id> [on|off]
+      shows an enlarged, sharper copy of a small or old video or image clip, or the original again, and saves the
+      project, which must not be open in Nuzky; downloads the model first and prints how much sharper it came out
+  nuzky enhance <project.json> <clip id> --compare <seconds> <before.png> <after.png>
+      the picture at that time of the timeline before and after, with about how long the clip would take; changes nothing
   nuzky vision-models                     download the face, person and subject models
   nuzky vision-models scene               download the scene model of describe_clip and track_object
   nuzky vision-models separation          download the model of split-voice
+  nuzky vision-models enhance             download the model of enhance
   nuzky split-voice <project.json> [<clip id>...]
       splits the sound of the clips, or of every main-track clip, into clips of the voice and the background on audio
       tracks and saves the project, which must not be open in Nuzky; downloads the model first
@@ -394,14 +401,78 @@ fn stabilize(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// Enhances one clip in the project file, shows its original again, or only compares one of its pictures.
+fn enhance(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
+    use nuzky_engine::enhance::{HELPS, enlarged, gain, missing, only};
+    let session = nuzky_session::ProjectSession::open(path, nuzky_session::Mode::Write, None)
+        .with_context(|| format!("Cannot open {} for writing; close it in Nuzky first", path.display()))?;
+    let set = |on: bool| serde_json::json!({"type": "updateClip", "clipId": clip_id, "enhance": on});
+    let mut after = session.state()?.project;
+    let on = !matches!(rest, ["off"]);
+    after.apply(serde_json::from_value(set(on))?)?;
+    let clip = after.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == clip_id);
+    let clip = clip.with_context(|| format!("Unknown clip {clip_id}"))?.clone();
+    let ClipContent::Media { asset_id, .. } = &clip.content else {
+        bail!("Only video and image clips can be enhanced")
+    };
+    let asset = after.asset(asset_id).context("Unknown media")?.clone();
+    let (w, h) = enlarged((asset.width, asset.height));
+    if let ["--compare", secs, before, sharper] = rest {
+        for out in [before, sharper] {
+            check_render_output(path, Path::new(out))?;
+            check_source_path(&after, Path::new(out))?;
+        }
+        let t = (secs.parse::<f64>()? * 1e6) as i64;
+        ensure!(clip.contains(t), "The clip does not show at {secs} s");
+        install_models(nuzky_vision::models::ENHANCE)?;
+        let at = nuzky_engine::effects::source_time(&clip, t);
+        let models = nuzky_analysis::models_dir();
+        let made = nuzky_vision::enhance::compare(&asset, at, &cache_dir(), &models, &AtomicBool::new(false))?;
+        for (out, picture) in [(before, &made.before), (sharper, &made.after)] {
+            std::fs::write(out, nuzky_engine::enhance::png(picture, made.size.0, made.size.1)?)
+                .with_context(|| format!("Cannot write {out}"))?;
+        }
+        let left = missing(&cache_dir(), &only(&after, &[clip_id.to_owned()]));
+        let seconds = nuzky_vision::enhance::seconds(&cache_dir(), &left).ceil();
+        println!(
+            "{}",
+            serde_json::json!({"width": w, "height": h, "sharper": made.gain, "helps": made.gain >= HELPS, "seconds": seconds})
+        );
+        return Ok(());
+    }
+    ensure!(matches!(rest, [] | ["on"] | ["off"]), "{USAGE}");
+    if on && let Some(reason) = nuzky_engine::enhance::unfit_file(&asset) {
+        bail!("{reason}");
+    }
+    session.edit(vec![serde_json::from_value(set(on))?], None, nuzky_session::Expect::default())?;
+    session.flush()?;
+    session.disconnect()?;
+    if !on {
+        println!("{}", serde_json::json!({"enhance": false}));
+        return Ok(());
+    }
+    prepare_mattes(&after)?;
+    let sharper = gain(&cache_dir(), &after, clip_id);
+    println!(
+        "{}",
+        serde_json::json!({"enhance": true, "width": w, "height": h, "sharper": sharper, "helps": sharper.map(|g| g >= HELPS)})
+    );
+    Ok(())
+}
+
 /// Finds the person in the frames that clips with a background show and measures the eyes clips with eye contact
-/// show, downloading the person and face models first, and measures the camera's motion of stabilized clips.
+/// show, downloading the person and face models first, measures the camera's motion of stabilized clips and makes the
+/// copies of enhanced ones.
 fn prepare_mattes(project: &Project) -> Result<()> {
     let missing = nuzky_engine::matte::missing(&cache_dir(), project);
     let eyes = nuzky_engine::eyes::missing(&cache_dir(), project);
     let motion = nuzky_engine::stabilize::missing(&cache_dir(), project);
-    if missing.is_empty() && eyes.is_empty() && motion.is_empty() {
+    let copies = nuzky_engine::enhance::missing(&cache_dir(), project);
+    if missing.is_empty() && eyes.is_empty() && motion.is_empty() && copies.is_empty() {
         return Ok(());
+    }
+    if !copies.is_empty() {
+        install_models(nuzky_vision::models::ENHANCE)?;
     }
     if !missing.is_empty() {
         install_models(nuzky_vision::models::BACKGROUND)?;
@@ -414,19 +485,26 @@ fn prepare_mattes(project: &Project) -> Result<()> {
     if !eyes.is_empty() {
         install_models(nuzky_vision::models::EYES)?;
     }
-    let what = if missing.is_empty() && eyes.is_empty() { "the camera's motion" } else { "the person" };
-    let seconds: usize = missing.iter().chain(&eyes).chain(&motion).map(|(_, chunks)| chunks.len() * 2).sum();
+    let what = if !missing.is_empty() || !eyes.is_empty() {
+        "Finding the person"
+    } else if !motion.is_empty() {
+        "Measuring the camera's motion"
+    } else {
+        "Enhancing"
+    };
+    let seconds: usize =
+        missing.iter().chain(&eyes).chain(&motion).chain(&copies).map(|(_, chunks)| chunks.len() * 2).sum();
     let (start, cancel, mut shown) = (Instant::now(), AtomicBool::new(false), 0);
     nuzky_vision::matte::prepare(project, &cache_dir(), &nuzky_analysis::models_dir(), &cancel, &mut |done| {
         let pct = (done * 100.0) as u32;
         if pct >= shown + 10 {
             shown = pct;
-            eprintln!("{pct}%  Finding {what}");
+            eprintln!("{pct}%  {what}");
         }
     })?;
     let took = start.elapsed().as_secs_f64();
     eprintln!(
-        "Found {what} in up to {seconds} s of video in {took:.1} s ({:.1} s per minute)",
+        "{what} took {took:.1} s for up to {seconds} s of video ({:.1} s per minute)",
         took / seconds as f64 * 60.0
     );
     Ok(())
@@ -527,7 +605,7 @@ fn main() -> Result<()> {
             let width: u32 = rest.first().map(|w| w.parse()).transpose()?.unwrap_or(project.canvas.width);
             let (width, height) = frame_size(&project, width)?;
             let t = (secs.parse::<f64>()? * 1e6) as i64;
-            prepare_mattes(&project)?;
+            prepare_mattes(&nuzky_engine::enhance::around(&project, t))?;
             let mut renderer = Renderer::new()?;
             renderer.use_mattes(cache_dir(), Pending::Fail);
             let start = Instant::now();
@@ -636,6 +714,7 @@ fn main() -> Result<()> {
         }
         ["vision-models"] => install_models(&[nuzky_vision::models::BACKGROUND, nuzky_vision::models::ALL].concat())?,
         ["vision-models", "separation"] => install_models(nuzky_vision::models::SEPARATION)?,
+        ["vision-models", "enhance"] => install_models(nuzky_vision::models::ENHANCE)?,
         ["split-voice", project, clips @ ..] => split_voice(Path::new(project), clips)?,
         ["vision-models", "scene"] => install_models(nuzky_vision::models::SCENE)?,
         ["thumbnail-frames", project, rest @ ..] => {
@@ -666,8 +745,8 @@ fn main() -> Result<()> {
             let project = load(project)?;
             check_source_path(&project, Path::new(out))?;
             install_models(nuzky_vision::models::MASK)?;
-            prepare_mattes(&project)?;
             let t = (secs.parse::<f64>()? * 1e6) as i64;
+            prepare_mattes(&nuzky_engine::enhance::around(&project, t))?;
             let (start, cancel) = (Instant::now(), AtomicBool::new(false));
             let mut clock = PhaseClock { phase: None };
             let mask = nuzky_vision::segment_subject(
@@ -700,7 +779,7 @@ fn main() -> Result<()> {
             check_source_path(&project, Path::new(out))?;
             let thumbnail = project.thumbnail(format).context("The project has no thumbnail in this format")?;
             if thumbnail.image.is_none() {
-                prepare_mattes(&project)?;
+                prepare_mattes(&nuzky_engine::enhance::around(&project, thumbnail.time_us))?;
             }
             let mut renderer = Renderer::new()?;
             renderer.use_mattes(cache_dir(), Pending::Fail);
@@ -735,6 +814,7 @@ fn main() -> Result<()> {
         }
         ["chroma-key", project, clip, rest @ ..] => chroma_key(Path::new(project), clip, rest)?,
         ["stabilize", project, clip, rest @ ..] => stabilize(Path::new(project), clip, rest)?,
+        ["enhance", project, clip, rest @ ..] => enhance(Path::new(project), clip, rest)?,
         ["style", ..] => style::run(&args[1..], &cache_dir())?,
         ["template", ..] => template::run(&args[1..], &cache_dir())?,
         _ => bail!("{USAGE}{}\n{}", style::USAGE, template::USAGE),

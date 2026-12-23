@@ -3,6 +3,7 @@ mod qa_audio;
 mod qa_capture;
 mod qa_describe;
 mod qa_edit;
+mod qa_enhance;
 mod qa_export;
 mod qa_hdr_export;
 mod qa_input;

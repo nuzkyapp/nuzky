@@ -55,7 +55,8 @@ pub(crate) fn ensure(needed: &[Model], refused: &Refused, cancel: &AtomicBool, p
 }
 
 /// Finds the person in the frames the project's clip backgrounds show and measures the eyes its clips with eye
-/// contact show, getting the person and face models first; a person in a 3D scene does without the subject model.
+/// contact show and copies its enhanced clips, getting the models first; a person in a 3D scene does without the subject
+/// model.
 pub(crate) fn prepare_mattes(
     project: &Project,
     cache: &Path,
@@ -76,9 +77,13 @@ pub(crate) fn prepare_mattes(
     if !nuzky_engine::eyes::missing(cache, project).is_empty() {
         ensure(models::EYES, refused, cancel, progress)?;
     }
-    nuzky_vision::matte::prepare(project, cache, &nuzky_analysis::models_dir(), cancel, &mut |p| {
-        progress.set("finding_the_person", Some(p))
-    })
+    let models = nuzky_analysis::models_dir();
+    let rest = nuzky_engine::enhance::off(project);
+    nuzky_vision::matte::prepare(&rest, cache, &models, cancel, &mut |p| progress.set("finding_the_person", Some(p)))?;
+    if !nuzky_engine::enhance::missing(cache, project).is_empty() {
+        ensure(models::ENHANCE, refused, cancel, progress)?;
+    }
+    nuzky_vision::matte::prepare(project, cache, &models, cancel, &mut |p| progress.set("enhancing", Some(p)))
 }
 
 /// Downloads the models that are missing, each checked against its pinned SHA-256. `repair` checks the

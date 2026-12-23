@@ -101,6 +101,7 @@ impl Project {
                 ramp,
                 stem,
                 stabilize,
+                enhance,
                 clean_voice,
                 dereverb,
                 normalize,
@@ -112,6 +113,8 @@ impl Project {
                 unreachable!("matched above")
             };
             *asset_id = asset.id.clone();
+            // Whether footage needs it is up to the footage.
+            *enhance = false;
             *keep_pitch |= plays.1 != 1.0;
             for point in ramp.iter_mut() {
                 point.speed = (point.speed * plays.1 / *speed).clamp(MIN_SPEED, MAX_SPEED);

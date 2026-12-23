@@ -416,10 +416,11 @@ fn recording(before: &Project) -> Project {
     let mut recording = before.clone();
     recording.tracks.retain(|track| track.id == MAIN_TRACK);
     for clip in recording.tracks.iter_mut().flat_map(|track| &mut track.clips) {
-        if let ClipContent::Media { background, eye_contact, stabilize, chroma_key, .. } = &mut clip.content {
+        if let ClipContent::Media { background, eye_contact, stabilize, enhance, chroma_key, .. } = &mut clip.content {
             *background = Background::None;
             *eye_contact = false;
             *stabilize = Default::default();
+            *enhance = false;
             *chroma_key = Default::default();
         }
     }
@@ -1110,6 +1111,7 @@ impl Sound {
                 background: Background::None,
                 eye_contact: false,
                 stabilize: Default::default(),
+                enhance: false,
                 chroma_key: Default::default(),
                 stem: Default::default(),
                 log: Default::default(),

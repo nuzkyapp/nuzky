@@ -714,7 +714,7 @@ fn initialize_list_state_edit_end_undo_over_stdio() {
     let mut c = Client::new(true);
     let list = c.rpc("tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 66);
+    assert_eq!(tools.len(), 67);
     let styles = tools.iter().find(|t| t["name"] == "text_styles").unwrap();
     assert_eq!(styles["annotations"]["readOnlyHint"], true);
     let beats = tools.iter().find(|t| t["name"] == "cut_to_beats").unwrap();
@@ -2505,6 +2505,13 @@ fn cover_tools_name_missing_models_and_never_download_them() {
     let before = c.call("get_state", json!({}))["revision"].clone();
     let split = c.error("split_voice", json!({"run_id":run,"clip_ids":[placed]}));
     assert!(split.contains("MODEL_MISSING") && split.contains("nuzky vision-models separation"), "{split}");
+    // So does enhancing, only for a picture and only inside a run unless it compares.
+    let sound = c.error("enhance_clip", json!({"run_id":run,"clip_id":placed}));
+    assert!(sound.contains("CANNOT_ENHANCE"), "{sound}");
+    let loose = c.error("enhance_clip", json!({"clip_id":still}));
+    assert!(loose.contains("INVALID_ARGUMENTS"), "{loose}");
+    let sharper = c.error("enhance_clip", json!({"clip_id":still,"compare_at_us":0}));
+    assert!(sharper.contains("MODEL_MISSING") && sharper.contains("nuzky vision-models enhance"), "{sharper}");
     assert_eq!(c.call("get_state", json!({}))["revision"], before);
     assert!(!c.dir.join("data/nuzky/models").exists(), "nothing was downloaded");
     c.finish();

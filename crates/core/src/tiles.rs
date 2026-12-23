@@ -203,12 +203,13 @@ struct Worker {
 impl Worker {
     fn job(&mut self, job: &Job) -> Vec<Option<TileFrame>> {
         // Person outlines made since a frame was drawn change it, as they do the preview's.
-        let (mattes, eyes, motion) = (
+        let (mattes, eyes, motion, copies) = (
             nuzky_engine::matte::missing(&job.cache, &job.project),
             nuzky_engine::eyes::missing(&job.cache, &job.project),
             nuzky_engine::stabilize::missing(&job.cache, &job.project),
+            nuzky_engine::enhance::missing(&job.cache, &job.project),
         );
-        let waiting: usize = mattes.iter().chain(&eyes).chain(&motion).map(|(_, c)| c.len()).sum();
+        let waiting: usize = mattes.iter().chain(&eyes).chain(&motion).chain(&copies).map(|(_, c)| c.len()).sum();
         let base = hash(&(serde_json::to_vec(&job.project).unwrap_or_default(), waiting));
         let mut words: HashMap<Option<Vec<String>>, Option<Words>> = HashMap::new();
         job.requests

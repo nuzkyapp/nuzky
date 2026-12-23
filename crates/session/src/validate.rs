@@ -533,6 +533,7 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
             background,
             eye_contact,
             stabilize,
+            enhance,
             log,
             lut,
             chroma_key,
@@ -635,6 +636,11 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
                 );
             }
             let picture = kind == TrackKind::Video && asset.kind != AssetKind::Audio;
+            ensure!(
+                !enhance || picture,
+                "INVALID_PROJECT: only video and image clips can be enhanced, not {}",
+                clip.id
+            );
             ensure!(
                 picture || (log.is_none() && lut.is_none()),
                 "INVALID_PROJECT: clip {} converts the colour of media without a picture",
