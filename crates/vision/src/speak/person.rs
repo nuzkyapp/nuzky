@@ -10,11 +10,14 @@ use std::sync::atomic::AtomicBool;
 use anyhow::{Context, Result, ensure};
 
 use super::natural::{Sound, Speaker};
-use super::voices::{CLIP_RATE, CLIP_TEXT, MING, Person};
+use super::voices::{MING, Person};
 use crate::nets::check_cancel;
 
 pub(super) const FAMILY: &str = "ming3_tts";
 pub(super) const TASK: &str = "clon";
+/// What the kept clip says, and its rate.
+const CLIP_RATE: u32 = 44_100;
+const CLIP_TEXT: &str = "This is how I sound when I talk about something I like. It's nothing special, just my everyday voice, a little slower than usual.";
 /// How many clips it says to choose from.
 const CLIPS: u32 = 5;
 /// The sentence each clip is tried with.

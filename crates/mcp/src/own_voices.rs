@@ -11,6 +11,7 @@ use nuzky_vision::speak::Made;
 use nuzky_vision::speak::{Person, Voice};
 use serde::{Deserialize, Serialize};
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use crate::read_aloud::write_whole;
 
 /// 1 was made for another model and is not read.

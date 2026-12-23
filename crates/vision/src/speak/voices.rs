@@ -61,15 +61,12 @@ pub enum Engine {
 pub struct Person {
     /// The 192 numbers the model knows the voice by.
     pub numbers: Vec<f32>,
-    /// The file with the model itself saying `CLIP_TEXT` in the voice, mono samples of 32 bits at `CLIP_RATE`. What it
+    /// The file with the model itself saying a sentence in the voice, mono samples of 32 bits at 44.1 kHz. What it
     /// reads goes on from there.
     pub clip: PathBuf,
     /// How alike the voice was, 1 at the most, when it was tried with that clip.
     pub alike: f32,
 }
-
-pub const CLIP_RATE: u32 = 44_100;
-pub const CLIP_TEXT: &str = "This is how I sound when I talk about something I like. It's nothing special, just my everyday voice, a little slower than usual.";
 
 /// The conditions a model's authors set for everyone who uses it.
 #[derive(Debug, PartialEq)]
@@ -83,12 +80,7 @@ pub struct Terms {
     pub forbidden: &'static [&'static str],
 }
 
-/// The memory a computer needs for the natural voices, in bytes: they take 7 GB while they read, and the system, the
-/// app and a browser want theirs.
-pub const NATURAL_NEEDS: u64 = 16_000_000_000;
-
-/// The same for a person's own voice, which takes 2 GB: every Mac it runs on has it.
-pub const OWN_NEEDS: u64 = 8_000_000_000;
+/// What a person's own voice takes while it reads, in megabytes.
 pub const OWN_MEMORY_MB: u32 = 2_200;
 
 impl Voice {

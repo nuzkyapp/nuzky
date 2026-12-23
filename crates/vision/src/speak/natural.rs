@@ -16,10 +16,16 @@ use serde::Deserialize;
 
 use super::letters::{Letters, Said as Text};
 use super::person::{self, Kept};
-use super::voices::{Engine, MING, MOSS, NATURAL_NEEDS, OWN_NEEDS, Voice};
+use super::voices::{Engine, MING, MOSS, Voice};
 use super::{Heard, LEVEL, Listen, PEAK, Piece, Said, Share, written_spans};
 use crate::nets::check_cancel;
 
+/// The memory a computer needs for the natural voices, in bytes: they take 7 GB while they read, and the system, the
+/// app and a browser want theirs.
+const NATURAL_NEEDS: u64 = 16_000_000_000;
+
+/// The same for a person's own voice, which takes 2 GB: every Mac it runs on has it.
+const OWN_NEEDS: u64 = 8_000_000_000;
 /// What listens takes sound of this rate.
 pub(super) const HEARD_AT: u32 = 16_000;
 /// How many times it says a piece until every word is there.

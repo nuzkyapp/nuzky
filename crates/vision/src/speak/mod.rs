@@ -34,7 +34,7 @@ use crate::nets::{cancellable, check_cancel, ort_error};
 use kokoro::Kokoro;
 pub use language::unspoken;
 pub use voices::{
-    CLIP_RATE, Engine, KOKORO, MING, OWN_MEMORY_MB, Person, SUPERTONIC_TERMS, Terms, VOICES, Voice, voice, voice_of,
+    Engine, KOKORO, MING, OWN_MEMORY_MB, Person, SUPERTONIC_TERMS, Terms, VOICES, Voice, voice, voice_of,
 };
 use words::{Breath, Piece, Reader, Sound, pieces};
 
@@ -131,7 +131,10 @@ pub fn speak(
             natural::read(&pieces, voice, models, listen, cancel, progress)?
         }
         #[cfg(any(target_os = "ios", target_os = "android"))]
-        _ => anyhow::bail!("VOICES_UNAVAILABLE: this voice does not run on a phone"),
+        _ => {
+            let _ = listen;
+            anyhow::bail!("VOICES_UNAVAILABLE: this voice does not run on a phone")
+        }
     };
     let mut spoken = Spoken { samples: Vec::new(), rate, words: Vec::new() };
     let mut pause = 0.0;
