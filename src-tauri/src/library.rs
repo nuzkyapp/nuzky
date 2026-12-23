@@ -138,5 +138,9 @@ pub(crate) fn to_trash(path: &Path) -> Result<()> {
         std::fs::create_dir_all(&trash)?;
         return Ok(std::fs::rename(path, trash.join(path.file_name().context("the path has no file name")?))?);
     }
+    #[cfg(target_os = "linux")]
+    if nuzky_agent::sandbox().is_some() {
+        return crate::portal::trash(path);
+    }
     Ok(trash::delete(path)?)
 }

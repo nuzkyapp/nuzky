@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { showInFolder } from "../lib/folder";
 import { AlertCircle, CheckCircle2, CircleMinus, TriangleAlert } from "lucide-react";
 import { api, errorText, plainError } from "../lib/api";
 import { askExportPath } from "../lib/exportFolder";
@@ -184,7 +184,7 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
       <div className="mt-6 flex items-center justify-end gap-2.5 border-t border-white/[.08] pt-4">
         {saved ? (
           <>
-            <Button pill onClick={() => revealItemInDir(saved.path)}>
+            <Button pill onClick={() => showInFolder(saved.path)}>
               Show in folder
             </Button>
             <Button pill variant="primary" data-autofocus onClick={close}>

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { showInFolder } from "../lib/folder";
 import { AlertCircle, AlertTriangle, AudioLines, CheckCircle2, ChevronDown, Sun, X } from "lucide-react";
 import { api, errorText, plainError } from "../lib/api";
 import { formatLabel } from "../lib/presets";
@@ -1144,7 +1144,7 @@ export function ExportDialog() {
               </>
             ) : savedCaptions ? (
               <>
-                <Button pill onClick={() => revealItemInDir(savedCaptions[0])}>
+                <Button pill onClick={() => showInFolder(savedCaptions[0])}>
                   Show in folder
                 </Button>
                 <Button pill variant="primary" data-autofocus onClick={close}>
@@ -1153,7 +1153,7 @@ export function ExportDialog() {
               </>
             ) : job?.status === "done" ? (
               <>
-                <Button pill onClick={() => job.output && revealItemInDir(job.output)}>
+                <Button pill onClick={() => job.output && showInFolder(job.output)}>
                   Show in folder
                 </Button>
                 <Button pill variant="primary" data-autofocus onClick={close}>

@@ -4,7 +4,7 @@ import { askKeysQuestion } from "../../lib/keysQuestion";
 import { closeSettings } from "../../lib/settings";
 import { SETUP_STEPS, useSetup } from "../../lib/setup";
 import { trySample } from "../../lib/tour";
-import { checkForUpdates, chooseEarlier, downloadUpdate, earlierVersions, setAutoCheck, useUpdates } from "../../lib/updates";
+import { byHand, checkForUpdates, chooseEarlier, downloadUpdate, earlierVersions, setAutoCheck, useUpdates } from "../../lib/updates";
 import { hasNotes, openWhatsNew } from "../../lib/whatsNew";
 import { Button, Switch } from "../ui";
 import { UpdateNuzkyButton } from "../Updates";
@@ -12,7 +12,7 @@ import { Group, Item } from "./parts";
 
 /** Settings › General: which Nuzky this is and its updates, and the ways to get started again. */
 export function GeneralPane() {
-  const { version, enabled, auto, latest, checking, install, back } = useUpdates();
+  const { version, enabled, way, auto, latest, checking, install, back } = useUpdates();
   const done = useSetup((s) => SETUP_STEPS.filter((step) => s.states[step] === "done").length);
   const busy = checking ? "Checking for updates…" : install ? `${back ? `Nuzky ${back}` : "The update"} is on its way.` : undefined;
   const earlier = earlierVersions().length > 0 && !install;
@@ -24,14 +24,16 @@ export function GeneralPane() {
         <Item
           title={`Nuzky ${version}`}
           detail={
-            !enabled ? (
+            way === "flathub" ? (
+              "Flathub updates this copy, in your software app or with flatpak update."
+            ) : !enabled ? (
               "This copy doesn't update itself."
             ) : checking === "manual" ? (
               <span className="flex items-center gap-1">
                 <Loader2 size={12} className="shrink-0 animate-spin" /> Checking for updates…
               </span>
             ) : latest ? (
-              `Nuzky ${latest} is available.`
+              [`Nuzky ${latest} is available.`, byHand()].filter(Boolean).join(" ")
             ) : (
               <span className="flex items-center gap-1">
                 <Check size={12} strokeWidth={3} className="shrink-0 text-ok" /> Up to date

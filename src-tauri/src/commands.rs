@@ -180,6 +180,7 @@ pub const COMMANDS: &[&str] = &[
     "set_ui_context",
     "settings_set_aside",
     "show_bug_report",
+    "show_in_folder",
     "show_plugin_folder",
     "show_telemetry",
     "sound_add",

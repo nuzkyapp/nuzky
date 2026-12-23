@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type Ref } from "react";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { showInFolder } from "../../lib/folder";
 import {
   AlertCircle,
   ArrowUpDown,
@@ -259,7 +259,7 @@ export function Home() {
         run: () => openSaveTemplate(p),
         disabled: many ? "Save one project at a time." : (reason ?? (p.durationUs > 0 ? null : "The project has nothing on its timeline.")),
       },
-      { label: "Show in folder", icon: <Folder size={15} />, run: () => void revealItemInDir(p.path), disabled: many ? "Show one project at a time." : null },
+      { label: "Show in folder", icon: <Folder size={15} />, run: () => void showInFolder(p.path), disabled: many ? "Show one project at a time." : null },
       "separator",
       {
         label: many ? `Move ${sel.length} to ${TRASH}` : `Move to ${TRASH}`,

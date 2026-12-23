@@ -24,3 +24,6 @@ core.[0-9]*
 /account/.next
 /account/next-env.d.ts
 /account/deploy/.env
+/packaging/flatpak/build
+/packaging/flatpak/cargo-sources.json
+/packaging/flatpak/node-sources.json

@@ -86,7 +86,7 @@ OPEN_DOWNLOAD = "Download from GitHub…"
 LOADED = "return !window.__oldPage && !!window.__nuzky?.store.getState().snap"
 RELEASE_PAGE = 'https://github.com/nuzkyapp/nuzky/releases/latest'
 # The keys of the release pipeline's latest.json, and the one a build without a bundle looks for on Linux.
-RELEASE_KEYS = ['darwin-aarch64-app', 'darwin-aarch64', 'windows-x86_64-nsis', 'windows-x86_64', 'linux-x86_64-appimage',
+RELEASE_KEYS = ['darwin-aarch64-app', 'darwin-aarch64', 'windows-x86_64-nsis', 'windows-x86_64', 'linux-x86_64-appimage', 'linux-x86_64-rpm',
                 'linux-x86_64-deb']
 UNBUNDLED_KEY = 'linux-x86_64'
 CHUNK = 64 * 1024

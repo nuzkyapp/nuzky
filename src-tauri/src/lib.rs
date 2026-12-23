@@ -26,6 +26,8 @@ mod model_question;
 #[cfg(windows)]
 mod one_window;
 mod plugins;
+#[cfg(target_os = "linux")]
+mod portal;
 mod preview_server;
 mod preview_window;
 mod read_aloud;
@@ -160,8 +162,12 @@ pub struct Boot {
     /// Why the most recent project was not opened, when another one opened instead.
     startup_notice: Option<String>,
     version: String,
-    /// False when `NUZKY_NO_UPDATE_CHECK=1`: Nuzky then never asks whether a newer version exists.
+    /// False when `NUZKY_NO_UPDATE_CHECK=1` or Flathub updates this copy: Nuzky then never asks whether a newer version
+    /// exists.
     update_checks: bool,
+    update_way: updates::Way,
+    /// In a Flatpak that keeps the computer's programs from Nuzky, the command that lets it start them.
+    allow_programs: Option<String>,
     /// The Nuzky that ran before this one ended without quitting.
     crashed: bool,
     /// Help improve Nuzky: what the person allowed and whether it was asked.
@@ -552,6 +558,10 @@ fn boot(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Boot> {
         startup_notice: state.startup_notice.clone(),
         version: app.package_info().version.to_string(),
         update_checks: updates::enabled(),
+        update_way: updates::way(),
+        allow_programs: nuzky_agent::sandbox()
+            .filter(|sandbox| !sandbox.reaches_host)
+            .map(nuzky_agent::Sandbox::allow_command),
         update_note,
         crashed: diagnostics::crashed_before(),
         telemetry: telemetry::status(),
@@ -1923,6 +1933,7 @@ pub fn run() {
             verify_agent,
             connect_agent,
             agent_setup,
+            updates::show_in_folder,
             agent_access,
             set_agent_access,
             agent_panel::agent_list,

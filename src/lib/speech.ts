@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { showInFolder } from "./folder";
 import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
 import { copyText } from "./clipboard";
@@ -363,7 +363,7 @@ export async function saveTranscript(timed: boolean) {
   try {
     // The save dialog asked before replacing the name it returned, not one with the extension added.
     await api.saveTranscript(path, timed, path === picked, epoch);
-    useEditor.getState().toast({ kind: "success", text: `Saved the transcript as ${fileName(path)}`, action: { label: "Show in folder", run: () => void revealItemInDir(path) } });
+    useEditor.getState().toast({ kind: "success", text: `Saved the transcript as ${fileName(path)}`, action: { label: "Show in folder", run: () => void showInFolder(path) } });
   } catch (e) {
     const text = errorText(e);
     useEditor.getState().toast({ kind: "error", text: text.includes("OUTPUT_EXISTS") ? `${fileName(path)} already exists. Save again with another name.` : plainError(text) });

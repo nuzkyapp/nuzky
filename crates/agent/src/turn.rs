@@ -207,8 +207,10 @@ impl Turn {
             AgentId::ChatGpt => bail!("ChatGPT runs in Nuzky, not as a process"),
             AgentId::Antigravity => (antigravity::command(&req), antigravity::workspace(&req)?),
         };
-        cmd.current_dir(&cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.current_dir(&cwd);
         drop_parent_session(&mut cmd);
+        let mut cmd = crate::flatpak::on_host(cmd);
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         #[cfg(windows)]

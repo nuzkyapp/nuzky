@@ -110,15 +110,24 @@ pub struct Command {
 }
 
 impl Command {
-    /// This app's own executable; an AppImage runs from a temporary mount, so the AppImage itself.
-    pub fn this_app() -> Result<Self> {
+    /// This app's own executable with `args`; an AppImage runs from a temporary mount, so the AppImage itself, and a
+    /// Flatpak only through `flatpak run`.
+    pub fn nuzky(args: &[&str]) -> Result<Self> {
+        let args = args.iter().map(|arg| arg.to_string());
+        if let Some(sandbox) = nuzky_agent::sandbox() {
+            let mut command = sandbox.run_command();
+            let program = command.remove(0);
+            return Ok(Self { program, args: command.into_iter().chain(args).collect() });
+        }
         let exe = std::env::current_exe().context("Finding the Nuzky executable")?;
         let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
         let program = app_image(&exe, var("APPDIR"), var("APPIMAGE")).unwrap_or(exe);
-        Ok(Self {
-            program: program.to_string_lossy().into_owned(),
-            args: ["mcp", "--current", "--allow-write"].map(String::from).to_vec(),
-        })
+        Ok(Self { program: program.to_string_lossy().into_owned(), args: args.collect() })
+    }
+
+    /// What an agent outside Nuzky runs to edit the project open here.
+    pub fn this_app() -> Result<Self> {
+        Self::nuzky(&["mcp", "--current", "--allow-write"])
     }
 }
 
@@ -137,6 +146,7 @@ pub enum Setup {
     Claude,
     Cursor,
     Opencode,
+    Antigravity,
     Other,
 }
 
@@ -154,6 +164,7 @@ pub fn setup(setup: Setup, command: &Command) -> Result<String> {
         }
         Setup::Cursor => ("Cursor's MCP settings (~/.cursor/mcp.json)", "Cursor"),
         Setup::Opencode => ("OpenCode's config (~/.config/opencode/opencode.json)", "OpenCode"),
+        Setup::Antigravity => ("Antigravity CLI's MCP settings (~/.gemini/config/mcp_config.json)", "Gemini"),
         Setup::Other => ("your agent's MCP settings", "the agent"),
     };
     Ok(format!(
@@ -180,6 +191,8 @@ pub enum State {
     Missing,
     /// The file is not valid; connecting would not touch it.
     Unreadable,
+    /// Nuzky's Flatpak does not see the agent's settings; the user connects it with `Connection::by_hand`.
+    Hidden,
 }
 
 /// An agent Nuzky can be connected to, and the state of its `nuzky` MCP entry.
@@ -193,13 +206,17 @@ pub struct Connection {
     /// Its config file.
     pub path: String,
     /// `connected`: the entry runs this app. `other`: a `nuzky` entry runs something else. `missing`: no
-    /// `nuzky` entry. `unreadable`: the file is not valid, and connecting would not touch it.
+    /// `nuzky` entry. `unreadable`: the file is not valid, and connecting would not touch it. `hidden`: Flatpak keeps
+    /// the file from Nuzky.
     #[cfg_attr(test, ts(inline))]
     pub state: State,
     /// Why the file could not be read.
     pub problem: Option<String>,
     /// The copies made before the last change, in order.
     pub backups: Vec<String>,
+    /// What the user copies when the agent's settings are `hidden`: a command for a terminal, or for Gemini, which has
+    /// none, the setup to paste.
+    pub by_hand: Option<String>,
 }
 
 impl Connection {
@@ -402,6 +419,7 @@ pub fn verify(agent: Agent, program: &Path, home: &Path) -> std::result::Result<
         command
     };
     command.env(nuzky_mcp::bridge::VERIFY_VAR, &nonce);
+    let mut command = nuzky_agent::on_host(command);
     command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
@@ -449,7 +467,30 @@ pub fn verify(agent: Agent, program: &Path, home: &Path) -> std::result::Result<
     }
 }
 
+/// The command that puts `command` into the agent's own settings, in place of the `nuzky` entry they may have.
+fn by_hand(agent: Agent, command: &Command) -> Result<String> {
+    let run = format!("{} {}", command.program, command.args.join(" "));
+    Ok(match agent {
+        Agent::ClaudeCode => {
+            format!("claude mcp remove -s user {NAME} >/dev/null 2>&1; claude mcp add -s user {NAME} -- {run}")
+        }
+        Agent::Codex => format!("codex mcp add {NAME} --env {RUNTIME_DIR}=\"${RUNTIME_DIR}\" -- {run}"),
+        Agent::Antigravity => setup(Setup::Antigravity, command)?,
+    })
+}
+
 pub fn status(agent: Agent, path: &Path, command: &Command) -> Connection {
+    if nuzky_agent::sandbox().is_some() {
+        return Connection {
+            agent,
+            name: agent.name(),
+            path: path.display().to_string(),
+            state: State::Hidden,
+            problem: None,
+            backups: Vec::new(),
+            by_hand: by_hand(agent, command).ok(),
+        };
+    }
     let runtime_dir = std::env::var_os(RUNTIME_DIR).is_some_and(|v| !v.is_empty());
     let (state, problem) = match read(path).and_then(|text| entry(agent, text.as_deref(), runtime_dir)) {
         Ok(None) => (State::Missing, None),
@@ -457,7 +498,15 @@ pub fn status(agent: Agent, path: &Path, command: &Command) -> Connection {
         Ok(Some(_)) => (State::Other, None),
         Err(error) => (State::Unreadable, Some(format!("{error:#}"))),
     };
-    Connection { agent, name: agent.name(), path: path.display().to_string(), state, problem, backups: Vec::new() }
+    Connection {
+        agent,
+        name: agent.name(),
+        path: path.display().to_string(),
+        state,
+        problem,
+        backups: Vec::new(),
+        by_hand: None,
+    }
 }
 
 /// Writes the entry unless it is already there. The file is copied first, next to itself, and
@@ -496,6 +545,7 @@ pub fn connect(
             path.display(),
             connection.problem.as_deref().unwrap_or_default()
         ),
+        State::Hidden => bail!("Flatpak keeps {}'s settings from Nuzky", agent.name()),
         State::Missing | State::Other => {
             let text = match agent {
                 Agent::ClaudeCode => with_json_entry(

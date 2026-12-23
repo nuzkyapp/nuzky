@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { showInFolder } from "../../lib/folder";
 import { AlertCircle, AlertTriangle, CheckCircle2 } from "lucide-react";
 import { api, errorText, plainError } from "../../lib/api";
 import { COVER_FORMATS, coverFormat, openCover, thumbnailOf, useCover } from "../../lib/cover";
@@ -173,7 +173,7 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
           </>
         ) : done ? (
           <>
-            <Button pill onClick={() => job.output && revealItemInDir(job.output)}>
+            <Button pill onClick={() => job.output && showInFolder(job.output)}>
               Show in folder
             </Button>
             <Button pill variant="primary" data-autofocus onClick={close}>

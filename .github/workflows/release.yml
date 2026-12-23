@@ -11,8 +11,10 @@ jobs:
   build:
     uses: ./.github/workflows/ci.yml
     secrets: inherit
+  linux-packages:
+    uses: ./.github/workflows/linux-packages.yml
   release:
-    needs: build
+    needs: [build, linux-packages]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -41,7 +43,7 @@ jobs:
             exit 1
           fi
           find artifacts -type f -exec cp {} . \;
-          for file in ./*.AppImage ./*.deb ./*-setup.exe ./*.app.tar.gz; do
+          for file in ./*.AppImage ./*.deb ./*.rpm ./*-setup.exe ./*.app.tar.gz; do
             node_modules/.bin/tauri signer sign --app-version "${RELEASE_TAG#v}" "$file"
           done
           # Installed copies read the version and signed update packages from the latest published release.
@@ -54,6 +56,7 @@ jobs:
             [['windows-x86_64-nsis', 'windows-x86_64'], '-setup.exe'],
             [['linux-x86_64-appimage'], '.AppImage'],
             [['linux-x86_64-deb'], '.deb'],
+            [['linux-x86_64-rpm'], '.rpm'],
           ]) {
             const file = fs.readdirSync('.').find(name => name.endsWith(suffix));
             const entry = {
@@ -88,8 +91,8 @@ jobs:
           else
             gh release create "$SOURCE_TAG" --target "$(git rev-parse "${RELEASE_TAG}^{commit}")" --draft --prerelease --title "Third-party source for Nuzky $RELEASE_TAG" --notes-file third-party-source-notes.md
           fi
-          gh release upload "$RELEASE_TAG" ./*.AppImage ./*.deb ./*.dmg ./*.app.tar.gz ./*-setup.exe latest.json --clobber
-          gh release upload "$SOURCE_TAG" ./build-info-*.txt --clobber
+          gh release upload "$RELEASE_TAG" ./*.AppImage ./*.deb ./*.rpm ./*.flatpak ./*.dmg ./*.app.tar.gz ./*-setup.exe latest.json --clobber
+          gh release upload "$SOURCE_TAG" ./build-info-*.txt ./*_third-party-source-fedora.tar.gz --clobber
   # After the drafts, so its gigabytes never hold them up. An archive whose build-info matches the last published
   # source release is that release's source again (docs/BUILDING.md, Redistribution).
   reuse-third-party-source:

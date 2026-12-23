@@ -74,6 +74,75 @@ bash scripts/verify-linux-bundle.sh
 
 The verifier extracts the AppImage without launching the GUI and checks its libraries. It is not a GUI startup test. A Nobara-built image inherits Nobara's glibc baseline and is not the release artifact for Ubuntu. Release images are built on Ubuntu 24.04; older distributions are not supported. Drivers/display services still come from the host.
 
+### Fedora `.rpm`
+
+The release's `.rpm` is for the current Fedora, 45, and carries an FFmpeg of its own. Fedora's FFmpeg can neither read nor write H.264 without a package from Cisco and cannot read HEVC at all, so with it a clean Fedora would not open a phone's videos. RPM Fusion's has `libfdk_aac`, which Nuzky must not ship (see Redistribution). `scripts/setup-fedora-deps.sh` therefore builds FFmpeg 8.1.3 without it, against RPM Fusion's x264 and x265, and `build-bundles.mjs` puts FFmpeg, x264 and x265 into `/usr/lib/Nuzky`, where only Nuzky loads them. Everything else comes from Fedora, by the library names the package requires, so users need no other repository.
+
+CI builds it in Fedora's container (`.github/workflows/linux-packages.yml`), and so can you, on any system with Podman:
+
+```sh
+podman run --rm -it -v "$PWD:/src" -w /src registry.fedoraproject.org/fedora:45 bash
+export CARGO_TARGET_DIR=/src/target-fedora
+export PKG_CONFIG_PATH="$(bash scripts/setup-fedora-deps.sh)/lib/pkgconfig"
+npm ci
+node scripts/build-bundles.mjs
+bash scripts/verify-linux-bundle.sh
+```
+
+Outside a container the setup script needs root and adds the RPM Fusion repository to the system. Install the package with `sudo dnf install ./Nuzky_*.rpm`, which also brings what records the screen (`gstreamer1-plugins-good` and `pipewire-gstreamer`, recommended rather than required).
+
+Update in Nuzky downloads the new release's `.rpm`, checks its signature and installs it with `pkexec dnf install`, which asks for the password. The package itself is not signed, which `dnf` allows for a file the user names. A package needs the library versions of the Fedora it was built on. When the next Fedora is out, change the version in both containers of `linux-packages.yml`, here, in the README and in `scripts/release-notes.md`.
+
+### Flatpak
+
+`packaging/flatpak/app.nuzky.Nuzky.yml` builds this checkout on GNOME's runtime, whose FFmpeg has x264, x265 and SVT-AV1, so the Flatpak carries only Nuzky, whisper.cpp and ONNX Runtime. `packaging/flatpak/build.sh` writes the lists of Cargo and npm packages the build takes, since Flatpak builds without the network, builds the Flatpak and runs Flathub's own linter over all of it:
+
+```sh
+sudo dnf install flatpak flatpak-builder nodejs22 python3-aiohttp python3-tomlkit python3-pyyaml
+packaging/flatpak/build.sh
+flatpak install --user packaging/flatpak/build/Nuzky_*_x86_64.flatpak
+flatpak run app.nuzky.Nuzky
+```
+
+The first build downloads GNOME's runtime and SDK, about 3 GB. The runtime is supported for about a year: raise `runtime-version`, and the versions of the LLVM and Node extensions with it, when a new GNOME is out.
+
+The Flatpak keeps projects, models and settings in `~/.var/app/app.nuzky.Nuzky`, so it does not show the projects of another Nuzky on the computer. To move them, quit both and copy `~/.local/share/nuzky` to `~/.var/app/app.nuzky.Nuzky/data/nuzky`; media outside Videos then asks to be found once with Relink….
+
+#### Flatpak permissions
+
+| Permission | What for |
+|---|---|
+| `--socket=wayland`, `--socket=fallback-x11`, `--share=ipc` | The window; X11 only where there is no Wayland. X11 needs shared memory for a picture that keeps up. |
+| `--device=dri` | The preview, speech recognition and hardware encoding on the graphics card. |
+| `--socket=pulseaudio` | Sound, and the microphone for a voiceover. |
+| `--share=network` | Model downloads, sound search, YouTube, ChatGPT and the Nuzky account, all on request, and Edit from your phone. |
+| `--filesystem=xdg-videos` | Exports start in Videos, and captions, chapters and credits go beside the video: through the system's dialog Flatpak lets Nuzky write only the one file the user named. |
+| `--talk-name=org.freedesktop.secrets` | The ChatGPT and Nuzky account sign-ins, kept in the system's keyring. |
+
+Everything else goes through the desktop's portals, which need no permission: opening and saving files anywhere, recording the screen, opening web pages, the Trash and keeping the computer awake.
+
+What the sandbox keeps from Nuzky, the app says where the user meets it:
+
+- **Agents in the AI panel.** Claude Code, Codex, OpenCode and Gemini are programs of the computer, which a Flatpak neither sees nor starts. `flatpak override --user --talk-name=org.freedesktop.Flatpak app.nuzky.Nuzky` lets it, after a restart. That permission lets an app run anything outside its sandbox, so the Flatpak does not ask for it, and Flathub accepts it only with an exception; the AI panel and Settings › AI show the command. ChatGPT runs inside Nuzky and needs nothing.
+- **Agents outside Nuzky.** Their settings are hidden, so Connect becomes a command to copy, which adds `flatpak run --command=nuzky-app app.nuzky.Nuzky mcp --current` to the agent. It needs no permission: every start of the app shares `$XDG_RUNTIME_DIR/app/app.nuzky.Nuzky`, where its socket is.
+- **Captions beside an export outside Videos.** The export says so before it starts.
+- **Quick Sync.** GNOME's runtime has no Intel encoder, so Intel graphics encode in software. NVENC works.
+
+#### Flathub
+
+`packaging/flatpak/build/flathub` holds the files Flathub takes: the manifest with the release's tag and commit in place of the checkout, both lists of packages and `flathub.json`. CI builds it with every release as the artifact `flathub-files`, and `build.sh` fails when Flathub's linter finds anything in it.
+
+**Read Flathub's [Generative AI policy](https://docs.flathub.org/docs/for-app-authors/requirements#generative-ai-policy) before you submit it.** As of December 2026 Flathub takes no manifest that an AI wrote or helped write, wants any AI-written code in the app disclosed, and lets no AI open the pull request or write its text and replies. An AI agent wrote `app.nuzky.Nuzky.yml`, so a submission needs a manifest the maintainer wrote; this one shows what it has to do and lets the linter and CI check the result. Reviewers may also turn an app down for its short history.
+
+Only the maintainer submits, once, after the first release with this manifest is published:
+
+1. Fork [flathub/flathub](https://github.com/flathub/flathub) with all its branches, start a branch from `new-pr` and put the files in its root.
+2. Open a pull request against `new-pr`, never `master`, titled "Add app.nuzky.Nuzky", and say in it what each permission is for (the table above). Reviewers ask their questions there, and `bot, build` makes a test build.
+3. Once it is accepted, GitHub invites you to the new repository `flathub/app.nuzky.Nuzky`. Accept within a week; it needs two-factor authentication.
+4. Verify the app in Flathub's Developer Portal, which gives a token to serve at `https://nuzky.app/.well-known/org.flathub.VerifiedApps.txt` or as a DNS TXT record of `_flathub.nuzky.app`.
+
+A later release changes the tag, the commit and both lists of packages in that repository, and Flathub publishes it once merged. Flathub builds the branch `stable`, by which Nuzky knows that Flathub updates it and never looks for updates itself. `build.sh` builds the branch `github`, whose copies look for a newer release and offer its `.flatpak`.
+
 ### Mageia 10 `.rpm`
 
 Mageia 10 ships FFmpeg 7.1 with `libx264` in its `tainted` repository. Enable `tainted` (`urpmi.update` or the Mageia Control Center), then:
@@ -90,7 +159,7 @@ urpmi ./target/release/bundle/rpm/Nuzky-*.rpm
 
 `lib64ffmpeg-devel` must come from `tainted`, like the installed `lib64avcodec61`, so the headers match the libraries and export has `libx264`.
 
-On a host with `rpm` whose `/etc/os-release` names neither Debian nor Ubuntu, `build-bundles.mjs` builds only an `.rpm`, linked against the system's FFmpeg like the `.deb`; it installs only where the FFmpeg it was linked against is. The release builds no `.rpm`, and `latest.json` names none, so an installed `.rpm` does not update itself: Update says to download the new version, and you build it again.
+On a host with `rpm` whose `/etc/os-release` names neither Debian, Ubuntu nor Fedora, `build-bundles.mjs` builds only an `.rpm`, linked against the system's FFmpeg like the `.deb`; it installs only where the FFmpeg it was linked against is. The release's `.rpm` is Fedora's, so such a package does not update itself: Update says it could not install the update, and you build it again.
 
 Mageia packages rustfmt and clippy apart from Rust, and `checks.yml` runs both on a pull request:
 
@@ -298,8 +367,8 @@ Only the maintainer tags and publishes. The drafts stay invisible until they are
 1. **Version and notes.** A pull request sets the version in `src-tauri/tauri.conf.json` and `Cargo.toml` (then `cargo update --workspace`) and runs `npm version <version> --no-git-tag-version` for `package.json` and its lockfile; `cargo test` fails when one is missed. `expo.version` in `mobile/app.json` takes the same version without its suffix, which `scripts/repo-rules.test.mjs` checks. It rewrites `scripts/release-notes.md`, which becomes the draft's text, so finish the notes here, and copies their What's new and Fixes into `src/whats-new/<version>.md` under a `date:` line with the day of the release, for What's new in the app; `scripts/whats-new.test.mjs` fails when the two differ. In `src/whats-new/phone.json` say of each entry whether What's new on the phone shows it: `true`, `false` for one only about the computer, or the phone's own words; the same test fails on an entry left out. Its required checks pass before the merge.
 2. **Tag.** As soon as it merges, the maintainer runs `git tag v<version> <merge commit>` and `git push origin v<version>`. `release.yml` stops unless the tag is `v` plus the app version, builds and tests on all three systems and creates both drafts with the files below. Watch the merge commit's checks on `main` as well: a dependency audit that fails there fails every later pull request, a fix for this release included.
 3. **Local gate.** While the tag builds, `scripts/check.sh` runs on the tag's commit, in the background. When it or a later step finds something the release must not carry, cancel the tag's run (`gh run cancel <run>`) at once, fix it in a pull request, delete the unpublished tag and any drafts it made, and tag the new merge commit.
-4. **Installers.** The Linux installers are ready about 15 minutes after the tag, long before the drafts, which wait for the slowest job: take them from the run with `gh run download <run> -n nuzky-ubuntu-24.04` and test them right away. The maintainer installs the draft's installers on a clean machine of each system and tests importing a phone video, preview with sound, H.264/AAC export and captions, the macOS app with Homebrew absent and Windows with no FFmpeg on PATH. On macOS, a notarized app opens after one question whether to open an app from the internet, and an app that is not notarized opens with Open Anyway. On Windows, More info → Run anyway starts it. Both match the draft's notes, and the foot of the home screen's sidebar shows the new version.
-5. **Third-party source.** The `reuse-third-party-source` job copies the archives that did not change to `third-party-source-<version>`, and its run summary names the rest with the build-info lines that changed. The maintainer collects those and attaches them, as Redistribution below describes, so the draft carries all four.
+4. **Installers.** The Linux installers are ready about 15 minutes after the tag, long before the drafts, which wait for the slowest job: take them from the run with `gh run download <run> -n nuzky-ubuntu-24.04`, and the `.rpm` and Flatpak with `-n nuzky-fedora` and `-n nuzky-flatpak`, and test them right away. The maintainer installs the draft's installers on a clean machine of each system and tests importing a phone video, preview with sound, H.264/AAC export and captions, the macOS app with Homebrew absent and Windows with no FFmpeg on PATH. On macOS, a notarized app opens after one question whether to open an app from the internet, and an app that is not notarized opens with Open Anyway. On Windows, More info → Run anyway starts it. Both match the draft's notes, and the foot of the home screen's sidebar shows the new version.
+5. **Third-party source.** The `reuse-third-party-source` job copies the archives that did not change to `third-party-source-<version>`, and its run summary names the rest with the build-info lines that changed. The maintainer collects those and attaches them, as Redistribution below describes, so the draft carries all four beside Fedora's, which CI collects itself.
 6. **Publish.** Once the local gate has passed, publish the draft as a regular release, with "Set as a pre-release" off and "Set as the latest release" on. Installed copies and `update-notice.yml` read `releases/latest`, which GitHub never points at a prerelease, so an alpha published as a prerelease would never be announced. The `-alpha` in the version already says what it is. At the same time, publish `third-party-source-<version>` with "Set as a pre-release" on; it must never become the latest release.
 7. **Announcement.** On publishing, `update-notice.yml` reads `latest.json` as an installed copy does and fails, which GitHub reports by email, unless it shows the new tag. `aur.yml` puts the new version into the AUR's `nuzky-bin` and `homebrew.yml` into the Homebrew tap; each fails the same way when it cannot.
 
@@ -309,7 +378,7 @@ The updater uses `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASS
 
 ### Release files
 
-The version draft carries these six files. Their names change only with the version, so the website can link to them:
+The version draft carries these eight files. Their names change only with the version, so the website can link to them:
 
 | File | What |
 |---|---|
@@ -318,9 +387,11 @@ The version draft carries these six files. Their names change only with the vers
 | `Nuzky_<version>_x64-setup.exe` | Windows x64 installer |
 | `Nuzky_<version>_amd64.AppImage` | Linux x86_64 |
 | `Nuzky_<version>_amd64.deb` | Ubuntu 24.04; it needs that release's FFmpeg libraries, such as `libavcodec60`, which Ubuntu 26.04 doesn't have |
+| `Nuzky_<version>_x86_64.rpm` | Fedora 45 |
+| `Nuzky_<version>_x86_64.flatpak` | any Linux distribution with Flatpak; it gets GNOME's runtime from Flathub |
 | `latest.json` | the version and update packages with their signatures |
 
-GitHub shows each file's SHA-256 on the release page and provides Nuzky's own source as the tag's Source code archives. The separate source draft carries `build-info-darwin.txt`, `build-info-linux.txt` and `build-info-win32.txt`.
+GitHub shows each file's SHA-256 on the release page and provides Nuzky's own source as the tag's Source code archives. The separate source draft carries `build-info-darwin.txt`, `build-info-linux.txt`, `build-info-fedora.txt` and `build-info-win32.txt`, and the source of the `.rpm`'s FFmpeg, x264 and x265.
 
 Installed copies offer a version when it is newer by semver precedence, so `0.1.1-alpha` follows `0.1.0-alpha`, as `0.1.0-alpha.2` or `0.1.0-beta.1` would. The `.deb` carries the same version, and Debian reads what follows the `-` as a package revision. apt orders the alphas and betas the same way, but takes a plain `0.1.0` for older than `0.1.0-alpha` and installs it over an alpha only with `--allow-downgrades`. Number the first release without a suffix `0.2.0` or later.
 
@@ -341,6 +412,7 @@ Collect the rest by hand. Collecting the third-party source is a required releas
     while read -r package version; do pull-lp-source --download-only "$package" "$version"; done
   ```
 
+- **Fedora.** Nothing to do: `linux-packages.yml` packs FFmpeg's source, the source packages of x264 and x265 and the script that built FFmpeg into `Nuzky_<version>_third-party-source-fedora.tar.gz`, and the release job attaches it. The Flatpak carries no FFmpeg; its runtime is Flathub's.
 - **macOS.** `build-info-darwin.txt` lists every copied dylib with its Homebrew Cellar path, which names the formula and its version, and the FFmpeg release the formula builds. For each formula add the source tarball and patches, which `brew fetch --build-from-source <formula>` downloads while Homebrew still offers that version, the formula file and its licences.
 - **Windows.** `build-info-win32.txt` names the BtbN build, the FFmpeg commit it was built from and the FFmpeg-Builds tag whose `scripts.d` pin the source of every library in it. Add FFmpeg at that commit, the build scripts at that tag and each source they pin.
 - **ONNX Runtime** is MIT, © Microsoft; the installers carry its `LICENSE` and `ThirdPartyNotices.txt` in `licenses/onnxruntime/`. Add its source at the commit the build-info files name, with the dependencies its `cmake/deps.txt` lists.

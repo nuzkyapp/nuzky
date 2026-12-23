@@ -30,7 +30,8 @@ export async function startRecording(window: ScreenWindow | null) {
   try {
     useScreen.setState({ recording: await api.screenRecordStart(window) });
   } catch (e) {
-    useEditor.getState().toast({ kind: "error", text: errorText(e) });
+    // The user closed the desktop's question.
+    if (!String(e).startsWith("CANCELLED")) useEditor.getState().toast({ kind: "error", text: errorText(e) });
   }
 }
 

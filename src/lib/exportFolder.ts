@@ -47,7 +47,9 @@ export async function askExportPath(name: string, filters: DialogFilter[]) {
   if (answered) savesAsked.push(defaultPath);
   const picked = answered ? (answered === true ? defaultPath : answered) : await save({ defaultPath, filters });
   const folder = picked?.replace(/[\\/][^\\/]*$/, "");
-  if (picked && folder && folder !== picked) {
+  // A Flatpak gets a file outside the folders it sees in a folder made for that file alone, which takes no other export.
+  const forOneFile = /^\/run\/(flatpak|user\/\d+)\/doc\/[^/]+$/.test(folder ?? "");
+  if (picked && folder && folder !== picked && !forOneFile) {
     localStorage.setItem(KEY, JSON.stringify({ ...folders(), [useEditor.getState().snap?.path ?? ""]: folder, "": folder }));
   }
   return picked;

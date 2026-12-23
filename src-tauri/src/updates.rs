@@ -5,6 +5,8 @@
 //! back to an earlier version takes the same way with the `latest.json` of that version's own release. Nothing is
 //! downloaded, installed or restarted without the user's click.
 use std::io::Read;
+#[cfg(all(target_os = "linux", not(debug_assertions)))]
+use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -30,9 +32,35 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// The file holds a version and a date; anything this big is not it.
 const MAX_BYTES: u64 = 64 * 1024;
 
-/// `NUZKY_NO_UPDATE_CHECK=1` keeps update checks off the network, for tests and packagers.
+/// `NUZKY_NO_UPDATE_CHECK=1` keeps update checks off the network, for tests and packagers. Flathub has its own version of
+/// each release, some time after GitHub, and updates its copies itself.
 pub fn enabled() -> bool {
-    std::env::var("NUZKY_NO_UPDATE_CHECK").as_deref() != Ok("1")
+    std::env::var("NUZKY_NO_UPDATE_CHECK").as_deref() != Ok("1") && way() != Way::Flathub
+}
+
+/// How this copy gets another version, where that is not Nuzky's own updater or a build of the user's.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "UpdateWay"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Way {
+    /// Nuzky's updater, or the installers on GitHub.
+    Nuzky,
+    /// Nuzky's updater too, with the .rpm.
+    Rpm,
+    /// The software app or `flatpak update`.
+    Flathub,
+    /// The .flatpak of a newer release, installed over this one.
+    FlatpakFile,
+}
+
+pub fn way() -> Way {
+    match nuzky_agent::sandbox() {
+        Some(sandbox) if sandbox.flathub => Way::Flathub,
+        Some(_) => Way::FlatpakFile,
+        None if tauri::utils::platform::bundle_type() == Some(tauri::utils::config::BundleType::Rpm) => Way::Rpm,
+        None => Way::Nuzky,
+    }
 }
 
 #[derive(Deserialize)]
@@ -369,8 +397,33 @@ fn install(app: &AppHandle, update: &Update, bytes: &[u8]) -> tauri_plugin_updat
         }
         Ok(std::fs::write(dir.join("installed"), bytes)?)
     }
+    #[cfg(all(target_os = "linux", not(debug_assertions)))]
+    if way() == Way::Rpm {
+        update.verify(bytes)?;
+        return install_rpm(bytes);
+    }
     #[cfg(not(debug_assertions))]
     update.install(bytes)
+}
+
+/// The updater's own `rpm -U` fails as soon as the new version needs a library the old one did not. dnf installs it too.
+#[cfg(all(target_os = "linux", not(debug_assertions)))]
+fn install_rpm(bytes: &[u8]) -> tauri_plugin_updater::Result<()> {
+    // What pkexec answers when the password question was closed or the password was wrong.
+    const REFUSED: [i32; 2] = [126, 127];
+    let dir = std::env::temp_dir().join(format!("nuzky-update-{}", uuid::Uuid::new_v4()));
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&dir)?;
+    let package = dir.join("nuzky.rpm");
+    let installed = std::fs::write(&package, bytes).and_then(|()| {
+        nuzky_agent::user_command("pkexec").args(["dnf", "install", "-y"]).arg(&package).stdin(Stdio::null()).output()
+    });
+    std::fs::remove_dir_all(&dir).ok();
+    let output = installed?;
+    match output.status.code() {
+        Some(0) => Ok(()),
+        Some(code) if REFUSED.contains(&code) => Err(UpdateError::AuthenticationFailed),
+        _ => Err(UpdateError::Io(std::io::Error::other(String::from_utf8_lossy(&output.stderr).into_owned()))),
+    }
 }
 
 fn restart(app: &AppHandle) {
@@ -636,6 +689,20 @@ pub(crate) fn open_outside(app: &AppHandle, target: &str) -> anyhow::Result<()> 
         app.opener().open_path(target, None::<&str>)?
     }
     Ok(())
+}
+
+/// Shows a file in the system's file manager.
+#[tauri::command]
+pub fn show_in_folder(app: AppHandle, path: std::path::PathBuf) -> CmdResult<()> {
+    reveal(&app, &path).map_err(err)
+}
+
+pub(crate) fn reveal(app: &AppHandle, path: &std::path::Path) -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    if nuzky_agent::sandbox().is_some() {
+        return crate::portal::show_in_folder(path);
+    }
+    Ok(app.opener().reveal_item_in_dir(path)?)
 }
 
 /// Opens a prefilled issue form or the X profile in the browser; the person reads and submits the issue there.
