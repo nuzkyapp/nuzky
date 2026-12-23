@@ -1,10 +1,21 @@
-//! Reads written text aloud on this computer: Kokoro, one model with many voices, on ONNX Runtime from the phonemes of
-//! eSpeak NG's rules (`words`). It decides how long every phoneme takes before it makes its sound, so the times of the
-//! words come from the voice itself, not from listening to it.
+//! Reads written text aloud on this computer. English: Kokoro, one model with many voices, on ONNX Runtime from the
+//! phonemes of eSpeak NG's rules (`words`); it decides how long every phoneme takes before it makes its sound. Czech: two
+//! models that read letters, `zonos` and `supertonic`, from text whose numbers are written out (`czech`); when each word
+//! is said comes from where they look in the text (`follow`). So no voice has to be listened to for its words' times.
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod chance;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod czech;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod follow;
 mod language;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod supertonic;
 mod voices;
 mod words;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod zonos;
 
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -16,8 +27,8 @@ use ort::value::TensorRef;
 use crate::nets::{cancellable, check_cancel, ort_error};
 use kokoro::Kokoro;
 pub use language::unspoken;
-pub use voices::{KOKORO, SAMPLE, VOICES, Voice, is_part_of_a_voice, voice};
-use words::{Reader, Sound, pieces};
+pub use voices::{Engine, KOKORO, SUPERTONIC_TERMS, Terms, VOICES, Voice, voice, voice_of};
+use words::{Piece, Reader, Sound, pieces};
 
 /// Raised whenever the same text and voice sound different, so what was made before is made again.
 pub const VERSION: u32 = 1;
@@ -59,56 +70,226 @@ pub fn speak(
     progress: &mut dyn FnMut(f32),
 ) -> Result<Spoken> {
     crate::models::require(&voice.models(), models)?;
-    let reader = Reader::new(voice.reads, data)?;
     let pieces = pieces(text);
-    let mut kokoro = Kokoro::load(voice, models)?;
-    let mut spoken = Spoken { samples: Vec::new(), rate: kokoro::RATE, words: Vec::new() };
-    let total = pieces.iter().map(|p| p.text.len()).sum::<usize>().max(1);
-    let (mut done, mut pause) = (0, 0.0);
-    for piece in &pieces {
-        check_cancel(cancel)?;
-        let (written, sounds) = reader.read(piece.text)?;
-        done += piece.text.len();
-        if sounds.is_empty() {
-            continue;
+    let (rate, said) = match voice.engine {
+        Engine::Kokoro { reads, style } => {
+            (kokoro::RATE, read_english(&pieces, reads, &style.path(models), models, data, cancel, progress)?)
         }
-        let said = kokoro.say(&sounds, cancel)?;
-        spoken.samples.resize(spoken.samples.len() + (pause * f64::from(spoken.rate)) as usize, 0.0);
-        spoken.add(written, &sounds, said);
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Engine::Zonos { voice } => (zonos::RATE as u32, read_with_zonos(&pieces, voice, models, cancel, progress)?),
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Engine::Supertonic { style } => {
+            (supertonic::RATE, read_with_supertonic(&pieces, &style.path(models), models, cancel, progress)?)
+        }
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        _ => anyhow::bail!("VOICES_UNAVAILABLE: this voice does not run on a phone"),
+    };
+    let mut spoken = Spoken { samples: Vec::new(), rate, words: Vec::new() };
+    let mut pause = 0.0;
+    for (piece, said) in pieces.iter().zip(said) {
+        let Some(said) = said else { continue };
+        spoken.samples.resize(spoken.samples.len() + (pause * f64::from(rate)) as usize, 0.0);
+        spoken.add(said);
         pause = if piece.ends_paragraph { BETWEEN_PARAGRAPHS } else { BETWEEN_SENTENCES };
-        progress(done as f32 / total as f32);
     }
     ensure!(!spoken.words.is_empty(), "NOTHING_TO_SAY: There is nothing in this text to read aloud.");
     spoken.level();
     Ok(spoken)
 }
 
-/// The sound of a piece and how many samples each of its `Sound`s takes, after `lead` samples before the first.
+/// A piece of the text as it was said: its words as they are written, with where each is in the sound; none for those
+/// said together with the word before them.
 struct Said {
     samples: Vec<f32>,
-    lead: usize,
-    lengths: Vec<usize>,
+    written: Vec<String>,
+    spans: Vec<Option<(usize, usize)>>,
+}
+
+/// Hears the share of the whole text done, from what each piece reports of itself.
+struct Share<'a> {
+    progress: &'a mut dyn FnMut(f32),
+    sizes: Vec<usize>,
+    from: f32,
+    to: f32,
+}
+
+impl<'a> Share<'a> {
+    fn new(pieces: &[Piece], from: f32, to: f32, progress: &'a mut dyn FnMut(f32)) -> Self {
+        Self { progress, sizes: pieces.iter().map(|piece| piece.text.len()).collect(), from, to }
+    }
+
+    fn at(&mut self, piece: usize, part: f32) {
+        let before: usize = self.sizes[..piece].iter().sum();
+        let whole = self.sizes.iter().sum::<usize>().max(1) as f32;
+        let done = (before as f32 + self.sizes[piece] as f32 * part) / whole;
+        (self.progress)(self.from + done * (self.to - self.from));
+    }
+}
+
+fn read_english(
+    pieces: &[Piece],
+    reads: &'static str,
+    style: &Path,
+    models: &Path,
+    data: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f32),
+) -> Result<Vec<Option<Said>>> {
+    let reader = Reader::new(reads, data)?;
+    let mut kokoro = Kokoro::load(reads, style, models)?;
+    let mut share = Share::new(pieces, 0.0, 1.0, progress);
+    let read = |(i, piece): (usize, &Piece)| {
+        check_cancel(cancel)?;
+        let (written, sounds) = reader.read(piece.text)?;
+        let said = if sounds.is_empty() { None } else { Some(kokoro.say(written, &sounds, cancel)?) };
+        share.at(i, 1.0);
+        Ok(said)
+    };
+    pieces.iter().enumerate().map(read).collect()
+}
+
+/// The same text in the same voice sounds the same; another number is another way to say it.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+const SEED: u64 = 1;
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn read_with_supertonic(
+    pieces: &[Piece],
+    style: &Path,
+    models: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f32),
+) -> Result<Vec<Option<Said>>> {
+    let czech = czech::Czech::new();
+    let [length, text, codes, sound, letters] = voices::SUPERTONIC.map(|model| model.path(models));
+    let files =
+        supertonic::Files { length: &length, text: &text, codes: &codes, sound: &sound, letters: &letters, style };
+    let mut voice = supertonic::Supertonic::load(&files)?;
+    let mut share = Share::new(pieces, 0.0, 1.0, progress);
+    let read = |(i, piece): (usize, &Piece)| {
+        check_cancel(cancel)?;
+        let text = czech.read(piece.text);
+        if text.places().is_empty() {
+            return Ok(None);
+        }
+        let (samples, words) = voice.say(&text, SEED, cancel, &mut |part| share.at(i, part))?;
+        Ok(Some(Said { samples, spans: written_spans(&text, &words), written: text.written }))
+    };
+    pieces.iter().enumerate().map(read).collect()
+}
+
+/// Codes of every piece first, then the sound of them all, so only one of the two networks is in memory at a time.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn read_with_zonos(
+    pieces: &[Piece],
+    voice: &[u8; 768],
+    models: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f32),
+) -> Result<Vec<Option<Said>>> {
+    /// Another try when the network lost its way in the text, which it does now and then.
+    const TRIES: u64 = 4;
+    /// Codes made into sound at once: more takes less time a second, but more memory.
+    const AT_ONCE: usize = 40 * zonos::RATE / zonos::HOP;
+    let czech = czech::Czech::new();
+    let voice = std::array::from_fn(|i| {
+        f32::from_le_bytes([voice[4 * i], voice[4 * i + 1], voice[4 * i + 2], voice[4 * i + 3]])
+    });
+    let texts: Vec<czech::Said> = pieces.iter().map(|piece| czech.read(piece.text)).collect();
+    let mut takes = Vec::new();
+    {
+        let zonos = zonos::Zonos::load(&voices::ZONOS.path(models))?;
+        let mut share = Share::new(pieces, 0.0, 0.6, progress);
+        for (i, text) in texts.iter().enumerate() {
+            let places = text.places();
+            if places.is_empty() {
+                takes.push(None);
+                continue;
+            }
+            let letters = letters(text, &places);
+            let mut best: Option<(usize, zonos::Take, follow::Reading)> = None;
+            for seed in SEED..SEED + TRIES {
+                let take = zonos.say(&text.text, &voice, seed, cancel, &mut |part| share.at(i, part))?;
+                let reading = follow::by_word(&take.reading, &take.tokens, &places);
+                let lost =
+                    follow::lost(&reading, &letters, zonos::HOP as f64 / zonos::RATE as f64) + usize::from(!take.ended);
+                if best.as_ref().is_none_or(|(least, ..)| lost < *least) {
+                    best = Some((lost, take, reading));
+                }
+                if lost == 0 {
+                    break;
+                }
+                log::info!("The voice lost its way at {lost} places of a sentence; it reads it again");
+            }
+            takes.push(best.map(|(_, take, reading)| (take, reading, letters)));
+            share.at(i, 1.0);
+        }
+    }
+    let mut decoder = zonos::Decoder::open(&voices::ZONOS_SOUND.path(models))?;
+    let whole = takes.iter().flatten().map(|(take, ..)| take.frames.len()).sum::<usize>().max(1);
+    let (mut said, mut done) = (Vec::new(), 0);
+    while said.len() < takes.len() {
+        // At least one piece, then more while they are short enough together.
+        let (first, mut frames) = (said.len(), Vec::new());
+        let mut last = first;
+        while let Some(take) = takes.get(last) {
+            let more = take.as_ref().map_or(&[][..], |(take, ..)| &take.frames);
+            if !frames.is_empty() && frames.len() + more.len() > AT_ONCE {
+                break;
+            }
+            frames.extend_from_slice(more);
+            last += 1;
+        }
+        let sound = if frames.is_empty() {
+            Vec::new()
+        } else {
+            let part = frames.len() as f32 / whole as f32;
+            let before = done as f32 / whole as f32;
+            decoder.sound(&frames, cancel, &mut |now| progress(0.6 + 0.4 * (before + now * part)))?
+        };
+        done += frames.len();
+        let mut at = 0;
+        for (take, text) in takes[first..last].iter().zip(&texts[first..last]) {
+            said.push(take.as_ref().map(|(take, reading, letters)| {
+                let from = (at + zonos::QUIET) * zonos::HOP;
+                at += take.frames.len();
+                let samples = sound[from.min(sound.len())..(at * zonos::HOP).min(sound.len())].to_vec();
+                let frame = zonos::HOP as f64 / zonos::RATE as f64;
+                let words = follow::spans(reading, frame, letters, &samples, zonos::RATE as u32);
+                Said { samples, spans: written_spans(text, &words), written: text.written.clone() }
+            }));
+        }
+    }
+    Ok(said)
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn letters(text: &czech::Said, places: &[std::ops::Range<usize>]) -> Vec<usize> {
+    places.iter().map(|place| text.text[place.clone()].chars().count()).collect()
+}
+
+/// Where each written word is, from where the spoken ones are.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn written_spans(text: &czech::Said, words: &[(usize, usize)]) -> Vec<Option<(usize, usize)>> {
+    let span = |range: &std::ops::Range<usize>| {
+        let own = words.get(range.clone())?;
+        Some((own.first()?.0, own.last()?.1))
+    };
+    text.words.iter().map(span).collect()
 }
 
 impl Spoken {
     /// Puts a piece at the end, without the quiet around it, with the times of its words.
-    fn add(&mut self, written: Vec<String>, sounds: &[Sound], said: Said) {
-        let mut spans: Vec<Option<(usize, usize)>> = vec![None; written.len()];
-        let mut at = said.lead;
-        for (sound, length) in sounds.iter().zip(&said.lengths) {
-            if let Some(span) = sound.word.and_then(|word| spans.get_mut(word)) {
-                *span = Some((span.map_or(at, |(start, _)| start), at + length));
-            }
-            at += length;
-        }
+    fn add(&mut self, said: Said) {
+        let Said { samples: sound, written, mut spans } = said;
         share_out(&mut spans, &written);
         let ends = spans.iter().flatten();
         let (Some(first), Some(last)) = (ends.clone().map(|s| s.0).min(), ends.map(|s| s.1).max()) else { return };
         let samples = |seconds: f64| (seconds * f64::from(self.rate)) as usize;
-        let from = first.saturating_sub(samples(BEFORE)).min(said.samples.len());
-        let to = (last + samples(AFTER)).clamp(from, said.samples.len());
+        let from = first.saturating_sub(samples(BEFORE)).min(sound.len());
+        let to = (last + samples(AFTER)).clamp(from, sound.len());
         let start = self.samples.len();
-        self.samples.extend_from_slice(&said.samples[from..to]);
+        self.samples.extend_from_slice(&sound[from..to]);
         let end = self.samples.len();
         let fade = samples(0.01).min((to - from) / 2);
         for i in 0..fade {
@@ -239,15 +420,12 @@ mod kokoro {
     }
 
     impl Kokoro {
-        pub fn load(voice: &Voice, models: &Path) -> Result<Self> {
-            Ok(Self {
-                session: crate::nets::session(&voices::KOKORO.path(models), 0)?,
-                style: style(&voice.style.path(models))?,
-                reads: voice.reads,
-            })
+        pub fn load(reads: &'static str, voice: &Path, models: &Path) -> Result<Self> {
+            Ok(Self { session: crate::nets::session(&KOKORO.path(models), 0)?, style: style(voice)?, reads })
         }
 
-        pub fn say(&mut self, sounds: &[Sound], cancel: &AtomicBool) -> Result<Said> {
+        /// Says `sounds`, those of the words `written`.
+        pub fn say(&mut self, written: Vec<String>, sounds: &[Sound], cancel: &AtomicBool) -> Result<Said> {
             let number = |letter| SYMBOLS.chars().position(|s| s == letter && s != '\0').map(|n| n as i64);
             let mut input = vec![0];
             let mut symbols = Vec::new();
@@ -276,7 +454,15 @@ mod kokoro {
                 Ok((samples, steps.iter().map(|s| s.round_ties_even().max(1.0) as usize * STEP).collect::<Vec<_>>()))
             })?;
             ensure!(each.len() == input.len(), "The voice gave {} lengths for {} letters", each.len(), input.len());
-            Ok(Said { samples, lead: each[0], lengths: lengths(&symbols, &each[1..]) })
+            let mut spans: Vec<Option<(usize, usize)>> = vec![None; written.len()];
+            let mut at = each[0];
+            for (sound, length) in sounds.iter().zip(lengths(&symbols, &each[1..])) {
+                if let Some(span) = sound.word.and_then(|word| spans.get_mut(word)) {
+                    *span = Some((span.map_or(at, |(start, _)| start), at + length));
+                }
+                at += length;
+            }
+            Ok(Said { samples, written, spans })
         }
     }
 }

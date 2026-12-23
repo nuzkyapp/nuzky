@@ -1,0 +1,312 @@
+//! Czech text as it is said: numbers, dates, amounts and abbreviations in words, with which written word each spoken
+//! one belongs to, so captions show the text as it is written.
+
+use std::ops::Range;
+
+use zyphra_textnorm::Normalizer;
+
+/// What the rules for Czech do not know or read wrong.
+const OWN: [(&str, &str); 15] = [
+    ("s.r.o.", "es er ó"),
+    ("s. r. o.", "es er ó"),
+    ("a.s.", "á es"),
+    ("a. s.", "á es"),
+    ("v ul.", "v ulici"),
+    ("na ul.", "na ulici"),
+    ("tel.", "telefon"),
+    ("max.", "maximálně"),
+    ("min.", "minimálně"),
+    ("tzv.", "takzvaně"),
+    ("mj.", "mimo jiné"),
+    ("popř.", "popřípadě"),
+    ("příp.", "případně"),
+    ("resp.", "respektive"),
+    ("vč.", "včetně"),
+];
+
+/// How the letters of an abbreviation are said.
+const LETTERS: [(char, &str); 25] = [
+    ('B', "bé"),
+    ('C', "cé"),
+    ('Č', "čé"),
+    ('D', "dé"),
+    ('Ď', "ďé"),
+    ('F', "ef"),
+    ('G', "gé"),
+    ('H', "há"),
+    ('J', "jé"),
+    ('K', "ká"),
+    ('L', "el"),
+    ('M', "em"),
+    ('N', "en"),
+    ('P', "pé"),
+    ('Q', "kvé"),
+    ('R', "er"),
+    ('Ř', "eř"),
+    ('S', "es"),
+    ('Š', "eš"),
+    ('T', "té"),
+    ('V', "vé"),
+    ('W', "dvojité vé"),
+    ('X', "iks"),
+    ('Z', "zet"),
+    ('Ž', "žet"),
+];
+/// Those that are also words of their own, as they start a sentence.
+const PREPOSITIONS: [&str; 4] = ["V", "K", "S", "Z"];
+/// What may follow the short form of seconds; before another word an s means "with".
+const AFTER_SECONDS: [&str; 4] = ["a", "i", "nebo", "až"];
+
+/// A text as a voice says it.
+#[derive(Debug, PartialEq)]
+pub struct Said {
+    /// The words, parted by single spaces.
+    pub text: String,
+    /// As they are written.
+    pub written: Vec<String>,
+    /// The spoken words of each written one; none for what is not said.
+    pub words: Vec<Range<usize>>,
+}
+
+impl Said {
+    /// Where each spoken word lies in the text, without the marks around it.
+    pub fn places(&self) -> Vec<Range<usize>> {
+        words(&self.text)
+            .map(|word| {
+                let start = word.as_ptr() as usize - self.text.as_ptr() as usize;
+                let letters = |c: char| c.is_alphanumeric();
+                let from = word.find(letters).unwrap_or(0);
+                let to = word
+                    .rfind(letters)
+                    .map_or(word.len(), |at| at + word[at..].chars().next().map_or(0, char::len_utf8));
+                start + from..start + to.max(from)
+            })
+            .collect()
+    }
+}
+
+/// The words of a text, without what is only marks.
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split_whitespace().filter(|word| word.contains(char::is_alphanumeric))
+}
+
+pub struct Czech(Normalizer);
+
+impl Czech {
+    pub fn new() -> Self {
+        Self(Normalizer::new())
+    }
+
+    fn spoken(&self, text: &str) -> String {
+        let mut text = format!(" {text} ");
+        for (short, long) in OWN {
+            // Only whole words, whatever follows them.
+            for before in [' ', '('] {
+                text = text.replace(&format!("{before}{short}"), &format!("{before}{long}"));
+            }
+        }
+        let text = self.0.normalize(&self.with_units(&text), "cs");
+        // A text all in capitals has no abbreviations to tell apart.
+        let spells = text.contains(char::is_lowercase);
+        let said = text.split_whitespace().map(|word| if spells { spelled(word) } else { word.to_owned() });
+        said.collect::<Vec<_>>().join(" ")
+    }
+
+    /// 90 s in seconds and 2x as twice, which the rules leave as they are.
+    fn with_units(&self, text: &str) -> String {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let number = |word: &str| word.parse::<u32>().ok();
+        let said = words.iter().enumerate().map(|(i, word)| {
+            let bare = word.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '×');
+            let marks = &word[bare.len()..];
+            let times = bare.strip_suffix(['x', '×']).and_then(number);
+            let before =
+                i.checked_sub(1).and_then(|before| words[before].rsplit([',', '-', '–']).next()).and_then(number);
+            let ends = !marks.is_empty() || words.get(i + 1).is_none_or(|next| AFTER_SECONDS.contains(next));
+            match (times, before) {
+                (Some(1), _) => format!("jednou{marks}"),
+                (Some(times), _) => format!("{}krát{marks}", self.0.normalize(&times.to_string(), "cs")),
+                (_, Some(before)) if bare == "s" && ends => {
+                    let seconds = match before {
+                        1 => "sekunda",
+                        2..=4 => "sekundy",
+                        _ => "sekund",
+                    };
+                    format!("{seconds}{marks}")
+                }
+                _ => (*word).to_owned(),
+            }
+        });
+        said.collect::<Vec<_>>().join(" ")
+    }
+
+    pub fn read(&self, text: &str) -> Said {
+        let mut said = self.spoken(text);
+        // The rules may take the last dot with an abbreviation, and the voices need it to end the sentence.
+        if !said.ends_with(['.', '!', '?', '…', ':', ';', ',']) {
+            said.push(
+                text.trim_end().chars().next_back().filter(|c| matches!(c, '.' | '!' | '?' | '…')).unwrap_or('.'),
+            );
+        }
+        let written: Vec<&str> = text.split_whitespace().collect();
+        let spoken: Vec<String> = words(&said).map(plain).collect();
+        let same = in_common(&written.iter().map(|word| plain(word)).collect::<Vec<_>>(), &spoken);
+        let mut ranges: Vec<Range<usize>> = Vec::with_capacity(written.len());
+        let (mut from, mut heard) = (0, 0);
+        for (at, other) in same.into_iter().chain([(written.len(), spoken.len())]) {
+            self.share(&written[from..at], &spoken[heard..other], heard, &mut ranges);
+            if at < written.len() {
+                ranges.push(other..other + 1);
+            }
+            (from, heard) = (at + 1, other + 1);
+        }
+        Said { text: said, written: written.into_iter().map(str::to_owned).collect(), words: ranges }
+    }
+
+    /// Gives the words of `spoken`, the first of which is number `first`, to those of `written` they are said for, by
+    /// how much each takes when it is read alone: 24. 12. as four words and two.
+    fn share(&self, written: &[&str], spoken: &[String], first: usize, ranges: &mut Vec<Range<usize>>) {
+        let length = |word: &str| self.spoken(word).chars().filter(|c| c.is_alphanumeric()).count();
+        let sizes: Vec<usize> = written.iter().map(|word| length(word)).collect();
+        let total: usize = sizes.iter().sum();
+        let letters: usize = spoken.iter().map(|word| word.chars().count()).sum();
+        let (mut at, mut said, mut wanted) = (0, 0, 0);
+        for (i, size) in sizes.iter().enumerate() {
+            wanted += size;
+            let from = at;
+            // Every word that is said gets at least one, and the last of them what is left.
+            let after = sizes[i + 1..].iter().filter(|size| **size > 0).count();
+            while *size > 0 && at < spoken.len() {
+                let next = spoken[at].chars().count();
+                let enough = (said + next / 2) * total > wanted * letters || spoken.len() - at <= after;
+                if after > 0 && at > from && enough {
+                    break;
+                }
+                said += next;
+                at += 1;
+            }
+            ranges.push(first + from..first + at);
+        }
+    }
+}
+
+/// An abbreviation that cannot be read as a word, such as ČR or DPH, by its letters.
+fn spelled(word: &str) -> String {
+    let start = word.find(char::is_alphanumeric).unwrap_or(0);
+    let end = word.trim_end_matches(|c: char| !c.is_alphanumeric()).len().max(start);
+    let name = |letter: char| LETTERS.iter().find(|(known, _)| *known == letter).map(|(_, name)| *name);
+    match word[start..end].chars().map(name).collect::<Option<Vec<_>>>() {
+        Some(names) if !names.is_empty() && !PREPOSITIONS.contains(&&word[start..end]) => {
+            format!("{}{}{}", &word[..start], names.join(" "), &word[end..])
+        }
+        _ => word.to_owned(),
+    }
+}
+
+fn plain(word: &str) -> String {
+    word.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// The places of the longest run of words two texts have in common, in order.
+fn in_common(a: &[String], b: &[String]) -> Vec<(usize, usize)> {
+    let mut most = vec![vec![0u16; b.len() + 1]; a.len() + 1];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            most[i][j] = if a[i] == b[j] && !a[i].is_empty() {
+                most[i + 1][j + 1] + 1
+            } else {
+                most[i + 1][j].max(most[i][j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    let mut common = Vec::new();
+    while i < a.len() && j < b.len() {
+        if a[i] == b[j] && !a[i].is_empty() {
+            common.push((i, j));
+            (i, j) = (i + 1, j + 1);
+        } else if most[i + 1][j] >= most[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    common
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Czech;
+
+    /// Captions show 24. 12. 2026 while the voice says it, so each written word must know which spoken ones are its own.
+    #[test]
+    fn numbers_dates_and_abbreviations_are_said_in_words_and_shown_as_written() {
+        let czech = Czech::new();
+        let said = |text: &str| -> Vec<(String, String)> {
+            let read = czech.read(text);
+            let spoken: Vec<&str> = super::words(&read.text).collect();
+            assert_eq!(read.places().len(), spoken.len());
+            read.written.into_iter().zip(read.words).map(|(word, range)| (word, spoken[range].join(" "))).collect()
+        };
+        let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            list.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect()
+        };
+        assert_eq!(
+            said("Sraz je 24. 12. 2026 v 18:30 za 199 Kč – atd."),
+            pairs(&[
+                ("Sraz", "Sraz"),
+                ("je", "je"),
+                ("24.", "dvacátého čtvrtého"),
+                ("12.", "prosince"),
+                ("2026", "dva tisíce dvacet šest"),
+                ("v", "v"),
+                ("18:30", "osmnáct třicet"),
+                ("za", "za"),
+                ("199", "sto devadesát devět"),
+                ("Kč", "korun"),
+                ("–", ""),
+                ("atd.", "a tak dále."),
+            ])
+        );
+        assert_eq!(
+            said("V ČR to stojí 1 299 Kč, tj. 90 s 2x denně."),
+            pairs(&[
+                ("V", "V"),
+                ("ČR", "čé er"),
+                ("to", "to"),
+                ("stojí", "stojí"),
+                ("1", "tisíc"),
+                ("299", "dvě stě devadesát devět"),
+                ("Kč,", "korun,"),
+                ("tj.", "to jest"),
+                ("90", "devadesát"),
+                ("s", "s"),
+                ("2x", "dvakrát"),
+                ("denně.", "denně."),
+            ])
+        );
+        assert_eq!(
+            said("Stojí to 1 299 Kč, ale se slevou jen 899 Kč."),
+            pairs(&[
+                ("Stojí", "Stojí"),
+                ("to", "to"),
+                ("1", "tisíc"),
+                ("299", "dvě stě devadesát devět"),
+                ("Kč,", "korun,"),
+                ("ale", "ale"),
+                ("se", "se"),
+                ("slevou", "slevou"),
+                ("jen", "jen"),
+                ("899", "osm set devadesát devět"),
+                ("Kč.", "korun."),
+            ])
+        );
+        for (text, spoken) in [
+            ("Firma s.r.o. v ul. Dlouhá", "Firma es er ó v ulici Dlouhá."),
+            ("Trvá to 90 s.", "Trvá to devadesát sekund."),
+            ("Přišel ve 3 s kamarádem.", "Přišel ve tři s kamarádem."),
+        ] {
+            assert_eq!(czech.read(text).text, spoken);
+        }
+    }
+}

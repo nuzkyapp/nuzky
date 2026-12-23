@@ -54,6 +54,56 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 /// Cancellation is noticed this quickly even while the connection is silent.
 const POLL: Duration = Duration::from_millis(100);
 
+/// The space left for files in `path`, or in the nearest folder above it that exists.
+pub fn free_bytes(path: &Path) -> Option<u64> {
+    #[cfg(debug_assertions)]
+    if let Some(mb) = std::env::var("NUZKY_TEST_FREE_MB").ok().and_then(|value| value.parse::<u64>().ok()) {
+        return Some(mb * 1_048_576);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let existing = path.ancestors().find(|ancestor| ancestor.exists())?;
+        let path = std::ffi::CString::new(existing.as_os_str().as_bytes()).ok()?;
+        let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        // SAFETY: path is NUL-terminated and stats points to writable storage of the required size.
+        if unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        // SAFETY: statvfs initialized stats on success.
+        let stats = unsafe { stats.assume_init() };
+        #[allow(clippy::unnecessary_cast, reason = "statvfs field widths differ between Unix targets")]
+        Some(stats.f_bavail as u64 * stats.f_frsize as u64)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let existing = path.ancestors().find(|ancestor| ancestor.exists())?;
+        let wide: Vec<u16> = existing.as_os_str().encode_wide().chain([0]).collect();
+        let mut available = 0u64;
+        // SAFETY: wide is NUL-terminated, available is writable, and the two totals may be null.
+        let ok = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut available,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        (ok != 0).then_some(available)
+    }
+}
+
+/// Refuses a download of `bytes` into the models folder that does not fit, saying how much more space it needs.
+pub fn check_room(bytes: u64) -> Result<()> {
+    if let Some(free) = free_bytes(&nuzky_analysis::models_dir())
+        && bytes > free
+    {
+        bail!("NO_SPACE: {} MB", (bytes - free).div_ceil(1_048_576));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 pub struct Integrity<'a> {
     pub size: u64,

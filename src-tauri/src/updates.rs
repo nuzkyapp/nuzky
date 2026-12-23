@@ -559,6 +559,7 @@ pub enum WebPage {
     CodexSetup,
     OpenCodeSetup,
     AntigravitySetup,
+    SupertonicTerms,
 }
 
 fn web_page_url(page: WebPage) -> &'static str {
@@ -568,6 +569,7 @@ fn web_page_url(page: WebPage) -> &'static str {
         WebPage::CodexSetup => "https://learn.chatgpt.com/docs/codex/cli",
         WebPage::OpenCodeSetup => "https://opencode.ai/docs",
         WebPage::AntigravitySetup => "https://antigravity.google/docs/getting-started",
+        WebPage::SupertonicTerms => nuzky_vision::speak::SUPERTONIC_TERMS.url,
     }
 }
 

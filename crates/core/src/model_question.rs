@@ -13,10 +13,11 @@ use nuzky_engine::edit::new_id;
 use nuzky_mcp::transcript::{self, download_failed, download_speech};
 use nuzky_session::jobs::{Progress, check_cancel};
 use nuzky_vision::models::{self, Model};
-use nuzky_vision::speak;
+use nuzky_vision::speak::{self, Voice};
 use serde::Serialize;
 
 use crate::jobs::{Jobs, Report};
+use crate::read_aloud::{VoiceInfo, download_job};
 
 /// Where the shell shows the user a question, or closes it with none.
 pub trait Ui {
@@ -45,11 +46,14 @@ pub struct ModelQuestion {
     pub kind: ModelKind,
     /// What the download adds up to; for the speech model the app says it, as it picks the model and the language.
     pub size_mb: Option<u32>,
+    /// The voice asked for, with the terms the user has to agree to.
+    pub voice: Option<VoiceInfo>,
 }
 
 /// One question to the user and the download that follows it.
 struct Round {
     question: ModelQuestion,
+    voice: Option<&'static Voice>,
     /// The face and person models, or the scene model, it downloads.
     vision: Vec<Model>,
     /// Jobs waiting for the answer; when the last one stops before the user answered, the question closes.
@@ -114,7 +118,7 @@ impl ModelKind {
                  user that Enhance in a clip's Video tab downloads it whenever they want."
             }
             Self::Voice => {
-                "Do not call add_speech again in this conversation. Offer the user the text as a script to read \
+                "Do not ask for a voice again in this conversation. Offer the user the text as a script to read \
                  themselves, put in the voiceover panel with setScript, and tell them that Voiceover › Read aloud \
                  downloads a voice whenever they want."
             }
@@ -133,18 +137,19 @@ pub fn ask_speech(ui: &dyn Ui, cancel: &AtomicBool, progress: &Progress) -> anyh
     if installed() {
         return Ok(());
     }
-    ask(ui, ModelKind::Speech, Vec::new(), None, &installed, cancel, progress)
+    ask(ui, ModelKind::Speech, None, Vec::new(), None, &installed, cancel, progress)
 }
 
 /// Blocks an agent's job until the face and person models, or the scene model, it needs are installed, asking the
 /// user first.
 pub fn ask_vision(ui: &dyn Ui, needed: &[Model], cancel: &AtomicBool, progress: &Progress) -> anyhow::Result<()> {
+    let voice = speak::voice_of(needed);
     let all_of = |set: &[Model]| needed.iter().all(|m| set.contains(m));
     let kind = match needed {
         _ if all_of(models::SCENE) => ModelKind::Scene,
         _ if all_of(models::SEPARATION) => ModelKind::Separation,
         _ if needed.contains(&models::ENLARGER) => ModelKind::Enhance,
-        _ if needed.iter().all(speak::is_part_of_a_voice) => ModelKind::Voice,
+        _ if voice.is_some() => ModelKind::Voice,
         _ => ModelKind::Vision,
     };
     // A question open for another tool's models may download fewer than this one needs; then it asks again.
@@ -155,13 +160,15 @@ pub fn ask_vision(ui: &dyn Ui, needed: &[Model], cancel: &AtomicBool, progress: 
         }
         let size_mb = missing.iter().map(|m| m.size).sum::<u64>().div_ceil(1_000_000) as u32;
         let installed = || models::missing(needed, &models_dir()).is_empty();
-        ask(ui, kind, missing, Some(size_mb), &installed, cancel, progress)?;
+        ask(ui, kind, voice, missing, Some(size_mb), &installed, cancel, progress)?;
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn ask(
     ui: &dyn Ui,
     kind: ModelKind,
+    voice: Option<&'static Voice>,
     vision: Vec<Model>,
     size_mb: Option<u32>,
     installed: &dyn Fn() -> bool,
@@ -175,11 +182,11 @@ fn ask(
             round.waiting += 1;
             round.outcome.clone()
         } else {
-            let question = ModelQuestion { id: new_id(), kind, size_mb };
+            let question = ModelQuestion { id: new_id(), kind, size_mb, voice: voice.map(VoiceInfo::from) };
             ui.show(kind, Some(&question));
             let outcome = Arc::default();
             rounds[slot] =
-                Some(Round { question, vision, waiting: 1, downloading: false, outcome: Arc::clone(&outcome) });
+                Some(Round { question, voice, vision, waiting: 1, downloading: false, outcome: Arc::clone(&outcome) });
             outcome
         }
     };
@@ -236,6 +243,7 @@ pub struct Download {
     pub job_id: String,
     pub cancel: Arc<AtomicBool>,
     question: String,
+    voice: Option<&'static Voice>,
     vision: Vec<Model>,
     model: Option<String>,
 }
@@ -297,14 +305,10 @@ impl Download {
                 progress,
             )
             .map_err(|error| download_failed(error, "the enhancing model")),
-            ModelKind::Voice => nuzky_mcp::vision_models::download_models(
-                &self.vision,
-                false,
-                "Downloading the voice",
-                &self.cancel,
-                progress,
-            )
-            .map_err(|error| download_failed(error, "voice")),
+            ModelKind::Voice => {
+                let voice = self.voice.ok_or_else(|| anyhow::anyhow!("The question names no voice"))?;
+                nuzky_mcp::read_aloud::download(voice, &self.cancel, progress)
+            }
         }
     }
 
@@ -361,6 +365,12 @@ pub fn answer(
         rounds[slot] = None;
         return Ok(None);
     }
+    let voice = current.voice;
+    if let Some(voice) = voice
+        && !nuzky_mcp::read_aloud::agreed(voice)
+    {
+        return Err(format!("TERMS_NOT_AGREED: Agree to the terms of the voice {} first.", voice.name));
+    }
     let (job_id, busy) = match kind {
         ModelKind::Speech => (format!("speech-model:{id}"), "The speech model is already downloading"),
         ModelKind::Vision => (format!("vision-models:{id}"), "The face and person models are already downloading"),
@@ -369,7 +379,9 @@ pub fn answer(
             (format!("separation-model:{id}"), "The voice separation model is already downloading")
         }
         ModelKind::Enhance => (format!("enhance-model:{id}"), "The enhancing model is already downloading"),
-        ModelKind::Voice => (format!("voice-model:{id}"), "A voice is already downloading"),
+        ModelKind::Voice => {
+            (voice.map_or_else(|| format!("voice-model:{id}"), download_job), "The voice is already downloading")
+        }
     };
     // Another download of the same models runs, e.g. the cover editor's: the question stays until it ends.
     let Some(cancel) = jobs.register(&job_id) else {
@@ -379,5 +391,5 @@ pub fn answer(
     kind.close(ui);
     current.downloading = true;
     let vision = current.vision.clone();
-    Ok(Some(Download { kind, job_id, cancel, question: id.to_owned(), vision, model }))
+    Ok(Some(Download { kind, job_id, cancel, question: id.to_owned(), voice, vision, model }))
 }

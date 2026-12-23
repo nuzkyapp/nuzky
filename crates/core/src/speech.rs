@@ -9,7 +9,8 @@ use anyhow::Context;
 use nuzky_analysis::{CaptionGrouping, VAD_MODEL, models_dir};
 use nuzky_engine::edit::{CaptionPreset, TimeRange};
 use nuzky_engine::model::{Animation, Asset, Project, TextStyle};
-use nuzky_mcp::model_download::{self, Integrity, huggingface};
+pub use nuzky_mcp::model_download::free_bytes;
+use nuzky_mcp::model_download::{self, Integrity, check_room, huggingface};
 use nuzky_mcp::transcript::{
     self, MODELS, Timing, VAD_INTEGRITY, download_failed, download_speech, missing_model_bytes, model_path,
 };
@@ -187,46 +188,6 @@ fn missing_setup_bytes(id: &str, language: &str, model_size: u64) -> u64 {
             .map_or(0, |model| missing_model_bytes(&models_dir().join(model.file), model.size))
 }
 
-/// The space left for files in `path`, or in the nearest folder above it that exists.
-pub fn free_bytes(path: &Path) -> Option<u64> {
-    #[cfg(debug_assertions)]
-    if let Some(mb) = std::env::var("NUZKY_TEST_FREE_MB").ok().and_then(|value| value.parse::<u64>().ok()) {
-        return Some(mb * 1_048_576);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        let existing = path.ancestors().find(|ancestor| ancestor.exists())?;
-        let path = std::ffi::CString::new(existing.as_os_str().as_bytes()).ok()?;
-        let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-        // SAFETY: path is NUL-terminated and stats points to writable storage of the required size.
-        if unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) } != 0 {
-            return None;
-        }
-        // SAFETY: statvfs initialized stats on success.
-        let stats = unsafe { stats.assume_init() };
-        #[allow(clippy::unnecessary_cast, reason = "statvfs field widths differ between Unix targets")]
-        Some(stats.f_bavail as u64 * stats.f_frsize as u64)
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        let existing = path.ancestors().find(|ancestor| ancestor.exists())?;
-        let wide: Vec<u16> = existing.as_os_str().encode_wide().chain([0]).collect();
-        let mut available = 0u64;
-        // SAFETY: wide is NUL-terminated, available is writable, and the two totals may be null.
-        let ok = unsafe {
-            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
-                wide.as_ptr(),
-                &mut available,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
-        (ok != 0).then_some(available)
-    }
-}
-
 /// Checks that speech model `model` and what recognising `language` needs beside it can be downloaded and fit; answers
 /// the size of the model's own file.
 pub fn check_setup(model: &str, language: &str) -> Result<u64, String> {
@@ -234,12 +195,7 @@ pub fn check_setup(model: &str, language: &str) -> Result<u64, String> {
         return Err("Unknown speech model".into());
     };
     nuzky_analysis::check_language(language).map_err(|e| format!("{e:#}"))?;
-    let missing = missing_setup_bytes(model, language, integrity.size);
-    if let Some(free) = free_bytes(&models_dir())
-        && missing > free
-    {
-        return Err(format!("NO_SPACE: {} MB", (missing - free).div_ceil(1_048_576)));
-    }
+    check_room(missing_setup_bytes(model, language, integrity.size)).map_err(|e| format!("{e:#}"))?;
     Ok(integrity.size)
 }
 

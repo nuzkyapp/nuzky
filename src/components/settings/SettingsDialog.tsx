@@ -55,6 +55,7 @@ const ENTRIES: { label: string; pane: Pane; target: string; words?: string }[] =
   { label: "Captions model", pane: "models", target: "speech", words: "fast balanced most accurate whisper transcript remove delete" },
   { label: "Names", pane: "models", target: "names", words: "glossary vocabulary spelling words brands tools transcript captions recognition" },
   { label: "Face and person models", pane: "models", target: "vision", words: "faces people cover blur reframe" },
+  { label: "Voices", pane: "models", target: "voices", words: "read aloud voiceover speech text czech klara marek remove delete" },
   { label: "Freesound key", pane: "sounds", target: "freesound", words: "api key sound effects search" },
   { label: "yt-dlp", pane: "sounds", target: "ytdlp", words: "youtube music download link" },
   { label: "Run plugins automatically", pane: "plugins", target: "plugins-auto", words: "after import before export" },

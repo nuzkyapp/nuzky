@@ -330,7 +330,7 @@ fn catalog() -> Result<Vec<Tool>> {
         )?,
         tool::<params::AddSpeech>(
             "add_speech",
-            "Have a voice on this computer read English text aloud onto an audio track, only when the user asks for a voice; read the guide's voiceover topic first, which names the voices. LANGUAGE_NOT_SPOKEN: tell the user there is no voice for that language; never respell or translate the text unasked. A job inside run_id; wait with job action wait. New speech needs voice and start_us. With clip_id a clip read aloud before says the new text in its place, and its captions follow. Never transcribe it: its word times are known. Result: clip_id, track_id, asset_id, start_us, end_us, words, captions, talks_over, past_the_picture_us, revision. A missing voice asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without it.",
+            "Have a voice on this computer read English or Czech text aloud onto an audio track, only when the user asks for a voice; read the guide's voiceover topic first, which names the voices. LANGUAGE_NOT_SPOKEN: use the voice it names, or tell the user there is none; never respell or translate the text unasked. A job inside run_id; wait with job action wait. New speech needs voice and start_us. With clip_id a clip read aloud before says the new text in its place, and its captions follow. Never transcribe it: its word times are known. Result: clip_id, track_id, asset_id, start_us, end_us, words, captions, talks_over, past_the_picture_us, revision. A missing voice asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without it.",
         )?,
         tool::<params::Transcribe>(
             "transcribe",

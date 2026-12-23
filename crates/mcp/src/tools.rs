@@ -2046,7 +2046,6 @@ impl Backend {
     /// Reads text aloud and puts it on the timeline, or in the place of speech there, as one edit of the run.
     fn add_speech(&self, args: AddSpeech, state: &SessionState) -> Result<Value> {
         owns_run(state, &args.run_id)?;
-        read_aloud::check_text(&args.text)?;
         let place = match (&args.clip_id, args.start_us) {
             (Some(_), Some(_)) => {
                 anyhow::bail!("INVALID_ARGUMENTS: speech with clip_id keeps its place; leave out start_us")
@@ -2064,6 +2063,7 @@ impl Backend {
             (None, Some((.., speech))) => read_aloud::voice(&speech.voice)?,
             (None, None) => anyhow::bail!("INVALID_ARGUMENTS: new speech needs a voice"),
         };
+        read_aloud::check_text(&args.text, voice)?;
         vision_models::check(&voice.models(), &self.voice_refused)?;
         let refused = self.voice_refused.clone();
         let host = Arc::downgrade(&self.host);

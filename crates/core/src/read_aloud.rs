@@ -1,20 +1,18 @@
 //! A commentary read aloud from the text in the voiceover panel (`nuzky_mcp::read_aloud`): the voices to choose from,
-//! listening to one, and putting the speech on the timeline as one undo step, the voice's model downloaded first.
+//! listening to one, downloading one and removing it, and putting the speech on the timeline as one undo step. An
+//! English voice is downloaded as it first reads; an optional one only when the person says so.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use nuzky_analysis::models_dir;
 use nuzky_engine::edit::EditCmd;
 use nuzky_mcp::read_aloud::{self, Made, Place};
-use nuzky_mcp::transcript::download_failed;
-use nuzky_mcp::vision_models::download_models;
 use nuzky_session::{Expect, Stamp};
-use nuzky_vision::models;
-use nuzky_vision::speak::{SAMPLE, VOICES, Voice};
+use nuzky_vision::models::Model;
+use nuzky_vision::speak::{VOICES, Voice};
 use serde::Serialize;
 
-use crate::jobs::{Open, Report, check_cancelled};
+use crate::jobs::{Jobs, Open, Report, check_cancelled, kind};
 
 const SWITCHED: &str = "Another project was opened, so the speech was not added.";
 /// Of a job that downloads a voice first, the part the download takes.
@@ -29,10 +27,52 @@ pub struct VoiceInfo {
     pub name: String,
     /// The language and accent as people read them.
     pub speaks: String,
-    /// What it says to be heard before there is a text.
-    pub sample: String,
-    /// What its first use downloads; 0 once it is here.
+    /// It is downloaded only once the person said yes, not as it first reads.
+    pub optional: bool,
+    /// What to expect of a voice that is not as good as the others.
+    pub caution: Option<String>,
+    /// What the person agrees to before it is downloaded.
+    pub terms: Option<VoiceTerms>,
+    pub size_mb: u32,
+    /// What is left to download; 0 once it is here.
     pub download_mb: u32,
+    /// The voices with the same one share a model and are removed together.
+    pub model: String,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceTerms {
+    pub name: String,
+    /// What the person has to do.
+    pub duty: String,
+    /// What the voice must not be used for.
+    pub forbidden: Vec<String>,
+    pub agreed: bool,
+}
+
+impl From<&Voice> for VoiceInfo {
+    fn from(voice: &Voice) -> Self {
+        let mb = |bytes: u64| bytes.div_ceil(1_000_000) as u32;
+        let models: Vec<Model> = voice.models();
+        Self {
+            id: voice.id.into(),
+            name: voice.name.into(),
+            speaks: voice.speaks.into(),
+            optional: voice.optional,
+            caution: voice.caution.map(Into::into),
+            terms: voice.terms.map(|terms| VoiceTerms {
+                name: terms.name.into(),
+                duty: terms.duty.into(),
+                forbidden: terms.forbidden.iter().map(|&use_| use_.into()).collect(),
+                agreed: read_aloud::agreed(voice),
+            }),
+            size_mb: mb(models.iter().map(|model| model.size).sum()),
+            download_mb: mb(read_aloud::left(voice)),
+            model: models[0].file.into(),
+        }
+    }
 }
 
 /// The voices there are, or why none can speak on this computer.
@@ -42,16 +82,25 @@ pub fn voices() -> Result<Vec<VoiceInfo>, String> {
         "VOICES_UNAVAILABLE: Text can't be read aloud on this computer, as the part of Nuzky that runs voices did not start. Recording works."
             .to_owned()
     })?;
-    let dir = models_dir();
-    let info = |voice: &Voice| VoiceInfo {
-        id: voice.id.into(),
-        name: voice.name.into(),
-        speaks: voice.speaks.into(),
-        sample: SAMPLE.into(),
-        download_mb: models::missing(&voice.models(), &dir).iter().map(|m| m.size).sum::<u64>().div_ceil(1_000_000)
-            as u32,
-    };
-    Ok(VOICES.iter().map(info).collect())
+    Ok(VOICES.iter().map(VoiceInfo::from).collect())
+}
+
+/// The id of the job that downloads a voice, also when an agent asked for it, so it never downloads twice.
+pub fn download_job(voice: &Voice) -> String {
+    format!("voice-model:{}", voice.id)
+}
+
+/// Removes the voice and those that share its model, to free their space. Refused while a text is read aloud, by a job of
+/// `jobs` or one of `others` (the agents' jobs), or while a voice downloads.
+pub fn remove(jobs: &Jobs, others: Vec<&str>, id: &str) -> anyhow::Result<()> {
+    let voice = read_aloud::voice(id)?;
+    // Held while the files go, so nothing starts to read with them in between.
+    let running = jobs.lock().unwrap();
+    for busy in running.keys().map(|id| kind(id)).chain(others) {
+        anyhow::ensure!(busy != "voice-model", "MODEL_IN_USE: Wait for the voice to download, then remove it.");
+        anyhow::ensure!(busy != "speech", "MODEL_IN_USE: Wait until the text is read aloud, then remove the voice.");
+    }
+    read_aloud::remove(voice)
 }
 
 /// What the panel asks for.
@@ -73,14 +122,16 @@ fn read(
     report: Report,
 ) -> anyhow::Result<(&'static Voice, Made)> {
     let voice = read_aloud::voice(&request.voice)?;
-    read_aloud::check_text(&request.text)?;
+    read_aloud::check_text(&request.text, voice)?;
     nuzky_vision::runtime::require()?;
-    let needed = voice.models();
-    let downloads = !models::missing(&needed, &models_dir()).is_empty();
+    let downloads = read_aloud::left(voice) > 0;
+    anyhow::ensure!(
+        !downloads || !voice.optional,
+        "VOICE_NOT_DOWNLOADED: The voice {} is not on this computer. Download it first.",
+        voice.name
+    );
     if downloads {
-        let phase = format!("Downloading the voice {}", voice.name);
-        download_models(&needed, false, &phase, cancel, |value, phase| report(value * DOWNLOAD, Some(phase)))
-            .map_err(|error| download_failed(error, "voice"))?;
+        read_aloud::download(voice, cancel, |value, phase| report(value * DOWNLOAD, Some(phase)))?;
     }
     let from = if downloads { DOWNLOAD } else { 0.0 };
     report(from, Some("Reading aloud"));

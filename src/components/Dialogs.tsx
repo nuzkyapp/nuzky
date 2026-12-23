@@ -10,7 +10,7 @@ import { OpenedDraftDialog } from "./home/OpenedDraftDialog";
 import { ImproveDialog } from "./ImproveDialog";
 import { KeysQuestionDialog } from "./KeysQuestionDialog";
 import { SwitchDialog } from "./home/SwitchConfirm";
-import { EnhanceModelDialog, ModelQuestionDialog, SplitSoundDialog } from "./ModelQuestionDialog";
+import { EnhanceModelDialog, ModelQuestionDialog, SplitSoundDialog, VoiceDialog } from "./ModelQuestionDialog";
 import { SettingsDialog } from "./settings/SettingsDialog";
 import { SetupDialog } from "./setup/SetupDialog";
 import { ShareDialog } from "./ShareDialog";
@@ -45,6 +45,7 @@ export default function Dialogs() {
       <ModelQuestionDialog kind="voice" />
       <SplitSoundDialog />
       <EnhanceModelDialog />
+      <VoiceDialog />
       <EnhanceDialog />
       <OpenedDraftDialog />
       <BugReportDialog />

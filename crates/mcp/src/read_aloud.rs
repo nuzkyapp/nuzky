@@ -2,6 +2,7 @@
 //! project's recordings with the text and the voice, the times of its words as its transcript, and the edits that put
 //! it on the timeline or in the place of the speech it was before, captions included.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -18,8 +19,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::model_download::check_room;
 use crate::params::Captions;
-use crate::transcript::Derived;
+use crate::transcript::{Derived, download_failed, missing_model_bytes};
 
 /// The transcript's `model` and `alignment` of speech Nuzky made: nothing recognised it, the voice gave its times.
 const MADE: &str = "read-aloud";
@@ -41,26 +43,121 @@ pub fn voice(id: &str) -> Result<&'static Voice> {
     })
 }
 
-/// The text a voice reads: something in English, and no more than a voiceover script may hold.
-pub fn check_text(text: &str) -> Result<&str> {
+/// The text `voice` reads: something in its language, and no more than a voiceover script may hold.
+pub fn check_text<'a>(text: &'a str, voice: &Voice) -> Result<&'a str> {
     let text = text.trim();
     ensure!(!text.is_empty(), "NOTHING_TO_SAY: Write what the voice should say.");
     ensure!(
         text.chars().count() <= MAX_SCRIPT_CHARS,
         "TEXT_TOO_LONG: A voice reads at most {MAX_SCRIPT_CHARS} characters at once."
     );
-    if let Some(why) = no_voice_for(text) {
-        bail!("LANGUAGE_NOT_SPOKEN: {why}");
+    if let Some(no) = no_voice_for(text, voice) {
+        let known = no.instead.iter().filter_map(|id| speak::voice(id)).map(|v| format!("{} ({})", v.id, v.speaks));
+        let known: Vec<String> = known.collect();
+        let instead = if known.is_empty() { "".into() } else { format!(" There are also {}.", known.join(", ")) };
+        bail!("LANGUAGE_NOT_SPOKEN: {}{instead}", no.why);
     }
     Ok(text)
 }
 
-/// Why no voice may read the text: it is in a language none speaks, and read as if it were English it would be gibberish.
-pub fn no_voice_for(text: &str) -> Option<String> {
-    speak::unspoken(text).map(|language| match language {
-        "" => "This text does not look English, and the voices speak only English.".to_owned(),
-        language => format!("There is no {language} voice yet. The voices speak only English."),
-    })
+/// Why a voice may not read a text: it is in another language, and read as if it were its own it would be gibberish.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct NoVoice {
+    pub why: String,
+    /// The voices that speak the text's language, or may when it is not known.
+    pub instead: Vec<String>,
+}
+
+pub fn no_voice_for(text: &str, voice: &Voice) -> Option<NoVoice> {
+    let language = speak::unspoken(text, voice.language)?;
+    let instead: Vec<&Voice> = VOICES
+        .iter()
+        .filter(|v| v.language != voice.language && (v.speaks == language || language.is_empty()))
+        .collect();
+    let own = voice.speaks.split(" (").next().unwrap_or(voice.speaks);
+    let why = match language {
+        "" => format!("This text does not look {own}, and {} speaks only {own}.", voice.name),
+        language if instead.is_empty() => {
+            format!("There is no {language} voice yet, and {} speaks only {own}.", voice.name)
+        }
+        language => format!("This text is in {language}, and {} speaks only {own}.", voice.name),
+    };
+    Some(NoVoice { why, instead: instead.iter().map(|voice| voice.id.into()).collect() })
+}
+
+/// Where it is kept which terms the person agreed to, by voice.
+fn agreements() -> PathBuf {
+    nuzky_session::store::data_dir().join("voice-terms.json")
+}
+
+fn agreed_terms() -> BTreeMap<String, String> {
+    std::fs::read(agreements()).ok().and_then(|json| serde_json::from_slice(&json).ok()).unwrap_or_default()
+}
+
+/// Whether the voice may be downloaded: it has no terms, or the person agreed to them as they are now.
+pub fn agreed(voice: &Voice) -> bool {
+    voice.terms.is_none_or(|terms| agreed_terms().get(voice.id).is_some_and(|url| url == terms.url))
+}
+
+/// Keeps that the person agreed to the voice's terms.
+pub fn agree(voice: &Voice) -> Result<()> {
+    let Some(terms) = voice.terms else { return Ok(()) };
+    let mut all = agreed_terms();
+    all.insert(voice.id.into(), terms.url.into());
+    write_whole(&agreements(), &serde_json::to_vec_pretty(&all)?)
+}
+
+/// What is left to download of the voice, in bytes.
+pub fn left(voice: &Voice) -> u64 {
+    let dir = nuzky_analysis::models_dir();
+    voice.models().iter().map(|model| missing_model_bytes(&model.path(&dir), model.size)).sum()
+}
+
+/// Downloads the voice, going on where it stopped before. Whoever calls it has asked the person.
+pub fn download(voice: &Voice, cancel: &AtomicBool, progress: impl FnMut(f32, &str)) -> Result<()> {
+    nuzky_vision::runtime::require()?;
+    ensure!(
+        agreed(voice),
+        "TERMS_NOT_AGREED: The voice {} has terms of use that have to be agreed to before it is downloaded.",
+        voice.name
+    );
+    check_room(left(voice))?;
+    let phase = format!("Downloading the voice {}", voice.name);
+    crate::vision_models::download_models(&voice.models(), false, &phase, cancel, progress)
+        .map_err(|error| download_failed(error, "voice"))
+}
+
+/// The voices that speak with the same model, so they are removed together.
+pub fn sharing(voice: &Voice) -> impl Iterator<Item = &'static Voice> {
+    let models = voice.models();
+    VOICES.iter().filter(move |other| other.models().iter().any(|model| models.contains(model)))
+}
+
+/// Deletes the files of the voice and of those that share its model, with what was downloaded of them.
+pub fn remove(voice: &Voice) -> Result<()> {
+    let dir = nuzky_analysis::models_dir();
+    for model in sharing(voice).flat_map(Voice::models) {
+        for path in [model.path(&dir), dir.join(format!("{}.part", model.file))] {
+            match std::fs::remove_file(&path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error).with_context(|| format!("Removing {}", path.display()));
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The voice saying its sample, as a file in the cache.
+pub fn sample(voice: &Voice, cache: &Path) -> Result<PathBuf> {
+    let path = cache.join("speech").join(format!("sample-{}.ogg", voice.id));
+    if std::fs::read(&path).ok().as_deref() != Some(voice.sample) {
+        write_whole(&path, voice.sample)?;
+    }
+    Ok(path)
 }
 
 /// The sound of a text with a voice, in the cache.
@@ -91,7 +188,7 @@ pub fn make(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Made> {
-    let text = check_text(text)?;
+    let text = check_text(text, voice)?;
     let folder = cache.join("speech");
     let models: String = voice.models().iter().map(|model| model.sha256).collect();
     let key = Sha256::digest(format!("{}\n{models}\n{text}", speak::VERSION));
@@ -125,7 +222,9 @@ pub fn made(sound: &str, cache: &Path) -> Result<PathBuf> {
 /// Writes a file under another name first, so nobody reads half of it.
 fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
     let part = path.with_extension(format!("{}.part", new_id()));
-    std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, path)).with_context(|| {
+    let folder = path.parent().context("The file has no folder")?;
+    let written = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&part, bytes));
+    written.and_then(|()| std::fs::rename(&part, path)).with_context(|| {
         let _ = std::fs::remove_file(&part);
         format!("Writing {}. Free some disk space and try again", path.display())
     })
@@ -134,7 +233,7 @@ fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
 /// Keeps what was `made` from `text` as a file of the project's own beside the recorded voiceovers, and stores when its
 /// words are said, so captions and the transcript have them without recognising anything.
 pub fn keep(made: &Made, text: &str, voice: &Voice, transcripts: &TranscriptStore) -> Result<Asset> {
-    let text = check_text(text)?;
+    let text = check_text(text, voice)?;
     let folder = nuzky_session::store::data_dir().join("recordings");
     std::fs::create_dir_all(&folder).with_context(|| format!("Creating {}", folder.display()))?;
     let path = folder.join(format!("voiceover-{}.wav", new_id()));
@@ -341,6 +440,11 @@ pub fn list() -> Value {
         let missing = nuzky_vision::models::missing(&voice.models(), &models);
         json!({
             "id": voice.id, "name": voice.name, "language": voice.language, "speaks": voice.speaks,
+            "optional": voice.optional, "caution": voice.caution, "sample_text": voice.sample_text(),
+            "terms": voice.terms.map(|terms| json!({
+                "name": terms.name, "url": terms.url, "duty": terms.duty, "never_use_for": terms.forbidden,
+                "agreed": agreed(voice),
+            })),
             "downloaded": missing.is_empty(),
             "download_mb": missing.iter().map(|m| m.size).sum::<u64>().div_ceil(1_000_000),
         })

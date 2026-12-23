@@ -1751,6 +1751,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fancy-regex"
+version = "0.20.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0a2e16b9a584b602f1e0e5e22c30ca0906786088c27500653e432d086def8b53"
+dependencies = [
+ "bit-set 0.8.0",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4152,17 +4163,22 @@ name = "nuzky-vision"
 version = "0.1.21-alpha"
 dependencies = [
  "anyhow",
+ "candle-core",
  "dunce",
  "espeak-ng",
+ "gemm",
  "log",
  "nuzky-engine",
  "ort",
  "png 0.18.1",
+ "rayon",
  "realfft",
  "serde",
  "serde_json",
  "sha2 0.11.0",
+ "unicode-normalization",
  "whatlang",
+ "zyphra-textnorm",
 ]
 
 [[package]]
@@ -6841,7 +6857,7 @@ dependencies = [
  "dary_heap",
  "derive_builder",
  "esaxx-rs",
- "fancy-regex",
+ "fancy-regex 0.17.0",
  "getrandom 0.3.4",
  "itertools 0.14.0",
  "log",
@@ -8679,4 +8695,14 @@ dependencies = [
  "serde",
  "syn 3.0.6",
  "winnow 1.0.4",
+]
+
+[[package]]
+name = "zyphra-textnorm"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5b6b14874a81457eee6e6e51616e4aab7e4599a988f7f7eeab620055066970b2"
+dependencies = [
+ "fancy-regex 0.20.2",
+ "regex",
 ]

@@ -1,24 +1,24 @@
 import { useEffect, useRef, useState } from "react";
 import { Loader2, Play, Plus, Square, TriangleAlert } from "lucide-react";
 import { api } from "../../lib/api";
-import { addBlocker, addSpeech, draft, listen, loadVoices, pickVoice, selectedSpeech, setCaptions, stopSpeech, toggleSample, useReadAloud } from "../../lib/readAloud";
+import { addBlocker, addSpeech, askForVoice, draft, listen, loadVoices, pickVoice, selectedSpeech, setCaptions, stopSpeech, useReadAloud, voiceJob } from "../../lib/readAloud";
 import { stopPreview, useSounds } from "../../lib/sounds";
 import { useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
-import type { VoiceInfo } from "../../lib/types";
+import type { NoVoice, VoiceInfo } from "../../lib/types";
+import { formatBytes } from "../settings/parts";
 import { useToastsAbove } from "../Toasts";
-import { Button, Checkbox, IconButton, LockReason, ProgressBar, useLockReason } from "../ui";
+import { Button, Checkbox, LockReason, ProgressBar, useLockReason } from "../ui";
+import { TermsLink, VoiceSample } from "../VoiceTerms";
 import { Select } from "./SpeechControls";
 import { SCRIPT, ScriptField } from "./ScriptField";
 
-/** The voice to read with, by language, and a sentence it says to be heard before there is a text. */
+const option = (v: VoiceInfo) => [v.name, v.speaks, v.optional && v.downloadMb > 0 && formatBytes(v.downloadMb * 1e6)].filter(Boolean).join(" · ");
+
+/** The voice to read with, by language, its sample, and what to know of one that is not as good or has terms. */
 function VoicePicker({ voices, value, onChange }: { voices: VoiceInfo[]; value: string; onChange: (id: string) => void }) {
-  const sample = useSounds((s) => (s.preview?.id === `voice:${value}` ? s.preview : null));
   const voice = voices.find((v) => v.id === value);
   const languages = [...new Set(voices.map((v) => v.speaks))];
-  const reading = useReadAloud((s) => !!s.job);
-  const first = voice?.downloadMb ? `, after a download of ${voice.downloadMb} MB` : "";
-  const label = sample ? "Stop the sample" : reading ? "Play a sample: wait until the voice has read" : `Play a sample of ${voice?.name ?? "the voice"}${first}`;
   return (
     <div className="shrink-0">
       <label htmlFor="read-aloud-voice" className="mb-1.5 block text-[12px] leading-4 text-muted">
@@ -26,7 +26,7 @@ function VoicePicker({ voices, value, onChange }: { voices: VoiceInfo[]; value: 
       </label>
       <div className="flex items-center gap-1.5">
         <div className="min-w-0 flex-1">
-          <Select id="read-aloud-voice" data-read-aloud-voice value={value} onChange={(e) => onChange(e.target.value)}>
+          <Select id="read-aloud-voice" data-read-aloud-voice aria-describedby={voice?.caution ? "read-aloud-caution" : undefined} value={value} onChange={(e) => onChange(e.target.value)}>
             {!voice && <option value={value}>A voice this Nuzky does not have</option>}
             {languages.map((speaks) => (
               <optgroup key={speaks} label={speaks}>
@@ -34,29 +34,39 @@ function VoicePicker({ voices, value, onChange }: { voices: VoiceInfo[]; value: 
                   .filter((v) => v.speaks === speaks)
                   .map((v) => (
                     <option key={v.id} value={v.id}>
-                      {v.name} · {speaks}
+                      {option(v)}
                     </option>
                   ))}
               </optgroup>
             ))}
           </Select>
         </div>
-        <IconButton label={label} aria-pressed={!!sample} disabled={!voice || (reading && !sample)} onClick={() => voice && toggleSample(voice)} data-voice-sample>
-          {sample?.loading ? <Loader2 size={15} className="animate-spin" /> : sample ? <Square size={12} fill="currentColor" /> : <Play size={14} fill="currentColor" />}
-        </IconButton>
+        {voice && <VoiceSample voice={voice} />}
       </div>
+      {voice?.caution && (
+        <p id="read-aloud-caution" className="mt-2 text-[12px] leading-4 text-muted">
+          {voice.caution}
+          {voice.terms && voice.downloadMb === 0 && (
+            <>
+              {" "}
+              {voice.terms.duty} <TermsLink voice={voice} />
+            </>
+          )}
+        </p>
+      )}
     </div>
   );
 }
 
-/** Why no voice may read the text, asked once the creator stops typing for a moment. */
-function useNoVoice(text: string) {
-  const [refused, setRefused] = useState<string | null>(null);
+/** Why the voice may not read the text, asked once the creator stops typing for a moment. */
+function useNoVoice(text: string, voice: string | undefined) {
+  const [refused, setRefused] = useState<(NoVoice & { voice: string }) | null>(null);
   useEffect(() => {
+    if (!voice) return;
     let live = true;
     const wait = setTimeout(() => {
-      api.noVoiceFor(text).then(
-        (why) => live && setRefused(why),
+      api.noVoiceFor(text, voice).then(
+        (no) => live && setRefused(no && { ...no, voice }),
         () => live && setRefused(null),
       );
     }, 250);
@@ -64,8 +74,44 @@ function useNoVoice(text: string) {
       live = false;
       clearTimeout(wait);
     };
-  }, [text]);
-  return text.trim() ? refused : null;
+  }, [text, voice]);
+  return text.trim() && refused?.voice === voice ? refused : null;
+}
+
+/** How far the work is, with Stop, in the place of the buttons. */
+function Working({ phase, progress, onStop }: { phase: string; progress: number; onStop: () => void }) {
+  return (
+    <LockReason.Provider value={null}>
+      <div role="status" data-speech-job>
+        <p className="mb-2 flex justify-between gap-2 text-[12px] leading-4 text-muted">
+          <span className="truncate">{phase}…</span>
+          <span className="tabular">{progress > 0 ? `${Math.round(progress * 100)}%` : ""}</span>
+        </p>
+        <ProgressBar value={progress} label={phase} />
+        <Button pill className="mt-3 h-9 w-full" onClick={onStop}>
+          Stop
+        </Button>
+      </div>
+    </LockReason.Provider>
+  );
+}
+
+/** What an optional voice that is not on this computer needs: its size and Download, in the place of the buttons. */
+function GetVoice({ voice }: { voice: VoiceInfo }) {
+  const job = useEditor((s) => s.jobs[voiceJob(voice.id)]);
+  if (job?.status === "running") return <Working phase={job.phase ?? `Downloading the voice ${voice.name}`} progress={job.progress} onStop={() => void api.cancelJob(job.id)} />;
+  const started = voice.downloadMb < voice.sizeMb;
+  const [left, whole] = [voice.downloadMb, voice.sizeMb].map((mb) => formatBytes(mb * 1e6));
+  return (
+    <LockReason.Provider value={null}>
+      <p className="tabular mb-2 text-[12px] leading-4 text-muted">
+        {started ? `${voice.name} is partly downloaded, ${left} of ${whole} left.` : `${voice.name} is a one-time download of ${whole} and then reads on this computer.`}
+      </p>
+      <Button variant="primary" pill className="h-9 w-full" onClick={() => askForVoice(voice)} data-get-voice>
+        {started ? "Continue download" : `Download ${voice.name}…`}
+      </Button>
+    </LockReason.Provider>
+  );
 }
 
 /** Whether captions say what the clip says and change with it, asked again after every edit. */
@@ -91,7 +137,7 @@ function useCaptioned(clipId: string | undefined) {
  * speech selected there, its text and voice are changed and it is read again in its place.
  */
 export function ReadAloud() {
-  const { voices, unavailable, captions, job, failed, drafts } = useReadAloud();
+  const { voices, unavailable, captions, job, failed, drafts, notDownloaded } = useReadAloud();
   const picked = useReadAloud((s) => s.voice);
   const project = useEditor((s) => s.snap?.project);
   const selection = useEditor((s) => s.selection);
@@ -107,7 +153,11 @@ export function ReadAloud() {
   const voiceId = change?.voice ?? picked;
   const voice = voices?.find((v) => v.id === voiceId);
   const follows = useCaptioned(edited?.clip.id);
-  const unspoken = useNoVoice(text);
+  const unspoken = useNoVoice(text, voice?.id);
+  const wanted = !!voice?.optional && voice.downloadMb > 0;
+  const error = wanted ? notDownloaded[voiceId] : failed;
+  const downloading = useEditor((s) => s.jobs[voiceJob(voiceId)]?.status === "running");
+  const pick = (id: string) => (edited ? draft(edited.clip.id, edited.speech, { voice: id }) : pickVoice(id));
 
   useEffect(() => useReadAloud.setState({ failed: null }), [text, edited?.clip.id]);
 
@@ -116,7 +166,7 @@ export function ReadAloud() {
   const held = useRef(false);
   useEffect(() => {
     if (held.current && document.activeElement === document.body) footer.current?.querySelector<HTMLElement>("button")?.focus();
-  }, [job, playing]);
+  }, [job, playing, wanted, downloading]);
 
   // As in recording, toasts stay above the buttons.
   useToastsAbove(footer, !unavailable && !!voices);
@@ -130,13 +180,11 @@ export function ReadAloud() {
     );
   if (!voices) return null;
 
-  const noVoice = voice ? unspoken : "Pick a voice first";
+  const noVoice = voice ? (unspoken?.why ?? null) : "Pick a voice first";
   const blocker = noVoice ?? addBlocker(project, playhead, text, edited ? !!drafts[edited.clip.id] || (captions && !follows) : null);
   const add = () => {
-    if (!blocker && !lock && !job) void addSpeech(edited && { id: edited.clip.id, text }, voiceId, captions && !follows);
+    if (!blocker && !lock && !job && !wanted) void addSpeech(edited && { id: edited.clip.id, text }, voiceId, captions && !follows);
   };
-  const percent = running && running.progress > 0 ? `${Math.round(running.progress * 100)}%` : "";
-  const phase = running?.phase ?? "Reading aloud";
   return (
     <div
       className="flex min-h-0 flex-1 flex-col"
@@ -148,7 +196,7 @@ export function ReadAloud() {
       }}
     >
       <LockReason.Provider value={null}>
-        <VoicePicker voices={voices} value={voiceId} onChange={(id) => (edited ? draft(edited.clip.id, edited.speech, { voice: id }) : pickVoice(id))} />
+        <VoicePicker voices={voices} value={voiceId} onChange={pick} />
       </LockReason.Provider>
       {edited && change ? (
         <>
@@ -175,35 +223,39 @@ export function ReadAloud() {
           />
         </>
       ) : (
-        <ScriptField disabled={lock} label="Text" placeholder="Paste or write in English what the voice should say" />
+        <ScriptField disabled={lock} label="Text" placeholder={`Paste or write in ${voice?.speaks.split(" (")[0] ?? "English"} what the voice should say`} />
       )}
 
       <div ref={footer} className="shrink-0 pt-3 pb-3.5" onClickCapture={() => (held.current = !!footer.current?.contains(document.activeElement))}>
-        {failed && !job && (
+        {error && !job && !(wanted && downloading) && (
           <p role="alert" data-speech-error className="mb-2 flex items-start gap-1.5 text-[12px] leading-4 text-fg">
             <TriangleAlert size={14} className="mt-px shrink-0 text-danger" />
-            <span>{failed}</span>
+            <span>{error}</span>
           </p>
         )}
-        {unspoken && !failed && !job && (
+        {unspoken && !error && !job && (
           <p role="status" data-no-voice className="mb-2 flex items-start gap-1.5 text-[12px] leading-4 text-fg">
             <TriangleAlert size={14} className="mt-px shrink-0 text-warn" />
-            <span>{unspoken} You can say it yourself with Record.</span>
+            <span className="min-w-0">
+              {unspoken.why} {!unspoken.instead.length && "You can say it yourself with Record."}
+              <LockReason.Provider value={null}>
+                <span className="mt-2 flex flex-wrap gap-1.5 empty:hidden">
+                  {voices
+                    .filter((v) => unspoken.instead.includes(v.id))
+                    .map((v) => (
+                      <Button key={v.id} className="h-7 px-2.5 text-[12px]" onClick={() => pick(v.id)}>
+                        Use {v.name}
+                      </Button>
+                    ))}
+                </span>
+              </LockReason.Provider>
+            </span>
           </p>
         )}
         {job ? (
-          <LockReason.Provider value={null}>
-            <div role="status" data-speech-job>
-              <p className="mb-2 flex justify-between gap-2 text-[12px] leading-4 text-muted">
-                <span className="truncate">{phase}…</span>
-                <span className="tabular">{percent}</span>
-              </p>
-              <ProgressBar value={running?.progress ?? 0} label={phase} />
-              <Button pill className="mt-3 h-9 w-full" onClick={stopSpeech}>
-                Stop
-              </Button>
-            </div>
-          </LockReason.Provider>
+          <Working phase={running?.phase ?? "Reading aloud"} progress={running?.progress ?? 0} onStop={stopSpeech} />
+        ) : wanted ? (
+          <GetVoice voice={voice} />
         ) : (
           <>
             {!follows && <Checkbox label="Add captions" checked={captions} onChange={setCaptions} />}
