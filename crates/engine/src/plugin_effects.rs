@@ -308,6 +308,10 @@ fn nuzky_frame() -> vec4<f32> {
     return nuzky_effect.frame;
 }
 
+fn nuzky_shown(c: vec4<f32>) -> vec4<f32> {
+    return clamp(c, vec4<f32>(0.0), vec4<f32>(1.0));
+}
+
 fn nuzky_pixel(uv: vec2<f32>) -> Pixel {
     var p: Pixel;
     p.uv = uv;
@@ -329,11 +333,27 @@ struct Pixel {
 @group(0) @binding(2) var nuzky_next: texture_2d<f32>;
 
 fn nuzky_straight(c: vec4<f32>) -> vec4<f32> {
-    var rgb = select(vec3<f32>(0.0), c.rgb / c.a, c.a > 0.0);
+    let rgb = clamp(select(vec3<f32>(0.0), c.rgb / c.a, c.a > 0.0), vec3<f32>(0.0), vec3<f32>(1.0));
     if nuzky_effect.info.w > 0.0 {
-        rgb = nuzky_hdr_to_sdr(rgb, nuzky_effect.info.w);
+        return vec4<f32>(nuzky_hlg_to_wide(rgb), c.a);
     }
-    return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), c.a);
+    return vec4<f32>(rgb, c.a);
+}
+
+// HLG as a transition sees it in an HDR export: encoded as SDR is, with 1 at reference white and brighter light above
+// it, so a picture a transition passes on comes out as it went in. The primaries stay BT.2020.
+fn nuzky_hlg_to_wide(e: vec3<f32>) -> vec3<f32> {
+    let scene = select((exp((e - 0.55991073) / 0.17883277) + 0.28466892) / 12.0, e * e / 3.0, e <= vec3<f32>(0.5));
+    let display = scene * pow(max(dot(scene, nuzky_bt2020_luma), 1e-6), 0.2);
+    return pow(max(display / 0.203, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.4));
+}
+
+fn nuzky_shown(c: vec4<f32>) -> vec4<f32> {
+    let a = clamp(c.a, 0.0, 1.0);
+    if nuzky_effect.info.w > 0.0 {
+        return vec4<f32>(nuzky_display_to_hlg(pow(max(c.rgb, vec3<f32>(0.0)), vec3<f32>(2.4)) * 0.203), a);
+    }
+    return vec4<f32>(clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), a);
 }
 
 fn nuzky_from(uv: vec2<f32>) -> vec4<f32> {
@@ -430,7 +450,7 @@ fn nuzky_fs(in: nuzky_vertex) -> @location(0) vec4<f32> {
     let c = nuzky_function(p);
     // NaN and infinity have every exponent bit set; a compiler may fold `c == c` away.
     let finite = (bitcast<vec4<u32>>(c) & vec4<u32>(0x7f800000u)) != vec4<u32>(0x7f800000u);
-    return clamp(select(vec4<f32>(0.0), c, finite), vec4<f32>(0.0), vec4<f32>(1.0));
+    return nuzky_shown(select(vec4<f32>(0.0), c, finite));
 }
 "#;
 

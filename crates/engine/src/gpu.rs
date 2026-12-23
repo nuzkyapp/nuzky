@@ -1774,7 +1774,8 @@ impl Gpu {
 
     /// Compiles an effect's shader once per device. A shader the GPU refuses fails here, inside error scopes, so
     /// wgpu never panics on it.
-    pub fn prepare_effect(&mut self, key: u64, shader: &str) -> std::result::Result<(), String> {
+    /// `look`: it is a transition, which draws in the frames' own format so an HDR export keeps its light.
+    pub fn prepare_effect(&mut self, key: u64, shader: &str, look: bool) -> std::result::Result<(), String> {
         if self.effect_pipelines.contains_key(&key) {
             return Ok(());
         }
@@ -1786,7 +1787,8 @@ impl Gpu {
             source: wgpu::ShaderSource::Wgsl(shader.into()),
         });
         let entries = ["nuzky_vs", "nuzky_fs"];
-        let pipeline = whole_texture_pipeline(&self.device, &self.effect_layout, &module, entries, EFFECT_FORMAT);
+        let format = if look { self.frame_format() } else { EFFECT_FORMAT };
+        let pipeline = whole_texture_pipeline(&self.device, &self.effect_layout, &module, entries, format);
         let errors = [validation.pop(), memory.pop(), internal.pop()].map(pollster::block_on);
         if let Some(error) = errors.into_iter().flatten().next() {
             return Err(format!("the GPU cannot build it: {error}"));
@@ -1933,7 +1935,7 @@ impl Gpu {
         }
         for effect in &layer.effects {
             if let Some(shader) = self.effect_shaders.get(&effect.key).cloned() {
-                self.prepare_effect(effect.key, &shader).map_err(anyhow::Error::msg)?;
+                self.prepare_effect(effect.key, &shader, false).map_err(anyhow::Error::msg)?;
             }
         }
         let EffectTargets { passes, shrunk } = &self.effect_targets[slot];
@@ -1999,7 +2001,7 @@ impl Gpu {
         (w, h): (u32, u32),
     ) -> Result<wgpu::Texture> {
         if let Some(shader) = self.effect_shaders.get(&pass.key).cloned() {
-            self.prepare_effect(pass.key, &shader).map_err(anyhow::Error::msg)?;
+            self.prepare_effect(pass.key, &shader, true).map_err(anyhow::Error::msg)?;
         }
         let target = match self.look.take().filter(|t| (t.width(), t.height()) == (w, h)) {
             Some(target) => target,
@@ -2009,7 +2011,7 @@ impl Gpu {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: EFFECT_FORMAT,
+                format: self.frame_format(),
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             }),
@@ -2336,7 +2338,8 @@ impl Gpu {
                     let shown = self.draw_look(&mut encoder, pass, [&pictures[0], &pictures[1]], (w, h))?;
                     looks = true;
                     let blank = Image::new(1, 1, Arc::new(vec![0; 4]));
-                    let plain = crate::render::solid(&blank, w, h);
+                    let transfer = if self.hdr { Transfer::Hlg } else { Transfer::Sdr };
+                    let plain = Layer { transfer, ..crate::render::solid(&blank, w, h) };
                     let textures =
                         self.layer_textures(&plain, Some(&shown), &mut used, &mut encoder, &mut 0, &mut 0)?;
                     bind_groups.push(self.bind(&plain, textures.each_ref(), w, h, false));
@@ -2606,6 +2609,37 @@ mod tests {
         }
     }
 
+    /// A transition that passes a picture on leaves its light as it was in an HDR export, highlights included, so the
+    /// picture does not jump where a transition starts and ends.
+    #[test]
+    fn a_transition_keeps_the_light_of_an_hdr_export() {
+        let mut gpu = Gpu::with_range(true).unwrap();
+        let kind = crate::plugin_effects::EffectKind::Transition;
+        let source = "fn transition(p: Pixel) -> vec4<f32> { return nuzky_from(p.uv); }";
+        gpu.prepare_effect(1, &crate::plugin_effects::shader(kind, source), true).unwrap();
+        for texel in [[20, 20, 20, 255], [128, 90, 60, 255], [191, 191, 191, 255], [250, 240, 230, 255]] {
+            let image = Image::new(1, 1, Arc::new(texel.to_vec()));
+            let side = Layer { transfer: Transfer::Hlg, ..crate::render::solid(&image, 2, 2) };
+            let pass = LookPass {
+                key: 1,
+                size: [2.0; 2],
+                progress: 0.0,
+                time: 0.0,
+                duration: 1.0,
+                seed: 0,
+                params: [0.0; 16],
+            };
+            let look = Draw::Look { sides: [vec![side.clone()], Vec::new()], pass };
+            let mut drawn = |draw: Draw| gpu.render(2, 2, [0.0, 0.0, 0.0, 1.0], &[draw]).unwrap();
+            let (with, without) = (drawn(look), drawn(Draw::Layer(side)));
+            let light = |bytes: &[u8]| -> Vec<i32> {
+                bytes.as_chunks::<2>().0.iter().map(|b| i32::from(u16::from_le_bytes(*b))).collect()
+            };
+            let off = light(&with).iter().zip(light(&without)).map(|(a, b)| (a - b).abs()).max().unwrap();
+            assert!(off < 330, "{texel:?} is {off} of 65535 off");
+        }
+    }
+
     /// Preview keeps drawing while an export or an agent's contact sheet starts its own renderer.
     /// The Vulkan loader freed driver records under the drawing threads and crashed the process.
     /// With an effect the picture comes out of it SDR, while the blurred footage behind the person is still HLG: it is
@@ -2615,7 +2649,7 @@ mod tests {
         let mut gpu = Gpu::new().unwrap();
         let shader =
             crate::plugin_effects::shader(Default::default(), "fn effect(p: Pixel) -> vec4<f32> { return p.color; }");
-        gpu.prepare_effect(1, &shader).unwrap();
+        gpu.prepare_effect(1, &shader, false).unwrap();
         let grey = |v: u8, a: u8| Image::new(1, 1, Arc::new(vec![v, v, v, a]));
         // Nobody in the matte, so all that shows is the footage.
         let matte = Matte { alpha: Some(grey(0, 0)), fill: Fill::Footage(grey(150, 255)) };

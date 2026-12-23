@@ -139,7 +139,7 @@ function TransitionEditor({ cut }: { cut: Cut }) {
                   selected={isOn("dissolve", effectOf(e))}
                   disabled={!!e.error}
                   title={e.error ? `Has an error: ${plainDetail(e.error)}` : e.name}
-                  onClick={() => applyLook(e)}
+                  onClick={() => (isOn("dissolve", effectOf(e)) ? selectCut(cut.clipId) : applyLook(e))}
                   picture={e.error ? null : picture("dissolve", effectOf(e))}
                 />
               ))}

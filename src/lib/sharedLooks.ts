@@ -78,10 +78,14 @@ export async function addShared(look: SharedLook, put: (effect: PluginEffect) =>
 
 const listed = (names: string[]) => [...new Set(names)].join(", ");
 
+let looking = false;
+
 /** Looks for effects a project lacks in the gallery and adds those it has, once the user asks for them. */
 export async function getMissing(issues: EffectIssue[]) {
   const { toast, dismissToast } = useEditor.getState();
+  if (looking) return;
   if (useGallery.getState().installing) return toast({ kind: "info", text: "Another one is being added. Try again when it is done." });
+  looking = true;
   let stopped = false;
   const stop = () => {
     stopped = true;
@@ -92,6 +96,7 @@ export async function getMissing(issues: EffectIssue[]) {
   try {
     await fetchMissing(issues, () => stopped);
   } finally {
+    looking = false;
     dismissToast(working);
   }
 }

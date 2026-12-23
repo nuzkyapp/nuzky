@@ -214,7 +214,8 @@ fn get(agent: &ureq::Agent, url: &str) -> Result<ureq::http::Response<ureq::Body
     Ok(response)
 }
 
-/// Reads the gallery's list. Only while the user has the Gallery open.
+/// Reads the gallery's list. Only while the user has the Gallery open or asked for its looks, there, of an agent or on
+/// the command line.
 pub fn fetch() -> Result<Gallery> {
     fetch_from(&repo())
 }
@@ -755,9 +756,10 @@ pub fn brief(entry: &Entry) -> Value {
         "looks": entry.looks.iter().map(|l| json!({"id": l.id, "name": l.name, "kind": l.kind})).collect::<Vec<_>>()})
 }
 
-/// The gallery's plugins that add looks, for an agent and the command line.
+/// The gallery's plugins that add looks, for an agent and the command line, with those this Nuzky cannot read.
 pub fn looks(gallery: &Gallery, plugins: &Path) -> Vec<Value> {
-    entries(gallery, plugins).iter().filter(|e| !e.looks.is_empty()).map(brief).collect()
+    let unread = |e: &Entry| matches!(e.state, State::Newer | State::Refused);
+    entries(gallery, plugins).iter().filter(|e| !e.looks.is_empty() || unread(e)).map(brief).collect()
 }
 
 /// What an agent and the command line install: a plugin that only adds looks and is not on this computer yet. The app

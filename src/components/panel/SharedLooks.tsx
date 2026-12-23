@@ -21,12 +21,17 @@ function Picture({ look, kind, playing }: { look: SharedLook; kind: EffectKind; 
   const box = useRef<HTMLSpanElement>(null);
   const url = useShared((s) => s.previews[previewKey(look)]);
   const [frames, setFrames] = useState(0);
+  const latest = useRef(look);
+  latest.current = look;
+  const key = previewKey(look);
+  // A picture that failed is asked for again only with a new list.
+  const list = useGallery((s) => s.list);
   useEffect(() => {
     if (!box.current) return;
-    const seen = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && loadPreview(look), { rootMargin: "200px" });
+    const seen = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && loadPreview(latest.current), { rootMargin: "200px" });
     seen.observe(box.current);
     return () => seen.disconnect();
-  }, [look]);
+  }, [key, list]);
   useEffect(() => {
     if (!url) return;
     let live = true;
@@ -101,9 +106,11 @@ function Tile({ look, kind, blocked, onAdd }: { look: SharedLook; kind: EffectKi
       </button>
       {mine && (
         <span className="absolute inset-x-0 top-0 flex aspect-video flex-col justify-between rounded-[10px] bg-black/60 p-1.5">
-          <IconButton label={`Stop adding ${look.name}`} className="size-6 self-end" onClick={stopInstall}>
-            <X size={14} />
-          </IconButton>
+          <LockReason.Provider value={null}>
+            <IconButton label={`Stop adding ${look.name}`} className="size-6 self-end" onClick={stopInstall}>
+              <X size={14} />
+            </IconButton>
+          </LockReason.Provider>
           <ProgressBar value={installing.percent / 100} label={`Adding ${look.name}`} />
         </span>
       )}

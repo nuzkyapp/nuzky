@@ -2,7 +2,7 @@ import { AlertTriangle, Download, Sparkles } from "lucide-react";
 import { acceptVersion, fixEffectsWithAi, isMissing, isOlder, issueRow, type EffectIssue } from "../../lib/plugins";
 import { stopInstall, useGallery } from "../../lib/gallery";
 import { getMissing } from "../../lib/sharedLooks";
-import { Button, ProgressBar } from "../ui";
+import { Button, LockReason, ProgressBar } from "../ui";
 
 const ACTION = "ml-3 h-7 gap-1 px-2 text-[12px] text-accent! hover:text-accent!";
 
@@ -23,9 +23,11 @@ export function IssueRow({ issue }: { issue: EffectIssue }) {
       {installing?.id === issue.plugin ? (
         <div className="ml-5 flex items-center gap-2 self-stretch">
           <ProgressBar value={installing.percent / 100} label={`Adding ${issue.name}`} className="flex-1" />
-          <Button variant="ghost" className="h-7 px-2 text-[12px]" onClick={() => void stopInstall()}>
-            Stop
-          </Button>
+          <LockReason.Provider value={null}>
+            <Button variant="ghost" className="h-7 px-2 text-[12px]" onClick={() => void stopInstall()}>
+              Stop
+            </Button>
+          </LockReason.Provider>
         </div>
       ) : (isMissing(issue) || isOlder(issue)) && (
         <Button disabled={!!installing} disabledReason={installing ? "Another one is being added" : undefined} variant="ghost" className={ACTION} onClick={() => void getMissing([issue])}>

@@ -761,7 +761,7 @@ impl Renderer {
                 self.skip(name);
                 continue;
             };
-            if let Err(why) = self.gpu.prepare_effect(loaded.key, &loaded.shader) {
+            if let Err(why) = self.gpu.prepare_effect(loaded.key, &loaded.shader, false) {
                 plugin_effects::mark_broken(loaded.key, &format!("effects/{}.wgsl: {why}", effect.effect));
                 self.skip(name);
                 continue;
@@ -796,7 +796,7 @@ impl Renderer {
             return None;
         };
         let file = format!("effects/{}.wgsl", look.effect);
-        if let Err(why) = self.gpu.prepare_effect(loaded.key, &loaded.shader) {
+        if let Err(why) = self.gpu.prepare_effect(loaded.key, &loaded.shader, true) {
             plugin_effects::mark_broken(loaded.key, &format!("{file}: {why}"));
             self.skip(name);
             return None;
