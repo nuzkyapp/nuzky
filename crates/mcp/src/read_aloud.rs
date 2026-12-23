@@ -154,12 +154,12 @@ pub fn left(voice: &Voice) -> u64 {
     files(voice).iter().map(|model| missing_model_bytes(&model.path(&dir), model.size)).sum()
 }
 
-/// Whether a download of the voice's own files stopped partway. Files it shares, such as the word timing model captions
-/// use, do not count: whoever has them has not said yes to the voice.
+/// Whether a voice that was agreed to is here only in part. The word timing model captions use too does not count alone:
+/// whoever has just that one has not said yes to the voice.
 pub fn started(voice: &Voice) -> bool {
     let dir = nuzky_analysis::models_dir();
-    let left = |model: &Model| missing_model_bytes(&model.path(&dir), model.size);
-    voice.models().iter().any(|model| (1..model.size).contains(&left(model)))
+    let here = |model: &Model| missing_model_bytes(&model.path(&dir), model.size) < model.size;
+    voice.optional && voice.models().iter().any(here) && left(voice) > 0
 }
 
 /// Downloads the voice, going on where it stopped before. Whoever calls it has asked the person.
@@ -190,14 +190,16 @@ pub fn remove(voice: &Voice) -> Result<()> {
     let turn = dir.join(NATURAL_TURN);
     let busy = "MODEL_IN_USE: Wait until the text is read aloud, then remove the voice.";
     let _turn = voice.natural().then(|| crate::speech_models::held(&turn, busy)).transpose()?;
-    let shared: Vec<Model> = sharing(voice).flat_map(Voice::models).collect();
+    // Each file once, as a lock taken twice is refused.
+    let shared: BTreeMap<&str, Model> =
+        sharing(voice).flat_map(Voice::models).map(|model| (model.file, model)).collect();
     // A download on the command line would lose what it has and fail at its end.
-    let downloads = shared.iter().map(|model| {
+    let downloads = shared.values().map(|model| {
         let busy = "MODEL_IN_USE: Wait for the voice to download, then remove it.";
         crate::speech_models::held(&dir.join(format!("{}.lock", model.file)), busy)
     });
     let _downloads = downloads.collect::<Result<Vec<_>>>()?;
-    for model in shared {
+    for model in shared.into_values() {
         for path in [model.path(&dir), dir.join(format!("{}.part", model.file))] {
             match std::fs::remove_file(&path) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Loader2, Play, Square } from "lucide-react";
 import { toggleSample } from "../lib/readAloud";
-import { stopPreview, useSounds } from "../lib/sounds";
+import { useSounds } from "../lib/sounds";
 import type { VoiceInfo } from "../lib/types";
 import { Button, IconButton } from "./ui";
 import { BrowserFailed, openWebPage } from "./WebPage";
@@ -11,7 +11,7 @@ export function VoiceSample({ voice, named = false }: { voice: VoiceInfo; named?
   const sample = useSounds((s) => (s.preview?.id === `voice:${voice.id}` ? s.preview : null));
   const label = sample ? `Stop the sample of ${voice.name}` : `Play a sample of ${voice.name}`;
   const icon = sample?.loading ? <Loader2 size={14} className="animate-spin" /> : sample ? <Square size={11} fill="currentColor" className={named ? undefined : "text-accent"} /> : <Play size={13} fill="currentColor" />;
-  const toggle = () => (sample ? stopPreview() : toggleSample(voice));
+  const toggle = () => toggleSample(voice);
   return named ? (
     <Button className="h-7 gap-1.5 self-start px-2.5 text-[12px]" aria-label={label} aria-pressed={!!sample} onClick={toggle} data-voice-sample>
       {icon} {sample ? "Stop" : `Hear ${voice.name}`}

@@ -31,7 +31,7 @@ function byKeys(e: KeyboardEvent<HTMLElement>, names: HTMLElement[], voices: Voi
   else if (e.key === "ArrowUp") names[at - 1]?.focus();
   else if (e.key === " ") {
     const voice = voices.find((v) => v.id === names[at].dataset.pickVoice);
-    if (voice) toggleSample(voice);
+    if (voice && !e.repeat) toggleSample(voice);
   } else return;
   e.preventDefault();
   e.stopPropagation();
@@ -151,7 +151,7 @@ export function VoicePicker({ voices, value, listed, onChange, onShown }: { voic
               <Kind title="Natural voices">{natural[0].notHere}</Kind>
             ) : (
               <Kind title="Natural voices" aside={state(natural[0])} list={natural.map((v) => row(v, false))}>
-                They sound like a person and work on this Mac. {natural[0].downloadMb > 0 && "One download brings them all. "}
+                They sound like a person and work on this Mac. {natural[0].downloadMb > 0 && !natural[0].started && `One download brings all ${natural.length}. `}
                 {naturalNeeds(natural[0])}
               </Kind>
             ))}

@@ -34,7 +34,7 @@ function VoiceRow({ voices }: { voices: VoiceInfo[] }) {
   // Any of them may be the one that downloads what they share.
   const job = useEditor((s) => voices.map((v) => s.jobs[voiceJob(v.id)]).find((j) => j?.status === "running"));
   const running = !!job;
-  const notDownloaded = useReadAloud((s) => voices.map((v) => s.notDownloaded[v.id]).find(Boolean));
+  const notDownloaded = useReadAloud((s) => s.notDownloaded[voice.model]);
   const [kept, setKept] = useState<string | null>(null);
   const here = voices.some((v) => v.downloadMb === 0);
   const started = !here && voice.started;

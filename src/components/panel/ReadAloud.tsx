@@ -113,7 +113,7 @@ export function ReadAloud() {
   const follows = useCaptioned(edited?.clip.id);
   const unspoken = useNoVoice(text, voice?.id);
   const wanted = !!voice?.optional && voice.downloadMb > 0 && !voice.notHere;
-  const error = wanted ? notDownloaded[voiceId] : failed;
+  const error = wanted ? notDownloaded[voice.model] : failed;
   const downloading = useEditor((s) => !!voiceDownload(s.jobs, voices, voice));
   const [shown, setShown] = useState("English");
   const pick = (id: string) => {

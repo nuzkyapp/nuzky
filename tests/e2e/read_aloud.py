@@ -290,8 +290,15 @@ def read_aloud(r):
 
     r.wait_saved()
     # The agent needs the voice again, as on a computer where nobody used it yet.
-    for model in ('kokoro-82m-v1.0-uint8f16.onnx', VOICE):
-        (r.work / 'data/nuzky/models' / model).unlink()
+    r.s.call("window.__nuzky.openSettings('models')")
+    remove = "[data-settings] button[aria-label^='Remove Heart']"
+    wait(lambda: r.s.run('return !!document.querySelector(arguments[0])', remove), 10)
+    click(r, remove)
+    models = r.work / 'data/nuzky/models'
+    r.check('Settings removes the voices that share a model', wait(lambda: not any((models / name).exists() for name in ('kokoro-82m-v1.0-uint8f16.onnx', VOICE)), 5),
+            r.s.run("return document.querySelector('[data-settings]').innerText"))
+    r.key('Escape')
+    wait(lambda: not r.s.run("return !!document.querySelector('[data-settings]')"), 5)
     bridge = Bridge(r, r.saved_project())
     run = bridge.call('begin_run', {'label': 'Add a commentary'})['run_id']
     job = bridge.call('add_speech', {'run_id': run, 'text': 'And now let us have a look inside.', 'voice': 'en-heart', 'start_us': 7_000_000, 'captions': True})

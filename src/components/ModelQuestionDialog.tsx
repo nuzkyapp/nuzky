@@ -14,7 +14,7 @@ import { VoiceDetails } from "./VoiceTerms";
 
 const ofSize = (mb: number | null) => (mb === null ? "" : ` of ${formatBytes(mb * 1e6)}`);
 
-export const questionTitle = (kind: ModelKind, asked: ModelQuestion | null) => (asked?.voice ? `Download the voice ${asked.voice.name}?` : MODEL_QUESTION[kind].title);
+export const questionTitle = (kind: ModelKind, asked: ModelQuestion | null) => (asked?.voice?.natural ? "Download the natural voices?" : asked?.voice ? `Download the voice ${asked.voice.name}?` : MODEL_QUESTION[kind].title);
 
 /** What an agent's question says: of a voice, whose it is and what it is to read. */
 const questionText = (kind: ModelKind, asked: ModelQuestion & { spoken?: string }) =>
