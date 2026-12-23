@@ -17,7 +17,7 @@ Cue: name
 CutEdge: assetId sourceUs
 CutKind:
 CutTrack: index joins track
-Ease:
+Ease: curve
 Effect: effect name plugin
 EffectValue:
 GraphicValue:
