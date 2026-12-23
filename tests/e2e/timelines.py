@@ -118,6 +118,17 @@ def timelines(r):
     r.key('v', ctrlKey=True)
     r.check('a clip copied on one timeline pastes on the other', wait(lambda: len(snap(r)['clips']) == 4, 5), snap(r))
 
+    # A value still being typed belongs to the timeline it is typed on.
+    r.s.run('window.__nuzky.store.getState().select([arguments[0]])', snap(r)['clips'][0]['id'])
+    typed = wait(lambda: r.s.run("""const input = document.querySelector('aside[aria-label=Inspector] input[aria-label^="Scale"]:not([type=range])'); if (!input) return false;
+input.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '150');
+input.dispatchEvent(new Event('input', {bubbles: true})); return true;"""), 5)
+    r.s.run(TAB + "t.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, cancelable: true})); t.click(); return true;", 'Timeline 1')
+    opened(r, 'Timeline 1')
+    go(r, 'Short')
+    scale = wait(lambda: r.s.run("return window.__nuzky.store.getState().snap.project.tracks.flatMap((t) => t.clips)[0].content.transform.scale") == 1.5, 5)
+    r.check('a click on a tab saves what was being typed on the timeline it was typed on', typed and scale, [typed, scale])
+
     # Both as one job.
     open_dialog(r)
     r.s.run(CHECK, 'Timeline 1')

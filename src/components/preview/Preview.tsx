@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { useFrameStream } from "../../lib/frameStream";
+import { useFrameStream, useKeptShape } from "../../lib/frameStream";
 import { glowFade, makeGlow, type GlowLayout } from "../../lib/glow";
 import { AudioLines, Maximize, Minimize, Pause, Play, SkipBack, SkipForward, ScreenShare, Smartphone, SquareSplitHorizontal, Volume2, VolumeX, X } from "lucide-react";
 import { api } from "../../lib/api";
@@ -296,11 +296,7 @@ export function Preview() {
   }, []);
 
   const aspect = canvas ? canvas.width / canvas.height : 9 / 16;
-  // Until the first frame of another shape arrives, the last one keeps its own instead of being stretched to the new one.
-  useLayoutEffect(() => {
-    const el = canvasRef.current;
-    if (el && Math.abs(el.width / el.height / aspect - 1) > 0.02) el.style.objectFit = "contain";
-  }, [aspect]);
+  useKeptShape(canvasRef, aspect);
   const area = canvas?.safeArea ?? null;
   const [showSafe, setShowSafe] = useState(() => localStorage.getItem(SAFE_ZONE_KEY) === "1");
   const toggleSafe = () => {

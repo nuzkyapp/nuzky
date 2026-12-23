@@ -359,7 +359,7 @@ impl ExportFile {
     }
 }
 
-/// `request`, chosen for several timelines at once, as the one it is for can have it: HDR needs its footage and a
+/// `request`, chosen for other timelines than the open one, as the one it is for can have it: HDR needs its footage and a
 /// chapters file its chapters.
 fn suited(host: &Host, timeline_id: Option<&str>, request: ExportRequest) -> Result<ExportRequest, String> {
     let open = host.session.timeline().0;
@@ -396,7 +396,7 @@ pub fn start_export(
     let several = files.len() > 1;
     let mut exports = Vec::new();
     for ExportFile { timeline_id, path, options: mut request } in files {
-        if several {
+        if timeline_id.is_some() {
             request = suited(&host, timeline_id.as_deref(), request)?;
         }
         let options =

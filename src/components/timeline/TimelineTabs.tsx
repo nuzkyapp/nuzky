@@ -18,6 +18,12 @@ type At = { x: number; y: number; align?: "end"; above?: true };
 
 const NOTHING_ON_IT = "Add something to this timeline first";
 
+/** Ends what is being typed anywhere, which saves it on the timeline it is for: fields save as they lose the keyboard. */
+function commitTyping() {
+  const el = document.activeElement;
+  if (el instanceof HTMLElement && el.matches("input, textarea, [contenteditable]")) el.blur();
+}
+
 const copyAs = (timeline: TimelineInfo): MenuEntry[] =>
   FORMATS.filter((f) => !sameRatio(f, timeline)).map((f) => ({
     label: f.label,
@@ -247,7 +253,10 @@ export function TimelineTabs() {
                 tabIndex={t.open ? 0 : -1}
                 title={t.open || !why.open ? `${t.name} · ${formatLabel(t.width, t.height)} · ${formatTime(t.durationUs)}` : why.open}
                 // A click leaves the keyboard on the clips, as Delete on a focused tab deletes the timeline.
-                onMouseDown={(e) => e.preventDefault()}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  commitTyping();
+                }}
                 onPointerDown={(e) => startDrag(e, t.id)}
                 onClick={() => void openTimeline(t.id)}
                 onDoubleClick={() => rename(t.id, false)}
@@ -326,7 +335,7 @@ export function TimelineTabs() {
           items={items(of)}
           onClose={(chose) => {
             setMenu(null);
-            if (!chose) tabOf(menu.id)?.focus();
+            if (!chose && menu.keyboard) tabOf(menu.id)?.focus();
           }}
         />
       )}

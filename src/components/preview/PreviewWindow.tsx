@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Maximize, Minimize, Pause, Play, SkipBack, SkipForward } from "lucide-react";
 import { api } from "../../lib/api";
-import { useFrameStream } from "../../lib/frameStream";
+import { useFrameStream, useKeptShape } from "../../lib/frameStream";
 import { FROM_PREVIEW_WINDOW, actionOf, chordsOf, suppressSpaceRelease, useKeyLabels, type ActionId } from "../../lib/keys";
 import { formatTime } from "../../lib/time";
 import type { PreviewProject, Transport } from "../../lib/types";
@@ -92,6 +92,7 @@ export default function PreviewWindow() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [box, setBox] = useState({ w: 0, h: 0 });
   const connected = useFrameStream(url, canvasRef, followFrames);
+  useKeptShape(canvasRef, width / height);
   useKeys();
 
   useEffect(() => {

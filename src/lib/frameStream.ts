@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 const HEADER = 44;
 /** A frame due this much later or earlier than it arrives shows clocks that no longer agree, as after the computer slept. */
@@ -136,4 +136,12 @@ export function useFrameStream(
     };
   }, [url, canvas]);
   return connected;
+}
+
+/** Until the first frame of the shape `aspect` arrives, the last one keeps its own instead of being stretched to it. */
+export function useKeptShape(canvas: React.RefObject<HTMLCanvasElement | null>, aspect: number) {
+  useLayoutEffect(() => {
+    const el = canvas.current;
+    if (el && Math.abs(el.width / el.height / aspect - 1) > 0.02) el.style.objectFit = "contain";
+  }, [canvas, aspect]);
 }
