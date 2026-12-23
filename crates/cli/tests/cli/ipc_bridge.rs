@@ -340,7 +340,8 @@ fn only_the_panels_agent_waits_for_its_jobs_and_a_stop_or_a_closing_project_ends
     assert_eq!(answers, ["running", "running"]);
     assert!(panel.output.recv_timeout(Duration::from_secs(1)).is_err(), "the panel's agent still waits");
     drop(held);
-    let done = panel.output.recv_timeout(Duration::from_secs(8)).unwrap();
+    // Three clients' pictures are drawn at once, which takes a computer without a graphics card longer than a few seconds.
+    let done = panel.output.recv_timeout(Duration::from_secs(120)).unwrap();
     assert_eq!(done["result"]["structuredContent"]["status"], "done", "{done}");
     assert!(done["result"]["structuredContent"]["result"]["peaks"].is_object(), "{done}");
 

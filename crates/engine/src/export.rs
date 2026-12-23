@@ -946,6 +946,7 @@ fn encode(
     }
     let mut renderer = Renderer::with_range(options.hdr)?;
     renderer.use_mattes(cache_dir.to_path_buf(), Pending::Fail);
+    renderer.wait_for_effects();
     let (w, h) = output_size(project, options, renderer.max_texture_dimension())?;
     let first_frame = frame_count(span.start, fps);
     let total_frames = (frame_count(span.end, fps) - first_frame).max(1);

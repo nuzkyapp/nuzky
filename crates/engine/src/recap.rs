@@ -675,6 +675,7 @@ impl<'a> Painter<'a> {
     fn new(recap: &'a Recap, cache_dir: &Path, sections: [i64; 5], cancel: &'a AtomicBool) -> Result<Self> {
         let mut renderer = Renderer::new()?;
         renderer.use_mattes(cache_dir.to_path_buf(), Pending::Fail);
+        renderer.wait_for_effects();
         let after_bar_y = after_bar_y(&texts_beside_bar(&recap.after, &mut renderer.text));
         Ok(Self {
             recap,
