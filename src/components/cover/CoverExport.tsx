@@ -4,6 +4,7 @@ import { AlertCircle, AlertTriangle, CheckCircle2 } from "lucide-react";
 import { api, errorText, plainError } from "../../lib/api";
 import { COVER_FORMATS, coverFormat, openCover, thumbnailOf, useCover } from "../../lib/cover";
 import { askExportPath } from "../../lib/exportFolder";
+import { exportOrigin, openedElse, type ExportOrigin } from "../../lib/exportOrigin";
 import { currentEpoch, useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
 import type { ThumbnailFormat } from "../../lib/types";
@@ -34,7 +35,8 @@ function saveKind(format: ThumbnailFormat, kind: Kind) {
 
 /** The Cover side of the Export dialog: the format and file type, then a job that writes the image. */
 export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (facts: string) => void }) {
-  const project = useEditor((s) => s.snap?.project);
+  const snap = useEditor((s) => s.snap);
+  const project = snap?.project;
   const [format, setFormat] = useState<ThumbnailFormat>(() => useCover.getState().open ?? (thumbnailOf(project, "cover_9x16") || !thumbnailOf(project, "youtube_16x9") ? "cover_9x16" : "youtube_16x9"));
   const [kind, setKind] = useState<Kind>(() => loadKind(format));
   const jobId = useCover((s) => s.exportJob);
@@ -42,7 +44,10 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
   const [error, setError] = useState<string | null>(null);
   /** The file asked for already exists; Replace exports over it. */
   const [exists, setExists] = useState<string | null>(null);
-  const last = useRef<{ path: string; replace: boolean } | null>(null);
+  const last = useRef<{ origin: ExportOrigin; path: string; replace: boolean } | null>(null);
+  const elsewhere = last.current && openedElse(last.current.origin, snap);
+  /** The last export, when Retry and Replace would write the same cover again. */
+  const own = elsewhere ? null : last.current;
   const root = useRef<HTMLDivElement>(null);
   const running = job?.status === "running";
   const done = job?.status === "done";
@@ -60,10 +65,10 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
     if (exists) root.current?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
   }, [exists]);
 
-  const run = async (path: string, replace: boolean, epoch = currentEpoch()) => {
+  const run = async (path: string, replace: boolean, epoch = snap?.sessionEpoch) => {
     setError(null);
     setExists(null);
-    last.current = { path, replace };
+    last.current = { origin: exportOrigin(snap), path, replace };
     try {
       useCover.setState({ exportJob: await api.startCoverExport(format, path, replace, epoch) });
     } catch (e) {
@@ -85,8 +90,8 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
   };
 
   const failed = exists ? null : (error ?? (job?.status === "failed" ? job.message : null));
-  const appeared = !exists && failed?.startsWith("OUTPUT_EXISTS") && last.current ? last.current.path : null;
-  const replacing = exists ?? appeared;
+  const appeared = !exists && failed?.startsWith("OUTPUT_EXISTS") && own ? own.path : null;
+  const replacing = own && (exists ?? appeared);
   const locked = running || done;
 
   return (
@@ -155,7 +160,10 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
         {failed && (
           <div className="flex items-start gap-2 rounded-xl bg-danger/10 p-3 text-[13px] text-danger" role="alert">
             <AlertCircle size={16} className="mt-px shrink-0" />
-            <span>Export failed: {plainError(failed)}</span>
+            <span className="flex min-w-0 flex-col gap-1">
+              <span className="break-words">Export failed: {plainError(failed)}</span>
+              {elsewhere && <span>{elsewhere}</span>}
+            </span>
           </div>
         )}
         {job?.status === "cancelled" && <p className="text-[12px] text-muted">Export cancelled. Nothing was written.</p>}
@@ -211,8 +219,8 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
             <Button pill onClick={close}>
               Close
             </Button>
-            {failed && last.current ? (
-              <Button pill variant="primary" data-autofocus onClick={() => run(last.current!.path, last.current!.replace)}>
+            {failed && own ? (
+              <Button pill variant="primary" data-autofocus onClick={() => run(own.path, own.replace)}>
                 Retry
               </Button>
             ) : (
