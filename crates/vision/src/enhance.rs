@@ -256,16 +256,19 @@ struct Before {
 struct Enhancer {
     net: Net,
     faces: Yunet,
+    /// How the file's pictures are turned to show upright.
+    asset: Asset,
     before: Option<Before>,
     count: u32,
     gain: f32,
 }
 
 impl Enhancer {
-    fn load(models_dir: &Path, size: (u32, u32)) -> Result<Self> {
+    fn load(models_dir: &Path, asset: &Asset, size: (u32, u32)) -> Result<Self> {
         Ok(Self {
             net: Net::load(models_dir, size)?,
             faces: Yunet::load(models_dir)?,
+            asset: asset.clone(),
             before: None,
             count: 0,
             gain: 1.0,
@@ -326,20 +329,36 @@ impl Enhancer {
         Ok(made)
     }
 
-    /// Where faces are, softly bounded, from 0 to 1.
-    fn find_faces(&mut self, rgba: &[u8], (w, h): (u32, u32), cancel: &AtomicBool) -> Result<Plane<1>> {
-        let small = Frame { width: w, height: h, rgba: rgba.to_vec() }.fit(FACE_SIDE);
-        let back = w as f32 / small.width as f32;
+    /// Where faces are, softly bounded, from 0 to 1. A phone stores portrait video on its side, where the model misses
+    /// faces, so it looks at the picture upright.
+    fn find_faces(&mut self, rgba: &[u8], size: (u32, u32), cancel: &AtomicBool) -> Result<Plane<1>> {
+        let (rgba, width, height) = orient(rgba, size.0, size.1, &self.asset);
+        let small = Frame { width, height, rgba }.fit(FACE_SIDE);
+        let back = width as f32 / small.width as f32;
         let found: Vec<_> = self.faces.detect(&small, cancel)?.iter().map(|face| face.scaled(back).rect).collect();
-        Ok(Plane::<1>::new(w as usize, h as usize).map(|x, y, _| {
+        let asset = &self.asset;
+        Ok(Plane::<1>::new(size.0 as usize, size.1 as usize).map(|x, y, _| {
+            let (x, y) = upright(asset, size, (x as f32, y as f32));
             let most = found.iter().map(|[left, top, w, h]| {
-                let (dx, dy) = ((x as f32 - left - w / 2.0) / w, (y as f32 - top - h / 2.0) / h);
+                let (dx, dy) = ((x - left - w / 2.0) / w, (y - top - h / 2.0) / h);
                 // Whole within 0.55 of its box from the middle, gone at 0.85.
                 ((0.85 - dx.hypot(dy)) / 0.3).clamp(0.0, 1.0)
             });
             [most.fold(0.0, f32::max)]
         }))
     }
+}
+
+/// Where a pixel of the picture as stored, of the size `w` × `h`, is once `orient` turned it.
+fn upright(asset: &Asset, (w, h): (u32, u32), (x, y): (f32, f32)) -> (f32, f32) {
+    let (right, bottom) = (w as f32 - 1.0, h as f32 - 1.0);
+    let (x, y, last) = match asset.rotation {
+        90 => (bottom - y, x, bottom),
+        180 => (right - x, bottom - y, right),
+        270 => (y, right - x, bottom),
+        _ => (x, y, right),
+    };
+    (if asset.mirror { last - x } else { x }, y)
 }
 
 /// Both networks in one, ready for parts of pictures of one size.
@@ -597,7 +616,7 @@ pub fn prepare_file(
     let mut enhance = |rgba: &[u8], size: (u32, u32), first: bool| {
         let enhancer = match &mut enhancer {
             Some(enhancer) => enhancer,
-            None => enhancer.insert(Enhancer::load(models_dir, size)?),
+            None => enhancer.insert(Enhancer::load(models_dir, asset, size)?),
         };
         let made = enhancer.picture(rgba, size, first, cancel)?;
         match &mut timed {
@@ -640,7 +659,7 @@ pub fn compare(
     models::require(models::ENHANCE, models_dir)?;
     let (picture, size) = enhance::picture_at(asset, at_us)?;
     check_cancel(cancel)?;
-    let mut enhancer = Enhancer::load(models_dir, size)?;
+    let mut enhancer = Enhancer::load(models_dir, asset, size)?;
     let since = Instant::now();
     let made = enhancer.picture(&picture, size, true, cancel)?;
     if kept_speed(cache_dir).is_none() {
@@ -710,5 +729,23 @@ mod tests {
             }
         }
         assert_eq!([0x3c00, 0xc000, 0x3555, 0x0001].map(half), [1.0, -2.0, 0.333_251_95, 5.960_464_5e-8]);
+    }
+
+    #[test]
+    fn a_pixel_is_found_where_turning_the_picture_puts_it() {
+        let size = (3u32, 2u32);
+        let picture: Vec<u8> = (0..6).flat_map(|i| [i, 0, 0, 255]).collect();
+        for rotation in [0, 90, 180, 270] {
+            for mirror in [false, true] {
+                let asset = serde_json::json!({"id": "a", "name": "a", "path": "a", "kind": "video", "durationUs": 1,
+                    "width": 3, "height": 2, "fps": 30.0, "hasAudio": false, "rotation": rotation, "mirror": mirror});
+                let asset: Asset = serde_json::from_value(asset).unwrap();
+                let (turned, w, _) = orient(&picture, size.0, size.1, &asset);
+                for i in 0..6u32 {
+                    let (x, y) = upright(&asset, size, ((i % 3) as f32, (i / 3) as f32));
+                    assert_eq!(u32::from(turned[(y as usize * w as usize + x as usize) * 4]), i, "{rotation} {mirror}");
+                }
+            }
+        }
     }
 }

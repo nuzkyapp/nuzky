@@ -21,7 +21,7 @@ use crate::media::{Pieces, VideoDecoder, file_key, is_hdr, matrix, set_sws_color
 use crate::model::{Asset, AssetKind, Clip, ClipContent, Project};
 
 /// Raised whenever copies are made differently, so ones made before are made again.
-pub const ENHANCE_VERSION: &str = "e1";
+pub const ENHANCE_VERSION: &str = "e2";
 /// Pictures enhanced before a run of chunks, so the first one kept has settled as the ones after it.
 const CONTEXT: usize = 4;
 /// The largest original: Full HD, or a little more as in 2048 × 1080. Larger pictures are sharp in any project.
@@ -113,6 +113,12 @@ pub fn missing(cache_dir: &Path, project: &Project) -> Vec<(Asset, BTreeSet<i64>
             (!left.is_empty()).then_some((asset, left))
         })
         .collect()
+}
+
+/// The first of `chunks` of `asset` that is not made yet, which a job making them works on.
+pub fn next_chunk(cache_dir: &Path, asset: &Asset, chunks: &BTreeSet<i64>) -> Option<i64> {
+    let key = file_key(&asset.path);
+    chunks.iter().copied().find(|&c| !chunk_path(cache_dir, &key, c, asset.kind).exists())
 }
 
 /// Fails when an enhanced clip shows a part of its file that is not enhanced yet, naming the file.
