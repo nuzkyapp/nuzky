@@ -21,7 +21,7 @@ jobs:
         os: [windows-2022]
         # One after the other, clippy, the tests and the installers took 71 minutes on Windows, 33 on macOS and 27 on
         # Linux. On machines of their own a release waits only for the longest of them.
-        part: [test]
+        part: [small, hd, uhd, whole-a, whole-b]
     runs-on: ${{ matrix.os }}
     # Without a cache of main's, which only a run that passes saves, the Windows tests take over an hour.
     timeout-minutes: ${{ matrix.os == 'windows-2022' && matrix.part == 'test' && 90 || 60 }}
@@ -79,14 +79,22 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
         if: matrix.part == 'clippy'
       - run: cargo test -p nuzky-engine --locked --test qa --test qa_effects --no-run
-      - name: Alone
-        if: always()
-        run: cargo test -p nuzky-engine --locked --no-fail-fast --test qa -- qa_three qa_enhance waiting_through --test-threads=1 --nocapture
-      - name: Effects alone
-        if: always()
-        run: cargo test -p nuzky-engine --locked --no-fail-fast --test qa_effects -- --test-threads=1 --nocapture
-      - name: Together
-        if: always()
+      - name: Scenes
+        if: "!startsWith(matrix.part, 'whole')"
+        shell: bash
+        env:
+          NUZKY_MEASURE_LIMIT: '1200'
+        run: |
+          case ${{ matrix.part }} in
+            small) cases="measure_270 measure_540 measure_hdr measure_plain" ;;
+            hd) cases="measure_1080" ;;
+            uhd) cases="measure_2160" ;;
+          esac
+          for c in $cases; do
+            cargo test -p nuzky-engine --locked --test qa -- $c --ignored --nocapture || true
+          done
+      - name: Whole
+        if: startsWith(matrix.part, 'whole')
         run: cargo test -p nuzky-engine --locked --no-fail-fast --test qa --test qa_effects -- --nocapture
       # The engine tests draw frame numbers with drawtext, which only Homebrew's keg-only ffmpeg-full has.
       # Nuzky itself builds against ffmpeg.

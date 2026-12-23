@@ -786,6 +786,7 @@ impl Renderer {
         // A whole 3D frame of an export may take a phone seconds and is no sign of a shader that never ends.
         let whole_three = !self.three_live && draws.iter().any(holds_three);
         let limit = if effects && !whole_three { self.gpu_timeout } else { FRAME_LIMIT };
+        let limit = std::env::var("NUZKY_MEASURE_LIMIT").map_or(limit, |s| Duration::from_secs(s.parse().unwrap()));
         self.gpu.compare = self.compare.map_or(0.0, |split| split * w as f32);
         let started = Instant::now();
         let rendered = self.gpu.render_within(w, h, background, draws, Some(limit), stop);

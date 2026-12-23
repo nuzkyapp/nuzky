@@ -155,3 +155,54 @@ fn a_scene_too_slow_to_play_is_still_whole_in_a_still() {
     assert!(mean(&after, 540, (150, 480, 160, 490))[0] > 60.0, "a paused frame and an export have it");
     assert!(renderer.skipped_effects().is_empty());
 }
+
+fn timed(name: &str, p: &Project, size: (u32, u32), hdr: bool) {
+    let mut renderer = Renderer::with_range(hdr).unwrap();
+    for _ in 0..2 {
+        let from = std::time::Instant::now();
+        renderer.render(p, 1_000_000, size.0, size.1, Wait::Exact, false).unwrap();
+        eprintln!("MEASURE TIMED {name} {size:?} {:?} skipped {:?}", from.elapsed(), renderer.skipped_effects());
+        if from.elapsed().as_secs() > 100 {
+            break;
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn measure_270() {
+    timed("busy", &project("#000000", busy()), (270, 480), false);
+}
+
+#[test]
+#[ignore]
+fn measure_540() {
+    timed("busy", &project("#000000", busy()), (540, 960), false);
+}
+
+#[test]
+#[ignore]
+fn measure_1080() {
+    timed("busy", &project("#000000", busy()), (1080, 1920), false);
+}
+
+#[test]
+#[ignore]
+fn measure_2160() {
+    timed("busy", &project("#000000", busy()), (2160, 3840), false);
+}
+
+#[test]
+#[ignore]
+fn measure_hdr() {
+    let scene = json!({"three": {"background": "#808080", "objects": []}});
+    timed("background hdr", &project("#000000", scene), (270, 480), true);
+}
+
+#[test]
+#[ignore]
+fn measure_plain() {
+    let scene = json!({"three": {"env": {"footage": 0}, "objects": [
+        {"type": "box", "size": [4, 4, 1], "color": "#C83C28", "roughness": 0.9, "clearcoat": 0, "grain": 0}]}});
+    timed("box", &project("#3050a0", scene), (540, 960), false);
+}
