@@ -36,6 +36,7 @@ LoopKind:
 Lut: id name strength type
 Mask:
 MaskKind:
+MaskMode:
 Mono:
 Part: endUs startUs
 Project: assets canvas name tracks version
