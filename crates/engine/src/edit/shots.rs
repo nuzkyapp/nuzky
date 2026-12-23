@@ -52,6 +52,7 @@ impl Project {
         self.chapters.clear();
         self.speech_cuts.clear();
         self.imported = None;
+        self.tell_clips_apart();
         Ok(())
     }
 

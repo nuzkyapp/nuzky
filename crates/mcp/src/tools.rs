@@ -4565,7 +4565,7 @@ fn look_at_timeline(name: &str, arguments: &mut Value, state: &mut SessionState)
 }
 
 /// Whether the edit is about the project's timelines rather than what is on the open one.
-fn on_timelines(edit: &EditCmd) -> bool {
+pub(crate) fn on_timelines(edit: &EditCmd) -> bool {
     matches!(
         edit,
         EditCmd::AddTimeline { .. }

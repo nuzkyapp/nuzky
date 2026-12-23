@@ -4437,11 +4437,15 @@ fn canvas_size(width: Option<u32>, height: Option<u32>) -> Result<Option<(u32, u
 }
 
 fn clip_changes(before: &Project, after: &Project) -> (Vec<String>, Vec<String>) {
-    let ids = |p: &Project| p.all_tracks().flat_map(|t| t.clips.iter().map(|c| c.id.clone())).collect::<Vec<_>>();
-    let (old, new) = (ids(before), ids(after));
-    let created = new.iter().filter(|id| !old.contains(id)).cloned().collect();
-    let removed = old.iter().filter(|id| !new.contains(id)).cloned().collect();
-    (created, removed)
+    fn ids<'a>(of: &'a Project, beside: &Project) -> Vec<&'a str> {
+        of.tracks_beside(beside).flat_map(|t| t.clips.iter().map(|c| c.id.as_str())).collect()
+    }
+    let (old, new) = (ids(before, after), ids(after, before));
+    let missing = |from: &[&str], ids: &[&str]| {
+        let there: std::collections::HashSet<&str> = ids.iter().copied().collect();
+        from.iter().filter(|id| !there.contains(*id)).map(|id| (*id).to_owned()).collect()
+    };
+    (missing(&new, &old), missing(&old, &new))
 }
 
 /// Sorted, non-empty, non-overlapping ranges.

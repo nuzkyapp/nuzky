@@ -107,23 +107,26 @@ impl TimelineContent {
 
     /// Every clip, also those its transcript cuts keep.
     pub(crate) fn clips(&self) -> impl Iterator<Item = &Clip> {
-        let kept = self.speech_cuts.iter().flat_map(|c| &c.tracks).map(|t| &t.track);
-        self.tracks.iter().chain(kept).flat_map(|t| &t.clips)
-    }
-
-    /// The media it uses, by id: on its clips, in what its transcript cuts keep and on its covers.
-    fn media(&self) -> BTreeSet<String> {
-        let covers = self
-            .thumbnails
-            .iter()
-            .flat_map(|t| t.image.iter().chain(t.overlays.iter().map(|overlay| &overlay.asset_id)).cloned());
-        self.clips().flat_map(media_of).chain(covers).collect()
+        every_clip(&self.tracks, &self.speech_cuts)
     }
 
     fn uses(&self, asset_id: &str) -> bool {
         let mut beside = self.speech_cuts.iter().flat_map(|cut| cut.before.iter().chain(&cut.after));
-        self.media().contains(asset_id) || beside.any(|edge| edge.asset_id == asset_id)
+        media_on(&self.tracks, &self.speech_cuts, &self.thumbnails).contains(asset_id)
+            || beside.any(|edge| edge.asset_id == asset_id)
     }
+}
+
+fn every_clip<'a>(tracks: &'a [Track], speech_cuts: &'a [SpeechCut]) -> impl Iterator<Item = &'a Clip> {
+    let kept = speech_cuts.iter().flat_map(|c| &c.tracks).map(|t| &t.track);
+    tracks.iter().chain(kept).flat_map(|t| &t.clips)
+}
+
+/// The media a timeline uses, by id: on its clips, in what its transcript cuts keep and on its covers.
+fn media_on(tracks: &[Track], speech_cuts: &[SpeechCut], covers: &[Thumbnail]) -> BTreeSet<String> {
+    let covers =
+        covers.iter().flat_map(|t| t.image.iter().chain(t.overlays.iter().map(|overlay| &overlay.asset_id)).cloned());
+    every_clip(tracks, speech_cuts).flat_map(media_of).chain(covers).collect()
 }
 
 /// The media a clip shows or plays, also as its background or in its graphic.
@@ -235,34 +238,38 @@ impl Project {
         self.tracks.iter().chain(self.closed().flat_map(|(_, content)| &content.tracks))
     }
 
+    /// The tracks of the open timeline and of the closed ones that `other` does not have just so: all that can differ
+    /// between the two, however many timelines stayed as they were.
+    pub fn tracks_beside(&self, other: &Project) -> impl Iterator<Item = &Track> {
+        let left_alone: Vec<&Closed> =
+            self.closed().map(|(_, c)| c).filter(|c| other.closed().any(|(_, theirs)| theirs.is(c))).collect();
+        let touched = self.closed().map(|(_, c)| c).filter(move |c| !left_alone.iter().any(|same| same.is(c)));
+        self.tracks.iter().chain(touched.flat_map(|content| &content.tracks))
+    }
+
     /// Every timeline, the only one of a project that has one included.
     pub fn list_timelines(&self) -> Vec<TimelineInfo> {
-        let mut open = self.clone();
-        let (id, name) = self.open_timeline();
-        let duration_us = open.duration_us();
-        let content = open.take_content();
-        let info = |id: &str, name: &str, content: &TimelineContent, duration_us: i64, open: bool| TimelineInfo {
-            id: id.to_owned(),
-            name: name.to_owned(),
-            open,
-            width: content.canvas.width,
-            height: content.canvas.height,
-            fps: content.canvas.fps,
-            duration_us,
-            clips: content.tracks.iter().map(|t| t.clips.len()).sum(),
-            asset_ids: content.media().into_iter().collect(),
+        let info = |id: &str, name: &str, content: Option<&Closed>| {
+            let (canvas, tracks, media) = match content {
+                None => (&self.canvas, &self.tracks, media_on(&self.tracks, &self.speech_cuts, &self.thumbnails)),
+                Some(c) => (&c.canvas, &c.tracks, media_on(&c.tracks, &c.speech_cuts, &c.thumbnails)),
+            };
+            TimelineInfo {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                open: content.is_none(),
+                width: canvas.width,
+                height: canvas.height,
+                fps: canvas.fps,
+                duration_us: duration_of(tracks),
+                clips: tracks.iter().map(|t| t.clips.len()).sum(),
+                asset_ids: media.into_iter().collect(),
+            }
         };
-        let open = info(id, name, &content, duration_us, true);
         if self.timelines.is_empty() {
-            return vec![open];
+            return vec![info(FIRST_TIMELINE, FIRST_TIMELINE_NAME, None)];
         }
-        self.timelines
-            .iter()
-            .map(|t| match &t.content {
-                None => open.clone(),
-                Some(content) => info(&t.id, &t.name, content, duration_of(&content.tracks), false),
-            })
-            .collect()
+        self.timelines.iter().map(|t| info(&t.id, &t.name, t.content.as_ref())).collect()
     }
 
     /// The timeline a person or an agent names, by its id or else by its name.
@@ -470,6 +477,17 @@ impl Project {
         let id = new_id();
         self.timelines.insert(at, Timeline { id: id.clone(), name, content: Some(Closed(Arc::new(content))) });
         self.open(&id)
+    }
+
+    /// Gives the clips of the open timeline ids of their own when a closed one has any of them, as two timelines made
+    /// from one template would.
+    pub(crate) fn tell_clips_apart(&mut self) {
+        let taken = self.closed().flat_map(|(_, content)| content.clips()).any(|c| self.find_clip(&c.id).is_some());
+        if taken {
+            let mut content = self.take_content();
+            renew_clip_ids(&mut content);
+            self.put_content(content);
+        }
     }
 
     pub(crate) fn add_timeline(&mut self, name: Option<String>, size: Option<(u32, u32)>) -> Result<()> {
