@@ -799,6 +799,8 @@ pub struct EffectPass {
     /// The part of the layer the canvas shows, upright: left, top, width and height, 0..1.
     pub frame: [f32; 4],
     pub params: [f32; 16],
+    /// It belongs to a built-in transition, so an HDR export keeps the light of the picture under it.
+    pub transition: bool,
 }
 
 /// One plugin transition at a moment, over the whole frame.
@@ -847,7 +849,8 @@ struct EffectUniform {
     offsets: [f32; 4],
     /// Upright size in canvas pixels, time, transfer of the image read.
     info: [f32; 4],
-    /// The clip's or the transition's length on the timeline in seconds and how far the transition is; two are unused.
+    /// The clip's or the transition's length on the timeline in seconds, how far the transition is, and 1 to keep the
+    /// light of an HDR picture; the last is unused.
     clip: [f32; 4],
     seed: [u32; 4],
     frame: [f32; 4],
@@ -1033,9 +1036,6 @@ struct EffectTargets {
 
 /// How often a wait for the GPU looks at its cancel.
 const WAIT_SLICE: Duration = Duration::from_millis(25);
-
-/// Effects draw SDR.
-const EFFECT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// A pipeline drawing a whole texture through `module`'s `vs` and `fs`, replacing what was there.
 fn whole_texture_pipeline(
@@ -1347,7 +1347,7 @@ impl Gpu {
             label: Some("shrink"),
             source: wgpu::ShaderSource::Wgsl(SHRINK.into()),
         });
-        let shrink = whole_texture_pipeline(&device, &effect_layout, &shrink_module, ["vs", "fs"], EFFECT_FORMAT);
+        let shrink = whole_texture_pipeline(&device, &effect_layout, &shrink_module, ["vs", "fs"], frame_format);
         let key_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("key"),
             source: wgpu::ShaderSource::Wgsl(format!("{KEY_WGSL}{HDR_WGSL}").into()),
@@ -1568,10 +1568,11 @@ impl Gpu {
                 )
             }
         };
-        // Effects draw SDR, so the picture is not tone mapped again; HDR footage behind it is, on its own.
+        // Effects draw SDR, so the picture is not tone mapped again; HDR footage behind it is, on its own. A built-in
+        // transition's effect in an HDR export leaves the picture encoded as it was.
         let transfer = self.transfer(layer) as u8 as f32;
         let (picture_transfer, footage_transfer) =
-            if layer.effects.is_empty() { (transfer, 0.0) } else { (0.0, transfer) };
+            if layer.effects.is_empty() || self.keeps_light(layer) { (transfer, 0.0) } else { (0.0, transfer) };
         let (mut matte, fill) = match layer.matte.as_ref().map(|m| &m.fill) {
             None => ([0.0; 4], [0.0; 4]),
             Some(Fill::Footage(_)) => ([1.0, footage_transfer, 0.0, 0.0], [0.0; 4]),
@@ -1739,6 +1740,12 @@ impl Gpu {
         }
     }
 
+    /// Whether all that the layer's picture goes through is a built-in transition's effect in an HDR export. An effect
+    /// of the clip's own makes the picture SDR first.
+    fn keeps_light(&self, layer: &Layer) -> bool {
+        self.hdr && self.transfer(layer) != Transfer::Sdr && layer.effects.iter().all(|effect| effect.transition)
+    }
+
     /// Draws `image` without the screen of `key`, straight alpha, and returns the texture the layer then draws from.
     fn draw_key(
         &mut self,
@@ -1774,8 +1781,8 @@ impl Gpu {
 
     /// Compiles an effect's shader once per device. A shader the GPU refuses fails here, inside error scopes, so
     /// wgpu never panics on it.
-    /// `look`: it is a transition, which draws in the frames' own format so an HDR export keeps its light.
-    pub fn prepare_effect(&mut self, key: u64, shader: &str, look: bool) -> std::result::Result<(), String> {
+    /// Effects draw in the frames' own format, so an HDR export can keep the light of a transition.
+    pub fn prepare_effect(&mut self, key: u64, shader: &str) -> std::result::Result<(), String> {
         if self.effect_pipelines.contains_key(&key) {
             return Ok(());
         }
@@ -1787,8 +1794,7 @@ impl Gpu {
             source: wgpu::ShaderSource::Wgsl(shader.into()),
         });
         let entries = ["nuzky_vs", "nuzky_fs"];
-        let format = if look { self.frame_format() } else { EFFECT_FORMAT };
-        let pipeline = whole_texture_pipeline(&self.device, &self.effect_layout, &module, entries, format);
+        let pipeline = whole_texture_pipeline(&self.device, &self.effect_layout, &module, entries, self.frame_format());
         let errors = [validation.pop(), memory.pop(), internal.pop()].map(pollster::block_on);
         if let Some(error) = errors.into_iter().flatten().next() {
             return Err(format!("the GPU cannot build it: {error}"));
@@ -1908,6 +1914,7 @@ impl Gpu {
         let (w, h) = layer.upright(layer.effects[0].grid);
         let shown = layer.texture_size();
         let shrunk = (shown != (w, h)).then_some(shown);
+        let format = self.frame_format();
         let make = |(width, height): (u32, u32)| {
             self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("effect"),
@@ -1915,7 +1922,7 @@ impl Gpu {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: EFFECT_FORMAT,
+                format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             })
@@ -1935,7 +1942,7 @@ impl Gpu {
         }
         for effect in &layer.effects {
             if let Some(shader) = self.effect_shaders.get(&effect.key).cloned() {
-                self.prepare_effect(effect.key, &shader, false).map_err(anyhow::Error::msg)?;
+                self.prepare_effect(effect.key, &shader).map_err(anyhow::Error::msg)?;
             }
         }
         let EffectTargets { passes, shrunk } = &self.effect_targets[slot];
@@ -1943,6 +1950,7 @@ impl Gpu {
         let (to_texture, to_upright, offsets) = orientation(layer.uv_rotation, layer.mirror);
         let mut source = image;
         let mut transfer = self.transfer(layer) as u8 as f32;
+        let keep = self.keeps_light(layer) as u8 as f32;
         for (i, effect) in layer.effects.iter().enumerate() {
             let pipeline =
                 self.effect_pipelines.get(&effect.key).context("An effect was drawn before it was prepared")?;
@@ -1964,7 +1972,7 @@ impl Gpu {
                 to_upright,
                 offsets,
                 info: [effect.size[0], effect.size[1], effect.time, transfer],
-                clip: [effect.duration, 0.0, 0.0, 0.0],
+                clip: [effect.duration, 0.0, keep, 0.0],
                 seed: [effect.seed, 0, 0, 0],
                 frame: effect.frame,
                 params: std::array::from_fn(|row| std::array::from_fn(|column| p[row * 4 + column])),
@@ -2001,7 +2009,7 @@ impl Gpu {
         (w, h): (u32, u32),
     ) -> Result<wgpu::Texture> {
         if let Some(shader) = self.effect_shaders.get(&pass.key).cloned() {
-            self.prepare_effect(pass.key, &shader, true).map_err(anyhow::Error::msg)?;
+            self.prepare_effect(pass.key, &shader).map_err(anyhow::Error::msg)?;
         }
         let target = match self.look.take().filter(|t| (t.width(), t.height()) == (w, h)) {
             Some(target) => target,
@@ -2616,7 +2624,7 @@ mod tests {
         let mut gpu = Gpu::with_range(true).unwrap();
         let kind = crate::plugin_effects::EffectKind::Transition;
         let source = "fn transition(p: Pixel) -> vec4<f32> { return nuzky_from(p.uv); }";
-        gpu.prepare_effect(1, &crate::plugin_effects::shader(kind, source), true).unwrap();
+        gpu.prepare_effect(1, &crate::plugin_effects::shader(kind, source)).unwrap();
         for texel in [[20, 20, 20, 255], [128, 90, 60, 255], [191, 191, 191, 255], [250, 240, 230, 255]] {
             let image = Image::new(1, 1, Arc::new(texel.to_vec()));
             let side = Layer { transfer: Transfer::Hlg, ..crate::render::solid(&image, 2, 2) };
@@ -2649,7 +2657,7 @@ mod tests {
         let mut gpu = Gpu::new().unwrap();
         let shader =
             crate::plugin_effects::shader(Default::default(), "fn effect(p: Pixel) -> vec4<f32> { return p.color; }");
-        gpu.prepare_effect(1, &shader, false).unwrap();
+        gpu.prepare_effect(1, &shader).unwrap();
         let grey = |v: u8, a: u8| Image::new(1, 1, Arc::new(vec![v, v, v, a]));
         // Nobody in the matte, so all that shows is the footage.
         let matte = Matte { alpha: Some(grey(0, 0)), fill: Fill::Footage(grey(150, 255)) };
@@ -2688,6 +2696,7 @@ mod tests {
             seed: 0,
             frame: [0.0, 0.0, 1.0, 1.0],
             params: [0.0; 16],
+            transition: false,
         }];
         let with = gpu.render(2, 2, [0.0, 0.0, 0.0, 1.0], &[Draw::Layer(layer)]).unwrap();
         assert!(with.iter().zip(&without).all(|(a, b)| a.abs_diff(*b) <= 1), "{:?} vs {:?}", &with[..4], &without[..4]);

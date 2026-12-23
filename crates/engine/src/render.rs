@@ -763,14 +763,15 @@ impl Renderer {
         let grid = [texels(size.0 * finer * side), texels(size.1 * finer * side)];
         let shown = [(size.0 * scale * k).ceil() as u32, (size.1 * scale * k).ceil() as u32].map(|n| n.max(1));
         let mut passes = Vec::new();
-        for effect in clip.effects.iter().take(MAX_CLIP_EFFECTS).chain(&transition) {
+        let own = clip.effects.iter().take(MAX_CLIP_EFFECTS).map(|effect| (effect, false));
+        for (effect, transition) in own.chain(transition.iter().map(|effect| (effect, true))) {
             let name = plugin_effects::display_name(effect);
             let found = plugin_effects::find_for(self.plugins.as_deref(), effect, false);
             let Some(Lookup::Ready(loaded)) = found else {
                 self.skip(name);
                 continue;
             };
-            if let Err(why) = self.gpu.prepare_effect(loaded.key, &loaded.shader, false) {
+            if let Err(why) = self.gpu.prepare_effect(loaded.key, &loaded.shader) {
                 plugin_effects::mark_broken(loaded.key, &format!("effects/{}.wgsl: {why}", effect.effect));
                 self.skip(name);
                 continue;
@@ -785,6 +786,7 @@ impl Renderer {
                 seed: plugin_effects::seed(&clip.id),
                 frame,
                 params: loaded.def.pack(&effect.params),
+                transition,
             });
             self.frame_effects.push((loaded.key, name, format!("effects/{}.wgsl", effect.effect)));
         }
@@ -805,7 +807,7 @@ impl Renderer {
             return None;
         };
         let file = format!("effects/{}.wgsl", look.effect);
-        if let Err(why) = self.gpu.prepare_effect(loaded.key, &loaded.shader, true) {
+        if let Err(why) = self.gpu.prepare_effect(loaded.key, &loaded.shader) {
             plugin_effects::mark_broken(loaded.key, &format!("{file}: {why}"));
             self.skip(name);
             return None;
@@ -1062,12 +1064,16 @@ impl Renderer {
                 }
                 let pair = pair.map(|layer| layer.unwrap_or_else(|| solid(&self.solids[0], out_w, out_h)));
                 draws.push(Draw::Transition(pair));
-                let over = over_transition(transition.kind, p, t_us);
-                if let Some(layer) = over.and_then(|over| self.adjustment_for(project, &over, t_us, k, out_w, out_h)) {
+                let over = over_transition(transition.kind, p);
+                let whole = ClipContent::Adjustment { adjust: Adjust::default(), lut: Lut::None };
+                let whole = Clip::new(String::new(), t_us, 1, whole);
+                if over.is_some()
+                    && let Some(layer) = self.adjustment_for(project, &whole, over, t_us, k, out_w, out_h)
+                {
                     draws.push(Draw::Adjustment(layer));
                 }
             } else if matches!(first.clip.content, ClipContent::Adjustment { .. }) {
-                if let Some(layer) = self.adjustment_for(project, first.clip, t_us, k, out_w, out_h) {
+                if let Some(layer) = self.adjustment_for(project, first.clip, None, t_us, k, out_w, out_h) {
                     draws.push(Draw::Adjustment(layer));
                 }
             } else if let Some(layer) = self.layer_for(project, first, t_us, k, wait, playing, stop)? {
@@ -1329,14 +1335,24 @@ impl Renderer {
 
     /// What the adjustment layer `clip` does to the picture drawn below it at `t_us`, as a layer covering the output
     /// that the GPU draws from that picture; `None` while it changes nothing.
-    fn adjustment_for(&mut self, project: &Project, clip: &Clip, t_us: i64, k: f32, w: u32, h: u32) -> Option<Layer> {
+    #[allow(clippy::too_many_arguments)]
+    fn adjustment_for(
+        &mut self,
+        project: &Project,
+        clip: &Clip,
+        transition: Option<Effect>,
+        t_us: i64,
+        k: f32,
+        w: u32,
+        h: u32,
+    ) -> Option<Layer> {
         let ClipContent::Adjustment { adjust, lut } = &clip.content else { return None };
         let opacity = transform_at(clip, t_us).0.opacity.clamp(0.0, 1.0);
         if opacity <= 0.0 {
             return None;
         }
         let canvas = (project.canvas.width as f32, project.canvas.height as f32);
-        let effects = self.effect_passes(clip, None, canvas, [0.0, 0.0, 1.0, 1.0], 1.0, k, t_us);
+        let effects = self.effect_passes(clip, transition, canvas, [0.0, 0.0, 1.0, 1.0], 1.0, k, t_us);
         let color = ClipColor { log: None, lut: self.lut(lut) };
         if *adjust == Adjust::default() && color.lut.is_none() && effects.is_empty() {
             return None;
@@ -2264,20 +2280,19 @@ fn long_side(layer: &Layer) -> f32 {
 /// Nuzky's own Glitch effect, which a Glitch transition draws over both clips, strongest at the cut.
 fn transition_glitch(role: TransitionRole) -> Option<Effect> {
     let amount = 1.0 - (2.0 * role.progress - 1.0).abs();
-    (role.kind == TransitionKind::Glitch && amount > 0.0).then(|| own_effect("glitch", "Glitch", "amount", amount))
+    (role.kind == TransitionKind::Glitch && amount > 0.0)
+        .then(|| own_effect("glitch-cut", "Glitch", "progress", amount))
 }
 
-/// An adjustment layer over the whole frame for the length of a transition that changes the picture as one, whatever
-/// the size and place of its clips.
-fn over_transition(kind: TransitionKind, progress: f32, t_us: i64) -> Option<Clip> {
-    let effect = match kind {
+/// What a transition that changes the picture as one draws over the whole frame, whatever the size and place of its
+/// clips.
+fn over_transition(kind: TransitionKind, progress: f32) -> Option<Effect> {
+    Some(match kind {
         TransitionKind::Mosaic => own_effect("mosaic", "Mosaic", "progress", progress),
         TransitionKind::FilmBurn => own_effect("film-burn", "Film burn", "progress", progress),
         TransitionKind::WhipUp | TransitionKind::WhipDown => own_effect("whip", "Whip", "progress", progress),
         _ => return None,
-    };
-    let content = ClipContent::Adjustment { adjust: Adjust::default(), lut: Lut::None };
-    Some(Clip { effects: vec![effect], ..Clip::new(String::new(), t_us, 1, content) })
+    })
 }
 
 fn own_effect(id: &str, name: &str, param: &str, value: f32) -> Effect {

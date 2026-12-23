@@ -260,3 +260,42 @@ fn hdr_export_draws_dissolves_blurred_backgrounds_crops_and_text() {
     let mid = around(&f, 180, H / 2)[1];
     assert!((0.29..0.41).contains(&mid), "the dissolve blends HDR and SDR in HLG: {mid:.3}");
 }
+
+/// Transitions that draw one of Nuzky's own effects over the clips, on HLG and PQ footage: the light stays as recorded
+/// where they start and, for those that only move the picture, all the way.
+#[test]
+fn hdr_export_keeps_the_light_through_transitions_that_draw_an_effect() {
+    if !available() || !has_x265() {
+        return;
+    }
+    use TransitionKind::*;
+    let d = dir("hdr-export-transitions");
+    for transfer in ["arib-std-b67", "smpte2084"] {
+        let mut p = project(&phone_clip(&d, transfer), 500_000);
+        p.canvas.fps = 30;
+        let mut second = p.tracks[0].clips[0].clone();
+        (second.id, second.start_us) = ("second".into(), 500_000);
+        p.tracks[0].clips.push(second);
+        for (kind, times) in [
+            (WhipUp, &[0.34, 0.5][..]),
+            (WhipDown, &[0.34, 0.5]),
+            (Mosaic, &[0.34, 0.5]),
+            (FilmBurn, &[0.34]),
+            (Glitch, &[0.34]),
+        ] {
+            p.tracks[0].clips[1].transition_in = Some(Transition::new(kind, 400_000));
+            let out = d.join(format!("{transfer}-{kind:?}.mp4"));
+            export(&p, &d.join("cache"), &out, &hdr_options(), &AtomicBool::new(false), |_| {}).unwrap();
+            for &at in times {
+                let f = frame(&out, at);
+                for (i, patch) in PATCHES.iter().enumerate() {
+                    let shown = around(&f, i as u32 * 80 + 40, H / 2);
+                    assert!(
+                        off(shown, *patch) <= 0.02,
+                        "{transfer} {kind:?} at {at} s: {patch:?} shows as {shown:.3?}"
+                    );
+                }
+            }
+        }
+    }
+}
