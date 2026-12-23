@@ -13,11 +13,12 @@ The usage of each command is the program's own help, which `nuzky` without argum
 - Results meant for a program are JSON on the standard output. Progress, warnings and most `Wrote …` lines go to the standard error, and their words can change.
 - Your source video, sound and pictures are never changed. A command that changes a project needs it closed in Nuzky and saves it at once. Each command is one step of the project's history, so Versions in the app or the MCP tool `undo_to` takes it back.
 - A `<clip id>` is the `id` of a clip in the project file, or in the MCP tool `get_state`.
+- A project can have several timelines. A command works on the open one, or with `--timeline <name or id>` on another, which leaves the open one open.
 - Times are in seconds. The MCP tools use microseconds.
 
 ## Contents
 
-- **Projects:** [`new`](#nuzky-new), [`probe`](#nuzky-probe)
+- **Projects:** [`new`](#nuzky-new), [`timelines`](#nuzky-timelines), [`probe`](#nuzky-probe)
 - **Look and export:** [`frame`](#nuzky-frame), [`render`](#nuzky-render), [`timeline`](#nuzky-timeline), [`bench`](#nuzky-bench)
 - **Change a clip:** [`chroma-key`](#nuzky-chroma-key), [`sound-effects`](#nuzky-sound-effects), [`cutout`](#nuzky-cutout), [`stabilize`](#nuzky-stabilize), [`enhance`](#nuzky-enhance), [`curve`](#nuzky-curve)
 - **Voice and sound:** [`split-voice`](#nuzky-split-voice), [`voices`](#nuzky-voices), [`voices download`](#nuzky-voices-download), [`speech-models`](#nuzky-speech-models), [`speech-models download`](#nuzky-speech-models-download), [`speech-models remove`](#nuzky-speech-models-remove), [`read-aloud`](#nuzky-read-aloud)
@@ -56,6 +57,91 @@ the draft or OpenTimelineIO timeline as a project; it stays as it was, and what 
 
 ```sh
 nuzky new video.nuzky interview.mp4 desk.mp4
+```
+
+### nuzky timelines
+
+List, add, copy, rename, delete or open the timelines of a project: several videos cut from the same media, each with its own size, length and clips.
+
+```text
+nuzky timelines <project.json>
+```
+
+the project's timelines as JSON, the open one marked
+
+```text
+nuzky timelines <project.json> add <name> [--size 1080x1920]
+```
+
+```text
+nuzky timelines <project.json> duplicate <timeline> <name> [--size 1080x1920]
+```
+
+```text
+nuzky timelines <project.json> rename <timeline> <name>
+```
+
+```text
+nuzky timelines <project.json> delete <timeline>
+```
+
+```text
+nuzky timelines <project.json> open <timeline>
+```
+
+another video cut from the same media, with its own size, length and clips; &lt;timeline&gt; is a name or an id, and only\
+open changes which one is open; every command that reads or changes a project works on the open one, or with\
+--timeline &lt;name or id&gt; on another, which leaves the open one open
+
+**Not settled yet:** Added after Nuzky 0.1.21.
+
+**Writes:** The project, except when it only lists.
+
+**Output:** The timelines after the change as JSON, the open one marked.
+
+**Errors:** No timeline has that name or id, or it is the only one and cannot be deleted.
+
+**Example**
+
+```sh
+nuzky timelines video.nuzky duplicate "Timeline 1" Short --size 1080x1080
+```
+
+```text
+[
+  {
+    "id": "timeline-1",
+    "name": "Timeline 1",
+    "open": true,
+    "width": 1080,
+    "height": 1920,
+    "fps": 30,
+    "durationUs": 6000000,
+    "clips": 2,
+    "assetIds": [
+      "13a0aa8e3cc9",
+      "2c908d75bb43"
+    ],
+    "captions": false,
+    "chapters": false
+  },
+  {
+    "id": "0b231cb935fa",
+    "name": "Short",
+    "open": false,
+    "width": 1080,
+    "height": 1080,
+    "fps": 30,
+    "durationUs": 6000000,
+    "clips": 2,
+    "assetIds": [
+      "13a0aa8e3cc9",
+      "2c908d75bb43"
+    ],
+    "captions": false,
+    "chapters": false
+  }
+]
 ```
 
 ### nuzky probe
@@ -127,7 +213,7 @@ Export the video. A new project is 1080x1920, so `--preset reels` fits it.
 
 ```text
 nuzky render <project.json> <out.mp4|out.mov> [resolution] [fps] [--preset <name>] [--codec <name>]
-    [--quality high|recommended|small] [--bitrate <Mbps>] [--encoder auto|hardware|software] [--hdr] [--range <from> <to>]
+    [--quality high|recommended|small] [--bitrate <Mbps>] [--encoder auto|hardware|software] [--hdr] [--range <from> <to>] [--all-timelines]
 ```
 
 --codec: h264 (the default), hevc, av1, prores_422 or prores_4444, which has a transparent background; ProRes is\
@@ -137,6 +223,7 @@ for av1; not for ProRes\
 --encoder: auto, the default, takes the hardware encoder for hevc, av1 and ProRes where the computer has one, and\
 software for h264 and HDR; one that fails is replaced by software\
 --hdr: 10-bit HEVC in HLG, keeping the light of HDR footage; the project needs HDR footage\
+--all-timelines: every timeline in turn, each to a file named after it: out - Timeline 1.mp4\
 --range: only the timeline from &lt;from&gt; to &lt;to&gt; seconds, as it shows and plays there\
 reels: Instagram Reels and TikTok, 1080x1920 at 30 fps, sound levelled to -14 LUFS (9:16 only)\
 shorts: YouTube Shorts, 1080x1920 at project or given fps (max 60), sound levelled to -14 LUFS (9:16 only)\
@@ -149,7 +236,7 @@ frame, bench, render, mask and thumbnail first find the person behind whom clip 
 downloading the person model when it is missing, measure how the camera of stabilized clips moved and make the\
 copies of enhanced clips
 
-**Writes:** The video. It replaces a file of that name, but never the project or its media. Downloads a model the first time, when a clip needs one.
+**Writes:** The video. It replaces a file of that name, but never the project or its media. Downloads a model the first time, when a clip needs one. With `--all-timelines`, one video for each timeline, named after it.
 
 **Output:** Progress and the codec on the standard error.
 
@@ -181,7 +268,7 @@ Pro and DaVinci Resolve, .xml Premiere Pro; captions go beside it as .srt, and w
 
 **Writes:** The timeline, and an .srt file for each language of captions.
 
-**Output:** What was written and what the other editor does not get, on the standard error.
+**Output:** What was written and what the other editor does not get, on the standard error. It holds one timeline of the project; the others are named there too.
 
 **Errors:** The extension is none of the three, or a file of that name is there.
 
@@ -883,7 +970,7 @@ footage becomes empty shots; what does not go in is listed
 
 **Writes:** The template in Nuzky's data folder. The project stays as it is.
 
-**Output:** The template as JSON. What does not go in is on the standard error.
+**Output:** The template as JSON. What does not go in is on the standard error. A project with several timelines gives its open one.
 
 **Errors:** There is a template of that name and `--replace` is missing.
 

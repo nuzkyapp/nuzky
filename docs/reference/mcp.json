@@ -17,7 +17,8 @@
         {
           "name": "get_state",
           "summary": "The project as it is now: its media, tracks and clips, canvas, open run and revision. Read it before the first edit and whenever a call says something changed.",
-          "output": "`assets`, `tracks` with their `clips`, `canvas`, `duration_us`, `revision`, `open_run`, `selection` and more. Long projects leave out the details of clips; ask for those with `clip_ids` or `range`.",
+          "output": "`assets`, `tracks` with their `clips`, `canvas`, `duration_us`, `revision`, `open_run`, `selection` and more. Long projects leave out the details of clips; ask for those with `clip_ids` or `range`. A project with several timelines also lists `timelines`, with which one is `open`.",
+          "errors": ["UNKNOWN_TIMELINE"],
           "arguments": {},
           "result": {
             "assets": [
@@ -212,7 +213,7 @@
           "name": "begin_run",
           "summary": "Open a run. Its `run_id` goes with every call that changes the project.",
           "changes": ["project"],
-          "output": "`run_id` and the `revision` the run starts from.",
+          "output": "`run_id` and the `revision` the run starts from. In a project with several timelines, also the open `timeline`.",
           "errors": ["READ_ONLY", "RUN_BUSY", "RECOVERY_PENDING"],
           "arguments": {"label": "Add a title"},
           "result": {"revision": 0, "run_id": "RUN_ID"}
@@ -221,7 +222,7 @@
           "name": "apply_edits",
           "summary": "The low-level tool: apply a batch of edits, all or none. Anything the other tools do not cover is done with it, from adding a title to moving a clip.",
           "changes": ["project"],
-          "output": "The ids that were `created`, `changed` and `removed`, and those `clips` as they are now.",
+          "output": "The ids that were `created`, `changed` and `removed`, and those `clips` as they are now. In a project with several timelines, also the `timeline` open after them.",
           "errors": [
             "INVALID_ARGUMENTS",
             "INVALID_RUN",
@@ -229,7 +230,8 @@
             "STALE_REVISION",
             "REQUEST_CONFLICT",
             "GRAPHIC_BROKEN",
-            "SCREEN_NOT_FOUND"
+            "SCREEN_NOT_FOUND",
+            "UNKNOWN_TIMELINE"
           ],
           "arguments": {
             "run_id": "RUN_ID",
@@ -298,7 +300,7 @@
           "name": "undo_run",
           "summary": "Take back a whole run you kept, when nothing was done after it and the server still runs. Later, use `list_history` and `undo_to`.",
           "changes": ["project"],
-          "output": "The new `revision`.",
+          "output": "The new `revision`. When it changed a timeline that was not open, `timelines_changed` names the one it `opened`, those it `also` changed and those it `removed`.",
           "errors": ["UNDO_UNAVAILABLE", "RUN_ACTIVE", "INVALID_RUN"],
           "arguments": {"run_id": "RUN_ID"},
           "result": {"revision": 2, "run_id": "RUN_ID"}
@@ -323,7 +325,7 @@
           "name": "undo_to",
           "summary": "Go back to a kept version. That is a new undo step, so nothing is lost.",
           "changes": ["project"],
-          "output": "Whether it `changed` and which version was `restored`.",
+          "output": "Whether it `changed` and which version was `restored`. `timelines_changed` is as in `undo_run`.",
           "errors": ["RUN_ACTIVE", "UNKNOWN_VERSION"],
           "arguments": {"index": 1},
           "result": {
@@ -586,7 +588,7 @@
           "name": "get_transcript",
           "summary": "What is said and shown, with the time of every word.",
           "output": "`words` as `[number, start, end, text]`, `sentences`, `pauses`, a `map` of the picture and the `transcript_key`. A long video comes in pages; pass `next_cursor` for the next one.",
-          "errors": ["SPEECH_CHANGED"],
+          "errors": ["SPEECH_CHANGED", "UNKNOWN_TIMELINE"],
           "arguments": {},
           "result": {
             "cut_level": {
@@ -722,7 +724,7 @@
           "summary": "Every cut of the main track with its words and what lies over it. With `path` it writes them all to a JSON file.",
           "changes": ["files"],
           "output": "`cuts`, or with `path` where the file is.",
-          "errors": ["OUTPUT_EXISTS"],
+          "errors": ["OUTPUT_EXISTS", "UNKNOWN_TIMELINE"],
           "arguments": {},
           "result": {
             "count": 1,
@@ -819,7 +821,7 @@
           "summary": "Finished captions of the speech, placed clear of faces and in the look you choose. Calling it again replaces them.",
           "changes": ["project"],
           "output": "How many captions there are and their texts.",
-          "errors": ["TRANSCRIPT_MISSING", "NO_CAPTIONS", "AMBIGUOUS_CAPTIONS", "INVALID_GROUPING"],
+          "errors": ["TRANSCRIPT_MISSING", "NO_CAPTIONS", "AMBIGUOUS_CAPTIONS", "INVALID_GROUPING", "TIMELINE_NOT_OPEN"],
           "arguments": {"run_id": "RUN_ID", "style_preset": "karaoke", "project_name": "Cut a short video"},
           "result": {
             "caption_count": 9,
@@ -1262,7 +1264,7 @@
           "name": "inspect_frames",
           "summary": "See frames of the timeline as they will be exported, or of a finished export.",
           "output": "A line of JSON with the times, and one PNG with all the frames.",
-          "errors": ["INVALID_RANGE", "EXPORT_NOT_DONE"],
+          "errors": ["INVALID_RANGE", "EXPORT_NOT_DONE", "UNKNOWN_TIMELINE"],
           "arguments": {"times_us": [500000, 2000000], "width": 320},
           "result": {"text": {"labels": "seconds.microseconds", "revision": 8, "times_us": [500000, 2000000]}, "image": "PNG"}
         },
@@ -1321,6 +1323,7 @@
           "name": "inspect_thumbnail",
           "summary": "See the cover or YouTube thumbnail as it will be written.",
           "output": "A line of JSON with how much of each text the person hides, and one PNG.",
+          "errors": ["UNKNOWN_TIMELINE"],
           "arguments": {"format": "cover_9x16", "width": 270},
           "result": {
             "text": {
@@ -1340,7 +1343,7 @@
           "summary": "Write the cover or YouTube thumbnail as an image.",
           "changes": ["files"],
           "output": "A job. Its result has the path and size.",
-          "errors": ["THUMBNAIL_MISSING"],
+          "errors": ["THUMBNAIL_MISSING", "UNKNOWN_TIMELINE"],
           "arguments": {"format": "cover_9x16", "path": "cover.jpg"},
           "result": {
             "job_id": "JOB_ID",
@@ -1365,6 +1368,7 @@
           "name": "get_chapters",
           "summary": "The video's YouTube chapters with their times as the video plays now.",
           "output": "`chapters`, and `text` ready for the description.",
+          "errors": ["UNKNOWN_TIMELINE"],
           "arguments": {},
           "result": {
             "chapters": [
@@ -1459,8 +1463,8 @@
           "name": "export_video",
           "summary": "Write the video, or only its sound, to a new file.",
           "changes": ["files", "nuzky"],
-          "output": "A job. Its result has the path, and `check`: what Nuzky found wrong when it read the file again.",
-          "errors": ["OUTPUT_EXISTS", "NOT_WRITABLE", "EMPTY_SHOTS", "MEDIA_MISSING"],
+          "output": "A job. Its result has the path, and `check`: what Nuzky found wrong when it read the file again. One call exports one timeline.",
+          "errors": ["OUTPUT_EXISTS", "NOT_WRITABLE", "EMPTY_SHOTS", "MEDIA_MISSING", "UNKNOWN_TIMELINE"],
           "arguments": {"path": "reel.mp4", "preset": "reels"},
           "result": {
             "job_id": "JOB_ID",
@@ -1490,8 +1494,8 @@
           "summary": "Write the cut for Premiere Pro, Final Cut Pro, DaVinci Resolve or another editor.",
           "changes": ["files"],
           "unstable": "What each format carries grows with new versions; read `left_out` each time.",
-          "output": "The path, the caption files beside it, and what the other editor does not get.",
-          "errors": ["INVALID_ARGUMENTS"],
+          "output": "The path, the caption files beside it, and what the other editor does not get. It holds one timeline of the project and names the others among them.",
+          "errors": ["INVALID_ARGUMENTS", "UNKNOWN_TIMELINE"],
           "arguments": {"path": "talk.otio"},
           "result": {
             "captions": ["/Users/me/Movies/talk.en.srt", "/Users/me/Movies/talk.cs.srt"],
@@ -1664,7 +1668,7 @@
           "summary": "Keep this project as a template for more videos like it.",
           "changes": ["nuzky"],
           "unstable": "Added after Nuzky 0.1.21.",
-          "output": "The `template`, what `stays` in it and what was `left_out`.",
+          "output": "The `template`, what `stays` in it and what was `left_out`. It keeps the open timeline and names the others in `left_out`.",
           "errors": ["INVALID_NAME"],
           "arguments": {"name": "Talking head"},
           "result": {
@@ -2035,6 +2039,7 @@
     "TEMPLATE_NOT_READY": "The measuring still runs or failed. Wait for its job.",
     "TEXT_TOO_LONG": "A voice reads at most 60,000 characters at once.",
     "THUMBNAIL_MISSING": "The project has no cover of this format. Set it with `apply_edits` and `setThumbnail`.",
+    "TIMELINE_NOT_OPEN": "The tool works on the open timeline and `timeline` named another. Open it first with an `openTimeline` edit in your run.",
     "TOOL_FAILED": "Something else went wrong. The message says what.",
     "TOO_LARGE": "The picture is too large to download.",
     "TOO_LONG": "A rule of the style is too long.",
@@ -2047,6 +2052,7 @@
     "UNKNOWN_REEL": "The project has no such reel.",
     "UNKNOWN_RULE": "The style has no such rule.",
     "UNKNOWN_TEMPLATE": "There is no such template.",
+    "UNKNOWN_TIMELINE": "The project has no timeline of that id or name; the words list those it has.",
     "UNKNOWN_TRACK": "This is not a caption track of the speech.",
     "UNKNOWN_VERSION": "This version is not kept.",
     "UNKNOWN_VOICE": "There is no such voice. The message lists them.",

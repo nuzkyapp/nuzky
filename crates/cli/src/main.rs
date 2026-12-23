@@ -31,11 +31,14 @@ const USAGE: &str = "Usage:
       the cut for another editor, its clips naming the original media: .otio is OpenTimelineIO, .fcpxml Final Cut
       Pro and DaVinci Resolve, .xml Premiere Pro; captions go beside it as .srt, and what does not come over is listed
   nuzky timelines <project.json>          the project's timelines as JSON, the open one marked
-  nuzky timelines <project.json> add <name> [--size 1080x1920] | duplicate <timeline> <name> [--size 1080x1920]
-      | rename <timeline> <name> | delete <timeline> | open <timeline>
-      another video cut from the same media; <timeline> is a name or an id. Only open changes which one is open
-  --timeline <name or id>, with any command here that reads or changes a project: on that timeline instead of the open
-      one, which stays open
+  nuzky timelines <project.json> add <name> [--size 1080x1920]
+  nuzky timelines <project.json> duplicate <timeline> <name> [--size 1080x1920]
+  nuzky timelines <project.json> rename <timeline> <name>
+  nuzky timelines <project.json> delete <timeline>
+  nuzky timelines <project.json> open <timeline>
+      another video cut from the same media, with its own size, length and clips; <timeline> is a name or an id, and only
+      open changes which one is open; every command that reads or changes a project works on the open one, or with
+      --timeline <name or id> on another, which leaves the open one open
   nuzky frame <project.json> <seconds> <out.png> [width]
   nuzky bench <project.json> [width] [seconds] [--proxy]
       plays and scrubs the preview; --proxy first makes the preview proxies of heavy video and plays from them

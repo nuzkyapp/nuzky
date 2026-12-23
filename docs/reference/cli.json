@@ -14,6 +14,16 @@
           "result": ""
         },
         {
+          "name": "timelines",
+          "summary": "List, add, copy, rename, delete or open the timelines of a project: several videos cut from the same media, each with its own size, length and clips.",
+          "writes": "The project, except when it only lists.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "The timelines after the change as JSON, the open one marked.",
+          "errors": "No timeline has that name or id, or it is the only one and cannot be deleted.",
+          "example": "nuzky timelines video.nuzky duplicate \"Timeline 1\" Short --size 1080x1080",
+          "result": "[\n  {\n    \"id\": \"timeline-1\",\n    \"name\": \"Timeline 1\",\n    \"open\": true,\n    \"width\": 1080,\n    \"height\": 1920,\n    \"fps\": 30,\n    \"durationUs\": 6000000,\n    \"clips\": 2,\n    \"assetIds\": [\n      \"13a0aa8e3cc9\",\n      \"2c908d75bb43\"\n    ],\n    \"captions\": false,\n    \"chapters\": false\n  },\n  {\n    \"id\": \"0b231cb935fa\",\n    \"name\": \"Short\",\n    \"open\": false,\n    \"width\": 1080,\n    \"height\": 1080,\n    \"fps\": 30,\n    \"durationUs\": 6000000,\n    \"clips\": 2,\n    \"assetIds\": [\n      \"13a0aa8e3cc9\",\n      \"2c908d75bb43\"\n    ],\n    \"captions\": false,\n    \"chapters\": false\n  }\n]"
+        },
+        {
           "name": "probe",
           "summary": "What a video, sound or picture is: its size, length, frame rate and rotation.",
           "writes": "Nothing.",
@@ -40,7 +50,7 @@
         {
           "name": "render",
           "summary": "Export the video. A new project is 1080x1920, so `--preset reels` fits it.",
-          "writes": "The video. It replaces a file of that name, but never the project or its media. Downloads a model the first time, when a clip needs one.",
+          "writes": "The video. It replaces a file of that name, but never the project or its media. Downloads a model the first time, when a clip needs one. With `--all-timelines`, one video for each timeline, named after it.",
           "output": "Progress and the codec on the standard error.",
           "errors": "The preset needs another shape of video, a file of the project is missing, or template shots are still empty.",
           "example": "nuzky render video.nuzky reel.mp4 --preset reels --range 0 5",
@@ -50,7 +60,7 @@
           "name": "timeline",
           "summary": "Hand the cut over to Premiere Pro, Final Cut Pro, DaVinci Resolve or another editor.",
           "writes": "The timeline, and an .srt file for each language of captions.",
-          "output": "What was written and what the other editor does not get, on the standard error.",
+          "output": "What was written and what the other editor does not get, on the standard error. It holds one timeline of the project; the others are named there too.",
           "errors": "The extension is none of the three, or a file of that name is there.",
           "example": "nuzky timeline video.nuzky cut.fcpxml",
           "result": "Wrote cut.fcpxml for Final Cut Pro XML"
@@ -267,7 +277,7 @@
           "summary": "Keep a project as a template.",
           "writes": "The template in Nuzky's data folder. The project stays as it is.",
           "unstable": "Added after Nuzky 0.1.21.",
-          "output": "The template as JSON. What does not go in is on the standard error.",
+          "output": "The template as JSON. What does not go in is on the standard error. A project with several timelines gives its open one.",
           "errors": "There is a template of that name and `--replace` is missing.",
           "example": "nuzky template save video.nuzky \"My format\"",
           "result": "Not in the template: The words of the captions. New captions take their look.\nNot in the template: Sound detached from the shots.\n…"
