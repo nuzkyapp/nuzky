@@ -469,7 +469,8 @@ fn sync_style(account: &Account, subject: &str, kept: &mut Option<Kept<Shared>>,
         let take = match (&theirs, mine_changed, theirs_changed) {
             (_, false, false) => return Ok(()),
             (Some(theirs), _, true) if theirs.same(&local) => {
-                *kept = Some(Kept { revision: remote.revision, content: local });
+                // With the time of the creator's change, which a style taken here does not have.
+                *kept = Some(Kept { revision: remote.revision, content: theirs.clone() });
                 return Ok(());
             }
             (Some(theirs), false, true) => Some(theirs.clone()),
@@ -499,10 +500,10 @@ fn sync_style(account: &Account, subject: &str, kept: &mut Option<Kept<Shared>>,
 
 /// Whether the account's style wins over this computer's when both changed: the newer change does. Nuzky rewriting an
 /// older style by itself is no change of the creator's, so once theirs are `sent` what the account has wins over it,
-/// unless there it is the same style with less of it rewritten.
+/// unless there it is the same style with less of it rewritten, which is as old as this one.
 fn newer(theirs: &Shared, local: &Shared, sent: bool) -> bool {
     if sent {
-        return !theirs.only_rewritten() || theirs.in_form() || !local.in_form();
+        return !theirs.only_rewritten() || theirs.in_form() || !local.in_form() || theirs.at_ms > local.at_ms;
     }
     theirs.at_ms > local.at_ms
 }
@@ -702,6 +703,7 @@ mod tests {
         assert!(newer(&style(11, by_ai, true), &here, true));
         assert!(!newer(&style(11, by_code, false), &here, true), "what an AI rewrote is not rewritten again");
         assert!(newer(&style(50, "Edited by hand", false), &here, true), "a change there is never lost to it");
+        assert!(newer(&style(95, by_code, false), &here, true), "nor one that was then rewritten there without an AI");
         // A change made here before it was rewritten, which the account never got, is newer than an old style there.
         assert!(!newer(&style(50, "Edited by hand", false), &here, false));
         assert!(newer(&style(95, "Edited by hand", false), &here, false));
