@@ -32,8 +32,9 @@ const NO_PORTAL: &str = "SCREEN_UNSUPPORTED: This desktop doesn't let apps recor
                          xdg-desktop-portal with screen sharing, which GNOME and KDE Plasma have. Record it with another \
                          app and import the video.";
 const NO_GSTREAMER: &str = "SCREEN_UNSUPPORTED: Recording the screen needs GStreamer's gst-launch-1.0 with its PipeWire \
-                            and good plugins. Install them (on Fedora: gstreamer1 pipewire-gstreamer \
-                            gstreamer1-plugins-good), then try again.";
+                            and good plugins. Install them (Fedora: gstreamer1 pipewire-gstreamer \
+                            gstreamer1-plugins-good; Ubuntu: gstreamer1.0-tools gstreamer1.0-pipewire \
+                            gstreamer1.0-plugins-good), then try again.";
 
 /// What the user let Nuzky record. The desktop stops sharing it once this goes.
 pub struct Cast {

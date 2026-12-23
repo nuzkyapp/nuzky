@@ -106,13 +106,21 @@ fn outside(command: &Command) -> Command {
     if let Some(dir) = command.get_current_dir() {
         host.arg(option("--directory=", dir.as_os_str()));
     }
+    // What the command goes without, which the user's environment outside may still have.
+    let mut without = Vec::new();
     for (name, value) in command.get_envs() {
-        if let Some(value) = value {
-            let mut set = option("--env=", name);
-            set.push("=");
-            set.push(value);
-            host.arg(set);
+        match value {
+            Some(value) => {
+                let mut set = option("--env=", name);
+                set.push("=");
+                set.push(value);
+                host.arg(set);
+            }
+            None => without.push(option("--unset=", name)),
         }
+    }
+    if !without.is_empty() {
+        host.arg("/usr/bin/env").args(without);
     }
     host.arg(command.get_program()).args(command.get_args());
     host
@@ -161,6 +169,8 @@ mod tests {
                 "--watch-bus",
                 "--directory=/run/user/1000",
                 "--env=PATH=/usr/bin",
+                "/usr/bin/env",
+                "--unset=CLAUDECODE",
                 "/home/me/.local/bin/claude",
                 "-p",
                 "a b"
