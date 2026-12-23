@@ -1048,10 +1048,10 @@ impl TransitionKind {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Transition {
-    /// With `look`, what stands in for it on a computer that cannot draw it; `dissolve` suits every look.
+    /// With `look`, what a computer without it shows, such as `dissolve`.
     pub kind: TransitionKind,
     pub duration_us: i64,
-    /// A plugin's transition, drawn in place of `kind`: an effect whose manifest says `"kind": "transition"`.
+    /// A plugin's transition, drawn in place of `kind`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub look: Option<Effect>,

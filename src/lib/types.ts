@@ -3808,12 +3808,12 @@ export type TransformPatch = {
  */
 export type Transition = {
   /**
-   * With `look`, what stands in for it on a computer that cannot draw it; `dissolve` suits every look.
+   * With `look`, what a computer without it shows, such as `dissolve`.
    */
   kind: TransitionKind,
   durationUs: number,
   /**
-   * A plugin's transition, drawn in place of `kind`: an effect whose manifest says `"kind": "transition"`.
+   * A plugin's transition, drawn in place of `kind`.
    */
   look?: Effect | null,
 };

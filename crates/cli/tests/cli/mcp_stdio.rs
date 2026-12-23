@@ -3220,7 +3220,7 @@ fn a_plugin_is_saved_listed_tried_run_and_undone_over_stdio() {
     let folder = c.dir.join("data/nuzky/plugins");
     for (id, manifest) in [
         ("broken", json!({"nuzkyPlugin": 1, "id": "broken"})),
-        ("future", json!({"nuzkyPlugin": 4, "id": "future", "somethingNew": true})),
+        ("future", json!({"nuzkyPlugin": 5, "id": "future", "somethingNew": true})),
         (
             "old-beats",
             json!({"nuzkyPlugin": 1, "id": "old-beats", "name": "Old beats", "description": "Reads beats",
@@ -3566,7 +3566,7 @@ fn a_plugin_effect_is_saved_checked_and_put_on_a_clip_over_stdio() {
     let state = c.call("get_state", json!({}));
     assert_eq!(
         state["effect_issues"],
-        json!([{"plugin": "vhs", "effect": "vhs", "clip_ids": [clip],
+        json!([{"plugin": "vhs", "effect": "vhs", "version": "1.0.0", "clip_ids": [clip],
             "message": "VHS is not installed on this computer, so the clip is drawn without it."}])
     );
     c.finish();
