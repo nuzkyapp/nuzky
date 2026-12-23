@@ -3,6 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 import { ChevronLeft, ChevronRight, Diamond, Maximize, Minimize, RotateCcw } from "lucide-react";
 import { fillScale, framingOf } from "../../lib/framing";
 import { clipOffset, curveIndex, keyframeIndexAt, keyframeTolerance, ownTransform, transformAt, upsertKeyframe } from "../../lib/keyframes";
+import { useSweep } from "../../lib/moveSweep";
 import { editClip, readoutTime, resetEdits, setClipTransform, useEditor } from "../../lib/store";
 import type { Asset, Clip, EditCmd, Transform } from "../../lib/types";
 import { IconButton, Section, Segmented, Slider } from "../ui";
@@ -55,7 +56,7 @@ function KeyframeControls({ clip, at }: { clip: Clip; at: AtPlayhead }) {
 type Moves = Pick<Transform, "x" | "y" | "scale" | "rotation" | "opacity">;
 
 /** What the playhead decides in the Transform section, as plain values. */
-interface AtPlayhead extends Moves {
+interface AtPlayhead {
   inside: boolean;
   atIndex: number;
   /** The keyframe whose curve the playhead is nearest (`curveIndex`), or -1. */
@@ -64,17 +65,16 @@ interface AtPlayhead extends Moves {
   nextUs: number | null;
 }
 
+function movesAt(clip: Clip, timeUs: number): Moves {
+  const { x, y, scale, rotation, opacity } = transformAt(clip, ownTransform(clip), clipOffset(clip, timeUs));
+  return { x, y, scale, rotation, opacity };
+}
+
 function atPlayhead(clip: Clip, timeUs: number, fps: number): AtPlayhead {
   const offset = clipOffset(clip, timeUs);
   const tol = keyframeTolerance(fps);
   const inside = timeUs >= clip.startUs && timeUs <= clip.startUs + clip.durationUs;
-  const { x, y, scale, rotation, opacity } = transformAt(clip, ownTransform(clip), offset);
   return {
-    x,
-    y,
-    scale,
-    rotation,
-    opacity,
     inside,
     atIndex: inside ? keyframeIndexAt(clip, offset, tol) : -1,
     curve: curveIndex(clip, offset, tol),
@@ -102,9 +102,11 @@ function summary(t: Moves, keyframes: number) {
 export function TransformSection({ clip, asset, caption = false, fold = false, follow = false }: { clip: Clip; asset?: Asset; caption?: boolean; fold?: boolean; follow?: boolean }) {
   const canvas = useEditor((s) => s.snap!.project.canvas);
   // Plain values, so playback re-renders the section only when a keyframed value moves or a keyframe is passed.
-  const at = useEditor(useShallow((s) => atPlayhead(clip, readoutTime(s), canvas.fps)));
+  const transform = useEditor(useShallow((s) => movesAt(clip, readoutTime(s))));
+  // While a move is shown the playhead runs along it and comes back; what an edit does is told from there.
+  const homeUs = useSweep((s) => (s.clipId === clip.id ? s.homeUs : null));
+  const at = useEditor(useShallow((s) => atPlayhead(clip, homeUs ?? readoutTime(s), canvas.fps)));
   const { atIndex } = at;
-  const transform = at;
   const set = (patch: Partial<Transform>, key: string) => setClipTransform(clip.id, patch, `${clip.id}:${key}`);
   const keyed = clip.keyframes.length > 0;
   const fill = fillScale(asset, canvas);

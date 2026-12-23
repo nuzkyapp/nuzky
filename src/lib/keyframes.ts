@@ -65,14 +65,14 @@ export function eased(ease: Ease, p: number) {
 export function curveIndex(clip: Clip, offsetUs: number, tol: number) {
   const at = keyframeIndexAt(clip, offsetUs, tol);
   const i = at >= 0 ? at : clip.keyframes.findLastIndex((k) => k.tUs < offsetUs);
-  return Math.min(Math.max(i, 0), clip.keyframes.length - 2);
+  return clip.keyframes.length < 2 ? -1 : Math.min(Math.max(i, 0), clip.keyframes.length - 2);
 }
 
-export const EASES: { id: Exclude<Ease, object>; label: string }[] = [
-  { id: "linear", label: "Linear" },
-  { id: "easeIn", label: "Ease in" },
-  { id: "easeOut", label: "Ease out" },
-  { id: "smooth", label: "Smooth" },
+export const EASES: { id: Exclude<Ease, object>; label: string; title: string }[] = [
+  { id: "linear", label: "Linear", title: "Moves at an even pace" },
+  { id: "easeIn", label: "Ease in", title: "Starts slowly" },
+  { id: "easeOut", label: "Ease out", title: "Slows down at the end" },
+  { id: "smooth", label: "Smooth", title: "Starts and ends gently" },
 ];
 
 /** The keyframes with the curve from the one at `tUs` to the next set to `ease`; null when that one is gone or the last. */

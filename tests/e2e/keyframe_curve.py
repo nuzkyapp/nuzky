@@ -27,6 +27,7 @@ TYPE = f"""const i = document.querySelector(`{CONTROLS} input[aria-label="${{arg
 i.focus();
 Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, arguments[1]);
 i.dispatchEvent(new Event('input', {{bubbles: true}}));
+if (arguments[2]) document.querySelector('aside[aria-label=Inspector] input[type=range]').dispatchEvent(new PointerEvent('pointerdown', {{bubbles: true, button: 0}}));
 i.blur();"""
 
 
@@ -79,9 +80,14 @@ def keyframe_curve(r):
     r.check('Right moves the focused handle by 1 % of the time', wait(lambda: abs(eases()[0]['curve'][0] - curve[0] - 0.01) < 2e-3, 5), eases()[0])
     r.s.run(TYPE, 'End handle progress', '130')
     r.check('a typed number sets it exactly', wait(lambda: abs(eases()[0]['curve'][3] - 1.3) < 1e-6, 5), eases()[0])
+    still()
+    r.s.run(TYPE, 'Start handle progress', '90', True)
+    r.check('a number left by pressing Scale is kept and starts no pass under the slider', wait(lambda: abs(eases()[0]['curve'][1] - 0.9) < 1e-6, 5)
+            and not wait(lambda: r.s.run(PLAYHEAD) != 0, 0.6), (eases()[0], r.s.run(PLAYHEAD)))
     shaped = eases()[0]
 
-    r.check('Copy takes the curve', r.s.run(CLICK, 'Copy') and still())
+    r.key('Shift')
+    r.check('Copy takes the curve and says so', r.s.run(CLICK, 'Copy') and wait(lambda: r.s.run(f"return document.querySelector('{CONTROLS}').textContent.includes('Copied')"), 2))
     r.seek(1_500_000)
     r.check('Paste puts it on the next move', wait(lambda: r.s.run(CLICK, 'Paste'), 5) and wait(lambda: eases()[1] == shaped, 5), eases())
     still(1_500_000)
@@ -92,7 +98,7 @@ def keyframe_curve(r):
     r.check('and its tile puts it back', r.s.run(CLICK, 'My curve 1') and wait(lambda: eases()[1] == shaped, 5), eases())
     r.s.run(CLICK, 'Ease in')
     wait(lambda: eases()[1] == 'easeIn', 5)
-    r.check('Use on all keyframes gives every move the same one', r.s.run(CLICK, 'Use on all keyframes')
+    r.check('Use on all moves gives every move the same one', r.s.run(CLICK, 'Use on all moves')
             and wait(lambda: eases()[:2] == ['easeIn', 'easeIn'], 5), eases())
     r.s.run(CLICK, 'My curve 1')
     still(1_500_000)

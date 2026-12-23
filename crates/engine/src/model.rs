@@ -2162,7 +2162,7 @@ impl Project {
         }
     }
 
-    /// The oldest format that holds the project: 11 while a file or a caption of it was read aloud from text, else 10
+    /// The oldest format that holds the project: 12 while a keyframe has a curve of its own, else 11 while a file or a caption of it was read aloud from text, else 10
     /// while a clip is enhanced, else 9 while a shot of its template is empty or it keeps a caption look, else 8 while a
     /// clip is stabilized, else 7 while one plays the voice or the background alone, else 6 while one has a chroma key,
     /// else 5 while one loops an animation or is a graphic older Nuzky cannot draw (`graphics::scene::needs_format_5`),

@@ -1,7 +1,7 @@
-import { useCallback, useRef } from "react";
+import { useRef, useState } from "react";
 import { savedCurves, useCopiedCurve } from "../../lib/curves";
 import { CURVE_REACH, EASES, curveOf, moveHandle, sameEase, withEase, withEaseEverywhere } from "../../lib/keyframes";
-import { releaseSweep, sweepMove, useSweep } from "../../lib/moveSweep";
+import { releaseSweep, sweepMove } from "../../lib/moveSweep";
 import { editClip } from "../../lib/store";
 import type { Clip, Ease } from "../../lib/types";
 import { Button, Disclosure, NumberInput, Segmented } from "../ui";
@@ -12,13 +12,10 @@ import { useFold } from "./folds";
 const oneDecimal = (v: number) => String(Math.round(v * 10) / 10);
 
 /**
- * How the clip moves from the keyframe at `index` to the next one: the presets in one row, and folded under them the
- * curve itself, its numbers, Copy and Paste and the user's own curves. Every change shows the move in the preview.
+ * How the clip moves from the keyframe at `index` to the next one: the presets in one row and Use on all moves, and folded
+ * under them the curve itself, its numbers, Copy and Paste and the user's own curves. Every change shows the move in the preview.
  */
-export function KeyframeCurve({ clip, index: at }: { clip: Clip; index: number }) {
-  // While a move is shown the playhead runs along it; the controls stay on that move.
-  const swept = useSweep((s) => (s.clipId === clip.id ? clip.keyframes.findIndex((k) => k.tUs === s.tUs) : -1));
-  const index = swept >= 0 && swept < clip.keyframes.length - 1 ? swept : at;
+export function KeyframeCurve({ clip, index }: { clip: Clip; index: number }) {
   const { ease, tUs } = clip.keyframes[index];
   const copied = useCopiedCurve((s) => s.ease);
   const saved = savedCurves.useItems();
@@ -34,23 +31,33 @@ export function KeyframeCurve({ clip, index: at }: { clip: Clip; index: number }
     requestAnimationFrame(() => box.current?.querySelector("[data-curve-editor]")?.scrollIntoView({ block: "nearest" }));
   };
 
-  const set = (next: Ease, key?: string) => {
-    void editClip(
+  const [justCopied, setJustCopied] = useState(false);
+  const copy = () => {
+    useCopiedCurve.setState({ ease });
+    setJustCopied(true);
+    setTimeout(() => setJustCopied(false), 1500);
+  };
+
+  /** `next` gives the curve from the one the move has when the edit runs, so a change made just before stays. */
+  const change = (next: (now: Ease) => Ease, key?: string) =>
+    editClip(
       clip.id,
       (c) => {
-        const keyframes = withEase(c, tUs, next);
-        return keyframes && { type: "setKeyframes", clipId: c.id, keyframes };
+        const now = c.keyframes.find((k) => k.tUs === tUs);
+        const keyframes = now && withEase(c, tUs, next(now.ease));
+        return keyframes ? { type: "setKeyframes", clipId: c.id, keyframes } : null;
       },
       key && `${clip.id}:${tUs}:${key}`,
     );
-    if (!key?.startsWith("curve-drag")) sweepMove(clip, tUs);
+  const set = (next: Ease) => {
+    void change(() => next);
+    sweepMove(clip, tUs);
   };
   const everywhere = () =>
     void editClip(clip.id, (c) => {
       const keyframes = withEaseEverywhere(c, ease);
       return keyframes && { type: "setKeyframes", clipId: c.id, keyframes };
     });
-  const drag = useCallback(() => sweepMove(clip, tUs, true), [clip, tUs]);
   const number = (end: 0 | 1, axis: 0 | 1) => {
     const value = curve[end * 2 + axis];
     const [min, max] = axis === 0 ? [0, 1] : CURVE_REACH;
@@ -66,8 +73,11 @@ export function KeyframeCurve({ clip, index: at }: { clip: Clip; index: number }
           format={oneDecimal}
           className="w-full pr-[18px]"
           onChange={(v) => {
-            const [x, y] = axis === 0 ? [v / 100, curve[end * 2 + 1]] : [curve[end * 2], v / 100];
-            set({ curve: moveHandle(curve, end, x, y) }, `curve-number:${end}:${axis}`);
+            void change((now) => {
+              const c = curveOf(now);
+              return { curve: axis === 0 ? moveHandle(c, end, v / 100, c[end * 2 + 1]) : moveHandle(c, end, c[end * 2], v / 100) };
+            }, `curve-number:${end}:${axis}`);
+            sweepMove(clip, tUs);
           }}
         />
         <span aria-hidden className="pointer-events-none absolute right-1.5 text-[11px] text-muted">
@@ -86,8 +96,23 @@ export function KeyframeCurve({ clip, index: at }: { clip: Clip; index: number }
         compact
         options={EASES}
       />
+      {clip.keyframes.length > 2 && (
+        <Button className="mt-1 h-7 text-[12px]" disabled={same} disabledReason="Every move has this curve" onClick={everywhere}>
+          Use on all moves
+        </Button>
+      )}
       <Disclosure flush title="Curve" summary={fold.summary} set={fold.set} open={fold.open} onToggle={toggle}>
-        <CurveEditor key={`${clip.id}:${tUs}`} clip={clip} index={index} onChange={(next, key) => set({ curve: next }, key)} onDrag={drag} onRelease={releaseSweep} />
+        <CurveEditor
+          key={`${clip.id}:${tUs}`}
+          clip={clip}
+          index={index}
+          onMove={(end, x, y, key, held) => {
+            const done = change((now) => ({ curve: moveHandle(curveOf(now), end, x, y) }), key);
+            sweepMove(clip, tUs, held);
+            return done;
+          }}
+          onRelease={releaseSweep}
+        />
         <div className="grid grid-cols-[1fr_72px_72px] items-center gap-x-2 gap-y-1.5 text-[12px] text-muted">
           <span />
           <span aria-hidden className="text-right">
@@ -104,19 +129,11 @@ export function KeyframeCurve({ clip, index: at }: { clip: Clip; index: number }
           {number(1, 1)}
         </div>
         <div className="flex gap-1.5">
-          <Button className="h-7 flex-1 px-2 text-[12px]" onClick={() => useCopiedCurve.setState({ ease })}>
-            Copy
+          <Button className="h-7 flex-1 px-2 text-[12px]" onClick={copy}>
+            {justCopied ? "Copied" : "Copy"}
           </Button>
           <Button className="h-7 flex-1 px-2 text-[12px]" disabled={!copied || sameEase(copied, ease)} disabledReason={copied ? "This is the copied curve" : "Copy a curve first"} onClick={() => copied && set(copied)}>
             Paste
-          </Button>
-          <Button
-            className="h-7 flex-[2] px-2 text-[12px]"
-            disabled={same}
-            disabledReason={clip.keyframes.length === 2 ? "The clip has only these two keyframes" : "Every keyframe has this curve"}
-            onClick={everywhere}
-          >
-            Use on all keyframes
           </Button>
         </div>
         <OwnTiles
