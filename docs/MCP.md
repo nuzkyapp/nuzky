@@ -2761,7 +2761,7 @@ Have a voice on this computer read a text aloud, with captions if you want them.
 - `captions` (boolean; optional): Also make captions of its words.
 - `clip_id` (string; optional)
 - `start_us` (integer; optional)
-- `voice` (string; optional): Such as "en-heart", or "own" for the voice the user made of themselves; with clip_id the clip's when left out.
+- `voice` (string; optional): "en-heart", or "own", the user's; with clip_id the clip's when left out.
 
 **Output:** A job. Its result says when the speech ends and what it talks over.
 
