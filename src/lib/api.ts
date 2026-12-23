@@ -445,13 +445,16 @@ export const api = {
     invoke<string>("start_make_reels", { ids, canvas, finish, expectedEpoch: epoch }),
   /** A newer released version and whether this copy can install it itself, or null when this one is the latest. */
   checkForUpdate: () => invoke<{ version: string; canInstall: boolean } | null>("check_for_update"),
-  /** Downloads the newer version and checks its signature; the backend keeps it for `restartToUpdate`. `progress` gets the percentage downloaded. */
-  downloadUpdate: (progress: Channel<number>) => invoke<string>("download_update", { progress }),
+  /** Downloads the newer version, or with `backTo` that earlier one, and checks its signature; the backend keeps it for `restartToUpdate`. `progress` gets the percentage downloaded. */
+  downloadUpdate: (backTo: string | null, progress: Channel<number>) => invoke<string>("download_update", { backTo, progress }),
+  /** Whether this copy can install another version itself; asks nothing on the network. */
+  canInstallUpdate: () => invoke<boolean>("can_install_update"),
   /** Saves the project, installs the downloaded update and restarts Nuzky; `note` goes to the restarted UI. True when work started meanwhile, which postpones the restart. */
   restartToUpdate: (note: string) => invoke<boolean>("restart_to_update", { note }),
-  /** Stops the download; `downloadUpdate` then fails with CANCELLED. */
+  /** Stops the download, which then fails with CANCELLED, or drops the earlier version that waits for a restart. */
   cancelUpdate: () => invoke<void>("cancel_update"),
-  openReleasePage: () => invoke<void>("open_release_page"),
+  /** The newest release's page in the browser, or `version`'s. */
+  openReleasePage: (version: string | null) => invoke<void>("open_release_page", { version }),
   /** The idea form with this version filled in, or the author's X profile, in the browser. */
   openFeedback: (kind: FeedbackKind) => invoke<void>("open_feedback", { kind }),
   /** Rejects with the page's address when the browser does not open. */

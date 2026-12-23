@@ -71,6 +71,7 @@ import { useSounds } from "./sounds";
 import { useStickers } from "./stickers";
 import { AI_EDITING, READ_ONLY, findClip, freezeBlocker, mainCuts, nothingCopied, pasteAttributesBlocker, projectDuration, splitBlocker, splitSoundBlocker, useEditor, type PanelTab } from "./store";
 import { setVoiceoverMode, useVoiceover } from "./voiceover";
+import { chooseEarlier, earlierVersions, useUpdates } from "./updates";
 import { hasNotes, openWhatsNew, useWhatsNew } from "./whatsNew";
 import { openTemplate } from "./template";
 import { openSaveTemplate, showTemplates } from "./templates";
@@ -384,6 +385,18 @@ export const COMMANDS: Command[] = [
     terms: "changelog release notes version novinky co je nového verze změny",
     why: () => (hasNotes(useWhatsNew.getState().version) ? null : "This version has no notes."),
     run: openWhatsNew,
+  },
+  {
+    id: "goBack",
+    label: "Go back to an earlier version…",
+    group: "Settings",
+    icon: Undo2,
+    terms: "downgrade rollback previous version older release vrátit starší předchozí verze",
+    why: () => {
+      const { install } = useUpdates.getState();
+      return earlierVersions().length === 0 ? "There is no earlier version." : install ? "Another version is on its way." : null;
+    },
+    run: () => void chooseEarlier(),
   },
 ];
 

@@ -19,6 +19,22 @@ export async function loadNotes(): Promise<Notes[]> {
   return Promise.all(VERSIONS.map(async (version) => parseNotes(version, await LOADERS.get(version)!())));
 }
 
+/** The released versions before `version`, newest first. */
+export const versionsBefore = (version: string) => VERSIONS.filter((v) => compareVersions(v, version) < 0);
+
+/** The day `version` was released, as its notes say. */
+export const releasedOn = async (version: string) => parseNotes(version, (await LOADERS.get(version)?.()) ?? "").date;
+
+const localDay = (date: string) => {
+  const [y, m, d] = date.split("-").map(Number);
+  return new Date(y, m - 1, d);
+};
+export const longDate = (date: string) => localDay(date).toLocaleDateString([], { day: "numeric", month: "long", year: "numeric" });
+export const shortDate = (date: string) => {
+  const day = localDay(date);
+  return day.toLocaleDateString([], { day: "numeric", month: "short", year: day.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+};
+
 type WhatsNew = {
   /** This Nuzky's version. */
   version: string;

@@ -8,6 +8,7 @@ import { Launcher } from "./home/Launcher";
 import { NewerProjectDialog } from "./home/NewerProjectDialog";
 import { OpenedDraftDialog } from "./home/OpenedDraftDialog";
 import { ImproveDialog } from "./ImproveDialog";
+import { GoBackDialog } from "./GoBackDialog";
 import { KeysQuestionDialog } from "./KeysQuestionDialog";
 import { SwitchDialog } from "./home/SwitchConfirm";
 import { EnhanceModelDialog, ModelQuestionDialog, SplitSoundDialog, VoiceDialog } from "./ModelQuestionDialog";
@@ -50,6 +51,7 @@ export default function Dialogs() {
       <OpenedDraftDialog />
       <BugReportDialog />
       <ShareDialog />
+      <GoBackDialog />
       <KeysQuestionDialog />
       <ImproveDialog />
       <SettingsDialog />

@@ -1,8 +1,9 @@
 //! Whether a newer Nuzky was released, and installing it when the user asks. The check reads only the version from
 //! `latest.json` on the newest published GitHub release. Update downloads the package that file names for this kind of
 //! install and keeps it only when its signature matches the key built into Nuzky (tauri.conf.json); `restart_to_update`
-//! installs it and restarts, when the user chooses Restart to update or left Nuzky alone while it downloaded. Nothing
-//! is downloaded, installed or restarted without the user's click.
+//! installs it and restarts, when the user chooses Restart to update or left Nuzky alone while it downloaded. Going
+//! back to an earlier version takes the same way with the `latest.json` of that version's own release. Nothing is
+//! downloaded, installed or restarted without the user's click.
 use std::io::Read;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -21,6 +22,8 @@ use crate::{AppState, CmdResult, err};
 const LATEST_JSON: &str = "https://github.com/nuzkyapp/nuzky/releases/latest/download/latest.json";
 /// What's new and Download from GitHub open this fixed page, never an address from the file.
 const RELEASE_PAGE: &str = "https://github.com/nuzkyapp/nuzky/releases/latest";
+/// An earlier version's page: this and its tag.
+const TAG_PAGE: &str = "https://github.com/nuzkyapp/nuzky/releases/tag/";
 /// Tests serve the file locally through `NUZKY_UPDATE_URL`; no other address replaces GitHub.
 const TEST_SERVER: &str = "http://127.0.0.1:";
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -111,40 +114,65 @@ enum Stage {
     Restarting,
 }
 
-/// A build from source, a debug build, or a release without a package for this kind of install.
-const NO_PACKAGE: &str =
-    "UPDATE_NO_PACKAGE: Nuzky can't update this copy by itself. Download the new version from GitHub.";
 /// Errors that trying again cannot fix; the installers on GitHub can.
 const FINAL: [&str; 4] = ["UPDATE_NO_PACKAGE", "UPDATE_SIGNATURE", "UPDATE_SOURCE", "UPDATE_FOLDER"];
 /// latest.json names the package of each kind of install; only the release's own downloads are taken.
 const PACKAGES: &str = "https://github.com/nuzkyapp/nuzky/releases/download/";
 
-/// Downloads the newest release for this kind of install and checks its signature against the key built into Nuzky.
-/// The package then waits for `restart_to_update`. `progress` gets the percentage downloaded. Returns its version, at
-/// once when it is already downloaded.
+/// Whether this copy can install another version itself; otherwise only the installers on GitHub can.
 #[tauri::command]
-pub async fn download_update(app: AppHandle, updates: State<'_, Updates>, progress: Channel<u32>) -> CmdResult<String> {
+pub fn can_install_update() -> bool {
+    enabled() && can_install()
+}
+
+/// `version` when Nuzky can go back to it from `current`: a version older than this one.
+fn earlier(version: &str, current: &Version) -> Option<Version> {
+    Version::parse(version).ok().filter(|version| version.cmp_precedence(current).is_lt())
+}
+
+/// Downloads the newest release for this kind of install, or with `back_to` that earlier one, and checks its signature
+/// against the key built into Nuzky. The package then waits for `restart_to_update`. `progress` gets the percentage
+/// downloaded. Returns its version, at once when it is already downloaded.
+#[tauri::command]
+pub async fn download_update(
+    app: AppHandle,
+    updates: State<'_, Updates>,
+    back_to: Option<String>,
+    progress: Channel<u32>,
+) -> CmdResult<String> {
     if !enabled() {
         return Err("UPDATES_OFF: update checks are turned off".into());
     }
+    let current = app.package_info().version.clone();
+    let back_to = match back_to {
+        Some(version) => Some(earlier(&version, &current).ok_or("UPDATE_FAILED: That isn't an earlier version.")?),
+        None => None,
+    };
+    let what = Package::of(back_to.as_ref());
     let task = {
         let mut stage = updates.0.lock().unwrap();
         match &*stage {
             Stage::None => {}
-            Stage::Ready(ready) => return Ok(ready.0.version.clone()),
+            Stage::Ready(ready) if earlier(&ready.0.version, &current) == back_to => {
+                return Ok(ready.0.version.clone());
+            }
+            Stage::Ready(_) => {}
             _ => return Err("UPDATE_BUSY: The update is already being downloaded or installed.".into()),
         }
         if !can_install() {
-            return Err(NO_PACKAGE.into());
+            return Err(what.no_package());
         }
-        let updater = updater(&app).map_err(failure)?;
+        let updater = updater(&app, back_to.as_ref()).map_err(|error| what.failure(error))?;
+        let what = what.clone();
         let task = tauri::async_runtime::spawn(async move {
-            let Some(update) = updater.check().await.map_err(failure)? else { return Ok(None) };
+            let Some(update) = updater.check().await.map_err(|error| what.failure(error))? else { return Ok(None) };
             if !trusted(update.download_url.as_str()) {
                 log::warn!("Update refused: its package is at {}", update.download_url);
-                return Err(String::from(
-                    "UPDATE_SOURCE: The update isn't on Nuzky's GitHub releases, so it wasn't downloaded. Download the \
-                     new version from GitHub instead.",
+                return Err(format!(
+                    "UPDATE_SOURCE: {} isn't on Nuzky's GitHub releases, so it wasn't downloaded. Download {} from \
+                     GitHub instead.",
+                    what.subject(),
+                    what.installer()
                 ));
             }
             let (mut done, mut shown) = (0, 0);
@@ -158,7 +186,7 @@ pub async fn download_update(app: AppHandle, updates: State<'_, Updates>, progre
                     }
                 }
             };
-            let bytes = update.download(on_chunk, || {}).await.map_err(failure)?;
+            let bytes = update.download(on_chunk, || {}).await.map_err(|error| what.failure(error))?;
             Ok(Some((update, bytes)))
         });
         let stop = task.inner().abort_handle();
@@ -174,14 +202,21 @@ pub async fn download_update(app: AppHandle, updates: State<'_, Updates>, progre
             *stage = Stage::Ready(Box::new((update, bytes)));
             Ok(version)
         }
-        None => Err(format!("UPDATE_LATEST: Nuzky {} is the latest version.", app.package_info().version)),
+        // The release's file names another version than the release.
+        None if back_to.is_some() => Err(what.failure(UpdateError::ReleaseNotFound)),
+        None => Err(format!("UPDATE_LATEST: Nuzky {current} is the latest version.")),
     }
 }
 
+/// Stops the download, or drops the earlier version that waits for a restart. An update stays: a Stop that comes just
+/// as it finished downloading would leave the UI offering a restart into nothing.
 #[tauri::command]
-pub fn cancel_update(updates: State<'_, Updates>) {
-    if let Stage::Downloading(stop) = &*updates.0.lock().unwrap() {
-        stop();
+pub fn cancel_update(app: AppHandle, updates: State<'_, Updates>) {
+    let mut stage = updates.0.lock().unwrap();
+    match &*stage {
+        Stage::Downloading(stop) => stop(),
+        Stage::Ready(ready) if earlier(&ready.0.version, &app.package_info().version).is_some() => *stage = Stage::None,
+        _ => {}
     }
 }
 
@@ -222,7 +257,8 @@ pub async fn restart_to_update(app: AppHandle, updates: State<'_, Updates>, note
             Ok((Ok(()), _)) => *stage = Stage::Installed,
             Ok((Err(error), ready)) => {
                 remove_note();
-                let error = failure(error);
+                let back_to = earlier(&ready.0.version, &app.package_info().version);
+                let error = Package::of(back_to.as_ref()).failure(error);
                 // Kept for Try again, such as after a closed password prompt.
                 if !FINAL.iter().any(|code| error.starts_with(code)) {
                     *stage = Stage::Ready(ready);
@@ -261,14 +297,24 @@ fn trusted(url: &str) -> bool {
 }
 
 /// The updater tauri.conf.json configures. In debug builds the UI flows give the address of their own release on this
-/// computer (`NUZKY_UPDATE_URL`) and the public key of their test packages (`NUZKY_UPDATE_PUBKEY`).
-fn updater(app: &AppHandle) -> tauri_plugin_updater::Result<Updater> {
+/// computer (`NUZKY_UPDATE_URL`) and the public key of their test packages (`NUZKY_UPDATE_PUBKEY`). With `back_to` it
+/// reads the file of that version's release instead and takes that version alone, which its signature has to name too
+/// (`requireSignedVersion`).
+fn updater(app: &AppHandle, back_to: Option<&Version>) -> tauri_plugin_updater::Result<Updater> {
     let handle = app.clone();
     let builder = app.updater_builder().on_before_exit(move || before_installer(&handle));
+    let builder = match back_to.cloned() {
+        Some(version) => builder
+            .endpoints(vec![format!("{PACKAGES}v{version}/latest.json").parse()?])?
+            .version_comparator(move |_, release| release.version == version),
+        None => builder,
+    };
     #[cfg(debug_assertions)]
     let builder = {
         let mut builder = builder;
         if let Some(url) = test_server() {
+            let url =
+                back_to.map_or(url.clone(), |version| url.replace("/latest.json", &format!("/v{version}/latest.json")));
             builder = builder.endpoints(vec![url.parse()?])?;
         }
         if let Ok(key) = std::env::var("NUZKY_UPDATE_PUBKEY") {
@@ -465,48 +511,92 @@ fn save(app: &AppHandle) -> CmdResult<()> {
     })
 }
 
-/// What happened, as the UI shows it, with the details only in the log. The code says whether trying again can help
-/// (`UPDATE_NETWORK`, `UPDATE_PASSWORD`, `UPDATE_FAILED`) or only the installer from GitHub (`FINAL`).
-fn failure(error: UpdateError) -> String {
-    use UpdateError::*;
-    log::warn!("Update failed: {error}");
-    match error {
-        Minisign(_) | Base64(_) | SignatureUtf8(_) | SignedVersionMismatch { .. } | MissingSignedVersion => {
-            "UPDATE_SIGNATURE: The update's signature doesn't match, so Nuzky didn't install it. Your copy is unchanged."
-                .into()
+/// The package that is downloaded and installed, as messages name it: the update, or the earlier version to go back to.
+#[derive(Clone)]
+struct Package(Option<String>);
+
+impl Package {
+    fn of(back_to: Option<&Version>) -> Self {
+        Self(back_to.map(|version| format!("Nuzky {version}")))
+    }
+
+    fn name(&self) -> &str {
+        self.0.as_deref().unwrap_or("the update")
+    }
+
+    fn subject(&self) -> &str {
+        self.0.as_deref().unwrap_or("The update")
+    }
+
+    /// What GitHub has the installers of.
+    fn installer(&self) -> &str {
+        self.0.as_deref().unwrap_or("the new version")
+    }
+
+    /// For a build from source, a debug build, or a release without a package for this kind of install.
+    fn no_package(&self) -> String {
+        let cannot = if self.0.is_some() { "replace" } else { "update" };
+        format!(
+            "UPDATE_NO_PACKAGE: Nuzky can't {cannot} this copy by itself. Download {} from GitHub.",
+            self.installer()
+        )
+    }
+
+    fn folder(&self) -> String {
+        let place = if cfg!(target_os = "macos") {
+            "Nuzky can't replace itself where it is. Move it to Applications"
+        } else {
+            "Nuzky can't replace itself in its folder. Move the AppImage to a folder of yours, such as your home folder"
+        };
+        format!("UPDATE_FOLDER: {place}, or download {} from GitHub.", self.installer())
+    }
+
+    /// What happened, as the UI shows it, with the details only in the log. The code says whether trying again can help
+    /// (`UPDATE_NETWORK`, `UPDATE_PASSWORD`, `UPDATE_FAILED`) or only the installer from GitHub (`FINAL`).
+    fn failure(&self, error: UpdateError) -> String {
+        use UpdateError::*;
+        let (name, subject) = (self.name(), self.subject());
+        log::warn!("Installing {name} failed: {error}");
+        match error {
+            Minisign(_) | Base64(_) | SignatureUtf8(_) | SignedVersionMismatch { .. } | MissingSignedVersion => {
+                format!(
+                    "UPDATE_SIGNATURE: {subject}'s signature doesn't match, so Nuzky didn't install it. Your copy is \
+                 unchanged."
+                )
+            }
+            TargetNotFound(_) | TargetsNotFound(_) | InvalidUpdaterFormat | BinaryNotFoundInArchive => {
+                self.no_package()
+            }
+            Reqwest(ref error) if error.is_connect() || error.is_timeout() => {
+                format!("UPDATE_NETWORK: Couldn't download {name}. Check your internet connection and try again.")
+            }
+            // GitHub answered with an error, or the answer broke off.
+            Reqwest(_) | Network(_) | ReleaseNotFound => {
+                format!("UPDATE_NETWORK: Couldn't download {name}. Try again later.")
+            }
+            AuthenticationFailed | PackageInstallFailed | DebInstallFailed => {
+                format!("UPDATE_PASSWORD: {subject} wasn't installed. It needs your password; try again and enter it.")
+            }
+            // An AppImage in a folder the user can't change, or a macOS app the user can't replace.
+            Io(ref io) if io.kind() == std::io::ErrorKind::PermissionDenied && cfg!(unix) => self.folder(),
+            TempDirNotOnSameMountPoint => self.folder(),
+            PreviousAppNotRestored(path) => format!(
+                "UPDATE_FOLDER: {subject} wasn't installed, and the previous Nuzky is now at {}. Download {} from \
+                 GitHub.",
+                path.display(),
+                self.installer()
+            ),
+            _ => format!("UPDATE_FAILED: Couldn't install {name}. Try again."),
         }
-        TargetNotFound(_) | TargetsNotFound(_) | InvalidUpdaterFormat | BinaryNotFoundInArchive => NO_PACKAGE.into(),
-        Reqwest(ref error) if error.is_connect() || error.is_timeout() => {
-            "UPDATE_NETWORK: Couldn't download the update. Check your internet connection and try again.".into()
-        }
-        // GitHub answered with an error, or the answer broke off.
-        Reqwest(_) | Network(_) | ReleaseNotFound => "UPDATE_NETWORK: Couldn't download the update. Try again later.".into(),
-        AuthenticationFailed | PackageInstallFailed | DebInstallFailed => {
-            "UPDATE_PASSWORD: The update wasn't installed. It needs your password; try again and enter it.".into()
-        }
-        // An AppImage in a folder the user can't change, or a macOS app the user can't replace.
-        Io(ref io) if io.kind() == std::io::ErrorKind::PermissionDenied && cfg!(unix) => FOLDER.into(),
-        TempDirNotOnSameMountPoint => FOLDER.into(),
-        PreviousAppNotRestored(path) => format!(
-            "UPDATE_FOLDER: The update failed, and the previous Nuzky is now at {}. Download the new version from \
-             GitHub.",
-            path.display()
-        ),
-        _ => "UPDATE_FAILED: Couldn't install the update. Try again.".into(),
     }
 }
 
-const FOLDER: &str = if cfg!(target_os = "macos") {
-    "UPDATE_FOLDER: Nuzky can't replace itself where it is. Move it to Applications, or download the new version from \
-     GitHub."
-} else {
-    "UPDATE_FOLDER: Nuzky can't replace itself in its folder. Move the AppImage to a folder of yours, such as your home \
-     folder, or download the new version from GitHub."
-};
-
 #[tauri::command]
-pub fn open_release_page(app: AppHandle) -> CmdResult<()> {
-    open(&app, RELEASE_PAGE)
+pub fn open_release_page(app: AppHandle, version: Option<String>) -> CmdResult<()> {
+    match version {
+        Some(version) => open(&app, &format!("{TAG_PAGE}v{}", Version::parse(&version).map_err(err)?)),
+        None => open(&app, RELEASE_PAGE),
+    }
 }
 
 /// Opens a web page or a folder. In debug builds with `NUZKY_OPENED_URLS` set it only writes down what it would open,
@@ -636,6 +726,15 @@ mod tests {
         assert_eq!(check(r#"{"version":"0.2.0-beta.1"}"#, "0.2.0"), None);
         assert_eq!(check(r#"{"version":"0.2.0"}"#, "0.2.0-beta.1").as_deref(), Some("0.2.0"));
         assert_eq!(check(r#"{"version":"0.1.0+ci.7"}"#, "0.1.0"), None);
+    }
+
+    #[test]
+    fn goes_back_only_to_an_earlier_version() {
+        let back = |to: &str| earlier(to, &Version::parse("0.1.21-alpha").unwrap()).map(|v| v.to_string());
+        assert_eq!(back("0.1.20-alpha").as_deref(), Some("0.1.20-alpha"));
+        for other in ["0.1.21-alpha", "0.1.21", "0.2.0", "0.1.20-alpha/../v9", "../0.1.20", "latest", ""] {
+            assert_eq!(back(other), None, "{other}");
+        }
     }
 
     /// The release tag must be `v` plus tauri.conf.json's version (release.yml), which latest.json then announces
