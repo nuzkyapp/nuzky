@@ -403,9 +403,9 @@ export type CaptionSegment = {
    */
   words: Array<CaptionWord>,
   /**
-   * The speech read aloud from text that says the words, kept as `Clip::said_by`.
+   * The reading aloud that says the words, kept as `Clip::reading`.
    */
-  saidBy?: SaidBy | null,
+  reading?: string | null,
 };
 
 /**
@@ -535,10 +535,11 @@ export type Clip = {
    */
   layer?: boolean,
   /**
-   * The speech read aloud from text whose words this caption was made from. Reading it again replaces the caption,
-   * wherever either was moved since and whatever was written into it.
+   * Which reading of a text aloud (`Asset::speech`) the clip is of: the pieces of the speech and the captions made
+   * from it share it, wherever they are moved, and reading the text again replaces them all. A copy is a reading of
+   * its own. Speech that names none is the first of its file (`Clip::reading_id`).
    */
-  saidBy?: SaidBy | null,
+  reading?: string | null,
 };
 
 export type ClipContent = {
@@ -2235,20 +2236,6 @@ export type Said = {
    * How many projects have a transcript to search.
    */
   transcribed: number,
-};
-
-/**
- * Speech read aloud from text, as a caption made from it remembers it.
- */
-export type SaidBy = {
-  /**
-   * The file (`Asset::speech`), which the pieces of a split clip and its copies share.
-   */
-  assetId: string,
-  /**
-   * The clip that said the words when the caption was made, or its piece or pasted copy since.
-   */
-  clipId: string,
 };
 
 /**

@@ -2707,7 +2707,7 @@ mod tests {
             end_us: 1_000_000,
             text: "Největší rozdíl".into(),
             words: Vec::new(),
-            said_by: None,
+            reading: None,
         };
         project
             .apply(EditCmd::AddCaptions {
@@ -2843,7 +2843,7 @@ mod tests {
             end_us: KARAOKE_START + 1_500_000,
             text: "Kůň úpěl ódy".into(),
             words: vec![word("Kůň", 100_000, 300_000), word("úpěl", 400_000, 700_000), word("ódy", 700_000, 1_000_000)],
-            said_by: None,
+            reading: None,
         };
         project
             .apply(EditCmd::AddCaptions {

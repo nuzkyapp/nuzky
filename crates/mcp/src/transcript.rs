@@ -2093,7 +2093,10 @@ fn speaks_on(clip: &Clip, next: &Clip, frame_us: i64) -> bool {
         return false;
     };
     let source_end = *source_in_us + (clip.duration_us as f64 * f64::from(*speed)) as i64;
-    asset_id == next_asset && next.start_us - clip.end_us() < frame_us && *next_in + frame_us >= source_end
+    asset_id == next_asset
+        && clip.reading == next.reading
+        && next.start_us - clip.end_us() < frame_us
+        && *next_in + frame_us >= source_end
 }
 
 /// As `caption_edit`, only for the words starting in `scope` when given: the captions starting there are replaced
@@ -2142,16 +2145,14 @@ pub fn caption_edit_in(
             .collect();
         let (Some(first), Some(last)) = (clips.first(), clips.last()) else { continue };
         let cuts: Vec<i64> = clips[1..].iter().map(|c| c.start_us).collect();
-        let read_aloud = match &first.content {
-            ClipContent::Media { asset_id, .. } => project.asset(asset_id).filter(|a| a.speech.is_some()),
+        let reading = match &first.content {
+            ClipContent::Media { asset_id, .. } if project.asset(asset_id).is_some_and(|a| a.speech.is_some()) => {
+                first.reading_id().map(str::to_owned)
+            }
             _ => None,
         };
-        // Each range of the scope is captioned on its own, so no caption runs from one into the next, and so is each
-        // piece of a speech read aloud, as reading a piece again replaces its captions alone.
-        let together = |a: &TimelineWord, b: &TimelineWord| {
-            range_of(a.start_us) == range_of(b.start_us) && (read_aloud.is_none() || a.clip_id == b.clip_id)
-        };
-        for part in said.chunk_by(|a, b| together(a, b)) {
+        // Each range of the scope is captioned on its own, so no caption runs from one into the next.
+        for part in said.chunk_by(|a, b| range_of(a.start_us) == range_of(b.start_us)) {
             let (from, to) = match range_of(part[0].start_us) {
                 Some(Some(r)) => (r.start_us.max(first.start_us), r.end_us.min(last.end_us())),
                 _ => (first.start_us, last.end_us()),
@@ -2178,10 +2179,7 @@ pub fn caption_edit_in(
                 group_words(&spoken, &cuts, grouping, language, min_caption_us, Some(wrap))
             };
             for segment in &mut grouped {
-                segment.said_by = read_aloud.map(|asset| nuzky_engine::model::SaidBy {
-                    asset_id: asset.id.clone(),
-                    clip_id: part[0].clip_id.clone(),
-                });
+                segment.reading.clone_from(&reading);
                 for word in &mut segment.words {
                     // A part of a word split over captions starts inside that word.
                     let said = part.partition_point(|w| w.start_us <= word.start_us).saturating_sub(1);
@@ -2728,7 +2726,7 @@ pub(crate) mod tests {
             text: "To je to.".into(),
             // Timeline times, as built from the transcript.
             words: vec![timed("To", 500_000), timed("je", 1_500_000), timed("to.", 2_500_000)],
-            said_by: None,
+            reading: None,
         };
         project
             .apply(EditCmd::AddCaptions {
@@ -3124,7 +3122,7 @@ pub(crate) mod tests {
                 end_us,
                 text: text.into(),
                 words: vec![],
-                said_by: None,
+                reading: None,
             })
             .collect();
         project

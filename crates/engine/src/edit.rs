@@ -11,7 +11,7 @@ use crate::model::{
     Adjust, Animation, Asset, AssetKind, Background, CAPTIONS_TRACK, Canvas, CaptionWord, Chapter, ChromaKey, Clip,
     ClipContent, Crop, Cue, CutKind, Ease, Effect, GraphicValue, Keyframe, Keywords, LetterCase, LogProfile,
     LoopAnimation, Lut, MAX_CANVAS_SIDE, MAX_CLIP_EFFECTS, MAX_FPS, MAX_SCRIPT_CHARS, Mono, Project, ProjectTemplate,
-    ReelCandidate, SaidBy, Shape, ShapeKind, ShapeStyle, SpeedPoint, Stabilize, Stem, TextAlign, TextShadow, TextStyle,
+    ReelCandidate, Shape, ShapeKind, ShapeStyle, SpeedPoint, Stabilize, Stem, TextAlign, TextShadow, TextStyle,
     Thumbnail, ThumbnailFormat, Track, TrackKind, Transform, Transition, WordCorrection, word_ranges,
 };
 
@@ -191,11 +191,11 @@ pub struct CaptionSegment {
     /// must be `text`. The clip stores them relative to its start.
     #[serde(default)]
     pub words: Vec<CaptionWord>,
-    /// The speech read aloud from text that says the words, kept as `Clip::said_by`.
+    /// The reading aloud that says the words, kept as `Clip::reading`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(skip))]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
-    pub said_by: Option<SaidBy>,
+    pub reading: Option<String>,
 }
 
 /// How a split screen divides the picture.
@@ -1206,21 +1206,15 @@ impl Project {
         self.tracks.iter().enumerate().find_map(|(ti, t)| t.clips.iter().position(|c| c.id == id).map(|ci| (ti, ci)))
     }
 
-    /// Captions planned together with their speech could not know the clip it got; it is the one that plays the file there.
-    fn name_speakers(&self, captions: &mut [Clip]) {
-        for caption in captions {
-            let at = caption.start_us;
-            let Some(by) = caption.said_by.as_mut().filter(|by| self.find_clip(&by.clip_id).is_none()) else {
-                continue;
-            };
-            let plays = |c: &&Clip| {
-                matches!(&c.content, ClipContent::Media { asset_id, .. } if *asset_id == by.asset_id)
-                    && (c.start_us..c.end_us()).contains(&at)
-            };
-            if let Some(clip) = self.tracks.iter().flat_map(|t| &t.clips).find(plays) {
-                by.clip_id.clone_from(&clip.id);
-            }
-        }
+    /// Whether a sound on the timeline is of the reading `id`.
+    fn plays_reading(&self, id: &str) -> bool {
+        let mut clips = self.tracks.iter().filter(|t| t.kind != TrackKind::Text).flat_map(|t| &t.clips);
+        clips.any(|c| c.reading_id() == Some(id))
+    }
+
+    /// `Clip::reading` of another clip of `asset`: speech that is already on the timeline is read once more in it.
+    fn another_reading(&self, asset: &Asset) -> Option<String> {
+        (asset.speech.is_some() && self.plays_reading(&asset.id)).then(new_id)
     }
 
     fn track_index(&self, id: &str) -> Option<usize> {
@@ -1508,12 +1502,6 @@ impl Project {
             *offset_us += offset;
         }
         clip.duration_us = offset;
-        let (first_id, second_id) = (clip.id.clone(), second.id.clone());
-        for caption in self.tracks.iter_mut().flat_map(|t| &mut t.clips).filter(|c| c.start_us >= at_us) {
-            if let Some(by) = caption.said_by.as_mut().filter(|by| by.clip_id == first_id) {
-                by.clip_id.clone_from(&second_id);
-            }
-        }
         self.tracks[ti].clips.insert(ci + 1, second);
         ci + 1
     }
@@ -2164,6 +2152,7 @@ impl Project {
                 let duration =
                     if asset.kind == AssetKind::Image { IMAGE_DURATION_US } else { source_span(&asset).1.max(min) };
                 let clip = Clip::new(new_id(), 0, duration, media(&asset, Transform::default(), None));
+                let clip = Clip { reading: self.another_reading(&asset), ..clip };
                 out.select.push(clip.id.clone());
                 let requested = track_id.and_then(|id| self.track_index(&id)).filter(|&i| self.tracks[i].kind == kind);
                 let target = match (kind, requested) {
@@ -2339,6 +2328,7 @@ impl Project {
                 *stem = Stem::Voice;
                 let (start, end) = (voice.start_us, voice.end_us());
                 let mut rest = Clip::new(new_id(), start, voice.duration_us, voice.content.clone());
+                rest.reading.clone_from(&voice.reading);
                 if let ClipContent::Media { stem, clean_voice, dereverb, normalize, leveler, .. } = &mut rest.content {
                     *stem = Stem::Background;
                     (*clean_voice, *dereverb, *normalize, *leveler) = (false, 0.0, false, 0.0);
@@ -2360,6 +2350,7 @@ impl Project {
                     bail!("Only video, image and sound clips take other media")
                 };
                 let speed = *speed;
+                let reading = if *old == asset.id { clip.reading.clone() } else { self.another_reading(&asset) };
                 if self.asset(old).is_some_and(|a| a.empty_shot) {
                     self.fill_shot(ti, ci, &asset, chosen)?;
                     out.select.push(clip_id);
@@ -2401,6 +2392,7 @@ impl Project {
                     let left = ((available - source_in) as f64 / speed as f64).floor() as i64;
                     self.tracks[ti].clips[ci].duration_us = left.max(min);
                 }
+                self.tracks[ti].clips[ci].reading = reading;
                 let sound = crate::audio::has_audio(&asset);
                 let enlarges = crate::enhance::unfit(&asset).is_none();
                 if let ClipContent::Media {
@@ -2453,46 +2445,17 @@ impl Project {
             }
             _ => bail!("Only a clip read aloud from text can be read again"),
         };
-        let plays = |clip: &Clip| match &clip.content {
-            ClipContent::Media { asset_id, source_in_us, speed, .. } if *asset_id == old => {
-                Some((*source_in_us, source_in_us + (clip.duration_us as f64 * f64::from(*speed)) as i64))
-            }
-            _ => None,
-        };
-        // Where the whole file would start for the clip to play what it does: the same for the pieces of one speech.
-        let origin = |clip: &Clip| match &clip.content {
-            ClipContent::Media { source_in_us, speed, .. } => {
-                clip.start_us - (*source_in_us as f64 / f64::from(*speed)) as i64
-            }
-            _ => clip.start_us,
-        };
-        let apart = |(from, to): (i64, i64), (a, b): (i64, i64)| to <= a + min || b <= from + min;
-        // A copy plays the same words again and stays; a piece plays others, and goes with the copy it is in line with.
-        let read = &self.tracks[ti].clips[ci];
-        let mut said: Vec<(i64, i64)> = plays(read).into_iter().collect();
-        let copies: Vec<i64> = self
-            .tracks
-            .iter()
-            .flat_map(|t| &t.clips)
-            .filter(|c| c.id != clip_id && plays(c).is_some_and(|span| !apart(span, said[0])))
-            .map(&origin)
-            .collect();
-        let mut others: Vec<&Clip> = self.tracks[ti].clips.iter().filter(|c| c.id != clip_id).collect();
-        others.sort_by_key(|c| (origin(c) - origin(read)).abs());
-        let mut start = read.start_us;
-        let mut pieces = Vec::new();
-        for piece in others {
-            let Some(span) = plays(piece) else { continue };
-            let off = |from: i64| (origin(piece) - from).abs();
-            if said.iter().all(|&taken| apart(span, taken)) && copies.iter().all(|&copy| off(origin(read)) <= off(copy))
-            {
-                said.push(span);
-                start = start.min(piece.start_us);
-                pieces.push(piece.id.clone());
-            }
-        }
         let mut clip = self.tracks[ti].clips.remove(ci);
-        self.tracks[ti].clips.retain(|c| !pieces.contains(&c.id));
+        let reading = clip.reading_id().map(str::to_owned);
+        let mut start = clip.start_us;
+        for track in self.tracks.iter_mut().filter(|t| t.kind == TrackKind::Audio) {
+            track.clips.retain(|piece| {
+                let is_piece = piece.reading_id() == reading.as_deref();
+                start = if is_piece { start.min(piece.start_us) } else { start };
+                !is_piece
+            });
+        }
+        clip.reading = None;
         let ClipContent::Media { asset_id, source_in_us, speed, ramp, reverse, stem, .. } = &mut clip.content else {
             bail!("Only a clip read aloud from text can be read again")
         };
@@ -2825,6 +2788,11 @@ impl Project {
                 copy.id = new_id();
                 copy.start_us = self.tracks[ti].clips[ci].end_us();
                 copy.transition_in = None;
+                if let ClipContent::Media { asset_id, .. } = &copy.content
+                    && self.asset(asset_id).is_some_and(|a| a.speech.is_some())
+                {
+                    copy.reading = Some(new_id());
+                }
                 out.select.push(copy.id.clone());
                 let target = if ti == 0 || self.is_free(ti, copy.start_us, copy.end_us(), None) {
                     ti
@@ -3366,8 +3334,7 @@ impl Project {
         let min = min_duration(self);
         match cmd {
             EditCmd::AddCaptions { segments, style, anim_in, anim_out, transform, translation } => {
-                let mut clips = caption_clips(segments, &style, [anim_in, anim_out], transform, &self.canvas, min)?;
-                self.name_speakers(&mut clips);
+                let clips = caption_clips(segments, &style, [anim_in, anim_out], transform, &self.canvas, min)?;
                 out.select = clips.iter().map(|c| c.id.clone()).take(1).collect();
                 self.tracks.push(Track {
                     id: new_id(),
@@ -3384,7 +3351,6 @@ impl Project {
                 let ti = self.caption_track(&track_id)?;
                 let mut clips = caption_clips(segments, &style, [anim_in, anim_out], transform, &self.canvas, min)?;
                 keep_marks(&self.tracks[ti].clips, &mut clips);
-                self.name_speakers(&mut clips);
                 out.select = clips.iter().map(|c| c.id.clone()).take(1).collect();
                 if let Some(ranges) = ranges {
                     let ranges = merge_ranges(ranges);
@@ -3926,7 +3892,17 @@ impl Project {
         main.sort_by_key(|c| c.clip.start_us);
         // Where each copied main-track clip was and where it goes.
         let mut anchors: Vec<(i64, i64)> = Vec::new();
-        let mut pasted: HashMap<String, String> = HashMap::new();
+        // Speech pasted beside its first is a reading of its own, with the captions pasted with it.
+        let mut readings: HashMap<String, String> = HashMap::new();
+        for clip in main.iter().chain(&rest).map(|copied| &copied.clip) {
+            if let ClipContent::Media { asset_id, .. } = &clip.content
+                && self.asset(asset_id).is_some_and(|a| a.speech.is_some())
+                && let Some(id) = clip.reading_id()
+                && self.plays_reading(id)
+            {
+                readings.entry(id.to_owned()).or_insert_with(new_id);
+            }
+        }
         if !main.is_empty() {
             let length: i64 = main.iter().map(|c| c.clip.duration_us).sum();
             let clips = &self.tracks[0].clips;
@@ -3968,9 +3944,9 @@ impl Project {
         for copied in rest {
             // A clip copied from before the main-track clips never lands before the start.
             let start = (copied.clip.start_us + offset(copied.clip.start_us)).max(0);
-            let id = new_id();
-            pasted.insert(copied.clip.id.clone(), id.clone());
-            let clip = Clip { id, start_us: start, transition_in: None, ..copied.clip };
+            let reading =
+                copied.clip.reading_id().and_then(|id| readings.get(id)).cloned().or(copied.clip.reading.clone());
+            let clip = Clip { id: new_id(), start_us: start, transition_in: None, reading, ..copied.clip };
             match groups.iter_mut().find(|g| g.0 == copied.track_id) {
                 Some(group) => group.3.push(clip),
                 None => groups.push((copied.track_id, copied.track_kind, copied.keep_in_place, vec![clip])),
@@ -3985,13 +3961,7 @@ impl Project {
                 Some(i) => self.insert_track(i + 1, kind, keep),
                 None => self.free_track(kind, start, end, keep),
             };
-            for mut clip in clips {
-                // A caption pasted with its speech is of the pasted one.
-                if let Some(by) = &mut clip.said_by
-                    && let Some(id) = pasted.get(&by.clip_id)
-                {
-                    by.clip_id.clone_from(id);
-                }
+            for clip in clips {
                 // Clips of one track that now overlap, as their takes closed a gap, go on a new track right above.
                 if !self.is_free(target, clip.start_us, clip.end_us(), None) {
                     target = self.insert_track(target + 1, kind, keep);
@@ -4363,7 +4333,7 @@ fn caption_clips(
                 .collect();
             let content = ClipContent::Text { text: s.text, style: style.clone(), transform, words };
             let clip = Clip::new(new_id(), s.start_us, (s.end_us - s.start_us).max(min), content);
-            Clip { anim_in, anim_out, said_by: s.said_by, ..clip }
+            Clip { anim_in, anim_out, reading: s.reading, ..clip }
         })
         .collect())
 }
@@ -4948,34 +4918,37 @@ mod tests {
         assert!(p.find_clip(&copy).is_some() && p.find_clip(&song).is_some());
         assert!(p.asset("old").is_some(), "the copy still plays it");
 
-        // Of a speech in two pieces and a copy of them, each is read again with its own pieces, also when one is gone.
-        for copied in [2, 1] {
+        // Of a speech in two pieces and a copy of both or one, each is read again with its own pieces, wherever they are.
+        for (second_at, copied, paste_at) in [(3, 2, 5), (3, 1, 5), (12, 1, 15), (12, 2, 20), (2, 2, 4)] {
             let mut p = Project::new("copies");
             p.apply(EditCmd::AddAssets { assets: vec![speech("old", 4)] }).unwrap();
             let first = place(&mut p, "old", 1, None);
             p.apply(EditCmd::SplitClip { clip_id: first.clone(), at_us: 3_000_000 }).unwrap();
             let ti = p.find_clip(&first).unwrap().0;
-            let (id, kind) = (p.tracks[ti].id.clone(), TrackKind::Audio);
-            let clips = p.tracks[ti].clips[..copied].iter().map(|clip| CopiedClip {
+            p.tracks[ti].clips[0].duration_us = (second_at.min(3) - 1) * 1_000_000;
+            p.tracks[ti].clips[1].start_us = second_at * 1_000_000;
+            let copy = |clip: &Clip| CopiedClip {
                 clip: clip.clone(),
-                track_id: id.clone(),
-                track_kind: kind,
+                track_id: p.tracks[ti].id.clone(),
+                track_kind: TrackKind::Audio,
                 keep_in_place: false,
-            });
-            let paste = EditCmd::PasteClips { clips: clips.collect(), at_us: 5_000_000 };
-            p.apply(paste).unwrap();
-            let pasted = p.tracks[ti].clips.iter().find(|c| c.start_us == 5_000_000).unwrap().id.clone();
-            let spans = |p: &Project| -> Vec<(i64, i64)> {
-                let mut spans: Vec<_> =
-                    p.tracks[ti].clips.iter().map(|c| (c.start_us / 1_000_000, c.end_us() / 1_000_000)).collect();
-                spans.sort();
-                spans
             };
-            let mut other = p.clone();
-            p.apply(EditCmd::ReplaceSpeech { clip_id: pasted, asset: speech("new", 1) }).unwrap();
-            assert_eq!(spans(&p), [(1, 3), (3, 5), (5, 6)]);
-            other.apply(EditCmd::ReplaceSpeech { clip_id: first, asset: speech("new", 1) }).unwrap();
-            assert_eq!(spans(&other), [&[(1, 2), (5, 7)][..], &[(7, 9)][..copied - 1]].concat());
+            let clips = p.tracks[ti].clips[..copied].iter().map(copy).collect();
+            let own: Vec<String> = p.tracks[ti].clips.iter().map(|c| c.id.clone()).collect();
+            p.apply(EditCmd::PasteClips { clips, at_us: paste_at * 1_000_000 }).unwrap();
+            let clips = |p: &Project| -> Vec<Clip> { p.tracks[1..].iter().flat_map(|t| t.clips.clone()).collect() };
+            let (mine, pasted): (Vec<Clip>, Vec<Clip>) = clips(&p).into_iter().partition(|c| own.contains(&c.id));
+            assert_eq!((mine.len(), pasted.len()), (2, copied));
+            for (read, stay) in [(&mine, &pasted), (&pasted, &mine)] {
+                for piece in read {
+                    let mut p = p.clone();
+                    let edit = EditCmd::ReplaceSpeech { clip_id: piece.id.clone(), asset: speech("new", 1) };
+                    p.apply(edit).unwrap();
+                    let (new, old): (Vec<Clip>, Vec<Clip>) = clips(&p).into_iter().partition(|c| c.id == piece.id);
+                    assert_eq!(new[0].start_us, read.iter().map(|c| c.start_us).min().unwrap());
+                    assert!(old.len() == stay.len() && stay.iter().all(|c| old.contains(c)), "{old:?}");
+                }
+            }
         }
 
         p.apply(EditCmd::DeleteClips { clip_ids: vec![copy] }).unwrap();
@@ -5247,7 +5220,7 @@ mod tests {
             end_us,
             text: text.into(),
             words: Vec::new(),
-            said_by: None,
+            reading: None,
         };
         let segments = vec![seg(1_000_000, 2_000_000, "over a"), seg(6_000_000, 7_000_000, "over b")];
         p.apply(EditCmd::AddCaptions {
@@ -5541,7 +5514,7 @@ mod tests {
                 end_us: 4_000_000,
                 text: "one two".into(),
                 words: vec![word("one", 2_100_000), word("two", 3_200_000)],
-                said_by: None,
+                reading: None,
             }],
             style: style.clone(),
             anim_in: None,
@@ -5637,7 +5610,7 @@ mod tests {
                 end_us: 3_000_000,
                 text: "one two".into(),
                 words: vec![word("one", 1_100_000), word("two", 2_200_000)],
-                said_by: None,
+                reading: None,
             }],
             style: style.clone(),
             anim_in: None,
@@ -6331,7 +6304,7 @@ mod tests {
             even_lines: false,
         };
         let seg =
-            |s, e, t: &str| CaptionSegment { start_us: s, end_us: e, text: t.into(), words: Vec::new(), said_by: None };
+            |s, e, t: &str| CaptionSegment { start_us: s, end_us: e, text: t.into(), words: Vec::new(), reading: None };
         p.apply(EditCmd::AddCaptions {
             segments: vec![seg(0, 1_200_000, "Ahoj"), seg(1_000_000, 2_000_000, "světe")],
             style: style.clone(),
@@ -6421,7 +6394,7 @@ mod tests {
                 end_us: 5_000_000,
                 text: "ahoj svete".into(),
                 words: vec![word("ahoj", 1_000_000), word("svete", 4_500_000)],
-                said_by: None,
+                reading: None,
             }],
             style,
             anim_in: None,
@@ -6502,7 +6475,7 @@ mod tests {
             even_lines: false,
         };
         let seg =
-            |s, e, t: &str| CaptionSegment { start_us: s, end_us: e, text: t.into(), words: Vec::new(), said_by: None };
+            |s, e, t: &str| CaptionSegment { start_us: s, end_us: e, text: t.into(), words: Vec::new(), reading: None };
         let clips = caption_clips(
             vec![seg(0, 1_000_000, "first"), seg(0, 2_000_000, "second"), seg(1_500_000, 3_000_000, "third")],
             &style,
@@ -6603,7 +6576,7 @@ mod tests {
             end_us: 3_000_000,
             text: "jsem se".into(),
             words: Vec::new(),
-            said_by: None,
+            reading: None,
         };
         p.apply(EditCmd::AddCaptions {
             segments: vec![seg],
@@ -6666,7 +6639,7 @@ mod tests {
                     end_us: 3_000_000,
                     text: "aligned".into(),
                     words: Vec::new(),
-                    said_by: None,
+                    reading: None,
                 }],
                 style,
                 anim_in: None,
@@ -6724,7 +6697,7 @@ mod tests {
                 word("ukážu", 2400, 2900),
                 word("jak", 3200, 3800),
             ],
-            said_by: None,
+            reading: None,
         };
         let out = p
             .apply(EditCmd::AddCaptions {
@@ -6845,7 +6818,7 @@ mod tests {
             end_us: start_us + 500_000,
             text: text.into(),
             words,
-            said_by: None,
+            reading: None,
         };
         let style: TextStyle =
             serde_json::from_value(serde_json::json!({"fontSize": 95.0, "color": "#ffffff", "highlight": "#ffe14d"}))

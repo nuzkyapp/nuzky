@@ -4431,7 +4431,7 @@ fn write_new(out: &Path, bytes: &[u8]) -> Result<()> {
 /// get_state's answer, which is also the project a plugin reads.
 fn leave_out_unread(track: &mut nuzky_engine::model::Track) {
     for clip in &mut track.clips {
-        clip.said_by = None;
+        clip.reading = None;
         if let ClipContent::Text { style, .. } = &mut clip.content {
             style.even_lines = false;
         }

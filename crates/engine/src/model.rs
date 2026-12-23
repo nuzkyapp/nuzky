@@ -710,23 +710,12 @@ pub struct Clip {
     /// A copy that Duplicate as layer put over its clip, which a layout never takes for the clip's Stack copy.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub layer: bool,
-    /// The speech read aloud from text whose words this caption was made from. Reading it again replaces the caption,
-    /// wherever either was moved since and whatever was written into it.
+    /// Which reading of a text aloud (`Asset::speech`) the clip is of: the pieces of the speech and the captions made
+    /// from it share it, wherever they are moved, and reading the text again replaces them all. A copy is a reading of
+    /// its own. Speech that names none is the first of its file (`Clip::reading_id`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
-    pub said_by: Option<SaidBy>,
-}
-
-/// Speech read aloud from text, as a caption made from it remembers it.
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct SaidBy {
-    /// The file (`Asset::speech`), which the pieces of a split clip and its copies share.
-    pub asset_id: String,
-    /// The clip that said the words when the caption was made, or its piece or pasted copy since.
-    pub clip_id: String,
+    pub reading: Option<String>,
 }
 
 pub const MAX_CLIP_EFFECTS: usize = 4;
@@ -1045,6 +1034,14 @@ pub struct Adjust {
 }
 
 impl Clip {
+    /// The reading aloud a clip of speech or a caption is of (`Clip::reading`).
+    pub fn reading_id(&self) -> Option<&str> {
+        self.reading.as_deref().or(match &self.content {
+            ClipContent::Media { asset_id, .. } => Some(asset_id),
+            _ => None,
+        })
+    }
+
     pub fn new(id: String, start_us: i64, duration_us: i64, content: ClipContent) -> Self {
         Self {
             id,
@@ -1058,7 +1055,7 @@ impl Clip {
             transition_in: None,
             effects: Vec::new(),
             layer: false,
-            said_by: None,
+            reading: None,
         }
     }
 
@@ -2135,7 +2132,7 @@ impl Project {
         let keyed = |c: &Clip| matches!(&c.content, ClipContent::Media { chroma_key, .. } if !chroma_key.is_none());
         let split = |c: &Clip| matches!(&c.content, ClipContent::Media { stem, .. } if !stem.is_full());
         let steadied = |c: &Clip| matches!(&c.content, ClipContent::Media { stabilize, .. } if !stabilize.is_none());
-        if self.assets.iter().any(|a| a.speech.is_some()) || clips().any(|c| c.said_by.is_some()) {
+        if self.assets.iter().any(|a| a.speech.is_some()) || clips().any(|c| c.reading.is_some()) {
             11
         } else if clips().any(crate::enhance::is_on) {
             10
