@@ -152,8 +152,9 @@ export async function pickAndReplace(clipId: string, audioOnly: boolean) {
 /** Opens the file picker for footage of the empty shots, from the one of the clip `from` on; one file for one shot, or several in a row. */
 export async function pickAndFill(from: string, multiple: boolean) {
   if (aiLocked()) return;
+  const epoch = currentEpoch();
   const picked = await open({ multiple, filters: [{ name: "Video and images", extensions: [...VIDEO_EXTENSIONS, ...IMAGE_EXTENSIONS] }] });
-  if (picked) await importPaths(Array.isArray(picked) ? picked : [picked], { trackId: null, startUs: 0, replaceId: null, fillId: from });
+  if (picked && currentEpoch() === epoch) await importPaths(Array.isArray(picked) ? picked : [picked], { trackId: null, startUs: 0, replaceId: null, fillId: from });
 }
 
 const KIND_EXTENSIONS = { video: VIDEO_EXTENSIONS, audio: AUDIO_EXTENSIONS, image: IMAGE_EXTENSIONS };

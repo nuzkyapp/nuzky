@@ -393,7 +393,7 @@ impl Library {
             {
                 continue;
             }
-            let missing = project.assets.iter().filter(|a| !Path::new(&a.path).exists()).count();
+            let missing = project.assets.iter().filter(|a| !a.empty_shot && !Path::new(&a.path).exists()).count();
             let duration_us = project.duration_us();
             let state = if path_key != current && busy(&path) {
                 Some("busy")

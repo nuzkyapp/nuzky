@@ -62,10 +62,14 @@ export function showTemplates() {
   showHome();
 }
 
+let startedAt = 0;
+
 /** A new project of the template, its shots empty and listed in Media; what this computer lacks is said once it is open. */
 export function startFromTemplate(template: TemplateInfo) {
   if (template.error) return toast({ kind: "error", text: plainError(template.error) });
-  if (useTemplates.getState().opening) return;
+  // A double click is one project.
+  if (useTemplates.getState().opening || Date.now() - startedAt < 1000) return;
+  startedAt = Date.now();
   newProjectFromTemplate(
     template.name,
     async () => {
@@ -185,6 +189,7 @@ export async function fillShots(assetIds: string[], from: string | null) {
   // One file dropped on one shot goes there or nowhere, with the engine's own words for why.
   const single = media.length === 1 && shot ? [{ type: "replaceClip" as const, clipId: shot.clip.id, assetId: media[0].id }] : null;
   const snap = await edit(single ?? edits);
+  if (snap && snap.sessionEpoch !== before.sessionEpoch) return;
   // On to the next one, so what is dropped on the preview next fills it too.
   const next = snap && emptyShots(snap.project)[0];
   if (snap && next) {

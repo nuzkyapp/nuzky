@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, anyhow, ensure};
 use nuzky_engine::{Project, edit::EditCmd, media::probe, model::Asset};
 
-/// The media whose file is gone, by id.
+/// The media whose file is gone, by id; the plain picture of an empty shot is no one's file to find.
 pub fn missing(project: &Project) -> Vec<String> {
-    project.assets.iter().filter(|a| !Path::new(&a.path).is_file()).map(|a| a.id.clone()).collect()
+    project.assets.iter().filter(|a| !a.empty_shot && !Path::new(&a.path).is_file()).map(|a| a.id.clone()).collect()
 }
 
 /// The media for `RelinkAssets`: `asset_id`, whose file must be missing, read from `path`, then every other missing

@@ -575,7 +575,6 @@ fn read_file(path: &Path) -> Result<(String, Project, Archive)> {
         ensure!(json.size() <= MAX_JSON, "{BROKEN}");
         json.take(MAX_JSON).read_to_end(&mut bytes).context(BROKEN)?;
     }
-    stamp.update(&bytes);
     let head: Value = serde_json::from_slice(&bytes).context(BROKEN)?;
     let format = head["format"].as_u64().context(BROKEN)?;
     let by = head["savedBy"].as_str().unwrap_or("a newer version").to_owned();
@@ -584,6 +583,8 @@ fn read_file(path: &Path) -> Result<(String, Project, Archive)> {
         return Err(newer());
     }
     let file: File = serde_json::from_value(head).context(BROKEN)?;
+    // Not the name: a template renamed keeps its media where it is.
+    stamp.update(serde_json::to_vec(&file.project)?);
     let opened = nuzky_engine::format::read_value_with(file.project, nuzky_engine::format::MIGRATIONS)?;
     if opened.newer() {
         return Err(newer());
