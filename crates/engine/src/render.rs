@@ -60,6 +60,8 @@ const IDLE_WORKER: Duration = Duration::from_secs(5);
 const SHADOW_BLUR: f32 = 0.025;
 /// Blur of a cross zoom or a whip at the cut, as a share of the picture's longer side.
 const TRANSITION_BLUR: f32 = 0.012;
+/// The strongest blur of a blur transition, 12 px of a Full HD picture, as a share of its longer side.
+const DISSOLVE_BLUR: f32 = 12.0 / 1920.0;
 pub(crate) const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
 pub(crate) type Quad = [[f32; 2]; 4];
@@ -2345,8 +2347,7 @@ fn apply_transition(layer: &mut Layer, kind: TransitionKind, p: f32, incoming: b
     (layer.corners, layer.opacity, layer.clip, layer.reveal) =
         transition_geometry(layer.corners, layer.opacity, kind, p, incoming, w, h);
     match kind {
-        TransitionKind::Blur => layer.blur = if incoming { 1.0 - p } else { p } * 12.0,
-        // Strongest at the cut and a share of the picture, so a smaller preview blurs it as much as the export.
+        TransitionKind::Blur => layer.blur = if incoming { 1.0 - p } else { p } * DISSOLVE_BLUR * long_side(layer),
         TransitionKind::CrossZoom | TransitionKind::WhipLeft | TransitionKind::WhipRight => {
             layer.blur = (std::f32::consts::PI * p).sin().powi(2) * TRANSITION_BLUR * long_side(layer);
         }

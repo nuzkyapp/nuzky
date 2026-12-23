@@ -178,6 +178,7 @@ fn new_transitions_and_keyframe_curves_export_as_previewed() {
         TransitionKind::WipeUp,
         TransitionKind::Circle,
         TransitionKind::Split,
+        TransitionKind::Blur,
         TransitionKind::CrossZoom,
         TransitionKind::WhipLeft,
         TransitionKind::Glitch,
