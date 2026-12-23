@@ -13,7 +13,7 @@ use nuzky_engine::edit::new_id;
 use nuzky_engine::model::OWN_VOICE;
 use nuzky_engine::speech::Word;
 use nuzky_mcp::transcript::{self, VAD_INTEGRITY, missing_model_bytes, model_path};
-use nuzky_mcp::{own_voices, read_aloud, vision_models};
+use nuzky_mcp::{own_voices, read_aloud, speech_models, vision_models};
 use nuzky_vision::models::Model;
 use nuzky_vision::speak::{self, Engine, Numbers, Voice, ZONOS_PERSON};
 use serde::Serialize;
@@ -121,8 +121,9 @@ impl OwnVoices {
     }
 }
 
-/// The parts of the voice model, and with what recognition needs beside them, how much of it all is still to come.
-fn needed() -> (Vec<Model>, OwnVoiceSetup) {
+/// The parts of the voice model, and with what recognising `language` needs beside them, how much of it all is still to
+/// come.
+fn needed(language: &str) -> (Vec<Model>, OwnVoiceSetup) {
     let models = [
         speak::VOICES
             .iter()
@@ -132,31 +133,34 @@ fn needed() -> (Vec<Model>, OwnVoiceSetup) {
     ]
     .concat();
     let dir = models_dir();
-    let hears =
-        transcript::MODELS.iter().find(|(id, ..)| *id == transcript::best_model()).map_or(0, |(.., file)| file.size);
+    let hears = transcript::MODELS
+        .iter()
+        .find(|(id, ..)| *id == speech_models::trusted(language))
+        .map_or(0, |(.., file)| file.size);
     let left = models.iter().map(|model| missing_model_bytes(&model.path(&dir), model.size)).sum::<u64>()
-        + missing_model_bytes(&model_path(transcript::best_model()), hears)
+        + missing_model_bytes(&model_path(speech_models::trusted(language)), hears)
         + missing_model_bytes(&dir.join(nuzky_analysis::VAD_MODEL), VAD_INTEGRITY.size);
     let whole = models.iter().map(|model| model.size).sum::<u64>() + hears + VAD_INTEGRITY.size;
     let mb = |bytes: u64| bytes.div_ceil(1_000_000) as u32;
     (models, OwnVoiceSetup { size_mb: mb(whole), download_mb: mb(left) })
 }
 
-pub fn setup() -> OwnVoiceSetup {
-    needed().1
+pub fn setup(language: &str) -> OwnVoiceSetup {
+    needed(language).1
 }
 
-/// Downloads the voice model and, when none is here, the model that recognises speech, going on where it stopped.
-pub fn download(cancel: &AtomicBool, report: Report) -> anyhow::Result<()> {
+/// Downloads the voice model and, when none good in `language` is here, the model that recognises it, going on where it
+/// stopped.
+pub fn download(language: &str, cancel: &AtomicBool, report: Report) -> anyhow::Result<()> {
     nuzky_vision::runtime::require()?;
-    let (models, setup) = needed();
+    let (models, setup) = needed(language);
     nuzky_mcp::model_download::check_room(u64::from(setup.download_mb) * 1_000_000)?;
     let speaks = models.iter().map(|model| model.size).sum::<u64>() as f32 / (f64::from(setup.size_mb) * 1e6) as f32;
     vision_models::download_models(&models, false, "Downloading the voice model", cancel, |value, phase| {
         report(value * speaks, Some(phase));
     })
     .map_err(|error| transcript::download_failed(error, "voice"))?;
-    transcript::download_speech(transcript::best_model(), cancel, |value, phase| {
+    transcript::download_speech(speech_models::trusted(language), cancel, |value, phase| {
         report(speaks + value * (1.0 - speaks), Some(phase));
     })?;
     Ok(())
@@ -178,7 +182,7 @@ pub fn make(
         sound.len() > 3 * RATE && sound.iter().any(|value| value.abs() > 0.01),
         "NOTHING_HEARD: Nuzky did not hear you read. Check the microphone and read the text again."
     );
-    let words = transcript::words_said(&sound, text.language, cancel)?;
+    let words = transcript::words_said(speech_models::trusted(text.language), &sound, text.language, cancel)?;
     let (start, agreed) = said(text, &words)?;
     check_cancelled(cancel)?;
     report(0.4, Some("Making your voice"));
@@ -221,8 +225,8 @@ fn name() -> String {
     names.into_iter().find(|name| !taken.contains(name)).unwrap_or_default()
 }
 
-/// How much of the letters may be heard otherwise: of the sentence that agrees, and of the rest. Of 96 readings the three
-/// models that recognise speech heard 0.15 otherwise at the most, and of texts without that sentence 0.66 at the least.
+/// How much of the letters may be heard otherwise: of the sentence that agrees, and of the rest. Of 192 readings heard by
+/// the three models that recognise speech at most 0.21 were otherwise, and of texts without that sentence 0.66 at the least.
 const MISHEARD: [f32; 2] = [0.25, 0.35];
 /// The same of each word the sentence must have: 0.22 at the most in those readings, and "his own" for
 /// "my own" is 0.4.
@@ -320,34 +324,42 @@ mod tests {
     #[test]
     fn only_a_recording_of_the_whole_text_with_its_consent_becomes_a_voice() {
         for language in ["en", "cs"] {
-            let text = OwnVoices::default().text(language);
-            let hears = |spoken: &str| {
-                let words = spoken.split(' ').enumerate().map(|(i, word)| Word {
-                    start_us: i as i64 * 400_000,
-                    end_us: i as i64 * 400_000 + 300_000,
-                    text: word.into(),
-                    probability: 1.0,
-                });
-                said(&text, &words.collect::<Vec<_>>())
-            };
-            let whole = format!("{} {}", text.agrees, text.reads);
-            assert_eq!(hears(&whole).unwrap().0, 0);
-            assert_eq!(hears(&format!("Ehm {}", whole.to_lowercase().replace(',', ""))).unwrap().0, 400_000);
-            let misheard =
-                whole.replace("this app", "the sap").replace("aby tahle", "abdáhle").replace("z mé nah", "zména h");
-            assert!(hears(&misheard).is_ok(), "{misheard}");
-            let twice = format!("{whole} {}", text.reads.split_inclusive(". ").next().unwrap_or_default());
-            assert!(hears(twice.trim()).is_ok(), "a sentence read again after a slip: {twice}");
-            let refused = whole.replace("I agree", "I do not agree").replace("Souhlasím", "Nesouhlasím");
-            let silent = whole.replace("I agree that this", "This").replace("Souhlasím, aby tahle", "Tahle");
-            let of_another = whole.replace("my own voice.", "his own voice.").replace("můj vlastní", "jeho vlastní");
-            for other in
-                [&refused, &silent, &of_another, text.agrees, &text.reads, &format!("{} {}", text.agrees, text.agrees)]
-            {
-                assert!(hears(other).is_err(), "{other}");
+            // The sentences are drawn, so many draws are tried.
+            for text in (0..20).map(|_| OwnVoices::default().text(language)) {
+                let hears = |spoken: &str| {
+                    let words = spoken.split(' ').enumerate().map(|(i, word)| Word {
+                        start_us: i as i64 * 400_000,
+                        end_us: i as i64 * 400_000 + 300_000,
+                        text: word.into(),
+                        probability: 1.0,
+                    });
+                    said(&text, &words.collect::<Vec<_>>())
+                };
+                let whole = format!("{} {}", text.agrees, text.reads);
+                assert_eq!(hears(&whole).unwrap().0, 0);
+                assert_eq!(hears(&format!("Ehm {}", whole.to_lowercase().replace(',', ""))).unwrap().0, 400_000);
+                let misheard =
+                    whole.replace("this app", "the sap").replace("aby tahle", "abdáhle").replace("z mé nah", "zména h");
+                assert!(hears(&misheard).is_ok(), "{misheard}");
+                let twice = format!("{whole} {}", text.reads.split_inclusive(['.', '?']).next().unwrap_or_default());
+                assert!(hears(twice.trim()).is_ok(), "a sentence read again after a slip: {twice}");
+                let refused = whole.replace("I agree", "I do not agree").replace("Souhlasím", "Nesouhlasím");
+                let silent = whole.replace("I agree that this", "This").replace("Souhlasím, aby tahle", "Tahle");
+                let of_another =
+                    whole.replace("my own voice.", "his own voice.").replace("můj vlastní", "jeho vlastní");
+                for other in [
+                    &refused,
+                    &silent,
+                    &of_another,
+                    text.agrees,
+                    &text.reads,
+                    &format!("{} {}", text.agrees, text.agrees),
+                ] {
+                    assert!(hears(other).is_err(), "{other}");
+                }
+                let another = OwnVoices::default().text(if language == "en" { "cs" } else { "en" });
+                assert!(hears(&format!("{} {}", another.agrees, another.reads)).is_err());
             }
-            let another = OwnVoices::default().text(if language == "en" { "cs" } else { "en" });
-            assert!(hears(&format!("{} {}", another.agrees, another.reads)).is_err());
         }
     }
 }

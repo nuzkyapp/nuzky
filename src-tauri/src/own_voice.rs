@@ -16,22 +16,22 @@ pub fn own_voice_text(state: State<AppState>, language: String) -> OwnVoiceText 
     state.own_voices.text(&language)
 }
 
-/// What making a voice still downloads.
+/// What making a voice of a recording in `language` still downloads.
 #[tauri::command]
-pub async fn own_voice_setup() -> CmdResult<OwnVoiceSetup> {
-    blocking(|| Ok(own_voice::setup())).await
+pub async fn own_voice_setup(language: String) -> CmdResult<OwnVoiceSetup> {
+    blocking(move || Ok(own_voice::setup(&language))).await
 }
 
-/// Downloads what making a voice needs as the job `voice-model:own`, going on where it stopped before.
+/// Downloads what making a voice of a recording in `language` needs as the job `voice-model:own`, going on where it stopped before.
 #[tauri::command]
-pub fn start_own_voice_download(app: AppHandle) -> Result<String, String> {
+pub fn start_own_voice_download(app: AppHandle, language: String) -> Result<String, String> {
     let Some(cancel) = register(&app, DOWNLOAD_JOB) else {
         return Err("Another voice is downloading. Wait until it is done, then download this one.".into());
     };
     let worker = app.clone();
     let spawned = std::thread::Builder::new().name("voice-model".into()).spawn(move || {
         let mut rep = Reporter::new(&worker, DOWNLOAD_JOB, "voice-model", "Your own voice".into());
-        let result = own_voice::download(&cancel, &mut |p, phase| rep.progress(p, phase));
+        let result = own_voice::download(&language, &cancel, &mut |p, phase| rep.progress(p, phase));
         unregister(&worker, DOWNLOAD_JOB);
         rep.finish(result.map(|()| None), cancel.load(Ordering::Relaxed));
     });

@@ -135,7 +135,7 @@ pub struct AddSpeech {
     pub run_id: String,
     /// In English or Czech, at most 60000 characters.
     pub text: String,
-    /// Such as "en-heart"; with clip_id the clip's own when left out.
+    /// Such as "en-heart", or "own" for the voice the user made of themselves; with clip_id the clip's when left out.
     pub voice: Option<String>,
     pub start_us: Option<i64>,
     pub clip_id: Option<String>,

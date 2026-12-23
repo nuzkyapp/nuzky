@@ -76,7 +76,7 @@ export function OwnVoice() {
               Read a short text, and Nuzky reads aloud in a computer voice that sounds like you. The recording is not saved, and the voice stays on this computer.
             </p>
             <div className="mt-4 shrink-0">
-              <Segmented label="Language of the recording" options={OWN_LANGUAGES} value={language} onChange={(id) => void setOwnLanguage(id)} disabled={!!job} disabledReason="Your voice is being made" />
+              <Segmented label="Language of the recording" options={OWN_LANGUAGES} value={language} onChange={(id) => void setOwnLanguage(id)} disabled={!!job || downloading} disabledReason={job ? "Your voice is being made" : "Wait for the download"} />
               <p className="mt-2 text-[12px] leading-4 text-muted">{OWN_LANGUAGES.find((l) => l.id === language)?.reads}</p>
             </div>
             {!missing && !job && (

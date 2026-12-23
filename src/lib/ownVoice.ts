@@ -44,8 +44,12 @@ function focusOn(selector: string) {
   });
 }
 
-async function newText(language: string) {
-  useOwnVoice.setState({ text: await api.ownVoiceText(language) });
+/** Gets the text in `language` and what recognising it still downloads; false when another was picked or the panel closed meanwhile. */
+async function prepare(language: string) {
+  const [text, setup] = await Promise.all([api.ownVoiceText(language), api.ownVoiceSetup(language)]);
+  if (useOwnVoice.getState().language !== language || useVoiceover.getState().phase === "closed") return false;
+  useOwnVoice.setState({ text, setup });
+  return true;
 }
 
 /** Opens it in the voiceover panel, with the microphone once what it needs is here. */
@@ -53,15 +57,16 @@ export async function openOwnVoice() {
   stopPreview();
   useOwnVoice.setState({ failed: null, recording: false });
   try {
-    const setup = await api.ownVoiceSetup();
-    useOwnVoice.setState({ setup });
-    await newText(useOwnVoice.getState().language);
+    if (!(await prepare(useOwnVoice.getState().language))) return;
     focusOn("[data-own-voice-back]");
-    await setVoiceoverMode("own", setup.downloadMb === 0);
+    await listenOrDownload();
   } catch (e) {
     useEditor.getState().toast({ kind: "error", text: errorText(e) });
   }
 }
+
+/** The microphone opens only once everything the voice needs is here. */
+const listenOrDownload = () => setVoiceoverMode("own", useOwnVoice.getState().setup?.downloadMb === 0);
 
 export function leaveOwnVoice() {
   if (useOwnVoice.getState().recording) discardOwnVoice();
@@ -72,12 +77,16 @@ export function leaveOwnVoice() {
 export async function setOwnLanguage(language: string) {
   localStorage.setItem(LANGUAGE_KEY, language);
   useOwnVoice.setState({ language, failed: null });
-  await newText(language).catch(failed);
+  try {
+    if (await prepare(language)) await listenOrDownload();
+  } catch (e) {
+    failed(e);
+  }
 }
 
 export async function downloadOwnVoice() {
   useOwnVoice.setState({ failed: null });
-  await api.startOwnVoiceDownload().catch(failed);
+  await api.startOwnVoiceDownload(useOwnVoice.getState().language).catch(failed);
 }
 
 export async function recordOwnVoice() {
@@ -140,12 +149,12 @@ export async function onOwnVoiceJob(job: JobEvent) {
 
 export async function onOwnDownload(job: JobEvent) {
   if (job.status === "running") return;
-  useOwnVoice.setState({ setup: await api.ownVoiceSetup() });
+  useOwnVoice.setState({ setup: await api.ownVoiceSetup(useOwnVoice.getState().language) });
   void loadVoices();
   const { phase, mode } = useVoiceover.getState();
   const shown = phase !== "closed" && mode === "own";
   const { toast } = useEditor.getState();
-  if (job.status === "done" && shown) void setVoiceoverMode("own");
+  if (job.status === "done" && shown) void listenOrDownload();
   if (job.status === "failed") {
     const why = plainError(job.message ?? "");
     if (shown) useOwnVoice.setState({ failed: why });

@@ -466,13 +466,14 @@ The voices that can read a text aloud.
 nuzky voices
 ```
 
-the voices of read-aloud with their languages, as JSON
+the voices of read-aloud with their languages, as JSON; a voice of your\
+own is made in the app and read with --voice own
 
 **Not settled yet:** Added after Nuzky 0.1.21. The voices can change.
 
 **Writes:** Nothing.
 
-**Output:** JSON on the standard output: each voice with its `id`, language, size and whether it is `downloaded`.
+**Output:** JSON on the standard output: each voice with its `id`, language, size and whether it is `downloaded`. A voice you made of your own in the app has `own` and comes first; no command makes one.
 
 **Errors:** None.
 
@@ -644,7 +645,7 @@ reads the changed text in place of a clip read aloud before; its captions follow
 
 **Output:** The new clip as JSON, with its times in microseconds.
 
-**Errors:** The project is open in Nuzky or used by an agent, or the clip id is not in it. A text in a language the voice does not speak fails too.
+**Errors:** The project is open in Nuzky or used by an agent, or the clip id is not in it. A text in a language the voice does not speak fails too, and `--voice own` when you have made no voice of your own.
 
 **Example**
 

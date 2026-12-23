@@ -309,10 +309,10 @@ export const api = {
   startVoiceDownload: (voice: string) => invoke<string>("start_voice_download", { voice }),
   /** Another text in `language` for the person to read; only a recording of the last one becomes their voice. */
   ownVoiceText: (language: string) => invoke<OwnVoiceText>("own_voice_text", { language }),
-  /** What making a voice of one's own still downloads. */
-  ownVoiceSetup: () => invoke<OwnVoiceSetup>("own_voice_setup"),
+  /** What making a voice of a recording in `language` still downloads. */
+  ownVoiceSetup: (language: string) => invoke<OwnVoiceSetup>("own_voice_setup", { language }),
   /** Downloads it as the job `voice-model:own`. */
-  startOwnVoiceDownload: () => invoke<string>("start_own_voice_download"),
+  startOwnVoiceDownload: (language: string) => invoke<string>("start_own_voice_download", { language }),
   /** Keeps what the open microphone hears, in memory alone, until `startOwnVoice` or `ownVoiceRecordDiscard`. */
   ownVoiceRecordStart: () => invoke<void>("own_voice_record_start"),
   ownVoiceRecordDiscard: () => invoke<void>("own_voice_record_discard"),
