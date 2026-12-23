@@ -154,12 +154,14 @@ pub fn left(voice: &Voice) -> u64 {
     files(voice).iter().map(|model| missing_model_bytes(&model.path(&dir), model.size)).sum()
 }
 
-/// Whether a voice that was agreed to is here only in part. The word timing model captions use too does not count alone:
-/// whoever has just that one has not said yes to the voice.
+/// Whether the voice is here only in part, so somebody asked for it before. The word timing model captions use too does
+/// not count alone: whoever has just that one has not said yes to the voice.
 pub fn started(voice: &Voice) -> bool {
     let dir = nuzky_analysis::models_dir();
-    let here = |model: &Model| missing_model_bytes(&model.path(&dir), model.size) < model.size;
-    voice.optional && voice.models().iter().any(here) && left(voice) > 0
+    let left_of = |model: &Model| missing_model_bytes(&model.path(&dir), model.size);
+    let models = voice.models();
+    models.iter().any(|model| (1..model.size).contains(&left_of(model)))
+        || voice.optional && models.iter().any(|model| left_of(model) == 0) && left(voice) > 0
 }
 
 /// Downloads the voice, going on where it stopped before. Whoever calls it has asked the person.
