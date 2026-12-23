@@ -87,36 +87,6 @@ fn in_documents(path: &Path) -> bool {
     matches!(parts[..], ["run", "flatpak", "doc", _, _] | ["run", "user", _, "doc", _, _])
 }
 
-/// Where the user's other programs find `path`: a file picked outside the folders the Flatpak sees is somewhere else for
-/// them.
-pub fn outside_path(path: PathBuf) -> PathBuf {
-    #[cfg(target_os = "linux")]
-    if one_file_only(&path)
-        && let Some(outside) = portal_path(&path)
-    {
-        return outside;
-    }
-    path
-}
-
-/// What the document portal says about its file.
-#[cfg(target_os = "linux")]
-fn portal_path(path: &Path) -> Option<PathBuf> {
-    use std::os::unix::ffi::{OsStrExt, OsStringExt};
-    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
-    let mut value = vec![0u8; libc::PATH_MAX as usize];
-    // SAFETY: both names end in NUL, and the call writes at most the length it is given.
-    let length = unsafe {
-        let name = c"user.document-portal.host-path".as_ptr();
-        libc::getxattr(path.as_ptr(), name, value.as_mut_ptr().cast(), value.len())
-    };
-    value.truncate(usize::try_from(length).ok()?);
-    while value.last() == Some(&0) {
-        value.pop();
-    }
-    (!value.is_empty()).then(|| OsString::from_vec(value).into())
-}
-
 /// Why nobody would find a file an agent names at `path`, or puts there: the Flatpak does not see its folder, or has one
 /// of its own in that place, which goes when Nuzky quits, or it is the folder of one file picked elsewhere, such as the
 /// project's, where another would vanish unseen. None outside a Flatpak.

@@ -75,6 +75,11 @@ pub fn export(
     replace_captions: bool,
 ) -> Result<Exported> {
     let Prepared { exported, text, captions, .. } = prepare(project, folder, format, path, speech, (true, false))?;
+    ensure!(
+        captions.is_empty() || !nuzky_agent::one_file_only(path),
+        "FLATPAK_FOLDER: Flatpak lets Nuzky save only the file you named there, not the captions beside it. Save it in \
+         your Videos folder instead."
+    );
     let asked = (!replace_timeline).then_some(path).into_iter();
     let existing: Vec<String> = asked
         .chain(captions.iter().map(|(p, _)| p.as_path()).filter(|_| !replace_captions))
@@ -334,7 +339,7 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
             if format == Format::Otio && sound && asset.has_audio {
                 left.kinds.add("Volume and sound fades");
             }
-            let path = nuzky_agent::outside_path(resolve(folder, &asset.path));
+            let path = nuzky_engine::export::outside_path(resolve(folder, &asset.path));
             let speed = if freeze { 0.0 } else { f64::from(*speed) };
             let transition_in = (index == 0).then_some(clip.transition_in.as_ref()).flatten().map(|t| {
                 let own = serde_json::to_value(t.kind).ok().and_then(|v| v.as_str().map(str::to_owned));
@@ -402,7 +407,7 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
             false => guessed,
         };
         out.media.push(Media {
-            path: nuzky_agent::outside_path(path),
+            path: nuzky_engine::export::outside_path(path),
             name: asset.name.clone(),
             duration_us: asset.duration_us,
             fps: (asset.kind == AssetKind::Video && asset.fps > 0.0).then_some(asset.fps),

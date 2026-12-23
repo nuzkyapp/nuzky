@@ -2813,9 +2813,7 @@ impl Backend {
                 out.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("json")),
                 "INVALID_ARGUMENTS: the path must end in .json"
             );
-            let parent = dunce::canonicalize(out.parent().context("INVALID_ARGUMENTS: path has no folder")?)
-                .context("INVALID_ARGUMENTS: the folder of path must exist")?;
-            let out = parent.join(out.file_name().context("INVALID_ARGUMENTS: path needs a file name")?);
+            let out = export_file(&out).context("INVALID_ARGUMENTS: nothing can be written at path")?;
             ensure!(
                 !out.as_os_str().to_string_lossy().starts_with(&format!("{}.", self.project_path.display())),
                 "INVALID_ARGUMENTS: the project's own files keep that name; choose another path"

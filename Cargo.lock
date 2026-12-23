@@ -4022,6 +4022,7 @@ dependencies = [
  "half",
  "i_overlay",
  "kurbo",
+ "libc",
  "log",
  "memmap2",
  "naga",
