@@ -1,16 +1,15 @@
 //! Reads written text aloud on this computer. English: Kokoro, one model with many voices, on ONNX Runtime from the
 //! phonemes of eSpeak NG's rules (`words`); it decides how long every phoneme takes before it makes its sound. Czech: two
-//! models that read letters, `zonos` and `supertonic`, from text whose numbers are written out (`letters`); when each word
+//! models that read letters, `zonos` and `supertonic`, from text whose numbers are written out (`czech`); when each word
 //! is said comes from where they look in the text (`follow`). So no voice has to be listened to for its words' times.
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod chance;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod czech;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod follow;
 mod language;
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
-mod letters;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod supertonic;
 mod voices;
@@ -28,9 +27,7 @@ use ort::value::TensorRef;
 use crate::nets::{cancellable, check_cancel, ort_error};
 use kokoro::Kokoro;
 pub use language::unspoken;
-pub use voices::{
-    Engine, KOKORO, Numbers, SUPERTONIC_TERMS, Terms, VOICES, Voice, ZONOS, ZONOS_PERSON, voice, voice_of,
-};
+pub use voices::{Engine, KOKORO, SUPERTONIC_TERMS, Terms, VOICES, Voice, voice, voice_of};
 use words::{Piece, Reader, Sound, pieces};
 
 /// Raised whenever the same text and voice sound different, so what was made before is made again.
@@ -73,19 +70,16 @@ pub fn speak(
     progress: &mut dyn FnMut(f32),
 ) -> Result<Spoken> {
     crate::models::require(&voice.models(), models)?;
-    let language = voice.reads(text);
-    let pieces = pieces(text, language);
-    let (rate, said) = match &voice.engine {
+    let pieces = pieces(text, voice.language);
+    let (rate, said) = match voice.engine {
         Engine::Kokoro { reads, style } => {
             (kokoro::RATE, read_english(&pieces, reads, &style.path(models), models, data, cancel, progress)?)
         }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
-        Engine::Zonos { voice: numbers } => {
-            (zonos::RATE as u32, read_with_zonos(&pieces, language, numbers, models, cancel, progress)?)
-        }
+        Engine::Zonos { voice } => (zonos::RATE as u32, read_with_zonos(&pieces, voice, models, cancel, progress)?),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Engine::Supertonic { style } => {
-            (supertonic::RATE, read_with_supertonic(&pieces, language, &style.path(models), models, cancel, progress)?)
+            (supertonic::RATE, read_with_supertonic(&pieces, &style.path(models), models, cancel, progress)?)
         }
         #[cfg(any(target_os = "ios", target_os = "android"))]
         _ => anyhow::bail!("VOICES_UNAVAILABLE: this voice does not run on a phone"),
@@ -101,15 +95,6 @@ pub fn speak(
     ensure!(!spoken.words.is_empty(), "NOTHING_TO_SAY: There is nothing in this text to read aloud.");
     spoken.level();
     Ok(spoken)
-}
-
-/// The voice of `sound`, mono at 16 kHz, as `Engine::Zonos` speaks with it; `models` is the folder with `ZONOS_PERSON`.
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
-pub fn numbers_of(sound: &[f32], models: &Path, cancel: &AtomicBool) -> Result<Numbers> {
-    let voice = zonos::person::voice_of(sound, &ZONOS_PERSON.path(models), cancel)?;
-    let mut numbers = [0; 768];
-    numbers.as_chunks_mut::<4>().0.iter_mut().zip(voice).for_each(|(bytes, value)| *bytes = value.to_le_bytes());
-    Ok(numbers)
 }
 
 /// A piece of the text as it was said: its words as they are written, with where each is in the sound; none for those
@@ -170,13 +155,12 @@ const SEED: u64 = 1;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn read_with_supertonic(
     pieces: &[Piece],
-    language: &'static str,
     style: &Path,
     models: &Path,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Vec<Option<Said>>> {
-    let reader = letters::Letters::new(language);
+    let czech = czech::Czech::new();
     let [length, text, codes, sound, letters] = voices::SUPERTONIC.map(|model| model.path(models));
     let files =
         supertonic::Files { length: &length, text: &text, codes: &codes, sound: &sound, letters: &letters, style };
@@ -184,7 +168,7 @@ fn read_with_supertonic(
     let mut share = Share::new(pieces, 0.0, 1.0, progress);
     let read = |(i, piece): (usize, &Piece)| {
         check_cancel(cancel)?;
-        let text = reader.read(piece.text);
+        let text = czech.read(piece.text);
         if text.places().is_empty() {
             return Ok(None);
         }
@@ -198,8 +182,7 @@ fn read_with_supertonic(
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn read_with_zonos(
     pieces: &[Piece],
-    language: &'static str,
-    voice: &[u8],
+    voice: &[u8; 768],
     models: &Path,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f32),
@@ -210,21 +193,18 @@ fn read_with_zonos(
     const TRIES: u64 = 4;
     /// The network babbles on after a text of fewer letters, so it says one with a sentence before it that is cut off.
     const SHORT: usize = 40;
-    const LEAD: [(&str, &str); 2] =
-        [("cs", "Tak dobře, poslouchejte, prosím, tohle."), ("en", "All right, please listen to this now.")];
+    const LEAD: &str = "Tak dobře, poslouchejte, prosím, tohle.";
     /// Codes made into sound at once: more takes less time a second, but more memory.
     const AT_ONCE: usize = 40 * zonos::RATE / zonos::HOP;
-    let reader = letters::Letters::new(language);
+    let czech = czech::Czech::new();
     let voice = std::array::from_fn(|i| {
         f32::from_le_bytes([voice[4 * i], voice[4 * i + 1], voice[4 * i + 2], voice[4 * i + 3]])
     });
-    let lead = LEAD.iter().find(|(known, _)| *known == language).map_or(LEAD[0].1, |(_, lead)| lead);
-    let long = |text: letters::Said| {
+    let long = |text: czech::Said| {
         let letters = text.text.chars().filter(|c| c.is_alphanumeric()).count();
-        if (1..SHORT).contains(&letters) { text.after(lead) } else { text }
+        if (1..SHORT).contains(&letters) { text.after(LEAD) } else { text }
     };
-    let texts: Vec<letters::Said> = pieces.iter().map(|piece| long(reader.read(piece.text))).collect();
-    let ahead = if language == "en" { follow::AHEAD_IN_ENGLISH } else { follow::AHEAD };
+    let texts: Vec<czech::Said> = pieces.iter().map(|piece| long(czech.read(piece.text))).collect();
     let mut takes = Vec::new();
     {
         let zonos = zonos::Zonos::load(&voices::ZONOS.path(models))?;
@@ -285,7 +265,7 @@ fn read_with_zonos(
                 let to = (at * zonos::HOP).min(sound.len());
                 let samples = sound[from.min(to)..to].to_vec();
                 let frame = zonos::HOP as f64 / zonos::RATE as f64;
-                let mut words = follow::spans(reading, (frame, ahead), letters, &samples, zonos::RATE as u32);
+                let mut words = follow::spans(reading, frame, letters, &samples, zonos::RATE as u32);
                 if let (Some(last), Some(letters)) = (words.last_mut(), letters.last()) {
                     last.1 = last.1.min(last.0 + (follow::longest_last(*letters) * zonos::RATE as f64) as usize);
                 }
@@ -302,13 +282,13 @@ fn read_with_zonos(
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
-fn letters(text: &letters::Said, places: &[std::ops::Range<usize>]) -> Vec<usize> {
+fn letters(text: &czech::Said, places: &[std::ops::Range<usize>]) -> Vec<usize> {
     places.iter().map(|place| text.text[place.clone()].chars().count()).collect()
 }
 
 /// Where each written word is, from where the spoken ones are.
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
-fn written_spans(text: &letters::Said, words: &[(usize, usize)]) -> Vec<Option<(usize, usize)>> {
+fn written_spans(text: &czech::Said, words: &[(usize, usize)]) -> Vec<Option<(usize, usize)>> {
     let span = |range: &std::ops::Range<usize>| {
         let own = words.get(range.clone())?;
         Some((own.first()?.0, own.last()?.1))

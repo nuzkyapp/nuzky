@@ -16,8 +16,7 @@ import type { MicLevel } from "./types";
  */
 export type VoiceoverPhase = "closed" | "opening" | "ready" | "countdown" | "recording" | "stopping";
 
-/** `own` makes a voice of the creator's own, from Read aloud (`ownVoice.ts`). */
-export type VoiceoverMode = "record" | "read" | "own";
+export type VoiceoverMode = "record" | "read";
 
 const MODE_KEY = "nuzky.voiceoverMode";
 
@@ -59,7 +58,7 @@ function listenOnce() {
   });
   void listen("voiceover-microphone-lost", () => {
     const { phase, mode } = useVoiceover.getState();
-    if (mode === "read") return;
+    if (mode !== "record") return;
     if (phase === "recording") void stopVoiceover(true, "The microphone was disconnected, so the voiceover stopped.");
     else if (phase !== "closed") {
       cancelCountdown();
@@ -86,19 +85,18 @@ export async function openVoiceover() {
   else await openMicrophone();
 }
 
-/** Shows the voiceover as `mode`, remembered for next time. Nothing listens to the microphone while a voice reads, or before a voice of one's own can be made. */
-export async function setVoiceoverMode(mode: VoiceoverMode, listens = mode !== "read") {
+/** Shows the voiceover as `mode`, remembered for next time. Nothing listens to the microphone while a voice reads. */
+export async function setVoiceoverMode(mode: VoiceoverMode) {
   const was = useVoiceover.getState();
   if (was.phase === "countdown" || was.phase === "recording" || was.phase === "stopping") return;
-  localStorage.setItem(MODE_KEY, mode === "record" ? "record" : "read");
+  localStorage.setItem(MODE_KEY, mode);
   if (was.phase === "closed") {
     useVoiceover.setState({ mode });
     return openVoiceover();
   }
-  if (was.mode === mode && (mode !== "own" || listens === !!was.microphone)) return;
-  if (listens) {
+  if (was.mode === mode) return;
+  if (mode === "record") {
     useVoiceover.setState({ mode });
-    // Between recording and a voice of one's own the microphone stays open; opening it again answers its name.
     return openMicrophone();
   }
   useVoiceover.setState({ mode, phase: "ready", microphone: null, error: null, asking: false });
@@ -130,17 +128,15 @@ export async function closeVoiceover() {
   if (phase === "recording") await stopVoiceover(true);
   if (useVoiceover.getState().unsaved)
     useEditor.getState().toast({ kind: "warning", text: "Your last voiceover is not on the timeline yet. Open the voiceover to add it or discard it." });
-  // Making a voice starts from Read aloud each time.
-  useVoiceover.setState({ phase: "closed", mode: mode === "own" ? "read" : mode, microphone: null, error: null });
+  useVoiceover.setState({ phase: "closed", microphone: null, error: null });
   useMicLevel.setState({ level: null });
-  if (mode !== "read") await inTurn(api.voiceoverClose).catch(() => {});
+  if (mode === "record") await inTurn(api.voiceoverClose).catch(() => {});
 }
 
 /** Closes and opens the microphone again, as after the user fixed what kept it from opening. */
 export async function reopenVoiceover() {
-  const { mode } = useVoiceover.getState();
   await closeVoiceover();
-  await setVoiceoverMode(mode);
+  await openVoiceover();
 }
 
 /** Counts 3, 2, 1, then records from the playhead. */
@@ -287,13 +283,9 @@ export function voiceoverKeys(e: KeyboardEvent) {
   const stop = e.key === " " || actionOf(chordsOf(e)) === "stop";
   if (phase === "countdown" && (e.key === "Escape" || stop)) cancelCountdown();
   else if (phase === "recording" && stop) void stopVoiceover(true);
-  else if (phase === "recording") scrollReading(e.key);
-}
-
-/** Scrolls the text read into the microphone with the arrows and Page keys. */
-export function scrollReading(key: string) {
-  if (!(key in SCROLL)) return;
-  const view = document.querySelector<HTMLElement>("[data-voiceover-reading]");
-  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  view?.scrollBy({ top: SCROLL[key] * view.clientHeight, behavior: still ? "auto" : "smooth" });
+  else if (phase === "recording" && e.key in SCROLL) {
+    const view = document.querySelector<HTMLElement>("[data-voiceover-reading]");
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    view?.scrollBy({ top: SCROLL[e.key] * view.clientHeight, behavior: still ? "auto" : "smooth" });
+  }
 }

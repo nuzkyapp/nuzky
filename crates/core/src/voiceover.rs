@@ -201,40 +201,12 @@ pub fn add_edits(asset: &Asset, start_us: i64) -> Vec<EditCmd> {
     ]
 }
 
-/// What a person said into the microphone to make a voice of their own (`own_voice`), only ever in memory. Nothing but
-/// `Recorder` makes one, so no file can take its place.
-pub struct Sample {
-    pub(crate) sound: Vec<f32>,
-    pub(crate) rate: u32,
-}
-
-impl Sample {
-    /// More than anyone needs to read the text.
-    const LONGEST_S: usize = 90;
-
-    fn write(&mut self, samples: &[f32]) {
-        let room = (Self::LONGEST_S * self.rate as usize).saturating_sub(self.sound.len());
-        self.sound.extend_from_slice(&samples[..samples.len().min(room)]);
-    }
-
-    fn recorded_us(&self) -> i64 {
-        (self.sound.len() as u64 * 1_000_000 / u64::from(self.rate)) as i64
-    }
-}
-
-/// What the microphone's sound goes into while it records.
-#[derive(Default)]
-struct Into {
-    take: Mutex<Option<Take>>,
-    sample: Mutex<Option<Sample>>,
-}
-
 /// The open microphone: a thread that captures it and one that meters it and writes the take.
 struct Mic {
     name: String,
     rate: u32,
     stop: Arc<AtomicBool>,
-    into: Arc<Into>,
+    take: Arc<Mutex<Option<Take>>>,
     threads: Vec<JoinHandle<()>>,
 }
 
@@ -244,7 +216,7 @@ impl Mic {
         for thread in self.threads.drain(..) {
             thread.join().ok();
         }
-        self.into.take.lock().unwrap().take()
+        self.take.lock().unwrap().take()
     }
 }
 
@@ -270,7 +242,7 @@ impl Recorder {
     /// Whether a take is not in a project yet.
     pub fn recording(&self) -> bool {
         let mic = self.mic.lock().unwrap();
-        mic.as_ref().is_some_and(|m| m.into.take.lock().unwrap().is_some()) || self.unsaved.lock().unwrap().is_some()
+        mic.as_ref().is_some_and(|m| m.take.lock().unwrap().is_some()) || self.unsaved.lock().unwrap().is_some()
     }
 
     /// Closes the microphone, as quitting does, and deletes a take that is not in the project.
@@ -301,13 +273,13 @@ impl Recorder {
         // The system may take a moment to start the microphone, so nothing is locked meanwhile.
         let stop = Arc::new(AtomicBool::new(false));
         let Microphone { name, rate, sound, thread } = microphone::open(stop.clone(), lost.clone())?;
-        let into = Arc::new(Into::default());
-        let (i, s) = (into.clone(), stop.clone());
+        let take = Arc::new(Mutex::new(None));
+        let (t, s) = (take.clone(), stop.clone());
         let metering = std::thread::Builder::new()
             .name("mic-meter".into())
-            .spawn(move || meter(sound, rate, i, s, level, lost, silence))
+            .spawn(move || meter(sound, rate, t, s, level, lost, silence))
             .map_err(|e| e.to_string())?;
-        let mic = Mic { name: name.clone(), rate, stop, into, threads: vec![thread, metering] };
+        let mic = Mic { name: name.clone(), rate, stop, take, threads: vec![thread, metering] };
         let mut current = self.mic.lock().unwrap();
         if let Some(open) = current.as_ref() {
             let name = open.name.clone();
@@ -333,7 +305,7 @@ impl Recorder {
         let mic = self.mic.lock().unwrap();
         VoiceoverState {
             microphone: mic.as_ref().map(|m| m.name.clone()),
-            recording_from_us: mic.as_ref().and_then(|m| m.into.take.lock().unwrap().as_ref().map(|t| t.start_us)),
+            recording_from_us: mic.as_ref().and_then(|m| m.take.lock().unwrap().as_ref().map(|t| t.start_us)),
             unsaved: self.unsaved.lock().unwrap().is_some(),
         }
     }
@@ -345,7 +317,7 @@ impl Recorder {
         }
         let mic = self.mic.lock().unwrap();
         let mic = mic.as_ref().ok_or("VOICEOVER_BUSY: Open the voiceover again; its microphone was closed.")?;
-        let mut take = mic.into.take.lock().unwrap();
+        let mut take = mic.take.lock().unwrap();
         if take.is_some() {
             return Err("VOICEOVER_BUSY: A voiceover is already being recorded.".into());
         }
@@ -355,23 +327,7 @@ impl Recorder {
 
     /// Stops recording and answers the take, for `settle`.
     pub fn end(&self) -> Option<Take> {
-        self.mic.lock().unwrap().as_ref().and_then(|m| m.into.take.lock().unwrap().take())
-    }
-
-    /// Starts keeping what the microphone hears as the sample of a person's voice.
-    pub fn start_sample(&self) -> Result<(), String> {
-        let mic = self.mic.lock().unwrap();
-        let mic = mic.as_ref().ok_or("VOICEOVER_BUSY: The microphone was closed. Open your voice again.")?;
-        if mic.into.take.lock().unwrap().is_some() {
-            return Err("VOICEOVER_BUSY: A voiceover is already being recorded.".into());
-        }
-        *mic.into.sample.lock().unwrap() = Some(Sample { sound: Vec::new(), rate: mic.rate });
-        Ok(())
-    }
-
-    /// Stops keeping it and answers the sample, which is gone once it is dropped.
-    pub fn end_sample(&self) -> Option<Sample> {
-        self.mic.lock().unwrap().as_ref().and_then(|m| m.into.sample.lock().unwrap().take())
+        self.mic.lock().unwrap().as_ref().and_then(|m| m.take.lock().unwrap().take())
     }
 
     /// `keep` puts the take, or without one the take a project refused before, on the timeline of the project it was
@@ -430,7 +386,7 @@ impl Recorder {
 fn meter(
     mut source: rtrb::Consumer<f32>,
     rate: u32,
-    into: Arc<Into>,
+    take: Arc<Mutex<Option<Take>>>,
     stop: Arc<AtomicBool>,
     level: impl Fn(MicLevel),
     lost: impl Fn(),
@@ -461,16 +417,10 @@ fn meter(
         }
         let got = &buf[..n];
         let recorded_us = {
-            let mut take = into.take.lock().unwrap();
-            let of_take = take.as_mut().map(|t| {
+            let mut take = take.lock().unwrap();
+            take.as_mut().map(|t| {
                 t.write(got);
                 t.recorded_us()
-            });
-            of_take.or_else(|| {
-                into.sample.lock().unwrap().as_mut().map(|sample| {
-                    sample.write(got);
-                    sample.recorded_us()
-                })
             })
         };
         for &s in got {

@@ -30,17 +30,6 @@ pub fn unspoken(text: &str, language: &str) -> Option<&'static str> {
     if language == "en" { not_english(text) } else { in_other_letters(text) }
 }
 
-/// The one of the two `text` is in, for a voice that reads both and was recorded in Czech; Czech when it is too short to
-/// tell.
-pub fn czech_or_english(text: &str) -> &'static str {
-    let english = || text.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(is_english);
-    if not_english(text).is_none() && english() { "en" } else { "cs" }
-}
-
-fn is_english(word: &str) -> bool {
-    word.len() > 1 && ENGLISH.split(' ').any(|known| known == word)
-}
-
 fn in_other_letters(text: &str) -> Option<&'static str> {
     let found = detect(text).filter(|found| found.script() != Script::Latin)?;
     Some(if found.confidence() >= LIKELY { found.lang().eng_name() } else { "" })
