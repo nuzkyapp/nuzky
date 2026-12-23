@@ -922,6 +922,12 @@ def go_back(r):
                 "This copy can't replace itself" in dialog.get('text', '') and dialog['buttons'] == ['Cancel', 'Open release page…'], dialog)
         time.sleep(0.5)
         r.shot('go-back-cannot-install')
+        offers = 'its automatic check offers the newest version again'
+        r.s.run('window.__nuzky.updates.setState({auto: false})')
+        silent = wait(lambda: (d := r.s.run(DIALOG)) and 'Check automatically stays off' in d['text'] and d, 3)
+        r.check('it says that version offers the newest one again only while Check automatically is on',
+                offers in dialog['text'] and silent and offers not in silent['text'], (dialog, silent))
+        r.s.run('window.__nuzky.updates.setState({auto: true})')
         r.s.run(CONFIRM)
         first = f'https://github.com/nuzkyapp/nuzky/releases/tag/v{three[0]}'
         r.check('which opens the page of the chosen version and downloads nothing',
@@ -951,9 +957,12 @@ def go_back(r):
         # Slow enough that the dialog has faded out once it is downloaded.
         server.pace, asked = 0.03, server.package_requests
         go()
-        note = wait(lambda: r.note.exists() and json.loads(r.note.read_text()), 30)
+        # The note is there before the install starts.
+        package = r.installed / 'installed'
+        installed = wait(lambda: package.exists() and package.read_bytes() == server.package, 30)
+        note = r.note.exists() and json.loads(r.note.read_text())
         r.check('left alone, it installs the earlier version, whose signature matches, with the project saved',
-                (r.installed / 'installed').read_bytes() == server.package and server.package_requests == asked + 1
+                installed and note and server.package_requests == asked + 1
                 and server.earlier_requests[-1] == target and json.loads(r.saved_project().read_text())['name'] == 'Survives going back', note)
         saved = r.s.run(SAVED)
         r.check('the earlier version finds its own check of this moment, which found nothing newer, and no word of an update',

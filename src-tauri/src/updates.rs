@@ -208,13 +208,14 @@ pub async fn download_update(
     }
 }
 
-/// Stops the download, or drops the package that waits for a restart.
+/// Stops the download, or drops the earlier version that waits for a restart. An update stays: a Stop that comes just
+/// as it finished downloading would leave the UI offering a restart into nothing.
 #[tauri::command]
-pub fn cancel_update(updates: State<'_, Updates>) {
+pub fn cancel_update(app: AppHandle, updates: State<'_, Updates>) {
     let mut stage = updates.0.lock().unwrap();
     match &*stage {
         Stage::Downloading(stop) => stop(),
-        Stage::Ready(_) => *stage = Stage::None,
+        Stage::Ready(ready) if earlier(&ready.0.version, &app.package_info().version).is_some() => *stage = Stage::None,
         _ => {}
     }
 }

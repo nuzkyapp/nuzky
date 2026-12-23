@@ -106,7 +106,7 @@ function Dialog({ versions, canInstall }: NonNullable<ReturnType<typeof useUpdat
 
 /** What the earlier version, which doesn't know it was gone back to, does about updates. */
 function afterwards(chosen: string, canInstall: boolean, auto: boolean) {
-  if (!canInstall) return `Nuzky ${chosen} doesn't know you went back. Soon after it starts, its automatic check offers the newest version again, unless you turn it off in Settings.`;
   if (!auto) return "Check automatically stays off. You can update at any time with Check for updates.";
+  if (!canInstall) return `Nuzky ${chosen} doesn't know you went back. Soon after it starts, its automatic check offers the newest version again, unless you turn it off in Settings.`;
   return `Nuzky ${chosen} doesn't know you went back. Its automatic check waits a day, then offers the newest version again, even if that is the one you have now. It installs nothing by itself, and you can update at any time with Check for updates.`;
 }

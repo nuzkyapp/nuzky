@@ -451,7 +451,7 @@ export const api = {
   canInstallUpdate: () => invoke<boolean>("can_install_update"),
   /** Saves the project, installs the downloaded update and restarts Nuzky; `note` goes to the restarted UI. True when work started meanwhile, which postpones the restart. */
   restartToUpdate: (note: string) => invoke<boolean>("restart_to_update", { note }),
-  /** Stops the download, which then fails with CANCELLED, or drops the package that waits for a restart. */
+  /** Stops the download, which then fails with CANCELLED, or drops the earlier version that waits for a restart. */
   cancelUpdate: () => invoke<void>("cancel_update"),
   /** The newest release's page in the browser, or `version`'s. */
   openReleasePage: (version: string | null) => invoke<void>("open_release_page", { version }),
