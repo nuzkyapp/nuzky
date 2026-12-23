@@ -30,7 +30,7 @@ const REACHES_NETWORK = {
   'crates/chatgpt/src/oauth.rs': 'auth.openai.com tokens, revocation and signing keys',
   'crates/core/src/telemetry.rs': 'account.nuzky.app, from the computer and the phone: only what the user ticked in Help improve Nuzky, a crash report they send and, on the phone, an AI answer they report',
   'crates/mcp/src/model_download.rs': 'models from pinned addresses, checked by SHA-256',
-  'crates/mcp/src/plugin_gallery.rs': 'raw.githubusercontent.com/nuzkyapp/nuzky-plugins, while the Gallery is open or on Install',
+  'crates/mcp/src/plugin_gallery.rs': 'raw.githubusercontent.com/nuzkyapp/nuzky-plugins, once the user opens the Gallery, asks for its looks in a tab, for an effect a project lacks, through an agent or with nuzky gallery, or installs one',
   'crates/mcp/src/plugin_system.rs': 'whatever a full-access plugin the user allowed asks for',
   'crates/mcp/src/sounds.rs': 'Openverse or Freesound search and the chosen sound, over https',
   'crates/mcp/src/web_image.rs': 'the one public https picture an agent names, at most 20 MB',

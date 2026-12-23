@@ -87,10 +87,8 @@ fn playing_backwards_across_a_cut_shows_the_earlier_file_at_once() {
     let red_pixels = red_after(&p, 5_000_000, 2_960_000);
     assert!(red_pixels * 10 > 192 * 128 * 9, "{red_pixels} of {} pixels are red at the cut", 192 * 128);
     // A 2 s wipe shows the earlier file a second before the cut, from the wipe's first frame backwards.
-    p.tracks[0].clips[1].transition_in = Some(nuzky_engine::model::Transition {
-        kind: nuzky_engine::model::TransitionKind::WipeLeft,
-        duration_us: 2_000_000,
-    });
+    p.tracks[0].clips[1].transition_in =
+        Some(nuzky_engine::model::Transition::new(nuzky_engine::model::TransitionKind::WipeLeft, 2_000_000));
     let red_pixels = red_after(&p, 5_500_000, 3_960_000);
     assert!(red_pixels > 100, "{red_pixels} pixels are red where the wipe starts");
 }

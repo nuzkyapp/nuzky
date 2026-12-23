@@ -328,10 +328,11 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
             }
             let path = resolve(folder, &asset.path);
             let speed = if freeze { 0.0 } else { f64::from(*speed) };
-            let transition_in = (index == 0).then_some(clip.transition_in).flatten().map(|t| {
-                let name =
-                    serde_json::to_value(t.kind).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+            let transition_in = (index == 0).then_some(clip.transition_in.as_ref()).flatten().map(|t| {
+                let own = serde_json::to_value(t.kind).ok().and_then(|v| v.as_str().map(str::to_owned));
+                let name = t.look.as_ref().map(|look| look.name.clone()).or(own).unwrap_or_default();
                 let kind = match t.kind {
+                    _ if t.look.is_some() => timeline::TransitionKind::Other,
                     nuzky_engine::model::TransitionKind::Dissolve => timeline::TransitionKind::Dissolve,
                     nuzky_engine::model::TransitionKind::FadeBlack => timeline::TransitionKind::FadeBlack,
                     _ => timeline::TransitionKind::Other,

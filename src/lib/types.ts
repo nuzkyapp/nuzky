@@ -3807,8 +3807,15 @@ export type TransformPatch = {
  * (holding its first frame), so the timeline length does not change. Audio crossfades.
  */
 export type Transition = {
+  /**
+   * With `look`, what a computer without it shows, such as `dissolve`.
+   */
   kind: TransitionKind,
   durationUs: number,
+  /**
+   * A plugin's transition, drawn in place of `kind`.
+   */
+  look?: Effect | null,
 };
 
 export type TransitionKind = "dissolve" | "fadeBlack" | "fadeWhite" | "slideLeft" | "slideUp" | "zoomIn" | "wipeLeft" | "blur" | "slideRight" | "slideDown" | "wipeRight" | "wipeUp" | "wipeDown" | "zoomOut" | "spin" | "circle" | "split" | "crossZoom" | "whipLeft" | "whipRight" | "glitch" | "whipUp" | "whipDown" | "mosaic" | "filmBurn";

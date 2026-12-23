@@ -19,7 +19,7 @@ use nuzky_engine::{
     Project,
     edit::{EditCmd, new_id},
     model::Asset,
-    plugin_effects::{self, EffectDef, Lookup},
+    plugin_effects::{self, EffectDef, EffectKind, Lookup},
 };
 use nuzky_session::{EndAction, Expect, SessionState, host::Host};
 use rquickjs::{
@@ -34,7 +34,7 @@ use crate::plugin_system::{self, Reach};
 use crate::{plugin_files, plugin_tools};
 pub use plugin_tools::slow_tools_for_tests;
 
-pub const API: u64 = 3;
+pub const API: u64 = plugin_effects::API;
 pub const GUIDE: &str = include_str!("../../../skills/nuzky-plugin/SKILL.md");
 pub(crate) const MAX_SCRIPT_BYTES: u64 = 1 << 20;
 pub(crate) const MAX_TEXT_BYTES: u64 = 64 << 10;
@@ -74,6 +74,11 @@ pub struct Manifest {
     pub name: String,
     pub description: String,
     pub version: String,
+    /// Who wrote it and the SPDX id of its licence, such as MIT, from API 4 on; the Gallery lists no plugin without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
     /// The verb on the plugin's button; with `actions`, the first one's label.
     #[serde(default = "default_action")]
     pub action: String,
@@ -384,7 +389,7 @@ pub(crate) fn manifest(value: &Value) -> Result<Manifest> {
     let api = value
         .get("nuzkyPlugin")
         .and_then(Value::as_u64)
-        .context("PLUGIN_BROKEN: plugin.json: nuzkyPlugin must be 1, 2 or 3")?;
+        .context("PLUGIN_BROKEN: plugin.json: nuzkyPlugin must be 1, 2, 3 or 4")?;
     ensure!(api <= API, "PLUGIN_API_NEWER: This plugin needs a newer Nuzky. Update Nuzky.");
     ensure!(api >= 1, "PLUGIN_API_OLD: This plugin was made for an older Nuzky. Ask its author for a new version.");
     let mut manifest = Manifest::deserialize(value).map_err(|e| anyhow!("PLUGIN_BROKEN: plugin.json: {e}"))?;
@@ -441,6 +446,20 @@ pub(crate) fn manifest(value: &Value) -> Result<Manifest> {
     }
     ensure!(manifest.inputs.len() <= 20, "PLUGIN_BROKEN: plugin.json: at most 20 inputs");
     ensure!(manifest.effects.is_empty() || api >= 2, "PLUGIN_BROKEN: plugin.json: effects needs nuzkyPlugin 2");
+    ensure!(
+        api >= plugin_effects::KINDS_API || manifest.effects.iter().all(|e| e.kind == EffectKind::Effect),
+        "PLUGIN_BROKEN: plugin.json: kind of an effect needs nuzkyPlugin 4"
+    );
+    ensure!(
+        api >= 4 || (manifest.author.is_none() && manifest.license.is_none()),
+        "PLUGIN_BROKEN: plugin.json: author and license need nuzkyPlugin 4"
+    );
+    for (field, text) in [("author", &manifest.author), ("license", &manifest.license)] {
+        ensure!(
+            text.as_ref().is_none_or(|t| !t.trim().is_empty() && t.chars().count() <= 60 && !t.contains('\n')),
+            "PLUGIN_BROKEN: plugin.json: {field} needs 1 to 60 characters on one line"
+        );
+    }
     ensure!(
         manifest.effects.len() <= plugin_effects::MAX_PLUGIN_EFFECTS,
         "PLUGIN_BROKEN: plugin.json: at most {} effects",
@@ -720,8 +739,8 @@ fn open(folder: &Path) -> Result<(Manifest, Option<String>, Option<String>)> {
 
 /// What is wrong with an effect's WGSL as the renderer checks it, starting with its file and, when it has one, the line
 /// and column. It only reads the source; nothing runs.
-pub(crate) fn effect_problem(file: &str, source: &str) -> Result<(), String> {
-    plugin_effects::check(source).map_err(|why| {
+pub(crate) fn effect_problem(file: &str, kind: EffectKind, source: &str) -> Result<(), String> {
+    plugin_effects::check(kind, source).map_err(|why| {
         let separator = if why.starts_with(|c: char| c.is_ascii_digit()) { ":" } else { ": " };
         format!("{file}{separator}{why}")
     })
@@ -846,7 +865,7 @@ pub fn save_with_files(
             None => read(&folder.join(&file), plugin_effects::MAX_SOURCE_BYTES)
                 .map_err(|e| anyhow!("PLUGIN_BROKEN: {file}: {e:#}; give its WGSL in effects"))?,
         };
-        effect_problem(&file, &source).map_err(|why| anyhow!("PLUGIN_BROKEN: {why}"))?;
+        effect_problem(&file, effect.kind, &source).map_err(|why| anyhow!("PLUGIN_BROKEN: {why}"))?;
     }
     if let Some(script) = script {
         sandbox(script, "PLUGIN_BROKEN", SAVE_LIMIT, Rc::default(), Rc::new(|_| {}), Reach::Preview, |_, _| Ok(()))?;

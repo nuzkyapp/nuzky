@@ -1880,6 +1880,7 @@ pub fn run() {
             plugins::revoke_plugin_access,
             plugins::show_plugin_folder,
             plugins::gallery_plugins,
+            plugins::gallery_preview,
             plugins::install_gallery_plugin,
             plugins::cancel_gallery_install,
             style::style_view,

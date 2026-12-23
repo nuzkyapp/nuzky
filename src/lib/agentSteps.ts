@@ -129,6 +129,7 @@ const TITLES: Record<string, string> = {
   change_style: "Changing your style",
   set_cut_level: "Changing how tightly to cut",
   list_plugins: "Looking through plugins",
+  plugin_gallery: "Looking in the gallery",
   run_plugin: "Running a plugin",
   save_plugin: "Saving a plugin",
 };

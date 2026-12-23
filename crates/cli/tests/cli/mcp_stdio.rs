@@ -714,7 +714,7 @@ fn initialize_list_state_edit_end_undo_over_stdio() {
     let mut c = Client::new(true);
     let list = c.rpc("tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 68);
+    assert_eq!(tools.len(), 69);
     let styles = tools.iter().find(|t| t["name"] == "text_styles").unwrap();
     assert_eq!(styles["annotations"]["readOnlyHint"], true);
     let beats = tools.iter().find(|t| t["name"] == "cut_to_beats").unwrap();
@@ -3141,6 +3141,59 @@ fn save_plugin(c: &mut Client, id: &str, script: &str, inputs: Value) -> Value {
     )
 }
 
+/// The gallery's repository with the guide's paper-tear in it, served as GitHub does, and its address.
+fn local_gallery(dir: &std::path::Path) -> String {
+    let commit = "c0ffee".repeat(7)[..40].to_owned();
+    let example =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/nuzky-plugin/examples/paper-tear");
+    let repo = dir.join("gallery");
+    std::fs::create_dir_all(repo.join("plugins/paper-tear/effects")).unwrap();
+    for file in ["plugin.json", "effects/paper-tear.wgsl", "effects/paper-tear.jpg"] {
+        std::fs::copy(example.join(file), repo.join("plugins/paper-tear").join(file)).unwrap();
+    }
+    let indexed = Command::new(env!("CARGO_BIN_EXE_nuzky")).args(["gallery", "index"]).arg(&repo).arg(&commit).output();
+    let indexed = indexed.unwrap();
+    assert!(indexed.status.success(), "{}", String::from_utf8_lossy(&indexed.stderr));
+    let web = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", web.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in web.incoming().flatten() {
+            let mut request = BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok);
+            let path = request.next().and_then(|line| Some(line.split(' ').nth(1)?.to_owned())).unwrap_or_default();
+            request.take_while(|line| !line.is_empty()).for_each(drop);
+            let path = path.trim_start_matches("/main/").trim_start_matches(&format!("/{commit}/")).to_owned();
+            let body = std::fs::read(repo.join(path)).unwrap_or_default();
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            stream.write_all(&[head.into_bytes(), body].concat()).ok();
+        }
+    });
+    address
+}
+
+#[test]
+fn an_agent_finds_a_transition_in_the_gallery_and_adds_it() {
+    let dir = std::env::temp_dir().join(format!("nuzky-mcp-{}", new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let project = dir.join("project.nuzky");
+    std::fs::write(&project, serde_json::to_vec(&Project::new("Original")).unwrap()).unwrap();
+    let address = local_gallery(&dir);
+    let env = [("NUZKY_GALLERY_URL", std::path::Path::new(&address))];
+    let mut c = Client::spawn_at_env(dir, &project, true, Some(None), &env);
+    let found = c.call("plugin_gallery", json!({}))["plugins"].take();
+    assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+    assert_eq!((&found[0]["state"], &found[0]["license"]), (&json!("available"), &json!("GPL-3.0-or-later")));
+    let added = c.call("plugin_gallery", json!({"install": "paper-tear"}));
+    assert_eq!(added["installed"]["state"], "installed", "{added}");
+    assert_eq!(
+        added["use"],
+        json!([{"look": {"plugin": "paper-tear", "effect": "paper-tear", "name": "Paper tear", "version": "1.0.0"}}])
+    );
+    assert_eq!(c.call("list_plugins", json!({}))["plugins"][0]["effects"][0]["status"], "ok");
+    let gone = plugin_error(c.error("plugin_gallery", json!({"install": "no-such-look"})));
+    assert!(gone.starts_with("GALLERY_GONE"), "{gone}");
+    c.finish();
+}
+
 /// The way an agent makes a plugin: save, fix the syntax error it reports, try it with a dry run, then run it in its
 /// own run, whose single undo step takes the plugin's edits back with its own.
 #[test]
@@ -3167,7 +3220,7 @@ fn a_plugin_is_saved_listed_tried_run_and_undone_over_stdio() {
     let folder = c.dir.join("data/nuzky/plugins");
     for (id, manifest) in [
         ("broken", json!({"nuzkyPlugin": 1, "id": "broken"})),
-        ("future", json!({"nuzkyPlugin": 4, "id": "future", "somethingNew": true})),
+        ("future", json!({"nuzkyPlugin": 5, "id": "future", "somethingNew": true})),
         (
             "old-beats",
             json!({"nuzkyPlugin": 1, "id": "old-beats", "name": "Old beats", "description": "Reads beats",
@@ -3194,7 +3247,7 @@ fn a_plugin_is_saved_listed_tried_run_and_undone_over_stdio() {
         old.starts_with("PLUGIN_BROKEN: plugin.json: needs silences, loudness or beats only with nuzkyPlugin 2"),
         "{old}"
     );
-    assert_eq!(list["api"], 3);
+    assert_eq!(list["api"], 4);
     assert!(list["guide"].as_str().unwrap().contains("function run(ctx)"));
     let out_of_range =
         plugin_error(c.error("run_plugin", json!({"id": "rename", "dry_run": true, "inputs": {"times": 11}})));
@@ -3513,7 +3566,7 @@ fn a_plugin_effect_is_saved_checked_and_put_on_a_clip_over_stdio() {
     let state = c.call("get_state", json!({}));
     assert_eq!(
         state["effect_issues"],
-        json!([{"plugin": "vhs", "effect": "vhs", "clip_ids": [clip],
+        json!([{"plugin": "vhs", "effect": "vhs", "version": "1.0.0", "clip_ids": [clip],
             "message": "VHS is not installed on this computer, so the clip is drawn without it."}])
     );
     c.finish();

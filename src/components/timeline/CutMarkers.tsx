@@ -1,8 +1,8 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { Plus } from "lucide-react";
-import { TRANSITIONS } from "../../lib/presets";
-import { addTransition, mainClips, mainCuts, openCut, useEditor } from "../../lib/store";
+import { AlertTriangle, Plus, Puzzle } from "lucide-react";
+import { addTransition, mainClips, mainCuts, openCut, transitionLabel, useEditor } from "../../lib/store";
 import { US, formatDuration } from "../../lib/time";
+import { useEffectIssues } from "../../lib/plugins";
 import { useKeyLabels } from "../../lib/keys";
 import type { Project } from "../../lib/types";
 import { TRANSITION_ICONS } from "../panel/TransitionsTab";
@@ -47,6 +47,8 @@ export const CutMarkers = memo(function CutMarkers({ project, zoom, locked }: { 
     };
   }, [cuts, zoom]);
 
+  const issues = useEffectIssues((s) => s.issues);
+  const missing = issues.filter((i) => i.transition && !i.installed).flatMap((i) => i.clipIds);
   return (
     <>
       <span ref={anchor} hidden />
@@ -55,8 +57,8 @@ export const CutMarkers = memo(function CutMarkers({ project, zoom, locked }: { 
         const roomy = (Math.min(clips[i].durationUs, clips[i + 1].durationUs) / US) * zoom >= DOT_ROOM_PX;
         const shown = near === cut.clipId;
         const t = cut.transition;
-        const Icon = t ? TRANSITION_ICONS[t.kind] : Plus;
-        const name = t ? TRANSITIONS.find((k) => k.kind === t.kind)?.label : null;
+        const Icon = missing.includes(cut.clipId) ? AlertTriangle : t ? (t.look ? Puzzle : TRANSITION_ICONS[t.kind]) : Plus;
+        const name = t ? transitionLabel(t) : null;
         const on = selected === cut.clipId;
         return (
           <div key={cut.clipId}>
@@ -70,7 +72,7 @@ export const CutMarkers = memo(function CutMarkers({ project, zoom, locked }: { 
               type="button"
               data-cut={cut.clipId}
               aria-label={t ? `${name} transition, ${formatDuration(t.durationUs)}` : "Add transition"}
-              title={t ? `${name} · ${formatDuration(t.durationUs)}` : locked ? "Add transition: the AI is editing" : withKey("Add a Dissolve", "addTransition")}
+              title={t ? `${name} · ${formatDuration(t.durationUs)}${missing.includes(cut.clipId) ? " · not drawn on this computer" : ""}` : locked ? "Add transition: the AI is editing" : withKey("Add a Dissolve", "addTransition")}
               aria-pressed={on}
               aria-disabled={(locked && !t) || undefined}
               onPointerDown={(e) => e.stopPropagation()}

@@ -113,11 +113,11 @@ pub fn loop_headroom(kind: LoopKind, canvas: [f32; 4], half: [f32; 2], size: [f3
 pub use crate::retime::source_time;
 
 pub fn transition_window(clip: &Clip) -> Option<(i64, i64)> {
-    let d = clip.transition_in?.duration_us;
+    let d = clip.transition_in.as_ref()?.duration_us;
     (d > 0).then_some((clip.start_us - d / 2, clip.start_us - d / 2 + d))
 }
 
-pub fn transition_at(track: &Track, t_us: i64) -> Option<(&Clip, &Clip, Transition, f32)> {
+pub fn transition_at(track: &Track, t_us: i64) -> Option<(&Clip, &Clip, &Transition, f32)> {
     if track.id != crate::edit::MAIN_TRACK {
         return None;
     }
@@ -127,7 +127,7 @@ pub fn transition_at(track: &Track, t_us: i64) -> Option<(&Clip, &Clip, Transiti
         if t_us < start || t_us >= end {
             return None;
         }
-        Some((&pair[0], b, b.transition_in?, (t_us - start) as f32 / (end - start) as f32))
+        Some((&pair[0], b, b.transition_in.as_ref()?, (t_us - start) as f32 / (end - start) as f32))
     })
 }
 

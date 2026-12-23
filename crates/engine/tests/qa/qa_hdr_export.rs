@@ -234,7 +234,7 @@ fn hdr_export_draws_dissolves_blurred_backgrounds_crops_and_text() {
     }
     p.assets.push(probe(&sdr_clip(&d), "sdr".into()).unwrap());
     let mut sdr = clip("sdr", "sdr", 1_000_000, 1_000_000);
-    sdr.transition_in = Some(Transition { kind: TransitionKind::Dissolve, duration_us: 400_000 });
+    sdr.transition_in = Some(Transition::new(TransitionKind::Dissolve, 400_000));
     p.tracks[0].clips.push(sdr);
     let style = serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
     p.apply(EditCmd::AddText { start_us: 0, text: "HDR".into(), style }).unwrap();

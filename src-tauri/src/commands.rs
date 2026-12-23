@@ -78,6 +78,7 @@ pub const COMMANDS: &[&str] = &[
     "find_screens",
     "font_weights",
     "gallery_plugins",
+    "gallery_preview",
     "import_lut",
     "import_media",
     "import_shortcuts",

@@ -3522,7 +3522,8 @@ impl Project {
                     | ClipContent::Graphic { .. } => (0, 0),
                 };
                 let length = |a: Option<Animation>| a.map_or(0, |a| a.duration_us);
-                let transition = |c: Option<&Clip>| c.and_then(|c| c.transition_in).map_or(0, |t| t.duration_us);
+                let transition =
+                    |c: Option<&Clip>| c.and_then(|c| c.transition_in.as_ref()).map_or(0, |t| t.duration_us);
                 let head = length(clip.anim_in).max(transition(Some(clip))).max(2 * fade_in);
                 let tail = length(clip.anim_out).max(transition(clips.get(ci + 1))).max(2 * fade_out);
                 let (mut a, mut b) = (start.max(c0), range.end_us.min(c1));
@@ -6153,10 +6154,10 @@ mod tests {
         p.apply(EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None }).unwrap();
         p.apply(EditCmd::AddClip { asset_id: "b".into(), start_us: None, track_id: None }).unwrap();
         let (a, b) = (p.tracks[0].clips[0].id.clone(), p.tracks[0].clips[1].id.clone());
-        let t = Transition { kind: crate::model::TransitionKind::Dissolve, duration_us: 9_000_000 };
-        assert!(p.apply(EditCmd::SetTransition { clip_id: a, transition: Some(t) }).is_err());
+        let t = Transition::new(crate::model::TransitionKind::Dissolve, 9_000_000);
+        assert!(p.apply(EditCmd::SetTransition { clip_id: a, transition: Some(t.clone()) }).is_err());
         p.apply(EditCmd::SetTransition { clip_id: b, transition: Some(t) }).unwrap();
-        assert_eq!(p.tracks[0].clips[1].transition_in.unwrap().duration_us, 2_000_000);
+        assert_eq!(p.tracks[0].clips[1].transition_in.as_ref().unwrap().duration_us, 2_000_000);
     }
 
     #[test]
@@ -6263,10 +6264,7 @@ mod tests {
             for ci in [1, 2] {
                 p.apply(EditCmd::SetTransition {
                     clip_id: p.tracks[0].clips[ci].id.clone(),
-                    transition: Some(Transition {
-                        kind: crate::model::TransitionKind::Dissolve,
-                        duration_us: 2_000_000,
-                    }),
+                    transition: Some(Transition::new(crate::model::TransitionKind::Dissolve, 2_000_000)),
                 })
                 .unwrap();
             }
@@ -6312,11 +6310,14 @@ mod tests {
             p.apply(cmd).unwrap();
             let clips = &p.tracks[0].clips;
             for pair in clips.windows(2) {
-                if let Some(transition) = pair[1].transition_in {
+                if let Some(transition) = &pair[1].transition_in {
                     assert!(transition.duration_us <= pair[0].duration_us.min(pair[1].duration_us), "{operation}");
                 }
             }
-            assert!(clips.iter().any(|c| c.transition_in.is_some_and(|t| t.duration_us == 500_000)), "{operation}");
+            assert!(
+                clips.iter().any(|c| c.transition_in.as_ref().is_some_and(|t| t.duration_us == 500_000)),
+                "{operation}"
+            );
         }
     }
 
@@ -7066,7 +7067,7 @@ mod tests {
         let (first, second) = (p.tracks[0].clips[0].id.clone(), p.tracks[0].clips[1].id.clone());
         p.apply(changes(&first, serde_json::json!({"volume": 0.8, "fadeInUs": 300_000, "fadeOutUs": 200_000})))
             .unwrap();
-        let dissolve = Transition { kind: crate::model::TransitionKind::Dissolve, duration_us: 400_000 };
+        let dissolve = Transition::new(crate::model::TransitionKind::Dissolve, 400_000);
         p.apply(EditCmd::SetTransition { clip_id: second, transition: Some(dissolve) }).unwrap();
         let mix = |p: &Project| {
             let mut out = vec![0.0; 8 * 48_000 * CHANNELS];
@@ -7102,8 +7103,8 @@ mod tests {
             .clone();
         let b = p.apply(EditCmd::AddClip { asset_id: "b".into(), start_us: None, track_id: None }).unwrap().select[0]
             .clone();
-        let dissolve = Transition { kind: crate::model::TransitionKind::Dissolve, duration_us: 500_000 };
-        p.apply(EditCmd::SetTransition { clip_id: b.clone(), transition: Some(dissolve) }).unwrap();
+        let dissolve = Transition::new(crate::model::TransitionKind::Dissolve, 500_000);
+        p.apply(EditCmd::SetTransition { clip_id: b.clone(), transition: Some(dissolve.clone()) }).unwrap();
         let style: TextStyle =
             serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
         let title =

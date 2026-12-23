@@ -15,7 +15,9 @@ use crate::effects::{
 };
 use crate::enhance::{Copies, Copy as Enhanced};
 use crate::eyes::{Eyes, Found};
-use crate::gpu::{ClipColor, Draw, EffectPass, Fill, Gpu, GpuFault, Image, Layer, Mask, Matte, Reveal, Texels, Vector};
+use crate::gpu::{
+    ClipColor, Draw, EffectPass, Fill, Gpu, GpuFault, Image, Layer, LookPass, Mask, Matte, Reveal, Texels, Vector,
+};
 use crate::graphics::fields::{Head, Shot};
 use crate::key::Key;
 use crate::matte::Mattes;
@@ -598,7 +600,7 @@ fn decode_resolution(
     scale *= (steadied * 10.0 - 1e-3).ceil() / 10.0;
     if project.tracks.iter().filter(|t| t.id == crate::edit::MAIN_TRACK).any(|t| {
         t.clips.windows(2).any(|pair| {
-            let Some(t) = pair[1].transition_in else { return false };
+            let Some(t) = &pair[1].transition_in else { return false };
             (pair[0].id == clip.id && transition_zoom(t.kind, 1.0, false) > 1.0)
                 || (pair[1].id == clip.id && transition_zoom(t.kind, 0.0, true) > 1.0)
         })
@@ -754,12 +756,12 @@ impl Renderer {
         let mut passes = Vec::new();
         for effect in clip.effects.iter().take(MAX_CLIP_EFFECTS).chain(&transition) {
             let name = plugin_effects::display_name(effect);
-            let found = plugin_effects::find(self.plugins.as_deref(), &effect.plugin, &effect.effect);
+            let found = plugin_effects::find_for(self.plugins.as_deref(), effect, false);
             let Some(Lookup::Ready(loaded)) = found else {
                 self.skip(name);
                 continue;
             };
-            if let Err(why) = self.gpu.prepare_effect(loaded.key, &loaded.shader) {
+            if let Err(why) = self.gpu.prepare_effect(loaded.key, &loaded.shader, false) {
                 plugin_effects::mark_broken(loaded.key, &format!("effects/{}.wgsl: {why}", effect.effect));
                 self.skip(name);
                 continue;
@@ -778,6 +780,38 @@ impl Renderer {
             self.frame_effects.push((loaded.key, name, format!("effects/{}.wgsl", effect.effect)));
         }
         passes
+    }
+
+    /// The plugin's transition over the cut at `t_us`, when it draws on this computer; without one the cut has the
+    /// plain transition beside it.
+    fn look_pass(&mut self, project: &Project, track: &Track, t_us: i64) -> Option<LookPass> {
+        let (before, clip, transition, progress) = transition_at(track, t_us)?;
+        let look = transition.look.as_ref()?;
+        if [before, clip].iter().any(|c| matches!(c.content, ClipContent::Graphic { .. })) {
+            return None;
+        }
+        let name = plugin_effects::display_name(look);
+        let Some(Lookup::Ready(loaded)) = plugin_effects::find_for(self.plugins.as_deref(), look, true) else {
+            self.skip(name);
+            return None;
+        };
+        let file = format!("effects/{}.wgsl", look.effect);
+        if let Err(why) = self.gpu.prepare_effect(loaded.key, &loaded.shader, true) {
+            plugin_effects::mark_broken(loaded.key, &format!("{file}: {why}"));
+            self.skip(name);
+            return None;
+        }
+        self.frame_effects.push((loaded.key, name, file));
+        let duration = transition.duration_us as f32 / 1e6;
+        Some(LookPass {
+            key: loaded.key,
+            size: [project.canvas.width as f32, project.canvas.height as f32],
+            progress,
+            time: progress * duration,
+            duration,
+            seed: plugin_effects::seed(&clip.id),
+            params: loaded.def.pack(&look.params),
+        })
     }
 
     /// Draws the frame, failing within the frame's limit or soon after `stop`. When the GPU fails on it the device is
@@ -854,6 +888,9 @@ impl Renderer {
             layer.effects.clear();
             layer.three = None;
         });
+        for draw in draws.iter_mut() {
+            dissolve(draw, w, h);
+        }
         self.retry(w, h, background, draws, spare, stop)
     }
 
@@ -970,15 +1007,33 @@ impl Renderer {
             let Some(first) = visible.next() else { continue };
             if let Some(transition) = first.transition {
                 let p = transition.progress;
+                let look = self.look_pass(project, track, t_us);
                 let mut pair = [None, None];
                 let mut crops = [WHOLE; 2];
-                for (index, visible) in std::iter::once(first).chain(visible).enumerate() {
+                for (index, mut visible) in std::iter::once(first).chain(visible).enumerate() {
+                    if let (Some(_), Some(role)) = (&look, &mut visible.transition) {
+                        role.kind = TransitionKind::Dissolve;
+                    }
                     let mut layer = self.layer_for(project, visible, t_us, k, wait, playing, stop)?;
-                    if let (Some(layer), Some(role)) = (&mut layer, visible.transition) {
+                    if let (None, Some(layer), Some(role)) = (&look, &mut layer, visible.transition) {
                         apply_transition(layer, role.kind, role.progress, role.incoming, out_w, out_h);
                     }
                     pair[index] = layer;
                     crops[index] = Crop::visible(framing_at(visible.clip, t_us).crop);
+                }
+                if let Some(pass) = look {
+                    let sides = [0, 1].map(|i| {
+                        let layer = pair[i].take();
+                        let below = match &layer {
+                            Some(layer) if canvas.background_blur > 0.0 && layer.key.is_none() => Some(
+                                self.background(layer, crops[i], canvas.background_blur, out_w, out_h, &mut blur_used),
+                            ),
+                            _ => None,
+                        };
+                        below.into_iter().chain(layer).collect()
+                    });
+                    draws.push(Draw::Look { sides, pass });
+                    continue;
                 }
                 if canvas.background_blur > 0.0 {
                     let backgrounds = [0, 1].map(|i| match &pair[i] {
@@ -995,9 +1050,8 @@ impl Renderer {
                     colour.opacity = 1.0 - (2.0 * p - 1.0).abs();
                     pair[if p < 0.5 { 1 } else { 0 }] = Some(colour);
                 }
-                draws.push(Draw::Transition(
-                    pair.map(|layer| layer.unwrap_or_else(|| solid(&self.solids[0], out_w, out_h))),
-                ));
+                let pair = pair.map(|layer| layer.unwrap_or_else(|| solid(&self.solids[0], out_w, out_h)));
+                draws.push(Draw::Transition(pair));
                 let over = over_transition(transition.kind, p, t_us);
                 if let Some(layer) = over.and_then(|over| self.adjustment_for(project, &over, t_us, k, out_w, out_h)) {
                     draws.push(Draw::Adjustment(layer));
@@ -1070,8 +1124,9 @@ impl Renderer {
         let behind_used: Vec<(usize, usize)> = draws
             .iter()
             .flat_map(|draw| match draw {
-                Draw::Layer(layer) | Draw::Adjustment(layer) => std::slice::from_ref(layer),
-                Draw::Transition(pair) => &pair[..],
+                Draw::Layer(layer) | Draw::Adjustment(layer) => vec![layer],
+                Draw::Transition(pair) => pair.iter().collect(),
+                Draw::Look { sides, .. } => sides.iter().flatten().collect(),
             })
             .filter_map(|layer| {
                 let matte = layer.matte.as_ref().filter(|m| matches!(m.fill, Fill::Footage(_)))?;
@@ -1082,8 +1137,9 @@ impl Renderer {
         let drawn: HashSet<usize> = draws
             .iter()
             .flat_map(|draw| match draw {
-                Draw::Layer(layer) | Draw::Adjustment(layer) => std::slice::from_ref(layer),
-                Draw::Transition(pair) => &pair[..],
+                Draw::Layer(layer) | Draw::Adjustment(layer) => vec![layer],
+                Draw::Transition(pair) => pair.iter().collect(),
+                Draw::Look { sides, .. } => sides.iter().flatten().collect(),
             })
             .map(|layer| Arc::as_ptr(&layer.image.data) as usize)
             .collect();
@@ -2059,6 +2115,7 @@ fn each_layer(draws: &mut [Draw], change: &mut dyn FnMut(&mut Layer)) {
         match draw {
             Draw::Layer(layer) | Draw::Adjustment(layer) => change(layer),
             Draw::Transition(pair) => pair.iter_mut().for_each(&mut *change),
+            Draw::Look { sides, .. } => sides.iter_mut().flatten().for_each(&mut *change),
         }
     }
 }
@@ -2067,7 +2124,23 @@ fn holds_three(draw: &Draw) -> bool {
     match draw {
         Draw::Layer(layer) | Draw::Adjustment(layer) => layer.three.is_some(),
         Draw::Transition(pair) => pair.iter().any(|layer| layer.three.is_some()),
+        Draw::Look { sides, .. } => sides.iter().flatten().any(|layer| layer.three.is_some()),
     }
+}
+
+/// A plugin's transition that failed as a dissolve of what its two sides show.
+fn dissolve(draw: &mut Draw, w: u32, h: u32) {
+    let Draw::Look { sides, pass } = draw else { return };
+    let progress = pass.progress;
+    let [from, to] = std::mem::take(sides);
+    let empty = Image::new(1, 1, Arc::new(vec![0; 4]));
+    let mut faded = [(from, false), (to, true)].map(|(side, incoming)| {
+        let mut layer = side.into_iter().next_back().unwrap_or_else(|| solid(&empty, w, h));
+        apply_transition(&mut layer, TransitionKind::Dissolve, progress, incoming, w, h);
+        layer
+    });
+    faded.iter_mut().for_each(|layer| layer.effects.clear());
+    *draw = Draw::Transition(faded);
 }
 
 /// How much a zoom transition enlarges the clip, at most twice; 1 for the other kinds.
@@ -2576,8 +2649,7 @@ mod tests {
             clip.anim_in = Some(Animation { kind: AnimationKind::Pop, duration_us: 400_000 });
             project.tracks[0].clips.push(clip);
         }
-        project.tracks[0].clips[1].transition_in =
-            Some(Transition { kind: TransitionKind::ZoomIn, duration_us: 400_000 });
+        project.tracks[0].clips[1].transition_in = Some(Transition::new(TransitionKind::ZoomIn, 400_000));
         let mut text = TextRenderer::new();
         for t in [200_000, 201_000, 800_000, 900_000, 1_100_000] {
             let bounds = layer_bounds(&project, t, &mut text);
@@ -2675,8 +2747,7 @@ mod tests {
                 },
             ));
         }
-        project.tracks[0].clips[1].transition_in =
-            Some(Transition { kind: TransitionKind::WipeLeft, duration_us: 400_000 });
+        project.tracks[0].clips[1].transition_in = Some(Transition::new(TransitionKind::WipeLeft, 400_000));
         let mut text = TextRenderer::new();
         assert!(layer_bounds(&project, 1_000_000, &mut text).is_empty());
         assert_eq!(layer_bounds(&project, 800_000, &mut text).len(), 1);

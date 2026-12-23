@@ -1045,11 +1045,22 @@ impl TransitionKind {
 /// (holding its first frame), so the timeline length does not change. Audio crossfades.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Transition {
+    /// With `look`, what a computer without it shows, such as `dissolve`.
     pub kind: TransitionKind,
     pub duration_us: i64,
+    /// A plugin's transition, drawn in place of `kind`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub look: Option<Effect>,
+}
+
+impl Transition {
+    pub fn new(kind: TransitionKind, duration_us: i64) -> Self {
+        Self { kind, duration_us, look: None }
+    }
 }
 
 /// Colour adjustments, all 0 by default (no change). Ranges are -1..=1 except fade and vignette 0..=1.

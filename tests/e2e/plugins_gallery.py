@@ -260,7 +260,7 @@ def plugins_gallery(r):
     look = wait(lambda: detail(r, 'vhs'), 5)
     r.check('a plugin that only adds a look says so, and neither that it changes the project nor that it has a button',
             look and look['summary'] == ['Adds a look you can put on clips: VHS.', "Can't reach the internet, your files or other apps.",
-                                         'Installing changes no project. Its looks show only on clips you put them on.'],
+                                         'Installing changes no project. Its looks show only where you put them.'],
             look and look['summary'])
     shot(r, 'gallery-look')
     r.s.run(OPEN, 'beat-flash')

@@ -2,13 +2,14 @@ import { useEffect } from "react";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { Aperture, X } from "lucide-react";
-import { BUILT_IN_EFFECTS, EFFECTS_FULL, HITS, LOOKS, MAX_EFFECTS, effectOf, hitEdit, sameEffect, type PluginEffect } from "../../lib/effects";
-import { installedEffects, loadPlugins, plainDetail, usePlugins } from "../../lib/plugins";
+import { EFFECTS_FULL, HITS, LOOKS, MAX_EFFECTS, effectOf, hitEdit, sameEffect, type PluginEffect } from "../../lib/effects";
+import { loadPlugins, plainDetail, pluginLooks, usePlugins } from "../../lib/plugins";
 import { editClip, effectTarget, useEditor } from "../../lib/store";
 import { hitScene } from "../../lib/tileScenes";
 import { useRestingPlayhead, type TileSource } from "../../lib/tiles";
 import type { Clip, Effect, Snapshot } from "../../lib/types";
 import { showAdjust } from "../inspector/Inspector";
+import { GalleryLink, SharedLooks } from "./SharedLooks";
 import { LockReason, PictureGrid, PresetTile, Segmented, lockedProps, useLockReason } from "../ui";
 
 /** How much of a look its tile plays. */
@@ -17,6 +18,19 @@ const PLAYED_US = 2_000_000;
 /** Scrolls the inspector to the settings of an effect just added, which can sit under its lower edge. */
 function showSettings(snap: Snapshot | null, e: { plugin: string; effect: string }) {
   if (snap) requestAnimationFrame(() => document.querySelector(`aside[aria-label=Inspector] [data-effect="${CSS.escape(`${e.plugin}/${e.effect}`)}"]`)?.scrollIntoView({ block: "nearest" }));
+}
+
+/** Puts the effect on the clip, or with `off` takes it off when it is there already, and opens its settings. */
+export function putEffect(clipId: string, e: PluginEffect, off: boolean) {
+  showAdjust();
+  useEditor.getState().select([clipId]);
+  void editClip(clipId, (c) => {
+    const now = c.effects ?? [];
+    const without = now.filter((o) => !sameEffect(o, e));
+    const there = without.length < now.length;
+    if (there ? !off : now.length >= MAX_EFFECTS) return null;
+    return { type: "setEffects", clipId: c.id, effects: there ? without : [...now, effectOf(e)] };
+  }).then((snap) => showSettings(snap, effectOf(e)));
 }
 
 /** Which effects the tab lists; it stays as chosen while another tab shows. */
@@ -42,7 +56,7 @@ export function EffectsTab() {
         <p className="text-[12px] text-muted">Put a video or photo on the main track to try effects on it.</p>
       </div>
     );
-  return <Effects clip={target} name={name} atUs={at} plugins={installedEffects(list).slice(BUILT_IN_EFFECTS.length)} />;
+  return <Effects clip={target} name={name} atUs={at} plugins={pluginLooks(list, "effect")} />;
 }
 
 function Effects({ clip, name, atUs, plugins }: { clip: Clip; name: string; atUs: number; plugins: PluginEffect[] }) {
@@ -71,26 +85,18 @@ function Effects({ clip, name, atUs, plugins }: { clip: Clip; name: string; atUs
       const still = now[index]?.plugin === effect.plugin && now[index].effect === effect.effect;
       return still ? { type: "setEffects", clipId: c.id, effects: now.filter((_, i) => i !== index) } : null;
     });
-  const toggle = (e: PluginEffect) => {
-    showAdjust();
-    useEditor.getState().select([clip.id]);
-    void editClip(clip.id, (c) => {
-      const now = c.effects ?? [];
-      const without = now.filter((o) => !sameEffect(o, e));
-      return { type: "setEffects", clipId: c.id, effects: without.length < now.length ? without : [...now, effectOf(e)] };
-    }).then((snap) => showSettings(snap, effectOf(e)));
-  };
   const tile = (e: PluginEffect) => {
     const selected = on.some((o) => sameEffect(o, e));
     const why = e.error ? `Has an error: ${plainDetail(e.error)}` : !selected && on.length >= MAX_EFFECTS ? EFFECTS_FULL : undefined;
     return (
       <PresetTile
         key={`${e.plugin}/${e.id}`}
+        mark={`${e.plugin}/${e.id}`}
         label={e.name}
         selected={selected}
         disabled={!!why}
         title={why ?? (selected ? `Remove ${e.name}` : `Add ${e.name}`)}
-        onClick={() => toggle(e)}
+        onClick={() => putEffect(clip.id, e, true)}
         picture={e.error ? null : look(e)}
       />
     );
@@ -121,22 +127,25 @@ function Effects({ clip, name, atUs, plugins }: { clip: Clip; name: string; atUs
           />
         </LockReason.Provider>
         {view === "clip" && (
-          <div className="flex min-h-6 flex-wrap items-center gap-1.5 text-[12px]" data-effects-on>
-            <span className="max-w-full truncate text-muted">{on.length > 0 ? `On ${name}:` : name}</span>
-            {on.map((e, i) => (
-              <button
-                key={`${i}:${e.plugin}/${e.effect}`}
-                type="button"
-                aria-label={`Remove ${e.name}`}
-                title={lock ?? `Remove ${e.name}`}
-                {...lockedProps(lock)}
-                onClick={lock ? undefined : () => remove(e, i)}
-                className="flex h-6 items-center gap-1 rounded-[7px] bg-white/[.08] pr-1.5 pl-2 text-fg transition-colors duration-[120ms] ease-out hover:bg-white/[.14] aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
-              >
-                {e.name}
-                <X size={12} className="text-muted" />
-              </button>
-            ))}
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-1.5 text-[12px]" data-effects-on>
+              <span className="max-w-full truncate text-muted">{on.length > 0 ? `On ${name}:` : name}</span>
+              {on.map((e, i) => (
+                <button
+                  key={`${i}:${e.plugin}/${e.effect}`}
+                  type="button"
+                  aria-label={`Remove ${e.name}`}
+                  title={lock ?? `Remove ${e.name}`}
+                  {...lockedProps(lock)}
+                  onClick={lock ? undefined : () => remove(e, i)}
+                  className="flex h-6 items-center gap-1 rounded-[7px] bg-white/[.08] pr-1.5 pl-2 text-fg transition-colors duration-[120ms] ease-out hover:bg-white/[.14] aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
+                >
+                  {e.name}
+                  <X size={12} className="text-muted" />
+                </button>
+              ))}
+            </div>
+            <GalleryLink />
           </div>
         )}
       </div>
@@ -164,6 +173,7 @@ function Effects({ clip, name, atUs, plugins }: { clip: Clip; name: string; atUs
                 <PictureGrid>{plugins.map(tile)}</PictureGrid>
               </section>
             )}
+            <SharedLooks kind="effect" blocked={on.length >= MAX_EFFECTS ? EFFECTS_FULL : null} onAdd={(e) => putEffect(clip.id, e, false)} />
           </>
         )}
       </div>

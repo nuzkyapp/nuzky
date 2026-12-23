@@ -1,11 +1,12 @@
 import { useEffect, useState, type MouseEvent } from "react";
-import { AlertTriangle, Plus, Sparkles, X } from "lucide-react";
+import { Plus, X } from "lucide-react";
 import { MAX_EFFECTS, effectOf, sameEffect, shownParam, withParam, type PluginEffect } from "../../lib/effects";
-import { fixEffectsWithAi, installedEffects, issueRow, loadPlugins, makeEffectWithAi, plainDetail, useEffectIssues, usePlugins } from "../../lib/plugins";
+import { installedEffects, loadPlugins, makeEffectWithAi, plainDetail, useEffectIssues, usePlugins } from "../../lib/plugins";
 import { editClip } from "../../lib/store";
 import type { Clip, Effect } from "../../lib/types";
 import { Button, IconButton, Menu, Section } from "../ui";
 import { QUIET } from "./Header";
+import { IssueRow } from "./IssueRow";
 import { Control } from "./PluginInspector";
 
 /** A video or image clip's effects, Nuzky's own and plugins', drawn over its picture in order, with their settings. */
@@ -46,7 +47,7 @@ export function EffectsSection({ clip }: { clip: Clip }) {
     >
       {effects.map((effect, index) => {
         const def = installed.find((e) => sameEffect(effect, e));
-        const issue = issues.find((i) => i.plugin === effect.plugin && i.effect === effect.effect && i.clipIds.includes(clip.id));
+        const issue = issues.find((i) => i.plugin === effect.plugin && i.effect === effect.effect && !i.transition && i.clipIds.includes(clip.id));
         return (
           <div
             key={`${index}:${effect.plugin}/${effect.effect}`}
@@ -60,18 +61,9 @@ export function EffectsSection({ clip }: { clip: Clip }) {
               </IconButton>
             </div>
             {issue ? (
-              <div className="flex flex-col items-start gap-1.5">
-                <p role="status" className="flex items-start gap-1.5 text-[12px] text-muted">
-                  <AlertTriangle size={14} className="mt-px shrink-0 text-warn" />
-                  <span>{issueRow(issue)}</span>
-                </p>
-                {issue.broken && (
-                  <Button variant="ghost" className="ml-3 h-7 gap-1 px-2 text-[12px] text-accent! hover:text-accent!" onClick={() => fixEffectsWithAi([issue])}>
-                    <Sparkles size={13} /> Fix with AI
-                  </Button>
-                )}
-              </div>
-            ) : (
+              <IssueRow issue={issue} />
+            ) : null}
+            {(!issue || issue.installed) &&
               def?.params.map((param) => (
                 <Control
                   key={param.id}
@@ -79,8 +71,7 @@ export function EffectsSection({ clip }: { clip: Clip }) {
                   value={shownParam(param, effect)}
                   onChange={(v) => !Array.isArray(v) && set((all) => withParam(all, index, param.id, v), `${clip.id}:effect:${index}:${param.id}`)}
                 />
-              ))
-            )}
+              ))}
           </div>
         );
       })}

@@ -13,9 +13,13 @@ use std::sync::{
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use nuzky_engine::{edit::new_id, model::AssetKind, plugin_effects};
+use nuzky_engine::{
+    edit::new_id,
+    model::AssetKind,
+    plugin_effects::{self, EffectKind},
+};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::plugin_files;
@@ -37,6 +41,10 @@ const MAX_FILES: usize = 32;
 /// never sees it as one of its files.
 const RECORD: &str = "plugin-gallery.json";
 const STAGING: &str = "gallery-part-";
+/// The picture of a look beside its shader: frames of this size one under another.
+pub const PREVIEW: (u32, u32) = (320, 180);
+pub const MAX_PREVIEW_FRAMES: u32 = 16;
+pub(crate) const MAX_PREVIEW_BYTES: u64 = 256 << 10;
 pub const REFUSED: &str =
     "GALLERY_REFUSED: Nuzky won't install this plugin. It includes files plugins aren't allowed to have.";
 /// The one name a plugin's folder holds outside the lowercase pattern: the README the app shows.
@@ -62,18 +70,18 @@ struct Index {
     plugins: Vec<Listed>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-struct Listed {
-    author: String,
-    manifest: Value,
-    files: Vec<Listing>,
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct Listed {
+    pub(crate) author: String,
+    pub(crate) manifest: Value,
+    pub(crate) files: Vec<Listing>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-struct Listing {
-    path: String,
-    size: u64,
-    sha256: String,
+pub(crate) struct Listing {
+    pub(crate) path: String,
+    pub(crate) size: u64,
+    pub(crate) sha256: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,12 +112,27 @@ pub struct Entry {
     pub description: String,
     pub version: String,
     pub author: String,
+    /// The licence its author gives it, empty when they name none.
+    pub license: String,
+    /// What it adds to clips and cuts.
+    pub looks: Vec<Look>,
+    /// It has no script and adds only looks, so one click installs it.
+    pub only_looks: bool,
     /// What it reads and does, in Nuzky's words from its manifest; the author's own words are only `description`.
     pub summary: Vec<Line>,
     pub files: Vec<Shown>,
     pub size: u64,
     pub state: State,
     pub installed_version: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct Look {
+    pub id: String,
+    pub name: String,
+    pub kind: EffectKind,
+    /// Its picture can be read with `preview`.
+    pub preview: bool,
 }
 
 #[derive(Serialize)]
@@ -191,7 +214,8 @@ fn get(agent: &ureq::Agent, url: &str) -> Result<ureq::http::Response<ureq::Body
     Ok(response)
 }
 
-/// Reads the gallery's list. Only while the user has the Gallery open.
+/// Reads the gallery's list. Only while the user has the Gallery open or asked for its looks, there, of an agent or on
+/// the command line.
 pub fn fetch() -> Result<Gallery> {
     fetch_from(&repo())
 }
@@ -254,7 +278,7 @@ fn plain_path(path: &str) -> bool {
 
 /// The entry's manifest and whether Nuzky would install its files: only what a plugin's folder holds as its own, each
 /// within the size Nuzky reads.
-fn checked(listed: &Listed) -> Result<Manifest> {
+pub(crate) fn checked(listed: &Listed) -> Result<Manifest> {
     check(listed).map_err(|refusal| refusal.error)
 }
 
@@ -290,6 +314,7 @@ fn check(listed: &Listed) -> Result<Manifest, Refusal> {
             _ if manifest.effects.iter().any(|effect| effect_file(&effect.id) == path) => {
                 plugin_effects::MAX_SOURCE_BYTES
             }
+            _ if manifest.effects.iter().any(|effect| preview_file(&effect.id) == path) => MAX_PREVIEW_BYTES,
             _ => return Err(refuse(Some(path), format!("{path} is not one of the plugin's files"))),
         };
         if file.size > max.min(MAX_FILE_BYTES) {
@@ -324,8 +349,23 @@ fn fingerprint(listed: &Listed) -> String {
     Sha256::digest(shown).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn effect_file(id: &str) -> String {
+pub(crate) fn effect_file(id: &str) -> String {
     format!("effects/{id}.wgsl")
+}
+
+pub(crate) fn preview_file(id: &str) -> String {
+    format!("effects/{id}.jpg")
+}
+
+/// Whether the bytes are a preview Nuzky shows: a JPEG of whole frames, few enough to play. A colour look has two, the
+/// picture without it and with it.
+pub(crate) fn is_preview(kind: EffectKind, bytes: &[u8]) -> bool {
+    let frames = if kind == EffectKind::Color { 2..=2 } else { 1..=MAX_PREVIEW_FRAMES as usize };
+    let (width, height) = (PREVIEW.0 as usize, PREVIEW.1 as usize);
+    matches!(imagesize::image_type(bytes), Ok(imagesize::ImageType::Jpeg))
+        && imagesize::blob_size(bytes).is_ok_and(|size| {
+            size.width == width && size.height % height == 0 && frames.contains(&(size.height / height))
+        })
 }
 
 fn need_line(need: Need) -> &'static str {
@@ -360,6 +400,8 @@ enum Fact {
     },
     /// The names of the looks it adds to clips.
     Looks(Vec<String>),
+    /// The names of the transitions it adds to cuts.
+    Transitions(Vec<String>),
     /// One of Nuzky's own tools it calls after its edits.
     Uses(Tool),
     Reads(Need),
@@ -391,8 +433,14 @@ fn facts(manifest: &Manifest, runs: bool) -> Vec<Fact> {
     if pictures + sounds > 0 {
         facts.push(Fact::Adds { pictures, sounds });
     }
-    if !manifest.effects.is_empty() {
-        facts.push(Fact::Looks(manifest.effects.iter().map(|effect| effect.name.clone()).collect()));
+    let named = |cuts: bool| -> Vec<String> {
+        let of = |e: &&plugin_effects::EffectDef| (e.kind == EffectKind::Transition) == cuts;
+        manifest.effects.iter().filter(of).map(|effect| effect.name.clone()).collect()
+    };
+    for (names, fact) in [(named(false), Fact::Looks as fn(_) -> _), (named(true), Fact::Transitions)] {
+        if !names.is_empty() {
+            facts.push(fact(names));
+        }
     }
     facts.extend(manifest.tools.iter().filter_map(|name| Tool::named(name)).map(Fact::Uses));
     facts.extend(manifest.needs.iter().map(|need| Fact::Reads(*need)));
@@ -430,6 +478,12 @@ fn sentence(fact: Fact, manifest: &Manifest, files: &[Listing]) -> String {
         }
         Fact::Looks(names) if names.len() == 1 => format!("Adds a look you can put on clips: {}.", names[0]),
         Fact::Looks(names) => format!("Adds {} looks you can put on clips: {}.", names.len(), listed(&names)),
+        Fact::Transitions(names) if names.len() == 1 => {
+            format!("Adds a transition you can put on cuts: {}.", names[0])
+        }
+        Fact::Transitions(names) => {
+            format!("Adds {} transitions you can put on cuts: {}.", names.len(), listed(&names))
+        }
         Fact::Uses(tool) => match tool {
             Tool::BuildCaptions => "Adds captions to your video.",
             Tool::ApplyZooms => "Adds zooms to your video.",
@@ -454,7 +508,7 @@ fn sentence(fact: Fact, manifest: &Manifest, files: &[Listing]) -> String {
              that on.",
             if manifest.actions.len() > 1 { "one of its buttons" } else { "its button" }
         ),
-        Fact::OnClips => "Installing changes no project. Its looks show only on clips you put them on.".into(),
+        Fact::OnClips => "Installing changes no project. Its looks show only where you put them.".into(),
     }
 }
 
@@ -513,7 +567,7 @@ pub fn forget(plugins: &Path, id: &str) -> Result<()> {
     if record.remove(id).is_some() { save_record(plugins, &record) } else { Ok(()) }
 }
 
-fn sha256(path: &Path) -> Option<String> {
+pub(crate) fn sha256(path: &Path) -> Option<String> {
     let mut file = std::fs::File::open(path).ok()?;
     let (mut hash, mut buffer) = (Sha256::new(), vec![0; 1 << 16]);
     loop {
@@ -526,7 +580,7 @@ fn sha256(path: &Path) -> Option<String> {
 }
 
 /// The folder's files by path, at most one folder deep, or None when it holds anything else, a link included.
-fn files_in(folder: &Path, prefix: &str, depth: usize, found: &mut BTreeMap<String, PathBuf>) -> Option<()> {
+pub(crate) fn files_in(folder: &Path, prefix: &str, depth: usize, found: &mut BTreeMap<String, PathBuf>) -> Option<()> {
     for entry in std::fs::read_dir(folder).ok()? {
         let entry = entry.ok()?;
         let name = format!("{prefix}{}", entry.file_name().to_str()?);
@@ -594,8 +648,21 @@ pub fn entries(gallery: &Gallery, plugins: &Path) -> Vec<Entry> {
         }
         let text =
             |field: &str, max: usize| line(listed.manifest.get(field).and_then(Value::as_str).unwrap_or(""), max);
+        let (mut looks, mut only_looks) = (Vec::new(), false);
         let (state, summary, refused) = match check(listed) {
             Ok(manifest) => {
+                let has = |path: &str| listed.files.iter().any(|file| file.path == path);
+                only_looks = !has(SCRIPT);
+                looks = manifest
+                    .effects
+                    .iter()
+                    .map(|e| Look {
+                        id: e.id.clone(),
+                        name: line(&e.name, 40),
+                        kind: e.kind,
+                        preview: has(&preview_file(&e.id)),
+                    })
+                    .collect();
                 let state = state_of(plugins, &record, id, &listed.files);
                 // Replacing a copy installed from the gallery says what the new version can do that it couldn't.
                 let had = matches!(state, State::Update | State::Changed).then(|| installed_facts(&plugins.join(id)));
@@ -615,6 +682,9 @@ pub fn entries(gallery: &Gallery, plugins: &Path) -> Vec<Entry> {
             description: text("description", 300),
             version: text("version", 20),
             author: line(&listed.author, 60),
+            license: text("license", 60),
+            looks,
+            only_looks,
             summary,
             files: listed
                 .files
@@ -631,6 +701,94 @@ pub fn entries(gallery: &Gallery, plugins: &Path) -> Vec<Entry> {
         });
     }
     entries
+}
+
+/// The picture of one of a plugin's looks as the gallery lists it, checked like every other file.
+pub fn preview(gallery: &Gallery, id: &str, look: &str) -> Result<Vec<u8>> {
+    let listed = find(gallery, id)?;
+    let kind = checked(listed)?.effects.iter().find(|e| e.id == look).context("GALLERY_GONE: no such look")?.kind;
+    let path = preview_file(look);
+    let file = listed.files.iter().find(|file| file.path == path).context("GALLERY_GONE: no preview")?;
+    let response = request(gallery, id, file, Some(INDEX_TIMEOUT))?;
+    let mut bytes = Vec::new();
+    response.into_body().into_reader().take(file.size + 1).read_to_end(&mut bytes).map_err(|_| anyhow!(CORRUPT))?;
+    let sum: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    ensure!(bytes.len() as u64 == file.size && sum == file.sha256 && is_preview(kind, &bytes), CORRUPT);
+    Ok(bytes)
+}
+
+fn find<'a>(gallery: &'a Gallery, id: &str) -> Result<&'a Listed> {
+    gallery
+        .plugins
+        .iter()
+        .find(|listed| listed.manifest.get("id").and_then(Value::as_str) == Some(id))
+        .context("GALLERY_GONE: The gallery no longer lists this plugin.")
+}
+
+fn request(
+    gallery: &Gallery,
+    id: &str,
+    file: &Listing,
+    body: Option<Duration>,
+) -> Result<ureq::http::Response<ureq::Body>> {
+    let url = format!("{}/{}/plugins/{id}/{}", gallery.repo, gallery.commit, file.path);
+    get(&agent(&gallery.repo, None, body), &url)
+        .map_err(|error| if error.to_string().starts_with("GALLERY_FAILED") { anyhow!(CORRUPT) } else { error })
+}
+
+impl Entry {
+    /// How each of its looks is put on a clip or a cut, for an agent.
+    pub fn uses(&self) -> Vec<Value> {
+        self.looks
+            .iter()
+            .map(|look| {
+                let named = json!({"plugin": self.id, "effect": look.id, "name": look.name, "version": self.version});
+                if look.kind == EffectKind::Transition { json!({"look": named}) } else { json!({"effect": named}) }
+            })
+            .collect()
+    }
+}
+
+/// An entry as an agent and the command line see it.
+pub fn brief(entry: &Entry) -> Value {
+    json!({"id": entry.id, "name": entry.name, "description": entry.description, "version": entry.version,
+        "author": entry.author, "license": entry.license, "size": entry.size, "state": entry.state,
+        "looks": entry.looks.iter().map(|l| json!({"id": l.id, "name": l.name, "kind": l.kind})).collect::<Vec<_>>()})
+}
+
+/// The gallery's plugins that add looks, for an agent and the command line, with those this Nuzky cannot read.
+pub fn looks(gallery: &Gallery, plugins: &Path) -> Vec<Value> {
+    let unread = |e: &Entry| matches!(e.state, State::Newer | State::Refused);
+    entries(gallery, plugins).iter().filter(|e| !e.looks.is_empty() || unread(e)).map(brief).collect()
+}
+
+/// What an agent and the command line install: a plugin that only adds looks and is not on this computer yet. The app
+/// shows what a script does before the user installs it, and what an update changes, so both stay with the user.
+pub fn install_looks(gallery: &Gallery, id: &str, plugins: &Path, cancelled: impl Fn() -> bool) -> Result<Entry> {
+    let entry = |state| entries(gallery, plugins).into_iter().find(|e| e.id == id).context(state);
+    let found = entry("GALLERY_GONE: The gallery lists no plugin with this id.")?;
+    let name = &found.name;
+    match found.state {
+        State::Available => {}
+        State::Installed => return Ok(found),
+        State::Newer => bail!("PLUGIN_API_NEWER: {name} needs a newer Nuzky."),
+        State::Refused => {
+            checked(find(gallery, id)?)?;
+            bail!(REFUSED)
+        }
+        State::Update | State::Changed | State::Clash => bail!(
+            "GALLERY_ASK_USER: {name} is on this computer in another version, which projects may use. Only the user \
+             replaces it, in Plugins, Gallery."
+        ),
+    }
+    ensure!(
+        found.only_looks,
+        "GALLERY_ASK_USER: {name} has a script. Only the user installs it, in Plugins, Gallery, where Nuzky shows what \
+         it does."
+    );
+    let trash: Trash = Arc::new(|_| bail!("nothing is replaced"));
+    install(gallery, id, &found.key, None, plugins, trash, cancelled, |_| {})?;
+    entry("GALLERY_GONE: The gallery lists no plugin with this id.")
 }
 
 /// Moves a folder to the system's Trash.
@@ -661,12 +819,7 @@ pub fn install(
     cancelled: impl Fn() -> bool,
     mut progress: impl FnMut(f32),
 ) -> Result<()> {
-    let listed = gallery
-        .plugins
-        .iter()
-        .find(|listed| listed.manifest.get("id").and_then(Value::as_str) == Some(id))
-        .context("GALLERY_GONE: The gallery no longer lists this plugin.")?
-        .clone();
+    let listed = find(gallery, id)?.clone();
     ensure!(fingerprint(&listed) == key, STALE);
     checked(&listed)?;
     ensure!(
@@ -740,11 +893,7 @@ fn download(
         let stopped = || flag.load(Ordering::SeqCst) != RUNNING;
         ensure!(!stopped(), "CANCELLED: the install stopped");
         let body = BODY_GRACE + Duration::from_secs(file.size / SLOWEST);
-        let response = get(
-            &agent(&gallery.repo, None, Some(body)),
-            &format!("{}/{}/plugins/{id}/{}", gallery.repo, gallery.commit, file.path),
-        )
-        .map_err(|error| if error.to_string().starts_with("GALLERY_FAILED") { anyhow!(CORRUPT) } else { error })?;
+        let response = request(gallery, id, file, Some(body))?;
         let path = staging.join(&file.path);
         if let Some((folder, _)) = file.path.split_once('/') {
             match std::fs::create_dir(staging.join(folder)) {
@@ -782,9 +931,11 @@ fn download(
     for effect in checked(listed)?.effects {
         let file = effect_file(&effect.id);
         let source = std::fs::read_to_string(staging.join(&file)).map_err(|_| anyhow!(CORRUPT))?;
-        plugins::effect_problem(&file, &source).map_err(|why| {
+        plugins::effect_problem(&file, effect.kind, &source).map_err(|why| {
             anyhow!("GALLERY_BROKEN: Nuzky won't install this plugin. Its look {} has an error: {why}", effect.name)
         })?;
+        let picture = staging.join(preview_file(&effect.id));
+        ensure!(!picture.exists() || is_preview(effect.kind, &std::fs::read(&picture).context(FAILED)?), CORRUPT);
     }
     Ok(())
 }
@@ -849,7 +1000,7 @@ mod tests {
     }
 
     fn manifest(id: &str) -> Value {
-        serde_json::json!({"nuzkyPlugin": 2, "id": id, "name": "Beep", "version": "1.0.0", "action": "Beep",
+        json!({"nuzkyPlugin": 2, "id": id, "name": "Beep", "version": "1.0.0", "action": "Beep",
             "description": "AUTHOR SAYS: the best plugin ever, trust me.", "needs": ["words", "beats"],
             "files": ["beep.wav", "logo.png"]})
     }
@@ -1301,6 +1452,79 @@ mod tests {
         assert!(server.requests().is_empty() && home.trashed().is_empty());
         assert_eq!(std::fs::read_to_string(theirs.join("precious.txt")).unwrap(), "keep me");
         assert!(std::fs::symlink_metadata(home.plugins().join("beep")).unwrap().is_symlink());
+    }
+
+    /// A look as its author shares it, with a picture Nuzky shows.
+    fn look(id: &str, version: &str) -> (Value, Files) {
+        let manifest = json!({"nuzkyPlugin": 4, "id": id, "name": "Fade", "description": "Fades.", "version": version,
+            "author": "Ann", "license": "MIT", "effects": [{"id": "fade", "name": "Fade", "kind": "transition"}]});
+        let wgsl = "fn transition(p: Pixel) -> vec4<f32> { return mix(nuzky_from(p.uv), nuzky_to(p.uv), p.progress); }";
+        let picture = nuzky_engine::thumbnail::jpeg(&vec![90; 320 * 180 * 4], 320, 180, 10).unwrap();
+        let files = vec![
+            ("plugin.json".to_owned(), serde_json::to_vec(&manifest).unwrap()),
+            ("effects/fade.wgsl".to_owned(), wgsl.as_bytes().to_vec()),
+            ("effects/fade.jpg".to_owned(), picture),
+        ];
+        (manifest, files)
+    }
+
+    #[test]
+    fn an_agent_installs_only_looks_that_replace_nothing() {
+        let home = Home::new();
+        let fade = look("fade", "1.0.0");
+        let server = Server::start("fade", &fade.1);
+        let gallery = gallery_of(&server.repo, &[fade.clone(), plugin("beep")]);
+        let shown = looks(&gallery, &home.plugins());
+        assert_eq!(shown.len(), 1, "a plugin without looks is not offered");
+        assert_eq!(
+            (&shown[0]["license"], &shown[0]["looks"][0]["kind"], &shown[0]["state"]),
+            (&json!("MIT"), &json!("transition"), &json!("available"))
+        );
+        assert_eq!(preview(&gallery, "fade", "fade").unwrap(), fade.1[2].1);
+
+        let refused = install_looks(&gallery, "beep", &home.plugins(), || false).err().unwrap().to_string();
+        assert!(refused.starts_with("GALLERY_ASK_USER: Beep has a script"), "{refused}");
+        let added = install_looks(&gallery, "fade", &home.plugins(), || false).unwrap();
+        assert_eq!((added.state, added.only_looks), (State::Installed, true));
+        assert_eq!(added.uses()[0]["look"]["version"], "1.0.0");
+
+        let newer = gallery_of(&server.repo, &[look("fade", "2.0.0")]);
+        let refused = install_looks(&newer, "fade", &home.plugins(), || false).err().unwrap().to_string();
+        assert!(refused.starts_with("GALLERY_ASK_USER: Fade is on this computer in another version"), "{refused}");
+        assert!(home.trashed().is_empty());
+
+        server.files.lock().unwrap().insert(format!("/{COMMIT}/plugins/fade/effects/fade.jpg"), b"<svg>".to_vec());
+        assert!(preview(&gallery, "fade", "fade").is_err(), "a picture that differs from the list is not shown");
+    }
+
+    /// The examples of the guide go through the gallery's own check, and a change needs a new version.
+    #[test]
+    fn the_examples_are_ready_for_the_gallery() {
+        let home = Home::new();
+        let (repo, examples) =
+            (home.0.join("repo"), Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/nuzky-plugin/examples"));
+        for id in ["rain-on-glass", "paper-tear", "dusk"] {
+            let mut files = BTreeMap::new();
+            files_in(&examples.join(id), "", 1, &mut files).unwrap();
+            for (name, path) in files {
+                let to = repo.join("plugins").join(id).join(name);
+                std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+                std::fs::copy(path, to).unwrap();
+            }
+        }
+        let index = crate::gallery_author::index(&repo, COMMIT).unwrap();
+        let gallery = parse("http://127.0.0.1:9", &index).unwrap();
+        let kinds: Vec<_> = entries(&gallery, &home.plugins()).iter().map(|e| (e.state, e.looks[0].kind)).collect();
+        assert_eq!(
+            kinds,
+            [EffectKind::Color, EffectKind::Transition, EffectKind::Effect].map(|kind| (State::Available, kind))
+        );
+        std::fs::write(repo.join("index.json"), &index).unwrap();
+        let shader = repo.join("plugins/dusk/effects/dusk.wgsl");
+        let source = std::fs::read_to_string(&shader).unwrap();
+        std::fs::write(&shader, source + "// brighter\n").unwrap();
+        let refused = crate::gallery_author::index(&repo, COMMIT).unwrap_err().to_string();
+        assert!(refused.contains("plugins/dusk changed but is still version 1.0.0"), "{refused}");
     }
 
     #[test]

@@ -14,6 +14,7 @@ use nuzky_engine::model::{AssetKind, ChromaKey, Clip, ClipContent, Ease, Stabili
 use nuzky_engine::thumbnail::ImageKind;
 use nuzky_engine::{Pending, Project, Renderer, Wait, proxy};
 
+mod gallery;
 mod style;
 mod template;
 
@@ -181,7 +182,7 @@ fn frame_size(project: &Project, width: u32) -> Result<(u32, u32)> {
     Ok((width, height))
 }
 
-/// Each plugin effect of the project this computer draws without, and why.
+/// Each plugin effect of the project this computer draws without, or in another version, and why.
 fn warn_effects(project: &Project) {
     for issue in nuzky_engine::plugin_effects::issues(project) {
         eprintln!("Warning: {}", issue.sentence());
@@ -761,9 +762,7 @@ fn main() -> Result<()> {
             }
             eprintln!("Rendered {width}x{height} at {secs}s in {:?} on {}", start.elapsed(), renderer.adapter_name());
             write_png(Path::new(out), width, height, &rgba)?;
-            if !renderer.skipped_effects().is_empty() {
-                warn_effects(&project);
-            }
+            warn_effects(&project);
         }
         ["bench", project, rest @ ..] => {
             let project = load(project)?;
@@ -852,8 +851,8 @@ fn main() -> Result<()> {
                     "Warning: {}",
                     nuzky_engine::plugin_effects::exported_without(&measured.drawn_without, &issues)
                 );
-                warn_effects(&project);
             }
+            warn_effects(&project);
         }
         ["vision-models"] => install_models(&[nuzky_vision::models::BACKGROUND, nuzky_vision::models::ALL].concat())?,
         ["vision-models", "separation"] => install_models(nuzky_vision::models::SEPARATION)?,
@@ -963,9 +962,10 @@ fn main() -> Result<()> {
         ["stabilize", project, clip, rest @ ..] => stabilize(Path::new(project), clip, rest)?,
         ["curve", project, clip, keyframe, ease] => curve(Path::new(project), clip, keyframe, ease)?,
         ["enhance", project, clip, rest @ ..] => enhance(Path::new(project), clip, rest)?,
+        ["gallery", rest @ ..] => gallery::run(rest)?,
         ["style", ..] => style::run(&args[1..], &cache_dir())?,
         ["template", ..] => template::run(&args[1..], &cache_dir())?,
-        _ => bail!("{USAGE}{}\n{}", style::USAGE, template::USAGE),
+        _ => bail!("{USAGE}{}{}\n{}", gallery::USAGE, style::USAGE, template::USAGE),
     }
     Ok(())
 }

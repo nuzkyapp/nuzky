@@ -801,6 +801,21 @@ pub struct EffectPass {
     pub params: [f32; 16],
 }
 
+/// One plugin transition at a moment, over the whole frame.
+#[derive(Clone, Debug)]
+pub struct LookPass {
+    pub key: u64,
+    /// The canvas in its own pixels, the same in the preview and the export.
+    pub size: [f32; 2],
+    /// 0 on the outgoing clip to 1 on the incoming one.
+    pub progress: f32,
+    /// Seconds since the transition started.
+    pub time: f32,
+    pub duration: f32,
+    pub seed: u32,
+    pub params: [f32; 16],
+}
+
 /// Why a frame failed on the GPU itself, so what it drew must not be drawn again on this device.
 #[derive(Debug)]
 pub enum GpuFault {
@@ -832,7 +847,7 @@ struct EffectUniform {
     offsets: [f32; 4],
     /// Upright size in canvas pixels, time, transfer of the image read.
     info: [f32; 4],
-    /// The clip's length on the timeline in seconds; the other three are unused.
+    /// The clip's or the transition's length on the timeline in seconds and how far the transition is; two are unused.
     clip: [f32; 4],
     seed: [u32; 4],
     frame: [f32; 4],
@@ -935,6 +950,11 @@ pub enum Draw {
     Layer(Layer),
     /// Both layers contribute premultiplied colour to a transparent intermediate.
     Transition([Layer; 2]),
+    /// A plugin's transition from the picture of the first side to that of the second, each drawn bottom to top.
+    Look {
+        sides: [Vec<Layer>; 2],
+        pass: LookPass,
+    },
     /// An adjustment layer: everything drawn before it, background included, becomes the picture of this layer, whose
     /// own image is not read, and it draws that picture adjusted over it at its opacity.
     Adjustment(Layer),
@@ -975,6 +995,8 @@ pub struct Gpu {
     keyed: Vec<wgpu::Texture>,
     /// The textures of each layer with effects in a frame.
     effect_targets: Vec<EffectTargets>,
+    /// The picture of the last plugin transition; only the main track has one, so a frame needs no more.
+    look: Option<wgpu::Texture>,
     /// Frames whose wait acts as if the GPU never answered, for tests of a hung driver.
     #[doc(hidden)]
     pub hung_frames: u32,
@@ -1318,6 +1340,7 @@ impl Gpu {
                     count: None,
                 },
                 texture_entry(1),
+                texture_entry(2),
             ],
         });
         let shrink_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1357,6 +1380,7 @@ impl Gpu {
             pipeline,
             additive,
             transitions: Vec::new(),
+            look: None,
             adjusted: Vec::new(),
             layout,
             effect_layout,
@@ -1750,7 +1774,8 @@ impl Gpu {
 
     /// Compiles an effect's shader once per device. A shader the GPU refuses fails here, inside error scopes, so
     /// wgpu never panics on it.
-    pub fn prepare_effect(&mut self, key: u64, shader: &str) -> std::result::Result<(), String> {
+    /// `look`: it is a transition, which draws in the frames' own format so an HDR export keeps its light.
+    pub fn prepare_effect(&mut self, key: u64, shader: &str, look: bool) -> std::result::Result<(), String> {
         if self.effect_pipelines.contains_key(&key) {
             return Ok(());
         }
@@ -1762,7 +1787,8 @@ impl Gpu {
             source: wgpu::ShaderSource::Wgsl(shader.into()),
         });
         let entries = ["nuzky_vs", "nuzky_fs"];
-        let pipeline = whole_texture_pipeline(&self.device, &self.effect_layout, &module, entries, EFFECT_FORMAT);
+        let format = if look { self.frame_format() } else { EFFECT_FORMAT };
+        let pipeline = whole_texture_pipeline(&self.device, &self.effect_layout, &module, entries, format);
         let errors = [validation.pop(), memory.pop(), internal.pop()].map(pollster::block_on);
         if let Some(error) = errors.into_iter().flatten().next() {
             return Err(format!("the GPU cannot build it: {error}"));
@@ -1909,7 +1935,7 @@ impl Gpu {
         }
         for effect in &layer.effects {
             if let Some(shader) = self.effect_shaders.get(&effect.key).cloned() {
-                self.prepare_effect(effect.key, &shader).map_err(anyhow::Error::msg)?;
+                self.prepare_effect(effect.key, &shader, false).map_err(anyhow::Error::msg)?;
             }
         }
         let EffectTargets { passes, shrunk } = &self.effect_targets[slot];
@@ -1966,6 +1992,48 @@ impl Gpu {
         }
     }
 
+    /// Draws a plugin's transition between two pictures of the whole frame and returns its picture.
+    fn draw_look(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        pass: &LookPass,
+        sides: [&wgpu::Texture; 2],
+        (w, h): (u32, u32),
+    ) -> Result<wgpu::Texture> {
+        if let Some(shader) = self.effect_shaders.get(&pass.key).cloned() {
+            self.prepare_effect(pass.key, &shader, true).map_err(anyhow::Error::msg)?;
+        }
+        let target = match self.look.take().filter(|t| (t.width(), t.height()) == (w, h)) {
+            Some(target) => target,
+            None => self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("look"),
+                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.frame_format(),
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            }),
+        };
+        let pipeline = self.effect_pipelines.get(&pass.key).context("A transition was drawn before it was prepared")?;
+        let transfer = if self.hdr { Transfer::Hlg } else { Transfer::Sdr };
+        let p = pass.params;
+        let uniform = EffectUniform {
+            to_texture: [1.0, 0.0, 0.0, 1.0],
+            to_upright: [1.0, 0.0, 0.0, 1.0],
+            offsets: [0.0; 4],
+            info: [pass.size[0], pass.size[1], pass.time, transfer as u8 as f32],
+            clip: [pass.duration, pass.progress, 0.0, 0.0],
+            seed: [pass.seed, 0, 0, 0],
+            frame: [0.0, 0.0, 1.0, 1.0],
+            params: std::array::from_fn(|row| std::array::from_fn(|column| p[row * 4 + column])),
+        };
+        self.two_texture_pass(encoder, pipeline, bytemuck::bytes_of(&uniform), sides, &target, (w, h));
+        self.look = Some(target.clone());
+        Ok(target)
+    }
+
     /// Draws the top-left `width` × `height` of `target` with `pipeline` from `input` and a uniform of `contents`,
     /// clearing the rest.
     fn whole_texture_pass(
@@ -1975,16 +2043,29 @@ impl Gpu {
         contents: &[u8],
         input: &wgpu::Texture,
         target: &wgpu::Texture,
+        size: (u32, u32),
+    ) {
+        self.two_texture_pass(encoder, pipeline, contents, [input, &self.blank], target, size);
+    }
+
+    fn two_texture_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        pipeline: &wgpu::RenderPipeline,
+        contents: &[u8],
+        inputs: [&wgpu::Texture; 2],
+        target: &wgpu::Texture,
         (width, height): (u32, u32),
     ) {
         let buffer = self.uniform_buffer("effect", contents);
-        let input = input.create_view(&Default::default());
+        let [input, next] = inputs.map(|input| input.create_view(&Default::default()));
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("effect"),
             layout: &self.effect_layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&input) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&next) },
             ],
         });
         let view = target.create_view(&Default::default());
@@ -2100,6 +2181,7 @@ impl Gpu {
         let mut effect_slots = 0;
         let mut key_slots = 0;
         let mut three_slots = 0;
+        let mut looks = false;
         let hung = self.hung_frames > 0;
         self.hung_frames = self.hung_frames.saturating_sub(1);
         for draw in layers {
@@ -2107,7 +2189,7 @@ impl Gpu {
             let scenes = match draw {
                 Draw::Layer(layer) => std::slice::from_ref(layer),
                 Draw::Transition(pair) => &pair[..],
-                Draw::Adjustment(_) => &[],
+                Draw::Adjustment(_) | Draw::Look { .. } => &[],
             };
             let mut drawn = [None, None];
             if scenes.iter().any(|layer| layer.three.is_some() || layer.fields.is_some()) {
@@ -2226,6 +2308,41 @@ impl Gpu {
                     let textures =
                         self.layer_textures(layer, Some(&below), &mut used, &mut encoder, &mut effect_slots, &mut 0)?;
                     bind_groups.push(self.bind(layer, textures.each_ref(), w, h, true));
+                }
+                Draw::Look { sides, pass } => {
+                    let mut pictures = Vec::new();
+                    for side in sides {
+                        let mut groups = Vec::new();
+                        for layer in side {
+                            let textures = self.layer_textures(
+                                layer,
+                                None,
+                                &mut used,
+                                &mut encoder,
+                                &mut effect_slots,
+                                &mut key_slots,
+                            )?;
+                            groups.push(self.bind(layer, textures.each_ref(), w, h, false));
+                        }
+                        let picture = self.adjusted_target(adjusted_index, w, h);
+                        adjusted_index += 1;
+                        self.draw_pass(
+                            &mut encoder,
+                            &picture.create_view(&Default::default()),
+                            [0.0; 4],
+                            &groups,
+                            false,
+                        );
+                        pictures.push(picture);
+                    }
+                    let shown = self.draw_look(&mut encoder, pass, [&pictures[0], &pictures[1]], (w, h))?;
+                    looks = true;
+                    let blank = Image::new(1, 1, Arc::new(vec![0; 4]));
+                    let transfer = if self.hdr { Transfer::Hlg } else { Transfer::Sdr };
+                    let plain = Layer { transfer, ..crate::render::solid(&blank, w, h) };
+                    let textures =
+                        self.layer_textures(&plain, Some(&shown), &mut used, &mut encoder, &mut 0, &mut 0)?;
+                    bind_groups.push(self.bind(&plain, textures.each_ref(), w, h, false));
                 }
                 Draw::Transition(pair) => {
                     let mut groups = Vec::new();
@@ -2356,7 +2473,7 @@ impl Gpu {
         }
         let mapped = rx.recv_timeout(limit.unwrap_or(Duration::from_secs(60)));
         let mapped = mapped.map_err(|_| GpuFault::Lost("no answer from the GPU".into()))?;
-        if mapped.is_err() && effect_slots > 0 {
+        if mapped.is_err() && (effect_slots > 0 || looks) {
             return Err(GpuFault::Lost("the frame could not be read back".into()).into());
         }
         mapped.context("Mapping readback buffer failed")?;
@@ -2492,6 +2609,37 @@ mod tests {
         }
     }
 
+    /// A transition that passes a picture on leaves its light as it was in an HDR export, highlights included, so the
+    /// picture does not jump where a transition starts and ends.
+    #[test]
+    fn a_transition_keeps_the_light_of_an_hdr_export() {
+        let mut gpu = Gpu::with_range(true).unwrap();
+        let kind = crate::plugin_effects::EffectKind::Transition;
+        let source = "fn transition(p: Pixel) -> vec4<f32> { return nuzky_from(p.uv); }";
+        gpu.prepare_effect(1, &crate::plugin_effects::shader(kind, source), true).unwrap();
+        for texel in [[20, 20, 20, 255], [128, 90, 60, 255], [191, 191, 191, 255], [250, 240, 230, 255]] {
+            let image = Image::new(1, 1, Arc::new(texel.to_vec()));
+            let side = Layer { transfer: Transfer::Hlg, ..crate::render::solid(&image, 2, 2) };
+            let pass = LookPass {
+                key: 1,
+                size: [2.0; 2],
+                progress: 0.0,
+                time: 0.0,
+                duration: 1.0,
+                seed: 0,
+                params: [0.0; 16],
+            };
+            let look = Draw::Look { sides: [vec![side.clone()], Vec::new()], pass };
+            let mut drawn = |draw: Draw| gpu.render(2, 2, [0.0, 0.0, 0.0, 1.0], &[draw]).unwrap();
+            let (with, without) = (drawn(look), drawn(Draw::Layer(side)));
+            let light = |bytes: &[u8]| -> Vec<i32> {
+                bytes.as_chunks::<2>().0.iter().map(|b| i32::from(u16::from_le_bytes(*b))).collect()
+            };
+            let off = light(&with).iter().zip(light(&without)).map(|(a, b)| (a - b).abs()).max().unwrap();
+            assert!(off < 330, "{texel:?} is {off} of 65535 off");
+        }
+    }
+
     /// Preview keeps drawing while an export or an agent's contact sheet starts its own renderer.
     /// The Vulkan loader freed driver records under the drawing threads and crashed the process.
     /// With an effect the picture comes out of it SDR, while the blurred footage behind the person is still HLG: it is
@@ -2499,8 +2647,9 @@ mod tests {
     #[test]
     fn hdr_footage_behind_an_effect_is_tone_mapped_as_without_it() {
         let mut gpu = Gpu::new().unwrap();
-        let shader = crate::plugin_effects::shader("fn effect(p: Pixel) -> vec4<f32> { return p.color; }");
-        gpu.prepare_effect(1, &shader).unwrap();
+        let shader =
+            crate::plugin_effects::shader(Default::default(), "fn effect(p: Pixel) -> vec4<f32> { return p.color; }");
+        gpu.prepare_effect(1, &shader, false).unwrap();
         let grey = |v: u8, a: u8| Image::new(1, 1, Arc::new(vec![v, v, v, a]));
         // Nobody in the matte, so all that shows is the footage.
         let matte = Matte { alpha: Some(grey(0, 0)), fill: Fill::Footage(grey(150, 255)) };

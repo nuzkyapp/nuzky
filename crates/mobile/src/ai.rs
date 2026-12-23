@@ -26,7 +26,8 @@ use crate::{assistant, emit, jobs, trash};
 
 /// Tools that cannot work on the phone: plugins are compiled out, there is no yt-dlp, and a timeline for another editor
 /// names media by paths no other app can open.
-const LEFT_OUT: [&str; 5] = ["list_plugins", "save_plugin", "run_plugin", "add_youtube_video", "export_timeline"];
+const LEFT_OUT: [&str; 6] =
+    ["list_plugins", "plugin_gallery", "save_plugin", "run_plugin", "add_youtube_video", "export_timeline"];
 
 /// What the guide, written for a computer, does not know.
 const HERE: &str = "This Nuzky is the app on the user's phone. There is no terminal, no desktop window and no folder \

@@ -132,7 +132,7 @@ fn new_transitions_and_keyframe_curves_export_as_previewed() {
         Keyframe { t_us: 200_000, transform: small, ease: Ease::EaseIn },
         Keyframe { t_us: 800_000, transform: Transform { x: 0.3, ..Transform::default() }, ease: Ease::Linear },
     ];
-    second.transition_in = Some(Transition { kind: TransitionKind::Spin, duration_us: 400_000 });
+    second.transition_in = Some(Transition::new(TransitionKind::Spin, 400_000));
     p.tracks[0].clips.push(second);
     let (w, h) = (p.canvas.width, p.canvas.height);
     let (spin_at, curve_at) = (1_080_000, 1_520_000);
@@ -154,7 +154,7 @@ fn new_transitions_and_keyframe_curves_export_as_previewed() {
         TransitionKind::Glitch,
     ] {
         let mut other = p.clone();
-        other.tracks[0].clips[1].transition_in = Some(Transition { kind, duration_us: 400_000 });
+        other.tracks[0].clips[1].transition_in = Some(Transition::new(kind, 400_000));
         kinds.push(frame(&other, spin_at));
     }
     kinds.push(spin.clone());
@@ -182,7 +182,7 @@ fn new_transitions_and_keyframe_curves_export_as_previewed() {
         TransitionKind::WhipLeft,
         TransitionKind::Glitch,
     ] {
-        bars.tracks[0].clips[1].transition_in = Some(Transition { kind, duration_us: 400_000 });
+        bars.tracks[0].clips[1].transition_in = Some(Transition::new(kind, 400_000));
         let whole = full.render(&bars, spin_at, 384, 256, Wait::Exact, false).unwrap();
         let shrunk = small.render(&bars, spin_at, 192, 128, Wait::Exact, false).unwrap();
         let error = mae(&shrunk, &half(&whole, 384, 256));
@@ -212,7 +212,7 @@ fn new_transitions_and_keyframe_curves_export_as_previewed() {
         assert!(error < 4.0, "the export differs from the preview: MAE {error}");
     }
     let mut whip = p.clone();
-    whip.tracks[0].clips[1].transition_in = Some(Transition { kind: TransitionKind::WhipLeft, duration_us: 400_000 });
+    whip.tracks[0].clips[1].transition_in = Some(Transition::new(TransitionKind::WhipLeft, 400_000));
     for (exported, shown) in exported_and_previewed(&whip, &d, &[960_000, 1_040_000]) {
         let error = mae(&exported, &shown);
         eprintln!("QA looks: whip export MAE {error:.2}");

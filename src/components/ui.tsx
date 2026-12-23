@@ -1156,6 +1156,7 @@ export function PresetTile({
   canvas = false,
   picture,
   checkLeft = false,
+  mark,
   children,
 }: {
   label: string;
@@ -1177,6 +1178,8 @@ export function PresetTile({
   picture?: TileSource | null;
   /** The selected check sits in the top left corner, as the drawing has its own mark in the top right. */
   checkLeft?: boolean;
+  /** What the tile stands for, so code can find it. */
+  mark?: string;
   children?: ReactNode;
 }) {
   const lock = useLockReason();
@@ -1190,6 +1193,7 @@ export function PresetTile({
       type="button"
       {...(menuItem ? { role: "menuitem" } : { "aria-pressed": selected })}
       title={lock ?? title ?? label}
+      data-look={mark}
       {...disabledProps(disabled, onClick)}
       {...shown}
       onPointerEnter={() => {

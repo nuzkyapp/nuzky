@@ -314,7 +314,7 @@ fn media(clip: &MediaClip, track: TrackKind, assets: &Assets, project: &Project,
                 }
             }
         };
-        Some(Transition { kind, duration_us: (t.before_us + t.after_us).clamp(0, MAX_TRANSITION_US) })
+        Some(Transition::new(kind, (t.before_us + t.after_us).clamp(0, MAX_TRANSITION_US)))
     });
     let content = ClipContent::Media {
         asset_id: asset.id.clone(),

@@ -6,6 +6,7 @@ use std::sync::{
 use std::time::Duration;
 
 use anyhow::{Result, ensure};
+use base64::Engine as _;
 use nuzky_mcp::{plugin_gallery, plugin_system, plugins};
 use serde_json::{Map, Value, json};
 use tauri::{AppHandle, Emitter, Manager, ipc::Channel};
@@ -177,6 +178,19 @@ pub async fn gallery_plugins(app: AppHandle, refresh: bool) -> CmdResult<Vec<plu
             }
         };
         Ok(plugin_gallery::entries(&gallery, &plugins::dir().map_err(err)?))
+    })
+    .await
+    .map_err(err)?
+}
+
+/// The picture of one of a plugin's looks in the gallery as last read, for a tile. Only while the user browses it.
+#[tauri::command]
+pub async fn gallery_preview(app: AppHandle, id: String, look: String) -> CmdResult<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let gallery = state.gallery.last.lock().unwrap().clone().ok_or("GALLERY_GONE: Open the Gallery again.")?;
+        let picture = plugin_gallery::preview(&gallery, &id, &look).map_err(err)?;
+        Ok(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(picture)))
     })
     .await
     .map_err(err)?

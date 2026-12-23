@@ -146,7 +146,7 @@ fn cut(project: &Project) -> Vec<String> {
             // Times land on the 30 fps frames, a frame is 33 333 µs.
             let frame = |us: i64| (us as f64 * 30.0 / 1e6).round() as i64;
             let source = if asset.kind == nuzky_engine::model::AssetKind::Image { 0 } else { frame(*source_in_us) };
-            let transition = clip.transition_in.map(|t| format!(" {:?} {}", t.kind, frame(t.duration_us)));
+            let transition = clip.transition_in.as_ref().map(|t| format!(" {:?} {}", t.kind, frame(t.duration_us)));
             out.push(format!(
                 "{:?} {file} at {} for {} from {source} speed {speed} volume {volume} fades {} {}{}",
                 track.kind,

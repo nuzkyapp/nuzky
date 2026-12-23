@@ -751,7 +751,7 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
             LOOP_ROUND_US.end()
         );
     }
-    if let Some(transition) = clip.transition_in {
+    if let Some(transition) = &clip.transition_in {
         ensure!(transition.duration_us >= 0, "INVALID_PROJECT: negative transition duration");
     }
     Ok(())
@@ -802,7 +802,8 @@ fn effects(clip: &Clip) -> Result<()> {
         clip.id
     );
     let short = |text: &str, max: usize| text.chars().count() <= max && !text.contains(['\n', '\r']);
-    for effect in &clip.effects {
+    let look = clip.transition_in.as_ref().and_then(|t| t.look.as_ref());
+    for effect in clip.effects.iter().chain(look) {
         ensure!(
             nuzky_engine::plugin_effects::is_id(&effect.plugin)
                 && nuzky_engine::plugin_effects::is_id(&effect.effect)

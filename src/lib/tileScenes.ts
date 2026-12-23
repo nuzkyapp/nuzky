@@ -10,9 +10,9 @@ type Scene = Extract<TileScene, { type: "edits" }>;
 const AROUND_US = 400_000;
 
 /** The cut before `clipId` at `atUs` with the transition, drawn half way through it, where the engine centres it on the cut, and playing it. */
-export const transitionScene = (clipId: string, atUs: number, kind: TransitionKind, durationUs: number): Scene => ({
+export const transitionScene = (clipId: string, atUs: number, kind: TransitionKind, durationUs: number, look?: Effect): Scene => ({
   type: "edits",
-  cmds: [{ type: "setTransition", clipId, transition: { kind, durationUs } }],
+  cmds: [{ type: "setTransition", clipId, transition: { kind, durationUs, look } }],
   atUs,
   fromUs: atUs - durationUs / 2 - AROUND_US,
   untilUs: atUs + durationUs / 2 + AROUND_US,
