@@ -179,6 +179,7 @@ export const ClipView = memo(function ClipView({
   const sourceInUs = timing?.sourceInUs ?? (c.type === "media" ? c.sourceInUs : 0);
   const soundStrip = visual && c.type === "media" && asset.kind === "video" && asset.hasAudio && c.volume > 0;
   const local: [number, number] = [visible[0] - left, visible[1] - left];
+  const onScreen = local[1] > 0 && local[0] < width;
   const fade = sound && c.type === "media" ? (fades ?? { inUs: c.fadeInUs, outUs: c.fadeOutUs }) : null;
   /** The bar of an entry or exit animation, never past the clip's middle. */
   const endBar = (animation: Animation | null | undefined) => (animation ? Math.min(width / 2, (animation.durationUs / US) * zoom) : 0);
@@ -196,9 +197,7 @@ export const ClipView = memo(function ClipView({
       tabIndex={ghost ? undefined : tabbable ? 0 : -1}
       onPointerDown={onPointerDown ? (e) => onPointerDown(e, clip, track) : undefined}
       onContextMenu={onContextMenu ? (e) => onContextMenu(e, clip) : undefined}
-      // No blur or large shadow here: there is one of these per clip. Only the dragged copy casts a small shadow. A clip off
-      // screen is not laid out or drawn inside, so a zoom costs only the clips in view.
-      className={`group absolute top-1 bottom-1 overflow-hidden ${"rounded-[4px]"} ${bg} ${ghost ? "z-30 opacity-85 shadow-[0_4px_12px_rgb(0_0_0/.5)]" : `[content-visibility:auto] ${selected ? "z-10" : ""}`} ${
+      className={`group absolute top-1 bottom-1 overflow-hidden ${"rounded-[4px]"} ${bg} ${ghost ? "z-30 opacity-85 shadow-[0_4px_12px_rgb(0_0_0/.5)]" : `[contain:layout_paint_style] ${onScreen ? "" : "[content-visibility:hidden]"} ${selected ? "z-10" : ""}`} ${
         track.hidden ? "opacity-40" : dimmed ? "opacity-35" : ""
       } ${locked ? "cursor-default" : "cursor-grab active:cursor-grabbing"}`}
       style={{
