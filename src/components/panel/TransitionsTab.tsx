@@ -186,7 +186,7 @@ export function TransitionSettings({ cut }: { cut: Cut }) {
     <div className="flex flex-col gap-3 p-4">
       {issue && <IssueRow issue={issue} />}
       {look &&
-        (!issue || issue.installed) &&
+        (!issue || issue.installed || issue.slow) &&
         def?.params.map((param) => <Control key={param.id} input={param} value={shownParam(param, look)} onChange={(v) => !Array.isArray(v) && setLook(param.id, v)} />)}
       <DurationSlider valueUs={cut.transition.durationUs} maxUs={maxUs} onChange={(s) => setTransitionDuration(cut.clipId, s)} />
       <Button variant="danger" onClick={deleteSelection} title={withKey("Remove transition", "delete")}>

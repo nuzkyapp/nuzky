@@ -6,7 +6,7 @@ import { create } from 'zustand';
 
 import { lutEdit, lutOf, lookOf, type LutInfo } from '../../../src/lib/looks';
 import { perProject } from '../../../src/lib/project';
-import { call, localPath, message, result, sessionEpoch, useEngine } from '../engine';
+import { call, latestJob, localPath, message, result, sessionEpoch, useEngine } from '../engine';
 import { say } from '../Messages';
 import { changeClips } from './clipActions';
 
@@ -119,6 +119,8 @@ export function useLookIssues() {
   const used = useEngine((s) => (s.snapshot ? looksUsed(s.snapshot.project) : ''));
   const skipped = useEngine((s) => s.skipped);
   const luts = useLuts((s) => s.list);
+  // An effect an export gave up on is no longer only too slow for the preview.
+  const exported = useEngine((s) => latestJob('export')(s)?.done);
   useEffect(() => {
     if (!epoch) return;
     let live = true;
@@ -150,5 +152,5 @@ export function useLookIssues() {
     return () => {
       live = false;
     };
-  }, [epoch, used, skipped, luts]);
+  }, [epoch, used, skipped, luts, exported]);
 }

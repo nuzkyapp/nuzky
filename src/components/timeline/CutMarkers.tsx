@@ -48,7 +48,7 @@ export const CutMarkers = memo(function CutMarkers({ project, zoom, locked }: { 
   }, [cuts, zoom]);
 
   const issues = useEffectIssues((s) => s.issues);
-  const missing = issues.filter((i) => i.transition && !i.installed).flatMap((i) => i.clipIds);
+  const missing = issues.filter((i) => i.transition && !i.installed && !i.slow).flatMap((i) => i.clipIds);
   return (
     <>
       <span ref={anchor} hidden />

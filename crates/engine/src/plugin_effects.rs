@@ -1429,7 +1429,9 @@ pub fn exported_without(names: &[String], issues: &[EffectIssue]) -> String {
         return String::new();
     }
     let all: Vec<&String> = names.iter().collect();
-    let absent = |name: &String| issues.iter().find(|i| &i.name == name && i.broken.is_none() && i.installed.is_none());
+    let absent = |name: &String| {
+        issues.iter().find(|i| &i.name == name && i.broken.is_none() && i.slow.is_none() && i.installed.is_none())
+    };
     let (absent_ones, broken): (Vec<&String>, Vec<&String>) = names.iter().partition(|name| absent(name).is_some());
     let (newer, missing): (Vec<&String>, Vec<&String>) =
         absent_ones.into_iter().partition(|name| absent(name).is_some_and(|i| i.newer));
