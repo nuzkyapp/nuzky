@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Nuzky records your voiceover, or the sample for a voice of your own, with the microphone while the voiceover panel is open.</string>
+	<string>Nuzky records your voiceover with the microphone while the voiceover panel is open.</string>
 </dict>
 </plist>

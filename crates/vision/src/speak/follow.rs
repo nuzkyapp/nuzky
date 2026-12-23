@@ -6,10 +6,8 @@ pub type Reading = Vec<Vec<f32>>;
 /// The first sample of a word and the one after its last.
 pub type Span = (usize, usize);
 
-/// The network looks at a word this long before it is done being heard, in seconds, and ZONOS3 Mini in English longer:
-/// with 0.1 its words started 87 ms off in the median (docs/research/2026-12-23-own-voice.md).
-pub const AHEAD: f64 = 0.1;
-pub const AHEAD_IN_ENGLISH: f64 = 0.18;
+/// The network looks at a word this long before it is done being heard, in seconds.
+const AHEAD: f64 = 0.1;
 /// Loudness is measured this often, over twice that.
 const HOP: f64 = 0.01;
 /// Quieter than this share of the loud parts is a pause, when it lasts for so many measures.
@@ -21,8 +19,8 @@ const NEAR: f64 = 0.06;
 const LETTER: f64 = 0.06;
 
 /// Where each word starts and ends in `sound`, in samples. `frame` is the time of one frame of `reading`, in seconds, and
-/// `letters` how many each word has; the network looks `ahead`.
-pub fn spans(reading: &Reading, (frame, ahead): (f64, f64), letters: &[usize], sound: &[f32], rate: u32) -> Vec<Span> {
+/// `letters` how many each word has.
+pub fn spans(reading: &Reading, frame: f64, letters: &[usize], sound: &[f32], rate: u32) -> Vec<Span> {
     let words = letters.len();
     if words == 0 || reading.is_empty() {
         return Vec::new();
@@ -36,7 +34,7 @@ pub fn spans(reading: &Reading, (frame, ahead): (f64, f64), letters: &[usize], s
     let heard = quiet.iter().position(|q| !q).unwrap_or(0);
     let silent = quiet.iter().rposition(|q| !q).map_or(quiet.len(), |last| last + 1);
     let ends: Vec<f64> =
-        ends(reading, words).into_iter().map(|end| (end * frame + ahead).min(silent as f64 * HOP)).collect();
+        ends(reading, words).into_iter().map(|end| (end * frame + AHEAD).min(silent as f64 * HOP)).collect();
     let mut spans = vec![(heard, silent); words];
     for word in 0..words - 1 {
         let from = measure(ends[word] - NEAR).max(spans[word].0 + 2);
@@ -205,7 +203,7 @@ mod tests {
         let looks = |word: usize| (0..4).map(|i| if i == word { 0.9 } else { 0.03 }).collect::<Vec<f32>>();
         let reading = vec![vec![0.1, 0.3, 0.1, 0.0], looks(1), looks(1), looks(1), looks(2), looks(2), looks(2)];
         let sound: Vec<f32> = (0..7 * 1600).map(|i| (i as f32 * 0.2).sin()).collect();
-        let spans = super::spans(&reading, (0.1, super::AHEAD), &[1, 4, 5], &sound, 16_000);
+        let spans = super::spans(&reading, 0.1, &[1, 4, 5], &sound, 16_000);
         assert!(spans[0].1 < 3_200 && spans[1].1 > spans[1].0 + 3_200 && spans[2].1 > spans[2].0 + 3_200, "{spans:?}");
     }
 }

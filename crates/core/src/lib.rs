@@ -17,9 +17,6 @@ pub mod jobs;
 pub mod library;
 pub mod luts;
 pub mod model_question;
-// Phones have neither the memory nor the room for the model it speaks with.
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
-pub mod own_voice;
 pub mod prepare;
 pub mod read_aloud;
 pub mod recap;

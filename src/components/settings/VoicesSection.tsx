@@ -16,74 +16,19 @@ export function VoicesSection() {
   const unavailable = useReadAloud((s) => s.unavailable);
   useEffect(() => void loadVoices(), []);
   if (!voices && !unavailable) return null;
-  const own = voices?.filter((v) => v.own) ?? [];
-  const others = voices?.filter((v) => !v.own) ?? [];
-  const models = [...new Set(others.map((v) => v.model))];
+  const models = [...new Set(voices?.map((v) => v.model))];
   return (
     <Group title="Voices" id="voices" note="They read your text aloud in Voiceover. Speech already on a timeline stays when its voice is removed.">
       {unavailable && <p className="px-3.5 py-2.5 text-[12px] text-fg">{unavailable}</p>}
       {models.map((model) => (
-        <VoiceRow key={model} voices={others.filter((v) => v.model === model)} speaksOwn={own.some((v) => v.model === model)} />
-      ))}
-      {own.map((voice) => (
-        <OwnVoiceRow key={voice.id} voice={voice} />
+        <VoiceRow key={model} voices={voices!.filter((v) => v.model === model)} />
       ))}
     </Group>
   );
 }
 
-/** A voice the person made of their own. It cannot come back once it is deleted, so a second click confirms it. */
-function OwnVoiceRow({ voice }: { voice: VoiceInfo }) {
-  // Null until asked once: the focus goes back to Delete… only after Keep.
-  const [asking, setAsking] = useState<boolean | null>(null);
-  const [kept, setKept] = useState<string | null>(null);
-  const remove = async () => {
-    setKept(null);
-    try {
-      useReadAloud.setState({ voices: await api.removeVoice(voice.id) });
-      void loadVoices();
-    } catch (e) {
-      setKept(plainError(errorText(e)));
-      setAsking(false);
-    }
-  };
-  return (
-    <div className="flex flex-col gap-2 border-t border-white/[.06] px-3.5 py-2.5 first:border-t-0" data-own-voice-row={voice.id}>
-      <div className="flex min-h-[24px] items-center gap-2">
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="truncate text-[13px] font-medium text-fg">{voice.name}</span>
-          <span className="text-[12px] text-muted">{asking ? "Delete it for good? Speech already in your projects stays." : `Your own voice · ${voice.speaks}`}</span>
-        </div>
-        {asking ? (
-          <>
-            <Button className="h-7 text-[12px]" autoFocus onClick={() => setAsking(false)}>
-              Keep
-            </Button>
-            <Button variant="danger" className="h-7 text-[12px]" aria-label={`Delete ${voice.name} for good`} onClick={() => void remove()}>
-              Delete
-            </Button>
-          </>
-        ) : (
-          <>
-            {voice.downloadMb === 0 && <VoiceSample voice={voice} />}
-            <Button className="h-7 text-[12px]" aria-label={`Delete ${voice.name}`} autoFocus={asking === false} onClick={() => setAsking(true)}>
-              Delete…
-            </Button>
-          </>
-        )}
-      </div>
-      {kept && (
-        <p role="alert" className="flex gap-1.5 text-[12px] text-fg">
-          <AlertTriangle size={14} className="mt-px shrink-0 text-warn" />
-          {kept}
-        </p>
-      )}
-    </div>
-  );
-}
-
-/** One model with the voices that share it; `speaksOwn` when the person's own voices speak with it too. */
-function VoiceRow({ voices, speaksOwn }: { voices: VoiceInfo[]; speaksOwn: boolean }) {
+/** One model with the voices that share it. */
+function VoiceRow({ voices }: { voices: VoiceInfo[] }) {
   const [voice] = voices;
   const names = LIST.format(voices.map((v) => v.name));
   const job = useEditor((s) => s.jobs[voiceJob(voice.id)]);
@@ -111,7 +56,6 @@ function VoiceRow({ voices, speaksOwn }: { voices: VoiceInfo[]; speaksOwn: boole
           <span className="tabular text-[12px] text-muted">
             {voice.speaks.split(" (")[0]} · {whole}
             {state}
-            {speaksOwn && " · your own voices need it too"}
           </span>
         </div>
         {voices.length === 1 && <VoiceSample voice={voice} />}

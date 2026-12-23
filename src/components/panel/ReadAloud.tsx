@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Loader2, Mic, Play, Plus, Square, TriangleAlert } from "lucide-react";
+import { Loader2, Play, Plus, Square, TriangleAlert } from "lucide-react";
 import { api } from "../../lib/api";
-import { openOwnVoice } from "../../lib/ownVoice";
 import { addBlocker, addSpeech, askForVoice, draft, listen, loadVoices, pickVoice, selectedSpeech, setCaptions, stopSpeech, useReadAloud, voiceJob } from "../../lib/readAloud";
 import { stopPreview, useSounds } from "../../lib/sounds";
 import { useEditor } from "../../lib/store";
@@ -14,14 +13,12 @@ import { TermsLink, VoiceSample } from "../VoiceTerms";
 import { Select } from "./SpeechControls";
 import { SCRIPT, ScriptField } from "./ScriptField";
 
-/** The heading of a voice in the list. */
-const group = (v: VoiceInfo) => (v.own ? "Your own" : v.speaks);
 const option = (v: VoiceInfo) => [v.name, v.speaks, v.optional && v.downloadMb > 0 && formatBytes(v.sizeMb * 1e6)].filter(Boolean).join(" · ");
 
 /** The voice to read with, by language, its sample, and what to know of one that is not as good or has terms. */
 function VoicePicker({ voices, value, onChange }: { voices: VoiceInfo[]; value: string; onChange: (id: string) => void }) {
   const voice = voices.find((v) => v.id === value);
-  const groups = [...new Set(voices.map(group))];
+  const languages = [...new Set(voices.map((v) => v.speaks))];
   return (
     <div className="shrink-0">
       <label htmlFor="read-aloud-voice" className="mb-1.5 block text-[12px] leading-4 text-muted">
@@ -31,10 +28,10 @@ function VoicePicker({ voices, value, onChange }: { voices: VoiceInfo[]; value: 
         <div className="min-w-0 flex-1">
           <Select id="read-aloud-voice" data-read-aloud-voice aria-describedby={voice?.caution ? "read-aloud-caution" : undefined} value={value} onChange={(e) => onChange(e.target.value)}>
             {!voice && <option value={value}>A voice this Nuzky does not have</option>}
-            {groups.map((name) => (
-              <optgroup key={name} label={name}>
+            {languages.map((speaks) => (
+              <optgroup key={speaks} label={speaks}>
                 {voices
-                  .filter((v) => group(v) === name)
+                  .filter((v) => v.speaks === speaks)
                   .map((v) => (
                     <option key={v.id} value={v.id}>
                       {option(v)}
@@ -44,22 +41,18 @@ function VoicePicker({ voices, value, onChange }: { voices: VoiceInfo[]; value: 
             ))}
           </Select>
         </div>
-        {voice && !(voice.own && voice.downloadMb > 0) && <VoiceSample voice={voice} />}
+        {voice && <VoiceSample voice={voice} />}
       </div>
       {voice?.caution && (
         <p id="read-aloud-caution" className="mt-2 text-[12px] leading-4 text-muted">
           {voice.caution}
         </p>
       )}
-      {voice?.own && <p className="mt-2 text-[12px] leading-4 text-fg">Where you publish it, say that a computer made the voice.</p>}
       {voice?.terms && voice.downloadMb === 0 && (
         <p className="mt-2 text-[12px] leading-4 text-fg">
           {voice.terms.duty} <TermsLink>Licence</TermsLink>
         </p>
       )}
-      <Button variant="ghost" className="mt-1.5 -ml-1.5 h-7 px-1.5 text-[12px]" onClick={() => void openOwnVoice()} data-own-voice-open>
-        <Mic size={13} /> {voices.some((v) => v.own) ? "Make another voice of your own" : "Make a voice of your own"}
-      </Button>
     </div>
   );
 }
@@ -85,7 +78,7 @@ function useNoVoice(text: string, voice: string | undefined) {
 }
 
 /** How far the work is, with Stop, in the place of the buttons. */
-export function Working({ phase, note, progress, onStop }: { phase: string; note?: string; progress: number; onStop: () => void }) {
+function Working({ phase, note, progress, onStop }: { phase: string; note?: string; progress: number; onStop: () => void }) {
   return (
     <LockReason.Provider value={null}>
       <div role="status" data-speech-job>
@@ -115,7 +108,7 @@ function GetVoice({ voice }: { voice: VoiceInfo }) {
         {started ? `${formatBytes((voice.sizeMb - voice.downloadMb) * 1e6)} of ${whole} downloaded.` : `A one-time download of ${whole}.`}
       </p>
       <Button variant="primary" pill className="h-9 w-full" onClick={() => askForVoice(voice)} data-get-voice>
-        {started ? "Continue download" : voice.own ? "Download the voice model" : `Download ${voice.name}…`}
+        {started ? "Continue download" : `Download ${voice.name}…`}
       </Button>
     </LockReason.Provider>
   );
@@ -231,7 +224,7 @@ export function ReadAloud() {
           />
         </>
       ) : (
-        <ScriptField disabled={lock} label="Text" placeholder={`Paste or write in ${voice?.speaks.split(" (")[0].replace(" and ", " or ") ?? "English"} what the voice should say`} />
+        <ScriptField disabled={lock} label="Text" placeholder={`Paste or write in ${voice?.speaks.split(" (")[0] ?? "English"} what the voice should say`} />
       )}
       </div>
 

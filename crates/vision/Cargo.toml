@@ -20,8 +20,8 @@ png = "0.18.1"
 realfft = "3.5.0"
 # eSpeak NG's pronunciation rules (GPL-3.0-or-later) in Rust, with the languages of the voices in src/speak/voices.rs.
 espeak-ng = { version = "0.3.0", features = ["bundled-data-en"] }
-# Numbers, dates and abbreviations in words (MIT AND Apache-2.0 AND Unicode-3.0), for the voices that read letters.
-zyphra-textnorm = { version = "0.3.2", default-features = false, features = ["lang-cs", "lang-en", "prepass"] }
+# Czech numbers, dates and abbreviations in words (MIT AND Apache-2.0 AND Unicode-3.0), for the Czech voices.
+zyphra-textnorm = { version = "0.3.2", default-features = false, features = ["lang-cs", "prepass"] }
 unicode-normalization = "0.1.25"
 # The GGUF file and the matrix products of the Czech voice in src/speak/zonos; the versions nuzky-analysis has.
 candle-core = { version = "0.11.0", default-features = false }

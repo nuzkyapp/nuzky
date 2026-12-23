@@ -111,8 +111,7 @@ const USAGE: &str = "Usage:
   nuzky speech-models download <model id> [<language>]
       downloads a model and what recognising the language needs beside it; one that was stopped goes on
   nuzky speech-models remove <model id>   deletes a downloaded model; transcripts and captions made with it stay
-  nuzky voices                            the voices of read-aloud with their languages, as JSON; a voice of your
-                                          own is made in the app and read with --voice own
+  nuzky voices                            the voices of read-aloud with their languages, as JSON
   nuzky voices download <voice id> [--agree-to-terms]
       downloads the model of a voice; one with terms of use prints them and is downloaded only with --agree-to-terms
   nuzky read-aloud <project.json> <text | @file | -> --voice <voice id> [--at <seconds>] [--captions]
@@ -552,14 +551,14 @@ fn download_voice(id: &str, agree: bool) -> Result<()> {
         eprintln!("{} What it says is your responsibility.\nNever use it for:", terms.duty);
         terms.forbidden.iter().for_each(|never| eprintln!("  - {never}"));
         if agree {
-            read_aloud::agree(&voice)?;
+            read_aloud::agree(voice)?;
         }
         ensure!(
-            read_aloud::agreed(&voice),
+            read_aloud::agreed(voice),
             "Run it again with --agree-to-terms to agree to these terms and download the voice"
         );
     }
-    nuzky_mcp::model_download::check_room(read_aloud::left(&voice))
+    nuzky_mcp::model_download::check_room(read_aloud::left(voice))
         .map_err(|e| anyhow::anyhow!("There is not enough free space for the voice; free up more: {e}"))?;
     install_models(&voice.models())
 }
@@ -595,14 +594,14 @@ fn read_aloud(path: &Path, text: &str, rest: &[&str]) -> Result<()> {
         None => Place::At(at.unwrap_or(0)),
     };
     let voice = voice.context("Name a voice with --voice; `nuzky voices` lists them")?;
-    read_aloud::check_text(&text, &voice)?;
+    read_aloud::check_text(&text, voice)?;
     if voice.optional {
         nuzky_vision::models::require(&voice.models(), &nuzky_analysis::models_dir())?;
     }
     install_models(&voice.models())?;
     let (cache, cancel, start) = (cache_dir(), AtomicBool::new(false), Instant::now());
     let mut shown = 0;
-    let made = read_aloud::make(&text, &voice, &cache, &cancel, &mut |done| {
+    let made = read_aloud::make(&text, voice, &cache, &cancel, &mut |done| {
         let pct = (done * 100.0) as u32;
         if pct >= shown + 10 {
             shown = pct;
@@ -610,7 +609,7 @@ fn read_aloud(path: &Path, text: &str, rest: &[&str]) -> Result<()> {
         }
     })?;
     let transcripts = nuzky_session::transcripts::TranscriptStore::open()?;
-    let asset = read_aloud::keep(&made, &text, &voice, &transcripts)?;
+    let asset = read_aloud::keep(&made, &text, voice, &transcripts)?;
     let edited = read_aloud::plan(&project, &project, &asset, &place, captions, (&transcripts, &cache), &cancel)
         .and_then(|commands| session.edit(commands, None, nuzky_session::Expect::default()));
     if let Err(error) = edited {
