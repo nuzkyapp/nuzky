@@ -6,21 +6,21 @@ Research by Claude Opus 5.6 after the maintainer listened to [the English](2026-
 
 **Run**, one comment of 19 s with a question, an emphasis and a pause, read by Nuzky and by the authors' own program with full weights.
 
-**English (Kokoro, Heart).** Nuzky makes the voice flatter than its authors' program does. How much the pitch moves is the standard deviation in semitones:
+**English (Kokoro, Heart).** Nuzky makes the voice a little flatter than its authors' program does. How much the pitch moves is the standard deviation in semitones, measured on the saved files:
 
-| | Pitch moves |
-|---|---|
-| The authors' program | 3.37 |
-| Their weights, eSpeak's phonemes instead of Misaki's | 3.20 |
-| Nuzky's smaller weights, Misaki's phonemes | 3.02 |
-| Their weights, the text cut into Nuzky's pieces | 2.80 |
-| Nuzky | 2.65 |
+| | Whole text at once | Cut into Nuzky's pieces |
+|---|---|---|
+| The authors' weights, Misaki's phonemes | 3.01 (the authors' program) | 2.80 |
+| The authors' weights, eSpeak's phonemes | 2.92 | |
+| The smaller weights, Misaki's phonemes | 3.02 | |
+| The smaller weights, eSpeak's phonemes | 3.06 | 2.73 |
+| Nuzky itself | | 2.65 |
 
-- All three steps take something away, a fifth together. This is one text and one voice, so the order of the three may differ elsewhere.
+- Nuzky has 12 % less, and cutting the text into pieces takes most of it. The smaller weights take nothing. This is one text and one voice, and how much a pitch moves is no proof of a natural voice: [it once put Emma beside the unusable Jirka](2026-12-23-read-aloud.md).
 - Whisper does not hear the "I" of "I cut the first ten seconds" from Nuzky's Heart and Michael. It does from the authors' program. The phonemes are why: eSpeak writes that "I" without the light stress Misaki gives it, and even the authors' weights then lose it.
-- The model has a low ceiling even so. **Read**, blind votes of listeners on [Artificial Analysis](https://artificialanalysis.ai/text-to-speech/leaderboard): Kokoro 1060, Eleven v4 1345, the best open model whose licence allows everything (Ming 3.0) 1175.
+- So most of what a listener hears is the model. **Read**, blind votes of listeners on [Artificial Analysis](https://artificialanalysis.ai/text-to-speech/leaderboard): Kokoro 1060, Eleven v4 1345, the best open model whose licence allows everything 1175. That one is Ming 3.0 with 0.5 billion parameters, the smaller sibling of the one tried here, which is not rated there.
 
-**Czech (ZONOS3 Mini, Klára).** The authors' program in full precision with the full decoder and Klára's numbers makes the same mistakes ("video trvalo" runs together) and moves the pitch about as much. So Nuzky's port and the smaller weights are not the cause. What is left is the model, 100 million active parameters, and the voice, which was blended from artificial ones. With a voice of the authors' the same model gets those words right.
+**Czech (ZONOS3 Mini, Klára).** The authors' program in full precision with the full decoder and Klára's numbers makes the same mistakes ("video trvalo" runs together) and moves the pitch about as much. So Nuzky's port and the smaller weights are not the cause. What is left is the model, 100 million active parameters, and the voice, which was blended from artificial ones. Of two of the authors' own voices one, Imogen, said those words right and the other, Wyatt, did not, on this one text and one start of the draw, so a better voice may help and does not have to.
 
 ## Models
 
@@ -33,9 +33,9 @@ Research by Claude Opus 5.6 after the maintainer listened to [the English](2026-
 | MOSS-TTS Local 1.5 (4.5B) | 31 with Czech | yes | Apache-2.0 | 9.1 GB with its decoder | sample |
 | MOSS-TTS 1.5 (8.5B) | 31 with Czech | yes | Apache-2.0 | 16.2 GB with its decoder | sample |
 | Caramel-2 (1.1B) | English | no | Apache-2.0 | 2.4 GB | run; Apple Silicon only |
-| Qwen3-TTS (1.7B) | 10, no Czech | yes | Apache-2.0 | 3.1 GB | run; listeners put it below Kokoro (929) |
-| Pokka (0.4B) | 25 with Czech | yes | Apache-2.0 | 0.5 GB | run; its Czech voice is an audiobook reader who did not agree to be cloned |
-| ZONOS3 Small (61B) | 100 with Czech | yes | Apache-2.0 | 35 GB and more | too large for a person's computer |
+| Qwen3-TTS (1.7B) | 10, no Czech | yes | Apache-2.0 | 3.1 GB | run; listeners put the paid Qwen3 TTS below Kokoro (929), these weights are not rated |
+| Pokka (0.4B) | 25 with Czech | yes | Apache-2.0, with Kyutai's Mimi under CC BY 4.0 | 0.5 GB | run; its Czech voice is an audiobook reader, and no consent to being cloned was found |
+| ZONOS3 Small (61B) | 100 with Czech | yes | Apache-2.0 | 36 GB in 4 bits | too large for a person's computer |
 | Fish Drama 3 | with Czech | yes | not open: paid from USD 500,000 a year, and none for a text-to-speech feature | | no |
 | Higgs TTS 3, Breeze TTS 2, OmniVoice, IndexTTS 2.5 | | | non-commercial or not for a product | | no |
 
@@ -43,17 +43,18 @@ Apache-2.0 and MIT may be used with a GPL-3.0-or-later program, and neither asks
 
 ## Samples
 
-**Run** on an M4 Pro with 24 GB, while other work kept the computer busy (load about 20), so an idle one is faster. Words wrong are Whisper's, spelling such as "10" for "ten" included.
+**Run** on an M4 Pro with 24 GB, while other work kept the computer busy (load about 20). The time is the best run and, in brackets, the slowest, so the numbers say what is possible, not what to expect. Words wrong are Whisper's, spelling such as "10" for "ten" included.
 
 | | Speech | Made in | Memory | Words wrong |
 |---|---|---|---|---|
-| Ming 3.0, English | 17.4 s | 14.7 s | 11 GB | 4 % |
-| VoxCPM2, English | 19.8 s | 11.8 s | 9 GB | 2 % |
-| MOSS 4.5B, Czech | 19.0 s | 10.9 s | 11 GB | 5 % |
-| MOSS 8.5B, Czech | 19.1 s | 11.7 s | 18 GB | 5 % |
-| Today's Klára, the same text | 21.3 s | 29.9 s | | 10 % |
+| Ming 3.0 tiny, English | 17.4 s | 14.7 s (99.5 s), 4 runs | 11 GB | 4 % |
+| VoxCPM2, English | 19.8 s | 11.8 s, 1 run | 9 GB | 2 % |
+| MOSS 4.5B, Czech | 19.0 s | 10.9 s, 1 run | 11 GB | 5 % |
+| MOSS 8.5B, Czech | 19.1 s | 11.7 s; another take of 22 s took 139 s | 18 GB | 5 % |
 
-MOSS draws another voice with every seed. Of eight Czech takes of the 4.5B four paused for 11 to 20 s in all, against 3 to 5 s of the other voices, so a take has to be checked, and a voice kept by giving the model a clip it made itself. Its decoder in 32 bits needs 4 GB more memory than in 16.
+Klára reads the same text with 10 % of the words wrong. Her speed on a quiet computer is on [her page](2026-12-23-czech-voices.md): 6 to 7 times faster than the speech plays, much faster than any of these.
+
+MOSS draws another voice with every seed, and its takes differ. Of eight Czech takes of the 4.5B four pause for 6 to 9 s in all and four for 11 to 20 s; Klára and Marek pause for 3 to 4 s. The sample is the take with the shortest pauses. So a take has to be checked, and a voice kept by giving the model a clip it made itself.
 
 ## Clones
 
@@ -65,15 +66,15 @@ MOSS draws another voice with every seed. Of eight Czech takes of the 4.5B four 
 | Qwen3-TTS | 0.90 | 0.75 |
 | VoxCPM2 | 0.89 | 0.72 |
 | MOSS 4.5B | 0.87 | 0.75 |
-| MOSS 4.5B, reading Czech | 0.64 | 0.70 |
-| MOSS 8.5B, reading Czech | 0.68 | |
+| MOSS 4.5B, reading Czech | 0.64 (5 % of words wrong) | 0.70 (17 %) |
+| MOSS 8.5B, reading Czech | 0.68 (5 %) | |
 
-ZONOS3 Mini had 0.67 at the most in English and 0.57 in Czech from a person recorded in English. No Czech speaker who gave their voice for cloning was found, so a Czech clone of a Czech recording is untested.
+ZONOS3 Mini had 0.67 in English and 0.57 in Czech from a person recorded in English, but with another person, other texts and a longer recording, so the two cannot be compared directly. No Czech speaker who gave their voice for cloning was found, so a Czech clone of a Czech recording is untested.
 
 ## ElevenLabs
 
-Its v4 was used as a bar to listen to, never as a source. **Read**, [Prohibited Use Policy](https://elevenlabs.io/use-policy) of 9 October 2026: its output may not be used "to develop, train, fine-tune, or improve any AI model or service" nor "to research or develop products or services that compete with ours", and the [ElevenCreative Terms](https://elevenlabs.io/creative-terms) of 18 December 2026 forbid giving it away as isolated audio files or samples. So no voice of Nuzky's may be made from it, and none was cloned from it.
+Its v4 was used as a bar to listen to, never as a source. **Read**, [Prohibited Use Policy](https://elevenlabs.io/use-policy) of 9 October 2026: its output may not be used "to develop, train, fine-tune, or improve any AI model or service" nor "to research or develop products or services that compete with ours". Even listening to it as a bar may fall under the second, which is for the maintainer to judge. So no voice of Nuzky's may be made from it, and none was cloned from it.
 
 ## Running them in Nuzky
 
-The samples were made with `mlx-audio` 0.6.13, which runs on Apple Silicon only. [audio.cpp](https://github.com/0xShug0/audio.cpp) (Apache-2.0) lists MOSS 4.5B, MOSS 8.5B and VoxCPM2 and the smaller Ming 0.5B for CUDA, Vulkan, Metal and the processor. It is built on ggml, of which Nuzky already links whisper.cpp's version, so it would run as a program of its own. **It was not tried here**, nor was any Windows or Linux computer.
+The samples were made with `mlx-audio` 0.6.13, which runs on Apple Silicon only. [audio.cpp](https://github.com/0xShug0/audio.cpp) (Apache-2.0) could run some of them elsewhere. **Read** in its documentation: MOSS 4.5B passes the language on; MOSS 8.5B is listed for English and Chinese only and takes about 16 times as long as the speech on a processor, so it needs an NVIDIA card; Ming is there as the 0.5B, for CUDA, Vulkan and the processor. It is built on ggml, of which Nuzky already links whisper.cpp's version, so it would run as a program of its own. **It was not tried here**, nor was any Windows or Linux computer.
