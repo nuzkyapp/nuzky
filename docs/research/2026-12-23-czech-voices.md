@@ -22,7 +22,7 @@ ZONOS3 Mini speaks with the voice of a sample, as 192 numbers. The sample the ma
 | **Klára** | **4.18 ± 0.02** | 6.2 % |
 | **Marek** | 3.97 ± 0.03 | 3.7 % |
 
-Klára was chosen on these sentences, so she was measured on 23 others too: 4.19 ± 0.05 and 5.9 % against 4.24 ± 0.03 and 4.2 %. On the text the maintainer listened to she has 4.24 and the sample 3.99. Six starts of the random draw were compared on 37 texts; their means were 4.14 to 4.22, and the one whose worst text sounded best is used. About a third of the differences are spelling (7 for seven); the rest is mostly her slight accent, such as "vyráže jí" for "vyrážejí".
+Klára was chosen on these sentences, so she was measured on 23 others too, before the start of her draw was chosen: 4.19 ± 0.05 and 5.9 % against 4.24 ± 0.03 and 4.2 %. On the text the maintainer listened to she has 4.24 and the sample 3.99. Six starts of the random draw were compared on 37 texts; their means were 4.14 to 4.22, and the one whose worst text sounded best is used. About a third of the differences are spelling (7 for seven); the rest is mostly her slight accent, such as "vyráže jí" for "vyrážejí".
 
 ## The licence of Supertonic 3
 
