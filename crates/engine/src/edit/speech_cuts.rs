@@ -445,7 +445,7 @@ fn adopt(from: &Clip, into: &mut Clip) {
             into.effects = from.effects.clone();
         }
         (ClipContent::Text { style: s, transform: t, .. }, ClipContent::Text { style, transform, .. }) => {
-            (*style, *transform) = (s.clone(), *t)
+            (*style, *transform) = (s.clone(), t.clone())
         }
         _ => {}
     }
@@ -456,7 +456,7 @@ fn adopt(from: &Clip, into: &mut Clip) {
 fn joinable(a: &Clip, b: &Clip) -> bool {
     let faded = |c: &Clip, out: bool| matches!(c.content, ClipContent::Media { fade_in_us, fade_out_us, .. } if (if out { fade_out_us } else { fade_in_us }) > 0);
     let keyframes: Vec<_> =
-        a.keyframes.iter().map(|k| crate::model::Keyframe { t_us: k.t_us - a.duration_us, ..*k }).collect();
+        a.keyframes.iter().map(|k| crate::model::Keyframe { t_us: k.t_us - a.duration_us, ..k.clone() }).collect();
     // A title the cut shortened keeps its entrance and exit on what was left, which joining puts back in place.
     if a.end_us() != b.start_us
         || (a.anim_out.is_some() && a.anim_out != b.anim_out)

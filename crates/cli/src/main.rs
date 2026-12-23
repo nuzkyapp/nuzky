@@ -11,8 +11,8 @@ use nuzky_engine::export::{
 };
 use nuzky_engine::media::probe;
 use nuzky_engine::model::{
-    AssetKind, ChromaKey, Clip, ClipContent, Cutout, Ease, Equalizer, Room, RoomKind, Stabilize, Stem, ThumbnailFormat,
-    TrackKind, VoiceEffect, VoiceEffectKind,
+    AssetKind, ChromaKey, Clip, ClipContent, Cutout, Ease, Equalizer, Keyframe, Masks, Room, RoomKind, Stabilize, Stem,
+    ThumbnailFormat, TrackKind, Transform, VoiceEffect, VoiceEffectKind,
 };
 use nuzky_engine::thumbnail::ImageKind;
 use nuzky_engine::{Pending, Project, Renderer, Wait, proxy};
@@ -78,6 +78,12 @@ const USAGE: &str = "Usage:
       project, which must not be open in Nuzky; downloads the model first and prints how much sharper it came out
   nuzky enhance <project.json> <clip id> --compare <seconds> <before.png> <after.png>
       the picture at that time of the timeline before and after, with about how long the clip would take; changes nothing
+  nuzky clip-masks <project.json> <clip id> [<masks JSON | @file | -> | off]
+      the masks of a video or image clip as JSON; with a list, that of a file or of the standard input, the clip shows
+      through those shapes instead, in every keyframe alike, and the project is saved, which must not be open in Nuzky;
+      off shows the whole picture. Up to 8, in the order they apply, each as agents send them:
+      [{\"kind\":\"heart\",\"width\":0.6,\"height\":0.4},{\"kind\":\"circle\",\"mode\":\"subtract\",\"feather\":0.1}]
+      kinds: circle, rectangle, linear, mirror, heart, star, path with its points; the rest as `nuzky mcp` describes it
   nuzky curve <project.json> <clip id> <keyframe | all> <linear | easeIn | easeOut | smooth | x1,y1,x2,y2>
       how a clip moves from a keyframe, 1 being its first, to the next one, or between all of them, and saves the
       project, which must not be open in Nuzky; the numbers are those of a CSS cubic-bezier, x from 0 to 1 and y from
@@ -729,6 +735,38 @@ fn curve(path: &Path, clip_id: &str, keyframe: &str, ease: &str) -> Result<()> {
     Ok(())
 }
 
+/// Prints the masks of a video or image clip in the project file, or gives it others.
+fn clip_masks(path: &Path, clip_id: &str, masks: Option<&str>) -> Result<()> {
+    let mode = if masks.is_some() { nuzky_session::Mode::Write } else { nuzky_session::Mode::ReadOnly };
+    let session = nuzky_session::ProjectSession::open(path, mode, None)
+        .with_context(|| format!("Cannot open {}; close it in Nuzky first", path.display()))?;
+    let project = session.state()?.project;
+    let clip = project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == clip_id);
+    let clip = clip.with_context(|| format!("Unknown clip {clip_id}"))?;
+    let ClipContent::Media { transform, .. } = &clip.content else { bail!("Only video and image clips have masks") };
+    let Some(given) = masks else {
+        println!("{}", serde_json::json!({"masks": transform.masks.0}));
+        return Ok(());
+    };
+    let masks = match given {
+        "off" => Masks::default(),
+        json => Masks(serde_json::from_str(&given_text(json)?).context("The masks are a JSON list")?),
+    };
+    let with = |t: &Transform| Transform { masks: masks.clone(), ..t.clone() };
+    let update = serde_json::json!({"type": "updateClip", "clipId": clip_id, "transform": with(transform)});
+    let mut edits: Vec<EditCmd> = vec![serde_json::from_value(update)?];
+    if !clip.keyframes.is_empty() {
+        let keyframes =
+            clip.keyframes.iter().map(|k| Keyframe { transform: with(&k.transform), ..k.clone() }).collect();
+        edits.push(EditCmd::SetKeyframes { clip_id: clip_id.to_owned(), keyframes });
+    }
+    session.edit(edits, None, nuzky_session::Expect::default())?;
+    session.flush()?;
+    session.disconnect()?;
+    println!("{}", serde_json::json!({"masks": masks.0}));
+    Ok(())
+}
+
 /// Enhances one clip in the project file, shows its original again, or only compares one of its pictures.
 fn enhance(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
     use nuzky_engine::enhance::{HELPS, enlarged, gain, missing, only};
@@ -1162,6 +1200,8 @@ fn main() -> Result<()> {
         ["sound-effects", project, clip, rest @ ..] => sound_effects(Path::new(project), clip, rest)?,
         ["cutout", project, clip, rest @ ..] => cutout(Path::new(project), clip, rest)?,
         ["stabilize", project, clip, rest @ ..] => stabilize(Path::new(project), clip, rest)?,
+        ["clip-masks", project, clip] => clip_masks(Path::new(project), clip, None)?,
+        ["clip-masks", project, clip, masks] => clip_masks(Path::new(project), clip, Some(masks))?,
         ["curve", project, clip, keyframe, ease] => curve(Path::new(project), clip, keyframe, ease)?,
         ["enhance", project, clip, rest @ ..] => enhance(Path::new(project), clip, rest)?,
         ["gallery", rest @ ..] => gallery::run(rest)?,

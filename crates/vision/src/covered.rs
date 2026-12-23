@@ -476,7 +476,7 @@ fn place(samples: &[Sample], area: Rect, upright_first: bool, project: &Project)
 
 /// The edits that shift a clip by `d`, in fractions of the canvas: its transform, or every keyframe, which replace it.
 fn moved(clip: &Clip, [dx, dy]: [f32; 2]) -> Vec<EditCmd> {
-    let shift = |t: &Transform| Transform { x: t.x + dx, y: t.y + dy, ..*t };
+    let shift = |t: &Transform| Transform { x: t.x + dx, y: t.y + dy, ..t.clone() };
     if clip.keyframes.is_empty() {
         let (ClipContent::Media { transform, .. }
         | ClipContent::Text { transform, .. }

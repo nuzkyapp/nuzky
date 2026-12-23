@@ -4,7 +4,9 @@ import { followPointer } from "../../lib/drag";
 import { NO_CROP } from "../../lib/presets";
 import { onLayer, shapeHit, type Pt, type ShapeHit } from "../../lib/hit";
 import { EDGE_CORNERS, centreOf, cropDrag, guidesOf, rotateAbout, snapBy, stretchDrag, type Edge, type Guides, type ShapeSize } from "../../lib/layerBox";
+import { masksOf, ownTransform } from "../../lib/keyframes";
 import { maskOutline } from "../../lib/mask";
+import { useHeldMask } from "../../lib/maskUi";
 import { isLine } from "../../lib/shapes";
 import { editClip, findClip, isCaptionTrack, placeCaptions, setClipTransform, transformAtPlayhead, transformEdit, useAiLocked, useEditor } from "../../lib/store";
 import type { LayerBounds, Project, Transform } from "../../lib/types";
@@ -77,6 +79,8 @@ export interface LayerSource {
   locked: () => boolean;
   /** The box hides, e.g. while the video plays. */
   hidden: boolean;
+  /** The layer's mask the preview's handles change in place of the layer, or -1. */
+  heldMask?: number;
 }
 
 /**
@@ -112,8 +116,12 @@ export function LayerOverlay({ width, height, bleed }: { width: number; height: 
     };
   }, [timeUs, revision]);
 
+  const only = useEditor((s) => (s.selection.length === 1 ? findClip(s.snap!.project, s.selection[0])?.clip : undefined));
+  const heldMask = useHeldMask(only?.id ?? null, only ? masksOf(ownTransform(only)).length : 0);
+
   const project = () => useEditor.getState().snap!.project;
   const source: LayerSource = {
+    heldMask,
     canvas,
     bounds,
     current: () => api.layerBounds(useEditor.getState().timeUs),
@@ -313,7 +321,7 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
       .reverse()
       .find((b) => {
         const id = b.clipId;
-        return onLayer(p, b, { radius: at.radius(id), mask: at.transform(id)?.mask, shape: at.shapeHit?.(id) }, MIN_HIT / k);
+        return onLayer(p, b, { radius: at.radius(id), masks: masksOf(at.transform(id)), shape: at.shapeHit?.(id) }, MIN_HIT / k);
       });
     if (!hit) {
       at.select(null);
@@ -338,9 +346,13 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
   const screen = corners?.map(([x, y]) => [x * k, y * k] as Pt);
   const croppable = !!selected && source.croppable(selected.clipId);
   const shape = selected && selected.clipId === source.selected ? (source.shape?.(selected.clipId) ?? null) : null;
-  // The mask's edge, dashed, while the box shows the layer where the engine put it.
-  const mask = selected && !live ? source.transform(selected.clipId)?.mask : null;
-  const maskEdge = mask && selected ? maskOutline(selected.frame as Pt[], mask).map(([x, y]) => `${x * k},${y * k}`).join(" ") : null;
+  const held = source.heldMask ?? -1;
+  const edges = (selected && !live ? masksOf(source.transform(selected.clipId)) : []).flatMap((mask, i) => {
+    if (i === held) return [];
+    const { closed, lines } = maskOutline(selected!.frame as Pt[], mask);
+    return lines.map((line) => ({ kind: mask.kind, closed, points: line.map(([x, y]) => `${x * k},${y * k}`).join(" ") }));
+  });
+  const handles = !locked && held < 0;
   const frameClip = selected ? (selected.frame as Pt[]).map(([x, y]) => `${x * k},${y * k}`).join(" ") : "";
   // Visible preview area in overlay coordinates; the preview clips everything outside it.
   const pad = HANDLE / 2 + 1;
@@ -377,25 +389,22 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
             {live?.frame && (
               <polygon points={live.frame.map(([x, y]) => `${x * k},${y * k}`).join(" ")} fill="none" stroke="var(--color-fg)" strokeOpacity={0.6} strokeWidth={1} strokeDasharray="4 4" />
             )}
-            {maskEdge && mask && (
-              <>
-                <clipPath id={`mask-frame-${selected.clipId}`}>
-                  <polygon points={frameClip} />
-                </clipPath>
-                {mask.kind === "linear" ? (
-                  <polyline data-mask-edge={mask.kind} points={maskEdge} clipPath={`url(#mask-frame-${selected.clipId})`} fill="none" stroke="var(--color-fg)" strokeOpacity={0.8} strokeWidth={1} strokeDasharray="5 4" />
-                ) : (
-                  <polygon data-mask-edge={mask.kind} points={maskEdge} fill="none" stroke="var(--color-fg)" strokeOpacity={0.8} strokeWidth={1} strokeDasharray="5 4" />
-                )}
-              </>
+            {edges.length > 0 && (
+              <clipPath id={`layer-frame-${selected.clipId}`}>
+                <polygon points={frameClip} />
+              </clipPath>
             )}
-            <polygon points={screen.map((p) => p.join(",")).join(" ")} fill="none" stroke="var(--color-fg)" strokeWidth={1.5} />
-            <line x1={top[0]} y1={top[1]} x2={up[0]} y2={up[1]} stroke="var(--color-fg)" strokeWidth={1.5} />
+            {edges.map(({ kind, closed, points }, i) => {
+              const look = { "data-mask-edge": kind, points, fill: "none", stroke: "var(--color-fg)", strokeOpacity: 0.8, strokeWidth: 1, strokeDasharray: "5 4" };
+              return closed ? <polygon key={i} {...look} /> : <polyline key={i} clipPath={`url(#layer-frame-${selected.clipId})`} {...look} />;
+            })}
+            <polygon points={screen.map((p) => p.join(",")).join(" ")} fill="none" stroke="var(--color-fg)" strokeOpacity={held < 0 ? 1 : 0.45} strokeWidth={held < 0 ? 1.5 : 1} />
+            {held < 0 && <line x1={top[0]} y1={top[1]} x2={up[0]} y2={up[1]} stroke="var(--color-fg)" strokeWidth={1.5} />}
           </svg>
           {/* Over the box's outline, which would hide a guide on the frame's edge. */}
           {live?.guides.x.map((x) => <div key={`x${x}`} data-guide="x" className={`${guide} inset-y-0 w-px`} style={{ left: Math.min(width - 1, Math.max(0, x * k - 0.5)) }} />)}
           {live?.guides.y.map((y) => <div key={`y${y}`} data-guide="y" className={`${guide} inset-x-0 h-px`} style={{ top: Math.min(height - 1, Math.max(0, y * k - 0.5)) }} />)}
-          {!locked && screen.map(pin).map(([x, y], i) => (
+          {handles && screen.map(pin).map(([x, y], i) => (
             <div
               key={i}
               role="presentation"
@@ -405,7 +414,7 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
               style={{ left: x - HANDLE / 2, top: y - HANDLE / 2, width: HANDLE, height: HANDLE, cursor: i % 2 === 0 ? "nwse-resize" : "nesw-resize" }}
             />
           ))}
-          {!locked &&
+          {handles &&
             (croppable || shape) &&
             EDGE_CORNERS.map(({ edge, from, to }) => {
               // On a short edge the bar would cover the corner handles; the inspector still crops or sizes it.
@@ -431,7 +440,7 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
                 />
               );
             })}
-          {!locked && <div
+          {handles && <div
             role="presentation"
             title="Rotate (Shift snaps to 15°)"
             data-handle="rotate"

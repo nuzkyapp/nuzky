@@ -4,9 +4,9 @@ import { PanResponder, Platform, StyleSheet, View, type GestureResponderEvent } 
 import Svg, { ClipPath, Defs, Polygon } from 'react-native-svg';
 
 import { alongQuad, onLayer, shapeHit, type Pt } from '../../../src/lib/hit';
-import { transformAtPlayhead } from '../../../src/lib/keyframes';
+import { masksOf, transformAtPlayhead, withMasks } from '../../../src/lib/keyframes';
 import { EDGE_CORNERS, centreOf, cropDrag, stretchDrag, type Edge, type Guides, type ShapeSize } from '../../../src/lib/layerBox';
-import { maskOutline } from '../../../src/lib/mask';
+import { maskOutline, maskValues } from '../../../src/lib/mask';
 import { findClip, transformEdit } from '../../../src/lib/project';
 import { isLine } from '../../../src/lib/shapes';
 import type { EditCmd, LayerBounds, Mask, Transform } from '../../../src/lib/types';
@@ -21,7 +21,7 @@ import { placeCanvas, useLayers } from './layers';
 import { ScreenPicker, usePickingScreen } from './panels/ChromaKey';
 import { CROP } from './panels/Crop';
 import { FollowBox, useFollowBox } from './panels/Follow';
-import { MASK } from './panels/Mask';
+import { MASK, useChosenMask } from './panels/Mask';
 import { SHAPE } from './panels/Shape';
 import { transformOf } from './panels/Transform';
 import {
@@ -116,7 +116,7 @@ function layerAt(project: Project, layers: LayerBounds[], p: Pt, tUs: number, k:
     const clip = findClip(project, layer.clipId)?.clip;
     if (!clip) return false;
     const radius = clip.content.type === 'media' ? (clip.content.shape?.radius ?? 0) : 0;
-    return onLayer(p, layer, { radius, mask: transformAtPlayhead(clip, tUs).mask, shape: shapeHit(clip) }, FINGER_PT / k);
+    return onLayer(p, layer, { radius, masks: masksOf(transformAtPlayhead(clip, tUs)), shape: shapeHit(clip) }, FINGER_PT / k);
   });
   const onVideo = (layer: LayerBounds) => findClip(project, layer.clipId)?.track.id === MAIN_TRACK;
   if (hit && !onVideo(hit)) return hit;
@@ -145,11 +145,11 @@ function tapLayer(project: Project, hit: LayerBounds | null) {
 
 /** The edits that keep the layer as the gesture has it; a caption may take its whole track along (`hold`). */
 function editsOf(project: Project, g: Gesture): EditCmd[] {
-  const { x, y, scale, rotation, crop, mask } = g.now;
+  const { x, y, scale, rotation, crop } = g.now;
   const patch = {
     place: g.turned ? { x, y, scale, rotation } : { x, y },
     crop: { crop },
-    mask: { mask },
+    mask: withMasks(masksOf(g.now)),
     stretch: { x, y },
   }[g.mode];
   if (g.captions) return [{ type: 'restyleTrack', trackId: g.captions, transform: { x, y, ...(g.turned ? { scale, rotation } : {}) } }];
@@ -191,12 +191,13 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
   const clip = item ? (item.kind !== 'audio' && transformOf(item.clip) ? item.clip : null) : tUs === null ? null : captionAt(captions, tUs);
   const shown = !!clip && tUs !== null && tUs >= clip.startUs && tUs < clip.startUs + clip.durationUs;
   const [layers, setLayers] = useLayers(shown || !scrubbing);
-  const [live, setLive] = useState<(Shown & { guides: Guides; mask?: Mask | null }) | null>(null);
+  const [live, setLive] = useState<(Shown & { guides: Guides; masks?: Mask[] }) | null>(null);
   const { cw, ch, k, ox, oy } = placeCanvas(project, box);
 
   const layer = useMemo(() => (layers.find((l) => l.clipId === clip?.id) as Shown | undefined) ?? null, [layers, clip?.id]);
-  const mask = (shown && transformAtPlayhead(clip, tUs).mask) || null;
-  const mode = modeOf(clip, panel, !!mask);
+  const masks = shown ? masksOf(transformAtPlayhead(clip, tUs)) : [];
+  const chosen = useChosenMask(clip?.id, masks.length);
+  const mode = modeOf(clip, panel, masks.length > 0);
   const onMain = item?.kind === 'video';
   // Bars of edges out of sight wait at the rim: of the canvas for the main video, which is cut there, else of the preview.
   const pad = 3 / k;
@@ -204,7 +205,7 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
     ? { left: pad, top: pad, right: cw - pad, bottom: ch - pad }
     : { left: pad - ox / k, top: pad - oy / k, right: (box.width - ox) / k - pad, bottom: (box.height - oy) / k - pad };
   const pin = ([x, y]: Pt): Pt => [Math.max(rim.left, Math.min(rim.right, x)), Math.max(rim.top, Math.min(rim.bottom, y))];
-  const state = { project, layers, shown, layer, clip, lock, k, ox, oy, cw, ch, playing: tUs === null, free, mode, pin };
+  const state = { project, layers, shown, layer, clip, lock, k, ox, oy, cw, ch, playing: tUs === null, free, mode, chosen, pin };
   const now = useRef(state);
   now.current = state;
   const press = useRef<Press | null>(null);
@@ -335,7 +336,7 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
 
   const drag = (g: Gesture, touches: Pt[]) => {
     const guides = g.grip ? dragEdge(g, g.grip, touches) : g.mode === 'mask' ? dragMask(g, touches) : dragLayer(g, touches);
-    setLive({ ...g.live, guides, mask: g.now.mask });
+    setLive({ ...g.live, guides, masks: masksOf(g.now) });
     const cmds = editsOf(now.current.project, g);
     if (cmds.length > 0) showEdits(cmds);
   };
@@ -382,7 +383,8 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
 
   /** The mask under the fingers, wherever on the preview they are; its middle holds onto the picture's. */
   const dragMask = (g: Gesture, touches: Pt[]): Guides => {
-    const m = g.base.mask;
+    const { chosen } = now.current;
+    const m = masksOf(g.base)[chosen];
     if (!m) return { x: [], y: [] };
     const { two, dx, dy, ratio, angle } = travel(g, touches);
     const { frame } = g.from;
@@ -392,12 +394,11 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
     const sized = (side: number) => Math.round(Math.max(0.01, Math.min(4, side * ratio)) * 1000) / 1000;
     g.now = {
       ...g.base,
-      mask: {
-        ...m,
+      ...maskValues(g.base, chosen, {
         x: Math.round(x * 1000) / 1000,
         y: Math.round(y * 1000) / 1000,
         ...(two ? { width: sized(m.width), height: sized(m.height), rotation: Math.round(rotation * 10) / 10 } : {}),
-      },
+      }),
     };
     tick(g, (x === 0 && m.x !== 0) || (y === 0 && m.y !== 0) || (two && rotation % 90 === 0 && rotation !== m.rotation));
     return { x: [], y: [] };
@@ -459,7 +460,7 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
   ).current;
 
   const drawn = shown ? (live ?? layer) : null;
-  const edged = live?.mask ?? mask;
+  const edged = mode === 'crop' ? [] : (live?.masks ?? masks);
   // The main video is drawn inside the canvas, which cuts what is beyond it; other layers show their frame past it.
   const [dx, dy] = onMain ? [0, 0] : [ox, oy];
   const toScreen = ([x, y]: Pt): Pt => [dx + x * k, dy + y * k];
@@ -467,12 +468,17 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
   const outline = drawn && framed && (
     <>
       {mode === 'crop' && <Dashed points={drawn.frame.map(toScreen)} />}
-      {edged && mode !== 'crop' && (
-        <Dashed
-          points={maskOutline(drawn.frame, edged).map(toScreen)}
-          within={edged.kind === 'linear' ? drawn.frame.map(toScreen) : undefined}
-        />
-      )}
+      {edged.flatMap((m, i) => {
+        const { closed, lines } = maskOutline(drawn.frame, m);
+        return lines.map((line, j) => (
+          <Dashed
+            key={`${i}:${j}`}
+            points={line.map(toScreen)}
+            within={closed ? undefined : drawn.frame.map(toScreen)}
+            solid={mode === 'mask' && i === chosen}
+          />
+        ));
+      })}
       <Frame corners={framed} plain={mode !== 'place'} />
       {(mode === 'crop' || mode === 'stretch') && !lock && (
         <Bars corners={framed} pin={(p) => toScreen(pin([(p[0] - dx) / k, (p[1] - dy) / k]))} />
@@ -510,8 +516,9 @@ function Bars({ corners, pin }: { corners: Pt[]; pin: (p: Pt) => Pt }) {
   });
 }
 
-/** A dashed line around `points`: the whole of a cropped picture, or a mask's edge, of which only what is `within` shows. */
-function Dashed({ points, within }: { points: Pt[]; within?: Pt[] }) {
+/** A dashed line around `points`: the whole of a cropped picture, or a mask's edge, of which only what is `within` shows;
+ * `solid` for the mask under the fingers. */
+function Dashed({ points, within, solid }: { points: Pt[]; within?: Pt[]; solid?: boolean }) {
   const path = (q: Pt[]) => q.map((p) => p.join(',')).join(' ');
   return (
     <Svg pointerEvents="none" style={StyleSheet.absoluteFill}>
@@ -527,9 +534,9 @@ function Dashed({ points, within }: { points: Pt[]; within?: Pt[] }) {
         clipPath={within && 'url(#within)'}
         fill="none"
         stroke={color.fg}
-        strokeOpacity={0.8}
-        strokeWidth={1}
-        strokeDasharray="5 4"
+        strokeOpacity={solid ? 1 : 0.8}
+        strokeWidth={solid ? 1.5 : 1}
+        strokeDasharray={solid ? undefined : '5 4'}
       />
     </Svg>
   );

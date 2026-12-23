@@ -1,6 +1,6 @@
 import { useShallow } from "zustand/react/shallow";
 import { Copy, Layers, Repeat2, RotateCcw, Trash2 } from "lucide-react";
-import { cropAndMask, ownTransform } from "../../lib/keyframes";
+import { cropAndMasks, ownTransform } from "../../lib/keyframes";
 import { ADJUST_ROWS, DEFAULT_TRANSFORM, NO_ADJUST, SPEED_PRESETS, sameAdjust } from "../../lib/presets";
 import { UNDER_ALL, corner, cornerUnder, isPip, placedIn, rotated, splitsFor, topDown, type Cell, type Split } from "../../lib/splitScreen";
 import { captionPlace, clipFacts, deleteSelection, duplicateSelection, editClips, findClip, isCaptionTrack, patched, readoutTime, textScale, transformAtPlayhead, useCanvasUnit, useEditor, useTextScales, type StylePatch } from "../../lib/store";
@@ -62,7 +62,7 @@ function TransformRows({ found, coalesce }: { found: Found[]; coalesce: string }
       {
         type: "updateClip",
         clipId: clip.id,
-        transform: { ...DEFAULT_TRANSFORM, ...(isCaptionTrack(track) ? captionPlace(useEditor.getState().snap!.project.canvas) : {}), ...cropAndMask(transformAtPlayhead(clip, useEditor.getState().timeUs)) },
+        transform: { ...DEFAULT_TRANSFORM, ...(isCaptionTrack(track) ? captionPlace(useEditor.getState().snap!.project.canvas) : {}), ...cropAndMasks(transformAtPlayhead(clip, useEditor.getState().timeUs)) },
       },
       { type: "setKeyframes", clipId: clip.id, keyframes: [] },
     ]);

@@ -12,7 +12,7 @@ use crate::color::{LogConversion, Lut3d};
 use crate::graphics::three::draw::{Canvas, Place, Three};
 use crate::key::{KEY_WGSL, Key};
 use crate::media::Transfer;
-use crate::model::{self, Adjust};
+use crate::model::{self, Adjust, MAX_MASKS};
 use crate::stabilize::Warp;
 
 /// HDR to SDR conversion, shared by the compositor and plugin effects, whose own names never start with `nuzky_`.
@@ -203,9 +203,7 @@ struct Layer {
     fill: vec4<f32>, // premultiplied fill colour
     color: vec4<f32>, // log profile on (1) or off, the LUT's strength, the LUT on (1) or off
     log_rows: array<vec4<f32>, 3>, // the log profile's primaries to BT.2020, by rows
-    cutout: vec4<f32>, // mask: 0 none, 1 circle, 2 rectangle, 3 linear; inverted (1); feather in output pixels; turn in radians
-    cutout_at: vec4<f32>, // its centre in the whole layer, upright, 0..1; the layer's width and height in output pixels
-    cutout_half: vec4<f32>, // its half width and height in output pixels
+    cutout: vec4<f32>, // how many masks; the layer's width and height in output pixels
     // A shape drawn instead of the image: 0 none, 1 rectangle, 2 rounded rectangle, 3 ellipse, 4 arrow, 5 line; its
     // outline or thickness in output pixels; a rounded rectangle's radius as a share of half its shorter side
     vector: vec4<f32>,
@@ -215,6 +213,15 @@ struct Layer {
     // Output pixels: the centre and radius of the part a transition shows; 1 inside a circle, 2 outside it, 3 inside a
     // band down the centre, 4 outside it, 0 everywhere
     reveal: vec4<f32>,
+    cuts: array<Cut, MAX_MASKS>,
+    cut_points: array<vec4<f32>, MAX_MASKS * CORNERS_EACH / 2>, // the corners of the masks drawn by them, two in each, 0..1 of the mask's box
+};
+// One of the layer's masks.
+struct Cut {
+    // 1 circle, 2 rectangle, 3 linear, 4 mirror, 5 through its corners; inverted (1); feather in output pixels; turn in radians
+    shape: vec4<f32>,
+    at: vec4<f32>, // its centre in the whole layer, upright, 0..1; its half width and height in output pixels
+    role: vec4<f32>, // takes away (1); its first corner and how many it has
 };
 @group(0) @binding(0) var<uniform> layer: Layer;
 @group(0) @binding(1) var tex: texture_2d<f32>;
@@ -249,26 +256,66 @@ fn rounded_box(p: vec2<f32>, half: vec2<f32>, radius: f32) -> f32 {
     return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
 }
 
-// How much of the layer its mask shows at `layer_uv`, the edge fading over the feather centred on it.
-fn cutout(layer_uv: vec2<f32>) -> f32 {
-    let offset = (layer_uv - layer.cutout_at.xy) * layer.cutout_at.zw;
+fn cut_point(i: i32) -> vec2<f32> {
+    let pair = layer.cut_points[i / 2];
+    return select(pair.xy, pair.zw, i % 2 == 1);
+}
+
+// Distance from the straight-sided shape through a mask's corners, negative inside: the nearest of its sides, and
+// inside where a line from `p` crosses them an odd number of times.
+fn corners_distance(p: vec2<f32>, half: vec2<f32>, first: i32, count: i32) -> f32 {
+    var nearest = 1e20;
+    var inside = false;
+    var a = (cut_point(first + count - 1) * 2.0 - 1.0) * half;
+    for (var i = 0; i < count; i += 1) {
+        let b = (cut_point(first + i) * 2.0 - 1.0) * half;
+        let side = b - a;
+        let to = p - a;
+        let off = to - side * clamp(dot(to, side) / max(dot(side, side), 1e-6), 0.0, 1.0);
+        nearest = min(nearest, dot(off, off));
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + side.x * (p.y - a.y) / side.y {
+            inside = !inside;
+        }
+        a = b;
+    }
+    return select(sqrt(nearest), -sqrt(nearest), inside);
+}
+
+// How much of the layer one mask shows at `layer_uv`, the edge fading over the feather centred on it.
+fn cut(mask: Cut, layer_uv: vec2<f32>) -> f32 {
+    let offset = (layer_uv - mask.at.xy) * layer.cutout.yz;
     // Into the shape's own axes, turned back by its clockwise turn.
-    let c = cos(layer.cutout.w);
-    let s = sin(layer.cutout.w);
+    let c = cos(mask.shape.w);
+    let s = sin(mask.shape.w);
     let p = vec2<f32>(c * offset.x + s * offset.y, c * offset.y - s * offset.x);
-    let half = max(layer.cutout_half.xy, vec2<f32>(1e-3));
+    let half = max(mask.at.zw, vec2<f32>(1e-3));
     var d = p.y;
-    if layer.cutout.x < 1.5 {
+    if mask.shape.x < 1.5 {
         // Distance from an ellipse, close to exact near its edge (Inigo Quilez's approximation).
         let k0 = length(p / half);
         let k1 = length(p / (half * half));
         d = select(-min(half.x, half.y), k0 * (k0 - 1.0) / k1, k1 > 0.0);
-    } else if layer.cutout.x < 2.5 {
+    } else if mask.shape.x < 2.5 {
         d = rounded_box(p, half, 0.0);
+    } else if mask.shape.x > 4.5 {
+        d = corners_distance(p, half, i32(mask.role.y), i32(mask.role.z));
+    } else if mask.shape.x > 3.5 {
+        d = abs(p.y) - half.y;
     }
-    let w = max(layer.cutout.z, 1.0);
+    let w = max(mask.shape.z, 1.0);
     let shown = 1.0 - smoothstep(-w / 2.0, w / 2.0, d);
-    return select(shown, 1.0 - shown, layer.cutout.y > 0.5);
+    return select(shown, 1.0 - shown, mask.shape.y > 0.5);
+}
+
+// How much of the layer its masks show together: each joins what the ones before it show or takes itself out of it. A
+// first one that takes away takes from the whole layer.
+fn cutout(layer_uv: vec2<f32>) -> f32 {
+    var shown = select(0.0, 1.0, layer.cuts[0].role.x > 0.5);
+    for (var i = 0; i < i32(layer.cutout.x); i += 1) {
+        let part = cut(layer.cuts[i], layer_uv);
+        shown = select(shown + part - shown * part, shown * (1.0 - part), layer.cuts[i].role.x > 0.5);
+    }
+    return shown;
 }
 
 // Distance from an ellipse centred on 0, negative inside: the nearest point of its edge found by a few steps along it
@@ -647,14 +694,24 @@ struct LayerUniform {
     color: [f32; 4],
     log_rows: [[f32; 4]; 3],
     cutout: [f32; 4],
-    cutout_at: [f32; 4],
-    cutout_half: [f32; 4],
     vector: [f32; 4],
     vector_half: [f32; 4],
     vector_fill: [f32; 4],
     vector_stroke: [f32; 4],
     reveal: [f32; 4],
+    cuts: Cuts,
 }
+
+/// The shader's `cuts` and `cut_points`.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Cuts {
+    masks: [[[f32; 4]; 3]; MAX_MASKS],
+    points: [[[[f32; 2]; 2]; CORNERS_EACH / 2]; MAX_MASKS],
+}
+
+/// The corners each mask has room for: a heart's, more than a path takes.
+const CORNERS_EACH: usize = 128;
 
 /// The part of the output a layer shows during a transition: within `radius` output pixels of `centre`, measured
 /// both ways (a circle) or only across (a band down the centre), or only beyond it when `outside`.
@@ -739,8 +796,8 @@ pub struct Layer {
     pub reveal: Option<Reveal>,
     pub transfer: Transfer,
     pub mask: Option<Mask>,
-    /// The clip's mask (`model::Mask`), over the whole layer before the crop.
-    pub shape_mask: Option<model::Mask>,
+    /// The clip's masks, over the whole layer before the crop.
+    pub shape_masks: model::Masks,
     pub matte: Option<Box<Matte>>,
     /// Taken out of the image before anything else is done to it.
     pub key: Option<Key>,
@@ -918,23 +975,44 @@ impl Mask {
     }
 }
 
-/// The shader's `cutout`, `cutout_at` and `cutout_half` of a mask over a layer `size` output pixels wide and high. Values
-/// out of bounds, as from a project that skipped validation, are brought into them.
-fn cutout(mask: &model::Mask, size: [f32; 2]) -> [[f32; 4]; 3] {
+/// The shader's masks of a layer `size` output pixels wide and high. Values out of bounds, as from a project that skipped
+/// validation, are brought into them.
+fn cuts(masks: &model::Masks, size: [f32; 2]) -> ([f32; 4], Cuts) {
+    use model::MaskKind::*;
     let bounded = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
-    let kind = match mask.kind {
-        model::MaskKind::Circle => 1.0,
-        model::MaskKind::Rectangle => 2.0,
-        model::MaskKind::Linear => 3.0,
-    };
     let (offset, side) = (model::MAX_MASK_OFFSET, model::MAX_MASK_SIZE);
-    let feather = bounded(mask.feather, 0.0, 1.0) * size[0].min(size[1]);
-    let turn = bounded(mask.rotation, -1e6, 1e6).to_radians();
-    [
-        [kind, mask.invert as u8 as f32, feather, turn],
-        [0.5 + bounded(mask.x, -offset, offset), 0.5 + bounded(mask.y, -offset, offset), size[0], size[1]],
-        [bounded(mask.width, 0.0, side) * size[0] / 2.0, bounded(mask.height, 0.0, side) * size[1] / 2.0, 0.0, 0.0],
-    ]
+    let mut cuts: Cuts = bytemuck::Zeroable::zeroed();
+    let count = masks.len().min(MAX_MASKS);
+    for (i, mask) in masks.iter().take(count).enumerate() {
+        let kind = match mask.kind {
+            Circle => 1.0,
+            Rectangle => 2.0,
+            Linear => 3.0,
+            Mirror => 4.0,
+            Heart | Star | Path => 5.0,
+        };
+        let corners = mask.outline();
+        let kept = corners.len().min(CORNERS_EACH);
+        for (at, corner) in corners[..kept].iter().enumerate() {
+            cuts.points[i][at / 2][at % 2] = corner.map(|v| bounded(v, 0.0, 1.0));
+        }
+        cuts.masks[i] = [
+            [
+                kind,
+                mask.invert as u8 as f32,
+                bounded(mask.feather, 0.0, 1.0) * size[0].min(size[1]),
+                bounded(mask.rotation, -1e6, 1e6).to_radians(),
+            ],
+            [
+                0.5 + bounded(mask.x, -offset, offset),
+                0.5 + bounded(mask.y, -offset, offset),
+                bounded(mask.width, 0.0, side) * size[0] / 2.0,
+                bounded(mask.height, 0.0, side) * size[1] / 2.0,
+            ],
+            [!mask.mode.is_add() as u8 as f32, (i * CORNERS_EACH) as f32, kept as f32, 0.0],
+        ];
+    }
+    ([count as f32, size[0], size[1], 0.0], cuts)
 }
 
 /// How far a shadow falls below the layer, as a share of its blur.
@@ -1267,7 +1345,10 @@ impl Gpu {
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("compositor"),
-            source: wgpu::ShaderSource::Wgsl(format!("{SHADER}{HDR_WGSL}").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                format!("const MAX_MASKS = {MAX_MASKS};\nconst CORNERS_EACH = {CORNERS_EACH};\n{SHADER}{HDR_WGSL}")
+                    .into(),
+            ),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("layer"),
@@ -1592,7 +1673,7 @@ impl Gpu {
             Some(_) if layer.key.is_some() => 2.0,
             _ => 0.0,
         };
-        let [cutout, cutout_at, cutout_half] = layer.shape_mask.map_or([[0.0; 4]; 3], |m| cutout(&m, size));
+        let (cutout, cuts) = cuts(&layer.shape_masks, size);
         let premultiplied = |[r, g, b, a]: [f32; 4]| [r * a, g * a, b * a, a];
         let [vector, vector_half, vector_fill, vector_stroke] = layer.vector.map_or([[0.0; 4]; 4], |v| {
             let kind = match v.kind {
@@ -1633,8 +1714,6 @@ impl Gpu {
             ],
             log_rows: layer.color.log.as_ref().map_or([[0.0; 4]; 3], |log| log.to_2020.map(|[a, b, c]| [a, b, c, 0.0])),
             cutout,
-            cutout_at,
-            cutout_half,
             vector,
             vector_half,
             vector_fill,
@@ -1642,6 +1721,7 @@ impl Gpu {
             reveal: layer.reveal.map_or([0.0; 4], |r| {
                 [r.centre[0], r.centre[1], r.radius, [[1.0, 2.0], [3.0, 4.0]][r.band as usize][r.outside as usize]]
             }),
+            cuts,
         };
         let buffer = self.uniform_buffer("layer", bytemuck::bytes_of(&uniform));
         self.bind_group(&buffer, textures.map(|t| t.create_view(&Default::default())))
@@ -2435,13 +2515,12 @@ impl Gpu {
                         color: [0.0; 4],
                         log_rows: [[0.0; 4]; 3],
                         cutout: [0.0; 4],
-                        cutout_at: [0.0; 4],
-                        cutout_half: [0.0; 4],
                         vector: [0.0; 4],
                         vector_half: [0.0; 4],
                         vector_fill: [0.0; 4],
                         vector_stroke: [0.0; 4],
                         reveal: [0.0; 4],
+                        cuts: bytemuck::Zeroable::zeroed(),
                     };
                     self.queue.write_buffer(&target.uniform, 0, bytemuck::bytes_of(&uniform));
                     bind_groups.push(target.bind_group.clone());
@@ -2683,7 +2762,7 @@ mod tests {
             reveal: None,
             transfer: Transfer::Hlg,
             mask: None,
-            shape_mask: None,
+            shape_masks: Default::default(),
             key: None,
             matte: Some(Box::new(matte)),
             effects: Vec::new(),
@@ -2728,7 +2807,7 @@ mod tests {
                 reveal: None,
                 transfer: Transfer::Sdr,
                 mask: None,
-                shape_mask: None,
+                shape_masks: Default::default(),
                 matte: None,
                 key: None,
                 effects: Vec::new(),

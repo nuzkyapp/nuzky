@@ -942,7 +942,7 @@ fn set_preview_compare(state: State<'_, AppState>, split: Option<f32>) {
     state.engine.send(Msg::Compare(split));
 }
 
-/// The clip shown with its screen while the user picks the screen's colour.
+/// The clip shown as recorded, without its masks, while the user picks its screen's colour or an object, or draws a mask.
 #[tauri::command]
 fn set_preview_unkeyed(state: State<'_, AppState>, clip_id: Option<String>) {
     state.engine.send(Msg::Unkeyed(clip_id));

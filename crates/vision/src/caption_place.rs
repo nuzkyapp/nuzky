@@ -154,7 +154,7 @@ pub fn inside(project: &Project, edit: &EditCmd) -> Result<Option<[f32; 2]>> {
     let speech = captioned.tracks.iter().filter(|t| t.is_speech_captions()).flat_map(|t| &t.clips);
     let mut clips: Vec<_> = speech.filter(|c| made(c.start_us)).collect();
     let Some(ClipContent::Text { transform, style, .. }) = clips.first().map(|c| &c.content) else { return Ok(None) };
-    let (transform, shadow) = (*transform, shadow_room(style, transform.scale));
+    let (transform, shadow) = (transform.clone(), shadow_room(style, transform.scale));
     clips.sort_by_key(|c| match &c.content {
         ClipContent::Text { text, .. } => std::cmp::Reverse(text.chars().count()),
         _ => std::cmp::Reverse(0),
