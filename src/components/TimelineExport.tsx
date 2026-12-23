@@ -3,6 +3,7 @@ import { savedTo, showInFolder } from "../lib/folder";
 import { AlertCircle, CheckCircle2, CircleMinus, TriangleAlert } from "lucide-react";
 import { api, errorText, plainError } from "../lib/api";
 import { askExportPath } from "../lib/exportFolder";
+import { exportOrigin, openedElse, type ExportOrigin } from "../lib/exportOrigin";
 import { currentEpoch, projectDuration, useEditor } from "../lib/store";
 import { formatTime } from "../lib/time";
 import { NO_CLIPS, TIMELINE_FORMATS, leftOutLine } from "../lib/timelineFormats";
@@ -41,8 +42,9 @@ function LeftOut({ lines }: { lines: string[] }) {
  * its captions beside it as .srt, and what stays in Nuzky listed before anything is written.
  */
 export function TimelineExport({ close, onFacts }: { close: () => void; onFacts: (facts: string) => void }) {
-  const project = useEditor((s) => s.snap?.project);
-  const epoch = useEditor((s) => s.snap?.sessionEpoch);
+  const snap = useEditor((s) => s.snap);
+  const project = snap?.project;
+  const epoch = snap?.sessionEpoch;
   const [format, setFormat] = useState<TimelineFormat>(savedFormat);
   const [plan, setPlan] = useState<{ format: TimelineFormat; epoch: string | undefined; result: Exported | null; error: string | null } | null>(null);
   const [saved, setSaved] = useState<Exported | null>(null);
@@ -50,7 +52,10 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
   /** The files already there ("Talk.xml and Talk.srt"); Replace writes over them. */
   const [exists, setExists] = useState<{ names: string; many: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
-  const last = useRef<{ path: string; format: TimelineFormat; replaceTimeline: boolean } | null>(null);
+  const last = useRef<{ origin: ExportOrigin; path: string; format: TimelineFormat; replaceTimeline: boolean } | null>(null);
+  const elsewhere = last.current && openedElse(last.current.origin, snap);
+  /** The last export, when Retry and Replace would write the same timeline again. */
+  const own = elsewhere ? null : last.current;
   const root = useRef<HTMLDivElement>(null);
   const f = TIMELINE_FORMATS.find((x) => x.id === format)!;
   const duration = project ? projectDuration(project) : 0;
@@ -87,11 +92,11 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
    * `replaceTimeline`: replacing the file was agreed, as the save dialog asks about the name it returns; `replaceCaptions`:
    * replacing the captions files beside it was, which is asked here on its own.
    */
-  const run = async (path: string, replaceTimeline: boolean, replaceCaptions: boolean, chosen = format, asked = currentEpoch()) => {
+  const run = async (path: string, replaceTimeline: boolean, replaceCaptions: boolean, chosen = format, asked = epoch) => {
     setError(null);
     setExists(null);
     setBusy(true);
-    last.current = { path, format: chosen, replaceTimeline };
+    last.current = { origin: exportOrigin(snap), path, format: chosen, replaceTimeline };
     try {
       const result = await api.exportTimeline(chosen, path, replaceTimeline, replaceCaptions, asked);
       if (asked === currentEpoch()) setSaved(result);
@@ -168,7 +173,7 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
             </span>
           </div>
         )}
-        {exists && (
+        {exists && own && (
           <Notice kind="warn" className="break-words">
             {exists.names} {exists.many ? "already exist. Replace them?" : "already exists. Replace it?"}
           </Notice>
@@ -176,7 +181,10 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
         {error && (
           <div className="flex items-start gap-2 rounded-xl bg-danger/10 p-3 text-[13px] text-danger" role="alert">
             <AlertCircle size={16} className="mt-px shrink-0" />
-            <span>Export failed: {plainError(error)}</span>
+            <span className="flex min-w-0 flex-col gap-1">
+              <span className="break-words">Export failed: {plainError(error)}</span>
+              {elsewhere && <span>{elsewhere}</span>}
+            </span>
           </div>
         )}
       </div>
@@ -191,12 +199,12 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
               Done
             </Button>
           </>
-        ) : exists ? (
+        ) : exists && own ? (
           <>
             <Button pill data-autofocus onClick={() => (setExists(null), pickAndRun())}>
               Choose another name…
             </Button>
-            <Button pill variant="danger" onClick={() => last.current && run(last.current.path, true, true, last.current.format)}>
+            <Button pill variant="danger" onClick={() => run(own.path, true, true, own.format)}>
               Replace
             </Button>
           </>
@@ -205,8 +213,8 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
             <Button pill onClick={close}>
               Close
             </Button>
-            {error && last.current ? (
-              <Button pill variant="primary" data-autofocus disabled={busy} onClick={() => run(last.current!.path, last.current!.replaceTimeline, false, last.current!.format)}>
+            {error && own ? (
+              <Button pill variant="primary" data-autofocus disabled={busy} onClick={() => run(own.path, own.replaceTimeline, false, own.format)}>
                 Retry
               </Button>
             ) : (
