@@ -934,6 +934,31 @@ impl Activity {
     }
 }
 
+/// The frames of a video at a steady rate in a file that keeps whole milliseconds, as Matroska, WebM and FLV do. Its
+/// frames start up to half a millisecond off, which would show some twice and others never.
+struct Steady {
+    start_us: f64,
+    frame_us: f64,
+}
+
+impl Steady {
+    const TICK_US: f64 = 1_000.0;
+
+    fn of(stream: &ff::format::stream::Stream) -> Option<Self> {
+        let (rate, average) = (f64::from(stream.rate()), f64::from(stream.avg_frame_rate()));
+        let steady = rate > 0.0 && rate.is_finite() && (average / rate - 1.0).abs() < 1e-3;
+        let start = Some(stream.start_time()).filter(|&start| start != ff::ffi::AV_NOPTS_VALUE)?;
+        (steady && stream.time_base() == ff::Rational(1, 1000))
+            .then(|| Self { start_us: start as f64 * Self::TICK_US, frame_us: 1e6 / rate })
+    }
+
+    /// The time of the frame the file has at `at`, or `at` itself where no frame of the rate is that near.
+    fn exact(&self, at: f64) -> f64 {
+        let exact = self.start_us + ((at - self.start_us) / self.frame_us).round() * self.frame_us;
+        if (exact - at).abs() <= Self::TICK_US { exact } else { at }
+    }
+}
+
 /// Sequential decoder with exact seeking. Picks the last frame whose real timestamp is
 /// at or before the requested time, so variable frame rate footage stays exact.
 pub struct VideoDecoder {
@@ -941,6 +966,7 @@ pub struct VideoDecoder {
     stream_index: usize,
     decoder: ff::decoder::Video,
     time_base: ff::Rational,
+    steady: Option<Steady>,
     origin_us: i64,
     sent_eof: bool,
     eof: bool,
@@ -1028,6 +1054,7 @@ impl VideoDecoder {
         let stream_index = stream.index();
         let rotation = grid.as_ref().map_or_else(|| display_orientation(&stream), |grid| grid.orientation).0;
         let time_base = stream.time_base();
+        let steady = Steady::of(&stream);
         let rate = stream.avg_frame_rate();
         let fps = if rate.numerator() > 0 && rate.denominator() > 0 { f64::from(rate) } else { 30.0 };
         let mut ctx = ff::codec::context::Context::from_parameters(stream.parameters())?;
@@ -1039,6 +1066,7 @@ impl VideoDecoder {
             stream_index,
             decoder,
             time_base,
+            steady,
             origin_us,
             sent_eof: false,
             eof: false,
@@ -1209,7 +1237,8 @@ impl VideoDecoder {
     }
 
     fn micros(&self, pts: i64) -> i64 {
-        (pts as f64 * f64::from(self.time_base) * 1e6).round() as i64 - self.origin_us
+        let at = pts as f64 * f64::from(self.time_base) * 1e6;
+        self.steady.as_ref().map_or(at, |steady| steady.exact(at)).round() as i64 - self.origin_us
     }
 
     /// Decodes the next frame in display order. `None` at end of stream.

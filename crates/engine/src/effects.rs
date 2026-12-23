@@ -413,9 +413,10 @@ mod tests {
 
     #[test]
     fn source_speed_and_keyframe_holds() {
+        use crate::retime::NEAR_US;
         let mut c = clip();
-        assert_eq!(source_time(&c, 2_000_000), 2_500_000);
-        assert_eq!(source_time(&c, 0), 500_000);
+        assert_eq!(source_time(&c, 2_000_000), 2_500_000 + NEAR_US);
+        assert_eq!(source_time(&c, 0), 500_000 + NEAR_US);
         let crop = Crop { left: 0.2, top: 0.0, right: 0.4, bottom: 0.1 };
         let circle = Mask { x: 0.1, width: 0.2, height: 0.4, feather: 0.2, ..Mask::default() };
         let a = Transform {

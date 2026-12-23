@@ -20,6 +20,7 @@ use crate::media::{Scaler, init};
 use crate::model::{AssetKind, CHANNELS, Clip, ClipContent, Project, SAMPLE_RATE, Track, TrackKind};
 use crate::render::{Pending, Renderer, Wait};
 use crate::replace::{in_use, remove, replace};
+use crate::retime::NEAR_US;
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
@@ -870,8 +871,9 @@ pub fn frame_time_us(index: u64, fps: u32) -> i64 {
     ((2 * index as i128 * 1_000_000 + fps as i128) / (2 * fps as i128)) as i64
 }
 
-/// Number of frames that start before `duration_us`.
+/// Number of frames that start before `duration_us`, without one it leaves less than `NEAR_US` of.
 pub(crate) fn frame_count(duration_us: i64, fps: u32) -> u64 {
+    let duration_us = duration_us - NEAR_US;
     if duration_us <= 0 {
         return 0;
     }
@@ -897,7 +899,7 @@ fn encode(
     renderer.use_mattes(cache_dir.to_path_buf(), Pending::Fail);
     let (w, h) = output_size(project, options, renderer.max_texture_dimension())?;
     let first_frame = frame_count(span.start, fps);
-    let total_frames = frame_count(span.end, fps) - first_frame;
+    let total_frames = (frame_count(span.end, fps) - first_frame).max(1);
     let first_sample = crate::audio::us_to_samples(span.start);
     let total_samples = crate::audio::us_to_samples(span.end) - first_sample;
 
@@ -1841,14 +1843,15 @@ mod tests {
     #[test]
     fn frame_count_covers_frames_that_start_before_the_end() {
         assert_eq!(frame_count(0, 30), 0);
-        assert_eq!(frame_count(1, 30), 1);
+        assert_eq!(frame_count(1, 30), 0);
         assert_eq!(frame_count(91_900_000, 30), 2757);
-        // A timeline ending on a rounded-up frame time has no frame at the end itself.
+        // A timeline ending on a frame's time has no frame at the end itself, also where cuts rounded it up.
         assert_eq!(frame_count(4_466_667, 30), 134);
-        assert_eq!(frame_count(4_466_668, 30), 135);
-        for d in [1, 33_333, 33_334, 1_000_000, 4_466_666, 4_466_667, 91_900_000] {
+        assert_eq!(frame_count(4_466_668, 30), 134);
+        assert_eq!(frame_count(4_470_000, 30), 135);
+        for d in [33_333, 33_334, 1_000_000, 4_466_666, 4_466_667, 91_900_000] {
             let n = frame_count(d, 30);
-            assert!(frame_time_us(n - 1, 30) < d && frame_time_us(n, 30) >= d, "{d}");
+            assert!(frame_time_us(n - 1, 30) < d && frame_time_us(n, 30) >= d - NEAR_US, "{d}");
         }
     }
 }

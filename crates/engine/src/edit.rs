@@ -5188,6 +5188,7 @@ mod tests {
     /// side and never takes a speed or sound, which would make it play or divide by its speed of 0.
     #[test]
     fn a_freeze_frame_holds_the_frame_at_the_playhead_and_trims_like_a_picture() {
+        use crate::retime::NEAR_US;
         let mut p = project();
         let add = |p: &mut Project, cmd| p.apply(cmd).unwrap().select[0].clone();
         let clip = add(&mut p, EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None });
@@ -5206,11 +5207,11 @@ mod tests {
             Some(ClipContent::Media { source_in_us, speed, volume, .. }) => (*source_in_us, *speed, *volume),
             _ => panic!("no media clip {id}"),
         };
-        assert_eq!(source(&p, &still), (2_000_000, 0.0, 0.0));
+        assert_eq!(source(&p, &still), (2_000_000 + NEAR_US, 0.0, 0.0));
         assert_eq!(p.find_clip(&title).map(|(ti, ci)| p.tracks[ti].clips[ci].start_us), Some(5_000_000));
         // Within a frame of the clip's start it goes before it, holding the frame shown there.
         let before = add(&mut p, freeze(10_000));
-        assert_eq!((source(&p, &before).0, main_layout(&p)[0]), (20_000, (0, 3000)));
+        assert_eq!((source(&p, &before).0, main_layout(&p)[0]), (20_000 + NEAR_US, (0, 3000)));
         // Trimmed from either edge it only gets longer or shorter.
         let trim = |start_us, duration_us| EditCmd::TrimClip {
             clip_id: still.clone(),
@@ -5220,9 +5221,9 @@ mod tests {
         };
         p.apply(trim(4_000_000, 1_000_000)).unwrap();
         p.apply(trim(4_000_000, 10_000_000)).unwrap();
-        assert_eq!((main_layout(&p)[2], source(&p, &still).0), ((4000, 10_000), 2_000_000));
+        assert_eq!((main_layout(&p)[2], source(&p, &still).0), ((4000, 10_000), 2_000_000 + NEAR_US));
         p.apply(trim(3_500_000, 10_500_000)).unwrap();
-        assert_eq!((main_layout(&p)[2], source(&p, &still).0), ((4000, 10_500), 2_000_000));
+        assert_eq!((main_layout(&p)[2], source(&p, &still).0), ((4000, 10_500), 2_000_000 + NEAR_US));
         for refused in [
             change(&still, "speed", 1.0.into()),
             change(&still, "volume", 1.0.into()),
@@ -5235,7 +5236,7 @@ mod tests {
         }
         // Split, it stays the same frame.
         p.apply(EditCmd::SplitClip { clip_id: still.clone(), at_us: 6_000_000 }).unwrap();
-        assert_eq!(source(&p, &p.tracks[0].clips[3].id.clone()), (2_000_000, 0.0, 0.0));
+        assert_eq!(source(&p, &p.tracks[0].clips[3].id.clone()), (2_000_000 + NEAR_US, 0.0, 0.0));
         // On an overlay track it pushes the rest of its clip along, also when stretched.
         let pip = add(&mut p, EditCmd::AddPictureInPicture { asset_id: "b".into(), start_us: 0, duration_us: None });
         let overlay = |p: &Project| {
