@@ -21,7 +21,7 @@ jobs:
         os: [windows-2022]
         # One after the other, clippy, the tests and the installers took 71 minutes on Windows, 33 on macOS and 27 on
         # Linux. On machines of their own a release waits only for the longest of them.
-        part: [test]
+        part: [test, engine-a, engine-b, engine-c]
     runs-on: ${{ matrix.os }}
     # Without a cache of main's, which only a run that passes saves, the Windows tests take over an hour.
     timeout-minutes: ${{ matrix.os == 'windows-2022' && matrix.part == 'test' && 90 || 60 }}
@@ -80,6 +80,8 @@ jobs:
         if: matrix.part == 'clippy'
       - run: cargo test --workspace --locked --no-fail-fast
         if: runner.os != 'macOS' && matrix.part == 'test'
+      - run: cargo test -p nuzky-engine --locked --no-fail-fast --test qa --test qa_effects -- --nocapture
+        if: startsWith(matrix.part, 'engine')
       # The engine tests draw frame numbers with drawtext, which only Homebrew's keg-only ffmpeg-full has.
       # Nuzky itself builds against ffmpeg.
       - name: cargo test --workspace --locked --no-fail-fast
