@@ -390,11 +390,11 @@ pub fn make(project: &Project, empty: &[EmptyClip]) -> Result<(Project, Vec<Stri
                 first.keyframes.clear();
             }
             let clip = &mut track.clips[at];
-            let silent_copy_above = clip.id != shot.clip_ids[0];
+            let over_itself = over_same_footage(project, &track.id, shot);
             if let ClipContent::Media { asset_id, source_in_us, speed, ramp, eye_contact, stabilize, volume, .. } =
                 &mut clip.content
             {
-                if !silent_copy_above && *volume == 0.0 {
+                if !over_itself && *volume == 0.0 {
                     *volume = detached_volume(&heard, shot);
                 }
                 *asset_id = place.id.clone();
@@ -435,6 +435,17 @@ pub fn make(project: &Project, empty: &[EmptyClip]) -> Result<(Project, Vec<Stri
     out.version = out.format();
     nuzky_session::validate(&out)?;
     Ok((out, left_out))
+}
+
+/// Whether a track under `track_id` shows the footage of `shot` meanwhile, so what is there is a silent copy of it, whole
+/// or trimmed, such as the person in front of a title.
+fn over_same_footage(project: &Project, track_id: &str, shot: &PlannedClip) -> bool {
+    let below = project.tracks.iter().filter(|t| t.kind == TrackKind::Video).take_while(|t| t.id != track_id);
+    below.flat_map(|t| &t.clips).any(|c| {
+        c.start_us < shot.start_us + shot.duration_us
+            && c.end_us() > shot.start_us
+            && media(project, c).is_some_and(|a| a.id == shot.asset_id)
+    })
 }
 
 /// How loud the sound taken off `shot` played, 0 when none was heard: new footage brings its own sound, which plays as loud.
@@ -1018,16 +1029,19 @@ mod tests {
         sound.id = new_id();
         let ClipContent::Media { volume, .. } = &mut sound.content else { unreachable!() };
         *volume = 0.6;
+        let mut trimmed = copy.clone();
+        (trimmed.id, trimmed.start_us, trimmed.duration_us) = (new_id(), copy.start_us + 500_000, 1_000_000);
         original.tracks[1].clips = vec![copy];
-        original.tracks[2].clips.push(sound);
+        original.tracks.insert(2, Track { id: new_id(), clips: vec![trimmed], ..original.tracks[1].clone() });
+        original.tracks[3].clips.push(sound);
         let volumes = |project: &Project| -> Vec<f32> {
             let (template, _) = make(project, &suggested(&clips(project))).unwrap();
             let shots = template.tracks.iter().filter(|t| t.kind == TrackKind::Video).flat_map(|t| &t.clips);
             shots.map(|c| if let ClipContent::Media { volume, .. } = &c.content { *volume } else { -1.0 }).collect()
         };
-        assert_eq!(volumes(&original), [0.8, 0.6, 0.0]);
-        original.tracks[2].muted = true;
-        assert_eq!(volumes(&original), [0.0, 0.0, 0.0]);
+        assert_eq!(volumes(&original), [0.8, 0.6, 0.0, 0.0]);
+        original.tracks[3].muted = true;
+        assert_eq!(volumes(&original), [0.0; 4]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
