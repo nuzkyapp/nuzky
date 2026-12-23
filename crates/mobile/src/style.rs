@@ -9,6 +9,7 @@ use anyhow::{Context, Error, Result, ensure};
 use nuzky_analysis::style::Template;
 use nuzky_core::speech::check_setup;
 use nuzky_core::style::StylePair;
+use nuzky_core::style_form::{self, End};
 use nuzky_engine::edit::new_id;
 use nuzky_mcp::style::{Hearing, Store, StyleAction, StyleView, TemplateView, project_template};
 use nuzky_mcp::transcript::Timing;
@@ -26,6 +27,14 @@ fn free(method: &str, args: &Args) -> Option<Result<Value>> {
         "styleAct" => args.read::<StyleAction>("action").and_then(|action| viewing(move |store| store.act(action))),
         "styleVersion" => args.read("index").and_then(|index| {
             jobs::spawn("library", move |_, _| Ok(json!({ "text": Store::default().version_text(index)? })))
+        }),
+        "rewriteStyle" => args.read::<Option<String>>("model").and_then(|model| {
+            jobs::spawn("library", move |_, _| {
+                if Store::default().to_rewrite()?.is_none() {
+                    return Ok(json!(End::Nothing));
+                }
+                Ok(json!(style_form::rewrite(model.and_then(crate::ai::asked).as_ref())?))
+            })
         }),
         "templatePreview" => measured(args).and_then(|(template, leave_out)| {
             jobs::spawn("library", move |_, _| Ok(json!(Store::default().adding_template(&template, &leave_out)?)))

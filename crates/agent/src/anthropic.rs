@@ -35,7 +35,7 @@ pub struct ClaudeRequest {
     pub model: String,
     pub effort: Option<String>,
     pub guide: String,
-    /// Nuzky's tools as MCP's `tools/list` lists them.
+    /// Nuzky's tools as MCP's `tools/list` lists them; null for a question without any.
     pub tools: Value,
     pub prompt: Message,
     /// The conversation as the Messages API takes it. The turn adds what it keeps once it ends.
@@ -123,11 +123,15 @@ fn converse(
     emit: &mut dyn FnMut(AgentEvent),
 ) -> (AgentEvent, bool) {
     let http = http();
-    let system = format!("{SYSTEM}\n\n{HERE}\n\n{}", req.guide);
-    let mut tools = deferred(&req.tools);
+    // Without tools it is a question outside the panel, whose guide is all the model is told.
+    let question = req.tools.is_null();
+    let system = if question { req.guide.clone() } else { format!("{SYSTEM}\n\n{HERE}\n\n{}", req.guide) };
+    let mut tools = if question { Vec::new() } else { deferred(&req.tools) };
     // The basic search, not the one that filters pages with code execution: that one adds about 5,900 tokens to every
     // request, this one 2,700, and a deferred search cannot be added later.
-    tools.push(json!({"type": "web_search_20250305", "name": "web_search", "max_uses": 5}));
+    if !question {
+        tools.push(json!({"type": "web_search_20250305", "name": "web_search", "max_uses": 5}));
+    }
     let mut answered = false;
     for _ in 0..MAX_ROUNDS {
         let addition = addition(&req.tools, messages);

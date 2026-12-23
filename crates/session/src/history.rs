@@ -15,7 +15,7 @@ use nuzky_engine::{
     Project,
     edit::{EditCmd, SplitLayout},
     format::{self, Migration},
-    model::ReelStatus,
+    model::{ReelStatus, WordCorrection},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -547,6 +547,25 @@ impl History {
         Ok(Some((read(&self.versions[at])?, before)))
     }
 
+    /// The word corrections the kept AI runs made, each as the run left it. Only the corrections of each version are
+    /// read, so a long history stays cheap.
+    fn run_corrections(&self) -> Vec<WordCorrection> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Corrected {
+            #[serde(default)]
+            word_corrections: Vec<WordCorrection>,
+        }
+        let read =
+            |v: &Version| serde_json::from_str::<Corrected>(&v.json).map(|c| c.word_corrections).unwrap_or_default();
+        let mut made = Vec::new();
+        for (at, version) in self.versions.iter().enumerate().filter(|(_, v)| v.run_id.is_some()) {
+            let before = self.versions[..at].iter().rfind(|v| !v.beside).map(read).unwrap_or_default();
+            made.extend(read(version).into_iter().filter(|correction| !before.contains(correction)));
+        }
+        made
+    }
+
     /// The label of the newest version a run made.
     pub(crate) fn run_label(&self, run_id: &str) -> Option<&str> {
         self.versions.iter().rev().find(|v| v.run_id.as_deref() == Some(run_id)).map(|v| v.label.as_str())
@@ -608,6 +627,15 @@ impl ProjectSession {
             return History::load(&storage::sidecar(&inner.path, HISTORY_SUFFIX)).run_versions(inner.migrations);
         }
         inner.history.run_versions(inner.migrations)
+    }
+
+    /// The word corrections AI runs made in the kept versions, which are no corrections of the creator's.
+    pub fn run_corrections(&self) -> Vec<WordCorrection> {
+        let inner = self.inner.lock().unwrap();
+        if inner.mode == Mode::ReadOnly {
+            return History::load(&storage::sidecar(&inner.path, HISTORY_SUFFIX)).run_corrections();
+        }
+        inner.history.run_corrections()
     }
 
     /// The project just before an AI run and as the run left it, or the last run that joined it for the same message,

@@ -4,9 +4,11 @@ import { create } from 'zustand';
 import { aiNews, learnedNews, learnedText } from '../../src/lib/styleText';
 import type { StyleAction, StylePairResult, StyleView } from '../../src/lib/types';
 import { listen } from '../modules/nuzky-engine';
+import { providerOf } from './ai';
 import { message, result, startJob, useEngine, waitJob } from './engine';
 import { say } from './Messages';
 import { allowModel, letGo, type Picked } from './picked';
+import { useSettings } from './settings';
 import { speechArgs } from './speech';
 import type { Job } from './types';
 
@@ -200,8 +202,32 @@ function ended(job: Job) {
   });
 }
 
+let rewriting = false;
+
+/** Has a style from an older Nuzky rewritten into today's form, once: the creator's own rules with the AI they edit with,
+ * after they agreed that it gets their style. The phone says so when it is done. */
+async function rewriteOld() {
+  if (rewriting) return;
+  rewriting = true;
+  try {
+    const { aiModel, aiConsent } = useSettings.getState();
+    const model = aiModel && aiConsent[providerOf(aiModel)] ? aiModel : null;
+    await result('rewriteStyle', { model });
+  } catch (e) {
+    // The style stays as it was and works as before; Nuzky tries again when it starts anew.
+    console.warn('Rewriting the style:', message(e));
+  } finally {
+    rewriting = false;
+  }
+}
+
 listen((kind, value) => {
-  if (kind === 'styleChanged') loadStyle();
+  if (kind === 'styleChanged') {
+    loadStyle();
+    rewriteOld();
+  } else if (kind === 'sync') {
+    if (!value.syncing) rewriteOld();
+  }
   else if (kind === 'stylePair') {
     const { learning } = get();
     // The first pair can end before the call that started the job is answered.
@@ -211,11 +237,15 @@ listen((kind, value) => {
 });
 
 // Read once the engine runs, so what changes later is known to be new.
-if (useEngine.getState().ready) loadStyle();
+const begin = () => {
+  loadStyle();
+  rewriteOld();
+};
+if (useEngine.getState().ready) begin();
 else {
   const unsubscribe = useEngine.subscribe((s) => {
     if (!s.ready) return;
     unsubscribe();
-    loadStyle();
+    begin();
   });
 }

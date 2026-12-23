@@ -2,8 +2,8 @@
 //! holds what Nuzky learned from each video (`evidence/`) and every version of the style
 //! (`versions.jsonl`, whose last line is the style as it is now). Learning only adds evidence. The
 //! style changes when the creator accepts, rejects, removes, reverts, edits or restores, and every
-//! change is a version. Writers hold `style/lock`; the MCP server only reads EDIT.md, which is
-//! always replaced whole.
+//! change is a version. Writers hold `style/lock`, and EDIT.md is always replaced whole. Once after an update
+//! Nuzky rewrites a style of an older form by itself (`Store::rewrite`), a version like any other.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -14,13 +14,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
 use nuzky_analysis::Word;
-use nuzky_analysis::style::doc::{self, Doc, OVERVIEW, RARE};
+use nuzky_analysis::style::doc::{self, Doc, ForAgent, Label, OVERVIEW, RARE, Topic};
 use nuzky_analysis::style::{
     self as learning, Alignment, Caption, CaptionLook, Choice, Correction, Framing, Learned, Picture, Piece, Place,
     Rule, Source, Template, ZoomChange,
 };
 use nuzky_engine::effects::framing_at;
-use nuzky_engine::model::{Asset, AssetKind, ClipContent, Project, TextStyle, unit_of};
+use nuzky_engine::model::{Asset, AssetKind, ClipContent, Project, TextStyle, WordCorrection, unit_of};
 use nuzky_engine::speech::is_heard;
 use nuzky_session::ProjectSession;
 use nuzky_session::transcripts::{Record, TranscriptStore};
@@ -36,7 +36,14 @@ const MAX_EVIDENCE: usize = 12;
 const READ_LIMIT: u64 = 64 << 20;
 /// Less of the cut's speech found in the recording means the cut was not made from it.
 const MIN_MATCH: f32 = 0.6;
-const MAX_OWN_RULE: usize = 500;
+pub const MAX_OWN_RULE: usize = 1200;
+/// Among the names learning leaves alone, says the style is written in today's form, or that the creator put it back as
+/// it was, so it is rewritten once. A name there, since older versions of Nuzky keep and sync every one, and drop a
+/// field they do not know.
+const FORM: &str = "form-2";
+/// The version code alone made of a style in an older form, and the one an AI rewrote the creator's own rules in.
+const REARRANGED: &str = "Rewrote the file so it reads better";
+const REWRITTEN: &str = "AI: Rewrote your rules so they read better";
 
 /// Why learning leaves a rule alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,6 +187,18 @@ pub struct StyleView {
     pub sources: Vec<LearnedFrom>,
     /// Newest first.
     pub versions: Vec<StyleVersion>,
+    /// The version Nuzky rewrote into a new form by itself, while the style builds on it.
+    pub rewritten: Option<Rewritten>,
+}
+
+/// A style Nuzky rewrote into a new form by itself, once after an update.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "StyleRewritten"))]
+pub struct Rewritten {
+    pub version: u64,
+    /// The version as it was before, which restoring puts back.
+    pub before: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -423,6 +442,26 @@ pub enum StyleAction {
         text: String,
         #[serde(default)]
         was: Option<String>,
+        /// What the rule is about; left out, editing in general.
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional, type = "string"))]
+        topic: Option<Topic>,
+        /// The client, series or kind of video it is only for, such as "podcasts"; left out, every video.
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        only_for: Option<String>,
+        /// Both this rule and the one SIMILAR_RULE named hold.
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        beside: Option<bool>,
+    },
+    /// Sets a row of Settings, which Nuzky's tools apply by themselves; empty `value` removes it.
+    SetValue {
+        /// edit_transcript shorten_pauses_us, edit_transcript keep_before_word_us, edit_transcript keep_after_word_us,
+        /// build_captions max_words, build_captions max_chars or build_captions y.
+        name: String,
+        /// Microseconds, a count, or y as a fraction of the height from the middle.
+        value: String,
     },
     /// The whole EDIT.md as the creator wrote it, over the version they started from.
     #[serde(rename_all = "camelCase")]
@@ -469,6 +508,24 @@ impl Shared {
     /// No style: the guide's defaults.
     pub fn is_default(&self) -> bool {
         self.same(&Shared::default())
+    }
+
+    /// Whether the style is in today's form, or the creator chose the form it has.
+    pub fn in_form(&self) -> bool {
+        self.frozen.contains_key(FORM)
+    }
+
+    /// Whether the last change of the style was Nuzky rewriting it into today's form.
+    pub fn only_rewritten(&self) -> bool {
+        self.label == REWRITTEN || self.label == REARRANGED
+    }
+
+    /// The style as one the creator chose, which is not rewritten again.
+    pub fn chosen(mut self) -> Self {
+        if self.text.is_some() {
+            self.frozen.insert(FORM.to_owned(), Frozen::Edited);
+        }
+        self
     }
 }
 
@@ -604,7 +661,11 @@ impl Store {
             "STYLE_CHANGED: your style changed meanwhile; look at it again before replacing it"
         );
         let accepted = learned.rules.iter().map(|r| (r.title.to_owned(), accept(r))).collect();
-        self.commit(&versions, label, Some(replacing(&current, learned)), accepted, BTreeMap::new())?;
+        let mut frozen = BTreeMap::new();
+        if current.text.is_none() || current.frozen.contains_key(FORM) {
+            frozen.insert(FORM.to_owned(), Frozen::Edited);
+        }
+        self.commit(&versions, label, Some(replacing(&current, learned)), accepted, frozen)?;
         self.show(&self.read_versions()?)
     }
 
@@ -688,22 +749,10 @@ impl Store {
                         seen.get(i).is_none_or(|text| *text == rule.text),
                         "STYLE_CHANGED: the suggestion {title} changed meanwhile; look at it again"
                     );
-                    doc.set(doc::rule_heading(rule.title).expect("learned rules have headings"), rule.text.clone());
-                    doc.rebuild_settings(Some((rule.title, &rule.settings)));
+                    doc.set_rule(rule, |name| !frozen.contains_key(name));
                     accepted.insert(rule.title.to_owned(), accept(rule));
                 }
-                if !frozen.contains_key("header") && doc.preamble_is_ours() {
-                    doc.set_preamble(format!("{}\n", learned.header));
-                }
-                if !frozen.contains_key("overview") {
-                    doc.set(OVERVIEW, learned.overview.clone());
-                }
-                if !frozen.contains_key("rare") {
-                    match &learned.rare {
-                        Some(rare) => doc.set(RARE, rare.clone()),
-                        None => doc.remove(RARE),
-                    }
-                }
+                learned.around(&mut doc, |name| !frozen.contains_key(name));
                 match &titles[..] {
                     [one] => format!("Accepted {one}"),
                     many => format!("Accepted {} rules", many.len()),
@@ -716,29 +765,38 @@ impl Store {
                 format!("Rejected {title}")
             }
             StyleAction::Remove { title } => {
-                let heading = rule_in(&doc, &title)?;
-                doc.remove(heading);
-                doc.rebuild_settings(None);
+                rule_in(&doc, &title)?;
+                doc.remove_rule(&title, |name| !frozen.contains_key(name));
                 accepted.remove(&title);
                 frozen.insert(title.clone(), Frozen::Removed);
                 format!("Removed {title}")
             }
             StyleAction::Revert { title } => {
                 let heading = doc::rule_heading(&title).with_context(|| format!("UNKNOWN_RULE: {title}"))?;
-                let now = doc.get(heading).map(str::to_owned);
+                // In today's form both, so a rule only rewritten into it is the same rule.
+                let formed = |v: &Version| {
+                    let mut doc = Doc::parse(v.text.as_deref().unwrap_or(""));
+                    let mut accepted = v.accepted.clone();
+                    rearrange(&mut doc, &mut accepted, &v.frozen);
+                    (doc, accepted)
+                };
+                let now = formed(&current).0.get(heading).map(str::to_owned);
                 // Before the first version there was no style.
                 let default = Version::default();
-                let older = versions
+                let (then, older) = versions
                     .iter()
                     .rev()
                     .skip(1)
                     .chain([&default])
-                    .find(|v| Doc::parse(v.text.as_deref().unwrap_or("")).get(heading).map(str::to_owned) != now)
+                    .map(formed)
+                    .find(|(doc, _)| doc.get(heading).map(str::to_owned) != now)
                     .with_context(|| format!("NOTHING_TO_REVERT: {title} has not changed"))?;
-                let then = Doc::parse(older.text.as_deref().unwrap_or(""));
                 match then.get(heading) {
                     Some(text) => doc.set(heading, text.to_owned()),
                     None => doc.remove(heading),
+                }
+                if !frozen.contains_key(&doc::evidence_name(&title)) {
+                    doc.set_evidence(&title, then.evidence(&title));
                 }
                 let rows: Vec<(String, String)> = then
                     .settings()
@@ -746,7 +804,7 @@ impl Store {
                     .filter(|(name, _)| learning::SETTINGS.contains(&(name.as_str(), title.as_str())))
                     .collect();
                 doc.rebuild_settings(Some((&title, &rows)));
-                match older.accepted.get(&title) {
+                match older.get(&title) {
                     Some(a) => accepted.insert(title.clone(), a.clone()),
                     None => accepted.remove(&title),
                 };
@@ -760,10 +818,19 @@ impl Store {
             }
             StyleAction::LearnAgain { title } => {
                 ensure!(frozen.remove(&title).is_some(), "UNKNOWN_RULE: learning does not leave {title} alone");
+                frozen.remove(&doc::evidence_name(&title));
                 format!("Learn {title} again")
             }
-            StyleAction::SetOwn { index, text, was } => {
-                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            StyleAction::SetOwn { index, text, was, topic, only_for, beside } => {
+                let line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+                let mut text = line(&text);
+                if !text.is_empty() && (topic.is_some() || only_for.is_some()) {
+                    let (said, bare) = Label::of(&text);
+                    let only_for = only_for.map(|only| line(&only)).filter(|only| !only.is_empty());
+                    let label =
+                        Label { topic: topic.unwrap_or(said.topic), only_for: only_for.or(said.only_for.clone()) };
+                    text = label.on(bare);
+                }
                 ensure!(text.chars().count() <= MAX_OWN_RULE, "TOO_LONG: keep a rule under {MAX_OWN_RULE} characters");
                 let own = doc.own();
                 ensure!(index.is_none_or(|i| i < own.len()), "UNKNOWN_RULE: that rule of yours is gone");
@@ -772,6 +839,16 @@ impl Store {
                     "STYLE_CHANGED: that rule of yours changed meanwhile; read the style again"
                 );
                 ensure!(index.is_some() || !text.is_empty(), "INVALID_ARGUMENTS: write the rule first");
+                if !by.is_empty()
+                    && index.is_none()
+                    && beside != Some(true)
+                    && let Some(i) = similar(&own, &text)
+                {
+                    bail!(
+                        "SIMILAR_RULE: nothing was added, since rule {i} of the creator is about the same: {:?}. When the new one refines or replaces it, change that one with index {i} and was, keeping what still holds of it. Only when both hold side by side, add this one with beside true.",
+                        own[i]
+                    );
+                }
                 doc.set_own(index, (!text.is_empty()).then_some(text.as_str()));
                 match (index, text.is_empty()) {
                     (None, _) => "Added your rule",
@@ -779,6 +856,30 @@ impl Store {
                     (Some(_), true) => "Removed your rule",
                 }
                 .to_owned()
+            }
+            StyleAction::SetValue { name, value } => {
+                let (name, value) = (name.trim(), value.trim());
+                let takes = Defaults::takes(name, value);
+                ensure!(takes.is_some(), "INVALID_ARGUMENTS: no value {name}; the values are {}", VALUES.join(", "));
+                ensure!(value.is_empty() || takes == Some(true), "INVALID_ARGUMENTS: {name} cannot be {value:?}");
+                if !frozen.contains_key(FORM) {
+                    rearrange(&mut doc, &mut accepted, &frozen);
+                }
+                let before = doc.settings();
+                doc.set_value(name, (!value.is_empty()).then_some(value));
+                ensure!(doc.settings() != before, "INVALID_ARGUMENTS: {name} already is that");
+                // The creator said the value, so learning leaves the rule it belongs to alone, which says the same.
+                if let Some((_, owner)) = learning::SETTINGS.iter().find(|(row, _)| *row == name)
+                    && let Some(heading) = doc::rule_heading(owner)
+                    && let Some(text) = doc.get(heading).map(str::to_owned)
+                {
+                    let old = before.iter().find(|(row, _)| row == name).and_then(|(_, old)| in_words(name, old));
+                    if let (Some(old), Some(new)) = (old, in_words(name, value)) {
+                        doc.set(heading, text.replace(&old, &new));
+                    }
+                    frozen.insert((*owner).to_owned(), Frozen::Edited);
+                }
+                format!("{} {name}", if value.is_empty() { "Removed" } else { "Set" })
             }
             StyleAction::SetText { text, base_version } => {
                 ensure!(
@@ -802,6 +903,9 @@ impl Store {
                 };
                 doc = Doc::parse(version.text.as_deref().unwrap_or(""));
                 (accepted, frozen) = (version.accepted.clone(), version.frozen.clone());
+                if version.text.is_some() {
+                    frozen.insert(FORM.to_owned(), Frozen::Edited);
+                }
                 format!("Restored: {}", version.label.strip_prefix("Restored: ").unwrap_or(&version.label))
             }
             StyleAction::Reset => {
@@ -818,6 +922,9 @@ impl Store {
         };
         tidy(&mut doc, &frozen);
         let text = (!doc.is_empty()).then(|| doc.text());
+        if current.text.is_none() && text.is_some() {
+            frozen.insert(FORM.to_owned(), Frozen::Edited);
+        }
         self.commit(&versions, &format!("{by}{label}"), text, accepted, frozen)?;
         versions = self.read_versions()?;
         self.show(&versions)
@@ -836,6 +943,17 @@ impl Store {
         })
     }
 
+    /// Whether nothing but Nuzky's own rewriting changed the style since it was `synced`.
+    pub fn only_rewritten_since(&self, synced: &Shared) -> Result<bool> {
+        let _lock = self.lock()?;
+        let versions = self.synced()?;
+        let by_nuzky = |v: &Version| v.label == REWRITTEN || v.label == REARRANGED;
+        let rewrites = versions.iter().rev().take_while(|v| by_nuzky(v)).count();
+        let as_synced =
+            |v: &Version| (&v.text, &v.accepted, &v.frozen) == (&synced.text, &synced.accepted, &synced.frozen);
+        Ok(rewrites > 0 && versions.iter().rev().take(rewrites + 1).any(as_synced))
+    }
+
     /// Makes `shared`, a style from the account, the style, as a version called `label`, but only
     /// while the style is still `over`; false when it changed meanwhile.
     pub fn take_shared(&self, shared: &Shared, over: &Shared, label: &str) -> Result<bool> {
@@ -849,6 +967,94 @@ impl Store {
         }
         self.commit(&versions, label, shared.text.clone(), shared.accepted.clone(), shared.frozen.clone())?;
         Ok(true)
+    }
+
+    /// The creator's own rules as a style in an older form has them, for an AI to rewrite, and its version; none once
+    /// the style is in today's form.
+    pub fn to_rewrite(&self) -> Result<Option<(u64, Vec<String>)>> {
+        // Without a style there is nothing to rewrite, and looking leaves no files behind.
+        if !self.edit_md().exists() {
+            return Ok(None);
+        }
+        let _lock = self.lock()?;
+        let current = self.synced()?.pop().unwrap_or_default();
+        let old = current.text.filter(|_| !current.frozen.contains_key(FORM));
+        Ok(old.map(|text| (current.index, Doc::parse(&text).own_whole())))
+    }
+
+    /// Held while an AI rewrites the style, so one window asks it at a time; none while another one does.
+    pub fn rewriting(&self) -> Result<Option<File>> {
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.own_dir().join("rewriting"))
+            .context("Opening the style's rewriting lock")?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(error)) => Err(error).context("Locking the style's rewriting"),
+        }
+    }
+
+    fn tries_path(&self) -> PathBuf {
+        self.own_dir().join("rewrite-tries.json")
+    }
+
+    /// How many times an AI failed to rewrite the creator's rules `own`, whatever else of the style changed since.
+    pub fn tries(&self, own: &[String]) -> u32 {
+        let tried = fs::read(self.tries_path()).ok().and_then(|b| serde_json::from_slice::<(u64, u32)>(&b).ok());
+        tried.filter(|(of, _)| *of == fingerprint(own)).map_or(0, |(_, times)| times)
+    }
+
+    /// Notes that an AI failed to rewrite the creator's rules `own`.
+    pub fn tried(&self, own: &[String]) -> Result<()> {
+        write_whole(&self.tries_path(), &serde_json::to_vec(&(fingerprint(own), self.tries(own) + 1))?)
+    }
+
+    /// Brings the style, while it is still version `seen`, into today's form as a version: the learned rules by
+    /// themselves, the creator's own as `own`. Without `own` theirs stay as they are and the style still waits for an
+    /// AI. False when it changed nothing. The version is as old as the one it rewrites, so a change made meanwhile on
+    /// another computer wins over it.
+    pub fn rewrite(&self, seen: u64, own: Option<&[String]>) -> Result<bool> {
+        let _lock = self.lock()?;
+        let versions = self.synced()?;
+        let current = versions.last().cloned().unwrap_or_default();
+        ensure!(current.index == seen, "STYLE_CHANGED: your style changed while it was rewritten");
+        let Some(old) = current.text.clone().filter(|_| !current.frozen.contains_key(FORM)) else { return Ok(false) };
+        let (mut doc, mut accepted, mut frozen) = (Doc::parse(&old), current.accepted, current.frozen);
+        rearrange(&mut doc, &mut accepted, &frozen);
+        if let Some(own) = own {
+            doc.set_all_own(own);
+        }
+        let done = own.is_some() || doc.own_whole().is_empty();
+        let text = doc.text();
+        if done {
+            frozen.insert(FORM.to_owned(), Frozen::Edited);
+        } else if text == old {
+            return Ok(false);
+        }
+        let label = if own.is_some() { REWRITTEN } else { REARRANGED };
+        self.commit_at(&versions, label, Some(text), accepted, frozen, current.at_ms + 1)?;
+        Ok(true)
+    }
+
+    /// What an agent follows of the style, none without one: in today's form whatever form the file has, and without
+    /// the evidence. A style whose versions cannot be read is read as the file has it.
+    pub fn for_agent(&self) -> Option<ForAgent> {
+        let file = fs::read_to_string(self.edit_md()).ok().filter(|text| !text.trim().is_empty())?;
+        let known = self.lock().and_then(|_lock| self.synced()).map(|mut versions| versions.pop().unwrap_or_default());
+        let mut doc = Doc::parse(&file);
+        match known {
+            Ok(current) if current.text.as_deref() == Some(&file) => {
+                rearrange(&mut doc, &mut current.accepted.clone(), &current.frozen);
+                return Some(doc.for_agent(|name| current.frozen.get(name) == Some(&Frozen::Edited)));
+            }
+            Ok(_) => {}
+            Err(error) => log::warn!("Reading EDIT.md without its versions: {error:#}"),
+        }
+        // Whatever the creator may have written where stays unknown, so the agent gets it all.
+        Some(doc.for_agent(|_| true))
     }
 
     /// The versions, after recording a change made to EDIT.md outside Nuzky.
@@ -903,10 +1109,22 @@ impl Store {
         accepted: BTreeMap<String, Accepted>,
         frozen: BTreeMap<String, Frozen>,
     ) -> Result<()> {
+        self.commit_at(versions, label, text, accepted, frozen, now_ms())
+    }
+
+    fn commit_at(
+        &self,
+        versions: &[Version],
+        label: &str,
+        text: Option<String>,
+        accepted: BTreeMap<String, Accepted>,
+        frozen: BTreeMap<String, Frozen>,
+        at_ms: u64,
+    ) -> Result<()> {
         // The version is the commit point; a file not written yet is finished on the next change.
         let index = versions.last().map_or(1, |v| v.index + 1);
         write_whole(&self.writing_path(), index.to_string().as_bytes())?;
-        self.append(versions, label, text.clone(), accepted, frozen, now_ms())?;
+        self.append(versions, label, text.clone(), accepted, frozen, at_ms)?;
         write_style(&self.edit_md(), text.as_deref())?;
         fs::remove_file(self.writing_path()).context("Finishing a change of the style")
     }
@@ -1084,24 +1302,136 @@ impl Store {
                 .rev()
                 .map(|v| StyleVersion { index: v.index, label: v.label.clone(), at_ms: v.at_ms })
                 .collect(),
+            rewritten: rewritten(versions),
             text: current.text,
         })
     }
 }
 
-/// The style as an agent reads it: what the app shows, with the first moments of each
-/// suggestion and the newest versions.
-pub fn for_agent(view: &StyleView) -> Result<serde_json::Value> {
+/// The same number for the same rules, also in another run of Nuzky.
+fn fingerprint(rules: &[String]) -> u64 {
+    let mut hash = nuzky_session::hash::FNV_OFFSET;
+    rules.iter().for_each(|rule| nuzky_session::hash::hash_bytes(&mut hash, format!("{rule}\n").as_bytes()));
+    hash
+}
+
+/// The last time Nuzky rewrote the style into a new form by itself, unless the creator restored a version since.
+fn rewritten(versions: &[Version]) -> Option<Rewritten> {
+    let by_nuzky = |i: usize| {
+        let (now, before) = (&versions[i], &versions[i - 1]);
+        let marked = now.frozen.contains_key(FORM) && !before.frozen.contains_key(FORM);
+        before.text.is_some()
+            && now.text.is_some()
+            && now.text != before.text
+            && !now.label.trim_start_matches("AI: ").starts_with("Restored: ")
+            && (marked || now.label == REARRANGED)
+    };
+    let at = (1..versions.len()).rfind(|&i| by_nuzky(i))?;
+    let restored = |v: &Version| v.label.trim_start_matches("AI: ").starts_with("Restored: ");
+    if versions[at..].iter().any(|v| restored(v) || v.text.is_none()) {
+        return None;
+    }
+    let first = (1..=at).rev().take_while(|&i| by_nuzky(i)).last()?;
+    Some(Rewritten { version: versions[at].index, before: versions[first - 1].index })
+}
+
+/// Sets the rules learning wrote apart from their evidence, as learning writes them today. What the creator changed by
+/// hand stays as they wrote it.
+fn rearrange(doc: &mut Doc, accepted: &mut BTreeMap<String, Accepted>, frozen: &BTreeMap<String, Frozen>) {
+    let ours = |title: &str| accepted.contains_key(title) && frozen.get(title) != Some(&Frozen::Edited);
+    for (title, choices) in doc.arrange(&ours) {
+        match choices {
+            Some(choices) => {
+                if let Some(rule) = accepted.get_mut(title) {
+                    let words: Vec<String> = choices.iter().map(|c| format!("{} as {}", c.name, c.value)).collect();
+                    rule.summary = format!("Write {}", words.join(", "));
+                    rule.choices = choices;
+                }
+            }
+            None => drop(accepted.remove(title)),
+        }
+    }
+    doc.arrange_around(!frozen.contains_key("header"), !frozen.contains_key("overview"));
+}
+
+/// The first of the creator's rules `text` seems to say again or refine: most words of the shorter one are in the
+/// other, by how they start, so another ending is the same word. Rules for different things are never similar.
+fn similar(own: &[String], text: &str) -> Option<usize> {
+    let words = |rule: &str| -> std::collections::BTreeSet<String> {
+        let words = rule.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 4);
+        words.map(|w| w.to_lowercase().chars().take(5).collect()).collect()
+    };
+    let (label, bare) = Label::of(text);
+    let new = words(bare);
+    own.iter().position(|rule| {
+        let (other, bare) = Label::of(rule);
+        let old = words(bare);
+        let shared = new.intersection(&old).count();
+        let least = new.len().min(old.len());
+        let scope = |label: &Label| label.only_for.as_ref().map(|only| only.to_lowercase());
+        scope(&label) == scope(&other)
+            && (bare.eq_ignore_ascii_case(Label::of(text).1) || (least >= 2 && shared * 2 >= least && shared >= 2))
+    })
+}
+
+/// The style as an agent reads it: the creator's own rules with the places `change_style` names them by, the learned
+/// rules without their evidence, and what learning suggests. With `whole` also EDIT.md itself, which changing its text
+/// needs, the moments behind each suggestion, what was learned from and the newest versions.
+pub fn for_agent(view: &StyleView, style: Option<ForAgent>, whole: bool) -> Result<serde_json::Value> {
     let mut value = serde_json::to_value(view)?;
+    if let Some(style) = &style {
+        // `own` lists the rules `change_style` can name. The creator may have written more: lines a rule goes on to,
+        // paragraphs, sections of their own.
+        let listed: std::collections::BTreeSet<&str> = view.own.iter().map(String::as_str).collect();
+        let text = [&style.own, &style.covers].into_iter().filter(|part| !part.is_empty());
+        let text = text.map(String::as_str).collect::<Vec<_>>().join("\n\n");
+        let more = |line: &str| !line.trim().is_empty() && line.strip_prefix("- ").is_none_or(|r| !listed.contains(r));
+        if text.lines().any(more) {
+            value["own_text"] = text.into();
+        }
+    }
+    value["learned"] = style.map(|style| style.learned).into();
     for suggestion in value["suggestions"].as_array_mut().into_iter().flatten() {
-        if let Some(moments) = suggestion["moments"].as_array_mut() {
-            moments.truncate(4);
+        if whole {
+            if let Some(moments) = suggestion["moments"].as_array_mut() {
+                moments.truncate(4);
+            }
+        } else if let Some(suggestion) = suggestion.as_object_mut() {
+            suggestion.remove("moments");
+            suggestion.remove("text");
         }
     }
     if let Some(versions) = value["versions"].as_array_mut() {
-        versions.truncate(10);
+        versions.truncate(if whole { 10 } else { 1 });
+    }
+    if !whole && let Some(value) = value.as_object_mut() {
+        for left_out in ["text", "sources", "rules", "rewritten"] {
+            value.remove(left_out);
+        }
     }
     Ok(value)
+}
+
+/// The values of Settings an agent can set for the creator.
+const VALUES: &[&str] = &[
+    "edit_transcript shorten_pauses_us",
+    "edit_transcript keep_before_word_us",
+    "edit_transcript keep_after_word_us",
+    "build_captions max_words",
+    "build_captions max_chars",
+    "build_captions y",
+];
+
+/// How the learned rule a value belongs to says it in words.
+fn in_words(name: &str, value: &str) -> Option<String> {
+    match name {
+        "edit_transcript shorten_pauses_us" => Some(format!("{} ms", (value.parse::<i64>().ok()? + 500) / 1000)),
+        "build_captions y" => {
+            let y: f64 = value.parse().ok()?;
+            Some(format!("{:.0}% of the frame height (transform y {y:.2})", (y + 0.5) * 100.0))
+        }
+        _ => None,
+    }
 }
 
 /// The rows of EDIT.md's Settings that stand in for tool arguments an agent leaves out, read anew
@@ -1127,6 +1457,20 @@ impl Defaults {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self { template, ..Self::default() },
             Err(e) => Self { unreadable: Some(e.to_string()), template, ..Self::default() },
         }
+    }
+
+    /// Whether the row `name` takes `value`; none for a row that is not in `VALUES`.
+    fn takes(name: &str, value: &str) -> Option<bool> {
+        let mut read = Self { rows: vec![(name.to_owned(), value.to_owned())], ..Self::default() };
+        Some(match name {
+            "edit_transcript shorten_pauses_us" => read.pause_us().is_some(),
+            "edit_transcript keep_before_word_us" => read.keep_before_word_us().is_some(),
+            "edit_transcript keep_after_word_us" => read.keep_after_word_us().is_some(),
+            "build_captions max_words" => read.max_words().is_some(),
+            "build_captions max_chars" => read.max_chars().is_some(),
+            "build_captions y" => read.caption_y().is_some(),
+            _ => return None,
+        })
     }
 
     /// Where new captions sit: their middle's offset from the frame's middle, a share of its height.
@@ -1268,13 +1612,15 @@ fn adding(
     let replaces: Vec<String> =
         rules.iter().filter(|r| doc.rules().contains(&r.title)).map(|r| r.title.to_owned()).collect();
     for rule in &rules {
-        doc.set(doc::rule_heading(rule.title).expect("template rules have headings"), rule.text.clone());
-        doc.rebuild_settings(Some((rule.title, &rule.settings)));
+        doc.set_rule(rule, |name| !frozen.contains_key(name));
         accepted.insert(rule.title.to_owned(), Accepted { template: Some(template.name.clone()), ..accept(rule) });
         frozen.remove(rule.title);
     }
     if doc.preamble().trim().is_empty() {
         doc.set_preamble(doc::PREAMBLE.to_owned());
+    }
+    if current.text.is_none() {
+        frozen.insert(FORM.to_owned(), Frozen::Edited);
     }
     Ok((doc.text(), accepted, frozen, replaces))
 }
@@ -1290,7 +1636,9 @@ fn replacing(current: &Version, learned: &Learned) -> String {
     rows.extend(old.settings().into_iter().filter(|(name, _)| {
         matches!(name.as_str(), "edit_transcript keep_before_word_us" | "edit_transcript keep_after_word_us")
     }));
-    doc.set(doc::SETTINGS_HEADING, learning::settings_block(&rows));
+    if !rows.is_empty() {
+        doc.set(doc::SETTINGS_HEADING, learning::settings_block(&rows));
+    }
     doc.text()
 }
 
@@ -1327,6 +1675,9 @@ fn tidy(doc: &mut Doc, frozen: &BTreeMap<String, Frozen>) {
     }
     if !frozen.contains_key("rare") {
         doc.remove(RARE);
+    }
+    if !frozen.contains_key("header") {
+        doc.remove_evidence(|name| !frozen.contains_key(name));
     }
     if !frozen.contains_key("header") && doc.preamble_is_ours() {
         doc.set_preamble(if doc.blocks.len() > 1 { doc::PREAMBLE.to_owned() } else { String::new() });
@@ -1568,6 +1919,16 @@ const MIN_ZOOM: f32 = 0.03;
 /// zoomed. The recording is every transcribed video it hears, one after another. None when it
 /// hears no transcribed speech or plays everything that was recorded.
 pub fn project_evidence(project: &Project, path: &Path, transcripts: &TranscriptStore) -> Result<Option<Evidence>> {
+    evidence_without(project, path, transcripts, &[])
+}
+
+/// `project_evidence` without the word corrections `left_out`.
+fn evidence_without(
+    project: &Project,
+    path: &Path,
+    transcripts: &TranscriptStore,
+    left_out: &[WordCorrection],
+) -> Result<Option<Evidence>> {
     let heard = crate::transcript::heard_assets(project);
     let mut records = Vec::new();
     for asset in project.assets.iter().filter(|a| heard.contains(&a.id)) {
@@ -1645,6 +2006,7 @@ pub fn project_evidence(project: &Project, path: &Path, transcripts: &Transcript
     let corrections = project
         .word_corrections
         .iter()
+        .filter(|c| !left_out.contains(c))
         .filter_map(|c| {
             let word =
                 derived.words.iter().find(|w| w.asset_id == c.asset_id && w.source_start_us == c.source_start_us)?;
@@ -1765,6 +2127,9 @@ pub struct Moment {
     path: PathBuf,
     edited: bool,
     runs: Option<(Project, Option<Project>)>,
+    /// What AI runs corrected in the transcript. The AI corrects words by this very style, so its corrections would
+    /// back themselves.
+    corrected: Vec<WordCorrection>,
     /// Where the creator's settings are read again when the lesson is worked out, as they may turn learning off
     /// while an export runs.
     style: PathBuf,
@@ -1802,7 +2167,8 @@ fn moment_for(
     if edited && runs.is_none() {
         return Ok(None);
     }
-    Ok(Some(Moment { project, path: session.path(), edited, runs, style: store.dir.clone() }))
+    let corrected = session.run_corrections();
+    Ok(Some(Moment { project, path: session.path(), edited, runs, corrected, style: store.dir.clone() }))
 }
 
 impl Moment {
@@ -1820,6 +2186,9 @@ impl Moment {
                     return Ok(None);
                 }
             }
+        }
+        if self.project.word_corrections.iter().any(|c| self.corrected.contains(c)) {
+            return evidence_without(&self.project, &self.path, transcripts, &self.corrected);
         }
         Ok(Some(evidence))
     }
@@ -2080,6 +2449,10 @@ mod tests {
         }
     }
 
+    fn own(index: Option<usize>, text: String, was: Option<String>) -> StyleAction {
+        StyleAction::SetOwn { index, text, was, topic: None, only_for: None, beside: None }
+    }
+
     fn add(store: &Store, evidence: Evidence) -> StyleView {
         store.keep_evidence(evidence).unwrap();
         store.view().unwrap()
@@ -2185,7 +2558,7 @@ mod tests {
         let (store, dir) = store();
         let view = add(&store, evidence("talk", 120_000));
         store.act(StyleAction::Accept { titles: titles(&view), seen: Vec::new() }).unwrap();
-        store.act(StyleAction::SetOwn { index: None, text: "Never cut my sign-off.".into(), was: None }).unwrap();
+        store.act(own(None, "Never cut my sign-off.".into(), None)).unwrap();
         let leave_out = vec!["Music under the voice".to_owned()];
         let preview = store.adding_template(&template(), &leave_out).unwrap();
         assert_eq!(preview.replaces, ["Pauses"]);
@@ -2219,7 +2592,7 @@ mod tests {
     #[test]
     fn own_rules_and_hand_edits_outlive_learning() {
         let (store, dir) = store();
-        store.act(StyleAction::SetOwn { index: None, text: "Never cut  the product name.".into(), was: None }).unwrap();
+        store.act(own(None, "Never cut  the product name.".into(), None)).unwrap();
         assert!(file(&dir).unwrap().contains("## Your rules\n\nThe creator's own instructions."), "{:?}", file(&dir));
         let view = add(&store, evidence("talk", 120_000));
         let view = store.act(StyleAction::Accept { titles: titles(&view), seen: Vec::new() }).unwrap();
@@ -2267,7 +2640,7 @@ mod tests {
         let view = add(&store, evidence("talk", 120_000));
         let accepted = store.act(StyleAction::Accept { titles: titles(&view), seen: Vec::new() }).unwrap();
         let learned = file(&dir).unwrap();
-        let outside = learned.replace("Cut every earlier attempt", "Cut each earlier attempt");
+        let outside = learned.replace("cut every earlier attempt", "cut each earlier attempt");
         assert_ne!(outside, learned);
         fs::write(dir.join("EDIT.md"), outside).unwrap();
         // Edited while Nuzky was closed: the version says when, so a newer change on another computer wins over it.
@@ -2316,18 +2689,16 @@ mod tests {
         let mut versions = fs::OpenOptions::new().append(true).open(dir.join("style/versions.jsonl")).unwrap();
         versions.write_all(b"{\"index\":99,\"lab").unwrap();
         drop(versions);
-        store.act(StyleAction::SetOwn { index: None, text: "Keep it short.".into(), was: None }).unwrap();
+        store.act(own(None, "Keep it short.".into(), None)).unwrap();
         let view = store.view().unwrap();
         assert_eq!(view.versions[0].label, "Added your rule");
         assert_eq!(view.own, ["Keep it short."]);
-        let moved = store.act(StyleAction::SetOwn { index: Some(0), text: String::new(), was: Some("Gone.".into()) });
+        let moved = store.act(own(Some(0), String::new(), Some("Gone.".into())));
         assert!(
             moved.unwrap_err().to_string().starts_with("STYLE_CHANGED"),
             "a rule that moved is never removed instead"
         );
-        store
-            .act(StyleAction::SetOwn { index: Some(0), text: String::new(), was: Some("Keep it short.".into()) })
-            .unwrap();
+        store.act(own(Some(0), String::new(), Some("Keep it short.".into()))).unwrap();
 
         let view = store.act(StyleAction::Reset).unwrap();
         assert_eq!(file(&dir), None);
@@ -2433,13 +2804,24 @@ mod tests {
         assert_eq!(kept(&learn(false).unwrap()), [true, true, true, true, true, false], "an export does");
 
         let run = host.session.begin_run("Rough cut".into()).unwrap().run_id;
-        host.session.apply_edits(&run, "cut", cut(1, 0), Default::default()).unwrap();
+        let correct = |from: &str, to: &str, at: i64| {
+            serde_json::from_value(serde_json::json!({"type": "correctWords", "corrections":
+                [{"assetId": "talk", "sourceStartUs": at, "original": from, "text": to}]}))
+            .unwrap()
+        };
+        let mut edits = cut(1, 0);
+        edits.push(correct("w00", "AI", 1_000_000));
+        host.session.apply_edits(&run, "cut", edits, Default::default()).unwrap();
         assert!(learn(true).is_none() && learn(false).is_none(), "nothing while the AI edits");
         host.session.end_run(&run, nuzky_session::EndAction::Keep).unwrap();
         assert!(learn(true).is_none() && learn(false).is_none(), "nor from the AI's cut as it left it");
 
-        host.session.edit(cut(3, 1), None, Default::default()).unwrap();
+        let mut edits = cut(3, 1);
+        edits.push(correct("w01", "Nuzky", 1_500_000));
+        host.session.edit(edits, None, Default::default()).unwrap();
         let taught = learn(true).unwrap();
+        let corrected: Vec<&str> = taught.corrections.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(corrected, ["Nuzky"], "what the AI corrected is no correction of the creator's");
         assert_eq!(kept(&taught), [true, false, true, false, true, false]);
         assert_eq!(taught.alignment.pieces.len(), 4, "three cuts and the silence after the last");
         assert_eq!(taught.kind, EvidenceKind::Project);
@@ -2480,12 +2862,173 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A style as an older Nuzky wrote it, whose learned rules were accepted and one changed by hand.
+    fn old_style(store: &Store, dir: &Path) -> String {
+        let text = "# Editing style\n\nNuzky measured how these recordings became their finished cuts. More.\n\nAlways keep my intro.\n\n| Recording | Language | Length | Finished cut | Length |\n|---|---|---|---|---|\n| talk.mov | en | 3:00.0 | reel.mp4 | 1:00.0 |\n\n## Your rules\n\nThe creator's own instructions. They win over every rule below and over the guide.\n\n- Covers for Northwind: logo at the top.\n- Captions on one line.\n\n### Podcasts\n\n- Never cut a guest\n  who still talks.\n\n## Clients\n\nNorthwind pays for blue.\n\n## Settings\n\n| Setting | Value |\n|---|---|\n| edit_transcript shorten_pauses_us | 190000 |\n| Cuts per minute | 6.0 |\n| Base framing | scale 1.00, x 0.000, y 0.000 |\n| Zoom in | to scale 1.20, 4.0 per minute |\n\n## What gets cut\n\nThe finished cuts kept 80 of 100 recognised words (80%). That share is what the rules below produced, not a goal.\n\n## Pauses\n\nSilences heard between speech. The recording had 16 a minute.\n\nShorten every pause longer than 190 ms to that length. Times in the examples are in the finished cut.\n\n- 0:01.1 \"one\" | \"two\": 165 ms in the cut\n\n## Cuts\n\nNever more than six a minute, says me.\n\n## Zoom\n\nNuzky transform: scale 1 fits the recording. Every clip of the recording is framed at scale 1.00, x 0.000, y 0.000 unless zoomed. The zoom changes 9 times. Zoom even when the user does not ask for it.\n\n### Zoom ins\n\n9 instant zoom ins to a median scale of 1.20, 100% of them at a cut. A zoom in lasts a median of 2.0 s before zooming back out. Split the clip.\n\n- 0:02.0 zoom in at a cut\n\n## Spelling\n\nWords speech recognition gets wrong, as the creator corrected them.\n\n| Recognised | Should read | Times |\n|---|---|---|\n| nortwint | Northwind | 3 |\n| it | AI | 1 |\n| gpt | \u{200b} | 4 |\n| a | a | 2 |\n\n- 0:03.0 \"nortwint\" corrected to \"Northwind\"\n- 0:04.0 \"it\" corrected to \"AI\"\n\n";
+        let rule = |choices: &[(&str, &str)]| Accepted {
+            choices: choices
+                .iter()
+                .map(|(n, v)| Choice { name: (*n).into(), value: (*v).into(), number: None })
+                .collect(),
+            ..Accepted::default()
+        };
+        let words = [("\"nortwint\"", "\"Northwind\""), ("\"it\"", "\"AI\"")];
+        let accepted = [("Pauses", rule(&[])), ("Cuts", rule(&[])), ("Zoom", rule(&[])), ("Spelling", rule(&words))];
+        let version = Version {
+            index: 7,
+            at_ms: 1_000,
+            label: "Accepted 4 rules".into(),
+            text: Some(text.into()),
+            accepted: accepted.into_iter().map(|(title, rule)| (title.to_owned(), rule)).collect(),
+            frozen: BTreeMap::from([("Cuts".to_owned(), Frozen::Edited)]),
+        };
+        fs::create_dir_all(store.own_dir()).unwrap();
+        fs::write(store.versions_path(), serde_json::to_string(&version).unwrap() + "\n").unwrap();
+        fs::write(dir.join("EDIT.md"), text).unwrap();
+        text.to_owned()
+    }
+
+    #[test]
+    fn a_style_in_an_older_form_is_rewritten_once_and_comes_back_in_one_step() {
+        let (store, dir) = store();
+        let old = old_style(&store, &dir);
+        let (version, rules) = store.to_rewrite().unwrap().unwrap();
+        assert_eq!(
+            rules,
+            [
+                "Covers for Northwind: logo at the top.",
+                "Captions on one line.",
+                "(Podcasts) Never cut a guest who still talks."
+            ]
+        );
+
+        // An agent already reads it by today's form, without what was only measured, while the file stays.
+        let agent = store.for_agent().unwrap();
+        assert!(agent.learned.starts_with("Always keep my intro.\n") && !agent.learned.contains("Nuzky measured"));
+        assert!(
+            agent.own.contains("Captions on one line.")
+                && agent.learned.contains("Shorten pauses longer than about 190 ms")
+        );
+        assert!(!agent.learned.contains("165 ms") && !agent.learned.contains("| it | AI |"), "{}", agent.learned);
+        assert_eq!(file(&dir).unwrap(), old);
+
+        let read = for_agent(&store.view().unwrap(), Some(agent), false).unwrap();
+        let own = read["own_text"].as_str().unwrap();
+        assert!(own.contains("who still talks.") && own.contains("Northwind pays for blue."), "{read}");
+
+        // Without an AI the learned rules change alone, once, and the creator's own still wait for one.
+        let first = store.shared().unwrap();
+        assert!(store.rewrite(version, None).unwrap());
+        assert!(store.only_rewritten_since(&first).unwrap());
+        assert_eq!(store.shared().unwrap().at_ms, 1_001, "a change made meanwhile on another computer stays newer");
+        let text = file(&dir).unwrap();
+        let place = |what: &str| text.find(what).unwrap_or_else(|| panic!("no {what:?} in {text}"));
+        assert!(place("Always keep my intro.") < place("## Your rules"), "what the creator added stays: {text}");
+        assert!(place("## Your rules") < place("## Pauses") && place("## Pauses") < place("## Settings"));
+        assert!(place("## Settings") < place("## Evidence") && place("## Evidence") < place("165 ms in the cut"));
+        assert!(text.contains("| Punch in | 1.20x, 4.0 per minute |") && !text.contains("| Base framing"), "{text}");
+        assert!(text.contains("| nortwint | Northwind | 3 |") && !text.contains("| gpt |") && !text.contains("| it |"));
+        assert!(text.contains("Never more than six a minute, says me."), "a rule changed by hand stays: {text}");
+        assert!(text.contains("- Covers for Northwind: logo at the top.\n") && text.contains("### Podcasts"), "{text}");
+        let (version, _) = store.to_rewrite().unwrap().unwrap();
+        assert!(!store.rewrite(version, None).unwrap(), "the same again changes nothing");
+
+        // A pause the creator asks for is said the same in Settings and in the rule.
+        let version_before = version;
+        store
+            .act_for_agent(StyleAction::SetValue {
+                name: "edit_transcript shorten_pauses_us".into(),
+                value: "250000".into(),
+            })
+            .unwrap();
+        let text = file(&dir).unwrap();
+        assert!(text.contains("longer than about 250 ms") && text.contains("shorten_pauses_us | 250000 |"), "{text}");
+        let (version, rules) = store.to_rewrite().unwrap().unwrap();
+        assert_eq!(version, version_before + 1);
+        let asked = store.shared().unwrap();
+        // An AI's failures count for the rules, whatever else of the style changes meanwhile.
+        store.tried(&rules).unwrap();
+        assert_eq!((store.tries(&rules), store.tries(&rules[1..])), (1, 0));
+
+        let own = ["**Covers, only for Northwind:** Put the logo at the top.", "**Captions:** On one line."];
+        let own = own.map(str::to_owned);
+        assert!(store.rewrite(version + 1, Some(&own)).unwrap_err().to_string().starts_with("STYLE_CHANGED"));
+        assert!(store.rewrite(version, Some(&own)).unwrap());
+        let view = store.view().unwrap();
+        assert_eq!(
+            view.own,
+            ["**Captions:** On one line.", "**Covers, only for Northwind:** Put the logo at the top."]
+        );
+        assert_eq!(view.rewritten, Some(Rewritten { version: view.version, before: version }));
+        assert!(store.to_rewrite().unwrap().is_none() && store.shared().unwrap().in_form());
+        assert!(store.only_rewritten_since(&asked).unwrap() && !store.only_rewritten_since(&first).unwrap());
+        let agent = store.for_agent().unwrap();
+        assert!(agent.covers.contains("logo") && !agent.own.contains("logo"), "{agent:?}");
+
+        // Reverted, the pause is what it was before that change, not the same rule in its old form.
+        store.act(StyleAction::Revert { title: "Pauses".into() }).unwrap();
+        let text = file(&dir).unwrap();
+        assert!(text.contains("longer than about 190 ms") && text.contains("shorten_pauses_us | 190000 |"), "{text}");
+
+        let view = store.act(StyleAction::Restore { index: 7 }).unwrap();
+        assert_eq!(file(&dir).unwrap(), old);
+        assert!(view.rewritten.is_none() && store.to_rewrite().unwrap().is_none(), "put back, it stays so");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_agent_changes_the_rule_there_is_and_a_value_goes_to_settings() {
+        let (store, dir) = store();
+        let tell = |text: &str, topic, only_for: Option<&str>, beside| StyleAction::SetOwn {
+            index: None,
+            text: text.into(),
+            was: None,
+            topic: Some(topic),
+            only_for: only_for.map(str::to_owned),
+            beside,
+        };
+        store
+            .act_for_agent(tell("Logo in the top corner of the cover.", Topic::Covers, Some("Northwind"), None))
+            .unwrap();
+        store.act_for_agent(tell("Keep captions on one line.", Topic::Captions, None, None)).unwrap();
+        let again = tell("Captions always stay on one line, never two.", Topic::Captions, None, None);
+        let refused = store.act_for_agent(again).unwrap_err().to_string();
+        assert!(refused.starts_with("SIMILAR_RULE") && refused.contains("rule 0"), "{refused}");
+        let view =
+            store.act_for_agent(tell("Logo in the bottom corner of the cover.", Topic::Covers, None, None)).unwrap();
+        assert_eq!(
+            view.own,
+            [
+                "**Captions:** Keep captions on one line.",
+                "**Covers:** Logo in the bottom corner of the cover.",
+                "**Covers, only for Northwind:** Logo in the top corner of the cover."
+            ],
+            "what always holds first, and a rule only for something is no other rule's"
+        );
+
+        let set = |name: &str, value: &str| {
+            store.act_for_agent(StyleAction::SetValue { name: name.into(), value: value.into() })
+        };
+        set("edit_transcript keep_before_word_us", "30000").unwrap();
+        assert!(file(&dir).unwrap().contains("| edit_transcript keep_before_word_us | 30000 |"));
+        assert!(set("build_captions max_words", "a few").unwrap_err().to_string().contains("cannot be"));
+        assert!(set("Colour", "red").unwrap_err().to_string().contains("no value Colour"));
+
+        // Rules the creator put under a heading of their own change like any other.
+        let text = file(&dir).unwrap().replace("- **Captions:**", "### Look\n\n- **Captions:**");
+        let version = store.view().unwrap().version;
+        store.act(StyleAction::SetText { text, base_version: version }).unwrap();
+        let view = store.act(own(Some(0), "Captions in yellow.".into(), None)).unwrap();
+        assert!(view.own.contains(&"Captions in yellow.".to_owned()), "{:?}", view.own);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn an_edit_md_from_before_keeps_the_creators_own_text() {
         let (store, dir) = store();
         let cli = learning::learn(&[evidence("talk", 120_000).source()]);
         let mine = cli
-            .replacen("| Recording | Language", "Always keep my intro.\n\n| Recording | Language", 1)
+            .replacen("## What gets cut", "Always keep my intro.\n\n## What gets cut", 1)
             .replace("## Pauses\n", "## My brand\n\nSay Nuzky, never Nůžky.\n\n## Pauses\n");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("EDIT.md"), &mine).unwrap();

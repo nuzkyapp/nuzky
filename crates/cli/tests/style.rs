@@ -218,7 +218,9 @@ fn learns_the_creators_style_and_scores_cuts_against_it() {
 
     assert!(!style.chars().any(|c| matches!(c, '\u{2010}'..='\u{2015}' | '\u{2212}')), "{style}");
     assert!(
-        style.contains("### Restarted sentences\n\nAn attempt at a sentence that the creator then said again: 3 cut"),
+        style.contains(
+            "### Evidence: Restarted sentences\n\nAn attempt at a sentence that the creator then said again: 3 cut"
+        ),
         "{style}"
     );
     assert!(style.contains("The creator kept the latest attempt 3 of 3 times."), "{style}");
@@ -230,21 +232,21 @@ fn learns_the_creators_style_and_scores_cuts_against_it() {
     };
     assert!(number(", two: ") >= 90.0, "{style}");
     assert!(style.contains("| build_captions max_words | 2 |"), "{style}");
-    assert!((number("| Base framing | scale ") - 1.0).abs() <= 0.02, "{style}");
+    assert!((number("Frame every clip of the recording at scale ") - 1.0).abs() <= 0.02, "{style}");
     assert!(
         style.contains(&format!("3 instant zoom ins to a median scale of {ZOOM:.2}, 100% of them at a cut")),
         "{style}"
     );
     // A video has one closing call to action, so cutting it once is a rule.
     assert!(
-        style.contains("### Closing calls to action\n\nAsking viewers to comment, follow or share near the end: the creator cut 1 of 1. Cut them unless the user asks for one.\n\n- 0:"),
+        style.contains("### Evidence: Closing calls to action\n\nAsking viewers to comment, follow or share near the end: the creator cut 1 of 1. Cut them unless the user asks for one.\n\n- 0:"),
         "{style}"
     );
     assert!(!style.contains("Closing calls to action, 1 seen"), "{style}");
-    let overview = ["# Settings", "# What gets cut", "# Seen too rarely for a rule"];
-    for section in style.split("\n#").skip(1).filter(|s| !overview.iter().any(|o| s.starts_with(o))) {
+    let rules = style.split("\n### Evidence: ").skip(1).filter(|s| !s.starts_with("What gets cut"));
+    for section in rules.map(|s| s.split("\n## ").next().unwrap()) {
         let examples = section.lines().filter(|l| l.starts_with("- ")).count();
-        let once = section.starts_with("## Closing calls to action");
+        let once = section.starts_with("Closing calls to action");
         assert!(examples >= if once { 1 } else { 3 }, "a rule needs three examples: {section}");
     }
 
@@ -317,7 +319,14 @@ fn learning_into_the_style_keeps_what_it_learned_from() {
     // Learned again over the creator's own rule: refused without --replace, then with a timeline too, twice, and each
     // video counts once.
     store
-        .act(style::StyleAction::SetOwn { index: None, text: "Never cut the product name.".into(), was: None })
+        .act(style::StyleAction::SetOwn {
+            index: None,
+            text: "Never cut the product name.".into(),
+            was: None,
+            topic: None,
+            only_for: None,
+            beside: None,
+        })
         .unwrap();
     assert!(!learn(&[]).status.success(), "an existing EDIT.md may hold the creator's own changes");
     let both = [pair, "talk.mp4 in Reel"];

@@ -1122,14 +1122,17 @@ fn readonly_resources_prompts_and_clear_errors() {
 fn an_agent_reads_the_style_and_keeps_what_the_creator_agreed_to() {
     let mut c = Client::start(true, None, Some(None));
     let style = c.call("get_style", json!({}));
-    assert!(style["text"].is_null() && style["own"] == json!([]) && style["version"] == 0, "{style}");
+    assert!(style["learned"].is_null() && style["own"] == json!([]) && style["version"] == 0, "{style}");
     let rule = "Never cut my sign-off.";
     let changed = c.call("change_style", json!({"action": {"type": "setOwn", "text": rule}}));
     assert_eq!(changed["own"], json!([rule]));
     assert_eq!(changed["versions"][0]["label"], "AI: Added your rule");
     let file = std::fs::read_to_string(c.dir.join("data/nuzky/EDIT.md")).unwrap();
-    assert!(file.contains(&format!("## Your rules\n\nThe creator's own instructions. They win over every rule below and over the guide.\n\n- {rule}\n")), "{file}");
+    assert!(file.contains(&format!("## Your rules\n\nThe creator's own instructions. A rule holds for every video unless it starts with what it is only for.\n\n- {rule}\n")), "{file}");
     assert_eq!(c.rpc("resources/read", json!({"uri":"nuzky://style"}))["result"]["contents"][0]["text"], file.as_str());
+    let whole = c.call("get_style", json!({"whole": true}));
+    assert_eq!(whole["text"], file.as_str());
+    assert!(changed["text"].is_null(), "an agent that edits does not pay for the whole file: {changed}");
     let edited = file.replace(rule, "Keep my sign-off.");
     let stale = c.error("change_style", json!({"action": {"type": "setText", "text": edited, "baseVersion": 0}}));
     assert!(stale.contains("STYLE_CHANGED"), "{stale}");
@@ -1202,6 +1205,7 @@ fn an_agent_measures_a_template_and_uses_it_for_the_project_and_the_style() {
     assert_eq!(style["versions"][0]["label"], "AI: Learned from template.mp4");
     let file = std::fs::read_to_string(c.dir.join("data/nuzky/EDIT.md")).unwrap();
     assert!(file.contains("## Cuts") && file.contains("| Punch in | none |"), "{file}");
+    let style = c.call("get_style", json!({"whole": true}));
     let rule = style["rules"].as_array().unwrap().iter().find(|r| r["title"] == "Zoom").unwrap();
     assert_eq!((rule["state"].as_str(), rule["template"].as_str()), (Some("fromTemplate"), Some("template.mp4")));
 

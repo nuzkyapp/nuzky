@@ -27,6 +27,7 @@ whisper-rs = { version = "0.16.0", features = ["raw-api"] }
 candle-core = { version = "0.11.0", default-features = false }
 # The matrix products of the word timing model; the version candle-core builds.
 gemm = "0.19.0"
+schemars.workspace = true
 unicode-normalization = "0.1.25"
 rayon = "1"
 libm = "0.2"

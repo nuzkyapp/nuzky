@@ -28,6 +28,7 @@ pub mod speech;
 pub mod split;
 pub mod storage;
 pub mod style;
+pub mod style_form;
 pub mod sync;
 pub mod team;
 pub mod telemetry;

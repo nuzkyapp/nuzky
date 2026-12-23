@@ -142,7 +142,10 @@ pub struct ListHistory {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct GetStyle {}
+pub struct GetStyle {
+    /// Also what only changing the style needs.
+    pub whole: Option<bool>,
+}
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TextStyles {}
@@ -152,8 +155,7 @@ pub struct GetChapters {}
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChangeStyle {
-    /// The change, by its type: setOwn {text, index?}, accept {titles}, reject {title}, remove {title},
-    /// revert {title}, learnAgain {title}, setText {text, baseVersion} or restore {index}.
+    /// The change, by its type.
     pub action: crate::style::StyleAction,
 }
 #[derive(Deserialize, JsonSchema)]

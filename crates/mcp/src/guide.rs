@@ -1,6 +1,7 @@
 use std::sync::LazyLock;
 
 use anyhow::{Result, bail};
+use nuzky_analysis::style::doc::ForAgent;
 
 const GUIDE: &str = include_str!("../../../skills/nuzky-edit/SKILL.md");
 
@@ -159,19 +160,43 @@ fn section(topic: &Topic) -> Option<&'static str> {
     Some(rest[3..].find("\n## ").map_or(rest, |end| &rest[..end + 3]).trim_end())
 }
 
-pub(crate) fn instructions(style: Option<&str>) -> String {
+/// The creator's own rules come first: a client may cut instructions short, as Claude Code does after 4,096 characters.
+pub(crate) fn instructions(style: Option<&ForAgent>) -> String {
     let ids = ids();
     let guide = format!(
         "{}\n\nThe rest of this guide is in topics. Before you first work on one, read it with get_guide(topics), several in one call: {}.",
         opening(),
         ids.join(", ")
     );
-    match style {
+    let Some(style) = style else { return guide };
+    let mut out = String::from(
+        "This creator has their own editing style, and it wins over the guide's defaults: what to cut, pause length, captions, framing and zoom, including zoom the user did not ask for. If this text ends before \"End of the creator's style\", call get_style before you cut, caption or zoom.\n\n",
+    );
+    if !style.own.is_empty() {
+        out.push_str(&format!(
+            "# The creator's own rules\n\nThey win over everything else. Check your work against each one that fits this video before you end the run. A rule that starts with what it is only for holds only there.\n\n{}\n\n",
+            style.own
+        ));
+    }
+    if !style.covers.is_empty() {
+        out.push_str("The creator also has rules for covers and thumbnails: get_guide(topics: [\"cover\"]) gives them, so read it before you make or change one.\n\n");
+    }
+    out.push_str(&format!("# The guide\n\n{guide}\n\n"));
+    if !style.learned.is_empty() {
+        out.push_str(&format!("# What Nuzky learned of the creator's style\n\n{}\n\n", style.learned));
+    }
+    out.push_str("End of the creator's style.");
+    out
+}
+
+/// The creator's own rules for covers after the topic about them, where an agent about to make one reads them.
+pub(crate) fn with_covers(topics: &[String], text: String, style: Option<&ForAgent>) -> String {
+    match style.filter(|style| !style.covers.is_empty() && topics.iter().any(|topic| topic == "cover")) {
         Some(style) => format!(
-            "This creator has their own editing style, EDIT.md, which follows these rules. Where it gives a rule or a number, follow it instead of the guide's defaults: what to cut, pause length, captions, framing and zoom, including zoom the user did not ask for. Under \"Your rules\" the creator wrote their own instructions; they win over everything else. When it ends cut short here, read it whole with get_style before you cut, caption or zoom.\n\n{guide}\n\n{}",
-            style.trim_end()
+            "{text}\n\n## The creator's own rules for covers and thumbnails\n\nThey win over the guide. A rule that starts with what it is only for holds only there, and there it wins over one that always holds.\n\n{}",
+            style.covers
         ),
-        None => guide,
+        None => text,
     }
 }
 

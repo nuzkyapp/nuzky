@@ -581,12 +581,15 @@ impl Backend {
             }
             // The style belongs to the creator, not to the project: no run, and the project is untouched.
             "get_style" => {
-                let _: GetStyle = parse(arguments)?;
-                crate::style::for_agent(&crate::style::Store::default().view()?)
+                let a: GetStyle = parse(arguments)?;
+                let store = crate::style::Store::default();
+                crate::style::for_agent(&store.view()?, store.for_agent(), a.whole == Some(true))
             }
             "change_style" => {
                 let a: ChangeStyle = parse(arguments)?;
-                crate::style::for_agent(&crate::style::Store::default().act_for_agent(a.action)?)
+                let store = crate::style::Store::default();
+                let view = store.act_for_agent(a.action)?;
+                crate::style::for_agent(&view, store.for_agent(), false)
             }
             "measure_template" => self.measure_template(parse(arguments)?, state),
             "use_template" => self.use_template(parse(arguments)?, state),
@@ -2381,8 +2384,9 @@ impl Backend {
             }
             TemplateTarget::Style => {
                 ensure!(args.run_id.is_none(), "INVALID_ARGUMENTS: the style needs no run_id");
-                let view = crate::style::Store::default().add_template(&template, &args.leave_out, "AI: ", None)?;
-                crate::style::for_agent(&view)
+                let store = crate::style::Store::default();
+                let view = store.add_template(&template, &args.leave_out, "AI: ", None)?;
+                crate::style::for_agent(&view, store.for_agent(), false)
             }
         }
     }
@@ -4317,7 +4321,8 @@ fn guide_text(arguments: Value) -> Result<CallToolResult> {
     let args: GetGuide = parse(arguments)?;
     let mut parts = Vec::new();
     if !args.topics.is_empty() || args.edits.is_empty() {
-        parts.push(crate::guide::read(&args.topics)?);
+        let text = crate::guide::read(&args.topics)?;
+        parts.push(crate::guide::with_covers(&args.topics, text, crate::style_for_agent().as_ref()));
     }
     if !args.edits.is_empty() {
         parts.push(crate::edit_types(&args.edits)?);

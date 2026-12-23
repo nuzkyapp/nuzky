@@ -13,7 +13,31 @@ fn settings() -> Value {
     json!({"disableAllHooks": true, "outputStyle": "default", "autoMemoryEnabled": false, "claudeMdExcludes": ["**"]})
 }
 
+/// More of Nuzky's instructions than fits a command line on Windows with the rest stays with the MCP server.
+const LONGEST_INSTRUCTIONS: usize = 20_000;
+
+/// The panel's prompt with Nuzky's instructions, which Claude Code cuts at 4,096 characters when they come from the MCP
+/// server, before most of the creator's style.
+fn system(instructions: &str) -> String {
+    match instructions {
+        "" => SYSTEM.to_owned(),
+        whole if whole.len() <= LONGEST_INSTRUCTIONS => format!("{SYSTEM}\n\n{whole}"),
+        long => {
+            let end = (0..=LONGEST_INSTRUCTIONS).rfind(|&at| long.is_char_boundary(at)).unwrap_or_default();
+            format!("{SYSTEM}\n\n{}\n[Cut short here: call get_style.]", &long[..end])
+        }
+    }
+}
+
+/// Whether `exe` is the script npm installs on Windows. cmd.exe runs it, which ends a command at its first line break
+/// and takes no more than 8,191 characters.
+fn by_cmd(exe: &std::path::Path) -> bool {
+    exe.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+}
+
 pub(crate) fn command(req: &TurnRequest) -> Command {
+    // There the instructions come from the MCP server alone, which start with the creator's own rules.
+    let system = if by_cmd(&req.exe) { SYSTEM.to_owned() } else { system(&req.mcp.instructions) };
     let env: Map<String, Value> = req.mcp.env.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
     let mcp = json!({"mcpServers": {"nuzky": {"type": "stdio", "command": req.mcp.command, "args": req.mcp.args, "env": env}}});
     let mut c = user_command(&req.exe);
@@ -33,7 +57,7 @@ pub(crate) fn command(req: &TurnRequest) -> Command {
     .args(["--strict-mcp-config", "--mcp-config", &mcp.to_string()])
     // No shell, files or page fetching: only Nuzky's tools and Claude's own web search, allowed without asking.
     .args(["--tools", "WebSearch", "--allowedTools", "mcp__nuzky,WebSearch", "--permission-mode", "dontAsk"])
-    .args(["--disable-slash-commands", "--append-system-prompt", SYSTEM])
+    .args(["--disable-slash-commands", "--append-system-prompt", &system])
     .args([if req.resume { "--resume" } else { "--session-id" }, &req.session]);
     if let Some(from) = &req.fork_of {
         c.args(["--resume", from, "--fork-session"]);
@@ -45,6 +69,39 @@ pub(crate) fn command(req: &TurnRequest) -> Command {
         c.args(["--effort", effort]);
     }
     c
+}
+
+/// The command that answers one question on stdin without tools, settings of a project or a kept session, and what goes
+/// on its stdin for `text`.
+pub(crate) fn question(exe: &std::path::Path, model: Option<&str>, system: &str, text: &str) -> (Command, String) {
+    let mut c = user_command(exe);
+    c.env("PATH", crate::discover::agent_path());
+    c.args(["-p", "--output-format", "stream-json", "--verbose", "--no-session-persistence"])
+        .args(["--setting-sources", "user", "--settings", &settings().to_string()])
+        .args(["--strict-mcp-config", "--tools", "", "--disable-slash-commands"]);
+    let input = if by_cmd(exe) {
+        format!("{system}\n\n{text}")
+    } else {
+        c.args(["--system-prompt", system]);
+        text.to_owned()
+    };
+    if let Some(model) = model {
+        c.args(["--model", model]);
+    }
+    (c, input)
+}
+
+/// Reads the answer to a `question`, which has no tools to check.
+#[derive(Default)]
+pub(crate) struct Answer(Parser);
+
+impl Answer {
+    pub(crate) fn line(&mut self, line: &str) -> Vec<Step> {
+        if serde_json::from_str::<Value>(line).is_ok_and(|v| v["type"] == "system") {
+            return Vec::new();
+        }
+        self.0.line(line)
+    }
 }
 
 /// A message for Claude's stream-json input, one line.

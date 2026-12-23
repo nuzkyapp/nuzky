@@ -9,6 +9,7 @@
 
 mod anthropic;
 mod antigravity;
+mod ask;
 mod chatgpt;
 mod claude;
 mod codex;
@@ -21,6 +22,7 @@ mod user_env;
 
 pub use anthropic::{API as ANTHROPIC_API, ClaudeRequest, check_key as check_claude_key, forget_thinking};
 pub use antigravity::models as antigravity_models;
+pub use ask::{Asked, ask};
 pub use chatgpt::{ChatGptRequest, Tools};
 pub use discover::{AgentId, AgentInfo, SignIn, find, run, run_with_input, run_without_path, signed_in};
 #[cfg(windows)]

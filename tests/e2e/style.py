@@ -8,6 +8,8 @@ from pathlib import Path
 from e2e.harness import CLI, FIXTURES, MODELS, Bridge, flow, link_models, wait
 from e2e.home import CLICK_TEXT, TYPE, resize
 
+# A style as an older Nuzky wrote it for an invented creator.
+OLD = Path(__file__).resolve().parent / 'old_style.md'
 FAKE = Path(__file__).resolve().parent / 'fake_agent'
 # The AI beside the page; the editor's own panel stays mounted behind the home screen.
 CHAT = 'main[aria-label="Your style"] ~ aside[aria-label=AI]'
@@ -141,7 +143,7 @@ def rule_menu(r, title, item):
                'what the agent reads', before=setup, home=True, reuse_transcripts=True)
 def style(r):
     recording, cut = r.pair
-    r.s.run("document.querySelector('nav[aria-label=Collections] button[data-row]:nth-of-type(2)').click()")
+    r.s.run("document.querySelector('nav[aria-label=Collections] button[data-row]:nth-of-type(3)').click()")
     r.check('Your style opens from the sidebar', wait(lambda: r.s.run(f"return !!document.querySelector('{PAGE}')"), 10))
     r.check('without a style the page says how Nuzky learns', wait(lambda: r.s.run(f"return document.querySelector('{PAGE}').textContent.includes('Nuzky learns how you edit')"), 10))
     r.shot('empty')
@@ -171,7 +173,7 @@ def style(r):
     r.check('each says in how many videos and moments it holds', 'in 1 of 1 video' in page and 'moments' in page, page[:500])
     r.s.run(f"[...document.querySelectorAll('{PAGE} button')].find((b) => b.textContent.startsWith('Show moments')).click()")
     r.shot('suggestions')
-    count = r.s.run("return document.querySelector('nav[aria-label=Collections] button[data-row]:nth-of-type(2)').textContent")
+    count = r.s.run("return document.querySelector('nav[aria-label=Collections] button[data-row]:nth-of-type(3)').textContent")
     r.check('the sidebar counts the suggestions', str(len(view(r)['suggestions'])) in count, count)
 
     click(r, 'Accept all')
@@ -232,7 +234,7 @@ def style(r):
     write = """const el = document.querySelector('textarea[aria-label="EDIT.md"]');
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, arguments[0]);
         el.dispatchEvent(new Event('input', {bubbles: true}));"""
-    r.s.run(write, before.replace('Cut every earlier attempt', 'Cut each earlier attempt'))
+    r.s.run(write, before.replace('cut every earlier attempt', 'cut each earlier attempt'))
     r.shot('edit-as-text')
     # Meanwhile an agent in a terminal keeps a rule: saving the text opened before must not take it away.
     bridge = Bridge(r, r.saved_project())
@@ -246,13 +248,13 @@ def style(r):
     conflict = "return window.__nuzky.store.getState().toasts.find((t) => t.kind === 'error' && t.text.startsWith('Your style changed'))?.text ?? null"
     r.check('saving over it says the style changed meanwhile', wait(lambda: r.s.run(conflict), 5), r.state()['toasts'])
     r.check('and keeps both the change made meanwhile and the typed text', '- Keep my intro.' in edit_md(r)
-            and r.s.run("return document.querySelector('textarea[aria-label=\"EDIT.md\"]').value").count('Cut each earlier attempt') == 1)
+            and r.s.run("return document.querySelector('textarea[aria-label=\"EDIT.md\"]').value").count('cut each earlier attempt') == 1)
     r.s.run("window.__nuzky.store.getState().toasts.filter((t) => t.kind === 'error').forEach((t) => window.__nuzky.store.getState().dismissToast(t.id))")
     click(r, 'Cancel')
     before = edit_md(r)
     click(r, 'Edit as text')
     wait(lambda: r.s.run("return document.querySelector('textarea[aria-label=\"EDIT.md\"]')?.value") == before, 5)
-    changed = before.replace('Cut every earlier attempt', 'Cut each earlier attempt')
+    changed = before.replace('cut every earlier attempt', 'cut each earlier attempt')
     r.s.run(write, changed)
     r.s.run("""document.querySelector('textarea[aria-label="EDIT.md"]').dispatchEvent(
         new KeyboardEvent('keydown', {key: 's', ctrlKey: true, bubbles: true, cancelable: true}))""")
@@ -290,3 +292,40 @@ def answer(r, expression, *args):
     if not done['ok']:
         raise RuntimeError(done['error'])
     return r.s.run('return window.__flowAnswer')
+
+
+def updated(r):
+    """The data of an older Nuzky: a learned style with rules of the creator's own, one of which an AI kept."""
+    r.env.update(NUZKY_AGENT_CLAUDE=str(FAKE), NUZKY_AGENT_CODEX=str(r.work / 'no-codex'), NUZKY_FAKE_AGENT_LOG=str(r.work / 'fake'))
+    folder = r.work / 'data/nuzky/style'
+    folder.mkdir(parents=True)
+    text = OLD.read_text()
+    learned = ['Sentences said once', 'Restarted sentences', 'Dropped passages', 'Pauses', 'Cuts', 'Captions', 'Zoom', 'Spelling']
+    accepted = {title: {'summary': f'{title} as learned', 'choices': []} for title in learned}
+    version = {'index': 1, 'at_ms': 1_760_000_000_000, 'label': 'AI: Added your rule', 'text': text, 'accepted': accepted, 'frozen': {}}
+    (folder / 'versions.jsonl').write_text(json.dumps(version) + '\n')
+    (folder.parent / 'EDIT.md').write_text(text)
+
+
+@flow('style_update', 'After an update a style an older Nuzky wrote is rewritten once by itself, with the creator\'s own rules by '
+                      'their AI; Your style says so, shows what changed and puts the old one back for good', before=updated, home=True)
+def style_update(r):
+    old = OLD.read_text()
+    r.check('the style is rewritten without the user', wait(lambda: '**Covers, only for Northwind:**' in (edit_md(r) or ''), 30), edit_md(r))
+    now = edit_md(r)
+    r.check('rules first, then settings, evidence last', now.index('## Your rules') < now.index('## Pauses') < now.index('## Settings') < now.index('## Evidence'))
+    r.s.run("document.querySelector('nav[aria-label=Collections] button[data-row]:nth-of-type(3)').click()")
+    card = f"return document.querySelector('{PAGE} section[aria-labelledby=style-rewritten-title]')?.textContent"
+    r.check('Your style says that it was rewritten', wait(lambda: 'rewrote your style' in (r.s.run(card) or ''), 10), r.s.run(card))
+    r.shot('rewritten')
+    click(r, 'See what changed')
+    shown = "return [...document.querySelectorAll('[role=dialog] [data-diff=goes]')].map((l) => l.textContent).join('\\n')"
+    r.check('it shows the lines that went', wait(lambda: 'Nuzky measured how these recordings' in (r.s.run(shown) or ''), 10), r.s.run(shown))
+    r.shot('changes')
+    click(r, 'Put it back', '[role=dialog]')
+    r.check('one press puts the old style back', wait(lambda: edit_md(r) == old, 10))
+    r.check('and the card goes', wait(lambda: r.s.run(card) is None, 5))
+    time.sleep(3)
+    asked = (r.work / 'fake/questions.jsonl').read_text().splitlines()
+    r.check('it stays as it was, and the AI was asked once', edit_md(r) == old and len(asked) == 1, len(asked))
+    r.shot('put-back')

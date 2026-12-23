@@ -669,7 +669,7 @@ fn prompt(text: &str, context: &PromptContext, project: &nuzky_engine::Project) 
     let mut lines = Vec::new();
     if context.style {
         lines.push(
-            "[Nuzky] The user writes from the Your style page: this is about how you edit all their videos, not the open project. Read their style with get_style. Agree on the exact change with them first, then make it with change_style (their words as setOwn) and say in a sentence what changed; the page shows it at once.".to_owned(),
+            "[Nuzky] The user writes from the Your style page: this is about how you edit all their videos, not the open project. Read the guide's topic style and their style with get_style. Agree on the exact change with them first, then make it with change_style, changing the rule they have about it rather than adding another, and say in a sentence what changed; the page shows it at once.".to_owned(),
         );
     }
     if let Some(template) = project.template.as_ref().filter(|_| !context.style) {

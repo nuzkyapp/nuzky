@@ -146,6 +146,7 @@ impl Template {
                     title: doc::title(heading),
                     summary: r.summary.clone(),
                     text: r.text.clone(),
+                    evidence: None,
                     settings: r.settings.clone(),
                     choices: r.choices.clone(),
                     moments: Vec::new(),

@@ -66,6 +66,13 @@ pub fn status() -> SyncStatus {
     STATUS.lock().unwrap().clone()
 }
 
+/// Whether the account is still to say what the other computers did to the style since Nuzky started.
+pub(crate) fn waits_for_account() -> bool {
+    let signed_in = matches!(crate::account::status(false), Ok(nuzky_account::Status::SignedIn { .. }));
+    let status = status();
+    signed_in && (status.syncing || status.synced_ms.is_none())
+}
+
 /// What restoring a revision does to one caption style.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -183,6 +190,7 @@ pub fn restore(kind: &str, revision: u64, seen: &str, captions_changed: impl FnO
     let (shown, body) = kept(kind, revision)?;
     let before = if kind == STYLE {
         let then: Shared = serde_json::from_value(body).context("NEWER_NUZKY: reading that version")?;
+        let then = then.chosen();
         let label = format!("Restored: {}", if shown.label.is_empty() { "an earlier version" } else { &shown.label });
         let store = Store::default();
         let now = store.shared()?;
@@ -443,7 +451,17 @@ fn sync_style(account: &Account, subject: &str, kept: &mut Option<Kept<Shared>>,
         if kept.as_ref().is_some_and(|kept| kept.revision > remote.revision) {
             *kept = None;
         }
-        let local = styles.shared()?;
+        let mut local = styles.shared()?;
+        // Whether all the creator changed here is in the account, and since then only Nuzky rewrote the style.
+        let mut sent = false;
+        if let Some(kept) = kept.as_ref() {
+            sent = styles.only_rewritten_since(&kept.content)?;
+            if sent {
+                // As old as the change it rewrites, so on every computer a change of the creator's made since, also
+                // one the account does not have yet, is newer.
+                local.at_ms = kept.content.at_ms + 1;
+            }
+        }
         let theirs = body::<Shared>(&remote, kept)?;
         let base = kept.as_ref().map(|kept| kept.revision).unwrap_or(0);
         let mine_changed = kept.as_ref().map_or(!local.is_default(), |kept| !local.same(&kept.content));
@@ -451,11 +469,12 @@ fn sync_style(account: &Account, subject: &str, kept: &mut Option<Kept<Shared>>,
         let take = match (&theirs, mine_changed, theirs_changed) {
             (_, false, false) => return Ok(()),
             (Some(theirs), _, true) if theirs.same(&local) => {
-                *kept = Some(Kept { revision: remote.revision, content: local });
+                // With the time of the creator's change, which a style taken here does not have.
+                *kept = Some(Kept { revision: remote.revision, content: theirs.clone() });
                 return Ok(());
             }
             (Some(theirs), false, true) => Some(theirs.clone()),
-            (Some(theirs), true, true) if theirs.at_ms > local.at_ms => Some(theirs.clone()),
+            (Some(theirs), true, true) if newer(theirs, &local, sent) => Some(theirs.clone()),
             _ => None,
         };
         match take {
@@ -477,6 +496,16 @@ fn sync_style(account: &Account, subject: &str, kept: &mut Option<Kept<Shared>>,
         }
     }
     bail!("SYNC_FAILED: your style kept changing while it synced")
+}
+
+/// Whether the account's style wins over this computer's when both changed: the newer change does. Nuzky rewriting an
+/// older style by itself is no change of the creator's, so once theirs are `sent` what the account has wins over it,
+/// unless there it is the same style with less of it rewritten, which is as old as this one.
+fn newer(theirs: &Shared, local: &Shared, sent: bool) -> bool {
+    if sent {
+        return !theirs.only_rewritten() || theirs.in_form() || !local.in_form() || theirs.at_ms > local.at_ms;
+    }
+    theirs.at_ms > local.at_ms
 }
 
 /// True when this computer's caption styles changed.
@@ -660,6 +689,24 @@ mod tests {
         // Deleted there but changed here, it comes back.
         let (merged, _) = merge(&[value(&a)], &[style("A", "#ff0000")], &[]);
         assert_eq!(names(&merged), ["A #ff0000"]);
+    }
+
+    #[test]
+    fn of_two_computers_that_rewrote_the_same_style_the_accounts_stays() {
+        let style = |at_ms: u64, label: &str, rewritten: bool| -> Shared {
+            let frozen = if rewritten { json!({"form-2": "edited"}) } else { json!({}) };
+            serde_json::from_value(json!({"text": label, "frozen": frozen, "atMs": at_ms, "label": label})).unwrap()
+        };
+        let (by_ai, by_code) = ("AI: Rewrote your rules so they read better", "Rewrote the file so it reads better");
+        // This computer took the style later than the other one, which says nothing of whose is newer.
+        let here = style(90, by_ai, true);
+        assert!(newer(&style(11, by_ai, true), &here, true));
+        assert!(!newer(&style(11, by_code, false), &here, true), "what an AI rewrote is not rewritten again");
+        assert!(newer(&style(50, "Edited by hand", false), &here, true), "a change there is never lost to it");
+        assert!(newer(&style(95, by_code, false), &here, true), "nor one that was then rewritten there without an AI");
+        // A change made here before it was rewritten, which the account never got, is newer than an old style there.
+        assert!(!newer(&style(50, "Edited by hand", false), &here, false));
+        assert!(newer(&style(95, "Edited by hand", false), &here, false));
     }
 
     #[test]

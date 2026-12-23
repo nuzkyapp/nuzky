@@ -21,9 +21,10 @@ import { useCallback, useEffect, useRef, useState, type ComponentRef, type React
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { LEVEL, REASON, changedRules, momentClock, seenIn, sourceText } from '../../src/lib/styleText';
+import { LEVEL, REASON, changedRules, momentClock, ruleParts, seenIn, sourceText } from '../../src/lib/styleText';
 import type { StyleConfidence, StyleView, Suggestion } from '../../src/lib/types';
 import { prompt } from './ActionSheet';
+import { RewrittenCard } from './components/RewrittenCard';
 import { SignInCard } from './components/SignIn';
 import { useEngine } from './engine';
 import { hourCycle } from './phone';
@@ -85,6 +86,7 @@ export function YourStyle({ bottom, onTalk }: { bottom: number; onTalk?: () => v
         </View>
         {view ? (
           <>
+            <RewrittenCard view={view} />
             <SignInCard styled={view.rules.length + view.own.length > 0} />
             <LearningNow />
             {empty && <Empty />}
@@ -324,7 +326,7 @@ function Rules({ view }: { view: StyleView }) {
           />
         )),
         ...view.own.map((text, i) => (
-          <RuleRow key={`own:${i}`} Icon={PenLine} label={text} lit={changed.has(`own:${text}`)} onPress={() => editOwn(i, text)} />
+          <RuleRow key={`own:${i}`} Icon={PenLine} about={ruleParts(text).about} label={ruleParts(text).text} lit={changed.has(`own:${text}`)} onPress={() => editOwn(i, text)} />
         )),
         <RuleRow key="add" Icon={Plus} label="Add a rule" onPress={() => editOwn(null, null)} />,
       ]}
@@ -357,12 +359,15 @@ function editOwn(index: number | null, was: string | null) {
 
 function RuleRow({
   Icon,
+  about,
   label,
   value,
   lit,
   onPress,
 }: {
   Icon: LucideIcon;
+  /** What a rule of the creator's is about and only for. */
+  about?: string | null;
   label: string;
   value?: string;
   lit?: boolean;
@@ -371,12 +376,13 @@ function RuleRow({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={label}
+      accessibilityLabel={about ? `${about}: ${label}` : label}
       accessibilityValue={value ? { text: value } : undefined}
       onPress={onPress}
       style={[styles.row, lit && styles.changed]}>
       <Icon size={18} color={color.muted} />
       <Text numberOfLines={value ? 1 : 2} style={styles.rowLabel}>
+        {about && <Text style={styles.about}>{about} </Text>}
         {label}
       </Text>
       {value ? (
@@ -451,6 +457,7 @@ function LearnedFrom({ view }: { view: StyleView }) {
 }
 
 const styles = StyleSheet.create({
+  about: { fontFamily: font.semibold },
   screen: { flex: 1, backgroundColor: color.bg },
   flex: { flex: 1 },
   off: { opacity: 0.4 },

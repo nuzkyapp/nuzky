@@ -55,6 +55,8 @@ export type Settings = {
   newSince: string | null;
   /** Your style no longer offers the Nuzky account. */
   styleSignInClosed: boolean;
+  /** The version of the style Nuzky rewrote by itself whose card was closed. */
+  styleRewrittenClosed: number;
   /** What each reel of a long video gets once made, and how a wide picture fills its 9:16 frame. */
   reelFinish: ReelFinish;
   reelFraming: ReelFraming;
@@ -86,6 +88,7 @@ const DEFAULTS: Settings = {
   ran: null,
   newSince: null,
   styleSignInClosed: false,
+  styleRewrittenClosed: 0,
   reelFinish: { clean: true, captions: true, zooms: true },
   reelFraming: 'crop',
 };

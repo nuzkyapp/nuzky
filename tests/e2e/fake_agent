@@ -73,6 +73,22 @@ if CODEX and args[:2] == ['debug', 'models']:
          'default_reasoning_level': 'medium'},
     ]}))
     sys.exit(0)
+# A question outside the panel, without tools: the creator's rules to rewrite, which come back labelled.
+if '--system-prompt' in args:
+    asked = json.loads(sys.stdin.read())['rules']
+    log = Path(os.environ['NUZKY_FAKE_AGENT_LOG'])
+    log.mkdir(parents=True, exist_ok=True)
+    with open(log / 'questions.jsonl', 'a') as f:
+        f.write(json.dumps({'argv': args, 'rules': asked}, ensure_ascii=False) + '\n')
+    rules = []
+    for rule in asked:
+        only, _, text = rule['text'].rpartition(' for Northwind: ')
+        topic = next((topic for word, topic in (('cover', 'covers'), ('caption', 'captions')) if word in rule['text'].lower()), 'cuts')
+        rules.append({'from': [rule['index']], 'topic': topic, 'only_for': 'Northwind' if only else None, 'text': text})
+    answer = json.dumps({'rules': rules}, ensure_ascii=False)
+    print(json.dumps({'type': 'assistant', 'parent_tool_use_id': None, 'message': {'content': [{'type': 'text', 'text': answer}]}}))
+    print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': answer}))
+    sys.exit(0)
 if not CODEX and '--no-session-persistence' in args and os.environ.get('FAKE_AGENT_OLD') == '1':
     print("error: unknown option '--no-session-persistence'", file=sys.stderr)
     sys.exit(1)
@@ -419,7 +435,7 @@ if pictures or VIDEO in prompt:
     sizes = ', '.join(f'{w}×{h}' for w, h in pictures)
     say(f'I see {len(pictures)} pictures ({sizes}) and {prompt.count(VIDEO)} videos.')
 elif '[Nuzky] The user writes from the Your style page' in prompt:
-    style = call('get_style', {})
+    style = call('get_style', {'whole': True})
     said = prompt.split('\n\n[Nuzky]')[0].strip()
     if said.lower().startswith('keep:'):
         rule = said[5:].strip()

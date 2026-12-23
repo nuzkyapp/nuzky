@@ -4,11 +4,12 @@ import { useEditor } from "../../lib/store";
 import { useAccount } from "../../lib/account";
 import { openHistory } from "../../lib/history";
 import { changeStyle, loadStyle, useStyle } from "../../lib/style";
-import { BY_YOU, LEVEL, REASON, RULE_STATE, changedRules, fromTemplate, momentClock, revertedText, seenIn, sourceText } from "../../lib/styleText";
+import { BY_YOU, LEVEL, REASON, RULE_STATE, changedRules, fromTemplate, momentClock, revertedText, ruleParts, seenIn, sourceText } from "../../lib/styleText";
 import { plural } from "../../lib/beatText";
 import { when } from "../../lib/time";
 import type { StyleConfidence, StyleRule, StyleView, Suggestion } from "../../lib/types";
 import { Bars, Button, IconButton, Menu, type MenuEntry } from "../ui";
+import { RewrittenCard } from "./RewrittenCard";
 import { SignInCard } from "./SignInCard";
 
 function Confidence({ c }: { c: StyleConfidence }) {
@@ -151,7 +152,7 @@ function OwnRules({ view, changed }: { view: StyleView; changed: Set<string> }) 
         <Plus size={15} className="shrink-0 text-muted" />
         <input
           value={draft}
-          maxLength={500}
+          maxLength={1200}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
@@ -177,7 +178,7 @@ function OwnRules({ view, changed }: { view: StyleView; changed: Set<string> }) 
                 <input
                   autoFocus
                   value={edit}
-                  maxLength={500}
+                  maxLength={1200}
                   aria-label="Change your rule"
                   onChange={(e) => setEdit(e.target.value)}
                   onBlur={() => setEditing(null)}
@@ -213,7 +214,10 @@ function OwnRules({ view, changed }: { view: StyleView; changed: Set<string> }) 
                 }}
                 className={`group/rule flex min-h-9 items-center gap-2 rounded-lg px-3 py-1.5 text-[13px] text-fg outline-none hover:bg-white/[.05] focus-visible:bg-white/[.05] focus-visible:outline-2 focus-visible:outline-accent ${changed.has(`own:${rule}`) ? "changed" : ""}`}
               >
-                <span className="min-w-0 flex-1">{rule}</span>
+                <span className="min-w-0 flex-1">
+                  {ruleParts(rule).about && <span className="mr-1.5 font-semibold">{ruleParts(rule).about}</span>}
+                  {ruleParts(rule).text}
+                </span>
                 <span className="flex shrink-0 gap-0.5 opacity-0 group-focus-within/rule:opacity-100 group-hover/rule:opacity-100">
                   <IconButton
                     label="Change (F2)"
@@ -547,6 +551,7 @@ export function StylePage() {
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-24">
           <div className="flex max-w-[920px] flex-col gap-8">
+            <RewrittenCard view={view} />
             {empty ? <Empty /> : <SignInCard />}
             {view.suggestions.length > 0 && (
               <section aria-label="Suggestions">
