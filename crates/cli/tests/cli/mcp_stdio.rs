@@ -2525,7 +2525,10 @@ fn cover_tools_name_missing_models_and_never_download_them() {
     assert!(unknown.contains("UNKNOWN_VOICE") && unknown.contains("en-heart (English (US))"), "{unknown}");
     let czech = json!({"run_id":run,"text":"Ahoj, dneska vám ukážu novou věc.","voice":"en-heart","start_us":0});
     let czech = c.error("add_speech", czech);
-    assert!(czech.contains("LANGUAGE_NOT_SPOKEN") && czech.contains("no Czech voice"), "{czech}");
+    assert!(czech.contains("LANGUAGE_NOT_SPOKEN") && czech.contains("cs-klara (Czech)"), "{czech}");
+    let optional = json!({"run_id":run,"text":"Ahoj, dneska vám ukážu novou věc.","voice":"cs-marek","start_us":0});
+    let optional = c.error("add_speech", optional);
+    assert!(optional.contains("MODEL_MISSING") && optional.contains("only the user decides"), "{optional}");
     let tone = c.error("add_speech", json!({"run_id":run,"text":"Hello.","clip_id":placed}));
     assert!(tone.contains("NOT_READ_ALOUD"), "{tone}");
     assert_eq!(c.call("get_state", json!({}))["revision"], before);
