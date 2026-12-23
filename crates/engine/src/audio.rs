@@ -660,17 +660,7 @@ impl Mixer {
         let clips = &track.clips[index..=last];
         let (clip, ending) = (&clips[0], &clips[clips.len() - 1]);
         let ClipContent::Media {
-            asset_id,
-            volume,
-            speed,
-            duck_db,
-            dereverb,
-            normalize,
-            leveler,
-            mono,
-            keep_pitch,
-            stem,
-            ..
+            asset_id, volume, speed, duck_db, dereverb, normalize, leveler, mono, keep_pitch, ..
         } = &clip.content
         else {
             return;
@@ -762,7 +752,11 @@ impl Mixer {
                     "{:?} {:?} {dereverb} {normalize} {leveler} {mono:?} {}",
                     key.files.0, key.files.1, key.files.2
                 );
-                let peaks = || stem.is_full().then(|| prepared_peaks(&self.cache_dir, asset)).flatten();
+                let as_recorded = key.files.0 == pcm_path(&self.cache_dir, asset)
+                    && key.files.1.is_none()
+                    && mono.is_off()
+                    && *leveler == 0.0;
+                let peaks = || as_recorded.then(|| prepared_peaks(&self.cache_dir, asset)).flatten();
                 let calibration: Calibration = calibrate(&file, effects, pitch, pcm.frames(), peaks, |at| {
                     let gain = level(at as f64);
                     heard(*mono, blend(&|samples, channel| samples[at * CHANNELS + channel])).map(|s| s * gain)
@@ -2039,7 +2033,25 @@ mod tests {
         let before = spoken(&mix(&sparse));
         change(&mut sparse, 0, serde_json::json!({"voiceEffect": {"kind": "radio"}}));
         let moved = spoken(&mix(&sparse)) - before;
+        let mut hummed = take(&cache, |t| {
+            let hum = 0.3 * (std::f64::consts::TAU * 50.0 * t).sin() as f32;
+            hum + if (1.52..1.74).contains(&t) { syllables(t) } else { 0.0 }
+        });
+        let raw = pcm_path(&cache, &hummed.assets[0]);
+        std::fs::write(peaks_for(&raw), peaks(&Pcm::open(&raw).unwrap(), PEAKS_PER_SECOND)).unwrap();
+        let cleaned: Vec<f32> = (0..96_000)
+            .map(|n| n as f64 / 48_000.0)
+            .flat_map(|t| [if (1.52..1.74).contains(&t) { syllables(t) } else { 0.0 }; CHANNELS])
+            .collect();
+        let voice = crate::voice::path_for(&cache, &raw);
+        std::fs::create_dir_all(voice.parent().unwrap()).unwrap();
+        std::fs::write(voice, bytemuck::cast_slice(&cleaned)).unwrap();
+        change(&mut hummed, 0, serde_json::json!({"cleanVoice": true}));
+        let before = spoken(&mix(&hummed));
+        change(&mut hummed, 0, serde_json::json!({"voiceEffect": {"kind": "radio"}}));
+        let without_hum = spoken(&mix(&hummed)) - before;
         std::fs::remove_dir_all(cache).unwrap();
+        assert!(without_hum.abs() < 3.0, "a word whose hum Clean voice took out moved by {without_hum:.1} LU");
         assert!(moved.abs() < 3.0, "a word in noise moved by {moved:.1} LU");
     }
 

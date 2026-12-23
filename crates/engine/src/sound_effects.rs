@@ -102,8 +102,9 @@ pub(crate) struct Calibration {
     gain: f32,
 }
 
-/// Measures `effects` on a file of `frames` frames that `read` reads, with its waveform's `peaks` when it has them, once for each `file`, which names the file and all
-/// that changes how it sounds before its effects. `rate` is how fast the sound is read, as a pitch does.
+/// Measures `effects` on a file of `frames` frames that `read` reads, once for each `file`, which names the file and all
+/// that changes how it sounds before its effects. `peaks` are those of the sound `read` reads, when they are stored, and
+/// `rate` is how fast it is read, as a pitch does.
 pub(crate) fn calibrate(
     file: &str,
     effects: &Effects,
