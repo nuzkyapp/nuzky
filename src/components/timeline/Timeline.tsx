@@ -391,10 +391,12 @@ export function Timeline({ height }: { height: number }) {
   const zoomedLeft = useRef(0);
   // Another timeline shows where the user left it.
   const openId = openTimelineOf(snap0)?.id;
-  const [shownTimeline, setShownTimeline] = useState(openId);
-  if (shownTimeline !== openId) {
+  // Projects with one timeline share a key, as nothing is kept for them.
+  const openKey = snap0 && snap0.timelines.length > 1 ? `${snap0.path}#${openId}` : "";
+  const [shownTimeline, setShownTimeline] = useState(openKey);
+  if (shownTimeline !== openKey) {
     zoomedLeft.current = (snap0 && openId ? viewOf(snap0.path, openId)?.left : 0) ?? 0;
-    setShownTimeline(openId);
+    setShownTimeline(openKey);
     setShownZoom(zoom);
     setView({ left: zoomedLeft.current, width: view.width });
   } else if (shownZoom !== zoom) {
@@ -548,12 +550,12 @@ export function Timeline({ height }: { height: number }) {
   useLayoutEffect(() => {
     const el = scroller.current;
     const { snap } = useEditor.getState();
-    if (!el || !snap || !openId) return;
-    const there = viewOf(snap.path, openId);
+    if (!el || !snap) return;
+    const there = viewOf(snap.path, openTimelineOf(snap)?.id ?? "");
     el.scrollLeft = there?.left ?? 0;
     el.scrollTop = there?.top ?? 0;
     readView();
-  }, [openId, readView]);
+  }, [openKey, readView]);
 
   useEffect(() => {
     const el = scroller.current;
@@ -615,13 +617,13 @@ export function Timeline({ height }: { height: number }) {
   }, [project, select]);
 
   const placed = useRef({ project, selection });
-  const placedOn = useRef(openId);
+  const placedOn = useRef(openKey);
   useLayoutEffect(() => {
     const { project: prev, selection: prevSelection } = placed.current;
     placed.current = { project, selection };
     const el = scroller.current;
     if (!el || !prev || !project || prev === project || agentHeld || useEditor.getState().aiRun) return;
-    if (placedOn.current !== openId) return void (placedOn.current = openId);
+    if (placedOn.current !== openKey) return void (placedOn.current = openKey);
     const trackOf = (p: Project, id: string) => findClip(p, id)?.track.id;
     const id = [...(snap0?.select ?? []), ...prevSelection, ...selection].find((id) => trackOf(project, id) && trackOf(project, id) !== trackOf(prev, id));
     const clip = id && el.querySelector<HTMLElement>(`[data-clip-id="${id}"]`);
@@ -631,7 +633,7 @@ export function Timeline({ height }: { height: number }) {
     const [top, bottom] = [view.top + lanesTopNow.current, view.top + el.clientHeight];
     if (r.top < top) el.scrollTop -= top - r.top;
     else if (r.bottom > bottom) el.scrollTop += r.bottom - bottom;
-  }, [project, snap0, openId, agentHeld, selection]);
+  }, [project, snap0, openKey, agentHeld, selection]);
 
   // A preview can take the focused clip off screen for a moment; when it ends, the clip gets focus back.
   useEffect(() => {

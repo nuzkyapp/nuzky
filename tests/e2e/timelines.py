@@ -4,6 +4,7 @@ other by the menu and by the clipboard, undo of a change made on the other one g
 one job to files named after them, and the project opens again where it was left."""
 import json
 import subprocess
+import time
 
 from e2e.harness import AI_EDITING, FIXTURES, Bridge, Session, flow, wait
 from e2e.export_part import DIALOG, EXPORT, close_dialog, open_dialog
@@ -154,6 +155,7 @@ def timelines(r):
     bridge.close()
     go(r, 'Short')
     r.seek(1_000_000)
+    time.sleep(0.8)
     r.wait_saved()
 
     saved = json.loads(r.saved_project().read_text())
@@ -164,5 +166,6 @@ def timelines(r):
     wait(lambda: r.s.run('return !!window.__nuzky?.store.getState().snap', retries=3), 60)
     r.s.run("window.__nuzky.store.setState({view: 'editor'})")
     r.check('the project opens again on the timeline it was left on', opened(r, 'Short'), r.s.run(TABS))
+    r.check('at the time and zoom it was left at', wait(lambda: (snap(r)['timeUs'], snap(r)['zoom']) == (1_000_000, 90), 5), snap(r))
     r.shot('reopened')
     r.check('nothing went wrong', r.errors() == [], r.errors())

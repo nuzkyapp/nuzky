@@ -9,8 +9,9 @@ export interface TimelineView {
 }
 
 const KEY = "nuzky.timelineViews";
-/** Projects whose views are kept, the ones left longest ago going first. */
+/** Projects whose views are kept, and views of one project, the ones left longest ago going first. */
 const MAX_PROJECTS = 30;
+const MAX_VIEWS = 100;
 
 type Kept = Record<string, Record<string, TimelineView>>;
 
@@ -37,7 +38,8 @@ export function leaveTimeline(snap: Snapshot, view: Omit<TimelineView, "left" | 
   if (!id) return;
   const { [snap.path]: views, ...others } = kept();
   const projects = Object.entries(others).slice(-(MAX_PROJECTS - 1));
-  const there = Object.entries(views ?? {}).filter(([known]) => snap.timelines.some((t) => t.id === known));
+  // Also of a timeline deleted meanwhile, which undo can bring back.
+  const there = Object.entries(views ?? {}).filter(([known]) => known !== id).slice(-(MAX_VIEWS - 1));
   localStorage.setItem(KEY, JSON.stringify({ ...Object.fromEntries(projects), [snap.path]: { ...Object.fromEntries(there), [id]: { ...view, ...scrolled } } }));
 }
 

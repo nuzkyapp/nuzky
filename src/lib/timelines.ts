@@ -3,7 +3,7 @@ import { api } from "./api";
 import { canvasSize, formatLabel } from "./presets";
 import { reframe } from "./reframe";
 import { aiLocked, enqueue, openExport, undoAction, useEditor } from "./store";
-import { openTimelineOf, viewOf } from "./timelineViews";
+import { leaveTimeline, openTimelineOf, viewOf } from "./timelineViews";
 import type { Snapshot, TimelineInfo } from "./types";
 import { useVoiceover } from "./voiceover";
 
@@ -61,7 +61,7 @@ export async function duplicateTimeline(timeline: TimelineInfo, format?: { width
   if (size && pictures) {
     useEditor.getState().toast({
       kind: "info",
-      text: `“${copy.name}” is ${formatLabel(size.width, size.height)}. Reframe fills it and follows the face.`,
+      text: `The copy is ${formatLabel(size.width, size.height)}. Reframe fills the frame and follows the face.`,
       action: { label: "Reframe", run: () => void reframe(size.width, size.height), valid: () => openTimelineOf(useEditor.getState().snap)?.id === copy.id },
     });
   }
@@ -96,3 +96,30 @@ export async function exportTimeline(id: string) {
   await openTimeline(id);
   if (openTimelineOf(useEditor.getState().snap)?.id === id) openExport();
 }
+
+let resting = 0;
+/** Where the user is on the open timeline is kept once it rests, so it is there again also after Nuzky was closed. */
+useEditor.subscribe((s, prev) => {
+  if (!s.snap || s.snap.timelines.length < 2 || s.playing || (s.timeUs === prev.timeUs && s.zoom === prev.zoom)) return;
+  window.clearTimeout(resting);
+  resting = window.setTimeout(() => {
+    const { snap, timeUs, zoom } = useEditor.getState();
+    if (snap && snap.timelines.length > 1) leaveTimeline(snap, { timeUs, zoom });
+  }, 500);
+});
+
+// A project with several timelines opens where the user was on the one it was left on.
+useEditor.subscribe((s, prev) => {
+  if (!s.snap || s.snap.sessionEpoch === prev.snap?.sessionEpoch || s.snap.timelines.length < 2) return;
+  const { path, sessionEpoch } = s.snap;
+  const there = viewOf(path, openTimelineOf(s.snap)?.id ?? "");
+  // What opens a project puts the playhead at its start right after.
+  if (there)
+    window.setTimeout(() => {
+      const now = useEditor.getState();
+      // A result of a search opens the project at its words.
+      if (now.snap?.sessionEpoch !== sessionEpoch || now.timeUs !== 0) return;
+      useEditor.getState().setZoom(there.zoom);
+      useEditor.getState().seek(there.timeUs);
+    });
+});

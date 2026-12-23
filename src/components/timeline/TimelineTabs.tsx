@@ -218,7 +218,7 @@ export function TimelineTabs() {
                   setMenu({ id: t.id, at: { x: e.clientX, y: e.clientY }, keyboard: false });
                 }}
                 onKeyDown={(e) => onKey(e, t, i)}
-                className={`flex h-6 max-w-[200px] items-center gap-1.5 rounded-md pl-2 text-[12px] font-medium transition-colors duration-[120ms] ease-out aria-disabled:cursor-not-allowed ${t.open ? "pr-0.5 text-fg" : "pr-2 text-muted group-hover:text-fg aria-disabled:opacity-50"}`}
+                className={`flex h-6 max-w-[200px] items-center gap-1.5 rounded-md pl-2 text-[12px] font-medium transition-colors duration-[120ms] ease-out focus-visible:outline-offset-[-2px] aria-disabled:cursor-not-allowed ${t.open ? "pr-0.5 text-fg" : "pr-2 text-muted group-hover:text-fg aria-disabled:opacity-50"}`}
               >
                 <span className="flex w-3.5 shrink-0 justify-center" aria-hidden>
                   <FormatShape width={t.width} height={t.height} size={12} />
@@ -237,7 +237,7 @@ export function TimelineTabs() {
                     const r = e.currentTarget.getBoundingClientRect();
                     setMenu(menu ? null : { id: t.id, at: { x: r.left, y: r.bottom + 6 }, keyboard: e.detail === 0 });
                   }}
-                  className="flex h-6 w-5 items-center justify-center rounded-md text-muted hover:text-fg"
+                  className="flex h-6 w-5 items-center justify-center rounded-md text-muted hover:text-fg focus-visible:outline-offset-[-2px]"
                 >
                   <ChevronDown size={13} />
                 </button>
