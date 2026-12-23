@@ -732,7 +732,11 @@ mod tests {
         let done = AtomicBool::new(false);
         let took = std::thread::scope(|scope| {
             for _ in 0..std::thread::available_parallelism().unwrap().get() {
-                scope.spawn(|| while !done.load(Ordering::Relaxed) {});
+                scope.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        std::hint::spin_loop()
+                    }
+                });
             }
             let started = std::time::Instant::now();
             let found = voice_regions(&sound, &model);
