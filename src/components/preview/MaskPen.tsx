@@ -111,9 +111,16 @@ export function MaskPen({ width, height }: { width: number; height: number }) {
             <polyline points={line} fill="none" stroke="white" strokeWidth={1.5} />
           </>
         )}
-        {drawn.map(([x, y], i) => (
-          <circle key={i} data-pen-point cx={x} cy={y} r={i === 0 && closes ? 8 : 5} fill={i === 0 && ready ? "var(--color-accent)" : "white"} stroke="black" strokeOpacity={0.6} strokeWidth={1.5} />
-        ))}
+        {drawn.map(([x, y], i) =>
+          i === 0 && ready ? (
+            <g key={i} data-pen-point>
+              <circle cx={x} cy={y} r={closes ? 11 : 9} fill="white" stroke="black" strokeOpacity={0.7} strokeWidth={1.5} />
+              <circle cx={x} cy={y} r={closes ? 7 : 5} fill="var(--color-accent-strong)" />
+            </g>
+          ) : (
+            <circle key={i} data-pen-point cx={x} cy={y} r={5} fill="white" stroke="black" strokeOpacity={0.6} strokeWidth={1.5} />
+          ),
+        )}
         <circle cx={at[0]} cy={at[1]} r={3} fill="white" stroke="black" strokeOpacity={0.6} />
       </svg>
     </div>
@@ -122,7 +129,7 @@ export function MaskPen({ width, height }: { width: number; height: number }) {
 
 function cancel() {
   stopDrawing();
-  document.querySelector<HTMLElement>('[role=group][aria-label="Mask shape"] [data-look=path]')?.focus();
+  document.querySelector<HTMLElement>('[aria-label="Mask shape"] [data-look=path], [data-mask-shape]')?.focus();
 }
 
 /** What to do while a mask is drawn, in the status chip. Drawing ends when another clip is selected, the video plays or an agent edits. */

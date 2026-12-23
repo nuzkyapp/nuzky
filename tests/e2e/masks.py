@@ -4,7 +4,7 @@ pointer and with the keyboard, and all of it through keyframes. The exported fra
 masks over MCP, and a project with one mask opens and saves as it was."""
 import json, subprocess
 
-from e2e.harness import CLI, FIXTURES, Bridge, flow, preview_crop, preview_rect, unfold, wait
+from e2e.harness import CLI, FIXTURES, MACOS, Bridge, flow, pointer, press as real_key, preview_crop, preview_rect, unfold, wait
 
 HANDLE = """const at = (el) => { const b = el.getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; };
     const send = (type, [clientX, clientY], to, more) => to.dispatchEvent(new PointerEvent(type, {clientX, clientY, button: 0, bubbles: true, cancelable: true, ...more}));"""
@@ -62,7 +62,7 @@ def masks(r):
     r.focus_clip(clip)
     r.seek(1_000_000)
     r.check('Mask is a folded section of the Video tab', unfold(r, 'Mask'))
-    show = lambda name: (r.s.run("document.querySelector(\"[aria-label='Mask shape']\").scrollIntoView({block: 'center'})"), r.shot(name))
+    show = lambda name: (r.s.run("document.querySelector(\"[aria-label='Mask shape'], [data-mask-shape], [data-mask-row]\").scrollIntoView({block: 'center'})"), r.shot(name))
     show('shapes')
     tile('heart')
     r.check('a tile adds its shape in the middle', wait(lambda: rows() == ['heart'] and now()[0]['x'] == 0, 5), now())
@@ -72,9 +72,9 @@ def masks(r):
     drag('[data-mask-body]', (.01, -.12))
     r.check('a drag inside it moves it and holds onto the middle', wait(lambda: now()[0]['x'] == 0 and -.15 < now()[0]['y'] < -.09, 5), now())
     drag('[data-mask-handle=feather]', (0, .03))
-    r.check('its ring softens the edge', wait(lambda: now()[0]['feather'] > .05, 5), now())
+    r.check('the handle under it softens the edge', wait(lambda: now()[0]['feather'] > .05, 5), now())
     drag('[data-mask-handle=rotate]', (.06, .01))
-    r.check('its round handle turns it', wait(lambda: now()[0]['rotation'] > 5, 5), now())
+    r.check('the one above it turns it', wait(lambda: now()[0]['rotation'] > 5, 5), now())
     show('heart')
     menu('Circle')
     r.check('Add mask puts another on the clip and chooses it', wait(lambda: rows() == ['heart', 'circle'], 5), rows())
@@ -111,9 +111,16 @@ def masks(r):
     r.s.run("document.querySelector('[data-mask-insert]').click()")
     r.check('a side takes another point', wait(lambda: len(now()[2]['points']) == 5, 5), now()[2])
     show('drawn')
-    r.s.run("""document.querySelectorAll('[data-mask-point]')[1].focus();
-        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: 'Delete', bubbles: true, cancelable: true}))""")
-    r.check('and Delete removes the point in focus, not the clip', wait(lambda: len(now()[2]['points']) == 4, 5) and len(r.track()) == 1, now()[2])
+    if MACOS:
+        # A real click: WebKit there takes the focus from a button that is clicked, and Delete would remove the clip.
+        at = r.s.run(HANDLE + "return at(document.querySelectorAll('[data-mask-point]')[4])")
+        pointer('down', *at)
+        pointer('up', *at)
+        real_key('Delete')
+    else:
+        r.s.run("""document.querySelectorAll('[data-mask-point]')[4].focus();
+            document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: 'Delete', bubbles: true, cancelable: true}))""")
+    r.check('and Delete removes the point in focus, not the clip', wait(lambda: len(now()[2]['points']) == 4 and r.s.run("return document.activeElement.hasAttribute('data-mask-point')"), 5) and len(r.track()) == 1, now()[2])
     r.key('Escape')
     r.check('Esc gives the handles back to the clip', wait(lambda: r.s.run("return !!document.querySelector('[data-handle=rotate]') && !document.querySelector('[data-mask-handle]')"), 5) and r.s.run('return window.__nuzky.store.getState().selection') == [clip])
 
@@ -135,6 +142,13 @@ def masks(r):
           {'tUs': 2_000_000, 'transform': {**{k: v for k, v in transform.items() if k != 'mask'}, 'masks': moved}, 'ease': 'linear'}]})
     d = same_as_export('keyframed', 1_500_000)
     r.check('between keyframes the preview and the export show the masks in the same place', isinstance(d, list), d)
+    for row in (0, 2):
+        r.s.run("document.querySelectorAll('[data-mask-row] button[aria-pressed]')[arguments[0]].click()", row)
+    wait(lambda: r.s.run("return !!document.querySelector('[data-mask-insert]')"), 5)
+    r.s.run("document.querySelector('[data-mask-insert]').click()")
+    r.check('a point added between keyframes is in both, where each has the shape', wait(lambda: all(len(listed(k['transform'])[2]['points']) == 5 for k in held()['keyframes']), 5)
+            and abs(listed(held()['keyframes'][1]['transform'])[2]['y'] - moved[2]['y']) < .001, held()['keyframes'])
+    undo()
     r.s.run("document.querySelectorAll('[data-mask-row] button[aria-pressed]')[1].click()")
     press('Add')
     r.check('Add or Subtract changes in every keyframe', wait(lambda: all(listed(k['transform'])[1].get('mode', 'add') == 'add' for k in held()['keyframes']), 5), held()['keyframes'])

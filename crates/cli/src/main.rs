@@ -79,9 +79,9 @@ const USAGE: &str = "Usage:
   nuzky enhance <project.json> <clip id> --compare <seconds> <before.png> <after.png>
       the picture at that time of the timeline before and after, with about how long the clip would take; changes nothing
   nuzky clip-masks <project.json> <clip id> [<masks JSON | @file | -> | off]
-      the masks of a video or image clip as JSON; with a list, that of a file or of the standard input, the clip shows
-      through those shapes instead, in every keyframe alike, and the project is saved, which must not be open in Nuzky;
-      off shows the whole picture. Up to 8, in the order they apply, each as agents send them:
+      the masks of a video or image clip as JSON, those of its first keyframe when it has any; with a list, that of a
+      file or of the standard input, the clip shows through those shapes instead, in every keyframe alike, and the
+      project is saved, which must not be open in Nuzky; off shows the whole picture. Up to 8, in the order they apply, each as agents send them:
       [{\"kind\":\"heart\",\"width\":0.6,\"height\":0.4},{\"kind\":\"circle\",\"mode\":\"subtract\",\"feather\":0.1}]
       kinds: circle, rectangle, linear, mirror, heart, star, path with its points; the rest as `nuzky mcp` describes it
   nuzky curve <project.json> <clip id> <keyframe | all> <linear | easeIn | easeOut | smooth | x1,y1,x2,y2>
@@ -745,7 +745,8 @@ fn clip_masks(path: &Path, clip_id: &str, masks: Option<&str>) -> Result<()> {
     let clip = clip.with_context(|| format!("Unknown clip {clip_id}"))?;
     let ClipContent::Media { transform, .. } = &clip.content else { bail!("Only video and image clips have masks") };
     let Some(given) = masks else {
-        println!("{}", serde_json::json!({"masks": transform.masks.0}));
+        let shown = clip.keyframes.first().map_or(transform, |k| &k.transform);
+        println!("{}", serde_json::json!({"masks": shown.masks.0}));
         return Ok(());
     };
     let masks = match given {

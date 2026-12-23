@@ -4,7 +4,7 @@ import { followPointer } from "../../lib/drag";
 import { NO_CROP } from "../../lib/presets";
 import { onLayer, shapeHit, type Pt, type ShapeHit } from "../../lib/hit";
 import { EDGE_CORNERS, centreOf, cropDrag, guidesOf, rotateAbout, snapBy, stretchDrag, type Edge, type Guides, type ShapeSize } from "../../lib/layerBox";
-import { masksOf, ownTransform } from "../../lib/keyframes";
+import { masksOf } from "../../lib/keyframes";
 import { maskOutline } from "../../lib/mask";
 import { useHeldMask } from "../../lib/maskUi";
 import { isLine } from "../../lib/shapes";
@@ -117,7 +117,7 @@ export function LayerOverlay({ width, height, bleed }: { width: number; height: 
   }, [timeUs, revision]);
 
   const only = useEditor((s) => (s.selection.length === 1 ? findClip(s.snap!.project, s.selection[0])?.clip : undefined));
-  const heldMask = useHeldMask(only?.id ?? null, only ? masksOf(ownTransform(only)).length : 0);
+  const heldMask = useHeldMask(only?.id ?? null, only ? masksOf(transformAtPlayhead(only, timeUs ?? 0)).length : 0);
 
   const project = () => useEditor.getState().snap!.project;
   const source: LayerSource = {

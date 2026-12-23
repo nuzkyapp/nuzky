@@ -218,7 +218,7 @@ struct Layer {
 };
 // One of the layer's masks.
 struct Cut {
-    // 1 circle, 2 rectangle, 3 linear, 4 mirror, 5 through its corners; inverted (1); feather in output pixels; turn in radians
+    // 1 circle, 2 rectangle, 3 linear, 4 mirror, 5 through its corners, 6 the same on both sides; inverted (1); feather in output pixels; turn in radians
     shape: vec4<f32>,
     at: vec4<f32>, // its centre in the whole layer, upright, 0..1; its half width and height in output pixels
     role: vec4<f32>, // takes away (1); its first corner and how many it has
@@ -262,13 +262,16 @@ fn cut_point(i: i32) -> vec2<f32> {
 }
 
 // Distance from the straight-sided shape through a mask's corners, negative inside: the nearest of its sides, and
-// inside where a line from `p` crosses them an odd number of times.
-fn corners_distance(p: vec2<f32>, half: vec2<f32>, first: i32, count: i32) -> f32 {
+// inside where a line from `p` crosses them an odd number of times. A shape the same on both sides, from its first
+// corner at the top, needs only the right one.
+fn corners_distance(at: vec2<f32>, half: vec2<f32>, first: i32, count: i32, even: bool) -> f32 {
+    let p = vec2<f32>(select(at.x, abs(at.x), even), at.y);
+    let sides = select(count, count / 2, even);
     var nearest = 1e20;
     var inside = false;
-    var a = (cut_point(first + count - 1) * 2.0 - 1.0) * half;
-    for (var i = 0; i < count; i += 1) {
-        let b = (cut_point(first + i) * 2.0 - 1.0) * half;
+    var a = (cut_point(first) * 2.0 - 1.0) * half;
+    for (var i = 1; i <= sides; i += 1) {
+        let b = (cut_point(first + i % count) * 2.0 - 1.0) * half;
         let side = b - a;
         let to = p - a;
         let off = to - side * clamp(dot(to, side) / max(dot(side, side), 1e-6), 0.0, 1.0);
@@ -289,6 +292,7 @@ fn cut(mask: Cut, layer_uv: vec2<f32>) -> f32 {
     let s = sin(mask.shape.w);
     let p = vec2<f32>(c * offset.x + s * offset.y, c * offset.y - s * offset.x);
     let half = max(mask.at.zw, vec2<f32>(1e-3));
+    let w = max(mask.shape.z, 1.0);
     var d = p.y;
     if mask.shape.x < 1.5 {
         // Distance from an ellipse, close to exact near its edge (Inigo Quilez's approximation).
@@ -298,11 +302,13 @@ fn cut(mask: Cut, layer_uv: vec2<f32>) -> f32 {
     } else if mask.shape.x < 2.5 {
         d = rounded_box(p, half, 0.0);
     } else if mask.shape.x > 4.5 {
-        d = corners_distance(p, half, i32(mask.role.y), i32(mask.role.z));
+        d = length(max(abs(p) - half, vec2<f32>(0.0)));
+        if d < w {
+            d = corners_distance(p, half, i32(mask.role.y), i32(mask.role.z), mask.shape.x > 5.5);
+        }
     } else if mask.shape.x > 3.5 {
         d = abs(p.y) - half.y;
     }
-    let w = max(mask.shape.z, 1.0);
     let shown = 1.0 - smoothstep(-w / 2.0, w / 2.0, d);
     return select(shown, 1.0 - shown, mask.shape.y > 0.5);
 }
@@ -989,7 +995,8 @@ fn cuts(masks: &model::Masks, size: [f32; 2]) -> ([f32; 4], Cuts) {
             Rectangle => 2.0,
             Linear => 3.0,
             Mirror => 4.0,
-            Heart | Star | Path => 5.0,
+            Path => 5.0,
+            Heart | Star => 6.0,
         };
         let corners = mask.outline();
         let kept = corners.len().min(CORNERS_EACH);

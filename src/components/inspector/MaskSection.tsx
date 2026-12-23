@@ -1,11 +1,11 @@
 import { useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
-import { GripVertical, Plus, X } from "lucide-react";
+import { ChevronDown, GripVertical, Minus, Plus, X } from "lucide-react";
 import { followPointer } from "../../lib/drag";
 import { MASK_SHAPES, hasHeight, hasWidth, isSubtracted, maskInvert, maskMode, maskName, maskSides, maskValues, moveMask, removeMask, tooManyMasks } from "../../lib/mask";
 import { addShape, changeShape, chooseMask, releaseMask, useChosenMask, useHeldMask, useMaskSection, useMaskUi } from "../../lib/maskUi";
 import { masksOf } from "../../lib/keyframes";
 import { editClip, readoutTime, setClipTransform, transformAtPlayhead, useEditor } from "../../lib/store";
-import type { Asset, Clip, Mask, MaskKind } from "../../lib/types";
+import type { Asset, Clip, Mask } from "../../lib/types";
 import { MaskGlyph } from "../MaskGlyph";
 import { Button, Checkbox, IconButton, Menu, PresetTile, Section, Segmented, Slider, gridKeys, lockedProps, useLockReason } from "../ui";
 import { summaryOf, useFold } from "./folds";
@@ -94,7 +94,8 @@ function MaskList({ clip, masks, chosen }: { clip: Clip; masks: Mask[]; chosen: 
               onClick={() => (held === i ? releaseMask() : chooseMask(clip.id, i))}
               className={`flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md text-left text-[12px] ${masks.length > 1 ? "pl-0.5" : "pl-2"} ${on ? "text-fg" : "text-fg/80"}`}
             >
-              <MaskGlyph kind={mask.kind} size={16} />
+              <span className="flex w-3 shrink-0 justify-center text-muted">{isSubtracted(mask) ? <Minus size={12} strokeWidth={3} /> : i > 0 && <Plus size={12} strokeWidth={3} />}</span>
+              <MaskGlyph kind={mask.kind} size={16} outside={isSubtracted(mask) !== !!mask.invert} />
               <span className="truncate font-medium">{name}</span>
               {(isSubtracted(mask) || mask.invert) && <span className="truncate text-[11px] text-muted">{[isSubtracted(mask) && "Subtract", mask.invert && "Inverted"].filter(Boolean).join(" · ")}</span>}
             </button>
@@ -124,17 +125,13 @@ export function MaskSection({ clip, asset }: { clip: Clip; asset: Asset }) {
   const mask = masks[chosen] as Mask | undefined;
   const fold = useFold("mask", said(masks), masks.length > 0);
   useMaskSection(clip.id, fold.open);
-  const [menu, setMenu] = useState<{ x: number; y: number; keyboard: boolean } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; keyboard: boolean; change: boolean } | null>(null);
   const full = tooManyMasks(masks.length);
   const side = maskSides(asset);
 
-  const pick = (kind: MaskKind) => {
-    if (!mask) addShape(clip.id, kind, asset);
-    else if (kind !== mask.kind || kind === "path") changeShape(clip.id, chosen, kind);
-  };
-  const showMenu = (e: MouseEvent<HTMLButtonElement>) => {
+  const showMenu = (e: MouseEvent<HTMLButtonElement>, change = false) => {
     const r = e.currentTarget.getBoundingClientRect();
-    setMenu({ x: r.right, y: r.bottom + 4, keyboard: e.detail === 0 });
+    setMenu({ x: r.right, y: r.bottom + 4, keyboard: e.detail === 0, change });
   };
   const set = (key: Value, value: number) => setClipTransform(clip.id, (t) => maskValues(t, chosen, { [key]: value }), `${clip.id}:mask:${chosen}:${key}`);
 
@@ -150,7 +147,7 @@ export function MaskSection({ clip, asset }: { clip: Clip; asset: Asset }) {
             disabled={!!full}
             disabledReason={full ? `Add mask: ${full}` : undefined}
             className="h-6 gap-1 px-1.5 text-[12px] text-accent! hover:text-accent!"
-            onClick={showMenu}
+            onClick={(e) => showMenu(e)}
           >
             <Plus size={13} /> Add mask
           </Button>
@@ -158,17 +155,19 @@ export function MaskSection({ clip, asset }: { clip: Clip; asset: Asset }) {
       }
     >
       {masks.length > 0 && <MaskList clip={clip} masks={masks} chosen={chosen} />}
-      <div role="group" aria-label="Mask shape" className="grid grid-cols-4 gap-2" onKeyDown={shapeKeys}>
-        {MASK_SHAPES.map(({ kind, label, title }) => (
-          <PresetTile key={kind} short label={label} title={title} mark={kind} selected={drawing ? kind === "path" : mask?.kind === kind} onClick={() => pick(kind)}>
-            <span className="absolute inset-0 flex items-center justify-center text-fg">
-              <MaskGlyph kind={kind} size={20} />
-            </span>
-          </PresetTile>
-        ))}
-      </div>
+      {masks.length === 0 && (
+        <div role="group" aria-label="Mask shape" className="grid grid-cols-4 gap-2" onKeyDown={shapeKeys}>
+          {MASK_SHAPES.map(({ kind, label, title }) => (
+            <PresetTile key={kind} short label={label} title={title} mark={kind} selected={!!drawing && kind === "path"} onClick={() => addShape(clip.id, kind, asset)}>
+              <span className="absolute inset-0 flex items-center justify-center text-fg">
+                <MaskGlyph kind={kind} size={20} />
+              </span>
+            </PresetTile>
+          ))}
+        </div>
+      )}
       {mask && (
-        <>
+        <div role="group" aria-label={`${maskName(mask.kind)} settings`} className="mt-2 flex flex-col gap-2">
           <Segmented
             label="What the mask does"
             value={mask.mode ?? "add"}
@@ -178,23 +177,36 @@ export function MaskSection({ clip, asset }: { clip: Clip; asset: Asset }) {
               { id: "subtract", label: "Subtract", title: chosen === 0 ? "Show the whole picture but what is inside it" : "Take what is inside it out of what the masks above it show" },
             ]}
           />
+          <div className="flex min-h-7 items-center gap-2">
+            <span className="w-20 shrink-0 text-[12px] text-muted">Shape</span>
+            <Button variant="plain" aria-haspopup="menu" aria-label={`Shape: ${maskName(mask.kind)}`} data-mask-shape className="h-7 flex-1 justify-start gap-2 px-2 text-[12px]" onClick={(e) => showMenu(e, true)}>
+              <MaskGlyph kind={mask.kind} size={16} />
+              <span className="flex-1 text-left">{maskName(mask.kind)}</span>
+              <ChevronDown size={14} className="text-muted" />
+            </Button>
+          </div>
           {clip.keyframes.length > 0 && <p className="text-[12px] text-muted">The mask follows the transform keyframes</p>}
-          <Slider label="Position X" name="Mask position X" value={mask.x * 100} min={-100} max={100} step={0.5} unit="%" format={(v) => v.toFixed(1)} onChange={(v) => set("x", v / 100)} />
-          <Slider label="Position Y" name="Mask position Y" value={mask.y * 100} min={-100} max={100} step={0.5} unit="%" format={(v) => v.toFixed(1)} onChange={(v) => set("y", v / 100)} />
+          <Slider label="Position X" name="Mask position X" neutral={0} value={mask.x * 100} min={-100} max={100} step={0.5} unit="%" format={(v) => v.toFixed(1)} onChange={(v) => set("x", v / 100)} />
+          <Slider label="Position Y" name="Mask position Y" neutral={0} value={mask.y * 100} min={-100} max={100} step={0.5} unit="%" format={(v) => v.toFixed(1)} onChange={(v) => set("y", v / 100)} />
           {hasWidth(mask.kind) && <Slider label="Width" name="Mask width" value={mask.width * side.width * 100} min={1} max={400} step={1} unit="%" format={pct} onChange={(v) => set("width", v / 100 / side.width)} />}
           {hasHeight(mask.kind) && (
             <Slider label={hasWidth(mask.kind) ? "Height" : "Thickness"} name={hasWidth(mask.kind) ? "Mask height" : "Mask thickness"} value={mask.height * side.height * 100} min={1} max={400} step={1} unit="%" format={pct} onChange={(v) => set("height", v / 100 / side.height)} />
           )}
-          <Slider label="Rotation" name="Mask rotation" value={mask.rotation} min={-180} max={180} step={1} unit="°" format={pct} onChange={(v) => set("rotation", v)} />
-          <Slider label="Feather" name="Mask feather" value={mask.feather * 100} min={0} max={100} step={1} unit="%" format={pct} onChange={(v) => set("feather", v / 100)} />
+          <Slider label="Rotation" name="Mask rotation" neutral={0} value={mask.rotation} min={-180} max={180} step={1} unit="°" format={pct} onChange={(v) => set("rotation", v)} />
+          <Slider label="Feather" name="Mask feather" neutral={0} value={mask.feather * 100} min={0} max={100} step={1} unit="%" format={pct} onChange={(v) => set("feather", v / 100)} />
           <Checkbox label="Invert" checked={!!mask.invert} title="Swap the inside of the shape and the outside" onChange={(invert) => void editClip(clip.id, (c) => maskInvert(c, chosen, invert))} />
-        </>
+        </div>
       )}
       {menu && (
         <Menu
-          items={MASK_SHAPES.map(({ kind, label }) => ({ label, icon: <MaskGlyph kind={kind} size={16} />, run: () => addShape(clip.id, kind, asset) }))}
+          items={MASK_SHAPES.map(({ kind, label }) => ({
+            label: menu.change && kind === "path" && mask?.kind === "path" ? "Draw again" : label,
+            icon: <MaskGlyph kind={kind} size={16} />,
+            ...(menu.change ? { checked: mask?.kind === kind } : {}),
+            run: () => (menu.change ? (kind !== mask?.kind || kind === "path") && changeShape(clip.id, chosen, kind) : addShape(clip.id, kind, asset)),
+          }))}
           at={{ x: menu.x, y: menu.y, align: "end" }}
-          label="Add mask"
+          label={menu.change ? "Shape" : "Add mask"}
           keyboard={menu.keyboard}
           minWidth={160}
           onClose={() => setMenu(null)}

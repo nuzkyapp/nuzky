@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent as Press } from "react";
+import { Feather, Plus, RotateCw } from "lucide-react";
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent as Press, type ReactNode } from "react";
 import { api } from "../../lib/api";
 import { followPointer } from "../../lib/drag";
 import { alongMask, maskHalf, sidesOf, type Pt } from "../../lib/hit";
 import { masksOf } from "../../lib/keyframes";
 import { LIMITS } from "../../lib/limits";
-import { changeMask, dragMask, hasHeight, hasWidth, maskOutline, maskPoint, maskValues, pathPoints, pathThrough, type MaskGrip } from "../../lib/mask";
+import { dragMask, hasHeight, hasWidth, maskOutline, maskPoint, maskValues, pathPoints, reshapePath, type MaskGrip } from "../../lib/mask";
 import { releaseMask, useHeldMask } from "../../lib/maskUi";
+import { usePreview } from "../../lib/preview";
 import { editClip, findClip, setClipTransform, transformAtPlayhead, useAiLocked, useEditor } from "../../lib/store";
 import type { Clip, Mask } from "../../lib/types";
 
@@ -22,7 +24,7 @@ const asPoints = (points: Pt[]) => points.map((p) => p.join(",")).join(" ");
 
 /**
  * The chosen mask's shape and handles over the preview frame while its section is open: inside it a drag moves it, the
- * corners size it, the bars change its width or height, the round handle turns it (Shift snaps to 15°) and the ring
+ * corners size it, the bars change its width or height, the handle above turns it (Shift snaps to 15°) and the one
  * under it softens its edge. A drawn shape has its points instead of the bars; the small ones between them add another.
  * Beside the mask a press reaches the selection box below. Esc gives the handles back to the clip.
  */
@@ -42,7 +44,8 @@ function Handles({ clip, index, mask: saved, timeUs, width, height, bleed }: { c
   const ref = useRef<HTMLDivElement>(null);
   const stop = useRef<(() => void) | null>(null);
   const [frame, setFrame] = useState<Pt[] | null>(null);
-  const [live, setLive] = useState<{ mask: Mask; moving: boolean } | null>(null);
+  const [live, setLive] = useState<{ mask: Mask; grip: MaskGrip | null } | null>(null);
+  const wanted = useRef<number | null>(null);
   const k = width / canvas.width;
 
   useEffect(() => () => stop.current?.(), []);
@@ -59,7 +62,7 @@ function Handles({ clip, index, mask: saved, timeUs, width, height, bleed }: { c
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (e.key !== "Escape" || document.querySelector("dialog[open], [aria-modal='true'], [data-menu]")) return;
+      if (e.key !== "Escape" || usePreview.getState().full || document.querySelector("dialog[open], [aria-modal='true'], [data-menu]")) return;
       if (target?.closest("input:not([type=range]), textarea, select, [contenteditable]")) return;
       e.preventDefault();
       e.stopPropagation();
@@ -70,18 +73,28 @@ function Handles({ clip, index, mask: saved, timeUs, width, height, bleed }: { c
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
 
+  const count = saved.points?.length ?? 0;
+  useEffect(() => {
+    if (wanted.current === null) return;
+    ref.current?.querySelectorAll<HTMLElement>("[data-mask-point]")[wanted.current]?.focus();
+    wanted.current = null;
+  }, [count]);
+
   if (!frame) return null;
   const screen = frame.map(([x, y]): Pt => [x * k, y * k]);
   const mask = live?.mask ?? saved;
   const path = mask.kind === "path";
 
-  /** The corners of a drawn shape at `points`, in every keyframe of the clip as it was when the change began. */
-  const reshape = (base: Clip, points: Pt[], key?: string) => editClip(clip.id, () => changeMask(base, index, (m) => pathThrough(m, points, sidesOf(frame))), key);
+  const reshape = (base: Clip, held: Mask, points: Pt[], key?: string) => editClip(clip.id, () => reshapePath(base, index, held, points, sidesOf(frame)), key);
 
   const startDrag = (grip: MaskGrip) => (e: Press) => {
     if (e.button !== 0) return;
     e.stopPropagation();
     stop.current?.();
+    if (typeof grip === "object") {
+      e.preventDefault();
+      (e.currentTarget as HTMLElement).focus();
+    }
     const at = (p: { clientX: number; clientY: number }): Pt => {
       const r = ref.current!.getBoundingClientRect();
       return [(p.clientX - r.left) / k, (p.clientY - r.top) / k];
@@ -98,15 +111,15 @@ function Handles({ clip, index, mask: saved, timeUs, width, height, bleed }: { c
       const to = at(latest);
       const tol = Math.hypot(to[0] - from[0], to[1] - from[1]) * k < SNAP ? 0 : SNAP / k;
       const next = dragMask(frame, base, grip, from, to, tol, latest.shiftKey);
-      setLive({ mask: next, moving: grip === "move" });
+      setLive({ mask: next, grip });
       const { x, y, width, height, rotation, feather } = next;
-      last = typeof grip === "object" ? reshape(before, pathPoints(frame, base, grip.point, from, to), key) : setClipTransform(clip.id, (t) => maskValues(t, index, { x, y, width, height, rotation, feather }), key);
+      last = typeof grip === "object" ? reshape(before, base, pathPoints(frame, base, grip.point, from, to), key) : setClipTransform(clip.id, (t) => maskValues(t, index, { x, y, width, height, rotation, feather }), key);
     };
     const end = () => {
       cancelAnimationFrame(raf);
       stop.current = null;
       if (!last) return setLive(null);
-      setLive((l) => l && { ...l, moving: false });
+      setLive((l) => l && { ...l, grip: null });
       void last.finally(() => ref.current && setLive(null));
     };
     const unfollow = followPointer({
@@ -130,8 +143,15 @@ function Handles({ clip, index, mask: saved, timeUs, width, height, bleed }: { c
   };
 
   const points = (mask.points ?? []) as Pt[];
-  const removePoint = (i: number) => points.length > 3 && void reshape(clip, points.filter((_, j) => j !== i));
-  const insertPoint = (i: number) => void reshape(clip, [...points.slice(0, i + 1), between(points[i], points[(i + 1) % points.length]), ...points.slice(i + 1)]);
+  const removePoint = (i: number) => {
+    if (points.length <= 3) return;
+    wanted.current = Math.min(i, points.length - 2);
+    void reshape(clip, saved, points.filter((_, j) => j !== i));
+  };
+  const insertPoint = (i: number) => {
+    wanted.current = i + 1;
+    void reshape(clip, saved, [...points.slice(0, i + 1), between(points[i], points[(i + 1) % points.length]), ...points.slice(i + 1)]);
+  };
   const onPointKey = (i: number) => (e: KeyboardEvent) => {
     const step = e.shiftKey ? NUDGE * 10 : NUDGE;
     const by = ({ ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] } as Record<string, Pt>)[e.key];
@@ -139,7 +159,7 @@ function Handles({ clip, index, mask: saved, timeUs, width, height, bleed }: { c
       const [hw, hh] = maskHalf(screen, mask);
       const at = maskPoint(screen, mask, [(2 * points[i][0] - 1) * hw, (2 * points[i][1] - 1) * hh]);
       const [x, y] = alongMask([at[0] + by[0] * width, at[1] + by[1] * width], screen, mask);
-      void reshape(clip, points.map((p, j) => (j === i ? [x / hw / 2 + 0.5, y / hh / 2 + 0.5] : p)), `${clip.id}:mask:${index}:point:${i}`);
+      void reshape(clip, saved, points.map((p, j) => (j === i ? [x / hw / 2 + 0.5, y / hh / 2 + 0.5] : p)), `${clip.id}:mask:${index}:point:${i}`);
     } else if (e.key === "Delete" || e.key === "Backspace") removePoint(i);
     else return;
     e.preventDefault();
@@ -185,7 +205,7 @@ function Handles({ clip, index, mask: saved, timeUs, width, height, bleed }: { c
         ].map(([[x1, y1], [x2, y2]], i) => (
           <line key={i} x1={x1} y1={y1} x2={x2} y2={y2} stroke="var(--color-fg)" strokeWidth={1} strokeOpacity={0.8} />
         ))}
-        {live?.moving &&
+        {live?.grip === "move" &&
           [mask.x === 0 && [between(screen[0], screen[1]), between(screen[3], screen[2])], mask.y === 0 && [between(screen[0], screen[3]), between(screen[1], screen[2])]].map(
             (guide, i) =>
               guide && (
@@ -215,8 +235,12 @@ function Handles({ clip, index, mask: saved, timeUs, width, height, bleed }: { c
           />
         );
       })}
-      <div role="presentation" title="Rotate the mask (Shift snaps to 15°)" data-mask-handle="rotate" onPointerDown={startDrag("rotate")} className="pointer-events-auto absolute size-3 cursor-grab rounded-full border border-black/60 bg-fg" style={{ left: turn[0] - 6, top: turn[1] - 6 }} />
-      <div role="presentation" title="Drag away from the mask to soften its edge" data-mask-handle="feather" onPointerDown={startDrag("feather")} className="pointer-events-auto absolute size-3.5 cursor-ns-resize rounded-full border-2 border-fg bg-black/70 shadow-[0_0_0_1px_rgb(0_0_0/.6)]" style={{ left: soft[0] - 7, top: soft[1] - 7 }} />
+      <Knob at={turn} title="Rotate the mask (Shift snaps to 15°)" grip="rotate" says={live?.grip === "rotate" ? `${Math.round(mask.rotation)}°` : null} onPointerDown={startDrag("rotate")}>
+        <RotateCw size={11} strokeWidth={2.5} />
+      </Knob>
+      <Knob at={soft} title="Feather: drag away from the mask to soften its edge" grip="feather" says={live?.grip === "feather" ? `Feather ${Math.round(mask.feather * 100)} %` : null} onPointerDown={startDrag("feather")}>
+        <Feather size={11} strokeWidth={2.5} />
+      </Knob>
       {path &&
         points.map((point, i) => {
           const place = ([x, y]: Pt) => pin(on([(2 * x - 1) * hw, (2 * y - 1) * hh]));
@@ -224,8 +248,8 @@ function Handles({ clip, index, mask: saved, timeUs, width, height, bleed }: { c
           return (
             <div key={i} className="contents">
               {points.length < LIMITS.maxMaskPoints && (
-                <button type="button" data-mask-insert aria-label={`Add a point after point ${i + 1}`} title="Add a point here" onClick={() => insertPoint(i)} className="pointer-events-auto absolute flex size-4 items-center justify-center rounded-full opacity-70 hover:opacity-100" style={{ left: mx - 8, top: my - 8 }}>
-                  <span className="size-2 rounded-full border border-fg bg-black/70 shadow-[0_0_0_1px_rgb(0_0_0/.5)]" />
+                <button type="button" data-mask-insert aria-label={`Add a point after point ${i + 1}`} title="Add a point here" onClick={() => insertPoint(i)} className="pointer-events-auto absolute flex size-3.5 items-center justify-center rounded-full border border-fg bg-black/75 text-fg shadow-[0_0_0_1px_rgb(0_0_0/.6)] hover:bg-fg hover:text-black" style={{ left: mx - 7, top: my - 7 }}>
+                  <Plus size={9} strokeWidth={3} />
                 </button>
               )}
               <button
@@ -247,3 +271,19 @@ function Handles({ clip, index, mask: saved, timeUs, width, height, bleed }: { c
 
 const between = (a: Pt, b: Pt): Pt => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
 const angleOf = (a: Pt, b: Pt) => (Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI;
+
+/** A round handle with what it does drawn in it, and while it is dragged the value it gives. */
+function Knob({ at: [x, y], title, grip, says, onPointerDown, children }: { at: Pt; title: string; grip: string; says: string | null; onPointerDown: (e: Press) => void; children: ReactNode }) {
+  return (
+    <>
+      <div role="presentation" title={title} data-mask-handle={grip} onPointerDown={onPointerDown} className={`pointer-events-auto absolute flex size-[18px] items-center justify-center rounded-full border border-black/60 bg-fg text-black ${grip === "rotate" ? "cursor-grab" : "cursor-ns-resize"}`} style={{ left: x - 9, top: y - 9 }}>
+        {children}
+      </div>
+      {says && (
+        <span className="tabular absolute rounded-md bg-black/75 px-1.5 py-0.5 text-[11px] font-medium whitespace-nowrap text-fg" style={{ left: x + 14, top: y - 9 }}>
+          {says}
+        </span>
+      )}
+    </>
+  );
+}

@@ -3,8 +3,8 @@ import { create } from "zustand";
 import { stopPickingScreen, useKey } from "./chromaKey";
 import { stopPicking, useFollow } from "./follow";
 import type { Pt } from "./hit";
-import { addMask, changeMask, drawnMask, maskShape, newMask } from "./mask";
-import { masksOf, ownTransform } from "./keyframes";
+import { masksOf, transformAtPlayhead } from "./keyframes";
+import { addMask, drawnMask, maskShape, newMask, redrawMask } from "./mask";
 import { stopMarking, useObject } from "./object";
 import { usePreview } from "./preview";
 import { useReframe } from "./reframe";
@@ -62,7 +62,7 @@ export function useMaskSection(clipId: string, open: boolean) {
 export function addShape(clipId: string, kind: MaskKind, asset: Asset) {
   if (kind === "path") return startDrawing(clipId, null);
   stopDrawing();
-  const count = maskCount(clipId);
+  const count = masksNow(clipId).length;
   void editClip(clipId, (c) => addMask(c, newMask(kind, asset)));
   chooseMask(clipId, count);
 }
@@ -75,10 +75,11 @@ export function changeShape(clipId: string, index: number, kind: MaskKind) {
   chooseMask(clipId, index);
 }
 
-function maskCount(clipId: string) {
-  const { snap } = useEditor.getState();
+/** The clip's masks at the playhead, whose indices the section and the preview go by. */
+function masksNow(clipId: string) {
+  const { snap, timeUs } = useEditor.getState();
   const clip = snap && findClip(snap.project, clipId)?.clip;
-  return clip ? masksOf(ownTransform(clip)).length : 0;
+  return clip ? masksOf(transformAtPlayhead(clip, timeUs)) : [];
 }
 
 /** Opens the pen over the clip at the playhead, or at its start. A playing video pauses first. */
@@ -118,7 +119,7 @@ export const addPoint = (point: Pt, most: number) => redraw((points) => (points.
 
 export function whyNotDrawn({ points }: Drawing) {
   if (points.length < 3) return "A shape needs at least 3 points";
-  return drawnMask(points) ? null : "The points are all on one line";
+  return drawnMask(points) ? null : "These points are on one line or too far from the clip";
 }
 
 export function finishDrawing() {
@@ -126,7 +127,8 @@ export function finishDrawing() {
   const mask = drawing && drawnMask(drawing.points);
   if (!drawing || !mask || aiLocked()) return;
   const { clipId, index } = drawing;
-  const count = maskCount(clipId);
-  void editClip(clipId, (c) => (index === null ? addMask(c, mask) : changeMask(c, index, ({ feather, invert, mode }) => ({ ...mask, feather, invert, mode }))));
-  chooseMask(clipId, index ?? count);
+  const masks = masksNow(clipId);
+  const held = index === null ? undefined : masks[index];
+  void editClip(clipId, (c) => (index !== null && held ? redrawMask(c, index, held, mask) : addMask(c, mask)));
+  chooseMask(clipId, held ? index! : masks.length);
 }

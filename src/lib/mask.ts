@@ -88,19 +88,17 @@ export function maskOutline(frame: Pt[], m: Mask): { closed: boolean; lines: Pt[
 }
 
 const LEAST_SIZE = 0.01;
+const SMALLEST = 0.0001;
 const MOST_SIZE = 4;
-const tidy = (v: number) => Math.round(v * 10000) / 10000;
+const MOST_OFFSET = 2;
+const tidy = (v: number) => Math.round(v * 100000) / 100000;
 const within = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-/**
- * The path with its corners at `points`, given in its box as they are but free to leave it: the box follows them, so
- * the shape stays where they put it. The mask as it was when they would make it a line or larger than a mask can be.
- */
-export function pathThrough(m: Mask, points: Pt[], [w, h]: Pt): Mask {
+/** The path with its corners at `points`, given in its box as they are but free to leave it: the box follows them, so the
+ * shape stays where they put it. */
+function boxed(m: Mask, points: Pt[], [w, h]: Pt): Mask {
   const [xs, ys] = [points.map((p) => p[0]), points.map((p) => p[1])];
   const [left, right, top, bottom] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
-  const [width, height] = [m.width * (right - left), m.height * (bottom - top)];
-  if (!(Math.min(width, height) >= LEAST_SIZE && Math.max(width, height) <= MOST_SIZE)) return m;
   const r = (m.rotation * Math.PI) / 180;
   const [dx, dy] = [((left + right) / 2 - 0.5) * m.width * w, ((top + bottom) / 2 - 0.5) * m.height * h];
   return {
@@ -108,10 +106,43 @@ export function pathThrough(m: Mask, points: Pt[], [w, h]: Pt): Mask {
     kind: "path",
     x: m.x + (dx * Math.cos(r) - dy * Math.sin(r)) / w,
     y: m.y + (dx * Math.sin(r) + dy * Math.cos(r)) / h,
-    width,
-    height,
+    width: m.width * (right - left),
+    height: m.height * (bottom - top),
     points: points.map(([x, y]) => [within((x - left) / (right - left), 0, 1), within((y - top) / (bottom - top), 0, 1)]),
   };
+}
+
+/** `boxed`, or the mask as it was when the points would make it a line or larger than a mask can be. */
+function pathThrough(m: Mask, points: Pt[], size: Pt): Mask {
+  const next = boxed(m, points, size);
+  const takes = (side: number, was: number) => side >= Math.min(LEAST_SIZE, was) && side <= MOST_SIZE;
+  return points.length >= 3 && takes(next.width, m.width) && takes(next.height, m.height) ? next : m;
+}
+
+/** Gives the path at `index` these corners in every keyframe alike, as `held`, the one they were moved in, takes them. */
+export function reshapePath(clip: Clip, index: number, held: Mask, points: Pt[], size: Pt): EditCmd[] | null {
+  if (pathThrough(held, points, size) === held) return null;
+  const side = (v: number) => within(v, SMALLEST, MOST_SIZE);
+  return changeMask(clip, index, (m) => {
+    const next = boxed(m, points, size);
+    return { ...next, width: side(next.width), height: side(next.height) };
+  });
+}
+
+/** Gives the mask at `index` the shape `drawn` where `held` is now, moving, growing and turning from there as it did. */
+export function redrawMask(clip: Clip, index: number, held: Mask, drawn: Mask): EditCmd[] {
+  const side = (v: number) => within(v, SMALLEST, MOST_SIZE);
+  const place = (v: number) => within(v, -MOST_OFFSET, MOST_OFFSET);
+  return changeMask(clip, index, (m) => ({
+    ...m,
+    kind: drawn.kind,
+    points: drawn.points,
+    x: place(drawn.x + m.x - held.x),
+    y: place(drawn.y + m.y - held.y),
+    width: side((drawn.width * m.width) / held.width),
+    height: side((drawn.height * m.height) / held.height),
+    rotation: drawn.rotation + m.rotation - held.rotation,
+  }));
 }
 
 /** The mask drawn through `points` of the picture, each a share of its width and height; null for too few or a line. */
@@ -137,13 +168,13 @@ export function dragMask(frame: Pt[], base: Mask, grip: MaskGrip, from: Pt, to: 
   const [a, b] = [alongMask(from, frame, base), alongMask(to, frame, base)];
   const sized = (across: number, down: number): Mask => ({
     ...base,
-    width: tidy(within(base.width * across, LEAST_SIZE, MOST_SIZE)),
-    height: tidy(within(base.height * down, LEAST_SIZE, MOST_SIZE)),
+    width: tidy(within(base.width * across, Math.min(LEAST_SIZE, base.width), MOST_SIZE)),
+    height: tidy(within(base.height * down, Math.min(LEAST_SIZE, base.height), MOST_SIZE)),
   });
   if (typeof grip === "object") return pathThrough(base, pathPoints(frame, base, grip.point, from, to), size);
   if (grip === "move") {
     const [[u, v], [u0, v0]] = [alongQuad(frame, to), alongQuad(frame, from)];
-    const at = (value: number, side: number) => (Math.abs(value) * side < tol ? 0 : tidy(within(value, -1, 1)));
+    const at = (value: number, side: number) => (Math.abs(value) * side < tol ? 0 : tidy(within(value, -MOST_OFFSET, MOST_OFFSET)));
     return { ...base, x: at(base.x + u - u0, size[0]), y: at(base.y + v - v0, size[1]) };
   }
   if (grip === "rotate") {
@@ -154,7 +185,7 @@ export function dragMask(frame: Pt[], base: Mask, grip: MaskGrip, from: Pt, to: 
   if (grip === "feather") return { ...base, feather: tidy(within(base.feather + (2 * (b[1] - a[1])) / Math.min(...size), 0, 1)) };
   if (grip === "corner") {
     const wanted = Math.hypot(...b) / Math.max(1e-6, Math.hypot(...a));
-    const [least, most] = [LEAST_SIZE / Math.min(base.width, base.height), MOST_SIZE / Math.max(base.width, base.height)];
+    const [least, most] = [Math.min(1, LEAST_SIZE / Math.min(base.width, base.height)), MOST_SIZE / Math.max(base.width, base.height)];
     const by = within(wanted, least, most);
     return sized(by, by);
   }
