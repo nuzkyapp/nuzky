@@ -85,6 +85,7 @@ def timelines(r):
     wait(lambda: len(snap(r)['clips']) == 1, 5)
     r.seek(2_000_000)
     r.s.run('window.__nuzky.store.getState().setZoom(90)')
+    time.sleep(0.5)
     r.shot('short-open')
 
     back = go(r, 'Timeline 1')
@@ -138,7 +139,7 @@ def timelines(r):
     # Deleted and back.
     r.s.run(CLICK, '[data-timeline-menu]')
     r.shot('tab-menu')
-    r.check('its menu leaves the tab in view', r.s.run("return document.querySelector('[role=menu]').getBoundingClientRect().bottom <= document.querySelector('[role=tab][aria-selected=true]').getBoundingClientRect().top"))
+    r.check('its menu leaves the tab in view', r.s.run("return document.querySelector('[role=menu]').getBoundingClientRect().bottom <= document.querySelector('[data-timeline-tab][aria-selected=true]').getBoundingClientRect().top"))
     pick(r, 'Delete')
     r.check('deleting one leaves the other without tabs', wait(lambda: r.s.run(TABS) == [], 5) and snap(r)['clips'] == long_clips, r.s.run(TABS))
     r.s.run('return window.__nuzky.store.getState().undo()')
@@ -169,5 +170,7 @@ def timelines(r):
     r.s.run("window.__nuzky.store.setState({view: 'editor'})")
     r.check('the project opens again on the timeline it was left on', opened(r, 'Short'), r.s.run(TABS))
     r.check('at the time and zoom it was left at', wait(lambda: (snap(r)['timeUs'], snap(r)['zoom']) == (1_000_000, 90), 5), snap(r))
+    r.s.run('window.__nuzky.keysQuestion.setState({due: false})')
+    time.sleep(1.5)
     r.shot('reopened')
     r.check('nothing went wrong', r.errors() == [], r.errors())

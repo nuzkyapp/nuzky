@@ -296,6 +296,11 @@ export function Preview() {
   }, []);
 
   const aspect = canvas ? canvas.width / canvas.height : 9 / 16;
+  // Until the first frame of another shape arrives, the last one keeps its own instead of being stretched to the new one.
+  useLayoutEffect(() => {
+    const el = canvasRef.current;
+    if (el && Math.abs(el.width / el.height / aspect - 1) > 0.02) el.style.objectFit = "contain";
+  }, [aspect]);
   const area = canvas?.safeArea ?? null;
   const [showSafe, setShowSafe] = useState(() => localStorage.getItem(SAFE_ZONE_KEY) === "1");
   const toggleSafe = () => {

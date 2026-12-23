@@ -53,6 +53,7 @@ export function useFrameStream(
       if (el.width !== w || el.height !== h) {
         el.width = w;
         el.height = h;
+        el.style.objectFit = "";
       }
       // Opaque: frames have no transparency, and an opaque canvas needs no blending with what is behind it.
       const data = new Uint8ClampedArray(buf, HEADER, w * h * 4);
