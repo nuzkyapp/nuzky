@@ -262,7 +262,7 @@ nuzky version
 ```
 
 - **It says `command not found`.** On some Linux systems terminals look in `~/.local/bin` only after you log out and back in, or once you add that folder to your `PATH`. Nuzky does not change your shell's settings.
-- **You have another program called `nuzky`.** Nuzky never replaces it. On Windows, yours stays first and Settings says so.
+- **You have another program called `nuzky`.** Nuzky never replaces it. On Windows, yours stays first and Settings says so. Homebrew stops the install and names the file; move it away first.
 - **You moved Nuzky or use two copies.** Settings says which copy `nuzky` runs, and **Use this Nuzky** changes it. An AppImage does that by itself when you open it.
 - **You go back to a version before 0.1.22.** That version has no command. Press **Remove** in Settings before you go back. Otherwise `nuzky` on Windows or with an AppImage opens that version's window, and on Windows `nuzky.exe` and its folder in your `PATH` stay when you uninstall it.
 

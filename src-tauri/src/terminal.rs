@@ -8,10 +8,11 @@ use crate::{CmdResult, err};
 
 /// Makes this program, built for a window, work in the terminal it was started from.
 pub fn enter() {
-    // An AppImage's AppRun goes to its own folder first, and the paths the user typed start from theirs.
+    // An AppImage's AppRun goes to its own folder first, and the paths the user typed start from theirs. Its shell
+    // script leaves that one in PWD; the AppImage's own OWD is missing where it runs without FUSE.
     #[cfg(target_os = "linux")]
     if nuzky_agent::in_appimage()
-        && let Some(folder) = std::env::var_os("OWD")
+        && let Some(folder) = std::env::var_os("PWD")
         && let Err(error) = std::env::set_current_dir(&folder)
     {
         eprintln!("Error: Cannot work in {}: {error}", folder.display());
