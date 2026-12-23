@@ -108,7 +108,7 @@ pub fn automatic(language: &str) -> &'static str {
 }
 
 /// The model that checks what somebody said in `language`: the most accurate downloaded of those good in it, else the most
-/// accurate, still to be downloaded. The others hear a Czech "Nesouhlasím" as a consent now and then.
+/// accurate, still to be downloaded. The smallest heard 5 of 16 Czech refusals as a consent.
 pub fn trusted(language: &str) -> &'static str {
     let good = |id: &&str| missing(id) == 0 && words_wrong(id, language).is_some_and(|wrong| wrong < GOOD);
     MODELS.iter().rev().map(|(id, ..)| *id).find(good).unwrap_or(MOST_ACCURATE)

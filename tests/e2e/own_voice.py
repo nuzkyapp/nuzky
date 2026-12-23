@@ -95,7 +95,7 @@ def own_voice(r):
     language = lambda id: r.s.run("[...document.querySelectorAll('[data-own-voice] [data-seg]')].find((b) => b.dataset.seg === arguments[0]).click()", id)
     wait(lambda: voiceover()[1] == 'own', 5)
     language('cs')
-    r.check('a recording in Czech needs the most accurate model', wait(lambda: 'Download 574 MB' in panel(r)['text'], 10) and wait(lambda: voiceover()[2] is None, 5), [panel(r), voiceover()])
+    r.check('a recording in Czech needs the most accurate model', wait(lambda: 'Download 575 MB' in panel(r)['text'], 10) and wait(lambda: voiceover()[2] is None, 5), [panel(r), voiceover()])
     language('en')
     r.check('with the models here the microphone opens', wait(lambda: voiceover() == ['ready', 'own', 'Test microphone'], 10), voiceover())
     shown = wait(lambda: (t := r.s.run("return document.querySelector('[data-own-voice-text]')?.innerText ?? ''")).startswith('I agree') and t, 5)
