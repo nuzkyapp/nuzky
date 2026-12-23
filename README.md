@@ -16,7 +16,7 @@ Cut a talking video by deleting words from its transcript, caption it with speec
 
 Tell an AI agent what you want in one sentence. Here Claude Code cuts and captions the project you have open while you watch, and one Undo takes it all back.
 
-<img src="assets/readme/agent.webp" width="100%" alt="Nuzky 0.1.21 alpha: someone types 'Cut the pauses and repeated lines, then add captions.' to Claude Code in the AI panel. The agent marks five pieces on the timeline and cuts them out, the video goes from 41.9 to 23.2 seconds and 40 captions appear on a track of their own. One click on Undo brings the whole recording back.">
+<img src="assets/readme/agent.webp" width="100%" alt="Nuzky 0.1.21 alpha: someone types 'Cut the pauses and repeated lines, then add captions.' to Claude Code in the AI panel. The agent cuts five pieces out of the timeline, the video goes from 41.9 to 23.2 seconds and 40 captions appear on a track of their own. One click on Undo brings the whole recording back.">
 <p align="center"><sub>One take in Nuzky 0.1.21. Waiting for the agent plays at 20× speed.<br>Talking clip: "My First Time Talking to the Camera" by Frederik Winther Larsen, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>, edited. <a href="https://www.youtube.com/watch?v=mq5Wl19WCO8">https://www.youtube.com/watch?v=mq5Wl19WCO8</a></sub></p>
 
 **Nuzky is in alpha.** It is early, so expect rough edges. Nuzky never changes or deletes your original videos.
@@ -35,7 +35,7 @@ Tell an AI agent what you want in one sentence. Here Claude Code cuts and captio
 
 ## What you can do
 
-This README describes the `main` branch. For what is in the version you downloaded, see its [release notes](https://github.com/nuzkyapp/nuzky/releases).
+This README describes the `main` branch; the [release notes](https://github.com/nuzkyapp/nuzky/releases) say what each version you can download added.
 
 - **Cut by text.** Delete words from the transcript or remove retakes, filler words and long pauses in one step. Captions follow the cuts. Copy the transcript or save it as a .txt file with or without paragraph timestamps.
 - **Captions on your computer.** Whisper runs locally. Nuzky skips sound library tracks when it transcribes. Captions can highlight the word being spoken.
