@@ -50,10 +50,11 @@ pub fn prepare(
             Ok(())
         })?;
     }
+    let _awaiting = (!copies.is_empty()).then(|| crate::enhance::Awaiting::start(&copies));
     for (i, (asset, chunks)) in copies.iter().enumerate() {
         let done = files - (copies.len() - i) as f32;
         let mut told = |p| progress((done + p) / files);
-        crate::enhance::prepare_file(asset, chunks, cache_dir, models_dir, cancel, &mut told)?;
+        crate::enhance::make_file(asset, chunks, cache_dir, models_dir, cancel, &mut told)?;
     }
     Ok(())
 }

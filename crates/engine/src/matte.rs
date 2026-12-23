@@ -122,7 +122,7 @@ pub fn missing_in(cache_dir: &Path, project: &Project, ranges: &[(i64, i64)]) ->
 
 /// When clip `i` of a track is last shown: the outgoing clip of a transition plays on past its end, the incoming one
 /// holds its first frame. Only the `main` track has transitions.
-fn shown_until(clips: &[Clip], i: usize, main: bool) -> i64 {
+pub(crate) fn shown_until(clips: &[Clip], i: usize, main: bool) -> i64 {
     let end = clips[i].end_us();
     clips.get(i + 1).filter(|_| main).and_then(transition_window).map_or(end, |w| w.1.max(end))
 }

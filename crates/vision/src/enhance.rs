@@ -6,8 +6,9 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use nuzky_engine::enhance::{self, Made, enlarged};
@@ -600,8 +601,81 @@ fn networks(weights: [&[Vec<f32>]; 2], (w, h): (usize, usize)) -> Vec<u8> {
     })
 }
 
-/// Makes the `chunks` of one file's enhanced copy, as `nuzky_engine::enhance::missing` names them.
+/// The chunks of files, by path.
+type Parts = Vec<(String, BTreeSet<i64>)>;
+
+/// The copies an export, a cover or a picture waits for now, by whoever asked.
+static AWAITED: Mutex<Vec<(u64, Parts)>> = Mutex::new(Vec::new());
+
+fn awaited() -> MutexGuard<'static, Vec<(u64, Parts)>> {
+    AWAITED.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// While it lives, enhancing that would hold up these copies waits (`gives_way`).
+pub(crate) struct Awaiting(u64);
+
+impl Awaiting {
+    pub(crate) fn start(copies: &[(Asset, BTreeSet<i64>)]) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        awaited().push((id, copies.iter().map(|(asset, chunks)| (asset.path.clone(), chunks.clone())).collect()));
+        Self(id)
+    }
+}
+
+impl Drop for Awaiting {
+    fn drop(&mut self) {
+        awaited().retain(|(id, _)| *id != self.0);
+    }
+}
+
+/// Whether someone waits for copies while `chunks` of `asset` still hold one nobody waits for.
+fn gives_way(asset: &Asset, chunks: &BTreeSet<i64>, cache_dir: &Path) -> bool {
+    let first: BTreeSet<i64> = {
+        let awaited = awaited();
+        if awaited.is_empty() {
+            return false;
+        }
+        let files = awaited.iter().flat_map(|(_, files)| files);
+        files.filter(|(path, _)| *path == asset.path).flat_map(|(_, chunks)| chunks).copied().collect()
+    };
+    let later: BTreeSet<i64> = chunks.difference(&first).copied().collect();
+    enhance::next_chunk(cache_dir, asset, &later).is_some()
+}
+
+/// Makes the `chunks` of one file's enhanced copy, as `nuzky_engine::enhance::missing` names them, for later: it lets the
+/// file go to an export that waits for only a part of them, and goes on after it.
 pub fn prepare_file(
+    asset: &Asset,
+    chunks: &BTreeSet<i64>,
+    cache_dir: &Path,
+    models_dir: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f32),
+) -> Result<()> {
+    let mut done = 0.0;
+    loop {
+        while gives_way(asset, chunks, cache_dir) {
+            check_cancel(cancel)?;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let (stop, mut waits, from) = (AtomicBool::new(false), false, done);
+        let made = make_file(asset, chunks, cache_dir, models_dir, &stop, &mut |p| {
+            done = from + (1.0 - from) * p;
+            progress(done);
+            waits = gives_way(asset, chunks, cache_dir);
+            if waits || cancel.load(Ordering::Relaxed) {
+                stop.store(true, Ordering::Relaxed);
+            }
+        });
+        if made.is_ok() || !waits || cancel.load(Ordering::Relaxed) {
+            return made;
+        }
+    }
+}
+
+/// Makes the `chunks` of one file's enhanced copy at once.
+pub(crate) fn make_file(
     asset: &Asset,
     chunks: &BTreeSet<i64>,
     cache_dir: &Path,
@@ -747,5 +821,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn enhancing_waits_only_for_an_export_that_needs_less_than_it_makes() {
+        let asset = serde_json::json!({"id": "a", "name": "a", "path": "/nonexistent/way.mp4", "kind": "video",
+            "durationUs": 1, "width": 3, "height": 2, "fps": 30.0, "hasAudio": false});
+        let asset: Asset = serde_json::from_value(asset).unwrap();
+        let (all, cache) = (BTreeSet::from([0, 1, 2]), Path::new("/nonexistent"));
+        let asked = |chunks: &[i64]| Awaiting::start(&[(asset.clone(), chunks.iter().copied().collect())]);
+        assert!(!gives_way(&asset, &all, cache));
+        let whole = asked(&[0, 1, 2]);
+        assert!(!gives_way(&asset, &all, cache), "the export needs all of it");
+        drop(whole);
+        let part = asked(&[2]);
+        assert!(gives_way(&asset, &all, cache));
+        assert!(!gives_way(&asset, &BTreeSet::from([2]), cache), "what is left is what the export needs");
+        drop(part);
+        assert!(!gives_way(&asset, &all, cache), "it goes on after the export has its part");
     }
 }

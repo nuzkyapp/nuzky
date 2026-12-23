@@ -26,7 +26,7 @@ export function MaskPen({ width, height }: { width: number; height: number }) {
 
   useEffect(() => ref.current?.focus(), []);
   useEffect(() => {
-    void api.setPreviewUnkeyed(clipId);
+    void api.setPreviewUnkeyed(clipId, true);
     return () => void api.setPreviewUnkeyed(null);
   }, [clipId]);
   useEffect(() => {

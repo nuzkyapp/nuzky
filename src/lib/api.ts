@@ -95,7 +95,7 @@ export const api = {
   setPreviewBox: (width: number, height: number) => invoke<void>("set_preview_box", { width, height }),
   setPreviewCompare: (split: number | null) => invoke<void>("set_preview_compare", { split }),
   /** The clip the preview shows with its screen while its colour is picked. */
-  setPreviewUnkeyed: (clipId: string | null) => invoke<void>("set_preview_unkeyed", { clipId }),
+  setPreviewUnkeyed: (clipId: string | null, steady = false) => invoke<void>("set_preview_unkeyed", { clipId, steady }),
   setPreviewMuted: (muted: boolean) => invoke<void>("set_preview_muted", { muted }),
   openPreviewWindow: () => invoke<void>("open_preview_window"),
   closePreviewWindow: () => invoke<void>("close_preview_window"),

@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import time
 
@@ -50,6 +51,10 @@ def save(r, target):
 
 def group(r, name, settled=lambda g: True):
     return wait(lambda: (g := r.s.run(GROUP, name)) and settled(g) and g, 10) or r.s.run(GROUP, name)
+
+
+DIALOG_BUTTON = """const b = [...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim() === arguments[0]);
+b?.click(); return !!b"""
 
 
 def exported(r):
@@ -142,3 +147,32 @@ def export_formats(r):
     r.s.run("[...document.querySelectorAll('[role=menu][aria-label=Preset] [role=menuitemradio]')].find((i) => i.textContent.startsWith('Reels')).click()")
     time.sleep(0.3)
     r.check('a preset goes back to H.264', 'MP4 · H.264 + AAC' in r.s.run(DIALOG), r.s.run(DIALOG)[:200])
+
+    # A reel starts in H.264 whatever format this computer remembers. The dialog is closed while it exports, and the export
+    # fails once its folder takes no files.
+    pick(r, 'ProRes 422')
+    r.key('Escape')
+    wait(lambda: not r.s.run(DIALOG), 5)
+    r.s.run("window.__nuzky.store.setState({exportOpen: true, exportPreset: 'reels'})")
+    wait(lambda: r.s.run(DIALOG), 5)
+    folder = r.work / 'reel'
+    folder.mkdir()
+    reel = folder / 'reel.mp4'
+    save(r, reel)
+    wait(lambda: any(folder.iterdir()) and r.s.run(DIALOG_BUTTON, 'Keep editing'), 20)
+    os.chmod(folder, 0o500)
+    job = exported(r)
+    os.chmod(folder, 0o700)
+    r.check('the export of the reel fails while the dialog is closed', job.get('status') == 'failed' and not r.s.run(DIALOG), job)
+    r.key('e', ctrlKey=True)
+    wait(lambda: 'Export failed' in r.s.run(DIALOG), 5)
+    r.check('opened again, the dialog names the format of the reel, not the remembered one', 'MP4 · H.264 + AAC' in r.s.run(DIALOG), r.s.run(DIALOG)[:200])
+    r.shot('formats-reopened')
+    r.s.run(DIALOG_BUTTON, 'Retry')
+    job = wait(lambda: (j := exported(r)).get('status') == 'done' and j, 60)
+    r.check('and Retry writes it in that format', job and [s['codec_name'] for s in video(reel)] == ['h264', 'aac'], [r.s.run(DIALOG)[:300], video(reel) if reel.exists() else None])
+    r.key('Escape')
+    wait(lambda: not r.s.run(DIALOG), 5)
+    r.key('e', ctrlKey=True)
+    wait(lambda: r.s.run(DIALOG), 5)
+    r.check('the next export starts from the remembered format again', 'ProRes 422' in r.s.run(DIALOG), r.s.run(DIALOG)[:200])

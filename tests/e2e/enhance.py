@@ -2,7 +2,7 @@
 before downloading the model, and Not now changes nothing. One picture is compared before and after. Then the copy is made
 in the background with Stop while the timeline is edited, only of the part that shows; the preview and the export show it,
 the original stays and comes back at once. An agent compares and enhances over MCP."""
-import json, subprocess
+import json, subprocess, time
 
 from e2e.harness import CLI, FIXTURES, MODELS, Bridge, flow, press, preview_crop, preview_rect, unfold, wait
 from e2e.speech_model import Models
@@ -128,4 +128,30 @@ def enhance(r):
     bridge.call('end_run', {'run_id': run, 'action': 'keep'})
     bridge.close()
     r.check('and enhances the clip as its run', made['status'] == 'done' and made['result']['height'] == 720 and wait(lambda: r.s.run(SWITCH) == 'true', 5), made)
+
+    # Two pieces of one take: a part with the last one goes out while the first is still being enhanced for later.
+    take = r.work / 'take.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-stream_loop', '2', '-i', str(small), '-t', '24', '-c', 'copy', str(take)], check=True)
+    r.import_media(take)
+    r.add_clip(take.name)
+    piece = r.track()[-1]
+    edit = lambda cmd: r.s.call('window.__nuzky.store.getState().edit(arguments[0])', cmd)
+    edit({'type': 'splitClip', 'clipId': piece['id'], 'atUs': piece['startUs'] + 21_000_000})
+    pieces = r.track()[-2:]
+    earlier = set((r.work / 'cache/nuzky/enhanced').glob('*.mp4'))
+    made = lambda: sorted(int(p.name.split('.')[1]) for p in set((r.work / 'cache/nuzky/enhanced').glob('*.mp4')) - earlier)
+    for p in pieces:
+        edit({'type': 'updateClip', 'clipId': p['id'], 'enhance': True})
+    wait(lambda: r.s.run(JOB), 30)
+    out = r.work / 'part.mp4'
+    last = pieces[1]
+    options = {'resolution': 720, 'fps': 30, 'quality': 'small', 'range': {'startUs': last['startUs'], 'endUs': last['startUs'] + last['durationUs']}}
+    began = time.time()
+    started = r.s.call('window.__nuzky.api.startExport(arguments[0], arguments[1], arguments[2], true)', str(out), options, r.state()['epoch'])
+    job_of = "return window.__nuzky.store.getState().jobs[arguments[0]] ?? null"
+    finished = wait(lambda: (j := r.s.run(job_of, started['value'])) and j['status'] != 'running' and j, 240)
+    parts = made()
+    r.check('an export of a part waits only for the clip in it, not for the rest of the take',
+            finished and finished['status'] == 'done' and {10, 11} <= set(parts) and 9 not in parts, [started, finished, parts, round(time.time() - began)])
+    r.check('and enhancing the rest goes on after it', wait(lambda: r.s.run(JOB) and len(made()) > len(parts), 60), [r.s.run(JOB), made()])
     r.check('no error toast', not r.errors(), r.errors())

@@ -384,7 +384,7 @@ pub fn export(
         })?
     } else {
         // A clip with a background needs its person outlines made first (`nuzky_vision::matte::prepare`).
-        crate::matte::check(cache_dir, project)?;
+        crate::matte::check(cache_dir, &waited_for(project, options)?)?;
         write_beside_as(out, options.video_codec().ext(), options.replace_existing, cancel, |tmp| {
             encode(project, cache_dir, tmp, options, cancel, &mut progress, span)
         })?
@@ -402,6 +402,19 @@ pub fn export(
         })?;
     }
     Ok(measured)
+}
+
+/// The project as an export with `options` waits for it: a part of the timeline needs the enhanced copies of only the clips
+/// it shows, as each takes far longer to make than it plays.
+pub fn waited_for(project: &Project, options: &ExportOptions) -> Result<Project> {
+    if options.range.is_none() {
+        return Ok(project.clone());
+    }
+    let (span, fps) = (span(project, options)?, export_fps(project, options).max(1));
+    let first = frame_count(span.start, fps);
+    let last = frame_count(span.end, fps).max(first + 1) - 1;
+    let [from, to] = [first, last].map(|frame| crate::render::settled(project, frame_time_us(frame, fps)));
+    Ok(crate::enhance::within(project, from, to))
 }
 
 /// A finished export and how it was written.

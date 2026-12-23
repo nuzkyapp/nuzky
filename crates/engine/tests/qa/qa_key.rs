@@ -7,7 +7,7 @@ use crate::qa_support::*;
 use nuzky_engine::key::{find_screen, pick_color};
 use nuzky_engine::media::probe;
 use nuzky_engine::model::*;
-use nuzky_engine::{Pending, Renderer, Wait, matte};
+use nuzky_engine::{Pending, Renderer, Wait, Whole, matte};
 
 const GREEN: [u8; 3] = [56, 161, 87];
 const BLUE: [u8; 3] = [24, 86, 196];
@@ -162,7 +162,7 @@ fn a_key_works_with_everything_else_on_the_clip() {
     assert!(off(patch(&shown, 0, 3), BELOW) <= 3);
 
     // Picking the colour shows the clip with its screen.
-    renderer.set_unkeyed(Some("top".into()));
+    renderer.set_unkeyed(Some(Whole { clip_id: "top".into(), steady: false }));
     let ClipContent::Media { adjust, .. } = &mut project.tracks[1].clips[0].content else { panic!() };
     adjust.saturation = 0.0;
     assert!(off(patch(&draw(&mut renderer, &project), 0, 3), GREEN) <= 3);
