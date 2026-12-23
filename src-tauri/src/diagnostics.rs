@@ -21,7 +21,11 @@ pub fn init() {
     let dir = logs_dir();
     match core::watch_for_crashes(&dir) {
         #[cfg(unix)]
-        Ok(marker) => quit_on_signals(&marker),
+        Ok(marker) => {
+            quit_on_signals(&marker);
+            #[cfg(target_os = "linux")]
+            quit_with_the_desktop();
+        }
         #[cfg(not(unix))]
         Ok(_) => {}
         Err(error) => eprintln!("Nuzky cannot tell whether it crashed: {error}"),
@@ -53,6 +57,28 @@ fn quit_on_signals(path: &std::path::Path) {
             unsafe { libc::signal(signal, on_signal as *const () as libc::sighandler_t) };
         }
     }
+}
+
+/// When the person logs out or restarts, a Wayland desktop may end before Nuzky. GTK then ends Nuzky at once, without a
+/// signal, and only logs why, in words that are the same in every language.
+#[cfg(target_os = "linux")]
+fn quit_with_the_desktop() {
+    const DISPLAY_GONE: [&str; 5] = [
+        "Lost connection to Wayland compositor",
+        "Error flushing display",
+        "Error reading events from display",
+        "dispatching to Wayland display",
+        "on X server",
+    ];
+    glib::log_set_writer_func(|level, fields| {
+        let field = |key: &str| fields.iter().find(|field| field.key() == key).and_then(|field| field.value_str());
+        if field("GLIB_DOMAIN") == Some("Gdk")
+            && field("MESSAGE").is_some_and(|message| DISPLAY_GONE.iter().any(|gone| message.contains(gone)))
+        {
+            quit();
+        }
+        glib::log_writer_default(level, fields)
+    });
 }
 
 /// DBG_TERMINATE_PROCESS, the exit code Windows gives what it ends when the person signs out or shuts down. Windows may
