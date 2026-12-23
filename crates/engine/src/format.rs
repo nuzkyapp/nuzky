@@ -379,7 +379,7 @@ mod tests {
         for (scene, format) in [(flat, 1), (deep, 5), (marked, 5)] {
             let mut file = today();
             file["tracks"][0]["clips"] = serde_json::json!([{"id": "g", "startUs": 0, "durationUs": 1_000_000,
-                "content": {"type": "graphic", "scene": scene}}]);
+                "content": {"type": "graphic", "sceneUs": 1_000_000, "scene": scene}}]);
             assert_eq!(read(&serde_json::to_vec(&file).unwrap()).unwrap().project.version, format, "{scene}");
         }
     }
