@@ -236,7 +236,7 @@ frame, bench, render, mask and thumbnail first find the person behind whom clip 
 downloading the person model when it is missing, measure how the camera of stabilized clips moved and make the\
 copies of enhanced clips
 
-**Writes:** The video. It replaces a file of that name, but never the project or its media. Downloads a model the first time, when a clip needs one. With `--all-timelines`, one video for each timeline, named after it.
+**Writes:** The video. It replaces a file of that name, but never the project or its media. Downloads a model the first time, when a clip needs one. With `--all-timelines`, one video for each timeline that has something on it, named after it.
 
 **Output:** Progress and the codec on the standard error.
 
@@ -970,7 +970,7 @@ footage becomes empty shots; what does not go in is listed
 
 **Writes:** The template in Nuzky's data folder. The project stays as it is.
 
-**Output:** The template as JSON. What does not go in is on the standard error. A project with several timelines gives its open one.
+**Output:** The template as JSON. What does not go in is on the standard error. A project with several timelines gives its open one, or the one `--timeline` names.
 
 **Errors:** There is a template of that name and `--replace` is missing.
 

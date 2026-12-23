@@ -50,7 +50,7 @@
         {
           "name": "render",
           "summary": "Export the video. A new project is 1080x1920, so `--preset reels` fits it.",
-          "writes": "The video. It replaces a file of that name, but never the project or its media. Downloads a model the first time, when a clip needs one. With `--all-timelines`, one video for each timeline, named after it.",
+          "writes": "The video. It replaces a file of that name, but never the project or its media. Downloads a model the first time, when a clip needs one. With `--all-timelines`, one video for each timeline that has something on it, named after it.",
           "output": "Progress and the codec on the standard error.",
           "errors": "The preset needs another shape of video, a file of the project is missing, or template shots are still empty.",
           "example": "nuzky render video.nuzky reel.mp4 --preset reels --range 0 5",
@@ -277,7 +277,7 @@
           "summary": "Keep a project as a template.",
           "writes": "The template in Nuzky's data folder. The project stays as it is.",
           "unstable": "Added after Nuzky 0.1.21.",
-          "output": "The template as JSON. What does not go in is on the standard error. A project with several timelines gives its open one.",
+          "output": "The template as JSON. What does not go in is on the standard error. A project with several timelines gives its open one, or the one `--timeline` names.",
           "errors": "There is a template of that name and `--replace` is missing.",
           "example": "nuzky template save video.nuzky \"My format\"",
           "result": "Not in the template: The words of the captions. New captions take their look.\nNot in the template: Sound detached from the shots.\n…"

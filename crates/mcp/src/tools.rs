@@ -380,20 +380,26 @@ impl Backend {
         state.read_only |= self.client.access == Access::ReadOnly;
         let open = state.project.open_timeline().0.to_owned();
         look_at_timeline(name, &mut arguments, &mut state)?;
-        if name == "inspect_frames" {
-            return self.inspect(parse(arguments)?, &state);
-        }
-        if name == "inspect_thumbnail" {
-            return self.inspect_thumbnail(parse(arguments)?, &state);
-        }
-        if name == "inspect_image" {
-            return self.inspect_image(parse(arguments)?, &state);
-        }
-        if name == "get_waveform" {
-            return self.waveform(parse(arguments)?, &state);
-        }
-        if name == "frame_sheet" {
-            return self.frame_sheet(parse(arguments)?, &state);
+        let of_export = arguments.get("export_job_id").is_some_and(|job| !job.is_null());
+        let pictures = match name {
+            "inspect_frames" => Some(self.inspect(parse(arguments.clone())?, &state)?),
+            "inspect_thumbnail" => Some(self.inspect_thumbnail(parse(arguments.clone())?, &state)?),
+            "inspect_image" => Some(self.inspect_image(parse(arguments.clone())?, &state)?),
+            "get_waveform" => Some(self.waveform(parse(arguments.clone())?, &state)?),
+            "frame_sheet" => Some(self.frame_sheet(parse(arguments.clone())?, &state)?),
+            _ => None,
+        };
+        if let Some(mut pictures) = pictures {
+            // An exported file names the timeline it was made of itself.
+            if !of_export
+                && let Some(timeline) = timeline_meant(&state.project)
+                && let Some(ContentBlock::Text(words)) = pictures.content.first_mut()
+            {
+                let mut info: Value = serde_json::from_str(&words.text)?;
+                info["timeline"] = timeline;
+                words.text = info.to_string();
+            }
+            return Ok(pictures);
         }
         let mut value = self.dispatch(name, arguments, &state)?;
         if name == "begin_run"
@@ -409,9 +415,8 @@ impl Backend {
         // one to mean.
         let after = if read || EXPORTS.contains(&name) { None } else { Some(self.host.session.state()?) };
         let project = after.as_ref().map_or(&state.project, |after| &after.project);
-        if project.has_timelines() {
-            let (id, name) = project.open_timeline();
-            object.insert("timeline".into(), json!({"id": id, "name": name}));
+        if let Some(timeline) = timeline_meant(project) {
+            object.insert("timeline".into(), timeline);
         }
         for listed in object.get_mut("timelines").and_then(Value::as_array_mut).into_iter().flatten() {
             listed["open"] = json!(listed["id"] == open.as_str());
@@ -799,10 +804,6 @@ impl Backend {
         let project = self.media_project(&state.project);
         let mut info = json!({"revision": state.stamp.revision, "session_epoch": state.stamp.session_epoch,
             "labels": "seconds.microseconds"});
-        if state.project.has_timelines() {
-            let (id, name) = state.project.open_timeline();
-            info["timeline"] = json!({"id": id, "name": name});
-        }
         let times = match args.sample {
             None => {
                 ensure!(
@@ -964,7 +965,11 @@ impl Backend {
         ensure!(job["result"]["audio_only"] != true, "NO_PICTURE: this export is the sound alone; it has no picture");
         let path = job["result"]["path"].as_str().context("The export job names no file")?;
         let bytes = media::file_sheet(Path::new(path), times, args.width, &|| self.closed.load(Ordering::Acquire))?;
-        let info = json!({"export_job_id": job_id, "path": path, "times_us": times, "labels": "seconds.microseconds"});
+        let mut info =
+            json!({"export_job_id": job_id, "path": path, "times_us": times, "labels": "seconds.microseconds"});
+        if let Some(timeline) = job["result"].get("timeline") {
+            info["timeline"] = timeline.clone();
+        }
         Ok(CallToolResult::success(vec![
             ContentBlock::text(info.to_string()),
             ContentBlock::image(BASE64_STANDARD.encode(bytes), "image/png"),
@@ -3835,6 +3840,7 @@ impl Backend {
             false => Ok(None),
         };
         let transcripts = self.host.transcripts.clone();
+        let timeline = timeline_meant(&state.project);
         self.host.start_job(
             &self.client.id,
             state.open_run.as_ref().map(|run| run.run_id.as_str()),
@@ -3874,6 +3880,9 @@ impl Backend {
                 let check = check_export(&project, &measured, &cancel, &progress);
                 let mut done =
                     json!({"path": out, "duration_us": span.end - span.start, "preset": options.delivery, "hdr": options.hdr, "audio_only": options.audio_only, "loudness": options.audio_only.then_some(options.audio_loudness), "check": check});
+                if let Some(timeline) = timeline {
+                    done["timeline"] = timeline;
+                }
                 done["bytes"] = json!(std::fs::metadata(&out).map(|meta| meta.len()).ok());
                 if on_a_phone && !options.audio_only {
                     done["codec"] = json!(phone::codec(&options));
@@ -4344,7 +4353,8 @@ impl Backend {
             project.apply(edit.clone()).ok();
         }
         let cache = self.host.cache_dir.clone();
-        let mut timelines: Vec<(String, Project, Vec<(i64, i64)>)> = Vec::new();
+        type Ranges = Vec<(i64, i64)>;
+        let mut timelines: Vec<(String, Project, Ranges)> = Vec::new();
         for (_, range, on) in &wanted {
             match timelines.iter_mut().find(|(id, ..)| id == on) {
                 Some((.., ranges)) => ranges.push(*range),
@@ -4581,6 +4591,12 @@ fn look_at_timeline(name: &str, arguments: &mut Value, state: &mut SessionState)
     state.speech_layout_key = nuzky_engine::speech::speech_layout_key(&state.project);
     (state.selection, state.playhead_us) = (Vec::new(), 0);
     Ok(())
+}
+
+/// The timeline an answer about `project` is about, once there is more than one to mean.
+fn timeline_meant(project: &Project) -> Option<Value> {
+    let (id, name) = project.open_timeline();
+    project.has_timelines().then(|| json!({"id": id, "name": name}))
 }
 
 /// Whether the edit is about the project's timelines rather than what is on the open one.
