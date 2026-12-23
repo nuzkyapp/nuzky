@@ -277,7 +277,7 @@ fn a_gpu_that_never_finishes_ends_the_frame_within_seconds() {
     // Three devices open on the way, which takes Windows without a graphics card ten seconds each on a busy computer.
     let result = rx.recv_timeout(Duration::from_secs(120)).expect("the frame never ended");
     let error = result.expect_err("a GPU that never finishes draws no frame");
-    assert!(error.contains("longer than"), "{error}");
+    assert!(error.contains("longer than 2 s"), "{error}");
     assert!(matches!(plugin_effects::lookup(&data().join("plugins"), "never-ends", "scanlines"), Lookup::Broken(_)));
 }
 
