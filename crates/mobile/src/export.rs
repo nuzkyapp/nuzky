@@ -9,7 +9,9 @@ use std::sync::atomic::AtomicBool;
 use anyhow::{Context, Result, ensure};
 use nuzky_core::export::{ExportRequest, caption_files};
 use nuzky_engine::edit::new_id;
-use nuzky_engine::export::{ExportOptions, Quality, export_fps, export_size, hdr_opens, hdr_unavailable, span};
+use nuzky_engine::export::{
+    ExportOptions, Quality, VideoCodec, export_fps, export_size, hdr_opens, hdr_unavailable, span,
+};
 use nuzky_engine::model::Project;
 use nuzky_engine::recap::RecapOptions;
 use nuzky_mcp::editors::{self, Carried, Format};
@@ -83,9 +85,9 @@ fn estimate(args: &Args, open: &Open, _: &Path) -> Result<Value> {
 }
 
 fn codec(options: &ExportOptions) -> &'static str {
-    match (options.hdr, options.hevc) {
+    match (options.hdr, options.codec) {
         (true, _) => "HEVC HDR",
-        (_, true) => "HEVC",
+        (_, VideoCodec::Hevc) => "HEVC",
         _ => "H.264",
     }
 }

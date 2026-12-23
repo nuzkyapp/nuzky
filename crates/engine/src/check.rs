@@ -136,6 +136,8 @@ pub struct Measured {
     pub silent: Vec<Range<i64>>,
     /// Plugin effects the export drew its clips without, missing or broken, by name.
     pub drawn_without: Vec<String>,
+    /// The canvas background was left out, so what no clip covers is see-through on purpose.
+    pub transparent: bool,
 }
 
 /// Measures the frames and the sound of an export as the writer takes them, in order.
@@ -367,6 +369,7 @@ pub fn review(
                 why
             }
             Why::Plays(_) => Why::Shows("unchecked"),
+            Why::Shows("uncovered" | "transparent") if measured.transparent => Why::Intended("transparent_background"),
             why => why,
         };
         match why {

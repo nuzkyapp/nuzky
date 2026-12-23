@@ -37,7 +37,7 @@ Cut a talking video by deleting words from its transcript, caption it with speec
 - **Make it move.** In, Out and Loop animations for videos, photos, text and shapes, 25 transitions and 17 effects of Nuzky's own, from VHS and Glow to a flash on one beat. Every tile plays your own clip with it, drawn by the renderer the export uses.
 - **Take out a green or blue screen.** Chroma key finds the screen's colour itself, keeps hair and clears the screen's light from the subject, and the tracks below show through. An eyedropper and three sliders are there for difficult shots.
 - **Split the voice from the music.** Recorded a talk with music or a busy street behind it? One click puts the voice and everything else on tracks of their own, on your computer, so you can turn the music down, remove it or put other music in its place.
-- **Export video or audio.** Choose the whole timeline or set a start and end under Range. MP4 uses H.264 for SDR or 10-bit HEVC for HDR export, with AAC audio. HDR export requires HDR footage and an HEVC encoder. The preview shows SDR. Presets for Reels & TikTok, YouTube Shorts, YouTube 1080p and 4K, the Instagram feed and square posts target −14 LUFS with true peak at most −1 dBTP. Choose Audio to save just the sound as WAV, FLAC, M4A or MP3.
+- **Export video or audio.** Choose the whole timeline or set a start and end under Range. MP4 uses H.264 for SDR or 10-bit HEVC for HDR export, with AAC audio. HDR export requires HDR footage and an HEVC encoder. The preview shows SDR. Under Advanced, choose HEVC, AV1, ProRes 422 or ProRes 4444 with a transparent background, set the bit rate by hand, and pick the hardware or software encoder; a hardware encoder that fails is replaced by software. Presets for Reels & TikTok, YouTube Shorts, YouTube 1080p and 4K, the Instagram feed and square posts target −14 LUFS with true peak at most −1 dBTP. Choose Audio to save just the sound as WAV, FLAC, M4A or MP3.
 - **Finish the cut in another editor.** Choose Timeline in Export to save the cut for Premiere Pro (.xml), Final Cut Pro and DaVinci Resolve (.fcpxml) or as OpenTimelineIO (.otio): the main, overlay and audio tracks with their cuts, speed, freeze frames, volume and sound fades, pointing at your original files. Captions go beside it as .srt. Before you save, the dialog lists what stays in Nuzky, such as titles, effects, colour and masks. An .otio file opens in Nuzky again as the same cut.
 - **Let an AI agent edit.** Sign in with ChatGPT in the AI panel or use Claude Code, Codex, OpenCode or Gemini (Antigravity CLI). Connect Claude Code, Codex or Gemini in Settings. Other MCP clients can edit the open project too when Agent access is on. Each run undoes as one step. With Claude Code, up to five agents can share the work on one video or make a version each to compare and pick from.
 - **Learn a creator's style.** From raw recordings and their finished cuts, or from timelines cut in another editor: CapCut drafts as they are, or exported as OpenTimelineIO (.otio), on Your style in the app or with `nuzky style learn`. Nuzky writes an `EDIT.md` that agents follow, takes the creator's own rules in plain words, and lets them talk the style through with the AI.
@@ -47,7 +47,7 @@ Editing, transcription and export run on your computer. Nuzky goes online for mo
 ## What the alpha doesn't do yet
 
 - Nuzky requires macOS 15 or newer on Apple silicon. It doesn't support Intel Macs or ARM versions of Linux and Windows.
-- MP4 is the only video export format.
+- Video exports as MP4 (H.264, HEVC, AV1) or MOV (ProRes). Hardware encoding uses Apple VideoToolbox, NVIDIA NVENC, Intel Quick Sync or AMD AMF; AMD graphics on Linux encode in software.
 - A timeline for another editor carries only video, photo and sound clips. Titles, effects, colour, masks, framing and most transitions stay in Nuzky.
 - There is no template library or standalone phone app. You can control the desktop editor from a browser on the same network with Edit from your phone.
 
@@ -123,7 +123,7 @@ Projects are JSON files. The app and CLI use the same renderer. To render on ano
 
 ```
 crates/engine   project model, edits + undo, FFmpeg decoding, wgpu compositor,
-                text rendering, audio mixing, MP4 and audio export
+                text rendering, audio mixing, video and audio export
 crates/analysis local speech recognition, caption grouping, silence and scene analysis,
                 learning a creator's style from their finished cuts
 crates/vision   local face and subject models: frames worth a cover, where the person is

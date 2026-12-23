@@ -11,7 +11,8 @@ use nuzky_core::library::{Library, Shell, UNTITLED, key, poster_time};
 use nuzky_core::storage;
 use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_engine::export::{
-    AudioFormat, ExportOptions, Quality, export_fps, export_size, hardware_bits_per_pixel, sound_format, span,
+    AudioFormat, ExportOptions, Quality, VideoCodec, export_fps, export_size, hardware_bits_per_pixel, sound_format,
+    span,
 };
 use nuzky_engine::model::{Asset, ClipContent, Project, ThumbnailFormat};
 use nuzky_engine::render::{Pending, Renderer, Wait};
@@ -226,7 +227,7 @@ pub fn bytes_per_second(project: &Project, options: &ExportOptions, sound: Optio
         None => {}
     }
     let (w, h) = export_size(project, options)?;
-    let bits = hardware_bits_per_pixel(options.crf, options.hevc || options.hdr);
+    let bits = hardware_bits_per_pixel(options.crf, options.video_codec() == VideoCodec::Hevc);
     Ok(f64::from(w) * f64::from(h) * f64::from(export_fps(project, options)) * bits / 8.0 + lossy)
 }
 

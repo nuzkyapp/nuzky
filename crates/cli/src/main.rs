@@ -6,7 +6,9 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail, ensure};
 use nuzky_engine::edit::{EditCmd, new_id};
-use nuzky_engine::export::{Delivery, ExportOptions, check_source_path, export};
+use nuzky_engine::export::{
+    Delivery, EncoderChoice, ExportOptions, Exported, Quality, VideoCodec, check_source_path, export_again,
+};
 use nuzky_engine::media::probe;
 use nuzky_engine::model::{AssetKind, ChromaKey, Clip, ClipContent, Stabilize, Stem, ThumbnailFormat};
 use nuzky_engine::thumbnail::ImageKind;
@@ -26,7 +28,14 @@ const USAGE: &str = "Usage:
   nuzky frame <project.json> <seconds> <out.png> [width]
   nuzky bench <project.json> [width] [seconds] [--proxy]
       plays and scrubs the preview; --proxy first makes the preview proxies of heavy video and plays from them
-  nuzky render <project.json> <out.mp4> [resolution] [fps] [--preset <name>] [--hdr] [--range <from> <to>]
+  nuzky render <project.json> <out.mp4|out.mov> [resolution] [fps] [--preset <name>] [--codec <name>]
+      [--quality high|recommended|small] [--bitrate <Mbps>] [--encoder auto|hardware|software] [--hdr] [--range <from> <to>]
+      --codec: h264 (the default), hevc, av1, prores_422 or prores_4444, which has a transparent background; ProRes is
+      saved as .mov, in 422 HQ, 422 or 422 LT by the quality
+      --bitrate: the picture's average bit rate in megabits per second, in place of the quality, up to 500, or 100
+      for av1; not for ProRes
+      --encoder: auto, the default, takes the hardware encoder for hevc, av1 and ProRes where the computer has one, and
+      software for h264 and HDR; one that fails is replaced by software
       --hdr: 10-bit HEVC in HLG, keeping the light of HDR footage; the project needs HDR footage
       --range: only the timeline from <from> to <to> seconds, as it shows and plays there
       reels: Instagram Reels and TikTok, 1080x1920 at 30 fps, sound levelled to -14 LUFS (9:16 only)
@@ -58,9 +67,24 @@ const USAGE: &str = "Usage:
       the project's cover or YouTube thumbnail at full size; downloads the mask model first when it needs one
 ";
 
-/// `[resolution] [fps]`, an optional `--preset <name>`, `--hdr` and `--range <from> <to>` anywhere among them.
+/// The value of a choice written as in the MCP tools, one of `names`; `read` is `serde_json::from_value`.
+fn named<T>(
+    what: &str,
+    name: Option<&&str>,
+    names: &str,
+    read: fn(serde_json::Value) -> serde_json::Result<T>,
+) -> Result<T> {
+    let name = name.with_context(|| format!("--{what} needs a name: {names}"))?;
+    read(serde_json::json!(name)).map_err(|_| anyhow::anyhow!("Unknown {what} {name}; use {names}"))
+}
+
+/// `[resolution] [fps]`, with the options of `nuzky render` anywhere among them.
 fn render_options(rest: &[&str]) -> Result<ExportOptions> {
     let mut delivery = None;
+    let mut codec = VideoCodec::default();
+    let mut encoder = EncoderChoice::default();
+    let mut quality = Quality::Recommended;
+    let mut bitrate = None;
     let mut hdr = false;
     let mut range = None;
     let mut positional = Vec::new();
@@ -77,11 +101,17 @@ fn render_options(rest: &[&str]) -> Result<ExportOptions> {
             range = Some(nuzky_engine::edit::TimeRange { start_us: at()?, end_us: at()? });
         } else if arg == "--preset" {
             const NAMES: &str = "reels, shorts, youtube_1080p, youtube_4k, instagram_feed, square";
-            let name = args.next().with_context(|| format!("--preset needs a name: {NAMES}"))?;
-            delivery = Some(
-                serde_json::from_value::<Delivery>(serde_json::json!(name))
-                    .map_err(|_| anyhow::anyhow!("Unknown preset {name}; use {NAMES}"))?,
-            );
+            delivery = Some(named::<Delivery>("preset", args.next(), NAMES, serde_json::from_value)?);
+        } else if arg == "--codec" {
+            codec = named("codec", args.next(), "h264, hevc, av1, prores_422, prores_4444", serde_json::from_value)?;
+        } else if arg == "--quality" {
+            quality = named("quality", args.next(), "high, recommended, small", serde_json::from_value)?;
+        } else if arg == "--encoder" {
+            encoder = named("encoder", args.next(), "auto, hardware, software", serde_json::from_value)?;
+        } else if arg == "--bitrate" {
+            let mbps: f64 = args.next().context("--bitrate needs megabits per second")?.parse()?;
+            ensure!((0.1..=500.0).contains(&mbps), "--bitrate goes from 0.1 to 500 megabits per second");
+            bitrate = Some((mbps * 1e6).round() as u32);
         } else {
             positional.push(arg);
         }
@@ -91,6 +121,10 @@ fn render_options(rest: &[&str]) -> Result<ExportOptions> {
         resolution: positional.first().map(|s| s.parse()).transpose().context("Resolution must be a number")?,
         fps: positional.get(1).map(|s| s.parse()).transpose().context("Frame rate must be a number")?,
         delivery,
+        codec,
+        encoder,
+        crf: quality.crf(),
+        bitrate,
         hdr,
         range,
         // The output path was typed on purpose, as with any command-line tool.
@@ -576,14 +610,20 @@ fn main() -> Result<()> {
             let start = Instant::now();
             let cancel = AtomicBool::new(false);
             let mut last = None;
-            let measured = export(&project, &cache_dir(), Path::new(out), &options, &cancel, |p| {
-                let pct = (p.fraction * 100.0) as u32;
-                if last.is_none_or(|(phase, at)| phase != p.phase || pct >= at + 10) {
-                    last = Some((p.phase, pct));
-                    eprintln!("{pct}%  {} ({}/{} frames)", p.phase.label(), p.frame, p.total_frames);
-                }
-            })?;
-            eprintln!("Exported {out} in {:?}", start.elapsed());
+            let Exported { measured, options, note } =
+                export_again(&project, &cache_dir(), Path::new(out), options, &cancel, |p| {
+                    let pct = (p.fraction * 100.0) as u32;
+                    if last.is_none_or(|(phase, at)| phase != p.phase || pct >= at + 10) {
+                        last = Some((p.phase, pct));
+                        eprintln!("{pct}%  {} ({}/{} frames)", p.phase.label(), p.frame, p.total_frames);
+                    }
+                })?;
+            let encoder = if options.encoder == EncoderChoice::Hardware { "hardware" } else { "software" };
+            let codec = if options.hdr { "HEVC HDR" } else { options.codec.label() };
+            eprintln!("Exported {out} in {:?}: {codec}, {encoder} encoder", start.elapsed());
+            if let Some(note) = note {
+                eprintln!("Warning: {note}");
+            }
             if !measured.drawn_without.is_empty() {
                 let issues = nuzky_engine::plugin_effects::issues(&project);
                 eprintln!(

@@ -128,7 +128,7 @@ function exportBlocked(): string | null {
   return null;
 }
 
-/** Exports with the settings the Export dialog last used, into a new file in the Videos folder. */
+/** Exports with the settings the Export dialog last used, in H.264, into a new file in the Videos folder. */
 async function exportForPage() {
   const snap = useEditor.getState().snap;
   if (!snap || exportBlocked()) return;

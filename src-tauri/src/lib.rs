@@ -67,6 +67,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use nuzky_engine::Project;
 use nuzky_engine::edit::{EditCmd, new_id};
+use nuzky_engine::export::FormatOffer;
 use nuzky_engine::media::{probe, unplayable_sound};
 use nuzky_session::{Expect, Origin, ProjectSession, RecoveryAction, SessionEvent, host::Host};
 use serde::Serialize;
@@ -1229,6 +1230,18 @@ async fn export_hdr_unavailable(app: AppHandle) -> CmdResult<Option<String>> {
     .map_err(err)?
 }
 
+/// What each format offers for the open project at the size and frame rate of `options`, for the export dialog.
+#[tauri::command]
+async fn export_formats(app: AppHandle, options: jobs::ExportRequest) -> CmdResult<Vec<FormatOffer>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let host = app.state::<AppState>().session.lock().unwrap().host.clone();
+        let project = host.session.state().map_err(err)?.project;
+        nuzky_engine::export::format_offers(&project, &options.options(false)).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
 /// Layers visible at `t_us`, bottom to top, with animations and keyframes applied.
 #[tauri::command]
 async fn layer_bounds(app: AppHandle, t_us: i64) -> CmdResult<Vec<LayerBounds>> {
@@ -1702,6 +1715,7 @@ pub fn run() {
             caption_files,
             editors::timeline_export_plan,
             editors::export_timeline,
+            export_formats,
             export_hdr_unavailable,
             recap::recap_info,
             recap::start_recap,

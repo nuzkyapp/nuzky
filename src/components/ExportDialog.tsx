@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { AlertCircle, AlertTriangle, AudioLines, CheckCircle2, ChevronDown, Sun, X } from "lucide-react";
 import { api, errorText, plainError } from "../lib/api";
@@ -8,27 +9,39 @@ import { askExportPath } from "../lib/exportFolder";
 import { useChapterList } from "../lib/chapters";
 import {
   AUDIO_FORMATS,
+  FORMATS,
   FRAME_RATES,
   LOUDNESS,
+  MIN_MBPS,
   MIN_PART_US,
   NO_SOUND,
   PRESETS,
+  PRORES_422,
   RESOLUTIONS,
   type AudioFormat,
   type SavedOptions,
+  bitrateFor,
   changeOptions,
+  codecOf,
   defaultPart,
   downloadNote,
+  estimateBytes,
   fitPart,
   fits,
+  formatOf,
   heard,
+  inHardware,
+  isProres,
+  maxMbps,
   outputSize,
   partName,
   presetOf,
   presetOptions,
   presetSize,
   rememberOptions,
+  savedFormat,
   startOptions,
+  videoBps,
 } from "../lib/exportOptions";
 import { cancelExport, copyError, failedText, ranText, runBeforeExport, skippedText, usePlugins, type PassReport } from "../lib/plugins";
 import { currentEpoch, projectDuration, stopAiRun, useEditor } from "../lib/store";
@@ -37,17 +50,14 @@ import { TimelineExport } from "./TimelineExport";
 import { LogsButton } from "./Feedback";
 import { FormatShape } from "./home/Home";
 import { US, clock, formatTime, lengthText, parseClock } from "../lib/time";
-import type { AudioLoudness, Canvas, Delivery, ExportModels, ExportRequest, RecapInfo, TimeRange } from "../lib/types";
-import { Button, Checkbox, IconButton, Menu, type MenuEntry, Notice, NumberInput, ProgressBar, Segmented, trapTab } from "./ui";
+import type { AudioLoudness, Canvas, Delivery, ExportModels, ExportRequest, FormatOffer, RecapInfo, TimeRange } from "../lib/types";
+import { Button, Checkbox, Disclosure, IconButton, Menu, type MenuEntry, Notice, NumberInput, ProgressBar, Segmented, trapTab } from "./ui";
 
-export const QUALITIES: { id: ExportRequest["quality"]; label: string; bitsPerPixel: number }[] = [
-  { id: "high", label: "High", bitsPerPixel: 0.12 },
-  { id: "recommended", label: "Recommended", bitsPerPixel: 0.07 },
-  { id: "small", label: "Smaller file", bitsPerPixel: 0.035 },
+export const QUALITIES: { id: ExportRequest["quality"]; label: string }[] = [
+  { id: "high", label: "High" },
+  { id: "recommended", label: "Recommended" },
+  { id: "small", label: "Smaller file" },
 ];
-const AUDIO_BPS = 192_000;
-/** HDR's HEVC against H.264 at the same quality: half the video bits on a 20 s camera clip at 1080p. */
-const HDR_BITS = 0.5;
 const STORAGE_KEY = "nuzky.export";
 const NO_CAPTIONS = "No captions yet. Make them in the Captions tab first.";
 const NO_CHAPTERS = "No chapters yet. Suggest them in the Transcript tab first.";
@@ -80,12 +90,6 @@ function blockedReason(id: Delivery | null | undefined, canvas: Canvas) {
   const { label, ratio } = presetOf(id);
   return `${label} needs a ${ratio.join(":")} video. Switch Ratio under the preview to ${ratio.join(":")}.`;
 }
-/** Typical H.264 bitrates at these CRFs, and HEVC's for HDR; real size depends on how much the picture moves. */
-export function estimateBytes(w: number, h: number, fps: number, quality: ExportRequest["quality"], durationUs: number, hdr = false) {
-  const bpp = QUALITIES.find((q) => q.id === quality)!.bitsPerPixel * (hdr ? HDR_BITS : 1);
-  return ((w * h * fps * bpp + AUDIO_BPS) * (durationUs / US)) / 8;
-}
-
 const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
 /** The project's name as a file name. */
 const safeName = (name: string) => name.replace(/[\\/:*?"<>|]+/g, "-").trim() || "Nuzky export";
@@ -106,6 +110,34 @@ function savedOptions() {
 
 /** `startOptions` from what this computer remembers. */
 export const loadOptions = (canvas: Canvas, asked: Delivery | null) => startOptions(canvas, savedOptions(), asked);
+
+/** The format, encoder and bit rate this computer remembers. */
+export const savedFormatHere = () => savedFormat(savedOptions());
+
+/**
+ * What this computer offers for the formats of a video of the size and frame rate of `options`, asked again when they
+ * change. `offer` is that of its own format; both are missing until known.
+ */
+export function useFormatOffer(asked: boolean, options: ExportRequest | null) {
+  const size = useEditor((s) => (s.snap ? `${s.snap.project.canvas.width}x${s.snap.project.canvas.height}` : ""));
+  const key = asked && options ? [size, options.resolution, options.fps, options.hdr].join() : null;
+  const latest = useRef(options);
+  latest.current = options;
+  const [known, setKnown] = useState<{ key: string; offers: FormatOffer[] } | null>(null);
+  useEffect(() => {
+    if (key === null) return;
+    let live = true;
+    api.exportFormats({ ...latest.current!, range: null }).then(
+      (offers) => live && setKnown({ key, offers }),
+      () => live && setKnown(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [key]);
+  const offers = known && known.key === key ? known.offers : null;
+  return { offers, offer: options ? offers?.find((o) => o.codec === codecOf(options)) : undefined };
+}
 
 /**
  * Export… after the save panel: the plugins the user turned on for export run first, then the video exports what they
@@ -238,15 +270,27 @@ export function ExportDialog() {
   const presetButton = useRef<HTMLButtonElement>(null);
   /** Why this video cannot export in HDR; null when it can, undefined while its clips are being looked at. */
   const [hdrUnavailable, setHdrUnavailable] = useState<string | null | undefined>(undefined);
+  const [formatMenu, setFormatMenu] = useState<{ x: number; y: number; width: number; keyboard: boolean } | null>(null);
+  const formatButton = useRef<HTMLButtonElement>(null);
+  const [advanced, setAdvanced] = useState(false);
+  const advancedBox = useRef<HTMLDivElement>(null);
+  /** In a low window what unfolds is under the edge, so it scrolls into view. */
+  const toggleAdvanced = () => {
+    flushSync(() => setAdvanced(!advanced));
+    advancedBox.current?.scrollIntoView({ block: "nearest" });
+  };
+  // A remembered HDR applies only to a video that can export in HDR.
+  const hdr = !!options?.hdr && hdrUnavailable === null;
+  const { offers, offer: picked } = useFormatOffer(open && what === "video", options && { ...options, hdr });
   const running = job?.status === "running";
   const download = useExportModels(open && what === "video");
 
-  // Options start from the project each time the dialog opens; preset, resolution, quality, .srt and HDR are remembered.
+  // Options start from the project each time the dialog opens; preset, resolution, quality, format, .srt and HDR are remembered.
   useEffect(() => {
     const { snap, exportPreset } = useEditor.getState();
     if (open && snap) {
       const saved = savedOptions();
-      setOptions({ ...loadOptions(snap.project.canvas, exportPreset), srt: saved?.srt === true, chapters: saved?.chapters === true, hdr: saved?.hdr === true });
+      setOptions({ ...loadOptions(snap.project.canvas, exportPreset), srt: saved?.srt === true, chapters: saved?.chapters === true, hdr: saved?.hdr === true, ...(!exportPreset && savedFormat(saved)) });
     }
     if (open && exportPreset) useEditor.setState({ exportPreset: null });
     // Reopened on an export it started, the dialog shows what that export writes, so Retry writes the same.
@@ -346,6 +390,14 @@ export function ExportDialog() {
     setSavedCaptions(null);
   }, [open]);
 
+  // An export that starts again after its hardware encoder failed counts its time left from there.
+  const shownProgress = useRef(0);
+  const progress = job?.progress ?? 0;
+  useEffect(() => {
+    if (progress < shownProgress.current) startedAt.current = Date.now();
+    shownProgress.current = progress;
+  }, [progress]);
+
   const ready = open && options !== null;
   useEffect(() => {
     if (!ready) return;
@@ -360,7 +412,7 @@ export function ExportDialog() {
     // Esc closes the dialog; while an export runs, Cancel export and Keep editing say what happens to it.
     const onKey = (e: KeyboardEvent) => {
       // The preset and run menus close on their own Esc, and the dialog stays; a time being typed goes back to what it was.
-      if (e.key !== "Escape" || presetMenu || runMenu || (e.target instanceof HTMLInputElement && e.target.type === "text")) return;
+      if (e.key !== "Escape" || presetMenu || formatMenu || runMenu || (e.target instanceof HTMLInputElement && e.target.type === "text")) return;
       e.stopPropagation();
       if ((!running && !before) || what === "cover" || what === "timeline") close();
     };
@@ -387,11 +439,18 @@ export function ExportDialog() {
   const size = outputSize(project.canvas, options.resolution);
   const setOption = (patch: Partial<ExportRequest>) => {
     const next = changeOptions(options, patch);
+    if (next.codec !== options.codec || next.hdr !== options.hdr) forgetLast();
     setOptions(next);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(rememberOptions(project.canvas, next, patch, savedOptions())));
   };
-  // A remembered HDR applies only to a video that can export in HDR.
-  const hdr = options.hdr && hdrUnavailable === null;
+  // A format this computer cannot write at this size, such as a remembered one, goes out in H.264 instead.
+  const cannot = picked?.unavailable && codecOf({ ...options, hdr }) !== "h264" && !hdr ? picked.unavailable : null;
+  const codec = cannot ? "h264" : codecOf({ ...options, hdr });
+  const made: ExportRequest = { ...options, hdr, codec, bitrate: bitrateFor(codec, options.bitrate), ...(cannot && { encoder: "auto" }) };
+  const offer = cannot ? offers?.find((o) => o.codec === "h264") : picked;
+  const format = formatOf(made.codec);
+  const hardware = inHardware(made, offer);
+  const flavour = made.codec === "prores_422" ? PRORES_422[made.quality] : format.label;
   const blocked = blockedReason(options.preset, project.canvas);
   const presetItem = (p: (typeof PRESETS)[number]): MenuEntry => {
     const reason = blockedReason(p.id, project.canvas);
@@ -426,11 +485,39 @@ export function ExportDialog() {
     setCaptionsExist(null);
     setSavedCaptions(null);
   };
-  /** Another file of the sound alone is another export: the question or failure of the one before goes with it. */
-  const chooseSound = (patch: Partial<typeof audio>) => {
+  /** Another format is another file: the question or failure of the export before goes with it, as Retry would write the new one under its name. */
+  const forgetLast = () => {
     reset();
     last.current = null;
     if (jobId && !running) useEditor.setState({ exportJobId: null });
+  };
+  const setByHand = (byHand: boolean) => {
+    const mbps = Math.min(maxMbps(codec), Math.max(MIN_MBPS, Math.round(videoBps(size.w, size.h, made, offer) / 1e5) / 10));
+    setOption({ bitrate: byHand ? Math.round(mbps * 1e6) : null });
+  };
+  const formatItems: MenuEntry[] = FORMATS.map((f) => ({
+    label: f.label,
+    shortcut: f.about,
+    checked: made.codec === f.id,
+    disabled: offers?.find((o) => o.codec === f.id)?.unavailable,
+    run: () => options.codec !== f.id && setOption({ codec: f.id }),
+  }));
+  const oneEncoder = !offer
+    ? "Looking at this computer's encoders…"
+    : !offer.hardware
+      ? `This computer has no hardware ${format.label} encoder for this size.`
+      : !offer.software
+        ? `This copy of FFmpeg has no software ${format.label} encoder.`
+        : null;
+  const sameSize = isProres(made.codec) || !!made.bitrate;
+  const setAside = [
+    made.codec !== "h264" && !hdr && format.label,
+    made.bitrate && `${made.bitrate / 1e6} Mbps`,
+    made.encoder !== "auto" && !oneEncoder && (hardware ? "Hardware" : "Software"),
+  ].filter(Boolean);
+
+  const chooseSound = (patch: Partial<typeof audio>) => {
+    forgetLast();
     chooseAudio(patch);
   };
 
@@ -457,7 +544,7 @@ export function ExportDialog() {
         const request =
           kind === "audio"
             ? { ...options, preset: null, srt: false, chapters: false, hdr: false, audioOnly: true, audioLoudness: audio.loudness, range: span }
-            : { ...options, srt, chapters, hdr, range: span };
+            : { ...made, srt, chapters, range: span };
         if (await exportVideo(path, request, epoch, replace, credits, replaceCaptions, replaceChapters)) startedAt.current = Date.now();
       }
       started.job = useEditor.getState().exportJobId;
@@ -480,10 +567,10 @@ export function ExportDialog() {
 
   const pickAndRun = async () => {
     const epoch = currentEpoch();
-    const ext = what === "audio" ? audio.format : "mp4";
+    const ext = what === "audio" ? audio.format : what === "video" ? format.ext : "mp4";
     const named = partName(safeName(project.name), span);
     const name = what === "recap" ? `${safeName(project.name)} recap.mp4` : `${named}.${ext}`;
-    const picked = await askExportPath(name, [what === "audio" ? { name: audioFormat.file, extensions: [audio.format] } : { name: "MP4 video", extensions: ["mp4"] }]);
+    const picked = await askExportPath(name, [what === "audio" ? { name: audioFormat.file, extensions: [audio.format] } : { name: ext === "mov" ? "MOV video" : "MP4 video", extensions: [ext] }]);
     if (!picked) return;
     const path = picked.endsWith(`.${ext}`) ? picked : `${picked}.${ext}`;
     // The save dialog asked before replacing the name it returned, not one with the extension added.
@@ -572,7 +659,7 @@ export function ExportDialog() {
         aria-labelledby="export-title"
         tabIndex={-1}
         onKeyDown={trapTab}
-        className="overlay overlay-solid w-[500px] rounded-[20px] p-6 outline-none dialog-in"
+        className="overlay overlay-solid flex max-h-[calc(100vh-32px)] w-[500px] flex-col rounded-[20px] p-6 outline-none dialog-in"
       >
         <div className="mb-5 flex items-start justify-between gap-3">
           <div className="flex min-w-0 flex-col gap-1">
@@ -581,7 +668,7 @@ export function ExportDialog() {
             </h2>
             <p className="tabular text-[12px] text-muted">
               {what === "video"
-                ? `MP4 · ${hdr ? "HEVC HDR" : "H.264"} + AAC · ${formatLabel(project.canvas.width, project.canvas.height)} · ${size.w}×${size.h} · ${formatTime(length)}`
+                ? `${format.ext.toUpperCase()} · ${hdr ? "HEVC HDR" : flavour} + ${isProres(made.codec) ? "PCM" : "AAC"} · ${formatLabel(project.canvas.width, project.canvas.height)} · ${size.w}×${size.h} · ${formatTime(length)}`
                 : what === "audio"
                   ? `${audioFormat.facts} · ${formatTime(length)}`
                   : what === "timeline"
@@ -618,7 +705,8 @@ export function ExportDialog() {
           <TimelineExport close={close} onFacts={setTimelineFacts} />
         ) : (
         <>
-        <div className="flex flex-col gap-4">
+        {/* In a low window the settings scroll, and the progress and buttons under them stay in view. */}
+        <div className="-mx-2 -my-1 min-h-0 overflow-y-auto px-2 py-1">
           {what === "audio" ? (
             <fieldset disabled={settingsLocked} className="min-w-0 disabled:opacity-50">
               <div className="grid grid-cols-[104px_minmax(0,1fr)] items-center gap-x-3.5 gap-y-3">
@@ -765,7 +853,14 @@ export function ExportDialog() {
                 options={FRAME_RATES.map((f) => ({ id: f, label: `${f}`, title: f === project.canvas.fps ? "Project frame rate" : undefined }))}
               />
               <span className="text-right text-[13px] text-muted">Quality</span>
-              <Segmented label="Quality" value={options.quality} onChange={(quality) => setOption({ quality })} options={QUALITIES} />
+              <Segmented
+                label="Quality"
+                value={made.bitrate ? null : options.quality}
+                onChange={(quality) => setOption({ quality })}
+                disabled={made.codec === "prores_4444"}
+                disabledReason="ProRes 4444 has one quality."
+                options={made.codec === "prores_422" ? QUALITIES.map((q) => ({ ...q, title: PRORES_422[q.id] })) : QUALITIES}
+              />
               <span className="text-right text-[13px] text-muted">Dynamic range</span>
               <Segmented
                 label="Dynamic range"
@@ -809,9 +904,102 @@ export function ExportDialog() {
                 onChange={(chapters) => setOption({ chapters })}
               />
             </div>
+            <div ref={advancedBox} className="mt-3 border-t border-white/[.06] pt-2">
+              <Disclosure flush title="Advanced" summary={setAside.join(" · ") || "Format, bit rate, encoder"} set={setAside.length > 0} open={advanced} onToggle={toggleAdvanced}>
+                <div className="grid grid-cols-[104px_minmax(0,1fr)] items-center gap-x-3.5 gap-y-3">
+                  <span className="text-right text-[13px] text-muted">Format</span>
+                  <button
+                    ref={formatButton}
+                    type="button"
+                    data-menu
+                    aria-haspopup="menu"
+                    aria-expanded={!!formatMenu}
+                    aria-disabled={hdr || undefined}
+                    aria-label={`Format: ${format.label}`}
+                    title={hdr ? "HDR is always HEVC." : undefined}
+                    onClick={(e) => {
+                      if (hdr) return;
+                      const box = e.currentTarget.getBoundingClientRect();
+                      setFormatMenu(formatMenu ? null : { x: box.left, y: box.bottom + 4, width: box.width, keyboard: e.detail === 0 });
+                    }}
+                    className="flex h-8 min-w-0 items-center gap-2 rounded-lg bg-white/[.09] px-2.5 text-left text-[13px] text-fg shadow-[inset_0_0_0_1px_rgb(255_255_255/.06),inset_0_1px_0_rgb(255_255_255/.06)] transition-colors duration-[120ms] ease-out enabled:hover:bg-white/[.13] aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
+                  >
+                    <span className="min-w-0 flex-1 truncate">
+                      {format.label}
+                      <span className="pl-2 text-[12px] text-muted">{format.about}</span>
+                    </span>
+                    <ChevronDown size={14} className="shrink-0 text-muted" />
+                  </button>
+                  {formatMenu && (
+                    <Menu
+                      items={formatItems}
+                      label="Format"
+                      at={formatMenu}
+                      keyboard={formatMenu.keyboard}
+                      minWidth={formatMenu.width}
+                      onClose={() => {
+                        setFormatMenu(null);
+                        formatButton.current?.focus();
+                      }}
+                    />
+                  )}
+                  {made.codec === "prores_4444" && (
+                    <p className="col-start-2 -mt-1 text-[12px] text-muted">See-through wherever no clip covers the canvas.</p>
+                  )}
+                  <span className="text-right text-[13px] text-muted">Bit rate</span>
+                  <Segmented
+                    label="Bit rate"
+                    value={made.bitrate ? "hand" : "auto"}
+                    onChange={(by) => setByHand(by === "hand")}
+                    disabled={isProres(made.codec)}
+                    disabledReason="ProRes sets its own bit rate."
+                    options={[
+                      { id: "auto", label: "By quality" },
+                      { id: "hand", label: "Custom" },
+                    ]}
+                  />
+                  {!!made.bitrate && (
+                    // Enter or Esc in the field leaves it; the keys go back to the dialog.
+                    <label className="col-start-2 -mt-1 flex items-center gap-1.5 text-[12px] text-muted" onBlur={(e) => !e.relatedTarget && dialog.current?.focus()}>
+                      <NumberInput
+                        label="Bit rate in megabits per second"
+                        value={made.bitrate / 1e6}
+                        min={MIN_MBPS}
+                        max={maxMbps(codec)}
+                        step={1}
+                        format={(v) => `${Math.round(v * 10) / 10}`}
+                        onChange={(v) => setOption({ bitrate: Math.round(v * 10) * 1e5 })}
+                        className="w-[64px]"
+                      />
+                      Mbps on average
+                    </label>
+                  )}
+                  <span className="text-right text-[13px] text-muted">Encoder</span>
+                  <Segmented
+                    label="Encoder"
+                    value={hardware ? "hardware" : "software"}
+                    onChange={(encoder) => setOption({ encoder })}
+                    disabled={!!oneEncoder}
+                    disabledReason={oneEncoder ?? undefined}
+                    options={[
+                      { id: "hardware", label: "Hardware", title: `${made.codec === "h264" ? "Spares the processor" : "Faster"}${sameSize ? "" : ", in a larger file"}` },
+                      { id: "software", label: "Software", title: `${made.codec === "h264" ? "Uses the processor" : "Slower"}${sameSize ? "" : ", in a smaller file"}` },
+                    ]}
+                  />
+                </div>
+              </Disclosure>
+              {/* The format was picked for another size or on another computer: say why this video goes out in H.264. */}
+              {cannot && (
+                <p className="mt-1 text-[12px] text-muted" role="status">
+                  {cannot} It exports in H.264.
+                </p>
+              )}
+            </div>
           </fieldset>
           )}
+        </div>
 
+        <div className="flex shrink-0 flex-col gap-4 not-empty:mt-4">
           {download && !settingsLocked && !asking && <p className="text-[12px] text-muted">{downloadNote(download)}</p>}
           {report && (what === "video" || what === "audio") && <PassNotes report={report} />}
           {before && (
@@ -888,7 +1076,7 @@ export function ExportDialog() {
           {job?.status === "cancelled" && <p className="text-[12px] text-muted">Export cancelled. The partial file was removed.</p>}
         </div>
 
-        <div className="mt-6 flex items-center justify-between gap-3 border-t border-white/[.08] pt-4">
+        <div className="mt-6 flex shrink-0 items-center justify-between gap-3 border-t border-white/[.08] pt-4">
           {what === "recap" ? (
             <span className={`tabular min-w-0 text-[13px] text-muted ${settingsLocked ? "opacity-50" : ""}`}>
               {info && (
@@ -903,8 +1091,8 @@ export function ExportDialog() {
               <span className="font-semibold text-fg">{formatBytes((audioFormat.bytesPerSecond * length) / US)}</span>
             </span>
           ) : (
-            <span className={`tabular min-w-0 text-[13px] text-muted ${before ? "invisible" : settingsLocked ? "opacity-50" : ""}`} title="Estimate; scenes with a lot of motion come out larger">
-              about <span className="font-semibold text-fg">{formatBytes(estimateBytes(size.w, size.h, options.fps, options.quality, length, hdr))}</span>
+            <span className={`tabular min-w-0 text-[13px] text-muted ${before ? "invisible" : settingsLocked ? "opacity-50" : ""}`} title={made.bitrate ? "Estimate at this bit rate; a simple picture comes out smaller" : "Estimate; scenes with a lot of motion come out larger"}>
+              about <span className="font-semibold text-fg">{formatBytes(estimateBytes(size.w, size.h, made, length, offer))}</span>
             </span>
           )}
           <div className="flex shrink-0 gap-2.5">

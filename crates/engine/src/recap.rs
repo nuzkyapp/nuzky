@@ -9,14 +9,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use anyhow::{Context as _, Result, anyhow, bail, ensure};
-use ffmpeg_next as ff;
+use anyhow::{Context as _, Result, bail, ensure};
 
 use crate::audio::{Mixer, ensure_pcm, us_to_samples};
 use crate::edit::MAIN_TRACK;
+use crate::encoder::{EncoderChoice, Rate, Target, Video, VideoCodec};
 use crate::export::{
-    LIMITER_CEILING_DB, Mp4Writer, Quality, check_cancel, check_source_path, frame_count, frame_time_us, prepare_sound,
-    write_beside, write_text,
+    LIMITER_CEILING_DB, Quality, VideoWriter, check_cancel, check_source_path, frame_count, frame_time_us,
+    prepare_sound, write_beside, write_text,
 };
 use crate::gpu::{Draw, Image, Layer, Mask};
 use crate::loudness::{Limiter, db_to_gain};
@@ -393,17 +393,10 @@ fn encode(
     let sections = sections(recap, end_card);
     let total: i64 = sections.iter().sum();
     let frames = frame_count(total, FPS);
-    let vcodec = ff::encoder::find_by_name("libx264")
-        .or_else(|| ff::encoder::find(ff::codec::Id::H264))
-        .ok_or_else(|| anyhow!("No H.264 encoder available in this FFmpeg build"))?;
-    let mut mp4 = Mp4Writer::create(
-        out,
-        vcodec,
-        (WIDTH, HEIGHT, FPS),
-        Quality::Recommended.crf(),
-        &[("preset", "veryfast")],
-        false,
-    )?;
+    let target = Target { codec: VideoCodec::H264, hdr: false, size: (WIDTH, HEIGHT, FPS) };
+    let codec = target.encoder(EncoderChoice::Auto).ok_or_else(|| Video::missing(&target))?;
+    let rate = Rate::Quality(Quality::Recommended.crf());
+    let mut mp4 = VideoWriter::create(out, &Video { target, codec, rate, speed: "veryfast" })?;
     let mut painter = Painter::new(recap, cache_dir, sections, cancel)?;
     let mut sound = Sound::new(recap, cache_dir, sections);
     for i in 0..frames {

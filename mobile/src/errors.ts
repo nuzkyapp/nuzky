@@ -21,6 +21,7 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
   SPLIT_UNAVAILABLE: (detail) => detail,
   EPOCH_CHANGED: 'Another project was opened meanwhile, so this did not happen.',
   HDR_UNAVAILABLE: (detail) => detail,
+  FORMAT_UNAVAILABLE: (detail) => detail,
   HISTORY_CORRUPT: 'That version could not be read, so the project is unchanged.',
   INVALID_PROJECT: (detail) => `That change would break the project (${detail}), so it was not made.`,
   INVALID_RANGE: (detail) =>

@@ -140,6 +140,7 @@ fn generate() -> String {
     types.visit::<FontFamilies>();
     types.visit::<crate::jobs::JobEvent>();
     types.visit::<nuzky_core::export::ExportRequest>();
+    types.visit::<nuzky_engine::export::FormatOffer>();
     types.visit::<crate::editors::TimelineExport>();
     types.visit::<crate::editors::TimelineFormat>();
     types.visit::<nuzky_core::recap::RecapInfo>();

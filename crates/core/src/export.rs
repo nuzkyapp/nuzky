@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use nuzky_engine::edit::TimeRange;
-use nuzky_engine::export::{AudioLoudness, Delivery, ExportOptions, Quality, check_options, export_again};
+use nuzky_engine::export::{
+    AudioLoudness, Delivery, EncoderChoice, ExportOptions, Quality, VideoCodec, check_extension, check_options,
+    export_again,
+};
 use nuzky_engine::model::Project;
 use nuzky_mcp::style::{Moment, Store};
 use nuzky_session::{host::Host, transcripts::TranscriptStore};
@@ -36,6 +39,15 @@ pub struct ExportRequest {
     /// HDR: 10-bit HEVC in HLG, keeping the light of HDR footage (`ExportOptions::hdr`).
     #[serde(default)]
     pub hdr: bool,
+    /// The format of the video; HDR is always HEVC. ProRes takes a path ending in `.mov`.
+    #[serde(default)]
+    pub codec: VideoCodec,
+    #[serde(default)]
+    pub encoder: EncoderChoice,
+    /// Bits per second of the picture in place of the quality; not with ProRes.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub bitrate: Option<u32>,
     /// Only the sound, in the format the path's extension names (`ExportOptions::audio_only`); the picture settings
     /// are not used.
     #[serde(default)]
@@ -58,6 +70,9 @@ impl ExportRequest {
             fps: Some(self.fps),
             delivery: self.preset,
             hdr: self.hdr,
+            codec: self.codec,
+            encoder: self.encoder,
+            bitrate: self.bitrate,
             audio_only: self.audio_only,
             audio_loudness: self.audio_loudness,
             range: self.range,
@@ -169,7 +184,8 @@ pub struct Exported {
     /// What the video was drawn without, as the finished export says it.
     pub note: Option<String>,
     pub without: Without,
-    /// The options it was written with: H.264 after the phone's HEVC encoder failed partway.
+    /// The options it was written with: its encoder, and H.264 where a hardware encoder failed and nothing else wrote its
+    /// format, as on a phone.
     pub options: ExportOptions,
 }
 
@@ -208,15 +224,16 @@ pub fn prepare(host: &Host, out: PathBuf, options: ExportOptions, srt: bool, cha
     check_captions(&unasked.cloned().collect::<Vec<_>>())?;
     let options = ExportOptions { captions, chapters, ..options };
     check_options(&project, &options).map_err(|e| e.to_string())?;
+    check_extension(&out, &options).map_err(|e| e.to_string())?;
     nuzky_engine::export::sound_format(&out, &options).map_err(|e| e.to_string())?;
     Ok(Export { project, out, options, moment, transcripts })
 }
 
 impl Export {
     /// Renders the export: clips with a background need the person found in every frame they show first, and the
-    /// model that finds them (`mattes` runs after that, also when it stopped partway). A hardware HEVC encoder that
-    /// fails partway is not used again and the video is written in H.264; one the system took away while drawing was
-    /// held (`nuzky_engine::hold`) starts again. Once it is out and not stopped, the style learns from the cut.
+    /// model that finds them (`mattes` runs after that, also when it stopped partway). A hardware encoder that fails
+    /// partway does not end it (`export_again`), and the note says so. Once it is out and not stopped, the style learns
+    /// from the cut.
     pub fn run(
         self,
         cache: &Path,
@@ -233,9 +250,9 @@ impl Export {
         }
         crate::split::split_missing(&project, cache, cancel, &mut *report)?;
         let empty_handed = held(&project);
-        let (measured, options) =
+        let nuzky_engine::export::Exported { measured, options, note } =
             export_again(&project, cache, &out, options, cancel, |p| report(p.fraction, Some(p.phase.label())))?;
-        let mut notes = Vec::new();
+        let mut notes: Vec<String> = note.into_iter().collect();
         let mut without = Without::default();
         if !measured.drawn_without.is_empty() {
             let issues = nuzky_engine::plugin_effects::issues(&project);

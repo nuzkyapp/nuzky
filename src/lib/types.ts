@@ -862,7 +862,8 @@ export type DeletedCollection = {
 
 /**
  * A platform's delivery format, shared by the export dialog, MCP and the CLI. Every preset writes
- * H.264 High, or 10-bit HEVC for HDR, and AAC 48 kHz stereo with the sound levelled to its loudness.
+ * H.264 High unless another codec is asked for, or 10-bit HEVC for HDR, and 48 kHz stereo with the sound levelled to
+ * its loudness.
  */
 export type Delivery = "reels" | "shorts" | "youtube_1080p" | "youtube_4k" | "instagram_feed" | "square";
 
@@ -1266,6 +1267,11 @@ export type Effect = {
 export type EffectValue = boolean | number | string;
 
 /**
+ * What encodes the video.
+ */
+export type EncoderChoice = "auto" | "hardware" | "software";
+
+/**
  * The models exporting the open project downloads before it renders: the person model of its clip backgrounds, the
  * face models of its eye contact, the model of its split sound and their size. Neither when ONNX Runtime cannot load, as the export then downloads
  * nothing and fails saying why.
@@ -1308,6 +1314,15 @@ export type ExportRequest = {
    */
   hdr: boolean,
   /**
+   * The format of the video; HDR is always HEVC. ProRes takes a path ending in `.mov`.
+   */
+  codec: VideoCodec,
+  encoder: EncoderChoice,
+  /**
+   * Bits per second of the picture in place of the quality; not with ProRes.
+   */
+  bitrate?: number | null,
+  /**
    * Only the sound, in the format the path's extension names (`ExportOptions::audio_only`); the picture settings
    * are not used.
    */
@@ -1345,6 +1360,19 @@ export type Filmstrip = {
 export type FontFamilies = {
   bundled: Array<string>,
   system: Array<string>,
+};
+
+/**
+ * What one format offers for a video of one size, for the export dialog.
+ */
+export type FormatOffer = {
+  codec: VideoCodec,
+  hardware: boolean,
+  software: boolean,
+  /**
+   * Why this computer cannot write it, as a sentence for the user; absent when it can.
+   */
+  unavailable?: string | null,
 };
 
 /**
@@ -3536,6 +3564,11 @@ export type UnavailableTranscript = {
    */
   reason: string,
 };
+
+/**
+ * The format of an exported video.
+ */
+export type VideoCodec = "h264" | "hevc" | "av1" | "prores_422" | "prores_4444";
 
 export type VideoPreview = {
   url: string,

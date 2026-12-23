@@ -1,6 +1,9 @@
 use crate::qa_support::*;
 use nuzky_engine::{
-    export::{AudioLoudness, Delivery, ExportOptions, ExportPhase, Quality, export, export_size, hardware_hevc},
+    export::{
+        AudioLoudness, Delivery, EncoderChoice, ExportOptions, ExportPhase, Quality, VideoCodec, export, export_size,
+        hardware_hevc,
+    },
     loudness::Meter,
     media::probe,
     model::*,
@@ -801,7 +804,12 @@ fn hevc_export_is_tagged_hvc1_and_its_bit_rate_follows_the_quality() {
     let mut rates = Vec::new();
     for quality in [Quality::Small, Quality::Recommended, Quality::High] {
         let out = d.join(format!("{quality:?}.mp4"));
-        let options = ExportOptions { crf: quality.crf(), hevc: true, ..options() };
+        let options = ExportOptions {
+            crf: quality.crf(),
+            codec: VideoCodec::Hevc,
+            encoder: EncoderChoice::Hardware,
+            ..options()
+        };
         export(&p, &d.join("cache"), &out, &options, &AtomicBool::new(false), |_| {}).unwrap();
         let j = info(&out);
         let video = j["streams"].as_array().unwrap().iter().find(|s| s["codec_type"] == "video").unwrap().clone();
@@ -810,4 +818,32 @@ fn hevc_export_is_tagged_hvc1_and_its_bit_rate_follows_the_quality() {
         rates.push(field("bit_rate").parse::<u64>().unwrap());
     }
     assert!(rates[0] < rates[1] && rates[1] < rates[2], "Smaller, Balanced and Best: {rates:?}");
+}
+
+/// A file for another editor to lay over its own video: see-through where no clip covers the canvas, and the colour of a
+/// half see-through clip as it is, not darkened by what is behind it.
+#[test]
+fn prores_4444_leaves_the_canvas_background_out() {
+    if !available() {
+        return;
+    }
+    let d = dir("export-transparent");
+    let src = d.join("src.mp4");
+    ff(&["-f", "lavfi", "-i", "color=0xc86432:s=320x320:r=30:d=0.5", "-c:v", "libx264", "-crf", "4"], &src);
+    let mut p = project(&src, 500_000);
+    (p.canvas.width, p.canvas.height) = (320, 320);
+    (p.canvas.background, p.canvas.background_blur) = ("#ff0000".into(), 0.5);
+    let ClipContent::Media { transform, .. } = &mut p.tracks[0].clips[0].content else { unreachable!() };
+    (transform.scale, transform.opacity) = (0.5, 0.5);
+    for encoder in [EncoderChoice::Software, EncoderChoice::Auto] {
+        let out = d.join(format!("{encoder:?}.mov"));
+        let options = ExportOptions { codec: VideoCodec::Prores4444, encoder, ..options() };
+        export(&p, &d.join("cache"), &out, &options, &AtomicBool::new(false), |_| {}).unwrap();
+        let frame = raw(&out, &["-frames:v", "1", "-vf", "scale=in_color_matrix=bt709", "-pix_fmt", "rgba"]);
+        let at = |x: usize, y: usize| <[u8; 4]>::try_from(&frame[(y * 320 + x) * 4..][..4]).unwrap();
+        assert_eq!(at(20, 20), [0; 4], "{encoder:?}: nothing covers the corner");
+        let middle = at(160, 160);
+        let near = middle.iter().zip([200, 100, 50, 128]).all(|(got, want)| got.abs_diff(want) <= 5);
+        assert!(near, "{encoder:?}: the clip's own colour at half opacity, not {middle:?}");
+    }
 }
