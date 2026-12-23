@@ -54,7 +54,7 @@ export const useGallery = create<Gallery>(() => ({ tab: "installed", list: null,
 let loads = 0;
 let loading: Promise<void> = Promise.resolve();
 
-/** Reads the gallery's list, only while the Gallery is open; `refresh: false` shows the list read last again. */
+/** Reads the gallery's list, only while the Gallery is open or once the user asks for its looks; `refresh: false` shows the list read last again. */
 export function loadGallery(refresh = true) {
   const mine = ++loads;
   if (refresh) useGallery.setState({ list: null, error: null });
