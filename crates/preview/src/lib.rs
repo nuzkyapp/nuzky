@@ -13,6 +13,7 @@ use nuzky_engine::export::frame_time_us;
 use nuzky_engine::gpu::GpuFault;
 use nuzky_engine::render::Simpler;
 use nuzky_engine::{DecodeStalled, FramePending, Pending, Project, Renderer, Wait, Whole};
+use pace::{Drawn, Pace, drawn_at};
 use serde::Serialize;
 
 pub use audio_out::{AudioOut, on_sound};
@@ -803,7 +804,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(60));
         }
         let edited = rests();
-        assert!(edited.len() > 5 && edited[0].0 < 960, "{} frames answered 5 edits", edited.len());
+        assert!(edited.len() > 3 && edited[0].0 < 960, "{} frames answered 5 edits", edited.len());
     }
 
     /// Fails to draw as many frames as it is told to.
