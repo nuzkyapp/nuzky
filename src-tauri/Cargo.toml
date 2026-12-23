@@ -90,7 +90,7 @@ libc = "0.2.190"
 # build through tao.
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = "0.9.12"
-glib = "0.18.5"
+glib-sys = "0.18.1"
 
 # Free disk space and memory, which std does not tell, when a WebView2 process ends and keeping the computer awake
 # (src/awake.rs). Already in the build through wry.

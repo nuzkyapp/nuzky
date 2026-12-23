@@ -64,28 +64,49 @@ fn quit_on_signals(path: &std::path::Path) {
 /// which GTK logs in the same words and stays a crash; so the connection itself has to be broken.
 #[cfg(target_os = "linux")]
 fn quit_with_the_desktop() {
+    use std::ffi::{CStr, c_char};
     const LOST: [&str; 2] = ["Lost connection to Wayland compositor", "on X server"];
     const FAILED: [&str; 3] =
         ["Error flushing display", "Error reading events from display", "dispatching to Wayland display"];
-    // In the language GTK set by the time it logs, as in its message.
-    let broken = |message: &str| {
-        [libc::EPIPE, libc::ECONNRESET].into_iter().any(|code| {
-            let error = std::io::Error::from_raw_os_error(code).to_string();
-            error.split(" (os error").next().is_some_and(|why| message.contains(why))
-        })
-    };
-    glib::log_set_writer_func(move |level, fields| {
-        let field = |key: &str| fields.iter().find(|field| field.key() == key).and_then(|field| field.value_str());
-        if field("GLIB_DOMAIN") == Some("Gdk")
-            && let Some(message) = field("MESSAGE")
-            && (LOST.iter().any(|lost| message.contains(lost))
-                || FAILED.iter().any(|failed| message.contains(failed)) && broken(message))
-        {
-            log::info!("The desktop ended before Nuzky: {}", message.trim());
-            quit();
+
+    fn text(value: *const c_char) -> String {
+        if value.is_null() {
+            return String::new();
         }
-        glib::log_writer_default(level, fields)
-    });
+        // SAFETY: GLib's text ends with a zero.
+        unsafe { CStr::from_ptr(value) }.to_string_lossy().into_owned()
+    }
+    fn desktop_ended(message: &str) -> bool {
+        // SAFETY: GLib keeps the text for as long as the app runs.
+        let broken = |code| message.contains(&text(unsafe { glib_sys::g_strerror(code) }));
+        LOST.iter().any(|lost| message.contains(lost))
+            || FAILED.iter().any(|failed| message.contains(failed)) && (broken(libc::EPIPE) || broken(libc::ECONNRESET))
+    }
+    unsafe extern "C" fn write(
+        level: glib_sys::GLogLevelFlags,
+        fields: *const glib_sys::GLogField,
+        count: libc::size_t,
+        data: glib_sys::gpointer,
+    ) -> glib_sys::GLogWriterOutput {
+        // SAFETY: GLib passes `count` fields, whose value is a text when its length is negative.
+        unsafe {
+            let field = |key: &CStr| {
+                let fields = if fields.is_null() { &[] } else { std::slice::from_raw_parts(fields, count) };
+                let field = fields.iter().find(|field| field.length < 0 && CStr::from_ptr(field.key) == key);
+                field.map(|field| text(field.value.cast()))
+            };
+            if field(c"GLIB_DOMAIN").as_deref() == Some("Gdk")
+                && let Some(message) = field(c"MESSAGE")
+                && desktop_ended(&message)
+            {
+                log::info!("The desktop ended before Nuzky: {}", message.trim());
+                quit();
+            }
+            glib_sys::g_log_writer_default(level, fields, count, data)
+        }
+    }
+    // SAFETY: nothing else in the app sets a writer, which GLib allows once, and this one lives as long as the app.
+    unsafe { glib_sys::g_log_set_writer_func(Some(write), std::ptr::null_mut(), None) };
 }
 
 /// DBG_TERMINATE_PROCESS, the exit code Windows gives what it ends when the person signs out or shuts down. Windows may
