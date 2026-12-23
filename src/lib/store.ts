@@ -1139,28 +1139,33 @@ export function setEnhance(ids: string[], enhance: boolean) {
   return editClips(ids, (c) => (c.content.type === "media" ? { type: "updateClip", clipId: c.id, enhance } : null));
 }
 
-/** Stops enhancing the files at `paths`: every clip of them shows its original again, as one undo step. What is made stays. */
+/** Stops the jobs `kind` of the files at `paths` once `off` took them off the open timeline, as a closed one may need them too. */
+async function stopPreparing(kind: "enhance" | "stabilize", paths: string[], off: Promise<unknown>) {
+  await off;
+  for (const path of paths) void api.cancelJob(`${kind}:${path}`);
+}
+
+/**
+ * Stops enhancing the files at `paths`: every clip of them on the open timeline shows its original again, as one undo step.
+ * What is made stays, and a closed timeline that shows them enhanced goes on once it opens.
+ */
 export function stopEnhancing(paths: string[]) {
   const project = useEditor.getState().snap?.project;
   if (!project) return;
   const files = new Set(project.assets.filter((a) => paths.includes(a.path)).map((a) => a.id));
   const clips = project.tracks.flatMap((t) => t.clips).filter((c) => c.content.type === "media" && files.has(c.content.assetId) && c.content.enhance);
-  void setEnhance(
-    clips.map((c) => c.id),
-    false,
-  );
+  const ids = clips.map((c) => c.id);
+  void stopPreparing("enhance", paths, setEnhance(ids, false));
 }
 
-/** Stops measuring how the camera moved in the files at `paths`: every clip of them shows as recorded again, as one undo step. */
+/** Stops measuring how the camera moved in the files at `paths`, as `stopEnhancing` stops enhancing them. */
 export function stopStabilizing(paths: string[]) {
   const project = useEditor.getState().snap?.project;
   if (!project) return;
   const files = new Set(project.assets.filter((a) => paths.includes(a.path)).map((a) => a.id));
   const clips = project.tracks.flatMap((t) => t.clips).filter((c) => c.content.type === "media" && files.has(c.content.assetId) && stabilizeOf(c).type !== "none");
-  void setStabilize(
-    clips.map((c) => c.id),
-    { type: "none" },
-  );
+  const ids = clips.map((c) => c.id);
+  void stopPreparing("stabilize", paths, setStabilize(ids, { type: "none" }));
 }
 
 /**
