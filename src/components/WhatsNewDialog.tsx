@@ -3,7 +3,7 @@ import { ChevronRight } from "lucide-react";
 import { errorText } from "../lib/api";
 import { useEditor } from "../lib/store";
 import { titled } from "../lib/notes";
-import { closeWhatsNew, loadNotes, useWhatsNew, type Notes } from "../lib/whatsNew";
+import { closeWhatsNew, loadNotes, longDate, shortDate, useWhatsNew, type Notes } from "../lib/whatsNew";
 import { inlineMarkdown } from "./ai/Markdown";
 import { Button, trapTab } from "./ui";
 
@@ -11,16 +11,6 @@ export function WhatsNewDialog() {
   const open = useWhatsNew((s) => s.open);
   return open ? <Dialog fresh={open.fresh} /> : null;
 }
-
-const localDay = (date: string) => {
-  const [y, m, d] = date.split("-").map(Number);
-  return new Date(y, m - 1, d);
-};
-const longDate = (date: string) => localDay(date).toLocaleDateString([], { day: "numeric", month: "long", year: "numeric" });
-const shortDate = (date: string) => {
-  const day = localDay(date);
-  return day.toLocaleDateString([], { day: "numeric", month: "short", year: day.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
-};
 
 /** Every released version beside what it brought, opened on this one; the versions the user had not read yet say New. */
 function Dialog({ fresh }: { fresh: string[] }) {

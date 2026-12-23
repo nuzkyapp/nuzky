@@ -1907,6 +1907,7 @@ pub fn run() {
             updates::download_update,
             updates::restart_to_update,
             updates::cancel_update,
+            updates::can_install_update,
             updates::open_feedback,
             updates::open_web_page,
             diagnostics::diagnostics,

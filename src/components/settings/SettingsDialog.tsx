@@ -44,6 +44,7 @@ const ENTRIES: { label: string; pane: Pane; target: string; words?: string }[] =
   { label: "Nuzky account", pane: "account", target: "account", words: "sign in sign up log in register create google email password profile" },
   { label: "Check for updates", pane: "general", target: "updates", words: "version update new" },
   { label: "Check for updates automatically", pane: "general", target: "auto-update", words: "daily" },
+  { label: "Go back to an earlier version", pane: "general", target: "updates", words: "downgrade previous older" },
   { label: "Get set up", pane: "general", target: "setup", words: "start models download" },
   { label: "Take the tour", pane: "general", target: "tour", words: "sample video help learn" },
   { label: "Keys from another editor", pane: "general", target: "keys-question", words: "ask again capcut premiere final cut davinci resolve shortcuts" },

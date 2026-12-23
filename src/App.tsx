@@ -400,7 +400,7 @@ function useBackendEvents() {
       ),
     );
     setAside();
-    offs.push(listen("close-while-installing", () => useEditor.getState().toast({ kind: "info", text: "Installing the update. Nuzky restarts in a moment." })));
+    offs.push(listen("close-while-installing", () => useEditor.getState().toast({ kind: "info", text: `Installing ${useUpdates.getState().back ? `Nuzky ${useUpdates.getState().back}` : "the update"}. Nuzky restarts in a moment.` })));
     offs.push(
       listen<string>("close-save-failed", (e) =>
         useEditor.getState().toast({ kind: "error", text: `Your last changes could not be saved: ${e.payload}. Free some disk space and close again, or close again to quit without them.` }),

@@ -36,6 +36,7 @@ pub const COMMANDS: &[&str] = &[
     "cancel_gallery_install",
     "cancel_job",
     "cancel_plugin_preview",
+    "can_install_update",
     "cancel_update",
     "capcut_draft_cover",
     "caption_files",

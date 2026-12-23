@@ -97,12 +97,22 @@ class Server:
     def __init__(self):
         self.status, self.body, self.requests, self.gzip, self.delay = 200, b'', 0, False, 0
         self.package, self.package_status, self.pace, self.sent, self.package_requests = b'', 200, 0, 0, 0
+        # The latest.json of each earlier version's own release, by version.
+        self.earlier, self.earlier_requests = {}, []
         server = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 if self.path == '/package':
                     return server.send_package(self)
+                if version := re.fullmatch(r'/v(.+)/latest\.json', self.path):
+                    server.earlier_requests.append(version[1])
+                    body = server.earlier.get(version[1])
+                    self.send_response(200 if body else 404)
+                    self.send_header('Content-Length', str(len(body or b'')))
+                    self.end_headers()
+                    self.wfile.write(body or b'')
+                    return
                 server.requests += 1
                 time.sleep(server.delay)
                 self.send_response(server.status)
@@ -132,6 +142,11 @@ class Server:
             file['notes'] = 'x' * pad
         body = json.dumps(file).encode() if status == 200 else b'Not Found'
         self.body = gzip.compress(body) if packed else body
+
+    def serve_earlier(self, version, signature, named=None):
+        """The release of an earlier `version`, whose file names it, or `named`."""
+        platforms = {key: {'url': self.root + '/package', 'signature': signature} for key in RELEASE_KEYS + [UNBUNDLED_KEY]}
+        self.earlier[version] = json.dumps({'version': named or version, 'platforms': platforms}).encode()
 
     def send_package(self, handler):
         """In chunks `pace` seconds apart, so the download takes a moment; `sent` counts what the newest request got.
@@ -231,7 +246,7 @@ def updates(r):
         r.check("its menu offers to update to it, what's new, a check and the update settings",
                 menu == [{'label': 'Update to Nuzky 99.0.0', 'checked': None}, {'label': "What's new in Nuzky 99.0.0…", 'checked': None},
                          {'label': "What's new in this version…", 'checked': None}, {'label': 'Check for updates', 'checked': None},
-                         {'label': 'Update settings…', 'checked': None}], menu)
+                         {'label': 'Go back to an earlier version…', 'checked': None}, {'label': 'Update settings…', 'checked': None}], menu)
         r.check('opened from the keyboard, the menu has the focus', wait(lambda: r.s.run(IN_MENU), 3))
         # The menu fades in.
         time.sleep(0.5)
@@ -820,6 +835,146 @@ def update_over_video_map(r):
     finally:
         if bridge:
             bridge.close()
+        server.http.shutdown()
+
+
+GO_BACK = 'Go back to an earlier version'
+DIALOG = """const d = document.querySelector('[data-go-back]'); if (!d?.open) return null;
+return {text: d.innerText, versions: [...d.querySelectorAll('input')].map((i) => i.value), chosen: d.querySelector('input:checked').value,
+        focused: d.contains(document.activeElement), buttons: [...d.querySelectorAll('button')].map((b) => b.textContent),
+        fits: d.scrollHeight <= d.clientHeight};"""
+CONFIRM = "[...document.querySelectorAll('[data-go-back] button')].at(-1).click()"
+SAVED = "return JSON.parse(localStorage.getItem('nuzky.updates'))"
+
+
+def choose_earlier(r):
+    r.s.run('window.__nuzky.store.setState({toasts: []})')
+    from_row(r, GO_BACK)
+    return wait(lambda: r.s.run(DIALOG), 5) or {}
+
+
+@flow('go_back', 'the updates menu goes back to one of the last three versions, only with a valid signature, and is not offered an update at once',
+      before=serve_releases, home=True)
+def go_back(r):
+    server = r.updates
+    try:
+        version = r.s.run('return window.__nuzky.updates.getState().version')
+        number = lambda v: [int(n) for n in v.split('-')[0].split('.')]
+        released = sorted((p.stem for p in (ROOT / 'src/whats-new').glob('*.md')), key=number, reverse=True)
+        three = [v for v in released if number(v) < number(version)][:3]
+        target = three[1]
+        keys = r.work / 'update-key'
+        signature = sign(r, keys / 'package', target)
+        swapped = sign(r, keys / 'other', target)
+        server.serve(version)
+        # A check at start answers before the flow counts what going back asks for.
+        wait(lambda: server.requests == 1, 20)
+
+        dialog = choose_earlier(r)
+        r.check('the updates menu opens a choice of the last three versions, the newest of them chosen, with the keyboard on it',
+                dialog.get('versions') == three and dialog['chosen'] == three[0] and dialog['focused'], (dialog, three))
+        r.check('it says which version this is, what happens to projects of this version and to updates, before anything is asked or downloaded',
+                all(said in dialog['text'] for said in (f'You have Nuzky {version}.', 'only to look at', 'Nothing in it is lost', 'waits a day'))
+                and dialog['buttons'] == ['Cancel', f'Go back to Nuzky {three[0]}'] and not server.earlier_requests and not server.package_requests,
+                (dialog, server.earlier_requests))
+        time.sleep(0.5)
+        r.shot('go-back')
+        webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
+        if wait(lambda: r.s.run('return window.innerWidth') == 1024, 5):
+            r.check('all of it fits a 1024 x 640 window', (r.s.run(DIALOG) or {}).get('fits'), r.s.run(DIALOG))
+            r.shot('go-back-small')
+        webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
+        press('Down')
+        r.check('the arrow keys choose another version', wait(lambda: (r.s.run(DIALOG) or {}).get('chosen') == target, 3), r.s.run(DIALOG))
+        press('Escape')
+        r.check('Esc closes it with nothing asked or downloaded, and the keyboard is back on the version row',
+                wait(lambda: not r.s.run(DIALOG) and row(r).get('focused'), 3) and not server.earlier_requests, (row(r), server.earlier_requests))
+
+        def go(to=target):
+            choose_earlier(r)
+            r.s.run("document.querySelector(`[data-go-back] input[value='${arguments[0]}']`).click()", to)
+            r.s.run(CONFIRM)
+
+        refused = {'kind': 'error', 'text': f"Nuzky {target}'s signature doesn't match, so Nuzky didn't install it. Your copy is unchanged.",
+                   'choices': ['Report a bug…']}
+        unchanged = lambda: not (r.installed / 'installed').exists() and row(r).get('text') == f'Nuzky {version}'
+        for what, signed in (('of other bytes', swapped), ('of another version', r.signature)):
+            server.serve_earlier(target, signed)
+            go()
+            answer = wait(lambda: (r.s.run(CHOICES) or [None])[-1], 20)
+            r.check(f'a package with a signature {what} is not installed, and the toast says so', answer == refused and unchanged(), (answer, row(r)))
+        r.shot('go-back-bad-signature')
+
+        server.serve_earlier(target, signature, named='99.0.0')
+        asked = server.package_requests
+        go()
+        answer = wait(lambda: (r.s.run(CHOICES) or [None])[-1], 20)
+        r.check('a release whose file names another version downloads nothing',
+                answer == {'kind': 'error', 'text': f"Couldn't download Nuzky {target}. Try again later.", 'choices': [OPEN_DOWNLOAD, 'Try again']}
+                and server.package_requests == asked and unchanged(), (answer, server.package_requests))
+        r.s.run(TOAST_BUTTON, OPEN_DOWNLOAD)
+        page = f'https://github.com/nuzkyapp/nuzky/releases/tag/v{target}'
+        r.check("Download from GitHub… opens that version's release page", wait(lambda: opened(r) == [page], 5), opened(r))
+
+        r.installed.rmdir()
+        dialog = choose_earlier(r)
+        r.check('a copy that cannot replace itself says so and offers the release page instead',
+                "This copy can't replace itself" in dialog.get('text', '') and dialog['buttons'] == ['Cancel', 'Open release page…'], dialog)
+        time.sleep(0.5)
+        r.shot('go-back-cannot-install')
+        r.s.run(CONFIRM)
+        first = f'https://github.com/nuzkyapp/nuzky/releases/tag/v{three[0]}'
+        r.check('which opens the page of the chosen version and downloads nothing',
+                wait(lambda: opened(r) == [page, first], 5) and server.package_requests == asked, opened(r))
+        r.installed.mkdir()
+
+        server.serve_earlier(target, signature)
+        server.pace = 0.05
+        go()
+        wait(lambda: (r.s.run(INSTALL) or {}).get('stage') == 'downloading', 5)
+        r.shot('go-back-downloading')
+        press('Tab')
+        ready = wait(lambda: next((t for t in r.s.run(SHOWN) or [] if t['text'] == f'Nuzky {target} is ready.'), None), 30)
+        r.check('touched while it downloads, it waits for the restart, naming the version it goes back to',
+                ready and ready['buttons'] == ['Restart now', 'Dismiss'] and row(r).get('text') == f'Restart to go back{target}', (ready, row(r)))
+        r.s.run(OPEN_MENU)
+        menu = [i['label'] for i in wait(lambda: r.s.run(MENU), 3) or []]
+        r.check('its menu restarts or stays on this version', menu[:2] == ['Restart to go back', f'Stay on Nuzky {version}'], menu)
+        time.sleep(0.4)
+        r.shot('go-back-ready-menu')
+        r.s.run(CHOOSE, 'Stay on')
+        r.check('Stay drops it and nothing was installed', wait(unchanged, 5) and r.s.run(SAVED)['by'] == version, (row(r), r.s.run(SAVED)))
+
+        r.s.run("window.__nuzky.store.setState({view: 'editor'})")
+        r.s.call(RENAME, 'Survives going back')
+        home(r)
+        # Slow enough that the dialog has faded out once it is downloaded.
+        server.pace, asked = 0.03, server.package_requests
+        go()
+        note = wait(lambda: r.note.exists() and json.loads(r.note.read_text()), 30)
+        r.check('left alone, it installs the earlier version, whose signature matches, with the project saved',
+                (r.installed / 'installed').read_bytes() == server.package and server.package_requests == asked + 1
+                and server.earlier_requests[-1] == target and json.loads(r.saved_project().read_text())['name'] == 'Survives going back', note)
+        saved = r.s.run(SAVED)
+        r.check('the earlier version finds its own check of this moment, which found nothing newer, and no word of an update',
+                saved['by'] == target and saved['latest'] is None and saved['auto'] and abs(saved['checkedAt'] - time.time() * 1000) < 60_000
+                and note['from'] == target, (saved, note))
+
+        # This debug build stays the version it is, so what it left for the earlier one is renamed to it.
+        r.note.unlink()
+        server.serve('99.0.0')
+        asked = server.requests
+        r.s.run("const s = JSON.parse(localStorage.getItem('nuzky.updates')); s.by = arguments[0];"
+                "localStorage.setItem('nuzky.updates', JSON.stringify(s));" + RELOAD, version)
+        wait(lambda: r.s.run(LOADED, retries=3), 30)
+        time.sleep(13)
+        r.check('after going back, the version it left is not offered again by itself',
+                server.requests == asked and row(r).get('text') == f'Nuzky {version}' and toasts(r) == [], (server.requests, asked, row(r), toasts(r)))
+        answer = manual_check(r)
+        r.check('but Check for updates offers it at once',
+                answer == {'kind': 'info', 'text': AVAILABLE} and row(r).get('text') == 'Update available99.0.0', (answer, row(r)))
+        r.check('no other error on the way', not r.errors(), r.errors())
+    finally:
         server.http.shutdown()
 
 
