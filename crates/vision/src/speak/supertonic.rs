@@ -12,8 +12,8 @@ use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
 use super::chance::Chance;
-use super::czech::Said;
 use super::follow::{self, Reading};
+use super::letters::Said;
 use crate::nets::{cancellable, check_cancel, ort_error};
 
 pub const RATE: u32 = 44_100;
@@ -203,7 +203,7 @@ impl Supertonic {
             frame.iter_mut().for_each(|look| *look /= sum);
         }
         let letters: Vec<usize> = places.iter().map(|place| said.text[place.clone()].chars().count()).collect();
-        let spans = follow::spans(&reading, HOP as f64 / f64::from(RATE), &letters, &sound, RATE);
+        let spans = follow::spans(&reading, (HOP as f64 / f64::from(RATE), follow::AHEAD), &letters, &sound, RATE);
         Ok((sound, spans))
     }
 }

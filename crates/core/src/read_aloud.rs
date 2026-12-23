@@ -9,7 +9,7 @@ use nuzky_engine::edit::EditCmd;
 use nuzky_mcp::read_aloud::{self, Made, Place};
 use nuzky_session::{Expect, Stamp};
 use nuzky_vision::models::Model;
-use nuzky_vision::speak::{VOICES, Voice};
+use nuzky_vision::speak::Voice;
 use serde::Serialize;
 
 use crate::jobs::{Jobs, Open, Report, check_cancelled, kind};
@@ -36,8 +36,10 @@ pub struct VoiceInfo {
     pub size_mb: u32,
     /// What is left to download; 0 once it is here.
     pub download_mb: u32,
-    /// The voices with the same one share a model and are removed together.
+    /// The voices with the same one share a model and are removed together, but for a person's own.
     pub model: String,
+    /// The person made it from a recording of themselves.
+    pub own: bool,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -57,8 +59,8 @@ impl From<&Voice> for VoiceInfo {
         let mb = |bytes: u64| bytes.div_ceil(1_000_000) as u32;
         let models: Vec<Model> = voice.models();
         Self {
-            id: voice.id.into(),
-            name: voice.name.into(),
+            id: voice.id.to_string(),
+            name: voice.name.to_string(),
             speaks: voice.speaks.into(),
             optional: voice.optional,
             caution: voice.caution.map(Into::into),
@@ -71,6 +73,7 @@ impl From<&Voice> for VoiceInfo {
             size_mb: mb(models.iter().map(|model| model.size).sum()),
             download_mb: mb(read_aloud::left(voice)),
             model: models[0].file.into(),
+            own: voice.is_own(),
         }
     }
 }
@@ -82,7 +85,7 @@ pub fn voices() -> Result<Vec<VoiceInfo>, String> {
         "VOICES_UNAVAILABLE: Text can't be read aloud on this computer, as the part of Nuzky that runs voices did not start. Recording works."
             .to_owned()
     })?;
-    Ok(VOICES.iter().map(VoiceInfo::from).collect())
+    Ok(read_aloud::voices().iter().map(VoiceInfo::from).collect())
 }
 
 /// The id of the job that downloads a voice, also when an agent asked for it, so it never downloads twice.
@@ -92,15 +95,16 @@ pub fn download_job(voice: &Voice) -> String {
 
 /// Removes the voice and those that share its model, to free their space. Refused while a text is read aloud, by a job of
 /// `jobs` or one of `others` (the agents' jobs), or while a voice downloads.
-pub fn remove(jobs: &Jobs, others: Vec<&str>, id: &str) -> anyhow::Result<()> {
+pub fn remove(jobs: &Jobs, others: Vec<&str>, id: &str, cache: &Path) -> anyhow::Result<()> {
     let voice = read_aloud::voice(id)?;
     // Held while the files go, so nothing starts to read with them in between.
     let running = jobs.lock().unwrap();
     for busy in running.keys().map(|id| kind(id)).chain(others) {
         anyhow::ensure!(busy != "voice-model", "MODEL_IN_USE: Wait for the voice to download, then remove it.");
+        anyhow::ensure!(busy != "own-voice", "MODEL_IN_USE: Wait until your voice is made, then remove this one.");
         anyhow::ensure!(busy != "speech", "MODEL_IN_USE: Wait until the text is read aloud, then remove the voice.");
     }
-    read_aloud::remove(voice)
+    read_aloud::remove(&voice, cache)
 }
 
 /// What the panel asks for.
@@ -115,27 +119,22 @@ pub fn listen(request: &Request, cache: &Path, cancel: &AtomicBool, report: Repo
     Ok(read(request, cache, cancel, report)?.1.path)
 }
 
-fn read(
-    request: &Request,
-    cache: &Path,
-    cancel: &AtomicBool,
-    report: Report,
-) -> anyhow::Result<(&'static Voice, Made)> {
+fn read(request: &Request, cache: &Path, cancel: &AtomicBool, report: Report) -> anyhow::Result<(Voice, Made)> {
     let voice = read_aloud::voice(&request.voice)?;
-    read_aloud::check_text(&request.text, voice)?;
+    read_aloud::check_text(&request.text, &voice)?;
     nuzky_vision::runtime::require()?;
-    let downloads = read_aloud::left(voice) > 0;
+    let downloads = read_aloud::left(&voice) > 0;
     anyhow::ensure!(
         !downloads || !voice.optional,
         "VOICE_NOT_DOWNLOADED: The voice {} is not on this computer. Download it first.",
         voice.name
     );
     if downloads {
-        read_aloud::download(voice, cancel, |value, phase| report(value * DOWNLOAD, Some(phase)))?;
+        read_aloud::download(&voice, cancel, |value, phase| report(value * DOWNLOAD, Some(phase)))?;
     }
     let from = if downloads { DOWNLOAD } else { 0.0 };
     report(from, Some("Reading aloud"));
-    let made = read_aloud::make(&request.text, voice, cache, cancel, &mut |part| {
+    let made = read_aloud::make(&request.text, &voice, cache, cancel, &mut |part| {
         report(from + part * (1.0 - from), Some("Reading aloud"));
     })?;
     check_cancelled(cancel)?;
@@ -161,7 +160,7 @@ pub fn add(
 ) -> anyhow::Result<Added> {
     let (voice, made) = read(request, cache, cancel, report)?;
     let transcripts = open.read(SWITCHED, &mut |host| Ok(host.transcripts.clone()))?;
-    let asset = read_aloud::keep(&made, &request.text, voice, &transcripts)?;
+    let asset = read_aloud::keep(&made, &request.text, &voice, &transcripts)?;
     let mut tries = 0;
     let added = loop {
         tries += 1;

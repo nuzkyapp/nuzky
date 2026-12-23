@@ -2761,11 +2761,11 @@ Have a voice on this computer read a text aloud, with captions if you want them.
 - `captions` (boolean; optional): Also make captions of its words.
 - `clip_id` (string; optional)
 - `start_us` (integer; optional)
-- `voice` (string; optional): Such as "en-heart"; with clip_id the clip's own when left out.
+- `voice` (string; optional): "en-heart", or "own", the user's; with clip_id the clip's when left out.
 
 **Output:** A job. Its result says when the speech ends and what it talks over.
 
-**Errors:** `LANGUAGE_NOT_SPOKEN`, `MODEL_DECLINED`, `MODEL_MISSING`, `NOTHING_TO_SAY`, `TEXT_TOO_LONG`, `UNKNOWN_VOICE`
+**Errors:** `LANGUAGE_NOT_SPOKEN`, `MODEL_DECLINED`, `MODEL_MISSING`, `NOTHING_TO_SAY`, `NO_OWN_VOICE`, `TEXT_TOO_LONG`, `UNKNOWN_VOICE`, `VOICE_NOT_DOWNLOADED`, `WHICH_OWN_VOICE`
 
 **Example**
 
@@ -4119,6 +4119,7 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `NO_DROP` | The song has no drop. Start the change at a beat. |
 | `NO_FOOTAGE` | The main track is empty. Name `shots`. |
 | `NO_OBJECT` | Mark the object in one frame first. |
+| `NO_OWN_VOICE` | The person has made no voice of their own. Only they can, at the microphone in Nuzky: Voiceover, Read aloud. |
 | `NO_PICTURE` | The file has no picture, or the web page has none. |
 | `NO_POINTER` | The clip was not recorded with Record screen in Nuzky. |
 | `NO_RECOVERY` | No unfinished run is waiting. |
@@ -4193,6 +4194,8 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `UNKNOWN_VOICE` | There is no such voice. The message lists them. |
 | `UNREADABLE` | Nuzky cannot read the video. |
 | `VISION_UNAVAILABLE` | The models for faces and people cannot run on this computer. |
+| `VOICE_NOT_DOWNLOADED` | The model that the person's own voice speaks with was removed. They download it again in Voiceover, Read aloud. |
+| `WHICH_OWN_VOICE` | The person made several voices of their own. The message lists them; ask which one. |
 | `WORD_MISMATCH` | A word reads otherwise than you expected, so nothing was corrected. Read the transcript again. |
 | `YTDLP_FAILED` | yt-dlp, which downloads from YouTube, failed. The message says why. |
 | `YTDLP_MISSING` | yt-dlp is not installed. The person installs it in Nuzky's sound library. |

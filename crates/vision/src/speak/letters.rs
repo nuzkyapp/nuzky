@@ -1,5 +1,5 @@
-//! Czech text as it is said: numbers, dates, amounts and abbreviations in words, with which written word each spoken
-//! one belongs to, so captions show the text as it is written.
+//! Text for the voices that read letters, as it is said: numbers, dates, amounts and abbreviations in words, with which
+//! written word each spoken one belongs to, so captions show the text as it is written.
 
 use std::ops::Range;
 
@@ -95,14 +95,28 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split_whitespace().filter(|word| word.contains(char::is_alphanumeric))
 }
 
-pub struct Czech(Normalizer);
+pub struct Letters {
+    rules: Normalizer,
+    language: &'static str,
+}
 
-impl Czech {
-    pub fn new() -> Self {
-        Self(Normalizer::new())
+impl Letters {
+    /// Reads texts in `language`, "cs" or "en".
+    pub fn new(language: &'static str) -> Self {
+        Self { rules: Normalizer::new(), language }
     }
 
     fn spoken(&self, text: &str) -> String {
+        if self.language == "cs" { self.czech(text) } else { self.plain(text) }
+    }
+
+    fn plain(&self, text: &str) -> String {
+        let text = text.replace(is_picture, " ").replace("https://", "").replace("http://", "");
+        let said = self.rules.normalize(&text, self.language);
+        said.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    fn czech(&self, text: &str) -> String {
         let mut text = format!(" {} ", text.replace(is_picture, " "));
         for (short, long) in OWN {
             // Only whole words, whatever follows them.
@@ -112,7 +126,7 @@ impl Czech {
             }
         }
         let text = text.replace("https://", "").replace("http://", "");
-        let text = self.0.normalize(&self.with_units(&text), "cs");
+        let text = self.rules.normalize(&self.with_units(&text), "cs");
         // A text all in capitals has no abbreviations to tell apart.
         let spells = text.contains(char::is_lowercase);
         let said = text.split_whitespace().map(|word| if spells { spelled(word) } else { word.to_owned() });
@@ -138,7 +152,7 @@ impl Czech {
             let ends = !marks.is_empty() || words.get(i + 1).is_none_or(|next| AFTER_SECONDS.contains(next));
             match (times, before) {
                 (Some(1), _) => format!("jednou{marks}"),
-                (Some(times), _) => format!("{}krát{marks}", self.0.normalize(&times.to_string(), "cs")),
+                (Some(times), _) => format!("{}krát{marks}", self.rules.normalize(&times.to_string(), "cs")),
                 (_, Some(before)) if bare == "s" && ends => {
                     let seconds = match before {
                         1 => "sekunda",
@@ -267,7 +281,7 @@ fn in_common(a: &[String], b: &[String]) -> Vec<(usize, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use super::Czech;
+    use super::Letters;
 
     /// A long sentence is said in parts, and one that parted a date would say its day and month as two numbers.
     #[test]
@@ -283,7 +297,7 @@ mod tests {
     /// Captions show 24. 12. 2026 while the voice says it, so each written word must know which spoken ones are its own.
     #[test]
     fn numbers_dates_and_abbreviations_are_said_in_words_and_shown_as_written() {
-        let czech = Czech::new();
+        let czech = Letters::new("cs");
         let said = |text: &str| -> Vec<(String, String)> {
             let read = czech.read(text);
             let spoken: Vec<&str> = super::words(&read.text).collect();

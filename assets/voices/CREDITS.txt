@@ -15,6 +15,9 @@ Nuzky from artificial voices alone: a blend of four women's voices of Kokoro v1.
 af_nova, Apache License 2.0), and the mean of that blend and of the voice ZONOS3 Mini itself had when it spoke Czech
 with it. cs-klara.f32 holds the result.
 
+A voice of your own: the same model, ZONOS3 Mini, with the voice of the person who recorded it in Nuzky. It stays on their
+computer and asks nothing of the videos but honesty: say that a computer made the voice.
+
 Marek: Supertonic 3 by Supertone, voice style M4, https://huggingface.co/Supertone/supertonic-3, BigScience Open RAIL-M
 License. Whoever uses this voice agrees to its terms before it is downloaded: to say clearly, wherever the speech is
 published, that a computer made it, and never to use it for the purposes its Attachment A forbids.

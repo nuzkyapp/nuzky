@@ -19,6 +19,7 @@ export function SpeechSection({ clipId, speech }: { clipId: string; speech: Spee
           {voice.name} · {voice.speaks}
         </p>
       )}
+      {speech.voice.startsWith("own-") && <p className="text-[12px] leading-4 text-fg">A computer voice, not a person speaking. Say so where you publish it.</p>}
       <Button className="w-full" onClick={() => void editSpeech(clipId)} data-edit-speech>
         <PenLine size={14} /> Change text or voice…
       </Button>

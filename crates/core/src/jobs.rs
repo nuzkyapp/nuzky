@@ -123,7 +123,7 @@ fn busy(jobs: &HashMap<String, Arc<AtomicBool>>, id: &str) -> bool {
             "signIn" => running == "signIn",
             "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "object-model" | "voice-model"
             | "cover-pick" | "cover-mask" | "cover-export" | "reframe" | "follow" | "faces" | "reels"
-            | "split-sound" | "speech" => running == kind && !stopping,
+            | "split-sound" | "speech" | "own-voice" => running == kind && !stopping,
             // Each one decodes a whole video; the next file waits, so the preview keeps some of the machine.
             "proxy" => running == "proxy",
             "matte" => running == "matte",

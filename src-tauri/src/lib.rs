@@ -25,6 +25,7 @@ mod luts;
 mod model_question;
 #[cfg(windows)]
 mod one_window;
+mod own_voice;
 mod plugins;
 #[cfg(target_os = "linux")]
 mod portal;
@@ -126,6 +127,7 @@ pub struct AppState {
     youtube: youtube_videos::YoutubeVideos,
     screen: screen::ScreenRecorder,
     voiceover: voiceover::Voiceover,
+    own_voices: nuzky_core::own_voice::OwnVoices,
     source_preview: Mutex<Option<(Engine, String)>>,
     plugin_preview: Mutex<Arc<AtomicBool>>,
     /// The latest `preview_edits` request, so one arriving after a newer one is dropped.
@@ -1698,6 +1700,7 @@ pub fn run() {
                 youtube: Default::default(),
                 screen: Default::default(),
                 voiceover: Default::default(),
+                own_voices: Default::default(),
                 source_preview: Mutex::default(),
                 plugin_preview: Mutex::default(),
                 edit_preview: Mutex::default(),
@@ -1791,6 +1794,12 @@ pub fn run() {
             read_aloud::start_speech,
             read_aloud::no_voice_for,
             read_aloud::speech_captioned,
+            own_voice::own_voice_text,
+            own_voice::own_voice_setup,
+            own_voice::start_own_voice_download,
+            own_voice::own_voice_record_start,
+            own_voice::own_voice_record_discard,
+            own_voice::start_own_voice,
             voiceover::voiceover_open,
             voiceover::voiceover_close,
             voiceover::voiceover_state,
