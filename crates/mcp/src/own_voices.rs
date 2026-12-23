@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result};
-use nuzky_vision::speak::{Made, Person, Voice};
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+use nuzky_vision::speak::Made;
+use nuzky_vision::speak::{Person, Voice};
 use serde::{Deserialize, Serialize};
 
 use crate::read_aloud::write_whole;
@@ -60,6 +62,7 @@ pub fn find(id: &str) -> Option<Voice> {
     all().into_iter().find(|voice| voice.id == id)
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 /// Keeps a voice made in the app as `id`, and answers it.
 pub fn keep(id: String, name: String, made: Made) -> Result<Voice> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
@@ -73,10 +76,15 @@ pub fn keep(id: String, name: String, made: Made) -> Result<Voice> {
     Ok(Voice::own(id, kept.name, Person { numbers: kept.numbers, clip, alike }))
 }
 
-/// Runs `make`, which speaks with nuzky-speaker, once no other voice of it speaks on this computer.
-pub fn one_speaks<T>(cancel: &AtomicBool, make: impl FnOnce() -> Result<T>) -> Result<T> {
+/// Runs `make`, which speaks with nuzky-speaker, once no other voice of it speaks on this computer; `waits` hears that
+/// one does.
+pub fn one_speaks<T>(cancel: &AtomicBool, mut waits: impl FnMut(), make: impl FnOnce() -> Result<T>) -> Result<T> {
     let turn = nuzky_analysis::models_dir().join(crate::read_aloud::NATURAL_TURN);
-    let _turn = crate::transcript::recognition_slot(&turn, cancel, |_| {})?;
+    let _turn = crate::transcript::recognition_slot(&turn, cancel, |waiting| {
+        if waiting {
+            waits();
+        }
+    })?;
     make()
 }
 

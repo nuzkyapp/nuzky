@@ -182,14 +182,15 @@ pub fn make(
         text: &text.reads,
         same: SAME_PERSON,
     };
-    let made = own_voices::one_speaks(cancel, || {
-        speak::make_person(&recording, &models_dir(), cancel, &mut |part| {
-            report(0.2 + 0.6 * part, Some("Making your voice"));
-        })
+    let report = std::cell::RefCell::new(report);
+    let show = |part: f32, phase: &'static str| report.borrow_mut()(part, Some(phase));
+    let waits = || show(0.2, "Waiting for another natural voice to finish");
+    let made = own_voices::one_speaks(cancel, waits, || {
+        speak::make_person(&recording, &models_dir(), cancel, &mut |part| show(0.2 + 0.6 * part, "Making your voice"))
     })?;
     drop(sample);
     check_cancelled(cancel)?;
-    report(0.8, Some("Trying it out"));
+    show(0.8, "Trying it out");
     // Its sample is there at once, and a voice that cannot speak does not stay.
     let id = format!("{OWN_VOICE}{}", new_id());
     let tried = own_voices::keep(id.clone(), name(), made).and_then(|voice| {

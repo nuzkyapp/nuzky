@@ -113,7 +113,7 @@ export function OwnVoice() {
               </Button>
             </div>
           ) : job ? (
-            <Working phase={making?.phase ?? "Checking what you said"} progress={making?.progress ?? 0} onStop={() => void api.cancelJob(job)} />
+            <Working phase={making?.phase ?? "Checking what you said"} note="It takes a minute or two. You can go on editing meanwhile." progress={making?.progress ?? 0} onStop={() => void api.cancelJob(job)} />
           ) : downloading ? (
             <Working phase={download.phase ?? "Downloading the voice model"} note="You can go on editing meanwhile." progress={download.progress} onStop={() => void api.cancelJob(OWN_DOWNLOAD)} />
           ) : missing ? (
