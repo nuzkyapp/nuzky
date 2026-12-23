@@ -659,29 +659,28 @@ pub fn prepare_file(
             check_cancel(cancel)?;
             std::thread::sleep(Duration::from_millis(100));
         }
-        let (stop, mut waits, from) = (AtomicBool::new(false), false, done);
-        let made = make_file(asset, chunks, cache_dir, models_dir, &stop, &mut |p| {
+        let (mut waits, from) = (false, done);
+        let made = make_file(asset, chunks, cache_dir, models_dir, cancel, &mut |p| {
             done = from + (1.0 - from) * p;
             progress(done);
             waits = gives_way(asset, chunks, cache_dir);
-            if waits || cancel.load(Ordering::Relaxed) {
-                stop.store(true, Ordering::Relaxed);
-            }
+            ensure!(!waits, "Someone waits for the file");
+            Ok(())
         });
-        if made.is_ok() || !waits || cancel.load(Ordering::Relaxed) {
+        if !waits {
             return made;
         }
     }
 }
 
-/// Makes the `chunks` of one file's enhanced copy at once.
+/// Makes the `chunks` of one file's enhanced copy at once; an error from `progress` stops it.
 pub(crate) fn make_file(
     asset: &Asset,
     chunks: &BTreeSet<i64>,
     cache_dir: &Path,
     models_dir: &Path,
     cancel: &AtomicBool,
-    progress: &mut dyn FnMut(f32),
+    progress: &mut dyn FnMut(f32) -> Result<()>,
 ) -> Result<()> {
     models::require(models::ENHANCE, models_dir)?;
     let mut enhancer: Option<Enhancer> = None;
@@ -708,8 +707,7 @@ pub(crate) fn make_file(
     };
     enhance::prepare(cache_dir, asset, chunks, &mut enhance, &mut |p| {
         give_way(cancel)?;
-        progress(p);
-        Ok(())
+        progress(p)
     })
 }
 

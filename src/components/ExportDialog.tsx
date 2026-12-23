@@ -329,9 +329,9 @@ export function ExportDialog() {
   const [savedCaptions, setSavedCaptions] = useState<string[] | null>(null);
   /**
    * `what` the export `job` writes, once it started. `srt`: Export .srt only, which saves the captions alone. `captions`: the .srt files
-   * going beside the video, `chapters` the chapters file. `options`: what it was asked to write, which a reel's export has of its own.
+   * going beside the video, `chapters` the chapters file. `options`: what it was asked to write, which a reel's export has of its own, in the project of `epoch`.
    */
-  const last = useRef<{ what: "video" | "audio" | "recap"; job?: string | null; srt: boolean; path: string; replace: boolean; credits: boolean; captions: string[]; chapters: boolean; replaceCaptions: boolean; replaceChapters: boolean; part: TimeRange | null; options?: ExportRequest; /** The files of several timelines, in place of `path`. */ files?: ExportFile[] } | null>(null);
+  const last = useRef<{ what: "video" | "audio" | "recap"; job?: string | null; srt: boolean; path: string; replace: boolean; credits: boolean; captions: string[]; chapters: boolean; replaceCaptions: boolean; replaceChapters: boolean; part: TimeRange | null; options?: ExportRequest; epoch?: string; /** The files of several timelines, in place of `path`. */ files?: ExportFile[] } | null>(null);
   /** The files that several timelines would replace, by name. */
   const [existing, setExisting] = useState<string | null>(null);
   const startedAt = useRef(0);
@@ -366,7 +366,7 @@ export function ExportDialog() {
     // Reopened on an export it started, the dialog shows what that export writes, so Retry writes the same.
     const { exportJobId, selection, timeUs } = useEditor.getState();
     const reopened = exportJobId && last.current?.job === exportJobId ? last.current : null;
-    if (open && reopened?.options) setOptions(reopened.options);
+    if (open && reopened?.options && !exportPreset && reopened.epoch === snap?.sessionEpoch) setOptions(reopened.options);
     if (open) setPicked(openTimelineOf(snap)?.id ? [openTimelineOf(snap)!.id] : []);
     if (open) setWhat(useCover.getState().open ? "cover" : (reopened?.what ?? "video"));
     // Each export starts from the whole video; a part starts on the selected clips or at the playhead.
@@ -620,7 +620,7 @@ export function ExportDialog() {
     setWhat(kind);
     const srt = kind === "video" && !span && options.srt && captionNames.length > 0;
     const chapters = kind === "video" && !span && options.chapters && !noChapters;
-    const started = { what: kind, srt: false, path, replace, credits, captions: [] as string[], chapters: chapters && !files, replaceCaptions, replaceChapters, part: kind === "recap" || files ? null : span, options: kind === "video" ? made : options, job: null as string | null, files: files ?? undefined };
+    const started = { what: kind, srt: false, path, replace, credits, captions: [] as string[], chapters: chapters && !files, replaceCaptions, replaceChapters, part: kind === "recap" || files ? null : span, options: kind === "video" ? made : options, epoch, job: null as string | null, files: files ?? undefined };
     last.current = started;
     try {
       if (files) {
