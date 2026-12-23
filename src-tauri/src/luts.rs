@@ -36,7 +36,7 @@ pub async fn remove_lut(app: AppHandle, id: String) -> CmdResult<()> {
     let dir = luts::dir()?;
     let removed = tauri::async_runtime::spawn_blocking(move || {
         luts::remove(&dir, &id, |file| {
-            trash::delete(file).map_err(|e| format!("Couldn't move the LUT to the {TRASH}: {e}."))
+            crate::library::to_trash(file).map_err(|e| format!("Couldn't move the LUT to the {TRASH}: {e}."))
         })
     })
     .await

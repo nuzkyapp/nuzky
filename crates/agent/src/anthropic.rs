@@ -55,7 +55,14 @@ impl Turn {
             done.store(true, Ordering::Release);
             emit(end);
         });
-        Ok(Turn { pid: None, agent: crate::AgentId::Claude, stopping, finished, inbox: Inbox::ChatGpt(inbox) })
+        Ok(Turn {
+            pid: None,
+            scope: None,
+            agent: crate::AgentId::Claude,
+            stopping,
+            finished,
+            inbox: Inbox::ChatGpt(inbox),
+        })
     }
 }
 

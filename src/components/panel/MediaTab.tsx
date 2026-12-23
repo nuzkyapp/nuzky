@@ -13,7 +13,7 @@ import { FadeImg, Menu, ProgressBar, lockedProps, useLockReason } from "../ui";
 import { ImportPlaceholder, ImportTile, KindIcon, addAtPlayhead, addOverlay, addPictureInPicture, assetDragHandler, pickAndImport, pickAndRelink, removeAsset } from "./assets";
 import { EmptyShots, useEmptyShots } from "./EmptyShots";
 import { ariaKeys, useKeyLabels } from "../../lib/keys";
-import { MAC } from "../../lib/system";
+import { MAC, WINDOWS } from "../../lib/system";
 
 /** Round action on a media tile; no blur, so a grid of them stays cheap to paint. */
 const ACTION = "flex h-[26px] w-[26px] items-center justify-center rounded-full transition-colors duration-[120ms] ease-out aria-disabled:cursor-not-allowed aria-disabled:opacity-40";
@@ -208,14 +208,15 @@ const windowLabel = (w: ScreenWindow) => (w.title && w.title !== w.app ? `${w.ap
 
 /**
  * Record screen: a menu of the whole screen and the other apps' windows; the recording then runs until Stop in the top
- * bar, and lands in Media. Only on macOS for now. Beside Import media and From YouTube it is an icon.
+ * bar, and lands in Media. On Linux the desktop's own question takes the menu's place; Windows has neither yet. Beside Import media and From YouTube it is an icon.
  */
 function RecordTile({ compact = false, className = "" }: { compact?: boolean; className?: string }) {
   const lock = useLockReason();
   const recording = useScreen((s) => s.recording);
   const [menu, setMenu] = useState<{ x: number; y: number; keyboard: boolean; windows: ScreenWindow[]; opener: HTMLElement } | null>(null);
-  const reason = !MAC ? "Nuzky records the screen, and its clicks for zooms, on macOS for now" : (lock ?? (recording ? "Stop the recording in the top bar first" : null));
+  const reason = WINDOWS ? "Nuzky records the screen on macOS and Linux for now" : (lock ?? (recording ? "Stop the recording in the top bar first" : null));
   const open = async (opener: HTMLElement, keyboard: boolean) => {
+    if (!MAC) return startRecording(null);
     let windows: ScreenWindow[] = [];
     try {
       windows = await api.screenWindows();
@@ -231,7 +232,7 @@ function RecordTile({ compact = false, className = "" }: { compact?: boolean; cl
       <button
         type="button"
         aria-label="Record screen"
-        aria-haspopup="menu"
+        aria-haspopup={MAC ? "menu" : undefined}
         title={reason ?? "Record the whole screen or one window, to show an app over what you say"}
         onClick={(e) => void open(e.currentTarget, e.detail === 0)}
         {...lockedProps(reason)}

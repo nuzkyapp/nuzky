@@ -32,11 +32,7 @@ struct PanelEvent<'a> {
 /// An empty folder of Nuzky's own outside the home folder, so no CLAUDE.md, AGENTS.md or
 /// project settings above it load into the agent.
 fn work_dir() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .filter(|d| d.is_dir())
-        .unwrap_or_else(std::env::temp_dir)
-        .join("nuzky-agent")
+    nuzky_agent::runtime_dir().filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir).join("nuzky-agent")
 }
 
 /// The agent for a question outside the panel; none when it is not installed or not signed in.
@@ -445,8 +441,8 @@ fn cli_request(
     let exe = info.path.ok_or_else(|| format!("NOT_INSTALLED: {} is not installed.", agent.name()))?;
     // The bridge attaches to this window's project by its path: `--current` names whatever project
     // the window opened last made current, which may be another Nuzky window's.
-    let bridge = connect::Command::this_app().map_err(err)?;
-    let args = vec!["mcp".into(), "--project".into(), path.to_string_lossy().into_owned(), "--allow-write".into()];
+    let bridge =
+        connect::Command::nuzky(&["mcp", "--project", &path.to_string_lossy(), "--allow-write"]).map_err(err)?;
     // The agent's own `nuzky mcp` reads the creator's style itself, so it needs the same data folder.
     let mut env: Vec<_> = ["XDG_RUNTIME_DIR", "NUZKY_DATA_DIR"]
         .into_iter()
@@ -469,7 +465,7 @@ fn cli_request(
         effort,
         prompt,
         cwd: work_dir(),
-        mcp: McpServer { command: bridge.program.into(), args, env, tools, instructions },
+        mcp: McpServer { command: bridge.program.into(), args: bridge.args, env, tools, instructions },
     })
 }
 

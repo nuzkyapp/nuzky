@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { savedTo, showInFolder } from "../lib/folder";
 import { AlertCircle, AlertTriangle, AudioLines, CheckCircle2, ChevronDown, Sun, X } from "lucide-react";
 import { api, errorText, plainError } from "../lib/api";
 import { formatLabel } from "../lib/presets";
@@ -1050,7 +1050,7 @@ export function ExportDialog() {
             <div className="flex items-start gap-2 rounded-xl bg-ok/10 p-3 text-[13px] text-fg" role="status">
               <CheckCircle2 size={16} className="mt-px shrink-0 text-ok" />
               <span className="flex min-w-0 flex-col gap-0.5">
-                <span className="break-all">Saved to {job.output}</span>
+                <span className="break-all">{job.output && savedTo(job.output)}</span>
                 {what === "video" && last.current?.captions.length === 1 && <span className="text-muted">Captions saved beside it as .srt</span>}
                 {what === "video" && last.current?.chapters && <span className="text-muted">Chapters saved beside it as .chapters.txt</span>}
                 {what === "video" && (last.current?.captions.length ?? 0) > 1 && (
@@ -1063,7 +1063,7 @@ export function ExportDialog() {
             <div className="flex items-start gap-2 rounded-xl bg-ok/10 p-3 text-[13px] text-fg" role="status">
               <CheckCircle2 size={16} className="mt-px shrink-0 text-ok" />
               {savedCaptions.length === 1 ? (
-                <span className="break-all">Saved to {savedCaptions[0]}</span>
+                <span className="break-all">{savedTo(savedCaptions[0])}</span>
               ) : (
                 <span className="flex min-w-0 flex-col gap-0.5">
                   <span className="break-all">Saved to {savedCaptions[0].replace(/[\\/][^\\/]*$/, "")}</span>
@@ -1144,7 +1144,7 @@ export function ExportDialog() {
               </>
             ) : savedCaptions ? (
               <>
-                <Button pill onClick={() => revealItemInDir(savedCaptions[0])}>
+                <Button pill onClick={() => showInFolder(savedCaptions[0])}>
                   Show in folder
                 </Button>
                 <Button pill variant="primary" data-autofocus onClick={close}>
@@ -1153,7 +1153,7 @@ export function ExportDialog() {
               </>
             ) : job?.status === "done" ? (
               <>
-                <Button pill onClick={() => job.output && revealItemInDir(job.output)}>
+                <Button pill onClick={() => job.output && showInFolder(job.output)}>
                   Show in folder
                 </Button>
                 <Button pill variant="primary" data-autofocus onClick={close}>

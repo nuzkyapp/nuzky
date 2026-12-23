@@ -139,6 +139,9 @@ pub fn save_captions(
     if files.is_empty() {
         return Err("There are no captions to save. Make them in the Captions tab first.".into());
     }
+    if files.iter().any(|(file, _)| file != base) {
+        takes_files_beside(base)?;
+    }
     if !replace_existing {
         check_captions(&files)?;
     }
@@ -194,6 +197,18 @@ pub struct Exported {
     pub options: ExportOptions,
 }
 
+/// Fails where Flatpak lets Nuzky write only the file the user named: a file beside it would vanish unseen.
+fn takes_files_beside(out: &Path) -> Result<(), String> {
+    if nuzky_agent::one_file_only(out) {
+        return Err(
+            "FLATPAK_FOLDER: Flatpak lets Nuzky save only the file you named there, not the captions, chapters or \
+                    credits beside it. Save it in your Videos folder instead."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 /// Checks an export of the open project of `host` to `out` with `options`, whose `replace_*` say which files beside
 /// the video may be replaced: the timeline has something on it, the credits, `.srt` files (`srt`) and chapters
 /// (`chapters`) beside it may be written, and the options suit the project and the path. The destination itself is
@@ -219,6 +234,9 @@ pub fn prepare(host: &Host, out: PathBuf, options: ExportOptions, srt: bool, cha
     {
         let name = credits.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         return Err(format!("CREDITS_EXIST: {name} already exists"));
+    }
+    if srt || chapters || nuzky_engine::credits::credits(&project).is_some() {
+        takes_files_beside(&out)?;
     }
     let captions = if srt { caption_files(&project, &transcripts, &out)? } else { Vec::new() };
     let chapters = if chapters { Some(chapters_file(&project, &transcripts, &out)?) } else { None };

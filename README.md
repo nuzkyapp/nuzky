@@ -71,9 +71,14 @@ Download the installer for your system from [Releases](https://github.com/nuzkya
 |---|---|---|
 | macOS 15 or newer, Apple Silicon | `.dmg` | Drag Nuzky to Applications. When macOS asks whether to open an app downloaded from the internet, click Open. |
 | Windows 10 or 11, x64 | `-setup.exe` | When SmartScreen says "Windows protected your PC", click More info, then Run anyway. The installer downloads Microsoft WebView2 if it is missing. |
-| Linux x86_64 | `.deb` or `.AppImage` | On Ubuntu 24.04, `sudo apt install ./Nuzky_*.deb`. On newer Ubuntu releases and other distributions with glibc 2.39 or newer, make the `.AppImage` executable with `chmod +x` and run it. |
+| Ubuntu 24.04, x86_64 | `.deb` | `sudo apt install ./Nuzky_*.deb` |
+| Fedora 45, x86_64 | `.rpm`, from 0.1.22 on | `sudo dnf install ./Nuzky_*.rpm` |
+| Any Linux with Flatpak, x86_64 | `.flatpak`, from 0.1.22 on | `flatpak install ./Nuzky_*.flatpak` |
+| Other Linux with glibc 2.39 or newer, x86_64 | `.AppImage` | Make it executable with `chmod +x` and run it. |
 
 On a Mac with Homebrew, `brew install nuzkyapp/tap/nuzky` installs the same app.
+
+The Flatpak keeps its projects apart from any other Nuzky on the computer and can't start Claude Code or Codex in its AI panel until you let it with one command, which the panel shows. [docs/BUILDING.md](docs/BUILDING.md#flatpak-permissions) lists what it may do and why.
 
 Or paste this into Claude Code, Codex or another AI agent, and it installs the right file for your computer:
 
@@ -81,7 +86,7 @@ Or paste this into Claude Code, Codex or another AI agent, and it installs the r
 Read https://nuzky.app/install.md and install Nuzky for me
 ```
 
-The first transcription downloads any missing speech models for your language. Nuzky picks the model for your computer; Settings › Models compares them and lets you pick another or remove one. You can turn off the daily update check in Update settings on the home screen. Choose Update to download and install a new version. Nuzky saves your project and restarts. If you keep working during the download, it waits until you click Restart to update. Updating a Linux .deb may require your password. If Nuzky cannot update itself, it offers a download from GitHub.
+The first transcription downloads any missing speech models for your language. Nuzky picks the model for your computer; Settings › Models compares them and lets you pick another or remove one. You can turn off the daily update check in Update settings on the home screen. Choose Update to download and install a new version. Nuzky saves your project and restarts. If you keep working during the download, it waits until you click Restart to update. Updating a Linux .deb or .rpm asks for your password. The Flatpak doesn't update itself: install the newer `.flatpak` over it. If Nuzky cannot update itself, it offers a download from GitHub.
 
 ## Report a bug
 

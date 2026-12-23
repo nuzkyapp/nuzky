@@ -6,7 +6,7 @@ import { reportBug } from "./diagnostics";
 import { showEditor } from "./library";
 import { useSounds } from "./sounds";
 import { useEditor, whenIdle } from "./store";
-import type { JobEvent } from "./types";
+import type { JobEvent, UpdateWay } from "./types";
 import { hasNotes, openWhatsNew, releasedOn, versionsBefore } from "./whatsNew";
 
 /**
@@ -22,6 +22,8 @@ type Updates = {
   version: string;
   /** False when update checks are turned off for this installation; nothing is asked then. */
   enabled: boolean;
+  /** How this copy gets another version: Nuzky's own updater, with the .rpm or not, Flathub, or a newer .flatpak installed over it. */
+  way: UpdateWay;
   /** Check by itself, as the user chose; on unless turned off. */
   auto: boolean;
   /** A newer released version, or null. */
@@ -61,7 +63,7 @@ function load(): Partial<Saved> {
 let checkedAt = 0;
 let started = false;
 
-export const useUpdates = create<Updates>(() => ({ version: "", enabled: false, auto: true, latest: null, canInstall: false, checking: null, install: null, back: null, choosing: null }));
+export const useUpdates = create<Updates>(() => ({ version: "", enabled: false, way: "nuzky", auto: true, latest: null, canInstall: false, checking: null, install: null, back: null, choosing: null }));
 
 /**
  * While Nuzky goes back, the state is left as the earlier version's own check of this moment that found nothing newer:
@@ -74,14 +76,14 @@ function save() {
 }
 
 /** Once per launch, after boot. `note` comes from the Nuzky that restarted to update; only one boot gets it. */
-export function startUpdates(version: string, enabled: boolean, note: string | null) {
+export function startUpdates(version: string, enabled: boolean, way: UpdateWay, note: string | null) {
   if (note) restarted(version, note);
   if (started) return;
   started = true;
   const saved = load();
   const same = saved.by === version;
   checkedAt = same && Number.isFinite(saved.checkedAt) ? Number(saved.checkedAt) : 0;
-  useUpdates.setState({ version, enabled, auto: saved.auto !== false, latest: same && typeof saved.latest === "string" ? saved.latest : null, canInstall: same && saved.canInstall === true });
+  useUpdates.setState({ version, enabled, way, auto: saved.auto !== false, latest: same && typeof saved.latest === "string" ? saved.latest : null, canInstall: same && saved.canInstall === true });
   if (!enabled) return;
   window.setTimeout(checkIfDue, FIRST_CHECK_MS);
   window.setInterval(checkIfDue, HOUR_MS);
@@ -107,7 +109,7 @@ function announce() {
 
 const available = (latest: string, canInstall: boolean) => ({
   kind: "info" as const,
-  text: `Nuzky ${latest} is available.`,
+  text: `Nuzky ${latest} is available.${(!canInstall && byHand() && ` ${byHand()}`) || ""}`,
   action: canInstall ? { label: "Update", run: () => void installUpdate(), valid: () => !useUpdates.getState().install } : { label: "Download from GitHub…", run: downloadUpdate },
 });
 
@@ -227,8 +229,20 @@ export async function chooseEarlier() {
   }
 }
 
-/** The versions Nuzky can go back to. */
-export const earlierVersions = () => versionsBefore(useUpdates.getState().version).slice(0, VERSIONS_BACK);
+/** The last release without an .rpm. */
+const BEFORE_RPM = "0.1.21-alpha";
+
+/** The versions Nuzky can go back to. The .rpm goes back only to releases that have one, and a Flatpak only from a terminal. */
+export function earlierVersions(): string[] {
+  const { version, way } = useUpdates.getState();
+  if (way === "flathub" || way === "flatpakFile") return [];
+  const versions = versionsBefore(version).slice(0, VERSIONS_BACK);
+  const without = way === "rpm" ? [BEFORE_RPM, ...versionsBefore(BEFORE_RPM)] : [];
+  return versions.filter((v) => !without.includes(v));
+}
+
+/** What to do with a newer version this copy can't install itself, or null. */
+export const byHand = () => (useUpdates.getState().way === "flatpakFile" ? "Download its .flatpak and install it over this one." : null);
 
 export function closeEarlier() {
   useUpdates.setState({ choosing: null });

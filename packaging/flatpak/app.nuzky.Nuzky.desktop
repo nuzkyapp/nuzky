@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Nuzky
+GenericName=Video Editor
+Comment=Cut talking videos by their words, add captions and export
+Exec=nuzky-app
+Icon=app.nuzky.Nuzky
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+Keywords=video;editor;captions;subtitles;transcript;reels;shorts;cut;
+StartupNotify=true
+StartupWMClass=nuzky-app

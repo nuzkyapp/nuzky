@@ -795,8 +795,44 @@ fn destination_in_use(out: &Path) -> anyhow::Error {
     anyhow!("DESTINATION_IN_USE: {}", out.display())
 }
 
+/// Where the user's other programs find `path`: Flatpak's document portal shows Nuzky a file picked outside the folders
+/// the Flatpak sees in a folder of its own, and says where it really is.
+pub fn outside_path(path: PathBuf) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    if let Some(outside) = portal_path(&path) {
+        return outside;
+    }
+    path
+}
+
+#[cfg(target_os = "linux")]
+fn portal_path(path: &Path) -> Option<PathBuf> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut value = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: both names end in NUL, and the call writes at most the length it is given.
+    let length = unsafe {
+        let name = c"user.document-portal.host-path".as_ptr();
+        libc::getxattr(path.as_ptr(), name, value.as_mut_ptr().cast(), value.len())
+    };
+    value.truncate(usize::try_from(length).ok()?);
+    while value.last() == Some(&0) {
+        value.pop();
+    }
+    (!value.is_empty()).then(|| std::ffi::OsString::from_vec(value).into())
+}
+
 pub(crate) fn publish(tmp: &Path, out: &Path, replace_existing: bool, cancel: &AtomicBool) -> Result<()> {
-    publish_with(tmp, out, replace_existing, cancel, |from, to| std::fs::hard_link(from, to))
+    publish_with(tmp, out, replace_existing, cancel, |from, to| std::fs::hard_link(from, to))?;
+    // Where a Flatpak may write only the file the user named, any other goes under a hidden name nobody would look for.
+    if outside_path(out.to_owned()).file_name() != out.file_name() {
+        std::fs::remove_file(out).ok();
+        bail!(
+            "FLATPAK_FOLDER: Flatpak lets Nuzky save only the file you named there. Keep its name and ending as you \
+             chose them, or save in your Videos folder."
+        );
+    }
+    Ok(())
 }
 
 /// `link` is `hard_link`, replaceable in tests by a filesystem without hard links.

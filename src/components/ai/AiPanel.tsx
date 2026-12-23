@@ -43,6 +43,7 @@ import {
 import { open as openFiles } from "@tauri-apps/plugin-dialog";
 import {
   agentName,
+  missingAgent,
   attach,
   detach,
   choose,
@@ -69,6 +70,8 @@ import {
   type RunChange,
   type Step,
 } from "../../lib/agent";
+import { useSandbox } from "../../lib/system";
+import { Command } from "../setup/agentConnect";
 import { grouped, replies, rowDetail } from "../../lib/agentSteps";
 import { openTemplate, stopUsing } from "../../lib/template";
 import { FILL_WITH_AI } from "../../lib/templates";
@@ -277,6 +280,7 @@ function AgentMenu() {
   const agent = useAgent((s) => s.agent);
   const busy = useAgent((s) => s.status !== "idle");
   const chatgpt = useChatGpt((s) => s.status);
+  const allowPrograms = useSandbox((s) => s.allowPrograms);
   const name = agentName(agent, agents);
   return (
     <Menu
@@ -303,14 +307,14 @@ function AgentMenu() {
               key={a.id}
               checked={a.id === agent}
               disabled={!a.path || busy}
-              reason={!a.path ? `${agentName(a.id, agents)} is not installed` : "Wait for the answer, or stop it"}
+              reason={!a.path ? missingAgent(a.id) : "Wait for the answer, or stop it"}
               onClick={() => {
                 pickAgent(a.id);
                 close();
               }}
             >
               <span className="flex-1">{agentName(a.id, agents)}</span>
-              <span className="text-[12px] text-muted">{a.path ? (a.version ?? "Installed") : "Not installed"}</span>
+              <span className="text-[12px] text-muted">{a.path ? (a.version ?? "Installed") : allowPrograms ? "Kept out by Flatpak" : "Not installed"}</span>
             </MenuItem>
           ))}
           <MenuItem
@@ -515,6 +519,7 @@ function ErrorNotice({ code, message, retryText, retryAttachments, last = false 
   const agent = useAgent((s) => s.agent);
   const chatgptReady = useChatGpt((s) => planReady(s.status));
   const name = agentName(agent, agents);
+  const allowPrograms = useSandbox((s) => s.allowPrograms);
   const other = agents?.find((a) => a.id !== agent && a.path)?.id ?? (agent !== "chatgpt" && chatgptReady ? "chatgpt" : undefined);
   const retry = (
     <Button className="h-7 px-2.5 text-[12px]" onClick={() => void (retryText !== undefined ? send(retryText, undefined, retryAttachments ?? []) : send())}>
@@ -579,6 +584,16 @@ function ErrorNotice({ code, message, retryText, retryAttachments, last = false 
       ? [<AlertCircle size={16} className="text-danger" />, `${name} isn't signed in.`, <>Open a terminal, {signIn}. Your message is still here.</>, <>{retry}{switchTo}</>]
       : code === "USAGE_LIMIT"
         ? [<AlertTriangle size={16} className="text-warn" />, `${name} usage limit reached.`, <>{message} The limit comes from your plan, not from Nuzky. Your message is still here.</>, switchTo]
+        : code === "NOT_INSTALLED" && allowPrograms
+          ? [
+              <AlertCircle size={16} className="text-danger" />,
+              `${missingAgent(agent)}.`,
+              <>
+                To let it, run this in a terminal, then quit and open Nuzky again. Your message is still here.
+                <Command parts={allowPrograms.split(" ")} />
+              </>,
+              switchTo,
+            ]
         : code === "NOT_INSTALLED"
           ? [
               <AlertCircle size={16} className="text-danger" />,
@@ -653,6 +668,7 @@ const About = createContext<AiAbout>("project");
 function ChatGptSignIn() {
   const agents = useAgent((s) => s.agents) ?? [];
   const signedIn = useChatGpt((s) => s.status?.state === "signedIn");
+  const allowPrograms = useSandbox((s) => s.allowPrograms);
   return (
     <div className="my-auto flex flex-col items-start px-1">
       <h3 className="text-[15px] font-semibold text-fg">{signedIn ? "Allow Nuzky to use your ChatGPT plan" : "Use your ChatGPT plan"}</h3>
@@ -662,7 +678,14 @@ function ChatGptSignIn() {
           : "Sign in with ChatGPT, and ChatGPT edits your video right here. What it uses counts toward your ChatGPT plan's usage limits."}
       </p>
       <ContinueButton onClick={continueWithChatGpt} />
-      {!agents.some((a) => a.path) && (
+      {allowPrograms ? (
+        <div className="mt-6 w-full">
+          <p className="text-[12px] leading-[18px] text-muted">
+            Or use Claude Code, Codex, OpenCode or Gemini here. Flatpak keeps Nuzky from starting programs on your computer. To let it, run this in a terminal, then quit and open Nuzky again.
+          </p>
+          <Command parts={allowPrograms.split(" ")} />
+        </div>
+      ) : !agents.some((a) => a.path) && (
         <div className="mt-6 flex w-full flex-col">
           <p className="mb-1.5 text-[12px] leading-[18px] text-muted">Or use Claude Code, Codex, OpenCode or Gemini: install one, sign in from your terminal, then check again.</p>
           {agents.map((a) => (

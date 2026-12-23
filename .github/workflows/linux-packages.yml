@@ -1,0 +1,110 @@
+name: Linux packages
+
+# The .rpm for the current Fedora and the Flatpak, each in the system it is made for. A release tag builds both through
+# release.yml. A pull request builds them only when it changes how they are made; nothing here publishes anything.
+on:
+  workflow_call:
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - .github/workflows/linux-packages.yml
+      - packaging/flatpak/**
+      - scripts/build-bundles.mjs
+      - scripts/fetch-onnxruntime.mjs
+      - scripts/setup-fedora-deps.sh
+      - scripts/verify-linux-bundle.sh
+
+concurrency:
+  group: linux-packages-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  rpm:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    # The Fedora the .rpm is for. Move it to the next one when that is released (docs/BUILDING.md, Fedora .rpm).
+    container: registry.fedoraproject.org/fedora:45
+    timeout-minutes: 90
+    steps:
+      - name: Install git
+        run: dnf -y install git-core
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Fedora dependencies
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          ffmpeg=$(bash scripts/setup-fedora-deps.sh)
+          echo "PKG_CONFIG_PATH=$ffmpeg/lib/pkgconfig" >> "$GITHUB_ENV"
+      - run: npm ci
+      - name: Build the .rpm
+        run: node scripts/build-bundles.mjs
+      - name: Verify the .rpm
+        run: bash scripts/verify-linux-bundle.sh
+      - name: Collect the source of what it carries
+        run: bash scripts/setup-fedora-deps.sh source target/release/bundle
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nuzky-fedora
+          path: |
+            target/release/bundle/rpm/*.rpm
+            target/release/bundle/build-info-*.txt
+            target/release/bundle/*_third-party-source-fedora.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+  rpm-install:
+    needs: rpm
+    runs-on: ubuntu-24.04
+    container: registry.fedoraproject.org/fedora:45
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nuzky-fedora
+      # Without RPM Fusion and the development packages: what Fedora alone has must be enough to install and start it.
+      - name: Install and start it on a clean Fedora
+        run: |
+          dnf -y install "$(find . -name '*.rpm')"
+          said=$(nuzky-app mcp 2>&1) || true
+          echo "$said"
+          grep -q INVALID_ARGUMENTS <<< "$said"
+  flatpak:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    container:
+      image: registry.fedoraproject.org/fedora:45
+      # Flatpak builds in a sandbox of its own.
+      options: --privileged
+    timeout-minutes: 120
+    steps:
+      - name: Install Flatpak
+        run: dnf -y install git-core flatpak flatpak-builder nodejs22 python3-aiohttp python3-tomlkit python3-pyyaml dbus-daemon xz
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the Flatpak and check it with Flathub's linter
+        env:
+          SCOPE: --system
+          # A pull request is checked out as a merge that nobody can fetch.
+          NUZKY_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git config --global --add safe.directory '*'
+          packaging/flatpak/build.sh
+          tar -C packaging/flatpak/build -czf "packaging/flatpak/build/flathub.tar.gz" flathub
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nuzky-flatpak
+          path: packaging/flatpak/build/*.flatpak
+          if-no-files-found: error
+          retention-days: 14
+      # For the pull request to Flathub, which only the maintainer opens. Its name keeps it out of the release.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flathub-files
+          path: packaging/flatpak/build/flathub.tar.gz
+          if-no-files-found: error
+          retention-days: 90

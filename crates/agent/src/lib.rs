@@ -15,6 +15,7 @@ mod claude;
 mod codex;
 mod discover;
 mod event;
+mod flatpak;
 mod offer;
 mod opencode;
 mod turn;
@@ -28,6 +29,7 @@ pub use discover::{AgentId, AgentInfo, SignIn, find, run, run_with_input, run_wi
 #[cfg(windows)]
 pub use discover::{kill_tree, no_window};
 pub use event::{AgentEvent, ErrorCode, ToolStatus};
+pub use flatpak::{Sandbox, hidden, on_host, one_file_only, runtime_dir, sandbox, videos};
 pub use opencode::models as opencode_models;
 pub use turn::{McpServer, Message, Turn, TurnRequest};
 #[cfg(target_os = "linux")]

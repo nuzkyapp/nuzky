@@ -59,10 +59,7 @@ fn endpoint_directory() -> PathBuf {
     // Windows' temp folder is already the user's own.
     #[cfg(windows)]
     let private = "nuzky-ipc";
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .filter(|v| !v.is_empty())
-        .map(|p| PathBuf::from(p).join("nuzky"))
-        .unwrap_or_else(|| std::env::temp_dir().join(private))
+    nuzky_agent::runtime_dir().map_or_else(|| std::env::temp_dir().join(private), |dir| dir.join("nuzky"))
 }
 
 pub fn socket_path(project: &Path) -> Result<PathBuf> {

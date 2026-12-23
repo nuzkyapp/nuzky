@@ -26,6 +26,8 @@ mod model_question;
 #[cfg(windows)]
 mod one_window;
 mod plugins;
+#[cfg(target_os = "linux")]
+mod portal;
 mod preview_server;
 mod preview_window;
 mod read_aloud;
@@ -160,8 +162,12 @@ pub struct Boot {
     /// Why the most recent project was not opened, when another one opened instead.
     startup_notice: Option<String>,
     version: String,
-    /// False when `NUZKY_NO_UPDATE_CHECK=1`: Nuzky then never asks whether a newer version exists.
+    /// False when `NUZKY_NO_UPDATE_CHECK=1` or Flathub updates this copy: Nuzky then never asks whether a newer version
+    /// exists.
     update_checks: bool,
+    update_way: updates::Way,
+    /// In a Flatpak that keeps the computer's programs from Nuzky, the command that lets it start them.
+    allow_programs: Option<String>,
     /// The Nuzky that ran before this one ended without quitting.
     crashed: bool,
     /// Help improve Nuzky: what the person allowed and whether it was asked.
@@ -552,6 +558,10 @@ fn boot(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Boot> {
         startup_notice: state.startup_notice.clone(),
         version: app.package_info().version.to_string(),
         update_checks: updates::enabled(),
+        update_way: updates::way(),
+        allow_programs: nuzky_agent::sandbox()
+            .filter(|sandbox| !sandbox.reaches_host)
+            .map(nuzky_agent::Sandbox::allow_command),
         update_note,
         crashed: diagnostics::crashed_before(),
         telemetry: telemetry::status(),
@@ -744,7 +754,15 @@ async fn probe_media(
             .map(|p| {
                 // FFmpeg would open URLs and protocol prefixes; only local files are media.
                 let local = nuzky_session::local_media_path(&p).and_then(|()| {
-                    anyhow::ensure!(Path::new(&p).is_file(), "{p} is not a file");
+                    let path = Path::new(&p);
+                    // A file dropped on the window comes with its place alone, which the sandbox does not see.
+                    anyhow::ensure!(
+                        path.is_file() || nuzky_agent::hidden(path).is_none(),
+                        "Flatpak doesn't let Nuzky open a file dropped from there. Choose it with Import media, or drop \
+                         it from {}.",
+                        nuzky_agent::videos()
+                    );
+                    anyhow::ensure!(path.is_file(), "{p} is not a file");
                     Ok(())
                 });
                 let result = local.and_then(|()| probe(Path::new(&p), new_id()));
@@ -1923,6 +1941,7 @@ pub fn run() {
             verify_agent,
             connect_agent,
             agent_setup,
+            updates::show_in_folder,
             agent_access,
             set_agent_access,
             agent_panel::agent_list,

@@ -476,6 +476,8 @@ export const api = {
   diagnostics: () => invoke<string>("diagnostics"),
   /** Saves the report in the logs folder and opens the bug report form with `description` and a summary filled in; the saved file's name, and why the browser did not open. */
   reportBug: (description: string) => invoke<{ name: string; openError: string | null }>("report_bug", { description }),
+  /** Shows a file in the system's file manager; `showInFolder` in folder.ts says when it cannot. */
+  showInFolder: (path: string) => invoke<void>("show_in_folder", { path }),
   /** Shows the saved report in the file manager. */
   showBugReport: () => invoke<void>("show_bug_report"),
   openLogs: () => invoke<void>("open_logs"),
@@ -599,6 +601,7 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
   OUTPUT_EXISTS: "A file with that name appeared while exporting. Export again to replace it or choose another name.",
   DESTINATION_EXISTS: "A file with that name already exists.",
   DESTINATION_IN_USE: (detail) => `${detail.split(/[\\/]/).pop()} is open in another app. Close it there or export under another name.`,
+  FLATPAK_FOLDER: (detail) => detail,
   NOT_WRITABLE: `Nuzky isn't allowed to save in that folder. Export to another folder${WINDOWS ? ", or allow Nuzky in Windows Security › Ransomware protection" : ""}.`,
   HDR_UNAVAILABLE: (detail) => detail,
   FORMAT_UNAVAILABLE: (detail) => detail,

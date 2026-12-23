@@ -6,7 +6,8 @@ target="$(cd "$target" && pwd)"
 binary="$target/release/nuzky-app"
 # whisper.cpp's libraries, which the build keeps outside target/release (crates/analysis/src/ggml.rs).
 ggml="$(cat "$target/release/nuzky-ggml-dir.txt")"
-LD_LIBRARY_PATH="$ggml" ldd "$binary" | tee "$target/release/ldd.txt"
+ffmpeg="$(pkg-config --variable=libdir libavcodec)"
+LD_LIBRARY_PATH="$ggml:$ffmpeg" ldd "$binary" | tee "$target/release/ldd.txt"
 if grep -q 'not found' "$target/release/ldd.txt"; then
   echo 'Unresolved runtime dependency' >&2
   exit 1
@@ -36,7 +37,8 @@ one() {
 }
 
 # scripts/build-bundles.mjs builds the AppImage and the .deb on Debian and Ubuntu, which the release needs, and an .rpm
-# on other hosts with rpm; Fedora also builds an AppImage by hand (docs/BUILDING.md). Each bundle found is checked.
+# on other hosts with rpm, on Fedora with an FFmpeg of its own; Fedora also builds an AppImage by hand
+# (docs/BUILDING.md). Each bundle found is checked.
 # shellcheck disable=SC1091
 os_ids="$( . /etc/os-release 2>/dev/null && echo "${ID:-} ${ID_LIKE:-}" || echo debian)"
 debian_like=false
@@ -68,16 +70,29 @@ verify_rpm() {
     exit 1
   fi
   rpm -qpR "${rpms[0]}" | tee "$target/release/rpm-requires.txt"
-  # Every library the binary links must be a requirement, or the package installs where it cannot start.
-  for soname in $(objdump -p "$binary" | awk '/NEEDED/ {print $2}'); do
+  # Every library the binary and the FFmpeg it may carry link must be in the package or a requirement, or the package
+  # installs where it cannot start.
+  carried="$(mktemp -d)"
+  (cd "$carried" && rpm2archive -n "${rpms[0]}" | tar -x --wildcards './usr/lib/Nuzky/*.so*')
+  libdir="$carried/usr/lib/Nuzky"
+  for soname in $(objdump -p "$binary" "$libdir"/lib{av,sw,x26}*.so* | awk '/NEEDED/ {print $2}' | sort -u); do
+    if [ -f "$libdir/$soname" ]; then continue; fi
     case "$soname" in
-      libav*|libsw*|libwebkit2gtk*|libgtk-3*|libasound*)
+      libc.so*|libm.so*|libgcc_s.so*|libstdc++.so*|ld-linux*) ;;
+      libav*|libsw*|libx26*|libwebkit2gtk*|libgtk-3*|libasound*|libSvtAv1*|libdav1d*|libmp3lame*|libvpl*)
         grep -Fxq "$soname()(64bit)" "$target/release/rpm-requires.txt" || {
           echo "The rpm does not require $soname, which the binary links" >&2
           exit 1
         } ;;
     esac
   done
+  for lib in "$libdir"/lib{av,sw,x26}*.so*; do
+    if env -u LD_LIBRARY_PATH ldd "$lib" | grep 'not found'; then
+      echo "Unresolved dependency of $(basename "$lib") in the rpm" >&2
+      exit 1
+    fi
+  done
+  rm -rf "$carried"
   # wgpu and Whisper open Vulkan at run time, so the binary does not link it.
   if ! grep -Fxq 'libvulkan.so.1()(64bit)' "$target/release/rpm-requires.txt"; then
     echo 'The rpm does not require libvulkan.so.1' >&2

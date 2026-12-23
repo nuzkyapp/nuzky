@@ -1343,7 +1343,7 @@ impl Backend {
                     .iter()
                     .map(|p| {
                         let path = self.resolve(p);
-                        ensure!(path.is_file(), "MEDIA_MISSING: {}", path.display());
+                        ensure_file(&path)?;
                         probe(&kept(dunce::canonicalize(&path).context("Resolving media path")?)?, new_id())
                     })
                     .collect::<Result<Vec<_>>>()?;
@@ -1378,7 +1378,7 @@ impl Backend {
     fn relink(&self, args: Relink, state: &SessionState) -> Result<Value> {
         owns_run(state, &args.run_id)?;
         let path = self.resolve(&args.path);
-        ensure!(path.is_file(), "MEDIA_MISSING: {}", path.display());
+        ensure_file(&path)?;
         let assets = nuzky_session::relink(&state.project, &args.asset_id, &dunce::canonicalize(&path)?)?;
         let ids: Vec<_> = assets.iter().map(|a| a.id.clone()).collect();
         let result = self.host.session.apply_edits(
@@ -2813,9 +2813,7 @@ impl Backend {
                 out.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("json")),
                 "INVALID_ARGUMENTS: the path must end in .json"
             );
-            let parent = dunce::canonicalize(out.parent().context("INVALID_ARGUMENTS: path has no folder")?)
-                .context("INVALID_ARGUMENTS: the folder of path must exist")?;
-            let out = parent.join(out.file_name().context("INVALID_ARGUMENTS: path needs a file name")?);
+            let out = export_file(&out).context("INVALID_ARGUMENTS: nothing can be written at path")?;
             ensure!(
                 !out.as_os_str().to_string_lossy().starts_with(&format!("{}.", self.project_path.display())),
                 "INVALID_ARGUMENTS: the project's own files keep that name; choose another path"
@@ -3759,9 +3757,7 @@ impl Backend {
         );
         let out = self.export_path(&args.path)?;
         ensure!(!out.exists(), "OUTPUT_EXISTS: choose a new export path");
-        let parent = dunce::canonicalize(out.parent().context("Output has no parent")?)
-            .context("Export directory must exist")?;
-        let out = parent.join(out.file_name().context("Output needs a filename")?);
+        let out = export_file(&out)?;
         ensure!(
             out != self.project_path
                 && !out.as_os_str().to_string_lossy().starts_with(&format!("{}.", self.project_path.display())),
@@ -3988,9 +3984,7 @@ impl Backend {
         let format = crate::editors::Format::of(&out).context(
             "INVALID_ARGUMENTS: end path with .xml (Premiere Pro), .fcpxml (Final Cut Pro, DaVinci Resolve) or .otio (OpenTimelineIO)",
         )?;
-        let parent = dunce::canonicalize(out.parent().context("Output has no parent")?)
-            .context("Export directory must exist")?;
-        let out = parent.join(out.file_name().context("Output needs a filename")?);
+        let out = export_file(&out)?;
         ensure!(
             out != self.project_path
                 && !out.as_os_str().to_string_lossy().starts_with(&format!("{}.", self.project_path.display())),
@@ -4014,9 +4008,7 @@ impl Backend {
         let out = self.export_path(&args.path)?;
         let kind = ImageKind::of(&out).context("INVALID_ARGUMENTS: the path must end in .png, .jpg or .jpeg")?;
         ensure!(!out.exists(), "OUTPUT_EXISTS: choose a new export path");
-        let parent = dunce::canonicalize(out.parent().context("Output has no parent")?)
-            .context("Export directory must exist")?;
-        let out = parent.join(out.file_name().context("Output needs a filename")?);
+        let out = export_file(&out)?;
         let project = self.media_project(&state.project);
         nuzky_engine::export::check_source_path(&project, &out)?;
         let thumbnail = thumbnail(&project, args.format)?.clone();
@@ -4807,6 +4799,26 @@ pub(crate) fn loudness_window(duration_us: i64, window_us: Option<i64>) -> Resul
         "INVALID_ARGUMENTS: loudness window_us must be {min}..={MAX_LOUDNESS_WINDOW_US} for this asset"
     );
     Ok(window)
+}
+
+fn ensure_file(path: &Path) -> Result<()> {
+    if path.is_file() {
+        return Ok(());
+    }
+    match nuzky_agent::hidden(path) {
+        Some(hidden) => anyhow::bail!(hidden),
+        None => anyhow::bail!("MEDIA_MISSING: {}", path.display()),
+    }
+}
+
+/// The new file an agent asks for, in a folder that exists and where the user finds it.
+fn export_file(out: &Path) -> Result<PathBuf> {
+    if let Some(hidden) = nuzky_agent::hidden(out) {
+        anyhow::bail!(hidden);
+    }
+    let parent =
+        dunce::canonicalize(out.parent().context("Output has no parent")?).context("Export directory must exist")?;
+    Ok(parent.join(out.file_name().context("Output needs a filename")?))
 }
 
 /// An image Codex generated, copied into Nuzky's own folder, since a project should not depend on Codex's home;

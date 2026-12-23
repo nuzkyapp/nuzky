@@ -3846,6 +3846,7 @@ version = "0.1.21-alpha"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
+ "dirs 6.0.0",
  "dunce",
  "libc",
  "log",
@@ -4022,6 +4023,7 @@ dependencies = [
  "half",
  "i_overlay",
  "kurbo",
+ "libc",
  "log",
  "memmap2",
  "naga",

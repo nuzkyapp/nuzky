@@ -109,7 +109,15 @@ fn style_for_agent() -> Option<ForAgent> {
 /// topics, and then what Nuzky learned of the creator, so a client that cuts instructions short keeps what matters most
 /// and how to read the rest.
 pub fn instructions() -> String {
-    guide::instructions(style_for_agent().as_ref())
+    let instructions = guide::instructions(style_for_agent().as_ref());
+    if nuzky_agent::sandbox().is_none() {
+        return instructions;
+    }
+    format!(
+        "Nuzky runs in a Flatpak here: of the user's folders its tools see {}. Copy a file there before you import it, \
+         and export there.\n\n{instructions}",
+        nuzky_agent::videos()
+    )
 }
 
 /// The creator's style in full with what the guide says after it.
