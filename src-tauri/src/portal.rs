@@ -1,19 +1,61 @@
-//! What the desktop's portal does for Nuzky's Flatpak in the place of the system's own Trash and file manager, which its
-//! sandbox does not reach.
+//! The desktop's portal, which records the screen (`screen::linux`) and does for Nuzky's Flatpak what its sandbox keeps
+//! from it: the system's own Trash and file manager.
 
+use std::collections::HashMap;
 use std::os::fd::{FromRawFd, IntoRawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
-use dbus::arg::{OwnedFd, PropMap};
-use dbus::blocking::{Connection, Proxy};
+use dbus::Message;
+use dbus::arg::{OwnedFd, PropMap, RefArg, Variant};
+use dbus::blocking::Connection;
+use dbus::message::MatchRule;
 
+pub const NAME: &str = "org.freedesktop.portal.Desktop";
+pub const PATH: &str = "/org/freedesktop/portal/desktop";
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-fn desktop(bus: &Connection) -> Proxy<'_, &Connection> {
-    bus.with_proxy("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", TIMEOUT)
+pub fn token() -> String {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    format!("nuzky_{}", COUNT.fetch_add(1, Ordering::Relaxed))
+}
+
+pub fn text(text: &str) -> Variant<Box<dyn RefArg>> {
+    Variant(Box::new(text.to_owned()))
+}
+
+/// Makes a request with `call` and waits at most `patience` for its answer, a code and results, which comes as a signal
+/// at a path both sides know. The portal drops a request whose connection closes before that.
+pub fn request(
+    bus: &Connection,
+    patience: Duration,
+    call: impl FnOnce(PropMap) -> Result<(dbus::Path<'static>,), dbus::Error>,
+) -> Result<Option<(u32, PropMap)>> {
+    let token = token();
+    let sender = bus.unique_name().trim_start_matches(':').replace('.', "_");
+    let path = dbus::Path::new(format!("{PATH}/request/{sender}/{token}")).map_err(anyhow::Error::msg)?;
+    let answer: Arc<Mutex<Option<(u32, PropMap)>>> = Arc::default();
+    let heard = answer.clone();
+    let rule = MatchRule::new_signal("org.freedesktop.portal.Request", "Response").with_path(path);
+    let watch = bus.add_match(rule, move |(): (), _: &Connection, message: &Message| {
+        *heard.lock().unwrap() = message.read2().ok();
+        false
+    })?;
+    call(HashMap::from([("handle_token".to_owned(), text(&token))]))?;
+    let deadline = Instant::now() + patience;
+    let answered = loop {
+        let heard = answer.lock().unwrap().take();
+        if heard.is_some() || Instant::now() >= deadline {
+            break heard;
+        }
+        bus.process(Duration::from_millis(100))?;
+    };
+    bus.remove_match(watch).ok();
+    Ok(answered)
 }
 
 /// Names the file to the portal without opening it: for one opened to read, the portal would not move it to the Trash.
@@ -27,8 +69,10 @@ pub fn trash(path: &Path) -> Result<()> {
     let refused = "the desktop didn't move it to the Trash";
     let file = descriptor(path)?;
     let bus = Connection::new_session()?;
-    let (moved,): (u32,) =
-        desktop(&bus).method_call("org.freedesktop.portal.Trash", "TrashFile", (file,)).context(refused)?;
+    let (moved,): (u32,) = bus
+        .with_proxy(NAME, PATH, TIMEOUT)
+        .method_call("org.freedesktop.portal.Trash", "TrashFile", (file,))
+        .context(refused)?;
     ensure!(moved == 1, refused);
     Ok(())
 }
@@ -37,8 +81,11 @@ pub fn trash(path: &Path) -> Result<()> {
 pub fn show_in_folder(path: &Path) -> Result<()> {
     let file = descriptor(path)?;
     let bus = Connection::new_session()?;
-    let (_,): (dbus::Path,) = desktop(&bus)
-        .method_call("org.freedesktop.portal.OpenURI", "OpenDirectory", ("", file, PropMap::new()))
-        .context("the desktop didn't open the folder")?;
+    let answer = request(&bus, TIMEOUT, |options| {
+        let desktop = bus.with_proxy(NAME, PATH, TIMEOUT);
+        desktop.method_call("org.freedesktop.portal.OpenURI", "OpenDirectory", ("", file, options))
+    })
+    .context("the desktop didn't open the folder")?;
+    ensure!(!matches!(answer, Some((code, _)) if code != 0), "the desktop didn't open the folder");
     Ok(())
 }

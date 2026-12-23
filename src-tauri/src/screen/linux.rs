@@ -2,24 +2,18 @@
 //! desktop asks the user which screen or window to share and shows that it is being recorded. PipeWire hands over the
 //! picture, and GStreamer, which WebKitGTK brings along, writes it to a file.
 
-use std::collections::HashMap;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Mutex;
+use std::time::Duration;
 
-use dbus::Message;
 use dbus::arg::{PropMap, RefArg, Variant};
 use dbus::blocking::Connection;
-use dbus::message::MatchRule;
 
-use crate::CmdResult;
+use crate::{CmdResult, portal};
 
-const PORTAL: &str = "org.freedesktop.portal.Desktop";
-const PATH: &str = "/org/freedesktop/portal/desktop";
 const SCREENCAST: &str = "org.freedesktop.portal.ScreenCast";
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the user has to pick what to record.
@@ -50,7 +44,7 @@ pub struct Cast {
 impl Drop for Cast {
     fn drop(&mut self) {
         let bus = self.bus.lock().unwrap();
-        let session = bus.with_proxy(PORTAL, &self.session, TIMEOUT);
+        let session = bus.with_proxy(portal::NAME, &self.session, TIMEOUT);
         if let Err(error) = session.method_call::<(), _, _, _>("org.freedesktop.portal.Session", "Close", ()) {
             log::debug!("Closing the screen recording's session: {error}");
         }
@@ -82,25 +76,29 @@ pub fn ask() -> CmdResult<Cast> {
         NO_PORTAL.to_owned()
     };
     let bus = Connection::new_session().map_err(unavailable)?;
-    let session_token = token();
+    let session_token = portal::token();
     let created = request(&bus, "CreateSession", |mut options| {
-        options.insert("session_handle_token".into(), text(&session_token));
-        bus.with_proxy(PORTAL, PATH, TIMEOUT).method_call(SCREENCAST, "CreateSession", (options,))
+        options.insert("session_handle_token".into(), portal::text(&session_token));
+        bus.with_proxy(portal::NAME, portal::PATH, TIMEOUT).method_call(SCREENCAST, "CreateSession", (options,))
     })?;
     let session = created.get("session_handle").and_then(|handle| handle.as_str()).ok_or(NO_PORTAL)?.to_owned();
     let session = dbus::Path::new(session).map_err(|_| NO_PORTAL)?;
     request(&bus, "SelectSources", |mut options| {
         options.insert("types".into(), Variant(Box::new(MONITOR_OR_WINDOW)));
         options.insert("cursor_mode".into(), Variant(Box::new(EMBEDDED)));
-        bus.with_proxy(PORTAL, PATH, TIMEOUT).method_call(SCREENCAST, "SelectSources", (&session, options))
+        bus.with_proxy(portal::NAME, portal::PATH, TIMEOUT).method_call(
+            SCREENCAST,
+            "SelectSources",
+            (&session, options),
+        )
     })?;
     let started = request(&bus, "Start", |options| {
-        bus.with_proxy(PORTAL, PATH, TIMEOUT).method_call(SCREENCAST, "Start", (&session, "", options))
+        bus.with_proxy(portal::NAME, portal::PATH, TIMEOUT).method_call(SCREENCAST, "Start", (&session, "", options))
     })?;
     let (node, shared) = started.get("streams").and_then(first_stream).ok_or(NO_PORTAL)?;
     let remote = || {
         let (pipewire,): (dbus::arg::OwnedFd,) = bus
-            .with_proxy(PORTAL, PATH, TIMEOUT)
+            .with_proxy(portal::NAME, portal::PATH, TIMEOUT)
             .method_call(SCREENCAST, "OpenPipeWireRemote", (&session, PropMap::new()))
             .map_err(unavailable)?;
         // SAFETY: the message gave this process its own copy of the descriptor, which nothing else closes.
@@ -178,56 +176,22 @@ fn inherit(fd: RawFd) -> std::io::Result<()> {
     }
 }
 
-fn token() -> String {
-    static COUNT: AtomicU64 = AtomicU64::new(0);
-    format!("nuzky_screen_{}", COUNT.fetch_add(1, Ordering::Relaxed))
-}
-
-fn text(text: &str) -> Variant<Box<dyn RefArg>> {
-    Variant(Box::new(text.to_owned()))
-}
-
-/// Makes one of the portal's requests and waits for its answer, which comes as a signal at a path both sides know.
+/// The portal's answer to a request, or why nothing is recorded.
 fn request(
     bus: &Connection,
     what: &str,
     call: impl FnOnce(PropMap) -> Result<(dbus::Path<'static>,), dbus::Error>,
 ) -> CmdResult<PropMap> {
-    let failed = |error: dbus::Error| {
-        log::warn!("The desktop portal's {what} failed: {error}");
-        NO_PORTAL.to_owned()
-    };
-    let token = token();
-    let sender = bus.unique_name().trim_start_matches(':').replace('.', "_");
-    let path = dbus::Path::new(format!("{PATH}/request/{sender}/{token}")).map_err(|_| NO_PORTAL)?;
-    let answer: Arc<Mutex<Option<(u32, PropMap)>>> = Arc::default();
-    let heard = answer.clone();
-    let rule = MatchRule::new_signal("org.freedesktop.portal.Request", "Response").with_path(path);
-    let watch = bus
-        .add_match(rule, move |(): (), _: &Connection, message: &Message| {
-            *heard.lock().unwrap() = message.read2().ok();
-            false
-        })
-        .map_err(failed)?;
-    let options: PropMap = HashMap::from([("handle_token".to_owned(), text(&token))]);
-    call(options).map_err(failed)?;
-    let deadline = Instant::now() + PATIENCE;
-    let answered = loop {
-        if let Some(answer) = answer.lock().unwrap().take() {
-            break Some(answer);
-        }
-        if Instant::now() >= deadline {
-            break None;
-        }
-        bus.process(Duration::from_millis(100)).map_err(failed)?;
-    };
-    bus.remove_match(watch).ok();
-    match answered {
-        Some((0, results)) => Ok(results),
+    match portal::request(bus, PATIENCE, call) {
+        Ok(Some((0, results))) => Ok(results),
         // The user closed the question, or left it.
-        Some((1, _)) | None => Err("CANCELLED: nothing was picked to record".into()),
-        Some((code, _)) => {
+        Ok(Some((1, _)) | None) => Err("CANCELLED: nothing was picked to record".into()),
+        Ok(Some((code, _))) => {
             log::warn!("The desktop portal refused {what} ({code})");
+            Err(NO_PORTAL.into())
+        }
+        Err(error) => {
+            log::warn!("The desktop portal's {what} failed: {error:#}");
             Err(NO_PORTAL.into())
         }
     }

@@ -693,8 +693,8 @@ pub(crate) fn open_outside(app: &AppHandle, target: &str) -> anyhow::Result<()> 
 
 /// Shows a file in the system's file manager.
 #[tauri::command]
-pub fn show_in_folder(app: AppHandle, path: std::path::PathBuf) -> CmdResult<()> {
-    reveal(&app, &path).map_err(err)
+pub async fn show_in_folder(app: AppHandle, path: std::path::PathBuf) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || reveal(&app, &path)).await.map_err(err)?.map_err(err)
 }
 
 pub(crate) fn reveal(app: &AppHandle, path: &std::path::Path) -> anyhow::Result<()> {
