@@ -59,22 +59,29 @@ fn quit_on_signals(path: &std::path::Path) {
     }
 }
 
-/// When the person logs out or restarts, a Wayland desktop may end before Nuzky. GTK then ends Nuzky at once, without a
-/// signal, and only logs why, in words that are the same in every language.
+/// When the person logs out or restarts, the desktop may end before Nuzky. GTK then ends Nuzky at once, without a
+/// signal, and only logs why. The desktop can also throw out Nuzky alone for a mistake of Nuzky's, a protocol error,
+/// which GTK logs in the same words and stays a crash; so the connection itself has to be broken.
 #[cfg(target_os = "linux")]
 fn quit_with_the_desktop() {
-    const DISPLAY_GONE: [&str; 5] = [
-        "Lost connection to Wayland compositor",
-        "Error flushing display",
-        "Error reading events from display",
-        "dispatching to Wayland display",
-        "on X server",
-    ];
-    glib::log_set_writer_func(|level, fields| {
+    const LOST: [&str; 2] = ["Lost connection to Wayland compositor", "on X server"];
+    const FAILED: [&str; 3] =
+        ["Error flushing display", "Error reading events from display", "dispatching to Wayland display"];
+    // In the language GTK set by the time it logs, as in its message.
+    let broken = |message: &str| {
+        [libc::EPIPE, libc::ECONNRESET].into_iter().any(|code| {
+            let error = std::io::Error::from_raw_os_error(code).to_string();
+            error.split(" (os error").next().is_some_and(|why| message.contains(why))
+        })
+    };
+    glib::log_set_writer_func(move |level, fields| {
         let field = |key: &str| fields.iter().find(|field| field.key() == key).and_then(|field| field.value_str());
         if field("GLIB_DOMAIN") == Some("Gdk")
-            && field("MESSAGE").is_some_and(|message| DISPLAY_GONE.iter().any(|gone| message.contains(gone)))
+            && let Some(message) = field("MESSAGE")
+            && (LOST.iter().any(|lost| message.contains(lost))
+                || FAILED.iter().any(|failed| message.contains(failed)) && broken(message))
         {
+            log::info!("The desktop ended before Nuzky: {}", message.trim());
             quit();
         }
         glib::log_writer_default(level, fields)
