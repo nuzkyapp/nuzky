@@ -4,9 +4,9 @@ import { create } from "zustand";
 import { send, sendBlocked, useAgent } from "./agent";
 import { api, errorText, plainError } from "./api";
 import { useDock } from "./dock";
-import { PLUGIN_RUN, aiLocked, enqueue, stopAiRun, undoAction, useEditor, type Toast } from "./store";
-import { BUILT_IN_EFFECTS, type EffectParam, type PluginEffect } from "./effects";
-import type { Project, Snapshot } from "./types";
+import { PLUGIN_RUN, aiLocked, editClips, enqueue, stopAiRun, undoAction, useEditor, type Toast } from "./store";
+import { BUILT_IN_EFFECTS, type EffectKind, type EffectParam, type PluginEffect } from "./effects";
+import type { Effect, Project, Snapshot } from "./types";
 import { TRASH } from "./system";
 
 /** A choice's option, or a row the plugin found in the project; plain text, shown as it is. */
@@ -186,7 +186,7 @@ export interface ListedPlugin {
     needs: string[];
     inputs: PluginInput[];
     sections?: Plugin["sections"];
-    effects?: { id: string; name: string; params?: EffectParam[] }[];
+    effects?: { id: string; name: string; kind?: EffectKind; params?: EffectParam[] }[];
     fullAccess?: boolean;
   } | null;
   runs: boolean;
@@ -213,6 +213,7 @@ const listed = ({ id, error, manifest: m, runs, effects, accessKey, allowed }: L
       version: m?.version ?? "",
       id: e.id,
       name: e.name,
+      kind: e.kind ?? "effect",
       params: e.params ?? [],
       error: effects.find((s) => s.id === e.id)?.error ?? null,
     })),
@@ -250,13 +251,20 @@ export function listenPlugins() {
   });
 }
 
-/** An effect on the project's clips that this computer draws without: not installed, `newer` as only a newer Nuzky has it, or broken. */
+/**
+ * An effect on the project's clips, or with `transition` one between them, that this computer draws without: not
+ * installed, `newer` as only a newer Nuzky has it, or broken. With `installed` it is drawn, by another version of its
+ * plugin than the project was made with.
+ */
 export interface EffectIssue {
   plugin: string;
   effect: string;
   name: string;
+  version: string;
+  transition: boolean;
   newer: boolean;
   broken: string | null;
+  installed: string | null;
   clipIds: string[];
   message: string;
 }
@@ -264,7 +272,10 @@ export interface EffectIssue {
 /** `toasted`: the toast that names each effect, by `issueKey`, so each is said once per project. */
 export const useEffectIssues = create<{ issues: EffectIssue[]; epoch: string | null; toasted: Record<string, number> }>(() => ({ issues: [], epoch: null, toasted: {} }));
 
-const issueKey = (i: EffectIssue) => `${i.broken ? "broken" : "missing"}:${i.plugin}/${i.effect}`;
+const issueKey = (i: EffectIssue) => `${i.installed ? `version ${i.version}` : i.broken ? "broken" : "missing"}:${i.plugin}/${i.effect}`;
+
+/** Not on this computer at all, so the gallery may have it. */
+export const isMissing = (i: EffectIssue) => !i.broken && !i.newer && !i.installed;
 
 /**
  * Changes when a plugin's files change or an effect of the project stops or starts drawing, so a picture drawn with
@@ -276,9 +287,25 @@ export function useEffectsVersion() {
   return `${changes}:${issues}`;
 }
 
-/** What an effect's row in the clip inspector says about it. */
-export const issueRow = (i: EffectIssue) =>
-  i.newer ? `${i.name} needs a newer Nuzky, so the clip is drawn without it. Update Nuzky to see it.` : i.broken ? `${i.name} has an error, so the clip is drawn without it.` : `${i.name} isn't installed on this computer, so the clip is drawn without it.`;
+/** The installed version is older than the one the project was made with, so the gallery may have the newer one. */
+export const isOlder = (i: EffectIssue) => !!i.installed && i.installed.localeCompare(i.version, undefined, { numeric: true }) < 0;
+
+/** Takes the installed version as the project's, on every clip and cut the issue names. */
+export function acceptVersion({ plugin, effect, version, installed, transition, clipIds }: EffectIssue) {
+  const now = (e: Effect) => (e.plugin === plugin && e.effect === effect && e.version === version ? { ...e, version: installed ?? version } : e);
+  return editClips(clipIds, (c) => {
+    if (!transition) return { type: "setEffects", clipId: c.id, effects: (c.effects ?? []).map(now) };
+    return c.transitionIn?.look ? { type: "setTransition", clipId: c.id, transition: { ...c.transitionIn, look: now(c.transitionIn.look) } } : null;
+  });
+}
+
+/** What an effect's row in the inspector says about it. */
+export function issueRow(i: EffectIssue) {
+  if (i.installed) return `This project was made with version ${i.version}. Version ${i.installed} is installed, so it may look different.`;
+  const without = i.transition ? "this cut has a plain transition instead" : "the clip is drawn without it";
+  if (i.newer) return `It needs a newer Nuzky, so ${without}. Update Nuzky to see it.`;
+  return i.broken ? `It has an error, so ${without}.` : `It isn't installed on this computer, so ${without}.`;
+}
 
 /** The warning about effects the video plays without, all missing, all of a newer Nuzky or all broken. */
 export function drawnWithout(issues: EffectIssue[]) {
@@ -296,6 +323,19 @@ export function fixEffectsWithAi(broken: EffectIssue[]) {
   askAi(broken.map((i) => `Fix the effect “${i.name}” of the Nuzky plugin “${named(i.plugin)}” (${i.plugin}). Nuzky says: ${i.broken}`).join("\n"));
 }
 
+/** Takes back a toast once an effect it names is there again, and says the ones still left anew. */
+function correctToasts(issues: EffectIssue[]) {
+  const { toasted } = useEffectIssues.getState();
+  const open = new Set(issues.map(issueKey));
+  const wrong = new Set(Object.entries(toasted).flatMap(([key, id]) => (open.has(key) ? [] : [id])));
+  if (wrong.size === 0) return;
+  const shown = useEditor.getState().toasts.filter((t) => wrong.has(t.id));
+  for (const t of shown) useEditor.getState().dismissToast(t.id);
+  const left = Object.entries(toasted).filter(([key, id]) => open.has(key) && shown.some((t) => t.id === id));
+  useEffectIssues.setState({ toasted: Object.fromEntries(Object.entries(toasted).filter(([key, id]) => open.has(key) && !shown.some((t) => t.id === id))) });
+  announceIssues(issues.filter((i) => left.some(([key]) => key === issueKey(i))));
+}
+
 function announceIssues(issues: EffectIssue[]) {
   const { toasted } = useEffectIssues.getState();
   const fresh = issues.filter((i) => !(issueKey(i) in toasted));
@@ -308,9 +348,14 @@ function announceIssues(issues: EffectIssue[]) {
     for (const i of about) said[issueKey(i)] = id;
   };
   const broken = fresh.filter((i) => i.broken);
-  warn(fresh.filter((i) => !i.broken && !i.newer));
+  const missing = fresh.filter(isMissing);
+  warn(missing, { label: "Get from gallery", run: () => void import("./sharedLooks").then((gallery) => gallery.getMissing(missing)) });
   warn(fresh.filter((i) => i.newer));
   warn(broken, { label: "Fix with AI", run: () => fixEffectsWithAi(broken) });
+  for (const i of fresh.filter((i) => i.installed)) {
+    useEditor.getState().toast({ kind: "info", text: i.message });
+    said[issueKey(i)] = useEditor.getState().toasts.at(-1)?.id ?? 0;
+  }
   useEffectIssues.setState((s) => ({ toasted: { ...s.toasted, ...said } }));
 }
 
@@ -341,6 +386,7 @@ export async function loadEffectIssues(warn: boolean | string[] = false) {
     const wanted = toWarn;
     toWarn = [];
     useEffectIssues.setState((s) => (s.epoch === epoch ? { issues } : { issues, epoch, toasted: {} }));
+    correctToasts(issues);
     announceIssues(wanted === true ? issues : issues.filter((i) => wanted.includes(i.name)));
   } catch {
     // Without an answer the inspector shows no warnings; the preview still says what it draws without.
@@ -355,7 +401,11 @@ export function listenEffects() {
 }
 
 const effectKey = (project: Project | undefined) =>
-  JSON.stringify(project?.tracks.flatMap((t) => t.clips.flatMap((c) => (c.effects ?? []).map((e) => [c.id, e.plugin, e.effect]))) ?? []);
+  JSON.stringify(
+    project?.tracks.flatMap((t) =>
+      t.clips.flatMap((c) => [...(c.effects ?? []), ...(c.transitionIn?.look ? [c.transitionIn.look] : [])].map((e) => [c.id, e.plugin, e.effect, e.version])),
+    ) ?? [],
+  );
 
 // A project opened or its effects changed: what it draws without is asked again, and said once when it opens.
 useEditor.subscribe((s, prev) => {
@@ -369,7 +419,10 @@ export const brokenEffects = (p: Plugin) => p.effects.filter((e) => e.error);
 
 /** The installed effects, from every plugin that loads. */
 /** Nuzky's own effects, then those of the user's plugins. */
-export const installedEffects = (list: Plugin[] | null) => [...BUILT_IN_EFFECTS, ...(list ?? []).flatMap((p) => p.effects)];
+export const installedEffects = (list: Plugin[] | null) => [...BUILT_IN_EFFECTS, ...(list ?? []).flatMap((p) => p.effects)].filter((e) => e.kind !== "transition");
+
+/** What the user's plugins add of one kind. */
+export const pluginLooks = (list: Plugin[] | null, kind: EffectKind) => (list ?? []).flatMap((p) => p.effects).filter((e) => e.kind === kind);
 
 // A preview of a plugin no longer shown would only keep a stuck script running.
 usePlugins.subscribe((s, prev) => {
@@ -402,12 +455,16 @@ export function openPlugin(id: string | null) {
 }
 
 /** Where a plugin's effects are added. */
-export const ADD_EFFECTS = "Select a video or image, then add them in Adjust → Effects.";
+export function whereAdded(p: Plugin) {
+  const has = (kind: EffectKind) => p.effects.some((e) => e.kind === kind);
+  const tabs = [has("effect") && "Effects", has("color") && "Filters", has("transition") && "Transitions"].filter(Boolean);
+  return `Add ${p.effects.length === 1 ? "it" : "them"} in ${tabs.join(" and ")}.`;
+}
 
 /** Why the plugin cannot run on this project now, or null. */
 export function pluginBlocked(p: Plugin, hasWords: boolean): string | null {
   if (p.error) return "This plugin can't load. Ask the AI to fix it.";
-  if (!p.runs) return `This plugin only adds effects. ${ADD_EFFECTS}`;
+  if (!p.runs) return `This plugin only adds looks. ${whereAdded(p)}`;
   if (p.needs.includes("words") && !hasWords) return "Needs to know what is said. Transcribe first.";
   return null;
 }

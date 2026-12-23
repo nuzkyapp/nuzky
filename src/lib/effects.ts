@@ -11,12 +11,16 @@ export type EffectParam = { id: string; label: string } & (
 );
 
 /** A look drawn over a clip's picture, Nuzky's own or a plugin's; `error` says why it does not draw on this computer. */
+export type EffectKind = "effect" | "color" | "transition";
+
 export interface PluginEffect {
   plugin: string;
   pluginName: string;
   version: string;
   id: string;
   name: string;
+  /** `color` sees only its own pixel, so Filters lists it; `transition` goes on a cut. */
+  kind: EffectKind;
   params: EffectParam[];
   error: string | null;
 }
@@ -31,6 +35,7 @@ export const BUILT_IN_EFFECTS: PluginEffect[] = (builtInDefs as { id: string; na
   version: "1",
   id: e.id,
   name: e.name,
+  kind: "effect",
   params: e.params,
   error: null,
 }));

@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { AudioWaveform, Blend, ChevronRight, ClipboardCopy, ClipboardPaste, Copy, FolderSearch, Layers2, LayoutGrid, ListChecks, Paintbrush, Replace, Scissors, ScissorsLineDashed, Snowflake, Speech, Trash2, Unlink } from "lucide-react";
+import { AudioWaveform, Blend, ChevronRight, ClipboardCopy, ClipboardPaste, Copy, FolderSearch, Layers2, LayoutGrid, ListChecks, Paintbrush, Puzzle, Replace, Scissors, ScissorsLineDashed, Snowflake, Speech, Trash2, Unlink } from "lucide-react";
 import { chose } from "../../lib/exit";
 import { shotOf } from "../../lib/shots";
 import { pickAndFill, pickAndRelink, pickAndReplace } from "../panel/assets";
-import { AI_EDITING, MAIN_TRACK, addTransition, kindsInUse, mainCuts, openCut, transitionName, nothingCopied, attributeTargets, canSplitClip, copySelection, cutSelection, deleteSelection, detachAudio, detachBlocker, duplicateAsLayer, duplicateSelection, findClip, freezeAtPlayhead, freezeBlocker, isFreeze, onVideoTrack, pasteAttributes, pasteAttributesBlocker, pasteClips, selectTrack, splitAtPlayhead, splitSoundBlocker, useAiLocked, useEditor } from "../../lib/store";
+import { AI_EDITING, MAIN_TRACK, addTransition, transitionsInUse, mainCuts, openCut, sameTransition, transitionName, nothingCopied, attributeTargets, canSplitClip, copySelection, cutSelection, deleteSelection, detachAudio, detachBlocker, duplicateAsLayer, duplicateSelection, findClip, freezeAtPlayhead, freezeBlocker, isFreeze, onVideoTrack, pasteAttributes, pasteAttributesBlocker, pasteClips, selectTrack, splitAtPlayhead, splitSoundBlocker, useAiLocked, useEditor } from "../../lib/store";
 import { editSpeech, speechOf } from "../../lib/readAloud";
 import { SPLITTING, splitSound, useSplitSound } from "../../lib/splitSound";
 import type { Clip } from "../../lib/types";
@@ -142,11 +142,12 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
         : !cut
           ? "The first clip has no cut before it"
           : null;
-  const kinds = [...new Set(["dissolve" as const, ...kindsInUse(project)])];
+  const offered = [{ kind: "dissolve" as const, look: undefined }, ...transitionsInUse(project).filter((t) => t.look || t.kind !== "dissolve")];
   const transitionMenu: MenuEntry[] = [
-    ...kinds.map((kind) => {
-      const Icon = TRANSITION_ICONS[kind];
-      return { label: transitionName(kind), icon: <Icon size={14} />, shortcut: kind === "dissolve" ? key("addTransition") : undefined, checked: cut?.transition?.kind === kind, run: () => void addTransition(clip.id, kind) };
+    ...offered.map(({ kind, look }) => {
+      const Icon = look ? Puzzle : TRANSITION_ICONS[kind];
+      const plain = kind === "dissolve" && !look;
+      return { label: look?.name ?? transitionName(kind), icon: <Icon size={14} />, shortcut: plain ? key("addTransition") : undefined, checked: sameTransition(cut?.transition ?? null, { kind, look }), run: () => void addTransition(clip.id, kind, look) };
     }),
     "separator",
     { label: "All transitions…", icon: <LayoutGrid size={14} />, run: () => openCut(clip.id) },

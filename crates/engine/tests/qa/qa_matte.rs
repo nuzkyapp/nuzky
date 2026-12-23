@@ -257,8 +257,8 @@ fn only_the_chunks_clips_show_are_made_and_every_frame_finds_its_matte() {
     main.push(piece("fast", 0, 1_333_333, 0, 1.5));
     main.push(piece("middle", 1_333_333, 2_800_000, 9_000_000, 1.0));
     main.push(piece("last", 4_133_333, 1_000_000, end - 1_000_000, 1.0));
-    main[1].transition_in = Some(Transition { kind: TransitionKind::Dissolve, duration_us: 600_000 });
-    main[2].transition_in = Some(Transition { kind: TransitionKind::Blur, duration_us: 500_000 });
+    main[1].transition_in = Some(Transition::new(TransitionKind::Dissolve, 600_000));
+    main[2].transition_in = Some(Transition::new(TransitionKind::Blur, 500_000));
     back_to_back(&project);
 
     // A picture of a few frames, in the cuts and between them, waits only for theirs.

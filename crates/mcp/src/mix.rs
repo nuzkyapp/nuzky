@@ -1016,7 +1016,7 @@ fn moments(project: &Project) -> Vec<Moment> {
     let mut found = Vec::new();
     for (index, track) in project.tracks.iter().enumerate().filter(|(_, track)| !track.hidden && !track.is_captions()) {
         for clip in &track.clips {
-            if let Some(transition) = clip.transition_in.filter(|_| index == 0)
+            if let Some(transition) = clip.transition_in.as_ref().filter(|t| index == 0 && t.look.is_none())
                 && let Some(family) = transition_family(transition.kind)
             {
                 let what = format!("{} transition", name(&transition.kind));

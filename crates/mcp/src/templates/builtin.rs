@@ -148,7 +148,7 @@ fn push_in(clip: &mut Clip, to: f32) {
 }
 
 fn cut_with(clip: &mut Clip, kind: TransitionKind, duration_us: i64) {
-    clip.transition_in = Some(Transition { kind, duration_us });
+    clip.transition_in = Some(Transition::new(kind, duration_us));
 }
 
 /// Ten shots on a steady 120 beats a minute: a title, a run of fast cuts and a calm end.

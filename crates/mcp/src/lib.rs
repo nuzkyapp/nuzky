@@ -12,6 +12,8 @@ pub mod editors;
 pub mod enhance;
 mod fonts;
 mod foresight;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod gallery_author;
 pub mod glossary;
 mod guide;
 pub mod import;
@@ -482,7 +484,11 @@ fn catalog() -> Result<Vec<Tool>> {
         )?,
         tool::<params::ListPlugins>(
             "list_plugins",
-            "List the user's plugins: small scripts that add an edit Nuzky lacks, or effects that add a look to clips, kept in Nuzky's plugins folder and shown in the app's Plugins panel. Each has id, status (\"ok\", or \"broken\" with error saying why), manifest (name, description, action or actions (its buttons), version, needs, inputs with their types, bounds, defaults and when, sections, files, effects with their params, tools) and readme, runs (whether it has a script) and effects, each with status (\"ok\", or \"broken\" with error naming effects/<id>.wgsl and the line). api is the plugin API this Nuzky runs (manifest nuzkyPlugin), 3; plugins for 1 and 2 run too. fullAccess (API 3) means its script may read and write files, use the internet and run programs once the user allowed this version in the app (allowed); only the user runs it. needs is what a plugin reads beyond the project: words (the transcript), and from API 2 silences, loudness and beats, which Nuzky finds in the sound of every media clip with sound and gives in timeline microseconds, as nuzky://plugin-guide describes. tools (API 2) are the Nuzky tools it may call after its edits: build_captions, apply_zooms and apply_motion. guide: true also returns the guide to writing one (nuzky://plugin-guide); read it before save_plugin.",
+            "List the user's plugins: small scripts that add an edit Nuzky lacks, or effects that add a look to clips, kept in Nuzky's plugins folder and shown in the app's Plugins panel. Each has id, status (\"ok\", or \"broken\" with error saying why), manifest (name, description, action or actions (its buttons), version, needs, inputs with their types, bounds, defaults and when, sections, files, effects with their params, tools) and readme, runs (whether it has a script) and effects, each with status (\"ok\", or \"broken\" with error naming effects/<id>.wgsl and the line). api is the plugin API this Nuzky runs (manifest nuzkyPlugin), 4; plugins for 1 to 3 run too. An effect whose kind is \"transition\" goes on a cut with setTransition's look, the others on a clip with setEffects. fullAccess (API 3) means its script may read and write files, use the internet and run programs once the user allowed this version in the app (allowed); only the user runs it. needs is what a plugin reads beyond the project: words (the transcript), and from API 2 silences, loudness and beats, which Nuzky finds in the sound of every media clip with sound and gives in timeline microseconds, as nuzky://plugin-guide describes. tools (API 2) are the Nuzky tools it may call after its edits: build_captions, apply_zooms and apply_motion. guide: true also returns the guide to writing one (nuzky://plugin-guide); read it before save_plugin.",
+        )?,
+        tool::<params::PluginGallery>(
+            "plugin_gallery",
+            "Effects, transitions and colour looks other people shared, for when neither Nuzky's own nor list_plugins' has the look the user wants. Reads github.com/nuzkyapp/nuzky-plugins, so call it only when the user wants a new look. Without install: plugins, each with id, name, description, version, author, license, size in bytes, state (available, installed, update, changed, clash, newer, refused) and looks (id, name, kind: effect, color or transition). install: the id of one to add; Nuzky checks every file against the list and each shader before it saves anything, and none can run a program, read files or reach the network. Then put it on: effect and color with setEffects, a transition with setTransition's look, each with plugin, effect, name and version as this answers in use. Needs --allow-write; the project is not touched. Errors: GALLERY_ASK_USER (it has a script, or another version is on this computer: the user installs it in Plugins, Gallery), GALLERY_GONE, GALLERY_BROKEN, GALLERY_CORRUPT, OFFLINE.",
         )?,
         tool::<params::SavePlugin>(
             "save_plugin",

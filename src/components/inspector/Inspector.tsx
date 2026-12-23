@@ -1,13 +1,12 @@
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { AudioLines, Blend, Captions, Film, Image as ImageIcon, Layers, Shapes, SlidersHorizontal, Type } from "lucide-react";
-import { TRANSITIONS } from "../../lib/presets";
 import { useAgentCursor } from "../../lib/agentCursor";
 import { useCover } from "../../lib/cover";
 import { useGallery } from "../../lib/gallery";
 import { usePlugins } from "../../lib/plugins";
 import { adjustmentName } from "../../lib/effects";
-import { findClip, isCaptionTrack, isFreeze, mainCuts, stemName, useEditor } from "../../lib/store";
+import { findClip, isCaptionTrack, isFreeze, mainCuts, stemName, transitionLabel, useEditor } from "../../lib/store";
 import { formatDuration, formatTime } from "../../lib/time";
 import { fillsFrame, graphicInputs, graphicName, personModels } from "../../lib/graphics";
 import { shapeName } from "../../lib/shapes";
@@ -159,7 +158,7 @@ function CutInspector({ clipId }: { clipId: string }) {
       {/* The icon says what is selected, like for clips; a kind icon such as Slide left's arrow would read as "back". */}
       <InspectorHeader
         icon={Blend}
-        title={t ? (TRANSITIONS.find((k) => k.kind === t.kind)?.label ?? "Transition") : "Cut"}
+        title={t ? transitionLabel(t) : "Cut"}
         detail={`${t ? "Transition · " : ""}cut at ${formatTime(cut.atUs)}`}
       />
       <div className="scroll-shown min-h-0 flex-1 overflow-y-auto">

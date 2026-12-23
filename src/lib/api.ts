@@ -520,6 +520,8 @@ export const api = {
   showPluginFolder: (id: string | null) => invoke<void>("show_plugin_folder", { id }),
   /** The plugin gallery's plugins and what installing each would do here; `refresh` reads its list from GitHub again. */
   galleryPlugins: (refresh: boolean) => invoke<GalleryPlugin[]>("gallery_plugins", { refresh }),
+  /** The picture of one of a gallery plugin's looks, as a data URL. */
+  galleryPreview: (id: string, look: string) => invoke<string>("gallery_preview", { id, look }),
   /** Installs it without running it; `replacing` is the state the user agreed to replace, whose folder goes to the Trash. */
   installGalleryPlugin: (id: string, key: string, replacing: GalleryState | null, progress: Channel<number>) =>
     invoke<GalleryPlugin[]>("install_gallery_plugin", { id, key, replacing, progress }),

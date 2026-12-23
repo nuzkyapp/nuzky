@@ -154,14 +154,23 @@ pub(crate) const TOOLS: &[Rules] = &[
     rules("set_cut_level", Never, false, true, false),
     // Plugins live in Nuzky's data, not the project; saving keeps the files it replaces.
     rules("list_plugins", Always, false, true, false),
+    // Installing writes a plugin that is not there yet into Nuzky's data and replaces nothing.
+    rules("plugin_gallery", When(|args| args["install"].is_null()), false, true, false),
     rules("save_plugin", Never, false, false, false),
     // A dry run of any of its actions applies the edits to a copy; the script runs as a job of the caller's run.
     rules("run_plugin", When(|args| args["dry_run"] == true), true, false, true),
 ];
 
 /// Tools that reach the internet.
-pub(crate) const ONLINE: &[&str] =
-    &["search_sounds", "add_sound", "mix_sound", "add_youtube_video", "import_web_image", "measure_template"];
+pub(crate) const ONLINE: &[&str] = &[
+    "search_sounds",
+    "add_sound",
+    "mix_sound",
+    "add_youtube_video",
+    "import_web_image",
+    "measure_template",
+    "plugin_gallery",
+];
 
 /// What an agent on a copy of the project may not do: what it would leave outside the copy, or with the project the
 /// user has open. The copies' work comes together in that project, and exporting it comes after.
@@ -173,6 +182,7 @@ pub(crate) const NOT_ON_A_COPY: &[&str] = &[
     "make_reels",
     "change_style",
     "set_cut_level",
+    "plugin_gallery",
     "save_plugin",
     "suggest_options",
     "save_template",
@@ -296,6 +306,7 @@ mod tests {
                 "text_styles",
                 "search_sounds",
                 "list_plugins",
+                "plugin_gallery",
                 "clip_metadata",
                 "frame_sheet",
                 "quiet_point",

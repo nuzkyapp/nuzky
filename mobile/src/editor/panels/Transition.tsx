@@ -32,7 +32,7 @@ import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { transitionScene } from '../../../../src/lib/tileScenes';
-import { applyToAllBlocker, cutsToMatch, onAllCuts, transitionName } from '../../../../src/lib/transitions';
+import { applyToAllBlocker, cutsToMatch, onAllCuts, transitionLabel, transitionName } from '../../../../src/lib/transitions';
 import type { TransitionKind } from '../../../../src/lib/types';
 import { edit, message, useEngine } from '../../engine';
 import { sayDone, sayWhy } from '../../Messages';
@@ -109,12 +109,12 @@ export function TransitionTool({ project }: { project: Project }) {
     const { transition, cuts } = cutsToMatch(project, clipId);
     if (!transition) return;
     edit(cuts.map((c) => ({ type: 'setTransition', clipId: c.clipId, transition })))
-      .then((done) => sayDone(onAllCuts(project, transition.kind), done))
+      .then((done) => sayDone(onAllCuts(project, transition), done))
       .catch((e) => useEngine.setState({ error: message(e) }));
   };
   const span = maxUs - MIN_US;
   const tiles = [{ kind: null, label: 'None', Icon: Ban }, ...TRANSITIONS].map(({ kind, label, Icon }): Tile => {
-    const on = (transition?.kind ?? null) === kind;
+    const on = !transition?.look && (transition?.kind ?? null) === kind;
     return {
       id: label,
       label,
@@ -127,7 +127,7 @@ export function TransitionTool({ project }: { project: Project }) {
   });
 
   return (
-    <ToolPanel title="Transition" detail={`Cut at ${time(clips[i].startUs, true)}`} dock>
+    <ToolPanel title="Transition" detail={`Cut at ${time(clips[i].startUs, true)}${transition?.look ? `, ${transitionLabel(transition)}` : ''}`} dock>
       <TileRow label="Transition" project={project} tiles={tiles} frames />
       <View style={styles.row}>
         <Text style={styles.rowLabel}>Duration</Text>

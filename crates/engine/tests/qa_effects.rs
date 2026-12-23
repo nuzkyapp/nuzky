@@ -281,6 +281,86 @@ fn a_gpu_that_never_finishes_ends_the_frame_within_seconds() {
     assert!(matches!(plugin_effects::lookup(&data().join("plugins"), "never-ends", "scanlines"), Lookup::Broken(_)));
 }
 
+/// A plugin's transition starts on the outgoing clip and ends on the incoming one, the same in a smaller preview and the
+/// export. Without its plugin, and once it hung the GPU, the cut has the plain transition the project names beside it.
+#[test]
+fn a_plugin_transition_draws_between_two_clips_and_leaves_a_plain_one_without_it() {
+    if !available() {
+        return;
+    }
+    let sweep = "fn transition(p: Pixel) -> vec4<f32> {\n    return select(nuzky_from(p.uv), nuzky_to(p.uv), p.uv.x < p.progress);\n}\n";
+    let folder = data().join("plugins/sweep");
+    std::fs::create_dir_all(folder.join("effects")).unwrap();
+    let manifest = |version: &str| {
+        serde_json::json!({"nuzkyPlugin": plugin_effects::API, "id": "sweep", "name": "Sweep", "description": "Sweeps.",
+            "version": version, "effects": [{"id": "sweep", "name": "Sweep", "kind": "transition"}]})
+        .to_string()
+    };
+    std::fs::write(folder.join("plugin.json"), manifest("1.0.0")).unwrap();
+    std::fs::write(folder.join("effects/sweep.wgsl"), sweep).unwrap();
+    let d = dir("effects-transition");
+    let video = rotated(&d);
+    let mut plain = project(&video, 400_000);
+    let mut second = plain.tracks[0].clips[0].clone();
+    (second.id, second.start_us) = ("second".into(), 400_000);
+    second.transition_in = Some(Transition::new(TransitionKind::Dissolve, 200_000));
+    if let ClipContent::Media { adjust, .. } = &mut second.content {
+        adjust.saturation = -1.0;
+    }
+    plain.tracks[0].clips.push(second);
+    let mut swept = plain.clone();
+    let look = Effect {
+        plugin: "sweep".into(),
+        effect: "sweep".into(),
+        name: "Sweep".into(),
+        version: "1.0.0".into(),
+        params: BTreeMap::new(),
+    };
+    swept.tracks[0].clips[1].transition_in.as_mut().unwrap().look = Some(look);
+    let mut alone = plain.clone();
+    alone.tracks[0].clips[1].transition_in = None;
+
+    let (w, h) = (plain.canvas.width, plain.canvas.height);
+    let mut renderer = Renderer::new().unwrap();
+    renderer.use_mattes(d.join("cache"), Pending::Original);
+    let mut draw = |p: &Project, t: i64, w: u32, h: u32| renderer.render(p, t, w, h, Wait::Exact, false).unwrap();
+    let start = draw(&swept, 300_000, w, h);
+    assert!(mae(&start, &draw(&alone, 300_000, w, h)) < 1.0, "it starts on the outgoing clip");
+    let half = draw(&swept, 400_000, w, h);
+    let grey = |x: u32| {
+        let at = ((h / 2 * w + x) * 4) as usize;
+        half[at..at + 3].iter().max().unwrap() - half[at..at + 3].iter().min().unwrap() < 4
+    };
+    assert!((2..w / 2 - 2).all(grey), "the incoming clip fills the left half");
+    assert!(!(w / 2 + 2..w - 2).all(grey), "the outgoing clip keeps the right half");
+    let small = draw(&swept, 400_000, w / 2, h / 2);
+    assert!((1..w / 4 - 1).all(|x| {
+        let at = ((h / 4 * (w / 2) + x) * 4) as usize;
+        small[at..at + 3].iter().max().unwrap() - small[at..at + 3].iter().min().unwrap() < 6
+    }));
+    let dissolved = draw(&plain, 400_000, w, h);
+    assert!(mae(&half, &dissolved) > 3.0);
+
+    std::fs::write(folder.join("plugin.json"), manifest("1.10.0")).unwrap();
+    let issues = plugin_effects::issues(&swept);
+    assert_eq!((issues[0].installed.as_deref(), issues[0].transition), (Some("1.10.0"), true), "{issues:?}");
+    assert_eq!(draw(&swept, 400_000, w, h), half, "another version still draws");
+
+    let mut stuck = Renderer::new().unwrap();
+    stuck.set_gpu_timeout(Duration::from_millis(200));
+    stuck.hang_gpu(1);
+    let without = stuck.render(&swept, 400_000, w, h, Wait::Exact, false).unwrap();
+    assert!(mae(&without, &dissolved) < 1.0, "a transition that hangs leaves the plain one");
+    assert!(plugin_effects::issues(&swept)[0].sentence().starts_with("Sweep has an error, so its cut has a plain"));
+
+    std::fs::rename(&folder, d.join("sweep")).unwrap();
+    assert!(mae(&draw(&swept, 400_000, w, h), &dissolved) < 0.01, "without the plugin the cut dissolves");
+    let out = d.join("export.mp4");
+    let options = ExportOptions { preset: "ultrafast".into(), replace_existing: true, ..Default::default() };
+    let measured = export(&swept, &d.join("cache"), &out, &options, &AtomicBool::new(false), |_| {}).unwrap();
+    assert_eq!(measured.drawn_without, ["Sweep"]);
+}
+
 /// An export's cancel ends the wait for a GPU that does not finish, and does not count against the effect.
 #[test]
 fn cancel_ends_the_wait_for_a_stuck_gpu() {

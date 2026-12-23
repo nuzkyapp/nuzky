@@ -1352,7 +1352,7 @@ mod tests {
                 },
             );
             if id == "b" {
-                clip.transition_in = Some(Transition { kind: TransitionKind::Dissolve, duration_us: 400_000 });
+                clip.transition_in = Some(Transition::new(TransitionKind::Dissolve, 400_000));
             }
             project.tracks[0].clips.push(clip);
         }
@@ -1436,7 +1436,7 @@ mod tests {
                 },
             );
             if id == "b" {
-                clip.transition_in = Some(Transition { kind: TransitionKind::Dissolve, duration_us: 400_000 });
+                clip.transition_in = Some(Transition::new(TransitionKind::Dissolve, 400_000));
             }
             project.tracks[0].clips.push(clip);
         }

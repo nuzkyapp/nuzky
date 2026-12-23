@@ -624,7 +624,7 @@ impl Backend {
                 crate::caption_styles::text_styles(&state.project.canvas)
             }
             #[cfg(any(target_os = "ios", target_os = "android"))]
-            "list_plugins" | "save_plugin" | "run_plugin" => {
+            "list_plugins" | "plugin_gallery" | "save_plugin" | "run_plugin" => {
                 anyhow::bail!("PLUGINS_UNAVAILABLE: plugins do not run on this device")
             }
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -635,6 +635,18 @@ impl Backend {
                     result["guide"] = json!(plugins::GUIDE);
                 }
                 Ok(result)
+            }
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            "plugin_gallery" => {
+                let a: PluginGallery = parse(arguments)?;
+                let (gallery, dir) = (crate::plugin_gallery::fetch()?, plugins::dir()?);
+                match a.install {
+                    None => Ok(json!({"plugins": crate::plugin_gallery::looks(&gallery, &dir)})),
+                    Some(id) => {
+                        let added = crate::plugin_gallery::install_looks(&gallery, &id, &dir, || false)?;
+                        Ok(json!({"installed": crate::plugin_gallery::brief(&added), "use": added.uses()}))
+                    }
+                }
             }
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             "save_plugin" => {
@@ -4498,7 +4510,20 @@ pub(crate) fn state_value(state: &SessionState, args: State) -> Result<Value> {
     if !effects.is_empty() {
         let issues: Vec<Value> = effects
             .iter()
-            .map(|i| json!({"plugin": i.plugin, "effect": i.effect, "clip_ids": i.clip_ids, "message": i.sentence()}))
+            .map(|i| {
+                let mut issue = json!({"plugin": i.plugin, "effect": i.effect, "clip_ids": i.clip_ids,
+                    "message": i.sentence()});
+                if i.transition {
+                    issue["transition"] = json!(true);
+                }
+                if !i.version.is_empty() {
+                    issue["version"] = json!(i.version);
+                }
+                if let Some(installed) = &i.installed {
+                    issue["installed_version"] = json!(installed);
+                }
+                issue
+            })
             .collect();
         object.insert("effect_issues".into(), json!(issues));
     }

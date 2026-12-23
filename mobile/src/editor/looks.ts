@@ -64,7 +64,7 @@ export function removeLut({ id, name }: LutInfo) {
 
 /**
  * An effect on the project's clips that this phone draws without: a plugin's, with `newer` one of Nuzky's own that only a
- * newer Nuzky has, or with `broken` one that failed to draw.
+ * newer Nuzky has, or with `broken` one that failed to draw. A transition is one too: its cut has a plain one instead.
  */
 type EffectIssue = { plugin: string; effect: string; name: string; newer: boolean; broken: string | null; clipIds: string[] };
 
@@ -94,7 +94,10 @@ export function withoutText({ effects, newer, broken, luts }: Without, what: str
 const looksUsed = perProject((project) =>
   JSON.stringify(
     project.tracks.flatMap((t) =>
-      t.clips.map((c) => [lutOf(lookOf(c)?.lut)?.id, ...(c.effects ?? []).map((e) => `${e.plugin}/${e.effect}`)]),
+      t.clips.map((c) => [
+        lutOf(lookOf(c)?.lut)?.id,
+        ...[...(c.effects ?? []), ...(c.transitionIn?.look ? [c.transitionIn.look] : [])].map((e) => `${e.plugin}/${e.effect}`),
+      ]),
     ),
   ),
 );

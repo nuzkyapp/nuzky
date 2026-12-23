@@ -1,0 +1,19 @@
+{
+  "nuzkyPlugin": 4,
+  "id": "rain-on-glass",
+  "name": "Rain on glass",
+  "description": "The clip as seen through a wet window: a misty pane, small drops that sit still and big ones that run down.",
+  "version": "1.0.0",
+  "author": "Nuzky",
+  "license": "GPL-3.0-or-later",
+  "effects": [
+    {
+      "id": "rain-on-glass",
+      "name": "Rain on glass",
+      "params": [
+        { "type": "number", "id": "rain", "label": "Rain", "min": 0, "max": 1, "step": 0.05, "default": 0.7 },
+        { "type": "number", "id": "mist", "label": "Mist", "min": 0, "max": 1, "step": 0.05, "default": 0.2 }
+      ]
+    }
+  ]
+}

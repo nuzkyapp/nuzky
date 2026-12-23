@@ -4,10 +4,10 @@ import { api, errorText, plainError } from "./api";
 import { closeSource, sourceOpen, toggleSourcePlay } from "./source";
 import { transformAtPlayhead } from "./keyframes";
 import { DEFAULT_TRANSITION_US, canvasUnit } from "./presets";
-import { cutsToMatch, mainCuts, onAllCuts, type Cut } from "./transitions";
+import { cutsToMatch, mainCuts, onAllCuts, sameTransition, type Cut } from "./transitions";
 import { soundStart } from "./soundPlace";
 import { clipAssets } from "./usage";
-import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, Stabilize, ModelQuestion, Stem, Track, Transform, TransitionKind, ZoomsApplied } from "./types";
+import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, Stabilize, ModelQuestion, Stem, Track, Transform, Transition, TransitionKind, ZoomsApplied } from "./types";
 import { shownKey } from "./keys";
 import { allClips, attributeTargets, copiesOf, duplicateEdits, findClip, isFreeze, lookNames, mainClips, MIN_ZOOM, onVideoTrack, perProject, projectDuration, rotateEdits, sideEdits, splitBlocker, splitEdits, splitTargets, transformEdit, type TransformPatch } from "./project";
 import { usePreview } from "./preview";
@@ -762,10 +762,10 @@ export function openCut(clipId: string) {
 }
 
 /** Puts `kind` on the cut before `clipId`, at the length the cut has or the default one, then opens the cut. */
-export async function addTransition(clipId: string, kind: TransitionKind = "dissolve") {
+export async function addTransition(clipId: string, kind: TransitionKind = "dissolve", look?: Transition["look"]) {
   const snap = await useEditor.getState().edit((project) => {
     const cut = mainCuts(project).find((c) => c.clipId === clipId);
-    return cut ? { type: "setTransition", clipId, transition: { kind, durationUs: cut.transition?.durationUs ?? DEFAULT_TRANSITION_US } } : null;
+    return cut ? { type: "setTransition", clipId, transition: { kind, durationUs: cut.transition?.durationUs ?? DEFAULT_TRANSITION_US, look } } : null;
   });
   if (snap) openCut(clipId);
   return snap;
@@ -781,9 +781,11 @@ export function addTransitionHere() {
   else void addTransition(target.clipId);
 }
 
-/** The kinds on the project's cuts, each once, in the order of the cuts. */
-export function kindsInUse(project: Project): TransitionKind[] {
-  return [...new Set(mainCuts(project).flatMap((c) => (c.transition ? [c.transition.kind] : [])))];
+/** The transitions on the project's cuts, each once, in the order of the cuts. */
+export function transitionsInUse(project: Project): Pick<Transition, "kind" | "look">[] {
+  const used: Pick<Transition, "kind" | "look">[] = [];
+  for (const { transition: t } of mainCuts(project)) if (t && !used.some((u) => sameTransition(t, u))) used.push(t);
+  return used;
 }
 
 /** Gives every cut on the main track the kind and length of the cut before `clipId`, as one step, and says so. */
@@ -793,7 +795,7 @@ export async function applyTransitionToAll(clipId: string) {
   const snap = await edit((project) => {
     const { transition, cuts } = cutsToMatch(project, clipId);
     if (!transition || cuts.length === 0) return null;
-    said = onAllCuts(project, transition.kind);
+    said = onAllCuts(project, transition);
     return cuts.map((c) => ({ type: "setTransition", clipId: c.clipId, transition }) satisfies EditCmd);
   });
   if (snap) toast({ kind: "info", text: said, action: undoAction(snap) });

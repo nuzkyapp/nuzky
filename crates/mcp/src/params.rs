@@ -250,15 +250,21 @@ pub struct ListPlugins {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct PluginGallery {
+    /// The id of a plugin of the gallery to add to this computer.
+    pub install: Option<String>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SavePlugin {
     /// plugin.json: {nuzkyPlugin: 2, id, name, description, version, action? or actions?, needs?, inputs?, sections?,
-    /// files?, effects?}.
+    /// files?, effects?}; 4 for an effect with a kind.
     pub manifest: serde_json::Value,
     /// plugin.js, which defines function run(ctx); left out keeps the plugin's own, and a plugin that only adds
     /// effects needs none.
     pub script: Option<String>,
-    /// WGSL of the manifest's effects by effect id, each defining fn effect(p: Pixel) -> vec4<f32>; one left out
-    /// keeps its file.
+    /// WGSL of the manifest's effects by effect id, each defining fn effect(p: Pixel) -> vec4<f32>, or fn transition
+    /// for one of kind transition; one left out keeps its file.
     #[serde(default)]
     pub effects: std::collections::BTreeMap<String, String>,
     /// README.md; left out keeps the plugin's README.

@@ -1,8 +1,10 @@
 //! Effects from plugins: one WGSL function each, `fn effect(p: Pixel) -> vec4<f32>` in
 //! `plugins/<id>/effects/<effect>.wgsl`. Nuzky checks the function with naga, wraps it in a shader of its own that
 //! owns the only texture and uniform, and draws a clip's picture through it before the compositor places the layer,
-//! so the preview, export, saved frames and covers show the same thing. The project keeps only the effect's name and
-//! values; a computer without the plugin opens and exports the project without the effect and says so.
+//! so the preview, export, saved frames and covers show the same thing. The project keeps only the effect's name,
+//! version and values; a computer without the plugin opens and exports the project without the effect and says so.
+//! An effect whose manifest says `"kind": "transition"` writes `fn transition(p: Pixel) -> vec4<f32>` instead and gets
+//! the pictures before and after a cut; one of `"kind": "color"` sees only its own pixel.
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
@@ -13,10 +15,12 @@ use std::time::SystemTime;
 use naga::{AddressSpace, Expression, Handle, Statement, TypeInner};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Effect, EffectValue, Project};
+use crate::model::{Clip, Effect, EffectValue, Project};
 
-/// The plugin API whose manifests may hold effects; the same as `nuzky_mcp::plugins::API`.
-pub const API: u64 = 2;
+/// The newest plugin API, which `nuzky_mcp::plugins` runs too. Manifests hold effects from API 2 on.
+pub const API: u64 = 4;
+/// The first API whose effects have a `kind`.
+pub const KINDS_API: u64 = 4;
 pub const MAX_SOURCE_BYTES: u64 = 16 << 10;
 /// Floats the params of one effect take together: a number or a toggle takes one, a colour three.
 pub const MAX_PARAM_FLOATS: usize = 16;
@@ -26,10 +30,64 @@ pub const MAX_EXPRESSIONS: usize = 4096;
 pub const MAX_SOURCE_READS: usize = 16;
 /// The largest value an effect's own code may hold, so no shader asks the GPU for megabytes per pixel.
 const MAX_VARIABLE_BYTES: u32 = 1024;
-/// Nuzky's functions an effect may call; the others are its own parts, such as the texel read `nuzky_source` counts.
-const HELPERS: [&str; 6] =
-    ["nuzky_source", "nuzky_hash", "nuzky_random", "nuzky_noise", "nuzky_duration", "nuzky_frame"];
+/// Nuzky's functions every effect may call; the others are its own parts, such as the texel read `nuzky_source` counts.
+const HELPERS: [&str; 4] = ["nuzky_hash", "nuzky_random", "nuzky_noise", "nuzky_duration"];
 const MAX_MANIFEST_BYTES: u64 = 64 << 10;
+
+/// What an effect draws over, which decides the function it writes and what that may read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EffectKind {
+    /// A clip's picture.
+    #[default]
+    Effect,
+    /// A clip's colours: it gets its own pixel and reads no other.
+    Color,
+    /// The frame between two clips, from the picture of the first and of the second.
+    Transition,
+}
+
+impl EffectKind {
+    fn function(self) -> &'static str {
+        if self == Self::Transition { "transition" } else { "effect" }
+    }
+
+    /// Nuzky's functions that read a picture, each of which counts as a read.
+    fn sources(self) -> &'static [&'static str] {
+        match self {
+            Self::Effect => &["nuzky_source"],
+            Self::Color => &[],
+            Self::Transition => &["nuzky_from", "nuzky_to"],
+        }
+    }
+
+    fn may_call(self, name: &str) -> bool {
+        HELPERS.contains(&name) || self.sources().contains(&name) || (self != Self::Transition && name == "nuzky_frame")
+    }
+
+    /// A message about an effect in the words of this kind.
+    fn worded(self, why: String) -> String {
+        let words: &[(&str, &str)] = match self {
+            Self::Effect => &[],
+            Self::Color => &[
+                ("an effect", "a colour effect"),
+                ("read the picture with nuzky_source(uv)", "its colour is p.color"),
+                ("only nuzky_source, nuzky_hash", "only nuzky_hash"),
+            ],
+            Self::Transition => &[
+                ("fn effect(", "fn transition("),
+                ("an effect", "a transition"),
+                ("effect must", "transition must"),
+                ("effect reads the picture", "transition reads the pictures"),
+                ("effect takes", "transition takes"),
+                ("the picture with nuzky_source(uv)", "the pictures with nuzky_from(uv) and nuzky_to(uv)"),
+                ("through nuzky_source", "through nuzky_from and nuzky_to"),
+                ("only nuzky_source,", "only nuzky_from, nuzky_to,"),
+            ],
+        };
+        words.iter().fold(why, |why, (from, to)| why.replace(from, to))
+    }
+}
 
 /// An effect's setting, the same shapes as a plugin's number, toggle and colour inputs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -101,8 +159,14 @@ impl EffectParam {
 pub struct EffectDef {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "is_effect")]
+    pub kind: EffectKind,
     #[serde(default)]
     pub params: Vec<EffectParam>,
+}
+
+fn is_effect(kind: &EffectKind) -> bool {
+    *kind == EffectKind::Effect
 }
 
 impl EffectDef {
@@ -193,16 +257,7 @@ pub fn check_defs(defs: &[EffectDef]) -> Result<(), String> {
 
 /// What the effect's function gets for each pixel, and the helpers it may call. Every name that starts with
 /// `nuzky_` is Nuzky's.
-const WRAPPER: &str = r#"
-struct Pixel {
-    uv: vec2<f32>,
-    color: vec4<f32>,
-    size: vec2<f32>,
-    time: f32,
-    seed: u32,
-    params: array<f32, 16>,
-};
-
+const COMMON: &str = r#"
 struct nuzky_uniforms {
     to_texture: vec4<f32>,
     to_upright: vec4<f32>,
@@ -215,6 +270,17 @@ struct nuzky_uniforms {
 };
 @group(0) @binding(0) var<uniform> nuzky_effect: nuzky_uniforms;
 @group(0) @binding(1) var nuzky_tex: texture_2d<f32>;
+"#;
+
+const EFFECT: &str = r#"
+struct Pixel {
+    uv: vec2<f32>,
+    color: vec4<f32>,
+    size: vec2<f32>,
+    time: f32,
+    seed: u32,
+    params: array<f32, 16>,
+};
 
 fn nuzky_texel(p: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     let c = textureLoad(nuzky_tex, clamp(p, vec2<i32>(0), size - 1), 0);
@@ -238,6 +304,69 @@ fn nuzky_source(uv: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), c.a);
 }
 
+fn nuzky_frame() -> vec4<f32> {
+    return nuzky_effect.frame;
+}
+
+fn nuzky_pixel(uv: vec2<f32>) -> Pixel {
+    var p: Pixel;
+    p.uv = uv;
+    p.color = nuzky_source(p.uv);
+    return p;
+}
+"#;
+
+/// The pictures of a transition are whole frames, premultiplied, the same size as the output.
+const TRANSITION: &str = r#"
+struct Pixel {
+    uv: vec2<f32>,
+    progress: f32,
+    size: vec2<f32>,
+    time: f32,
+    seed: u32,
+    params: array<f32, 16>,
+};
+@group(0) @binding(2) var nuzky_next: texture_2d<f32>;
+
+fn nuzky_straight(c: vec4<f32>) -> vec4<f32> {
+    var rgb = select(vec3<f32>(0.0), c.rgb / c.a, c.a > 0.0);
+    if nuzky_effect.info.w > 0.0 {
+        rgb = nuzky_hdr_to_sdr(rgb, nuzky_effect.info.w);
+    }
+    return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), c.a);
+}
+
+fn nuzky_from(uv: vec2<f32>) -> vec4<f32> {
+    let last = vec2<i32>(textureDimensions(nuzky_tex)) - 1;
+    let p = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)) * vec2<f32>(textureDimensions(nuzky_tex)) - 0.5;
+    let i = vec2<i32>(floor(p));
+    let f = fract(p);
+    let zero = vec2<i32>(0);
+    let top = mix(textureLoad(nuzky_tex, clamp(i, zero, last), 0), textureLoad(nuzky_tex, clamp(i + vec2<i32>(1, 0), zero, last), 0), f.x);
+    let bottom = mix(textureLoad(nuzky_tex, clamp(i + vec2<i32>(0, 1), zero, last), 0), textureLoad(nuzky_tex, clamp(i + 1, zero, last), 0), f.x);
+    return nuzky_straight(mix(top, bottom, f.y));
+}
+
+fn nuzky_to(uv: vec2<f32>) -> vec4<f32> {
+    let last = vec2<i32>(textureDimensions(nuzky_next)) - 1;
+    let p = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)) * vec2<f32>(textureDimensions(nuzky_next)) - 0.5;
+    let i = vec2<i32>(floor(p));
+    let f = fract(p);
+    let zero = vec2<i32>(0);
+    let top = mix(textureLoad(nuzky_next, clamp(i, zero, last), 0), textureLoad(nuzky_next, clamp(i + vec2<i32>(1, 0), zero, last), 0), f.x);
+    let bottom = mix(textureLoad(nuzky_next, clamp(i + vec2<i32>(0, 1), zero, last), 0), textureLoad(nuzky_next, clamp(i + 1, zero, last), 0), f.x);
+    return nuzky_straight(mix(top, bottom, f.y));
+}
+
+fn nuzky_pixel(uv: vec2<f32>) -> Pixel {
+    var p: Pixel;
+    p.uv = uv;
+    p.progress = nuzky_effect.clip.y;
+    return p;
+}
+"#;
+
+const SHARED: &str = r#"
 fn nuzky_mix3(v0: vec3<u32>) -> vec3<u32> {
     var v = v0 * 1664525u + 1013904223u;
     v.x += v.y * v.z;
@@ -256,10 +385,6 @@ fn nuzky_hash(v: vec3<u32>) -> u32 {
 
 fn nuzky_duration() -> f32 {
     return nuzky_effect.clip.x;
-}
-
-fn nuzky_frame() -> vec4<f32> {
-    return nuzky_effect.frame;
 }
 
 fn nuzky_random(v: vec3<u32>) -> f32 {
@@ -294,16 +419,15 @@ fn nuzky_vs(@builtin(vertex_index) i: u32) -> nuzky_vertex {
 
 @fragment
 fn nuzky_fs(in: nuzky_vertex) -> @location(0) vec4<f32> {
-    var p: Pixel;
-    p.uv = nuzky_effect.to_upright.xy * in.uv.x + nuzky_effect.to_upright.zw * in.uv.y + nuzky_effect.offsets.zw;
-    p.color = nuzky_source(p.uv);
+    let uv = nuzky_effect.to_upright.xy * in.uv.x + nuzky_effect.to_upright.zw * in.uv.y + nuzky_effect.offsets.zw;
+    var p = nuzky_pixel(uv);
     p.size = nuzky_effect.info.xy;
     p.time = nuzky_effect.info.z;
     p.seed = nuzky_effect.seed.x;
     for (var k = 0; k < 16; k += 1) {
         p.params[k] = nuzky_effect.params[k / 4][k % 4];
     }
-    let c = effect(p);
+    let c = nuzky_function(p);
     // NaN and infinity have every exponent bit set; a compiler may fold `c == c` away.
     let finite = (bitcast<vec4<u32>>(c) & vec4<u32>(0x7f800000u)) != vec4<u32>(0x7f800000u);
     return clamp(select(vec4<f32>(0.0), c, finite), vec4<f32>(0.0), vec4<f32>(1.0));
@@ -311,18 +435,28 @@ fn nuzky_fs(in: nuzky_vertex) -> @location(0) vec4<f32> {
 "#;
 
 /// The whole shader of an effect: its function first, so naga's lines are the file's.
-pub fn shader(source: &str) -> String {
-    format!("{source}\n{WRAPPER}{}", crate::gpu::HDR_WGSL)
+pub fn shader(kind: EffectKind, source: &str) -> String {
+    let own = if kind == EffectKind::Transition { TRANSITION } else { EFFECT };
+    let shared = SHARED.replace("nuzky_function", kind.function());
+    format!("{source}\n{COMMON}{own}{shared}{}", crate::gpu::HDR_WGSL)
 }
 
-/// Names the wrapper declares, so whatever else a shader declares is the plugin's.
-static NUZKY_NAMES: LazyLock<std::collections::HashSet<String>> = LazyLock::new(|| {
-    let module = naga::front::wgsl::parse_str(&shader("fn effect(p: Pixel) -> vec4<f32> { return p.color; }"))
-        .expect("the effect wrapper parses");
-    let mut names: std::collections::HashSet<String> = declared(&module).map(|(name, _)| name.to_owned()).collect();
-    names.remove("effect");
+type Names = std::collections::HashSet<String>;
+
+/// Names the wrapper of a kind declares, so whatever else a shader declares is the plugin's.
+fn nuzky_names(kind: EffectKind) -> &'static Names {
+    static EFFECTS: LazyLock<Names> = LazyLock::new(|| wrapper_names(EffectKind::Effect));
+    static TRANSITIONS: LazyLock<Names> = LazyLock::new(|| wrapper_names(EffectKind::Transition));
+    if kind == EffectKind::Transition { &TRANSITIONS } else { &EFFECTS }
+}
+
+fn wrapper_names(kind: EffectKind) -> Names {
+    let plain = format!("fn {}(p: Pixel) -> vec4<f32> {{ return vec4<f32>(p.uv, 0.0, 1.0); }}", kind.function());
+    let module = naga::front::wgsl::parse_str(&shader(kind, &plain)).expect("the effect wrapper parses");
+    let mut names: Names = declared(&module).map(|(name, _)| name.to_owned()).collect();
+    names.remove(kind.function());
     names
-});
+}
 
 enum Item {
     Function(Handle<naga::Function>),
@@ -370,19 +504,23 @@ fn chain(error: &dyn std::error::Error) -> String {
 
 /// Checks an effect's WGSL as `save_plugin` and the renderer do. The error starts with `line:column: ` when it
 /// points into the file.
-pub fn check(source: &str) -> Result<(), String> {
+pub fn check(kind: EffectKind, source: &str) -> Result<(), String> {
+    checked(kind, source).map_err(|why| kind.worded(why))
+}
+
+fn checked(kind: EffectKind, source: &str) -> Result<(), String> {
     if source.len() as u64 > MAX_SOURCE_BYTES {
         return Err(format!("larger than {} KB", MAX_SOURCE_BYTES >> 10));
     }
     reserved_names(source)?;
-    let full = shader(source);
+    let full = shader(kind, source);
     let module = naga::front::wgsl::parse_str(&full)
         .map_err(|e| located(&full, source.len(), e.labels().map(|(span, _)| span), e.message()))?;
-    rules(&module, &full, source.len())?;
+    rules(kind, &module, &full, source.len())?;
     let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
         .validate(&module)
         .map_err(|e| located(&full, source.len(), e.spans().map(|(span, _)| *span), &chain(e.as_inner())))?;
-    sizes(&module, &info, &|span| at(&full, source.len(), span))
+    sizes(nuzky_names(kind), &module, &info, &|span| at(&full, source.len(), span))
 }
 
 /// Checks code an agent wrote into a shader of Nuzky's own, `host`, in place of `plain`, which does nothing: the same
@@ -499,6 +637,7 @@ pub(crate) fn check_hook(source: &str, host: &str, plain: &str, callable: &[&str
 /// Refuses a value larger than `MAX_VARIABLE_BYTES` anywhere in the effect's own functions: an argument, a result, a
 /// `let` or any expression, as variables are in `rules`.
 fn sizes(
+    names: &Names,
     module: &naga::Module,
     info: &naga::valid::ModuleInfo,
     at: &impl Fn(naga::Span) -> String,
@@ -507,7 +646,7 @@ fn sizes(
     let big = |inner: &TypeInner| inner.size(ctx) > MAX_VARIABLE_BYTES;
     let refused = |span| Err(format!("{}a value takes at most {MAX_VARIABLE_BYTES} bytes", at(span)));
     for (h, function) in module.functions.iter() {
-        if NUZKY_NAMES.contains(function.name.as_deref().unwrap_or_default()) {
+        if names.contains(function.name.as_deref().unwrap_or_default()) {
             continue;
         }
         let ends = function.arguments.iter().map(|a| a.ty).chain(function.result.as_ref().map(|r| r.ty));
@@ -601,7 +740,8 @@ fn reserved_names(source: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn rules(module: &naga::Module, full: &str, source_len: usize) -> Result<(), String> {
+fn rules(kind: EffectKind, module: &naga::Module, full: &str, source_len: usize) -> Result<(), String> {
+    let names = nuzky_names(kind);
     let at = |span| at(full, source_len, span);
     let mut entry_points: Vec<&str> = module.entry_points.iter().map(|e| e.name.as_str()).collect();
     entry_points.sort_unstable();
@@ -612,7 +752,7 @@ fn rules(module: &naga::Module, full: &str, source_len: usize) -> Result<(), Str
         return Err(format!("{}override constants are not allowed", at(module.overrides.get_span(h))));
     }
     for (name, item) in declared(module) {
-        if name.starts_with("nuzky_") && !NUZKY_NAMES.contains(name) {
+        if name.starts_with("nuzky_") && !names.contains(name) {
             let span = match item {
                 Item::Function(h) => module.functions.get_span(h),
                 Item::Other(span) => span,
@@ -622,7 +762,7 @@ fn rules(module: &naga::Module, full: &str, source_len: usize) -> Result<(), Str
     }
     let ctx = module.to_ctx();
     for (h, global) in module.global_variables.iter() {
-        if NUZKY_NAMES.contains(global.name.as_deref().unwrap_or_default()) {
+        if names.contains(global.name.as_deref().unwrap_or_default()) {
             continue;
         }
         let span = module.global_variables.get_span(h);
@@ -633,14 +773,13 @@ fn rules(module: &naga::Module, full: &str, source_len: usize) -> Result<(), Str
             return Err(format!("{}a variable takes at most {MAX_VARIABLE_BYTES} bytes", at(span)));
         }
     }
-    let source = module.functions.iter().find(|(_, f)| f.name.as_deref() == Some("nuzky_source")).map(|(h, _)| h);
     let pixel = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("Pixel")).map(|(h, _)| h);
     let mut effect = None;
     // Callees come before their callers in the arena, so each function's cost is known when a caller needs it.
     let mut cost: HashMap<Handle<naga::Function>, (usize, usize)> = HashMap::new();
     for (h, function) in module.functions.iter() {
         let name = function.name.as_deref().unwrap_or_default();
-        let ours = NUZKY_NAMES.contains(name);
+        let ours = names.contains(name);
         if !ours {
             for (_, local) in function.local_variables.iter() {
                 if module.types[local.ty].inner.size(ctx) > MAX_VARIABLE_BYTES {
@@ -658,14 +797,14 @@ fn rules(module: &naga::Module, full: &str, source_len: usize) -> Result<(), Str
             }
             let helper = |callee: Handle<naga::Function>| {
                 let name = module.functions[callee].name.as_deref().unwrap_or_default();
-                !NUZKY_NAMES.contains(name) || HELPERS.contains(&name)
+                !names.contains(name) || kind.may_call(name)
             };
             statements(&function.body, &at, &helper)?;
-            if name == "effect" {
+            if name == kind.function() {
                 effect = Some((h, function));
             }
         }
-        let mut total = (function.expressions.len(), usize::from(Some(h) == source));
+        let mut total = (function.expressions.len(), usize::from(kind.sources().contains(&name)));
         calls(&function.body, &mut |callee| {
             let (expressions, reads) = cost.get(&callee).copied().unwrap_or_default();
             total = (total.0.saturating_add(expressions), total.1.saturating_add(reads));
@@ -802,6 +941,8 @@ pub struct Loaded {
     /// The hash of its shader: the key of its pipeline and of its place on the broken list.
     pub key: u64,
     pub shader: Arc<str>,
+    /// The version of its plugin; `None` for one built into Nuzky.
+    pub version: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -872,15 +1013,20 @@ static TRANSITIONS: LazyLock<Vec<Arc<Loaded>>> = LazyLock::new(|| {
         default: 0.0,
         unit: None,
     };
-    let def = |id: &str| EffectDef { id: id.into(), name: id.into(), params: vec![progress.clone()] };
+    let def = |id: &str| EffectDef {
+        id: id.into(),
+        name: id.into(),
+        kind: EffectKind::Effect,
+        params: vec![progress.clone()],
+    };
     TRANSITION_SOURCES.iter().map(|(id, source)| built_in_effect(def(id), source)).collect()
 });
 
 fn built_in_effect(def: EffectDef, source: &str) -> Arc<Loaded> {
-    let shader: Arc<str> = shader(source).into();
+    let shader: Arc<str> = shader(def.kind, source).into();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (BUILT_IN, def.id.as_str(), &*shader).hash(&mut hasher);
-    Arc::new(Loaded { def, key: hasher.finish(), shader })
+    Arc::new(Loaded { def, key: hasher.finish(), shader, version: None })
 }
 
 /// The effects built into Nuzky, in the order the app lists them.
@@ -901,6 +1047,18 @@ pub fn find(dir: Option<&Path>, plugin: &str, effect: &str) -> Option<Lookup> {
         Some(why) => Lookup::Broken(why.clone()),
         None => Lookup::Ready(loaded.clone()),
     })
+}
+
+/// `find` for a place that takes a transition, or one that takes anything but.
+pub fn find_for(dir: Option<&Path>, effect: &Effect, transition: bool) -> Option<Lookup> {
+    match find(dir, &effect.plugin, &effect.effect) {
+        Some(Lookup::Ready(loaded)) if (loaded.def.kind == EffectKind::Transition) != transition => {
+            let (is, wanted) =
+                if transition { ("not a transition", "a cut") } else { ("a transition", "a clip's effects") };
+            Some(Lookup::Broken(format!("effects/{}.wgsl: it is {is}, so it cannot be {wanted}", effect.effect)))
+        }
+        found => found,
+    }
 }
 
 /// The folder of the user's plugins in Nuzky's data.
@@ -954,11 +1112,12 @@ fn read(path: &Path, max: u64) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|_| "unreadable".into())
 }
 
-/// The effects a plugin's manifest declares, checked.
-fn manifest_effects(folder: &Path) -> Result<Vec<EffectDef>, String> {
+/// The plugin's version and the effects its manifest declares, checked.
+fn manifest_effects(folder: &Path) -> Result<(String, Vec<EffectDef>), String> {
     let text = read(&folder.join("plugin.json"), MAX_MANIFEST_BYTES).map_err(|e| format!("plugin.json: {e}"))?;
     let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("plugin.json: {e}"))?;
-    if value.get("nuzkyPlugin").and_then(serde_json::Value::as_u64) != Some(API) {
+    let api = value.get("nuzkyPlugin").and_then(serde_json::Value::as_u64);
+    if !api.is_some_and(|api| (2..=API).contains(&api)) {
         return Err("plugin.json: made for another version of Nuzky".into());
     }
     let effects = match value.get("effects") {
@@ -969,14 +1128,15 @@ fn manifest_effects(folder: &Path) -> Result<Vec<EffectDef>, String> {
         return Err(format!("plugin.json: at most {MAX_PLUGIN_EFFECTS} effects"));
     }
     check_defs(&effects).map_err(|e| format!("plugin.json: {e}"))?;
-    Ok(effects)
+    let version = value.get("version").and_then(serde_json::Value::as_str).unwrap_or_default();
+    Ok((version.to_owned(), effects))
 }
 
 fn load(folder: &Path, plugin: &str, effect: &str) -> Lookup {
     if !std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir()) {
         return Lookup::Missing;
     }
-    let defs = match manifest_effects(folder) {
+    let (version, defs) = match manifest_effects(folder) {
         Ok(found) => found,
         Err(why) => return Lookup::Broken(why),
     };
@@ -989,14 +1149,14 @@ fn load(folder: &Path, plugin: &str, effect: &str) -> Lookup {
         Ok(source) => source,
         Err(why) => return Lookup::Broken(format!("{file}: {why}")),
     };
-    if let Err(why) = check(&source) {
+    if let Err(why) = check(def.kind, &source) {
         let separator = if why.starts_with(|c: char| c.is_ascii_digit()) { ":" } else { ": " };
         return Lookup::Broken(format!("{file}{separator}{why}"));
     }
-    let shader: Arc<str> = shader(&source).into();
+    let shader: Arc<str> = shader(def.kind, &source).into();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (plugin, effect, &*shader).hash(&mut hasher);
-    Lookup::Ready(Arc::new(Loaded { def, key: hasher.finish(), shader }))
+    Lookup::Ready(Arc::new(Loaded { def, key: hasher.finish(), shader, version: Some(version) }))
 }
 
 /// Why an effect stopped drawing in this process, if it did.
@@ -1012,17 +1172,24 @@ pub fn mark_broken(key: u64, why: &str) {
     }
 }
 
-/// An effect on the project's clips that this computer draws without, and why.
+/// An effect on the project's clips or a transition between them that this computer draws without, and why, or one it
+/// draws in another version than the project was made with.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EffectIssue {
     pub plugin: String,
     pub effect: String,
     pub name: String,
+    /// The version of its plugin the project was made with; empty when the project does not say.
+    pub version: String,
+    /// It stands between two clips; without it their cut has the plain transition the project names beside it.
+    pub transition: bool,
     /// It is one of Nuzky's own that this Nuzky does not have, so only a newer one draws it.
     pub newer: bool,
     /// What is wrong with an installed effect; `None` when it is not installed.
     pub broken: Option<String>,
+    /// The version installed here, when it is another one. The effect draws, but may look different.
+    pub installed: Option<String>,
     pub clip_ids: Vec<String>,
     /// `sentence`, for the app.
     pub message: String,
@@ -1031,46 +1198,73 @@ pub struct EffectIssue {
 impl EffectIssue {
     /// One sentence for the user.
     pub fn sentence(&self) -> String {
+        let name = &self.name;
+        if let Some(installed) = &self.installed {
+            let version = &self.version;
+            return format!(
+                "{name} may look different here: the project was made with version {version}, and {installed} is installed."
+            );
+        }
+        let without =
+            if self.transition { "its cut has a plain transition instead" } else { "the clip is drawn without it" };
         match &self.broken {
-            None if self.newer => {
-                format!("{} needs a newer Nuzky, so the clip is drawn without it. Update Nuzky to see it.", self.name)
-            }
-            None => format!("{} is not installed on this computer, so the clip is drawn without it.", self.name),
-            Some(why) => format!("{} has an error, so the clip is drawn without it: {why}", self.name),
+            None if self.newer => format!("{name} needs a newer Nuzky, so {without}. Update Nuzky to see it."),
+            None => format!("{name} is not installed on this computer, so {without}."),
+            Some(why) => format!("{name} has an error, so {without}: {why}"),
         }
     }
 }
 
-/// Every effect on the project's clips that is not installed or does not draw, in the order the clips come.
+/// The effects of the project as they are drawn, each with its clip and whether it is the transition into it.
+fn used(project: &Project) -> impl Iterator<Item = (&Clip, &Effect, bool)> {
+    project.tracks.iter().flat_map(|t| &t.clips).flat_map(|clip| {
+        let look = clip.transition_in.as_ref().and_then(|t| t.look.as_ref());
+        let effects = clip.effects.iter().take(crate::model::MAX_CLIP_EFFECTS);
+        effects.map(move |e| (clip, e, false)).chain(look.map(|e| (clip, e, true)))
+    })
+}
+
+/// Every effect and transition of the project that is not installed, does not draw or is installed in another version,
+/// in the order the clips come.
 pub fn issues(project: &Project) -> Vec<EffectIssue> {
     issues_in(project, plugins_dir().as_deref())
 }
 
 pub fn issues_in(project: &Project, dir: Option<&Path>) -> Vec<EffectIssue> {
     let mut out: Vec<EffectIssue> = Vec::new();
-    for clip in project.tracks.iter().flat_map(|t| &t.clips) {
-        for effect in clip.effects.iter().take(crate::model::MAX_CLIP_EFFECTS) {
-            let broken = match find(dir, &effect.plugin, &effect.effect) {
-                Some(Lookup::Ready(_)) => continue,
-                None | Some(Lookup::Missing) => None,
-                Some(Lookup::Broken(why)) => Some(why),
-            };
-            match out.iter_mut().find(|i| i.plugin == effect.plugin && i.effect == effect.effect) {
-                Some(issue) => {
-                    if !issue.clip_ids.contains(&clip.id) {
-                        issue.clip_ids.push(clip.id.clone());
-                    }
+    for (clip, effect, transition) in used(project) {
+        let (broken, installed) = match find_for(dir, effect, transition) {
+            Some(Lookup::Ready(loaded)) => match &loaded.version {
+                Some(installed) if !effect.version.is_empty() && *installed != effect.version => {
+                    (None, Some(installed.clone()))
                 }
-                None => out.push(EffectIssue {
-                    plugin: effect.plugin.clone(),
-                    effect: effect.effect.clone(),
-                    name: display_name(effect),
-                    newer: broken.is_none() && effect.plugin == BUILT_IN,
-                    broken,
-                    clip_ids: vec![clip.id.clone()],
-                    message: String::new(),
-                }),
+                _ => continue,
+            },
+            None | Some(Lookup::Missing) => (None, None),
+            Some(Lookup::Broken(why)) => (Some(why), None),
+        };
+        let same = |i: &&mut EffectIssue| {
+            (&i.plugin, &i.effect, i.transition) == (&effect.plugin, &effect.effect, transition)
+                && (installed.is_none() || i.version == effect.version)
+        };
+        match out.iter_mut().find(same) {
+            Some(issue) => {
+                if !issue.clip_ids.contains(&clip.id) {
+                    issue.clip_ids.push(clip.id.clone());
+                }
             }
+            None => out.push(EffectIssue {
+                plugin: effect.plugin.clone(),
+                effect: effect.effect.clone(),
+                name: display_name(effect),
+                version: effect.version.clone(),
+                transition,
+                newer: broken.is_none() && installed.is_none() && effect.plugin == BUILT_IN,
+                broken,
+                installed,
+                clip_ids: vec![clip.id.clone()],
+                message: String::new(),
+            }),
         }
     }
     for issue in &mut out {
@@ -1084,10 +1278,8 @@ pub fn issues_in(project: &Project, dir: Option<&Path>) -> Vec<EffectIssue> {
 pub fn stamp(project: &Project) -> String {
     let dir = plugins_dir();
     let mut out = String::new();
-    for effect in
-        project.tracks.iter().flat_map(|t| &t.clips).flat_map(|c| c.effects.iter().take(crate::model::MAX_CLIP_EFFECTS))
-    {
-        let state = match find(dir.as_deref(), &effect.plugin, &effect.effect) {
+    for (_, effect, transition) in used(project) {
+        let state = match find_for(dir.as_deref(), effect, transition) {
             Some(Lookup::Ready(loaded)) => {
                 format!("{:016x}{}", loaded.key, serde_json::to_string(&loaded.def).unwrap_or_default())
             }
@@ -1106,7 +1298,7 @@ pub fn exported_without(names: &[String], issues: &[EffectIssue]) -> String {
         return String::new();
     }
     let all: Vec<&String> = names.iter().collect();
-    let absent = |name: &String| issues.iter().find(|i| &i.name == name && i.broken.is_none());
+    let absent = |name: &String| issues.iter().find(|i| &i.name == name && i.broken.is_none() && i.installed.is_none());
     let (absent_ones, broken): (Vec<&String>, Vec<&String>) = names.iter().partition(|name| absent(name).is_some());
     let (newer, missing): (Vec<&String>, Vec<&String>) =
         absent_ones.into_iter().partition(|name| absent(name).is_some_and(|i| i.newer));
@@ -1155,7 +1347,7 @@ mod tests {
     const OK: &str = "fn effect(p: Pixel) -> vec4<f32> {\n    return vec4<f32>(1.0 - p.color.rgb, p.color.a);\n}\n";
 
     fn error(source: &str) -> String {
-        check(source).expect_err("the effect should be refused")
+        check(EffectKind::Effect, source).expect_err("the effect should be refused")
     }
 
     #[test]
@@ -1165,7 +1357,7 @@ mod tests {
         assert_eq!(defs.len(), BUILT_IN_SOURCES.len());
         for (id, source) in BUILT_IN_SOURCES {
             assert!(defs.iter().any(|def| def.id == id), "{id} is in effects.json");
-            check(source).unwrap_or_else(|why| panic!("{id}.wgsl: {why}"));
+            check(EffectKind::Effect, source).unwrap_or_else(|why| panic!("{id}.wgsl: {why}"));
             assert!(matches!(find(None, BUILT_IN, id), Some(Lookup::Ready(_))), "{id} draws without a plugins folder");
         }
         assert_eq!(
@@ -1174,7 +1366,7 @@ mod tests {
         );
         assert!(matches!(find(None, BUILT_IN, "from-a-newer-nuzky"), Some(Lookup::Missing)));
         for (id, source) in TRANSITION_SOURCES {
-            check(source).unwrap_or_else(|why| panic!("{id}.wgsl: {why}"));
+            check(EffectKind::Effect, source).unwrap_or_else(|why| panic!("{id}.wgsl: {why}"));
             assert!(matches!(find(None, BUILT_IN, id), Some(Lookup::Ready(_))));
             assert!(built_in().all(|def| def.id != id), "no list offers what only a transition draws");
         }
@@ -1248,7 +1440,7 @@ mod tests {
                 (0..n).map(|i| format!("nuzky_source(p.uv + vec2<f32>({i}.0 * 0.001, 0.0))")).collect();
             format!("fn effect(p: Pixel) -> vec4<f32> {{\n    return ({}) / {n}.0;\n}}\n", taps.join(" + "))
         };
-        check(&reads(16)).unwrap();
+        check(EffectKind::Effect, &reads(16)).unwrap();
         assert!(error(&reads(17)).contains("17 times"), "{}", error(&reads(17)));
         // Reads hidden in a helper count once per call.
         let helper = "fn tap(uv: vec2<f32>) -> vec4<f32> { return nuzky_source(uv) + nuzky_source(uv.yx); }\n\
@@ -1260,6 +1452,25 @@ mod tests {
         heavy += &(0..12).map(|_| "step(p.uv.x)").collect::<Vec<_>>().join(" + ");
         heavy += ");\n}\n";
         assert!(error(&heavy).contains("operations per pixel"), "{}", error(&heavy));
+    }
+
+    #[test]
+    fn a_transition_reads_both_pictures_and_a_colour_only_its_own_pixel() {
+        let cross = "fn transition(p: Pixel) -> vec4<f32> {\n    return mix(nuzky_from(p.uv), nuzky_to(p.uv), p.progress);\n}\n";
+        check(EffectKind::Transition, cross).unwrap();
+        check(EffectKind::Color, OK).unwrap();
+        let why = check(EffectKind::Transition, OK).unwrap_err();
+        assert!(why.contains("fn transition(p: Pixel)") || why.contains("color"), "{why}");
+        let looped = cross.replace("return", "for (var i = 0; i < 2; i++) {}\n    return");
+        assert!(check(EffectKind::Transition, &looped).unwrap_err().contains("a transition cannot use loops"));
+        let mut many = String::from("fn transition(p: Pixel) -> vec4<f32> {\n    return ");
+        many += &(0..17).map(|i| format!("nuzky_to(p.uv * {i}.0)")).collect::<Vec<_>>().join(" + ");
+        assert!(check(EffectKind::Transition, &(many + ";\n}\n")).unwrap_err().contains("17 times"));
+        let texture = cross.replace("p.progress)", "p.progress) + textureLoad(nuzky_next, vec2<i32>(0), 0)");
+        assert!(check(EffectKind::Transition, &texture).unwrap_err().contains("nuzky_from(uv) and nuzky_to(uv)"));
+        let reading = "fn effect(p: Pixel) -> vec4<f32> { return nuzky_source(p.uv * 0.5); }";
+        let why = check(EffectKind::Color, reading).unwrap_err();
+        assert!(why.contains("a colour effect cannot use") && !why.contains("nuzky_source"), "{why}");
     }
 
     #[test]
@@ -1305,8 +1516,11 @@ mod tests {
             plugin: name.to_lowercase(),
             effect: name.to_lowercase(),
             name: name.into(),
+            version: String::new(),
+            transition: false,
             newer: name == "Hologram",
             broken: broken.map(Into::into),
+            installed: None,
             clip_ids: vec![],
             message: String::new(),
         };

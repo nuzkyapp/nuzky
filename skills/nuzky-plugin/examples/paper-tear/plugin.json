@@ -1,0 +1,20 @@
+{
+  "nuzkyPlugin": 4,
+  "id": "paper-tear",
+  "name": "Paper tear",
+  "description": "The outgoing clip tears off like a sheet of paper, with a ragged white edge, and uncovers the next one.",
+  "version": "1.0.0",
+  "author": "Nuzky",
+  "license": "GPL-3.0-or-later",
+  "effects": [
+    {
+      "id": "paper-tear",
+      "name": "Paper tear",
+      "kind": "transition",
+      "params": [
+        { "type": "number", "id": "rough", "label": "Roughness", "min": 0, "max": 1, "step": 0.05, "default": 0.6 },
+        { "type": "color", "id": "paper", "label": "Paper", "default": "#F4F0E6" }
+      ]
+    }
+  ]
+}

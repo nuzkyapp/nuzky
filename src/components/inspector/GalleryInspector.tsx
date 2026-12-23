@@ -137,6 +137,7 @@ export function GalleryInspector({ plugin: p }: { plugin: GalleryPlugin }) {
           <div className="mt-[3px] truncate text-[12px] text-muted">
             {p.author ? `By ${p.author}` : "From the gallery"}
             {p.version && ` · ${p.version}`}
+            {p.license && ` · ${p.license}`}
           </div>
         </div>
         <IconButton label="Close plugin" className="size-7 shrink-0" onClick={() => openGalleryPlugin(null)}>

@@ -37,7 +37,7 @@ A plugin is a small JavaScript file that reads the project and returns edits, or
 }
 ```
 
-- `nuzkyPlugin` is the plugin API, 3; plugins made for 1 and 2 still run, but one that ships files or effects, or needs silences, loudness or beats, needs 2, and one with `fullAccess` needs 3. `list_plugins` gives the `api` this Nuzky runs, and an older Nuzky refuses a plugin for a newer API with PLUGIN_API_NEWER.
+- `nuzkyPlugin` is the plugin API, 4; plugins made for 1 to 3 still run, but one that ships files or effects, or needs silences, loudness or beats, needs 2, one with `fullAccess` needs 3, and one with an effect's `kind`, `author` or `license` needs 4. `list_plugins` gives the `api` this Nuzky runs, and an older Nuzky refuses a plugin for a newer API with PLUGIN_API_NEWER.
 - `id`: 1 to 40 lowercase letters, digits and dashes, not `nuzky`, which names Nuzky's own effects; also the folder's name. Saving with the same id replaces the plugin and keeps the old files as plugin.prev.json, plugin.prev.js and effects/<id>.prev.wgsl.
 - `name` (at most 40 characters), `description` (300), `version` (20) and `action`, the verb on its button (24, "Run" when left out), or `actions` for several buttons (A richer panel below). Write them in the user's language, plainly, saying what will happen.
 - `needs`: what the plugin reads beyond the project, any of `"words"` (the transcript), `"silences"`, `"loudness"` and `"beats"` (found in the sound; these three need `nuzkyPlugin` 2). Ask only for what `run` uses: finding them in a long video takes a while the first time.
@@ -278,7 +278,7 @@ function run(ctx) {
 
 ## Effects
 
-A plugin can also add a look, such as VHS or a glitch, that the user puts on a video or image clip in the Adjust tab under Effects. An effect is one WGSL function in `effects/<id>.wgsl` that Nuzky calls for every pixel of the clip's picture before it places the clip; its result replaces the picture, so the clip's position, crop, shape, background, Adjust, animations and transitions work as without it. The project keeps only the effect's name and settings: on a computer without the plugin the clip is drawn and exported without it, and Nuzky says so.
+A plugin can also add a look, such as VHS or a glitch, that the user puts on a video or image clip in the Adjust tab under Effects. An effect is one WGSL function in `effects/<id>.wgsl` that Nuzky calls for every pixel of the clip's picture before it places the clip; its result replaces the picture, so the clip's position, crop, shape, background, Adjust, animations and transitions work as without it. The project keeps only the effect's name, version and settings: on a computer without the plugin the clip is drawn and exported without it, and Nuzky says so and offers to look in the Gallery. With another version installed than the project was made with, the effect draws and Nuzky says that it may look different, so raise `version` whenever the look changes.
 
 The manifest lists them in `effects`, at most 8, each with `id` (lowercase letters, digits and dashes, also the file's name), `name` (at most 40 characters) and `params`: `number`, `toggle` and `color` entries written as inputs are. A plugin that only adds effects needs no plugin.js, so it has no button and cannot run after import or before export, and its manifest has no `needs`, `inputs`, `sections`, `actions`, `files` or `tools`, as the VHS example:
 
@@ -355,6 +355,30 @@ Save the effects with the manifest: `save_plugin(manifest, effects: {"vhs": "<th
 
 `setEffects` replaces the clip's effects, at most four, drawn in order; an empty list removes them. `inspect_frames` shows the result; `get_state` lists in `effect_issues` an effect the project is drawn without, with why.
 
+### Transitions and colours
+
+With `"nuzkyPlugin": 4` an effect's `kind` says where it goes: `"effect"` (the default) on a clip, `"color"` on a clip too but listed under Filters, `"transition"` on a cut. Everything above holds for each kind: the file `effects/<id>.wgsl`, `params`, the helpers and the limits.
+
+A colour is `fn effect(p: Pixel) -> vec4<f32>` that works from `p.color` alone: it may not call `nuzky_source`.
+
+A transition is `fn transition(p: Pixel) -> vec4<f32>`, called for every pixel of the frame, not of a clip. `nuzky_from(uv)` reads the picture before the cut and `nuzky_to(uv)` the one after it, together at most 16 times per pixel. Its `Pixel` has `progress`, 0 to 1 over the transition, in place of `color`; `uv` runs over the frame, `size` is the frame in canvas pixels, and `time` and `nuzky_duration()` count the transition. Return exactly `nuzky_from(p.uv)` at `progress` 0 and `nuzky_to(p.uv)` at 1, or the picture jumps where it starts or ends. `nuzky_frame` is not there.
+
+```wgsl
+fn transition(p: Pixel) -> vec4<f32> {
+    let soft = 0.05;
+    let edge = p.progress * (1.0 + soft);
+    return mix(nuzky_from(p.uv), nuzky_to(p.uv), smoothstep(0.0, soft, edge - p.uv.x));
+}
+```
+
+`setTransition` puts it on the cut before a clip. `kind` is the plain transition a computer without the plugin shows, so choose `dissolve`:
+
+```json
+{"type": "setTransition", "clipId": "clip-2", "transition": {"kind": "dissolve", "durationUs": 600000, "look": {"plugin": "paper-tear", "effect": "paper-tear", "name": "Paper tear", "version": "1.0.0", "params": {"rough": 0.6}}}}
+```
+
+Three whole examples beside this guide: `examples/rain-on-glass` (an effect), `examples/paper-tear` (a transition) and `examples/dusk` (a colour).
+
 ## Try it
 
 1. Read `get_state` so you know the project the plugin will meet, and write the plugin for any project, not only this one.
@@ -364,7 +388,17 @@ Save the effects with the manifest: `save_plugin(manifest, effects: {"vhs": "<th
 5. `inspect_frames` where it changed something, and `get_state`. If it is wrong, `end_run` with discard, or keep and `undo_run`, fix the plugin and try again.
 6. Tell the user the plugin is in their Plugins panel, what it does and what its inputs mean. When they want it every time, tell them to turn on Run after import or Run before export there.
 
-To share a plugin, the user proposes its folder to github.com/nuzkyapp/nuzky-plugins, whose Gallery other people install it from. The Gallery installs only `plugin.json`, `plugin.js` (which a plugin that only adds effects leaves out), a `README.md` beside them, the files the manifest's `files` names and `effects/<id>.wgsl` for each of its effects, each of those names in lowercase letters, digits, dots, dashes and `_`, and refuses an effect whose WGSL does not pass the check `save_plugin` makes. The Gallery tells people what the plugin reads and does from its `needs`, `files`, `effects`, `actions` and `fullAccess`, so list exactly what `run` uses. Installing from the Gallery turns off the plugin's Run after import and Run before export.
+## Share it
+
+People find shared plugins in the Gallery of the Plugins tab, and shared effects, transitions and colours also in the Effects, Transitions and Filters tabs. The list is github.com/nuzkyapp/nuzky-plugins; its maintainer reviews every plugin.
+
+1. Put `"nuzkyPlugin": 4`, `author` and `license` into plugin.json, each at most 60 characters. `license` is an SPDX id such as `MIT` or `GPL-3.0-or-later`, and it has to be your own work or allow sharing.
+2. Run `nuzky gallery prepare <folder>`. It draws the picture of each effect, `effects/<id>.jpg`, and then checks the folder exactly as the Gallery does. `--picture <image>` draws over your own picture instead of Nuzky's landscape; give it twice for a transition, from the first to the second.
+3. Open a pull request that adds the folder as `plugins/<id>/`.
+
+A picture is a JPEG 320 pixels wide of frames 180 pixels high one under another, at most 16 and 256 KB: an effect or a transition plays them, a colour has exactly two, without it and with it. The Gallery takes only `plugin.json`, `plugin.js` (which a plugin that only adds effects leaves out), a `README.md` beside them, the files the manifest's `files` names, and `effects/<id>.wgsl` and `effects/<id>.jpg` for each of its effects, each name in lowercase letters, digits, dots, dashes and `_`. It refuses an effect whose WGSL does not pass the check `save_plugin` makes. The Gallery tells people what the plugin reads and does from its `needs`, `files`, `effects`, `actions` and `fullAccess`, so list exactly what `run` uses.
+
+A change needs a higher `version`: projects remember the one they used. Installing from the Gallery turns off the plugin's Run after import and Run before export. A plugin with a script is never installed with one click or by an agent: the user reads what it does in the Gallery first.
 
 ## Errors
 

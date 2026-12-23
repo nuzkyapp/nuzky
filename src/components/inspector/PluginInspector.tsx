@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
 import { Eye, MoreHorizontal, Sparkles, X } from "lucide-react";
 import { describePeek } from "../../lib/peek";
-import { ADD_EFFECTS, allowPlugin, fixable, fixWithAi, own, plainDetail, pluginBlocked, previewPlugin, runPlugin, setAuto, setValue, shownInputs, toolsLine, usePlugins, valuesFor, type Plugin, type PluginInput, type PluginRow, type PluginValue, type Trigger } from "../../lib/plugins";
+import { whereAdded, allowPlugin, fixable, fixWithAi, own, plainDetail, pluginBlocked, previewPlugin, runPlugin, setAuto, setValue, shownInputs, toolsLine, usePlugins, valuesFor, type Plugin, type PluginInput, type PluginRow, type PluginValue, type Trigger } from "../../lib/plugins";
 import { useSpeech, useTranscriptView } from "../../lib/speech";
 import { errorText, plainError } from "../../lib/api";
 import { useEditor } from "../../lib/store";
@@ -325,7 +325,7 @@ function AutoSwitches({ plugin: p }: { plugin: Plugin }) {
 /** The looks the plugin adds, each saying when it can't draw, and where they are added. */
 function PluginEffects({ plugin: p }: { plugin: Plugin }) {
   return (
-    <Section title="Effects">
+    <Section title="Looks">
       {p.effects.map((e) => (
         <div key={e.id} data-plugin-effect={e.id} className="flex flex-col items-start gap-1">
           <span className="text-[12px] font-medium text-fg/80">{e.name}</span>
@@ -339,7 +339,7 @@ function PluginEffects({ plugin: p }: { plugin: Plugin }) {
           )}
         </div>
       ))}
-      <p className="text-[12px] text-muted">{p.runs ? ADD_EFFECTS : pluginBlocked(p, false)}</p>
+      <p className="text-[12px] text-muted">{whereAdded(p)}</p>
     </Section>
   );
 }
