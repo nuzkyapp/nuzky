@@ -48,6 +48,13 @@ fn frame(p: &Project, t_us: i64, (w, h): (u32, u32), wait: Wait, playing: bool) 
     out
 }
 
+/// The size of an export, or a quarter of it on Windows without a graphics card, whose software driver draws one frame
+/// of `busy` for minutes, and goes on drawing one given up on while the other tests wait for the processor.
+fn export_size(size: (u32, u32)) -> (u32, u32) {
+    let software = Renderer::new().unwrap().adapter_name().contains("Microsoft Basic Render Driver");
+    if software { (540, 960) } else { size }
+}
+
 fn mean(rgba: &[u8], w: u32, (x0, y0, x1, y1): (u32, u32, u32, u32)) -> [f32; 3] {
     let mut sum = [0.0; 3];
     for y in y0..y1 {
@@ -77,10 +84,11 @@ fn difference(a: &[u8], (aw, ah): (u32, u32), b: &[u8], bw: u32, block: u32) -> 
 #[test]
 fn a_small_preview_and_playback_show_what_the_export_does() {
     let p = project("#000000", busy());
-    let full = frame(&p, 1_000_000, (1080, 1920), Wait::Exact, false);
+    let size = export_size((1080, 1920));
+    let full = frame(&p, 1_000_000, size, Wait::Exact, false);
     let small = frame(&p, 1_000_000, (270, 480), Wait::Exact, false);
-    let (average, most) = difference(&small, (270, 480), &full, 1080, 10);
-    assert!(average < 1.5 && most < 14.0, "a quarter of the size differs by {average}, at most {most}");
+    let (average, most) = difference(&small, (270, 480), &full, size.0, 10);
+    assert!(average < 1.5 && most < 14.0, "a small preview differs by {average}, at most {most}");
     let playing = frame(&p, 1_000_000, (270, 480), Wait::Ready, true);
     let (average, most) = difference(&playing, (270, 480), &small, 270, 10);
     assert!(average < 2.5 && most < 24.0, "playback differs by {average}, at most {most}");
@@ -89,7 +97,7 @@ fn a_small_preview_and_playback_show_what_the_export_does() {
 #[test]
 fn a_scene_draws_at_the_sizes_thumbnails_and_measuring_ask_for() {
     let p = project("#000000", busy());
-    for size in [(9, 16), (36, 64), (60, 106), (2160, 3840)] {
+    for size in [(9, 16), (36, 64), (60, 106), export_size((2160, 3840))] {
         let out = frame(&p, 1_000_000, size, Wait::Exact, false);
         assert!(mean(&out, size.0, (0, 0, size.0, size.1))[1] > 40.0, "{size:?}");
     }

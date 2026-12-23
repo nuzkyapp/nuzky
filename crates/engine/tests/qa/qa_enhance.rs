@@ -79,6 +79,9 @@ fn an_enhanced_phone_clip_shows_its_copy_frame_for_frame_once_all_of_it_is_made(
     });
     assert!(stopped.unwrap_err().to_string().starts_with("CANCELLED"));
     assert_eq!(enhance::missing(&cache, &project)[0].1, BTreeSet::from([1, 2]));
+    let unfinished =
+        |file: std::io::Result<std::fs::DirEntry>| file.unwrap().path().extension() == Some("part".as_ref());
+    assert!(!std::fs::read_dir(cache.join("enhanced")).unwrap().any(unfinished), "stopping left an unfinished file");
     let mut renderer = started();
     assert!(mae(&frame(&mut renderer, &project, 500_000), &frame(&mut renderer, &recorded, 500_000)) < 0.5);
 
@@ -116,7 +119,8 @@ fn an_enhanced_phone_clip_shows_its_copy_frame_for_frame_once_all_of_it_is_made(
             *enhance = false;
         }
     }
-    let _ = std::fs::remove_dir_all(&cache);
+    drop(renderer);
+    std::fs::remove_dir_all(&cache).unwrap();
     for (asset, chunks) in enhance::missing(&cache, &cuts) {
         assert_eq!(chunks, BTreeSet::from([0, 2]));
         enhance::prepare(&cache, &asset, &chunks, &mut inverted, &mut |_| Ok(())).unwrap();
