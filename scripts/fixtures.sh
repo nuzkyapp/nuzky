@@ -276,6 +276,12 @@ model duality_student_core_t1100.onnx 0198c50e408bf040522aa1b12042628e3218c61c95
   $separation/duality_student_core_t1100.onnx
 model duality_student_core_t1100.onnx.data d7bea7fae93748cbc210208b8b9728dc274e1cc9e0bdad852ad08294ee1c335b \
   $separation/duality_student_core_t1100.onnx.data
+# The voice Heart of Read aloud (tests/e2e/read_aloud.py).
+kokoro=https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29
+model kokoro-82m-v1.0-uint8f16.onnx 191cab6b6d0a8d12801a3f8d28ee4429d81200b627d17cd08f9976db65630e2c \
+  $kokoro/onnx/model_uint8f16.onnx
+model voice-en-heart.bin d583ccff3cdca2f7fae535cb998ac07e9fcb90f09737b9a41fa2734ec44a8f0b \
+  $kokoro/voices/af_heart.bin
 florence=https://huggingface.co/onnx-community/Florence-2-base-ft/resolve/e88a44eaf3791a35eae0c5a47b3dbcd36e67eb6f
 model florence-2-base-ft-vision-int8.onnx d7876c1ab0f7ec11998942ca189e99a775c5a4a912b813c7745d0f6fa9343487 \
   $florence/onnx/vision_encoder_int8.onnx

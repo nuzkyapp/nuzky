@@ -12,6 +12,7 @@ import { formatDuration, formatTime } from "../../lib/time";
 import { fillsFrame, graphicInputs, graphicName, personModels } from "../../lib/graphics";
 import { shapeName } from "../../lib/shapes";
 import { isRecordedVoiceover } from "../../lib/soundPlace";
+import { SpeechSection } from "./SpeechSection";
 import type { Asset, Clip } from "../../lib/types";
 import { CoverInspector } from "../cover/CoverInspector";
 import { TransitionSettings } from "../panel/TransitionsTab";
@@ -136,6 +137,7 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
           {tab === "animation" && <AnimationSection clip={clip} />}
           {tab === "audio" && c.type === "media" && (
             <>
+              {asset?.speech && <SpeechSection clipId={clip.id} speech={asset.speech} />}
               <AudioSection clip={clip} content={c} />
               {music && asset && <BeatsSection clip={clip} asset={asset} />}
               {c.stem !== "background" && <VoiceSection clips={[clip]} coalesce={clip.id} />}

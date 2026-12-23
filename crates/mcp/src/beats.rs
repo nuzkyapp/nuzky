@@ -650,6 +650,7 @@ mod tests {
             credit: None,
             part: None,
             empty_shot: false,
+            speech: None,
         }
     }
 
@@ -769,8 +770,13 @@ mod tests {
         let cover: Thumbnail = serde_json::from_value(json!({"format": "cover_9x16", "timeUs": 10_000_000})).unwrap();
         p.apply(EditCmd::SetThumbnail { thumbnail: cover }).unwrap();
         let style: TextStyle = serde_json::from_value(json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
-        let segment =
-            |start_us, end_us, text: &str| CaptionSegment { start_us, end_us, text: text.into(), words: vec![] };
+        let segment = |start_us, end_us, text: &str| CaptionSegment {
+            start_us,
+            end_us,
+            text: text.into(),
+            words: vec![],
+            reading: None,
+        };
         p.apply(EditCmd::AddCaptions {
             segments: vec![segment(1_000_000, 3_000_000, "said"), segment(43_000_000, 44_000_000, "later")],
             style,

@@ -279,6 +279,10 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
     if cmds.iter().any(|c| matches!(c, EditCmd::ReplaceMainClips { .. })) {
         return "Cut to beat";
     }
+    // Speech goes in with its file, and often with captions.
+    if cmds.iter().any(|c| matches!(c, EditCmd::AddAssets { assets } if assets.iter().any(|a| a.speech.is_some()))) {
+        return "Read aloud";
+    }
     // A recorded take goes on the timeline together with its file.
     if let [EditCmd::AddAssets { assets }, EditCmd::AddClip { .. }] = cmds
         && let [asset] = &assets[..]
@@ -335,6 +339,7 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
         EditCmd::PasteAttributes { .. } => "Paste attributes",
         EditCmd::DetachAudio { .. } => "Detach audio",
         EditCmd::SplitSound { .. } => "Split voice and background",
+        EditCmd::ReplaceSpeech { .. } => "Change speech",
         EditCmd::UpdateTrack { .. } => "Change track",
         EditCmd::RestyleTrack { style: None, .. } => "Move text",
         EditCmd::RestyleTrack { .. } => "Restyle text",

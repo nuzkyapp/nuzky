@@ -112,6 +112,7 @@ impl Rest {
                 | "scene-model"
                 | "separation-model"
                 | "enhance-model"
+                | "voice-model"
                 | "signIn"
                 | "soundSearch"
         );

@@ -211,6 +211,7 @@ mod tests {
             }),
             part: None,
             empty_shot: false,
+            speech: None,
         }
     }
 

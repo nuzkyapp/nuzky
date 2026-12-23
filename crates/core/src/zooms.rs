@@ -113,6 +113,7 @@ mod tests {
             credit: None,
             part: None,
             empty_shot: false,
+            speech: None,
         };
         let mut words = Vec::new();
         let mut samples = vec![0f32; 30 * 48_000 * CHANNELS];

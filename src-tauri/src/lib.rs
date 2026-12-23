@@ -28,6 +28,7 @@ mod one_window;
 mod plugins;
 mod preview_server;
 mod preview_window;
+mod read_aloud;
 mod recap;
 mod reels;
 mod remote;
@@ -1691,6 +1692,12 @@ pub fn run() {
             screen::screen_recording,
             screen::screen_record_start,
             screen::screen_record_stop,
+            read_aloud::voices,
+            read_aloud::start_speech_preview,
+            read_aloud::speech_play,
+            read_aloud::start_speech,
+            read_aloud::no_voice_for,
+            read_aloud::speech_captioned,
             voiceover::voiceover_open,
             voiceover::voiceover_close,
             voiceover::voiceover_state,

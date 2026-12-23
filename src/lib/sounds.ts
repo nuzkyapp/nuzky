@@ -204,17 +204,23 @@ export function stopPreview() {
 /** Plays the sound, or stops it when it is the one playing. The timeline pauses meanwhile. */
 export async function togglePreview(sound: Sound) {
   if (useSounds.getState().preview?.id === sound.id) return stopPreview();
+  await previewSound(sound.id, () => api.soundPreview(sound.id), (text) => offerOwnYtdlp(sound, text, null));
+}
+
+/** Plays the sound `play` starts under the name `id`, in the place of the one playing. `failed` may take care of a failure. */
+export async function previewSound(id: string, play: () => Promise<unknown>, failed?: (text: string) => boolean) {
+  listenOnce();
   const { playing, toast } = useEditor.getState();
   if (playing) await api.pause();
-  useSounds.setState({ preview: { id: sound.id, loading: true } });
+  useSounds.setState({ preview: { id, loading: true } });
   try {
-    await api.soundPreview(sound.id);
-    if (useSounds.getState().preview?.id === sound.id) useSounds.setState({ preview: { id: sound.id, loading: false } });
+    await play();
+    if (useSounds.getState().preview?.id === id) useSounds.setState({ preview: { id, loading: false } });
   } catch (e) {
     const text = errorText(e);
-    if (useSounds.getState().preview?.id !== sound.id || text.startsWith("CANCELLED")) return;
+    if (useSounds.getState().preview?.id !== id || text.startsWith("CANCELLED")) return;
     useSounds.setState({ preview: null });
-    if (!offerOwnYtdlp(sound, text, null)) toast({ kind: "error", text });
+    if (!failed?.(text)) toast({ kind: "error", text });
   }
 }
 

@@ -182,6 +182,7 @@ fn missing_models_fail_with_a_code_before_any_work() {
         credit: None,
         part: None,
         empty_shot: false,
+        speech: None,
     };
     let chunks = std::collections::BTreeSet::from([0]);
     let error =
@@ -334,6 +335,7 @@ fn captions_where_reels_put_them_cover_a_close_selfie_and_the_suggested_place_do
             end_us: (i as i64 + 1) * 1_500_000,
             text: text.to_string(),
             words: Vec::new(),
+            reading: None,
         })
         .collect();
     project

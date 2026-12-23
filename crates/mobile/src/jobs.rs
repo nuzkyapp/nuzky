@@ -68,6 +68,7 @@ fn lasting(kind: &str) -> Option<(&'static str, bool)> {
         "scene-model" => ("Downloading the scene model", false),
         "separation-model" => ("Downloading the voice separation model", false),
         "enhance-model" => ("Downloading the enhancing model", false),
+        "voice-model" => ("Downloading the voice", false),
         "ai" => ("AI is editing", false),
         _ => return None,
     })
@@ -223,13 +224,14 @@ pub fn ai_ended(turn: &str, stopped: bool) {
 }
 
 /// The jobs that do not belong to a project and go on when it closes.
-const APP_JOBS: [&str; 15] = [
+const APP_JOBS: [&str; 16] = [
     "models",
     "speech-model",
     "vision-models",
     "scene-model",
     "separation-model",
     "enhance-model",
+    "voice-model",
     "signIn",
     "posters",
     "moment",

@@ -9,7 +9,7 @@ use crate::graphics::scene::needs_format_5;
 
 /// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
 /// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
-pub const PROJECT_VERSION: u32 = 10;
+pub const PROJECT_VERSION: u32 = 11;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
@@ -536,6 +536,21 @@ pub struct Asset {
     /// `EditCmd::ReplaceClip` puts footage in its clip.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub empty_shot: bool,
+    /// What a sound made from text says and who reads it, so the text can be changed and read again
+    /// (`EditCmd::ReplaceSpeech`). None for every other file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speech: Option<Speech>,
+}
+
+/// The text a voice read aloud into a file, and the voice.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Speech {
+    pub text: String,
+    /// The id of the voice, such as "en-heart".
+    pub voice: String,
 }
 
 /// A span of a media file, in microseconds from its start.
@@ -697,6 +712,12 @@ pub struct Clip {
     /// A copy that Duplicate as layer put over its clip, which a layout never takes for the clip's Stack copy.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub layer: bool,
+    /// Which reading of a text aloud (`Asset::speech`) the clip is of: the pieces of the speech and the captions made
+    /// from it share it, wherever they are moved, and reading the text again replaces them all. A copy is a reading of
+    /// its own, as a reading says every word of its file at most once. Speech that names none is the first of its file (`Clip::reading_id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub reading: Option<String>,
 }
 
 pub const MAX_CLIP_EFFECTS: usize = 4;
@@ -1015,6 +1036,14 @@ pub struct Adjust {
 }
 
 impl Clip {
+    /// The reading aloud a clip of speech or a caption is of (`Clip::reading`).
+    pub fn reading_id(&self) -> Option<&str> {
+        self.reading.as_deref().or(match &self.content {
+            ClipContent::Media { asset_id, .. } => Some(asset_id),
+            _ => None,
+        })
+    }
+
     pub fn new(id: String, start_us: i64, duration_us: i64, content: ClipContent) -> Self {
         Self {
             id,
@@ -1028,6 +1057,7 @@ impl Clip {
             transition_in: None,
             effects: Vec::new(),
             layer: false,
+            reading: None,
         }
     }
 
@@ -2094,11 +2124,12 @@ impl Project {
         }
     }
 
-    /// The oldest format that holds the project: 10 while a clip is enhanced, else 9 while a shot of its template is empty
-    /// or it keeps a caption look, else 8 while a clip is stabilized, else 7 while one plays the voice or the
-    /// background alone, else 6 while one has a chroma key, else 5 while one loops an animation or is a graphic
-    /// older Nuzky cannot draw (`graphics::scene::needs_format_5`), else 4 while it keeps transcript cuts, else 3 while
-    /// a clip is a layer copy, else 2 once its tracks are unlinked, else 1.
+    /// The oldest format that holds the project: 11 while a file or a caption of it was read aloud from text, else 10
+    /// while a clip is enhanced, else 9 while a shot of its template is empty or it keeps a caption look, else 8 while a
+    /// clip is stabilized, else 7 while one plays the voice or the background alone, else 6 while one has a chroma key,
+    /// else 5 while one loops an animation or is a graphic older Nuzky cannot draw (`graphics::scene::needs_format_5`),
+    /// else 4 while it keeps transcript cuts, else 3 while a clip is a layer copy, else 2 once its tracks are unlinked,
+    /// else 1.
     pub fn format(&self) -> u32 {
         let kept = self.speech_cuts.iter().flat_map(|c| &c.tracks).map(|t| &t.track);
         let clips = || self.tracks.iter().chain(kept.clone()).flat_map(|t| &t.clips);
@@ -2106,7 +2137,9 @@ impl Project {
         let split = |c: &Clip| matches!(&c.content, ClipContent::Media { stem, .. } if !stem.is_full());
         let steadied = |c: &Clip| matches!(&c.content, ClipContent::Media { stabilize, .. } if !stabilize.is_none());
         let new_graphic = |c: &Clip| matches!(&c.content, ClipContent::Graphic { scene, .. } if needs_format_5(scene));
-        if clips().any(crate::enhance::is_on) {
+        if self.assets.iter().any(|a| a.speech.is_some()) || clips().any(|c| c.reading.is_some()) {
+            11
+        } else if clips().any(crate::enhance::is_on) {
             10
         } else if self.caption_look.is_some() || self.assets.iter().any(|a| a.empty_shot) {
             9

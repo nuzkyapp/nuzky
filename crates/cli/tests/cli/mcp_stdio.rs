@@ -714,7 +714,7 @@ fn initialize_list_state_edit_end_undo_over_stdio() {
     let mut c = Client::new(true);
     let list = c.rpc("tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 67);
+    assert_eq!(tools.len(), 68);
     let styles = tools.iter().find(|t| t["name"] == "text_styles").unwrap();
     assert_eq!(styles["annotations"]["readOnlyHint"], true);
     let beats = tools.iter().find(|t| t["name"] == "cut_to_beats").unwrap();
@@ -1425,7 +1425,7 @@ fn the_tools_every_request_carries_stay_small() {
     for name in ["get_guide", "get_state", "begin_run", "end_run", "get_transcript", "job"] {
         assert!(always.contains(&name), "{name} is not offered from the start: {always:?}");
     }
-    assert!(all <= 150_000, "every tool: {all} characters");
+    assert!(all <= 151_500, "every tool: {all} characters");
     assert!(first <= 36_000, "the tools offered from the start: {first} characters");
     let guide = include_str!("../../../../skills/nuzky-edit/SKILL.md");
     let cut = &guide[guide.find("\n## Cut slips").unwrap()..];
@@ -1592,6 +1592,7 @@ fn place_take(c: &mut Client, duration_us: i64, said: &[(&str, i64, i64)], run_i
         credit: None,
         part: None,
         empty_shot: false,
+        speech: None,
     };
     let words = said
         .iter()
@@ -2516,6 +2517,17 @@ fn cover_tools_name_missing_models_and_never_download_them() {
     assert!(loose.contains("INVALID_ARGUMENTS"), "{loose}");
     let sharper = c.error("enhance_clip", json!({"clip_id":still,"compare_at_us":0}));
     assert!(sharper.contains("MODEL_MISSING") && sharper.contains("nuzky vision-models enhance"), "{sharper}");
+    // A voice is named, reads only what it speaks, and only a clip read aloud says another text.
+    let speech = json!({"run_id":run,"text":"Hello.","voice":"en-heart","start_us":0});
+    let voice = c.error("add_speech", speech);
+    assert!(voice.contains("MODEL_MISSING") && voice.contains("nuzky voices download en-heart"), "{voice}");
+    let unknown = c.error("add_speech", json!({"run_id":run,"text":"Hello.","voice":"cs-jirka"}));
+    assert!(unknown.contains("UNKNOWN_VOICE") && unknown.contains("en-heart (English (US))"), "{unknown}");
+    let czech = json!({"run_id":run,"text":"Ahoj, dneska vám ukážu novou věc.","voice":"en-heart","start_us":0});
+    let czech = c.error("add_speech", czech);
+    assert!(czech.contains("LANGUAGE_NOT_SPOKEN") && czech.contains("no Czech voice"), "{czech}");
+    let tone = c.error("add_speech", json!({"run_id":run,"text":"Hello.","clip_id":placed}));
+    assert!(tone.contains("NOT_READ_ALOUD"), "{tone}");
     assert_eq!(c.call("get_state", json!({}))["revision"], before);
     assert!(!c.dir.join("data/nuzky/models").exists(), "nothing was downloaded");
     c.finish();

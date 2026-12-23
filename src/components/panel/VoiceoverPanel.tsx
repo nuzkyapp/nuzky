@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { Mic, Square, TriangleAlert, X } from "lucide-react";
 import { useEditor } from "../../lib/store";
 import { MIC_ADVICE, videoEndReason } from "../../lib/soundPlace";
@@ -8,15 +8,17 @@ import {
   cancelCountdown,
   closeVoiceover,
   reopenVoiceover,
+  setVoiceoverMode,
   startCountdown,
   stopVoiceover,
   useMicLevel,
   useVoiceover,
   voiceoverKeys,
 } from "../../lib/voiceover";
-import { Button, IconButton, LockReason, useLockReason } from "../ui";
+import { Button, IconButton, LockReason, Segmented, useLockReason } from "../ui";
 import { MAC } from "../../lib/system";
-
+import { ReadAloud } from "./ReadAloud";
+import { ScriptField } from "./ScriptField";
 
 /** The whole advice. While the creator reads it is the tooltip of a line of fixed height, so the script never moves. */
 const WARNINGS: Record<MicWarning, string> = {
@@ -83,38 +85,6 @@ function TakeLength() {
 }
 
 /**
- * The project's script. While it has focus the field shows what was typed, not the confirmed project, which
- * arrives a moment later and would move the caret; each focus is one undo step.
- */
-function ScriptField({ disabled }: { disabled: string | null }) {
-  const script = useEditor((s) => s.snap?.project.script ?? "");
-  const edit = useEditor((s) => s.edit);
-  const [draft, setDraft] = useState<string | null>(null);
-  return (
-    <>
-      <label htmlFor="voiceover-script" className="mt-4 mb-1.5 text-[12px] leading-4 text-muted">
-        Script
-      </label>
-      <textarea
-        id="voiceover-script"
-        data-voiceover-script
-        value={draft ?? script}
-        disabled={!!disabled}
-        title={disabled ?? undefined}
-        placeholder="Paste or write what you'll say"
-        spellCheck
-        onChange={(e) => {
-          setDraft(e.target.value);
-          void edit({ type: "setScript", text: e.target.value }, "script");
-        }}
-        onBlur={() => setDraft(null)}
-        className="scroll-shown min-h-0 flex-1 resize-none rounded-lg border border-white/[.08] bg-white/[.055] px-3 py-2.5 text-[15px] leading-[22px] text-fg placeholder:text-muted focus:border-accent disabled:opacity-40"
-      />
-    </>
-  );
-}
-
-/**
  * The script as the creator reads it while recording: larger, not editable, scrolled with the wheel or the arrow
  * keys, which have the keyboard from the start.
  */
@@ -135,12 +105,65 @@ function ReadingView() {
   );
 }
 
+const MODES = [
+  { id: "record" as const, label: "Record", title: "Say it yourself into the microphone" },
+  { id: "read" as const, label: "Read aloud", title: "A voice on this computer reads your text" },
+];
+
+/** The voiceover in the library's place: the creator records their own voice, or a voice reads their text. */
+export function VoiceoverPanel() {
+  const { phase, mode } = useVoiceover();
+  const recording = phase === "recording" || phase === "stopping";
+  const counting = phase === "countdown";
+  const close = () => void closeVoiceover();
+  return (
+    <div
+      className="flex min-h-0 flex-1 flex-col px-3.5"
+      data-voiceover={mode}
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && phase === "ready") {
+          e.stopPropagation();
+          close();
+        }
+      }}
+    >
+      <div className="flex h-12 shrink-0 items-center gap-2">
+        {recording ? (
+          <>
+            <span aria-hidden className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-danger motion-reduce:animate-none" />
+            <h2 className="text-[13px] font-semibold text-fg">Recording</h2>
+            <TakeLength />
+          </>
+        ) : (
+          <>
+            <h2 className="text-[13px] font-semibold text-fg">Voiceover</h2>
+            <div className="flex-1" />
+            <LockReason.Provider value={null}>
+              <IconButton round label="Close voiceover" disabled={counting} onClick={close}>
+                <X size={16} />
+              </IconButton>
+            </LockReason.Provider>
+          </>
+        )}
+      </div>
+      {!recording && !counting && (
+        <LockReason.Provider value={null}>
+          <div className="mb-3 shrink-0">
+            <Segmented label="Whose voice" options={MODES} value={mode} onChange={(id) => void setVoiceoverMode(id)} />
+          </div>
+        </LockReason.Provider>
+      )}
+      {mode === "read" ? <ReadAloud /> : <Recorder />}
+    </div>
+  );
+}
+
 /**
- * Record voiceover, in the library's place: the microphone and its meter, the script, and Record, which counts down
+ * Recording: the microphone and its meter, the script, and Record, which counts down
  * 3, 2, 1 and records from the playhead while the video plays without its sound. Stop puts the take on the
  * timeline where it started, as one undo step.
  */
-export function VoiceoverPanel() {
+function Recorder() {
   const { phase, microphone, error, startUs, unsaved, asking } = useVoiceover();
   const playhead = useEditor((s) => s.timeUs);
   const atVideoEnd = useEditor((s) => videoEndReason(s.snap?.project, s.timeUs));
@@ -170,38 +193,8 @@ export function VoiceoverPanel() {
         : unsaved
           ? "Add or discard the last voiceover first"
           : atVideoEnd);
-  const close = () => void closeVoiceover();
   return (
-    <div
-      className="flex min-h-0 flex-1 flex-col px-3.5"
-      data-voiceover
-      onKeyDown={(e) => {
-        if (e.key === "Escape" && phase === "ready") {
-          e.stopPropagation();
-          close();
-        }
-      }}
-    >
-      <div className="flex h-12 shrink-0 items-center gap-2">
-        {recording ? (
-          <>
-            <span aria-hidden className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-danger motion-reduce:animate-none" />
-            <h2 className="text-[13px] font-semibold text-fg">Recording</h2>
-            <TakeLength />
-          </>
-        ) : (
-          <>
-            <h2 className="text-[13px] font-semibold text-fg">Voiceover</h2>
-            <div className="flex-1" />
-            <LockReason.Provider value={null}>
-              <IconButton round label="Close voiceover" disabled={counting} onClick={close}>
-                <X size={16} />
-              </IconButton>
-            </LockReason.Provider>
-          </>
-        )}
-      </div>
-
+    <>
       <div className="flex items-start gap-1.5 text-[12px] leading-4 text-muted">
         <Mic size={14} className="mt-px shrink-0" />
         <span className={asking ? "" : "truncate"} data-microphone>
@@ -282,7 +275,7 @@ export function VoiceoverPanel() {
           </>
         )}
       </div>
-    </div>
+    </>
   );
 }
 

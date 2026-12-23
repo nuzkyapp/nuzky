@@ -1,0 +1,12 @@
+The voices of Read aloud
+========================
+
+The voices of Read aloud are made with the model below, which is downloaded when a voice is first used. Its licence
+allows commercial use of what a voice says and asks nothing of the videos made with it.
+
+Heart, Michael and Emma: Kokoro v1.0 by hexgrad, Apache License 2.0, https://huggingface.co/hexgrad/Kokoro-82M,
+exported to ONNX by onnx-community. Its training data includes SIWIS (https://datashare.ed.ac.uk/handle/10283/2353,
+CC BY 4.0) and Koniwa (https://github.com/koniwa/koniwa, CC BY 3.0).
+
+Pronunciation: the rules and dictionaries of eSpeak NG, https://github.com/espeak-ng/espeak-ng, in the Rust port
+https://github.com/eugenehp/espeak-ng-rs, both GPL-3.0-or-later.

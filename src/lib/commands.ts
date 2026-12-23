@@ -45,6 +45,7 @@ import {
   Snowflake,
   ScanSearch,
   Sparkles,
+  Speech,
   SquareSplitHorizontal,
   Trash2,
   Type,
@@ -69,7 +70,7 @@ import { SPLITTING, splitSound, useSplitSound } from "./splitSound";
 import { useSounds } from "./sounds";
 import { useStickers } from "./stickers";
 import { AI_EDITING, READ_ONLY, findClip, freezeBlocker, mainCuts, nothingCopied, pasteAttributesBlocker, projectDuration, splitBlocker, splitSoundBlocker, useEditor, type PanelTab } from "./store";
-import { useVoiceover } from "./voiceover";
+import { setVoiceoverMode, useVoiceover } from "./voiceover";
 import { hasNotes, openWhatsNew, useWhatsNew } from "./whatsNew";
 import { openTemplate } from "./template";
 import { openSaveTemplate, showTemplates } from "./templates";
@@ -321,6 +322,12 @@ export const COMMANDS: Command[] = [
     ...button("voiceover", "Record voiceover", "Timeline", Mic, "microphone narration nahrát komentář mikrofon hlas", "[data-voiceover-button]"),
     // Its button closes the voiceover while it is open.
     why: () => (useVoiceover.getState().phase !== "closed" ? "The voiceover is open." : controlWhy("[data-voiceover-button]")),
+    run: () => void setVoiceoverMode("record"),
+  },
+  {
+    ...button("readAloud", "Read text aloud", "Timeline", Speech, "text to speech tts voice narration voiceover ai voice převod textu na řeč přečíst komentář hlas", "[data-voiceover-button]"),
+    why: () => (useVoiceover.getState().phase !== "closed" ? "The voiceover is open." : controlWhy("[data-voiceover-button]")),
+    run: () => void setVoiceoverMode("read"),
   },
   button("compare", "Compare before and after", "Preview", SquareSplitHorizontal, "original colour porovnat před po originál barvy", "[data-compare]"),
   button("ratio", "Ratio", "Preview", RectangleHorizontal, "format aspect vertical 9:16 16:9 formát poměr stran na výšku na šířku", "[data-ratio]"),

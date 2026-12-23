@@ -5,6 +5,8 @@ use anyhow::{Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::layout::{DEFAULT_BACKGROUND_BLUR, Layout};
+use std::collections::HashMap;
+
 use crate::model::{
     Adjust, Animation, Asset, AssetKind, Background, CAPTIONS_TRACK, Canvas, CaptionWord, Chapter, ChromaKey, Clip,
     ClipContent, Crop, Cue, CutKind, Ease, Effect, GraphicValue, Keyframe, Keywords, LetterCase, LogProfile,
@@ -189,6 +191,11 @@ pub struct CaptionSegment {
     /// must be `text`. The clip stores them relative to its start.
     #[serde(default)]
     pub words: Vec<CaptionWord>,
+    /// The reading aloud that says the words, kept as `Clip::reading`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub reading: Option<String>,
 }
 
 /// How a split screen divides the picture.
@@ -578,6 +585,16 @@ pub enum EditCmd {
     #[cfg_attr(feature = "schema", schemars(skip))]
     SplitSound {
         clip_id: String,
+    },
+    /// Puts speech read again from a changed text, `asset`, in place of the sound clip `clip_id` that plays text read
+    /// aloud. The clip keeps its id, start, speed, volume, fades and Voice settings, plays the new speech whole and is
+    /// as long as that is; where the next clip of its track is in the way, it moves to another audio track at the same
+    /// time. When the speech was cut into pieces, the one clip takes the place of all of them. The old file leaves the
+    /// project once nothing plays it. Agents change speech with `add_speech`.
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    ReplaceSpeech {
+        clip_id: String,
+        asset: Asset,
     },
     /// Puts other media in a clip. The clip keeps its id, place, length, speed, size, position, keyframes,
     /// animations and effects, and reads the new media from its start, or from the part the user chose.
@@ -1187,6 +1204,28 @@ fn overlay_duration(asset: &Asset, duration_us: Option<i64>, min: i64) -> i64 {
 impl Project {
     fn find_clip(&self, id: &str) -> Option<(usize, usize)> {
         self.tracks.iter().enumerate().find_map(|(ti, t)| t.clips.iter().position(|c| c.id == id).map(|ci| (ti, ci)))
+    }
+
+    /// `Clip::reading` for `clips` of one speech that come to the timeline together: their own when nothing there says
+    /// their words in it yet, as after they were cut to be pasted, else that of the first copy without those words. So a
+    /// reading says every word of its file at most once, and pieces copied one by one are of one copy.
+    fn reading_for(&self, clips: &[&Clip]) -> Option<String> {
+        let first = clips.first()?;
+        let id = first.reading_id()?;
+        let kept = self.speech_cuts.iter().flat_map(|cut| &cut.tracks).map(|t| &t.track);
+        let there: Vec<&Clip> = self.tracks.iter().chain(kept).flat_map(|t| &t.clips).collect();
+        let said = |id: &str| {
+            let of_it = there.iter().filter(|c| c.reading_id() == Some(id));
+            of_it.into_iter().any(|c| clips.iter().any(|clip| says_the_same(c, clip)))
+        };
+        if !said(id) {
+            return first.reading.clone();
+        }
+        (1..).map(|copy| format!("{id}+{copy}")).find(|id| !said(id))
+    }
+
+    fn is_read_aloud(&self, clip: &Clip) -> bool {
+        matches!(&clip.content, ClipContent::Media { asset_id, .. } if self.asset(asset_id).is_some_and(|a| a.speech.is_some()))
     }
 
     fn track_index(&self, id: &str) -> Option<usize> {
@@ -1885,6 +1924,7 @@ impl Project {
             | EditCmd::AddAdjustment { .. }
             | EditCmd::DetachAudio { .. }
             | EditCmd::SplitSound { .. }
+            | EditCmd::ReplaceSpeech { .. }
             | EditCmd::ReplaceClip { .. } => self.apply_media(cmd, &mut out, &mut moved)?,
             EditCmd::RelinkAssets { assets } => {
                 for asset in assets {
@@ -2056,6 +2096,7 @@ impl Project {
             name: if named_by_file { file.name } else { old.name.clone() },
             credit: old.credit.clone(),
             part: old.part,
+            speech: old.speech.clone(),
             ..file
         };
         if let Some(slot) = self.assets.iter_mut().find(|a| a.id == asset.id) {
@@ -2122,6 +2163,8 @@ impl Project {
                 let duration =
                     if asset.kind == AssetKind::Image { IMAGE_DURATION_US } else { source_span(&asset).1.max(min) };
                 let clip = Clip::new(new_id(), 0, duration, media(&asset, Transform::default(), None));
+                let reading = if self.is_read_aloud(&clip) { self.reading_for(&[&clip]) } else { None };
+                let clip = Clip { reading, ..clip };
                 out.select.push(clip.id.clone());
                 let requested = track_id.and_then(|id| self.track_index(&id)).filter(|&i| self.tracks[i].kind == kind);
                 let target = match (kind, requested) {
@@ -2297,6 +2340,7 @@ impl Project {
                 *stem = Stem::Voice;
                 let (start, end) = (voice.start_us, voice.end_us());
                 let mut rest = Clip::new(new_id(), start, voice.duration_us, voice.content.clone());
+                rest.reading.clone_from(&voice.reading);
                 if let ClipContent::Media { stem, clean_voice, dereverb, normalize, leveler, .. } = &mut rest.content {
                     *stem = Stem::Background;
                     (*clean_voice, *dereverb, *normalize, *leveler) = (false, 0.0, false, 0.0);
@@ -2304,6 +2348,10 @@ impl Project {
                 let target = self.free_track(TrackKind::Audio, start, end, self.tracks[ti].keep_in_place);
                 out.select.extend([voice_id, rest.id.clone()]);
                 self.tracks[target].clips.push(rest);
+            }
+            EditCmd::ReplaceSpeech { clip_id, asset } => {
+                self.replace_speech(&clip_id, asset, min)?;
+                out.select.push(clip_id);
             }
             EditCmd::ReplaceClip { clip_id, asset_id, source_in_us: chosen } => {
                 let (ti, ci) = self.find_clip(&clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
@@ -2355,6 +2403,14 @@ impl Project {
                     let left = ((available - source_in) as f64 / speed as f64).floor() as i64;
                     self.tracks[ti].clips[ci].duration_us = left.max(min);
                 }
+                let mut other = self.tracks[ti].clips[ci].clone();
+                if let ClipContent::Media { asset_id: a, source_in_us, .. } = &mut other.content
+                    && *a != asset.id
+                {
+                    (*a, *source_in_us, other.reading) = (asset.id.clone(), source_in, None);
+                    let reading = if self.is_read_aloud(&other) { self.reading_for(&[&other]) } else { None };
+                    self.tracks[ti].clips[ci].reading = reading;
+                }
                 let sound = crate::audio::has_audio(&asset);
                 let enlarges = crate::enhance::unfit(&asset).is_none();
                 if let ClipContent::Media {
@@ -2394,6 +2450,54 @@ impl Project {
                 out.select.push(clip_id);
             }
             _ => unreachable!("command dispatched to the wrong edit group"),
+        }
+        Ok(())
+    }
+
+    fn replace_speech(&mut self, clip_id: &str, asset: Asset, min: i64) -> Result<()> {
+        ensure!(asset.speech.is_some() && asset.kind == AssetKind::Audio, "This file was not read aloud from text");
+        let (ti, ci) = self.find_clip(clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
+        let old = match &self.tracks[ti].clips[ci].content {
+            ClipContent::Media { asset_id, .. } if self.asset(asset_id).is_some_and(|a| a.speech.is_some()) => {
+                asset_id.clone()
+            }
+            _ => bail!("Only a clip read aloud from text can be read again"),
+        };
+        let mut clip = self.tracks[ti].clips.remove(ci);
+        let reading = clip.reading_id().map(str::to_owned);
+        let mut start = clip.start_us;
+        for track in self.tracks.iter_mut().filter(|t| t.kind == TrackKind::Audio) {
+            track.clips.retain(|piece| {
+                let is_piece = piece.reading_id() == reading.as_deref();
+                start = if is_piece { start.min(piece.start_us) } else { start };
+                !is_piece
+            });
+        }
+        clip.reading = None;
+        let ClipContent::Media { asset_id, source_in_us, speed, ramp, reverse, stem, .. } = &mut clip.content else {
+            bail!("Only a clip read aloud from text can be read again")
+        };
+        *asset_id = asset.id.clone();
+        *source_in_us = 0;
+        *reverse = false;
+        *stem = Stem::Full;
+        ramp.clear();
+        clip.start_us = start;
+        clip.duration_us = ((asset.duration_us as f64 / f64::from(*speed)).floor() as i64).max(min);
+        let end = clip.end_us();
+        let track = if self.is_free(ti, start, end, None) {
+            ti
+        } else {
+            self.free_track(TrackKind::Audio, start, end, self.tracks[ti].keep_in_place)
+        };
+        self.tracks[track].clips.push(clip);
+        self.assets.retain(|a| a.id != asset.id);
+        self.assets.push(asset);
+        let kept = self.speech_cuts.iter().flat_map(|c| &c.tracks).flat_map(|t| &t.track.clips);
+        let mut clips = self.tracks.iter().flat_map(|t| &t.clips).chain(kept);
+        let used = clips.any(|c| matches!(&c.content, ClipContent::Media { asset_id, .. } if *asset_id == old));
+        if !used {
+            self.assets.retain(|a| a.id != old);
         }
         Ok(())
     }
@@ -2702,6 +2806,9 @@ impl Project {
                 copy.id = new_id();
                 copy.start_us = self.tracks[ti].clips[ci].end_us();
                 copy.transition_in = None;
+                if self.is_read_aloud(&copy) {
+                    copy.reading = self.reading_for(&[&copy]);
+                }
                 out.select.push(copy.id.clone());
                 let target = if ti == 0 || self.is_free(ti, copy.start_us, copy.end_us(), None) {
                     ti
@@ -3801,6 +3908,13 @@ impl Project {
         main.sort_by_key(|c| c.clip.start_us);
         // Where each copied main-track clip was and where it goes.
         let mut anchors: Vec<(i64, i64)> = Vec::new();
+        // The readings pasted speech gets, which the captions pasted with it get too.
+        let mut speech: HashMap<&str, Vec<&Clip>> = HashMap::new();
+        for clip in rest.iter().map(|copied| &copied.clip).filter(|clip| self.is_read_aloud(clip)) {
+            speech.entry(clip.reading_id().unwrap_or_default()).or_default().push(clip);
+        }
+        let readings: HashMap<String, Option<String>> =
+            speech.iter().map(|(id, clips)| ((*id).to_owned(), self.reading_for(clips))).collect();
         if !main.is_empty() {
             let length: i64 = main.iter().map(|c| c.clip.duration_us).sum();
             let clips = &self.tracks[0].clips;
@@ -3842,7 +3956,9 @@ impl Project {
         for copied in rest {
             // A clip copied from before the main-track clips never lands before the start.
             let start = (copied.clip.start_us + offset(copied.clip.start_us)).max(0);
-            let clip = Clip { id: new_id(), start_us: start, transition_in: None, ..copied.clip };
+            let known = copied.clip.reading_id().and_then(|id| readings.get(id)).cloned().flatten();
+            let reading = known.or(copied.clip.reading.clone());
+            let clip = Clip { id: new_id(), start_us: start, transition_in: None, reading, ..copied.clip };
             match groups.iter_mut().find(|g| g.0 == copied.track_id) {
                 Some(group) => group.3.push(clip),
                 None => groups.push((copied.track_id, copied.track_kind, copied.keep_in_place, vec![clip])),
@@ -4210,9 +4326,9 @@ fn caption_clips(
             }
             Some(prev) => {
                 prev.end_us = prev.end_us.min(start_us);
-                merged.push(CaptionSegment { start_us, end_us: s.end_us, text, words: s.words });
+                merged.push(CaptionSegment { start_us, text, ..s });
             }
-            None => merged.push(CaptionSegment { start_us, end_us: s.end_us, text, words: s.words }),
+            None => merged.push(CaptionSegment { start_us, text, ..s }),
         }
     }
     Ok(merged
@@ -4228,7 +4344,8 @@ fn caption_clips(
                 })
                 .collect();
             let content = ClipContent::Text { text: s.text, style: style.clone(), transform, words };
-            Clip { anim_in, anim_out, ..Clip::new(new_id(), s.start_us, (s.end_us - s.start_us).max(min), content) }
+            let clip = Clip::new(new_id(), s.start_us, (s.end_us - s.start_us).max(min), content);
+            Clip { anim_in, anim_out, reading: s.reading, ..clip }
         })
         .collect())
 }
@@ -4265,6 +4382,19 @@ fn keep_marks(old: &[Clip], new: &mut [Clip]) {
             word.marked = marks.iter().find(|(middle, said, _)| span.contains(middle) && *said == text).map(|m| m.2);
         }
     }
+}
+
+/// Whether two clips of one file say the same words of it: one plays the middle of what the other does.
+fn says_the_same(a: &Clip, b: &Clip) -> bool {
+    let plays = |clip: &Clip| match &clip.content {
+        ClipContent::Media { source_in_us, speed, stem, .. } => {
+            let length = (clip.duration_us as f64 * f64::from(*speed)) as i64;
+            Some((*source_in_us, source_in_us + length, *stem))
+        }
+        _ => None,
+    };
+    let (Some((a, b, stem)), Some((c, d, other))) = (plays(a), plays(b)) else { return false };
+    stem == other && ((a..b).contains(&((c + d) / 2)) || (c..d).contains(&((a + b) / 2)))
 }
 
 fn bounded_key(key: ChromaKey) -> ChromaKey {
@@ -4645,6 +4775,7 @@ mod tests {
             credit: None,
             part: None,
             empty_shot: false,
+            speech: None,
         }
     }
 
@@ -4780,6 +4911,112 @@ mod tests {
         assert!(panic.is_err());
         assert_eq!(editor.project.name, "second");
         assert_eq!(editor.revision, 4);
+    }
+
+    /// The speech was cut in two and a copy of it plays later; its new words are longer than the room before the next clip.
+    #[test]
+    fn speech_read_again_takes_the_place_of_its_pieces_and_never_covers_another_clip() {
+        let speech = |id: &str, secs: i64| Asset {
+            speech: Some(crate::model::Speech { text: id.into(), voice: "en-heart".into() }),
+            ..asset(id, AssetKind::Audio, secs)
+        };
+        let mut p = Project::new("speech");
+        p.apply(EditCmd::AddAssets { assets: vec![speech("old", 4), asset("song", AssetKind::Audio, 9)] }).unwrap();
+        let place = |p: &mut Project, id: &str, at: i64, track: Option<String>| {
+            let add = EditCmd::AddClip { asset_id: id.into(), start_us: Some(at * 1_000_000), track_id: track };
+            p.apply(add).unwrap().select[0].clone()
+        };
+        let clip = place(&mut p, "old", 1, None);
+        let track = p.tracks[p.find_clip(&clip).unwrap().0].id.clone();
+        let copy = place(&mut p, "old", 20, Some(track.clone()));
+        let song = place(&mut p, "song", 6, Some(track.clone()));
+        p.apply(EditCmd::SplitClip { clip_id: clip.clone(), at_us: 3_000_000 }).unwrap();
+        let (ti, ci) = p.find_clip(&clip).unwrap();
+        let second = p.tracks[ti].clips[ci + 1].id.clone();
+
+        p.apply(EditCmd::ReplaceSpeech { clip_id: second.clone(), asset: speech("new", 7) }).unwrap();
+        let (ti, ci) = p.find_clip(&second).unwrap();
+        let new = &p.tracks[ti].clips[ci];
+        assert_eq!((new.start_us, new.duration_us), (1_000_000, 7_000_000), "it starts where the first piece did");
+        assert_ne!(p.tracks[ti].id, track, "the song is in the way, so it is on another track");
+        assert!(p.find_clip(&clip).is_none(), "the other piece said words that are gone");
+        assert!(p.find_clip(&copy).is_some() && p.find_clip(&song).is_some());
+        assert!(p.asset("old").is_some(), "the copy still plays it");
+
+        // Of a speech in two pieces and a copy of both or one, each is read again with its own pieces, wherever they are.
+        for (second_at, copied, paste_at) in [(3, 2, 5), (3, 1, 5), (12, 1, 15), (12, 2, 20), (2, 2, 4)] {
+            let mut p = Project::new("copies");
+            p.apply(EditCmd::AddAssets { assets: vec![speech("old", 4)] }).unwrap();
+            let first = place(&mut p, "old", 1, None);
+            p.apply(EditCmd::SplitClip { clip_id: first.clone(), at_us: 3_000_000 }).unwrap();
+            let ti = p.find_clip(&first).unwrap().0;
+            p.tracks[ti].clips[0].duration_us = (second_at.min(3) - 1) * 1_000_000;
+            p.tracks[ti].clips[1].start_us = second_at * 1_000_000;
+            let copy = |clip: &Clip| CopiedClip {
+                clip: clip.clone(),
+                track_id: p.tracks[ti].id.clone(),
+                track_kind: TrackKind::Audio,
+                keep_in_place: false,
+            };
+            let clips = p.tracks[ti].clips[..copied].iter().map(copy).collect();
+            let own: Vec<String> = p.tracks[ti].clips.iter().map(|c| c.id.clone()).collect();
+            p.apply(EditCmd::PasteClips { clips, at_us: paste_at * 1_000_000 }).unwrap();
+            let clips = |p: &Project| -> Vec<Clip> { p.tracks[1..].iter().flat_map(|t| t.clips.clone()).collect() };
+            let (mine, pasted): (Vec<Clip>, Vec<Clip>) = clips(&p).into_iter().partition(|c| own.contains(&c.id));
+            assert_eq!((mine.len(), pasted.len()), (2, copied));
+            for (read, stay) in [(&mine, &pasted), (&pasted, &mine)] {
+                for piece in read {
+                    let mut p = p.clone();
+                    let edit = EditCmd::ReplaceSpeech { clip_id: piece.id.clone(), asset: speech("new", 1) };
+                    p.apply(edit).unwrap();
+                    let (new, old): (Vec<Clip>, Vec<Clip>) = clips(&p).into_iter().partition(|c| c.id == piece.id);
+                    assert_eq!(new[0].start_us, read.iter().map(|c| c.start_us).min().unwrap());
+                    assert!(old.len() == stay.len() && stay.iter().all(|c| old.contains(c)), "{old:?}");
+                }
+            }
+        }
+
+        // A piece cut and pasted is still of its speech; pasted once more it is not, and neither are duplicates of both.
+        let mut cut = Project::new("cut");
+        cut.apply(EditCmd::AddAssets { assets: vec![speech("old", 4)] }).unwrap();
+        let first = place(&mut cut, "old", 1, None);
+        cut.apply(EditCmd::SplitClip { clip_id: first.clone(), at_us: 3_000_000 }).unwrap();
+        let ti = cut.find_clip(&first).unwrap().0;
+        let track_id = cut.tracks[ti].id.clone();
+        let clip = cut.tracks[ti].clips[1].clone();
+        cut.apply(EditCmd::DeleteClips { clip_ids: vec![clip.id.clone()] }).unwrap();
+        let piece = CopiedClip { clip, track_id, track_kind: TrackKind::Audio, keep_in_place: false };
+        for at_us in [20_000_000, 30_000_000] {
+            cut.apply(EditCmd::PasteClips { clips: vec![piece.clone()], at_us }).unwrap();
+        }
+        let starts = |p: &Project| -> Vec<i64> {
+            let mut starts: Vec<i64> =
+                p.tracks[1..].iter().flat_map(|t| &t.clips).map(|c| c.start_us / 1_000_000).collect();
+            starts.sort();
+            starts
+        };
+        let mut again = cut.clone();
+        again.apply(EditCmd::ReplaceSpeech { clip_id: first.clone(), asset: speech("new", 1) }).unwrap();
+        assert_eq!(starts(&again), [1, 30]);
+        cut.apply(EditCmd::DeleteClips {
+            clip_ids: vec![cut.tracks[1].clips.iter().max_by_key(|c| c.start_us).unwrap().id.clone()],
+        })
+        .unwrap();
+        let moved = cut.tracks[1].clips.iter().find(|c| c.start_us == 20_000_000).unwrap().id.clone();
+        for clip_id in [first.clone(), moved] {
+            cut.apply(EditCmd::DuplicateClip { clip_id }).unwrap();
+        }
+        assert_eq!(starts(&cut), [1, 3, 20, 22]);
+        cut.apply(EditCmd::ReplaceSpeech { clip_id: first, asset: speech("new", 1) }).unwrap();
+        assert_eq!(starts(&cut), [1, 3, 22]);
+        let copy_of_first = cut.tracks[1].clips.iter().find(|c| c.start_us == 3_000_000).unwrap().id.clone();
+        cut.apply(EditCmd::ReplaceSpeech { clip_id: copy_of_first, asset: speech("newer", 1) }).unwrap();
+        assert_eq!(starts(&cut), [1, 3]);
+
+        p.apply(EditCmd::DeleteClips { clip_ids: vec![copy] }).unwrap();
+        p.apply(EditCmd::ReplaceSpeech { clip_id: second, asset: speech("newest", 2) }).unwrap();
+        assert!(p.asset("new").is_none() && p.asset("newest").is_some(), "nothing plays the old file any more");
+        assert!(p.apply(EditCmd::ReplaceSpeech { clip_id: song, asset: speech("more", 2) }).is_err());
     }
 
     #[test]
@@ -5040,8 +5277,13 @@ mod tests {
             max_lines: None,
             even_lines: false,
         };
-        let seg =
-            |start_us, end_us, text: &str| CaptionSegment { start_us, end_us, text: text.into(), words: Vec::new() };
+        let seg = |start_us, end_us, text: &str| CaptionSegment {
+            start_us,
+            end_us,
+            text: text.into(),
+            words: Vec::new(),
+            reading: None,
+        };
         let segments = vec![seg(1_000_000, 2_000_000, "over a"), seg(6_000_000, 7_000_000, "over b")];
         p.apply(EditCmd::AddCaptions {
             segments,
@@ -5334,6 +5576,7 @@ mod tests {
                 end_us: 4_000_000,
                 text: "one two".into(),
                 words: vec![word("one", 2_100_000), word("two", 3_200_000)],
+                reading: None,
             }],
             style: style.clone(),
             anim_in: None,
@@ -5429,6 +5672,7 @@ mod tests {
                 end_us: 3_000_000,
                 text: "one two".into(),
                 words: vec![word("one", 1_100_000), word("two", 2_200_000)],
+                reading: None,
             }],
             style: style.clone(),
             anim_in: None,
@@ -6121,7 +6365,8 @@ mod tests {
             max_lines: None,
             even_lines: false,
         };
-        let seg = |s, e, t: &str| CaptionSegment { start_us: s, end_us: e, text: t.into(), words: Vec::new() };
+        let seg =
+            |s, e, t: &str| CaptionSegment { start_us: s, end_us: e, text: t.into(), words: Vec::new(), reading: None };
         p.apply(EditCmd::AddCaptions {
             segments: vec![seg(0, 1_200_000, "Ahoj"), seg(1_000_000, 2_000_000, "světe")],
             style: style.clone(),
@@ -6211,6 +6456,7 @@ mod tests {
                 end_us: 5_000_000,
                 text: "ahoj svete".into(),
                 words: vec![word("ahoj", 1_000_000), word("svete", 4_500_000)],
+                reading: None,
             }],
             style,
             anim_in: None,
@@ -6290,7 +6536,8 @@ mod tests {
             max_lines: None,
             even_lines: false,
         };
-        let seg = |s, e, t: &str| CaptionSegment { start_us: s, end_us: e, text: t.into(), words: Vec::new() };
+        let seg =
+            |s, e, t: &str| CaptionSegment { start_us: s, end_us: e, text: t.into(), words: Vec::new(), reading: None };
         let clips = caption_clips(
             vec![seg(0, 1_000_000, "first"), seg(0, 2_000_000, "second"), seg(1_500_000, 3_000_000, "third")],
             &style,
@@ -6386,7 +6633,13 @@ mod tests {
             max_lines: None,
             even_lines: false,
         };
-        let seg = CaptionSegment { start_us: 1_000_000, end_us: 3_000_000, text: "jsem se".into(), words: Vec::new() };
+        let seg = CaptionSegment {
+            start_us: 1_000_000,
+            end_us: 3_000_000,
+            text: "jsem se".into(),
+            words: Vec::new(),
+            reading: None,
+        };
         p.apply(EditCmd::AddCaptions {
             segments: vec![seg],
             style,
@@ -6448,6 +6701,7 @@ mod tests {
                     end_us: 3_000_000,
                     text: "aligned".into(),
                     words: Vec::new(),
+                    reading: None,
                 }],
                 style,
                 anim_in: None,
@@ -6505,6 +6759,7 @@ mod tests {
                 word("ukážu", 2400, 2900),
                 word("jak", 3200, 3800),
             ],
+            reading: None,
         };
         let out = p
             .apply(EditCmd::AddCaptions {
@@ -6625,6 +6880,7 @@ mod tests {
             end_us: start_us + 500_000,
             text: text.into(),
             words,
+            reading: None,
         };
         let style: TextStyle =
             serde_json::from_value(serde_json::json!({"fontSize": 95.0, "color": "#ffffff", "highlight": "#ffe14d"}))

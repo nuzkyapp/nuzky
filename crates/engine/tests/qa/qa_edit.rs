@@ -19,6 +19,7 @@ fn asset(id: &str, duration: i64) -> Asset {
         credit: None,
         part: None,
         empty_shot: false,
+        speech: None,
     }
 }
 fn editor() -> Editor {
@@ -47,6 +48,7 @@ fn keyword_caption(group: usize) -> (Editor, String) {
             end_us: words.last().unwrap().end_us + 100_000,
             text: words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "),
             words: words.to_vec(),
+            reading: None,
         })
         .collect();
     let out = e

@@ -484,6 +484,7 @@ pub mod fixtures {
             credit: None,
             part: None,
             empty_shot: false,
+            speech: None,
         }
     }
 
@@ -692,6 +693,7 @@ mod tests {
             end_us: 4_000_000,
             text: "w2 w3".into(),
             words: vec![],
+            reading: None,
         }];
         let style = nuzky_engine::edit::caption_presets()[0].style.clone();
         host.session

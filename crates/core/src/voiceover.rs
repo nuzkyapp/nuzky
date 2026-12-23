@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use nuzky_engine::audio::wav_header;
 use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_engine::model::{Asset, AssetKind};
 use nuzky_preview::microphone::{self, Microphone};
@@ -112,24 +113,6 @@ pub struct Take {
     /// The project it was recorded in, the only one it is added to.
     pub project: PathBuf,
     failed: Option<String>,
-}
-
-fn wav_header(rate: u32, frames: u64) -> [u8; 44] {
-    let data = (frames * 2).min(u32::MAX as u64 - 36) as u32;
-    let mut h = [0u8; 44];
-    h[0..4].copy_from_slice(b"RIFF");
-    h[4..8].copy_from_slice(&(36 + data).to_le_bytes());
-    h[8..16].copy_from_slice(b"WAVEfmt ");
-    h[16..20].copy_from_slice(&16u32.to_le_bytes());
-    h[20..22].copy_from_slice(&1u16.to_le_bytes()); // PCM
-    h[22..24].copy_from_slice(&1u16.to_le_bytes()); // mono
-    h[24..28].copy_from_slice(&rate.to_le_bytes());
-    h[28..32].copy_from_slice(&(rate * 2).to_le_bytes());
-    h[32..34].copy_from_slice(&2u16.to_le_bytes());
-    h[34..36].copy_from_slice(&16u16.to_le_bytes());
-    h[36..40].copy_from_slice(b"data");
-    h[40..44].copy_from_slice(&data.to_le_bytes());
-    h
 }
 
 impl Take {

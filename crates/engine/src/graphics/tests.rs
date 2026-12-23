@@ -20,6 +20,7 @@ fn talk() -> Asset {
         credit: None,
         part: None,
         empty_shot: false,
+        speech: None,
     }
 }
 
@@ -312,7 +313,13 @@ fn a_centred_graphic_a_little_beside_centred_captions_is_off_centre() {
     let mut p = project();
     (p.canvas.width, p.canvas.height) = (1080, 1920);
     p.apply(EditCmd::AddCaptions {
-        segments: vec![CaptionSegment { start_us: 0, end_us: 9_000_000, text: "said here".into(), words: Vec::new() }],
+        segments: vec![CaptionSegment {
+            start_us: 0,
+            end_us: 9_000_000,
+            text: "said here".into(),
+            words: Vec::new(),
+            reading: None,
+        }],
         style: serde_json::from_value(json!({"fontSize": 60, "color": "#ffffff"})).unwrap(),
         anim_in: None,
         anim_out: None,

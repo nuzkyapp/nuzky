@@ -1131,6 +1131,25 @@ fn read_full(file: &mut File, buffer: &mut [u8]) -> Result<usize> {
     Ok(read)
 }
 
+/// The header of a WAV file with `frames` samples of 16-bit mono PCM at `rate`.
+pub fn wav_header(rate: u32, frames: u64) -> [u8; 44] {
+    let data = (frames * 2).min(u32::MAX as u64 - 36) as u32;
+    let mut h = [0u8; 44];
+    h[0..4].copy_from_slice(b"RIFF");
+    h[4..8].copy_from_slice(&(36 + data).to_le_bytes());
+    h[8..16].copy_from_slice(b"WAVEfmt ");
+    h[16..20].copy_from_slice(&16u32.to_le_bytes());
+    h[20..22].copy_from_slice(&1u16.to_le_bytes()); // PCM
+    h[22..24].copy_from_slice(&1u16.to_le_bytes()); // mono
+    h[24..28].copy_from_slice(&rate.to_le_bytes());
+    h[28..32].copy_from_slice(&(rate * 2).to_le_bytes());
+    h[32..34].copy_from_slice(&2u16.to_le_bytes());
+    h[34..36].copy_from_slice(&16u16.to_le_bytes());
+    h[36..40].copy_from_slice(b"data");
+    h[40..44].copy_from_slice(&data.to_le_bytes());
+    h
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1236,6 +1255,7 @@ mod tests {
             credit: None,
             part: None,
             empty_shot: false,
+            speech: None,
         };
         let legacy = cache.join("pcm/same-id.v2.f32");
         std::fs::write(&legacy, b"old cache").unwrap();
@@ -1294,6 +1314,7 @@ mod tests {
                 credit: None,
                 part: None,
                 empty_shot: false,
+                speech: None,
             };
             std::fs::write(pcm_path(&cache, &asset), bytemuck::cast_slice(&vec![value; 96000 * CHANNELS])).unwrap();
             project.assets.push(asset);
@@ -1376,6 +1397,7 @@ mod tests {
                 credit: None,
                 part: None,
                 empty_shot: false,
+                speech: None,
             };
             let samples = vec![value; 144000 * CHANNELS];
             std::fs::write(pcm_path(&cache, &asset), bytemuck::cast_slice(&samples)).unwrap();
@@ -1458,6 +1480,7 @@ mod tests {
             credit: None,
             part: None,
             empty_shot: false,
+            speech: None,
         };
         // A rising level, so a cut jumps between different values.
         let samples: Vec<f32> = (0..192_000).flat_map(|i| [i as f32 / 192_000.0; CHANNELS]).collect();
@@ -1505,6 +1528,7 @@ mod tests {
             credit: None,
             part: None,
             empty_shot: false,
+            speech: None,
         };
         let samples: Vec<f32> = (0..96_000).flat_map(|n| [level(n as f64 / 48_000.0); CHANNELS]).collect();
         std::fs::write(pcm_path(cache, &asset), bytemuck::cast_slice(&samples)).unwrap();

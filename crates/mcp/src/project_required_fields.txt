@@ -42,6 +42,7 @@ ReelStatus:
 Shape:
 ShapeKind:
 ShapeStyle: strokeColor strokeWidth width
+Speech: text voice
 SpeechCut: durationUs id kind tracks
 SpeedPoint: at speed
 Stabilize: type

@@ -191,6 +191,7 @@ mod tests {
             credit: None,
             part: None,
             empty_shot: false,
+            speech: None,
         };
         let (w, h, count) = filmstrip_size(&asset).unwrap();
         assert_eq!(count, 4);

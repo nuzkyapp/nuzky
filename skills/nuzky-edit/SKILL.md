@@ -257,9 +257,18 @@ Started as `nuzky mcp --project <path> --allow-write` while the app does not hav
 
 AGENT_ACCESS_OFF means the user has Agent access off in Nuzky: ask them to turn it on (AI, the agent menu, Connect an agent outside Nuzky) and call again; no restart is needed. APP_NOT_RUNNING means no project is open in Nuzky: ask them to open it. APP_CLOSED from a server attached to the open project means it was closed or another one opened: read get_state again and check with the user before editing, since it may be another project now.
 
-## A script for a voiceover
+## A script for a voiceover, or a voice that reads it
 
 When the creator asks for a script to read over the video, write it in the video's language and apply `{"type":"setScript","text":…}`: Nuzky shows it in the voiceover panel, which the creator opens with the microphone button of the timeline, and get_state shows it as `script`. The text holds up to 60000 characters, and an empty one removes it. Only the creator records; the take lands on an audio track as their own sound file, so captions and the transcript hear it like any voice-over.
+
+When the creator does not want to speak, or asks for a voice to read it, have a commentary read aloud with `add_speech(run_id, text, voice, start_us)` and wait for its job. It runs on their computer and sends the text nowhere. Do it only when asked: a generated voice in place of the creator's own is their choice.
+
+- **Voice**: `en-heart` (US, a woman), `en-michael` (US, a man) or `en-emma` (UK, a woman). They speak only English. For a text in Czech or any other language say plainly that there is no voice for it yet and offer the text as a script to record; never have it read by an English voice, respelled or translated unless the creator asks for English. Keep one voice through the video.
+- **Text**: write for the ear, in short sentences with full punctuation, which is where the voice pauses and changes its tone; an empty line pauses longer. Spell out what would be read wrong, such as abbreviations, symbols and foreign names, as it is said.
+- **Timing**: one call for each moment of the picture it belongs to. About 14 characters take a second, and the result says the exact `end_us`: start the next one after it. `talks_over` names other clips read aloud that sound at the same time: move one or shorten the text. Speech past the end of the picture is not exported; `past_the_picture_us` says how much of it that is.
+- **Captions**: `captions: true` makes them with it, or call `build_captions` with its clip in `clip_ids` for another look. The voice gives the times of the words; never `transcribe` it.
+- **Changing it**: the clip's asset has `speech` with its text and voice in get_state. Call `add_speech(run_id, text, clip_id)`: the new speech takes the clip's place, and the captions made from it follow; captions you rewrote with replaceCaptions and translated ones do not, so make those again.
+- **The sound under it**: turn a talking or noisy video down with updateClip `volume`, and let music duck with `duckDb`.
 
 ## Runs and low-level edits
 

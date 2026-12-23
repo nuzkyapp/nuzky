@@ -97,6 +97,19 @@ pub fn validate(project: &Project) -> Result<()> {
             asset.id
         );
     }
+    for asset in &project.assets {
+        let Some(speech) = &asset.speech else { continue };
+        ensure!(
+            asset.kind == AssetKind::Audio && !speech.voice.is_empty() && speech.voice.len() <= 64,
+            "INVALID_PROJECT: {} was read aloud, so it is a sound with a voice",
+            asset.id
+        );
+        ensure!(
+            speech.text.chars().count() <= MAX_SCRIPT_CHARS,
+            "INVALID_PROJECT: the text of {} has more than {MAX_SCRIPT_CHARS} characters",
+            asset.id
+        );
+    }
     if let Some(look) = &project.caption_look {
         text_style(&look.style, (project.canvas.width, project.canvas.height))
             .context("INVALID_PROJECT: caption look")?;
@@ -912,6 +925,7 @@ mod tests {
             credit: None,
             part: None,
             empty_shot: false,
+            speech: None,
         };
         project.apply(EditCmd::AddAssets { assets: vec![asset] }).unwrap();
         project.apply(EditCmd::AddClip { asset_id: "image".into(), start_us: None, track_id: None }).unwrap();
@@ -972,6 +986,7 @@ mod tests {
             credit: None,
             part: None,
             empty_shot: false,
+            speech: None,
         });
         validate(&project).unwrap();
         for path in [
@@ -1024,6 +1039,7 @@ mod tests {
             }),
             part: None,
             empty_shot: false,
+            speech: None,
         });
         validate(&project).unwrap();
         for bad in ["javascript:alert(1)", "file:///etc/passwd", "http://example.org", "https://a b"] {
@@ -1137,6 +1153,7 @@ mod tests {
             credit: None,
             part: None,
             empty_shot: false,
+            speech: None,
         });
         let mut editor = nuzky_engine::edit::Editor::new(project.clone());
         let correct = |text: &str| vec![EditCmd::CorrectWords { corrections: vec![fix("word", text)] }];
@@ -1165,6 +1182,7 @@ mod tests {
             credit: None,
             part: None,
             empty_shot: false,
+            speech: None,
         });
         project.apply(EditCmd::AddClip { asset_id: "ramp".into(), start_us: None, track_id: None }).unwrap();
         validate(&project).unwrap();
@@ -1326,6 +1344,7 @@ mod tests {
                 credit: None,
                 part: None,
                 empty_shot: false,
+                speech: None,
             });
             project.apply(EditCmd::AddClip { asset_id: id.into(), start_us: None, track_id: None }).unwrap();
         }
@@ -1409,6 +1428,7 @@ mod tests {
             credit: None,
             part: None,
             empty_shot: false,
+            speech: None,
         });
         project.apply(EditCmd::AddClip { asset_id: "take".into(), start_us: None, track_id: None }).unwrap();
         let effect = serde_json::json!({"plugin": "not-installed", "effect": "vhs", "name": "VHS", "version": "1.0.0",

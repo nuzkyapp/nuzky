@@ -42,6 +42,7 @@ export default function Dialogs() {
       <ModelQuestionDialog kind="scene" />
       <ModelQuestionDialog kind="separation" />
       <ModelQuestionDialog kind="enhance" />
+      <ModelQuestionDialog kind="voice" />
       <SplitSoundDialog />
       <EnhanceModelDialog />
       <EnhanceDialog />

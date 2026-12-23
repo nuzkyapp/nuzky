@@ -514,6 +514,7 @@ fn empty_shot(name: String, (width, height): (u32, u32)) -> Result<Asset> {
         credit: None,
         part: None,
         empty_shot: true,
+        speech: None,
     })
 }
 
@@ -919,6 +920,7 @@ mod tests {
             height: 1080,
             has_audio: true,
             empty_shot: false,
+            speech: None,
             path: dir.join(name).to_string_lossy().into_owned(),
             ..Asset { id: new_id(), name: name.into(), ..empty_shot(String::new(), (1920, 1080)).unwrap() }
         };
@@ -927,6 +929,7 @@ mod tests {
             id: new_id(),
             name: "logo.png".into(),
             empty_shot: false,
+            speech: None,
             ..empty_shot(String::new(), (400, 400)).unwrap()
         };
         let song = tone(dir, "song.wav", 8);

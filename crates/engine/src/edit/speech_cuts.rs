@@ -607,6 +607,7 @@ mod tests {
             credit: None,
             part: None,
             empty_shot: false,
+            speech: None,
         }
     }
 
@@ -636,6 +637,7 @@ mod tests {
             end_us,
             text: words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "),
             words,
+            reading: None,
         };
         p.apply(EditCmd::AddCaptions {
             segments: vec![
@@ -772,6 +774,7 @@ mod tests {
             end_us: 8_500_000,
             text: "later".into(),
             words: vec![],
+            reading: None,
         }];
         let add = EditCmd::AddCaptions {
             segments: later,

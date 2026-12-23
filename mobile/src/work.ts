@@ -9,6 +9,7 @@ const OF_THE_APP = new Set([
   'scene-model',
   'separation-model',
   'enhance-model',
+  'voice-model',
   'export',
   'exportSound',
   'exportReels',
