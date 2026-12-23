@@ -1067,7 +1067,7 @@ impl<P: PartialEq + Copy + std::fmt::Debug> PhaseClock<P> {
 }
 
 fn render(project: &Project, out: &Path, options: ExportOptions) -> Result<()> {
-    prepare_mattes(project)?;
+    prepare_mattes(&nuzky_engine::export::waited_for(project, &options)?)?;
     if !nuzky_engine::stems::missing(&cache_dir(), project).is_empty() {
         install_models(nuzky_vision::models::SEPARATION)?;
     }

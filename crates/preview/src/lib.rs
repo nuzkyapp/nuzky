@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow};
 use nuzky_engine::export::frame_time_us;
 use nuzky_engine::gpu::GpuFault;
-use nuzky_engine::{DecodeStalled, FramePending, Pending, Project, Renderer, Wait};
+use nuzky_engine::{DecodeStalled, FramePending, Pending, Project, Renderer, Wait, Whole};
 use serde::Serialize;
 
 pub use audio_out::{AudioOut, on_sound};
@@ -46,7 +46,7 @@ pub enum Msg {
     /// The share of the width, from the left, drawn without the clips' adjustments; `None` ends the comparison.
     Compare(Option<f32>),
     /// The clip drawn without its chroma key while its screen's colour is picked; `None` once it is.
-    Unkeyed(Option<String>),
+    Unkeyed(Option<Whole>),
 }
 
 impl Msg {
@@ -93,7 +93,7 @@ trait Frames {
         &[]
     }
     fn compare(&mut self, _split: Option<f32>) {}
-    fn unkeyed(&mut self, _clip_id: Option<String>) {}
+    fn unkeyed(&mut self, _clip: Option<Whole>) {}
     fn reverse(&mut self, _reverse: bool) {}
     fn reload_fonts(&mut self) {}
 }
@@ -111,8 +111,8 @@ impl Frames for Renderer {
         self.set_compare(split);
     }
 
-    fn unkeyed(&mut self, clip_id: Option<String>) {
-        self.set_unkeyed(clip_id);
+    fn unkeyed(&mut self, clip: Option<Whole>) {
+        self.set_unkeyed(clip);
     }
 
     fn reload_fonts(&mut self) {
@@ -207,7 +207,7 @@ struct State {
     /// The last paused frame was still decoding, so it is asked for again.
     decoding: bool,
     compare: Option<f32>,
-    unkeyed: Option<String>,
+    unkeyed: Option<Whole>,
     /// The timeline time of the last frame drawn while playing, which may be ahead of the sound.
     drawn: Option<i64>,
     /// Microseconds since `PACE_START` minus the sound's time over the speed, smoothed over the frames drawn while
@@ -399,8 +399,8 @@ fn run<F: Frames>(
                         st.compare = split;
                         st.dirty = true;
                     }
-                    Msg::Unkeyed(clip_id) => {
-                        st.unkeyed = clip_id;
+                    Msg::Unkeyed(clip) => {
+                        st.unkeyed = clip;
                         st.dirty = true;
                     }
                 }

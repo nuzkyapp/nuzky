@@ -1,12 +1,15 @@
 use crate::qa_support::*;
 use nuzky_engine::{
     Pending, Renderer, Wait,
+    edit::TimeRange,
     enhance::{self, Made, enlarged},
+    export::{ExportOptions, export},
     media::probe,
     model::*,
 };
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 const W: u32 = 180;
 const H: u32 = 320;
@@ -130,4 +133,42 @@ fn an_enhanced_phone_clip_shows_its_copy_frame_for_frame_once_all_of_it_is_made(
         let off = mae(&frame(&mut renderer, &cuts, t), &negative(frame(&mut renderer, &plain, t)));
         assert!(off < 4.0, "cuts at {t}: {off}");
     }
+}
+
+/// A part of the timeline goes out as soon as the clips it shows are enhanced, those a transition brings into it included.
+#[test]
+fn an_export_of_a_part_waits_only_for_the_enhanced_clips_it_shows() {
+    if !available() {
+        return;
+    }
+    let dir = dir("enhance-part");
+    let cache = dir.join("cache");
+    let _ = std::fs::remove_dir_all(&cache);
+    let mut project = Project::new("part");
+    (project.canvas.width, project.canvas.height) = (W, H);
+    project.assets.push(probe(&phone(&dir), "a".into()).unwrap());
+    let cut = |id: &str, start: i64, from: i64| {
+        let mut c = clip(id, "a", start, 900_000);
+        if let ClipContent::Media { source_in_us, enhance, .. } = &mut c.content {
+            (*source_in_us, *enhance) = (from, true);
+        }
+        c
+    };
+    project.tracks[0].clips = vec![cut("x", 0, 0), cut("y", 900_000, 4_000_000)];
+    enhance::prepare(&cache, &project.assets[0], &BTreeSet::from([2]), &mut inverted, &mut |_| Ok(())).unwrap();
+
+    let run = |project: &Project, range: Option<(i64, i64)>| {
+        let range = range.map(|(start_us, end_us)| TimeRange { start_us, end_us });
+        let options = ExportOptions { range, replace_existing: true, ..ExportOptions::default() };
+        export(project, &cache, &dir.join("part.mp4"), &options, &AtomicBool::new(false), |_| {})
+    };
+    run(&project, Some((900_000, 1_800_000))).unwrap();
+    let waits = |project: &Project, range| {
+        assert!(format!("{:#}", run(project, range).unwrap_err()).starts_with("ENHANCE_MISSING"), "{range:?}");
+    };
+    waits(&project, Some((800_000, 1_800_000)));
+    waits(&project, None);
+    project.tracks[0].clips[1].transition_in = Some(Transition::new(TransitionKind::Dissolve, 400_000));
+    waits(&project, Some((900_000, 1_800_000)));
+    run(&project, Some((1_100_000, 1_800_000))).unwrap();
 }

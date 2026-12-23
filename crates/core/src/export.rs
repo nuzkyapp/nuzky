@@ -289,8 +289,9 @@ impl Export {
     ) -> anyhow::Result<Exported> {
         let Export { project, out, options, moment, transcripts } = self;
         let held = |project: &Project| !options.audio_only && nuzky_engine::matte::held_unseen(cache, project);
-        if (!options.audio_only && !nuzky_engine::matte::prepared(cache, &project)) || held(&project) {
-            let prepared = crate::vision::prepare_mattes(&project, cache, cancel, &mut *report);
+        let shown = nuzky_engine::export::waited_for(&project, &options)?;
+        if (!options.audio_only && !nuzky_engine::matte::prepared(cache, &shown)) || held(&project) {
+            let prepared = crate::vision::prepare_mattes(&shown, cache, cancel, &mut *report);
             mattes();
             prepared?;
         }

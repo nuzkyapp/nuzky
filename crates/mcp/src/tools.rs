@@ -3851,7 +3851,8 @@ impl Backend {
                 progress.set("waiting_for_export", None);
                 let exporting = wait_turn(&queue, &cancel)?;
                 if !options.audio_only {
-                    vision_models::prepare_mattes(&project, &cache, &refused, &cancel, &progress)?;
+                    let shown = nuzky_engine::export::waited_for(&project, &options)?;
+                    vision_models::prepare_mattes(&shown, &cache, &refused, &cancel, &progress)?;
                 }
                 if !nuzky_engine::stems::missing(&cache, &project).is_empty() {
                     vision_models::ensure(nuzky_vision::models::SEPARATION, &separation_refused, &cancel, &progress)?;

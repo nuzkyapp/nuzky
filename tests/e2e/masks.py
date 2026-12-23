@@ -2,7 +2,9 @@
 the preview, one subtracting from another, their order changed by drag and by keyboard, a shape drawn point by point with the
 pointer and with the keyboard, and all of it through keyframes. The exported frame shows what the preview does, an agent sets
 masks over MCP, and a project with one mask opens and saves as it was."""
-import json, subprocess
+import json, subprocess, time as clock
+
+from PIL import Image
 
 from e2e.harness import CLI, FIXTURES, MACOS, Bridge, flow, pointer, press as real_key, preview_crop, preview_rect, unfold, wait
 
@@ -153,6 +155,61 @@ def masks(r):
     press('Add')
     r.check('Add or Subtract changes in every keyframe', wait(lambda: all(listed(k['transform'])[1].get('mode', 'add') == 'add' for k in held()['keyframes']), 5), held()['keyframes'])
     undo()
+
+    # On a stabilized clip the shape has to stay on what it was drawn around: a magenta card a shaking hand films.
+    shaky = r.work / 'shaky.mp4'
+    card = r.work / 'card.png'
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', str(FIXTURES / 'face-open.png'), '-vf',
+                    'scale=1080:1920,drawbox=x=300:y=1200:w=360:h=300:color=0xff00ff:t=fill', str(card)], check=True)
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-loop', '1', '-framerate', '30', '-i', str(card), '-t', '4', '-vf',
+                    "crop=960:1706:x='60+34*sin(5*t)+14*sin(13*t)':y='107+40*sin(4*t+1)+16*cos(11*t)':exact=1", '-c:v', 'libx264', '-crf', '12',
+                    '-pix_fmt', 'yuv420p', str(shaky)], check=True)
+    r.import_media(shaky)
+    r.add_clip(shaky.name)
+    second = r.track()[1]
+    edit({'type': 'updateClip', 'clipId': second['id'], 'stabilize': {'type': 'tripod'}})
+    measuring = "return Object.values(window.__nuzky.store.getState().jobs).some((j) => j.kind === 'stabilize' && j.status === 'running')"
+    wait(lambda: r.s.run(measuring), 10)
+    wait(lambda: not r.s.run(measuring), 60)
+
+    def card_in(picture):
+        """Where the card is in a picture: its left, top, right and bottom in shares, and how much of it shows."""
+        import numpy as np
+        a = np.asarray(picture.convert('RGB'), dtype=int)
+        ys, xs = np.nonzero((a[..., 0] > 170) & (a[..., 1] < 90) & (a[..., 2] > 170))
+        return (xs.min() / a.shape[1], ys.min() / a.shape[0], xs.max() / a.shape[1], ys.max() / a.shape[0], len(xs) / a[..., 0].size) if len(xs) else (0, 0, 0, 0, 0)
+
+    def look(name):
+        r.shot(name)
+        return card_in(preview_crop(r.work / f'{name}.png', preview_rect(r)))
+
+    # Where the camera is far from where it stands on the tripod.
+    drawn_at = second['startUs'] + 1_300_000
+    r.seek(drawn_at)
+    r.s.run('window.__nuzky.store.getState().select([])')
+    clock.sleep(1)
+    whole = look('stabilized')
+    r.focus_clip(second['id'])
+    unfold(r, 'Mask')
+    tile('path')
+    wait(lambda: 'Click around the part' in r.s.run(PEN), 5)
+    clock.sleep(1)
+    left, top, right, bottom, _ = look('stabilized-pen')
+    for x, y in ((left, top), (right, top), (right, bottom), (left, bottom)):
+        click(x, y)
+    real_key('Return') if MACOS else r.key('Enter')
+    r.check('the pen draws on a stabilized clip', wait(lambda: rows() == ['path'], 5), rows())
+    r.s.run('window.__nuzky.store.getState().select([])')
+    clock.sleep(1)
+    shares = [look('stabilized-masked')[4] / whole[4]]
+    r.wait_saved()
+    for at in (drawn_at, second['startUs'] + 2_600_000):
+        file = r.work / f'stabilized-{at}.png'
+        subprocess.run([str(CLI), 'frame', str(r.saved_project()), str(at / 1e6), str(file), '540'], env=r.env, check=True, capture_output=True)
+        shares.append(card_in(Image.open(file))[4] / whole[4])
+    r.check('a shape drawn on a stabilized clip keeps what it was drawn around, in the preview and the export', min(shares) > .95, [round(s, 3) for s in shares])
+    edit({'type': 'deleteClips', 'clipIds': [second['id']]})
+    r.focus_clip(clip)
 
     r.wait_saved()
     bridge = Bridge(r, r.saved_project())

@@ -31,7 +31,9 @@ fn project(method: &str, args: &Args, open: &Open, cache: &Path) -> Option<Resul
     Some(match method {
         "follow" => follow(args, open),
         "peopleMissing" => people_missing(open, cache),
-        "unkeyed" => args.read("clipId").and_then(|clip_id: Option<String>| open.preview(Msg::Unkeyed(clip_id))),
+        "unkeyed" => args.read("clipId").and_then(|clip_id: Option<String>| {
+            open.preview(Msg::Unkeyed(clip_id.map(|clip_id| nuzky_engine::Whole { clip_id, steady: false })))
+        }),
         "findScreens" => args.read("clipIds").and_then(|ids: Vec<String>| {
             look_at_screens(args, open, cache, move |cache, project| {
                 ids.iter()

@@ -102,6 +102,14 @@ impl std::fmt::Display for DecodeStalled {
 
 impl std::error::Error for DecodeStalled {}
 
+/// A clip drawn without its masks, key and cut out object, while the user marks something in its whole picture.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Whole {
+    pub clip_id: String,
+    /// A stabilized clip stays steady, as while a mask is drawn; else it shows as recorded.
+    pub steady: bool,
+}
+
 pub struct Renderer {
     pub(crate) gpu: Gpu,
     pub(crate) text: TextRenderer,
@@ -158,8 +166,8 @@ pub struct Renderer {
     skipped_ever: Vec<String>,
     /// The share of the frame's width, from the left, drawn without the clips' adjustments; `None` for none.
     compare: Option<f32>,
-    /// The clip drawn with its screen while the user picks the screen's colour from it.
-    unkeyed: Option<String>,
+    /// The clip drawn whole while the user marks something in its picture.
+    unkeyed: Option<Whole>,
     /// The preview plays the timeline backwards, so each clip reads its file the other way.
     reverse: bool,
 }
@@ -706,11 +714,10 @@ impl Renderer {
         self.compare = split.filter(|s| s.is_finite()).map(|s| s.clamp(0.0, 1.0));
     }
 
-    /// Draws this clip as recorded, without its chroma key, cut out object, background or masks, so the user can pick
-    /// the screen's colour, mark an object or draw a mask in the picture. Only the preview sets it; an export never
-    /// does.
-    pub fn set_unkeyed(&mut self, clip_id: Option<String>) {
-        self.unkeyed = clip_id;
+    /// Draws this clip without its chroma key, cut out object, background or masks, so the user can pick the screen's
+    /// colour, mark an object or draw a mask in the picture. Only the preview sets it; an export never does.
+    pub fn set_unkeyed(&mut self, clip: Option<Whole>) {
+        self.unkeyed = clip;
     }
 
     /// Where the plugins whose effects clips name are; Nuzky's own data folder unless set.
@@ -1559,13 +1566,13 @@ impl Renderer {
                 if *eye_contact && asset.kind == AssetKind::Video {
                     frame = self.eyes_for(project, asset, source_t, frame)?;
                 }
-                // The clip whose screen or object is being picked, or which gets a mask drawn, shows as recorded.
-                let picking = self.unkeyed.as_ref() == Some(&clip.id);
+                let picking = self.unkeyed.as_ref().is_some_and(|whole| whole.clip_id == clip.id);
                 if !picking {
                     key = Key::of(chroma_key);
                 }
                 if picking {
-                    warp = None;
+                    // Masks lie on the steady picture; a colour or an object is looked for in the recorded one.
+                    warp = warp.filter(|_| self.unkeyed.as_ref().is_some_and(|whole| whole.steady));
                 } else if !cutout.is_none() && !self.in_front {
                     // A key takes out what Blur would blur.
                     let background = if key.is_some() && matches!(background, Background::Blur { .. }) {
@@ -1677,7 +1684,7 @@ impl Renderer {
             reveal: None,
             transfer,
             mask: layer_mask(project, clip, &transform, k),
-            shape_masks: if self.unkeyed.as_ref() == Some(&clip.id) {
+            shape_masks: if self.unkeyed.as_ref().is_some_and(|whole| whole.clip_id == clip.id) {
                 Default::default()
             } else {
                 transform.masks.clone()

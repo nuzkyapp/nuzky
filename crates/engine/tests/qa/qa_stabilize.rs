@@ -1,6 +1,6 @@
 use crate::qa_support::*;
 use nuzky_engine::{
-    Pending, Renderer, Wait,
+    Pending, Renderer, Wait, Whole,
     edit::EditCmd,
     export::{ExportOptions, export},
     key::pick_color,
@@ -116,7 +116,8 @@ fn a_shaky_phone_video_stands_still_across_a_split_and_a_speed_change_in_the_pre
     assert!(shaken / times.len() as f64 > 15.0, "the recording shakes: {shaken}");
 
     // While a chroma key's colour is picked, a click takes the colour that shows under it.
-    preview.set_unkeyed(Some("c".into()));
+    let whole = |steady| Some(Whole { clip_id: "c".into(), steady });
+    preview.set_unkeyed(whole(false));
     let shown = frame(&mut preview, &project, 1_000_000);
     let spots: Vec<(u32, u32)> = (1..9).flat_map(|x| (1..9).map(move |y| (x * W / 9, y * H / 9))).collect();
     let off = spots.iter().map(|&(x, y)| {
@@ -126,6 +127,15 @@ fn a_shaky_phone_video_stands_still_across_a_split_and_a_speed_change_in_the_pre
     });
     let off = off.sum::<f32>() / spots.len() as f32;
     assert!(off < 10.0, "a click takes another colour than it shows: {off}");
+
+    // A mask lies on the steady picture, so it is drawn over that one, without the masks there are.
+    let mut masked = project.clone();
+    if let ClipContent::Media { transform, .. } = &mut masked.tracks[0].clips[0].content {
+        transform.masks =
+            serde_json::from_value(serde_json::json!([{"kind": "circle", "width": 0.2, "height": 0.2}])).unwrap();
+    }
+    preview.set_unkeyed(whole(true));
+    assert_eq!(frame(&mut preview, &masked, 1_000_000), frame(&mut strict, &project, 1_000_000));
 
     run(&project).unwrap();
     let exported = raw(&out, &[]);

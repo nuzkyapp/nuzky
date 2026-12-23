@@ -16,7 +16,9 @@ use ff::util::{color, format::Pixel, frame};
 use ffmpeg_next as ff;
 
 use crate::audio::lock_cache;
-use crate::matte::{CHUNK_US, WHOLE_CLIP, chunk_of, shown_chunks, shown_span};
+use crate::edit::MAIN_TRACK;
+use crate::effects::transition_window;
+use crate::matte::{CHUNK_US, WHOLE_CLIP, chunk_of, shown_chunks, shown_span, shown_until};
 use crate::media::{Pieces, VideoDecoder, file_key, is_hdr, matrix, set_sws_colorspace, sws_colorspace};
 use crate::model::{Asset, AssetKind, Clip, ClipContent, Project};
 
@@ -154,6 +156,22 @@ pub fn around(project: &Project, t_us: i64) -> Project {
         let near = clip.start_us - NEAR_US <= t_us && t_us < clip.end_us() + NEAR_US;
         if let ClipContent::Media { enhance, .. } = &mut clip.content {
             *enhance &= near;
+        }
+    }
+    own
+}
+
+/// The project with only the clips enhanced that show at some moment from `from_us` to `to_us`, both included.
+pub(crate) fn within(project: &Project, from_us: i64, to_us: i64) -> Project {
+    let mut own = project.clone();
+    for (track, shown) in own.tracks.iter_mut().zip(&project.tracks) {
+        let main = track.id == MAIN_TRACK;
+        for (i, clip) in track.clips.iter_mut().enumerate() {
+            let starts = transition_window(clip).filter(|_| main).map_or(clip.start_us, |w| w.0.min(clip.start_us));
+            let there = starts <= to_us && from_us < shown_until(&shown.clips, i, main);
+            if let ClipContent::Media { enhance, .. } = &mut clip.content {
+                *enhance &= there;
+            }
         }
     }
     own
@@ -524,7 +542,7 @@ impl Copies {
         } else {
             let track = project.tracks.iter().find(|t| t.clips.iter().any(|c| c.id == clip.id));
             let (a, b) = match track.and_then(|t| Some((t, t.clips.iter().position(|c| c.id == clip.id)?))) {
-                Some((track, i)) => shown_span(&track.clips, i, asset, track.id == crate::edit::MAIN_TRACK),
+                Some((track, i)) => shown_span(&track.clips, i, asset, track.id == MAIN_TRACK),
                 None => shown_span(std::slice::from_ref(clip), 0, asset, false),
             };
             (chunk_of(a), chunk_of(b))
