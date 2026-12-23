@@ -77,6 +77,9 @@ fn an_enhanced_phone_clip_shows_its_copy_frame_for_frame_once_all_of_it_is_made(
         anyhow::ensure!(p < 0.6, "CANCELLED: job cancelled");
         Ok(())
     });
+    if let Err(e) = &stopped {
+        eprintln!("MEASURE enhance stopped with {e:?}");
+    }
     assert!(stopped.unwrap_err().to_string().starts_with("CANCELLED"));
     assert_eq!(enhance::missing(&cache, &project)[0].1, BTreeSet::from([1, 2]));
     let mut renderer = started();

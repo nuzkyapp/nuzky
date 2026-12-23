@@ -788,7 +788,13 @@ impl Renderer {
         let limit = if effects && !whole_three { self.gpu_timeout } else { FRAME_LIMIT };
         self.gpu.compare = self.compare.map_or(0.0, |split| split * w as f32);
         let started = Instant::now();
-        let error = match self.gpu.render_within(w, h, background, draws, Some(limit), stop) {
+        let rendered = self.gpu.render_within(w, h, background, draws, Some(limit), stop);
+        if !self.frame_effects.is_empty() || started.elapsed().as_secs() > 1 {
+            let fault = rendered.as_ref().err().map(|e| format!("{e:#}"));
+            let who = std::thread::current().name().unwrap_or("").to_owned();
+            eprintln!("MEASURE {who} {w}x{h} limit {limit:?} live {} took {:?} fault {fault:?}", self.three_live, started.elapsed());
+        }
+        let error = match rendered {
             Err(error) if error.downcast_ref::<GpuFault>().is_some() => error,
             done => {
                 if self.three_live {
@@ -1481,7 +1487,14 @@ impl Renderer {
                     let ready = match plugin_effects::broken(key) {
                         Some(why) => Err(why),
                         None if rests => Err(String::new()),
-                        None => self.gpu.prepare_three(&frame),
+                        None => {
+                            let from = Instant::now();
+                            let made = self.gpu.prepare_three(&frame);
+                            if from.elapsed().as_millis() > 20 {
+                                eprintln!("MEASURE prepare_three {:?} {made:?}", from.elapsed());
+                            }
+                            made
+                        }
                     };
                     match ready {
                         Ok(()) => {

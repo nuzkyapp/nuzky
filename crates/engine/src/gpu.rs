@@ -1199,8 +1199,16 @@ impl Gpu {
         let instance = wgpu::Instance::new(options);
         let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
         adapters.sort_by_key(|adapter| preference(adapter.get_info().device_type));
+        for a in &adapters {
+            let i = a.get_info();
+            log_once(log::Level::Info, format!("MEASURE adapter {i:?}"));
+            eprintln!("MEASURE adapter {} {:?} {:?}", i.name, i.device_type, i.backend);
+        }
         open_first(adapters.iter().map(|adapter| (gpu_name(&adapter.get_info()), adapter)), |adapter| {
-            Self::open(adapter, hdr)
+            let from = std::time::Instant::now();
+            let opened = Self::open(adapter, hdr);
+            eprintln!("MEASURE open {:?} hdr {hdr} ok {}", from.elapsed(), opened.is_ok());
+            opened
         })
     }
 
