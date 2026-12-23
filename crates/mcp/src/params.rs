@@ -565,10 +565,16 @@ pub struct SegmentSubject {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ListSpeechModels {
+    /// Language spoken in the video, such as cs, which recommended depends on; auto when left out.
+    pub language: Option<String>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Transcribe {
     pub asset_ids: Option<Vec<String>>,
     pub language: Option<String>,
-    /// Installed model name or absolute local .bin path. Defaults to best installed.
+    /// Id of an installed model from list_speech_models or absolute local .bin path. Defaults to the user's.
     pub model: Option<String>,
     /// Recognise again with the same model and language, which gives the same; only when the user asks for it.
     #[serde(default)]

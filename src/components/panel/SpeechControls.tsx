@@ -2,6 +2,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useEffect, useState, type SelectHTMLAttributes } from "react";
 import { AlertCircle, ChevronDown, Loader2, X } from "lucide-react";
 import { api, errorText, plainError } from "../../lib/api";
+import { useSettings } from "../../lib/settings";
 import { setSpeechLanguage, setSpeechModel, useSpeech } from "../../lib/speech";
 import { SPEECH_LANGUAGES } from "../../lib/transcript";
 import { useEditor } from "../../lib/store";
@@ -44,7 +45,8 @@ export function SpeechFields({ disabled }: { disabled: boolean }) {
   const [models, setModels] = useState<SpeechModel[]>([]);
   const [modelsError, setModelsError] = useState<string | null>(null);
   const { running } = useSpeechJobs("captions");
-  // Refreshed when a job starts and ends, so a model downloaded by it loses its "download" note.
+  const settings = useSettings((s) => s.open);
+  // Refreshed when a job starts and ends and after Settings, so a model downloaded or removed there says so.
   useEffect(() => {
     api.speechModels().then(
       (list) => {
@@ -53,7 +55,7 @@ export function SpeechFields({ disabled }: { disabled: boolean }) {
       },
       (e) => setModelsError(plainError(errorText(e))),
     );
-  }, [running?.id]);
+  }, [running?.id, settings]);
   return (
     <>
       <Field label="Spoken language">
@@ -72,7 +74,7 @@ export function SpeechFields({ disabled }: { disabled: boolean }) {
             Could not load the models: {modelsError}
           </span>
         ) : (
-          <Select value={model} disabled={disabled} onChange={(e) => setSpeechModel(e.target.value)}>
+          <Select value={model} disabled={disabled} onChange={(e) => void setSpeechModel(e.target.value)}>
             {models.map((m) => (
               <option key={m.id} value={m.id}>
                 {m.label} ({m.sizeMb} MB){m.downloaded ? "" : " · download"}

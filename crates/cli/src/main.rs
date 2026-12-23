@@ -90,6 +90,11 @@ const USAGE: &str = "Usage:
   nuzky split-voice <project.json> [<clip id>...]
       splits the sound of the clips, or of every main-track clip, into clips of the voice and the background on audio
       tracks and saves the project, which must not be open in Nuzky; downloads the model first
+  nuzky speech-models [<language>]        the models of transcripts and captions with their size, how many words they get
+      wrong, how quick they are and the one for this computer and the language, such as cs, as JSON
+  nuzky speech-models download <model id> [<language>]
+      downloads a model and what recognising the language needs beside it; one that was stopped goes on
+  nuzky speech-models remove <model id>   deletes a downloaded model; transcripts and captions made with it stay
   nuzky voices                            the voices of read-aloud with their languages, as JSON
   nuzky voices download <voice id> [--agree-to-terms]
       downloads the model of a voice; one with terms of use prints them and is downloaded only with --agree-to-terms
@@ -355,6 +360,20 @@ fn given_text(arg: &str) -> Result<String> {
         return std::io::read_to_string(std::io::stdin()).context("Reading the standard input");
     }
     Ok(arg.to_owned())
+}
+
+/// Downloads a speech model and what recognising `language` needs beside it.
+fn download_speech_model(model: &str, language: &str) -> Result<()> {
+    use nuzky_mcp::speech_models;
+    let size = speech_models::check_setup(model, language)?;
+    let mut shown = 0;
+    speech_models::download_setup(model, size, language, &AtomicBool::new(false), &mut |done, phase| {
+        let pct = (done * 100.0) as u32;
+        if pct >= shown + 10 {
+            shown = pct;
+            eprintln!("{pct}%  {}", phase.unwrap_or_default());
+        }
+    })
 }
 
 /// Downloads a voice; one with terms of use only once whoever runs this agreed to them.
@@ -1032,6 +1051,13 @@ fn main() -> Result<()> {
         ["vision-models", "object"] => install_models(nuzky_vision::models::OBJECT)?,
         ["vision-models", "enhance"] => install_models(nuzky_vision::models::ENHANCE)?,
         ["split-voice", project, clips @ ..] => split_voice(Path::new(project), clips)?,
+        ["speech-models"] => println!("{}", serde_json::to_string_pretty(&nuzky_mcp::speech_models::list("auto")?)?),
+        ["speech-models", "download", model] => download_speech_model(model, "auto")?,
+        ["speech-models", "download", model, language] => download_speech_model(model, language)?,
+        ["speech-models", "remove", model] => nuzky_mcp::speech_models::remove(model)?,
+        ["speech-models", language] => {
+            println!("{}", serde_json::to_string_pretty(&nuzky_mcp::speech_models::list(language)?)?)
+        }
         ["voices"] => println!("{}", serde_json::to_string_pretty(&nuzky_mcp::read_aloud::list())?),
         ["voices", "download", voice] => download_voice(voice, false)?,
         ["voices", "download", voice, "--agree-to-terms"] => download_voice(voice, true)?,

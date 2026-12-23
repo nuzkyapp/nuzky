@@ -131,6 +131,7 @@ const TITLES: Record<string, string> = {
   set_cut_level: "Changing how tightly to cut",
   list_plugins: "Looking through plugins",
   plugin_gallery: "Looking in the gallery",
+  list_speech_models: "Comparing the caption models",
   run_plugin: "Running a plugin",
   save_plugin: "Saving a plugin",
 };
@@ -166,6 +167,7 @@ const LOOKS = new Set([
   "clip_metadata",
   "list_history",
   "list_plugins",
+  "list_speech_models",
 ]);
 
 const JOBS: Record<string, string> = {

@@ -164,6 +164,15 @@ fn headless_rough_cut_exports_reels_and_saves_captions() {
     let transcript = c.call("get_transcript", json!({}));
     assert!(transcript["words"].as_array().unwrap().len() >= 2, "{transcript}");
     assert_eq!(transcript["untranscribed"], json!([]));
+    // A better model that came since does not replace the transcript of its own accord.
+    let better = "large-v3-turbo-q5_0";
+    std::fs::write(c.dir.join("data/nuzky/speech-model.json"), json!({"model": better}).to_string()).unwrap();
+    let file = format!("ggml-{better}.bin");
+    let from = root.join("tmp-test/xdg/data/nuzky/models").join(&file);
+    std::fs::hard_link(from, c.dir.join("data/nuzky/models").join(&file)).unwrap();
+    assert_eq!(c.call("list_speech_models", json!({"language":"en"}))["used_without_model"], better);
+    let kept = c.call("transcribe", json!({"asset_ids":ids}));
+    assert_eq!((&kept["status"], &kept["unchanged"][0]["asset_id"]), (&json!("done"), &ids[0]), "{kept}");
     let retakes = c.call("analyze", json!({"kind":"retakes"}));
     assert_eq!(retakes["transcript_key"], transcript["transcript_key"]);
     let mut args = json!({"transcript_key":transcript["transcript_key"],"delete":[[0,0]],"dry_run":true});

@@ -417,6 +417,13 @@ pub async fn speech_setup(language: String) -> SpeechSetup {
     nuzky_core::speech::speech_setup(&language)
 }
 
+/// Keeps the model the user picked for captions and transcripts, which agents use too; the one Nuzky would use for
+/// `language` lets Nuzky choose again.
+#[tauri::command]
+pub async fn pick_speech_model(model: String, language: String) -> CmdResult<()> {
+    nuzky_mcp::speech_models::pick(&model, &language).map_err(crate::err)
+}
+
 /// Whether to say now that a crash moved recognition from the graphics card to the processor; true once a crash.
 #[tauri::command]
 pub async fn speech_card_notice() -> bool {

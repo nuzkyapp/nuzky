@@ -83,6 +83,8 @@ pub(crate) const TOOLS: &[Rules] = &[
     rules("mark_object", When(|args| args["dry_run"] == true), false, true, true),
     // With clip_id it replaces what a clip says.
     rules("add_speech", Never, true, false, true),
+    // Only the user picks, downloads and removes models.
+    rules("list_speech_models", Always, false, true, false),
     rules("transcribe", Never, false, false, true),
     rules("get_transcript", Always, false, true, false),
     // Only reads the timeline and the stored words; with a path it writes them to a new file.
@@ -246,6 +248,7 @@ mod tests {
                 "text_styles",
                 "search_sounds",
                 "list_plugins",
+                "list_speech_models",
                 "clip_metadata",
                 "frame_sheet",
                 "quiet_point",
@@ -309,6 +312,7 @@ mod tests {
                 "search_sounds",
                 "list_plugins",
                 "plugin_gallery",
+                "list_speech_models",
                 "clip_metadata",
                 "frame_sheet",
                 "quiet_point",
