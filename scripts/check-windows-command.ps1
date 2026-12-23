@@ -12,7 +12,12 @@ function Install {
   if ($done.ExitCode -ne 0) { throw "The installer ended with $($done.ExitCode)" }
 }
 
+function Uninstall { Start-Process (Join-Path $dir 'uninstall.exe') -ArgumentList '/S', "_?=$dir" -Wait }
+
+# The step before this one in ci.yml installed it too.
+if (Test-Path (Join-Path $dir 'uninstall.exe')) { Uninstall }
 $before = UserPath
+if (($before -split ';') -contains $bin) { throw "The uninstaller left $bin on PATH" }
 Install
 if (-not (UserPath).EndsWith($bin)) { throw "The installer did not add $bin to PATH: $(UserPath)" }
 if (Get-ChildItem $bin -Exclude nuzky.exe) { throw "$bin puts more than nuzky.exe on PATH" }
@@ -50,6 +55,6 @@ if (UserPath | Select-String -SimpleMatch $bin) { throw 'An update added the fol
 & (Join-Path $dir 'nuzky-app.exe') cli command add | Out-Host
 if (-not (UserPath).EndsWith($bin)) { throw 'nuzky command add did not add the folder' }
 
-Start-Process (Join-Path $dir 'uninstall.exe') -ArgumentList '/S', "_?=$dir" -Wait
+Uninstall
 if ((UserPath) -ne $before) { throw "The uninstaller left PATH as $(UserPath) instead of $before" }
 if (Test-Path (Join-Path $bin 'nuzky.exe')) { throw 'The uninstaller left nuzky.exe' }

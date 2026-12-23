@@ -112,9 +112,13 @@ pub fn agent_path() -> &'static OsString {
     &PATH
 }
 
-/// The `PATH` of a new terminal window, which starts a login shell on macOS only.
+/// The `PATH` of a new terminal window, which starts a login shell on macOS only. In a terminal it is this process's own;
+/// there a second interactive shell would also stop until the time is up, as it may not take the terminal over.
 #[cfg(unix)]
 pub fn terminal_path() -> OsString {
+    if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        return user_var("PATH").unwrap_or_default();
+    }
     let options = if cfg!(target_os = "macos") { "-ilc" } else { "-ic" };
     shell_path(options).or_else(|| user_var("PATH")).unwrap_or_default()
 }

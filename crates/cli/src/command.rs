@@ -221,7 +221,7 @@ impl Install {
                 State::AnotherNuzky => !package && !elsewhere && placed == Owner::AnotherNuzky && !self.in_disk_image(),
                 _ => false,
             },
-            removable: !package && placed == Owner::ThisNuzky,
+            removable: !package && placed == Owner::ThisNuzky && state != State::AnotherProgram,
             path: Some(found.unwrap_or(at)),
             by_hand: None,
         }
@@ -402,7 +402,7 @@ fn as_administrator(command: &str, why: &str) -> Result<()> {
     const ASK: [&str; 3] =
         ["on run {what, why}", "do shell script what with prompt why with administrator privileges", "end run"];
     const CLOSED: &str = "(-128)";
-    let output = std::process::Command::new("/usr/bin/osascript")
+    let output = nuzky_agent::user_command("/usr/bin/osascript")
         .args(ASK.iter().flat_map(|line| ["-e", line]))
         .args([command, why])
         .output()?;
@@ -437,7 +437,6 @@ fn with_folder(path: &str, folder: &str) -> Option<String> {
     if path.split(';').any(|dir| same_folder(dir, folder)) {
         return None;
     }
-    let path = path.trim_end_matches(';');
     Some(if path.is_empty() { folder.into() } else { format!("{path};{folder}") })
 }
 
