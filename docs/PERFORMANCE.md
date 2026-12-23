@@ -115,3 +115,73 @@ To see what is left for the preview, the 1080p clip was also decoded at its own 
 - Recognising several short stretches of speech in one encoder window would save most of the encoder's work, but it changes what Whisper hears together, and so the transcript.
 - Export keeps its output exactly as it is. Decoding the phone video on the GPU for export, with its frames laid out as the software decoder's, gave the same frames, byte for byte, but 2 minutes took 27.0 and 34.5 s instead of 22.5 and 23.9 s: FFmpeg hands the GPU's decoder one frame at a time. x264 at `veryfast` would take about a third off by the shares above, but changes the file.
 - Seeking, scrubbing, playing and zooming already show their frame within one to four refreshes of the display.
+
+## The preview under stacked looks
+
+Stabilization, Enhance, a chroma key, a cut out object, masks and effects are drawn on the graphics card for every frame, and people put several on one clip. This part records what they cost in the preview, how it keeps up on a weak card, and how to measure it again:
+
+```sh
+cargo run --release -p nuzky-preview --example preview_stacks
+```
+
+It takes about four minutes, needs FFmpeg with x265 on the `PATH` and writes `bench.json` beside its media in `tmp-test/preview-stacks-<hash>/`. With names after `--`, such as `-- heart everything`, it measures only the scenarios whose name holds one of them. Run it while nothing else uses the computer.
+
+**What it draws.** Two clips of 5 s as a phone records them, stored sideways, shaken by hand, with grain: 1080p HEVC 8 bit SDR at 12 Mbit/s and 4K HEVC 10 bit HLG at 40 Mbit/s. They play from their preview copies, as they do once those are made, on a 1080 × 1920 canvas in the largest preview, 720 × 1280. Stand-ins for the models make the outlines and the enhanced copy, so nothing is downloaded. For each scenario it reports the time to draw a whole frame while playing and the part of it on the GPU; for the stacks it also runs the preview itself: frames that came in time, how high they were drawn, how fast the sound went, how long the picture took after Pause, and how many pictures followed 60 edits sent in a second, as a dragged slider sends them.
+
+**A weaker card.** `GPU ÷ 4` and `GPU ÷ 16` draw every frame 4 and 16 times on this computer's GPU before it is read back, so arithmetic, texture reads and memory traffic all grow by as much. By the makers' figures the M4 Pro's 16 cores compute about 6.5 TFLOPS and read 273 GB/s. An Intel Iris Xe with 96 units has 1.7 to 2.3 TFLOPS, about 4 times less. An Intel UHD 620, common in older office laptops, has 0.4 TFLOPS, about 16 times less, and shares about 38 GB/s with the processor, 7 times less. What this does not show: another driver and its shader compiler, a slow processor, a laptop that slows down when hot, and the way to a card with its own memory. **Nothing was measured on a real Windows laptop yet.** In a debug build of the app `NUZKY_TEST_SLOW_GPU=16` does the same to its preview.
+
+### What a frame costs
+
+The part of a frame on the GPU, in ms, drawn whole. MacBook Pro with an Apple M4 Pro, macOS 27.2.1, December 2026. Rows with a range are the median of five runs of each version, alternating, with the lowest and highest; the others changed only within the noise and are one run of the new version. Other work ran on the computer at times, which is why the ranges are wide; the versions ran in turns so it reached both.
+
+| 4K clip | GPU ÷ 1 before | GPU ÷ 1 after | GPU ÷ 16 before | GPU ÷ 16 after |
+|---|---|---|---|---|
+| Plain, stabilized, adjusted with a LUT, enhanced (1080p), chroma key, object cut out, 8 circle masks | | 2 to 3 | | 3 to 14 |
+| Background blurred behind the person | | 4 | | 12 |
+| One heart mask | 5.0 (3 to 8) | 2.9 (3 to 5) | 27 (26 to 48) | 9 (7 to 13) |
+| One drawn mask, 64 corners | 4.0 (3 to 6) | 2.2 (2 to 3) | 28 (26 to 49) | 8 (7 to 16) |
+| Eight heart masks | 12.2 (12 to 15) | 3.0 (3 to 8) | 190 (166 to 227) | 22 (22 to 45) |
+| Eight drawn masks | 14.5 (12 to 15) | 3.4 (3 to 6) | 208 (166 to 234) | 30 (29 to 58) |
+| Effect: Film grain, Old film, VHS | | 3 to 4 | | 9 to 36 |
+| Effect: Blur, Glow | | 3 to 6 | | 29 to 71 |
+| Glow on a clip scaled to 110 % | 14.3 (8 to 16) | 7.4 (7 to 14) | 193 (109 to 234) | 99 (92 to 187) |
+| Glow on a clip scaled to 200 % (three runs) | 10.5 (10 to 13) | 6.2 (5 to 8) | 121 (120 to 123) | 34 (34 to 35) |
+| Object cut out over a blurred background, 2 hearts, adjusted, caption | 7.8 (5 to 9) | 4.7 (3 to 5) | 52 (52 to 92) | 11 (11 to 14) |
+| Glow, Film grain and Light leak at 110 %, an adjustment layer with VHS, caption | 11.4 (11 to 21) | 11.1 (11 to 14) | 189 (154 to 278) | 164 (152 to 217) |
+| Everything: stabilized, keyed, adjusted, 8 hearts, 3 effects, a layer with 2 more, a second clip | 25.0 (25 to 35) | 15.0 (15 to 15) | 393 (362 to 450) | 219 (214 to 245) |
+
+The 1080p clip took the same within the noise, as both play from a copy of the same size, but for effects on its own picture: 21 to 53 ms of Glow on GPU ÷ 16 against 29 to 68 ms.
+
+Two things cost most. A **mask drawn by corners** measured every pixel against each of its 64 sides. **Effects** draw at the size of the canvas, not of the preview, so they look as in the export, and at twice that each way on a clip scaled up at all: 8 million pixels an effect for a preview of 0.9 million. The rest, video included, is cheap even on the weakest card here.
+
+### What plays
+
+The stacks above in the preview itself, 4K, median of five runs of each version, alternating:
+
+| | Frames a second in time, of 30 | | Pictures for 60 edits in a second | | First picture, then the whole one after Pause | |
+|---|---|---|---|---|---|---|
+| | before | after | before | after | before | after |
+| Object cut out, 2 hearts: ÷ 4 | 30 | 30 | 56 | 59 | 91 ms | 75 ms |
+| ÷ 16 | **0** | **30** | 18 | 58 | 154 ms | 98 ms |
+| 3 effects and a layer: ÷ 4 | **0** | **30** | 23 | 58 | 135 ms | 90, 302 ms |
+| ÷ 16 | **0** | **30** | 5 | 56 | 310 ms | 124, 447 ms |
+| Everything: ÷ 1 | 30 | 30 | 37 | 58 | 135 ms | 102, 104 ms |
+| ÷ 4 | **0** | **30** | 9 | 47 | 183 ms | 123, 354 ms |
+| ÷ 16 | **0** | **30** (28.7 to 30.7) | 2 | 23 | 623 ms | 124, 501 ms |
+
+A stabilized talk with a blurred background and a green screen with Glow played 30 frames in time on all three before and after. The sound kept its speed (1.00x) in every run of both versions, as it has its own thread. The frames after were drawn 720 × 1280 with coarser effects, only everything at ÷ 16 smaller, 448 to 896 high. About 70 ms of every pause is closing the sound output, which did not change. The whole picture comes later than before where a simpler one is shown first, because it waits 150 ms for the next edit.
+
+### Changes
+
+**Masks look only at the sides near each pixel, in the preview** (`crates/engine/src/gpu.rs`). The mask is cut into 64 bands, and the processor notes for each which sides a point in it could be near enough to for its edge to show; the shader measures only those, two to eight instead of 64. The export keeps measuring all of them: the shader compiler rounds the shorter way differently, which moved a few pixels in a frame by one level of 255. The preview shows that difference, the export has none.
+
+**Effects are not drawn where the picture ends**, in the preview and the export. The last effect of a clip, and shrinking its picture, skip what lies outside the canvas. A clip that reaches far past it, as a wide video filling a vertical canvas does, gains the most. Every pixel stays the same.
+
+**The preview draws simpler frames when it cannot keep up** (`crates/preview/src/pace.rs`). It times each frame on the GPU. When two in a row, or one by far, take more than four fifths of the time to the next frame, the following ones are drawn with effects at the size they show at, then at half of it, then the whole picture at 70, 50 and 35 % of its size; how far it goes is worked out from what the frame draws. After half a second in time it tries one step more detail, and less and less often while that fails. Paused, a picture that took longer than 50 ms is drawn simply first, and whole after 150 ms without a change. Video keeps being read at full size throughout, as another size would start its decoder over. There is no setting. The same code runs on the phone.
+
+**The export is unchanged.** Nine exports of the scenarios above, SDR, 1 s each, came out of both versions as the same files, byte for byte; so did 392 single frames in SDR and HDR with the clip in place, scaled, turned and far outside the canvas. A test draws effects with and without what the canvas leaves out and compares every pixel, in both ranges.
+
+### Not changed
+
+- A whole frame of heavy effects still takes 0.1 to 0.3 s on GPU ÷ 16. An edit made exactly then waits for it once; a frame on the GPU cannot be interrupted without giving up the device.
+- Before the preview copies are made, video plays from the recorded file. This computer decodes both clips in time, so what a slow processor does with them was not measured.

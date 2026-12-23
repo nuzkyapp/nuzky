@@ -16,6 +16,10 @@ cpal = "0.18.2"
 rtrb = "0.4"
 ts-rs = { workspace = true, optional = true }
 
+# For examples/preview_stacks.rs.
+[dev-dependencies]
+serde_json.workspace = true
+
 [features]
 ts = ["dep:ts-rs"]
 

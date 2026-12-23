@@ -4144,6 +4144,7 @@ dependencies = [
  "nuzky-engine",
  "rtrb",
  "serde",
+ "serde_json",
  "ts-rs",
 ]
 
