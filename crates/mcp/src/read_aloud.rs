@@ -523,6 +523,38 @@ mod tests {
         let (kept, new): (Vec<_>, Vec<_>) = texts(&twice).into_iter().partition(|caption| captions.contains(caption));
         assert!(kept == captions && new.iter().all(|(_, text)| text == "that") && new.len() == 1, "{kept:?} {new:?}");
 
+        // Captioned in two pieces and one moved to another track, either piece takes only what it said itself.
+        let mut pieces = Project { tracks: project.tracks[..1].to_vec(), ..project.clone() };
+        let whole = speech(&dir, &store, "kkkkkkkkkkk", "one two three four five six");
+        let left = read(&mut pieces, &whole, Place::At(1_000_000), false);
+        let split = serde_json::json!({"type": "splitClip", "clipId": left, "atUs": 4_000_000});
+        pieces.apply(serde_json::from_value(split).unwrap()).unwrap();
+        let mut said = crate::transcript::derive(&pieces, &store).unwrap();
+        said.words.retain(|w| w.start_us < 7_000_000);
+        let args = Captions::over(pieces.tracks[1].clips.iter().map(|c| c.id.clone()).collect());
+        let made = crate::tools::captions_of(&args, &pieces, &pieces, &said, None, &dir, &|| false).unwrap().0;
+        pieces.apply(made).unwrap();
+        let before = texts(&pieces);
+        let right = pieces.tracks[1].clips.iter().find(|c| c.id != left).unwrap().id.clone();
+        let apart = EditCmd::MoveClip {
+            clip_id: right.clone(),
+            track_id: None,
+            start_us: 4_000_000,
+            new_track: Some(nuzky_engine::edit::TrackSide::Above),
+        };
+        pieces.apply(apart).unwrap();
+        for (id, piece, new) in
+            [(left, 1_000_000..4_000_000, "llllllllllll"), (right, 4_000_000..7_000_000, "mmmmmmmmmmmmm")]
+        {
+            let mut read_one = pieces.clone();
+            read(&mut read_one, &speech(&dir, &store, new, "new"), Place::Instead(id), false);
+            let mut expected = before.clone();
+            expected.retain(|(at, _)| !piece.contains(at));
+            expected.push((piece.start, "new".to_owned()));
+            expected.sort();
+            assert_eq!(texts(&read_one), expected);
+        }
+
         let mut video = Project { tracks: project.tracks[..1].to_vec(), ..project.clone() };
         let quiet = read(&mut video, &speech(&dir, &store, "dddd", "this and that"), Place::At(0), false);
         let style = crate::params::default_look().style;

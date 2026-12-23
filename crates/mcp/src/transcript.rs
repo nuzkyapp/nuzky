@@ -2142,10 +2142,8 @@ pub fn caption_edit_in(
             .collect();
         let (Some(first), Some(last)) = (clips.first(), clips.last()) else { continue };
         let cuts: Vec<i64> = clips[1..].iter().map(|c| c.start_us).collect();
-        let said_by = match &first.content {
-            ClipContent::Media { asset_id, .. } if project.asset(asset_id).is_some_and(|a| a.speech.is_some()) => {
-                Some(nuzky_engine::model::SaidBy { asset_id: asset_id.clone(), clip_id: first.id.clone() })
-            }
+        let read_aloud = match &first.content {
+            ClipContent::Media { asset_id, .. } => project.asset(asset_id).filter(|a| a.speech.is_some()),
             _ => None,
         };
         // Each range of the scope is captioned on its own, so no caption runs from one into the next.
@@ -2176,12 +2174,16 @@ pub fn caption_edit_in(
                 group_words(&spoken, &cuts, grouping, language, min_caption_us, Some(wrap))
             };
             for segment in &mut grouped {
+                // A part of a word split over captions starts inside that word.
+                let said = |at: i64| &part[part.partition_point(|w| w.start_us <= at).saturating_sub(1)];
+                segment.said_by = read_aloud.map(|asset| nuzky_engine::model::SaidBy {
+                    asset_id: asset.id.clone(),
+                    clip_id: said(segment.start_us).clip_id.clone(),
+                });
                 for word in &mut segment.words {
-                    // A part of a word split over captions starts inside that word.
-                    let said = part.partition_point(|w| w.start_us <= word.start_us).saturating_sub(1);
-                    word.key = keyed.contains(&(part[said].clip_id.as_str(), part[said].start_us));
+                    let said = said(word.start_us);
+                    word.key = keyed.contains(&(said.clip_id.as_str(), said.start_us));
                 }
-                segment.said_by.clone_from(&said_by);
                 segment.end_us = segment.end_us.min(to);
                 // The engine enforces a one-frame minimum; borrow time before a short tail word.
                 segment.start_us = segment.start_us.min(segment.end_us - min_caption_us).max(from);
