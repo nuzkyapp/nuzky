@@ -451,7 +451,17 @@ fn sync_style(account: &Account, subject: &str, kept: &mut Option<Kept<Shared>>,
         if kept.as_ref().is_some_and(|kept| kept.revision > remote.revision) {
             *kept = None;
         }
-        let local = styles.shared()?;
+        let mut local = styles.shared()?;
+        // Whether all the creator changed here is in the account, and since then only Nuzky rewrote the style.
+        let mut sent = false;
+        if let Some(kept) = kept.as_ref() {
+            sent = styles.only_rewritten_since(&kept.content)?;
+            if sent {
+                // As old as the change it rewrites, so on every computer a change of the creator's made since, also
+                // one the account does not have yet, is newer.
+                local.at_ms = kept.content.at_ms + 1;
+            }
+        }
         let theirs = body::<Shared>(&remote, kept)?;
         let base = kept.as_ref().map(|kept| kept.revision).unwrap_or(0);
         let mine_changed = kept.as_ref().map_or(!local.is_default(), |kept| !local.same(&kept.content));
@@ -463,7 +473,7 @@ fn sync_style(account: &Account, subject: &str, kept: &mut Option<Kept<Shared>>,
                 return Ok(());
             }
             (Some(theirs), false, true) => Some(theirs.clone()),
-            (Some(theirs), true, true) if newer(theirs, &local, sent(&styles, kept)?) => Some(theirs.clone()),
+            (Some(theirs), true, true) if newer(theirs, &local, sent) => Some(theirs.clone()),
             _ => None,
         };
         match take {
@@ -485,12 +495,6 @@ fn sync_style(account: &Account, subject: &str, kept: &mut Option<Kept<Shared>>,
         }
     }
     bail!("SYNC_FAILED: your style kept changing while it synced")
-}
-
-/// Whether all the creator changed here is in the account: since the last sync only Nuzky rewrote the style.
-fn sent(styles: &Store, kept: &Option<Kept<Shared>>) -> Result<bool> {
-    let Some(kept) = kept else { return Ok(false) };
-    Ok(styles.before_rewriting()?.is_some_and(|before| before.same(&kept.content)))
 }
 
 /// Whether the account's style wins over this computer's when both changed: the newer change does. Nuzky rewriting an

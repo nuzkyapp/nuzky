@@ -946,19 +946,15 @@ impl Store {
         })
     }
 
-    /// The style as it was before Nuzky rewrote it by itself, none when its last change is another.
-    pub fn before_rewriting(&self) -> Result<Option<Shared>> {
+    /// Whether nothing but Nuzky's own rewriting changed the style since it was `synced`.
+    pub fn only_rewritten_since(&self, synced: &Shared) -> Result<bool> {
         let _lock = self.lock()?;
         let versions = self.synced()?;
         let by_nuzky = |v: &Version| v.label == REWRITTEN || v.label == REARRANGED;
-        let before = versions.iter().rfind(|v| !by_nuzky(v)).filter(|_| versions.last().is_some_and(by_nuzky));
-        Ok(before.cloned().map(|v| Shared {
-            text: v.text,
-            accepted: v.accepted,
-            frozen: v.frozen,
-            at_ms: v.at_ms,
-            label: v.label,
-        }))
+        let rewrites = versions.iter().rev().take_while(|v| by_nuzky(v)).count();
+        let as_synced =
+            |v: &Version| (&v.text, &v.accepted, &v.frozen) == (&synced.text, &synced.accepted, &synced.frozen);
+        Ok(rewrites > 0 && versions.iter().rev().take(rewrites + 1).any(as_synced))
     }
 
     /// Makes `shared`, a style from the account, the style, as a version called `label`, but only
@@ -2924,7 +2920,9 @@ mod tests {
         assert!(own.contains("who still talks.") && own.contains("Northwind pays for blue."), "{read}");
 
         // Without an AI the learned rules change alone, once, and the creator's own still wait for one.
+        let first = store.shared().unwrap();
         assert!(store.rewrite(version, None).unwrap());
+        assert!(store.only_rewritten_since(&first).unwrap());
         assert_eq!(store.shared().unwrap().at_ms, 1_001, "a change made meanwhile on another computer stays newer");
         let text = file(&dir).unwrap();
         let place = |what: &str| text.find(what).unwrap_or_else(|| panic!("no {what:?} in {text}"));
@@ -2950,6 +2948,7 @@ mod tests {
         assert!(text.contains("longer than about 250 ms") && text.contains("shorten_pauses_us | 250000 |"), "{text}");
         let (version, rules) = store.to_rewrite().unwrap().unwrap();
         assert_eq!(version, version_before + 1);
+        let asked = store.shared().unwrap();
         // An AI's failures count for the rules, whatever else of the style changes meanwhile.
         store.tried(&rules).unwrap();
         assert_eq!((store.tries(&rules), store.tries(&rules[1..])), (1, 0));
@@ -2965,6 +2964,7 @@ mod tests {
         );
         assert_eq!(view.rewritten, Some(Rewritten { version: view.version, before: version }));
         assert!(store.to_rewrite().unwrap().is_none() && store.shared().unwrap().in_form());
+        assert!(store.only_rewritten_since(&asked).unwrap() && !store.only_rewritten_since(&first).unwrap());
         let agent = store.for_agent().unwrap();
         assert!(agent.covers.contains("logo") && !agent.own.contains("logo"), "{agent:?}");
 

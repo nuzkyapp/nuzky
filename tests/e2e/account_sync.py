@@ -117,11 +117,14 @@ def account_sync(r):
 
         # An older Nuzky there sends a learned style in the form of before: this computer rewrites it and sends it back once.
         accepted = {'Pauses': {'summary': 'Shorten pauses longer than 200 ms', 'choices': []}}
-        other.write('style', {'text': OLD.read_text(), 'accepted': accepted, 'frozen': {}, 'atMs': int(time.time() * 1000)})
+        changed = int(time.time() * 1000)
+        other.write('style', {'text': OLD.read_text(), 'accepted': accepted, 'frozen': {}, 'atMs': changed})
         click(r, 'Sync now')
         r.check('a style from an older Nuzky is rewritten here and reaches the account',
                 wait(lambda: '### Evidence: Pauses' in edit_md(r), 20) and wait(lambda: other.style() == edit_md(r), 20, 2), edit_md(r))
-        revision = other.read()['style']['revision']
+        there = other.read()['style']
+        r.check('as old as the change it rewrites, so one made since on any computer is newer', there['body']['atMs'] == changed + 1, there['body']['atMs'] - changed)
+        revision = there['revision']
         time.sleep(6)
         r.check('and then both leave it alone', other.read()['style']['revision'] == revision and edit_md(r) == other.style())
 
