@@ -1,7 +1,7 @@
 import { useEffect } from "react";
-import { AlertTriangle, Check, Play, Square } from "lucide-react";
+import { AlertTriangle, Check, Minus, Play, Square } from "lucide-react";
 import { usePreview } from "../../lib/preview";
-import { EQUALIZERS, EQUALIZER_DB, ROOMS, VOICES, choose, cutTailUs, equalizerOf, hasChoice, lastShot, listen, roomOf, sameBands, stopListening, useListening, voiceOf, type Choice } from "../../lib/soundEffects";
+import { EQUALIZERS, EQUALIZER_DB, ROOMS, VOICES, choose, cutTailUs, equalizerOf, hasChoice, lastShot, listen, roomOf, sameBands, silence, stopListening, useListening, voiceOf, type Choice } from "../../lib/soundEffects";
 import { editClips, useEditor } from "../../lib/store";
 import type { Clip, Equalizer } from "../../lib/types";
 import { Button, Section, Slider, gridKeys, lockedProps, useLockReason } from "../ui";
@@ -10,61 +10,88 @@ import { useFold } from "./folds";
 const percent = (v: number) => `${Math.round(v * 100)} %`;
 const db = (v: number) => `${v < 0 ? "−" : v > 0 ? "+" : ""}${Math.abs(Math.round(v))}`;
 
+const isNone = (choice: Choice) => choice.id === "none" || choice.id === "flat";
+
 /** One choice: its name gives it to the clips, the button before it plays them with it first. */
 function ChoiceCell({ clips, choice, label, title }: { clips: Clip[]; choice: Choice; label: string; title?: string }) {
   const lock = useLockReason();
   const playing = useListening((s) => s.now?.choice.group === choice.group && s.now.choice.id === choice.id);
-  const chosen = clips.every((c) => hasChoice(c, choice));
+  const having = clips.filter((c) => hasChoice(c, choice)).length;
+  const chosen = having === clips.length;
+  const some = having > 0 && !chosen;
   const ids = clips.map((c) => c.id);
-  const heard = choice.id === "none" || choice.id === "flat" ? "without it" : `with ${label}`;
+  const listenTo = isNone(choice) ? "Listen without it" : `Listen to ${label} first`;
   return (
-    <div className={`flex h-8 min-w-0 items-center rounded-md transition-colors duration-[120ms] ease-out ${chosen ? "bg-accent/[.18] shadow-[inset_0_0_0_1px_rgb(41_151_255/.5)]" : "bg-white/[.06] hover:bg-white/[.1]"} ${lock ? "opacity-40" : ""}`}>
+    <div className={`flex h-8 min-w-0 items-center rounded-md bg-white/[.06] ${chosen ? "bg-accent/[.18]! shadow-[inset_0_0_0_1px_rgb(41_151_255/.5)]" : ""} ${lock ? "opacity-40" : ""}`}>
       <button
         type="button"
         data-listen={choice.id}
-        aria-label={playing ? "Stop" : `Listen ${heard}`}
-        title={playing ? "Stop" : `Listen ${heard}, before you choose it`}
+        aria-label={playing ? "Stop" : listenTo}
+        title={playing ? "Stop" : listenTo}
         onClick={() => void listen(ids, choice)}
         {...lockedProps(lock)}
-        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md aria-disabled:cursor-not-allowed ${playing ? "text-accent" : "text-muted hover:text-fg"}`}
+        className={`flex h-8 w-7 shrink-0 items-center justify-center rounded-md transition-colors duration-[120ms] ease-out -outline-offset-2 aria-disabled:cursor-not-allowed ${playing ? "text-accent" : "text-muted"} ${lock ? "" : "hover:bg-white/[.12] hover:text-fg"}`}
       >
         {playing ? <Square size={11} fill="currentColor" /> : <Play size={12} fill="currentColor" />}
       </button>
       <button
         type="button"
         data-choice={choice.id}
-        aria-pressed={chosen}
-        title={title}
+        aria-pressed={some ? "mixed" : chosen}
+        title={[isNone(choice) ? "Use none" : `Use ${label}`, title].filter(Boolean).join(". ")}
         onClick={() => void choose(ids, choice)}
         {...lockedProps(lock)}
-        className="flex h-8 min-w-0 flex-1 items-center gap-1 rounded-md pr-2 text-left text-[12px] text-fg aria-disabled:cursor-not-allowed"
+        className={`flex h-8 min-w-0 flex-1 items-center gap-1 rounded-md pr-2 pl-1.5 text-left text-[12px] text-fg transition-colors duration-[120ms] ease-out -outline-offset-2 aria-disabled:cursor-not-allowed ${lock ? "" : "hover:bg-white/[.07]"}`}
       >
         <span className="min-w-0 flex-1 truncate">{label}</span>
         {chosen && <Check size={13} className="shrink-0 text-accent" />}
+        {some && <Minus size={13} className="shrink-0 text-accent" />}
       </button>
     </div>
   );
 }
 
+const tile = (button: HTMLElement) => button.parentElement ?? button;
+const nameKeys = gridKeys("[data-choice]", tile);
+const listenKeys = gridKeys("[data-listen]", tile);
+
 function Choices({ label, clips, group, options }: { label: string; clips: Clip[]; group: Choice["group"]; options: { id: string; label: string; title?: string }[] }) {
-  const playing = useListening((s) => (s.now?.choice.group === group ? s.now.choice.id : null));
+  const project = useEditor((s) => s.snap!.project);
+  const listening = useListening((s) => s.now?.choice.group === group);
   const muted = usePreview((s) => s.muted);
-  const applied = playing !== null && clips.every((c) => hasChoice(c, { group, id: playing } as Choice));
-  const name = options.find((o) => o.id === playing)?.label;
+  const why = listening ? silence(project, clips, muted) : null;
   return (
     <>
-      <div role="group" aria-label={label} onKeyDown={gridKeys("[data-choice]")} className="grid grid-cols-2 gap-1.5">
+      <div
+        role="group"
+        aria-label={label}
+        onKeyDown={(e) => {
+          nameKeys(e);
+          if (!e.defaultPrevented) listenKeys(e);
+        }}
+        className="grid grid-cols-2 gap-1.5"
+      >
         {options.map((o) => (
           <ChoiceCell key={o.id} clips={clips} choice={{ group, id: o.id } as Choice} label={o.label} title={o.title} />
         ))}
       </div>
-      {playing !== null && (muted || !applied) && (
+      {why && (
         <p role="status" className="flex items-start gap-1.5 text-[12px] text-muted">
-          {muted && <AlertTriangle size={14} className="mt-px shrink-0 text-warn" />}
-          {muted ? "The preview is muted, so you hear nothing. Turn its sound on beside Play." : `Playing ${playing === "none" || playing === "flat" ? "without it" : `with ${name}`}. Click its name to keep it.`}
+          <AlertTriangle size={14} className="mt-px shrink-0 text-warn" />
+          {why}
         </p>
       )}
     </>
+  );
+}
+
+/** What plays, at the right of its section's title, so nothing below moves when it starts. */
+function NowPlaying({ group, options }: { group: Choice["group"]; options: { id: string; label: string }[] }) {
+  const id = useListening((s) => (s.now?.choice.group === group ? s.now.choice.id : null));
+  return (
+    <span role="status" className="text-[12px] text-muted">
+      {id !== null && `Playing ${id === "none" || id === "flat" ? "without it" : options.find((o) => o.id === id)?.label}`}
+    </span>
   );
 }
 
@@ -115,7 +142,7 @@ export function SoundEffectSections({ clips, coalesce }: { clips: Clip[]; coales
 
   return (
     <>
-      <Section title="Voice changer" fold={voiceFold}>
+      <Section title="Voice changer" fold={voiceFold} actions={<NowPlaying group="voice" options={VOICES} />}>
         <Choices label="Voice changer" clips={clips} group="voice" options={VOICES} />
         {voiced && (
           <Slider
@@ -132,13 +159,13 @@ export function SoundEffectSections({ clips, coalesce }: { clips: Clip[]; coales
           />
         )}
       </Section>
-      <Section title="Equalizer" fold={equalizerFold}>
+      <Section title="Equalizer" fold={equalizerFold} actions={<NowPlaying group="equalizer" options={EQUALIZERS} />}>
         <Choices label="Equalizer presets" clips={clips} group="equalizer" options={EQUALIZERS} />
         {band("bassDb", "Bass")}
         {band("midDb", "Mid")}
         {band("trebleDb", "Treble")}
       </Section>
-      <Section title="Echo and rooms" fold={roomFold}>
+      <Section title="Echo and rooms" fold={roomFold} actions={<NowPlaying group="room" options={ROOMS} />}>
         <Choices label="Echo and rooms" clips={clips} group="room" options={ROOMS} />
         {roomy && (
           <Slider
@@ -158,15 +185,15 @@ export function SoundEffectSections({ clips, coalesce }: { clips: Clip[]; coales
           <div className="flex flex-col items-start gap-1.5">
             <p role="status" className="flex items-start gap-1.5 text-[12px] text-muted">
               <AlertTriangle size={14} className="mt-px shrink-0 text-warn" />
-              {`The video ends ${lost} s before the sound has rung out.${shot ? "" : " Make the last picture longer to hear it all."}`}
+              {`The echo is cut off ${lost} s early, where the video ends.${shot ? "" : " Make the last picture longer to hear it all."}`}
             </p>
             {shot && (
               <Button
                 className="ml-5"
-                title={`Adds a freeze frame of ${lost} s at the end of the video`}
+                title="Adds a freeze frame at the end, so the video gets that much longer"
                 {...(lock ? lockedProps(lock) : { onClick: () => void useEditor.getState().edit({ type: "freezeFrame", clipId: shot.id, atUs: shot.startUs + shot.durationUs - 1, durationUs: Math.ceil(lostUs) }) })}
               >
-                Hold the last frame
+                {`Hold last frame for ${lost} s`}
               </Button>
             )}
           </div>

@@ -29,7 +29,7 @@ export const ROOMS: { id: RoomKind; label: string }[] = [
 
 export const EQUALIZERS: { id: string; label: string; title: string; bands: Equalizer }[] = [
   { id: "flat", label: "None", title: "The sound as it is", bands: { bassDb: 0, midDb: 0, trebleDb: 0 } },
-  { id: "clear", label: "Clear speech", title: "Less boom and clearer words", bands: { bassDb: -4, midDb: 0, trebleDb: 5 } },
+  { id: "clear", label: "Clearer", title: "Less boom and clearer words", bands: { bassDb: -4, midDb: 0, trebleDb: 5 } },
   { id: "warm", label: "Warm", title: "A fuller, softer voice", bands: { bassDb: 4, midDb: 0, trebleDb: -3 } },
   { id: "boom", label: "Less boom", title: "For a voice close to the microphone", bands: { bassDb: -8, midDb: 0, trebleDb: 0 } },
   { id: "bass", label: "More bass", title: "For music", bands: { bassDb: 7, midDb: 0, trebleDb: 0 } },
@@ -85,7 +85,17 @@ interface Listening {
   /** Where the playhead goes back to, unless the user moved it. */
   returnUs: number;
   seeks: number;
+  /** Playback was asked for, so its end is the end of listening. */
+  started: boolean;
   epoch: string | undefined;
+}
+
+/** Why nothing is heard of the clips, or null. */
+export function silence(project: Project, clips: Clip[], previewMuted: boolean) {
+  if (previewMuted) return "The preview is muted, so you hear nothing. Turn its sound on beside Play.";
+  if (clips.every((c) => findClip(project, c.id)?.track.muted)) return "The track is muted, so you hear nothing.";
+  if (clips.every((c) => media(c)?.volume === 0)) return "The volume is at 0, so you hear nothing.";
+  return null;
 }
 
 /** The choice the preview plays the clips with, without changing the project. */
@@ -108,15 +118,17 @@ export async function listen(ids: string[], choice: Choice) {
   const LEFT_US = 1_000_000;
   const inside = clips.some((c) => timeUs >= c.startUs && timeUs < c.startUs + c.durationUs - Math.min(LEFT_US, c.durationUs / 2));
   const from = inside ? timeUs : Math.min(...clips.map((c) => c.startUs));
-  const goesOn = !!now && playing;
+  const goesOn = !!now?.started && playing;
+  const picture = snap.project.tracks.some((t) => t.kind !== "audio" && t.clips.length > 0);
+  const untilUs = picture ? Math.min(Math.max(...ends), projectDuration(snap.project)) : Math.max(...ends);
   useListening.setState({
-    now: { choice, ids, untilUs: Math.min(Math.max(...ends), projectDuration(snap.project)), returnUs: now?.returnUs ?? timeUs, seeks: useEditor.getState().seeks, epoch: snap.sessionEpoch },
+    now: { choice, ids, untilUs, started: goesOn, returnUs: now?.returnUs ?? timeUs, seeks: useEditor.getState().seeks, epoch: snap.sessionEpoch },
   });
   await sendPreview(cmds);
   if (press !== presses || goesOn) return;
   if (!inside) useEditor.getState().seek(from);
   const started = useListening.getState().now;
-  if (started) useListening.setState({ now: { ...started, seeks: useEditor.getState().seeks } });
+  if (started) useListening.setState({ now: { ...started, started: true, seeks: useEditor.getState().seeks } });
   await api.play();
 }
 
@@ -126,8 +138,8 @@ export function stopListening() {
   if (!now) return;
   presses++;
   useListening.setState({ now: null });
-  const { playing, seeks, seek } = useEditor.getState();
-  if (playing) void api.pause();
+  const { seeks, seek } = useEditor.getState();
+  void api.pause();
   void sendPreview(null);
   if (seeks === now.seeks) seek(now.returnUs);
 }
@@ -144,6 +156,6 @@ useEditor.subscribe((s, before) => {
     const clip = s.snap && findClip(s.snap.project, id)?.clip;
     return clip && hasChoice(clip, now.choice);
   });
-  const ended = (before.playing && !s.playing) || (s.playing && s.timeUs >= now.untilUs);
+  const ended = now.started && ((before.playing && !s.playing) || (s.playing && s.timeUs >= now.untilUs));
   if (ended || (s.aiRun && !before.aiRun) || (edited && !applied())) stopListening();
 });

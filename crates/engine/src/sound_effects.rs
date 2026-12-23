@@ -52,10 +52,14 @@ const ROBOT_CRISP_HZ: f64 = 4_500.0;
 const CEILING_DB: f64 = -1.0;
 const HOLD: usize = 480;
 
-/// The loudness an effect changes is measured on the loud ones of this many places of the file.
-const LOOKS: usize = 48;
-const LOUD_LOOKS: usize = 8;
+/// The loudness an effect changes is measured on this many half seconds of a file where it is loud.
+const LOUD_LOOKS: usize = 6;
 const LOOK: usize = 6 * GRID;
+/// They are found by at most this many glances of 20 ms, whose power is within 12 dB of the loudest.
+const GLANCES: usize = 4096;
+const GLANCE: usize = SAMPLE_RATE as usize / 50;
+const STANDS_OUT: f64 = 16.0;
+const CLAPS: usize = 2;
 const MAKEUP_DB: (f64, f64) = (-18.0, 18.0);
 
 /// What a clip's sound goes through.
@@ -97,23 +101,32 @@ pub(crate) struct Calibration {
     gain: f32,
 }
 
-/// Measures `effects` on a file of `frames` frames that `read` reads, once per `key`, which names the file and all that
-/// changes how it sounds. `rate` is how fast the sound is read, as a pitch does.
+/// Measures `effects` on a file of `frames` frames that `read` reads, once for each `file`, which names the file and all
+/// that changes how it sounds before its effects. `rate` is how fast the sound is read, as a pitch does.
 pub(crate) fn calibrate(
-    key: String,
+    file: &str,
     effects: &Effects,
     rate: f64,
     frames: usize,
     read: impl Fn(usize) -> Frame,
 ) -> Calibration {
     static KNOWN: Mutex<Option<HashMap<String, Calibration>>> = Mutex::new(None);
+    static HEARD: Mutex<Vec<(String, Arc<Vec<Frame>>)>> = Mutex::new(Vec::new());
     let known = || KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let heard = || HEARD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let key = format!("{file} {effects:?}");
     if let Some(found) = known().get_or_insert_default().get(&key) {
         return *found;
     }
-    let sound = loud_parts(frames, read);
-    let power = |part: &[Frame]| part.iter().flatten().map(|s| f64::from(s * s)).sum::<f64>() / (2 * part.len()) as f64;
-    let reference = if sound.is_empty() { 0.0 } else { power(&sound).sqrt() as f32 };
+    let before = heard().iter().find(|(known, _)| known == file).map(|(_, sound)| sound.clone());
+    let sound = before.unwrap_or_else(|| {
+        let sound = Arc::new(loud_parts(frames, read));
+        let mut heard = heard();
+        heard.insert(0, (file.to_owned(), sound.clone()));
+        heard.truncate(8);
+        sound
+    });
+    let reference = level_of(&sound);
     let mut found = Calibration { reference: reference.max(1e-4), gain: 1.0 };
     if reference > 1e-4 {
         let mut rack = Rack::new(*effects, found);
@@ -144,27 +157,52 @@ pub(crate) fn calibrate(
     found
 }
 
-/// The loud ones of places spread over a file, one after another, faded into each other's place.
+fn power_of(part: &[Frame]) -> f64 {
+    part.iter().flatten().map(|s| f64::from(s * s)).sum::<f64>() / (2 * part.len()).max(1) as f64
+}
+
+/// The level of a sound without its pauses: of its 10 ms that are at most 10 dB under the mean.
+fn level_of(sound: &[Frame]) -> f32 {
+    let parts: Vec<f64> = sound.chunks(level::BLOCK).map(power_of).collect();
+    let mean = |of: &[f64]| of.iter().sum::<f64>() / of.len().max(1) as f64;
+    let gate = mean(&parts) * 0.1;
+    let loud: Vec<f64> = parts.into_iter().filter(|&p| p >= gate).collect();
+    mean(&loud).sqrt() as f32
+}
+
+/// The loud parts of a file, one after another: its speech, however little of it there is, found by glances of 20 ms
+/// spread over the whole file. A clap, which stands far over all the rest for a glance or two, is no measure of a voice.
 fn loud_parts(frames: usize, read: impl Fn(usize) -> Frame) -> Vec<Frame> {
-    if frames == 0 {
-        return Vec::new();
-    }
     let look = LOOK.min(frames);
-    let looks = if frames <= LOOK * LOOKS { frames / look } else { LOOKS };
-    let place = |index: usize| if looks > 1 { (frames - look) / (looks - 1) * index } else { 0 };
-    let mut loud: Vec<(f64, usize)> = (0..looks)
-        .map(|index| {
-            let from = place(index);
-            let power = (from..from + look).step_by(4).flat_map(&read).map(|s| f64::from(s * s)).sum::<f64>();
-            (power, from)
-        })
+    let glance = GLANCE.min(frames);
+    let apart = (LOOK / 4).max(frames / GLANCES);
+    let mut glances: Vec<(f64, usize)> = (0..frames.saturating_sub(glance).max(1).min(frames))
+        .step_by(apart)
+        .map(|from| (power_of(&(from..from + glance).step_by(4).map(&read).collect::<Vec<_>>()), from))
         .collect();
-    loud.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let skip = if looks > 2 * LOUD_LOOKS { 2 } else { 0 };
+    glances.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let claps = match glances.get(CLAPS) {
+        Some(rest) => glances[..CLAPS].iter().filter(|glance| glance.0 > rest.0 * STANDS_OUT).count(),
+        None => 0,
+    };
+    let loud = &glances[claps..];
+    let spoken = loud.iter().take_while(|glance| glance.0 * STANDS_OUT >= loud[0].0).count();
+    let mut chosen: Vec<usize> = Vec::new();
+    for rank in (0..7).flat_map(|first| (first..spoken).step_by(7)) {
+        let place = loud[rank].1;
+        let from = (place + glance / 2).saturating_sub(look / 2).min(frames - look);
+        if chosen.iter().all(|&other| from.abs_diff(other) >= look) {
+            chosen.push(from);
+        }
+        if chosen.len() == LOUD_LOOKS {
+            break;
+        }
+    }
     let fade = 240.min(look / 2).max(1);
     let edge = |i: usize| (i.min(look - 1 - i) as f32 / fade as f32).min(1.0);
-    let kept = loud.into_iter().skip(skip).take(LOUD_LOOKS);
-    kept.flat_map(|(_, from)| (0..look).map(move |i| (from + i, i)))
+    chosen
+        .into_iter()
+        .flat_map(|from| (0..look).map(move |i| (from + i, i)))
         .map(|(at, i)| read(at).map(|s| s * edge(i)))
         .collect()
 }

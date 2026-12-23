@@ -872,14 +872,15 @@ export function tabListKeys<T extends string>(ids: readonly T[], value: T, onCha
 
 /**
  * Arrow keys move between the buttons `selector` finds in a grid, so a long grid is one Tab stop. ↑/↓ move
- * by the row length of the focused button's own grid; Home and End go to the first and last button.
+ * by the row length of the focused button's own grid; Home and End go to the first and last button. `tile` finds the
+ * grid's own child a button sits in, when it is not the button itself.
  */
-export function gridKeys(selector: string) {
+export function gridKeys(selector: string, tile: (button: HTMLElement) => HTMLElement = (button) => button) {
   return (e: KeyboardEvent<HTMLElement>) => {
     const cells = [...e.currentTarget.querySelectorAll<HTMLElement>(selector)];
     const at = cells.indexOf(document.activeElement as HTMLElement);
     if (at < 0) return;
-    const grid = cells.filter((c) => c.parentElement === cells[at].parentElement);
+    const grid = cells.map(tile).filter((c) => c.parentElement === tile(cells[at]).parentElement);
     const row = grid.filter((c) => c.offsetTop === grid[0].offsetTop).length;
     const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -row, ArrowDown: row, Home: -at, End: cells.length - 1 - at }[e.key];
     if (step === undefined) return;

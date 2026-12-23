@@ -748,11 +748,11 @@ impl Mixer {
         let mut playing = match self.racks.iter().position(|(known, _)| *known == key) {
             Some(place) => self.racks.remove(place).1,
             None => {
-                let how = format!(
-                    "{:?} {:?} {dereverb} {normalize} {leveler} {mono:?} {} {effects:?}",
+                let file = format!(
+                    "{:?} {:?} {dereverb} {normalize} {leveler} {mono:?} {}",
                     key.files.0, key.files.1, key.files.2
                 );
-                let calibration: Calibration = calibrate(how, effects, pitch, pcm.frames(), |at| {
+                let calibration: Calibration = calibrate(&file, effects, pitch, pcm.frames(), |at| {
                     let gain = level(at as f64);
                     heard(*mono, blend(&|samples, channel| samples[at * CHANNELS + channel])).map(|s| s * gain)
                 });
@@ -2017,7 +2017,19 @@ mod tests {
                 }
             }
         }
+        let mut noise = 1u32;
+        let mut sparse = take(&cache, |t| {
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let room = (noise >> 16) as f32 / 65_536.0 - 0.5;
+            let clap = if (0.2..0.202).contains(&t) { 0.9 } else { 0.0 };
+            0.004 * room + clap + if (1.4..1.9).contains(&t) { syllables(t) } else { 0.0 }
+        });
+        let spoken = |sound: &[f32]| lufs(&sound[67_200 * CHANNELS..91_200 * CHANNELS]);
+        let before = spoken(&mix(&sparse));
+        change(&mut sparse, 0, serde_json::json!({"voiceEffect": {"kind": "radio"}}));
+        let moved = spoken(&mix(&sparse)) - before;
         std::fs::remove_dir_all(cache).unwrap();
+        assert!(moved.abs() < 3.0, "half a second of speech in noise moved by {moved:.1} LU");
     }
 
     /// Ducking hears speech wherever the mix plays it: in every block of a sped-up clip, and before a clip's
