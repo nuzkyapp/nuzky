@@ -318,7 +318,7 @@ fn a_centred_graphic_a_little_beside_centred_captions_is_off_centre() {
             end_us: 9_000_000,
             text: "said here".into(),
             words: Vec::new(),
-            speech_asset_id: None,
+            said_by: None,
         }],
         style: serde_json::from_value(json!({"fontSize": 60, "color": "#ffffff"})).unwrap(),
         anim_in: None,

@@ -370,23 +370,28 @@ pub fn captioned(project: &Project, id: &str) -> bool {
     after.apply(read).is_ok() && !old_captions(project, &after, id).is_empty()
 }
 
-/// The captions made from what the speech `clip_id` said before, with where they start. Those nearer to a copy that
-/// still says it are the copy's.
+/// The captions made from what the speech `clip_id` and its pieces said before, with where they start. Those of a copy
+/// stay; one whose own clip is gone is of the nearest clip that says the same.
 fn old_captions(before: &Project, after: &Project, clip_id: &str) -> Vec<(i64, String)> {
     let Some(old) = spoken(before, clip_id).and_then(|(_, clip, _)| played(clip)) else { return Vec::new() };
-    let playing = |project: &Project| -> Vec<(String, i64, i64)> {
+    let saying = |project: &Project| -> Vec<(String, i64, i64)> {
         let clips = project.tracks.iter().flat_map(|t| &t.clips).filter(|c| played(c) == Some(old));
         clips.map(|c| (c.id.clone(), c.start_us, c.end_us())).collect()
     };
-    let (mut read, copies) = (playing(before), playing(after));
-    read.retain(|clip| !copies.contains(clip));
+    let copies = saying(after);
+    let read: Vec<_> = saying(before).into_iter().filter(|clip| !copies.contains(clip)).collect();
+    let is_in = |clips: &[(String, i64, i64)], id: &str| clips.iter().any(|(clip, ..)| clip == id);
     let away = |clips: &[(String, i64, i64)], at: i64| {
         clips.iter().map(|(_, start, end)| (start - at).max(at + 1 - end).max(0)).min().unwrap_or(i64::MAX)
     };
     let captions = before.tracks.iter().filter(|t| t.is_speech_captions()).flat_map(|t| &t.clips);
     captions
-        .filter(|c| c.speech_asset_id.as_deref() == Some(old))
-        .filter(|c| away(&read, c.start_us) <= away(&copies, c.start_us))
+        .filter(|c| {
+            c.said_by.as_ref().filter(|by| by.asset_id == old).is_some_and(|by| {
+                is_in(&read, &by.clip_id)
+                    || !is_in(&copies, &by.clip_id) && away(&read, c.start_us) <= away(&copies, c.start_us)
+            })
+        })
         .map(|c| (c.start_us, c.id.clone()))
         .collect()
 }
@@ -500,6 +505,24 @@ mod tests {
         read(&mut twice, &speech(&dir, &store, "iiiiiiiii", "now this"), Place::Instead(copy), false);
         assert_eq!(texts(&twice), captions);
 
+        // Pasted with its captions, nudged and read again, the pasted ones change and those of the first stay.
+        let copied = twice.tracks[1..].iter().flat_map(|t| t.clips.iter().map(move |clip| (t, clip)));
+        let copied = copied.filter(|(_, c)| played(c).is_none() || c.id == first).map(|(t, clip)| {
+            serde_json::json!({"trackId": t.id, "trackKind": t.kind, "keepInPlace": t.keep_in_place, "clip": clip})
+        });
+        let paste = serde_json::json!({"type": "pasteClips", "clips": copied.collect::<Vec<_>>(), "atUs": 5_300_000});
+        twice.apply(serde_json::from_value(paste).unwrap()).unwrap();
+        assert_eq!(texts(&twice).len(), captions.len() * 2);
+        let again = twice.tracks.iter().flat_map(|t| &t.clips).filter(|c| played(c) == Some("hhhhhhhh"));
+        let again = again.max_by_key(|c| c.start_us).unwrap().id.clone();
+        let track = twice.tracks.iter().find(|t| t.clips.iter().any(|c| c.id == again)).map(|t| t.id.clone());
+        let nudged =
+            EditCmd::MoveClip { clip_id: again.clone(), track_id: track, start_us: 5_900_000, new_track: None };
+        twice.apply(nudged).unwrap();
+        read(&mut twice, &speech(&dir, &store, "jjjjjjjjjj", "that"), Place::Instead(again), false);
+        let (kept, new): (Vec<_>, Vec<_>) = texts(&twice).into_iter().partition(|caption| captions.contains(caption));
+        assert!(kept == captions && new.iter().all(|(_, text)| text == "that") && new.len() == 1, "{kept:?} {new:?}");
+
         let mut video = Project { tracks: project.tracks[..1].to_vec(), ..project.clone() };
         let quiet = read(&mut video, &speech(&dir, &store, "dddd", "this and that"), Place::At(0), false);
         let style = crate::params::default_look().style;
@@ -508,7 +531,7 @@ mod tests {
             end_us: 2_400_000,
             text: "a".into(),
             words: Vec::new(),
-            speech_asset_id: None,
+            said_by: None,
         };
         let add = EditCmd::AddCaptions {
             segments: vec![other],

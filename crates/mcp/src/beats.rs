@@ -775,7 +775,7 @@ mod tests {
             end_us,
             text: text.into(),
             words: vec![],
-            speech_asset_id: None,
+            said_by: None,
         };
         p.apply(EditCmd::AddCaptions {
             segments: vec![segment(1_000_000, 3_000_000, "said"), segment(43_000_000, 44_000_000, "later")],

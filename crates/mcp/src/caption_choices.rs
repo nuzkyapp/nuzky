@@ -196,7 +196,7 @@ mod tests {
                 end_us: (i + 1) * 1_000_000,
                 text: vec!["slovo"; words].join(" "),
                 words: Vec::new(),
-                speech_asset_id: None,
+                said_by: None,
             })
             .collect();
         let CaptionPreset { style, anim_in, anim_out, .. } = choices.look.clone();

@@ -117,7 +117,7 @@ pub fn group_words(
                 end_us: end.max(group[0].start_us + 1),
                 text,
                 words,
-                speech_asset_id: None,
+                said_by: None,
             }
         })
         .collect()

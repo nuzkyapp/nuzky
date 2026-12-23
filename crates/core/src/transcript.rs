@@ -693,7 +693,7 @@ mod tests {
             end_us: 4_000_000,
             text: "w2 w3".into(),
             words: vec![],
-            speech_asset_id: None,
+            said_by: None,
         }];
         let style = nuzky_engine::edit::caption_presets()[0].style.clone();
         host.session

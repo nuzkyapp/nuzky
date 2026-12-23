@@ -5,11 +5,13 @@ use anyhow::{Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::layout::{DEFAULT_BACKGROUND_BLUR, Layout};
+use std::collections::HashMap;
+
 use crate::model::{
     Adjust, Animation, Asset, AssetKind, Background, CAPTIONS_TRACK, Canvas, CaptionWord, Chapter, ChromaKey, Clip,
     ClipContent, Crop, Cue, CutKind, Ease, Effect, GraphicValue, Keyframe, Keywords, LetterCase, LogProfile,
     LoopAnimation, Lut, MAX_CANVAS_SIDE, MAX_CLIP_EFFECTS, MAX_FPS, MAX_SCRIPT_CHARS, Mono, Project, ProjectTemplate,
-    ReelCandidate, Shape, ShapeKind, ShapeStyle, SpeedPoint, Stabilize, Stem, TextAlign, TextShadow, TextStyle,
+    ReelCandidate, SaidBy, Shape, ShapeKind, ShapeStyle, SpeedPoint, Stabilize, Stem, TextAlign, TextShadow, TextStyle,
     Thumbnail, ThumbnailFormat, Track, TrackKind, Transform, Transition, WordCorrection, word_ranges,
 };
 
@@ -189,11 +191,11 @@ pub struct CaptionSegment {
     /// must be `text`. The clip stores them relative to its start.
     #[serde(default)]
     pub words: Vec<CaptionWord>,
-    /// The file read aloud from text that says the words, kept as `Clip::speech_asset_id`.
+    /// The speech read aloud from text that says the words, kept as `Clip::said_by`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(skip))]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
-    pub speech_asset_id: Option<String>,
+    pub said_by: Option<SaidBy>,
 }
 
 /// How a split screen divides the picture.
@@ -1204,6 +1206,23 @@ impl Project {
         self.tracks.iter().enumerate().find_map(|(ti, t)| t.clips.iter().position(|c| c.id == id).map(|ci| (ti, ci)))
     }
 
+    /// Captions planned together with their speech could not know the clip it got; it is the one that plays the file there.
+    fn name_speakers(&self, captions: &mut [Clip]) {
+        for caption in captions {
+            let at = caption.start_us;
+            let Some(by) = caption.said_by.as_mut().filter(|by| self.find_clip(&by.clip_id).is_none()) else {
+                continue;
+            };
+            let plays = |c: &&Clip| {
+                matches!(&c.content, ClipContent::Media { asset_id, .. } if *asset_id == by.asset_id)
+                    && (c.start_us..c.end_us()).contains(&at)
+            };
+            if let Some(clip) = self.tracks.iter().flat_map(|t| &t.clips).find(plays) {
+                by.clip_id.clone_from(&clip.id);
+            }
+        }
+    }
+
     fn track_index(&self, id: &str) -> Option<usize> {
         self.tracks.iter().position(|t| t.id == id)
     }
@@ -1489,6 +1508,12 @@ impl Project {
             *offset_us += offset;
         }
         clip.duration_us = offset;
+        let (first_id, second_id) = (clip.id.clone(), second.id.clone());
+        for caption in self.tracks.iter_mut().flat_map(|t| &mut t.clips).filter(|c| c.start_us >= at_us) {
+            if let Some(by) = caption.said_by.as_mut().filter(|by| by.clip_id == first_id) {
+                by.clip_id.clone_from(&second_id);
+            }
+        }
         self.tracks[ti].clips.insert(ci + 1, second);
         ci + 1
     }
@@ -3321,7 +3346,8 @@ impl Project {
         let min = min_duration(self);
         match cmd {
             EditCmd::AddCaptions { segments, style, anim_in, anim_out, transform, translation } => {
-                let clips = caption_clips(segments, &style, [anim_in, anim_out], transform, &self.canvas, min)?;
+                let mut clips = caption_clips(segments, &style, [anim_in, anim_out], transform, &self.canvas, min)?;
+                self.name_speakers(&mut clips);
                 out.select = clips.iter().map(|c| c.id.clone()).take(1).collect();
                 self.tracks.push(Track {
                     id: new_id(),
@@ -3338,6 +3364,7 @@ impl Project {
                 let ti = self.caption_track(&track_id)?;
                 let mut clips = caption_clips(segments, &style, [anim_in, anim_out], transform, &self.canvas, min)?;
                 keep_marks(&self.tracks[ti].clips, &mut clips);
+                self.name_speakers(&mut clips);
                 out.select = clips.iter().map(|c| c.id.clone()).take(1).collect();
                 if let Some(ranges) = ranges {
                     let ranges = merge_ranges(ranges);
@@ -3879,6 +3906,7 @@ impl Project {
         main.sort_by_key(|c| c.clip.start_us);
         // Where each copied main-track clip was and where it goes.
         let mut anchors: Vec<(i64, i64)> = Vec::new();
+        let mut pasted: HashMap<String, String> = HashMap::new();
         if !main.is_empty() {
             let length: i64 = main.iter().map(|c| c.clip.duration_us).sum();
             let clips = &self.tracks[0].clips;
@@ -3920,7 +3948,9 @@ impl Project {
         for copied in rest {
             // A clip copied from before the main-track clips never lands before the start.
             let start = (copied.clip.start_us + offset(copied.clip.start_us)).max(0);
-            let clip = Clip { id: new_id(), start_us: start, transition_in: None, ..copied.clip };
+            let id = new_id();
+            pasted.insert(copied.clip.id.clone(), id.clone());
+            let clip = Clip { id, start_us: start, transition_in: None, ..copied.clip };
             match groups.iter_mut().find(|g| g.0 == copied.track_id) {
                 Some(group) => group.3.push(clip),
                 None => groups.push((copied.track_id, copied.track_kind, copied.keep_in_place, vec![clip])),
@@ -3935,7 +3965,13 @@ impl Project {
                 Some(i) => self.insert_track(i + 1, kind, keep),
                 None => self.free_track(kind, start, end, keep),
             };
-            for clip in clips {
+            for mut clip in clips {
+                // A caption pasted with its speech is of the pasted one.
+                if let Some(by) = &mut clip.said_by
+                    && let Some(id) = pasted.get(&by.clip_id)
+                {
+                    by.clip_id.clone_from(id);
+                }
                 // Clips of one track that now overlap, as their takes closed a gap, go on a new track right above.
                 if !self.is_free(target, clip.start_us, clip.end_us(), None) {
                     target = self.insert_track(target + 1, kind, keep);
@@ -4307,7 +4343,7 @@ fn caption_clips(
                 .collect();
             let content = ClipContent::Text { text: s.text, style: style.clone(), transform, words };
             let clip = Clip::new(new_id(), s.start_us, (s.end_us - s.start_us).max(min), content);
-            Clip { anim_in, anim_out, speech_asset_id: s.speech_asset_id, ..clip }
+            Clip { anim_in, anim_out, said_by: s.said_by, ..clip }
         })
         .collect())
 }
@@ -5161,7 +5197,7 @@ mod tests {
             end_us,
             text: text.into(),
             words: Vec::new(),
-            speech_asset_id: None,
+            said_by: None,
         };
         let segments = vec![seg(1_000_000, 2_000_000, "over a"), seg(6_000_000, 7_000_000, "over b")];
         p.apply(EditCmd::AddCaptions {
@@ -5455,7 +5491,7 @@ mod tests {
                 end_us: 4_000_000,
                 text: "one two".into(),
                 words: vec![word("one", 2_100_000), word("two", 3_200_000)],
-                speech_asset_id: None,
+                said_by: None,
             }],
             style: style.clone(),
             anim_in: None,
@@ -5551,7 +5587,7 @@ mod tests {
                 end_us: 3_000_000,
                 text: "one two".into(),
                 words: vec![word("one", 1_100_000), word("two", 2_200_000)],
-                speech_asset_id: None,
+                said_by: None,
             }],
             style: style.clone(),
             anim_in: None,
@@ -6244,13 +6280,8 @@ mod tests {
             max_lines: None,
             even_lines: false,
         };
-        let seg = |s, e, t: &str| CaptionSegment {
-            start_us: s,
-            end_us: e,
-            text: t.into(),
-            words: Vec::new(),
-            speech_asset_id: None,
-        };
+        let seg =
+            |s, e, t: &str| CaptionSegment { start_us: s, end_us: e, text: t.into(), words: Vec::new(), said_by: None };
         p.apply(EditCmd::AddCaptions {
             segments: vec![seg(0, 1_200_000, "Ahoj"), seg(1_000_000, 2_000_000, "světe")],
             style: style.clone(),
@@ -6340,7 +6371,7 @@ mod tests {
                 end_us: 5_000_000,
                 text: "ahoj svete".into(),
                 words: vec![word("ahoj", 1_000_000), word("svete", 4_500_000)],
-                speech_asset_id: None,
+                said_by: None,
             }],
             style,
             anim_in: None,
@@ -6420,13 +6451,8 @@ mod tests {
             max_lines: None,
             even_lines: false,
         };
-        let seg = |s, e, t: &str| CaptionSegment {
-            start_us: s,
-            end_us: e,
-            text: t.into(),
-            words: Vec::new(),
-            speech_asset_id: None,
-        };
+        let seg =
+            |s, e, t: &str| CaptionSegment { start_us: s, end_us: e, text: t.into(), words: Vec::new(), said_by: None };
         let clips = caption_clips(
             vec![seg(0, 1_000_000, "first"), seg(0, 2_000_000, "second"), seg(1_500_000, 3_000_000, "third")],
             &style,
@@ -6527,7 +6553,7 @@ mod tests {
             end_us: 3_000_000,
             text: "jsem se".into(),
             words: Vec::new(),
-            speech_asset_id: None,
+            said_by: None,
         };
         p.apply(EditCmd::AddCaptions {
             segments: vec![seg],
@@ -6590,7 +6616,7 @@ mod tests {
                     end_us: 3_000_000,
                     text: "aligned".into(),
                     words: Vec::new(),
-                    speech_asset_id: None,
+                    said_by: None,
                 }],
                 style,
                 anim_in: None,
@@ -6648,7 +6674,7 @@ mod tests {
                 word("ukážu", 2400, 2900),
                 word("jak", 3200, 3800),
             ],
-            speech_asset_id: None,
+            said_by: None,
         };
         let out = p
             .apply(EditCmd::AddCaptions {
@@ -6769,7 +6795,7 @@ mod tests {
             end_us: start_us + 500_000,
             text: text.into(),
             words,
-            speech_asset_id: None,
+            said_by: None,
         };
         let style: TextStyle =
             serde_json::from_value(serde_json::json!({"fontSize": 95.0, "color": "#ffffff", "highlight": "#ffe14d"}))

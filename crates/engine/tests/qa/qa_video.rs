@@ -1104,7 +1104,7 @@ fn caption_preview_error(name: &str, style: TextStyle, scale: f32) -> f64 {
         end_us: 1_000_000,
         text: "Poslední dva".into(),
         words: Vec::new(),
-        speech_asset_id: None,
+        said_by: None,
     };
     let transform = Some(TransformPatch { scale: Some(scale), ..TransformPatch::default() });
     p.apply(EditCmd::AddCaptions {
