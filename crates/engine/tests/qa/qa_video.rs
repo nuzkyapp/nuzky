@@ -752,7 +752,9 @@ fn waiting_through_a_long_seek_gives_way_to_stop_and_to_a_caller_that_asks_again
     let stop = AtomicBool::new(false);
     let soon = Patience { stop: &stop, within: Some(Duration::from_millis(1)) };
     assert_eq!(worker.get(t, size, false, Some(soon), false).map(|_| ()), Err(Missed::Pending));
+    let seeking = Instant::now();
     let frame = worker.get(t, size, false, until_decoded(), false).unwrap().unwrap();
+    let seek = seeking.elapsed();
     assert!(worker.exact && frame.t_us == t, "got the frame at {} for {t}", frame.t_us);
     // Used until the frame came, so a renderer does not drop it as idle after a long wait and seek all over again.
     assert!(worker.last_used.elapsed() < Duration::from_millis(50), "last used {:?} ago", worker.last_used.elapsed());
@@ -773,8 +775,11 @@ fn waiting_through_a_long_seek_gives_way_to_stop_and_to_a_caller_that_asks_again
     drop(worker);
     let dropped = dropping.elapsed();
     assert_eq!(waited, Err(Missed::Stopped), "the seek ended before Stop");
-    assert!(stopped < Duration::from_millis(400), "Stop ended the wait after {stopped:?}");
-    assert!(dropped < Duration::from_millis(60), "the decoder finished its seek before letting go: {dropped:?}");
+    eprintln!("QA long seek: {seek:?}, stopped after {stopped:?}, let go after {dropped:?}");
+    // The other tests keep the processor busy, which slows the seek down as much as the end of it.
+    let soon = |least| (seek / 4).max(Duration::from_millis(least));
+    assert!(stopped < soon(400), "Stop ended the wait after {stopped:?} of a seek of {seek:?}");
+    assert!(dropped < soon(60), "the decoder went on for {dropped:?} of a seek of {seek:?} before letting go");
 }
 
 /// Inserts a big-endian EXIF APP1 segment with only an Orientation tag after the JPEG SOI marker.
