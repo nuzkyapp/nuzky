@@ -252,22 +252,27 @@ impl SpeechRequest {
         assets
     }
 
-    /// What to do about the first of `assets` whose words are in another language than its speech, or than the one asked
-    /// for when nobody knows its speech's; empty when all are fine.
+    /// What to do when the words of `assets` are not in the language asked for or clearly not in that of their speech,
+    /// about the first such file; empty when all are fine.
     fn advice(&self, store: &TranscriptStore, assets: &[Asset]) -> String {
-        let about = |asset: &Asset| {
-            let stored = store.get(asset).ok()??;
-            let file = &asset.name;
-            if let Some(spoken) = stored.mistaken_for().and_then(language_name) {
-                return Some(format!(
-                    ". {file} sounds like {spoken}: choose it under Spoken language, then make this again"
-                ));
-            }
-            let (asked, was) = (language_name(&self.language)?, language_name(&stored.language)?);
-            (stored.heard.is_none() && asked != was && !stored.words.is_empty())
-                .then(|| format!(". {file} was recognised as {was}: Transcribe again recognises it as {asked}"))
-        };
-        assets.iter().filter(|asset| asset.speech.is_none()).find_map(about).unwrap_or_default()
+        let recognised: Vec<(&str, Record)> = assets
+            .iter()
+            .filter(|asset| asset.speech.is_none())
+            .filter_map(|asset| Some((asset.name.as_str(), store.get(asset).ok()??)))
+            .filter(|(_, stored)| !stored.words.is_empty())
+            .collect();
+        if let (Some(asked), Some((file, stored))) = (language_name(&self.language), recognised.first())
+            && let Some(was) = language_name(&stored.language)
+            && recognised.iter().all(|(_, stored)| stored.language != self.language)
+        {
+            return format!(". {file} was recognised as {was}. If it is spoken in {asked}, choose Transcribe again");
+        }
+        let spoken = recognised
+            .iter()
+            .find_map(|(file, stored)| Some(format!("{file} sounds like {}", language_name(stored.mistaken_for()?)?)));
+        spoken.map_or_else(String::new, |spoken| {
+            format!(". {spoken}: choose it under Spoken language, then make this again")
+        })
     }
 }
 
@@ -438,7 +443,12 @@ mod tests {
         assert_eq!(advice("cs", 0), "");
         assert!(advice("cs", 1).contains("english.mp4 sounds like English"), "{}", advice("cs", 1));
         assert_eq!(advice("cs", 2), "");
-        assert!(advice("en", 2).contains("Transcribe again recognises it as English"), "{}", advice("en", 2));
+        for asset in [0, 2] {
+            assert!(advice("en", asset).contains("If it is spoken in English, choose Transcribe again"), "{asset}");
+        }
+        let english = Record { language: "en".into(), ..store.get(&assets[1]).unwrap().unwrap() };
+        store.put(&assets[1], &english).unwrap();
+        assert_eq!(request("cs").advice(&store, &assets[..2]), "", "a video in two languages");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

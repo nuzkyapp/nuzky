@@ -252,7 +252,7 @@ pub(crate) fn same_again(
     let measured = record.alignment.is_some() || nuzky_analysis::align_model(&record.language).is_none();
     let names_since = crate::glossary::changed_at().zip(store.stored_at(asset)).is_some_and(|(names, at)| names > at);
     named.is_none_or(|model| record.model == model)
-        && (language == "auto" || language == record.language)
+        && (language == record.language || language == "auto" && record.mistaken_for().is_none())
         && measured
         && !names_since
 }

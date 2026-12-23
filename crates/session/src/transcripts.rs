@@ -40,8 +40,8 @@ pub struct Record {
     /// aligned to pauses.
     #[serde(default)]
     pub alignment: Option<String>,
-    /// The language clearly heard in it, also when another one was asked for; None when it was not clear or, as before
-    /// 24 Dec 2026 and on a processor, not looked for.
+    /// The language clearly heard in it when another one was asked for, or the one detection chose; None when it was not
+    /// clear or, as before 24 Dec 2026 and on a processor, not looked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heard: Option<String>,
 }
