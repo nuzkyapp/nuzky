@@ -260,7 +260,7 @@ impl Drop for Follows {
     }
 }
 
-/// The parts of each file that clips of the open project show enhanced and that are not made yet.
+/// The parts of each file that clips of any timeline of the open project show enhanced and that are not made yet.
 static TO_ENHANCE: Mutex<Vec<(String, BTreeSet<i64>)>> = Mutex::new(Vec::new());
 
 fn to_enhance() -> MutexGuard<'static, Vec<(String, BTreeSet<i64>)>> {
@@ -331,10 +331,10 @@ impl People {
         let closed = LazyCell::new(|| -> Vec<Project> {
             project.closed().filter_map(|(timeline, _)| project.viewing(&timeline.id).ok()).collect()
         });
-        let wanted_there = LazyCell::new(|| -> HashSet<String> {
-            closed.iter().flat_map(&missing_on).map(|(asset, _)| asset.path).collect()
+        let missing_there = LazyCell::new(|| -> Vec<(Asset, Parts)> { closed.iter().flat_map(&missing_on).collect() });
+        jobs.cancel_unwanted(self.kind(), |source| {
+            wanted.contains(source) || missing_there.iter().any(|(asset, _)| asset.path == source)
         });
-        jobs.cancel_unwanted(self.kind(), |source| wanted.contains(source) || wanted_there.contains(source));
         if self == People::Objects {
             // Marked again meanwhile, the object is not followed on from where it was marked before; the job that ends
             // starts one for the marks there are now, and what it made so far stays.
@@ -349,7 +349,9 @@ impl People {
             }
         }
         if self == People::Copies {
-            let parts = missing.iter().filter_map(|(asset, parts)| match parts {
+            let working = jobs.kinds().iter().any(|kind| kind == self.kind());
+            let there = if working { missing_there.as_slice() } else { &[] };
+            let parts = missing.iter().chain(there).filter_map(|(asset, parts)| match parts {
                 Parts::Chunks(chunks) => Some((asset.path.clone(), chunks.clone())),
                 Parts::Objects(_) => None,
             });
@@ -420,7 +422,8 @@ mod tests {
 
     use super::*;
 
-    /// Cleaning the voice of an hour of video takes minutes, which another timeline opened meanwhile must not throw away.
+    /// Cleaning the voice or enhancing the picture of an hour of video takes long, which another timeline opened
+    /// meanwhile must not throw away.
     #[test]
     fn looking_at_another_timeline_stops_no_preparation() {
         let mut project = Project::new("Trip");
@@ -429,18 +432,25 @@ mod tests {
         project.apply(EditCmd::AddAssets { assets: vec![serde_json::from_value(asset).unwrap()] }).unwrap();
         project.apply(EditCmd::AddClip { asset_id: "v".into(), start_us: None, track_id: None }).unwrap();
         let clip = project.tracks[0].clips[0].id.clone();
-        let clean = serde_json::json!({"type": "updateClip", "clipId": clip, "cleanVoice": true});
-        project.apply(serde_json::from_value(clean).unwrap()).unwrap();
+        let better = serde_json::json!({"type": "updateClip", "clipId": clip, "cleanVoice": true, "enhance": true});
+        project.apply(serde_json::from_value(better).unwrap()).unwrap();
+        let cache = Path::new("/nonexistent");
+        let (asset, chunks) = nuzky_engine::enhance::missing(cache, &project).remove(0);
+        let parts = Parts::Chunks(chunks);
         project.apply(EditCmd::AddTimeline { name: None, width: None, height: None }).unwrap();
 
         let jobs = Jobs::default();
         let stop = jobs.register("voice:v").unwrap();
-        let nothing = (Path::new("/nonexistent"), HashSet::new());
-        Sound::Voice.to_prepare(&project, nothing.0, &jobs, &nothing.1);
-        assert!(!stop.load(Ordering::Relaxed), "the timeline it is for is only closed");
+        let _enhancing = jobs.register("enhance:/tmp/v.mp4").unwrap();
+        let outdated = |project: &Project| {
+            People::Copies.to_prepare(project, cache, &jobs, &HashSet::new());
+            People::Copies.outdated(&asset, &parts, cache)
+        };
+        Sound::Voice.to_prepare(&project, cache, &jobs, &HashSet::new());
+        assert!(!stop.load(Ordering::Relaxed) && !outdated(&project), "the timeline it is for is only closed");
         let first = nuzky_engine::timelines::FIRST_TIMELINE.to_owned();
         project.apply(EditCmd::DeleteTimeline { timeline_id: first }).unwrap();
-        Sound::Voice.to_prepare(&project, nothing.0, &jobs, &nothing.1);
-        assert!(stop.load(Ordering::Relaxed));
+        Sound::Voice.to_prepare(&project, cache, &jobs, &HashSet::new());
+        assert!(stop.load(Ordering::Relaxed) && outdated(&project));
     }
 }
