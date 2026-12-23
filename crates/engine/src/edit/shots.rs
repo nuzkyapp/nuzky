@@ -1,5 +1,7 @@
 //! A template's timeline and its empty shots: putting the template in place of the timeline, and footage in the shots.
 
+use std::collections::HashSet;
+
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -30,8 +32,10 @@ pub struct TemplateTimeline {
 }
 
 impl Project {
-    pub(super) fn use_template(&mut self, timeline: TemplateTimeline) {
-        self.assets.retain(|a| !a.empty_shot);
+    pub(super) fn use_template(&mut self, timeline: TemplateTimeline) -> Result<()> {
+        let elsewhere: HashSet<String> =
+            self.assets.iter().map(|a| a.id.clone()).filter(|id| self.used_on_closed(id)).collect();
+        self.assets.retain(|a| !a.empty_shot || elsewhere.contains(&a.id));
         // A template keeps the ids of its media, so used again it finds them here.
         for asset in timeline.assets {
             if self.asset(&asset.id).is_none() {
@@ -48,6 +52,7 @@ impl Project {
         self.chapters.clear();
         self.speech_cuts.clear();
         self.imported = None;
+        Ok(())
     }
 
     /// Puts `asset` in the empty shot of the clip at `(ti, ci)` and of the copies over it. The clip keeps its time: a

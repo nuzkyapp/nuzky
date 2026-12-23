@@ -255,7 +255,7 @@ mod tests {
         let [voices, rests] = [Stem::Voice, Stem::Background].map(|stem| place(part(&editor.project, stem)[0]));
         assert_eq!((voices, voices.3), (rests, 2.0));
         for _ in 0..4 {
-            assert!(editor.undo());
+            assert!(editor.undo().is_some());
         }
         assert!(part(&editor.project, Stem::Voice).is_empty() && editor.project.format() == 1);
         std::fs::remove_dir_all(cache).unwrap();

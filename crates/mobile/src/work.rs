@@ -244,7 +244,7 @@ pub fn prepare_export(host: &Host, out: PathBuf, (resolution, fps, quality): Set
 pub fn prepare(host: &Host, out: PathBuf, options: ExportOptions, srt: bool, chapters: bool) -> Result<(Export, u64)> {
     nuzky_core::export::check_destination(&out, false).map_err(anyhow::Error::msg)?;
     let options = in_hardware(&host.session.state()?.project, options)?;
-    let export = nuzky_core::export::prepare(host, out, options, srt, chapters).map_err(anyhow::Error::msg)?;
+    let export = nuzky_core::export::prepare(host, None, out, options, srt, chapters).map_err(anyhow::Error::msg)?;
     let sound = sound_format(&export.out, &export.options)?;
     let span = span(&export.project, &export.options)?;
     let bytes = bytes_per_second(&export.project, &export.options, sound)? * (span.end - span.start) as f64 / 1e6;

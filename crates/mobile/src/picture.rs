@@ -51,7 +51,7 @@ fn follow(args: &Args, open: &Open) -> Result<Value> {
     open.check_epoch(args.epoch())?;
     let (clip_id, at_us, region) = (args.text("clipId")?, args.int("atUs")?, args.read::<[f32; 4]>("region")?);
     let view = open.host.session.state()?;
-    let opened = Opened(open.host.clone());
+    let opened = Opened::of(open.host.clone());
     jobs::spawn("follow", move |cancel, report| {
         let report = &mut |part, phase: Option<&str>| report(part, phase.unwrap_or_default());
         let placed = nuzky_core::vision::follow(&opened, &view, &clip_id, at_us, region, cancel, report)?;

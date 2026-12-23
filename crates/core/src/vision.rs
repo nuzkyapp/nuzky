@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use nuzky_analysis::models_dir;
 use nuzky_engine::model::Project;
 use nuzky_mcp::transcript::download_failed;
-use nuzky_session::{Expect, SessionState, Stamp};
+use nuzky_session::{SessionState, Stamp};
 use nuzky_vision::models::{self as vision, Model};
 use serde::Serialize;
 
@@ -414,7 +414,7 @@ fn place(
 ) -> anyhow::Result<Option<Stamp>> {
     let mut commands = Some(commands);
     let edited = open.edit(switched, &mut |host| {
-        let expect = Expect { revision: Some(view.stamp.revision), speech_layout_key: None };
+        let expect = view.unchanged();
         host.session.edit(commands.take().unwrap_or_default(), None, expect).map_err(|error| {
             if error.to_string().starts_with("STALE_REVISION") { anyhow::anyhow!("{changed}") } else { error }
         })

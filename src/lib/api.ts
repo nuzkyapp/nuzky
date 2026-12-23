@@ -4,7 +4,7 @@ import type { GalleryPlugin, GalleryState } from "./gallery";
 import type { StorageUsage, StyleSettings, TelemetryStatus } from "./types";
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
 import type { ColorLook, LutInfo } from "./color";
-import type { CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomSuggestions, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
+import type { CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportFile, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomSuggestions, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
 import { WINDOWS } from "./system";
 
 /**
@@ -23,8 +23,10 @@ export const api = {
   stopRun: (epoch: Epoch, discard = false) => invoke<Snapshot>("stop_run", { expectedEpoch: epoch, discard }),
   boot: () => invoke<Boot>("boot"),
   applyEdit: (cmd: EditCmd, coalesce: string | null, epoch: Epoch) => invoke<Snapshot>("apply_edit", { cmd, coalesce, expectedEpoch: epoch }),
-  /** All or nothing, as one undo step. */
-  applyEdits: (cmds: EditCmd[], coalesce: string | null, epoch: Epoch) => invoke<Snapshot>("apply_edits", { cmds, coalesce, expectedEpoch: epoch }),
+  /** All or nothing, as one undo step, on the timeline `timelineId` or else the open one. */
+  applyEdits: (cmds: EditCmd[], coalesce: string | null, epoch: Epoch, timelineId?: string) => invoke<Snapshot>("apply_edits", { cmds, coalesce, timelineId, expectedEpoch: epoch }),
+  /** Shows another timeline of the project from `atUs`, without an undo step. */
+  openTimeline: (timelineId: string, atUs: number, epoch: Epoch) => invoke<Snapshot>("open_timeline", { timelineId, atUs: Math.round(atUs), expectedEpoch: epoch }),
   /** Draws the project with `cmds` applied, or as it is for null, without an edit; `id` grows with every call. */
   previewEdits: (id: number, cmds: EditCmd[] | null, epoch: Epoch) => invoke<void>("preview_edits", { id, cmds, expectedEpoch: epoch }),
   /** Tiles' still pictures, drawn by the renderer the export uses; null for one that could not be drawn. */
@@ -250,6 +252,9 @@ export const api = {
   /** With `options.srt` the captions go beside it as `.srt`; without `replaceCaptions` existing ones fail with CAPTIONS_EXIST. */
   startExport: (path: string, options: ExportRequest, epoch: Epoch, replaceExisting: boolean, replaceCredits = false, replaceCaptions = false, replaceChapters = false) =>
     invoke<string>("start_export", { path, options, expectedEpoch: epoch, replaceExisting, replaceCredits, replaceCaptions, replaceChapters }),
+  /** Exports several timelines one after another as one job; each `replace` answers for all the files. */
+  startExports: (files: ExportFile[], epoch: Epoch, replaceExisting: boolean, replaceCredits = false, replaceCaptions = false, replaceChapters = false) =>
+    invoke<string>("start_exports", { files, expectedEpoch: epoch, replaceExisting, replaceCredits, replaceCaptions, replaceChapters }),
   /** Saves only the captions as `.srt` beside `path` (`reel.srt`, or `reel.cs.srt` and `reel.en.srt`) and returns the files. */
   exportCaptions: (path: string, replaceExisting: boolean, epoch: Epoch) =>
     invoke<string[]>("export_captions", { path, replaceExisting, expectedEpoch: epoch }),

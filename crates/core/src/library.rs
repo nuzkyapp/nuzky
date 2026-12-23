@@ -90,6 +90,8 @@ pub struct Entry {
     pub imported_from: Option<String>,
     /// When that draft was last saved before it was opened, in milliseconds since 1970.
     pub draft_modified_ms: Option<i64>,
+    /// How many timelines it has; the length and size are those of the open one.
+    pub timelines: usize,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -267,6 +269,7 @@ pub fn fold(text: &str) -> String {
 fn pristine(project: &Project) -> bool {
     project.name == UNTITLED
         && project.assets.is_empty()
+        && !project.has_timelines()
         && project.word_corrections.is_empty()
         && project.tracks.iter().all(|t| t.clips.is_empty())
 }
@@ -381,6 +384,7 @@ impl Library {
                         error: Some(format!("{error:#}")),
                         imported_from: None,
                         draft_modified_ms: None,
+                        timelines: 1,
                     });
                     continue;
                 }
@@ -400,7 +404,7 @@ impl Library {
                 Some("busy")
             } else if missing > 0 {
                 Some("missing")
-            } else if duration_us == 0 {
+            } else if duration_us == 0 && project.all_tracks().all(|t| t.clips.is_empty()) {
                 Some("empty")
             } else {
                 None
@@ -414,6 +418,7 @@ impl Library {
                 duration_us,
                 width: project.canvas.width,
                 height: project.canvas.height,
+                timelines: project.timelines.len().max(1),
                 cover,
                 poster,
                 collection,

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { AudioWaveform, Blend, ChevronRight, ClipboardCopy, ClipboardPaste, Copy, FolderSearch, Layers2, LayoutGrid, ListChecks, Paintbrush, Puzzle, Replace, Scissors, ScissorsLineDashed, Snowflake, Speech, Trash2, Unlink } from "lucide-react";
+import { AudioWaveform, Blend, ChevronRight, ClipboardCopy, ClipboardPaste, Copy, FolderSearch, Layers2, LayoutGrid, ListChecks, Paintbrush, Puzzle, Replace, Rows3, Scissors, ScissorsLineDashed, Snowflake, Speech, Trash2, Unlink } from "lucide-react";
 import { chose } from "../../lib/exit";
 import { shotOf } from "../../lib/shots";
 import { pickAndFill, pickAndRelink, pickAndReplace } from "../panel/assets";
@@ -10,6 +10,9 @@ import type { Clip } from "../../lib/types";
 import { useKeyLabels } from "../../lib/keys";
 import { Menu, type MenuEntry } from "../ui";
 import { TRANSITION_ICONS } from "../panel/TransitionsTab";
+import { copyToTimeline } from "../../lib/timelines";
+import { formatTime } from "../../lib/time";
+import { FormatShape } from "../home/Home";
 
 export interface MenuAt {
   clipId: string;
@@ -55,6 +58,9 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
   const [pos, setPos] = useState({ x: at.x, y: at.y });
   const [transitions, setTransitions] = useState<{ keyboard: boolean } | null>(null);
   const transitionItem = useRef<HTMLButtonElement>(null);
+  const [timelineMenu, setTimelineMenu] = useState<{ keyboard: boolean } | null>(null);
+  const timelineItem = useRef<HTMLButtonElement>(null);
+  const timelines = useEditor((s) => s.snap!.timelines);
   const found = findClip(project, at.clipId);
   const picked = selection.map((id) => findClip(project, id)?.clip).filter((c): c is Clip => !!c);
   const locked = useAiLocked();
@@ -132,6 +138,13 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
     onClose();
     fn();
   };
+  const others = timelines.filter((t) => !t.open);
+  const timelineAnchor = timelineItem.current?.getBoundingClientRect();
+  const openTimelines = (keyboard: boolean) => {
+    if (locked) return;
+    setTransitions(null);
+    setTimelineMenu({ keyboard });
+  };
   const cut = mainCuts(project).find((c) => c.clipId === clip.id);
   const transitionReason = locked
     ? AI_EDITING
@@ -152,7 +165,11 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
     "separator",
     { label: "All transitions…", icon: <LayoutGrid size={14} />, run: () => openCut(clip.id) },
   ];
-  const openTransitions = (keyboard: boolean) => !transitionReason && setTransitions({ keyboard });
+  const openTransitions = (keyboard: boolean) => {
+    if (transitionReason) return;
+    setTimelineMenu(null);
+    setTransitions({ keyboard });
+  };
   const anchor = transitions && transitionItem.current?.getBoundingClientRect();
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -277,6 +294,47 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
       <div className="mx-2 my-1 h-px bg-white/[.08]" />
       <Item icon={<ScissorsLineDashed size={14} />} label={many("Cut", "Cut")} shortcut={key("cut")} disabled={locked} reason={AI_EDITING} onSelect={run(cutSelection)} />
       <Item icon={<ClipboardCopy size={14} />} label={many("Copy", "Copy")} shortcut={key("copy")} onSelect={run(copySelection)} />
+      {others.length > 0 && (
+        <button
+          ref={timelineItem}
+          type="button"
+          role="menuitem"
+          aria-haspopup="menu"
+          aria-expanded={!!timelineMenu}
+          aria-disabled={locked || undefined}
+          title={locked ? AI_EDITING : undefined}
+          data-copy-to-timeline
+          onPointerEnter={() => openTimelines(false)}
+          onClick={(e) => openTimelines(e.detail === 0)}
+          onKeyDown={(e) => {
+            if (e.key !== "ArrowRight") return;
+            e.preventDefault();
+            e.stopPropagation();
+            openTimelines(true);
+          }}
+          className={`group flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-fg hover:bg-white/[.08] focus-visible:bg-white/[.08] aria-disabled:cursor-not-allowed aria-disabled:text-subtle aria-disabled:hover:bg-transparent aria-disabled:focus-visible:bg-white/[.08] ${timelineMenu ? "bg-white/[.08]" : ""}`}
+        >
+          <span className="text-muted group-aria-disabled:text-subtle">
+            <Rows3 size={14} />
+          </span>
+          <span className="flex-1">Copy to timeline</span>
+          <ChevronRight size={14} className="text-muted group-aria-disabled:text-subtle" />
+        </button>
+      )}
+      {timelineMenu && timelineAnchor && (
+        <Menu
+          items={others.map((t) => ({ label: t.name, icon: <FormatShape width={t.width} height={t.height} size={13} />, shortcut: formatTime(t.durationUs), run: () => void copyToTimeline(t) }))}
+          label="Copy to timeline"
+          keyboard={timelineMenu.keyboard}
+          minWidth={200}
+          at={timelineAnchor.right + 220 > window.innerWidth ? { x: timelineAnchor.left - 4, y: timelineAnchor.top - 4, align: "end" } : { x: timelineAnchor.right + 4, y: timelineAnchor.top - 4 }}
+          onClose={(chose) => {
+            setTimelineMenu(null);
+            if (chose) onClose();
+            else timelineItem.current?.focus({ preventScroll: true });
+          }}
+        />
+      )}
       <Item
         icon={<ClipboardPaste size={14} />}
         label={copies > 1 ? `Paste ${copies} clips at playhead` : "Paste at playhead"}

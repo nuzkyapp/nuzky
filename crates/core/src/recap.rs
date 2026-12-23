@@ -86,7 +86,7 @@ pub fn run_changes(host: &Host, run_id: &str, mut changes: Vec<RunChange>) -> Re
         let at = after(&["Cut out "])
             .or_else(|| after(&["Shortened the video ", "Lengthened the video "]))
             .map_or(0, |i| i + 1);
-        changes.insert(at, RunChange { text, clip_ids: Vec::new(), at_us: None });
+        changes.insert(at, RunChange { text, clip_ids: Vec::new(), at_us: None, timeline_id: None });
     }
     Ok((changes, !recap.cuts.is_empty()))
 }

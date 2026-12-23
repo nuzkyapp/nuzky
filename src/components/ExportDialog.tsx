@@ -51,7 +51,8 @@ import { TimelineExport } from "./TimelineExport";
 import { LogsButton } from "./Feedback";
 import { FormatShape } from "./home/Home";
 import { US, clock, formatTime, lengthText, parseClock } from "../lib/time";
-import type { AudioLoudness, Canvas, Delivery, ExportModels, ExportRequest, FormatOffer, RecapInfo, TimeRange } from "../lib/types";
+import { openTimelineOf } from "../lib/timelineViews";
+import type { ExportFile, TimelineInfo, AudioLoudness, Canvas, Delivery, ExportModels, ExportRequest, FormatOffer, RecapInfo, TimeRange } from "../lib/types";
 import { Button, Checkbox, Disclosure, IconButton, Menu, type MenuEntry, Notice, NumberInput, ProgressBar, Segmented, trapTab } from "./ui";
 
 export const QUALITIES: { id: ExportRequest["quality"]; label: string }[] = [
@@ -226,11 +227,66 @@ function PassNotes({ report }: { report: PassReport }) {
   );
 }
 
+const NO_TIMELINES: TimelineInfo[] = [];
+
+/** `path` for each of the timelines, named after it: "Trip - Short 1.mp4"; two of one name are numbered. */
+function filesFor(path: string, timelines: TimelineInfo[]): string[] {
+  const [, stem, ext] = /^(.*?)(\.[^.\\/]*)?$/.exec(path)!;
+  const taken = new Set<string>();
+  return timelines.map((t) => {
+    const base = `${stem} - ${safeName(t.name)}`;
+    let name = base;
+    for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${base} ${n}`;
+    taken.add(name.toLowerCase());
+    return `${name}${ext ?? ""}`;
+  });
+}
+
+/** Which timelines go out, each to a file of its own; only the open one until others are picked. */
+function TimelinesRow({ timelines, picked, onPick, files }: { timelines: TimelineInfo[]; picked: string[]; onPick: (ids: string[]) => void; files: string[] | null }) {
+  const full = timelines.filter((t) => t.clips > 0);
+  const all = full.every((t) => picked.includes(t.id));
+  return (
+    <>
+      <span className="self-start pt-1 text-right text-[13px] text-muted">Timelines</span>
+      <div className="flex min-w-0 flex-col gap-1.5" role="group" aria-label="Timelines" data-export-timelines>
+        <div className="-mx-1 flex max-h-[132px] flex-col gap-1.5 overflow-y-auto px-1 py-1">
+          {timelines.map((t) => (
+            <Checkbox
+              key={t.id}
+              label={t.name}
+              checked={picked.includes(t.id)}
+              disabled={t.clips === 0}
+              title={t.clips === 0 ? "Nothing is on this timeline yet" : undefined}
+              onChange={(on) => onPick(timelines.map((o) => o.id).filter((id) => (id === t.id ? on : picked.includes(id))))}
+              detail={
+                <span className="tabular text-[12px] text-muted">
+                  {formatLabel(t.width, t.height)} · {t.clips === 0 ? "Empty" : formatTime(t.durationUs)}
+                </span>
+              }
+            />
+          ))}
+        </div>
+        {full.length > 2 && (
+          <Button variant="ghost" className="-ml-1.5 h-6 self-start px-1.5 text-[12px]" onClick={() => onPick(all ? timelines.filter((t) => t.open).map((t) => t.id) : full.map((t) => t.id))}>
+            {all ? "Only the open one" : "Select all"}
+          </Button>
+        )}
+        {files && files.length > 0 && <p className="break-words text-[12px] text-muted">{files.length === 1 ? `Saves ${files[0]}` : `Saves ${files.length} files: ${files.join(" · ")}`}</p>}
+      </div>
+    </>
+  );
+}
+
 export function ExportDialog() {
   const open = useEditor((s) => s.exportOpen);
   const before = usePluginBeforeExport();
   const report = usePlugins((s) => s.report);
   const project = useEditor((s) => s.snap?.project);
+  const timelines = useEditor((s) => s.snap?.timelines) ?? NO_TIMELINES;
+  const openId = timelines.find((t) => t.open)?.id;
+  /** The timelines to export, by id. */
+  const [picked, setPicked] = useState<string[]>([]);
   const jobId = useEditor((s) => s.exportJobId);
   const job = useEditor((s) => (s.exportJobId ? s.jobs[s.exportJobId] : undefined));
   const [options, setOptions] = useState<ExportRequest | null>(null);
@@ -275,7 +331,9 @@ export function ExportDialog() {
    * `what` the export `job` writes, once it started. `srt`: Export .srt only, which saves the captions alone. `captions`: the .srt files
    * going beside the video, `chapters` the chapters file.
    */
-  const last = useRef<{ what: "video" | "audio" | "recap"; job?: string | null; srt: boolean; path: string; replace: boolean; credits: boolean; captions: string[]; chapters: boolean; replaceCaptions: boolean; replaceChapters: boolean; part: TimeRange | null } | null>(null);
+  const last = useRef<{ what: "video" | "audio" | "recap"; job?: string | null; srt: boolean; path: string; replace: boolean; credits: boolean; captions: string[]; chapters: boolean; replaceCaptions: boolean; replaceChapters: boolean; part: TimeRange | null; /** The files of several timelines, in place of `path`. */ files?: ExportFile[] } | null>(null);
+  /** The files that several timelines would replace, by name. */
+  const [existing, setExisting] = useState<string | null>(null);
   const startedAt = useRef(0);
   const dialog = useRef<HTMLDivElement>(null);
   const [presetMenu, setPresetMenu] = useState<{ x: number; y: number; width: number; keyboard: boolean } | null>(null);
@@ -293,7 +351,7 @@ export function ExportDialog() {
   };
   // A remembered HDR applies only to a video that can export in HDR.
   const hdr = !!options?.hdr && hdrUnavailable === null;
-  const { offers, offer: picked } = useFormatOffer(open && what === "video", options && { ...options, hdr });
+  const { offers, offer: offered } = useFormatOffer(open && what === "video", options && { ...options, hdr });
   const running = job?.status === "running";
   const download = useExportModels(open && what === "video");
 
@@ -308,6 +366,7 @@ export function ExportDialog() {
     // Reopened on an export it started, the dialog shows what that export writes, so Retry writes the same.
     const { exportJobId, selection, timeUs } = useEditor.getState();
     const reopened = exportJobId && last.current?.job === exportJobId ? last.current : null;
+    if (open) setPicked(openTimelineOf(snap)?.id ? [openTimelineOf(snap)!.id] : []);
     if (open) setWhat(useCover.getState().open ? "cover" : (reopened?.what ?? "video"));
     // Each export starts from the whole video; a part starts on the selected clips or at the playhead.
     if (open && snap) {
@@ -436,8 +495,8 @@ export function ExportDialog() {
   // A file that appeared at the destination while rendering is asked about like one that was there before.
   const appeared = !exists && jobFailed?.startsWith("OUTPUT_EXISTS") && last.current ? last.current.path : null;
   const replacing = exists ?? appeared;
-  const asking = creditsExist ?? captionsExist?.names ?? (replacing && fileName(replacing));
-  const askingMany = !creditsExist && !!captionsExist?.many;
+  const asking = creditsExist ?? captionsExist?.names ?? existing ?? (replacing && fileName(replacing));
+  const askingMany = !creditsExist && (!!captionsExist?.many || !!existing?.includes(", "));
   // The question replaces the buttons that were focused, so focus moves to its safe answer.
   useEffect(() => {
     if (asking) dialog.current?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
@@ -448,6 +507,10 @@ export function ExportDialog() {
   /** The part that goes into the file, kept inside the video when it got shorter meanwhile; null for all of it. */
   const span = range === "part" ? fitPart(part, duration) : null;
   const length = span ? span.endUs - span.startUs : duration;
+  /** Several timelines, or another than the open one, each to a file of its own. */
+  const chosen = timelines.filter((t) => picked.includes(t.id));
+  const several = (what === "video" || what === "audio") && timelines.length > 1 && !(chosen.length === 1 && chosen[0].id === openId);
+  const misfits = several && what === "video" && options.preset ? chosen.filter((t) => !fits(options.preset!, t)) : [];
   const size = outputSize(project.canvas, options.resolution);
   const setOption = (patch: Partial<ExportRequest>) => {
     const next = changeOptions(options, patch);
@@ -456,14 +519,20 @@ export function ExportDialog() {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(rememberOptions(project.canvas, next, patch, savedOptions())));
   };
   // A format this computer cannot write at this size, such as a remembered one, goes out in H.264 instead.
-  const cannot = picked?.unavailable && codecOf({ ...options, hdr }) !== "h264" && !hdr ? picked.unavailable : null;
+  const cannot = offered?.unavailable && codecOf({ ...options, hdr }) !== "h264" && !hdr ? offered.unavailable : null;
   const codec = cannot ? "h264" : codecOf({ ...options, hdr });
   const made: ExportRequest = { ...options, hdr, codec, bitrate: bitrateFor(codec, options.bitrate), ...(cannot && { encoder: "auto" }) };
-  const offer = cannot ? offers?.find((o) => o.codec === "h264") : picked;
+  const offer = cannot ? offers?.find((o) => o.codec === "h264") : offered;
   const format = formatOf(made.codec);
+  /** How long all that goes out is, and what each timeline of several comes to. */
+  const total = several ? chosen.reduce((sum, t) => sum + t.durationUs, 0) : length;
+  const sizeOf = (t: TimelineInfo) => {
+    const { w, h } = outputSize(t, options.resolution);
+    return estimateBytes(w, h, made, t.durationUs, offer);
+  };
   const hardware = inHardware(made, offer);
   const flavour = made.codec === "prores_422" ? PRORES_422[made.quality] : format.label;
-  const blocked = blockedReason(options.preset, project.canvas);
+  const blocked = several ? null : blockedReason(options.preset, project.canvas);
   const presetItem = (p: (typeof PRESETS)[number]): MenuEntry => {
     const reason = blockedReason(p.id, project.canvas);
     return {
@@ -485,7 +554,10 @@ export function ExportDialog() {
   const failedWith = (e: unknown, path: string) => {
     const text = errorText(e);
     const captions = /^CAPTIONS_EXIST: (.+) already exist(s?)/.exec(text);
-    if (text.startsWith("DESTINATION_EXISTS")) setExists(path);
+    if (text.startsWith("DESTINATION_EXISTS")) {
+      setExists(path);
+      setExisting(last.current?.files ? (/^DESTINATION_EXISTS: (.+) already exist/.exec(text)?.[1] ?? null) : null);
+    }
     else if (text.startsWith("CREDITS_EXIST")) setCreditsExist(/^CREDITS_EXIST: (.+) already exists/.exec(text)?.[1] ?? "The credits file");
     else if (captions) setCaptionsExist({ names: captions[1], many: captions[2] === "" });
     else setError(text);
@@ -493,6 +565,7 @@ export function ExportDialog() {
   const reset = () => {
     setError(null);
     setExists(null);
+    setExisting(null);
     setCreditsExist(null);
     setCaptionsExist(null);
     setSavedCaptions(null);
@@ -539,30 +612,41 @@ export function ExportDialog() {
    * which is asked on its own. `kind`: what goes into `path`; Replace and Retry write what was asked about, whichever
    * side is picked meanwhile, and the dialog turns to it.
    */
-  const run = async (path: string, replace: boolean, credits = false, replaceCaptions = false, replaceChapters = false, epoch = currentEpoch(), kind = what) => {
+  const run = async (path: string, replace: boolean, credits = false, replaceCaptions = false, replaceChapters = false, epoch = currentEpoch(), kind = what, files: ExportFile[] | null = last.current?.files ?? null) => {
     reset();
     if (kind === "cover" || kind === "timeline") return;
     setWhat(kind);
     const srt = kind === "video" && !span && options.srt && captionNames.length > 0;
     const chapters = kind === "video" && !span && options.chapters && !noChapters;
-    const started = { what: kind, srt: false, path, replace, credits, captions: [] as string[], chapters, replaceCaptions, replaceChapters, part: kind === "recap" ? null : span, job: null as string | null };
+    const started = { what: kind, srt: false, path, replace, credits, captions: [] as string[], chapters: chapters && !files, replaceCaptions, replaceChapters, part: kind === "recap" || files ? null : span, job: null as string | null, files: files ?? undefined };
     last.current = started;
     try {
-      if (kind === "recap") {
+      if (files) {
+        useEditor.setState({ exportJobId: null });
+        if (await runBeforeExport()) {
+          useEditor.setState({ exportJobId: await api.startExports(files, epoch, replace, credits, replaceCaptions, replaceChapters) });
+          startedAt.current = Date.now();
+        }
+      } else if (kind === "recap") {
         startedAt.current = Date.now();
         useEditor.setState({ exportJobId: await api.startRecap(path, recapRun, endCard, epoch, replace) });
       } else {
         if (srt) started.captions = (await api.captionFiles(path)).map(fileName);
-        const request =
-          kind === "audio"
-            ? { ...options, preset: null, srt: false, chapters: false, hdr: false, audioOnly: true, audioLoudness: audio.loudness, range: span }
-            : { ...made, srt, chapters, range: span };
+        const request = kind === "audio" ? soundOnly : { ...made, srt, chapters, range: span };
         if (await exportVideo(path, request, epoch, replace, credits, replaceCaptions, replaceChapters)) startedAt.current = Date.now();
       }
       started.job = useEditor.getState().exportJobId;
     } catch (e) {
       failedWith(e, path);
     }
+  };
+
+  /** The sound alone, of the whole video or its part. */
+  const soundOnly: ExportRequest = { ...options, preset: null, srt: false, chapters: false, hdr: false, audioOnly: true, audioLoudness: audio.loudness, range: several ? null : span };
+  /** What each chosen timeline writes to `path`; one the preset does not fit goes out in its size without it. */
+  const requests = (path: string): ExportFile[] => {
+    const paths = filesFor(path, chosen);
+    return chosen.map((t, i) => ({ timelineId: t.id, path: paths[i], options: what === "audio" ? soundOnly : { ...made, preset: misfits.includes(t) ? null : made.preset, range: null } }));
   };
 
   /** Export .srt only: the captions alone, as one file or one per language. */
@@ -580,13 +664,14 @@ export function ExportDialog() {
   const pickAndRun = async () => {
     const epoch = currentEpoch();
     const ext = what === "audio" ? audio.format : what === "video" ? format.ext : "mp4";
-    const named = partName(safeName(project.name), span);
+    const named = several ? safeName(project.name) : partName(safeName(project.name), span);
     const name = what === "recap" ? `${safeName(project.name)} recap.mp4` : `${named}.${ext}`;
     const picked = await askExportPath(name, [what === "audio" ? { name: audioFormat.file, extensions: [audio.format] } : { name: ext === "mov" ? "MOV video" : "MP4 video", extensions: [ext] }]);
     if (!picked) return;
     const path = picked.endsWith(`.${ext}`) ? picked : `${picked}.${ext}`;
     // The save dialog asked before replacing the name it returned, not one with the extension added.
-    await run(path, path === picked, false, false, false, epoch);
+    // It asked about that name, not about those of several timelines.
+    await run(path, !several && path === picked, false, false, false, epoch, what, several ? requests(path) : null);
   };
 
   const pickAndSaveCaptions = async () => {
@@ -622,7 +707,7 @@ export function ExportDialog() {
           : null;
   const waiting = emptyShots(project).length;
   const unfilled = waiting === 0 ? null : `${waiting === 1 ? "1 shot is" : `${waiting} shots are`} still empty. Put your footage in, or delete ${waiting === 1 ? "it" : "them"}.`;
-  const exportBlocked = what === "recap" ? (unfilled ?? recapBlocked) : what === "audio" ? (heard(project) ? null : NO_SOUND) : (unfilled ?? blocked);
+  const exportBlocked = several ? (chosen.length === 0 ? "Choose a timeline to export." : null) : what === "recap" ? (unfilled ?? recapBlocked) : what === "audio" ? (heard(project) ? null : NO_SOUND) : (unfilled ?? blocked);
   const runLabel = (r: { label: string; atMs: number }) =>
     `${r.label} · ${new Date(r.atMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
   const shownRun = runs.find((r) => r.runId === recapRun);
@@ -631,8 +716,22 @@ export function ExportDialog() {
     ...group(runs.map((r) => ({ label: runLabel(r), checked: recapRun === r.runId, run: () => setRecapRun(r.runId) }))),
   ];
 
-  const rangeRows = (
+  const timelinesRow = timelines.length > 1 && (
+    <TimelinesRow
+      timelines={timelines}
+      picked={picked}
+      onPick={(ids) => {
+        forgetLast();
+        setPicked(ids);
+      }}
+      files={several ? filesFor(`${safeName(project.name)}.${what === "audio" ? audio.format : format.ext}`, chosen) : null}
+    />
+  );
+  const rangeRows = several ? (
+    timelinesRow
+  ) : (
     <>
+      {timelinesRow}
       <span className="text-right text-[13px] text-muted">Range</span>
       <Segmented
         label="Range"
@@ -682,9 +781,9 @@ export function ExportDialog() {
             </h2>
             <p className="tabular text-[12px] text-muted">
               {what === "video"
-                ? `${format.ext.toUpperCase()} · ${hdr ? "HEVC HDR" : flavour} + ${isProres(made.codec) ? "PCM" : "AAC"} · ${formatLabel(project.canvas.width, project.canvas.height)} · ${size.w}×${size.h} · ${formatTime(length)}`
+                ? `${format.ext.toUpperCase()} · ${hdr ? "HEVC HDR" : flavour} + ${isProres(made.codec) ? "PCM" : "AAC"} · ${several ? `${chosen.length} timelines` : `${formatLabel(project.canvas.width, project.canvas.height)} · ${size.w}×${size.h}`} · ${formatTime(total)}`
                 : what === "audio"
-                  ? `${audioFormat.facts} · ${formatTime(length)}`
+                  ? `${audioFormat.facts} · ${several ? `${chosen.length} timelines · ` : ""}${formatTime(total)}`
                   : what === "timeline"
                     ? timelineFacts
                     : what === "recap"
@@ -844,7 +943,14 @@ export function ExportDialog() {
                   }}
                 />
               )}
+              {misfits.length > 0 && (
+                <p className="col-start-2 -mt-1 flex items-start gap-1.5 text-[12px] text-fg" role="status">
+                  <AlertTriangle size={14} className="mt-px shrink-0 text-warn" />
+                  {misfits.map((t) => `“${t.name}”`).join(", ")} {misfits.length === 1 ? "isn't" : "aren't"} {presetOf(options.preset!).ratio.join(":")}, so {misfits.length === 1 ? "it goes" : "they go"} out at this size without the preset.
+                </p>
+              )}
               {options.preset &&
+                misfits.length < chosen.length &&
                 (blocked ? (
                   <p className="col-start-2 -mt-1 flex items-start gap-1.5 text-[12px] text-fg" role="alert">
                     <AlertTriangle size={14} className="mt-px shrink-0 text-warn" />
@@ -1050,7 +1156,16 @@ export function ExportDialog() {
             <div className="flex items-start gap-2 rounded-xl bg-ok/10 p-3 text-[13px] text-fg" role="status">
               <CheckCircle2 size={16} className="mt-px shrink-0 text-ok" />
               <span className="flex min-w-0 flex-col gap-0.5">
-                <span className="break-all">Saved to {job.output}</span>
+                {last.current?.files ? (
+                  <>
+                    <span className="break-all">
+                      Saved {last.current.files.length === 1 ? "1 file" : `${last.current.files.length} files`} to {last.current.path.replace(/[\\/][^\\/]*$/, "")}
+                    </span>
+                    <span className="break-words text-muted">{last.current.files.map((f) => fileName(f.path)).join(" · ")}</span>
+                  </>
+                ) : (
+                  <span className="break-all">Saved to {job.output}</span>
+                )}
                 {what === "video" && last.current?.captions.length === 1 && <span className="text-muted">Captions saved beside it as .srt</span>}
                 {what === "video" && last.current?.chapters && <span className="text-muted">Chapters saved beside it as .chapters.txt</span>}
                 {what === "video" && (last.current?.captions.length ?? 0) > 1 && (
@@ -1087,10 +1202,10 @@ export function ExportDialog() {
               </div>
             </div>
           )}
-          {job?.status === "cancelled" && <p className="text-[12px] text-muted">Export cancelled. The partial file was removed.</p>}
+          {job?.status === "cancelled" && <p className="text-[12px] text-muted">Export cancelled. The partial file was removed{last.current?.files ? "; the files already finished stay" : ""}.</p>}
         </div>
 
-        {unfilled && what !== "audio" && !running && !before && job?.status !== "done" && (
+        {unfilled && !several && what !== "audio" && !running && !before && job?.status !== "done" && (
           <div className="mt-4 flex shrink-0 items-start gap-2 text-[13px] text-fg" role="alert">
             <AlertTriangle size={16} className="mt-px shrink-0 text-warn" />
             <span className="min-w-0 flex-1">{unfilled}</span>
@@ -1111,11 +1226,11 @@ export function ExportDialog() {
           ) : what === "audio" ? (
             <span className={`tabular min-w-0 text-[13px] text-muted ${before ? "invisible" : settingsLocked ? "opacity-50" : ""}`}>
               {!audioFormat.exact && "about "}
-              <span className="font-semibold text-fg">{formatBytes((audioFormat.bytesPerSecond * length) / US)}</span>
+              <span className="font-semibold text-fg">{formatBytes((audioFormat.bytesPerSecond * total) / US)}</span>
             </span>
           ) : (
             <span className={`tabular min-w-0 text-[13px] text-muted ${before ? "invisible" : settingsLocked ? "opacity-50" : ""}`} title={made.bitrate ? "Estimate at this bit rate; a simple picture comes out smaller" : "Estimate; scenes with a lot of motion come out larger"}>
-              about <span className="font-semibold text-fg">{formatBytes(estimateBytes(size.w, size.h, made, length, offer))}</span>
+              about <span className="font-semibold text-fg">{formatBytes(several ? chosen.reduce((sum, t) => sum + sizeOf(t), 0) : estimateBytes(size.w, size.h, made, length, offer))}</span>
             </span>
           )}
           <div className="flex shrink-0 gap-2.5">

@@ -196,8 +196,12 @@ impl ProjectSession {
         }
         inner.check_expect(&expect)?;
         let origin = inner.run_origin()?;
+        let cmds = inner.on_timeline(cmds, &expect);
         let mut result = inner.apply(cmds, Some(run_key(run_id)), origin)?;
-        let project = &inner.editor.project;
+        let project = match &expect.timeline {
+            Some(id) => &inner.editor.project.viewing(id)?,
+            None => &inner.editor.project,
+        };
         result.graphics = result
             .clips
             .iter()
@@ -213,7 +217,7 @@ impl ProjectSession {
     }
 
     /// Puts `project` in place of the open project as part of the run, such as what agents made on copies of it.
-    pub fn replace_in_run(&self, run_id: &str, project: Project) -> Result<Stamp> {
+    pub fn replace_in_run(&self, run_id: &str, mut project: Project) -> Result<Stamp> {
         let mut inner = self.inner.lock().unwrap();
         inner.writable()?;
         inner.not_stopped(run_id)?;
@@ -223,6 +227,7 @@ impl ProjectSession {
         let origin = inner.run_origin()?;
         let Origin::Run { label, .. } = &origin else { unreachable!("a run has a run's origin") };
         let label = label.clone();
+        project.show_change(&inner.editor.project);
         let (key, revision) = (run_key(run_id), inner.editor.revision);
         if inner.editor.coalescing() != Some(key.as_str()) {
             inner.record();
@@ -309,7 +314,9 @@ impl ProjectSession {
 impl Inner {
     fn undo_newest(&mut self, run_id: &str) -> Result<RunResult> {
         self.record();
-        self.editor.undo();
+        if let Some(shown) = self.editor.undo() {
+            self.shown = Some((self.editor.revision, shown));
+        }
         self.changed(Origin::Undo);
         self.history.tip = Some(Tip::user(self.undo_label(run_id)));
         self.record();
@@ -399,7 +406,7 @@ impl Inner {
     fn summarize(&self, run_id: String, step: String, before: &Project) {
         let project = &self.editor.project;
         let changes = crate::summary::summarize(before, project);
-        self.emit(SessionEvent::RunSummary { run_id, changes, step, changed: before != project });
+        self.emit(SessionEvent::RunSummary { run_id, changes, step, changed: !before.same_as(project) });
     }
 
     pub(super) fn finish(&mut self, action: EndAction) -> Result<()> {
@@ -410,6 +417,13 @@ impl Inner {
             self.changed(self.run_origin()?);
             // Back to how the run found the project, which is the newest version.
             self.history.tip = None;
+        }
+        // A run that is taken back leaves the user on the timeline it began on.
+        if matches!(action, EndAction::Discard)
+            && let Some(began_on) = self.run.as_ref().map(|run| run.before.open_timeline().0.to_owned())
+            && self.editor.open(&began_on).unwrap_or(false)
+        {
+            self.changed(self.run_origin()?);
         }
         let run = self.run.take().context("INVALID_RUN: no open run")?;
         let (step, before) = match action {

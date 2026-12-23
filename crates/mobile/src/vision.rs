@@ -55,16 +55,30 @@ pub fn download(name: &str) -> Result<Value> {
 }
 
 /// The open project, as a job started for it reaches it: while it is still the open one.
-pub struct Opened(pub Arc<Host>);
+pub struct Opened {
+    host: Arc<Host>,
+    timeline: String,
+}
+
+impl Opened {
+    pub fn of(host: Arc<Host>) -> Self {
+        let timeline = host.session.timeline().0;
+        Self { host, timeline }
+    }
+}
 
 impl Open for Opened {
     fn read<T>(&self, switched: &str, read: &mut dyn FnMut(&Host) -> Result<T>) -> Result<T> {
-        ensure!(crate::is_open(&self.0), "{switched}");
-        read(&self.0)
+        ensure!(crate::is_open(&self.host), "{switched}");
+        read(&self.host)
     }
 
     fn edit<T>(&self, switched: &str, edit: &mut dyn FnMut(&Host) -> Result<T>) -> Result<T> {
         self.read(switched, edit)
+    }
+
+    fn timeline(&self) -> &str {
+        &self.timeline
     }
 }
 
@@ -73,7 +87,7 @@ impl Open for Opened {
 pub fn reframe(host: Arc<Host>, size: (u32, u32), clip_ids: Option<Vec<String>>) -> Result<Value> {
     nuzky_vision::runtime::require()?;
     let view = host.session.state()?;
-    let open = Opened(host);
+    let open = Opened::of(host);
     jobs::spawn("reframe", move |cancel, report| {
         get(models::REFRAME, cancel, report)?;
         let placed = nuzky_core::vision::reframe(&open, &view, size, clip_ids.as_deref(), cancel, &mut |p, phase| {

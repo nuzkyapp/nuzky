@@ -97,7 +97,7 @@ export const PRESETS: { id: Delivery; label: string; ratio: [number, number]; re
 /** The format of every export until someone picks another. */
 const H264 = { codec: "h264", encoder: "auto", bitrate: null } satisfies Partial<ExportRequest>;
 export const presetOf = (id: Delivery) => PRESETS.find((p) => p.id === id)!;
-export const fits = (id: Delivery, canvas: Canvas) => {
+export const fits = (id: Delivery, canvas: { width: number; height: number }) => {
   const [w, h] = presetOf(id).ratio;
   return canvas.width * h === canvas.height * w;
 };

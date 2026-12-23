@@ -36,6 +36,8 @@ export const ACTIONS = [
   { id: "redo", group: "Edit", label: "Redo" },
   { id: "zoomIn", group: "Timeline", label: "Zoom in" },
   { id: "zoomOut", group: "Timeline", label: "Zoom out" },
+  { id: "nextTimeline", group: "Timeline", label: "Next timeline" },
+  { id: "previousTimeline", group: "Timeline", label: "Previous timeline" },
   { id: "import", group: "App", label: "Import media" },
   { id: "export", group: "App", label: "Export" },
   { id: "aiPanel", group: "App", label: "Open or close the AI panel" },
@@ -79,6 +81,8 @@ const NUZKY: Keymap = {
   redo: ["Ctrl+Shift+Z", "Ctrl+Y"],
   zoomIn: ["+", "="],
   zoomOut: ["-"],
+  nextTimeline: ["Ctrl+PgDn"],
+  previousTimeline: ["Ctrl+PgUp"],
   import: ["Ctrl+I"],
   export: ["Ctrl+E"],
   aiPanel: ["Ctrl+J"],
@@ -111,6 +115,9 @@ const COMMON = {
   undo: ["Ctrl+Z"],
   redo: ["Ctrl+Shift+Z"],
   import: ["Ctrl+I"],
+  // Tabs, as in browsers; none of the other editors has a key for the next sequence.
+  nextTimeline: ["Ctrl+PgDn"],
+  previousTimeline: ["Ctrl+PgUp"],
 };
 
 /**

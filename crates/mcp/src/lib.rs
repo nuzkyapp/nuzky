@@ -180,6 +180,9 @@ pub(crate) fn edit_types(names: &[String]) -> Result<String> {
     schema_text::full(&schema, "edits", names).map_err(|error| anyhow::anyhow!("INVALID_ARGUMENTS: {error}"))
 }
 
+/// The argument `tools::look_at_timeline` takes before the tool reads its own.
+const TIMELINE_ARGUMENT: &str = "Another timeline of the project, by id or name; the open one when left out.";
+
 fn tool<T: JsonSchema>(name: &'static str, description: &'static str) -> Result<Tool> {
     let mut schema = schema_for!(T).to_value();
     slim(&mut schema);
@@ -188,7 +191,11 @@ fn tool<T: JsonSchema>(name: &'static str, description: &'static str) -> Result<
     } else {
         schema_text::brief_defs(&mut schema);
     }
-    let object = schema.as_object().context("Tool schema must be an object")?.clone();
+    let mut object = schema.as_object().context("Tool schema must be an object")?.clone();
+    if tools::takes_timeline(name) {
+        let properties = object.entry("properties").or_insert_with(|| serde_json::json!({}));
+        properties["timeline"] = serde_json::json!({"type": ["string", "null"], "description": TIMELINE_ARGUMENT});
+    }
     let rules = rules::find(name).with_context(|| format!("Tool {name} has no access rules"))?;
     let annotations = ToolAnnotations::new()
         .read_only(matches!(rules.reads, rules::Reads::Always))
@@ -235,11 +242,11 @@ fn catalog() -> Result<Vec<Tool>> {
         tool::<params::GetGuide>("get_guide", &guide::DESCRIPTION)?,
         tool::<params::State>(
             "get_state",
-            "Read compact project assets (soundOnlyIn: \"left\" or \"right\" on a file whose prepared sound is on that side only; play it in both ears with updateClip mono), tracks and clips, thumbnails, reel_candidates (see propose_reels), imported (the CapCut draft the project was opened from and what did not come over; see the guide's Finish a draft from CapCut), unlinked (true when the user unlinked the tracks: trimClip, deleteClips, addClip, duplicateClip, freezeFrame and speed of main-track clips then change the main track alone; see the guide's edits topic), selection (empty headless), playhead (0 headless), timeline-layout speech_layout_key (for apply_edits), revision, session_epoch, open_run and recovery_checkpoint. Times are integer microseconds; ranges are [start,end). Without filters, text tracks put their most common style and transform in shared_style and shared_transform (clips keep overrides) and omit timed words with words_omitted: true; get_transcript gives speech words. Clips then leave out what is null, empty or as every clip starts (adjust, transform, fades, speed 1), and when the state would pass 45000 characters the tracks with the longest clips, text tracks first, give clips_omitted (their count) instead of clips: read those with range. Assets and script always come whole. Optional range or clip_ids returns full clips including style, transform and words; read every clip you need in one call, not one call per clip. A 3D scene comes whole only with clip_ids, else as the #ids and [places] of its objects for updateGraphic.set. duration_us, caption_stats (count, max_chars, max_words) and missing_fonts (font families of text clips and covers that this computer does not have, so that text is drawn in Inter) always describe the full timeline. Use caption_stats after manual text corrections. Media source out = sourceInUs + durationUs * speed; speed 0 is a freeze frame, the frame at sourceInUs held for the whole clip without sound. reverse plays that part of the file from its end, sound included; ramp [{at, speed}] makes the speed move evenly between points along the clip (at 0 its start, 1 its end), and speed is then the ramp's average. The main track is magnetic: edits pack clips back-to-back from zero. Read the guide's topic with get_guide before editing.",
+            "Read compact project assets (soundOnlyIn: \"left\" or \"right\" on a file whose prepared sound is on that side only; play it in both ears with updateClip mono), tracks and clips, thumbnails, reel_candidates (see propose_reels), imported (the CapCut draft the project was opened from and what did not come over; see the guide's Finish a draft from CapCut), timelines (only when the project has several: id, name, canvas, duration_us, clips and which is open; everything else here is of the open one, or of timeline; see the guide's timelines topic), unlinked (true when the user unlinked the tracks: trimClip, deleteClips, addClip, duplicateClip, freezeFrame and speed of main-track clips then change the main track alone; see the guide's edits topic), selection (empty headless), playhead (0 headless), timeline-layout speech_layout_key (for apply_edits), revision, session_epoch, open_run and recovery_checkpoint. Times are integer microseconds; ranges are [start,end). Without filters, text tracks put their most common style and transform in shared_style and shared_transform (clips keep overrides) and omit timed words with words_omitted: true; get_transcript gives speech words. Clips then leave out what is null, empty or as every clip starts (adjust, transform, fades, speed 1), and when the state would pass 45000 characters the tracks with the longest clips, text tracks first, give clips_omitted (their count) instead of clips: read those with range. Assets and script always come whole. Optional range or clip_ids returns full clips including style, transform and words; read every clip you need in one call, not one call per clip. A 3D scene comes whole only with clip_ids, else as the #ids and [places] of its objects for updateGraphic.set. duration_us, caption_stats (count, max_chars, max_words) and missing_fonts (font families of text clips and covers that this computer does not have, so that text is drawn in Inter) always describe the full timeline. Use caption_stats after manual text corrections. Media source out = sourceInUs + durationUs * speed; speed 0 is a freeze frame, the frame at sourceInUs held for the whole clip without sound. reverse plays that part of the file from its end, sound included; ramp [{at, speed}] makes the speed move evenly between points along the clip (at 0 its start, 1 its end), and speed is then the ramp's average. The main track is magnetic: edits pack clips back-to-back from zero. Read the guide's topic with get_guide before editing.",
         )?,
         tool::<params::Begin>(
             "begin_run",
-            "Begin one reversible editing run and persist its checkpoint. Requires --allow-write. Only this run may mutate the project. End with keep or discard. Five minutes without tool calls from this client auto-keeps the run; plan or transcribe before opening a run. Every response includes revision and session_epoch. Revision changes only when the project changes; beginning a run leaves it unchanged.",
+            "Begin one reversible editing run and persist its checkpoint. Requires --allow-write. Only this run may mutate the project. End with keep or discard. Five minutes without tool calls from this client auto-keeps the run; plan or transcribe before opening a run. Every response includes revision and session_epoch and, in a project with several timelines, timeline: the one it worked on. Revision changes only when the project changes; beginning a run leaves it unchanged.",
         )?,
         tool::<params::Recovery>(
             "resolve_recovery",
@@ -259,7 +266,7 @@ fn catalog() -> Result<Vec<Tool>> {
         )?,
         tool::<params::ListHistory>(
             "list_history",
-            "List the kept versions of the project, newest first: index (stays with the version), hash (first 12 hex digits of the SHA-256 of the project's compact JSON), label, at_ms (Unix time in ms) and run_id for a version an agent's run made (none for the user's own steps). A version is the project after each kept run, each of the user's steps, each undo, redo and restore, and as it was opened. The user's step still in progress (a drag) leads the list under the index it will keep. current_hash is the project now, so the version with that hash is the current one, and older counts versions kept but not listed. Versions outlive restarts, up to the newest 200. Read-only; works while a run is open, but an open run becomes a version only when it ends.",
+            "List the kept versions of the project, newest first: index (stays with the version), hash (first 12 hex digits of the SHA-256 of the project's compact JSON), label, at_ms (Unix time in ms) and run_id for a version an agent's run made (none for the user's own steps). A version is the project after each kept run, each of the user's steps, each undo, redo and restore, and as it was opened, with all its timelines. The user's step still in progress (a drag) leads the list under the index it will keep. current_hash is the project now, so the version with that hash is the current one, and older counts versions kept but not listed. Versions outlive restarts, up to the newest 200. Read-only; works while a run is open, but an open run becomes a version only when it ends.",
         )?,
         tool::<params::UndoTo>(
             "undo_to",

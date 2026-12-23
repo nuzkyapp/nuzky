@@ -2368,10 +2368,13 @@ pub fn prepare_captions(
     Ok((edit, count))
 }
 
-pub fn apply_captions(session: &nuzky_session::ProjectSession, cmd: EditCmd, speech_layout_key: String) -> Result<()> {
-    session
-        .edit(vec![cmd], None, nuzky_session::Expect { revision: None, speech_layout_key: Some(speech_layout_key) })
-        .context("Applying captions")?;
+/// Puts captions made from the speech of `state` on the timeline it had open.
+pub fn apply_captions(
+    session: &nuzky_session::ProjectSession,
+    cmd: EditCmd,
+    state: &nuzky_session::SessionState,
+) -> Result<()> {
+    session.edit(vec![cmd], None, state.same_speech()).context("Applying captions")?;
     Ok(())
 }
 

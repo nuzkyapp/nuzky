@@ -106,6 +106,7 @@ pub enum Target {
 /// Puts the sound in the project as one undo step, downloading it first when needed; one the project has already is
 /// used again. The job ends with the project after it.
 pub fn add_sound(host: Arc<Host>, epoch: Option<String>, id: String, target: Target, cache: PathBuf) -> Result<Value> {
+    let there = host.session.state()?.same_timeline();
     jobs::spawn("soundAdd", move |cancel, report| {
         let existing = nuzky_core::sounds::existing(&host.session.state()?.project, &id);
         let downloaded = match existing {
@@ -117,16 +118,16 @@ pub fn add_sound(host: Arc<Host>, epoch: Option<String>, id: String, target: Tar
             Target::At(start_us) => nuzky_core::sounds::add_edits(existing, downloaded, start_us),
             Target::Clip(clip_id) => nuzky_core::sounds::replace_edits(existing, downloaded, clip_id),
         };
-        place(&host, epoch.as_deref(), cmds)
+        place(&host, epoch.as_deref(), cmds, there)
     })
 }
 
-/// Applies what a job made as one undo step and answers the project after it, unless the project the job was for was
+/// Applies what a job made as one undo step, on the timeline `there` names, and answers the project after it, unless the project the job was for was
 /// closed or is another one by now.
-pub fn place(host: &Arc<Host>, epoch: Option<&str>, cmds: Vec<EditCmd>) -> Result<Value> {
+pub fn place(host: &Arc<Host>, epoch: Option<&str>, cmds: Vec<EditCmd>, there: Expect) -> Result<Value> {
     let current = host.session.stamp().session_epoch;
     ensure!(crate::is_open(host) && epoch.is_none_or(|e| e == current), "EPOCH_CHANGED: another project is open now");
-    let result = host.session.edit(cmds, None, Expect::default())?;
+    let result = host.session.edit(cmds, None, there)?;
     Ok(serde_json::to_value(host.session.snapshot(result.outcome.select, None)?)?)
 }
 

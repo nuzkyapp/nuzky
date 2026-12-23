@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use nuzky_engine::model::Project;
-use nuzky_session::host::Host;
+use nuzky_session::{SessionState, host::Host};
 
 /// Where a job says how far it is, from 0 to 1, and in which phase.
 pub type Report<'a> = &'a mut dyn FnMut(f32, Option<&str>);
@@ -168,6 +168,14 @@ pub trait Open {
     /// Runs `edit` on the job's project while it is still the open one, or fails with `switched`, and shows the
     /// editor what it changed, as for an agent's edits.
     fn edit<T>(&self, switched: &str, edit: &mut dyn FnMut(&Host) -> anyhow::Result<T>) -> anyhow::Result<T>;
+
+    /// The timeline the job was started for, by id; the user may look at another one meanwhile.
+    fn timeline(&self) -> &str;
+
+    /// The job's project as it is now, on the job's timeline.
+    fn state(&self, switched: &str) -> anyhow::Result<SessionState> {
+        self.read(switched, &mut |host| host.session.state_on(self.timeline()))
+    }
 }
 
 #[cfg(test)]

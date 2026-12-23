@@ -12,7 +12,7 @@ use nuzky_engine::{
 };
 use nuzky_mcp::takes::{self, TakeGroup};
 use nuzky_mcp::transcript::{self, CutView, Derived, Hesitation, Pause, SpedPause, Tightness};
-use nuzky_session::{Expect, host::Host, transcripts::TranscriptStore};
+use nuzky_session::{host::Host, transcripts::TranscriptStore};
 use serde::Serialize;
 
 /// A word where it is heard on the timeline; `i` numbers it for cuts.
@@ -184,11 +184,7 @@ pub fn choose(
     let derived = transcript::derive(&state.project, &host.transcripts)?;
     let choice =
         takes::choose(&state.project, &derived, &host.cache_dir, key, (group, take), tightness, speed.is_none())?;
-    let edited = host.session.edit(
-        choice.edits,
-        None,
-        Expect { revision: None, speech_layout_key: Some(state.speech_layout_key) },
-    )?;
+    let edited = host.session.edit(choice.edits, None, state.same_speech())?;
     Ok((edited.outcome.select, choice.start_us, choice.restored_us, choice.removed_us))
 }
 
@@ -261,11 +257,7 @@ pub fn cut(
     transcript::check_key(&state.project, &derived, key)?;
     let found = transcript::hesitations(&state.project, &derived, &host.cache_dir);
     let apply = |edits: Vec<EditCmd>, start_us: i64, removed_us: i64| -> Result<(Vec<String>, i64, i64)> {
-        let edited = host.session.edit(
-            edits,
-            None,
-            Expect { revision: None, speech_layout_key: Some(state.speech_layout_key.clone()) },
-        )?;
+        let edited = host.session.edit(edits, None, state.same_speech())?;
         Ok((edited.outcome.select, start_us, removed_us))
     };
     if let Target::Retakes = target {
@@ -338,11 +330,7 @@ pub fn correct(host: &Host, key: &str, fixes: &[(usize, String, Option<String>)]
     transcript::check_word_key(&state.project, &derived, key)?;
     let plan = transcript::plan_correction(&state.project, &derived, fixes)?;
     if !plan.edits.is_empty() {
-        host.session.edit(
-            plan.edits,
-            None,
-            Expect { revision: Some(state.stamp.revision), speech_layout_key: None },
-        )?;
+        host.session.edit(plan.edits, None, state.unchanged())?;
     }
     Ok(plan.captions.len())
 }
@@ -547,6 +535,7 @@ mod tests {
     use super::fixtures::{file, fixture, store_words};
     use super::*;
     use nuzky_engine::model::{AssetKind, Clip, ClipContent};
+    use nuzky_session::Expect;
 
     const PAUSES: Tightness = Tightness::pauses(300_000);
 

@@ -5,7 +5,7 @@ pub(crate) fn is_unchanged(path: &Path, project: &Project, migrations: &[Migrati
     let checkpoint: Option<Value> = fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
     checkpoint
         .and_then(|mut checkpoint| format::read_value_with(checkpoint["project"].take(), migrations).ok())
-        .is_some_and(|opened| !opened.newer() && opened.project == *project)
+        .is_some_and(|opened| !opened.newer() && opened.project.same_as(project))
 }
 
 impl ProjectSession {

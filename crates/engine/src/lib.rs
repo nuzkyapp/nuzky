@@ -44,6 +44,7 @@ mod stretch;
 pub mod subtitles;
 pub mod text;
 pub mod thumbnail;
+pub mod timelines;
 pub mod voice;
 pub mod worker;
 

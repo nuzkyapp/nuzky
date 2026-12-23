@@ -1338,7 +1338,7 @@ fn apply(
     let tools: Vec<String> = tool_names(&output).into_iter().map(str::to_owned).collect();
     if count > 0 {
         let before = host.session.state()?.project;
-        let expect = Expect { revision: Some(revision), speech_layout_key: None };
+        let expect = Expect { revision: Some(revision), ..Expect::default() };
         let edits = add.into_iter().chain(output.edits).chain(output.planned).collect();
         host.session.apply_edits(run_id, &new_id(), edits, expect)?;
         // Edits that leave the project as it was make no undo step.

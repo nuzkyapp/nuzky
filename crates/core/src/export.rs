@@ -194,22 +194,35 @@ pub struct Exported {
     pub options: ExportOptions,
 }
 
-/// Checks an export of the open project of `host` to `out` with `options`, whose `replace_*` say which files beside
+/// Checks an export of a timeline of the open project of `host`, the open one without `timeline_id`, to `out` with `options`, whose `replace_*` say which files beside
 /// the video may be replaced: the timeline has something on it, the credits, `.srt` files (`srt`) and chapters
 /// (`chapters`) beside it may be written, and the options suit the project and the path. The destination itself is
 /// `check_destination`, before this.
-pub fn prepare(host: &Host, out: PathBuf, options: ExportOptions, srt: bool, chapters: bool) -> Result<Export, String> {
-    let session = host.session.state().map_err(|e| format!("{e:#}"))?;
+pub fn prepare(
+    host: &Host,
+    timeline_id: Option<&str>,
+    out: PathBuf,
+    options: ExportOptions,
+    srt: bool,
+    chapters: bool,
+) -> Result<Export, String> {
+    let open = host.session.timeline().0;
+    let session = host.session.state_on(timeline_id.unwrap_or(&open)).map_err(|e| format!("{e:#}"))?;
     let project = session.project;
     // What this cut teaches is checked against the project as exported, with the AI runs before it. A part of the
     // timeline is not the creator's cut.
     let moment = match options.range {
-        None => nuzky_mcp::style::moment(&host.session, project.clone(), session.open_run.is_some(), false),
-        Some(_) => Ok(None),
+        None if project.open_timeline().0 == open => {
+            nuzky_mcp::style::moment(&host.session, project.clone(), session.open_run.is_some(), false)
+        }
+        _ => Ok(None),
     };
     let transcripts = host.transcripts.clone();
     if project.duration_us() <= 0 {
-        return Err("Add something to the timeline before exporting.".into());
+        return Err(match project.has_timelines() {
+            true => format!("“{}” is empty. Add something to it before exporting.", project.open_timeline().1),
+            false => "Add something to the timeline before exporting.".into(),
+        });
     }
     // CC BY sounds and footage bring a credits file beside the video; replacing one there is asked on its own.
     let credits = nuzky_engine::credits::credits_path(&out);

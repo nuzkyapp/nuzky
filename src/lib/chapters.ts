@@ -8,6 +8,7 @@ import { aiLocked, projectDuration, useEditor } from "./store";
 import { closeVoiceover, useVoiceover } from "./voiceover";
 import { FIND_CHAPTERS, MIN_CHAPTERS_VIDEO_US, renamed } from "./transcript";
 import type { ChapterList } from "./types";
+import { sameTimeline } from "./timelineViews";
 
 interface ChaptersState {
   /** The Chapters region of the Transcript tab is open. */
@@ -54,7 +55,7 @@ export function suggestChapters() {
 
 useEditor.subscribe(function showSuggestedChapters(s, prev) {
   const count = (snap: typeof s.snap) => snap?.project?.chapters?.length ?? 0;
-  if (s.snap?.sessionEpoch === prev.snap?.sessionEpoch && count(prev.snap) === 0 && count(s.snap) > 0) useChapters.setState({ open: true });
+  if (sameTimeline(s.snap, prev.snap) && count(prev.snap) === 0 && count(s.snap) > 0) useChapters.setState({ open: true });
 });
 
 useAgent.subscribe(function endFindingWithTheAnswer(s, prev) {

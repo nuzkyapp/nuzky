@@ -3,7 +3,6 @@
 //! panel open, and agents never record.
 use nuzky_core::voiceover::Recorder;
 pub use nuzky_core::voiceover::VoiceoverState;
-use nuzky_session::Expect;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{AppState, CmdResult, Snapshot};
@@ -87,8 +86,11 @@ pub fn voiceover_state(app: AppHandle) -> VoiceoverState {
 #[tauri::command]
 pub fn voiceover_record_start(app: AppHandle, start_us: i64) -> CmdResult<()> {
     let state = app.state::<AppState>();
-    let project = state.session.lock().unwrap().path.clone();
-    state.voiceover.start(start_us, project)?;
+    let (project, timeline) = {
+        let current = state.session.lock().unwrap();
+        (current.path.clone(), current.host.session.timeline().0)
+    };
+    state.voiceover.start(start_us, project, timeline)?;
     log::info!(target: "action", "voiceover record");
     Ok(())
 }
@@ -110,8 +112,8 @@ pub async fn voiceover_record_stop(
             keep,
             &open,
             || Ok(state.project()?.assets),
-            |edits| {
-                let snap = state.apply_batch(edits, None, Expect::default(), expected_epoch.as_deref())?;
+            |edits, there| {
+                let snap = state.apply_batch(edits, None, there, expected_epoch.as_deref())?;
                 crate::jobs::prepare_media(&state, &snap.project);
                 Ok(snap)
             },

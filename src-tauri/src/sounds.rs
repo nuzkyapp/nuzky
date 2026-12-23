@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nuzky_mcp::sounds::{self, Kind, Page, Sound};
-use nuzky_session::Expect;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -186,6 +185,7 @@ pub async fn sound_add(
     expected_epoch: Option<String>,
 ) -> CmdResult<Snapshot> {
     let state = app.state::<AppState>();
+    let here = state.here()?;
     let existing = nuzky_core::sounds::existing(&state.project()?, &id);
     let asset = match existing {
         Some(_) => None,
@@ -203,7 +203,7 @@ pub async fn sound_add(
         }
     };
     let cmds = nuzky_core::sounds::add_edits(existing, asset, start_us);
-    let snap = state.apply_batch(cmds, None, Expect::default(), expected_epoch.as_deref())?;
+    let snap = state.apply_batch(cmds, None, here, expected_epoch.as_deref())?;
     crate::jobs::prepare_media(&state, &snap.project);
     Ok(snap)
 }

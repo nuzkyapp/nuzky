@@ -4,10 +4,10 @@ use std::collections::HashMap;
 
 pub(crate) fn changes(before: &Project, after: &Project, outcome: &EditOutcome) -> (Vec<String>, Vec<ClipChange>) {
     let old: HashMap<_, _> =
-        before.tracks.iter().flat_map(|t| t.clips.iter().map(move |c| (&c.id, (&t.id, c)))).collect();
+        before.all_tracks().flat_map(|t| t.clips.iter().map(move |c| (&c.id, (&t.id, c)))).collect();
     let mut changed = Vec::new();
     let mut clips = Vec::new();
-    for track in &after.tracks {
+    for track in after.all_tracks() {
         for clip in &track.clips {
             let differs = old.get(&clip.id).is_some_and(|(track_id, c)| *track_id != &track.id || *c != clip);
             if differs {

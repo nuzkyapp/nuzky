@@ -267,6 +267,10 @@ select {
   }
 }
 
+/* A row that scrolls sideways without room for a scrollbar, as the timeline tabs. */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
 /* Thin, dark scrollbars that do not shift layout. */
 ::-webkit-scrollbar {
   width: 10px;

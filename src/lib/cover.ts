@@ -16,6 +16,7 @@ import {
 import { useSetup } from "./setup";
 import { aiLocked, currentEpoch, openExport, projectDuration, undoAction, useEditor } from "./store";
 import type { CoverCandidate, CoverPick, JobEvent, Project, Thumbnail, ThumbnailFormat, ThumbnailOverlay, ThumbnailText, VisionModels } from "./types";
+import { sameTimeline } from "./timelineViews";
 
 export { COVER_FORMATS, COVER_PRESETS, COVERED_TOO_MUCH, MAX_OVERLAYS, NO_FACE, candidateReason, coverFormat, coverLook, duplicateText, frameAt, frameGone, lookOf, lookPatch, maxTextSize, newOutline, overlayPlace, presetText, thumbnailOf, type CoverLook } from "./coverParts";
 
@@ -141,8 +142,8 @@ let choosing = 0;
 useEditor.subscribe((s, prev) => {
   const format = useCover.getState().open;
   if (!format || !s.snap) return;
-  // Another project opened: its editor starts on the video, and what was picked belongs to the one before.
-  if (prev.snap && s.snap.sessionEpoch !== prev.snap.sessionEpoch) {
+  // Another project or timeline opened: its editor starts on the video, and what was picked belongs to the one before.
+  if (prev.snap && !sameTimeline(s.snap, prev.snap)) {
     useCover.setState({ open: null, selected: null, before: null });
     return;
   }

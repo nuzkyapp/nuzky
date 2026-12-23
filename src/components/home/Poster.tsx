@@ -60,7 +60,7 @@ export function Poster({ p, box, ai = false, compact = false }: { p: LibraryProj
       {!compact && (
         // The chips keep the card's corners, whatever the picture's shape, so a row of cards lines its lengths up.
         <div className="absolute inset-x-2 bottom-2 flex flex-row-reverse flex-wrap-reverse justify-between gap-1">
-          {p.state !== "busy" && <span className={`tabular ${chip}`}>{formatLength(p.durationUs)}</span>}
+          {p.state !== "busy" && <span className={`tabular ${chip}`}>{p.timelines > 1 ? `${p.timelines} timelines` : formatLength(p.durationUs)}</span>}
           {(ai || p.state === "missing") && (
             <span className={`whitespace-nowrap ${chip}`}>
               {ai ? <Sparkles size={11} className="text-accent" /> : <TriangleAlert size={11} className="text-warn" />}

@@ -13,6 +13,7 @@ import { allClips, attributeTargets, copiesOf, duplicateEdits, findClip, isFreez
 import { usePreview } from "./preview";
 import { captionLookCmds, captionTrack, restyleCaptionEdits, textScale, type CaptionLook, type StylePatch } from "./textStyle";
 import { keyWordEdits, type CaptionWordRef } from "./keywords";
+import { leaveTimeline, openTimelineOf, sameTimeline, shownText, viewOf } from "./timelineViews";
 
 export * from "./project";
 export * from "./textStyle";
@@ -48,6 +49,8 @@ interface EditorState {
   cut: string | null;
   /** Clips copied or cut in the open project, never the system's clipboard: their media belongs to the project. */
   clipboard: CopiedClip[] | null;
+  /** The `canvasUnit` of the canvas the clipboard's clips were copied from, whose pixels their texts and borders are in. */
+  clipboardUnit: number;
   playing: boolean;
   timeUs: number;
   /** How often the playhead was moved by hand or by a command, so a voiceover take knows when it no longer matches the picture. */
@@ -123,9 +126,10 @@ interface EditorState {
    * Queues an edit. A function is called with the latest confirmed project right before
    * sending, so edits fired before the previous snapshot arrives build on it instead of
    * overwriting it. A list is applied all or nothing, as one undo step. Resolves to null
-   * when the edit failed or the builder had nothing to do.
+   * when the edit failed or the builder had nothing to do. Work that began on the timeline `on` and took a while
+   * lands there also once another one is open; a builder, which reads the open one, then does nothing.
    */
-  edit: (input: EditInput, coalesce?: string) => Promise<Snapshot | null>;
+  edit: (input: EditInput, coalesce?: string, on?: string) => Promise<Snapshot | null>;
   undo: () => Promise<void>;
   redo: () => Promise<void>;
   select: (ids: string[]) => void;
@@ -487,6 +491,7 @@ export const useEditor = create<EditorState>((set, get) => ({
   selection: [],
   cut: null,
   clipboard: null,
+  clipboardUnit: 1,
   playing: false,
   timeUs: 0,
   seeks: 0,
@@ -548,6 +553,9 @@ export const useEditor = create<EditorState>((set, get) => ({
       Object.entries(get().thumbs).flatMap(([id, url]) => (dropped(id) ? [url] : [])),
       Object.entries(get().filmstrips).flatMap(([id, strip]) => (dropped(id) ? [strip] : [])),
     );
+    const moved = !switched && !sameTimeline(snap, prev);
+    if (moved) leaveTimeline(prev, { timeUs: get().timeUs, zoom: get().zoom });
+    const there = moved ? (viewOf(snap.path, openTimelineOf(snap)?.id ?? "") ?? { timeUs: 0, zoom: get().zoom, left: 0, top: 0 }) : null;
     const stops = (job: JobEvent) => switched && stopsFor(job, snap.project);
     for (const job of Object.values(get().jobs)) if (stops(job) && job.status === "running") stopping.add(job.id);
     set({
@@ -559,11 +567,19 @@ export const useEditor = create<EditorState>((set, get) => ({
       aiRun: snap.openRunLabel,
       // A copied project can reuse asset ids for other files, so media previews start over.
       // An agent's jobs end with their project, whose last events never arrive; its other work stops with it.
-      // Copied text and borders are in the pixels of the canvas they came from.
-      ...(!switched && canvasUnit(snap.project.canvas) !== canvasUnit(prev.project.canvas) ? { clipboard: null } : {}),
+      // Another timeline shows from where the user left it.
+      ...(there ? { timeUs: Math.min(there.timeUs, projectDuration(snap.project)), zoom: there.zoom, generation: Infinity, seeks: get().seeks + 1 } : {}),
       ...(switched ? { clipboard: null, thumbs: {}, filmstrips: {}, waveforms: {}, jobs: Object.fromEntries(Object.entries(get().jobs).filter(([, j]) => j.kind !== "agent" && !stops(j))) } : {}),
       ...(rebound.length > 0 ? { thumbs: without(get().thumbs), filmstrips: without(get().filmstrips), waveforms: without(get().waveforms) } : {}),
     });
+    if (there) {
+      if (get().playing) api.pause();
+      closeSource();
+      api.seek(get().timeUs);
+    }
+    // An undo can change what the user is not looking at, so it says where.
+    const said = !switched && changed ? shownText(snap.shown) : null;
+    if (said) get().toast({ kind: "info", text: said });
     if (switched) waveformUse.clear();
     for (const id of rebound) get().reloadWaveform(id);
     if (switched && snap.agentBridgeError) {
@@ -571,14 +587,16 @@ export const useEditor = create<EditorState>((set, get) => ({
     }
   },
 
-  edit: (input, coalesce) => {
+  edit: (input, coalesce, on) => {
     if (aiLocked()) return Promise.resolve(null);
     // Keys are scoped to a gesture: one drag or one focus session is one undo step.
     const key = coalesce ? `${coalesce}#${gesture}` : null;
     return enqueue(async (epoch) => {
-      const project = get().snap?.project;
-      const cmd = typeof input === "function" ? (project ? input(project) : null) : input;
+      const { snap } = get();
+      const elsewhere = on && openTimelineOf(snap)?.id !== on ? on : undefined;
+      const cmd = typeof input === "function" ? (snap && !elsewhere ? input(snap.project) : null) : input;
       if (!cmd || (Array.isArray(cmd) && cmd.length === 0)) return null;
+      if (elsewhere) return api.applyEdits(Array.isArray(cmd) ? cmd : [cmd], key, epoch, elsewhere);
       return Array.isArray(cmd) ? api.applyEdits(cmd, key, epoch) : api.applyEdit(cmd, key, epoch);
     }, key);
   },
@@ -948,7 +966,7 @@ export function copySelection() {
     const snap = useEditor.getState().snap;
     const clips = snap ? copiesOf(snap.project, ids) : [];
     if (clips.length === 0) return null;
-    useEditor.setState({ clipboard: clips });
+    useEditor.setState({ clipboard: clips, clipboardUnit: canvasUnit(snap!.project.canvas) });
     sayCopied(clips.length, "copied");
     return null;
   });
@@ -962,7 +980,7 @@ export async function cutSelection() {
   const snap = await edit((project) => {
     clips = copiesOf(project, selection);
     // Filled at its turn in the queue, so a paste pressed right after gets these clips.
-    if (clips.length > 0) useEditor.setState({ clipboard: clips });
+    if (clips.length > 0) useEditor.setState({ clipboard: clips, clipboardUnit: canvasUnit(project.canvas) });
     return clips.length > 0 ? { type: "deleteClips", clipIds: clips.map((c) => c.clip.id) } : null;
   });
   if (!snap) return;
@@ -976,9 +994,9 @@ export const nothingCopied = () => `Nothing to paste. Copy clips${shownKey("copy
 export async function pasteClips() {
   const { timeUs, edit, toast } = useEditor.getState();
   await edit(() => {
-    const clips = useEditor.getState().clipboard;
+    const { clipboard: clips, clipboardUnit: unit } = useEditor.getState();
     if (!clips) toast({ kind: "info", text: nothingCopied() });
-    return clips && { type: "pasteClips", clips, atUs: Math.round(timeUs) };
+    return clips && { type: "pasteClips", clips, atUs: Math.round(timeUs), unit };
   });
 }
 
@@ -994,12 +1012,12 @@ export async function pasteAttributes() {
   const { selection, edit, toast } = useEditor.getState();
   let pasted = 0;
   const done = await edit((project) => {
-    const { clipboard } = useEditor.getState();
+    const { clipboard, clipboardUnit: unit } = useEditor.getState();
     const blocker = pasteAttributesBlocker(project, selection, clipboard);
     if (blocker) toast({ kind: "info", text: blocker });
     const groups = blocker ? [] : attributeTargets(project, selection, clipboard);
     pasted = groups.reduce((n, g) => n + g.clipIds.length, 0);
-    return groups.map(({ source, clipIds }): EditCmd => ({ type: "pasteAttributes", source, clipIds }));
+    return groups.map(({ source, clipIds }): EditCmd => ({ type: "pasteAttributes", source, clipIds, unit }));
   });
   if (!done) return;
   const left = selection.length - pasted;

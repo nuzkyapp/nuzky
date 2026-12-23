@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 
 use nuzky_engine::edit::EditCmd;
 use nuzky_mcp::read_aloud::{self, Made, Place};
-use nuzky_session::{Expect, Stamp};
+use nuzky_session::Stamp;
 use nuzky_vision::models::Model;
 use nuzky_vision::speak::{VOICES, Voice};
 use serde::Serialize;
@@ -166,7 +166,7 @@ pub fn add(
     let added = loop {
         tries += 1;
         let done = (|| {
-            let view = open.read(SWITCHED, &mut |host| host.session.state())?;
+            let view = open.state(SWITCHED)?;
             let stores = (&transcripts, cache);
             let project = &view.project;
             let mut commands = read_aloud::plan(project, project, &asset, place, request.captions, stores, cancel)?;
@@ -174,11 +174,11 @@ pub fn add(
                 commands.push(EditCmd::SetScript { text: String::new() });
             }
             check_cancelled(cancel)?;
-            let expect = Expect { revision: Some(view.stamp.revision), speech_layout_key: None };
+            let expect = view.unchanged();
             let mut commands = Some(commands);
             open.edit(SWITCHED, &mut |host| {
                 let edited = host.session.edit(commands.take().unwrap_or_default(), None, expect.clone())?;
-                let project = host.session.state()?.project;
+                let project = host.session.state_on(open.timeline())?.project;
                 let clip = read_aloud::clip_of(&project, &asset);
                 let clip = clip.ok_or_else(|| anyhow::anyhow!("The speech is not on the timeline"))?;
                 Ok(Added { step: edited.stamp, clip_id: clip.id.clone(), start_us: clip.start_us })

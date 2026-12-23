@@ -341,21 +341,77 @@ fn ensure_proxies(state: &AppState, project: &Project) {
 
 pub use nuzky_core::export::{ExportRequest, caption_files, check_destination};
 
+/// One file of an export: the timeline that goes into it, the open one when `timeline_id` is left out.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportFile {
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    timeline_id: Option<String>,
+    path: String,
+    options: ExportRequest,
+}
+
+impl ExportFile {
+    pub fn open(path: String, options: ExportRequest) -> Self {
+        Self { timeline_id: None, path, options }
+    }
+}
+
+/// `request`, chosen for several timelines at once, as the one it is for can have it: HDR needs its footage and a
+/// chapters file its chapters.
+fn suited(host: &Host, timeline_id: Option<&str>, request: ExportRequest) -> Result<ExportRequest, String> {
+    let open = host.session.timeline().0;
+    let project = host.session.state_on(timeline_id.unwrap_or(&open)).map_err(crate::err)?.project;
+    Ok(ExportRequest {
+        hdr: request.hdr && nuzky_engine::export::hdr_unavailable(&project).is_none(),
+        chapters: request.chapters && !project.chapters.is_empty(),
+        ..request
+    })
+}
+
+/// Exports the files one after another as one job, from the project as it is now. Everything that would fail one of
+/// them is checked before the first starts; one that fails later ends the job, and the files before it stay.
 pub fn start_export(
     app: &AppHandle,
-    out: PathBuf,
-    request: ExportRequest,
+    files: Vec<ExportFile>,
     replace_existing: bool,
     replace_credits: bool,
     (replace_captions, replace_chapters): (bool, bool),
     expected_epoch: Option<&str>,
 ) -> Result<String, String> {
-    check_destination(&out, replace_existing)?;
+    let taken: Vec<String> =
+        files.iter().filter_map(|file| check_destination(Path::new(&file.path), replace_existing).err()).collect();
+    let exists =
+        |why: &String| why.strip_prefix("DESTINATION_EXISTS: ")?.strip_suffix(" already exists").map(str::to_owned);
+    match taken.iter().map(exists).collect::<Option<Vec<_>>>() {
+        Some(names) if names.len() > 1 => {
+            return Err(format!("DESTINATION_EXISTS: {} already exist", names.join(", ")));
+        }
+        _ => taken.into_iter().next().map_or(Ok(()), Err)?,
+    }
     let state = app.state::<AppState>();
     let host = crate::lock_session(&state.session, expected_epoch)?.host.clone();
-    let options =
-        ExportOptions { replace_credits, replace_captions, replace_chapters, ..request.options(replace_existing) };
-    let export = nuzky_core::export::prepare(&host, out.clone(), options, request.srt, request.chapters)?;
+    let several = files.len() > 1;
+    let mut exports = Vec::new();
+    for ExportFile { timeline_id, path, options: mut request } in files {
+        if several {
+            request = suited(&host, timeline_id.as_deref(), request)?;
+        }
+        let options =
+            ExportOptions { replace_credits, replace_captions, replace_chapters, ..request.options(replace_existing) };
+        let of = timeline_id.as_deref();
+        exports.push(nuzky_core::export::prepare(
+            &host,
+            of,
+            PathBuf::from(path),
+            options,
+            request.srt,
+            request.chapters,
+        )?);
+    }
+    let out = exports.first().ok_or("Choose a timeline to export")?.out.clone();
     drop(host);
     let id = format!("export:{}", new_id());
     let cancel = register(app, &id).ok_or("An export is already running")?;
@@ -363,15 +419,37 @@ pub fn start_export(
     std::thread::Builder::new()
         .name("export".into())
         .spawn(move || {
-            let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let mut rep = Reporter::new(&app, &job_id, "export", format!("Exporting {name}"));
+            let name = |out: &Path| out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let count = exports.len();
+            let label = match count {
+                1 => format!("Exporting {}", name(&out)),
+                _ => format!("Exporting {count} timelines"),
+            };
+            let mut rep = Reporter::new(&app, &job_id, "export", label);
+            let mut notes = Vec::new();
             let result = catching(|| {
-                export.run(&cache, &cancel, &mut |p, phase| rep.progress(p, phase), || refresh_mattes(&app))
+                for (done, export) in exports.into_iter().enumerate() {
+                    check_cancelled(&cancel)?;
+                    let file = name(&export.out);
+                    let mut report = |p: f32, phase: Option<&str>| match count {
+                        1 => rep.progress(p, phase),
+                        _ => {
+                            let phase = phase.map(|phase| format!("{} of {count} · {file} · {phase}", done + 1));
+                            rep.progress((done as f32 + p) / count as f32, phase.as_deref());
+                        }
+                    };
+                    let exported = export
+                        .run(&cache, &cancel, &mut report, || refresh_mattes(&app))
+                        .map_err(|error| if count == 1 { error } else { error.context(file.clone()) })?;
+                    let said = |note| if count == 1 { note } else { format!("{file}: {note}") };
+                    notes.extend(exported.note.map(said).filter(|note| !notes.contains(note)));
+                }
+                Ok(())
             });
-            if let Ok(exported) = &result {
-                rep.note(exported.note.clone());
+            if result.is_ok() {
+                rep.note((!notes.is_empty()).then(|| notes.join(" ")));
             }
-            rep.finish(result.map(|_| Some(out.to_string_lossy().into_owned())), cancel.load(Ordering::Relaxed));
+            rep.finish(result.map(|()| Some(out.to_string_lossy().into_owned())), cancel.load(Ordering::Relaxed));
             unregister(&app, &job_id);
         })
         .map_err(|e| e.to_string())?;
@@ -522,12 +600,14 @@ use nuzky_mcp::transcript::Timing;
 pub(crate) struct Opened {
     app: AppHandle,
     host: Weak<Host>,
+    timeline: String,
 }
 
 impl Opened {
     /// The open project, for a job started now.
     pub(crate) fn of(app: &AppHandle, host: &Arc<Host>) -> Self {
-        Self { app: app.clone(), host: Arc::downgrade(host) }
+        let timeline = host.session.timeline().0;
+        Self { app: app.clone(), host: Arc::downgrade(host), timeline }
     }
 }
 
@@ -549,6 +629,10 @@ impl nuzky_core::jobs::Open for Opened {
             self.app.emit("project-changed", snap).ok();
         }
         Ok(edited)
+    }
+
+    fn timeline(&self) -> &str {
+        &self.timeline
     }
 }
 

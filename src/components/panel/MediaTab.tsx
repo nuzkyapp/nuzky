@@ -32,6 +32,7 @@ function MediaItem({ asset }: { asset: Asset }) {
   const epoch = useEditor((s) => s.snap?.sessionEpoch);
   useEffect(() => useEditor.getState().loadThumb(asset.id), [asset.id, asset.path, epoch]);
   const used = useEditor((s) => !!s.snap && usedAssets(s.snap.project).has(asset.id));
+  const elsewhere = useEditor((s) => (s.snap?.timelines ?? []).filter((t) => !t.open && t.assetIds.includes(asset.id)).map((t) => `“${t.name}”`).join(", "));
   const missing = useEditor((s) => !!s.snap?.missing.includes(asset.id));
   const preparing = job?.status === "running";
   const shown = useSource((s) => s.asset?.id === asset.id);
@@ -65,7 +66,7 @@ function MediaItem({ asset }: { asset: Asset }) {
         title={
           missing
             ? `${asset.name}\nMissing from ${asset.path}\nRelink shows Nuzky where the file is now`
-            : `${asset.name}${credit(asset)}${used ? "\nIn the timeline" : ""}\nClick to play it in the preview. ${visual ? "Drag onto the timeline, + adds it at the playhead, Overlay puts it over the video" : "Drag onto the timeline, or press + to add at the playhead"}`
+            : `${asset.name}${credit(asset)}${used ? "\nIn the timeline" : ""}${elsewhere ? `\n${used ? "Also on" : "On"} ${elsewhere}` : ""}\nClick to play it in the preview. ${visual ? "Drag onto the timeline, + adds it at the playhead, Overlay puts it over the video" : "Drag onto the timeline, or press + to add at the playhead"}`
         }
       >
         {/* The hairline is an outline, so it draws over the thumbnail rather than under it. */}

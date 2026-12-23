@@ -6,6 +6,7 @@ import { openProject, refreshLibrary } from "./library";
 import { ENDING_US, FIND_REELS, candidateOf, leftOut, moved, whyNoReels } from "./reelRules";
 import { aiLocked, currentEpoch, useEditor, whenIdle } from "./store";
 import type { JobEvent, MadeReel, Project, ReelCandidate, ReelFinish, ReelFraming, TranscriptWord } from "./types";
+import { sameTimeline } from "./timelineViews";
 
 export { REEL_LIMIT_US, candidateOf, moved, offersReels, pictureAspect } from "./reelRules";
 
@@ -132,6 +133,11 @@ useEditor.subscribe((s, prev) => {
 useEditor.subscribe((s) => {
   const { open, current } = useReels.getState();
   if (open && s.snap && !candidateOf(s.snap.project, current)) showBest(s.snap.project);
+});
+
+// The reels are of the timeline they were found on.
+useEditor.subscribe((s, prev) => {
+  if (prev.snap && s.snap && !sameTimeline(s.snap, prev.snap)) useReels.setState({ open: false, before: null, trim: null, current: null });
 });
 
 // Another project opened: its editor starts on the video, and reels still being made could not be marked made.

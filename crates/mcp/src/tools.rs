@@ -310,7 +310,7 @@ impl Backend {
             .unwrap_or_else(|e| tool_error(self, format!("{e:#}")))
     }
 
-    fn call_inner(&self, name: &str, arguments: Value) -> Result<CallToolResult> {
+    fn call_inner(&self, name: &str, mut arguments: Value) -> Result<CallToolResult> {
         if name == "get_guide" {
             return guide_text(arguments);
         }
@@ -378,6 +378,8 @@ impl Backend {
             })?;
         }
         state.read_only |= self.client.access == Access::ReadOnly;
+        let open = state.project.open_timeline().0.to_owned();
+        look_at_timeline(name, &mut arguments, &mut state)?;
         if name == "inspect_frames" {
             return self.inspect(parse(arguments)?, &state);
         }
@@ -403,6 +405,26 @@ impl Backend {
         let object = value.as_object_mut().context("Tool produced a non-object result")?;
         object.entry("revision").or_insert(json!(state.stamp.revision));
         object.entry("session_epoch").or_insert(json!(state.stamp.session_epoch));
+        // The timeline it looked at or wrote to a file, or the one open now after anything else, once there is more than
+        // one to mean.
+        let after = if read || EXPORTS.contains(&name) { None } else { Some(self.host.session.state()?) };
+        let project = after.as_ref().map_or(&state.project, |after| &after.project);
+        if project.has_timelines() {
+            let (id, name) = project.open_timeline();
+            object.insert("timeline".into(), json!({"id": id, "name": name}));
+        }
+        for listed in object.get_mut("timelines").and_then(Value::as_array_mut).into_iter().flatten() {
+            listed["open"] = json!(listed["id"] == open.as_str());
+        }
+        if matches!(name, "undo_run" | "undo_to")
+            && let Some(shown) = after.as_ref().and_then(|after| after.shown.as_ref())
+            && *shown != Default::default()
+        {
+            object.insert(
+                "timelines_changed".into(),
+                json!({"opened": shown.opened, "also": shown.also, "removed": shown.gone}),
+            );
+        }
         Ok(CallToolResult::structured(value))
     }
 
@@ -490,6 +512,10 @@ impl Backend {
                 );
                 ensure!(a.fix.is_none(), "INVALID_ARGUMENTS: fix maps paths to values");
                 check_new_assets(&a.edits)?;
+                ensure!(
+                    self.host.jobs.turns().is_none() || !a.edits.iter().any(on_timelines),
+                    "NOT_ON_A_COPY: you work on your own copy of one timeline, so the project's timelines are not for you to change"
+                );
                 let sent = serde_json::to_value(&a.edits)?;
                 let mut fill = Vec::new();
                 if !self.host.session.applied(&a.run_id, &a.request_id) {
@@ -501,7 +527,11 @@ impl Backend {
                     self.find_heads(&a.run_id, &fill, &mut a.edits)?;
                 }
                 let warnings = crate::fonts::warnings(a.edits.iter().flat_map(crate::fonts::edit_families));
-                let expect = Expect { revision: a.expected_revision, speech_layout_key: a.expected_speech_layout_key };
+                let expect = Expect {
+                    revision: a.expected_revision,
+                    speech_layout_key: a.expected_speech_layout_key,
+                    timeline: None,
+                };
                 let (mut placed, adds) = places(&a.edits);
                 let asked = a.edits.clone();
                 let filled = fill.len();
@@ -756,6 +786,10 @@ impl Backend {
         let project = self.media_project(&state.project);
         let mut info = json!({"revision": state.stamp.revision, "session_epoch": state.stamp.session_epoch,
             "labels": "seconds.microseconds"});
+        if state.project.has_timelines() {
+            let (id, name) = state.project.open_timeline();
+            info["timeline"] = json!({"id": id, "name": name});
+        }
         let times = match args.sample {
             None => {
                 ensure!(
@@ -1060,7 +1094,7 @@ impl Backend {
         let mixed = mix::plan(&project, &words, &self.host.cache_dir, &args, &going, &ready)?;
         let mut answer = mixed.answer;
         if let Some(run) = args.run_id.as_ref().filter(|_| !mixed.edits.is_empty()) {
-            let expect = Expect { revision: Some(state.stamp.revision), speech_layout_key: None };
+            let expect = state.unchanged();
             let result = self.host.session.apply_edits(run, &new_id(), mixed.edits, expect)?;
             answer["revision"] = json!(result.stamp.revision);
         }
@@ -1334,11 +1368,7 @@ impl Backend {
                         probe(&kept(dunce::canonicalize(&path).context("Resolving media path")?)?, new_id())
                     })
                     .collect::<Result<Vec<_>>>()?;
-                entry.insert(PreparedImport {
-                    paths: args.paths,
-                    assets,
-                    expect: Expect { revision: Some(state.stamp.revision), speech_layout_key: None },
-                })
+                entry.insert(PreparedImport { paths: args.paths, assets, expect: state.unchanged() })
             }
         };
         let ids: Vec<_> = prepared.assets.iter().map(|a| a.id.clone()).collect();
@@ -1372,7 +1402,7 @@ impl Backend {
             &args.run_id,
             &new_id(),
             vec![EditCmd::RelinkAssets { assets }],
-            Expect { revision: Some(state.stamp.revision), speech_layout_key: None },
+            state.unchanged(),
         )?;
         Ok(json!({
             "revision": result.stamp.revision,
@@ -1420,8 +1450,7 @@ impl Backend {
                         start_us: Some(args.at_us),
                         track_id: None,
                     });
-                    let prepared =
-                        (asset_id, edits, Expect { revision: Some(state.stamp.revision), speech_layout_key: None });
+                    let prepared = (asset_id, edits, state.unchanged());
                     requests.insert(key, (args.id.clone(), prepared.clone()));
                     prepared
                 }
@@ -1504,12 +1533,7 @@ impl Backend {
                             track_id: None,
                         });
                     }
-                    let prepared = (
-                        tag,
-                        asset_id,
-                        edits,
-                        Expect { revision: Some(state.stamp.revision), speech_layout_key: None },
-                    );
+                    let prepared = (tag, asset_id, edits, state.unchanged());
                     requests.insert(key, prepared.clone());
                     prepared
                 }
@@ -1546,7 +1570,7 @@ impl Backend {
             &args.run_id,
             &new_id(),
             vec![EditCmd::AddAssets { assets: vec![asset.clone()] }],
-            Expect { revision: Some(state.stamp.revision), speech_layout_key: None },
+            state.unchanged(),
         )?;
         Ok(json!({
             "revision": result.stamp.revision, "session_epoch": result.stamp.session_epoch, "asset_id": asset.id,
@@ -1578,7 +1602,7 @@ impl Backend {
                         args.duration_us,
                         args.transform,
                     )?;
-                    let expect = Expect { revision: Some(state.stamp.revision), speech_layout_key: None };
+                    let expect = state.unchanged();
                     requests.insert(key, (tag, prepared.clone(), expect.clone()));
                     (prepared, expect)
                 }
@@ -2171,7 +2195,7 @@ impl Backend {
                     let media = with_full_paths(&state.project, &project_dir);
                     let stores = (&transcripts, cache.as_path());
                     let edits = read_aloud::plan(&state.project, &media, &asset, &place, captions, stores, &cancel)?;
-                    let expect = Expect { revision: Some(state.stamp.revision), ..Expect::default() };
+                    let expect = state.unchanged();
                     host.session.apply_edits(&run_id, &new_id(), edits, expect)
                 })
                 .inspect_err(|_| drop(std::fs::remove_file(&asset.path)))?;
@@ -2636,7 +2660,7 @@ impl Backend {
         let prepared = requests.entry(key).or_insert(PreparedTranscriptEdit {
             arguments,
             edits,
-            expect: Expect { revision: Some(state.stamp.revision), speech_layout_key: None },
+            expect: state.unchanged(),
             response: answer,
         });
         self.apply_transcript_edit(&run_id, &request_id, prepared)
@@ -2996,10 +3020,7 @@ impl Backend {
         }
         Ok(PreparedTranscriptEdit {
             arguments: serde_json::to_value(args)?,
-            expect: Expect {
-                revision: Some(state.stamp.revision),
-                speech_layout_key: Some(state.speech_layout_key.clone()),
-            },
+            expect: Expect { speech_layout_key: Some(state.speech_layout_key.clone()), ..state.unchanged() },
             response: from.note(response),
             edits,
         })
@@ -3036,10 +3057,7 @@ impl Backend {
         let after = transcript::derive(&choice.preview, &self.host.transcripts)?;
         let prepared = PreparedTranscriptEdit {
             arguments,
-            expect: Expect {
-                revision: Some(state.stamp.revision),
-                speech_layout_key: Some(state.speech_layout_key.clone()),
-            },
+            expect: Expect { speech_layout_key: Some(state.speech_layout_key.clone()), ..state.unchanged() },
             response: json!({"restored_us": choice.restored_us, "removed_us": choice.removed_us,
                 "start_us": choice.start_us,
                 "duration_us": {"before": state.project.duration_us(), "after": choice.preview.duration_us()},
@@ -3086,12 +3104,7 @@ impl Backend {
                 "captions_kept show a part of a corrected word whose other part was deleted, moved or edited by hand, so they were left as they are; build_captions makes them again from the corrected words"
             );
         }
-        let prepared = PreparedTranscriptEdit {
-            arguments,
-            expect: Expect { revision: Some(state.stamp.revision), speech_layout_key: None },
-            response,
-            edits: plan.edits,
-        };
+        let prepared = PreparedTranscriptEdit { arguments, expect: state.unchanged(), response, edits: plan.edits };
         let prepared = requests.entry(key).or_insert(prepared);
         self.apply_transcript_edit(&args.run_id, &request_id, prepared)
     }
@@ -3304,7 +3317,7 @@ impl Backend {
         };
         let closer = edits.iter().filter(|edit| matches!(edit, EditCmd::UpdateClip { .. })).count();
         if closer > 0 {
-            let expect = Expect { revision: Some(state.stamp.revision), speech_layout_key: None };
+            let expect = state.unchanged();
             self.host.session.apply_edits(run, &new_id(), edits, expect)?;
         }
         Ok(closer)
@@ -3355,12 +3368,7 @@ impl Backend {
         let named = untitled_name(&state.project, args.project_name.as_deref())?;
         let mut edits = vec![edit];
         edits.extend(named.map(|name| EditCmd::RenameProject { name: name.into() }));
-        let result = self.host.session.apply_edits(
-            &args.run_id,
-            &new_id(),
-            edits,
-            Expect { revision: Some(state.stamp.revision), speech_layout_key: None },
-        )?;
+        let result = self.host.session.apply_edits(&args.run_id, &new_id(), edits, state.unchanged())?;
         let mut answer = json!({"revision": result.stamp.revision, "session_epoch": result.stamp.session_epoch, "caption_count": result.outcome.created.len(), "captions": texts});
         if let Some(name) = named {
             answer["project_named"] = json!(name);
@@ -3421,12 +3429,7 @@ impl Backend {
         let look = translate::asked_look(args.style, args.style_preset.as_deref(), canvas)?;
         let edit = translate::translation_edit(project, &args.language, segments, look, args.transform, source)?;
         let warnings = crate::fonts::warnings(crate::fonts::edit_families(&edit));
-        let result = self.host.session.apply_edits(
-            run_id,
-            &new_id(),
-            vec![edit],
-            Expect { revision: Some(state.stamp.revision), speech_layout_key: None },
-        )?;
+        let result = self.host.session.apply_edits(run_id, &new_id(), vec![edit], state.unchanged())?;
         let after = self.host.session.state()?.project;
         let track_id = translate::translation_track(&after, &args.language).map(|t| t.id.clone());
         Ok(with_warnings(
@@ -3459,10 +3462,7 @@ impl Backend {
         let prepared = requests.entry(key).or_insert(PreparedTranscriptEdit {
             arguments,
             edits: vec![edit],
-            expect: Expect {
-                revision: Some(state.stamp.revision),
-                speech_layout_key: Some(state.speech_layout_key.clone()),
-            },
+            expect: Expect { speech_layout_key: Some(state.speech_layout_key.clone()), ..state.unchanged() },
             response: json!({"ranges": ranges, "skipped": outcome.skipped,
                 "transcript_key": transcript::word_key(&preview, &words)}),
         });
@@ -3528,7 +3528,7 @@ impl Backend {
         let prepared = requests.entry((run_id.clone(), request_id.clone())).or_insert(PreparedTranscriptEdit {
             arguments,
             edits: plan.edits,
-            expect: Expect { revision: Some(state.stamp.revision), speech_layout_key: None },
+            expect: state.unchanged(),
             response,
         });
         self.apply_transcript_edit(&run_id, &request_id, prepared)
@@ -3583,12 +3583,7 @@ impl Backend {
         }
         let mut out = json!({ "clips": clips, "skipped": skipped });
         if let (Some(run_id), false) = (run_id, commands.is_empty()) {
-            let applied = self.host.session.apply_edits(
-                &run_id,
-                &new_id(),
-                commands,
-                Expect { revision: Some(state.stamp.revision), ..Expect::default() },
-            )?;
+            let applied = self.host.session.apply_edits(&run_id, &new_id(), commands, state.unchanged())?;
             out["revision"] = json!(applied.stamp.revision);
         }
         Ok(out)
@@ -3621,7 +3616,7 @@ impl Backend {
         let prepared = requests.entry(key).or_insert(PreparedTranscriptEdit {
             arguments,
             edits: vec![EditCmd::SetChapters { chapters: proposed }],
-            expect: Expect { revision: Some(state.stamp.revision), speech_layout_key: None },
+            expect: state.unchanged(),
             response: json!(placed),
         });
         self.apply_transcript_edit(&args.run_id, &request_id, prepared)
@@ -3651,7 +3646,7 @@ impl Backend {
         let prepared = requests.entry(key).or_insert(PreparedTranscriptEdit {
             arguments,
             edits: vec![EditCmd::SetReelCandidates { candidates: made.into_iter().chain(proposed.clone()).collect() }],
-            expect: Expect { revision: Some(state.stamp.revision), speech_layout_key: None },
+            expect: state.unchanged(),
             response: from.note(json!({ "candidates": proposed })),
         });
         self.apply_transcript_edit(&args.run_id, &request_id, prepared)
@@ -3688,7 +3683,7 @@ impl Backend {
         let prepared = requests.entry(key.clone()).or_insert(PreparedTranscriptEdit {
             arguments,
             edits,
-            expect: Expect { revision: Some(state.stamp.revision), speech_layout_key: None },
+            expect: state.unchanged(),
             response: with_warnings(
                 json!({ "reels": made }),
                 crate::fonts::warnings(made.iter().flat_map(|reel| reel.fonts.iter().map(String::as_str))),
@@ -4397,7 +4392,7 @@ impl Backend {
         });
         let edits: Vec<EditCmd> = found.collect();
         if !edits.is_empty() {
-            let any = Expect { revision: None, speech_layout_key: None };
+            let any = Expect::default();
             self.host.session.apply_edits(run_id, "speakers-found", edits, any)?;
         }
         Ok(())
@@ -4524,6 +4519,51 @@ fn write_new(out: &Path, bytes: &[u8]) -> Result<()> {
     })
 }
 
+/// The tools that write one timeline to a file and leave the project alone.
+const EXPORTS: &[&str] = &["export_video", "export_timeline", "export_thumbnail"];
+/// The tools that work on a timeline that is not open when `timeline` names it.
+const LOOKS: &[&str] =
+    &["get_state", "get_transcript", "get_cuts", "get_chapters", "inspect_frames", "inspect_thumbnail"];
+
+pub(crate) fn takes_timeline(name: &str) -> bool {
+    LOOKS.contains(&name) || EXPORTS.contains(&name)
+}
+
+/// Takes `timeline` out of the arguments and has a tool that only looks or exports work on it, while the app goes on
+/// showing the open one. Any other tool works on the open one, so another name is an error that says how to open it.
+fn look_at_timeline(name: &str, arguments: &mut Value, state: &mut SessionState) -> Result<()> {
+    let asked = arguments.as_object_mut().and_then(|a| a.remove("timeline")).filter(|asked| !asked.is_null());
+    let Some(asked) = asked else { return Ok(()) };
+    let asked = asked.as_str().context("INVALID_ARGUMENTS: timeline is the id or the name of a timeline")?;
+    let id = state.project.find_timeline(asked)?;
+    if id == state.project.open_timeline().0 {
+        return Ok(());
+    }
+    ensure!(
+        takes_timeline(name),
+        "TIMELINE_NOT_OPEN: {name} works on the open timeline “{}”; open “{asked}” first with apply_edits {{\"type\":\"openTimeline\",\"timelineId\":\"{id}\"}} in your run",
+        state.project.open_timeline().1
+    );
+    state.project.open(&id)?;
+    state.speech_layout_key = nuzky_engine::speech::speech_layout_key(&state.project);
+    (state.selection, state.playhead_us) = (Vec::new(), 0);
+    Ok(())
+}
+
+/// Whether the edit is about the project's timelines rather than what is on the open one.
+fn on_timelines(edit: &EditCmd) -> bool {
+    matches!(
+        edit,
+        EditCmd::AddTimeline { .. }
+            | EditCmd::DuplicateTimeline { .. }
+            | EditCmd::RenameTimeline { .. }
+            | EditCmd::MoveTimeline { .. }
+            | EditCmd::DeleteTimeline { .. }
+            | EditCmd::OpenTimeline { .. }
+            | EditCmd::CopyClipsToTimeline { .. }
+    )
+}
+
 /// get_state's answer, which is also the project a plugin reads.
 fn leave_out_unread(track: &mut nuzky_engine::model::Track) {
     for clip in &mut track.clips {
@@ -4587,6 +4627,18 @@ pub(crate) fn state_value(state: &SessionState, args: State) -> Result<Value> {
         object.insert("caption_look".into(), json!(look));
     }
     object.insert("unlinked".into(), json!(project.unlinked));
+    if state.project.has_timelines() {
+        let timelines: Vec<Value> = state
+            .project
+            .list_timelines()
+            .iter()
+            .map(|t| {
+                json!({"id": t.id, "name": t.name, "open": t.open, "canvas": [t.width, t.height], "fps": t.fps,
+                    "duration_us": t.duration_us, "clips": t.clips})
+            })
+            .collect();
+        object.insert("timelines".into(), json!(timelines));
+    }
     object.insert("duration_us".into(), json!(state.project.duration_us()));
     object.insert("caption_stats".into(), caption_stats(&state.project));
     object.insert("missing_fonts".into(), json!(crate::fonts::missing(crate::fonts::families(&state.project))));
@@ -5333,11 +5385,7 @@ mod transcript_tests {
             duration_us: 4_700_000,
             source_in_us: None,
         };
-        backend
-            .host
-            .session
-            .apply_edits(&run.run_id, &new_id(), vec![trim], Expect { revision: None, speech_layout_key: None })
-            .unwrap();
+        backend.host.session.apply_edits(&run.run_id, &new_id(), vec![trim], Expect::default()).unwrap();
         assert_eq!(
             end(&run.run_id)["cuts_through_words"],
             json!([{"t_us": 4_700_000, "split_words": ["word4"], "kept_words": []}])
@@ -5349,11 +5397,7 @@ mod transcript_tests {
             duration_us: 4_750_000,
             source_in_us: None,
         };
-        backend
-            .host
-            .session
-            .apply_edits(&longer.run_id, &new_id(), vec![trim], Expect { revision: None, speech_layout_key: None })
-            .unwrap();
+        backend.host.session.apply_edits(&longer.run_id, &new_id(), vec![trim], Expect::default()).unwrap();
         assert_eq!(
             end(&longer.run_id)["cuts_through_words"],
             json!([{"t_us": 4_750_000, "split_words": ["word4"], "kept_words": ["word4"]}])

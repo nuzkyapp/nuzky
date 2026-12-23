@@ -175,6 +175,11 @@ struct Line<'a> {
     project: Option<&'a RawValue>,
 }
 
+/// The project as a version keeps it, the same whichever of its timelines is open.
+fn kept_json(project: &Project) -> serde_json::Result<String> {
+    serde_json::to_string(project.settled().as_ref())
+}
+
 fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -258,7 +263,7 @@ pub fn is_voiceover(path: &Path) -> bool {
 
 /// What a batch of the user's edits did, named by its first command.
 pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
-    let Some(cmd) = cmds.first() else { return "Edit" };
+    let Some(cmd) = cmds.iter().find(|c| !matches!(c, EditCmd::OpenTimeline { .. })) else { return "Edit" };
     // Motion from the inspector first clears the keyframes it replaces.
     if cmds.iter().any(|c| matches!(c, EditCmd::ApplyMotion { .. })) {
         return "Motion";
@@ -369,6 +374,13 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
         EditCmd::UpdateReelCandidate { candidate } if candidate.status == ReelStatus::Made => "Make reels",
         EditCmd::UpdateReelCandidate { .. } => "Change reel",
         EditCmd::SetChapters { .. } => "Chapters",
+        EditCmd::AddTimeline { .. } => "New timeline",
+        EditCmd::DuplicateTimeline { .. } => "Duplicate timeline",
+        EditCmd::RenameTimeline { .. } => "Rename timeline",
+        EditCmd::MoveTimeline { .. } => "Move timeline",
+        EditCmd::DeleteTimeline { .. } => "Delete timeline",
+        EditCmd::OpenTimeline { .. } => "Open timeline",
+        EditCmd::CopyClipsToTimeline { .. } => "Copy to timeline",
     }
 }
 
@@ -453,7 +465,7 @@ impl History {
     }
 
     fn add(&mut self, project: &Project, tip: Tip, beside: bool) -> Option<Write> {
-        let json = serde_json::to_string(project).ok()?;
+        let json = kept_json(project).ok()?;
         let hash = sha256(json.as_bytes());
         if !beside && self.newest().is_some_and(|v| v.hash == hash) {
             return None;
@@ -496,12 +508,8 @@ impl History {
     /// With `tip`, the user's step that is not a version yet (a drag may still go on) leads the list
     /// under the index it will get, so reading never splits one step into several versions.
     pub(crate) fn list(&self, project: &Project, limit: usize, tip: Option<&Tip>) -> HistoryList {
-        let current: String = serde_json::to_string(project)
-            .map(|json| sha256(json.as_bytes()))
-            .unwrap_or_default()
-            .chars()
-            .take(SHORT)
-            .collect();
+        let current: String =
+            kept_json(project).map(|json| sha256(json.as_bytes())).unwrap_or_default().chars().take(SHORT).collect();
         let tip = tip.filter(|_| self.newest().is_none_or(|v| !v.hash.starts_with(&current))).map(|tip| VersionInfo {
             index: self.next,
             hash: current.clone(),
@@ -540,8 +548,9 @@ impl History {
         }
     }
 
-    /// The project after the newest kept AI run, and the version before that run.
-    fn run_versions(&self, migrations: &[Migration]) -> Result<Option<(Project, Option<Project>)>> {
+    /// The project after the newest kept AI run, and the version before that run, with the timeline `timeline_id` open;
+    /// none of a timeline that was not there yet.
+    fn run_versions(&self, timeline_id: &str, migrations: &[Migration]) -> Result<Option<(Project, Option<Project>)>> {
         let Some(at) = self.versions.iter().rposition(|v| v.run_id.is_some() || v.made) else { return Ok(None) };
         let read = |v: &Version| {
             format::read_with(v.json.as_bytes(), migrations)
@@ -549,7 +558,8 @@ impl History {
                 .with_context(|| format!("HISTORY_CORRUPT: version {} cannot be read", v.index))
         };
         let before = self.versions[..at].iter().rfind(|v| !v.beside).map(read).transpose()?;
-        Ok(Some((read(&self.versions[at])?, before)))
+        let there = |mut project: Project| project.open(timeline_id).is_ok().then_some(project);
+        Ok(there(read(&self.versions[at])?).map(|after| (after, before.and_then(there))))
     }
 
     /// The word corrections the kept AI runs made, each as the run left it. Only the corrections of each version are
@@ -599,12 +609,12 @@ pub fn keep_made(path: &Path, project: &Project, label: &str) -> Result<()> {
 /// deleting them could lose work, even when the project itself is empty now.
 pub fn other_versions(path: &Path, project: &Project) -> bool {
     let history = History::load(&storage::sidecar(path, HISTORY_SUFFIX));
-    let current = serde_json::to_string(project).map(|json| sha256(json.as_bytes())).unwrap_or_default();
+    let current = kept_json(project).map(|json| sha256(json.as_bytes())).unwrap_or_default();
     // A version kept in an older format is the same project when it reads as this one.
     // One a newer Nuzky kept may hold what this one does not see.
     let other = |v: &Version| {
         v.hash != current
-            && format::read(v.json.as_bytes()).ok().filter(|o| !o.newer()).map(|o| o.project).as_ref() != Some(project)
+            && format::read(v.json.as_bytes()).ok().is_none_or(|o| o.newer() || !o.project.same_as(project))
     };
     history.broken.load(Ordering::Relaxed) || history.versions.iter().any(other)
 }
@@ -628,10 +638,11 @@ impl ProjectSession {
     /// nothing before. Telling them from the project now shows what the user changed.
     pub fn run_versions(&self) -> Result<Option<(Project, Option<Project>)>> {
         let inner = self.inner.lock().unwrap();
+        let open = inner.editor.project.open_timeline().0;
         if inner.mode == Mode::ReadOnly {
-            return History::load(&storage::sidecar(&inner.path, HISTORY_SUFFIX)).run_versions(inner.migrations);
+            return History::load(&storage::sidecar(&inner.path, HISTORY_SUFFIX)).run_versions(open, inner.migrations);
         }
-        inner.history.run_versions(inner.migrations)
+        inner.history.run_versions(open, inner.migrations)
     }
 
     /// The word corrections AI runs made in the kept versions, which are no corrections of the creator's.
@@ -644,7 +655,7 @@ impl ProjectSession {
     }
 
     /// The project just before an AI run and as the run left it, or the last run that joined it for the same message,
-    /// from the kept versions.
+    /// from the kept versions, with a timeline it changed open.
     pub fn run_pair(&self, run_id: &str) -> Result<(Project, Project)> {
         let (versions, migrations) = {
             let inner = self.inner.lock().unwrap();
@@ -669,24 +680,32 @@ impl ProjectSession {
                 .and_then(|opened| with_moved_media(json, opened.project, migrations))
                 .context("RUN_UNAVAILABLE: the run's project cannot be read")
         };
-        Ok((read(&versions.0)?, read(&versions.1)?))
+        let (mut before, mut after) = (read(&versions.0)?, read(&versions.1)?);
+        after.show_change(&before);
+        // A timeline the run made has no before of its own; the one the user had then stands in for it.
+        let _ = before.open(after.open_timeline().0);
+        Ok((before, after))
     }
 
-    /// The files the main track plays in any kept version, in the order they first appear and as the newest of
+    /// The files the main track of the open timeline plays in any kept version, in the order they first appear and as the newest of
     /// those versions describes them, so a take dropped since the import, even from the library, is still known.
     pub fn kept_main_assets(&self) -> Result<Vec<nuzky_engine::model::Asset>> {
-        let (versions, migrations): (Vec<_>, _) = {
+        let (versions, open, migrations): (Vec<_>, _, _) = {
             let inner = self.inner.lock().unwrap();
             let disk =
                 (inner.mode == Mode::ReadOnly).then(|| History::load(&storage::sidecar(&inner.path, HISTORY_SUFFIX)));
             let history = disk.as_ref().unwrap_or(&inner.history);
-            (history.versions.iter().map(|v| v.json.clone()).collect(), inner.migrations)
+            let open = inner.editor.project.open_timeline().0.to_owned();
+            (history.versions.iter().map(|v| v.json.clone()).collect(), open, inner.migrations)
         };
         let mut assets: Vec<nuzky_engine::model::Asset> = Vec::new();
         for json in versions {
-            let project = format::read_with(json.as_bytes(), migrations)
+            let mut project = format::read_with(json.as_bytes(), migrations)
                 .and_then(|opened| with_moved_media(&json, opened.project, migrations))
                 .context("HISTORY_CORRUPT: a kept project cannot be read")?;
+            if project.open(&open).is_err() {
+                continue;
+            }
             for clip in project.tracks.iter().filter(|t| t.id == nuzky_engine::edit::MAIN_TRACK).flat_map(|t| &t.clips)
             {
                 if let nuzky_engine::model::ClipContent::Media { asset_id, .. } = &clip.content
@@ -720,9 +739,12 @@ impl ProjectSession {
         Ok(version)
     }
 
-    /// The project of a kept version.
+    /// The project of a kept version, showing the timeline that restoring it would.
     pub fn kept(&self, target: &Target) -> Result<Project> {
-        Ok(self.inner.lock().unwrap().version(target)?.1)
+        let inner = self.inner.lock().unwrap();
+        let mut project = inner.version(target)?.1;
+        project.show_change(&inner.editor.project);
+        Ok(project)
     }
 
     /// Restores a kept version as a new undo step. The project as it was stays a version too.
@@ -730,7 +752,8 @@ impl ProjectSession {
         let mut inner = self.inner.lock().unwrap();
         inner.user_editable()?;
         inner.record();
-        let (version, project) = inner.version(&target)?;
+        let (version, mut project) = inner.version(&target)?;
+        let shown = project.show_change(&inner.editor.project);
         let revision = inner.editor.revision;
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             inner.editor.replace_project_checked(project, None, validate)
@@ -740,6 +763,7 @@ impl ProjectSession {
         })??;
         let changed = inner.editor.revision != revision;
         if changed {
+            inner.shown = Some((inner.editor.revision, shown));
             inner.changed(Origin::Restore);
             let label = format!("Restore: {}", version.label.strip_prefix("Restore: ").unwrap_or(&version.label));
             inner.editor.name_step(&label);

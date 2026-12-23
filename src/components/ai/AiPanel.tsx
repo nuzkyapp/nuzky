@@ -1,3 +1,4 @@
+import { openTimeline } from "../../lib/timelines";
 import { Fragment, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
   AudioWaveform,
@@ -428,10 +429,13 @@ export function ChangeRow({ change, undone, past }: { change: RunChange; undone:
     return change.clipIds.filter((id) => all.has(id));
   }, [project, change]);
   // The clips and times of an earlier visit may be gone since.
-  const go = !undone && !past && (ids.length > 0 || change.atUs !== null);
-  const show = () => {
+  const elsewhere = useEditor((s) => !!change.timelineId && !!s.snap?.timelines.some((t) => t.id === change.timelineId && !t.open));
+  const go = !undone && !past && (elsewhere || ids.length > 0 || change.atUs !== null);
+  const show = async () => {
+    if (elsewhere && !(await openTimeline(change.timelineId!))) return;
     const s = useEditor.getState();
-    if (ids.length) s.select(ids);
+    const there = new Set(s.snap?.project.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+    if (change.clipIds.length) s.select(change.clipIds.filter((id) => there.has(id)));
     if (change.atUs !== null) s.seek(change.atUs);
   };
   return (
@@ -439,7 +443,7 @@ export function ChangeRow({ change, undone, past }: { change: RunChange; undone:
       <button
         type="button"
         disabled={!go}
-        onClick={show}
+        onClick={() => void show()}
         title={go ? "Show it on the timeline" : undefined}
         className={`flex w-full items-start gap-2 rounded-md py-1 pl-[30px] pr-1.5 text-left text-[12px] leading-[17px] enabled:hover:bg-white/[.06] disabled:cursor-default ${undone ? "text-fg/45" : "text-fg/90"}`}
       >

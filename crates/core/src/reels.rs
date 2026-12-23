@@ -31,7 +31,7 @@ pub fn make(
     let stored = (&host.transcripts, host.cache_dir.as_path());
     let path = host.session.path();
     let (made, edits) = reels::make(&path, &state.project, &derived, ids, framing, finish, stored, step, cancelled)?;
-    let expect = Expect { revision: Some(state.stamp.revision), speech_layout_key: None };
+    let expect = state.unchanged();
     if let Err(error) = apply(edits, expect) {
         reels::forget(&made, &host.session.state()?.project);
         return Err(error);

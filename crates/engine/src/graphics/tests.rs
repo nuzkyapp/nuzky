@@ -425,7 +425,7 @@ fn an_image_refuses_media_it_cannot_show_and_goes_with_its_picture() {
     };
     p.apply(EditCmd::RemoveAsset { asset_id: "shot".into() }).unwrap();
     assert!(graphics(&p).is_empty(), "a graphic that shows the picture goes with it");
-    let paste = EditCmd::PasteClips { clips: vec![copied], at_us: 0 };
+    let paste = EditCmd::PasteClips { clips: vec![copied], at_us: 0, unit: None };
     assert_eq!(p.apply(paste).unwrap_err().to_string(), "The copied media is no longer in the project");
 }
 

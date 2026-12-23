@@ -29,7 +29,7 @@ pub fn run(args: &[String], cache: &Path) -> Result<()> {
     match words.as_slice() {
         ["list"] => println!("{}", serde_json::to_string_pretty(&templates::list())?),
         ["save", project, name] => {
-            let project = nuzky_session::store::load(Path::new(project))?;
+            let project = crate::load(project)?;
             let plan = templates::plan(&project)?;
             let info = templates::save(&project, name, None, flag("--replace"))?;
             for line in plan.left_out {

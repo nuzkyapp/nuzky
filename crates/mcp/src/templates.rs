@@ -338,6 +338,13 @@ pub fn plan(project: &Project) -> Result<TemplatePlan> {
     Ok(TemplatePlan { clips, stays: stays.into_iter().flatten().collect(), left_out })
 }
 
+/// Says that only the open timeline of `project` goes in.
+pub(crate) fn other_timelines(project: &Project) -> String {
+    let others: Vec<String> = project.closed().map(|(t, _)| format!("“{}”", t.name)).collect();
+    let what = if others.len() == 1 { "The other timeline" } else { "The other timelines" };
+    format!("{what}, {}. This holds “{}”.", others.join(", "), project.open_timeline().1)
+}
+
 /// `project` as a template, with the video and picture clips `empty` as its empty shots, and what it leaves out.
 pub fn make(project: &Project, empty: &[EmptyClip]) -> Result<(Project, Vec<String>)> {
     let chosen = |shot: &PlannedClip| empty.iter().find(|e| shot.clip_ids.contains(&e.clip_id));
@@ -347,7 +354,9 @@ pub fn make(project: &Project, empty: &[EmptyClip]) -> Result<(Project, Vec<Stri
     ensure!(unknown.is_empty(), "UNKNOWN_CLIP: {} is no video or picture of this project", unknown.join(", "));
     ensure!(!shots.is_empty(), "NO_SHOTS: a template needs at least one empty shot, so leave one for new footage");
     let mut out = project.clone();
+    out.timelines.clear();
     let mut left_out = Vec::new();
+    left_out.extend(project.has_timelines().then(|| other_timelines(project)));
     out.caption_look = crate::caption_choices::look_of(project).or(out.caption_look);
     if out.tracks.iter().any(|t| t.is_captions()) {
         left_out.push("The words of the captions. New captions take their look.".to_owned());
@@ -670,6 +679,7 @@ fn read_file(path: &Path) -> Result<(String, Project, Archive)> {
         word_corrections: Vec::new(),
         script: String::new(),
         imported: None,
+        timelines: Vec::new(),
         ..project
     };
     let mut project = project;

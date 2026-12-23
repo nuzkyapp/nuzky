@@ -1232,6 +1232,11 @@ export type EditCmd = {
   "type": "pasteClips",
   clips: Array<CopiedClip>,
   atUs: number,
+  /**
+   * The size unit of the canvas they were copied from, its shorter side over 1080, so texts and outlines keep
+   * their size on the picture of a canvas of another resolution.
+   */
+  unit?: number | null,
 } | {
   "type": "replaceMainClips",
   clips: Array<Clip>,
@@ -1239,6 +1244,10 @@ export type EditCmd = {
   "type": "pasteAttributes",
   source: CopiedClip,
   clipIds: Array<string>,
+  /**
+   * As in `PasteClips`.
+   */
+  unit?: number | null,
 } | {
   "type": "detachAudio",
   clipId: string,
@@ -1358,6 +1367,36 @@ export type EditCmd = {
 } | {
   "type": "setChapters",
   chapters: Array<Chapter>,
+} | {
+  "type": "addTimeline",
+  name?: string | null,
+  width?: number | null,
+  height?: number | null,
+} | {
+  "type": "duplicateTimeline",
+  timelineId: string,
+  name?: string | null,
+  width?: number | null,
+  height?: number | null,
+} | {
+  "type": "renameTimeline",
+  timelineId: string,
+  name: string,
+} | {
+  "type": "moveTimeline",
+  timelineId: string,
+  index: number,
+} | {
+  "type": "deleteTimeline",
+  timelineId: string,
+} | {
+  "type": "openTimeline",
+  timelineId: string,
+} | {
+  "type": "copyClipsToTimeline",
+  clipIds: Array<string>,
+  timelineId: string,
+  atUs?: number | null,
 };
 
 /**
@@ -1477,6 +1516,15 @@ export type Equalizer = {
    * Above about 4 kHz: the clarity of words, and air.
    */
   trebleDb: number,
+};
+
+/**
+ * One file of an export: the timeline that goes into it, the open one when `timeline_id` is left out.
+ */
+export type ExportFile = {
+  timelineId?: string | null,
+  path: string,
+  options: ExportRequest,
 };
 
 /**
@@ -1638,6 +1686,10 @@ export type HistoryPeek = {
    */
   revision: number,
   project: Project,
+  /**
+   * The timelines it would go to or change besides the open one.
+   */
+  shown: Shown,
 };
 
 /**
@@ -1786,6 +1838,10 @@ export type LibraryProject = {
    * When that draft was last saved before it was opened, in milliseconds since 1970.
    */
   draftModifiedMs: number | null,
+  /**
+   * How many timelines it has; the length and size are those of the open one.
+   */
+  timelines: number,
 };
 
 /**
@@ -2527,10 +2583,36 @@ export type ShapeStyle = {
   radius?: number,
 };
 
+/**
+ * What an undo, a redo or a restored version did to the timelines.
+ */
+export type Shown = {
+  /**
+   * The timeline it opened, since what it changed is there and not where the user was.
+   */
+  opened: string | null,
+  /**
+   * The timelines it changed that stay closed.
+   */
+  also: Array<string>,
+  /**
+   * The timelines it took away, other than the one the user was on.
+   */
+  gone: Array<string>,
+};
+
 export type SignIn = "signedIn" | "signedOut" | "unknown";
 
 export type Snapshot = {
   project: Project,
+  /**
+   * Every timeline of the project, in the user's order; the project's own tracks are the open one's.
+   */
+  timelines: Array<TimelineInfo>,
+  /**
+   * What the undo, redo or restore that made this revision did to timelines other than the open one.
+   */
+  shown: Shown | null,
   revision: number,
   sessionEpoch: string,
   /**
@@ -3722,6 +3804,30 @@ export type TimelineExport = {
  * The editor the timeline is for, by the file it reads.
  */
 export type TimelineFormat = "xml" | "fcpxml" | "otio";
+
+/**
+ * A timeline as a list of them shows it.
+ */
+export type TimelineInfo = {
+  id: string,
+  name: string,
+  /**
+   * The one the project's own tracks are, which edits change.
+   */
+  open: boolean,
+  width: number,
+  height: number,
+  fps: number,
+  durationUs: number,
+  /**
+   * The clips on its tracks.
+   */
+  clips: number,
+  /**
+   * The media it uses, by id.
+   */
+  assetIds: Array<string>,
+};
 
 /**
  * What an imported timeline offers to learn from, read at once: the recordings it hears and what

@@ -6,10 +6,11 @@
 use serde::{Deserialize, Serialize};
 
 use crate::graphics::scene::needs_format_5;
+use crate::timelines::Timeline;
 
 /// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
 /// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
-pub const PROJECT_VERSION: u32 = 14;
+pub const PROJECT_VERSION: u32 = 15;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
@@ -61,6 +62,11 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub caption_look: Option<CaptionLook>,
+    /// Every timeline of the project in the user's order, once it has had more than one. The open one names itself
+    /// here and keeps its content in the fields above; see `timelines`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub timelines: Vec<Timeline>,
 }
 
 /// The look, place and length of captions, without their words.
@@ -2393,10 +2399,11 @@ impl Project {
             speech_cuts: Vec::new(),
             template: None,
             caption_look: None,
+            timelines: Vec::new(),
         }
     }
 
-    /// The oldest format that holds the project: 14 while an object is cut out of a clip, else 13 while a clip has a voice effect, an equalizer or a room, else 12 while
+    /// The oldest format that holds the project: 15 while it keeps a list of timelines, else 14 while an object is cut out of a clip, else 13 while a clip has a voice effect, an equalizer or a room, else 12 while
     /// a keyframe has a curve of its own, else 11 while a file or a caption of it was read aloud from text, else 10
     /// while a clip is enhanced, else 9 while a shot of its template is empty or it keeps a caption look, else 8 while a
     /// clip is stabilized, else 7 while one plays the voice or the background alone, else 6 while one has a chroma key,
@@ -2412,7 +2419,9 @@ impl Project {
         let new_graphic = |c: &Clip| matches!(&c.content, ClipContent::Graphic { scene, .. } if needs_format_5(scene));
         let curved = |c: &Clip| c.keyframes.iter().any(|k| matches!(k.ease, Ease::Curve(_)));
         let changed = |c: &Clip| crate::sound_effects::Effects::of(c).is_some();
-        if clips().any(|c| !crate::object::cutout_of(c).is_none()) {
+        if !self.timelines.is_empty() {
+            15
+        } else if clips().any(|c| !crate::object::cutout_of(c).is_none()) {
             14
         } else if clips().any(changed) {
             13
@@ -2472,19 +2481,24 @@ impl Project {
     /// room rings on. Music running past the picture is cut, as in CapCut, so an export never ends
     /// on black.
     pub fn duration_us(&self) -> i64 {
-        let end = |audio: bool| {
-            self.tracks
-                .iter()
-                .filter(|t| (t.kind == TrackKind::Audio) == audio)
-                .flat_map(|t| t.clips.iter().map(|c| c.end_us() + if audio { c.tail_us() } else { 0 }))
-                .max()
-        };
-        end(false).or(end(true)).unwrap_or(0)
+        duration_of(&self.tracks)
     }
 
     pub fn frame_duration_us(&self) -> f64 {
         1_000_000.0 / self.canvas.fps.max(1) as f64
     }
+}
+
+/// `Project::duration_us` of a timeline with these tracks.
+pub fn duration_of(tracks: &[Track]) -> i64 {
+    let end = |audio: bool| {
+        tracks
+            .iter()
+            .filter(|t| (t.kind == TrackKind::Audio) == audio)
+            .flat_map(|t| t.clips.iter().map(|c| c.end_us() + if audio { c.tail_us() } else { 0 }))
+            .max()
+    };
+    end(false).or(end(true)).unwrap_or(0)
 }
 
 /// Whether two clips play over exactly the same time, as a layer copy does over its original.
