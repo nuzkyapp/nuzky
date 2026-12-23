@@ -344,6 +344,18 @@ pub fn takes(scene: &Value, name: &str, value: &GraphicValue) -> bool {
     })
 }
 
+/// Whether the scene holds what Nuzky 0.1.21 cannot read, so it would show and export the video without the graphic and
+/// not say so: a 3D part, colour fields, marked parts of an image or no artboard.
+pub fn needs_format_5(scene: &Value) -> bool {
+    fn marked(node: &Value) -> bool {
+        ["parts", "mark"].iter().any(|key| node.get(key).is_some())
+            || node.get("children").and_then(Value::as_array).is_some_and(|c| c.iter().any(marked))
+    }
+    let has = |key: &str| scene.get(key).is_some();
+    let roots = [scene.get("root"), scene.pointer("/portrait/root")];
+    has("three") || has("fields") || !has("artboard") || roots.into_iter().flatten().any(marked)
+}
+
 /// The media every image node of the scene shows, in both of its layouts.
 pub fn images(scene: &Value) -> std::collections::BTreeSet<String> {
     fn walk(v: &Value, out: &mut std::collections::BTreeSet<String>) {

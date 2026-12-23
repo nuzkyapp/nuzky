@@ -18,7 +18,7 @@ use nuzky_engine::Project;
 use nuzky_engine::edit::{EditCmd, MAIN_TRACK, TemplateTimeline, new_id, stays_in_place};
 use nuzky_engine::export::frame_time_us;
 use nuzky_engine::model::{
-    Asset, AssetKind, Background, CaptionLook, Clip, ClipContent, Stabilize, Track, TrackKind, same_time,
+    Asset, AssetKind, Background, CaptionLook, Clip, ClipContent, Stabilize, Stem, Track, TrackKind, same_time,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -354,17 +354,20 @@ pub fn make(project: &Project, empty: &[EmptyClip]) -> Result<(Project, Vec<Stri
         out.tracks.retain(|t| !t.is_captions());
     }
     let footage: HashSet<&str> = shots.iter().map(|s| s.asset_id.as_str()).collect();
-    let (mut detached, mut takes) = (false, false);
+    let (mut detached, mut takes) = (Vec::new(), false);
     for track in out.tracks.iter_mut().filter(|t| t.kind == TrackKind::Audio) {
         track.clips.retain(|clip| {
             let ClipContent::Media { asset_id, .. } = &clip.content else { return true };
             let take = project.asset(asset_id).is_some_and(|a| nuzky_session::is_voiceover(Path::new(&a.path)));
             let sound = footage.contains(asset_id.as_str());
-            (detached, takes) = (detached || sound, takes || take);
+            takes |= take;
+            if sound {
+                detached.push(clip.clone());
+            }
             !(take || sound)
         });
     }
-    left_out.extend(detached.then(|| "Sound detached from the shots.".to_owned()));
+    left_out.extend((!detached.is_empty()).then(|| "Sound detached from the shots.".to_owned()));
     left_out.extend(takes.then(|| "The voiceover.".to_owned()));
     for (n, shot) in shots.iter().enumerate() {
         let footage = project.asset(&shot.asset_id).expect("a planned clip's media");
@@ -386,9 +389,12 @@ pub fn make(project: &Project, empty: &[EmptyClip]) -> Result<(Project, Vec<Stri
                 first.keyframes.clear();
             }
             let clip = &mut track.clips[at];
-            if let ClipContent::Media { asset_id, source_in_us, speed, ramp, eye_contact, stabilize, .. } =
+            if let ClipContent::Media { asset_id, source_in_us, speed, ramp, eye_contact, stabilize, volume, .. } =
                 &mut clip.content
             {
+                if *volume == 0.0 {
+                    *volume = detached_volume(&detached, shot);
+                }
                 *asset_id = place.id.clone();
                 // A freeze frame becomes a shot like the others.
                 *speed = if *speed == 0.0 { 1.0 } else { *speed };
@@ -427,6 +433,22 @@ pub fn make(project: &Project, empty: &[EmptyClip]) -> Result<(Project, Vec<Stri
     out.version = out.format();
     nuzky_session::validate(&out)?;
     Ok((out, left_out))
+}
+
+/// How loud the sound taken off `shot` played, 0 when none was: new footage brings its own sound, which plays as loud.
+/// Of a split sound it is the voice's.
+fn detached_volume(sounds: &[Clip], shot: &PlannedClip) -> f32 {
+    let of_shot = sounds.iter().filter(|c| {
+        c.start_us < shot.start_us + shot.duration_us
+            && c.end_us() > shot.start_us
+            && matches!(&c.content, ClipContent::Media { asset_id, .. } if *asset_id == shot.asset_id)
+    });
+    of_shot
+        .filter_map(|c| match &c.content {
+            ClipContent::Media { stem, volume, .. } if *stem != Stem::Background => Some(*volume),
+            _ => None,
+        })
+        .fold(0.0, f32::max)
 }
 
 /// The media the project shows or plays.
@@ -909,6 +931,14 @@ mod tests {
             clip(&talk, 2_000_000, 1_000_000, 3_500_000),
             clip(&sea, 3_000_000, 2_000_000, 0),
         ];
+        let loud = |clip: &mut Clip, to: f32| {
+            if let ClipContent::Media { volume, .. } = &mut clip.content {
+                *volume = to;
+            }
+        };
+        project.tracks[0].clips[..2].iter_mut().for_each(|c| loud(c, 0.0));
+        let mut voice = clip(&talk, 0, 2_000_000, 1_000_000);
+        loud(&mut voice, 0.8);
         let track = |kind, name: &str, keep_in_place, clips| Track {
             id: new_id(),
             kind,
@@ -921,7 +951,7 @@ mod tests {
         };
         project.tracks.extend([
             track(TrackKind::Video, "Overlay", false, vec![clip(&logo, 0, 5_000_000, 0)]),
-            track(TrackKind::Audio, "Audio", false, vec![clip(&talk, 0, 2_000_000, 1_000_000)]),
+            track(TrackKind::Audio, "Audio", false, vec![voice]),
             track(TrackKind::Audio, "Music", true, vec![clip(&song, 0, 5_000_000, 0)]),
         ]);
         project.assets = vec![talk, sea, logo, song];
@@ -945,6 +975,11 @@ mod tests {
         let names: Vec<&str> = template.assets.iter().filter(|a| a.empty_shot).map(|a| a.name.as_str()).collect();
         assert_eq!(names, ["Shot 1", "The sea"]);
         assert_eq!(left_out, ["Sound detached from the shots."]);
+        let volumes = template.empty_shots().into_iter().map(|c| match &c.content {
+            ClipContent::Media { volume, .. } => *volume,
+            _ => unreachable!(),
+        });
+        assert_eq!(volumes.collect::<Vec<_>>(), [0.8, 1.0], "new footage plays its sound where the old was detached");
         let shots: Vec<i64> = template.empty_shots().iter().map(|c| c.duration_us).collect();
         assert_eq!((shots, template.duration_us()), (vec![3_000_000, 2_000_000], 5_000_000), "one take is one shot");
 
