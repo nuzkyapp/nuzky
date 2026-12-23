@@ -403,7 +403,9 @@ fn install(app: &AppHandle, update: &Update, bytes: &[u8]) -> tauri_plugin_updat
     match tauri::utils::platform::bundle_type() {
         Some(BundleType::Deb) => {
             update.verify(bytes)?;
-            match install_package(bytes, "nuzky.deb", &["apt-get", "install", "-y", "--allow-downgrades"]) {
+            // Waits for updates the system installs by itself, and never takes away a package of the user's.
+            let apt = ["apt-get", "install", "-y", "--allow-downgrades", "--no-remove", "-o", "DPkg::Lock::Timeout=60"];
+            match install_package(bytes, "nuzky.deb", &apt) {
                 // A desktop without a password window of its own, or without pkexec; the updater brings one.
                 Err(UpdateError::PackageInstallFailed) => {}
                 Err(UpdateError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
