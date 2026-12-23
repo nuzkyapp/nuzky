@@ -6,7 +6,7 @@ use std::ops::Range;
 use zyphra_textnorm::Normalizer;
 
 /// What the rules for Czech do not know or read wrong.
-const OWN: [(&str, &str); 14] = [
+const OWN: [(&str, &str); 13] = [
     ("s.r.o.", "es er ó"),
     ("s. r. o.", "es er ó"),
     ("a.s.", "á es"),
@@ -14,7 +14,6 @@ const OWN: [(&str, &str); 14] = [
     ("v ul.", "v ulici"),
     ("na ul.", "na ulici"),
     ("tel.", "telefon"),
-    ("max.", "maximálně"),
     ("tzv.", "takzvaně"),
     ("mj.", "mimo jiné"),
     ("popř.", "popřípadě"),
@@ -104,8 +103,7 @@ impl Czech {
     }
 
     fn spoken(&self, text: &str) -> String {
-        let said = |c: &char| !is_picture(*c);
-        let mut text = format!(" {} ", text.chars().filter(said).collect::<String>());
+        let mut text = format!(" {} ", text.replace(is_picture, " "));
         for (short, long) in OWN {
             // Only whole words, whatever follows them.
             for before in [' ', '('] {
@@ -121,10 +119,16 @@ impl Czech {
         said.collect::<Vec<_>>().join(" ")
     }
 
-    /// 90 s in seconds, 2x as twice and min. as at least where no number is before it, which the rules do not tell.
+    /// 90 s in seconds, 2x as twice and min. as at least where it is not minutes, which the rules do not tell.
     fn with_units(&self, text: &str) -> String {
         let words: Vec<&str> = text.split_whitespace().collect();
-        let number = |word: &str| word.parse::<u32>().ok();
+        let number = |word: &str| word.trim_start_matches('(').parse::<u32>().ok();
+        let digit = |word: &&str| word.trim_start_matches('(').starts_with(|c: char| c.is_ascii_digit());
+        // Max. at the end of a sentence is a phone or a person, and before "min." some words count as a number does.
+        let ends_or_counts = |i: usize| {
+            let few = i > 0 && matches!(words[i - 1], "pár" | "několik" | "půl");
+            few || words.get(i + 1).is_none_or(|next| words[i].contains('M') && !digit(next))
+        };
         let said = words.iter().enumerate().map(|(i, word)| {
             let bare = word.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '×');
             let marks = &word[bare.len()..];
@@ -143,7 +147,13 @@ impl Czech {
                     };
                     format!("{seconds}{marks}")
                 }
-                (_, None) if word.trim_start_matches('(') == "min." => word.replace("min.", "minimálně"),
+                (_, None) if !ends_or_counts(i) => match word.trim_start_matches('(') {
+                    "min." => word.replace("min.", "minimálně"),
+                    "max." => word.replace("max.", "maximálně"),
+                    "Min." => word.replace("Min.", "Minimálně"),
+                    "Max." => word.replace("Max.", "Maximálně"),
+                    _ => (*word).to_owned(),
+                },
                 _ => (*word).to_owned(),
             }
         });
@@ -337,6 +347,8 @@ mod tests {
             ("Firma s.r.o. v ul. Dlouhá", "Firma es er ó v ulici Dlouhá."),
             ("Počkejte 5 min. a vemte min. 3 lidi.", "Počkejte pět minut a vemte minimálně tři lidi."),
             ("Tel. najdete na https://nuzky.cz 🎉", "Telefon najdete na nuzky tečka cz."),
+            ("Mám iPhone 17 Pro Max. Má skvělý displej.", "Mám iPhone sedmnáct Pro Max. Má skvělý displej."),
+            ("Max. 5 lidí (5 min. od metra), za pár min.", "Maximálně pět lidí (pět minut od metra), za pár minut."),
             ("Trvá to 90 s.", "Trvá to devadesát sekund."),
             ("Přišel ve 3 s kamarádem.", "Přišel ve tři s kamarádem."),
         ] {

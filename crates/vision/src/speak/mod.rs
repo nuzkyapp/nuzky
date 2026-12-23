@@ -267,7 +267,8 @@ fn read_with_zonos(
                 if let (Some(last), Some(letters)) = (words.last_mut(), letters.last()) {
                     last.1 = last.1.min(last.0 + (follow::longest_last(*letters) * zonos::RATE as f64) as usize);
                 }
-                if let Some(first) = text.words.first().map(|word| word.start).filter(|first| *first > 0) {
+                let first = text.words.first().map_or(0, |word| word.start);
+                if first > 0 && first < words.len() {
                     let lead = words[first - 1];
                     words[first].0 = follow::quietest(&samples, (lead.0 + lead.1) / 2..words[first].0, zonos::RATE);
                 }

@@ -43,7 +43,7 @@ const CZECH_SHORT: &str = "dr ing mgr bc prof doc judr mudr phdr např tj tzv mj
 fn goes_on(before: &str, after: &str, language: &str) -> bool {
     let Some(word) = before.trim_end().strip_suffix('.').filter(|_| language == "cs") else { return false };
     let word = word.rsplit(|c: char| c.is_whitespace() || matches!(c, '(' | '.')).next().unwrap_or(word);
-    let number = !word.is_empty() && word.chars().all(|c| c.is_ascii_digit());
+    let number = (1..=2).contains(&word.len()) && word.chars().all(|c| c.is_ascii_digit());
     let word = word.to_lowercase();
     (number && after.trim_start().starts_with(|c: char| c.is_ascii_digit()))
         || CZECH_SHORT.split(' ').any(|s| s == word)

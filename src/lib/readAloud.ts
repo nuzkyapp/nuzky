@@ -206,14 +206,14 @@ async function downloadVoice(voice: VoiceInfo) {
   }
 }
 
-/** Whether the voiceover panel shows the voice the job downloads, and with it how far it is. */
+/** Whether the voiceover panel shows how far the job that downloads a voice is: an optional one, while nothing is read. */
 export function voiceShown(job: string) {
   const { phase, mode } = useVoiceover.getState();
   const { snap, selection, view } = useEditor.getState();
-  const { voice, drafts } = useReadAloud.getState();
+  const { voice, voices, drafts, job: reading } = useReadAloud.getState();
   const edited = selectedSpeech(snap?.project, selection);
   const picked = edited ? (drafts[edited.clip.id]?.voice ?? edited.speech.voice) : voice;
-  return view === "editor" && phase !== "closed" && mode === "read" && job === voiceJob(picked);
+  return view === "editor" && phase !== "closed" && mode === "read" && !reading && job === voiceJob(picked) && !!voices?.find((v) => v.id === picked)?.optional;
 }
 
 export async function onVoiceJob(job: JobEvent) {
