@@ -1282,7 +1282,7 @@ fn an_agent_makes_a_video_by_a_template_and_one_undo_takes_it_back() {
     // The folder is this client's now, so the first one must not remove it.
     c.dir = PathBuf::from("gone");
     let mut c = Client::spawn_at(dir, &project, true, Some(None));
-    let long = tone_video(&c, "long.mov", 6, 0, 440, 6);
+    let long = tone_video(&c, "long.mov", 6, "hue=h=0", 440, 6);
     let short =
         ffmpeg_media(&c, "short.mp4", &["testsrc2=s=640x360:r=30:d=0.7"], &["-c:v", "libx264", "-preset", "ultrafast"]);
     let run = c.call("begin_run", json!({"label": "by the template"}))["run_id"].clone();
@@ -2930,12 +2930,12 @@ fn ffmpeg_media(c: &Client, name: &str, inputs: &[&str], output: &[&str]) -> Pat
 
 /// A moving picture of `seconds` with a tone of `hz` for `sound_seconds`, in a MOV whose PCM sound is exactly that
 /// long, so clips land on whole frames.
-fn tone_video(c: &Client, name: &str, seconds: u32, hue: u32, hz: u32, sound_seconds: u32) -> PathBuf {
+fn tone_video(c: &Client, name: &str, seconds: u32, look: &str, hz: u32, sound_seconds: u32) -> PathBuf {
     ffmpeg_media(
         c,
         name,
         &[
-            &format!("testsrc2=s=360x640:r=30:d={seconds},hue=h={hue}"),
+            &format!("testsrc2=s=360x640:r=30:d={seconds},{look}"),
             &format!("sine=frequency={hz}:sample_rate=48000:duration={sound_seconds}"),
         ],
         &["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le"],
@@ -2955,14 +2955,15 @@ fn sheet_of(c: &mut Client, args: Value) -> (Value, png::OutputInfo, Vec<u8>) {
 
 /// Defects planted on purpose come back as findings and look-alikes the project makes on purpose do not: a title
 /// running past the last clip leaves a black tail, a clip whose picture ends before its sound holds its last frame,
-/// and a broken sound cache exports silence where the file has sound. A fade through black and a still image are
-/// intended. inspect_frames then shows the exported file, not the timeline changed since.
+/// and a broken sound cache exports silence where the file has sound. A second of black in the footage, a fade through
+/// black and a still image are intended. inspect_frames then shows the exported file, not the timeline changed since.
 #[test]
 fn an_export_is_checked_for_black_frozen_and_silent_stretches_over_stdio() {
     let mut c = Client::new(true);
-    let a = tone_video(&c, "a.mov", 3, 0, 440, 3);
-    let b = tone_video(&c, "b.mov", 2, 120, 660, 2);
-    let d = tone_video(&c, "d.mov", 1, 240, 550, 2);
+    let dark = "drawbox=t=fill:c=black:enable='between(n,30,59)'";
+    let a = tone_video(&c, "a.mov", 3, dark, 440, 3);
+    let b = tone_video(&c, "b.mov", 2, "hue=h=120", 660, 2);
+    let d = tone_video(&c, "d.mov", 1, "hue=h=240", 550, 2);
     let still = ffmpeg_media(&c, "still.png", &["testsrc2=s=360x640:d=1"], &["-frames:v", "1"]);
     let run = c.call("begin_run", json!({"label":"plant"}))["run_id"].clone();
     let ids = c.call("import_media", json!({"run_id":run,"paths":[a, b, still, d]}))["asset_ids"].clone();
@@ -3034,7 +3035,7 @@ fn an_export_is_checked_for_black_frozen_and_silent_stretches_over_stdio() {
         );
     }
     assert_eq!(check["more_findings"], 0);
-    assert_eq!(check["explained"], json!({"fade_transition": 1, "image": 1}), "{check}");
+    assert_eq!(check["explained"], json!({"dark_source": 1, "fade_transition": 1, "image": 1}), "{check}");
     let pages = check["frame_time_us"].as_array().unwrap();
     assert!(pages.iter().all(|p| (1..=16).contains(&p.as_array().unwrap().len())), "{check}");
     let looks: Vec<i64> =

@@ -593,7 +593,8 @@ fn look(
         };
         let asset = project.asset(asset_id).context("The clip's file is gone")?;
         let from = source_time(clip, range.start);
-        let to = source_time(clip, range.end).max(from + 1);
+        // The first frame after the stretch starts there, or a little before.
+        let to = (source_time(clip, range.end) - 2 * NEAR_US).max(from + 1);
         let path = Path::new(&asset.path);
         match kind {
             Kind::Black => {

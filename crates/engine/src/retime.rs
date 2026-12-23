@@ -93,11 +93,16 @@ impl<'a> Retime<'a> {
 
     /// The time of the file whose frame shows at `offset`, `NEAR_US` into it: a clip holds its first frame before its
     /// start, and one played backwards shows the frame just before each moment, so its first frame is the last of its
-    /// part of the file.
+    /// part of the file. Up to its end it never shows a frame of what was cut away beside that part.
     pub fn frame_at(&self, offset: i64) -> i64 {
         let offset = offset.max(0) as f64;
         let at = self.source_at(offset).round() as i64;
-        if self.reverse { (at - 1 - NEAR_US).max(0) } else { at + NEAR_US }
+        let shown = if self.reverse { at - 1 - NEAR_US } else { at + NEAR_US };
+        if offset >= self.duration {
+            return shown.max(0);
+        }
+        let (first, last) = (self.source_in.round() as i64 + NEAR_US, self.source_end().round() as i64 - NEAR_US);
+        shown.min(last).max(first)
     }
 
     /// How fast the clip plays at `offset`, never negative: 2 is twice as fast, forwards or backwards.
@@ -299,6 +304,9 @@ mod tests {
         let map = Retime::new(1_000_000, 1_000_000, 2.0, true, &[]);
         assert_eq!(map.frame_at(0), 2_999_999 - NEAR_US);
         assert_eq!(map.frame_at(250_000), 2_499_999 - NEAR_US);
+        // Its last moment, where the preview rests after playing, shows none of the file before or after its part.
+        assert_eq!(map.frame_at(999_999), 1_000_000 + NEAR_US);
+        assert_eq!(Retime::new(1_000_000, 1_000_000, 0.5, false, &[]).frame_at(999_999), 1_500_000 - NEAR_US);
         assert!((map.source_at(1_000_000.0) - 1_000_000.0).abs() < 1e-6);
         // The first half of the timeline plays the second half of the source.
         assert_eq!(map.part(0, 500_000).0, 2_000_000);
