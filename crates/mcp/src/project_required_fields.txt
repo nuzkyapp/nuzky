@@ -5,6 +5,7 @@ Asset: durationUs fps hasAudio height id kind name path width
 AssetKind:
 Background: assetId color strength type
 Canvas: background fps height width
+CaptionLook: style
 CaptionWord: endUs startUs text
 Chapter: assetId sourceUs title
 ChromaKey: color type

@@ -172,13 +172,13 @@ pub enum TemplateTarget {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UseTemplate {
-    /// A saved template by its name or id from list_templates: its timeline replaces this one.
+    /// A saved template's name or id.
     pub template: Option<String>,
-    /// Footage for the empty shots of `template`, or without it for those the project has now.
+    /// Footage for the empty shots.
     pub shots: Option<Vec<ShotFill>>,
-    /// Move the cuts to the nearest beat of the template's song, each by less than half a beat; true by default.
+    /// Move each cut to the nearest beat of the song, less than half a beat; true by default.
     pub on_beat: Option<bool>,
-    /// The measure_template job, to follow the rules measured from a finished video.
+    /// The measure_template job.
     pub job_id: Option<String>,
     /// With job_id: titles of its rules not to use, as measure_template names them.
     #[serde(default)]
@@ -196,7 +196,7 @@ pub struct ShotFill {
     pub asset_id: String,
     /// Where in the video the shot starts; its start when left out.
     pub source_in_us: Option<i64>,
-    /// Which empty shot it fills, from 1 in the order they play; the next one still empty when left out.
+    /// Which empty shot, from 1; the next one when left out.
     pub shot: Option<usize>,
 }
 #[derive(Deserialize, JsonSchema)]
@@ -206,8 +206,7 @@ pub struct ListTemplates {}
 #[serde(deny_unknown_fields)]
 pub struct SaveTemplate {
     pub name: String,
-    /// The video and picture clips that become empty shots, each with the name of what belongs there; the others stay in
-    /// the template. Left out, footage does and pictures laid over the video, such as a logo, stay.
+    /// The clips that become empty shots; the others stay in the template.
     pub empty: Option<Vec<crate::templates::EmptyClip>>,
     /// Replace the user's template of this name, once they agreed.
     #[serde(default)]
