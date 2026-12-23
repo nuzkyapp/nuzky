@@ -26,35 +26,8 @@ export const SPEECH_LANGUAGES: [string, string][] = [
 /** "English" for "en"; the code itself for a language Nuzky does not name. */
 export const languageName = (code: string) => SPEECH_LANGUAGES.find(([c]) => c === code)?.[1] ?? code;
 
-/** The Whisper models the app downloads, as `MODELS` in src-tauri/src/jobs.rs, smallest first. */
+/** The Whisper models the app downloads, as `MODELS` in crates/mcp/src/transcript.rs, smallest first. */
 export const SPEECH_MODEL_IDS = ["base", "small", "large-v3-turbo-q5_0"];
-
-/**
- * Word error rate in % on FLEURS of base, small and large-v3-turbo. base and small: Radford et al., "Robust Speech
- * Recognition via Large-Scale Weak Supervision" (arXiv:2212.04356), Table 13. large-v3-turbo: the labels of the FLEURS
- * chart in OpenAI's announcement, github.com/openai/whisper/discussions/2363, measured with beam size 5 on the full
- * model; nobody publishes what the q5_0 file Nuzky downloads loses. The two sources evaluate a little differently.
- */
-export const SPEECH_WER: Record<string, [number, number, number]> = {
-  en: [8.9, 6.1, 4.4],
-  cs: [66.0, 37.6, 11.2],
-  sk: [60.6, 33.3, 9.7],
-  de: [17.9, 10.2, 5.8],
-  pl: [30.8, 14.7, 5.4],
-  es: [9.9, 5.6, 3.1],
-  fr: [28.5, 15.0, 5.8],
-  it: [17.9, 9.8, 3.2],
-  uk: [37.7, 19.3, 6.9],
-};
-
-/**
- * On a graphics card with enough memory the most accurate model is quick enough. On the processor a smaller one is
- * several times quicker: Fast where it already gets fewer than 1 word in 10 wrong, else Balanced.
- */
-export function recommendSpeechModel(language: string, { gpu, smallCard }: { gpu: boolean; smallCard?: boolean }) {
-  if (gpu && !smallCard) return "large-v3-turbo-q5_0";
-  return (SPEECH_WER[language]?.[0] ?? 100) < 10 ? "base" : "small";
-}
 
 /** How many times faster pauses can play instead of being cut. */
 export const PAUSE_SPEEDS = [2, 3, 4, 6];

@@ -702,6 +702,19 @@ impl Backend {
             "enhance_clip" => self.enhance_clip(parse(arguments)?, state),
             "mark_object" => self.mark_object(parse(arguments)?, state),
             "add_speech" => self.add_speech(parse(arguments)?, state),
+            "list_speech_models" => {
+                let a: ListSpeechModels = parse(arguments)?;
+                let mut models = crate::speech_models::list(a.language.as_deref().unwrap_or("auto"))?;
+                // The phone keeps the pick in its own settings.
+                if let Some(phone) = &self.phone {
+                    let picked = (phone.speech)().model;
+                    if transcript::models(&picked).is_ok() {
+                        models["used_without_model"] = json!(picked);
+                    }
+                    models["picked_by_user"] = json!(picked);
+                }
+                Ok(models)
+            }
             "transcribe" => self.transcribe(parse(arguments)?, state),
             "get_transcript" => self.get_transcript(parse(arguments)?, state),
             "get_cuts" => self.get_cuts(parse(arguments)?, state),
@@ -2312,6 +2325,7 @@ impl Backend {
             let chosen = speech.map(|speech| speech().model).filter(|model| transcript::models(model).is_ok());
             chosen.unwrap_or_else(|| transcript::best_model().into())
         };
+        let named = args.model.clone();
         let mut name = args.model.unwrap_or_else(installed);
         let (mut model_paths, mut asking) = (None, None);
         if !assets.is_empty() {
@@ -2333,7 +2347,7 @@ impl Backend {
         let mut unchanged = Vec::new();
         if !args.again && model_paths.is_some() {
             assets.retain(|asset| match store.get(asset) {
-                Ok(Some(record)) if transcript::same_again(&store, asset, &record, &name, &language) => {
+                Ok(Some(record)) if transcript::same_again(&store, asset, &record, named.as_deref(), &language) => {
                     unchanged
                         .push(json!({"asset_id": asset.id, "words": record.words.len(), "language": record.language}));
                     false

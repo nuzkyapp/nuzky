@@ -46,7 +46,9 @@ export type SpeechModels = {
   gpu: boolean;
   /** `kept` is how much of the model is on the phone, also of one only partly downloaded, in bytes; `needsGb` the memory
    * it needs when this phone has less. */
-  models: { id: string; label: string; bytes: number; kept: number; installed: boolean; needsGb: number | null }[];
+  models: { id: string; label: string; bytes: number; kept: number; installed: boolean; needsGb: number | null; wordsWrong: number | null }[];
+  /** The model for this phone and the spoken language. */
+  recommended: string;
   voiceDetector: { bytes: number; installed: boolean };
   /** Null for a language without a word timing model. */
   wordTiming: { bytes: number; installed: boolean } | null;

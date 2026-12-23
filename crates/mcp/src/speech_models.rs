@@ -1,0 +1,317 @@
+//! The caption models as Settings, the phone, agents and the command line show them: how many words each gets wrong,
+//! how quick it is, what it takes, which one suits this computer and the spoken language, and the one the user picked.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+use anyhow::{Context, Result, bail};
+use nuzky_analysis::{ALIGN_MODELS, VAD_MODEL, models_dir};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::model_download::{self, Integrity, check_room, huggingface};
+use crate::transcript::{MODELS, VAD_INTEGRITY, download_failed, download_speech, missing_model_bytes, model_path};
+
+const FAST: &str = "base";
+const BALANCED: &str = "small";
+const MOST_ACCURATE: &str = "large-v3-turbo-q5_0";
+
+/// Words out of 100 that Fast, Balanced and Most accurate get wrong in each language the app offers, as Nuzky itself
+/// recognises them: docs/research/2026-12-23-caption-models.md.
+const WORDS_WRONG: &[(&str, [f64; 3])] = &[
+    ("cs", [74.9, 46.4, 14.5]),
+    ("sk", [68.6, 42.9, 12.1]),
+    ("en", [8.8, 6.4, 5.1]),
+    ("de", [25.2, 11.3, 5.9]),
+    ("pl", [38.8, 20.4, 8.6]),
+    ("es", [12.9, 6.8, 3.3]),
+    ("fr", [52.6, 15.3, 6.8]),
+    ("it", [18.2, 6.8, 2.2]),
+    ("uk", [44.3, 19.7, 7.9]),
+];
+
+/// How many times quicker than Most accurate each model is, on the graphics card and on the processor, measured there.
+const QUICKER: &[(&str, [u8; 2])] = &[(FAST, [6, 10]), (BALANCED, [3, 4])];
+
+/// A model with fewer words out of 100 wrong than this counts as good in a language.
+const GOOD: f64 = 15.0;
+
+/// Whether recognition runs on the graphics card. With `NUZKY_TEST_SPEECH_CPU` a debug build says the processor, so the
+/// UI flows check a computer without a graphics card on any machine; recognition itself does not change.
+pub fn on_gpu() -> bool {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("NUZKY_TEST_SPEECH_CPU").is_some() {
+        return false;
+    }
+    nuzky_analysis::use_gpu()
+}
+
+/// The model for this computer and `language`: on a graphics card with enough memory the most accurate one is quick
+/// enough; elsewhere a smaller one, the quickest where it is good in the language.
+pub fn recommended(language: &str) -> &'static str {
+    recommend(language, on_gpu() && !nuzky_analysis::small_card())
+}
+
+fn recommend(language: &str, strong_card: bool) -> &'static str {
+    if strong_card {
+        MOST_ACCURATE
+    } else if words_wrong(FAST, language).is_some_and(|wrong| wrong < GOOD) {
+        FAST
+    } else {
+        BALANCED
+    }
+}
+
+/// Words out of 100 `model` gets wrong in `language`, where that was measured.
+pub fn words_wrong(model: &str, language: &str) -> Option<f64> {
+    let at = MODELS.iter().position(|(id, ..)| *id == model)?;
+    WORDS_WRONG.iter().find(|(code, _)| *code == language).map(|(_, wrong)| wrong[at])
+}
+
+/// How many times quicker than the most accurate model `model` is on this computer; none for that model.
+pub fn quicker(model: &str) -> Option<u8> {
+    QUICKER.iter().find(|(id, _)| *id == model).map(|(_, [gpu, processor])| if on_gpu() { *gpu } else { *processor })
+}
+
+/// The languages `model` is good in.
+pub fn good_in(model: &str) -> Vec<&'static str> {
+    WORDS_WRONG
+        .iter()
+        .map(|(language, _)| *language)
+        .filter(|language| words_wrong(model, language).is_some_and(|wrong| wrong < GOOD))
+        .collect()
+}
+
+/// Bytes in MB, never 0 while bytes are left, so Download stays offered for the last half MB.
+pub fn mb(bytes: u64) -> u32 {
+    match bytes {
+        0 => 0,
+        bytes => ((bytes as f64 / 1_048_576.0).round() as u32).max(1),
+    }
+}
+
+/// What is left to download of model `id`'s own file.
+pub fn missing(id: &str) -> u64 {
+    MODELS
+        .iter()
+        .find(|(model, ..)| *model == id)
+        .map_or(0, |(.., file)| missing_model_bytes(&model_path(id), file.size))
+}
+
+fn most_accurate_downloaded() -> Option<&'static str> {
+    MODELS.iter().rev().map(|(id, ..)| *id).find(|id| missing(id) == 0)
+}
+
+/// The model captions use until the user picks one: the most accurate already downloaded, else the recommended one.
+pub fn automatic(language: &str) -> &'static str {
+    most_accurate_downloaded().unwrap_or_else(|| recommended(language))
+}
+
+/// The model an agent or the command line recognises with when none is named: the one the user picked, unless it is not
+/// downloaded, else the most accurate downloaded; none when no model is.
+pub fn ready() -> Option<&'static str> {
+    picked().filter(|id| missing(id) == 0).or_else(most_accurate_downloaded)
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Saved {
+    #[serde(default)]
+    model: Option<String>,
+}
+
+fn choice_path() -> Result<PathBuf> {
+    Ok(nuzky_engine::data_dir()
+        .context("SPEECH_MODEL_UNWRITABLE: this computer has no folder for Nuzky's data")?
+        .join("speech-model.json"))
+}
+
+/// The model the user picked for captions and transcripts; none while Nuzky chooses.
+pub fn picked() -> Option<&'static str> {
+    let saved: Saved = nuzky_session::read_settings(&choice_path().ok()?, "The captions model").unwrap_or_default();
+    MODELS.iter().map(|(id, ..)| *id).find(|id| saved.model.as_deref() == Some(id))
+}
+
+/// Keeps the user's pick for captions and transcripts. Picking the model Nuzky would use for `language` lets Nuzky
+/// choose again, so the choice goes on following the language and what is downloaded.
+pub fn pick(model: &str, language: &str) -> Result<()> {
+    keep(Some(known(model)?).filter(|id| *id != automatic(language)))
+}
+
+fn keep(model: Option<&str>) -> Result<()> {
+    let path = choice_path()?;
+    if model == picked() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(path.parent().context("SPEECH_MODEL_UNWRITABLE: no folder for Nuzky's settings")?)
+        .context("SPEECH_MODEL_UNWRITABLE: the captions model could not be saved")?;
+    nuzky_session::write_json_atomic(&path, &Saved { model: model.map(str::to_owned) })
+        .context("SPEECH_MODEL_UNWRITABLE: the captions model could not be saved")
+}
+
+fn known(id: &str) -> Result<&'static str> {
+    let ids = || MODELS.iter().map(|(id, ..)| *id);
+    ids().find(|model| *model == id).with_context(|| {
+        format!(
+            "UNKNOWN_MODEL: there is no caption model {id}. The models are {}.",
+            ids().collect::<Vec<_>>().join(", ")
+        )
+    })
+}
+
+/// Every caption model as Settings shows it for `language`, for agents and the command line.
+pub fn list(language: &str) -> Result<Value> {
+    nuzky_analysis::check_language(language)?;
+    let recommended = recommended(language);
+    let models = MODELS.iter().map(|(id, name, file)| {
+        let wrong = WORDS_WRONG.iter().map(|(code, _)| (code.to_string(), json!(words_wrong(id, code))));
+        json!({
+            "id": id, "name": name, "size_mb": mb(file.size), "download_mb": mb(missing(id)),
+            "downloaded": missing(id) == 0, "recommended": *id == recommended,
+            "words_wrong_percent": wrong.collect::<serde_json::Map<_, _>>(), "good_in": good_in(id),
+            "times_quicker_than_most_accurate": quicker(id),
+        })
+    });
+    Ok(json!({
+        "language": language, "recognises_on": if on_gpu() { "graphics card" } else { "processor" },
+        "picked_by_user": picked(), "used_without_model": ready(), "models": models.collect::<Vec<_>>(),
+    }))
+}
+
+fn missing_with_helpers(id: &str, language: &str) -> u64 {
+    missing(id)
+        + missing_model_bytes(&models_dir().join(VAD_MODEL), VAD_INTEGRITY.size)
+        + nuzky_analysis::align_model(language)
+            .map_or(0, |model| missing_model_bytes(&models_dir().join(model.file), model.size))
+}
+
+/// Checks that speech model `model` and what recognising `language` needs beside it can be downloaded and fit; answers
+/// the size of the model's own file.
+pub fn check_setup(model: &str, language: &str) -> Result<u64> {
+    let id = known(model)?;
+    nuzky_analysis::check_language(language)?;
+    check_room(missing_with_helpers(id, language))?;
+    Ok(MODELS.iter().find(|(model, ..)| *model == id).map_or(0, |(.., file)| file.size))
+}
+
+/// Downloads speech model `model` of `speech_size` bytes (`check_setup`), the voice detector and the word timing model
+/// of `language`, as one job reports them.
+pub fn download_setup(
+    model: &str,
+    speech_size: u64,
+    language: &str,
+    cancel: &AtomicBool,
+    report: &mut dyn FnMut(f32, Option<&str>),
+) -> Result<()> {
+    let align = nuzky_analysis::align_model(language);
+    let speech_bytes = speech_size + VAD_INTEGRITY.size;
+    let total = (speech_bytes + align.map_or(0, |model| model.size)) as f32;
+    download_speech(model, cancel, |value, phase| {
+        let (offset, size) =
+            if phase == "Downloading speech model" { (0, speech_size) } else { (speech_size, VAD_INTEGRITY.size) };
+        report((offset as f32 + value * size as f32) / total, Some(phase));
+    })?;
+    if let Some(model) = align {
+        let url = huggingface(model.url);
+        let integrity = Integrity { size: model.size, sha256: model.sha256 };
+        model_download::download(&url, &models_dir().join(model.file), integrity, cancel, |value| {
+            report((speech_bytes as f32 + value * model.size as f32) / total, Some("Downloading word timing model"));
+        })
+        .map_err(|error| download_failed(error, "word timing model"))?;
+    }
+    Ok(())
+}
+
+/// Deletes speech model `id`, and what was downloaded of it, to free its space; the next transcript with it downloads
+/// it again. When the user had picked it, Nuzky chooses again. Refused while speech is recognised or a speech
+/// model downloads anywhere on this computer.
+pub fn remove(id: &str) -> Result<()> {
+    let id = known(id)?;
+    let dir = models_dir();
+    let _recognition = held(
+        &dir.join(".recognition.lock"),
+        "MODEL_IN_USE: Wait for speech recognition to finish, then remove the model.",
+    )?;
+    // Any download of the setup, as the helpers go with the last model while another one may be on its way.
+    let speech = MODELS.iter().map(|(id, ..)| format!("ggml-{id}.bin"));
+    let helpers = ALIGN_MODELS.iter().map(|model| model.file).chain([VAD_MODEL]).map(str::to_owned);
+    let downloads = speech.chain(helpers).map(|file| {
+        held(
+            &dir.join(format!("{file}.lock")),
+            "MODEL_IN_USE: Wait for the speech model download to finish, then remove the model.",
+        )
+    });
+    let _downloads = downloads.collect::<Result<Vec<_>>>()?;
+    remove_files(&dir, id)?;
+    if picked() == Some(id) {
+        keep(None)?;
+    }
+    Ok(())
+}
+
+/// The lock file at `path`, held until dropped, or an error with `busy` while another process holds it. A lock that
+/// cannot be opened, as before anything was downloaded, holds nothing up.
+fn held(path: &Path, busy: &'static str) -> Result<Option<std::fs::File>> {
+    let options = std::fs::File::options().read(true).write(true).create(true).truncate(false).open(path);
+    let Ok(lock) = options else { return Ok(None) };
+    match lock.try_lock() {
+        Ok(()) => Ok(Some(lock)),
+        Err(std::fs::TryLockError::WouldBlock) => bail!(busy),
+        Err(std::fs::TryLockError::Error(_)) => Ok(None),
+    }
+}
+
+/// Removes speech model `id` and its partial downloads from `dir`. Once no speech model is left, the voice detector
+/// and the word timing models go too: only recognition uses them, and it downloads them again when needed.
+fn remove_files(dir: &Path, id: &str) -> std::io::Result<()> {
+    let remove = |file: &str| -> std::io::Result<()> {
+        let partial = format!("{file}.");
+        for entry in std::fs::read_dir(dir)?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let ours = name == file || (name.starts_with(&partial) && name.ends_with(".part"));
+            if ours && entry.file_type()?.is_file() {
+                std::fs::remove_file(entry.path())?;
+            }
+        }
+        Ok(())
+    };
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    remove(&format!("ggml-{id}.bin"))?;
+    if MODELS.iter().all(|(id, ..)| !dir.join(format!("ggml-{id}.bin")).exists()) {
+        remove(VAD_MODEL)?;
+        for model in ALIGN_MODELS {
+            remove(model.file)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removing_a_speech_model_frees_it_and_the_helpers_only_with_the_last_one() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tmp-test")
+            .join(format!("speech-remove-{}", nuzky_engine::edit::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str| std::fs::write(dir.join(name), b"model").unwrap();
+        let align = ALIGN_MODELS[0].file;
+        for name in ["ggml-base.bin", "ggml-small.bin", "ggml-base.bin.part", VAD_MODEL, align, "person.onnx"] {
+            file(name);
+        }
+        let there = |name: &str| dir.join(name).exists();
+
+        remove_files(&dir, FAST).unwrap();
+        assert!(!there("ggml-base.bin") && there("ggml-small.bin"));
+        assert!(!there("ggml-base.bin.part"), "its partial download stays behind");
+        assert!(there(VAD_MODEL) && there(align), "the other model still needs the helpers");
+
+        remove_files(&dir, BALANCED).unwrap();
+        assert!(!there("ggml-small.bin") && !there(VAD_MODEL) && !there(align), "nothing needs the helpers any more");
+        assert!(there("person.onnx"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

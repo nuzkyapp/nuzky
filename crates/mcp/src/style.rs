@@ -1755,7 +1755,7 @@ pub struct Hearing {
     pub timing: Timing,
 }
 
-/// The best installed model, or the one the app offers, and the word timing model downloaded on first use.
+/// The model the user picked or the best installed, or the one the app offers, and the word timing model downloaded on first use.
 impl Default for Hearing {
     fn default() -> Self {
         Self { model: best_model().into(), timing: Timing::Download }

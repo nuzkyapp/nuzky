@@ -7,10 +7,10 @@ import { askExportPath } from "./exportFolder";
 import { aiLocked, currentEpoch, enqueue, undoAction, useEditor, whenIdle } from "./store";
 import { CAPTION_STYLES } from "./presets";
 import { loadNames, rememberName, useNames } from "./names";
-import { DEFAULT_CUT_LEVEL, PAUSE_SPEEDS, SPEECH_LANGUAGES, SPEECH_MODEL_IDS, nameToSave, recommendSpeechModel, sameView } from "./transcript";
+import { DEFAULT_CUT_LEVEL, PAUSE_SPEEDS, SPEECH_LANGUAGES, SPEECH_MODEL_IDS, nameToSave, sameView } from "./transcript";
 import { formatDuration } from "./time";
 import type { CaptionLook } from "./textStyle";
-import type { CutLevelSource, SpeechSetup, TakeChosen, TranscriptCut, TranscriptView, WordsCorrected } from "./types";
+import type { CutLevelSource, TakeChosen, TranscriptCut, TranscriptView, WordsCorrected } from "./types";
 
 const LANGUAGE_KEY = "nuzky.speechLanguage";
 
@@ -27,35 +27,50 @@ function initialLanguage(): string {
 export function setSpeechLanguage(language: string) {
   localStorage.setItem(LANGUAGE_KEY, language);
   useSpeech.setState({ language });
-  void followDefaultModel();
+  void followModel();
 }
 
-const MODEL_KEY = "nuzky.speechModel";
+/** Where versions before 23 Dec 2026 kept the pick, which now stays in Nuzky's data folder for agents too. */
+const OLD_MODEL_KEY = "nuzky.speechModel";
 
-/** Whether a model was ever picked, in Get set up, Captions or Transcript. */
-export const speechModelPicked = () => SPEECH_MODEL_IDS.includes(localStorage.getItem(MODEL_KEY) ?? "");
+/** Picks so far and the last one being saved: a model read before or during a pick is older than it. */
+let picks = 0;
+let saved: Promise<void> = Promise.resolve();
+/** The last pick could not be saved, so it holds only until Nuzky closes. */
+let unsaved = false;
 
-/** Picks the model for Captions and Transcript and remembers it for next time. */
-export function setSpeechModel(model: string) {
-  localStorage.setItem(MODEL_KEY, model);
+/** Picks the model for Captions, Transcript and agents and remembers it; the one Nuzky would use lets it choose again. */
+export async function setSpeechModel(model: string) {
+  picks += 1;
   useSpeech.setState({ model });
-}
-
-/** The model used until one is picked: the most accurate already downloaded, as agents use, else the recommended one. */
-export function defaultSpeechModel(setup: SpeechSetup, language: string) {
-  const downloaded = SPEECH_MODEL_IDS.filter((id) => setup.models.find((m) => m.id === id)?.missingMb === 0).at(-1);
-  return downloaded ?? recommendSpeechModel(language, setup);
-}
-
-/**
- * Until a model is picked, Captions, Transcript and the AI's question to download one use the default model; while it
- * is unknown, the most accurate.
- */
-export async function followDefaultModel() {
-  if (speechModelPicked()) return;
   const { language } = useSpeech.getState();
+  // After the pick before it, so the last one stays.
+  saved = saved.then(() => api.pickSpeechModel(model, language)).then(
+    () => void (unsaved = false),
+    (e) => {
+      unsaved = true;
+      useEditor.getState().toast({ kind: "error", text: plainError(errorText(e)) });
+    },
+  );
+  await saved;
+}
+
+async function moveOldPick(language: string) {
+  const old = localStorage.getItem(OLD_MODEL_KEY);
+  if (old === null) return;
+  if (SPEECH_MODEL_IDS.includes(old)) await api.pickSpeechModel(old, language);
+  localStorage.removeItem(OLD_MODEL_KEY);
+}
+
+/** Captions, Transcript and the AI's question to download a model use the one picked, else the one Nuzky chooses. */
+export async function followModel() {
+  const { language } = useSpeech.getState();
+  const at = picks;
+  await saved;
+  if (unsaved) return;
+  await moveOldPick(language).catch(() => {});
   const setup = await api.speechSetup(language).catch(() => null);
-  if (setup && !speechModelPicked() && useSpeech.getState().language === language) useSpeech.setState({ model: defaultSpeechModel(setup, language) });
+  if (setup && at === picks && useSpeech.getState().language === language) useSpeech.setState({ model: setup.picked ?? setup.automatic });
 }
 
 interface SpeechState {
@@ -103,7 +118,7 @@ export function setShowCuts(show: boolean) {
 }
 
 export const useSpeech = create<SpeechState>(() => ({
-  model: speechModelPicked() ? localStorage.getItem(MODEL_KEY)! : "large-v3-turbo-q5_0",
+  model: "large-v3-turbo-q5_0",
   language: initialLanguage(),
   captionWords: 0,
   captionLines: null,
@@ -213,7 +228,7 @@ export async function startSpeech(captions: CaptionLook | null, refresh = false,
   if (captions && aiLocked()) return;
   // Taken before waiting, so a project opened meanwhile refuses the request instead of running it.
   const epoch = currentEpoch();
-  await followDefaultModel();
+  await followModel();
   const { model, language, captionWords } = useSpeech.getState();
   // The backend transcribes the project as it is when the job starts; wait for queued edits.
   await whenIdle();
