@@ -2489,7 +2489,7 @@ pub fn spoken_language(derived: &Derived) -> Option<String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use nuzky_engine::model::{Asset, AssetKind};
+    use nuzky_engine::model::Asset;
 
     /// Stop in the moment a download is checked left a voice that looked downloaded and could not read.
     #[test]
@@ -2561,18 +2561,12 @@ pub(crate) mod tests {
                     id: "talk".into(),
                     name: "talk".into(),
                     path: std::env::temp_dir().join("talk.mov").to_string_lossy().into(),
-                    kind: AssetKind::Video,
                     duration_us: 10_000_000,
                     width: 1080,
                     height: 1920,
                     fps: 30.0,
                     has_audio: true,
-                    rotation: 0,
-                    mirror: false,
-                    credit: None,
-                    part: None,
-                    empty_shot: false,
-                    speech: None,
+                    ..Asset::default()
                 }],
             })
             .unwrap();
@@ -2651,18 +2645,12 @@ pub(crate) mod tests {
                     id: "broll".into(),
                     name: "broll".into(),
                     path: std::env::temp_dir().join("broll.mov").to_string_lossy().into(),
-                    kind: AssetKind::Video,
                     duration_us: 6_000_000,
                     width: 1080,
                     height: 1920,
                     fps: 30.0,
                     has_audio: true,
-                    rotation: 0,
-                    mirror: false,
-                    credit: None,
-                    part: None,
-                    empty_shot: false,
-                    speech: None,
+                    ..Asset::default()
                 }],
             })
             .unwrap();

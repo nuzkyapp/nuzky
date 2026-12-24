@@ -9,7 +9,7 @@ use std::{path::Path, process::Command, sync::atomic::AtomicBool};
 
 /// HLG signal of a phone shot: greys from shadows to highlights, skin, a lit wall and a red that only BT.2020 holds.
 /// Phones put faces and walls around and above HDR reference white (75 %).
-const PATCHES: [[f64; 3]; 8] =
+pub const PATCHES: [[f64; 3]; 8] =
     [[0.25; 3], [0.5; 3], [0.75; 3], [0.85; 3], [0.95; 3], [0.62, 0.55, 0.50], [0.85, 0.83, 0.76], [0.70, 0.30, 0.25]];
 /// SDR BT.709 colours of a screen recording or a title: white, mid grey, black, red, skin.
 const SDR: [[u8; 3]; 5] = [[255; 3], [128; 3], [0; 3], [255, 0, 0], [200, 150, 120]];
@@ -40,17 +40,8 @@ fn sdr_to_hlg(rgb: [u8; 3]) -> [f64; 3] {
     })
 }
 
-fn has_x265() -> bool {
-    let encoders = run(Command::new("ffmpeg").args(["-hide_banner", "-encoders"])).stdout;
-    let found = String::from_utf8_lossy(&encoders).contains("libx265");
-    if !found {
-        eprintln!("SKIP: ffmpeg without libx265");
-    }
-    found
-}
-
 /// A phone's HDR clip of the patches side by side, 10-bit HEVC with the given transfer.
-fn phone_clip(d: &Path, transfer: &str) -> std::path::PathBuf {
+pub fn phone_clip(d: &Path, transfer: &str) -> std::path::PathBuf {
     phone_clip_of(d, transfer, &PATCHES)
 }
 
@@ -66,8 +57,14 @@ fn phone_clip_of(d: &Path, transfer: &str, patches: &[[f64; 3]; 8]) -> std::path
     }
     std::fs::write(&source, ppm).unwrap();
     let path = d.join(format!("{transfer}.mov"));
+    // PQ declares a 1000 nit peak like phone HDR10. Nuzky reads the light the same with any peak, as Apple does.
+    let metadata = if pq {
+        ":master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400"
+    } else {
+        ""
+    };
     let x265 = format!(
-        "pools=1:frame-threads=1:log-level=error:crf=4:colorprim=bt2020:transfer={transfer}:colormatrix=bt2020nc:range=limited"
+        "pools=1:frame-threads=1:log-level=error:crf=4:colorprim=bt2020:transfer={transfer}:colormatrix=bt2020nc:range=limited{metadata}"
     );
     let yuv = "scale=in_range=pc:out_color_matrix=bt2020nc:out_range=tv,format=yuv420p10le";
     let input = source.to_str().unwrap();
@@ -133,7 +130,7 @@ fn hdr_options() -> ExportOptions {
 
 #[test]
 fn hdr_export_keeps_the_light_of_hlg_and_pq_and_puts_sdr_at_reference_white() {
-    if !available() || !has_x265() {
+    if !available() || !has_encoder("libx265") {
         return;
     }
     let d = dir("hdr-export");
@@ -219,7 +216,7 @@ fn hdr_export_refuses_a_video_without_hdr_footage() {
 
 #[test]
 fn hdr_export_draws_dissolves_blurred_backgrounds_crops_and_text() {
-    if !available() || !has_x265() {
+    if !available() || !has_encoder("libx265") {
         return;
     }
     let d = dir("hdr-export-layers");
@@ -265,7 +262,7 @@ fn hdr_export_draws_dissolves_blurred_backgrounds_crops_and_text() {
 /// where they start and, for those that only move the picture, all the way.
 #[test]
 fn hdr_export_keeps_the_light_through_transitions_that_draw_an_effect() {
-    if !available() || !has_x265() {
+    if !available() || !has_encoder("libx265") {
         return;
     }
     use TransitionKind::*;

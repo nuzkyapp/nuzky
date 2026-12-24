@@ -1855,17 +1855,11 @@ mod tests {
             name: "x".into(),
             path: "/x.jpg".into(),
             kind: AssetKind::Image,
-            duration_us: 0,
             width: 2,
             height: 3,
-            fps: 0.0,
-            has_audio: false,
             rotation: 90,
             mirror: true,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..Asset::default()
         };
         let (out, w, h) = orient(&pixels, 3, 2, &asset);
         assert_eq!(

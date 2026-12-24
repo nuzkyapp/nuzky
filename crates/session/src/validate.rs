@@ -921,6 +921,21 @@ mod tests {
         model::{Adjust, Asset},
     };
 
+    fn asset(id: &str, kind: AssetKind) -> Asset {
+        let still = kind == AssetKind::Image;
+        Asset {
+            id: id.into(),
+            name: id.into(),
+            path: std::env::temp_dir().join(id).to_string_lossy().into(),
+            kind,
+            duration_us: if still { 0 } else { 1_000_000 },
+            width: 16,
+            height: 16,
+            has_audio: !still,
+            ..Asset::default()
+        }
+    }
+
     #[test]
     fn the_largest_shape_stays_valid_on_every_canvas_and_a_wrong_one_is_refused() {
         use nuzky_engine::model::{ShapeKind, ShapeStyle};
@@ -995,24 +1010,7 @@ mod tests {
     #[test]
     fn shape_border_bounds_follow_canvas_short_side() {
         let mut project = Project::new("border bounds");
-        let asset = Asset {
-            id: "image".into(),
-            name: "Image".into(),
-            path: std::env::temp_dir().join("border.png").to_string_lossy().into(),
-            kind: AssetKind::Image,
-            duration_us: 0,
-            width: 1080,
-            height: 1920,
-            fps: 0.0,
-            has_audio: false,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
-        };
-        project.apply(EditCmd::AddAssets { assets: vec![asset] }).unwrap();
+        project.apply(EditCmd::AddAssets { assets: vec![asset("image", AssetKind::Image)] }).unwrap();
         project.apply(EditCmd::AddClip { asset_id: "image".into(), start_us: None, track_id: None }).unwrap();
         for (width, height, border, valid) in
             [(2160, 3840, 200.0, true), (2160, 3840, 201.0, false), (1080, 1920, 101.0, false)]
@@ -1056,23 +1054,7 @@ mod tests {
     #[test]
     fn asset_paths_must_be_absolute_and_local_but_may_be_missing() {
         let mut project = Project::new("paths");
-        project.assets.push(Asset {
-            id: "clip".into(),
-            name: "Clip".into(),
-            path: std::env::temp_dir().join("missing/clip.mp4").to_string_lossy().into(),
-            kind: AssetKind::Video,
-            duration_us: 1_000_000,
-            width: 1080,
-            height: 1920,
-            fps: 30.0,
-            has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
-        });
+        project.assets.push(asset("clip", AssetKind::Video));
         validate(&project).unwrap();
         for path in [
             "http://host/x.mp4",
@@ -1101,17 +1083,6 @@ mod tests {
     fn sound_credits_link_only_to_web_pages() {
         let mut project = Project::new("credits");
         project.assets.push(Asset {
-            id: "song".into(),
-            name: "Song".into(),
-            path: std::env::temp_dir().join("song.mp3").to_string_lossy().into(),
-            kind: AssetKind::Audio,
-            duration_us: 1_000_000,
-            width: 0,
-            height: 0,
-            fps: 0.0,
-            has_audio: true,
-            rotation: 0,
-            mirror: false,
             credit: Some(nuzky_engine::model::Credit {
                 source: "openverse".into(),
                 id: "b386828e".into(),
@@ -1122,9 +1093,7 @@ mod tests {
                 license_url: "https://creativecommons.org/licenses/by/3.0/".into(),
                 url: "https://www.jamendo.com/track/317391".into(),
             }),
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..asset("song", AssetKind::Audio)
         });
         validate(&project).unwrap();
         for bad in ["javascript:alert(1)", "file:///etc/passwd", "http://example.org", "https://a b"] {
@@ -1252,23 +1221,7 @@ mod tests {
     #[test]
     fn new_color_adjustments_reject_non_finite_values() {
         let mut project = Project::new("color validation");
-        project.assets.push(Asset {
-            id: "ramp".into(),
-            name: "Ramp".into(),
-            path: std::env::temp_dir().join("ramp.ppm").to_string_lossy().into(),
-            kind: AssetKind::Image,
-            duration_us: 0,
-            width: 256,
-            height: 16,
-            fps: 0.0,
-            has_audio: false,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
-        });
+        project.assets.push(asset("ramp", AssetKind::Image));
         project.apply(EditCmd::AddClip { asset_id: "ramp".into(), start_us: None, track_id: None }).unwrap();
         validate(&project).unwrap();
         for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, 0.5, 1.0] {
@@ -1413,24 +1366,8 @@ mod tests {
     #[test]
     fn clean_voice_needs_a_clip_with_sound() {
         let mut project = Project::new("clean voice");
-        for (id, kind, sound) in [("photo", AssetKind::Image, false), ("take", AssetKind::Video, true)] {
-            project.assets.push(Asset {
-                id: id.into(),
-                name: id.into(),
-                path: std::env::temp_dir().join(id).to_string_lossy().into(),
-                kind,
-                duration_us: if sound { 2_000_000 } else { 0 },
-                width: 16,
-                height: 16,
-                fps: 30.0,
-                has_audio: sound,
-                rotation: 0,
-                mirror: false,
-                credit: None,
-                part: None,
-                empty_shot: false,
-                speech: None,
-            });
+        for (id, kind) in [("photo", AssetKind::Image), ("take", AssetKind::Video)] {
+            project.assets.push(asset(id, kind));
             project.apply(EditCmd::AddClip { asset_id: id.into(), start_us: None, track_id: None }).unwrap();
         }
         validate(&project).unwrap();
@@ -1502,23 +1439,7 @@ mod tests {
     #[test]
     fn effects_are_checked_for_shape_only() {
         let mut project = Project::new("effects");
-        project.assets.push(Asset {
-            id: "take".into(),
-            name: "take".into(),
-            path: std::env::temp_dir().join("take.mp4").to_string_lossy().into(),
-            kind: AssetKind::Video,
-            duration_us: 2_000_000,
-            width: 16,
-            height: 16,
-            fps: 30.0,
-            has_audio: false,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
-        });
+        project.assets.push(asset("take", AssetKind::Video));
         project.apply(EditCmd::AddClip { asset_id: "take".into(), start_us: None, track_id: None }).unwrap();
         let effect = serde_json::json!({"plugin": "not-installed", "effect": "vhs", "name": "VHS", "version": "1.0.0",
             "params": {"amount": 0.5, "lines": true, "tint": "#FF8800"}});

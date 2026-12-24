@@ -1,16 +1,25 @@
-use crate::qa_support::*;
+use crate::{
+    qa_export::options,
+    qa_hdr_export::{PATCHES, phone_clip},
+    qa_retime::counter,
+    qa_support::*,
+};
 use nuzky_engine::{
     Renderer, Wait,
+    export::export,
     media::{VideoDecoder, decode_size, probe},
     model::*,
     worker::{Missed, Patience, VideoWorker},
 };
 use std::{
     path::Path,
-    process::Command,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
+
+fn export_to(project: &Project, cache: &Path, out: &Path) {
+    export(project, cache, out, &options(), &AtomicBool::new(false), |_| {}).unwrap();
+}
 
 fn check_seek(path: &Path, extra_times: &[i64]) {
     let timestamps = pts(path);
@@ -68,29 +77,7 @@ fn cfr_h264_long_gop_b_frames_seek_matches_ffmpeg_pts_and_pixels() {
     let mut failures = Vec::new();
     for rate in ["25", "30000/1001", "30", "60"] {
         let path = d.join(format!("counter-{}.mp4", rate.replace('/', "_")));
-        ff(
-            &[
-                "-f",
-                "lavfi",
-                "-i",
-                &format!("testsrc2=size=96x64:rate={rate}:duration={}", if rate == "25" { 10.4 } else { 3.0 }),
-                "-vf",
-                "drawtext=text='%{n}':x=4:y=4:fontsize=22:fontcolor=white:box=1:boxcolor=black",
-                "-c:v",
-                "libx264",
-                "-threads",
-                "2",
-                "-g",
-                "250",
-                "-bf",
-                "3",
-                "-crf",
-                "18",
-                "-pix_fmt",
-                "yuv420p",
-            ],
-            &path,
-        );
+        counter(&path, rate, if rate == "25" { 10.4 } else { 3.0 }, "250");
         if std::panic::catch_unwind(|| check_seek(&path, &[])).is_err() {
             failures.push(rate);
         }
@@ -103,8 +90,6 @@ fn vfr_and_hevc_10_bit_seek_matches_ffmpeg() {
         return;
     }
     let d = dir("seek-vfr-hevc");
-    let encoders = run(Command::new("ffmpeg").args(["-hide_banner", "-encoders"]));
-    let has_x265 = String::from_utf8_lossy(&encoders.stdout).contains("libx265");
     let mut failures = Vec::new();
     for hevc in [false, true] {
         let path = d.join(if hevc { "hevc10.mp4" } else { "vfr.mp4" });
@@ -112,7 +97,7 @@ fn vfr_and_hevc_10_bit_seek_matches_ffmpeg() {
         let vaapi_filter = format!("{filter},format=p010le,hwupload");
         let mut args =
             vec!["-f", "lavfi", "-i", "testsrc2=size=96x64:rate=30:duration=2", "-vf", filter, "-fps_mode", "vfr"];
-        if hevc && has_x265 {
+        if hevc && has_encoder("libx265") {
             // Centre-sited chroma: from FFmpeg 9.1 the CLI places the usual left-sited chroma where the file says, half
             // a pixel from where the engine's swscale context, which takes every file as centre-sited, draws it.
             args.extend([
@@ -141,21 +126,16 @@ fn vfr_and_hevc_10_bit_seek_matches_ffmpeg() {
 /// on the same frames as FFmpeg after every seek, also with B-frames.
 #[test]
 fn hevc_with_wavefronts_seeks_match_ffmpeg() {
-    if !available() {
-        return;
-    }
-    let encoders =
-        String::from_utf8_lossy(&run(Command::new("ffmpeg").args(["-hide_banner", "-encoders"])).stdout).into_owned();
     let d = dir("seek-hevc-wavefronts");
     let source = ["-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=2"];
     let mut checked = 0;
-    if encoders.contains("libx265") {
+    if has_encoder("libx265") {
         let path = d.join("x265.mp4");
         ff(&[&source[..], &["-c:v", "libx265", "-x265-params", "keyint=30:bframes=3:log-level=error"]].concat(), &path);
         check_seek(&path, &[]);
         checked += 1;
     }
-    if encoders.contains("hevc_videotoolbox") {
+    if has_encoder("hevc_videotoolbox") {
         let path = d.join("apple.mov");
         // GitHub's macOS runners have no hardware HEVC encoder; NV12 lets Apple's software one skip the pixel
         // conversion inside VideoToolbox, which fails there too (-12905).
@@ -372,13 +352,7 @@ fn saturated_png_colours_match_ffmpeg_in_preview_thumbnails_and_export() {
 
             // The export is BT.709 4:2:0 in limited range.
             let out = d.join(format!("{w}x{h}-{pix}.mp4"));
-            let options = nuzky_engine::export::ExportOptions {
-                preset: "ultrafast".into(),
-                replace_existing: true,
-                ..Default::default()
-            };
-            let cancel = std::sync::atomic::AtomicBool::new(false);
-            nuzky_engine::export::export(&timeline, &d.join("cache"), &out, &options, &cancel, |_| {}).unwrap();
+            export_to(&timeline, &d.join("cache"), &out);
             let through_yuv = format!(
                 "{over_black},scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,scale=in_color_matrix=bt709:in_range=tv:flags={SWS_FLAGS}"
             );
@@ -489,16 +463,12 @@ fn sdr_bt709_matches_an_exact_conversion_at_every_size() {
         return;
     }
     let ((cols, rows), (fw, fh)) = (LEVEL_PATCHES, LEVEL_FRAME);
-    let encoders =
-        String::from_utf8_lossy(&run(Command::new("ffmpeg").args(["-hide_banner", "-encoders"])).stdout).into_owned();
     let h264 = ["-c:v", "libx264"];
     // As an iPhone records SDR: HEVC tagged hvc1 in a QuickTime file.
     let hevc = ["-c:v", "libx265", "-x265-params", "log-level=error:pools=1:frame-threads=1", "-tag:v", "hvc1"];
     let mut files = vec![("h264.mp4", false, &h264[..]), ("h264-full.mp4", true, &h264[..])];
-    if encoders.contains("libx265") {
+    if has_encoder("libx265") {
         files.push(("iphone-hevc.mov", false, &hevc[..]));
-    } else {
-        eprintln!("SKIP: HEVC, ffmpeg without libx265");
     }
     let d = dir("sdr-levels");
     let mut renderer = Renderer::new().unwrap();
@@ -549,13 +519,7 @@ fn sdr_bt709_matches_an_exact_conversion_at_every_size() {
         // Exported smaller than the file, read back as BT.709 in limited range.
         (timeline.canvas.width, timeline.canvas.height) = (1280, 720);
         let out = d.join(format!("{name}-720p.mp4"));
-        let options = nuzky_engine::export::ExportOptions {
-            preset: "ultrafast".into(),
-            replace_existing: true,
-            ..Default::default()
-        };
-        let cancel = std::sync::atomic::AtomicBool::new(false);
-        nuzky_engine::export::export(&timeline, &d.join("cache"), &out, &options, &cancel, |_| {}).unwrap();
+        export_to(&timeline, &d.join("cache"), &out);
         let (_, e) = VideoDecoder::open(&out).unwrap().next_frame().unwrap().unwrap();
         assert_eq!(e.color_range(), ffmpeg_next::color::Range::MPEG);
         let to_rgba = |i: usize| bt709_rgb(yuv_at(&e, i % 1280, i / 1280), false).map(|c| c.round() as u8);
@@ -578,13 +542,7 @@ fn sdr_bt709_matches_an_exact_conversion_at_every_size() {
 // BT.2020 of the decoded Y'CbCr, worked out by hand.
 #[test]
 fn hdr_bt2020_matches_an_exact_conversion_at_every_size() {
-    if !available() {
-        return;
-    }
-    let encoders =
-        String::from_utf8_lossy(&run(Command::new("ffmpeg").args(["-hide_banner", "-encoders"])).stdout).into_owned();
-    if !encoders.contains("libx265") {
-        eprintln!("SKIP: ffmpeg without libx265");
+    if !has_encoder("libx265") {
         return;
     }
     let ((cols, rows), (fw, fh)) = (LEVEL_PATCHES, LEVEL_FRAME);
@@ -840,29 +798,7 @@ fn mpeg_ts_seek_matches_ffmpeg_pts_and_pixels() {
     }
     let d = dir("seek-mpegts");
     let path = d.join("counter.ts");
-    ff(
-        &[
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=size=96x64:rate=25:duration=10",
-            "-vf",
-            "drawtext=text='%{n}':x=4:y=4:fontsize=22:fontcolor=white:box=1:boxcolor=black",
-            "-c:v",
-            "libx264",
-            "-threads",
-            "2",
-            "-g",
-            "50",
-            "-bf",
-            "3",
-            "-crf",
-            "18",
-            "-pix_fmt",
-            "yuv420p",
-        ],
-        &path,
-    );
+    counter(&path, "25", 10.0, "50");
     // Keyframes every 2 s. Without an index the demuxer lands after the keyframe, so the decoder
     // used to start at the next one: up to a GOP late, or nothing at all in the last GOP.
     check_seek(&path, &[1_999_999, 3_960_000, 3_999_999, 4_000_000, 7_999_999, 9_000_000, 2_000_000]);
@@ -870,39 +806,10 @@ fn mpeg_ts_seek_matches_ffmpeg_pts_and_pixels() {
 
 #[test]
 fn hlg_and_pq_sources_are_tone_mapped_like_apples_hlg_conversion() {
-    if !available() {
+    if !has_encoder("libx265") {
         return;
     }
-    let encoders =
-        String::from_utf8_lossy(&run(Command::new("ffmpeg").args(["-hide_banner", "-encoders"])).stdout).into_owned();
-    if !encoders.contains("libx265") {
-        eprintln!("SKIP: ffmpeg without libx265");
-        return;
-    }
-    // HLG signal of a phone shot: greys from shadows to highlights, skin, a lit wall and a red that only
-    // looks saturated once converted from BT.2020. Phones put faces and walls around and above HDR
-    // reference white (75 %).
-    const PATCHES: [[f64; 3]; 8] = [
-        [0.25; 3],
-        [0.5; 3],
-        [0.75; 3],
-        [0.85; 3],
-        [0.95; 3],
-        [0.62, 0.55, 0.50],
-        [0.85, 0.83, 0.76],
-        [0.70, 0.30, 0.25],
-    ];
-    // The same light as PQ: HLG on its nominal 1000 nit display, then the PQ curve.
-    let hlg_to_pq = |e: [f64; 3]| -> [f64; 3] {
-        let scene =
-            e.map(|v| if v <= 0.5 { v * v / 3.0 } else { (((v - 0.55991073) / 0.17883277).exp() + 0.28466892) / 12.0 });
-        let luma = 0.2627 * scene[0] + 0.678 * scene[1] + 0.0593 * scene[2];
-        scene.map(|s| {
-            let y = (luma.powf(0.2) * s / 10.0).powf(0.1593017578125);
-            ((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y)).powf(78.84375)
-        })
-    };
-    // What Apple's SDR conversion shows for the HLG patches encoded as below: avconvert -p
+    // What Apple's SDR conversion shows for the HLG patches of `phone_clip`: avconvert -p
     // PresetHighestQuality on macOS 27.0.1, read back from the centres of its BT.709 patches. The checks run
     // on Linux, which has no AVFoundation.
     const APPLE: [[f64; 3]; 8] = [
@@ -918,30 +825,7 @@ fn hlg_and_pq_sources_are_tone_mapped_like_apples_hlg_conversion() {
     let d = dir("hdr");
     let mut renderer = Renderer::new().unwrap();
     for transfer in ["arib-std-b67", "smpte2084"] {
-        let pq = transfer == "smpte2084";
-        let source = d.join(format!("{transfer}.ppm"));
-        let mut ppm = b"P6\n640 80\n65535\n".to_vec();
-        for _ in 0..80 {
-            for x in 0..640 {
-                let patch = if pq { hlg_to_pq(PATCHES[x / 80]) } else { PATCHES[x / 80] };
-                ppm.extend(patch.iter().flat_map(|v| ((v * 65535.0).round() as u16).to_be_bytes()));
-            }
-        }
-        std::fs::write(&source, ppm).unwrap();
-        let path = d.join(format!("{transfer}.mp4"));
-        // PQ declares a 1000 nit peak like phone HDR10. Nuzky reads the light the same with any peak, as
-        // Apple does.
-        let metadata = if pq {
-            ":master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400"
-        } else {
-            ""
-        };
-        let x265 = format!(
-            "pools=1:frame-threads=1:log-level=error:crf=4:colorprim=bt2020:transfer={transfer}:colormatrix=bt2020nc:range=limited{metadata}"
-        );
-        let input = source.to_str().unwrap();
-        let yuv = "scale=in_range=pc:out_color_matrix=bt2020nc:out_range=tv,format=yuv420p10le";
-        ff(&["-i", input, "-vf", yuv, "-c:v", "libx265", "-x265-params", &x265, "-frames:v", "1"], &path);
+        let path = phone_clip(&d, transfer);
         let frame = renderer.render(&project(&path, 200_000), 0, 640, 80, Wait::Exact, false).unwrap();
         let patch = |rgba: &[u8], i: usize| -> [f64; 3] {
             let pixels: Vec<&[u8]> = (20..60)
@@ -1056,13 +940,7 @@ fn masks_alone_and_together_match_ffmpeg_in_preview_and_export() {
 
     // The export draws the same masks: the frame through BT.709 4:2:0 as FFmpeg's reference goes through it.
     let out = d.join("masks.mp4");
-    let options = nuzky_engine::export::ExportOptions {
-        preset: "ultrafast".into(),
-        replace_existing: true,
-        ..Default::default()
-    };
-    let cancel = std::sync::atomic::AtomicBool::new(false);
-    nuzky_engine::export::export(&p, &d.join("cache"), &out, &options, &cancel, |_| {}).unwrap();
+    export_to(&p, &d.join("cache"), &out);
     let reference = d.join("masks-reference.png");
     std::fs::write(d.join("masks-reference.rgba"), &ours).unwrap();
     ff(

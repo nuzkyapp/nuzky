@@ -171,18 +171,11 @@ fn missing_models_fail_with_a_code_before_any_work() {
         id: "a".into(),
         name: "a.mp4".into(),
         path: empty.join("a.mp4").to_string_lossy().into(),
-        kind: nuzky_engine::model::AssetKind::Video,
         duration_us: 1_000_000,
         width: 1080,
         height: 1920,
         fps: 30.0,
-        has_audio: false,
-        rotation: 0,
-        mirror: false,
-        credit: None,
-        part: None,
-        empty_shot: false,
-        speech: None,
+        ..nuzky_engine::model::Asset::default()
     };
     let chunks = std::collections::BTreeSet::from([0]);
     let error =

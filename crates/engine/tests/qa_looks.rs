@@ -61,25 +61,6 @@ fn exported_and_previewed(p: &Project, d: &Path, times: &[i64]) -> Vec<(Vec<u8>,
         .collect()
 }
 
-/// RGBA `w` × `h` shrunk to half by averaging each 2 × 2 block.
-fn half(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
-    let (w, h) = (w as usize, h as usize);
-    let at = |x: usize, y: usize, c: usize| rgba[(y * w + x) * 4 + c] as u32;
-    (0..h / 2)
-        .flat_map(|y| (0..w / 2).map(move |x| (x, y)))
-        .flat_map(|(x, y)| {
-            (0..4).map(move |c| {
-                ((at(2 * x, 2 * y, c)
-                    + at(2 * x + 1, 2 * y, c)
-                    + at(2 * x, 2 * y + 1, c)
-                    + at(2 * x + 1, 2 * y + 1, c)
-                    + 2)
-                    / 4) as u8
-            })
-        })
-        .collect()
-}
-
 #[test]
 fn nuzkys_own_effects_draw_without_plugins_and_export_as_previewed() {
     if !available() {

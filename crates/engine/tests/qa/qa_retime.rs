@@ -24,14 +24,14 @@ fn update(p: &mut Project, mut edit: serde_json::Value) {
     apply(p, edit);
 }
 
-/// A 4 s counter at 30 fps with two-second GOPs and B-frames, so playing backwards crosses keyframes.
-fn counter(path: &Path) {
+/// Numbered frames in H.264 with B-frames and a keyframe every `gop` of them.
+pub fn counter(path: &Path, rate: &str, seconds: f64, gop: &str) {
     ff(
         &[
             "-f",
             "lavfi",
             "-i",
-            "testsrc2=size=96x64:rate=30:duration=4",
+            &format!("testsrc2=size=96x64:rate={rate}:duration={seconds}"),
             "-vf",
             "drawtext=text='%{n}':x=4:y=4:fontsize=22:fontcolor=white:box=1:boxcolor=black",
             "-c:v",
@@ -39,7 +39,7 @@ fn counter(path: &Path) {
             "-threads",
             "2",
             "-g",
-            "60",
+            gop,
             "-bf",
             "3",
             "-crf",
@@ -97,7 +97,7 @@ fn reversed_and_ramped_clips_show_the_frames_ffmpeg_decodes_there_in_preview_and
     }
     let d = dir("retime-frames");
     let source = d.join("counter.mp4");
-    counter(&source);
+    counter(&source, "30", 4.0, "60");
     let pts = pts(&source);
     let truth = raw(&source, &[]);
     let frame_len = 96 * 64 * 4;
@@ -182,7 +182,7 @@ fn backwards_playback_that_jumps_or_pauses_shows_the_frame_there() {
     }
     let d = dir("retime-jump");
     let source = d.join("counter.mp4");
-    counter(&source);
+    counter(&source, "30", 4.0, "60");
     let pts = pts(&source);
     let frame_of = |t: i64| pts[pts.iter().rposition(|&p| p <= t).unwrap()];
     let mut worker = VideoWorker::spawn(source);

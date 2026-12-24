@@ -17,7 +17,7 @@ use std::{
 fn source(path: &Path) {
     ff(&["-f", "lavfi", "-i", "color=red:s=64x64:r=25:d=0.4", "-c:v", "libx264", "-threads", "2"], path);
 }
-fn options() -> ExportOptions {
+pub fn options() -> ExportOptions {
     ExportOptions { preset: "ultrafast".into(), replace_existing: true, ..ExportOptions::default() }
 }
 #[test]
@@ -207,30 +207,15 @@ fn export_of_a_part_holds_only_that_part_of_the_timeline() {
     want.extend(["blue"; 10]);
     assert_eq!(colours, want, "frames 1.24 s to 2.0 s are green, 2.0 s to 2.4 s blue");
 
-    let sound =
-        run(Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&out).args(["-f", "f32le", "-ac", "1", "-"])).stdout;
-    let sound: Vec<f32> = sound.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect();
+    let sound = decode(&out, &[]);
     // A tone's amplitude over a quarter of a second of the file from `at`, which holds whole periods of each.
-    let tone = |hz: f64, at: f64| {
-        let start = (at * 48_000.0) as usize;
-        let (mut re, mut im) = (0.0, 0.0);
-        for (n, x) in sound[start..start + 12_000].iter().enumerate() {
-            let a = std::f64::consts::TAU * hz * n as f64 / 48_000.0;
-            (re, im) = (re + f64::from(*x) * a.cos(), im + f64::from(*x) * a.sin());
-        }
-        2.0 * (re * re + im * im).sqrt() / 12_000.0
-    };
+    let tone = |hz: f64, at: f64| amplitude(&sound[(at * 48_000.0) as usize * CHANNELS..][..12_000 * CHANNELS], hz);
     let heard = |at: f64| [440.0, 660.0, 880.0, 300.0, 1000.0].map(|hz| tone(hz, at) > 0.03);
     assert_eq!(heard(0.0), [false, true, false, true, false], "green's 660 Hz and the music's 300 Hz first");
     assert_eq!(heard(0.8), [false, false, true, false, true], "blue's 880 Hz and the music's 1000 Hz from 2.0 s");
     // The last AAC frame runs past the part; the beep the timeline plays from 2.4 s stays out of it. The file's last
     // 512 samples lie past the part whether or not the decoder trims the encoder's delay.
-    let (mut re, mut im) = (0.0, 0.0);
-    for (n, x) in sound[sound.len() - 512..].iter().enumerate() {
-        let a = std::f64::consts::TAU * 3000.0 * n as f64 / 48_000.0;
-        (re, im) = (re + f64::from(*x) * a.cos(), im + f64::from(*x) * a.sin());
-    }
-    let beep = 2.0 * (re * re + im * im).sqrt() / 512.0;
+    let beep = amplitude(&sound[sound.len() - 512 * CHANNELS..], 3000.0);
     assert!(beep < 0.01, "the beep after the part is heard at {beep}");
 
     // The check finds stretches in the file's own time and looks at the frames on each side of the cut at 2.0 s.
@@ -245,11 +230,7 @@ fn export_of_a_part_holds_only_that_part_of_the_timeline() {
     let wav = d.join("part.wav");
     let alone = ExportOptions { audio_only: true, ..part.clone() };
     export(&p, &cache, &wav, &alone, &AtomicBool::new(false), |_| {}).unwrap();
-    let samples = |path: &Path| {
-        let bytes = run(Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(path).args(["-f", "f32le", "-"])).stdout;
-        bytes.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect::<Vec<f32>>()
-    };
-    let got = samples(&wav);
+    let got = decode(&wav, &[]);
     assert_eq!(got.len(), (115_200 - 58_080) * 2, "1.21 s to 2.4 s of stereo samples");
     let mut playback = vec![0.0; got.len()];
     nuzky_engine::audio::Mixer::new(cache.clone()).mix(&p, 58_080, &mut playback);
@@ -259,7 +240,7 @@ fn export_of_a_part_holds_only_that_part_of_the_timeline() {
     let social = d.join("social.wav");
     let levelled = ExportOptions { audio_loudness: AudioLoudness::Social, ..alone.clone() };
     export(&p, &cache, &social, &levelled, &AtomicBool::new(false), |_| {}).unwrap();
-    assert_eq!(samples(&social).len(), got.len());
+    assert_eq!(decode(&social, &[]).len(), got.len());
 
     for refused in [(0, 0), (2_000_000, 1_000_000), (-1, 1_000_000), (0, 3_000_001), (2_390_000, 2_400_000)] {
         let range = nuzky_engine::edit::TimeRange { start_us: refused.0, end_us: refused.1 };
@@ -386,16 +367,8 @@ fn export_ignores_missing_unused_muted_and_zero_volume_audio() {
             path: d.join(format!("{id}.wav")).to_string_lossy().into(),
             kind: AssetKind::Audio,
             duration_us: 100_000,
-            width: 0,
-            height: 0,
-            fps: 0.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..Asset::default()
         });
     }
     let mut muted = p.tracks[0].clone();
@@ -494,8 +467,7 @@ fn audio_only_export_is_the_timeline_sound_with_its_edits() {
         "{j}"
     );
     assert_eq!(stream["channels"], 2, "{j}");
-    let sound = run(Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&out).args(["-f", "f32le", "-"])).stdout;
-    let sound: Vec<f32> = sound.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect();
+    let sound = decode(&out, &[]);
     assert_eq!(sound.len(), 48_000 * 2, "exactly the timeline's second of stereo samples");
 
     // Sample for sample what the preview plays, to 24 bits.
@@ -505,16 +477,7 @@ fn audio_only_export_is_the_timeline_sound_with_its_edits() {
     assert!(worst < 1e-6, "the file differs from playback by {worst}");
 
     // Amplitude of a tone in the left channel over a quarter of a second from `at`, which holds whole periods of it.
-    let tone = |hz: f64, at: f64| {
-        let start = (at * 48_000.0) as usize;
-        let (mut re, mut im) = (0.0, 0.0);
-        for n in 0..12_000 {
-            let a = std::f64::consts::TAU * hz * n as f64 / 48_000.0;
-            re += f64::from(sound[(start + n) * 2]) * a.cos();
-            im += f64::from(sound[(start + n) * 2]) * a.sin();
-        }
-        2.0 * (re * re + im * im).sqrt() / 12_000.0
-    };
+    let tone = |hz: f64, at: f64| amplitude(&sound[(at * 48_000.0) as usize * CHANNELS..][..12_000 * CHANNELS], hz);
     // FFmpeg's sine is 1/8 of full scale.
     let near = |got: f64, want: f64| (got - want).abs() < want * 0.05 + 1e-4;
     let before_cut = [tone(440.0, 0.1), tone(880.0, 0.1), tone(660.0, 0.1), tone(220.0, 0.1)];
@@ -592,15 +555,6 @@ fn ebur128(path: &Path) -> (f64, f64) {
         rest[..rest.find(unit).unwrap()].trim().parse().unwrap()
     };
     (value("I:", "LUFS"), value("Peak:", "dBFS"))
-}
-
-/// The sound of a file as FFmpeg decodes it: 48 kHz stereo float.
-fn decode(path: &Path) -> Vec<f32> {
-    let out = run(Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
-        .arg(path)
-        .args(["-vn", "-f", "f32le", "-ac", "2", "-ar", "48000", "-"]));
-    out.stdout.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect()
 }
 
 /// Top-level MP4 boxes in file order.
@@ -776,7 +730,7 @@ fn meter_agrees_with_ffmpeg_ebur128() {
         ff(&["-f", "lavfi", "-i", &graph, "-ac", "2", "-c:a", "pcm_f32le"], &path);
         let (lufs, peak) = ebur128(&path);
         let mut meter = Meter::new();
-        meter.push(&decode(&path));
+        meter.push(&decode(&path, &[]));
         let ours = meter.finish();
         let (our_lufs, our_peak) = (ours.integrated.unwrap(), ours.true_peak_db());
         eprintln!("QA meter {name}: FFmpeg {lufs} LUFS {peak} dBTP, ours {our_lufs:.2} LUFS {our_peak:.2} dBTP");

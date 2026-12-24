@@ -2722,18 +2722,12 @@ mod tests {
             id: "talk".into(),
             name: "talk.mp4".into(),
             path: path.to_string_lossy().into(),
-            kind: AssetKind::Video,
             duration_us: 30_000_000,
             width: 1080,
             height: 1920,
             fps: 30.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..Asset::default()
         };
         let words = (0..6)
             .flat_map(|s: i64| {

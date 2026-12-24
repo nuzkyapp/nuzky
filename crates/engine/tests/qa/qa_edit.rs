@@ -7,19 +7,12 @@ fn asset(id: &str, duration: i64) -> Asset {
     Asset {
         id: id.into(),
         name: id.into(),
-        path: String::new(),
-        kind: AssetKind::Video,
         duration_us: duration,
         width: 64,
         height: 64,
         fps: 30.0,
         has_audio: true,
-        rotation: 0,
-        mirror: false,
-        credit: None,
-        part: None,
-        empty_shot: false,
-        speech: None,
+        ..Asset::default()
     }
 }
 fn editor() -> Editor {

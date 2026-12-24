@@ -2963,20 +2963,11 @@ mod tests {
         let mut project = Project::new("wipe");
         project.assets.push(Asset {
             id: "a".into(),
-            name: String::new(),
-            path: String::new(),
-            kind: AssetKind::Video,
             duration_us: 2_000_000,
             width: 1080,
             height: 1920,
             fps: 30.0,
-            has_audio: false,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..Asset::default()
         });
         for (id, start, x) in [("a", 0, 0.3), ("b", 1_000_000, -0.3)] {
             project.tracks[0].clips.push(Clip::new(

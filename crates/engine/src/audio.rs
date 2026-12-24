@@ -1465,23 +1465,7 @@ mod tests {
     use super::*;
 
     fn write_test_wav(path: &Path, sample: i16, frames: u32) {
-        let data_bytes = frames * 2;
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(b"RIFF");
-        bytes.extend_from_slice(&(36 + data_bytes).to_le_bytes());
-        bytes.extend_from_slice(b"WAVEfmt ");
-        bytes.extend_from_slice(&16u32.to_le_bytes());
-        for field in [1u16, 1] {
-            bytes.extend_from_slice(&field.to_le_bytes());
-        }
-        for field in [48_000u32, 96_000] {
-            bytes.extend_from_slice(&field.to_le_bytes());
-        }
-        for field in [2u16, 16] {
-            bytes.extend_from_slice(&field.to_le_bytes());
-        }
-        bytes.extend_from_slice(b"data");
-        bytes.extend_from_slice(&data_bytes.to_le_bytes());
+        let mut bytes = wav_header(48_000, frames.into()).to_vec();
         for _ in 0..frames {
             bytes.extend_from_slice(&sample.to_le_bytes());
         }
@@ -1556,16 +1540,8 @@ mod tests {
             path: source.to_string_lossy().into(),
             kind: AssetKind::Audio,
             duration_us: 100_000,
-            width: 0,
-            height: 0,
-            fps: 0.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..Asset::default()
         };
         let legacy = cache.join("pcm/same-id.v2.f32");
         std::fs::write(&legacy, b"old cache").unwrap();
@@ -1612,19 +1588,12 @@ mod tests {
             let asset = Asset {
                 id: id.into(),
                 name: id.into(),
-                path: String::new(),
-                kind: AssetKind::Video,
                 duration_us: 2_000_000,
                 width: 2,
                 height: 2,
                 fps: 30.0,
                 has_audio: true,
-                rotation: 0,
-                mirror: false,
-                credit: None,
-                part: None,
-                empty_shot: false,
-                speech: None,
+                ..Asset::default()
             };
             std::fs::write(pcm_path(&cache, &asset), bytemuck::cast_slice(&vec![value; 96000 * CHANNELS])).unwrap();
             project.assets.push(asset);
@@ -1699,19 +1668,12 @@ mod tests {
             let asset = Asset {
                 id: id.into(),
                 name: id.into(),
-                path: String::new(),
-                kind: AssetKind::Video,
                 duration_us: 3_000_000,
                 width: 2,
                 height: 2,
                 fps: 30.0,
                 has_audio: true,
-                rotation: 0,
-                mirror: false,
-                credit: None,
-                part: None,
-                empty_shot: false,
-                speech: None,
+                ..Asset::default()
             };
             let samples = vec![value; 144000 * CHANNELS];
             std::fs::write(pcm_path(&cache, &asset), bytemuck::cast_slice(&samples)).unwrap();
@@ -1786,19 +1748,10 @@ mod tests {
         let asset = Asset {
             id: "m".into(),
             name: "m".into(),
-            path: String::new(),
             kind: AssetKind::Audio,
             duration_us: 4_000_000,
-            width: 0,
-            height: 0,
-            fps: 0.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..Asset::default()
         };
         // A rising level, so a cut jumps between different values.
         let samples: Vec<f32> = (0..192_000).flat_map(|i| [i as f32 / 192_000.0; CHANNELS]).collect();
@@ -1838,19 +1791,12 @@ mod tests {
         let asset = Asset {
             id: "take".into(),
             name: "take".into(),
-            path: String::new(),
-            kind: AssetKind::Video,
             duration_us: seconds * 1_000_000,
             width: 2,
             height: 2,
             fps: 30.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..Asset::default()
         };
         let samples: Vec<f32> = (0..seconds * 48_000).flat_map(|n| [level(n as f64 / 48_000.0); CHANNELS]).collect();
         std::fs::write(pcm_path(cache, &asset), bytemuck::cast_slice(&samples)).unwrap();

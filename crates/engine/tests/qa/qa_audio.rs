@@ -214,14 +214,6 @@ fn iphone_spatial_audio_plays_the_stereo_track_beside_it() {
         std::fs::write(&path, bytes).unwrap();
         path
     };
-    let decoded = |path: &std::path::Path, map: &str| -> Vec<f32> {
-        let raw = run(Command::new("ffmpeg")
-            .args(["-v", "error", "-i"])
-            .arg(path)
-            .args(["-map", map, "-f", "f32le", "-ac", "2", "-ar", "48000", "-"]))
-        .stdout;
-        raw.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect()
-    };
     let onset = |samples: &[f32]| samples.as_chunks::<2>().0.iter().position(|s| s[0].abs() > 0.02).unwrap() as i64;
 
     let both = make("stereo-and-spatial", true);
@@ -231,7 +223,7 @@ fn iphone_spatial_audio_plays_the_stereo_track_beside_it() {
     let cached = nuzky_engine::audio::pcm_path(&cache, &asset);
     let _ = std::fs::remove_file(&cached);
     let samples = pcm(&ensure_pcm(&cache, &asset, |_| Ok(())).unwrap());
-    let reference = decoded(&both, "0:a:0");
+    let reference = decode(&both, &["-map", "0:a:0"]);
     let shared = samples.len().min(reference.len());
     let error = samples[..shared].iter().zip(&reference[..shared]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
     eprintln!(
@@ -247,7 +239,7 @@ fn iphone_spatial_audio_plays_the_stereo_track_beside_it() {
     let out = d.join("stereo-and-spatial.mp4");
     let options = ExportOptions { replace_existing: true, ..ExportOptions::default() };
     export(&project(&both, 2_000_000), &cache, &out, &options, &AtomicBool::new(false), |_| {}).unwrap();
-    let exported = decoded(&out, "0:a");
+    let exported = decode(&out, &[]);
     let (heard, spatial_heard) = (tone_db(&exported, 440.0, 1.0, 0.5), tone_db(&exported, 880.0, 1.0, 0.5));
     eprintln!(
         "QA spatial audio export: onset {} vs {}, 440 Hz {heard:.2} dBFS, 880 Hz {spatial_heard:.2} dBFS",
@@ -379,12 +371,7 @@ fn music_ducks_under_speech_and_comes_back_in_the_pause() {
     let out = d.join("ducked-reel.mp4");
     let options = ExportOptions { delivery: Some(Delivery::Reels), replace_existing: true, ..ExportOptions::default() };
     export(&p, &cache, &out, &options, &AtomicBool::new(false), |_| {}).unwrap();
-    let decoded = run(Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
-        .arg(&out)
-        .args(["-vn", "-f", "f32le", "-ac", "2", "-ar", "48000", "-"]))
-    .stdout;
-    let decoded: Vec<f32> = decoded.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect();
+    let decoded = decode(&out, &[]);
     let speech = [1.4, 5.9].map(|t| tone_db(&decoded, 5000.0, t, 0.2));
     let pause = tone_db(&decoded, 5000.0, 3.7, 0.2);
     eprintln!("QA ducking export: music {speech:.2?} dBFS under speech, {pause:.2} dBFS in the pause");
@@ -582,12 +569,7 @@ fn speed_keeps_the_pitch_and_the_length() {
     let out = d.join("kept.mp4");
     let options = ExportOptions { replace_existing: true, ..ExportOptions::default() };
     export(&p, &cache, &out, &options, &AtomicBool::new(false), |_| {}).unwrap();
-    let decoded = run(Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
-        .arg(&out)
-        .args(["-vn", "-f", "f32le", "-ac", "2", "-ar", "48000", "-"]))
-    .stdout;
-    let decoded: Vec<f32> = decoded.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect();
+    let decoded = decode(&out, &[]);
     let length = decoded.len() as f64 / 2.0 / 48_000.0;
     let (at_440, at_550) = (tone_db(&decoded, 440.0, 1.0, 1.0), tone_db(&decoded, 550.0, 1.0, 1.0));
     eprintln!("QA keep pitch export: {length:.3} s, 440 Hz {at_440:.2} dBFS, 550 Hz {at_550:.2} dBFS");
@@ -695,12 +677,7 @@ fn mono_plays_one_side_in_both_ears() {
         for (index, part) in mixed.chunks_mut(1024 * CHANNELS).enumerate() {
             mixer.mix(&p, (index * 1024) as i64, part);
         }
-        let reference = run(Command::new("ffmpeg")
-            .args(["-v", "error", "-i"])
-            .arg(&wide)
-            .args(["-vn", "-af", pan, "-f", "f32le", "-ac", "2", "-ar", "48000", "-"]))
-        .stdout;
-        let reference: Vec<f32> = reference.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect();
+        let reference = decode(&wide, &["-af", pan]);
         // Away from the 5 ms fades at the clip's edges.
         let span = 2400 * CHANNELS..(4 * 48_000 - 2400) * CHANNELS;
         let error = mixed[span.clone()].iter().zip(&reference[span]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
@@ -713,12 +690,7 @@ fn mono_plays_one_side_in_both_ears() {
         let out = d.join(name);
         let options = ExportOptions { replace_existing: true, ..ExportOptions::default() };
         export(p, &cache, &out, &options, &AtomicBool::new(false), |_| {}).unwrap();
-        let decoded = run(Command::new("ffmpeg")
-            .args(["-v", "error", "-i"])
-            .arg(&out)
-            .args(["-vn", "-f", "f32le", "-ac", "2", "-ar", "48000", "-"]))
-        .stdout;
-        let decoded: Vec<f32> = decoded.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect();
+        let decoded = decode(&out, &[]);
         [tone_db(&decoded, 440.0, 1.0, 0.5), tone_db(&decoded[1..], 440.0, 1.0, 0.5)]
     };
     let [left, right] = levels(&p, "stereo.mp4");
