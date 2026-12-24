@@ -31,7 +31,7 @@ fn system(instructions: &str) -> String {
 
 /// Whether `exe` is the script npm installs on Windows. cmd.exe runs it, which ends a command at its first line break
 /// and takes no more than 8,191 characters.
-fn by_cmd(exe: &std::path::Path) -> bool {
+pub(crate) fn by_cmd(exe: &std::path::Path) -> bool {
     exe.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
 }
 

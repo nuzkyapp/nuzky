@@ -10,7 +10,7 @@
 
 Scenarios, their messages and what the result has to be are in scripts/token-usage/scenarios.json. A run is one message
 on a project of its own, sent by the code the app sends it with: chatgpt is the AI panel's own ChatGPT turn,
-claude-panel is Claude Code as the panel starts it and claude-terminal is Claude Code in a terminal with Nuzky's MCP
+claude-panel, codex and opencode are Claude Code, Codex and OpenCode as the panel starts them and claude-terminal is Claude Code in a terminal with Nuzky's MCP
 server as Connect sets it up, with no other settings of the user's. Between the agent and its provider stands a proxy on
 this computer that passes everything on unchanged and reads what the provider reports, so every agent is counted the
 same way. What a provider does not report is null here and "not measured" in the table; nothing is estimated. What the
@@ -43,6 +43,10 @@ PLAN = json.loads((HERE / 'scenarios.json').read_text())
 OUT = ROOT / 'tmp-test' / 'token-usage'
 CACHE = Path(os.environ.get('NUZKY_DEPS') or Path.home() / '.cache' / 'nuzky' / 'deps') / 'token-usage'
 AGENTS = ('chatgpt', 'claude-panel', 'claude-terminal')
+# Measured when named: what the panel starts besides Claude Code, OpenCode on Claude.
+ALSO = ('codex', 'opencode')
+MODELS = PLAN['models'] | {'codex': PLAN['models']['chatgpt'],
+                           'opencode': {**PLAN['models']['claude-panel'], 'model': f"anthropic/{PLAN['models']['claude-panel']['model']}"}}
 LIMIT_STATUS = (429, 503, 529)
 WAIT_FOR_LIMIT_S = 600
 PRINT = threading.Lock()
@@ -353,6 +357,19 @@ def exchanges(folder):
     return list(calls.values())
 
 
+def codex_exchanges(home):
+    """The same from Codex's own record of the message: a script in its `exec` may call a tool and keep the answer."""
+    calls = []
+    for record in sorted((home / 'codex').rglob('rollout-*.jsonl')):
+        for line in record.read_text().splitlines():
+            item = (json.loads(line).get('payload') or {}).get('item') or {}
+            if item.get('type') == 'McpToolCall':
+                result = item.get('result') or {}
+                calls.append({'tool': item['tool'], 'arguments': json.dumps(item.get('arguments'), sort_keys=True), 'answer': result.get('content') or [],
+                              'failed': item.get('status') != 'completed' or bool(result.get('isError'))})
+    return calls
+
+
 def is_image(part):
     return part.get('type') in ('image', 'input_image')
 
@@ -553,13 +570,17 @@ def phone_note():
     return re.sub(r'\\\n\s*', '', here), re.findall(r'"([a-z_]+)"', left_out)
 
 
+def provider_of(agent):
+    return 'chatgpt' if agent in ('chatgpt', 'codex') else 'claude'
+
+
 def message(agent, checkout, folder, scenario, setting, timeout):
     """Sends one message and gives the harness's result with the proxy's requests."""
     home = folder / 'home'
     data = home / 'data' / 'nuzky'
     data.mkdir(parents=True)
     (data / 'models').symlink_to(checkout.models)
-    proxy = Proxy('chatgpt' if agent in ('chatgpt', 'codex') else 'claude', folder / 'requests')
+    proxy = Proxy(provider_of(agent), folder / 'requests')
     media = lambda name: {'path': str(place(folder, name)), 'transcript': transcript(name)}
     spec = {'agent': agent, **setting, 'api': proxy.address if proxy.name == 'chatgpt' else f'{proxy.address}/v1',
             'key': proxy.secret, 'dir': str(folder), 'timeline': [media(n) for n in scenario['timeline']],
@@ -673,7 +694,7 @@ def one_run(agent, checkout, folder, name, number, settings):
         time.sleep(wait)
     good = [r for r in requests if r['status'] == 200 and not r['refused']]
     counted = [r for r in good if r['input_tokens'] is not None]
-    calls = exchanges(folder / 'requests')
+    calls = codex_exchanges(folder / 'home') if agent == 'codex' else exchanges(folder / 'requests')
     problems, export = list(outcome['problems']), None
     if scenario['checks'].get('export'):
         export, more = finished_export(calls, folder, outcome['revision'], outcome.get('stills', []))
@@ -682,7 +703,7 @@ def one_run(agent, checkout, folder, name, number, settings):
         problems += wrong_answers(outcome['answer'], scenario['checks']['answers'])
     if not outcome['done']:
         problems.insert(0, f"the message did not finish: {outcome['end'][-400:]}")
-    parts = parts_of('chatgpt' if agent == 'chatgpt' else 'claude', folder / 'requests', counted) if counted and counted == good else None
+    parts = parts_of(provider_of(agent), folder / 'requests', counted) if counted and counted == good else None
     summed = sum(parts, collections.Counter()) if parts is not None else None
     if not export and scenario['checks'].get('captions') and outcome['done']:
         export = folder / 'shown.mp4'
@@ -699,7 +720,7 @@ def one_run(agent, checkout, folder, name, number, settings):
         **{key: total(good, key) for key in ('input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'output_tokens', 'reasoning_tokens')},
         'first_request': {key: first.get(key) for key in ('input_tokens', 'cache_read_tokens', 'cache_write_tokens')},
         'tool_calls': described(calls), 'input_by_part': dict(summed.most_common()) if summed is not None else None,
-        'problems': problems, 'passed': not problems, 'duration_s': outcome['duration_s'], 'answer': outcome['answer'], 'said': outcome['said'],
+        'problems': problems, 'passed': not problems, 'duration_s': outcome['duration_s'], 'steps': outcome.get('steps'), 'answer': outcome['answer'], 'said': outcome['said'],
         'video': str(export.relative_to(folder.parent)) if export and export.is_relative_to(folder.parent) else export and str(export),
         'folder': folder.name, 'limit_waits': tries,
         'per_request': [{k: v for k, v in r.items() if k != 'beta'} | {'parts': dict(parts[i]) if parts else None} for i, r in enumerate(good)],
@@ -727,11 +748,11 @@ def new_folder(out):
 def measure(args):
     agents = AGENTS if args.agent == 'all' else args.agent.split(',')
     scenarios = list(PLAN['scenarios']) if args.scenario == 'all' else args.scenario.split(',')
-    if unknown := [a for a in agents if a not in AGENTS] + [s for s in scenarios if s not in PLAN['scenarios']]:
+    if unknown := [a for a in agents if a not in AGENTS + ALSO] + [s for s in scenarios if s not in PLAN['scenarios']]:
         sys.exit(f"token-usage: unknown {', '.join(unknown)}")
-    for name in {'chatgpt' if agent == 'chatgpt' else 'claude' for agent in agents}:
+    for name in {provider_of(agent) for agent in agents}:
         provider(name)
-    settings = {agent: {**PLAN['models'][agent], **({'model': args.model} if args.model else {}), **({'effort': args.effort} if args.effort else {})} for agent in agents}
+    settings = {agent: {**MODELS[agent], **({'model': args.model} if args.model else {}), **({'effort': args.effort} if args.effort else {})} for agent in agents}
     checkouts = [Checkout(*given.split('=', 1)).build() for given in args.checkout or [f'here={ROOT}']]
     for name in {n for s in scenarios for n in PLAN['scenarios'][s]['timeline'] + PLAN['scenarios'][s].get('unused', [])}:
         media_file(name)
@@ -739,7 +760,7 @@ def measure(args):
     report = {
         'kind': 'nuzky-token-usage', 'version': 1, 'began': datetime.datetime.now().astimezone().isoformat(timespec='seconds'),
         'computer': {'system': platform.platform(), 'machine': platform.machine(), 'cores': os.cpu_count()},
-        'tools': {tool: version(tool) for tool in ('claude', 'ffmpeg') if tool == 'claude' or shutil.which(tool)}, 'settings': settings,
+        'tools': {tool: version(tool) for tool in ('claude', 'codex', 'opencode', 'ffmpeg') if program(tool)}, 'settings': settings,
         'checkouts': {c.label: {'commit': c.commit, 'changed_files': c.changed} for c in checkouts},
         'media': {n: sha256(media_file(n)) for n in ('sample', *MAKE) if any(n in PLAN['scenarios'][s]['timeline'] + PLAN['scenarios'][s].get('unused', []) for s in scenarios)},
         'scenarios': {s: PLAN['scenarios'][s] for s in scenarios}, 'runs': [],
@@ -838,8 +859,7 @@ def first_request(args):
     checkout = Checkout('here', ROOT).build()
     folder = new_folder(args.out)
     scenario = {'timeline': ['sample'], 'prompt': 'Reply with the word ok. Use no tool.', 'checks': {}}
-    settings = PLAN['models'] | {'codex': PLAN['models']['chatgpt'], 'claude-phone': PLAN['models']['claude-panel'],
-                                  'opencode': {**PLAN['models']['claude-panel'], 'model': f"anthropic/{PLAN['models']['claude-panel']['model']}"}}
+    settings = MODELS | {'claude-phone': PLAN['models']['claude-panel']}
     wanted = [a for a in args.agent.split(',') if a not in ('codex', 'opencode') or program(a)]
     rows = []
     for agent in wanted:
@@ -851,7 +871,7 @@ def first_request(args):
             say(f"{agent}: {outcome['end'][-300:]}")
             rows.append({'agent': agent, 'input_tokens': None})
             continue
-        parts = parts_of('chatgpt' if agent in ('chatgpt', 'codex') else 'claude', folder / agent / 'requests', good[:1])
+        parts = parts_of(provider_of(agent), folder / agent / 'requests', good[:1])
         rows.append({'agent': agent, 'model': good[0]['model'], 'input_tokens': good[0]['input_tokens'], 'parts': parts and dict(parts[0])})
         say(rows[-1])
     listed = json.loads(subprocess.run([str(ROOT / 'scripts/isolated.sh'), sys.executable, __file__, '_server', str(folder / wanted[0] / 'Video.nuzky')],
@@ -889,7 +909,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(required=True)
     run = commands.add_parser('run')
-    run.add_argument('--agent', default='all', help=f"{', '.join(AGENTS)}, several with commas, or all")
+    run.add_argument('--agent', default='all', help=f"{', '.join(AGENTS + ALSO)}, several with commas, or all for the first three")
     run.add_argument('--scenario', default='all', help=f"{', '.join(PLAN['scenarios'])}, several with commas, or all")
     run.add_argument('--runs', type=int, default=3)
     run.add_argument('--checkout', action='append', metavar='LABEL=PATH', help='a checkout to measure; twice for before and after')
