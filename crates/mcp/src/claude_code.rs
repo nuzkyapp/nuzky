@@ -26,6 +26,9 @@ When one call makes every change left, as the title and pictures after a rough_c
 const JOB: &str = "Read a job's progress and result, wait for it or cancel it. Leave timeout_s out: one wait then lasts until the job ends, so call it once. When it goes on in the background you get its answer once it is there; do not ask again meanwhile. It answers sooner when the open Nuzky app asks the user about a model (phase waiting_for_user): tell them, then wait again. Ending a wait leaves the job running; cancel it when the user wants it stopped. export_video and rough_cut wait for their export themselves; one the user interrupted goes on, and exporting of get_state has its job_id. Cancellation is cooperative after the current engine operation; completed assets remain stored when a later asset is cancelled.";
 const RUN_ID: &str = "Leave it out when this call makes all the changes a message asks for, or all that rough_cut left: Nuzky keeps it at once as one undo step and answers its run_id. Only if that change then needs another for the same message, pass that run_id, and both are one undo step; every change has a request_id of its own. For several changes use begin_run and end_run.";
 
+/// A call it moved to the background after two minutes brings its pictures as files, which the model has not seen.
+const AS_FILES: &str = "; if they came as saved files, Read those files now, before you answer";
+
 /// It ends a tool that takes longer when the user set this, in milliseconds; a server it starts sees it.
 const LIMIT_VAR: &str = "MCP_TOOL_TIMEOUT";
 /// Without that it waits as long as the tool goes on, in the background after two minutes when it runs in a terminal, but
@@ -120,7 +123,7 @@ pub(crate) async fn exported<F: Future<Output = CallToolResult>>(
         pages.push(looked);
     }
     *job = done;
-    crate::limits::tool_result(frames::beside(answer, pages))
+    crate::limits::tool_result(frames::beside(answer, pages, AS_FILES))
 }
 
 /// The longest wait under the limit the user set; none when that leaves no more than any client gets.

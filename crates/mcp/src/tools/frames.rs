@@ -15,8 +15,9 @@ pub(crate) fn looks(job: &Value, width: Option<u32>) -> Vec<Value> {
     pages.into_iter().flatten().take(MOST_PAGES).map(look).collect()
 }
 
-/// `answer` with the pictures of the first pages of its export's frames, saying which those are.
-pub(crate) fn beside(mut answer: Value, pages: Vec<CallToolResult>) -> CallToolResult {
+/// `answer` with the pictures of the first pages of its export's frames, saying which those are and what else the agent
+/// has to know to see them.
+pub(crate) fn beside(mut answer: Value, pages: Vec<CallToolResult>, and: &str) -> CallToolResult {
     if pages.is_empty() {
         return CallToolResult::structured(answer);
     }
@@ -26,7 +27,7 @@ pub(crate) fn beside(mut answer: Value, pages: Vec<CallToolResult>) -> CallToolR
         shown if shown == all => "every page".to_owned(),
         shown => format!("only the first {shown} of the {all} pages"),
     };
-    answer["frames"] = json!(format!("the pictures show {shown} of check.frame_time_us, from the exported file"));
+    answer["frames"] = json!(format!("the pictures show {shown} of check.frame_time_us, from the exported file{and}"));
     let pictures = pages.into_iter().flat_map(|page| page.content).filter(|part| part.as_image().is_some());
     // Structured content would hide the pictures from clients that read only that.
     CallToolResult::success(std::iter::once(ContentBlock::text(answer.to_string())).chain(pictures).collect())

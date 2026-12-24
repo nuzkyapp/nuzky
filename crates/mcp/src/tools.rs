@@ -301,7 +301,7 @@ impl Backend {
         if let Some(mut answer) = result.structured_content.take() {
             let pages = self.exported_frames(name, &answer);
             compact::spare(&mut answer);
-            result = frames::beside(answer, pages);
+            result = frames::beside(answer, pages, "");
         }
         Ok(crate::limits::tool_result(result))
     }
