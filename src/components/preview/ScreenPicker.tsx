@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { pickScreen, stopPickingScreen, useKey } from "../../lib/chromaKey";
-import { useFollow } from "../../lib/follow";
-import { useReframe } from "../../lib/reframe";
 import { useEditor } from "../../lib/store";
 import { alongQuad } from "../../lib/hit";
 import { CHIP, ChipButton, useChoosing } from "./ReframeStatus";
@@ -139,12 +137,9 @@ export function ScreenPickerStatus() {
   const picking = useKey((s) => s.picking);
   const clipId = picking?.clipId ?? null;
   const { over } = useChoosing(clipId, stopPickingScreen, true);
-  // Over the progress of a reframe or a follow, as FacesStatus.
-  const reframing = useReframe((s) => !!s.job);
-  const following = useFollow((s) => !!s.job);
   if (!picking) return null;
   return (
-    <div className={reframing || following ? CHIP.replace("bottom-2", "bottom-11") : CHIP} role="status">
+    <div className={CHIP} role="status">
       <span className="truncate" title="Arrow keys move the ring, Shift ten times as far; Enter takes the color">
         {!over ? "Move the playhead back over the clip" : picking.hidden ? "The clip isn't shown at the playhead" : (picking.said ?? "Click the green or blue screen")}
       </span>

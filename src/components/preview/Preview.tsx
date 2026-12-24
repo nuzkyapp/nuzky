@@ -328,13 +328,17 @@ export function Preview() {
       {/* Clips the selection box of a layer scaled or rotated past the frame to the preview area. */}
       <div ref={boxRef} className="relative mx-4 mt-3 min-h-0 flex-1 overflow-hidden">
         {cover && box.w > 0 && <CoverStage format={cover} box={box} />}
-        {!cover && <ReframeStatus />}
-        {!cover && <FollowStatus />}
-        {!cover && <ScreenPickerStatus />}
-        {!cover && <ObjectBrushStatus />}
-        {!cover && <MaskPenStatus />}
-        {!cover && <FacesStatus />}
-        {!cover && <SplitSoundStatus />}
+        {!cover && (
+          <div className="pointer-events-none absolute inset-x-2 bottom-2 z-20 flex flex-col-reverse items-center gap-2">
+            <ReframeStatus />
+            <FollowStatus />
+            <ScreenPickerStatus />
+            <ObjectBrushStatus />
+            <MaskPenStatus />
+            <FacesStatus />
+            <SplitSoundStatus />
+          </div>
+        )}
         {source && (
           <>
             <div className="absolute inset-0 flex flex-col items-center justify-center">
