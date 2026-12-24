@@ -95,6 +95,7 @@ export function ActionSheetHost() {
       {open.kind === 'sheet' ? (
         <View style={[styles.sheet, { paddingBottom: insets.bottom + 8 }]}>
           {!!open.options.title && <Text style={styles.title}>{open.options.title}</Text>}
+          {!!open.options.message && <Text style={[styles.title, styles.detail]}>{open.options.message}</Text>}
           <ScrollView style={styles.list}>
             {open.options.options.map((label, i) => {
               const off = open.options.disabledButtonIndices?.includes(i);
@@ -168,6 +169,7 @@ const styles = StyleSheet.create({
   },
   list: { flexGrow: 0 },
   title: { color: color.muted, fontFamily: font.medium, fontSize: 13, paddingHorizontal: 20, paddingVertical: 12 },
+  detail: { fontFamily: font.regular, marginTop: -8, paddingTop: 0 },
   option: { minHeight: 52, justifyContent: 'center', paddingHorizontal: 20 },
   off: { opacity: 0.4 },
   label: { color: color.fg, fontFamily: font.regular, fontSize: 16 },
