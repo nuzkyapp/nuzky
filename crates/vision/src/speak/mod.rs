@@ -15,6 +15,8 @@ mod letters;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod natural;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod person;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod supertonic;
 mod voices;
 mod words;
@@ -31,7 +33,9 @@ use ort::value::TensorRef;
 use crate::nets::{cancellable, check_cancel, ort_error};
 use kokoro::Kokoro;
 pub use language::unspoken;
-pub use voices::{Engine, KOKORO, NATURAL_NEEDS, SUPERTONIC_TERMS, Terms, VOICES, Voice, voice, voice_of};
+pub use voices::{
+    Engine, KOKORO, MING, OWN_MEMORY_MB, Person, SUPERTONIC_TERMS, Terms, VOICES, Voice, voice, voice_of,
+};
 use words::{Breath, Piece, Reader, Sound, pieces};
 
 /// Raised whenever the same text and voice sound different, so what was made before is made again.
@@ -68,13 +72,14 @@ pub enum Heard {
 /// Listens to 16 kHz mono sound for the words that should be in it, in their order.
 pub type Listen<'a> = dyn Fn(&[&str], &[f32]) -> Result<Vec<Heard>> + 'a;
 
-/// Why the natural voices do not run on this computer.
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
-pub use natural::unavailable as naturally_unavailable;
+pub use natural::{resampled, unavailable};
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub use person::{Made, Recording, make as make_person};
 
 /// A phone has none of them in `VOICES`.
 #[cfg(any(target_os = "ios", target_os = "android"))]
-pub fn naturally_unavailable() -> Option<String> {
+pub fn unavailable(_own: bool) -> Option<String> {
     Some("The natural voices do not run on a phone.".into())
 }
 
@@ -100,15 +105,18 @@ pub fn speak(
     progress: &mut dyn FnMut(f32),
 ) -> Result<Spoken> {
     crate::models::require(&voice.models(), models)?;
-    let breath = match voice.engine {
+    let breath = match &voice.engine {
         // Kokoro's authors give it as much as it takes at once: cut shorter, its melody was flatter
         // (docs/research/2026-12-23-natural-voices.md).
         Engine::Kokoro { .. } => Breath { fill: 400, longest: 400 },
         Engine::Moss { .. } => Breath { fill: 220, longest: 260 },
+        // Given more than a sentence at once, it hurries, leaves out the pauses and hums
+        // (docs/research/2026-12-24-voices-in-the-app.md).
+        Engine::Ming(_) => Breath { fill: 12, longest: 160 },
         _ => Breath { fill: 90, longest: 280 },
     };
     let mut pieces = pieces(text, voice.language, breath);
-    let (rate, said) = match voice.engine {
+    let (rate, said) = match &voice.engine {
         Engine::Kokoro { reads, style } => {
             let reader = Reader::new(reads, data)?;
             pieces = fitting(pieces, voice.language, |text| Ok(kokoro::length(&reader.read(text)?.1, reads)))?;
@@ -121,13 +129,15 @@ pub fn speak(
             (supertonic::RATE, read_with_supertonic(&pieces, &style.path(models), models, cancel, progress)?)
         }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
-        Engine::Moss { codes, .. } => {
-            let listen = listen.context("A natural voice needs somebody to listen to it")?;
-            let model = voices::MOSS.path(models);
-            (natural::RATE, natural::read(&pieces, voice.language, codes, &model, listen, cancel, progress)?)
+        Engine::Moss { .. } | Engine::Ming(_) => {
+            let listen = listen.context("This voice needs somebody to listen to it")?;
+            natural::read(&pieces, voice, models, listen, cancel, progress)?
         }
         #[cfg(any(target_os = "ios", target_os = "android"))]
-        _ => anyhow::bail!("VOICES_UNAVAILABLE: this voice does not run on a phone"),
+        _ => {
+            let _ = listen;
+            anyhow::bail!("VOICES_UNAVAILABLE: this voice does not run on a phone")
+        }
     };
     let mut spoken = Spoken { samples: Vec::new(), rate, words: Vec::new() };
     let mut pause = 0.0;

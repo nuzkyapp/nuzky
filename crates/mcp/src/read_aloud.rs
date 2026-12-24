@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::model_download::check_room;
+use crate::own_voices;
 use crate::params::Captions;
 use crate::transcript::{Derived, download_failed, missing_model_bytes};
 
@@ -29,7 +30,7 @@ use crate::transcript::{Derived, download_failed, missing_model_bytes};
 const MADE: &str = "read-aloud";
 const NAME_CHARS: usize = 32;
 /// Held in the models folder by whoever reads with a natural voice.
-const NATURAL_TURN: &str = ".natural-voice.lock";
+pub(crate) const NATURAL_TURN: &str = ".natural-voice.lock";
 
 /// Where the speech goes.
 #[derive(Clone, Debug)]
@@ -39,16 +40,41 @@ pub enum Place {
     Instead(String),
 }
 
-/// The voice `id`, or an error that lists the voices there are.
-pub fn voice(id: &str) -> Result<&'static Voice> {
-    speak::voice(id).with_context(|| format!("UNKNOWN_VOICE: there is no voice {id}. {}", choice()))
+/// Every voice: those the person made of their own, then those that come with Nuzky.
+pub fn voices() -> Vec<Voice> {
+    own_voices::all().into_iter().chain(VOICES.iter().cloned()).collect()
+}
+
+/// The voice `id`, or an error that lists the voices there are. "own" is the voice the person made of their own, whose id
+/// an agent cannot know.
+pub fn voice(id: &str) -> Result<Voice> {
+    if id == "own" {
+        let mut own = own_voices::all();
+        ensure!(
+            !own.is_empty(),
+            "NO_OWN_VOICE: The user has made no voice of their own. Only they can, by reading a text into the microphone in the app: Voiceover › Read aloud › Make a voice of your own."
+        );
+        let known: Vec<String> = own.iter().map(|v| format!("{} ({})", v.id, v.name)).collect();
+        ensure!(own.len() == 1, "WHICH_OWN_VOICE: The user made several: {}. Ask which one.", known.join(", "));
+        return Ok(own.remove(0));
+    }
+    speak::voice(id)
+        .cloned()
+        .or_else(|| own_voices::find(id))
+        .with_context(|| format!("UNKNOWN_VOICE: there is no voice {id}. {}", choice()))
 }
 
 /// The voices in words, for an agent to choose from: how each sounds and what it would take.
 pub fn choice() -> String {
-    let voices = VOICES.iter().map(|voice| {
-        let kind = if voice.natural() { "natural" } else { "light, sounds more like a computer" };
-        let here = match (unavailable(voice), left(voice)) {
+    let voices = voices().into_iter().map(|voice| {
+        let kind = if voice.is_own() {
+            "the user's own"
+        } else if voice.natural() {
+            "natural"
+        } else {
+            "light, sounds more like a computer"
+        };
+        let here = match (unavailable(&voice), left(&voice)) {
             (Some(_), _) => "does not run on this computer".to_owned(),
             (None, 0) => "downloaded".into(),
             (None, left) => format!("{} MB to download, which the user is asked about", left.div_ceil(1_000_000)),
@@ -67,7 +93,7 @@ pub fn check_text<'a>(text: &'a str, voice: &Voice) -> Result<&'a str> {
         "TEXT_TOO_LONG: A voice reads at most {MAX_SCRIPT_CHARS} characters at once."
     );
     if let Some(no) = no_voice_for(text, voice) {
-        let known = no.instead.iter().filter_map(|id| speak::voice(id)).map(|v| format!("{} ({})", v.id, v.speaks));
+        let known = no.instead.iter().filter_map(|id| self::voice(id).ok()).map(|v| format!("{} ({})", v.id, v.speaks));
         let known: Vec<String> = known.collect();
         let instead = if known.is_empty() { "".into() } else { format!(" There are also {}.", known.join(", ")) };
         bail!("LANGUAGE_NOT_SPOKEN: {}{instead}", no.why);
@@ -87,8 +113,8 @@ pub struct NoVoice {
 
 pub fn no_voice_for(text: &str, voice: &Voice) -> Option<NoVoice> {
     let language = speak::unspoken(text, voice.language)?;
-    let instead: Vec<&Voice> = VOICES
-        .iter()
+    let instead: Vec<Voice> = voices()
+        .into_iter()
         .filter(|v| v.language != voice.language && (v.speaks == language || language.is_empty()))
         .filter(|v| unavailable(v).is_none())
         .collect();
@@ -100,7 +126,7 @@ pub fn no_voice_for(text: &str, voice: &Voice) -> Option<NoVoice> {
         }
         language => format!("This text is in {language}, and {} speaks only {own}.", voice.name),
     };
-    Some(NoVoice { why, instead: instead.iter().map(|voice| voice.id.into()).collect() })
+    Some(NoVoice { why, instead: instead.into_iter().map(|voice| voice.id.into()).collect() })
 }
 
 /// Where it is kept which terms the person agreed to, by voice.
@@ -114,22 +140,22 @@ fn agreed_terms() -> BTreeMap<String, String> {
 
 /// Whether the voice may be downloaded: it has no terms, or the person agreed to them as they are now.
 pub fn agreed(voice: &Voice) -> bool {
-    voice.terms.is_none_or(|terms| agreed_terms().get(voice.id).is_some_and(|url| url == terms.url))
+    voice.terms.is_none_or(|terms| agreed_terms().get(voice.id.as_ref()).is_some_and(|url| url == terms.url))
 }
 
 /// Keeps that the person agreed to the voice's terms.
 pub fn agree(voice: &Voice) -> Result<()> {
     let Some(terms) = voice.terms else { return Ok(()) };
     let mut all = agreed_terms();
-    all.insert(voice.id.into(), terms.url.into());
+    all.insert(voice.id.to_string(), terms.url.into());
     write_whole(&agreements(), &serde_json::to_vec_pretty(&all)?)
 }
 
-/// The files the voice needs: its own, and for a natural one the word timing model of its language, which hears whether
+/// The files the voice needs: its own, and for one of nuzky-speaker the word timing model of its language, which hears whether
 /// it said every word and when. Captions use that one too, so it is not removed with the voice.
 pub fn files(voice: &Voice) -> Vec<Model> {
     let mut files = voice.models();
-    if voice.natural()
+    if voice.apart()
         && let Some(model) = nuzky_analysis::align_model(voice.language)
     {
         let AlignModel { file, url, size, sha256, .. } = *model;
@@ -140,7 +166,7 @@ pub fn files(voice: &Voice) -> Vec<Model> {
 
 /// Why the voice cannot speak on this computer; it is not downloaded then.
 pub fn unavailable(voice: &Voice) -> Option<String> {
-    voice.natural().then(speak::naturally_unavailable).flatten()
+    voice.apart().then(|| speak::unavailable(voice.is_own())).flatten()
 }
 
 /// Fails for a voice that cannot speak here, before anything of it is downloaded.
@@ -179,22 +205,35 @@ pub fn download(voice: &Voice, cancel: &AtomicBool, progress: impl FnMut(f32, &s
         .map_err(|error| download_failed(error, "voice"))
 }
 
-/// The voices that speak with the same model, so they are removed together.
+/// The voices that come with Nuzky and speak with the same model, so they are removed together.
 pub fn sharing(voice: &Voice) -> impl Iterator<Item = &'static Voice> {
     let models = voice.models();
     VOICES.iter().filter(move |other| other.models().iter().any(|model| models.iter().any(|m| m.file == model.file)))
 }
 
-/// Deletes the files of the voice and of those that share its model, with what was downloaded of them.
-pub fn remove(voice: &Voice) -> Result<()> {
+/// Deletes the files of the voice and of those that share its model, with what was downloaded of them. Of a person's own
+/// voice it deletes the voice and the sounds kept from listening to it, and leaves the model and the speech in projects.
+pub fn remove(voice: &Voice, cache: &Path) -> Result<()> {
+    if voice.is_own() {
+        return own_voices::remove(&voice.id, cache);
+    }
+    remove_models(sharing(voice).flat_map(Voice::models), voice.apart())
+}
+
+/// Deletes the model of people's own voices. The voices stay, and speak again once it is back.
+pub fn remove_own_model() -> Result<()> {
+    remove_models([speak::MING], true)
+}
+
+/// `apart` when nuzky-speaker speaks with them.
+fn remove_models(models: impl IntoIterator<Item = Model>, apart: bool) -> Result<()> {
     let dir = nuzky_analysis::models_dir();
     // The command line or another Nuzky may be reading with it.
     let turn = dir.join(NATURAL_TURN);
     let busy = "MODEL_IN_USE: Wait until the text is read aloud, then remove the voice.";
-    let _turn = voice.natural().then(|| crate::speech_models::held(&turn, busy)).transpose()?;
+    let _turn = apart.then(|| crate::speech_models::held(&turn, busy)).transpose()?;
     // Each file once, as a lock taken twice is refused.
-    let shared: BTreeMap<&str, Model> =
-        sharing(voice).flat_map(Voice::models).map(|model| (model.file, model)).collect();
+    let shared: BTreeMap<&str, Model> = models.into_iter().map(|model| (model.file, model)).collect();
     // A download on the command line would lose what it has and fail at its end.
     let downloads = shared.values().map(|model| {
         let busy = "MODEL_IN_USE: Wait for the voice to download, then remove it.";
@@ -211,14 +250,17 @@ pub fn remove(voice: &Voice) -> Result<()> {
             }
         }
     }
-    if voice.natural() && dir.is_dir() {
+    if apart && dir.is_dir() {
         crate::speech_models::remove_unneeded_timing(&dir).context("Removing the word timing model")?;
     }
     Ok(())
 }
 
-/// The voice saying its sample, as a file in the cache.
-pub fn sample(voice: &Voice, cache: &Path) -> Result<PathBuf> {
+/// The voice saying its sample, as a file in the cache. A person's own voice says it once it is asked to first.
+pub fn sample(voice: &Voice, cache: &Path, cancel: &AtomicBool) -> Result<PathBuf> {
+    if voice.is_own() {
+        return Ok(make(voice.sample_text(), voice, cache, cancel, &mut |_| {})?.path);
+    }
     let path = cache.join("speech").join(format!("sample-{}.ogg", voice.id));
     if std::fs::read(&path).ok().as_deref() != Some(voice.sample) {
         write_whole(&path, voice.sample)?;
@@ -268,6 +310,8 @@ pub fn make(
     let models: String = voice.models().iter().map(|model| model.sha256).collect();
     let key = Sha256::digest(format!("{}\n{}\n{models}\n{text}", speak::VERSION, voice.id));
     let key: String = key.iter().take(16).map(|byte| format!("{byte:02x}")).collect();
+    // What a person's own voice said is found by its name when the voice is deleted.
+    let key = if voice.is_own() { format!("{}-{key}", voice.id) } else { key };
     let (path, times) = (folder.join(format!("{key}.wav")), folder.join(format!("{key}.json")));
     // The words are written last, so with them the sound is whole.
     let words = || serde_json::from_slice(&std::fs::read(&times).ok()?).ok();
@@ -276,7 +320,7 @@ pub fn make(
     {
         return Ok(Made { path, words });
     }
-    let spoken = if voice.natural() {
+    let spoken = if voice.apart() {
         speak_naturally(text, voice, &folder, cancel, progress)
     } else {
         speak::speak(text, voice, &nuzky_analysis::models_dir(), &folder, None, cancel, &mut |part| {
@@ -289,10 +333,14 @@ pub fn make(
     sound.extend(spoken.samples.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes()));
     write_whole(&path, &sound)?;
     write_whole(&times, &serde_json::to_vec(&words)?)?;
+    if voice.is_own() && own_voices::find(&voice.id).is_none() {
+        own_voices::remove(&voice.id, cache)?;
+        bail!("UNKNOWN_VOICE: {} was deleted meanwhile", voice.name);
+    }
     Ok(Made { path, words })
 }
 
-/// One natural voice speaks at a time on this computer, in the app, for an agent and on the command line: two would need
+/// One voice of nuzky-speaker speaks at a time on this computer, in the app, for an agent and on the command line: two would need
 /// 14 GB of memory.
 fn speak_naturally(
     text: &str,
@@ -326,14 +374,14 @@ fn speak_naturally(
 
 /// The sound `make` made under the name `sound`, for listening to it.
 pub fn made(sound: &str, cache: &Path) -> Result<PathBuf> {
-    ensure!(sound.bytes().all(|b| b.is_ascii_hexdigit()), "INVALID_ARGUMENTS: {sound} is not a sound");
+    ensure!(sound.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'), "INVALID_ARGUMENTS: {sound} is not a sound");
     let path = cache.join("speech").join(format!("{sound}.wav"));
     ensure!(path.is_file(), "SOUND_UNAVAILABLE: this speech was cleared; read it aloud again");
     Ok(path)
 }
 
 /// Writes a file under another name first, so nobody reads half of it.
-fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
     let part = path.with_extension(format!("{}.part", new_id()));
     let folder = path.parent().context("The file has no folder")?;
     let written = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&part, bytes));
@@ -363,7 +411,7 @@ fn describe(path: &Path, text: &str, voice: &Voice) -> Result<Asset> {
     let mut asset = nuzky_engine::media::probe(path, new_id()).context("Reading the speech")?;
     ensure!(asset.kind == AssetKind::Audio, "Reading the speech: it is not a sound");
     asset.name = name(text);
-    asset.speech = Some(Speech { text: text.to_owned(), voice: voice.id.to_owned() });
+    asset.speech = Some(Speech { text: text.to_owned(), voice: voice.id.to_string() });
     Ok(asset)
 }
 
@@ -550,16 +598,16 @@ pub fn answer(project: &Project, asset: &Asset, transcripts: &TranscriptStore) -
 /// Every voice, for a list to choose from.
 pub fn list() -> Value {
     let models = nuzky_analysis::models_dir();
-    let voices = VOICES.iter().map(|voice| {
-        let missing = nuzky_vision::models::missing(&files(voice), &models);
+    let voices = voices().into_iter().map(|voice| {
+        let missing = nuzky_vision::models::missing(&files(&voice), &models);
         json!({
-            "id": voice.id, "name": voice.name, "language": voice.language, "speaks": voice.speaks,
+            "id": voice.id, "name": voice.name, "own": voice.is_own(), "language": voice.language, "speaks": voice.speaks,
             "sounds": voice.sounds, "natural": voice.natural(), "memory_mb": voice.memory_mb(),
-            "not_here": unavailable(voice),
+            "not_here": unavailable(&voice),
             "optional": voice.optional, "caution": voice.caution, "sample_text": voice.sample_text(),
             "terms": voice.terms.map(|terms| json!({
                 "name": terms.name, "url": terms.url, "duty": terms.duty, "never_use_for": terms.forbidden,
-                "agreed": agreed(voice),
+                "agreed": agreed(&voice),
             })),
             "downloaded": missing.is_empty(),
             "download_mb": missing.iter().map(|m| m.size).sum::<u64>().div_ceil(1_000_000),

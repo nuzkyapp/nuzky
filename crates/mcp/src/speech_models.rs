@@ -108,6 +108,13 @@ pub fn automatic(language: &str) -> &'static str {
     most_accurate_downloaded().unwrap_or_else(|| recommended(language))
 }
 
+/// The model that checks what somebody said in `language`: the most accurate downloaded of those good in it, else the most
+/// accurate, still to be downloaded. The smallest heard 5 of 16 Czech refusals as a consent.
+pub fn trusted(language: &str) -> &'static str {
+    let good = |id: &&str| missing(id) == 0 && words_wrong(id, language).is_some_and(|wrong| wrong < GOOD);
+    MODELS.iter().rev().map(|(id, ..)| *id).find(good).unwrap_or(MOST_ACCURATE)
+}
+
 /// The model an agent or the command line recognises with when none is named: the one the user picked, unless it is not
 /// downloaded, else the most accurate downloaded; none when no model is.
 pub fn ready() -> Option<&'static str> {
@@ -278,10 +285,11 @@ fn any_speech(dir: &Path) -> bool {
     MODELS.iter().any(|(id, ..)| dir.join(format!("ggml-{id}.bin")).exists())
 }
 
-/// Removes the word timing models once neither recognition nor a natural voice of Read aloud has a model that uses them.
+/// Removes the word timing models once neither recognition nor a voice of nuzky-speaker has a model that uses them.
 pub fn remove_unneeded_timing(dir: &Path) -> std::io::Result<()> {
     let natural = nuzky_vision::speak::VOICES.iter().filter(|voice| voice.natural());
-    if any_speech(dir) || natural.flat_map(Voice::models).any(|model| model.path(dir).exists()) {
+    let mut listened = natural.flat_map(Voice::models).chain([nuzky_vision::speak::MING]);
+    if any_speech(dir) || listened.any(|model| model.path(dir).exists()) {
         return Ok(());
     }
     ALIGN_MODELS.iter().try_for_each(|model| remove_file(dir, model.file))

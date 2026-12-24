@@ -1737,7 +1737,7 @@ export type ImportedKeys = {
 
 export type JobEvent = {
   id: string,
-  kind: "audio" | "proxy" | "matte" | "eyes" | "stabilize" | "enhance" | "object" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "object-model" | "voice-model" | "split-sound" | "speech" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats",
+  kind: "audio" | "proxy" | "matte" | "eyes" | "stabilize" | "enhance" | "object" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "object-model" | "voice-model" | "own-voice" | "split-sound" | "speech" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats",
   label: string,
   status: "running" | "done" | "failed" | "cancelled",
   progress: number,
@@ -2057,6 +2057,37 @@ export type ObjectLook = {
    * Whether the model is sure of the outline.
    */
   sure: boolean,
+};
+
+/**
+ * What making a voice and reading with it needs.
+ */
+export type OwnVoiceSetup = {
+  sizeMb: number,
+  downloadMb: number,
+  /**
+   * What of its model alone is here, which Settings removes.
+   */
+  modelMb: number,
+  /**
+   * The memory it takes while it reads.
+   */
+  memoryMb: number,
+  /**
+   * Why it cannot be made on this computer.
+   */
+  notHere: string | null,
+};
+
+/**
+ * The text a person reads to make their voice.
+ */
+export type OwnVoiceText = {
+  /**
+   * The sentence in which they agree, which comes first.
+   */
+  agrees: string,
+  reads: string,
 };
 
 /**
@@ -4288,9 +4319,13 @@ export type VoiceInfo = {
    */
   started: boolean,
   /**
-   * The voices with the same one share a model and are removed together.
+   * The voices with the same one share a model and are removed together, but for a person's own.
    */
   model: string,
+  /**
+   * The person made it from a recording of themselves.
+   */
+  own: boolean,
 };
 
 export type VoiceTerms = {

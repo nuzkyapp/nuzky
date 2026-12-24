@@ -33,7 +33,7 @@ function useNoVoice(text: string, voice: string | undefined) {
 }
 
 /** How far the work is, with Stop, in the place of the buttons. */
-function Working({ phase, note, progress, onStop }: { phase: string; note?: string; progress: number; onStop: () => void }) {
+export function Working({ phase, note, progress, onStop }: { phase: string; note?: string; progress: number; onStop: () => void }) {
   return (
     <LockReason.Provider value={null}>
       <div role="status" data-speech-job>
@@ -64,7 +64,7 @@ function GetVoice({ voice }: { voice: VoiceInfo }) {
         {started ? `${formatBytes((voice.sizeMb - voice.downloadMb) * 1e6)} of ${whole} downloaded.` : `A one-time download of ${formatBytes(voice.downloadMb * 1e6)}.`} {voice.natural && naturalNeeds(voice)}
       </p>
       <Button variant="primary" pill className="h-9 w-full" onClick={() => askForVoice(voice)} data-get-voice>
-        {started ? "Continue download" : voice.natural ? "Download natural voices…" : `Download ${voice.name}…`}
+        {started ? "Continue download" : voice.own ? "Download the voice model" : voice.natural ? "Download natural voices…" : `Download ${voice.name}…`}
       </Button>
     </LockReason.Provider>
   );

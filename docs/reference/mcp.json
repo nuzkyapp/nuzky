@@ -1228,7 +1228,7 @@
           "changes": ["project", "nuzky"],
           "unstable": "Added after Nuzky 0.1.21. The voices and their names can change.",
           "output": "A job. Its result says when the speech ends and what it talks over.",
-          "errors": ["UNKNOWN_VOICE", "VOICE_NOT_HERE", "VOICE_LOST", "VOICE_STOPPED", "TEXT_TOO_LONG", "NOTHING_TO_SAY", "MODEL_MISSING"],
+          "errors": ["UNKNOWN_VOICE", "NO_OWN_VOICE", "WHICH_OWN_VOICE", "VOICE_NOT_DOWNLOADED", "VOICE_NOT_HERE", "VOICE_LOST", "VOICE_STOPPED", "TEXT_TOO_LONG", "NOTHING_TO_SAY", "MODEL_MISSING"],
           "arguments": {
             "run_id": "RUN_ID",
             "text": "Thanks for watching.",
@@ -2055,6 +2055,9 @@
     "UNKNOWN_TIMELINE": "The project has no timeline of that id or name; the words list those it has.",
     "UNKNOWN_TRACK": "This is not a caption track of the speech.",
     "UNKNOWN_VERSION": "This version is not kept.",
+    "NO_OWN_VOICE": "The person has made no voice of their own. Only they can, at the microphone in Nuzky: Voiceover, Read aloud.",
+    "VOICE_NOT_DOWNLOADED": "The model that the person's own voice speaks with was removed. They download it again in Voiceover, Read aloud.",
+    "WHICH_OWN_VOICE": "The person made several voices of their own. The message lists them; ask which one.",
     "UNKNOWN_VOICE": "There is no such voice. The message lists them.",
     "VOICE_LOST": "A natural voice could not say a sentence even when it tried again. Write that sentence in other words.",
     "VOICE_NOT_HERE": "The voice does not run on this computer. The message says why; use another one.",

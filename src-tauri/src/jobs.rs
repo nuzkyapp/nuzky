@@ -29,7 +29,7 @@ pub struct JobEvent {
     #[cfg_attr(
         test,
         ts(
-            type = r#""audio" | "proxy" | "matte" | "eyes" | "stabilize" | "enhance" | "object" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "object-model" | "voice-model" | "split-sound" | "speech" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats""#
+            type = r#""audio" | "proxy" | "matte" | "eyes" | "stabilize" | "enhance" | "object" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "object-model" | "voice-model" | "own-voice" | "split-sound" | "speech" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats""#
         )
     )]
     pub kind: &'static str,
@@ -52,7 +52,8 @@ pub(crate) struct Reporter {
 
 /// Work the person may leave the computer to, which keeps it awake until the job ends. Speech recognition downloads its
 /// model within its own job.
-const KEEPS_AWAKE: [&str; 7] = ["export", "captions", "transcript", "split-sound", "enhance", "object", "speech"];
+const KEEPS_AWAKE: [&str; 8] =
+    ["export", "captions", "transcript", "split-sound", "enhance", "object", "speech", "own-voice"];
 
 impl Reporter {
     pub(crate) fn new(app: &AppHandle, id: &str, kind: &'static str, label: String) -> Self {

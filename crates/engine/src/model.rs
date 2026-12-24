@@ -548,7 +548,7 @@ pub struct Asset {
     pub speech: Option<Speech>,
 }
 
-/// How the id of a voice made from a person's own recording starts. Nuzky makes none, but a project may hold speech in one.
+/// How the id of a voice made from a person's own recording starts.
 pub const OWN_VOICE: &str = "own-";
 
 /// The text a voice read aloud into a file, and the voice.

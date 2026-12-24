@@ -1,11 +1,16 @@
+use std::borrow::Cow;
+use std::path::PathBuf;
+
+use nuzky_engine::model::OWN_VOICE;
+
 use crate::models::Model;
 
 /// A voice text can be read aloud with.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Voice {
     /// Kept in projects with the text it read.
-    pub id: &'static str,
-    pub name: &'static str,
+    pub id: Cow<'static, str>,
+    pub name: Cow<'static, str>,
     /// ISO code of the language it speaks.
     pub language: &'static str,
     /// The language and accent as people read them.
@@ -20,12 +25,12 @@ pub struct Voice {
     pub caution: Option<&'static str>,
     /// What the person must agree to before it is downloaded.
     pub terms: Option<&'static Terms>,
-    /// It saying `sample_text`, to be heard before it is downloaded (scripts/build-voices.py).
+    /// It saying `sample_text`, to be heard before it is downloaded (scripts/build-voices.py); empty for a person's own.
     pub sample: &'static [u8],
 }
 
 /// What a voice speaks with.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Engine {
     Kokoro {
         /// eSpeak NG's name of the language.
@@ -47,6 +52,18 @@ pub enum Engine {
         /// What makes the voice: the codes of a few seconds of it, frame after frame.
         codes: &'static str,
     },
+    /// Ming 3.0, a person's own voice.
+    Ming(Person),
+}
+
+/// What Nuzky keeps of a person's voice, made from a recording that is gone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Person {
+    /// The 192 numbers the model knows the voice by.
+    pub numbers: Vec<f32>,
+    /// The file with the model itself saying a sentence in the voice, mono samples of 32 bits at 44.1 kHz. What it
+    /// reads goes on from there.
+    pub clip: PathBuf,
 }
 
 /// The conditions a model's authors set for everyone who uses it.
@@ -61,14 +78,40 @@ pub struct Terms {
     pub forbidden: &'static [&'static str],
 }
 
-/// The memory a computer needs for the natural voices, in bytes: they take 7 GB while they read, and the system, the
-/// app and a browser want theirs.
-pub const NATURAL_NEEDS: u64 = 16_000_000_000;
+/// What a person's own voice takes while it reads, in megabytes.
+pub const OWN_MEMORY_MB: u32 = 2_200;
 
 impl Voice {
+    /// A voice made from a person's own recording; `id` starts with `OWN_VOICE`.
+    pub fn own(id: String, name: String, person: Person) -> Self {
+        Self {
+            id: Cow::Owned(id),
+            name: Cow::Owned(name),
+            language: "en",
+            speaks: "English",
+            sounds: "Your own",
+            engine: Engine::Ming(person),
+            optional: true,
+            caution: Some(
+                "This is a computer voice made from your recording, not you speaking. Check its words before you publish.",
+            ),
+            terms: None,
+            sample: &[],
+        }
+    }
+
+    pub fn is_own(&self) -> bool {
+        self.id.starts_with(OWN_VOICE)
+    }
+
     /// Whether it sounds like a person speaking, from a model too large for some computers.
     pub fn natural(&self) -> bool {
         matches!(self.engine, Engine::Moss { .. })
+    }
+
+    /// Whether nuzky-speaker says it, which is listened to for its words.
+    pub fn apart(&self) -> bool {
+        matches!(self.engine, Engine::Moss { .. } | Engine::Ming(_))
     }
 
     /// The memory it takes while it reads a minute of speech, in megabytes, as measured on a Mac.
@@ -78,16 +121,18 @@ impl Voice {
             Engine::Supertonic { .. } => 900,
             Engine::Zonos { .. } => 1_200,
             Engine::Moss { .. } => 7_000,
+            Engine::Ming(_) => OWN_MEMORY_MB,
         }
     }
 
     /// The files it needs.
     pub fn models(&self) -> Vec<Model> {
-        match self.engine {
-            Engine::Kokoro { style, .. } => vec![KOKORO, style],
+        match &self.engine {
+            Engine::Kokoro { style, .. } => vec![KOKORO, *style],
             Engine::Zonos { .. } => vec![ZONOS, ZONOS_SOUND],
-            Engine::Supertonic { style } => [SUPERTONIC.as_slice(), &[style]].concat(),
+            Engine::Supertonic { style } => [SUPERTONIC.as_slice(), &[*style]].concat(),
             Engine::Moss { label, .. } => vec![Model { label, ..MOSS }],
+            Engine::Ming(_) => vec![MING],
         }
     }
 
@@ -141,6 +186,15 @@ pub const MOSS: Model = Model {
     url: "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/11e3c47bb075d56ca5ecce2a71efd10a912188a9/MOSS-TTS-Local-v1.5-GGUF/moss-tts-local-v1.5-q8_0.gguf",
     size: 7_512_224_256,
     sha256: "d465210814e60cc09224b33bf272bde519c871dda76997a8c17aed4878d1ba9a",
+};
+
+/// Ming 3.0 TTS with 0.5 billion parameters by inclusionAI, MIT, in 8 bits as audio.cpp packs it, run by nuzky-speaker.
+pub const MING: Model = Model {
+    file: "ming-3.0-tts-0.5b-q8_0.gguf",
+    label: "model for your own voice",
+    url: "https://huggingface.co/audio-cpp/Ming-3.0-TTS-0.5B-GGUF/resolve/2eb8d37c7f10672e69c8aa33091baa04c461b66c/ming-3.0-tts-0.5b-q8_0.gguf",
+    size: 1_742_280_896,
+    sha256: "fcf2aa25e8e9cf2065a936e506581735c64d6255fb7869f09fbb61a2dde09aa1",
 };
 
 /// Supertonic 3 by Supertone, OpenRAIL-M (`SUPERTONIC_TERMS`): how long a text takes, the text, the codes, the sound and
@@ -209,8 +263,8 @@ pub const VOICES: &[Voice] = &[
     // Phones have neither the memory nor the program for them.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     Voice {
-        id: "en-owen",
-        name: "Owen",
+        id: Cow::Borrowed("en-owen"),
+        name: Cow::Borrowed("Owen"),
         language: "en",
         speaks: "English",
         sounds: "Man",
@@ -222,8 +276,8 @@ pub const VOICES: &[Voice] = &[
     },
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     Voice {
-        id: "en-grace",
-        name: "Grace",
+        id: Cow::Borrowed("en-grace"),
+        name: Cow::Borrowed("Grace"),
         language: "en",
         speaks: "English",
         sounds: "Woman",
@@ -235,8 +289,8 @@ pub const VOICES: &[Voice] = &[
     },
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     Voice {
-        id: "en-miles",
-        name: "Miles",
+        id: Cow::Borrowed("en-miles"),
+        name: Cow::Borrowed("Miles"),
         language: "en",
         speaks: "English",
         sounds: "Man",
@@ -248,8 +302,8 @@ pub const VOICES: &[Voice] = &[
     },
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     Voice {
-        id: "en-nora",
-        name: "Nora",
+        id: Cow::Borrowed("en-nora"),
+        name: Cow::Borrowed("Nora"),
         language: "en",
         speaks: "English",
         sounds: "Woman",
@@ -261,8 +315,8 @@ pub const VOICES: &[Voice] = &[
     },
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     Voice {
-        id: "cs-jakub",
-        name: "Jakub",
+        id: Cow::Borrowed("cs-jakub"),
+        name: Cow::Borrowed("Jakub"),
         language: "cs",
         speaks: "Czech",
         sounds: "Man",
@@ -274,8 +328,8 @@ pub const VOICES: &[Voice] = &[
     },
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     Voice {
-        id: "cs-eliska",
-        name: "Eliška",
+        id: Cow::Borrowed("cs-eliska"),
+        name: Cow::Borrowed("Eliška"),
         language: "cs",
         speaks: "Czech",
         sounds: "Woman",
@@ -290,8 +344,8 @@ pub const VOICES: &[Voice] = &[
     },
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     Voice {
-        id: "cs-ondrej",
-        name: "Ondřej",
+        id: Cow::Borrowed("cs-ondrej"),
+        name: Cow::Borrowed("Ondřej"),
         language: "cs",
         speaks: "Czech",
         sounds: "Man",
@@ -306,8 +360,8 @@ pub const VOICES: &[Voice] = &[
     },
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     Voice {
-        id: "cs-tereza",
-        name: "Tereza",
+        id: Cow::Borrowed("cs-tereza"),
+        name: Cow::Borrowed("Tereza"),
         language: "cs",
         speaks: "Czech",
         sounds: "Woman",
@@ -321,8 +375,8 @@ pub const VOICES: &[Voice] = &[
         sample: include_bytes!("../../../../assets/voices/cs-tereza.ogg"),
     },
     Voice {
-        id: "en-heart",
-        name: "Heart",
+        id: Cow::Borrowed("en-heart"),
+        name: Cow::Borrowed("Heart"),
         language: "en",
         speaks: "English (US)",
         sounds: "Woman",
@@ -342,8 +396,8 @@ pub const VOICES: &[Voice] = &[
         sample: include_bytes!("../../../../assets/voices/en-heart.ogg"),
     },
     Voice {
-        id: "en-michael",
-        name: "Michael",
+        id: Cow::Borrowed("en-michael"),
+        name: Cow::Borrowed("Michael"),
         language: "en",
         speaks: "English (US)",
         sounds: "Man",
@@ -363,8 +417,8 @@ pub const VOICES: &[Voice] = &[
         sample: include_bytes!("../../../../assets/voices/en-michael.ogg"),
     },
     Voice {
-        id: "en-emma",
-        name: "Emma",
+        id: Cow::Borrowed("en-emma"),
+        name: Cow::Borrowed("Emma"),
         language: "en",
         speaks: "English (UK)",
         sounds: "Woman",
@@ -386,8 +440,8 @@ pub const VOICES: &[Voice] = &[
     // Phones have neither the memory nor the room for the Czech voices.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     Voice {
-        id: "cs-klara",
-        name: "Klára",
+        id: Cow::Borrowed("cs-klara"),
+        name: Cow::Borrowed("Klára"),
         language: "cs",
         speaks: "Czech",
         sounds: "Woman",
@@ -401,8 +455,8 @@ pub const VOICES: &[Voice] = &[
     },
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     Voice {
-        id: "cs-marek",
-        name: "Marek",
+        id: Cow::Borrowed("cs-marek"),
+        name: Cow::Borrowed("Marek"),
         language: "cs",
         speaks: "Czech",
         sounds: "Man",

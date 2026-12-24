@@ -10,6 +10,7 @@ import { useStyle } from "../lib/style";
 import { openTemplate, useTemplate } from "../lib/template";
 import { formatLength, when } from "../lib/time";
 import { editCopy } from "../lib/library";
+import { OWN_DOWNLOAD } from "../lib/ownVoice";
 import { voiceShown } from "../lib/readAloud";
 import { useVoiceover } from "../lib/voiceover";
 import { AI_EDITING, PLUGIN_RUN, READ_ONLY, openExport, projectDuration, restoreVersion, stopAiRun, stopEnhancing, stopStabilizing, useAiLocked, useEditor, whenIdle } from "../lib/store";
@@ -114,7 +115,8 @@ export function JobIndicator() {
   const jobs = useEditor((s) => s.jobs);
   // The voiceover panel has the Stop of what it reads aloud and of the voice it downloads while it shows them.
   const reading = useVoiceover((s) => s.phase !== "closed" && s.mode === "read");
-  const running = Object.values(jobs).filter((j) => j.status === "running" && !(j.kind === "voice-model" && voiceShown(j.id)));
+  const making = useVoiceover((s) => s.phase !== "closed" && s.mode === "own");
+  const running = Object.values(jobs).filter((j) => j.status === "running" && !(j.kind === "voice-model" && (j.id === OWN_DOWNLOAD ? making : voiceShown(j.id))) && !(j.kind === "own-voice" && making));
   if (running.length === 0) return null;
   const j =
     // Its Stop is here (and in Get set up for the download it started); an export and recognition have theirs in their dialog and tab.
@@ -143,7 +145,7 @@ export function JobIndicator() {
         {body}
       </span>
     );
-  if (j.kind === "proxy" || j.kind === "agent" || j.kind === "beats" || j.kind === "stabilize" || j.kind === "enhance" || j.kind === "object" || j.kind === "speech")
+  if (j.kind === "proxy" || j.kind === "agent" || j.kind === "beats" || j.kind === "stabilize" || j.kind === "enhance" || j.kind === "object" || j.kind === "speech" || j.kind === "own-voice")
     return (
       <span className="bar flex h-8 items-center gap-1.5 rounded-full pl-3 pr-1 text-[12px] font-medium text-fg" role="status">
         {body}
@@ -157,6 +159,8 @@ export function JobIndicator() {
                 ? "Stop finding the beat. Nothing in the video changes."
                 : j.kind === "stabilize"
                   ? "Stop measuring the camera's motion and turn Stabilization off for this video"
+                  : j.kind === "own-voice"
+                    ? "Stop making your voice. Nothing of the recording is kept."
                   : j.kind === "speech"
                     ? "Stop reading aloud. Nothing in the video changes."
                     : j.kind === "enhance"

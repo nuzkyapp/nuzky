@@ -242,6 +242,11 @@ pub fn require(models: &[Model], dir: &Path) -> Result<()> {
     if !missing.is_empty() {
         let names: Vec<_> = missing.iter().map(|m| format!("{} ({})", m.label, m.file)).collect();
         let mb = missing.iter().map(|m| m.size).sum::<u64>().div_ceil(1_000_000);
+        if missing.contains(&crate::speak::MING) {
+            bail!(
+                "MODEL_MISSING: the model a voice of the person's own speaks with is not downloaded, and only they decide whether to: {mb} MB, in Nuzky's Voiceover › Read aloud or with `nuzky voices download own`. Tools never download it."
+            );
+        }
         let part_of = || crate::speak::VOICES.iter().find(|v| missing.iter().all(|m| v.models().contains(m)));
         if let Some(voice) = crate::speak::voice_of(models).or_else(part_of) {
             if voice.optional {
