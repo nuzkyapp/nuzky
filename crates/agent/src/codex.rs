@@ -56,14 +56,14 @@ fn defers(version: Option<&str>) -> bool {
         (Some(major), Some(minor)) if (major, minor) >= REPORTS_NESTED_CALLS)
 }
 
-const FROM_EXEC: &str = "Nuzky's tools are in exec: the guide's get_state is tools.mcp__nuzky__get_state(arguments). \
-Begin every script with the line // @exec: {\"max_output_tokens\": 50000}, or a long answer loses its middle, and print \
-each answer with for (const part of answer.content) part.type === \"image\" ? image(part) : text(part.text), as a \
-picture printed as text shows nothing. Call get_state({}), get_transcript({}) and get_guide({topics: [\"cut\"]}) right \
-away. Before you first call any other tool, read its parameters, of all the tools you are about to use at once: \
-text(ALL_TOOLS.filter(tool => [\"begin_run\", \"end_run\"].includes(tool.name.replace(\"mcp__nuzky__\", \"\")))). The \
-guide's topics name the tools for each kind of work, so never print the whole list. Make calls that do not wait for \
-each other's answers in one script.";
+const FROM_EXEC: &str = "When you have exec, Nuzky's tools are in it: the guide's get_state is \
+tools.mcp__nuzky__get_state(arguments). Begin every script with the line // @exec: {\"max_output_tokens\": 50000}, and \
+give wait max_tokens 50000, or a long answer loses its middle. Print each answer with for (const part of \
+answer.content) part.type === \"image\" ? image(part) : text(part.text), as a picture printed as text shows nothing. \
+get_state({}), get_transcript({}) and get_guide({topics: [\"cut\"]}) you can call as they are. Before you first call any \
+other tool, read its parameters, of all the tools you are about to use at once: text(ALL_TOOLS.filter(tool => \
+[\"begin_run\", \"end_run\"].includes(tool.name.replace(\"mcp__nuzky__\", \"\")))). The guide's topics name the tools for \
+each kind of work, so never print the whole list. Make calls that do not wait for each other's answers in one script.";
 
 /// Reads only what Codex itself needs and writes nothing, so image generation cannot take a user's file as a
 /// reference and send it to OpenAI. The generation is offered only with a paid ChatGPT login. It saves the image under
@@ -87,8 +87,9 @@ cover, you may make it with image_gen.imagegen. Then import the PNG at the path 
 /// More than this does not fit a command line on Windows with the rest, so it goes with the message.
 const LONGEST_INSTRUCTIONS: usize = 18_000;
 
-/// Nuzky's instructions as each conversation last got them, by Codex's id of it. Codex keeps the developer instructions a
-/// conversation started with, so ones that changed since, as when the creator's style did, go with the next message.
+/// Nuzky's instructions as each conversation last got them, by Codex's id of it. Codex takes a later process's developer
+/// instructions only once it compacts the conversation, so ones that changed since, as when the creator's style did, go
+/// with the next message.
 static TOLD: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
 
 /// What a conversation has to know besides `SYSTEM` when the tools do not come with every request.
@@ -96,16 +97,19 @@ fn guidance(req: &TurnRequest) -> String {
     format!("{FROM_EXEC}\n\n{}", req.mcp.instructions)
 }
 
-/// Whether a new conversation gets its guidance in the developer instructions.
+/// Whether the guidance goes in the developer instructions, where Codex finds it again when it compacts the conversation.
 fn in_settings(req: &TurnRequest) -> bool {
-    !req.resume && req.mcp.instructions.len() <= LONGEST_INSTRUCTIONS && !crate::claude::by_cmd(&req.exe)
+    req.mcp.instructions.len() <= LONGEST_INSTRUCTIONS && !crate::claude::by_cmd(&req.exe)
 }
 
 /// The message as Codex reads it on stdin, after Nuzky's instructions when the conversation does not have them as they
 /// are now. Called directly, the tools bring the instructions of their server with every request.
 pub(crate) fn message(req: &TurnRequest) -> String {
-    let told = req.resume && TOLD.lock().unwrap().get(&req.session) == Some(&req.mcp.instructions);
-    if !defers(req.version.as_deref()) || told || in_settings(req) {
+    let told = match req.resume {
+        true => TOLD.lock().unwrap().get(&req.session) == Some(&req.mcp.instructions),
+        false => in_settings(req),
+    };
+    if !defers(req.version.as_deref()) || told {
         return req.prompt.text.clone();
     }
     format!(
@@ -500,12 +504,12 @@ mod tests {
         };
         assert_eq!(told(&new), (true, false));
         // One begun before Nuzky started or on an older Codex.
-        assert_eq!(told(&resumed), (false, true));
+        assert_eq!(told(&resumed), (true, true));
         let mut p = Parser::new(7).telling(&resumed);
         p.line(r#"{"type":"thread.started","thread_id":"01a12779-e1a0-7391-8130-1242bc8fb459"}"#);
-        assert_eq!(told(&resumed), (false, true));
+        assert_eq!(told(&resumed), (true, true));
         p.line(r#"{"type":"turn.completed"}"#);
-        assert_eq!(told(&resumed), (false, false));
+        assert_eq!(told(&resumed), (true, false));
         let mut changed = resumed;
         changed.mcp.instructions = "Read the guide. No captions.".into();
         assert!(message(&changed).contains("No captions.") && message(&changed).ends_with("\n\nCut it"));
