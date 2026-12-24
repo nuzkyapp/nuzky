@@ -24,7 +24,7 @@ const BETAS: &str = "server-side-fallback-2026-07-01,inline-tools-2026-09-15";
 const MAX_TOKENS: u32 = 32_000;
 /// Anthropic asks to retry an overloaded (529) or briefly failing (500) request after a pause.
 const BACKOFF: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(10)];
-const HERE: &str = "Nuzky's tools are your functions. MCP resources and prompts are not available here: the guide's rules and the creator's style are below, get_guide gives the guide's topics, the parameters of apply_edits list every edit's fields and get_guide(edits) what they mean. You start with the tools every request needs, and reading a topic gives you the ones its work needs from your next step, so read the guide's topic before you work on it, as the guide says. Get any other tool a topic, a message or an answer names, and your web search, with use_tools.";
+const HERE: &str = "Nuzky's tools are your functions. MCP resources and prompts are not available here: the guide's rules and the creator's style are below, get_guide gives the guide's topics, the parameters of apply_edits list every edit's fields and get_guide(edits) what they mean. You start with the tools every request needs, and reading a topic gives you the ones its work needs from your next step, so read the guide's topic before you work on it, as the guide says, and no topic of work the user did not ask for. Get any other tool a topic, a message or an answer names, and your web search, with use_tools.";
 const KEY_REFUSED: &str = "Anthropic didn't accept the API key. Check it in Settings, AI for editing.";
 const TOO_LONG: &str =
     "This chat is longer than Claude can read. Start a new chat with your message; your edits stay in the project.";

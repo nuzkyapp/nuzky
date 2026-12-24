@@ -35,7 +35,7 @@ const NAMESPACE: &str = "nuzky";
 /// The input item that adds tools in the middle of a conversation.
 const ADDITION: &str = "additional_tools";
 /// What an MCP client has that this turn does not.
-const HERE: &str = "Nuzky's tools are the functions in the nuzky namespace. MCP resources and prompts are not available here: the guide's rules and the creator's style are below, get_guide gives the guide's topics, the parameters of apply_edits list every edit's fields and get_guide(edits) what they mean. You start with the tools every request needs, and reading a topic gives you the ones its work needs from your next step, so read the guide's topic before you work on it, as the guide says. Get any other tool a topic, a message or an answer names, and your web search, with use_tools.";
+const HERE: &str = "Nuzky's tools are the functions in the nuzky namespace. MCP resources and prompts are not available here: the guide's rules and the creator's style are below, get_guide gives the guide's topics, the parameters of apply_edits list every edit's fields and get_guide(edits) what they mean. You start with the tools every request needs, and reading a topic gives you the ones its work needs from your next step, so read the guide's topic before you work on it, as the guide says, and no topic of work the user did not ask for. Get any other tool a topic, a message or an answer names, and your web search, with use_tools.";
 /// What comes before instructions that differ from the ones the conversation began with.
 const CHANGED: &str =
     "Your instructions changed, for example the creator's style. From here on these replace the earlier ones whole:";
