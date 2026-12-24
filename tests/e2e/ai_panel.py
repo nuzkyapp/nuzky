@@ -2,7 +2,7 @@ import json, os, re, shutil, subprocess, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from e2e.harness import CLI, FIXTURES, LINUX, WINDOWS, clipboard, close_window, flow, leave_editor, press, Session, set_clipboard, wait, webdriver, win32
+from e2e.harness import CLI, FIXTURES, LINUX, MACOS, WINDOWS, clipboard, close_window, flow, leave_editor, press, Session, set_clipboard, wait, webdriver, win32
 from e2e.history import alive as window_alive
 
 FAKE = Path(__file__).resolve().parent / 'fake_agent'
@@ -123,9 +123,9 @@ def idle(r):
 
 
 def setup_jobs(r):
-    # About two minutes of video: Nuzky answers the panel's agent with a job that is done within 20 s, and the flow needs
-    # the export running until it presses Stop.
-    setup(r, takes=8)
+    # Nuzky answers the panel's agent with a job that is done within 20 s, and the flow needs the export running until it
+    # presses Stop. A Mac exports two minutes of video faster than that.
+    setup(r, takes=24 if MACOS else 8)
     # A copy of the fake, so the flow can take the agent away; an older Claude Code, which names no models.
     shutil.copy(FAKE, r.work / 'claude')
     r.env.update(NUZKY_AGENT_CLAUDE=str(r.work / 'claude'), FAKE_AGENT_OLD='1')
