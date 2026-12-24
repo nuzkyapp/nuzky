@@ -126,7 +126,7 @@ Baseline of 24 Dec 2026, with every change below up to 23 Dec 2026 in it and bef
 | captions | 142 (142 to 142), 7 | 443 (423 to 472), 6 | 331 (288 to 352), 9 |
 | reel | 640 (570 to 768), 15 | 1,043 (925 to 1,218), 11 | 1,083 (1,022 to 1,133), 14 |
 
-All 45 results passed the checks of their scenario, two of them after a check that judged them wrongly was corrected. The cache held 92, 96 and 92 % of the input, and output was under 1 % of it. The first request took 5,900 tokens for ChatGPT, 65,000 for Claude in the panel, 19,300 for Claude Code in a terminal, 12,800 on the phone, 39,800 for Codex and 63,100 for OpenCode.
+Of the 45 results, 40 pass the checks of their scenario as they are now. The other five are long recordings of Claude, two in the panel and all three in a terminal, that keep a sentence the speaker gave up ("And so we, and then we do other things"), which was not checked at first. The cache held 92, 96 and 92 % of the input, and output was under 1 % of it. The first request took 5,900 tokens for ChatGPT, 65,000 for Claude in the panel, 19,300 for Claude Code in a terminal, 12,800 on the phone, 39,800 for Codex and 63,100 for OpenCode.
 
 What the input was made of, over all scenarios:
 
