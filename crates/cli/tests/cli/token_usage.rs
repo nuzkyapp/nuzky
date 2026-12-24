@@ -249,6 +249,10 @@ fn answers(lines: &[String]) -> Vec<(u64, u64, u64)> {
 #[test]
 #[ignore = "needs a model API; run scripts/token-usage.sh"]
 fn a_rough_cut_of_the_sample_costs_this_many_tokens() {
+    if std::env::var_os("NUZKY_TOKENS_AGENT").is_none() {
+        eprintln!("Skipped: scripts/check.sh runs every ignored test, and this one pays for a model");
+        return;
+    }
     let setting = Setting::from_env();
     log::set_logger(&Capture).unwrap();
     log::set_max_level(log::LevelFilter::Info);
