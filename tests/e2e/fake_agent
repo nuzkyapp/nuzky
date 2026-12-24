@@ -216,6 +216,9 @@ if resume and not (sessions / goes_on).exists():
 class Mcp:
     def __init__(self, server):
         env = dict(os.environ, **server.get('env', {}))
+        # As an agent that does not say how long it lets a tool take: an export still running comes back after 20 s.
+        if os.environ.get('FAKE_AGENT_OLD') == '1':
+            env.pop('NUZKY_WAIT_S', None)
         self.p = subprocess.Popen([server['command'], *server['args']], env=env, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=open(LOG / 'bridge.log', 'a'), text=True)
         with open(LOG / 'bridges.jsonl', 'a') as f:
