@@ -655,7 +655,7 @@ pub struct EditTranscript {
     pub keep_before_word_us: Option<i64>,
     /// Maximum silence after a kept word at a cut, 0-1000000 us; overrides EDIT.md Settings.
     pub keep_after_word_us: Option<i64>,
-    /// Set by rough_cut when it reframes the footage for Reels, TikTok or Shorts; never an argument.
+    /// Set by rough_cut when it reframes the footage to a vertical or square format; never an argument.
     #[serde(skip)]
     pub reel: bool,
     #[serde(default)]
@@ -699,7 +699,7 @@ pub struct CorrectWords {
     pub transcript_key: String,
     pub corrections: Vec<WordFix>,
 }
-#[derive(Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WordFix {
     /// get_transcript word index.
@@ -861,11 +861,14 @@ pub struct RoughCut {
     /// after_word of each hesitation from analyze fillers to cut.
     #[serde(default)]
     pub delete_hesitations: Vec<usize>,
+    /// Misheard words to put right before the captions.
+    #[serde(default)]
+    pub corrections: Vec<WordFix>,
     pub pace: Option<Pace>,
     /// hide punches in where the speaker jumps; left out, the creator's style decides, else hide.
     pub jumps: Option<Jumps>,
-    /// "9:16", "4:5" or "1:1": footage of another shape is reframed to it, following the speaker's face, before the
-    /// captions. Left out, the canvas stays.
+    /// "9:16", "4:5" or "1:1" reframes footage of another shape, following the speaker's face. "16:9" makes the canvas
+    /// wide, for footage not framed for another shape before. Left out, the canvas stays.
     pub format: Option<String>,
     /// Captions over the speech as build_captions makes them without arguments. Default true.
     pub captions: Option<bool>,
