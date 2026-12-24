@@ -824,7 +824,7 @@ export function ExportDialog() {
             onChange={setWhat}
             options={[
               { id: "video", label: "Video" },
-              { id: "audio", label: "Audio", title: "The sound alone, as a WAV file" },
+              { id: "audio", label: "Audio", title: "The sound alone, as WAV, FLAC, M4A or MP3" },
               { id: "timeline", label: "Timeline", title: "The cut for Premiere Pro, Final Cut Pro or DaVinci Resolve, to finish it there" },
               { id: "cover", label: "Cover" },
               { id: "recap", label: "Recap", title: "A short vertical video of how the video was cut" },
