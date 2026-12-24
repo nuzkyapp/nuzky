@@ -37,6 +37,7 @@ use crate::{
     reels, transcript, translate, video_map, vision_models, waveform,
 };
 
+pub(crate) mod alone;
 pub(crate) mod panel;
 
 const PREVIEW_CHARS: usize = 400;
@@ -197,6 +198,7 @@ pub struct Backend {
     /// How wide the frames that come with a finished export are; inspect_frames' own width without it.
     frame_width: Option<u32>,
     kept: Mutex<panel::Kept>,
+    alone: Mutex<alone::Alone>,
     phone: Option<phone::Phone>,
 }
 
@@ -252,6 +254,7 @@ impl Backend {
             wait_within: None,
             frame_width: None,
             kept: Mutex::default(),
+            alone: Mutex::default(),
             phone: None,
         })
     }
@@ -287,7 +290,11 @@ impl Backend {
     }
 
     pub fn call(&self, name: &str, arguments: Value) -> Result<CallToolResult> {
-        let mut result = self.answered(name, self.call_inner(name, arguments)?);
+        let result = match self.call_alone(name, &arguments)? {
+            Some(result) => result,
+            None => self.call_inner(name, arguments)?,
+        };
+        let mut result = self.answered(name, result);
         if let Some(mut answer) = result.structured_content.take() {
             let picture = self.first_frames(name, &answer);
             compact::spare(&mut answer);
@@ -5394,6 +5401,7 @@ mod transcript_tests {
             wait_within: None,
             frame_width: None,
             kept: Mutex::default(),
+            alone: Mutex::default(),
             phone: None,
         };
         (dir, backend, project)
@@ -5550,7 +5558,30 @@ mod transcript_tests {
         two_runs("terminal");
         host.session.undo().unwrap();
         assert_eq!(name(), "terminal First");
-        drop((backend, host));
+
+        // A call in a run of its own leaves nothing open, a later one joins its undo step, and a failed one changes nothing.
+        let terminal = Client { id: "alone".into(), access: Access::Write };
+        let agent = Backend::shared(host.clone(), &dir.join("project.nuzky"), terminal).unwrap();
+        let rename = |run: &str, name: &str| {
+            let edit = json!({"run_id": run, "request_id": name, "edits": [{"type": "renameProject", "name": name}]});
+            let done = agent.call("apply_edits", edit).map(|answer| answer.structured_content.unwrap());
+            assert!(host.session.state().unwrap().open_run.is_none());
+            done.map(|answer| answer["run_id"].as_str().unwrap().to_owned())
+        };
+        let first = rename("alone", "Alone").unwrap();
+        assert_eq!(rename("alone", "Alone").unwrap(), first, "the same call again is answered, not done twice");
+        rename(&first, "Mended").unwrap();
+        let broken = json!({"run_id": first, "request_id": "broken", "edits": [
+            {"type": "renameProject", "name": "Broken"},
+            {"type": "trimClip", "clipId": "none", "startUs": 0, "durationUs": 1_000_000}]});
+        assert!(agent.call("apply_edits", broken).is_err());
+        assert!(host.session.state().unwrap().open_run.is_none() && name() == "Mended");
+        rename("alone", "Another message").unwrap();
+        host.session.undo().unwrap();
+        assert_eq!(name(), "Mended");
+        host.session.undo().unwrap();
+        assert_eq!(name(), "terminal First");
+        drop((agent, backend, host));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

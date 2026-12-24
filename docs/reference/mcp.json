@@ -190,7 +190,7 @@
           "name": "begin_run",
           "summary": "Open a run. Its `run_id` goes with every call that changes the project.",
           "changes": ["project"],
-          "output": "`run_id` and the `revision` the run starts from. In a project with several timelines, also the open `timeline`.",
+          "output": "`run_id` and the `revision` the run starts from. In a project with several timelines, also the open `timeline`. Claude Code is told to leave `run_id` out of a tool such as `apply_edits` or `build_captions` when that one change is all you asked for: Nuzky then opens and keeps a run for that call and answers its `run_id`.",
           "errors": ["READ_ONLY", "RUN_BUSY", "RECOVERY_PENDING"],
           "arguments": {"label": "Add a title"},
           "result": {"revision": 0, "run_id": "RUN_ID"}
@@ -291,7 +291,7 @@
         {
           "name": "job",
           "summary": "Wait for long work, read how far it is, or cancel it. Exports, speech recognition and other slow tools answer with a `job_id` for it.",
-          "output": "`status` (`running`, `done`, `failed` or `cancelled`), while it runs `phase` and `progress`, once done `result`, and after a failure `error`. `wait` answers when the job ends, or after 25 seconds at the latest (`timeout_s`, up to 30), so call it again while the job runs.",
+          "output": "`status` (`running`, `done`, `failed` or `cancelled`), while it runs `phase` and `progress`, once done `result`, and after a failure `error`. `wait` answers when the job ends, or after 25 seconds at the latest (`timeout_s`, up to 30), so call it again while the job runs. For Claude Code, which lets a tool take longer, one `wait` lasts until the job ends.",
           "errors": ["UNKNOWN_JOB"],
           "arguments": {"job_id": "JOB_ID", "action": "wait"},
           "result": {
