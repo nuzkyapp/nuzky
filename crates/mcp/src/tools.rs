@@ -623,11 +623,11 @@ impl Backend {
                     EndAction::Discard => self.host.session.end_run(&a.run_id, nuzky_session::EndAction::Discard)?,
                 };
                 let mut result = serde_json::to_value(ended)?;
-                let through = match a.action {
-                    EndAction::Keep => self.cuts_through_words(),
-                    EndAction::Discard => Vec::new(),
-                };
-                self.heard_of(&through);
+                let mut through = Vec::new();
+                if matches!(a.action, EndAction::Keep) {
+                    through = self.cuts_through_words();
+                    self.heard_of(&through);
+                }
                 if !through.is_empty() {
                     result["cuts_through_words"] = json!(through);
                 }
@@ -5537,7 +5537,54 @@ mod transcript_tests {
         let terminal = Client { id: "terminal".into(), access: Access::Write };
         let terminal = Backend::shared(host.clone(), &dir.join("project.nuzky"), terminal).unwrap();
         assert!(terminal.call("apply_edits", rename("Terminal")).is_err() && !open());
-        drop((agent, terminal, backend, host));
+        drop((agent, terminal));
+
+        // Another message while the first one's run is open begins an undo step of its own.
+        let agent = Backend::shared(host.clone(), &dir.join("project.nuzky"), client()).unwrap().answering_jobs();
+        let name = || host.session.state().unwrap().project.name;
+        host.session.new_message();
+        agent.call("apply_edits", rename("Fourth")).unwrap();
+        host.session.new_message();
+        agent.call("apply_edits", rename("Fifth")).unwrap();
+        agent.call("end_run", json!({"action": "keep"})).unwrap();
+        agent.call("apply_edits", rename("Sixth")).unwrap();
+        agent.disconnect().unwrap();
+        host.session.undo().unwrap();
+        assert_eq!(name(), "Fourth");
+
+        // A job that has yet to write into the run keeps it open, whatever the agent does meanwhile.
+        let agent = Backend::shared(host.clone(), &dir.join("project.nuzky"), client()).unwrap().answering_jobs();
+        agent.call("apply_edits", rename("Seventh")).unwrap();
+        let run = host.session.state().unwrap().open_run.unwrap().run_id;
+        let looks = |cancel: Arc<AtomicBool>, _: nuzky_session::jobs::Progress| {
+            while !cancel.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Ok(json!({}))
+        };
+        host.start_job("chat", Some(&run), MATTE, host.session.stamp(), looks).unwrap();
+        assert!(!host.jobs.works_in(&run), "finding the person writes nothing into the run");
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let work = move |_, _: nuzky_session::jobs::Progress| Ok(json!({"held": held.recv().is_err()}));
+        let job = host.start_job("chat", Some(&run), "enhance", host.session.stamp(), work).unwrap()["job_id"].clone();
+        host.session.new_message();
+        agent.call("apply_edits", rename("Eighth")).unwrap();
+        agent.call("job", json!({"job_id": job, "action": "wait", "timeout_s": 0})).unwrap();
+        assert_eq!(host.session.state().unwrap().open_run.unwrap().run_id, run);
+        drop(release);
+        agent.call("job", json!({"job_id": job, "action": "wait"})).unwrap();
+        agent.call("apply_edits", rename("Ninth")).unwrap();
+        assert_ne!(host.session.state().unwrap().open_run.unwrap().run_id, run);
+        agent.disconnect().unwrap();
+        host.session.undo().unwrap();
+        assert_eq!(name(), "Eighth");
+
+        // Stop between two runs, as during an export, ends the conversation.
+        let agent = Backend::shared(host.clone(), &dir.join("project.nuzky"), client()).unwrap().answering_jobs();
+        host.jobs.end_conversation("chat");
+        let late = format!("{:#}", agent.call("apply_edits", rename("Too late")).unwrap_err());
+        assert!(late.starts_with("RUN_STOPPED") && name() == "Eighth", "{late}");
+        drop((agent, backend, host));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

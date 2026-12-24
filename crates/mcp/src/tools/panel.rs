@@ -31,7 +31,7 @@ static IN_A_RUN: LazyLock<HashSet<String>> = LazyLock::new(|| {
 const BEGIN_RUN: &str = "Open an editing run yourself, which you rarely need: a tool that changes the project opens one when you leave run_id out, or joins the one open, and Nuzky keeps it when you export, transcribe or finish answering. However many runs you take, all you change for one message is one undo step. A run you open here is yours to end. Five minutes without tool calls keep it.";
 const END_RUN: &str = "Keep or discard the open run now; leave run_id out for the one open. You rarely need keep: exporting and finishing your answer keep it. Call it in the same step as the last edit when you cut speech with apply_edits and do not export: keep lists cuts_through_words [{t_us, split_words, kept_words}] when a cut takes part of a word. Hear it with get_waveform and move that edge with an apply_edits trimClip so each word of kept_words plays whole and the other split words not at all. kept_words keep their middle, so get_transcript and the captions already have them and stay as they are. discard takes back what the open run changed.";
 const JOB: &str = "Read a job's progress and result, wait for it or cancel it. Leave timeout_s out: wait then answers when the job is done, when the user writes to you, or after a few minutes with the job still running; then call it again. elapsed_s and remaining_s are whole seconds; remaining_s is null until enough progress has been measured. Tell the user once what runs and roughly how long it takes from remaining_s. After that, write only when something changes. Never ask whether to keep waiting. Cancellation is cooperative after the current engine operation; completed assets remain stored when a later asset is cancelled.";
-const EXPORT: &str = "Here it first keeps the run Nuzky opened for you. When a cut takes part of a word it answers not_exported with cuts_through_words instead, once for each: mend them as end_run says and call it again, or call it again at once to export them as they are. A done export comes with the picture of the first page of check.frame_time_us, so look at the other pages alone.";
+const EXPORT: &str = "Here it first keeps the run Nuzky opened for you. When a cut takes part of a word it first answers not_exported with cuts_through_words instead: mend them as end_run says and call it again, or call it again at once to export them as they are. A done export comes with the picture of the first page of check.frame_time_us, so look at the other pages alone.";
 const MIX: &str = "run_id \"open\" mixes without begin_run.";
 
 /// The catalogue as the panel's agents get it: no run_id is required, and the tools say what Nuzky does for them.
@@ -62,8 +62,8 @@ pub(crate) fn adapt(tools: &mut [rmcp::model::Tool]) {
 pub(super) struct Kept {
     /// The run Nuzky opened for it, which Nuzky ends.
     run: Option<String>,
-    /// A run was kept without telling the agent of the words its cuts go through.
-    unheard: bool,
+    /// The agent heard which words the cuts go through, and Nuzky opened no run since.
+    heard: bool,
     /// The cuts through words it was told of.
     told: HashSet<String>,
     /// The exports whose first frames it has seen.
@@ -99,19 +99,25 @@ impl Backend {
         {
             return Ok(());
         }
-        let mine = state.open_run.as_ref().filter(|run| runs.contains(&run.run_id)).map(|run| run.run_id.clone());
+        let mut mine = state.open_run.as_ref().filter(|run| runs.contains(&run.run_id)).map(|run| run.run_id.clone());
+        // The user wrote again since, and what the agent changes from then on is a step of its own.
+        if name != "end_run"
+            && let Some(run) = mine.take_if(|run| self.may_end(run) && self.host.session.run_of_an_earlier_message())
+        {
+            self.keep_run(&run)?;
+        }
         let run = match mine {
             Some(run) => run,
             None if name == "end_run" => return Ok(()),
             None => {
                 // A call still on its way when the user pressed Stop must not start over.
-                ensure!(
-                    !runs.iter().any(|run| self.host.session.run_stopped(run)),
-                    "RUN_STOPPED: run was stopped by the user"
-                );
+                let stopped = runs.iter().any(|run| self.host.session.run_stopped(run));
+                ensure!(!stopped && !self.host.jobs.gone(&self.client.id), "RUN_STOPPED: run was stopped by the user");
                 let run = self.begin_run(label(name), None)?.run_id;
                 runs.insert(run.clone());
-                self.kept.lock().unwrap().run = Some(run.clone());
+                let mut kept = self.kept.lock().unwrap();
+                (kept.run, kept.heard) = (Some(run.clone()), false);
+                drop(kept);
                 *state = self.host.session.state()?;
                 run
             }
@@ -127,25 +133,17 @@ impl Backend {
         if !self.of_the_panel() || !(waits || AFTER_A_RUN.contains(&name)) {
             return Ok(None);
         }
-        let opened = self.kept.lock().unwrap().run.clone();
-        let open = state.open_run.as_ref().map(|run| run.run_id.clone()).filter(|run| opened.as_ref() == Some(run));
-        if let Some(run) = open {
-            // Another call of the agent may be writing into it; a wait holds no run lock, as every read.
-            let writing = if waits { self.runs.try_lock().ok() } else { None };
-            // A job of the run, such as a reframe, still writes into it.
-            let in_the_run = waits && writing.is_none()
-                || waits
-                    && arguments["job_id"]
-                        .as_str()
-                        .and_then(|id| self.host.jobs.get(id, false).ok())
-                        .is_none_or(|job| job["run_id"] == run.as_str());
-            if !in_the_run {
-                self.keep_run(&run)?;
-                *state = self.host.session.state()?;
-                self.kept.lock().unwrap().unheard = true;
-            }
+        // Another call of the agent may be writing into it; a wait holds no run lock, as every read.
+        let writing = if waits { self.runs.try_lock().ok() } else { None };
+        if writing.is_some() {
+            *state = self.host.session.state()?;
         }
-        if !HANDS_ON.contains(&name) || !std::mem::take(&mut self.kept.lock().unwrap().unheard) {
+        let open = state.open_run.as_ref().map(|run| run.run_id.clone()).filter(|run| self.may_end(run));
+        if let Some(run) = open.filter(|_| !waits || writing.is_some()) {
+            self.keep_run(&run)?;
+            *state = self.host.session.state()?;
+        }
+        if !HANDS_ON.contains(&name) || std::mem::replace(&mut self.kept.lock().unwrap().heard, true) {
             return Ok(None);
         }
         let mut through = self.cuts_through_words();
@@ -154,6 +152,11 @@ impl Backend {
             json!({"cuts_through_words": through,
                 "not_exported": "these cuts take part of a word. Hear each with get_waveform and mend it with an apply_edits trimClip as its kept_words say, then export; call this again at once only to export them as they are"})
         }))
+    }
+
+    /// Whether Nuzky opened the run and no job, such as a reframe or a voice, has yet to write into it.
+    fn may_end(&self, run: &str) -> bool {
+        self.kept.lock().unwrap().run.as_deref() == Some(run) && !self.host.jobs.works_in(run)
     }
 
     /// Keeps the run as the agent's end_run does.
@@ -167,7 +170,7 @@ impl Backend {
     /// Notes the cuts end_run told the agent of.
     pub(super) fn heard_of(&self, through: &[Value]) {
         let mut kept = self.kept.lock().unwrap();
-        kept.unheard = false;
+        kept.heard = true;
         kept.told.extend(through.iter().map(Value::to_string));
     }
 

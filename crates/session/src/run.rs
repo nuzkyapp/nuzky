@@ -58,6 +58,13 @@ impl ProjectSession {
         self.inner.lock().unwrap().owns_run(run_id)
     }
 
+    /// Whether the open run belongs to a message before the user's last one, whose changes are an undo step of their own.
+    pub fn run_of_an_earlier_message(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        let of = inner.run.as_ref().and_then(|run| run.message.as_ref());
+        of.is_some_and(|message| message.number < inner.message)
+    }
+
     /// Whether the user stopped the run.
     pub fn run_stopped(&self, run_id: &str) -> bool {
         self.inner.lock().unwrap().stopped_runs.contains(run_id)

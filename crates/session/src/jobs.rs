@@ -20,6 +20,9 @@ pub const MAP: &str = "map";
 pub const MATTE: &str = "matte";
 /// Finds the person in the few frames a picture shows, while a `MATTE` job gives way to it.
 pub const GLANCE: &str = "glance";
+/// The kinds that change nothing in the run they are started in, which they name only to stop with it.
+const ONLY_READ: &[&str] =
+    &["activity", "analysis", "describe", "export", GLANCE, MATTE, "segment", "track", "transcription"];
 /// One project at a time looks at its files. The copies several agents work on have the same ones, so the next finds
 /// done what the one before it saw, and none holds a place their frames wait for.
 static LOOKING: LazyLock<Arc<Queue>> = LazyLock::new(|| Queue::new(1));
@@ -371,6 +374,15 @@ impl Jobs {
             .map(|s| s.id.clone())
     }
 
+    /// Whether a job of the run still works, which may have yet to write what it made into it.
+    pub fn works_in(&self, run_id: &str) -> bool {
+        let entries = self.entries.lock().unwrap();
+        entries
+            .values()
+            .map(|state| state.lock().unwrap())
+            .any(|s| s.status == "running" && s.run_id.as_deref() == Some(run_id) && !ONLY_READ.contains(&s.kind))
+    }
+
     /// Stops the running jobs of `kind`, whoever started them.
     pub fn cancel_kind(&self, kind: &str) {
         for state in self.entries.lock().unwrap().values() {
@@ -419,6 +431,11 @@ impl Jobs {
     /// Lets the jobs of `owner` run on after it disconnects, until the conversation ends.
     pub fn begin_conversation(&self, owner: &str) {
         self.lifecycle.lock().unwrap().conversations.insert(owner.into());
+    }
+
+    /// The user ended the conversation, as Stop does, or its client went away.
+    pub fn gone(&self, owner: &str) -> bool {
+        self.lifecycle.lock().unwrap().disconnected_clients.contains(owner)
     }
 
     pub fn in_conversation(&self, owner: &str) -> bool {
