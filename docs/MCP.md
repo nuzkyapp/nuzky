@@ -6,7 +6,7 @@
 Every tool of Nuzky's MCP server, `nuzky mcp` or `nuzky-app mcp`: 71 tools.
 New to this? Start with [Automate Nuzky](AUTOMATION.md), which connects an agent and goes through three whole edits.
 
-The inputs, the access and the full descriptions come from the running program, so they are what an agent gets. Every example was run against the real server. Ids and keys in them are replaced by names in capitals such as `CLIP_ID`, long numbers are rounded and `"…"` stands for what was left out. A tool that starts a job answers with its `job_id` at once; its example shows the job once [`job`](#job) says it is done. `timeline` is not shown, which every answer about a project with several timelines has: the id and name of the one it is about.
+The inputs, the access and the full descriptions come from the running program, so they are what an agent gets. Every example was run against the real server. Ids and keys in them are replaced by names in capitals such as `CLIP_ID`, long numbers are rounded and `"…"` stands for what was left out. A tool that starts a job answers with its `job_id` at once; its example shows the job once [`job`](#job) says it is done. `timeline`, the id and name of the timeline an answer is about, which every answer has in a project with several, is not shown.
 
 ## What a tool may touch
 
@@ -1702,15 +1702,10 @@ A whole rough cut in one call: cut the words you name, shorten pauses, reframe, 
   "cuts": {"count": 6, "jumps_hidden": 4, "problems": ["sound runs through the cut at 33.76 s; hear it"]},
   "export": {
     "elapsed_s": 0,
-    "error": null,
     "job_id": "JOB_ID",
     "kind": "export",
     "phase": "starting",
-    "progress": null,
-    "remaining_s": null,
-    "result": null,
     "revision": 6,
-    "run_id": null,
     "status": "running"
   },
   "reframe": null,
