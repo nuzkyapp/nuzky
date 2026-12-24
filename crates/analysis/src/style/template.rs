@@ -687,17 +687,16 @@ fn write(facts: Facts) -> Template {
                 choices.push(Choice::number("First cut", seconds(change), change as f64 / 1e6, 0.5));
             }
             let start = match word {
-                Some(word) if word <= 500_000 => " Start on the first word, with nothing before it,",
-                Some(_) => " Leave the lead-in before the first word about as long,",
-                None => "",
+                Some(word) if word <= 500_000 => Some("start on the first word, with nothing before it".to_owned()),
+                Some(_) => Some("leave the lead-in before the first word about as long".to_owned()),
+                None => None,
             };
-            let cut = match change {
-                Some(change) => format!(" and cut or zoom by {}.", seconds(change)),
-                None => ".".to_owned(),
-            };
+            let cut = change.map(|change| format!("cut or zoom by {}", seconds(change)));
+            let mut advice = start.into_iter().chain(cut).collect::<Vec<_>>().join(", and ");
+            advice[..1].make_ascii_uppercase();
             let mut summary = summary.join(", ");
             summary[..1].make_ascii_uppercase();
-            rules.push(rule("Opening", summary, format!("{}.{start}{cut}", said.join("; ")), Vec::new(), choices));
+            rules.push(rule("Opening", summary, format!("{}. {advice}.", said.join("; ")), Vec::new(), choices));
         }
     }
 
