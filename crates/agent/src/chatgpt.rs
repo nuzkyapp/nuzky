@@ -62,7 +62,7 @@ pub struct ChatGptRequest {
     /// The slug from the account's model list.
     pub model: String,
     pub effort: Option<String>,
-    /// The guide's rules and topics with the creator's style, which an MCP client gets as the server's instructions.
+    /// The guide's rules with the creator's style, which an MCP client gets as the server's instructions.
     pub guide: String,
     /// Nuzky's tools as MCP's `tools/list` lists them; null for a question without any.
     pub tools: Value,

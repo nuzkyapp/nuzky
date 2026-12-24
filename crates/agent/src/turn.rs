@@ -37,8 +37,6 @@ to a web address. When the Nuzky instructions carry the creator's editing style,
 it decides how you cut, caption and zoom unless the user says otherwise. One request is one run: begin_run once before \
 changing anything and end_run with keep when you are done. When it takes more runs, as after rough_cut, Nuzky joins \
 them, so one Undo takes back all you changed for one message; never tell the user to press Undo more than once. Answer briefly in the user's language and say what you changed. \
-For a job, use job action wait and call it again while running. Tell the user once what runs and roughly how long \
-it takes from remaining_s. After that, write only when something changes. Never ask whether to keep waiting. \
 When the user has to decide something, call suggest_options as the last thing in your turn. The [Nuzky] lines at the end \
 of a message say what the user had selected when they sent it.";
 

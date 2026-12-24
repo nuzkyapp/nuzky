@@ -28,7 +28,7 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic(
         "cut-steps",
         "Cut step by step",
-        "cutting by words, hearing cuts, captions and export one by one, when rough_cut does not fit",
+        "cutting, hearing cuts, captions and export one by one, when rough_cut does not fit",
         &[
             "edit_transcript",
             "get_waveform",
@@ -42,7 +42,7 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic(
         "caption-looks",
         "Caption looks and key words",
-        "a caption look the user asks for, key words, the spoken word highlighted, moving or restyling captions",
+        "a caption look asked for, key words, the spoken word highlighted, moving or restyling captions",
         &["build_captions", "apply_edits", "text_styles"],
     ),
     topic(
@@ -74,9 +74,10 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic(
         "reframe",
         "Wide footage for a reel",
-        "wide footage on a vertical canvas, crop, mask, covered faces",
+        "wide footage on a vertical canvas, following someone or something, covered faces",
         &["reframe", "follow_object"],
     ),
+    topic("masks", "Crop a picture or show it in a shape", "a picture cropped or in a shape", &["apply_edits"]),
     topic(
         "cover",
         "Pick a cover frame",
@@ -88,7 +89,7 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic(
         "timelines",
         "Several timelines in one project",
-        "get_state lists timelines, or a short or another format of the video beside it in the same project",
+        "get_state lists timelines, a short or another format in the same project",
         &["apply_edits"],
     ),
     topic("hooks", "Hook variants", "a file per recorded hook", &["export_video"]),
@@ -152,7 +153,7 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic(
         "voiceover",
         "A script for a voiceover, or a voice that reads it",
-        "a script to read over the video, or a commentary a voice reads aloud",
+        "a script to read over the video, or a voice that reads it aloud",
         &["add_speech", "apply_edits"],
     ),
     topic(
@@ -195,12 +196,18 @@ pub(crate) const TOPICS: &[Topic] = &[
         "what a recording needs: noise, echo, loudness, one ear; a WAV",
         &["mix_sound", "split_voice", "apply_edits"],
     ),
+    topic("look", "Log footage and LUTs", "log footage, a LUT", &["apply_edits"]),
     topic(
-        "look",
-        "Log footage, green screens, objects and what is behind a person",
-        "log footage, LUT, a green or blue screen, a blurred or replaced background, an object to cut out",
-        &["apply_edits", "mark_object", "enhance_clip"],
+        "background",
+        "Blur or replace what is behind a person",
+        "a blurred or replaced background",
+        &["apply_edits"],
     ),
+    topic("green-screen", "Green and blue screens", "a green or blue screen", &["apply_edits"]),
+    topic("object", "Keep or take out one object", "cutting or taking out an object", &["mark_object", "apply_edits"]),
+    topic("eye-contact", "Eye contact with the lens", "a speaker who reads a script", &["apply_edits"]),
+    topic("stabilize", "Steady shaky footage", "shaky footage", &["apply_edits"]),
+    topic("enhance", "Make soft or small footage sharper", "small or soft footage", &["enhance_clip", "apply_edits"]),
     topic(
         "speed",
         "Freeze, speed, slow motion and reverse",
@@ -257,16 +264,13 @@ pub(crate) const SKILLS: &[Skill] = &[
         "graphics for a reel, a story, a creator, an explanation, its numbers too: what the video says as one 3D scene; first choice unless it should be calm; not for a how-to done on camera, unless asked for graphics or to show how it works",
         &["apply_edits"]
     ),
+    skill!("how-to-3d", "a how-to on camera, in 3D when asked for", &["apply_edits"]),
     skill!(
         "colour-fields",
         "someone calmly explains a few ideas or calmly presents or reviews a product, as for a company site; no how-to; else only when the user or their style asks for colour fields",
         &["apply_edits"]
     ),
-    skill!(
-        "visual-plan",
-        "a richer or more dynamic edit: what the viewer sees through the whole video",
-        &["inspect_image", "frame_sheet"]
-    ),
+    skill!("visual-plan", "a richer or more dynamic edit of the whole video", &["inspect_image", "frame_sheet"]),
 ];
 
 /// The topics whose work uses the tool `name`.
@@ -276,13 +280,13 @@ pub(crate) fn topics_of(name: &str) -> Vec<&'static str> {
     topics.chain(skills).filter(|(_, tools)| tools.contains(&name)).map(|(id, _)| id).collect()
 }
 
-fn ids() -> Vec<&'static str> {
+pub(crate) fn ids() -> Vec<&'static str> {
     TOPICS.iter().map(|topic| topic.id).chain(SKILLS.iter().map(|skill| skill.id)).collect()
 }
 
 pub(crate) static DESCRIPTION: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "Read Nuzky's editing guide by topic: the steps, numbers and exact edits for a kind of work. Read a topic before you first work on it, several in one call (topics: [\"cut\", \"zoom\"]); each comes back whole, so do not read one twice in a conversation. Without topics it gives the rules that hold for every request and the list of topics. Read-only, needs no run. Topics:\n{}",
+        "Read Nuzky's editing guide by topic: the steps, numbers and exact edits. Read a topic before you first work on it, several in one call (topics: [\"cut\", \"zoom\"]), none twice in a conversation. Without topics: every request's rules and this list. Topics:\n{}",
         index()
     )
 });
@@ -314,11 +318,9 @@ fn section(topic: &Topic) -> Option<&'static str> {
 
 /// The creator's own rules come first: a client may cut instructions short, as Claude Code does after 4,096 characters.
 pub(crate) fn instructions(style: Option<&ForAgent>) -> String {
-    let ids = ids();
     let guide = format!(
-        "{}\n\nThe rest of this guide is in topics. Before you first work on one, read it with get_guide(topics), several in one call: {}.",
-        opening(),
-        ids.join(", ")
+        "{}\n\nThe rest of this guide is in topics, which get_guide lists. Before you first work on one, read it with get_guide(topics), several in one call.",
+        opening()
     );
     let Some(style) = style else { return guide };
     let mut out = String::from(

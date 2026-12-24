@@ -461,7 +461,8 @@ fn cli_request(
         _ => Value::Null,
     };
     let instructions = match agent {
-        AgentId::Antigravity | AgentId::Claude | AgentId::Codex => nuzky_mcp::instructions(),
+        AgentId::Antigravity | AgentId::Claude => nuzky_mcp::instructions(),
+        AgentId::Codex => nuzky_mcp::instructions_with_topics(),
         _ => String::new(),
     };
     Ok(TurnRequest {
