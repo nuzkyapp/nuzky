@@ -55,6 +55,12 @@ pub fn status() -> Option<Status> {
     Some(install.status(&terminal_path()))
 }
 
+/// Whether `nuzky` in a terminal would open the window of an earlier Nuzky, from before the command, that took this
+/// copy's place: Windows' `PATH` and the script that starts the AppImage stay as they are.
+pub fn outlives_this_version() -> bool {
+    Install::of_this().is_some_and(|install| install.outlives(terminal_path))
+}
+
 pub fn add() -> Result<String> {
     let install = Install::of_this().context(FROM_SOURCE)?;
     if install.in_disk_image() {
@@ -225,6 +231,12 @@ impl Install {
             path: Some(found.unwrap_or(at)),
             by_hand: None,
         }
+    }
+
+    fn outlives(&self, path: impl FnOnce() -> std::ffi::OsString) -> bool {
+        !matches!(self, Self::Package { .. } | Self::Link { .. })
+            && self.owner(&self.at()) == Owner::ThisNuzky
+            && self.status(&path()).removable
     }
 
     fn add(&self) -> Result<()> {
@@ -612,7 +624,9 @@ mod tests {
         let state = |install: &Install| install.status(path).state;
 
         assert_eq!(state(&old), State::Missing);
+        assert!(!old.outlives(|| path.into()));
         old.add().unwrap();
+        assert!(old.outlives(|| path.into()));
         assert_eq!((state(&old), state(&new)), (State::Ready, State::AnotherNuzky));
         assert_eq!(old.status("/usr/bin".as_ref()).state, State::NotOnPath);
         new.add().unwrap();

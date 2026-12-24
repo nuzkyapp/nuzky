@@ -4875,13 +4875,24 @@ impl Editor {
     /// Takes back the newest step and opens the timeline it changed, unless that is the open one; None when there is no
     /// step.
     pub fn undo(&mut self) -> Option<Shown> {
-        let step = self.undo.pop()?;
-        let current = std::mem::replace(&mut self.project, step.project);
-        let shown = self.project.show_change(&current);
-        self.redo.push(Step { project: current, key: step.key, label: step.label });
+        self.undo_steps(1)
+    }
+
+    /// Takes back the newest `steps`, or as many as there are, and opens a timeline as `undo` does, seen from where the
+    /// user was before all of them.
+    pub fn undo_steps(&mut self, steps: usize) -> Option<Shown> {
+        let taken = self.undo.split_off(self.undo.len().saturating_sub(steps));
+        if taken.is_empty() {
+            return None;
+        }
+        let before = self.project.clone();
+        for step in taken.into_iter().rev() {
+            let project = std::mem::replace(&mut self.project, step.project);
+            self.redo.push(Step { project, key: step.key, label: step.label });
+        }
         self.coalesce = None;
         self.revision += 1;
-        Some(shown)
+        Some(self.project.show_change(&before))
     }
 
     pub fn redo(&mut self) -> Option<Shown> {

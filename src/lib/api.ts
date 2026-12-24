@@ -33,7 +33,7 @@ export const api = {
   tileFrames: (requests: TileRequest[], epoch: Epoch) => invoke<(TileFrame | null)[]>("tile_frames", { requests, expectedEpoch: epoch }),
   /** The pictures a tile plays while pointed at, side by side. */
   tileMotion: (request: TileRequest, epoch: Epoch) => invoke<TileFrame | null>("tile_motion", { request, expectedEpoch: epoch }),
-  undo: (epoch: Epoch) => invoke<Snapshot>("undo", { expectedEpoch: epoch }),
+  undo: (epoch: Epoch, steps = 1) => invoke<Snapshot>("undo", { expectedEpoch: epoch, steps }),
   /** The project undo (or redo) would restore and the step's name, without changing anything. */
   peekHistory: (epoch: Epoch, redo: boolean) => invoke<HistoryPeek | null>("peek_history", { expectedEpoch: epoch, redo }),
   redo: (epoch: Epoch) => invoke<Snapshot>("redo", { expectedEpoch: epoch }),
@@ -104,6 +104,8 @@ export const api = {
   previewWindowAction: (action: string) => invoke<void>("preview_window_action", { action }),
   listProjects: () => invoke<ProjectSummary[]>("list_projects"),
   terminalCommand: () => invoke<TerminalCommand | null>("terminal_command"),
+  /** Whether `nuzky` in a terminal would open the window of an earlier version, from before the command, that took this one's place. */
+  terminalCommandOutlives: () => invoke<boolean>("terminal_command_outlives"),
   setTerminalCommand: (on: boolean) => invoke<TerminalCommand | null>("set_terminal_command", { on }),
   agentConnections: () => invoke<AgentConnection[]>("agent_connections"),
   connectAgent: (agent: AgentKind) => invoke<AgentConnection>("connect_agent", { agent }),

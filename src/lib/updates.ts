@@ -36,8 +36,8 @@ type Updates = {
   install: { stage: "downloading"; percent: number | null } | { stage: "ready" | "installing" | "installed" } | null;
   /** The earlier version `install` goes back to; null for an update. */
   back: string | null;
-  /** While Go back to an earlier version is open: the versions it offers, newest first, and whether this copy can install them itself. */
-  choosing: { versions: { version: string; date: string | null }[]; canInstall: boolean } | null;
+  /** While Go back to an earlier version is open: the versions it offers, newest first, whether this copy can install them itself, and whether the terminal's `nuzky` would then open the window of one that has no command. */
+  choosing: { versions: { version: string; date: string | null }[]; canInstall: boolean; commandStays: boolean } | null;
 };
 
 type Saved = { auto: boolean; checkedAt: number; latest: string | null; canInstall: boolean; /** The version that checked; another one checks anew. */ by: string };
@@ -221,23 +221,29 @@ export async function installUpdate() {
 /** Opens Go back to an earlier version. */
 export async function chooseEarlier() {
   try {
-    const canInstall = await api.canInstallUpdate();
-    const versions = await Promise.all(earlierVersions().map(async (version) => ({ version, date: await releasedOn(version) })));
-    if (versions.length && !useUpdates.getState().install) useUpdates.setState({ choosing: { versions, canInstall } });
+    const [canInstall, commandStays, versions] = await Promise.all([
+      api.canInstallUpdate(),
+      api.terminalCommandOutlives(),
+      Promise.all(earlierVersions().map(async (version) => ({ version, date: await releasedOn(version) }))),
+    ]);
+    if (versions.length && !useUpdates.getState().install) useUpdates.setState({ choosing: { versions, canInstall, commandStays } });
   } catch (e) {
     useEditor.getState().toast({ kind: "error", text: `Couldn't list the earlier versions: ${errorText(e)}` });
   }
 }
 
-/** The last release without an .rpm. */
-const BEFORE_RPM = "0.1.21-alpha";
+/** The last release without an .rpm and without the `nuzky` command. */
+const LAST_WITHOUT = "0.1.21-alpha";
+const upToLastWithout = () => [LAST_WITHOUT, ...versionsBefore(LAST_WITHOUT)];
+
+export const hasCommand = (version: string) => !upToLastWithout().includes(version);
 
 /** The versions Nuzky can go back to. The .rpm goes back only to releases that have one, and a Flatpak only from a terminal. */
 export function earlierVersions(): string[] {
   const { version, way } = useUpdates.getState();
   if (way === "flathub" || way === "flatpakFile") return [];
   const versions = versionsBefore(version).slice(0, VERSIONS_BACK);
-  const without = way === "rpm" ? [BEFORE_RPM, ...versionsBefore(BEFORE_RPM)] : [];
+  const without = way === "rpm" ? upToLastWithout() : [];
   return versions.filter((v) => !without.includes(v));
 }
 

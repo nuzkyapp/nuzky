@@ -3,7 +3,7 @@ import { api } from "./api";
 import { canvasSize, formatLabel } from "./presets";
 import { facesStay } from "./faces";
 import { reframe } from "./reframe";
-import { aiLocked, enqueue, openExport, undoAction, useEditor } from "./store";
+import { aiLocked, enqueue, notedOpening, openExport, undoAction, useEditor } from "./store";
 import { leaveTimeline, openTimelineOf, viewOf } from "./timelineViews";
 import type { Snapshot, TimelineInfo } from "./types";
 import { useVoiceover } from "./voiceover";
@@ -35,6 +35,7 @@ export function openTimeline(id: string): Promise<Snapshot | null> {
     if (!snap) return null;
     const there = await api.openTimeline(id, viewOf(snap.path, id)?.timeUs ?? 0, epoch);
     facesStay(snap, there);
+    notedOpening(snap, there);
     return there;
   });
 }

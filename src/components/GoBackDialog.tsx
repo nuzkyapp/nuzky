@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { closeEarlier, goBack, openRelease, useUpdates } from "../lib/updates";
+import { closeEarlier, goBack, hasCommand, openRelease, useUpdates } from "../lib/updates";
 import { shortDate } from "../lib/whatsNew";
 import { Button, trapTab } from "./ui";
 
@@ -9,7 +9,7 @@ export function GoBackDialog() {
 }
 
 /** Which earlier version to go back to, and what that means for projects and updates, before anything downloads. */
-function Dialog({ versions, canInstall }: NonNullable<ReturnType<typeof useUpdates.getState>["choosing"]>) {
+function Dialog({ versions, canInstall, commandStays }: NonNullable<ReturnType<typeof useUpdates.getState>["choosing"]>) {
   const { version, auto } = useUpdates();
   const [chosen, setChosen] = useState(versions[0].version);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -92,6 +92,11 @@ function Dialog({ versions, canInstall }: NonNullable<ReturnType<typeof useUpdat
       </p>
       <h3 className="mt-4 text-[13px] font-semibold leading-[18px]">Updates</h3>
       <p className="mt-1 text-[13px] leading-[18px] text-muted">{afterwards(chosen, canInstall, auto)}</p>
+      {commandStays && !hasCommand(chosen) && (
+        <p className="mt-2.5 text-[13px] leading-[18px] text-muted">
+          Remove the <code className="font-mono text-[11.5px]">nuzky</code> command in Settings › General first, as it would only open Nuzky {chosen}'s window.
+        </p>
+      )}
       <div className="mt-6 flex justify-end gap-2">
         <Button pill onClick={close}>
           Cancel

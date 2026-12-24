@@ -31,12 +31,12 @@ fn system(instructions: &str) -> String {
 
 /// Whether `exe` is the script npm installs on Windows. cmd.exe runs it, which ends a command at its first line break
 /// and takes no more than 8,191 characters.
-fn by_cmd(exe: &std::path::Path) -> bool {
+pub(crate) fn by_cmd(exe: &std::path::Path) -> bool {
     exe.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
 }
 
 /// Whether Claude Code at `exe` gets all of `instructions`, rather than their start.
-pub fn whole(exe: &std::path::Path, instructions: &str) -> bool {
+pub(crate) fn whole(exe: &std::path::Path, instructions: &str) -> bool {
     !by_cmd(exe) && instructions.len() <= LONGEST_INSTRUCTIONS
 }
 

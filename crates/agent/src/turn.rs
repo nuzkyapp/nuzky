@@ -1,4 +1,4 @@
-use crate::discover::AgentId;
+use crate::discover::{AgentId, AgentInfo};
 use crate::event::{AgentEvent, ErrorCode};
 use crate::flatpak::Scope;
 use crate::{antigravity, claude, codex, opencode};
@@ -20,7 +20,8 @@ pub struct McpServer {
     pub env: Vec<(String, String)>,
     /// Its tools as `tools/list` lists them, which Antigravity CLI gets in the agent's prompt.
     pub tools: serde_json::Value,
-    /// What it tells an agent, which Antigravity CLI gets only from the agent's own prompt, and Claude Code whole only so.
+    /// What it tells an agent, which Antigravity CLI gets only from the agent's own prompt, and Claude Code, and Codex
+    /// that finds the tools as it needs them, whole only so.
     pub instructions: String,
 }
 
@@ -39,6 +40,17 @@ For a job, use job action wait and call it again while running. Tell the user on
 it takes from remaining_s. After that, write only when something changes. Never ask whether to keep waiting. \
 When the user has to decide something, call suggest_options as the last thing in your turn. The [Nuzky] lines at the end \
 of a message say what the user had selected when they sent it.";
+
+/// Whether the agent gets all of Nuzky's `instructions` with every message of the panel, the creator's style among them.
+/// OpenCode and an older Codex take them from the MCP server, and what they keep of them is theirs to decide.
+pub fn gets_whole(info: &AgentInfo, instructions: &str) -> bool {
+    match info.id {
+        AgentId::ChatGpt | AgentId::Antigravity => true,
+        AgentId::Claude => info.path.as_deref().is_some_and(|exe| claude::whole(exe, instructions)),
+        AgentId::Codex => codex::defers(info.version.as_deref()),
+        AgentId::Opencode => false,
+    }
+}
 
 /// What the user sends: their words, and the pictures they attached as JPEG files Nuzky prepared.
 #[derive(Clone, Debug, Default)]
@@ -219,6 +231,7 @@ impl Turn {
                 bail!("Gemini can't see pictures in Nuzky's AI panel. Remove them and send again.")
             }
             AgentId::Antigravity => antigravity::message(&req.prompt.text),
+            AgentId::Codex => codex::message(&req),
             _ => req.prompt.text.clone(),
         };
         #[cfg(unix)]
@@ -302,7 +315,7 @@ impl Turn {
         let mut parser = match req.agent {
             AgentId::Claude => Parser::Claude(claude::Parser::default(), req.session),
             AgentId::Opencode => Parser::OpenCode(opencode::Parser::new(&req)),
-            AgentId::Codex => Parser::Codex(codex::Parser::new(pid)),
+            AgentId::Codex => Parser::Codex(codex::Parser::new(pid).telling(&req)),
             AgentId::Antigravity => Parser::Antigravity(antigravity::Parser::new(pid, &req)),
             AgentId::ChatGpt => unreachable!("refused above"),
         };

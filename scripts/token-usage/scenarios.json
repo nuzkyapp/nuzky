@@ -211,6 +211,12 @@
    }
   },
   "translate": {
+   "agents": [
+    "chatgpt",
+    "claude-panel",
+    "codex",
+    "opencode"
+   ],
    "about": "Add Czech captions, the button of the Captions tab, on a minute of captioned talk.",
    "timeline": [
     "sample"
@@ -227,6 +233,12 @@
    }
   },
   "chapters": {
+   "agents": [
+    "chatgpt",
+    "claude-panel",
+    "codex",
+    "opencode"
+   ],
    "about": "Suggest chapters, the button of the Transcript tab, on seven and a half minutes of interview.",
    "timeline": [
     "interview.mp4"
@@ -241,6 +253,12 @@
    }
   },
   "find-reels": {
+   "agents": [
+    "chatgpt",
+    "claude-panel",
+    "codex",
+    "opencode"
+   ],
    "about": "Find reels, the button of the reels mode, on the interview.",
    "timeline": [
     "interview.mp4"
@@ -255,6 +273,12 @@
    }
   },
   "cover": {
+   "agents": [
+    "chatgpt",
+    "claude-panel",
+    "codex",
+    "opencode"
+   ],
    "about": "Make a thumbnail in the panel, for a creator with a style of their own.",
    "timeline": [
     "sample"
@@ -268,6 +292,9 @@
    }
   },
   "team": {
+   "agents": [
+    "claude-panel"
+   ],
    "about": "Three agents share captions and titles of a minute of talk.",
    "timeline": [
     "sample"
@@ -283,6 +310,12 @@
    }
   },
   "plugin-script": {
+   "agents": [
+    "chatgpt",
+    "claude-panel",
+    "codex",
+    "opencode"
+   ],
    "about": "A suggestion of the empty Plugins tab.",
    "timeline": [
     "sample"

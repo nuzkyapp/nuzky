@@ -25,7 +25,7 @@ pub use anthropic::{API as ANTHROPIC_API, ClaudeRequest, check_key as check_clau
 pub use antigravity::models as antigravity_models;
 pub use ask::{Asked, ask};
 pub use chatgpt::{ChatGptRequest, Tools};
-pub use claude::whole as claude_takes_whole;
+pub use codex::INSTRUCTED_VAR;
 #[cfg(unix)]
 pub use discover::terminal_path;
 pub use discover::{AgentId, AgentInfo, SignIn, find, run, run_with_input, run_without_path, signed_in};
@@ -34,7 +34,7 @@ pub use discover::{kill_tree, no_window};
 pub use event::{AgentEvent, ErrorCode, ToolStatus};
 pub use flatpak::{Sandbox, hidden, on_host, one_file_only, runtime_dir, sandbox, videos};
 pub use opencode::models as opencode_models;
-pub use turn::{McpServer, Message, Turn, TurnRequest};
+pub use turn::{McpServer, Message, Turn, TurnRequest, gets_whole};
 #[cfg(target_os = "linux")]
 pub use user_env::in_appimage;
 pub use user_env::{user_command, user_var};

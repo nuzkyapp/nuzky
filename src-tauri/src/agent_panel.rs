@@ -294,18 +294,6 @@ pub async fn agent_send(
         .map_err(err)?
 }
 
-/// Whether the agent gets the creator's style whole with its instructions. Codex and OpenCode take those from the MCP
-/// server, and what they keep of them is theirs to decide.
-fn styled(agent: AgentId) -> bool {
-    match agent {
-        AgentId::ChatGpt | AgentId::Antigravity => true,
-        AgentId::Claude => nuzky_agent::find(agent)
-            .path
-            .is_some_and(|exe| nuzky_agent::claude_takes_whole(&exe, &nuzky_mcp::instructions())),
-        AgentId::Codex | AgentId::Opencode => false,
-    }
-}
-
 /// Why a turn could not start, in Nuzky's words: the error's code and the system's cause, without the agent's path,
 /// which would hide the cause in what is sent.
 fn start_reason(error: &anyhow::Error) -> String {
@@ -465,7 +453,7 @@ fn cli_request(
     env.push((nuzky_mcp::bridge::CONVERSATION_VAR.to_owned(), owner));
     let tools = if agent == AgentId::Antigravity { nuzky_mcp::tool_list().map_err(err)? } else { Value::Null };
     let instructions = match agent {
-        AgentId::Antigravity | AgentId::Claude => nuzky_mcp::instructions(),
+        AgentId::Antigravity | AgentId::Claude | AgentId::Codex => nuzky_mcp::instructions(),
         _ => String::new(),
     };
     Ok(TurnRequest {

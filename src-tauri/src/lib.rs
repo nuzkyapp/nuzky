@@ -18,6 +18,8 @@ mod editors;
 mod engine;
 #[cfg(target_os = "macos")]
 mod file_dialogs;
+#[cfg(target_os = "macos")]
+mod full_screen;
 mod glossary;
 mod jobs;
 mod library;
@@ -671,9 +673,9 @@ fn open_timeline(
 }
 
 #[tauri::command]
-fn undo(state: State<'_, AppState>, expected_epoch: Option<String>) -> CmdResult<Snapshot> {
+fn undo(state: State<'_, AppState>, expected_epoch: Option<String>, steps: Option<usize>) -> CmdResult<Snapshot> {
     let current = lock_session(&state.session, expected_epoch.as_deref())?;
-    current.host.session.undo().map_err(err)?;
+    current.host.session.undo_steps(steps.unwrap_or(1)).map_err(err)?;
     current.snapshot(Vec::new())
 }
 
@@ -1785,6 +1787,8 @@ pub fn run() {
             if let Err(error) = file_dialogs::watch(app) {
                 log::warn!("Not watching file dialogs: {error:#}");
             }
+            #[cfg(target_os = "macos")]
+            full_screen::watch(app);
             #[cfg(all(target_os = "macos", debug_assertions))]
             test_bridge::start(app)?;
             Ok(())
@@ -2002,6 +2006,7 @@ pub fn run() {
             beats::beat_plans,
             beats::cut_to_beat,
             terminal::terminal_command,
+            terminal::terminal_command_outlives,
             terminal::set_terminal_command,
             agent_connections,
             agent_status,
