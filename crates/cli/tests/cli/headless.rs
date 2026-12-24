@@ -5,7 +5,11 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use nuzky_engine::{Project, edit::new_id, model::TrackKind};
+use nuzky_engine::{
+    Project,
+    edit::new_id,
+    model::{ClipContent, TrackKind},
+};
 use serde_json::{Value, json};
 
 struct Client {
@@ -183,7 +187,7 @@ fn headless_rough_cut_exports_reels_and_saves_captions() {
     let captions = c.call("build_captions", json!({"run_id":run["run_id"],"style_preset":"reel"}));
     assert!(captions["caption_count"].as_u64().unwrap() > 0, "{captions}");
     c.call("end_run", json!({"run_id":run["run_id"],"action":"keep"}));
-    // Unfiltered get_state shares the captions' common style; a range returns every clip as saved.
+    // get_state gives rows; the ids of its clips give every clip whole.
     let state = c.call("get_state", json!({}));
     let state = c.call("get_state", crate::every_clip(&state));
     // Nuzky's own folder is hidden from the user, so a video named without a folder goes where theirs are.
@@ -201,10 +205,14 @@ fn headless_rough_cut_exports_reels_and_saves_captions() {
     assert_eq!(json!(duration), state["duration_us"]);
     assert_eq!(json!(duration), cut["duration_us"]["after"]);
     assert!(duration > 0 && duration < source);
-    assert_eq!(
-        serde_json::from_value::<Vec<nuzky_engine::model::Track>>(state["tracks"].clone()).unwrap(),
-        saved.tracks
-    );
+    // Agents are not told that Nuzky evens out the lines of the captions it makes.
+    let mut seen = saved.tracks.clone();
+    for clip in seen.iter_mut().flat_map(|t| &mut t.clips) {
+        if let ClipContent::Text { style, .. } = &mut clip.content {
+            assert!(std::mem::take(&mut style.even_lines));
+        }
+    }
+    assert_eq!(serde_json::from_value::<Vec<nuzky_engine::model::Track>>(state["tracks"].clone()).unwrap(), seen);
     let track = saved
         .tracks
         .iter()

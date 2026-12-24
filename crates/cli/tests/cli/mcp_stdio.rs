@@ -1399,7 +1399,7 @@ fn the_guide_is_read_by_topic_and_every_description_fits_a_client() {
 }
 
 /// Every request of an agent sends its tools again, so their size decides most of what a message uses of the user's plan
-/// (docs/AI-ARCHITECTURE.md, What a request costs). scripts/token-usage.sh measures the tokens of a whole message; this
+/// (docs/AI-ARCHITECTURE.md, What a request costs). scripts/token-usage.py measures the tokens of a whole message; this
 /// keeps the characters from growing back unnoticed, and keeps every tool the panel's own turns hold back reachable.
 #[test]
 fn the_tools_every_request_carries_stay_small() {
@@ -1996,7 +1996,8 @@ fn transcribe_edit_and_caption_real_media_over_stdio() {
             .contains("karaoke")
     );
     let karaoke = c.call("build_captions", json!({"run_id":run["run_id"],"style_preset":"karaoke"}));
-    assert_eq!(karaoke["caption_count"], captions["caption_count"]);
+    // Captions break by the look's width, so their number may differ.
+    assert!(karaoke["caption_count"].as_u64().unwrap() > 0);
     let ids = crate::every_clip(&c.call("get_state", json!({})));
     let state = c.call("get_state", ids);
     let track = state["tracks"].as_array().unwrap().iter().find(|t| t["name"] == "Captions").unwrap();

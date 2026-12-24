@@ -1,6 +1,6 @@
 """When something breaks, the person sees what happened with a way on and can send what Nuzky logged. An export to a
 folder it may not write to fails with Open logs folder and a way to export again, which works once the folder is
-writable; the log names the failure without the folders. Copy diagnostics gives the version, system, graphics, the format of the project's files, the last actions and the end of the log. After the app is killed, the
+writable; the log names a failed job without the folders. Copy diagnostics gives the version, system, graphics, the format of the project's files, the last actions and the end of the log. After the app is killed, the
 next start says it closed unexpectedly with Send crash report, which says when it cannot reach the server and offers Report
 a bug…, which opens the report, which still holds what was done before the crash and says no crash was noted, as the app
 was ended from outside; after a normal quit it says nothing. A bug while drawing the window shows Reload instead of an empty window, and
@@ -9,6 +9,7 @@ clipboard is the page's own, never the system's."""
 import re, subprocess, time, urllib.parse
 from pathlib import Path
 
+from e2e.export_part import EXPORT, open_dialog
 from e2e.harness import MACOS, WINDOWS, close_window, deny, flow, kill_hard, leave_editor, Session, wait, win32
 
 # The page's clipboard keeps what is copied, so the flow neither reads nor overwrites the person's own.
@@ -16,7 +17,6 @@ CLIPBOARD = """window.__copied = [];
 Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {writeText: async (t) => { window.__copied.push(t); }}});"""
 COPIED = 'return window.__copied ?? []'
 TOASTS = "return window.__nuzky.store.getState().toasts.map((t) => ({kind: t.kind, text: t.text, action: t.action?.label ?? null}));"
-START_EXPORT = 'window.__nuzky.api.startExport(arguments[0], arguments[1], arguments[2], arguments[3])'
 DIALOG_BUTTONS = "return [...document.querySelectorAll('[role=dialog] button')].map((b) => b.textContent.trim())"
 CLICK = """const b = [...document.querySelectorAll(arguments[0] + ' button')].find((b) => b.textContent.trim() === arguments[1]);
 if (!b) return false; b.click(); return true;"""
@@ -90,29 +90,23 @@ def diagnostics(r):
     locked.mkdir()
     allow = deny(locked, 0o500)
     target = locked / 'out.mp4'
-    # Started as Export… does after the save panel, which cannot be driven, with the dialog open on it.
-    options = {'resolution': 720, 'fps': 30, 'quality': 'small'}
-    started = r.s.call(START_EXPORT, str(target), options, r.state()['epoch'], False)
-    r.s.run('window.__nuzky.store.setState({exportJobId: arguments[0], exportOpen: true})', started.get('value'))
+    open_dialog(r)
+    r.s.run('window.__nuzky.answerNextSave(arguments[0])', str(target))
+    r.s.run(f'{EXPORT}.click()')
     alert = wait(lambda: r.s.run(ALERT), 60)
     r.check('the export fails saying the folder cannot be written to and what to do, without a code or the folder',
             alert == "Export failed: Nuzky isn't allowed to save in that folder. Export to another folder.Open logs folder" and not re.search(r'\b[A-Z_]{4,}:', alert) and secret_free(r, alert), alert)
     buttons = r.s.run(DIALOG_BUTTONS)
-    # Started from the dialog, the last button is Retry; this export never told the dialog where it went.
-    r.check('the failure offers Open logs folder, and Export… to try again', 'Open logs folder' in buttons and buttons[-1] == 'Export…', buttons)
+    r.check('the failure offers Open logs folder, and Retry', 'Open logs folder' in buttons and buttons[-1] == 'Retry', buttons)
     time.sleep(0.6)  # The dialog has faded in.
     r.shot('export-failed')
-    log = log_text(r)
-    r.check('the log records the failed export by its kind, without the file name or its folders',
-            re.search(r'^\S+Z ERROR job: export failed: .+$', log, re.M) and 'out.mp4' not in log and secret_free(r, log), log[-600:])
 
     r.s.run(CLICK, '[role=dialog]', 'Open logs folder')
     r.check('Open logs folder opens the logs folder in the data folder',
             wait(lambda: opened(r), 5) and Path(opened(r)[-1]).resolve() == (r.work / 'data/nuzky/logs').resolve(), opened(r))
 
     allow()
-    again = r.s.call(START_EXPORT, str(target), options, r.state()['epoch'], False)
-    r.s.run('window.__nuzky.store.setState({exportJobId: arguments[0]})', again.get('value'))
+    r.s.run(CLICK, '[role=dialog]', 'Retry')
     done = wait(lambda: 'Saved to' in (r.s.run("return document.querySelector('[role=dialog]')?.textContent ?? ''") or ''), 120)
     r.check('once the folder can be written the same export succeeds', done and target.stat().st_size > 1000)
     r.s.run(CLICK, '[role=dialog]', 'Done')
@@ -133,6 +127,9 @@ def diagnostics(r):
     r.s.run(CLICK, '[data-toast]', 'Try again')
     r.check('Try again runs the transcript again', wait(lambda: len(jobs()) == 2 and all(j['status'] == 'failed' for j in jobs()), 30), jobs())
     allow()
+    log = log_text(r)
+    r.check('the log records the failed job by its kind, without the folder',
+            re.search(r'^\S+Z ERROR job: transcript failed: .+$', log, re.M) and secret_free(r, log), log[-600:])
     r.s.run("window.__nuzky.store.setState({toasts: []})")
 
     # An error that names a private folder, a caption and a secret, as the interface would report one.
@@ -159,11 +156,11 @@ def diagnostics(r):
             re.search(r'^Project: \d+×\d+ \d+ fps · 2\.0 s · .* · 1 clips · 1 files$', text, re.M)
             and re.search(rf'^File 1 \(video, 1 clips\): mov · {codec} .*· 640×360 · yuv420p · 30\.00 fps · aac 44\.1 kHz 1 ch · 2\.0 s', text, re.M)
             and not re.search(r'^File .*clip\.mp4', text, re.M), text[:800])
-    r.check('the last actions: the import, the clip added and the export, with no typed text',
+    r.check('the last actions: the import, the clip added and the transcript, with no typed text',
             re.search(r'^Last \d+ actions:\n(  .+\n)*  \S+Z import 1 files\n(  .+\n)*  \S+Z user addClip', text, re.M)
-            and re.search(r'^  \S+Z job export failed$', text, re.M), text[text.find('actions:') - 20:][:900])
-    r.check('and the end of the log with the failed export and the cleaned interface error, without folders',
-            re.search(r'^Last \d+ lines of the log:$', text, re.M) and 'ERROR job: export failed' in text
+            and re.search(r'^  \S+Z job transcript failed$', text, re.M), text[text.find('actions:') - 20:][:900])
+    r.check('and the end of the log with the failed job and the cleaned interface error, without folders',
+            re.search(r'^Last \d+ lines of the log:$', text, re.M) and 'ERROR job: transcript failed' in text and 'out.mp4' not in text
             and 'Cannot draw ….mp4' in text and 'Ahoj' not in text and secret_free(r, text), text[-600:])
     r.check('a toast says they were copied',
             wait(lambda: any(t['text'] == 'Diagnostics copied. Paste them into your bug report.' for t in r.s.run(TOASTS)), 3), r.s.run(TOASTS))

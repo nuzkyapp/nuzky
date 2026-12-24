@@ -150,7 +150,7 @@ fn installed(
         }
     }
     if !output.status.success() && answer.is_empty() {
-        let errors = String::from_utf8_lossy(&output.stderr);
+        let errors = crate::turn::plain(&String::from_utf8_lossy(&output.stderr));
         bail!("{} failed: {}", agent.name(), errors.lines().last().unwrap_or("it said nothing"));
     }
     Ok(answer)

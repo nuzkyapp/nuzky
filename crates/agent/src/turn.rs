@@ -162,6 +162,30 @@ fn parent_session_var(name: &str) -> bool {
         || name.starts_with("CLAUDE_AGENT_SDK")
 }
 
+/// `text` without the colours and other codes a program writes for a terminal, which the panel would show as letters.
+pub(crate) fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => match chars.next() {
+                Some('[') => drop(chars.find(|c| ('@'..='~').contains(c))),
+                Some(']') => {
+                    let ends = |c: &char| matches!(c, '\u{7}' | '\u{1b}');
+                    if chars.find(ends) == Some('\u{1b}') {
+                        chars.next();
+                    }
+                }
+                _ => {}
+            },
+            '\n' | '\t' => out.push(c),
+            c if !c.is_control() => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
 pub(crate) fn failure_code(resume: bool, message: &str) -> ErrorCode {
     if resume
         && (message.contains("No conversation found with session ID")
@@ -327,7 +351,7 @@ impl Turn {
                 let message = if agent == AgentId::Opencode { opencode::SIGNED_OUT } else { antigravity::SIGNED_OUT };
                 AgentEvent::Error { code: ErrorCode::NotSignedIn, message: message.into() }
             } else if let Some((code, message)) = failed {
-                AgentEvent::Error { code, message }
+                AgentEvent::Error { code, message: plain(&message) }
             } else if stop_flag.load(Ordering::Acquire) {
                 AgentEvent::Done { stopped: true }
             } else if status.as_ref().is_ok_and(|s| s.success()) {
@@ -338,7 +362,7 @@ impl Turn {
                     _ => AgentEvent::Done { stopped: false },
                 }
             } else {
-                let tail = tail.lock().unwrap().iter().cloned().collect::<Vec<_>>().join("\n");
+                let tail = plain(&tail.lock().unwrap().iter().cloned().collect::<Vec<_>>().join("\n"));
                 let code = status.ok().and_then(|s| s.code()).map_or("a signal".to_owned(), |c| format!("code {c}"));
                 AgentEvent::Error {
                     code: ErrorCode::AgentFailed,
@@ -472,5 +496,16 @@ fn signal(pid: u32, kill: bool) {
     match kill {
         true => crate::discover::kill_tree(pid),
         false => drop(std::thread::spawn(move || crate::discover::kill_tree(pid))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain;
+
+    #[test]
+    fn an_error_written_for_a_terminal_reads_as_text() {
+        let said = "\u{1b}[91m\u{1b}[1mError: \u{1b}[0mUnexpected\r\n\u{1b}]8;;https://a.b\u{7}see the log\u{1b}]8;;\u{1b}\\\tline [2]\u{8}";
+        assert_eq!(plain(said), "Error: Unexpected\nsee the log\tline [2]");
     }
 }
