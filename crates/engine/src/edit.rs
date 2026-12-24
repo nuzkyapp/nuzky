@@ -71,13 +71,19 @@ pub fn caption_layout(canvas: &Canvas) -> &'static CaptionLayout {
 
 const WIDE_MIN_RATIO: f32 = 1.3;
 
-/// The rows captions keep to when the frame gets another shape, as y offsets: its middle, the layout's place, the lowest
-/// place whole captions of the layout stay in the title safe area, and its edge.
-fn caption_rows(canvas: &Canvas) -> [f32; 4] {
+/// The rows captions keep to when the frame gets another shape, as y offsets: its middle, the highest place low on the
+/// picture of a wide video, which lies between bars on any other canvas, the layout's place, the lowest place whole
+/// captions of the layout stay in the title safe area, and its edge.
+fn caption_rows(canvas: &Canvas) -> [f32; 5] {
     let (layout, height) = (caption_layout(canvas), canvas.height.max(1) as f32);
+    let on_wide_picture = match layout {
+        _ if *layout == CAPTION_LAYOUTS.vertical => 0.04,
+        _ if *layout == CAPTION_LAYOUTS.wide => 0.25,
+        _ => 0.1,
+    };
     let half = f32::from(layout.max_lines) * CAPTION_LINE / 2.0 * layout.scale * canvas.unit();
     let lowest = (canvas.title_safe().bottom - half) / height - 0.5;
-    [0.0, layout.y, lowest.clamp(layout.y + 0.01, 0.49), 0.5]
+    [0.0, on_wide_picture, layout.y, lowest.clamp(layout.y + 0.01, 0.49), 0.5]
 }
 /// The height of a line in the default caption style.
 const CAPTION_LINE: f32 = 96.0;
@@ -4361,7 +4367,7 @@ impl Project {
                     continue;
                 }
                 let ClipContent::Text { style, transform, .. } = &mut clip.content else { continue };
-                if let Some(row) = (0..3).find(|&row| (rows_before[row]..=rows_before[row + 1]).contains(&transform.y))
+                if let Some(row) = (0..4).find(|&row| (rows_before[row]..=rows_before[row + 1]).contains(&transform.y))
                 {
                     let share = (transform.y - rows_before[row]) / (rows_before[row + 1] - rows_before[row]);
                     transform.y = rows[row] + share * (rows[row + 1] - rows[row]);
@@ -7414,6 +7420,37 @@ mod tests {
             assert_eq!(style.max_width, Some(800.0 * k));
             let ClipContent::Media { shape, .. } = &p.tracks[0].clips[0].content else { panic!() };
             assert_eq!(shape.as_ref().unwrap().border_width, 6.0 * k);
+        }
+    }
+
+    #[test]
+    fn captions_low_in_the_frame_stay_low_in_another_shape_and_come_back() {
+        let (vertical, square, wide) = ((1080, 1920), (1080, 1080), (1920, 1080));
+        let low = [(vertical, 0.04, 0.15), (square, 0.1, 0.32), (wide, 0.25, 0.37)];
+        for (from, highest, usual) in low {
+            for (to, least, most) in low.into_iter().filter(|(to, ..)| *to != from) {
+                for y in [highest, (highest + usual) / 2.0, usual] {
+                    let mut p = project();
+                    let turn = |p: &mut Project, (width, height)| {
+                        let (background, background_blur, fps) = (None, None, None);
+                        p.apply(EditCmd::SetCanvas { width, height, background, background_blur, fps }).unwrap();
+                    };
+                    turn(&mut p, from);
+                    let captions = serde_json::json!({"type": "addCaptions", "transform": {"y": y},
+                        "style": {"fontSize": 80.0, "color": "#ffffff"},
+                        "segments": [{"startUs": 0, "endUs": 1_000_000, "text": "Hi"}]});
+                    p.apply(serde_json::from_value(captions).unwrap()).unwrap();
+                    let height = |p: &Project| match &p.tracks.last().unwrap().clips[0].content {
+                        ClipContent::Text { transform, .. } => transform.y,
+                        _ => unreachable!(),
+                    };
+                    turn(&mut p, to);
+                    let there = height(&p);
+                    assert!((least - 1e-3..=most + 1e-3).contains(&there), "{y} of {from:?} went to {there} of {to:?}");
+                    turn(&mut p, from);
+                    assert!((height(&p) - y).abs() < 1e-3, "{y} of {from:?} came back to {}", height(&p));
+                }
+            }
         }
     }
 
