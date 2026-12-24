@@ -158,8 +158,8 @@
         {
           "name": "track_object",
           "summary": "Where a thing you name in words is in a file's picture over time.",
-          "unstable": "The model finds a box even for what is not there. Trust only looks where `matches` is true.",
-          "output": "`track`, one look every `every_us`, with the `box` as fractions of the picture and whether it `matches`. A long file answers with a job first.",
+          "unstable": "The model finds a box even for what is not there. Do not trust a look with `matches: false`.",
+          "output": "`track`, one look every `every_us` as a row `[t_us, timeline_us, box]`, the box as fractions of the picture, and what is not as asked last, such as `matches: false`. A long file answers with a job first.",
           "errors": ["MODEL_MISSING", "CANCELLED"],
           "arguments": {"asset_id": "ASSET_ID", "words": "woman", "range_us": [0, 2000000]},
           "result": {
@@ -169,25 +169,12 @@
             "found": 1.0,
             "range_us": [0, 2000000],
             "revision": 4,
+            "seen_as": ["person"],
             "size": [1080, 1920],
             "time_basis": "file",
             "track": [
-              {
-                "box": [0.001, 0.049, 0.998, 0.95],
-                "matches": true,
-                "others": 0,
-                "seen": "person",
-                "t_us": 250000,
-                "timeline_us": null
-              },
-              {
-                "box": [0.001, 0.052, 0.998, 0.946],
-                "matches": true,
-                "others": 0,
-                "seen": "person",
-                "t_us": 750000,
-                "timeline_us": null
-              },
+              [250000, null, [0.001, 0.049, 0.998, 0.95]],
+              [750000, null, [0.001, 0.052, 0.998, 0.946]],
               "…"
             ],
             "words": "woman"
@@ -304,18 +291,14 @@
         {
           "name": "job",
           "summary": "Wait for long work, read how far it is, or cancel it. Exports, speech recognition and other slow tools answer with a `job_id` for it.",
-          "output": "`status` (`running`, `done`, `failed` or `cancelled`), `phase`, `progress` and, once done, `result`. `wait` answers when the job ends, or after 25 seconds at the latest (`timeout_s`, up to 30), so call it again while the job runs.",
+          "output": "`status` (`running`, `done`, `failed` or `cancelled`), while it runs `phase` and `progress`, once done `result`, and after a failure `error`. `wait` answers when the job ends, or after 25 seconds at the latest (`timeout_s`, up to 30), so call it again while the job runs.",
           "errors": ["UNKNOWN_JOB"],
           "arguments": {"job_id": "JOB_ID", "action": "wait"},
           "result": {
             "job_id": "JOB_ID",
             "kind": "export",
             "status": "done",
-            "phase": "done",
-            "progress": 1.0,
             "elapsed_s": 2,
-            "remaining_s": null,
-            "error": null,
             "result": {
               "audio_only": false,
               "bytes": 9289577,
@@ -423,7 +406,7 @@
         {
           "name": "find_broll",
           "summary": "Find where the speaker names something the project has a silent recording of.",
-          "output": "`suggestions`, each with the `edit` that places the recording, ready for `apply_edits`.",
+          "output": "`suggestions`, each with the words `said`, the recording and where it goes: the `assetId`, `startUs` and `durationUs` of an `addOverlay` for `apply_edits`.",
           "errors": ["TRANSCRIPT_MISSING"],
           "arguments": {},
           "result": {
@@ -432,12 +415,8 @@
             "suggestions": [
               {
                 "asset_id": "BROLL_ID",
-                "asset_name": "Window Light.mov",
                 "duration_us": 380000,
-                "edit": {"assetId": "BROLL_ID", "durationUs": 380000, "startUs": 11920000, "type": "addOverlay"},
-                "end_us": 12300000,
                 "from": 32,
-                "reason": "\"light\" is said here and names the recording \"Window Light.mov\"",
                 "said": ["light"],
                 "start_us": 11920000,
                 "text": "the light.",
@@ -445,12 +424,8 @@
               },
               {
                 "asset_id": "BROLL_ID",
-                "asset_name": "Window Light.mov",
                 "duration_us": 2080000,
-                "edit": {"assetId": "BROLL_ID", "durationUs": 2080000, "startUs": 16520000, "type": "addOverlay"},
-                "end_us": 18600000,
                 "from": 47,
-                "reason": "\"light\" is said here and names the recording \"Window Light.mov\"",
                 "said": ["light"],
                 "start_us": 16520000,
                 "text": "The light is then soft and your eyes are clear.",
@@ -569,38 +544,17 @@
           "name": "analyze",
           "summary": "Find things in the video: repeated sentences, filler words, silences, loudness, shots, beats, sentences said with emphasis, frames for a cover, or captions over a face.",
           "changes": ["nuzky"],
-          "output": "Depends on `kind`. For `retakes`, `suggested_delete` is ready for `edit_transcript`. The kinds that read files answer with a job.",
+          "output": "Depends on `kind`. For `retakes`, each sentence starts with its words' numbers and `suggested_delete` is ready for `edit_transcript`. The kinds that read files answer with a job. What a long file's `loudness` or `beats` leave out is in `omitted`; ask for a part of the file with `range_us`.",
           "errors": ["CANCELLED"],
           "arguments": {"kind": "retakes"},
           "result": {
             "fillers": [],
             "groups": [
               {
-                "delete": [[0, 6]],
                 "keep": 1,
                 "sentences": [
-                  {
-                    "complete": false,
-                    "end_us": 1580000,
-                    "fillers": 0,
-                    "from": 0,
-                    "pauses": 0,
-                    "start_us": 0,
-                    "stutters": 0,
-                    "text": "Today I will show you how to.",
-                    "to": 6
-                  },
-                  {
-                    "complete": true,
-                    "end_us": 5350000,
-                    "fillers": 0,
-                    "from": 7,
-                    "pauses": 0,
-                    "start_us": 2510000,
-                    "stutters": 0,
-                    "text": "Today I will show you how to make a short video at home.",
-                    "to": 19
-                  }
+                  "0-6 [incomplete] Today I will show you how to.",
+                  "7-19 Today I will show you how to make a short video at home."
                 ],
                 "why": "only whole take"
               }
@@ -609,7 +563,6 @@
             "revision": 0,
             "suggested_delete": [[0, 6]],
             "takes_key": "TAKES_KEY",
-            "time_basis": "timeline",
             "transcript_key": "TRANSCRIPT_KEY",
             "unfinished": []
           }
@@ -669,28 +622,28 @@
           "name": "get_cuts",
           "summary": "Every cut of the main track with its words and what lies over it. With `path` it writes them all to a JSON file.",
           "changes": ["files"],
-          "output": "`cuts`, or with `path` where the file is.",
+          "output": "`cuts` as rows `[index, clip_id, start_us, end_us, source_in_us, words, text, the rest]`, what lies over them in `overlays` and the names of their `files`, or with `path` where the file is, which names every value.",
           "errors": ["OUTPUT_EXISTS", "UNKNOWN_TIMELINE"],
           "arguments": {},
           "result": {
             "count": 1,
             "cuts": [
-              {
-                "asset_id": "ASSET_ID",
-                "asset_name": "talk.mp4",
-                "clip_id": "CLIP_ID",
-                "end_us": 14200000,
-                "index": 0,
-                "overlays": [],
-                "source_in_us": 0,
-                "source_out_us": 14200000,
-                "start_us": 0,
-                "text": "Welcome back to the channel. Today we cut a short video on the laptop. First we import the clips, then we remove the pauses and add captions, so everyone can follow along without sound.",
-                "words": [0, 33]
-              }
+              [
+                0,
+                "CLIP_ID",
+                0,
+                14466667,
+                0,
+                [0, 33],
+                "Welcome back to the channel. Today we cut a short video on the laptop. First we import the clips, then we remove the pauses and add captions, so everyone can follow along without sound.",
+                {"overlays": ["TITLE_ID"]}
+              ]
             ],
+            "files": {"ASSET_ID": "talk.mp4"},
             "next_cursor": null,
+            "overlays": [["TITLE_ID", "TRACK_ID", "text", 1000000, 4000000, "Cut by words"]],
             "revision": 3,
+            "shared_asset_id": "ASSET_ID",
             "transcript_key": "TRANSCRIPT_KEY",
             "untranscribed": []
           }
@@ -741,15 +694,10 @@
             "cuts": {"count": 6, "jumps_hidden": 4, "problems": ["sound runs through the cut at 33.76 s; hear it"]},
             "export": {
               "elapsed_s": 0,
-              "error": null,
               "job_id": "JOB_ID",
               "kind": "export",
               "phase": "starting",
-              "progress": null,
-              "remaining_s": null,
-              "result": null,
               "revision": 6,
-              "run_id": null,
               "status": "running"
             },
             "reframe": null,

@@ -526,7 +526,7 @@ elif 'retakes' in message:
                     break
                 time.sleep(0.3)
             if status['status'] != 'done':
-                raise RuntimeError(status['error'])
+                raise RuntimeError(status.get('error', status['status']))
         except RuntimeError as failed:
             error = str(failed)
         with open(LOG / 'transcribe.jsonl', 'a') as f:

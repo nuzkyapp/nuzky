@@ -41,7 +41,7 @@ A run groups one agent turn. There is one linear history: a run is one entry in 
 - `undo_run(run_id)` works only while that run is the last history entry.
 - Versions outlive the session. Each kept run, each user step (one undo entry), undo, redo, restore and the project as it opened becomes a version: the project's compact JSON, its SHA-256, a label, the time and the run id. A step with a coalesce key (a drag, a typing burst) becomes one when the next step starts, and until then `list_history` shows it first under the index it will get; an open run becomes one when it ends; a discarded run never. The writer thread appends them to `<project>.history.jsonl`, one JSON line each, after the saves before them; a line whose project an earlier line holds leaves it out. Reading skips a torn or unreadable line and a line whose project no longer matches its hash, and the next write replaces the file; a versions file that is a link is never read or written through, only replaced. A failed write shows as "Not saved" until a later one succeeds. A project that opens different from its newest version (an older project, or a save that never reached the file) becomes the version "Opened".
 - `list_history(limit)` lists the versions newest first with the current hash. `undo_to(index | hash prefix)` validates the stored project and replaces the current one as one undo step (a version several agents made of one timeline replaces that timeline alone); it needs no open run (`RUN_ACTIVE`), like Undo in the app.
-- Every result carries `revision` and `session_epoch`; mutations may pass `expected_revision` to fail fast on stale state.
+- Every result carries `revision`; mutations may pass `expected_revision` to fail fast on stale state.
 - User edits are saved shortly after they stop; run batches are saved before they are acknowledged.
 - On open, a leftover checkpoint means a run did not finish: the app asks to keep the AI changes or restore the version before, as an undoable edit. Headless mode refuses writes until that is resolved.
 - Agents never set the user's selection.
@@ -242,6 +242,27 @@ The reel, four runs before and four after in turns, input tokens and in brackets
 | Runs that moved what they had just added without a look | 4 of 4 | 0 of 4 | 4 of 4 | 0 of 4 |
 
 All 16 passed their checks. Every ChatGPT run after the change took less than every one before; one of Claude's four after the change cost as much as before, as it put the title on two lines afterwards. A fresh Claude Opus 5.6 rated the 16 reels without knowing which was which: 6.1 of 10 before and after, the titles 6.3 and 6.0, the pictures 6.4 and 6.3. Seven of eight titles had the same yellow box before and seven of eight after, so the shorter list made the choice neither better nor worse.
+
+On 24 Dec 2026 the answers that were left got shorter too (`crates/mcp/src/findings.rs`, `cuts::page`, `compact::spare`). What one leaves out it says, and it can be asked for; plugins, the app, the phone and the file `get_cuts` writes read the same findings whole. Tokens on gpt-6.3-astra (OpenAI's o200k tokenizer) and Claude Opus 5.6 (its token count), on the 61 s sample, the 7.5 min interview and made songs:
+
+| Answer | before | after |
+|---|---|---|
+| `analyze` retakes, 61 s; 7.5 min | 479 and 688; 1,378 and 1,898 | 218 and 328; 624 and 869 |
+| `analyze` loudness, 61 s; 10 min | 3,212 and 3,895; 30,125 and 36,194 | 758 and 1,129; 1,349 and 2,013 |
+| `analyze` beats, 4 min; 60 min | 2,279 and 2,442; 37,555 and 38,873 | 340 and 488; 3,534 and 4,835 |
+| `get_cuts`, 61 s; 48 cuts | 1,475 and 2,113; 6,447 and 8,861 | 994 and 1,257; 3,626 and 4,558 |
+| `find_broll`, 7.5 min | 2,718 and 3,951 | 1,359 and 1,867 |
+| `track_object`, 111 looks | 5,031 and 6,647 | 3,378 and 4,165 |
+| `job`, running | 92 and 135 | 31 and 50 |
+
+- **Sentences** of the retakes are lines like those of `get_transcript`, `from-to [incomplete, 1 filler] text`: their times are those of the words, and only what is wrong with one is said.
+- **Loudness** comes in whole dB in at most 600 windows, so an hour costs no more than ten minutes, with the five loudest tenths of a second, which a wide window evens out. `window_us` and `range_us` give shorter windows of a part, at most 3,000.
+- **Beats** past 64 are counted, and `range_us` lists those in a part of the song; `cut_to_beats` finds them itself.
+- **`session_epoch`** is out of every answer: no tool takes it, and the app's socket gives its own.
+
+Both models read the new answers as exactly as the old: the takes to keep and delete, what is wrong with each, a cut with its file, words and what lies over it, the loudest moment and the level of a part, the beat, the drops and the beats of a part, the edits that place B-roll, the looks to trust and how an export ended, 12 questions asked at least three times of each model in each form. The one slip after the change was a bracket too many around the right numbers, which 12 more tries did not repeat. Reading ten minutes of loudness took ChatGPT about 10,000 tokens of output before and under 1,000 after, and Opus 5.6 used up 16,000 without an answer before, where 1,600 now do.
+
+In whole messages, three short cuts before and three after in turns, the answers of `analyze` fell from 2,310 to 1,170 tokens a message with Claude in the panel and its input from 285,819 to 284,689, 0.4 %, in four requests each time. ChatGPT took four or five requests before and four to six after, as it looked at more or fewer frames, and 55,246 and 58,599 tokens; its runs of four requests took 42,489 and 41,932. All twelve passed their checks. What these answers save shows in long videos and in the work that asks for them, not in a short cut.
 
 ### Which tools a conversation gets
 

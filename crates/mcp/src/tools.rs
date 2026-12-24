@@ -33,8 +33,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::{
-    activity, chapters, compact, cuts, foresight, inputs, media, mix, pacing, params::*, phone, read_aloud, reels,
-    transcript, translate, video_map, vision_models, waveform,
+    activity, chapters, compact, cuts, findings, foresight, inputs, media, mix, pacing, params::*, phone, read_aloud,
+    reels, transcript, translate, video_map, vision_models, waveform,
 };
 
 pub(crate) mod panel;
@@ -287,8 +287,20 @@ impl Backend {
     }
 
     pub fn call(&self, name: &str, arguments: Value) -> Result<CallToolResult> {
-        let result = self.answered(name, self.call_inner(name, arguments)?);
-        Ok(crate::limits::tool_result(self.with_first_frames(name, result)))
+        let mut result = self.answered(name, self.call_inner(name, arguments)?);
+        if let Some(mut answer) = result.structured_content.take() {
+            let picture = self.first_frames(name, &answer);
+            compact::spare(&mut answer);
+            result = match picture {
+                Some(picture) => {
+                    answer["frames"] = json!("the picture shows page 1 of check.frame_time_us, from the exported file");
+                    // Structured content would hide the picture from clients that read only that.
+                    CallToolResult::success(vec![ContentBlock::text(answer.to_string()), picture])
+                }
+                None => CallToolResult::structured(answer),
+            };
+        }
+        Ok(crate::limits::tool_result(result))
     }
 
     /// A job a tool starts is waited for here up to `answer_within`, so a job that finishes by then comes back done with
@@ -359,7 +371,6 @@ impl Backend {
         let mut state = self.host.session.state()?;
         if let Some(mut answer) = self.leave_run(name, &arguments, &mut state)? {
             answer["revision"] = json!(state.stamp.revision);
-            answer["session_epoch"] = json!(state.stamp.session_epoch);
             return Ok(CallToolResult::structured(answer));
         }
         if let Some(runs) = &mut runs {
@@ -430,7 +441,6 @@ impl Backend {
         }
         let object = value.as_object_mut().context("Tool produced a non-object result")?;
         object.entry("revision").or_insert(json!(state.stamp.revision));
-        object.entry("session_epoch").or_insert(json!(state.stamp.session_epoch));
         // The timeline it looked at or wrote to a file, or the one open now after anything else, once there is more than
         // one to mean.
         let after = if read || EXPORTS.contains(&name) { None } else { Some(self.host.session.state()?) };
@@ -861,7 +871,7 @@ impl Backend {
             return self.inspect_graphic(clip_id, &args, state);
         }
         let project = self.media_project(&state.project);
-        let mut info = json!({"revision": state.stamp.revision, "session_epoch": state.stamp.session_epoch,
+        let mut info = json!({"revision": state.stamp.revision,
             "labels": "seconds.microseconds"});
         let times = match args.sample {
             None => {
@@ -985,7 +995,7 @@ impl Backend {
                     "contrast": measured.map(|m| round(m.0)), "lowest": measured.map(|m| round(m.1))})
             })
             .collect();
-        let info = json!({"revision": state.stamp.revision, "session_epoch": state.stamp.session_epoch,
+        let info = json!({"revision": state.stamp.revision,
             "labels": "seconds.microseconds", "times_us": times, "clip_id": clip_id,
             "findings": seen.findings, "contrast": contrast, "motion": seen.motion,
             "on_head": nuzky_engine::render::on_heads(&project, &self.host.cache_dir, &times)});
@@ -1041,7 +1051,7 @@ impl Backend {
         let derived = transcript::derive(&project, &self.host.transcripts)?;
         self.prepare_sound(&project, state, "get_waveform")?;
         let draw = |range| waveform::draw(&project, &derived.sources, &self.host.cache_dir, range, width);
-        let mut info = json!({"revision": state.stamp.revision, "session_epoch": state.stamp.session_epoch,
+        let mut info = json!({"revision": state.stamp.revision,
             "range_us": [range.0, range.1], "untranscribed": derived.untranscribed});
         let mut content = Vec::new();
         if each_cut {
@@ -1285,20 +1295,13 @@ impl Backend {
                     &mut |done| progress.set("looking", Some(done)),
                 )?;
                 let found = seen.iter().filter(|s| s.matches).count() as f64 / seen.len().max(1) as f64;
-                let track: Vec<Value> = seen
-                    .iter()
-                    .map(|s| {
-                        let mut row = serde_json::to_value(s).unwrap_or_default();
-                        row["timeline_us"] = part.timeline(s.t_us);
-                        row
-                    })
-                    .collect();
                 let mut result = part.describe();
                 result["words"] = json!(words);
                 result["every_us"] = json!(every);
                 result["size"] = json!([part.asset.width, part.asset.height]);
                 result["found"] = json!((found * 100.0).round() / 100.0);
-                result["track"] = json!(track);
+                let track = findings::track(&seen, |t| part.timeline(t));
+                result.as_object_mut().context("The part is no object")?.extend(track);
                 Ok(result)
             },
         )?;
@@ -1451,7 +1454,6 @@ impl Backend {
         )?;
         Ok(json!({
             "revision": result.stamp.revision,
-            "session_epoch": result.stamp.session_epoch,
             "asset_ids": ids,
             "without_sound": without_sound,
         }))
@@ -1471,7 +1473,6 @@ impl Backend {
         )?;
         Ok(json!({
             "revision": result.stamp.revision,
-            "session_epoch": result.stamp.session_epoch,
             "asset_ids": ids,
         }))
     }
@@ -1528,7 +1529,7 @@ impl Backend {
         let clip = result.clips.iter().find(|c| matches!(&c.clip.content, nuzky_engine::model::ClipContent::Media { asset_id: a, .. } if a == &asset_id));
         let credit = asset.credit.as_ref();
         Ok(json!({
-            "revision": result.stamp.revision, "session_epoch": result.stamp.session_epoch,
+            "revision": result.stamp.revision,
             "asset_id": asset_id, "clip_id": clip.map(|c| &c.clip.id), "track_id": clip.map(|c| &c.track_id),
             "start_us": clip.map(|c| c.clip.start_us), "duration_us": clip.map(|c| c.clip.duration_us),
             "needs_credit": credit.is_some_and(|c| c.license == nuzky_engine::model::License::CcBy),
@@ -1609,7 +1610,7 @@ impl Backend {
         let asset = snapshot.asset(&asset_id).context("Added video is missing")?;
         let clip = result.clips.iter().find(|c| matches!(&c.clip.content, nuzky_engine::model::ClipContent::Media { asset_id: a, .. } if a == &asset_id));
         Ok(json!({
-            "revision": result.stamp.revision, "session_epoch": result.stamp.session_epoch,
+            "revision": result.stamp.revision,
             "asset_id": asset_id, "asset_duration_us": asset.duration_us, "part": asset.part,
             "clip_id": clip.map(|c| &c.clip.id), "track_id": clip.map(|c| &c.track_id),
             "start_us": clip.map(|c| c.clip.start_us),
@@ -1638,7 +1639,7 @@ impl Backend {
             state.unchanged(),
         )?;
         Ok(json!({
-            "revision": result.stamp.revision, "session_epoch": result.stamp.session_epoch, "asset_id": asset.id,
+            "revision": result.stamp.revision, "asset_id": asset.id,
             "name": asset.name, "width": asset.width, "height": asset.height, "url": url,
         }))
     }
@@ -1677,7 +1678,7 @@ impl Backend {
         let clip = result.clips.iter().find(|c| matches!(&c.clip.content, nuzky_engine::model::ClipContent::Media { asset_id, .. } if asset_id == &prepared.asset_id)).context("Added sticker is missing")?;
         let nuzky_engine::model::ClipContent::Media { transform, .. } = &clip.clip.content else { unreachable!() };
         let mut answer = json!({
-            "revision": result.stamp.revision, "session_epoch": result.stamp.session_epoch,
+            "revision": result.stamp.revision,
             "asset_id": prepared.asset_id, "clip_id": clip.clip.id, "track_id": clip.track_id,
             "start_us": clip.clip.start_us, "duration_us": clip.clip.duration_us, "transform": transform,
             "sticker": {"key": pick.key, "emoji": pick.emoji, "name": pick.name},
@@ -1710,14 +1711,13 @@ impl Backend {
                 "TRANSCRIPT_MISSING: transcribe every heard asset first, untranscribed: {}",
                 derived.untranscribed.join(", ")
             );
-            let mut result = serde_json::to_value(nuzky_analysis::retakes(&derived.words, &derived.languages))?;
+            let mut result = findings::retakes(&nuzky_analysis::retakes(&derived.words, &derived.languages));
             let takes = crate::takes::takes(&state.project, &derived);
             result["takes_key"] = json!(crate::takes::takes_key(&state.project, &derived, &takes));
             // Before any cut the takes are the groups again, in the same order.
             if !state.project.speech_cuts.is_empty() {
-                result["takes"] = takes_json(&takes);
+                result["takes"] = json!(findings::takes(&takes));
             }
-            result["time_basis"] = json!("timeline");
             result["transcript_key"] = json!(transcript::word_key(&state.project, &derived.words));
             return Ok(result);
         }
@@ -1748,7 +1748,8 @@ impl Backend {
                 .into_iter()
                 .map(|h| json!({"after_word": h.after_word, "start_us": h.start_us, "end_us": h.end_us}))
                 .collect();
-            return Ok(json!({"fillers": nuzky_analysis::retakes(&derived.words, &derived.languages).fillers,
+            let fillers = nuzky_analysis::retakes(&derived.words, &derived.languages).fillers;
+            return Ok(json!({"fillers": findings::fillers(&fillers),
                 "hesitations": hesitations, "time_basis": "timeline",
                 "transcript_key": transcript::word_key(&state.project, &derived.words)}));
         }
@@ -1765,10 +1766,14 @@ impl Backend {
         let mut asset = state.project.asset(&asset_id).with_context(|| format!("UNKNOWN_ASSET: {asset_id}"))?.clone();
         asset.path = self.resolve(&asset.path).to_string_lossy().into_owned();
         ensure!(Path::new(&asset.path).is_file(), "MEDIA_MISSING: {}", asset.path);
-        let window = matches!(args.kind, AnalysisKind::Loudness)
-            .then(|| loudness_window(asset.duration_us, args.params.window_us))
-            .transpose()?
-            .unwrap_or_default();
+        ensure!(
+            args.params.range_us.is_none() || matches!(args.kind, AnalysisKind::Loudness | AnalysisKind::Beats),
+            "INVALID_ARGUMENTS: range_us goes with loudness and beats"
+        );
+        let part = findings::part(asset.duration_us, args.params.range_us)?;
+        let windows = matches!(args.kind, AnalysisKind::Loudness)
+            .then(|| findings::windows(part, args.params.window_us))
+            .transpose()?;
         let transcript = if matches!(args.kind, AnalysisKind::Fillers) {
             let record =
                 self.host.transcripts.get(&asset)?.context("TRANSCRIPT_MISSING: transcribe this asset first")?;
@@ -1790,9 +1795,11 @@ impl Backend {
                 AnalysisKind::Silences => json!({"ranges": nuzky_analysis::silences_cancellable(&asset, &cache, SilenceParams { threshold_db: p.threshold_db, min_silence_us: p.min_silence_us.unwrap_or(400_000), pad_us: p.pad_us.unwrap_or(120_000) }, || cancel.load(Ordering::Relaxed))?}),
                 AnalysisKind::Loudness => {
                     let cancelled = || cancel.load(Ordering::Relaxed);
+                    let windows = windows.context("Missing loudness windows")?;
+                    let levels = |window| nuzky_analysis::loudness_cancellable(&asset, &cache, window, cancelled);
+                    let short = findings::needs_short(windows).then(|| levels(findings::SHORT_WINDOW_US)).transpose()?;
                     let program = nuzky_analysis::program_loudness_cancellable(&asset, &cache, cancelled)?;
-                    json!({"window_us": window, "dbfs": nuzky_analysis::loudness_cancellable(&asset, &cache, window, cancelled)?,
-                        "integrated_lufs": program.integrated_lufs, "true_peak_dbtp": program.true_peak_dbtp})
+                    findings::loudness(windows, &levels(windows.us)?, short.as_deref(), &program, asset.duration_us)
                 }
                 AnalysisKind::Scenes => json!({"cuts": nuzky_analysis::scene_cuts_cancellable(&asset, SceneParams { threshold: p.threshold.unwrap_or(0.18), min_gap_us: p.min_gap_us.unwrap_or(300_000) }, || cancel.load(Ordering::Relaxed))?}),
                 AnalysisKind::Fillers => {
@@ -1804,7 +1811,10 @@ impl Backend {
                     let hesitations: Vec<_> = nuzky_analysis::hesitations(&peaks, &gaps).into_iter().flatten().collect();
                     json!({"ranges": nuzky_analysis::filler_words(&t, &t.language), "hesitations": hesitations})
                 }
-                AnalysisKind::Beats => serde_json::to_value(nuzky_analysis::beats_cancellable(&asset, &cache, || cancel.load(Ordering::Relaxed))?)?,
+                AnalysisKind::Beats => {
+                    let found = nuzky_analysis::beats_cancellable(&asset, &cache, || cancel.load(Ordering::Relaxed))?;
+                    findings::beats(&found, p.range_us.map(|_| part))
+                }
                 AnalysisKind::Retakes | AnalysisKind::Emphasis | AnalysisKind::ThumbnailFrames | AnalysisKind::CoveredFaces | AnalysisKind::Still => {
                     anyhow::bail!("This kind is not an asset analysis")
                 }
@@ -2746,15 +2756,8 @@ impl Backend {
                 .context("INVALID_ARGUMENTS: words need get_transcript's transcript_key")?;
             transcript::check_word_key(&state.project, &derived, key)?;
         }
-        let suggestions: Vec<Value> = crate::broll::suggest(&state.project, &derived.words, args.words)?
-            .into_iter()
-            .map(|b| {
-                let edit = serde_json::to_value(b.edit()).unwrap_or_default();
-                let mut value = serde_json::to_value(b).unwrap_or_default();
-                value["edit"] = edit;
-                value
-            })
-            .collect();
+        let suggestions: Vec<Value> =
+            crate::broll::suggest(&state.project, &derived.words, args.words)?.iter().map(findings::broll).collect();
         let recordings: Vec<Value> = crate::broll::recordings(&state.project)
             .into_iter()
             .map(|a| json!({"asset_id": a.id, "name": a.name, "duration_us": a.duration_us}))
@@ -2895,15 +2898,9 @@ impl Backend {
             }
             None => 0,
         };
-        let (mut to, mut size) = (from, 0);
-        while let Some(cut) = cuts.get(to) {
-            size += cut.to_string().len() + 1;
-            if to > from && size > MAX_CUTS_CHARS {
-                break;
-            }
-            to += 1;
-        }
-        result["cuts"] = json!(cuts[from..to]);
+        let (page, count) = cuts::page(&cuts[from..], MAX_CUTS_CHARS);
+        let to = from + count;
+        result.as_object_mut().context("The cuts are no object")?.extend(page);
         result["next_cursor"] = json!((to < cuts.len()).then(|| format!("{to}.{fingerprint}")));
         Ok(result)
     }
@@ -2942,7 +2939,6 @@ impl Backend {
             self.host.session.apply_edits(run_id, request_id, prepared.edits.clone(), prepared.expect.clone())?;
         let mut response = prepared.response.clone();
         response["revision"] = json!(applied.stamp.revision);
-        response["session_epoch"] = json!(applied.stamp.session_epoch);
         Ok(response)
     }
 
@@ -3420,7 +3416,7 @@ impl Backend {
         let mut edits = vec![edit];
         edits.extend(named.map(|name| EditCmd::RenameProject { name: name.into() }));
         let result = self.host.session.apply_edits(&args.run_id, &new_id(), edits, state.unchanged())?;
-        let mut answer = json!({"revision": result.stamp.revision, "session_epoch": result.stamp.session_epoch, "caption_count": result.outcome.created.len(), "captions": texts});
+        let mut answer = json!({"revision": result.stamp.revision, "caption_count": result.outcome.created.len(), "captions": texts});
         if let Some(name) = named {
             answer["project_named"] = json!(name);
         }
@@ -3484,7 +3480,7 @@ impl Backend {
         let after = self.host.session.state()?.project;
         let track_id = translate::translation_track(&after, &args.language).map(|t| t.id.clone());
         Ok(with_warnings(
-            json!({"revision": result.stamp.revision, "session_epoch": result.stamp.session_epoch, "track_id": track_id, "caption_count": result.outcome.created.len(), "created": result.outcome.created, "removed": result.outcome.removed}),
+            json!({"revision": result.stamp.revision, "track_id": track_id, "caption_count": result.outcome.created.len(), "created": result.outcome.created, "removed": result.outcome.removed}),
             warnings,
         ))
     }
@@ -3592,7 +3588,7 @@ impl Backend {
         // The engine plans the motion from the project as it is, so a retry needs no revision.
         let request_id = args.request_id.unwrap_or_else(new_id);
         let result = self.host.session.apply_edits(&args.run_id, &request_id, vec![edit], Expect::default())?;
-        Ok(json!({"revision": result.stamp.revision, "session_epoch": result.stamp.session_epoch,
+        Ok(json!({"revision": result.stamp.revision,
             "changed": result.changed, "skipped": result.outcome.skipped}))
     }
 
@@ -3977,7 +3973,7 @@ impl Backend {
             media::shade_thumbnail_zones(&mut rendered.rgba, rendered.width, rendered.height, args.format);
         }
         let png = nuzky_engine::thumbnail::encode(&rendered, ImageKind::Png)?;
-        let info = json!({"revision": state.stamp.revision, "session_epoch": state.stamp.session_epoch,
+        let info = json!({"revision": state.stamp.revision,
             "format": args.format, "time_us": thumbnail.time_us, "image": thumbnail.image, "width": rendered.width, "height": rendered.height,
             "texts": texts(thumbnail, &rendered.hidden)});
         Ok(CallToolResult::success(vec![
@@ -4834,20 +4830,6 @@ fn ids_in(value: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// An hour in 10 ms windows; longer media needs wider windows so results stay bounded.
-const MAX_LOUDNESS_VALUES: i64 = 360_000;
-const MAX_LOUDNESS_WINDOW_US: i64 = 3_600_000_000;
-
-pub(crate) fn loudness_window(duration_us: i64, window_us: Option<i64>) -> Result<i64> {
-    let min = (duration_us / MAX_LOUDNESS_VALUES + 1).max(10_000);
-    let window = window_us.unwrap_or(min.max(100_000));
-    ensure!(
-        (min..=MAX_LOUDNESS_WINDOW_US).contains(&window),
-        "INVALID_ARGUMENTS: loudness window_us must be {min}..={MAX_LOUDNESS_WINDOW_US} for this asset"
-    );
-    Ok(window)
-}
-
 fn ensure_file(path: &Path) -> Result<()> {
     if path.is_file() {
         return Ok(());
@@ -5014,44 +4996,6 @@ fn with_warnings(mut value: Value, warnings: Vec<String>) -> Value {
     value
 }
 
-/// The takes of analyze retakes, as agents read them.
-fn takes_json(groups: &[crate::takes::TakeGroup]) -> Value {
-    use crate::takes::Part;
-    let takes = |group: &crate::takes::TakeGroup| -> Vec<Value> {
-        group
-            .takes
-            .iter()
-            .map(|t| {
-                let words: Vec<[usize; 2]> = t
-                    .parts
-                    .iter()
-                    .filter_map(|p| match p {
-                        Part::Live { from, to } => Some([*from, *to]),
-                        Part::Cut { .. } => None,
-                    })
-                    .collect();
-                let mut cut_ids: Vec<&str> = t
-                    .parts
-                    .iter()
-                    .filter_map(|p| match p {
-                        Part::Cut { cut_id, .. } => Some(cut_id.as_str()),
-                        Part::Live { .. } => None,
-                    })
-                    .collect();
-                cut_ids.dedup();
-                json!({"text": t.text, "at_us": t.at_us, "said_us": t.said_us, "words": words, "cut_ids": cut_ids,
-                    "complete": t.complete, "fillers": t.fillers, "stutters": t.stutters, "pauses": t.pauses})
-            })
-            .collect()
-    };
-    json!(
-        groups
-            .iter()
-            .map(|g| json!({"takes": takes(g), "best": g.best, "why": g.why, "kept": g.kept}))
-            .collect::<Vec<_>>()
-    )
-}
-
 fn parse<T: DeserializeOwned>(value: Value) -> Result<T> {
     serde_json::from_value(value).context("INVALID_ARGUMENTS")
 }
@@ -5080,7 +5024,7 @@ pub(crate) fn tool_error(backend: &Backend, message: String) -> CallToolResult {
     let message = error_message(message);
     let stamp = backend.host.session.stamp();
     CallToolResult::structured_error(json!({
-        "error": message, "revision": stamp.revision, "session_epoch": stamp.session_epoch,
+        "error": message, "revision": stamp.revision,
     }))
 }
 

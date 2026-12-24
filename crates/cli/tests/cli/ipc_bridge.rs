@@ -230,8 +230,6 @@ fn real_bridge_shares_app_and_preserves_access_runs_images_and_disconnect() {
     let mut writer = Bridge::new(&app, true);
     let mut reader = Bridge::new(&app, false);
     let mut other = Bridge::new(&app, true);
-    let epoch = app.host.session.state().unwrap().stamp.session_epoch;
-    assert_eq!(writer.call("get_state", json!({}))["session_epoch"], epoch);
     assert_eq!(reader.call("get_state", json!({}))["read_only"], true);
     for (tool, args) in [
         ("begin_run", json!({"label":"denied"})),

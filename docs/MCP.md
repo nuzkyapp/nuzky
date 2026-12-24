@@ -6,7 +6,7 @@
 Every tool of Nuzky's MCP server, `nuzky mcp` or `nuzky-app mcp`: 71 tools.
 New to this? Start with [Automate Nuzky](AUTOMATION.md), which connects an agent and goes through three whole edits.
 
-The inputs, the access and the full descriptions come from the running program, so they are what an agent gets. Every example was run against the real server. Ids and keys in them are replaced by names in capitals such as `CLIP_ID`, long numbers are rounded and `"…"` stands for what was left out. A tool that starts a job answers with its `job_id` at once; its example shows the job once [`job`](#job) says it is done. `session_epoch`, which comes with every answer, is not shown. Neither is `timeline`, which every answer about a project with several timelines has: the id and name of the one it is about.
+The inputs, the access and the full descriptions come from the running program, so they are what an agent gets. Every example was run against the real server. Ids and keys in them are replaced by names in capitals such as `CLIP_ID`, long numbers are rounded and `"…"` stands for what was left out. A tool that starts a job answers with its `job_id` at once; its example shows the job once [`job`](#job) says it is done. `timeline`, the id and name of the timeline an answer is about, which every answer has in a project with several, is not shown.
 
 ## What a tool may touch
 
@@ -210,7 +210,7 @@ The project as it is now: its media, tracks and clips, canvas, open run and revi
 <details>
 <summary>Full description, as agents read it</summary>
 
-Read compact project assets (soundOnlyIn: "left" or "right" on a file whose prepared sound is on that side only; play it in both ears with updateClip mono), tracks and clips, thumbnails, reel_candidates (see propose_reels), imported (the CapCut draft it was opened from and what did not come over; topic capcut), timelines (only when the project has several: id, name, canvas, duration_us, clips and which is open; everything else here is of the open one, or of timeline; topic timelines), unlinked (true when the user unlinked the tracks: trimClip, deleteClips, addClip, duplicateClip, freezeFrame and speed of main-track clips then change the main track alone; topic edits), untranscribed (heard files to transcribe first; empty when all speech is ready to read), selection and playhead (empty and 0 headless), timeline-layout speech_layout_key (for apply_edits), revision, session_epoch, open_run and recovery_checkpoint. Times are integer microseconds; ranges are [start,end). A clip is a row [id, startUs, durationUs, text (text tracks) or sourceInUs, other settings by updateClip's names]. A track's shared_ fields hold for its clips unless their row says otherwise. Left out: what is null, empty or as it starts (volume and speed 1, adjust and fades 0, transform centred, scale 1; not hidden, muted or keepInPlace) and, with words_omitted, captions' timed words. A file without path is assets_folder/name. Past 8000 characters the tracks with the longest clips, text tracks first, give clips_omitted and clips_between_us: read a part with range (the same rows, only their files). clip_ids gives clips whole, with style, words and scene, as pasteClips takes them; read all at once. Otherwise a 3D scene is the #ids and [places] of its objects for updateGraphic.set. duration_us, caption_stats (count, max_chars, max_words) and missing_fonts (font families of text clips and covers that this computer does not have, so that text is drawn in Inter) always describe the full timeline. Use caption_stats after manual text corrections. Media source out = sourceInUs + durationUs \* speed; speed 0 is a freeze frame, the frame at sourceInUs held without sound. reverse plays that part of the file from its end, sound included; ramp [{at, speed}] makes the speed move evenly between points along the clip (at 0 its start, 1 its end), and speed is then the ramp's average. The main track is magnetic: edits pack clips back-to-back from zero. Read the guide's topic with get_guide before editing.
+Read compact project assets (soundOnlyIn: "left" or "right" on a file whose prepared sound is on that side only; play it in both ears with updateClip mono), tracks and clips, thumbnails, reel_candidates (see propose_reels), imported (the CapCut draft it was opened from and what did not come over; topic capcut), timelines (only when the project has several: id, name, canvas, duration_us, clips and which is open; everything else here is of the open one, or of timeline; topic timelines), unlinked (true when the user unlinked the tracks: trimClip, deleteClips, addClip, duplicateClip, freezeFrame and speed of main-track clips then change the main track alone; topic edits), untranscribed (heard files to transcribe first; empty when all speech is ready to read), selection and playhead (empty and 0 headless), timeline-layout speech_layout_key (for apply_edits), revision, open_run and recovery_checkpoint. Times are integer microseconds; ranges are [start,end). A clip is a row [id, startUs, durationUs, text (text tracks) or sourceInUs, other settings by updateClip's names]. A track's shared_ fields hold for its clips unless their row says otherwise. Left out: what is null, empty or as it starts (volume and speed 1, adjust and fades 0, transform centred, scale 1; not hidden, muted or keepInPlace) and, with words_omitted, captions' timed words. A file without path is assets_folder/name. Past 8000 characters the tracks with the longest clips, text tracks first, give clips_omitted and clips_between_us: read a part with range (the same rows, only their files). clip_ids gives clips whole, with style, words and scene, as pasteClips takes them; read all at once. Otherwise a 3D scene is the #ids and [places] of its objects for updateGraphic.set. duration_us, caption_stats (count, max_chars, max_words) and missing_fonts (font families of text clips and covers that this computer does not have, so that text is drawn in Inter) always describe the full timeline. Use caption_stats after manual text corrections. Media source out = sourceInUs + durationUs \* speed; speed 0 is a freeze frame, the frame at sourceInUs held without sound. reverse plays that part of the file from its end, sound included; ramp [{at, speed}] makes the speed move evenly between points along the clip (at 0 its start, 1 its end), and speed is then the ramp's average. The main track is magnetic: edits pack clips back-to-back from zero. Read the guide's topic with get_guide before editing.
 
 </details>
 
@@ -414,7 +414,7 @@ Where a thing you name in words is in a file's picture over time.
 
 **Access:** Only reads.
 
-**Not settled yet:** The model finds a box even for what is not there. Trust only looks where `matches` is true.
+**Not settled yet:** The model finds a box even for what is not there. Do not trust a look with `matches: false`.
 
 **Input**
 
@@ -424,7 +424,7 @@ Where a thing you name in words is in a file's picture over time.
 - `every_us` (integer; optional): Microseconds between looks, 100000 to 10000000; by default 500000, or wider so a range takes at most 60.
 - `range_us` (array of integers; optional): Half-open range in the file's own microseconds; the part the clip shows by default.
 
-**Output:** `track`, one look every `every_us`, with the `box` as fractions of the picture and whether it `matches`. A long file answers with a job first.
+**Output:** `track`, one look every `every_us` as a row `[t_us, timeline_us, box]`, the box as fractions of the picture, and what is not as asked last, such as `matches: false`. A long file answers with a job first.
 
 **Errors:** `CANCELLED`, `MODEL_MISSING`
 
@@ -442,27 +442,10 @@ Where a thing you name in words is in a file's picture over time.
   "found": 1.0,
   "range_us": [0, 2000000],
   "revision": 4,
+  "seen_as": ["person"],
   "size": [1080, 1920],
   "time_basis": "file",
-  "track": [
-    {
-      "box": [0.001, 0.049, 0.998, 0.95],
-      "matches": true,
-      "others": 0,
-      "seen": "person",
-      "t_us": 250000,
-      "timeline_us": null
-    },
-    {
-      "box": [0.001, 0.052, 0.998, 0.946],
-      "matches": true,
-      "others": 0,
-      "seen": "person",
-      "t_us": 750000,
-      "timeline_us": null
-    },
-    "…"
-  ],
+  "track": [[250000, null, [0.001, 0.049, 0.998, 0.95]], [750000, null, [0.001, 0.052, 0.998, 0.946]], "…"],
   "words": "woman"
 }
 ```
@@ -470,7 +453,7 @@ Where a thing you name in words is in a file's picture over time.
 <details>
 <summary>Full description, as agents read it</summary>
 
-Follow a thing named in words through one file's picture, such as "dog", "red car" or "the man's face" (English, a few words), with Nuzky's scene model on this computer. clip_id follows it through the part of the file the clip plays; asset_id a file of the project; range_us the file's own microseconds. It looks every every_us (default 500000, wider so there are at most 60 looks; 100000-10000000, at most 120 looks), finds the region the words name and asks the model what that region shows. Runs as a job (phases waiting_for_user, downloading_scene_model, looking; about a second a look): the result or the job to wait for with job action wait. Result: words, asset_id, clip_id, every_us, size [width, height] of the upright picture in pixels, found (share of looks where it matches) and track [{t_us, timeline_us, box, seen, matches, others}]: box [x, y, w, h] is the region's left, top, width and height as fractions of the upright picture; seen is what the model calls it; matches is false when the model names it as something else, as it finds a region even for what the picture lacks; others counts other regions the words named at that look. Trust only looks that match; a synonym in seen ("puppy" for "dog") may still be it. Model errors as for describe_clip. Only reads.
+Follow a thing named in words through one file's picture, such as "dog", "red car" or "the man's face" (English, a few words), with Nuzky's scene model on this computer. clip_id follows it through the part of the file the clip plays; asset_id a file of the project; range_us the file's own microseconds. It looks every every_us (default 500000, wider so there are at most 60 looks; 100000-10000000, at most 120 looks), finds the region the words name and asks the model what that region shows. Runs as a job (phases waiting_for_user, downloading_scene_model, looking; about a second a look): the result or the job to wait for with job action wait. Result: words, asset_id, clip_id, every_us, size [width, height] of the upright picture in pixels, found (share of looks where it matches), seen_as (what the model calls it where it matches) and track, a row [t_us, timeline_us, box, the rest] a look: box [x, y, w, h] is the region's left, top, width and height as fractions of the upright picture; the rest is there only for matches: false with seen, when the model names it as something else, as it finds a region even for what the picture lacks, and others, how many other regions the words named. Never trust matches: false; a synonym in seen ("puppy" for "dog") may still be it. Model errors as for describe_clip. Only reads.
 
 </details>
 
@@ -505,7 +488,7 @@ Open a run. Its `run_id` goes with every call that changes the project.
 <details>
 <summary>Full description, as agents read it</summary>
 
-Begin one reversible editing run and persist its checkpoint. Requires --allow-write. Only this run may mutate the project. End with keep or discard. Five minutes without tool calls from this client auto-keeps the run; plan or transcribe before opening a run. Every response includes revision and session_epoch and, in a project with several timelines, timeline: the one it worked on. Revision changes only when the project changes; beginning a run leaves it unchanged.
+Begin one reversible editing run and persist its checkpoint. Requires --allow-write. Only this run may mutate the project. End with keep or discard. Five minutes without tool calls from this client auto-keeps the run; plan or transcribe before opening a run. Every response includes revision and, in a project with several timelines, timeline: the one it worked on. Revision changes only when the project changes; beginning a run leaves it unchanged.
 
 </details>
 
@@ -865,7 +848,7 @@ Wait for long work, read how far it is, or cancel it. Exports, speech recognitio
 - `job_id` (string; required)
 - `timeout_s` (integer; optional)
 
-**Output:** `status` (`running`, `done`, `failed` or `cancelled`), `phase`, `progress` and, once done, `result`. `wait` answers when the job ends, or after 25 seconds at the latest (`timeout_s`, up to 30), so call it again while the job runs.
+**Output:** `status` (`running`, `done`, `failed` or `cancelled`), while it runs `phase` and `progress`, once done `result`, and after a failure `error`. `wait` answers when the job ends, or after 25 seconds at the latest (`timeout_s`, up to 30), so call it again while the job runs.
 
 **Errors:** `UNKNOWN_JOB`
 
@@ -878,12 +861,8 @@ Wait for long work, read how far it is, or cancel it. Exports, speech recognitio
 ```json
 {
   "elapsed_s": 2,
-  "error": null,
   "job_id": "JOB_ID",
   "kind": "export",
-  "phase": "done",
-  "progress": 1.0,
-  "remaining_s": null,
   "result": {
     "audio_only": false,
     "bytes": 9289577,
@@ -909,7 +888,7 @@ Wait for long work, read how far it is, or cancel it. Exports, speech recognitio
 <details>
 <summary>Full description, as agents read it</summary>
 
-Read job progress/result or request cancellation. Includes owner, kind, snapshot revision and session_epoch. Use action wait (timeout_s defaults to 25, at most 30) and call it again while running. elapsed_s and remaining_s are whole seconds; remaining_s is null until enough progress has been measured. Tell the user once what runs and roughly how long it takes from remaining_s. After that, write only when something changes. Never ask whether to keep waiting. Cancellation is cooperative after the current engine operation; completed assets remain stored when a later asset is cancelled.
+Read job progress/result or request cancellation. What is empty is left out. Use action wait (timeout_s defaults to 25, at most 30) and call it again while running. elapsed_s and remaining_s are whole seconds; remaining_s comes once enough progress has been measured. Tell the user once what runs and roughly how long it takes from remaining_s. After that, write only when something changes. Never ask whether to keep waiting. Cancellation is cooperative after the current engine operation; completed assets remain stored when a later asset is cancelled.
 
 </details>
 
@@ -1124,7 +1103,7 @@ Put an emoji or one of Nuzky's stickers over the video.
 <details>
 <summary>Full description, as agents read it</summary>
 
-Put any single emoji (including skin tones, such as 🔥 or 👍🏽), or a Nuzky sticker (arrow, curved-arrow, circle, underline, check, cross, heart, star, sparkles, emphasis, highlight, speech-bubble) on a free overlay video track at at_us, as one edit of your run. Requires run_id. Pass the emoji itself when possible; CLDR English names and :shortcodes: also work. Works offline. Defaults to 3 seconds, centred, with its longer side 30% of the canvas's shorter side; optional duration_us and transform override this. Returns revision, session_epoch, asset_id, clip_id, track_id, start_us, duration_us, transform and sticker {key, emoji, name}. Reuse request_id with the same arguments to retry without another clip; changed arguments fail REQUEST_CONFLICT. STICKER_UNKNOWN offers close matches. No export credit needed.
+Put any single emoji (including skin tones, such as 🔥 or 👍🏽), or a Nuzky sticker (arrow, curved-arrow, circle, underline, check, cross, heart, star, sparkles, emphasis, highlight, speech-bubble) on a free overlay video track at at_us, as one edit of your run. Requires run_id. Pass the emoji itself when possible; CLDR English names and :shortcodes: also work. Works offline. Defaults to 3 seconds, centred, with its longer side 30% of the canvas's shorter side; optional duration_us and transform override this. Returns revision, asset_id, clip_id, track_id, start_us, duration_us, transform and sticker {key, emoji, name}. Reuse request_id with the same arguments to retry without another clip; changed arguments fail REQUEST_CONFLICT. STICKER_UNKNOWN offers close matches. No export credit needed.
 
 </details>
 
@@ -1139,7 +1118,7 @@ Find where the speaker names something the project has a silent recording of.
 - `transcript_key` (string; optional): get_transcript's transcript_key the word numbers belong to; required with words.
 - `words` (array of integers; optional): INCLUSIVE word range [from,to] of get_transcript to find B-roll for; the whole transcript sentence by sentence when left out.
 
-**Output:** `suggestions`, each with the `edit` that places the recording, ready for `apply_edits`.
+**Output:** `suggestions`, each with the words `said`, the recording and where it goes: the `assetId`, `startUs` and `durationUs` of an `addOverlay` for `apply_edits`.
 
 **Errors:** `TRANSCRIPT_MISSING`
 
@@ -1156,12 +1135,8 @@ Find where the speaker names something the project has a silent recording of.
   "suggestions": [
     {
       "asset_id": "BROLL_ID",
-      "asset_name": "Window Light.mov",
       "duration_us": 380000,
-      "edit": {"assetId": "BROLL_ID", "durationUs": 380000, "startUs": 11920000, "type": "addOverlay"},
-      "end_us": 12300000,
       "from": 32,
-      "reason": "\"light\" is said here and names the recording \"Window Light.mov\"",
       "said": ["light"],
       "start_us": 11920000,
       "text": "the light.",
@@ -1169,12 +1144,8 @@ Find where the speaker names something the project has a silent recording of.
     },
     {
       "asset_id": "BROLL_ID",
-      "asset_name": "Window Light.mov",
       "duration_us": 2080000,
-      "edit": {"assetId": "BROLL_ID", "durationUs": 2080000, "startUs": 16520000, "type": "addOverlay"},
-      "end_us": 18600000,
       "from": 47,
-      "reason": "\"light\" is said here and names the recording \"Window Light.mov\"",
       "said": ["light"],
       "start_us": 16520000,
       "text": "The light is then soft and your eyes are clear.",
@@ -1188,7 +1159,7 @@ Find where the speaker names something the project has a silent recording of.
 <details>
 <summary>Full description, as agents read it</summary>
 
-Find B-roll in the project's screen recordings: where the speaker names an app, a tool or a technology, the silent video named after it, such as a screen recording Nuzky made of that app's window ("Ghostty · ✳ Claude Code"). A spoken word names a word of a video's name when they are the same, or differ only in an ending of up to two letters as Czech bends names; words such as screen, recording or a date do not count. Only videos without sound are B-roll, so the voice stays the only sound. Without words, every sentence of get_transcript that names a recording gives one suggestion, consecutive sentences naming the same one together, and sentences the recording already lies over are left out; with words [from,to] and transcript_key, only that range, as one span. Returns transcript_key, recordings [{asset_id,name,duration_us}] and suggestions [{from,to,start_us,end_us,text,asset_id,asset_name,said,reason,edit}]: said are the words heard that name it, reason says why in words to pass on to the user, and edit is the addOverlay that puts the recording over the whole frame from the first word to the last, for apply_edits in a run. A recording shorter than the span ends early, and reason says so. Empty suggestions mean no recording's name is said there; recordings empty means the project has no silent video, so ask the user to record their screen in Media (Record screen) or import one. Nuzky never records the screen for an agent.
+Find B-roll in the project's screen recordings: where the speaker names an app, a tool or a technology, the silent video named after it, such as a screen recording Nuzky made of that app's window ("Ghostty · ✳ Claude Code"). A spoken word names a word of a video's name when they are the same, or differ only in an ending of up to two letters as Czech bends names; words such as screen, recording or a date do not count. Only videos without sound are B-roll, so the voice stays the only sound. Without words, every sentence of get_transcript that names a recording gives one suggestion, consecutive sentences naming the same one together, and sentences the recording already lies over are left out; with words [from,to] and transcript_key, only that range, as one span. Returns transcript_key, recordings [{asset_id,name,duration_us}] and suggestions [{from,to,text,said,asset_id,start_us,duration_us}]: said are the words heard that name it, to tell the user why. apply_edits {type: addOverlay, assetId, startUs, durationUs} with a suggestion's values puts it over the whole frame from the first word to the last. said_us, how long the words last, is there only when the recording is shorter and ends early. Empty suggestions mean no recording's name is said there; recordings empty means the project has no silent video, so ask the user to record their screen in Media (Record screen) or import one. Nuzky never records the screen for an agent.
 
 </details>
 
@@ -1383,10 +1354,10 @@ Find things in the video: repeated sentences, filler words, silences, loudness, 
 - `params` (object; optional)
 
   ```ts
-  {format?: string, min_gap_us?: integer, min_silence_us?: integer, pad_us?: integer, threshold?: number, threshold_db?: number, window_us?: integer}
+  {format?: string, min_gap_us?: integer, min_silence_us?: integer, pad_us?: integer, range_us?: integer[], threshold?: number, threshold_db?: number, window_us?: integer}
   ```
 
-**Output:** Depends on `kind`. For `retakes`, `suggested_delete` is ready for `edit_transcript`. The kinds that read files answer with a job.
+**Output:** Depends on `kind`. For `retakes`, each sentence starts with its words' numbers and `suggested_delete` is ready for `edit_transcript`. The kinds that read files answer with a job. What a long file's `loudness` or `beats` leave out is in `omitted`; ask for a part of the file with `range_us`.
 
 **Errors:** `AUDIO_NOT_READY`, `CANCELLED`, `TRANSCRIPT_MISSING`, `VISION_UNAVAILABLE`
 
@@ -1401,31 +1372,10 @@ Find things in the video: repeated sentences, filler words, silences, loudness, 
   "fillers": [],
   "groups": [
     {
-      "delete": [[0, 6]],
       "keep": 1,
       "sentences": [
-        {
-          "complete": false,
-          "end_us": 1580000,
-          "fillers": 0,
-          "from": 0,
-          "pauses": 0,
-          "start_us": 0,
-          "stutters": 0,
-          "text": "Today I will show you how to.",
-          "to": 6
-        },
-        {
-          "complete": true,
-          "end_us": 5350000,
-          "fillers": 0,
-          "from": 7,
-          "pauses": 0,
-          "start_us": 2510000,
-          "stutters": 0,
-          "text": "Today I will show you how to make a short video at home.",
-          "to": 19
-        }
+        "0-6 [incomplete] Today I will show you how to.",
+        "7-19 Today I will show you how to make a short video at home."
       ],
       "why": "only whole take"
     }
@@ -1434,7 +1384,6 @@ Find things in the video: repeated sentences, filler words, silences, loudness, 
   "revision": 0,
   "suggested_delete": [[0, 6]],
   "takes_key": "TAKES_KEY",
-  "time_basis": "timeline",
   "transcript_key": "TRANSCRIPT_KEY",
   "unfinished": []
 }
@@ -1446,7 +1395,7 @@ Find things in the video: repeated sentences, filler words, silences, loudness, 
 Local analysis, by kind. The guide's topic named with a kind (get_guide) says what its result means and what to do with it.
 
 Of the whole timeline, without asset_id, answering at once with words numbered exactly as get_transcript (same transcript_key); TRANSCRIPT_MISSING while a heard clip is untranscribed:
-- retakes (topic cut; takes and takes_key: topic restore): groups of attempts at one sentence, also inside one sentence: sentences {from,to,start_us,end_us,text,complete}, keep, why, delete (the others); fillers and unfinished {from,to,text}; review, with a reason; suggested_delete: INCLUSIVE word ranges ready for edit_transcript delete.
+- retakes (topic cut; takes and takes_key: topic restore): groups of attempts at one sentence, also inside one sentence: sentences, keep (an index), why; fillers; unfinished; review, with a reason; suggested_delete: INCLUSIVE word ranges ready for edit_transcript delete. Sentences and fillers are from-to [what is wrong with it] text; get_transcript times the words.
 - fillers (topic cut): fillers as in retakes and hesitations {after_word,start_us,end_us}, voice of at least 0.15 s between two words of one clip.
 - emphasis (topic zoom): zooms {from,to,start_us,end_us,text,score,scale}, sentences of 1.2-8 s and three words or more, loudness against the median sentence; scale 1.15-1.3 by score.
 AUDIO_NOT_READY names a job that prepares the sound of the files; wait with job action wait, then analyze again.
@@ -1458,9 +1407,9 @@ Of the whole timeline, without asset_id, as a job (wait with job action wait):
 
 Of one file, with asset_id, as a job, in source microseconds:
 - silences: threshold_db, min_silence_us (400000), pad_us (120000).
-- loudness: window_us (100000, wider for media over ten hours; at most 360000 values), RMS dBFS per window plus integrated_lufs (null for silence) and true_peak_dbtp of the whole file.
+- loudness: dbfs, RMS per window_us from range_us[0] on (up to 600 values, or 3000 with window_us given), loudest [[at_us, dbfs]] in 0.1 s, integrated_lufs (null for silence) and true_peak_dbtp of the whole file.
 - scenes: threshold (0.18), min_gap_us (300000).
-- beats of a song (topic beats): bpm (folded into 78-160), confidence 0..1 (under 0.3 there is no steady beat to cut to), beats_us (those before steady_from_us continue its grid back through an intro), first_downbeat (index of the first beat that starts a 4/4 bar), steady_from_us, drops [{beat, at_us, rise_db}] and sections [{beat, at_us, level_db}].
+- beats of a song (topic beats): bpm (folded into 78-160), confidence 0..1 (under 0.3 there is no steady beat to cut to), beats (how many), first_downbeat (index of the first beat that starts a 4/4 bar), steady_from_us (beats before it continue its grid back through an intro), beats_us from index first_listed on (past 64 beats only those in range_us), drops [{beat, at_us, rise_db}] and sections [{beat, at_us, level_db}].
 - fillers: dictionary fillers and stutters in the file's stored words (Czech and English) and hesitations; transcribe first.
 
 </details>
@@ -1619,7 +1568,7 @@ Every cut of the main track with its words and what lies over it. With `path` it
 - `path` (string; optional): A NEW .json file to write every cut to at once instead of answering a page of them; relative paths resolve beside the project. Requires --allow-write.
 - `timeline` (string; optional): Another timeline than the open one, by id or name.
 
-**Output:** `cuts`, or with `path` where the file is.
+**Output:** `cuts` as rows `[index, clip_id, start_us, end_us, source_in_us, words, text, the rest]`, what lies over them in `overlays` and the names of their `files`, or with `path` where the file is, which names every value.
 
 **Errors:** `CUTS_CHANGED`, `OUTPUT_EXISTS`, `UNKNOWN_TIMELINE`
 
@@ -1633,22 +1582,22 @@ Every cut of the main track with its words and what lies over it. With `path` it
 {
   "count": 1,
   "cuts": [
-    {
-      "asset_id": "ASSET_ID",
-      "asset_name": "talk.mp4",
-      "clip_id": "CLIP_ID",
-      "end_us": 14200000,
-      "index": 0,
-      "overlays": [],
-      "source_in_us": 0,
-      "source_out_us": 14200000,
-      "start_us": 0,
-      "text": "Welcome back to the channel. Today we cut a short video on the laptop. First we import the clips, then we remove the pauses and add captions, so everyone can follow along without sound.",
-      "words": [0, 33]
-    }
+    [
+      0,
+      "CLIP_ID",
+      0,
+      14466667,
+      0,
+      [0, 33],
+      "Welcome back to the channel. Today we cut a short video on the laptop. First we import the clips, then we remove the pauses and add captions, so everyone can follow along without sound.",
+      {"overlays": ["TITLE_ID"]}
+    ]
   ],
+  "files": {"ASSET_ID": "talk.mp4"},
   "next_cursor": null,
+  "overlays": [["TITLE_ID", "TRACK_ID", "text", 1000000, 4000000, "Cut by words"]],
   "revision": 3,
+  "shared_asset_id": "ASSET_ID",
   "transcript_key": "TRANSCRIPT_KEY",
   "untranscribed": []
 }
@@ -1657,7 +1606,7 @@ Every cut of the main track with its words and what lies over it. With `path` it
 <details>
 <summary>Full description, as agents read it</summary>
 
-List the cuts for answering about many of them at once: every clip of the main track in timeline order with what is heard and shown over it. Each cut has index (its place on the main track), clip_id, start_us, end_us, for a media clip asset_id, asset_name, source_in_us and source_out_us (the part of its file it plays), words (INCLUSIVE [from,to] of get_transcript's word numbers, same transcript_key; null when nothing is said), text (those words) and overlays [{clip_id, track_id, type, start_us, end_us, and asset_id, asset_name, source_in_us, source_out_us for media or text for text}]: the clips of the shown picture and text tracks over it. Captions are left out as they repeat the words; sound is in get_state. A word belongs to the cut it starts in. Optional clip_ids lists only those cuts. The answer is a page of about 45000 characters at most: while next_cursor is not null, pass it as cursor, with the same clip_ids, for the next page; CUTS_CHANGED means the timeline or its words changed since, so start again without cursor. count is the number of cuts on all pages; untranscribed lists heard files without words, so transcribe them for their text. When the user wants the cuts as JSON or as a list longer than your reply can be, pass path, a NEW .json file (relative paths resolve beside the project; OUTPUT_EXISTS when it is there; requires --allow-write): Nuzky writes every cut to it at once with transcript_key, count and untranscribed, and answers path, bytes and count without the cuts, so tell the user where the file is instead of repeating it. Only reads without path.
+List the cuts for answering about many of them at once: every clip of the main track in timeline order with what is heard and shown over it. A cut is a row [index (its place on the main track), clip_id, start_us, end_us, source_in_us (where its file starts playing), words (INCLUSIVE [from,to] of get_transcript's word numbers, same transcript_key; null when nothing is said), text (those words), the rest]: asset_id if not shared_asset_id, source_out_us if not at normal speed, overlays, the ids of the clips of the shown picture and text tracks over it. The answer's overlays has each once: [clip_id, track_id, type, start_us, end_us, text or, for media, asset_id, source_in_us, source_out_us]. Captions are left out as they repeat the words; sound is in get_state. A word belongs to the cut it starts in. Optional clip_ids lists only those cuts. The answer is a page of about 45000 characters at most: while next_cursor is not null, pass it as cursor, with the same clip_ids, for the next page; CUTS_CHANGED means the timeline or its words changed since, so start again without cursor. count is the number of cuts on all pages; untranscribed lists heard files without words, so transcribe them for their text. When the user wants the cuts as JSON or as a list longer than your reply can be, pass path, a NEW .json file (relative paths resolve beside the project; OUTPUT_EXISTS when it is there; requires --allow-write): Nuzky writes every cut to it at once, by name, with transcript_key, count and untranscribed, and answers path, bytes and count without the cuts, so tell the user where the file is instead of repeating it. Only reads without path.
 
 </details>
 
@@ -1753,15 +1702,10 @@ A whole rough cut in one call: cut the words you name, shorten pauses, reframe, 
   "cuts": {"count": 6, "jumps_hidden": 4, "problems": ["sound runs through the cut at 33.76 s; hear it"]},
   "export": {
     "elapsed_s": 0,
-    "error": null,
     "job_id": "JOB_ID",
     "kind": "export",
     "phase": "starting",
-    "progress": null,
-    "remaining_s": null,
-    "result": null,
     "revision": 6,
-    "run_id": null,
     "status": "running"
   },
   "reframe": null,
