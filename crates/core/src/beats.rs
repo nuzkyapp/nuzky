@@ -496,7 +496,16 @@ mod tests {
         let style: TextStyle =
             serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
         for start_us in [2_000_000, 39_000_000, 45_000_000] {
-            p.apply(EditCmd::AddText { start_us, text: "Hi".into(), style: style.clone() }).unwrap();
+            p.apply(EditCmd::AddText {
+                start_us,
+                text: "Hi".into(),
+                style: style.clone(),
+                duration_us: None,
+                transform: None,
+                anim_in: None,
+                anim_out: None,
+            })
+            .unwrap();
         }
         let song = p.tracks.iter().find(|t| t.kind == TrackKind::Audio).unwrap().clips[0].id.clone();
         let beats_us: Vec<i64> = (0..90).map(|i| 333_333 + i * 600_000).collect();

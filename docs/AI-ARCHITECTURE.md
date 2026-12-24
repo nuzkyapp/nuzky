@@ -224,6 +224,25 @@ On 24 Dec 2026 the pictures an agent looks at got fewer, with the same defects f
 
 In whole messages (three runs before and after, `scripts/token-usage.py`) the reel's pictures went from 30,500 to 25,400 tokens on ChatGPT and from 48,100 to 28,000 with Claude Code. The long recording, which ends up with a few dozen cuts, showed no difference outside the spread of the runs: what decides its cost is how often the agent asks whether the export is done. A limit on the size of a sheet for ChatGPT was tried and left out: from eight frames scaled to 2576 px it read 14 of 24 codes in the smallest text, at full size all 24. Showing 8 frames of a motion graphic instead of 12 was left out too, as no run of the reel made a graphic, so nothing says whether an agent would miss a mistake.
 
+On 24 Dec 2026 a title or a picture began to go in finished. In all 58 stored runs of the reel the agent added the title and the pictures and moved them in the next request without having looked, as the edits that add them took no place, and it read 14,800 characters of styles to choose one title:
+
+- `addText`, `addPictureInPicture` and `addOverlay` take `transform`, `animIn` and `animOut`, and `addText` also `durationUs`. The clip is the one the separate edits made, so validation, the preview, the export and the CLI see nothing new.
+- `stylePreset` on `addText` and `updateClip` names a style, and `style` beside it holds only what to change. `caption_styles::write_out` writes it out before the engine reads the edits, as My styles are kept with the MCP tools and not in the engine: the user's own style first, then the Text tab's, then a caption style. The engine itself still takes only a whole `style`.
+- `text_styles` says each style in a few words, 1,900 characters for the titles and 2,200 for the captions (`kind`), and gives the styles in `names` whole for an edit that takes no name, such as setThumbnail.
+
+The reel, four runs before and four after in turns, input tokens and in brackets the lowest and highest run:
+
+| | ChatGPT before | after | Claude in the panel before | after |
+|---|---|---|---|---|
+| Input tokens | 541,000 (493,000 to 605,000) | 460,000 (449,000 to 468,000) | 1,217,000 (1,146,000 to 1,279,000) | 978,000 (791,000 to 1,292,000) |
+| Of it from the cache | 500,000 | 422,000 | 1,165,000 | 905,000 |
+| Output tokens | 1,724 | 1,542 | 6,238 | 5,305 |
+| Requests | 15.8 | 14.5 | 12.5 | 11 |
+| Of the input, the answers of text_styles | 51,000 | 6,300 | 74,000 | 9,000 |
+| Runs that moved what they had just added without a look | 4 of 4 | 0 of 4 | 4 of 4 | 0 of 4 |
+
+All 16 passed their checks. Every ChatGPT run after the change took less than every one before; one of Claude's four after the change cost as much as before, as it put the title on two lines afterwards. A fresh Claude Opus 5.6 rated the 16 reels without knowing which was which: 6.1 of 10 before and after, the titles 6.3 and 6.0, the pictures 6.4 and 6.3. Seven of eight titles had the same yellow box before and seven of eight after, so the shorter list made the choice neither better nor worse.
+
 ### Which tools a conversation gets
 
 Since 24 Dec 2026 the panel's own ChatGPT and Claude turns no longer add every tool the conversation names. The guide names many a tool only for a case that may never come, so the cut topic brought eight tools of 19,700 characters where a rough cut calls `analyze` and `rough_cut`, 8,100 characters.

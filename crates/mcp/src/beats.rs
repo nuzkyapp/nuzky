@@ -675,7 +675,17 @@ mod tests {
         // The second title runs across the end of the main track at 40 s, the third starts after it.
         let titles = [2_000_000, 39_000_000, 45_000_000]
             .map(|start_us| {
-                p.apply(EditCmd::AddText { start_us, text: "Hi".into(), style: style.clone() }).unwrap().select[0]
+                p.apply(EditCmd::AddText {
+                    start_us,
+                    text: "Hi".into(),
+                    style: style.clone(),
+                    duration_us: None,
+                    transform: None,
+                    anim_in: None,
+                    anim_out: None,
+                })
+                .unwrap()
+                .select[0]
                     .clone()
             })
             .to_vec();
@@ -760,6 +770,9 @@ mod tests {
                 asset_id: "red".into(),
                 start_us: 39_000_000,
                 duration_us: Some(3_000_000),
+                transform: None,
+                anim_in: None,
+                anim_out: None,
             })
             .unwrap()
             .select[0]

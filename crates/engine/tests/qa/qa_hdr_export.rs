@@ -237,7 +237,16 @@ fn hdr_export_draws_dissolves_blurred_backgrounds_crops_and_text() {
     sdr.transition_in = Some(Transition::new(TransitionKind::Dissolve, 400_000));
     p.tracks[0].clips.push(sdr);
     let style = serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
-    p.apply(EditCmd::AddText { start_us: 0, text: "HDR".into(), style }).unwrap();
+    p.apply(EditCmd::AddText {
+        start_us: 0,
+        text: "HDR".into(),
+        style,
+        duration_us: None,
+        transform: None,
+        anim_in: None,
+        anim_out: None,
+    })
+    .unwrap();
     // An adjustment layer over the first second grades the HLG picture below it in HLG, without converting it again.
     let grey = Adjust { saturation: -1.0, ..Adjust::default() };
     p.apply(EditCmd::AddAdjustment { start_us: 0, duration_us: Some(1_000_000), adjust: Some(grey), effects: None })

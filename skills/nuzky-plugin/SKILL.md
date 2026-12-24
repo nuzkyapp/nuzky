@@ -148,7 +148,7 @@ Every time is an integer number of microseconds: one second is `1000000`. Round 
 The edits apply in order, each to the project the edits before it left:
 
 - The main track is magnetic: its clips sit back to back from 0. Deleting, trimming or splitting a main-track clip moves every later clip, and what lies over it on other tracks moves with it. Plan from the project in `ctx` and work from the end of the timeline backwards, or use one edit that takes all the times at once (`deleteClips` with every id, `rippleDeleteRanges` with every range).
-- An edit cannot name a clip another edit of the same batch makes: a split's second half, an added text and a pasted clip get ids of their own. To add a clip with its own length, paste it whole (`pasteClips`).
+- An edit cannot name a clip another edit of the same batch makes: a split's second half, an added text and a pasted clip get ids of their own. An added text takes its length, place and animations with it (`durationUs`, `transform`, `animIn`, `animOut`); to add any other clip with settings of its own, paste it whole (`pasteClips`).
 
 The edits plugins use most, as JSON:
 
@@ -190,7 +190,7 @@ Change a clip: any of `transform`, `volume`, `text`, `style`, `speed`, `reverse`
 {"type": "updateClip", "clipId": "title-1", "text": "New title", "transform": {"x": 0, "y": -0.3, "scale": 1, "rotation": 0, "opacity": 1}}
 ```
 
-Add a text of 3 seconds at a time, or paste a whole text clip with its own length onto a free text track at `atUs`. A pasted clip needs `id`, `startUs` and `durationUs`, but gets a new id and lands at `atUs`.
+Add a text for `durationUs`, 3 seconds without it, or paste a whole text clip with its own length onto a free text track at `atUs`. A pasted clip needs `id`, `startUs` and `durationUs`, but gets a new id and lands at `atUs`.
 
 ```json
 {"type": "addText", "startUs": 0, "text": "Hook", "style": {"fontSize": 120, "color": "#FFCC00", "bold": true}}
@@ -236,7 +236,7 @@ Mute or hide a track, and rename the project.
 {"type": "renameProject", "name": "Final cut"}
 ```
 
-`apply_edits`'s schema (`nuzky://schema` for the project) lists every edit and field.
+`apply_edits`'s schema (`nuzky://schema` for the project) lists every edit and field. Only `apply_edits` takes `stylePreset`: a plugin sends the whole `style`, as `text_styles(names: ["Poster"])` gives it.
 
 ## Pictures and sounds
 

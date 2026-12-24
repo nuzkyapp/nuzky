@@ -700,6 +700,49 @@ fn a_picture_from_the_web_comes_only_from_the_public_internet_over_stdio() {
     c.finish();
 }
 
+/// A title goes in by its style's name, the user's own before a built-in one, at its place and with its movement.
+#[test]
+fn a_title_goes_in_by_style_name_placed_and_moving() {
+    let dir = std::env::temp_dir().join(format!("nuzky-mcp-{}", new_id()));
+    std::fs::create_dir_all(dir.join("data/nuzky")).unwrap();
+    let mine = json!([{"name": "Poster", "style": {"fontSize": 50, "color": "#123456"}, "animIn": {"kind": "pop", "durationUs": 200_000}}]);
+    std::fs::write(dir.join("data/nuzky/caption-styles.json"), mine.to_string()).unwrap();
+    let project = dir.join("project.nuzky");
+    std::fs::write(&project, serde_json::to_vec(&Project::new("Original")).unwrap()).unwrap();
+    let mut c = Client::spawn_at(dir, &project, true, Some(None));
+    let run = c.call("begin_run", json!({"label": "titles"}))["run_id"].clone();
+    let place = json!({"x": 0.1, "y": -0.2, "scale": 1.5, "rotation": 0.0, "opacity": 1.0});
+    let title = |name: &str, more: Value| {
+        let mut edit =
+            json!({"type": "addText", "startUs": 0, "durationUs": 2_000_000, "text": "Hi", "stylePreset": name});
+        edit.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        edit
+    };
+    let edits = json!([
+        title("poster", json!({"transform": place, "style": {"maxWidth": 700.0}})),
+        title("Rise", json!({"animOut": null})),
+    ]);
+    let made = c.call("apply_edits", json!({"run_id": run, "request_id": "add", "edits": edits}));
+    assert!(made["set_by_nuzky"].is_null(), "what was asked for came back as changed: {made}");
+    let ids: Vec<&Value> = made["created"].as_array().unwrap().iter().map(|row| &row[0]).collect();
+    let state = c.call("get_state", json!({"clip_ids": ids}));
+    let clips: Vec<&Value> =
+        state["tracks"].as_array().unwrap().iter().flat_map(|t| t["clips"].as_array().unwrap()).collect();
+    let of = |color: &str| *clips.iter().find(|clip| clip["content"]["style"]["color"] == color).unwrap();
+    let (own, built_in) = (of("#123456"), of("#ffffff"));
+    assert_eq!(own["durationUs"], 2_000_000);
+    assert_eq!(own["content"]["style"]["maxWidth"], 700.0);
+    assert!((own["content"]["transform"]["y"].as_f64().unwrap() + 0.2).abs() < 1e-6, "{own}");
+    assert_eq!((&own["animIn"]["kind"], &own["animOut"]), (&json!("pop"), &Value::Null));
+    assert_eq!((&built_in["animIn"]["kind"], &built_in["animOut"]), (&json!("slideUp"), &Value::Null));
+    let unknown = json!({"run_id": run, "request_id": "unknown", "edits": [title("Plakát", json!({}))]});
+    let why = c.error("apply_edits", unknown);
+    assert!(why.contains("INVALID_ARGUMENTS") && why.contains("Punch in"), "{why}");
+    let listed = c.call("text_styles", json!({"kind": "titles"}));
+    assert!(listed["my_styles"]["Poster"].is_string() && listed["captions"].is_null(), "{listed}");
+    c.finish();
+}
+
 #[test]
 fn initialize_list_state_edit_end_undo_over_stdio() {
     let mut c = Client::new(true);

@@ -65,6 +65,9 @@ impl Broll {
             asset_id: self.asset_id.clone(),
             start_us: self.start_us,
             duration_us: Some(self.duration_us),
+            transform: None,
+            anim_in: None,
+            anim_out: None,
         }
     }
 }

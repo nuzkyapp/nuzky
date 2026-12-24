@@ -628,10 +628,27 @@ mod tests {
         .unwrap();
         p.apply(EditCmd::AddClip { asset_id: "v".into(), start_us: None, track_id: None }).unwrap();
         p.apply(EditCmd::AddClip { asset_id: "m".into(), start_us: Some(0), track_id: None }).unwrap();
-        p.apply(EditCmd::AddPictureInPicture { asset_id: "b".into(), start_us: 800_000, duration_us: None }).unwrap();
+        p.apply(EditCmd::AddPictureInPicture {
+            asset_id: "b".into(),
+            start_us: 800_000,
+            duration_us: None,
+            transform: None,
+            anim_in: None,
+            anim_out: None,
+        })
+        .unwrap();
         let style: TextStyle =
             serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
-        p.apply(EditCmd::AddText { start_us: 1_200_000, text: "Title".into(), style: style.clone() }).unwrap();
+        p.apply(EditCmd::AddText {
+            start_us: 1_200_000,
+            text: "Title".into(),
+            style: style.clone(),
+            duration_us: None,
+            transform: None,
+            anim_in: None,
+            anim_out: None,
+        })
+        .unwrap();
         let segment = |start_us: i64, end_us: i64, words: Vec<CaptionWord>| crate::edit::CaptionSegment {
             start_us,
             end_us,
@@ -766,7 +783,16 @@ mod tests {
         .unwrap();
         let style: TextStyle =
             serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
-        p.apply(EditCmd::AddText { start_us: 4_200_000, text: "Long title".into(), style: style.clone() }).unwrap();
+        p.apply(EditCmd::AddText {
+            start_us: 4_200_000,
+            text: "Long title".into(),
+            style: style.clone(),
+            duration_us: None,
+            transform: None,
+            anim_in: None,
+            anim_out: None,
+        })
+        .unwrap();
         let before = p.clone();
         let id = cut(&mut p, &music, 4600, 5400, CutKind::Pause);
         let later = vec![crate::edit::CaptionSegment {

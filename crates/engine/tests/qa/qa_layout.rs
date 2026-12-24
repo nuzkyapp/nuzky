@@ -36,7 +36,16 @@ fn solid(d: &Path, name: &str, colour: &str, size: &str) -> std::path::PathBuf {
 fn overlay(p: &mut Project, asset: Asset) -> String {
     let id = asset.id.clone();
     p.assets.push(asset);
-    let out = p.apply(EditCmd::AddOverlay { asset_id: id, start_us: 0, duration_us: Some(LENGTH_US) }).unwrap();
+    let out = p
+        .apply(EditCmd::AddOverlay {
+            asset_id: id,
+            start_us: 0,
+            duration_us: Some(LENGTH_US),
+            transform: None,
+            anim_in: None,
+            anim_out: None,
+        })
+        .unwrap();
     out.select[0].clone()
 }
 
@@ -151,7 +160,14 @@ fn an_adjustment_layer_grades_every_clip_below_it_and_nothing_above_it_or_after_
     let small = probe(&solid(&d, "orange", "orange", "32x32"), "orange".into()).unwrap();
     plain.assets.push(small);
     let pip = plain
-        .apply(EditCmd::AddPictureInPicture { asset_id: "orange".into(), start_us: 0, duration_us: Some(LENGTH_US) })
+        .apply(EditCmd::AddPictureInPicture {
+            asset_id: "orange".into(),
+            start_us: 0,
+            duration_us: Some(LENGTH_US),
+            transform: None,
+            anim_in: None,
+            anim_out: None,
+        })
         .unwrap()
         .select[0]
         .clone();
