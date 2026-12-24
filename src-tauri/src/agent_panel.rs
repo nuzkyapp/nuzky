@@ -454,7 +454,14 @@ fn cli_request(
         _ => Value::Null,
     };
     let instructions = match agent {
-        AgentId::Antigravity | AgentId::Claude | AgentId::Codex => nuzky_mcp::instructions(),
+        AgentId::Claude | AgentId::Codex => nuzky_mcp::instructions(),
+        // Its topics come without them (`nuzky_mcp`'s `topics_alone`).
+        AgentId::Antigravity => format!(
+            "{}\n\n# The fields of every edit of apply_edits\n\nThey are all here, and topics of the guide come to you \
+             without them.\n\n{}",
+            nuzky_mcp::instructions(),
+            nuzky_mcp::edit_fields()
+        ),
         _ => String::new(),
     };
     Ok(TurnRequest {

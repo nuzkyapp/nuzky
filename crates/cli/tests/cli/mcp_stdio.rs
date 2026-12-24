@@ -1350,6 +1350,7 @@ fn an_agent_reads_and_moves_the_transcript_slider() {
 #[test]
 fn the_guide_is_read_by_topic_and_every_description_fits_a_client() {
     let mut c = Client::new(false);
+    let listed = c.rpc("tools/list", json!({}));
     let guide = include_str!("../../../../skills/nuzky-edit/SKILL.md");
     let mut read = |arguments: Value| {
         let result = c.rpc("tools/call", json!({"name":"get_guide","arguments":arguments}));
@@ -1368,13 +1369,25 @@ fn the_guide_is_read_by_topic_and_every_description_fits_a_client() {
     assert!(!failed && steps.contains("`edit_transcript(transcript_key, delete: [[from,to],...]"), "{steps}");
     // Several come in one call, in the guide's order.
     let (_, two) = read(json!({"topics":["speed", "beats"]}));
-    assert_eq!(two, format!("{}\n\n{}", section("Beat cuts"), section("Freeze, speed, slow motion and reverse")));
+    let text = format!("{}\n\n{}", section("Beat cuts"), section("Freeze, speed, slow motion and reverse"));
+    // The fields of the edits they name follow, each edit and each type they share once.
+    let fields = two.strip_prefix(&text).unwrap();
+    for once in ["{type: \"freezeFrame\"", "{type: \"updateClip\"", "{type: \"addClip\"", "\nTransform = {"] {
+        assert_eq!(fields.matches(once).count(), 1, "{once} in {fields}");
+    }
+    assert!(!fields.contains("{type: \"addShape\""), "{fields}");
     // Without topics: the rules of every request and what there is to read.
     let (failed, list) = read(json!({}));
     assert!(!failed && list.starts_with("# Edit with Nuzky\n") && list.contains("\n- beats: cutting to the beat\n"));
     let (failed, unknown) = read(json!({"topics":["cuts"]}));
     assert!(failed && unknown.starts_with("INVALID_ARGUMENTS: no topic \"cuts\"; the topics are cut, "), "{unknown}");
-    // An edit or a type in full: apply_edits' schema lists their fields without what they mean.
+    // A copied clip goes back as get_state gave it, so its fields stay out.
+    let (_, copy) = read(json!({"topics":["copy"]}));
+    assert!(
+        copy.contains("{type: \"pasteClips\"") && copy.contains("\nClip = one as get_state(clip_ids) gives it"),
+        "{copy}"
+    );
+    // An edit or a type in full.
     let (failed, full) = read(json!({"edits": ["trimClip", "TextStyle"]}));
     assert!(
         !failed && full.contains("type: \"trimClip\"") && full.contains("\nTextStyle = {") && full.contains("// "),
@@ -1383,12 +1396,24 @@ fn the_guide_is_read_by_topic_and_every_description_fits_a_client() {
     let (failed, unknown) = read(json!({"edits": ["trimclip"]}));
     assert!(failed && unknown.contains("no edit or type \"trimclip\""), "{unknown}");
 
-    let listed = c.rpc("tools/list", json!({}));
     let tools = listed["result"]["tools"].as_array().unwrap();
     let described = tools.iter().find(|tool| tool["name"] == "get_guide").unwrap();
     assert_eq!(described["annotations"]["readOnlyHint"], true);
     // Every section of the guide is a topic an agent can find in the tool's description.
     let topics = described["description"].as_str().unwrap();
+    // The fields of every edit reach an agent, with a topic that names it or with the tool itself, but for the long ones
+    // other tools make.
+    let by_tools = ["addAssets", "addCaptions", "setReelCandidates", "updateReelCandidate"];
+    let ids: Vec<&str> =
+        topics.lines().filter_map(|line| line.strip_prefix("- ")?.split_once(": ")).map(|(id, _)| id).collect();
+    let (_, everything) = read(json!({"topics": ids}));
+    let edits = &tools.iter().find(|tool| tool["name"] == "apply_edits").unwrap()["inputSchema"]["properties"]["edits"];
+    for edit in edits["items"]["properties"]["type"]["enum"].as_array().unwrap() {
+        let line = format!("{{type: {edit}");
+        let ways = [everything.as_str(), edits["description"].as_str().unwrap()];
+        let known = usize::from(!by_tools.contains(&edit.as_str().unwrap()));
+        assert_eq!(ways.iter().filter(|text| text.contains(&line)).count(), known, "{edit}");
+    }
     // Every skill file beside the guide is a topic too.
     let names = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/nuzky-edit")).unwrap();
     let names: Vec<String> = names.map(|f| f.unwrap().file_name().to_string_lossy().into_owned()).collect();
@@ -1463,7 +1488,7 @@ fn the_tools_every_request_carries_stay_small() {
     for name in ["get_guide", "get_state", "begin_run", "end_run", "get_transcript", "job"] {
         assert!(always.contains(&name), "{name} is not offered from the start: {always:?}");
     }
-    assert!(all <= 154_900, "every tool: {all} characters");
+    assert!(all <= 147_000, "every tool: {all} characters");
     assert!(first <= 36_000, "the tools offered from the start: {first} characters");
     let guide = include_str!("../../../../skills/nuzky-edit/SKILL.md");
     let cut = &guide[guide.find("\n## Cut slips").unwrap()..];

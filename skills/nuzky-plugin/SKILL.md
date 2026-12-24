@@ -236,7 +236,7 @@ Mute or hide a track, and rename the project.
 {"type": "renameProject", "name": "Final cut"}
 ```
 
-`apply_edits`'s schema (`nuzky://schema` for the project) lists every edit and field.
+`apply_edits`'s schema names every edit, `get_guide(edits: [names])` gives an edit's fields and `nuzky://schema` the project's.
 
 ## Pictures and sounds
 

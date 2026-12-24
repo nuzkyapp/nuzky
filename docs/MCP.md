@@ -73,7 +73,7 @@ Nuzky's own editing guide, one topic at a time: the steps, numbers and edits an 
 <details>
 <summary>Full description, as agents read it</summary>
 
-Read Nuzky's editing guide by topic: the steps, numbers and exact edits for a kind of work. Read a topic before you first work on it, several in one call (topics: ["cut", "zoom"]); each comes back whole, so do not read one twice in a conversation. Without topics it gives the rules that hold for every request and the list of topics. Read-only, needs no run. Topics:
+Read Nuzky's editing guide by topic: the steps, numbers and exact edits for a kind of work. Read a topic before you first work on it, several in one call (topics: ["cut", "zoom"]); each comes back whole, so do not read one twice while its text is still in the conversation. Without topics it gives the rules that hold for every request and the list of topics. Read-only, needs no run. Topics:
 - cut: a rough cut by words with captions and export, in one call
 - cut-steps: cutting by words, hearing cuts, captions and export one by one, when rough_cut does not fit
 - caption-looks: a caption look the user asks for, key words, the spoken word highlighted, moving or restyling captions
@@ -521,108 +521,20 @@ The low-level tool: apply a batch of edits, all or none. Anything the other tool
 
 - `request_id` (string; required)
 - `run_id` (string; required)
-- `edits` (array of objects; optional): Each item is a EditCmd, one of:
+- `edits` (array of objects; optional): Each item is one edit: its type and its fields. A topic of the guide comes with the fields of every edit it names; get_guide(edits: [names]) gives any other's, so read them before you first use one. The type is one of `"addAssets"`, `"removeAsset"`, `"addClip"`, `"addPictureInPicture"`, `"addOverlay"`, `"addSticker"`, `"addText"`, `"addShape"`, `"addGraphic"`, `"updateGraphic"`, `"addAdjustment"`, `"splitScreen"`, `"setLayout"`, `"moveClip"`, `"moveClips"`, `"trimClip"`, `"splitClip"`, `"freezeFrame"`, `"deleteClips"`, `"updateClip"`, `"setAnimation"`, `"setLoop"`, `"setTransition"`, `"setKeyframes"`, `"setEffects"`, `"duplicateClip"`, `"duplicateAsLayer"`, `"pasteClips"`, `"replaceMainClips"`, `"pasteAttributes"`, `"detachAudio"`, `"replaceClip"`, `"updateTrack"`, `"linkTracks"`, `"restyleTrack"`, `"setCanvas"`, `"addCaptions"`, `"replaceCaptions"`, `"rippleDeleteRanges"`, `"restoreSpeechCuts"`, `"speedUpRanges"`, `"renameProject"`, `"setScript"`, `"setTemplate"`, `"correctWords"`, `"markKeyWord"`, `"zoomRanges"`, `"applyMotion"`, `"setThumbnail"`, `"removeThumbnail"`, `"setReelCandidates"`, `"updateReelCandidate"`, `"setChapters"`, `"addTimeline"`, `"duplicateTimeline"`, `"renameTimeline"`, `"moveTimeline"`, `"deleteTimeline"`, `"openTimeline"`, `"copyClipsToTimeline"`. Some edits no topic names:
 
   ```ts
-  {type: "addAssets", assets: ({credit?: {author: string, id: string, license: "cc0" | "by", licenseUrl: string, licenseVersion: string, source: string, title: string, url?: string}, durationUs: integer, emptyShot?: boolean, fps: number, hasAudio: boolean, height: integer, id: string, kind: "video" | "audio" | "image", mirror?: boolean, name: string, part?: {endUs: integer, startUs: integer}, path: string, rotation?: integer, speech?: {text: string, voice: string}, width: integer})[]}
-  {type: "removeAsset", assetId: string}
-  {type: "addClip", assetId: string, startUs?: integer, trackId?: string}
-  {type: "addPictureInPicture", assetId: string, durationUs?: integer, startUs: integer}
-  {type: "addOverlay", assetId: string, durationUs?: integer, startUs: integer}
-  {type: "addSticker", assetId: string, durationUs?: integer, startUs: integer, transform?: Transform}
-  {type: "addText", startUs: integer, style: TextStyle, text: string}
-  {type: "addShape", durationUs?: integer, kind: ShapeKind, startUs: integer, style?: ShapeStyle, transform?: Transform}
-  {type: "addGraphic", cues?: Cue[], durationUs?: integer, scene: any, startUs: integer, transform?: Transform, values?: {[key: string]: GraphicValue}}
-  {type: "updateGraphic", clipId: string, cues?: Cue[], scene?: any, set?: object, values?: {[key: string]: GraphicValue}}
-  {type: "addAdjustment", adjust?: Adjust, durationUs?: integer, effects?: Effect[], startUs: integer}
-  {type: "splitScreen", clipIds: string[], layout: "sideBySide" | "topAndBottom" | "threeColumns" | "threeRows" | "oneOverTwo" | "grid" | "pictureInPicture"}
-  {type: "setLayout", clipIds?: string[], height: integer, layout: "fade" | "stack", width: integer}
-  {type: "moveClip", clipId: string, newTrack?: TrackSide, startUs: integer, trackId?: string}
-  {type: "moveClips", clipIds: string[], newTrack?: TrackSide, offsetUs: integer, trackId?: string}
-  {type: "trimClip", clipId: string, durationUs: integer, sourceInUs?: integer, startUs: integer}
-  {type: "splitClip", atUs: integer, clipId: string}
-  {type: "freezeFrame", atUs: integer, clipId: string, durationUs?: integer}
-  {type: "deleteClips", clipIds: string[]}
-  {type: "updateClip", adjust?: Adjust, background?: Background, chromaKey?: ChromaKey, cleanVoice?: boolean, clipId: string, cutout?: Cutout, dereverb?: number, duckDb?: number, enhance?: boolean, equalizer?: Equalizer, eyeContact?: boolean, fadeInUs?: integer, fadeOutUs?: integer, keepPitch?: boolean, leveler?: number, log?: LogProfile, lut?: Lut, mono?: Mono, normalize?: boolean, ramp?: SpeedPoint[], reverse?: boolean, room?: Room, shape?: Shape, shapeStyle?: ShapeStyle, speed?: number, stabilize?: Stabilize, style?: TextStyle, text?: string, transform?: Transform, voiceEffect?: VoiceEffect, volume?: number}
-  {type: "setAnimation", animation?: Animation, clipId: string, slot: "in" | "out"}
-  {type: "setLoop", clipId: string, loop?: LoopAnimation}
-  {type: "setTransition", clipId: string, transition?: Transition}
-  {type: "setKeyframes", clipId: string, keyframes: Keyframe[]}
-  {type: "setEffects", clipId: string, effects: Effect[]}
-  {type: "duplicateClip", clipId: string}
-  {type: "duplicateAsLayer", clipIds: string[]}
-  {type: "pasteClips", atUs: integer, clips: CopiedClip[], unit?: number}
   {type: "replaceMainClips", clips: Clip[]}
-  {type: "pasteAttributes", clipIds: string[], source: CopiedClip, unit?: number}
   {type: "detachAudio", clipId: string}
-  {type: "replaceClip", assetId: string, clipId: string, sourceInUs?: integer}
   {type: "updateTrack", hidden?: boolean, keepInPlace?: boolean, muted?: boolean, trackId: string}
-  {type: "linkTracks", linked: boolean}
-  {type: "restyleTrack", style?: {align?: TextAlign, background?: string, bold?: boolean, boxRadius?: number, color?: string, fontFamily?: string, fontSize?: number, fontWeight?: integer, highlight?: string, keywords?: Keywords, letterCase?: LetterCase, letterSpacing?: number, lineSpacing?: number, maxLines?: integer, maxWidth?: number, shadow?: TextShadow, strokeColor?: string, strokeWidth?: number}, trackId: string, transform?: TransformPatch}
-  {type: "setCanvas", background?: string, backgroundBlur?: number, fps?: integer, height: integer, width: integer}
-  {type: "addCaptions", animIn?: Animation, animOut?: Animation, segments: CaptionSegment[], style: TextStyle, transform?: TransformPatch, translation?: string}
-  {type: "replaceCaptions", animIn?: Animation, animOut?: Animation, ranges?: TimeRange[], segments: CaptionSegment[], style: TextStyle, trackId: string, transform?: TransformPatch}
-  {type: "rippleDeleteRanges", keepTrackIds?: string[], ranges: TimeRange[]}
-  {type: "restoreSpeechCuts", ids: string[]}
   {type: "speedUpRanges", keepTrackIds?: string[], ranges: TimeRange[], speed: number}
   {type: "renameProject", name: string}
-  {type: "setScript", text: string}
-  {type: "setTemplate", template?: {name: string, summaries?: string[], text: string}}
   {type: "correctWords", corrections: {assetId: string, original: string, sourceStartUs: integer, text: string}[]}
-  {type: "markKeyWord", clipId: string, marked?: boolean, word: integer}
   {type: "zoomRanges", ranges: {endUs: integer, scale: number, startUs: integer}[]}
   {type: "applyMotion", clipId?: string, kind: "pushIn" | "pullOut" | "kenBurns", range?: TimeRange, strength: number}
-  {type: "setThumbnail", thumbnail: Thumbnail}
-  {type: "removeThumbnail", format: ThumbnailFormat}
-  {type: "setReelCandidates", candidates: ReelCandidate[]}
-  {type: "updateReelCandidate", candidate: ReelCandidate}
   {type: "setChapters", chapters: {assetId: string, sourceUs: integer, title: string}[]}
-  {type: "addTimeline", height?: integer, name?: string, width?: integer}
-  {type: "duplicateTimeline", height?: integer, name?: string, timelineId: string, width?: integer}
-  {type: "renameTimeline", name: string, timelineId: string}
-  {type: "moveTimeline", index: integer, timelineId: string}
-  {type: "deleteTimeline", timelineId: string}
-  {type: "openTimeline", timelineId: string}
-  {type: "copyClipsToTimeline", atUs?: integer, clipIds: string[], timelineId: string}
-  Adjust = {brightness?: number, contrast?: number, exposure?: number, fade?: number, highlights?: number, saturation?: number, shadows?: number, temperature?: number, tint?: number, vignette?: number}
-  Animation = {durationUs: integer, kind: "fade" | "zoomIn" | "zoomOut" | "slideUp" | "slideDown" | "slideLeft" | "slideRight" | "pop" | "typewriter" | "blur" | "spin" | "swing" | "bounce" | "flip" | "wipe" | "rise"}
-  Background = {type: "none"} | {type: "blur", strength: number} | {type: "color", color: string} | {type: "image", assetId: string}
-  CaptionSegment = {endUs: integer, startUs: integer, text: string, words?: CaptionWord[]}
-  CaptionWord = {endUs: integer, key?: boolean, marked?: boolean, startUs: integer, text: string}
-  ChromaKey = {type: "none"} | {type: "color", color: string, softness?: number, spill?: number, strength?: number}
-  Clip = {animIn?: Animation, animLoop?: LoopAnimation, animOut?: Animation, content: {type: "media", adjust?: Adjust, assetId: string, background?: Background, chromaKey?: ChromaKey, cleanVoice?: boolean, cutout?: Cutout, dereverb?: number, duckDb?: number, enhance?: boolean, equalizer?: Equalizer, eyeContact?: boolean, fadeInUs?: integer, fadeOutUs?: integer, keepPitch?: boolean, leveler?: number, log?: LogProfile, lut?: Lut, mono?: Mono, normalize?: boolean, ramp?: SpeedPoint[], reverse?: boolean, room?: Room, shape?: Shape, sourceInUs: integer, speed?: number, stabilize?: Stabilize, stem?: "full" | "voice" | "background", transform?: Transform, voiceEffect?: VoiceEffect, volume?: number} | {type: "text", style: TextStyle, text: string, transform?: Transform, words?: CaptionWord[]} | {type: "adjustment", adjust?: Adjust, lut?: Lut} | {type: "shape", kind: ShapeKind, style: ShapeStyle, transform?: Transform} | {type: "graphic", cues?: Cue[], offsetUs?: integer, scene: any, sceneUs: integer, transform?: Transform, values?: {[key: string]: GraphicValue}}, durationUs: integer, effects?: Effect[], id: string, keyframes?: Keyframe[], layer?: boolean, reading?: string, startUs: integer, transitionIn?: Transition}
-  CopiedClip = {clip: Clip, keepInPlace?: boolean, trackId: string, trackKind: "video" | "audio" | "text"}
-  Cue = {assetId?: string, atUs?: integer, name: string, sourceUs?: integer, timeUs?: integer}
-  Cutout = {type: "none"} | {type: "object", marks: {add: number[][], atUs: integer, remove?: number[][]}[], remove?: boolean}
-  Effect = {effect: string, name: string, params?: {[key: string]: boolean | number | string}, plugin: string, version?: string}
-  Equalizer = {bassDb?: number, midDb?: number, trebleDb?: number}
-  GraphicValue = number | string
-  Keyframe = {ease?: "linear" | "smooth" | "easeIn" | "easeOut" | {curve: number[]}, tUs: integer, transform: Transform}
-  Keywords = {color: string, pick?: "emphasis" | "first" | "last" | "longest"}
-  LetterCase = "none" | "upper" | "lower" | "title"
-  LogProfile = "none" | "appleLog" | "appleLog2" | "xiaomiLog" | "sLog3Cine" | "sLog3" | "sLog2" | "canonLog3" | "canonLog2" | "vLog" | "fLog" | "fLog2" | "nLog" | "lLog" | "dLog" | "blackmagicFilm5" | "logC3" | "logC4"
-  LoopAnimation = {durationUs: integer, kind: "pulse" | "bounce" | "float" | "sway" | "shake" | "spin" | "blink" | "jelly", offsetUs?: integer}
-  Lut = {type: "none"} | {type: "file", id: string, name: string, strength: number}
-  Mono = "off" | "both" | "left" | "right"
-  ReelCandidate = {durationUs: integer, endUs: integer, from: integer, hook: string, id: string, projectPath?: string, score: number, shortenPausesUs?: integer, startUs: integer, status: "proposed" | "picked" | "rejected" | "made", thumbnail?: Thumbnail, title: string, to: integer, why: string}
-  Room = {kind: "smallRoom" | "largeRoom" | "hall" | "none" | "echo", strength?: number}
-  Shape = {borderColor?: string, borderWidth?: number, radius?: number, shadow?: number}
-  ShapeKind = "rectangle" | "roundedRectangle" | "ellipse" | "arrow" | "line"
-  ShapeStyle = {fill?: string, height?: number, radius?: number, strokeColor: string, strokeWidth: number, width: number}
-  SpeedPoint = {at: number, speed: number}
-  Stabilize = {type: "none"} | {type: "smooth", strength?: number} | {type: "tripod"}
-  TextAlign = "left" | "center" | "right"
-  TextShadow = {angle: number, blur: number, color: string, distance: number, opacity: number}
-  TextStyle = {align?: TextAlign, background?: string, bold?: boolean, boxRadius?: number, color: string, fontFamily?: string, fontSize: number, fontWeight?: integer, highlight?: string, keywords?: Keywords, letterCase?: LetterCase, letterSpacing?: number, lineSpacing?: number, maxLines?: integer, maxWidth?: number, shadow?: TextShadow, strokeColor?: string, strokeWidth?: number}
-  Thumbnail = {background?: {blur?: number, color?: string, dim?: number, picture?: boolean}, format: ThumbnailFormat, frame?: Transform, image?: string, outline?: {color: string, width: number}, overlays?: {assetId: string, transform: Transform}[], texts?: {behind?: boolean, style: TextStyle, text: string, transform?: Transform}[], timeUs: integer}
-  ThumbnailFormat = "cover_9x16" | "youtube_16x9"
+  Clip = one as get_state(clip_ids) gives it
   TimeRange = {endUs: integer, startUs: integer}
-  TrackSide = "above" | "below"
-  Transform = {crop?: {bottom?: number, left?: number, right?: number, top?: number}, mask?: Mask, masks?: Mask[], opacity: number, rotation: number, scale: number, x: number, y: number}
-  Mask = {feather?: number, height?: number, invert?: boolean, kind?: "circle" | "rectangle" | "linear" | "mirror" | "heart" | "star" | "path", mode?: "add" | "subtract", points?: number[][], rotation?: number, width?: number, x?: number, y?: number}
-  TransformPatch = {opacity?: number, rotation?: number, scale?: number, x?: number, y?: number}
-  Transition = {durationUs: integer, kind: "dissolve" | "fadeBlack" | "fadeWhite" | "slideLeft" | "slideUp" | "zoomIn" | "wipeLeft" | "blur" | "slideRight" | "slideDown" | "wipeRight" | "wipeUp" | "wipeDown" | "zoomOut" | "spin" | "whipLeft" | "whipRight" | "whipUp" | "whipDown" | "circle" | "split" | "crossZoom" | "glitch" | "mosaic" | "filmBurn", look?: Effect}
-  VoiceEffect = {kind: "higher" | "lower" | "telephone" | "megaphone" | "none" | "robot" | "radio", strength?: number}
   ```
 
 - `expected_revision` (integer; optional)
@@ -697,7 +609,7 @@ The low-level tool: apply a batch of edits, all or none. Anything the other tool
 <details>
 <summary>Full description, as agents read it</summary>
 
-Atomically apply a batch of EditCmd JSON (camelCase fields and type tags; the edits parameter lists each edit's fields, get_guide(edits: [names]) what they mean) inside your run. All times are integer microseconds. Supply a unique request_id within this run; retry identical content with the same id while the run is open. Ended runs reject retries with INVALID_RUN; runs stopped by the user return RUN_STOPPED. expected_revision rejects stale edits; expected_speech_layout_key rejects moved speech with SPEECH_CHANGED while allowing unrelated caption restyles. Rejected commands or validation leave the project and history unchanged. Successful batches are saved before returning. A save failure reports an error but keeps the live edit; retry the identical request to retry saving without applying it twice. Result contains created/changed/removed ids and, in clips, the created and changed clips in full with their actual times. When those would exceed 8000 characters, clips is left out and clips_omitted gives their count; read the ones you need with get_state(clip_ids). A font this computer does not have gives a warning, one per font: that text is drawn in Inter.
+Atomically apply a batch of EditCmd JSON (camelCase fields and type tags; get_guide gives an edit's fields with a topic that names it or by edits: [names]) inside your run. All times are integer microseconds. Supply a unique request_id within this run; retry identical content with the same id while the run is open. Ended runs reject retries with INVALID_RUN; runs stopped by the user return RUN_STOPPED. expected_revision rejects stale edits; expected_speech_layout_key rejects moved speech with SPEECH_CHANGED while allowing unrelated caption restyles. Rejected commands or validation leave the project and history unchanged. Successful batches are saved before returning. A save failure reports an error but keeps the live edit; retry the identical request to retry saving without applying it twice. Result contains created/changed/removed ids and, in clips, the created and changed clips in full with their actual times. When those would exceed 8000 characters, clips is left out and clips_omitted gives their count; read the ones you need with get_state(clip_ids). A font this computer does not have gives a warning, one per font: that text is drawn in Inter.
 
 Main track is magnetic and repacks after edits. A clip that addClip or duplicateClip puts on the main track before other main-track clips opens its time at that cut on every other track except the keepInPlace ones, so captions and overlays after it stay over their picture; one appended at its end, or moved onto the track with moveClip, changes nothing else. trimClip of a main-track clip opens or cuts the same time at the moved edge on those tracks, and deleteClips cuts its time from them, so captions over it go and later ones move with the picture; freezeFrame opens its time like addClip. rippleDeleteRanges removes the union of half-open timeline ranges from every track except keepTrackIds, then closes gaps; omit keepTrackIds to leave the tracks marked keepInPlace (music) alone; ranges refer to the timeline BEFORE this command. A generated caption loses the words heard inside the ranges: with words left on both sides it becomes two captions, with none left it goes. Source analysis times must first be mapped through sourceInUs, startUs and speed; on a clip with reverse or a ramp that map is not a straight line, so use the timeline times tools give (timeline_us, words, plugin data).
 

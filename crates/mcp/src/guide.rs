@@ -139,7 +139,7 @@ fn ids() -> Vec<&'static str> {
 
 pub(crate) static DESCRIPTION: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "Read Nuzky's editing guide by topic: the steps, numbers and exact edits for a kind of work. Read a topic before you first work on it, several in one call (topics: [\"cut\", \"zoom\"]); each comes back whole, so do not read one twice in a conversation. Without topics it gives the rules that hold for every request and the list of topics. Read-only, needs no run. Topics:\n{}",
+        "Read Nuzky's editing guide by topic: the steps, numbers and exact edits for a kind of work. Read a topic before you first work on it, several in one call (topics: [\"cut\", \"zoom\"]); each comes back whole, so do not read one twice while its text is still in the conversation. Without topics it gives the rules that hold for every request and the list of topics. Read-only, needs no run. Topics:\n{}",
         index()
     )
 });
@@ -225,9 +225,15 @@ pub(crate) fn read(topics: &[String]) -> Result<String> {
 
 pub(crate) fn sections(ids: &[&str]) -> String {
     let ids: Vec<String> = ids.iter().map(|id| (*id).to_owned()).collect();
-    read(&ids).unwrap_or_default()
+    crate::with_edit_fields(read(&ids).unwrap_or_default())
 }
 
 pub(crate) fn whole() -> &'static str {
     GUIDE
+}
+
+/// Every topic there is to read.
+pub(crate) fn everything() -> String {
+    let skills = SKILLS.iter().map(|skill| skill.text);
+    std::iter::once(text()).chain(skills).collect::<Vec<_>>().join("\n\n")
 }

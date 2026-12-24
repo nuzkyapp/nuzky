@@ -138,7 +138,7 @@ fn after_style(guide: &str) -> String {
 
 /// The whole guide after the creator's style, as `nuzky://guide` serves it.
 pub fn guide() -> String {
-    after_style(guide::whole())
+    after_style(&with_edit_fields(guide::whole().to_owned()))
 }
 
 /// The creator's style and the guide's sections a prompt works by, so its agent starts without reading them.
@@ -186,11 +186,45 @@ fn slim(schema: &mut Value) {
     }
 }
 
-/// The full text of edits of apply_edits or the types they use, as `get_guide(edits)` gives them.
-pub(crate) fn edit_types(names: &[String]) -> Result<String> {
+/// The parameters of apply_edits with every type its edits use.
+static EDITS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
     let mut schema = schema_for!(params::Apply).to_value();
     slim(&mut schema);
-    schema_text::full(&schema, "edits", names).map_err(|error| anyhow::anyhow!("INVALID_ARGUMENTS: {error}"))
+    schema
+});
+
+/// The full text of edits of apply_edits or the types they use, as `get_guide(edits)` gives them.
+pub(crate) fn edit_types(names: &[String]) -> Result<String> {
+    schema_text::full(&EDITS, "edits", names).map_err(|error| anyhow::anyhow!("INVALID_ARGUMENTS: {error}"))
+}
+
+/// The edits of apply_edits that `text` names, or those it does not.
+pub(crate) fn edits_in(text: &str, named: bool) -> Vec<String> {
+    let words: std::collections::HashSet<&str> = text.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+    schema_text::tags(&EDITS, "edits").into_iter().filter(|edit| words.contains(edit.as_str()) == named).collect()
+}
+
+/// The fields of every edit, for an agent whose topics come without them (`topics_alone`).
+pub fn edit_fields() -> String {
+    schema_text::fields(&EDITS, "edits", &schema_text::tags(&EDITS, "edits"))
+}
+
+/// Whether the client is the panel's Gemini, which has every edit's fields in its prompt: Antigravity CLI keeps an
+/// answer over 10 kB in a file, which the panel's agent cannot read, so topics stay as short as they are.
+fn topics_alone(client: Option<&str>) -> bool {
+    client == Some("antigravity-client") && std::env::var_os(bridge::CONVERSATION_VAR).is_some()
+}
+
+/// `text` of the guide with the fields of every edit it names, which apply_edits' own parameters leave out.
+pub(crate) fn with_edit_fields(text: String) -> String {
+    let edits = edits_in(&text, true);
+    if edits.is_empty() {
+        return text;
+    }
+    format!(
+        "{text}\n\n## The fields of these edits\n\nWhat an edit of apply_edits named above takes, `?` after a field that may be left out. What a field means, its bounds and its default: get_guide(edits: [names]).\n\n{}",
+        schema_text::fields(&EDITS, "edits", &edits)
+    )
 }
 
 /// The argument `tools::look_at_timeline` takes before the tool reads its own.
@@ -200,7 +234,7 @@ fn tool<T: JsonSchema>(name: &'static str, description: &'static str) -> Result<
     let mut schema = schema_for!(T).to_value();
     slim(&mut schema);
     if name == "apply_edits" {
-        schema_text::as_text(&mut schema, "edits");
+        schema_text::as_text(&mut schema, "edits", &edits_in(&guide::everything(), false));
     } else {
         schema_text::brief_defs(&mut schema);
     }
@@ -278,7 +312,7 @@ fn catalog() -> Result<Vec<Tool>> {
         )?,
         tool::<params::Apply>(
             "apply_edits",
-            "Atomically apply a batch of EditCmd JSON (camelCase fields and type tags; the edits parameter lists each edit's fields, get_guide(edits: [names]) what they mean) inside your run. All times are integer microseconds. Supply a unique request_id within this run; retry identical content with the same id while the run is open. Ended runs reject retries with INVALID_RUN; runs stopped by the user return RUN_STOPPED. expected_revision rejects stale edits; expected_speech_layout_key rejects moved speech with SPEECH_CHANGED while allowing unrelated caption restyles. Rejected commands or validation leave the project and history unchanged. Successful batches are saved before returning. A save failure reports an error but keeps the live edit; retry the identical request to retry saving without applying it twice. Result contains created/changed/removed ids and, in clips, the created and changed clips in full with their actual times. When those would exceed 8000 characters, clips is left out and clips_omitted gives their count; read the ones you need with get_state(clip_ids). A font this computer does not have gives a warning, one per font: that text is drawn in Inter.\n\nMain track is magnetic and repacks after edits. A clip that addClip or duplicateClip puts on the main track before other main-track clips opens its time at that cut on every other track except the keepInPlace ones, so captions and overlays after it stay over their picture; one appended at its end, or moved onto the track with moveClip, changes nothing else. trimClip of a main-track clip opens or cuts the same time at the moved edge on those tracks, and deleteClips cuts its time from them, so captions over it go and later ones move with the picture; freezeFrame opens its time like addClip. rippleDeleteRanges removes the union of half-open timeline ranges from every track except keepTrackIds, then closes gaps; omit keepTrackIds to leave the tracks marked keepInPlace (music) alone; ranges refer to the timeline BEFORE this command. A generated caption loses the words heard inside the ranges: with words left on both sides it becomes two captions, with none left it goes. Source analysis times must first be mapped through sourceInUs, startUs and speed; on a clip with reverse or a ramp that map is not a straight line, so use the timeline times tools give (timeline_us, words, plugin data).\n\naddCaptions creates a new track; replaceCaptions replaces only the named captions track (a text track named Captions); other text never lands on a captions track automatically. To resize, recolour or move every caption use restyleTrack {trackId, style?, transform?}: one step that keeps ids, text, words, timing, animations and fields left out, instead of rebuilding them or updateClip per caption; clips with keyframes keep their transform and are listed in skipped. setThumbnail replaces the whole cover or thumbnail of its format, so send again what it should keep. A grade over several clips goes on the clips themselves with updateClip adjust, or on an adjustment layer already over just that time; addAdjustment only when the user asks for an adjustment layer. A transform's x and y move the centre from the canvas centre by fractions of its width and height, positive y down; scale 1 fits media inside the canvas and draws text at its style's canvas-pixel sizes; rotation is degrees clockwise.\n\nThe guide gives the exact edit and its numbers for each kind of work; read its topic with get_guide before you first use one: edits (transforms, track order, moveClips, fonts), copy (pasteClips, duplicateAsLayer, pasteAttributes, replaceClip), speed (freezeFrame, speed, ramp, reverse), sound (cleanVoice, mono, duckDb, voiceEffect, room, equalizer), look (log, lut, background), layout (splitScreen, addAdjustment), transitions (setTransition, setAnimation, setLoop, setEffects, ease), broll (addOverlay, addPictureInPicture, addSticker), shapes (addShape, updateClip shapeStyle), titles (addText, setAnimation), caption-looks (markKeyWord, restyleTrack's fields), cover (setThumbnail, overlays), voiceover (setScript).",
+            "Atomically apply a batch of EditCmd JSON (camelCase fields and type tags; get_guide gives an edit's fields with a topic that names it or by edits: [names]) inside your run. All times are integer microseconds. Supply a unique request_id within this run; retry identical content with the same id while the run is open. Ended runs reject retries with INVALID_RUN; runs stopped by the user return RUN_STOPPED. expected_revision rejects stale edits; expected_speech_layout_key rejects moved speech with SPEECH_CHANGED while allowing unrelated caption restyles. Rejected commands or validation leave the project and history unchanged. Successful batches are saved before returning. A save failure reports an error but keeps the live edit; retry the identical request to retry saving without applying it twice. Result contains created/changed/removed ids and, in clips, the created and changed clips in full with their actual times. When those would exceed 8000 characters, clips is left out and clips_omitted gives their count; read the ones you need with get_state(clip_ids). A font this computer does not have gives a warning, one per font: that text is drawn in Inter.\n\nMain track is magnetic and repacks after edits. A clip that addClip or duplicateClip puts on the main track before other main-track clips opens its time at that cut on every other track except the keepInPlace ones, so captions and overlays after it stay over their picture; one appended at its end, or moved onto the track with moveClip, changes nothing else. trimClip of a main-track clip opens or cuts the same time at the moved edge on those tracks, and deleteClips cuts its time from them, so captions over it go and later ones move with the picture; freezeFrame opens its time like addClip. rippleDeleteRanges removes the union of half-open timeline ranges from every track except keepTrackIds, then closes gaps; omit keepTrackIds to leave the tracks marked keepInPlace (music) alone; ranges refer to the timeline BEFORE this command. A generated caption loses the words heard inside the ranges: with words left on both sides it becomes two captions, with none left it goes. Source analysis times must first be mapped through sourceInUs, startUs and speed; on a clip with reverse or a ramp that map is not a straight line, so use the timeline times tools give (timeline_us, words, plugin data).\n\naddCaptions creates a new track; replaceCaptions replaces only the named captions track (a text track named Captions); other text never lands on a captions track automatically. To resize, recolour or move every caption use restyleTrack {trackId, style?, transform?}: one step that keeps ids, text, words, timing, animations and fields left out, instead of rebuilding them or updateClip per caption; clips with keyframes keep their transform and are listed in skipped. setThumbnail replaces the whole cover or thumbnail of its format, so send again what it should keep. A grade over several clips goes on the clips themselves with updateClip adjust, or on an adjustment layer already over just that time; addAdjustment only when the user asks for an adjustment layer. A transform's x and y move the centre from the canvas centre by fractions of its width and height, positive y down; scale 1 fits media inside the canvas and draws text at its style's canvas-pixel sizes; rotation is degrees clockwise.\n\nThe guide gives the exact edit and its numbers for each kind of work; read its topic with get_guide before you first use one: edits (transforms, track order, moveClips, fonts), copy (pasteClips, duplicateAsLayer, pasteAttributes, replaceClip), speed (freezeFrame, speed, ramp, reverse), sound (cleanVoice, mono, duckDb, voiceEffect, room, equalizer), look (log, lut, background), layout (splitScreen, addAdjustment), transitions (setTransition, setAnimation, setLoop, setEffects, ease), broll (addOverlay, addPictureInPicture, addSticker), shapes (addShape, updateClip shapeStyle), titles (addText, setAnimation), caption-looks (markKeyWord, restyleTrack's fields), cover (setThumbnail, overlays), voiceover (setScript).",
         )?,
         tool::<params::End>(
             "end_run",
@@ -556,7 +590,8 @@ impl Server {
     async fn answer(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> CallToolResult {
         let mut arguments = request.arguments.unwrap_or_default();
         if request.name == "get_guide" {
-            return tools::guide(Value::Object(arguments));
+            let client = context.client_info().map(|client| client.name);
+            return tools::guide(Value::Object(arguments), !topics_alone(client.as_deref()));
         }
         if request.name == "begin_run" {
             let client = context.client_info().map(|client| client.name);

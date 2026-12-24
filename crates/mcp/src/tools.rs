@@ -312,7 +312,7 @@ impl Backend {
 
     fn call_inner(&self, name: &str, mut arguments: Value) -> Result<CallToolResult> {
         if name == "get_guide" {
-            return guide_text(arguments);
+            return guide_text(arguments, true);
         }
         let _turn = match self.host.jobs.turns() {
             Some(turns) => {
@@ -521,7 +521,13 @@ impl Backend {
                 // Kept until the batch is applied, whatever refuses it.
                 *self.rejected.lock().unwrap() = Some(sent["edits"].clone());
                 let short = sent["edits"].to_string().contains("scene_omitted");
-                let mut a: Apply = parse(sent)?;
+                let types: Vec<&str> =
+                    sent["edits"].as_array().into_iter().flatten().filter_map(|edit| edit["type"].as_str()).collect();
+                let types = crate::edits_in(&types.join(" "), true);
+                let mut a: Apply = parse(sent).map_err(|error| match types.is_empty() {
+                    true => error,
+                    false => anyhow!("{error:#}. get_guide(edits: {}) gives the fields of these edits", json!(types)),
+                })?;
                 ensure!(
                     !short || !has_key(&serde_json::to_value(&a.edits)?, "scene_omitted"),
                     "INVALID_ARGUMENTS: a graphic's scene here is the short form get_state gives, not the scene. Read the \
@@ -4551,11 +4557,13 @@ pub(crate) fn captions_of(
     Ok((edit, from))
 }
 
-fn guide_text(arguments: Value) -> Result<CallToolResult> {
+/// `fields`: whether the topics come with the fields of the edits they name.
+fn guide_text(arguments: Value, fields: bool) -> Result<CallToolResult> {
     let args: GetGuide = parse(arguments)?;
     let mut parts = Vec::new();
     if !args.topics.is_empty() || args.edits.is_empty() {
         let text = crate::guide::read(&args.topics)?;
+        let text = if fields { crate::with_edit_fields(text) } else { text };
         parts.push(crate::guide::with_covers(&args.topics, text, crate::style_for_agent().as_ref()));
     }
     if !args.edits.is_empty() {
@@ -4565,8 +4573,8 @@ fn guide_text(arguments: Value) -> Result<CallToolResult> {
 }
 
 /// The guide needs no project, so the server answers it itself, also while no app has one open.
-pub(crate) fn guide(arguments: Value) -> CallToolResult {
-    guide_text(arguments)
+pub(crate) fn guide(arguments: Value, fields: bool) -> CallToolResult {
+    guide_text(arguments, fields)
         .unwrap_or_else(|e| CallToolResult::error(vec![ContentBlock::text(error_message(format!("{e:#}")))]))
 }
 

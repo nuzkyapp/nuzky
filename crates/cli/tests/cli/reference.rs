@@ -151,11 +151,11 @@ fn kind(schema: &Value) -> String {
 }
 
 fn words_and_types(about: &str) -> (&str, &str) {
-    const UNION: &str = "one of:\n";
+    const EDITS: &str = "Some edits no topic names:\n";
     if let Some((words, types)) = about.split_once("Type: ") {
         return (words, types);
     }
-    about.find(UNION).map_or((about, ""), |at| about.split_at(at + UNION.len()))
+    about.find(EDITS).map_or((about, ""), |at| about.split_at(at + EDITS.len()))
 }
 
 fn input(schema: &Value) -> String {
@@ -169,7 +169,10 @@ fn input(schema: &Value) -> String {
     for (name, field) in fields {
         let need = if required.contains(&name.as_str()) { "required" } else { "optional" };
         let (words, types) = words_and_types(field["description"].as_str().unwrap_or_default());
-        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        if let Some(names) = field["items"]["properties"]["type"].get("enum") {
+            words = words.replace("Some edits", &format!("The type is {}. Some edits", kind(&json!({"enum": names}))));
+        }
         write!(out, "- `{name}` ({}; {need})", kind(field)).unwrap();
         if !words.is_empty() {
             write!(out, ": {}", plain(&words)).unwrap();

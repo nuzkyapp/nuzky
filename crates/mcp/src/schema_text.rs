@@ -1,29 +1,59 @@
 //! A JSON schema written out as compact type text, each shared type once. OpenAI's models get function
 //! parameters with every `$ref` written out in place, so a type used in many places is paid for each time:
-//! apply_edits' edits cost 52,000 tokens that way on every request, as text about a quarter of that. Every request
-//! carries the brief form, the fields alone; `get_guide(edits)` gives an edit's or a type's full text with what each
-//! field means.
+//! apply_edits' edits cost 52,000 tokens that way on every request. Its schema names the edits, a topic of the guide
+//! brings the brief form of those it names, the fields alone, and `get_guide(edits)` gives an edit's or a type's full
+//! text with what each field means.
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 
-/// Replaces `property`, an array of one tagged union in `$defs`, with an array of objects whose description
-/// spells out the union and the types it shares as brief text, and drops `$defs`. The server still checks every
-/// edit in full.
-pub(crate) fn as_text(schema: &mut Value, property: &str) {
-    let Some(union) = union_of(schema, property) else { return };
-    let Some(Value::Object(defs)) = schema.as_object_mut().and_then(|root| root.remove("$defs")) else { return };
-    let field = &mut schema["properties"][property];
-    let variants = defs[&union]["oneOf"].as_array().cloned().unwrap_or_default();
-    let mut text = Text::new(&defs, &union, true);
-    let mut description = field["description"].as_str().map(|d| format!("{d}\n")).unwrap_or_default();
-    description.push_str(&format!("Each item is a {union}, one of:"));
-    for variant in &variants {
-        description.push_str(&format!("\n{}", text.of(variant, "").0));
+/// A type an agent only passes on as a tool gave it, so its fields stay out of brief text.
+const PASSED_ON: &str = "Clip";
+
+/// The names of the edits in `property`, an array of one tagged union in `$defs`.
+pub(crate) fn tags(schema: &Value, property: &str) -> Vec<String> {
+    let Some(union) = union_of(schema, property) else { return Vec::new() };
+    let variants = schema["$defs"][&union]["oneOf"].as_array();
+    variants.into_iter().flatten().filter_map(tag).map(str::to_owned).collect()
+}
+
+fn tag(variant: &Value) -> Option<&str> {
+    variant["properties"]["type"]["const"].as_str()
+}
+
+/// The fields of each named edit of the union in `property` as brief text, one edit a line, and of the types they
+/// share, each once.
+pub(crate) fn fields(schema: &Value, property: &str, names: &[String]) -> String {
+    let Some(union) = union_of(schema, property) else { return String::new() };
+    let Some(defs) = schema["$defs"].as_object() else { return String::new() };
+    let mut text = Text::new(defs, &union, true);
+    let variants = defs[&union]["oneOf"].as_array().into_iter().flatten();
+    let named = variants.filter(|variant| tag(variant).is_some_and(|tag| names.iter().any(|name| name == tag)));
+    let lines: Vec<String> = named.map(|variant| text.of(variant, "").0).collect();
+    format!("{}{}", lines.join("\n"), text.declare_named(&BTreeSet::new()))
+}
+
+/// An edit no topic names is spelled out in the schema when its fields are this short. The longer ones have tools of
+/// their own, such as import_media.
+const SHORT: usize = 250;
+
+/// Replaces `property`, an array of one tagged union in `$defs`, with an array of objects that names the union's edits
+/// and spells out only the short ones of `unnamed` as brief text, and drops `$defs`. The server still checks every edit
+/// in full.
+pub(crate) fn as_text(schema: &mut Value, property: &str, unnamed: &[String]) {
+    let tags = tags(schema, property);
+    let short = unnamed.iter().filter(|name| fields(schema, property, std::slice::from_ref(name)).len() <= SHORT);
+    let text = fields(schema, property, &short.cloned().collect::<Vec<_>>());
+    if schema.as_object_mut().and_then(|root| root.remove("$defs")).is_none() {
+        return;
     }
-    description.push_str(&text.declare_named(&BTreeSet::new()));
-    let tags: Vec<Value> =
-        variants.iter().filter_map(|v| v["properties"]["type"]["const"].as_str().map(Value::from)).collect();
+    let field = &mut schema["properties"][property];
+    let mut description = field["description"].as_str().map(|d| format!("{d}\n")).unwrap_or_default();
+    description.push_str(
+        "Each item is one edit: its type and its fields. A topic of the guide comes with the fields of every edit it \
+         names; get_guide(edits: [names]) gives any other's, so read them before you first use one. Some edits no topic names:\n",
+    );
+    description.push_str(&text);
     *field = json!({
         "type": "array",
         "description": description,
@@ -148,11 +178,10 @@ pub(crate) fn full(schema: &Value, property: &str, names: &[String]) -> Result<S
     let union = union_of(schema, property).ok_or("no union")?;
     let defs = schema["$defs"].as_object().ok_or("no $defs")?;
     let variants = defs[&union]["oneOf"].as_array().cloned().unwrap_or_default();
-    let tag = |variant: &Value| variant["properties"]["type"]["const"].as_str().map(str::to_owned);
     let mut parts = Vec::new();
     for name in names {
         let mut text = Text::new(defs, &union, false);
-        if let Some(variant) = variants.iter().find(|variant| tag(variant).as_deref() == Some(name.as_str())) {
+        if let Some(variant) = variants.iter().find(|variant| tag(variant) == Some(name.as_str())) {
             let (body, notes) = text.of(variant, "");
             let comment = notes.iter().map(|note| format!("// {note}\n")).collect::<String>();
             parts.push(format!("{comment}{body}"));
@@ -161,7 +190,7 @@ pub(crate) fn full(schema: &Value, property: &str, names: &[String]) -> Result<S
             let (body, notes) = text.of(&defs[name], "");
             parts.push(format!("{name} = {body}{}", trailing(&notes)));
         } else {
-            let mut known: Vec<String> = variants.iter().filter_map(tag).collect();
+            let mut known: Vec<String> = variants.iter().filter_map(tag).map(str::to_owned).collect();
             known.extend(defs.keys().filter(|def| *def != &union).cloned());
             return Err(format!("no edit or type {name:?}; they are {}", known.join(", ")));
         }
@@ -222,7 +251,10 @@ impl<'a> Text<'a> {
         while let Some(name) = self.named.iter().find(|name| !declared.contains(*name)).cloned() {
             self.stack = vec![name.clone()];
             let defs = self.defs;
-            let (body, notes) = self.of(&defs[&name], "");
+            let (body, notes) = match name.as_str() {
+                PASSED_ON if self.brief => ("one as get_state(clip_ids) gives it".to_owned(), Vec::new()),
+                _ => self.of(&defs[&name], ""),
+            };
             let notes = if self.brief { String::new() } else { trailing(&notes) };
             text.push_str(&format!("\n{name} = {body}{notes}"));
             declared.insert(name);
