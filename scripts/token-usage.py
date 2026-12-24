@@ -34,7 +34,7 @@ Needs Claude Code for the Claude agents, FFmpeg and what scripts/fixtures.sh put
 144 MB of a public-domain NASA interview.
 """
 import argparse, collections, concurrent.futures, datetime, gzip, hashlib, http.client, http.server, json, math, os
-import platform, random, re, secrets, shutil, statistics, struct, subprocess, sys, threading, time, urllib.parse, urllib.request
+import platform, random, re, secrets, shutil, signal, statistics, struct, subprocess, sys, threading, time, urllib.parse, urllib.request
 import uuid, zlib
 from pathlib import Path
 
@@ -695,7 +695,7 @@ def one_run(agent, checkout, folder, name, number, settings):
         began = datetime.datetime.now().astimezone().isoformat(timespec='seconds')
         outcome, requests = message(agent, checkout, folder, scenario, setting, 3600)
         limits = [r for r in requests if r['refused']]
-        if outcome['done'] or not requests or not requests[-1]['refused'] or tries >= 72:
+        if outcome['done'] or not requests or not requests[-1]['refused']:
             break
         tries += 1
         asked = max((int(r['retry_after']) for r in limits if (r['retry_after'] or '').isdigit()), default=WAIT_FOR_LIMIT_S)
@@ -759,7 +759,7 @@ def new_folder(out):
 
 def resumed(before, now):
     """The interrupted measurement to go on with, when the same command would measure the same again."""
-    for what in ('checkouts', 'settings', 'scenarios', 'media'):
+    for what in ('checkouts', 'settings', 'scenarios', 'media', 'tools'):
         old, new = before[what], now[what]
         if differs := [name for name in {*old, *new} if name not in old or name not in new or old[name] != new[name]]:
             sys.exit(f"token-usage: the measurement to resume has other {what}: {', '.join(sorted(differs))}")
@@ -811,6 +811,8 @@ def measure(args):
                         part.write_text(json.dumps(report, indent=1, ensure_ascii=False))
                         part.replace(folder / 'measurement.json')
 
+    # Ctrl-C reaches the run's agent too, whose broken end must not be written down as a run that was done.
+    signal.signal(signal.SIGINT, lambda *_: os._exit(130))
     say(f'measuring into {folder}')
     with concurrent.futures.ThreadPoolExecutor(len(agents) if args.side_by_side else 1) as pool:
         for job in [pool.submit(lane, agent) for agent in agents]:
