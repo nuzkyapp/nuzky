@@ -243,8 +243,6 @@ The reel, four runs before and four after in turns, input tokens and in brackets
 
 All 16 passed their checks. Every ChatGPT run after the change took less than every one before; one of Claude's four after the change cost as much as before, as it put the title on two lines afterwards. A fresh Claude Opus 5.6 rated the 16 reels without knowing which was which: 6.1 of 10 before and after, the titles 6.3 and 6.0, the pictures 6.4 and 6.3. Seven of eight titles had the same yellow box before and seven of eight after, so the shorter list made the choice neither better nor worse.
 
-On 24 Dec 2026 the answers that were left got shorter too (`crates/mcp/src/findings.rs`, `cuts::page`, `compact::spare`). What one leaves out it says, and it can be asked for; plugins, the app, the phone and the file `get_cuts` writes read the same findings whole. Tokens on gpt-6.3-astra (OpenAI's o200k tokenizer) and Claude Opus 5.6 (its token count), on the 75 s sample, the 7.5 min interview and made songs:
-
 On 24 Dec 2026 the answers that were left got shorter too (`crates/mcp/src/findings.rs`, `cuts::page`, `compact::spare`). What one leaves out it says, and it can be asked for; plugins, the app, the phone and the file `get_cuts` writes read the same findings whole. Tokens on gpt-6.3-astra (OpenAI's o200k tokenizer) and Claude Opus 5.6 (its token count), on the 61 s sample, the 7.5 min interview and made songs:
 
 | Answer | before | after |
