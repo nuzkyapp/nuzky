@@ -32,7 +32,7 @@ const WORDS_WRONG: &[(&str, [f64; 3])] = &[
 ];
 
 /// How many times quicker than Most accurate each model is, on the graphics card and on the processor, measured there.
-const QUICKER: &[(&str, [u8; 2])] = &[(FAST, [6, 10]), (BALANCED, [3, 4])];
+const QUICKER: &[(&str, [u8; 2])] = &[(FAST, [3, 6]), (BALANCED, [2, 3])];
 
 /// A model with fewer words out of 100 wrong than this counts as good in a language.
 const GOOD: f64 = 15.0;

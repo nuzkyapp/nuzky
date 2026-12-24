@@ -43,9 +43,14 @@ How many times quicker than Most accurate a model recognises, with loading it. I
 | Processor, English, 78 s | 9.2× (10.8×) | 3.8× (4.1×) | 62 s (34 to 78) |
 | Processor, German, 111 s | 10.3× (10.1×) | 4.9× (3.8×) | 75 s (52 to 86) |
 
-- The app says 6× and 3× on a graphics card, 10× and 4× on the processor.
-- On an Apple M4 Pro, release build, four processor threads. Medians of five runs with the models taking turns, after one run that is not counted. All 90 runs finished.
-- Other work ran on the computer meanwhile. The graphics card hardly noticed; the processor runs of one model spread from 1.7 to five times, so the ratio of the quickest runs, the ones least disturbed, stands in brackets. It is nearly the same in all three languages, and the app's numbers for the processor come from it.
+- The app said 6× and 3× on a graphics card, 10× and 4× on the processor. Since 24 December recognition is quicker, the most accurate model by more than the others ([performance](../PERFORMANCE.md)), and the app says 3× and 2×, and 6× and 3×. Medians on the same three recordings and computer, at rest, five runs on the graphics card and three on the processor:
+
+  | | Fast | Balanced | Most accurate takes |
+  |---|---|---|---|
+  | Graphics card: Czech, English, German | 3.2×, 3.3×, 4.1× | 1.6×, 1.4×, 2.1× | 6.7, 3.6, 6.7 s |
+  | Processor: Czech, English, German | 5.8×, 3.4×, 8.9× | 3.0×, 2.3×, 4.0× | 18.4, 7.2, 18.9 s |
+- The first table: on an Apple M4 Pro, release build, four processor threads. Medians of five runs with the models taking turns, after one run that is not counted. All 90 runs finished.
+- Other work ran on the computer meanwhile. The graphics card hardly noticed; the processor runs of one model spread from 1.7 to five times, so the ratio of the quickest runs, the ones least disturbed, stands in brackets. It is nearly the same in all three languages, and the app's numbers for the processor came from it until 24 December.
 - The processor build is the same code told not to use Metal. Other graphics cards and processors were not measured, so on them the numbers say which model is quicker rather than exactly by how much.
 
 ## Again

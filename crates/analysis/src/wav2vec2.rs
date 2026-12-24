@@ -3,8 +3,8 @@
 //! `align` reads the words' times from that.
 //!
 //! Sound and every layer's result are frames × channels, one frame after another. A convolution's window over
-//! several frames is then a run of neighbouring values, so each convolution is one matrix product (gemm, on all
-//! cores) that reads its input where it lies.
+//! several frames is then a run of neighbouring values, so each convolution is one matrix product (gemm on all cores,
+//! Accelerate on Apple's systems) that reads its input where it lies.
 
 use std::{fs::File, io::BufReader, path::Path};
 
@@ -118,6 +118,12 @@ fn add_product(out: &mut [f32], a: Matrix, b: Matrix, scale: f32, cores: Paralle
     for m in [a, b] {
         assert!((m.rows - 1) * m.row_step + (m.cols - 1) * m.col_step < m.data.len());
     }
+    #[cfg(target_vendor = "apple")]
+    {
+        _ = cores;
+        accelerate::add_product(out, a, b, scale);
+    }
+    #[cfg(not(target_vendor = "apple"))]
     // SAFETY: the asserts keep every read inside `a` and `b` and every write inside `out`, which
     // nothing else refers to.
     unsafe {
@@ -142,6 +148,75 @@ fn add_product(out: &mut [f32], a: Matrix, b: Matrix, scale: f32, cores: Paralle
             false,
             cores,
         );
+    }
+}
+
+/// Apple's own matrix product. It runs on the matrix units of Apple's processors, which gemm leaves idle, and takes as
+/// many cores as it finds useful.
+#[cfg(target_vendor = "apple")]
+mod accelerate {
+    use std::ffi::c_int;
+
+    use super::Matrix;
+
+    #[link(name = "Accelerate", kind = "framework")]
+    unsafe extern "C" {
+        #[allow(clippy::too_many_arguments)]
+        fn cblas_sgemm(
+            order: c_int,
+            trans_a: c_int,
+            trans_b: c_int,
+            rows: c_int,
+            cols: c_int,
+            inner: c_int,
+            alpha: f32,
+            a: *const f32,
+            a_step: c_int,
+            b: *const f32,
+            b_step: c_int,
+            beta: f32,
+            out: *mut f32,
+            out_step: c_int,
+        );
+    }
+    const ROW_MAJOR: c_int = 101;
+    const AS_IT_IS: c_int = 111;
+    const TRANSPOSED: c_int = 112;
+
+    /// `super::add_product` once it has checked its matrices.
+    pub(super) fn add_product(out: &mut [f32], a: Matrix, b: Matrix, scale: f32) {
+        let int = |n: usize| c_int::try_from(n).expect("a matrix of the word timing model is small");
+        // The windows of a convolution overlap, which BLAS does not take: every `apart`th of them do not.
+        let apart = if a.col_step == 1 { a.cols.div_ceil(a.row_step).max(1) } else { 1 };
+        let order = |m: Matrix, apart: usize| match m.col_step {
+            1 => (AS_IT_IS, int((m.row_step * apart).max(m.cols))),
+            _ => (TRANSPOSED, int(m.col_step.max(m.rows))),
+        };
+        assert!([a, b].iter().all(|m| m.col_step == 1 || m.row_step == 1) && (b.col_step != 1 || b.row_step >= b.cols));
+        let ((trans_a, a_step), (trans_b, b_step)) = (order(a, apart), order(b, 1));
+        for first in 0..apart.min(a.rows) {
+            let rows = (a.rows - first).div_ceil(apart);
+            // SAFETY: `super::add_product` checked that `a`, `b` and `out` hold every value; these are the rows
+            // `first`, `first + apart`… of `a` and `out`.
+            unsafe {
+                cblas_sgemm(
+                    ROW_MAJOR,
+                    trans_a,
+                    trans_b,
+                    int(rows),
+                    int(b.cols),
+                    int(a.cols),
+                    scale,
+                    a.data.as_ptr().add(first * a.row_step),
+                    a_step,
+                    b.data.as_ptr(),
+                    b_step,
+                    1.0,
+                    out.as_mut_ptr().add(first * b.cols),
+                    int(b.cols * apart),
+                );
+            }
+        }
     }
 }
 

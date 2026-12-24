@@ -274,10 +274,12 @@ pub(crate) fn ask_for_model() -> Option<&'static AskForModel> {
 
 /// What recognition is doing, for its job's progress.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Stage {
+pub enum Stage<'a> {
     /// Another recognition holds the slot.
     Waiting,
     Recognising(f32),
+    /// The words just recognised, in the file's order; their times are still Whisper's estimates.
+    Heard(&'a [Word]),
     /// The word timing model of the recognised language is downloading, 0..1.
     DownloadingAligner(f32),
     /// Measuring word times in the sound.
@@ -358,10 +360,12 @@ fn recognise_with(
     (model_path, vad): (&PathBuf, &PathBuf),
     language: &str,
     cancel: &AtomicBool,
-    mut stage: impl FnMut(Stage),
+    stage: impl FnMut(Stage),
     aligner: &AlignerSource<'_>,
     hear_early: bool,
 ) -> Result<Record> {
+    let told = std::cell::RefCell::new(stage);
+    let stage = |at: Stage| told.borrow_mut()(at);
     let _slot = recognition_slot(&nuzky_analysis::models_dir().join(".recognition.lock"), cancel, |waiting| {
         stage(if waiting { Stage::Waiting } else { Stage::Recognising(0.0) })
     })?;
@@ -384,6 +388,7 @@ fn recognise_with(
                 nuzky_analysis::hear_while_recognising(receive, asset, cache, &load, early, &stop)
             })
         });
+        let mut shown = 0;
         let recognised = nuzky_analysis::transcribe_by_region(
             AudioSource::Asset { asset, cache },
             model_path,
@@ -392,7 +397,14 @@ fn recognise_with(
             &names,
             || cancel.load(Ordering::Relaxed),
             |part| stage(Stage::Recognising(part)),
-            |so_far| drop(send.send(so_far.clone())),
+            |so_far, more| {
+                stage(Stage::Heard(&so_far.words[shown..]));
+                shown = so_far.words.len();
+                // After the last region nothing goes on beside the word timing model.
+                if more {
+                    drop(send.send(so_far.clone()));
+                }
+            },
         );
         recognised_all.store(true, Ordering::Relaxed);
         drop(send);
@@ -400,7 +412,7 @@ fn recognise_with(
     });
     let (mut result, regions) = recognised?;
     check_cancel(cancel)?;
-    let aligner = aligner(&result.language, &mut stage)?;
+    let aligner = aligner(&result.language, &mut { stage })?;
     let early =
         early_model.filter(|heard| aligner.as_ref().is_some_and(|(_, model)| model.id == heard.id)).map(|_| &early);
     stage(Stage::Aligning(0.0));

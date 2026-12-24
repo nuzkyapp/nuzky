@@ -85,6 +85,7 @@ pub fn learn_pairs(
                 style::video(Path::new(path), "auto", hearing, &transcripts, cache, cancel, |stage| match stage {
                     transcript::Stage::Waiting => report(at(from), Some("Waiting for another transcription")),
                     transcript::Stage::Recognising(part) => report(at(from + part * half), Some("Recognising speech")),
+                    transcript::Stage::Heard(_) => {}
                     transcript::Stage::DownloadingAligner(_) => {
                         report(at(from + half), Some("Downloading word timing model"))
                     }
@@ -151,6 +152,7 @@ pub fn learn_timelines(
                     style::video(media, "auto", &hearing, &transcripts, cache, cancel, |stage| match stage {
                         transcript::Stage::Waiting => report(at, Some("Waiting for another transcription")),
                         transcript::Stage::Recognising(part) => report(at + part * half, Some("Recognising speech")),
+                        transcript::Stage::Heard(_) => {}
                         transcript::Stage::DownloadingAligner(_) => {
                             report(at + half, Some("Downloading word timing model"))
                         }
@@ -214,6 +216,7 @@ pub fn measure_template(
             match stage {
                 transcript::Stage::Waiting => report(start, Some("Waiting for another transcription")),
                 transcript::Stage::Recognising(part) => report(start + part * half, Some("Recognising speech")),
+                transcript::Stage::Heard(_) => {}
                 transcript::Stage::DownloadingAligner(_) => report(start + half, Some("Downloading word timing model")),
                 transcript::Stage::Aligning(part) => report(start + (1.0 + part) * half, Some("Recognising speech")),
             }

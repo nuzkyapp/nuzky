@@ -1,7 +1,7 @@
 //! Speech recognition: its models (which are there, removing one, what setting it up downloads and whether it fits),
 //! and the job that recognises the heard files and makes captions from their words.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
@@ -9,6 +9,7 @@ use anyhow::Context;
 use nuzky_analysis::{CaptionGrouping, VAD_MODEL, models_dir};
 use nuzky_engine::edit::{CaptionPreset, TimeRange};
 use nuzky_engine::model::{Animation, Asset, Project, TextStyle, language_name};
+use nuzky_engine::speech::{Word, map_words};
 pub use nuzky_mcp::model_download::free_bytes;
 pub use nuzky_mcp::speech_models::download_setup;
 use nuzky_mcp::speech_models::{self, mb};
@@ -278,6 +279,41 @@ impl SpeechRequest {
     }
 }
 
+/// Words the running job has just recognised, where the timeline plays them now, for the shell to show before the
+/// transcript is ready. Their times are estimates until then.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct HeardWords {
+    pub session_epoch: String,
+    pub timeline_id: String,
+    pub words: Vec<HeardWord>,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct HeardWord {
+    pub start_us: i64,
+    pub end_us: i64,
+    pub text: String,
+}
+
+/// `words` of `asset` on the job's timeline as it is now; none once another project is open.
+fn heard_words(open: &impl Open, asset: &Asset, words: &[Word]) -> Option<HeardWords> {
+    let view = open.read("", &mut |host| host.session.state_on(open.timeline())).ok()?;
+    let sources = HashMap::from([(asset.id.clone(), words.to_vec())]);
+    let words = map_words(&view.project, &sources)
+        .into_iter()
+        .map(|word| HeardWord { start_us: word.start_us, end_us: word.end_us, text: word.text })
+        .collect::<Vec<_>>();
+    (!words.is_empty()).then(|| HeardWords {
+        session_epoch: view.stamp.session_epoch,
+        timeline_id: open.timeline().to_owned(),
+        words,
+    })
+}
+
 /// Checks the model and the language of a recognition job before anything else.
 pub fn check_request(request: &SpeechRequest) -> Result<(), String> {
     if !MODELS.iter().any(|(id, ..)| *id == request.model) {
@@ -287,7 +323,8 @@ pub fn check_request(request: &SpeechRequest) -> Result<(), String> {
 }
 
 /// Recognises `assets` of the project `open` reaches, storing each transcript in `store`, and then, for captions,
-/// makes them from the words as one undo step. Answers what the job ends with.
+/// makes them from the words as one undo step. `heard` gets the words as they are recognised. Answers what the job
+/// ends with.
 pub fn run_speech(
     open: &impl Open,
     (store, cache): (&TranscriptStore, &Path),
@@ -295,10 +332,11 @@ pub fn run_speech(
     request: &SpeechRequest,
     cancel: &AtomicBool,
     report: Report,
+    heard: &mut dyn FnMut(HeardWords),
 ) -> anyhow::Result<Option<String>> {
     const SWITCHED: &str = "Another project was opened, so the speech recognition result was not applied.";
     let unheard = request.unheard(store, assets.clone());
-    let estimated = recognise(store, cache, unheard, request, cancel, &mut *report)?;
+    let estimated = recognise(open, (store, cache), unheard, request, cancel, &mut *report, heard)?;
     check_cancelled(cancel)?;
     let advice = request.advice(store, &assets);
     // Recognition goes on without the word timing model, for example offline; say so.
@@ -357,12 +395,13 @@ pub fn run_speech(
 /// Recognises each file once, in its own time, storing every transcript as soon as it is ready.
 /// True when a file's words were to be measured but kept Whisper's estimates.
 fn recognise(
-    store: &TranscriptStore,
-    cache: &Path,
+    open: &impl Open,
+    (store, cache): (&TranscriptStore, &Path),
     assets: Vec<Asset>,
     request: &SpeechRequest,
     cancel: &AtomicBool,
     report: Report,
+    show: &mut dyn FnMut(HeardWords),
 ) -> anyhow::Result<bool> {
     if assets.is_empty() {
         report(1.0, Some("Using stored transcripts"));
@@ -384,9 +423,14 @@ fn recognise(
         let weight = asset.duration_us.max(1) as f64;
         let fraction = |part: f32| ((done + weight * f64::from(part)) / total) as f32;
         report(fraction(0.0), Some("Recognising speech"));
-        let stage = |stage| match stage {
+        let stage = |stage: transcript::Stage| match stage {
             transcript::Stage::Waiting => report(fraction(0.0), Some("Waiting for another transcription")),
             transcript::Stage::Recognising(part) => report(fraction(part * heard), Some("Recognising speech")),
+            transcript::Stage::Heard(words) => {
+                if let Some(words) = heard_words(open, asset, words) {
+                    show(words);
+                }
+            }
             transcript::Stage::DownloadingAligner(_) => report(fraction(0.5), Some("Downloading word timing model")),
             transcript::Stage::Aligning(part) => {
                 report(fraction(heard + part * (1.0 - heard)), Some("Measuring word times"))

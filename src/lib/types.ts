@@ -1686,6 +1686,22 @@ export type FormatOffer = {
  */
 export type GraphicValue = number | string;
 
+export type HeardWord = {
+  startUs: number,
+  endUs: number,
+  text: string,
+};
+
+/**
+ * Words the running job has just recognised, where the timeline plays them now, for the shell to show before the
+ * transcript is ready. Their times are estimates until then.
+ */
+export type HeardWords = {
+  sessionEpoch: string,
+  timelineId: string,
+  words: Array<HeardWord>,
+};
+
 /**
  * The project an undo or redo step would restore, for the timeline to show before the click.
  */

@@ -6,6 +6,7 @@ TOP_BAR = "return [...document.querySelector('header').querySelectorAll('[role=s
 JOBS = 'return Object.values(window.__nuzky.store.getState().jobs).map((j) => [j.id, j.kind, j.status])'
 TAB = "[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.trim() === arguments[0]).click()"
 RATIO = 'section[aria-label=Preview] button[data-ratio]'
+HEARD = "return document.querySelector('[aria-label=\"Recognised so far\"]')?.innerText ?? null"
 REFRAME_WIDE = '[role=menu][aria-label="Canvas ratio"] [role=menuitem][title^="Switch to 16:9"]'
 
 
@@ -77,13 +78,21 @@ def switch_work(r):
     r.s.run(f'{button}.click()')
     recognising = wait(lambda: (found := re.search(r'Recognising speech\s*(\d+)%', r.s.run(TOP_BAR) or '')) and int(found[1]) > 0, 600, 0.2)
     r.check('the long video is being recognised, with its percentage in the top bar', recognising, r.s.run(TOP_BAR))
+    texts = []
+
+    def reading():
+        if (text := r.s.run(HEARD)) and text not in texts:
+            texts.append(text)
+        return len(texts) > 2
+    r.check('its words show as they are recognised, and those shown stay as they are', wait(reading, 60, 0.1)
+            and all(b.startswith(a) for a, b in zip(texts, texts[1:])), texts)
     r.shot('recognising')
     stopping = [job[0] for job in r.s.run(JOBS) if job[1] == 'transcript' and job[2] == 'running']
     open_project('short')
     ready = wait(can_transcribe, 1, 0.05)
     speech = ('Transcript ·', 'Recognising speech', 'Measuring word times', 'Waiting for another transcription', 'Downloading word timing model')
     r.shot('opened')
-    r.check("the opened project shows nothing of the other project's recognition", not shown(speech), {'shown': shown(speech), 'top bar': r.s.run(TOP_BAR)})
+    r.check("the opened project shows nothing of the other project's recognition", not shown(speech) and r.s.run(HEARD) is None, {'shown': shown(speech), 'top bar': r.s.run(TOP_BAR)})
     r.check('Transcribe timeline is there at once', ready)
     if ready:
         r.s.run(f'{button}.click()')

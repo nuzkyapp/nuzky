@@ -378,7 +378,7 @@ def in_settings(r):
     pick('small')
     text = wait(lambda: (t := r.s.run(PANE)) and 'You picked this model; pick Most accurate' in t and t, 5)
     r.check('Settings says for Czech how the models compare and where each is good',
-            all(x in r.s.run(PANE) for x in ('words wrong in Czech · 10× quicker than Most accurate', 'Good in English and Spanish', 'Good in every language here')), r.s.run(PANE))
+            all(x in r.s.run(PANE) for x in ('words wrong in Czech · 6× quicker than Most accurate', 'Good in English and Spanish', 'Good in every language here')), r.s.run(PANE))
     r.check('Settings says that Balanced was picked and that captions stay as they are', text and 'you already have stay as they are' in text, r.s.run(PANE))
     r.shot('settings-picked')
     seen = listed(r)

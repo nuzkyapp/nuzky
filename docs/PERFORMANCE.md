@@ -40,7 +40,7 @@ MacBook Pro with an Apple M4 Pro (12 cores, 24 GB), macOS 27.2.1, December 2026,
 | What | Result |
 |---|---|
 | Preview copies of 10 min HEVC | 39.1 s |
-| Transcription of 10 min | 53.4 s: recognition 50.3 s, then word times 2.6 s |
+| Transcription of 10 min | 53.4 s: recognition 50.3 s, then word times 2.6 s. Since 24 December 34.5 s, measured on its own ("Several stretches of speech in one pass" below) |
 | Remove retakes and pauses; captions | 0.13 s; 0.11 s |
 | Open the project: clips drawn, first frame, filmstrips (median of 4) | 47, 55, 508 ms |
 | Seek: median, p95, worst of 24 | 33, 50, 57 ms; the longest display frame meanwhile 19 ms |
@@ -59,12 +59,47 @@ What these runs show for the promises of Response time, on this computer and not
 
 What people wait for on a long project is the work in the background: transcription, export and the preview copies. Profiles were taken with macOS `sample` for 12 s during each job.
 
-- **Transcription**: recognition is 2/3 of the job. 89 % of its samples wait for the GPU in Whisper's encoder (`whisper_encode_internal`), while the CPU is nearly idle. Nuzky recognises each stretch of speech the voice detector finds on its own, so the words of one stretch never drift into the next, and Whisper's encoder works on a full 30 s window each time: the talk has 68 stretches, many under a second, so the encoder runs more than three times as often as 10 minutes of speech would need. Measuring word times with the wav2vec2 model on the CPU is the other third: its matrix products kept about 8 cores busy, with threads waiting between them.
+- **Transcription**: Whisper's encoder on the GPU, which works on 30 s however short the speech is, about 0.7 s each time. The talk has 68 stretches of speech, many under a second, and each had a pass of its own; now 22 windows and 7 stretches recognised alone make 29. The decoder takes 6 of the 27 s that recognition takes alone; with word times measured beside it, as in the app, it takes 33 s. Measuring word times on the processor goes on beside it and ends about 2 s after it.
 - **Export** keeps about 9.5 of the 12 cores busy. x264 at `medium` takes about half of that: alone it encodes this 1080×1920 video at about 300 frames a second, while the whole export makes about 160. Decoding the phone's HEVC in software takes about 15 % (31 s of CPU for 2 minutes of video; on the GPU 3 s), converting colours and rendering the rest. Nuzky's own code takes under 1 %.
 - **Preview copies** decode on the GPU of a Mac and encode with x264 at `veryfast`, two parts at once (#152), each encoder on two threads before the change below.
 - The debug build took three times as long to transcribe: measure with `NUZKY_REPRO_RELEASE=1`.
 
 ## Changes
+
+**Several stretches of speech in one pass** (`crates/analysis/src/windows.rs`). Stretches of up to 28 s together lie in one window with 2 s of silence between them, and Whisper encodes it once. The decoder still writes each stretch on its own and does not hear the speech of the others, so words cannot move between them and a sentence said twice stays twice. As its neighbours in the window change a little what the encoder makes of a stretch, a text counts only when two decodings, which hear different parts of the silence, agree in 94 % of their letters; a stretch that does not get there is recognised alone, as all were before. A decoding takes about 45 ms, a pass of the encoder 700.
+
+On the graphics card this pays off only with the most accurate model, whose decoder has 4 layers to the encoder's 32. Balanced and Fast decode with as many layers as they encode, so writing each stretch twice took as long as the encoder saved (0.9 to 1.2 times as fast with Balanced, 0.6 to 1.0 with Fast); there they work as before. On the processor every model gains, and recognition there now takes half of the processor's threads, 4 to 8, instead of 4.
+
+**Word times with Apple's matrix product** (`crates/analysis/src/wav2vec2.rs`). On a Mac and an iPhone the word timing model multiplies its matrices with Accelerate, which uses the matrix units of Apple's processors, instead of gemm. Measuring the talk alone takes 9.2 to 10.9 s instead of 21.4 to 30.3 s (three runs each, alternating) with less than half of the processor time, and 12 minutes of Czech 17 and 25 s instead of 51 and 60 s. All 2812 words of both keep their times exactly.
+
+The whole transcription, as the app runs it, before and after both changes, alternating, each run started once at least 80 % of the processor was idle:
+
+| | Before, runs (s) | Median | After, runs (s) | Median | |
+|---|---|---|---|---|---|
+| Most accurate, 10 min of English talk | 64.9, 65.6, 63.7, 66.3, 65.7 | 65.6 s | 33.4, 34.5, 31.0, 46.9, 34.5 | 34.5 s | 1.9× |
+| Most accurate, 12 min of Czech | 132.9, 154.1, 164.8, 132.0, 144.3 | 144.3 s | 64.8, 64.3, 77.0, 55.4, 58.9 | 64.3 s | 2.2× |
+| Most accurate on the processor only, the talk | 218.3, 170.9, 171.1 | 171.1 s | 75.0, 74.3, 72.4 | 74.3 s | 2.3× |
+| Balanced on the processor only, the talk | 61.7, 61.4, 64.0 | 61.7 s | 31.8, 31.7, 33.0 | 31.8 s | 1.9× |
+
+Recognition alone went from 56.8 to 32.7 s for the talk, from 102.8 to 60.2 s for the Czech, from 152.2 to 66.1 s on the processor and from 41.4 to 24.7 s there with Balanced. "On the processor only" is the same code told not to use Metal, on the same M4 Pro. A slower computer, a graphics card on Windows or Linux and a phone were not measured.
+
+Words wrong on the same recordings, compared with what was said, in lower case without punctuation: 60 sentences a language from [FLEURS](https://huggingface.co/datasets/google/fleurs), read aloud with a second between them, and three takes made from the same sentences, with pauses of half a second to 14 s and short phrases between them, with every sentence said two or three times, and over pink noise 12 dB below the speech. About 40 minutes in all:
+
+| | English, 2358 words: before | after | Czech, 2070 words: before | after |
+|---|---|---|---|---|
+| Most accurate | 143 | 142 | 421 | 348 |
+| Balanced | 201 | 187 | 1091 | 967 |
+| Fast | 292 | 276 | 1791 | 1697 |
+
+- Balanced and Fast are counted in windows, as on the processor; on a graphics card they write what they did before.
+- With the most accurate model, Czech read aloud went from 170 to 160 words wrong and Czech in noise from 131 to 65. Only Czech sentences said several times got worse, from 78 to 86 of 384: other spellings of words it misheard before too, with no sentence lost. No English take changed by more than 3 words.
+- A minute of a fan, hum, clicks and breaths, and a minute of music, give no words, as before.
+- Whisper's estimates of when a word starts lie 80 ms (median) and 350 ms (p95) from where the word timing model hears it in English, before and after, and in Czech 90 and 400 ms before, 100 and 430 ms after. In the app both languages are measured in the sound afterwards.
+- Words show as soon as their stretch is recognised, the first ones after 2.4 s before and 2.6 s now. Of 3032 words shown, two read otherwise once their times were measured ("35 mm" became "35mm").
+
+What did not work, on the same recordings: shortening what the encoder hears to the length of the speech (`audio_ctx`) made Whisper loop, with more words wrong than were said, and so did giving the decoder recorded silence in place of what is then missing, as Whisper keeps notes about the speech in its silence. Recognising a window as one text was as fast but lost repeated sentences: 154 of 443 words wrong instead of 29.
+
+`cargo test --workspace -- --ignored phrases_in_one_window` checks the accuracy on real Czech speech, quiet and in noise, and on English: each phrase in its place, repeated ones every time, no words in between, and those shown while recognising unchanged at the end. `scripts/speech-models-bench.py words` counts the FLEURS words, with `NUZKY_ANALYZE` naming the build to compare.
 
 **Flash attention for recognition on a Mac** (`crates/analysis/src/speech.rs`). whisper.cpp uses flash attention by default since 1.8, but whisper-rs turns it off unless asked, and Nuzky did not ask. On the Mac's GPU it is now on; other systems keep what they were tested with. Recognition of the 10 minute talk with `nuzky-analyze words --lang en`, run six times each, alternating:
 
@@ -75,7 +110,7 @@ What people wait for on a long project is the work in the background: transcript
 
 Each run with flash attention was faster than the run next to it, 14 % at the median; the load of the computer changed during the runs, so the spread is wide. Each version gave the same 1656 words in all six of its runs. With flash attention 6 of them differ: five in a comma, a full stop or a capital letter, and "reals" became "Reels", as said. In the app, word times are then measured again for languages with a word timing model, so cuts land where the words are heard. Export and preview are untouched. In a test take spoken by espeak, recognition heard "Claude Code" right without the user's names, where it heard "Cloud Code" before; it heard "Nuzky" as "husky" with or without flash attention.
 
-**Word times heard while recognising** (`crates/analysis/src/align.rs`, `restarts.rs`, `crates/mcp/src/transcript.rs`). The word timing model hears each span of words, with its own sound, independently of the others. While Whisper recognises a stretch on a Mac's GPU, the model now hears the spans Whisper has finished, and after recognition it hears the rest four spans at a time, each still on all cores. Other systems, where Whisper may run on the CPU, and phones, which would hold a second model in memory, keep measuring after recognition, and phones one span after another as before. A span that follows the one before without a pause, where a long run of speech is split, is heard only once the span before is placed, as where it starts depends on that. The model hears with while recognising only once its file passes the same check as when it is loaded for measuring. Measuring the finished transcript takes a span already heard only when its sound is exactly the same, so the words come out the same, byte for byte, in every run below. Measuring word times of the talk alone, nine runs each, alternating:
+**Word times heard while recognising** (`crates/analysis/src/align.rs`, `restarts.rs`, `crates/mcp/src/transcript.rs`). The word timing model hears each span of words, with its own sound, independently of the others. While Whisper recognises a stretch on a Mac's GPU, the model now hears the spans Whisper has finished, and after recognition it hears the rest four spans at a time, each still on all cores (since 24 December on as many as Accelerate takes on a Mac). Other systems, where Whisper may run on the CPU, and phones, which would hold a second model in memory, keep measuring after recognition, and phones one span after another as before. A span that follows the one before without a pause, where a long run of speech is split, is heard only once the span before is placed, as where it starts depends on that. The model hears with while recognising only once its file passes the same check as when it is loaded for measuring. Measuring the finished transcript takes a span already heard only when its sound is exactly the same, so the words come out the same, byte for byte, in every run below. Measuring word times of the talk alone, nine runs each, alternating:
 
 | | Runs (s) | Median |
 |---|---|---|
@@ -112,7 +147,6 @@ To see what is left for the preview, the 1080p clip was also decoded at its own 
 
 ## Not changed
 
-- Recognising several short stretches of speech in one encoder window would save most of the encoder's work, but it changes what Whisper hears together, and so the transcript.
 - Export keeps its output exactly as it is. Decoding the phone video on the GPU for export, with its frames laid out as the software decoder's, gave the same frames, byte for byte, but 2 minutes took 27.0 and 34.5 s instead of 22.5 and 23.9 s: FFmpeg hands the GPU's decoder one frame at a time. x264 at `veryfast` would take about a third off by the shares above, but changes the file.
 - Seeking, scrubbing, playing and zooming already show their frame within one to four refreshes of the display.
 
