@@ -1410,6 +1410,51 @@ fn the_guide_is_read_by_topic_and_every_description_fits_a_client() {
 /// Every request of an agent sends its tools again, so their size decides most of what a message uses of the user's plan
 /// (docs/AI-ARCHITECTURE.md, What a request costs). scripts/token-usage.sh measures the tokens of a whole message; this
 /// keeps the characters from growing back unnoticed, and keeps every tool the panel's own turns hold back reachable.
+/// The text an agent gets for a call.
+fn said(c: &mut Client, tool: &str, args: Value) -> String {
+    let result = c.rpc("tools/call", json!({"name":tool,"arguments":args}));
+    result["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("{result}")).to_owned()
+}
+
+/// Antigravity CLI hands its model an answer of up to 10,240 bytes and keeps a longer one in a file.
+#[test]
+fn a_client_of_short_answers_reads_a_long_transcript_whole_before_it_edits() {
+    let dir = std::env::temp_dir().join(format!("nuzky-mcp-{}", new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let project = dir.join("project.nuzky");
+    std::fs::write(&project, serde_json::to_vec(&Project::new("Original")).unwrap()).unwrap();
+    let limit = std::path::Path::new("10240");
+    let mut c = Client::spawn_at_env(dir, &project, true, Some(None), &[("NUZKY_ANSWER_BYTES", limit)]);
+    let run = c.call("begin_run", json!({"label":"cut"}))["run_id"].clone();
+    // Ten minutes of speech.
+    let words: Vec<_> = (0..1_500).map(|i| (format!("slovíčko{i}"), i * 400_000, i * 400_000 + 300_000)).collect();
+    let words: Vec<_> = words.iter().map(|(text, start, end)| (text.as_str(), *start, *end)).collect();
+    place_take(&mut c, 600_000_000, &words, &run);
+
+    let first = said(&mut c, "get_transcript", json!({}));
+    let (note, start) = first.split_once("\n\n").unwrap();
+    let count: usize = note.strip_prefix("[Nuzky] Part 1 of ").unwrap().split(' ').next().unwrap().parse().unwrap();
+    assert!(count > 2 && first.len() <= 10_240, "{note}");
+    let edit = |key: &Value| json!({"run_id":run,"transcript_key":key,"delete":[[1,2]]});
+    let mut whole = start.to_owned();
+    for part in 2..=count {
+        assert!(c.error("edit_transcript", edit(&json!("unread"))).starts_with("ANSWER_UNREAD"));
+        let text = said(&mut c, "read_more", json!({"answer":1,"part":part}));
+        assert!(text.len() <= 10_240);
+        whole.push_str(text.split_once("\n\n").unwrap().1);
+    }
+    let transcript: Value = serde_json::from_str(&whole).unwrap();
+    let read = transcript["words"].as_array().unwrap();
+    assert!(read.len() > 500 && read.iter().enumerate().all(|(i, word)| word[0] == i));
+    assert!(c.call("edit_transcript", edit(&transcript["transcript_key"]))["removed_us"].as_i64().unwrap() > 0);
+    let tools = c.rpc("tools/list", json!({}))["result"]["tools"].to_string();
+    assert!(tools.contains("read_more"));
+
+    let project = c.dir.join("project.nuzky");
+    let mut other = Client::spawn_at(std::mem::take(&mut c.dir), &project, false, None);
+    assert!(!other.rpc("tools/list", json!({}))["result"]["tools"].to_string().contains("read_more"));
+}
+
 #[test]
 fn the_tools_every_request_carries_stay_small() {
     let tools = nuzky_mcp::tool_list().unwrap();

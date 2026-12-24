@@ -138,7 +138,12 @@ fn end_with_app(remote: Arc<crate::ipc::Remote>) -> Result<()> {
 
 fn serve(target: Target) -> Result<()> {
     let target = Arc::new(target);
-    let server = Server { target: target.clone(), tools: Arc::new(catalog()?) };
+    let parts = crate::parts::Parts::from_env();
+    let mut tools = catalog()?;
+    if parts.is_some() {
+        tools.push(crate::parts::tool()?);
+    }
+    let server = Server { target: target.clone(), tools: Arc::new(tools), parts: parts.map(Arc::new) };
     let runtime =
         tokio::runtime::Builder::new_multi_thread().enable_all().build().context("MCP_FAILED: starting runtime")?;
     let (input, mut writer) = tokio::io::duplex(64 * 1024);

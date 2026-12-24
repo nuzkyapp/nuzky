@@ -22,7 +22,7 @@ mod turn;
 mod user_env;
 
 pub use anthropic::{API as ANTHROPIC_API, ClaudeRequest, check_key as check_claude_key, forget_thinking};
-pub use antigravity::models as antigravity_models;
+pub use antigravity::{ANSWER_BYTES as ANTIGRAVITY_ANSWER_BYTES, models as antigravity_models};
 pub use ask::{Asked, ask};
 pub use chatgpt::{ChatGptRequest, Tools};
 #[cfg(unix)]
