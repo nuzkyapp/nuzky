@@ -112,9 +112,35 @@ The tools and their descriptions are in `crates/mcp/src/lib.rs`, the access of e
 
 ### What a request costs
 
-Every request of an agent sends its tools and the whole conversation so far again, and a rough cut of a minute of video takes 20 to 65 of them, so the tools' size, what the conversation holds and the number of rounds decide most of what a message uses of the user's plan. `scripts/token-usage.py` measures it, for one of five scenarios (a short cut, a long recording, questions about a video, captions, a reel with graphics) and one of three agents: ChatGPT in the panel, Claude Code as the panel starts it and Claude Code in a terminal as Connect sets it up. `scripts/token-usage.py run --agent all --scenario all --runs 3` writes every number into a `measurement.json`, and `--checkout before=<path> --checkout after=<path>` runs two versions of Nuzky in turns. The message goes through the app's own code to the real tools (`crates/cli/tests/cli/token_usage.rs`), and a proxy on the same computer passes the requests on unchanged and reads the usage the provider reports for each, so every agent is counted alike. `scripts/token-usage/scenarios.json` holds the messages, the media, which anyone can download or make again, and what each result has to be, such as no word cut through, no sentence left twice, captions over all the speech, the picture filling the frame, an export whose check found nothing and the right answers. `scripts/token-usage.py blind` puts the finished videos under numbers for a comparison without knowing which is which. `the_tools_every_request_carries_stay_small` keeps the tools' characters and the cut topic from growing back unnoticed. Input tokens below count cached ones too: OpenAI's `input_tokens` hold them already, Anthropic's come beside `input_tokens` in two numbers of their own.
+Every request of an agent sends its tools and the whole conversation so far again, and a rough cut of a minute of video took 20 to 65 of them before 18 Dec 2026 and takes 5 to 13 since, so the tools' size, what the conversation holds and the number of rounds decide most of what a message uses of the user's plan. `scripts/token-usage.py` measures it, for one of five scenarios (a short cut, a long recording, questions about a video, captions, a reel with graphics) and one of three agents: ChatGPT in the panel, Claude Code as the panel starts it and Claude Code in a terminal as Connect sets it up. `scripts/token-usage.py run --agent all --scenario all --runs 3` writes every number into a `measurement.json`, and `--checkout before=<path> --checkout after=<path>` runs two versions of Nuzky in turns. The message goes through the app's own code to the real tools (`crates/cli/tests/cli/token_usage.rs`), and a proxy on the same computer passes the requests on unchanged and reads the usage the provider reports for each, so every agent is counted alike. `scripts/token-usage/scenarios.json` holds the messages, the media, which anyone can download or make again, and what each result has to be, such as no word cut through, no sentence left twice, captions over all the speech, the picture filling the frame, an export whose check found nothing and the right answers. `scripts/token-usage.py blind` puts the finished videos under numbers for a comparison without knowing which is which. `the_tools_every_request_carries_stay_small` keeps the tools' characters and the cut topic from growing back unnoticed. Input tokens below count cached ones too: OpenAI's `input_tokens` hold them already, Anthropic's come beside `input_tokens` in two numbers of their own.
 
 Up to 18 Dec 2026 the measurement was one message, "Udělej z toho hotové video: vystřihni pauzy a přeřeknutí, přidej titulky a vyexportuj to.", about the sample video, now the scenario short-cut, and its Claude was the turn the phone runs on an API key, not the Claude Code of the desktop panel.
+
+Baseline of 24 Dec 2026, with every change below up to 23 Dec 2026 in it and before Codex in the panel looked its tools up (#726): the code of main 8a192ce01, three runs of every scenario with each of these three agents, ChatGPT on gpt-6.3-astra and Claude on Opus 5.6, both at high effort. Thousands of input tokens a message, the mean and in brackets the lowest and highest run, then the requests:
+
+| Scenario | ChatGPT in the panel | Claude in the panel | Claude Code in a terminal |
+|---|---|---|---|
+| short-cut | 97 (97 to 97), 5 | 709 (599 to 765), 9 | 413 (291 to 604), 9 |
+| long-recording | 1,047 (975 to 1,166), 24 | 2,016 (1,498 to 2,608), 19 | 2,349 (1,859 to 3,272), 24 |
+| questions | 34 (34 to 35), 3 | 222 (221 to 222), 3 | 163 (128 to 181), 5 |
+| captions | 142 (142 to 142), 7 | 443 (423 to 472), 6 | 331 (288 to 352), 9 |
+| reel | 640 (570 to 768), 15 | 1,043 (925 to 1,218), 11 | 1,083 (1,022 to 1,133), 14 |
+
+All 45 results passed the checks of their scenario, two of them after a check that judged them wrongly was corrected. The cache held 92, 96 and 92 % of the input, and output was under 1 % of it. The first request took 5,900 tokens for ChatGPT, 65,000 for Claude in the panel, 19,300 for Claude Code in a terminal, 12,800 on the phone, 39,800 for Codex and 63,100 for OpenCode.
+
+What the input was made of, over all scenarios:
+
+| | ChatGPT | Claude in the panel | Claude Code in a terminal |
+|---|---|---|---|
+| Tools | 48 % | 67 % | 45 % |
+| Transcript | 15 % | 8 % | 12 % |
+| Guide | 13 % | 4 % | 6 % |
+| Other answers of tools | 15 % | 9 % | 12 % |
+| Pictures | 3 % | 3 % | 6 % |
+| Instructions and the message, with Claude Code's own | 3 % | 4 % | 11 % |
+| The agent's own output and reasoning | 3 % | 4 % | 8 % |
+
+Requests that do nothing else cost much, as each carries the whole conversation: waiting for a job, nearly always an export, took 11, 15 and 19 % of the input, begin_run or end_run alone 10, 9 and 9 %, export_video alone 5, 3 and 4 %, and in a terminal looking up tools 4 %. How often an agent waits depends on how fast the computer exports, so compare versions in turns on the same one. Three runs before and three after show a change of 1 % in ChatGPT's short cut, but only one of 30 % in its long recording, and of 41 and 84 % in those of Claude in the panel.
 
 Measured on 16 Dec 2026 with the panel's ChatGPT turn on gpt-6.3-astra at high effort:
 

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use nuzky_agent::{AgentEvent, AgentId, ChatGptRequest, ClaudeRequest, McpServer, Turn, TurnRequest};
 use nuzky_core::agent_panel::{AgentPanel, PromptContext, in_app_tools, message};
 use nuzky_engine::edit::new_id;
-use nuzky_engine::model::{AssetKind, ClipContent, Project, TrackKind};
+use nuzky_engine::model::{AssetKind, Clip, ClipContent, Project, TrackKind};
 use nuzky_mcp::{Access, Backend, Client, ipc::Listener};
 use nuzky_session::{Mode, ProjectSession, host::Host, transcripts::Record};
 use serde::Deserialize;
@@ -128,12 +128,29 @@ fn cut_words(backend: &Backend, duration: i64) -> Vec<String> {
     }
 }
 
+/// When a picture shows. Export's check calls one over the whole frame frozen, which is what the message asked for.
+fn stills(project: &Project) -> Vec<[i64; 2]> {
+    let still = |id: &str| project.assets.iter().any(|asset| asset.id == id && asset.kind == AssetKind::Image);
+    let clips = project.tracks.iter().flat_map(|track| &track.clips);
+    clips
+        .filter(|clip| matches!(&clip.content, ClipContent::Media { asset_id, .. } if still(asset_id)))
+        .map(|clip| [clip.start_us, clip.start_us + clip.duration_us])
+        .collect()
+}
+
 fn picture_problems(project: &Project, aspect: [u32; 2]) -> Vec<String> {
     let canvas = &project.canvas;
     let mut problems = Vec::new();
     if canvas.width * aspect[1] != canvas.height * aspect[0] {
         problems.push(format!("canvas is {}x{}, not {}:{}", canvas.width, canvas.height, aspect[0], aspect[1]));
     }
+    // Beside a still, as in a split screen, the video rightly takes a part of the frame.
+    let shares = |clip: &Clip| {
+        let near = 100_000;
+        stills(project)
+            .iter()
+            .any(|[from, to]| *from <= clip.start_us + near && clip.start_us + clip.duration_us <= *to + near)
+    };
     let main = project.tracks.iter().find(|track| track.kind == TrackKind::Video);
     for clip in main.into_iter().flat_map(|track| &track.clips) {
         let ClipContent::Media { asset_id, transform, .. } = &clip.content else { continue };
@@ -142,7 +159,7 @@ fn picture_problems(project: &Project, aspect: [u32; 2]) -> Vec<String> {
         let down = f64::from(canvas.height) / f64::from(asset.height);
         let fills = across.max(down) / across.min(down);
         let scale = f64::from(transform.scale);
-        if scale < fills * 0.99 && canvas.background_blur <= 0.0 {
+        if scale < fills * 0.99 && canvas.background_blur <= 0.0 && !shares(clip) {
             problems.push(format!("clip {} shows the picture at scale {scale:.2}, not filling the frame", clip.id));
         }
     }
@@ -472,16 +489,9 @@ fn one_message_to_an_agent() {
     if state.open_run.is_some() {
         problems.push("the agent left its run open".into());
     }
-    // Export's check calls a still picture over the whole frame frozen, which is what the message asked for.
-    let still = |id: &str| project.assets.iter().any(|asset| asset.id == id && asset.kind == AssetKind::Image);
-    let clips = project.tracks.iter().flat_map(|track| &track.clips);
-    let stills: Vec<[i64; 2]> = clips
-        .filter(|clip| matches!(&clip.content, ClipContent::Media { asset_id, .. } if still(asset_id)))
-        .map(|clip| [clip.start_us, clip.start_us + clip.duration_us])
-        .collect();
     let result = json!({
         "done": done,
-        "stills": stills,
+        "stills": stills(project),
         "end": end,
         "seconds": seconds,
         "answer": answer,
