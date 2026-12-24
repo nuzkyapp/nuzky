@@ -2,7 +2,7 @@
 
 use crate::codex::INSTRUCTED_VAR;
 use crate::event::{AgentEvent, ErrorCode, ToolStatus};
-use crate::turn::{Message, SYSTEM, Step, TOOL_LIMIT_S, TurnRequest};
+use crate::turn::{IN_ORDER, Message, SYSTEM, Step, TOOL_LIMIT_S, TurnRequest};
 use crate::user_env::user_command;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -62,7 +62,7 @@ pub(crate) fn command(req: &TurnRequest) -> Command {
     let on_demand = loads_tools_on_demand(req.version.as_deref());
     // There the instructions come from the MCP server alone, which start with the creator's own rules.
     let instructions = if by_cmd(&req.exe) { "" } else { req.mcp.instructions.as_str() };
-    let system = system(if on_demand { &[SYSTEM, TOOL_SEARCH] } else { &[SYSTEM] }, instructions);
+    let system = system(if on_demand { &[SYSTEM, IN_ORDER, TOOL_SEARCH] } else { &[SYSTEM, IN_ORDER] }, instructions);
     let mut env: Map<String, Value> = req.mcp.patient_env().map(|(k, v)| (k, Value::String(v))).collect();
     if !instructions.is_empty() {
         env.insert(INSTRUCTED_VAR.to_owned(), "1".into());
@@ -351,7 +351,7 @@ mod tests {
         let args = args(&request("claude", None));
         assert!(args.windows(5).any(|a| a == ["--session-id", "session", "--resume", "first", "--fork-session"]));
         assert_eq!(option(&args, "--setting-sources"), "user");
-        assert_eq!(option(&args, "--append-system-prompt"), format!("{SYSTEM}\n\nThe creator's rules"));
+        assert_eq!(option(&args, "--append-system-prompt"), format!("{SYSTEM} {IN_ORDER}\n\nThe creator's rules"));
         let settings: Value = serde_json::from_str(&option(&args, "--settings")).unwrap();
         assert_eq!(settings["claudeMdExcludes"], json!(["**"]));
         assert_eq!(settings["autoMemoryEnabled"], false);

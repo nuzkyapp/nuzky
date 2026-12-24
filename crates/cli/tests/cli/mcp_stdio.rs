@@ -1950,8 +1950,9 @@ fn correct_words_refuses_a_word_that_reads_otherwise_than_expected_over_stdio() 
     let original =
         json!({"run_id":run_id,"transcript_key":key,"corrections":[{"i":2,"text":"nadchne!","expected":"natchne"}]});
     assert!(refused(&mut c, original).starts_with(r#"WORD_MISMATCH: word 2 reads "nadchne""#));
+    // The first word of a sentence stands for the word expected in it.
     let again =
-        json!({"run_id":run_id,"transcript_key":key,"corrections":[{"i":2,"text":"nadchne!","expected":"nadchne"}]});
+        json!({"run_id":run_id,"transcript_key":key,"corrections":[{"i":0,"text":"nadchne!","expected":"nadchne"}]});
     let fixed = c.call("correct_words", again);
     assert_eq!(fixed["words"], json!([{"i":2,"before":"nadchne","after":"nadchne!"}]));
 
