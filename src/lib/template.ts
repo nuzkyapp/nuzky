@@ -1,8 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
-import { useAgent } from "./agent";
-import { useDock } from "./dock";
+import { openAi } from "./plugins";
 import { changeStyle, loadStyle, useStyle } from "./style";
 import { undoAction, useEditor } from "./store";
 import { leftOut, type TemplateMode } from "./styleText";
@@ -131,10 +130,7 @@ export async function cutProjectLikeIt(): Promise<boolean> {
     if (!snap || snap.sessionEpoch !== epoch) return false;
     useTemplate.setState({ open: false });
     toast({ kind: "success", text: `The AI will cut this project like ${view.name}`, action: snap.revision !== before ? undoAction(snap) : undefined });
-    useAgent.setState({ draft: `Cut this video like ${view.name}` });
-    useDock.setState({ open: true });
-    // The panel may only now be drawn.
-    window.setTimeout(() => document.querySelector<HTMLTextAreaElement>('aside[aria-label="AI"] textarea')?.focus(), 0);
+    openAi(`Cut this video like ${view.name}`);
     return true;
   } catch (e) {
     toast({ kind: "error", text: plainError(errorText(e)) });

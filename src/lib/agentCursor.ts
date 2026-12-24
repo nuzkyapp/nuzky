@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { agentName, useAgent } from "./agent";
 import { type Action, plan } from "./agentPlan";
+import { stepTitle } from "./agentSteps";
 import { usePreview } from "./preview";
 import { MAIN_TRACK, PLUGIN_RUN, type PanelTab, findClip, isCaptionTrack, useEditor } from "./store";
 import { US } from "./time";
@@ -131,34 +132,21 @@ let generation = 0;
 /** Where in the window a tool's work belongs: a library tab, the preview, Export, the Cover tile, or the timeline itself. */
 type Place = PanelTab | "preview" | "export" | "cover" | "timeline";
 
-/** The tools whose work shows nowhere on the timeline, with what the label says meanwhile. A tool that edits it is acted out by its change. */
-const READS: Record<string, { step: string; place: Place }> = {
-  get_state: { step: "Reading the timeline", place: "timeline" },
-  get_transcript: { step: "Reading the transcript", place: "transcript" },
-  get_cuts: { step: "Reading the cuts", place: "timeline" },
-  transcribe: { step: "Transcribing", place: "transcript" },
-  analyze: { step: "Analysing picture and sound", place: "timeline" },
-  activity: { step: "Scanning picture and sound", place: "timeline" },
-  get_waveform: { step: "Listening to the sound", place: "timeline" },
-  quiet_point: { step: "Finding a quiet spot to cut", place: "timeline" },
-  inspect_frames: { step: "Checking frames", place: "preview" },
-  frame_sheet: { step: "Looking through a clip", place: "preview" },
-  describe_clip: { step: "Describing a clip", place: "preview" },
-  track_object: { step: "Following an object", place: "preview" },
-  inspect_image: { step: "Looking at a picture", place: "preview" },
-  text_styles: { step: "Looking through text styles", place: "text" },
-  search_sounds: { step: "Looking for a sound", place: "audio" },
-  add_sound: { step: "Getting a sound", place: "audio" },
-  mix_sound: { step: "Mixing the sound", place: "timeline" },
-  find_broll: { step: "Looking for B-roll", place: "media" },
-  import_media: { step: "Importing media", place: "media" },
-  relink_media: { step: "Relinking missing media", place: "media" },
-  import_web_image: { step: "Getting a picture from the web", place: "media" },
-  add_youtube_video: { step: "Getting a video from YouTube", place: "media" },
-  inspect_thumbnail: { step: "Checking the thumbnail", place: "cover" },
-  export_thumbnail: { step: "Exporting the thumbnail", place: "cover" },
-  export_video: { step: "Exporting", place: "export" },
-};
+/** The tools whose work shows nowhere on the timeline, by where it belongs. A tool that edits it is acted out by its change. */
+const READS = new Map<string, Place>(
+  Object.entries({
+    timeline: ["get_state", "get_cuts", "analyze", "activity", "get_waveform", "quiet_point", "mix_sound"],
+    transcript: ["get_transcript", "transcribe"],
+    preview: ["inspect_frames", "frame_sheet", "describe_clip", "track_object", "inspect_image"],
+    text: ["text_styles"],
+    audio: ["search_sounds", "add_sound"],
+    media: ["find_broll", "import_media", "relink_media", "import_web_image", "add_youtube_video"],
+    cover: ["inspect_thumbnail", "export_thumbnail"],
+    export: ["export_video"],
+  }).flatMap(([place, tools]) => tools.map((tool) => [tool, place as Place])),
+);
+/** What the panel names once it is done; the label says it meanwhile. */
+const READING: Record<string, string> = { get_state: "Reading the timeline", get_transcript: "Reading the transcript", get_cuts: "Reading the cuts" };
 /** Where the pointer only stays over a control: pressing Export or the Cover tile would open it over the agent's work. */
 const HOVERED: Partial<Record<Place, string>> = { export: '[data-tour="export"]', cover: '[data-testid="cover-tile"]' };
 /** The library tab the changes of a tool come from. */
@@ -796,10 +784,11 @@ async function visit(tool: { step: string; place: Place }, view: View) {
 export function agentUsed(name: string) {
   if (!present || reducedMotion.matches || !agentRun(useEditor.getState().aiRun)) return;
   if (EDITS[name]) return void (editing = { tab: EDITS[name], at: performance.now() });
-  const tool = READS[name];
-  if (!tool) return;
-  if (visiting === tool.place) return say(tool.step);
-  reading = { ...tool, at: performance.now() };
+  const place = READS.get(name);
+  if (!place) return;
+  const step = READING[name] ?? stepTitle(name);
+  if (visiting === place) return say(step);
+  reading = { step, place, at: performance.now() };
   void pump();
 }
 

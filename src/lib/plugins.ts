@@ -868,7 +868,8 @@ export async function runBeforeExport(timelines?: string[]) {
   }
 }
 
-function openAi(draft?: string) {
+/** Opens the AI panel with `draft` in its field, the caret at its end. */
+export function openAi(draft?: string) {
   if (draft !== undefined) useAgent.setState({ draft });
   useDock.setState({ open: true });
   window.setTimeout(() => {

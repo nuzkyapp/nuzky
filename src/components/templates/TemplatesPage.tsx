@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useState } from "react";
 import { FileUp, FolderOpen, LayoutTemplate, Pencil, Plus, Trash2 } from "lucide-react";
 import { exportTemplate, importTemplate, loadTemplates, openSaveTemplate, startFromTemplate, trashTemplate, useTemplates } from "../../lib/templates";
 import { projectDuration, useEditor } from "../../lib/store";
 import { TRASH } from "../../lib/system";
 import type { TemplateInfo } from "../../lib/types";
-import { Button, Menu, type MenuEntry } from "../ui";
+import { Button, Menu, gridKeys, type MenuEntry } from "../ui";
 import { TemplateCard } from "./TemplateCard";
 
 type MenuState = { template: TemplateInfo; at: { x: number; y: number }; keyboard: boolean; back: HTMLElement };
@@ -25,27 +25,13 @@ function items(template: TemplateInfo): MenuEntry[] {
 
 /** Templates as cards in one Tab stop; the arrow keys move by where they sit. */
 function Grid({ templates, label }: { templates: TemplateInfo[]; label: string }) {
-  const grid = useRef<HTMLDivElement>(null);
   const [focused, setFocused] = useState<string | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const tabStop = templates.some((t) => t.id === focused) ? focused : templates[0]?.id;
 
-  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
-    const cards = [...(grid.current?.querySelectorAll<HTMLElement>("[data-template]") ?? [])];
-    const index = cards.indexOf(e.target as HTMLElement);
-    if (index < 0) return;
-    const columns = cards.filter((c) => c.offsetTop === cards[0].offsetTop).length;
-    const step: Record<string, number> = { ArrowRight: index + 1, ArrowLeft: index - 1, ArrowDown: index + columns, ArrowUp: index - columns, Home: 0, End: cards.length - 1 };
-    const to = cards[step[e.key] ?? -1];
-    if (!to) return;
-    e.preventDefault();
-    to.focus();
-    to.scrollIntoView({ block: "nearest" });
-  };
-
   return (
     <>
-      <div ref={grid} role="group" aria-label={label} onKeyDown={onKey} className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-x-4 gap-y-5 [@media(max-height:720px)]:grid-cols-[repeat(auto-fill,minmax(140px,156px))]">
+      <div role="group" aria-label={label} onKeyDown={gridKeys("[data-template]")} className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-x-4 gap-y-5 [@media(max-height:720px)]:grid-cols-[repeat(auto-fill,minmax(140px,156px))]">
         {templates.map((t) => (
           <TemplateCard
             key={t.id}

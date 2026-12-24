@@ -10,6 +10,7 @@ import { SONG, useTour } from "../../lib/tour";
 import type { Sound, SoundKind } from "../../lib/types";
 import { useToastsAbove } from "../Toasts";
 import { Button, Chip, IconButton, LockReason, SearchField, lockedProps, trapTab, useLockReason } from "../ui";
+import { GetYtdlp, Nowrap } from "../YoutubeDialog";
 
 /** Round row action, as on the project's own audio. */
 const ACTION = "flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors duration-[120ms] ease-out aria-disabled:cursor-not-allowed aria-disabled:opacity-40";
@@ -328,6 +329,8 @@ function LinkField() {
 
 /** The video of the pasted link as a row to play and add, or why it can't be. */
 function LinkResult() {
+  const installing = useSounds((s) => s.installing);
+  const progress = useSounds((s) => s.progress["yt-dlp"] ?? 0);
   const link = useSounds((s) => s.link);
   const inProject = useInProject();
   if (link.loading)
@@ -342,8 +345,8 @@ function LinkResult() {
     );
   if (link.sound) return <SoundRow sound={link.sound} inProject={inProject.has(link.sound.id)} />;
   if (!link.error) return null;
-  if (link.error.startsWith("YTDLP_MISSING")) return <GetYtdlp />;
-  if (link.error.startsWith("YTDLP_OUTDATED")) return <GetYtdlp outdated />;
+  if (/^YTDLP_(MISSING|OUTDATED)/.test(link.error))
+    return <GetYtdlp of="song" className="mx-1.5 mb-1" outdated={link.error.startsWith("YTDLP_OUTDATED")} installing={installing ? progress : null} onInstall={() => installYtdlp(true)} />;
   const offline = link.error.startsWith("OFFLINE");
   return (
     <div role="alert" className="mx-1.5 mb-1 flex items-start gap-2 text-[12px] text-muted">
@@ -356,43 +359,6 @@ function LinkResult() {
       {!link.error.startsWith("INVALID_LINK") && !link.error.startsWith("PLAYLIST") && (
         <Button className="h-7 shrink-0 text-[12px]" onClick={() => openLink(link.url)}>
           Try again
-        </Button>
-      )}
-    </div>
-  );
-}
-
-/** Keeps "yt-dlp" whole, as a name split at its hyphen reads as two words. */
-const Nowrap = ({ children }: { children: string }) => <span className="whitespace-nowrap">{children}</span>;
-
-/** Nuzky downloads yt-dlp itself, so music from YouTube needs no terminal; it also replaces an outdated one the user installed. */
-function GetYtdlp({ outdated = false }: { outdated?: boolean }) {
-  const installing = useSounds((s) => s.installing);
-  const progress = useSounds((s) => s.progress["yt-dlp"] ?? 0);
-  return (
-    <div role="alert" className="mx-1.5 mb-1 flex items-center gap-2 text-[12px] text-muted">
-      <span className="min-w-0 flex-1">
-        {installing ? (
-          <>
-            Downloading <Nowrap>yt-dlp</Nowrap>… <span className="tabular">{Math.round(progress * 100)}%</span>
-          </>
-        ) : outdated ? (
-          <>
-            The <Nowrap>yt-dlp</Nowrap> on this computer couldn't get this song, probably because it's out of date. Nuzky can download its own and keep it updated.
-          </>
-        ) : (
-          <>
-            Music from YouTube comes through <Nowrap>yt-dlp</Nowrap>, a free tool. Nuzky can download it for you.
-          </>
-        )}
-      </span>
-      {installing ? (
-        <Button className="h-7 shrink-0 text-[12px]" onClick={() => api.soundCancel("yt-dlp")}>
-          Stop
-        </Button>
-      ) : (
-        <Button variant="primary" className="h-7 shrink-0 text-[12px]" onClick={() => installYtdlp(true)}>
-          Download yt-dlp
         </Button>
       )}
     </div>
