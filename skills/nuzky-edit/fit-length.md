@@ -4,7 +4,7 @@ When the user names a length ("do minuty", "under 60 s"), take out what the vide
 
 ### What goes first
 
-- The clean cut of Cut slips and pauses: slips, retakes, fillers and long pauses. Read `duration_us.after` of its `edit_transcript` dry run.
+- The clean cut of Cut slips and pauses: slips, retakes, fillers and long pauses.
 - Only while it is still too long, whole passages, each from a sentence's first word to a sentence's last, the ones the video misses least first: an aside it never comes back to; a second example or story that makes a point one already kept makes (keep the clearer one); a recap of what was just said; a long build-up to a point that lands as well sooner.
 
 ### What stays
@@ -13,4 +13,4 @@ The opening, the argument, its final point, anything a later sentence refers bac
 
 ### Hitting the number
 
-Add the passages to the dry run one at a time and stop at the first that reaches the length. Then pass the same `delete` and `delete_hesitations` to `rough_cut`, which also hides the speaker's jumps the dry run names. Fixing a cut afterwards can add time back, so check `duration_us` of get_state against the length before you end the run. "Under a minute" means under it; "about a minute" means within a few seconds of it, so a passage that would take it well under stays and is offered instead. When only cutting something the video needs would reach the length, leave that in, say what length the cut reached and offer the passages left as choices (A decision that is the user's), each with its length and what the viewer would lose.
+Choose all the passages at once from the transcript's times: the lengths of the sentences you keep, added up, are close to what is left, a little over it where the clean cut also takes pauses inside them. Try the whole list in one `edit_transcript` dry run. Only when its `duration_us.after` misses the length, or shows room for a passage you took out, change the list by that difference and try once more. Then pass the same `delete` and `delete_hesitations` to `rough_cut`, which also hides the speaker's jumps the dry run names. Fixing a cut afterwards can add time back, so check `duration_us` of get_state against the length before you end the run. "Under a minute" means under it; "about a minute" means within a few seconds of it, so a passage that would take it well under stays and is offered instead. When only cutting something the video needs would reach the length, leave that in, say what length the cut reached and offer the passages left as choices (A decision that is the user's), each with its length and what the viewer would lose.

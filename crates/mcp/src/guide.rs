@@ -28,7 +28,7 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic(
         "cut-steps",
         "Cut step by step",
-        "cutting, hearing cuts, captions and export one by one, when rough_cut does not fit",
+        "cutting and exporting step by step, when rough_cut does not fit",
         &[
             "edit_transcript",
             "get_waveform",
@@ -40,9 +40,15 @@ pub(crate) const TOPICS: &[Topic] = &[
         ],
     ),
     topic(
+        "captions",
+        "Captions on the speech",
+        "captions without a cut, any look, spoken word marked",
+        &["build_captions"],
+    ),
+    topic(
         "caption-looks",
         "Caption looks and key words",
-        "a caption look asked for, key words, the spoken word highlighted, moving or restyling captions",
+        "restyling existing captions, marking key words",
         &["build_captions", "apply_edits", "text_styles"],
     ),
     topic(
@@ -58,13 +64,8 @@ pub(crate) const TOPICS: &[Topic] = &[
         "get_state has imported, or a CapCut look to copy",
         &["get_style", "edit_transcript", "apply_zooms", "apply_motion", "apply_edits"],
     ),
-    topic("footage", "See the footage", "finding where something happens", &["activity"]),
-    topic(
-        "clips",
-        "Know each clip",
-        "what a file holds: when recorded, frames, objects",
-        &["clip_metadata", "frame_sheet", "describe_clip", "track_object"],
-    ),
+    topic("footage", "See the footage", "finding where something happens", &[]),
+    topic("clips", "Know each clip", "what a file holds: when recorded, frames, objects", &["frame_sheet"]),
     topic(
         "cut-list",
         "A list of the cuts",
@@ -74,7 +75,7 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic(
         "reframe",
         "Wide footage for a reel",
-        "wide footage on a vertical canvas, following someone or something, covered faces",
+        "wide footage made vertical outside rough_cut, following a person or thing, covered faces",
         &["reframe", "follow_object"],
     ),
     topic("masks", "Crop a picture or show it in a shape", "a picture cropped or in a shape", &["apply_edits"]),

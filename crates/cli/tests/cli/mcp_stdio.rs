@@ -1551,6 +1551,7 @@ fn the_tools_every_request_carries_stay_small() {
     assert!(graphics <= 22_900, "the motion-graphics topic: {graphics} characters");
     for (heading, most) in [
         ("Cut slips and pauses, then caption", 6_500),
+        ("Captions on the speech", 2_400),
         ("Wide footage for a reel", 3_700),
         ("Crop a picture or show it in a shape", 2_900),
         ("Log footage and LUTs", 1_100),
@@ -1590,13 +1591,19 @@ fn the_tools_every_request_carries_stay_small() {
     assert_eq!(asked(json!({"names": held}), "use_tools"), held);
     let cut = asked(json!({"topics": ["cut"]}), "get_guide");
     assert_eq!(cut, ["analyze", "rough_cut"]);
+    assert_eq!(asked(json!({"topics": ["captions"]}), "get_guide"), ["build_captions"]);
+    assert_eq!(asked(json!({"topics": ["footage", "clips"]}), "get_guide"), ["frame_sheet"]);
     let with_cut: usize = tools.iter().filter(|tool| cut.contains(&tool["name"].as_str().unwrap())).map(size).sum();
     assert!(with_cut <= 8_500, "the tools the cut topic brings: {with_cut} characters");
     held.retain(|name| {
         let tool = tools.iter().find(|tool| tool["name"] == *name).unwrap();
         tool["_meta"]["nuzky/topics"].as_array().unwrap().is_empty()
     });
-    assert_eq!(held, ["relink_media", "list_speech_models", "transcribe"], "tools no topic brings");
+    assert_eq!(
+        held,
+        ["relink_media", "activity", "list_speech_models", "transcribe", "describe_clip"],
+        "tools no topic brings"
+    );
 }
 
 #[test]

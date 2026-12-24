@@ -75,15 +75,16 @@ Nuzky's own editing guide, one topic at a time: the steps, numbers and edits an 
 
 Read Nuzky's editing guide by topic: the steps, numbers and exact edits. Read a topic before you first work on it, several in one call (topics: ["cut", "zoom"]), none twice in a conversation. Without topics: every request's rules and this list. Topics:
 - cut: a rough cut by words with captions and export, in one call
-- cut-steps: cutting, hearing cuts, captions and export one by one, when rough_cut does not fit
-- caption-looks: a caption look asked for, key words, the spoken word highlighted, moving or restyling captions
+- cut-steps: cutting and exporting step by step, when rough_cut does not fit
+- captions: captions without a cut, any look, spoken word marked
+- caption-looks: restyling existing captions, marking key words
 - restore: bringing cuts back, another take of a sentence, cuts that feel more natural or tighter
 - translate: captions in a second language
 - capcut: get_state has imported, or a CapCut look to copy
 - footage: finding where something happens
 - clips: what a file holds: when recorded, frames, objects
 - cut-list: each cut's words and what is over it, cuts as JSON or in a file
-- reframe: wide footage on a vertical canvas, following someone or something, covered faces
+- reframe: wide footage made vertical outside rough_cut, following a person or thing, covered faces
 - masks: a picture cropped or in a shape
 - cover: a cover or YouTube thumbnail
 - reels: several reels from one recording
