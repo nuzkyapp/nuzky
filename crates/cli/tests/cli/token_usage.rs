@@ -372,7 +372,8 @@ fn in_panel(spec: &Spec, host: &Arc<Host>, project: &Path, steps: &mut Vec<Value
                     // As agent_panel.rs does: the others read them from the MCP server.
                     tools: if agent == AgentId::Opencode { nuzky_mcp::tool_list().unwrap() } else { Value::Null },
                     instructions: match agent {
-                        AgentId::Claude | AgentId::Codex => nuzky_mcp::instructions(),
+                        AgentId::Claude => nuzky_mcp::instructions(),
+                        AgentId::Codex => nuzky_mcp::instructions_with_topics(),
                         _ => String::new(),
                     },
                 },

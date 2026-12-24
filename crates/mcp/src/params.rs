@@ -550,7 +550,7 @@ pub struct AnalysisParams {
 #[serde(deny_unknown_fields)]
 pub struct Analyze {
     pub kind: AnalysisKind,
-    /// Required for silences, loudness, scenes and beats; with fillers it reads that asset only. Omit for retakes, emphasis, thumbnail_frames, covered_faces and still.
+    /// The file, only for the kinds of one file.
     pub asset_id: Option<String>,
     #[serde(default)]
     pub params: AnalysisParams,
@@ -956,20 +956,21 @@ pub struct Export {
     /// Short side in pixels, e.g. 1080 for a 1080x1920 reel. Required without preset; with a
     /// preset leave it out or give the preset's own value.
     pub resolution: Option<u32>,
-    /// Required without preset. YouTube and Shorts keep project fps when omitted, or accept up to
+    /// 1 to 240, required without preset. YouTube and Shorts keep project fps when omitted, or accept up to
     /// 60; the other presets require 30 when given.
     pub fps: Option<u32>,
     /// Defaults to recommended.
     pub quality: Option<Quality>,
     /// true writes HDR: 10-bit HEVC in HLG BT.2020, as iPhones record HDR, keeping the brightness and colour of the
-    /// HDR footage (clip_metadata hdr: true); SDR clips, text and captions sit at HDR reference white. Only for a
-    /// video with HDR footage, which HDR_UNAVAILABLE says otherwise. Default false: H.264 in SDR, as the preview shows.
+    /// HDR footage (clip_metadata hdr: true); SDR clips, text and captions sit at HDR reference white. Only when the user
+    /// asks for HDR and the video has HDR footage, which HDR_UNAVAILABLE says otherwise; works with every preset.
+    /// Default false: H.264 in SDR, as the preview shows.
     #[serde(default)]
     pub hdr: bool,
     /// The video's format, only when the user asks for one. "h264" (default) plays everywhere; "hevc" and "av1" are .mp4
     /// for newer devices, smaller than h264 at the same quality with encoder "software"; "prores_422" is a large .mov
     /// for another editor, its flavour set by quality (high HQ, recommended 422, small LT); "prores_4444" is that with a
-    /// transparent background: the canvas background is left out. ProRes needs a path ending in .mov and has PCM sound.
+    /// transparent background, for titles or a cut-out person: the canvas background is left out. ProRes needs a path ending in .mov and has PCM sound.
     /// Works with a preset, which then gives size, fps and loudness. Not with hdr, which is always HEVC.
     /// FORMAT_UNAVAILABLE says why this computer cannot write it.
     pub codec: Option<VideoCodec>,
@@ -981,7 +982,8 @@ pub struct Export {
     /// rate or a file size (size in megabytes * 8 / seconds, less 0.2 for the sound). Not with ProRes.
     pub bitrate_mbps: Option<f64>,
     /// Timeline ranges [start_us, end_us) left out of this file only, cut as rippleDeleteRanges cuts them, such
-    /// as the other hooks when exporting one variant per hook. The project does not change.
+    /// as the other hooks when exporting one variant per hook: captions lose the words inside, later ones move with the
+    /// picture, music kept in place stays.
     #[serde(default)]
     pub leave_out_us: Vec<[i64; 2]>,
     /// Only this timeline range [start_us, end_us) goes into the file, as the project shows and plays it there, such
@@ -993,7 +995,8 @@ pub struct Export {
     pub chapters: bool,
     /// true writes only the sound, as the timeline plays it and as long as it, 48 kHz stereo, in the format the path
     /// ends in: .wav (24-bit PCM) or .flac (24-bit lossless) to edit elsewhere, .m4a (AAC) or .mp3 at 192 kbps to share.
-    /// Takes no preset, resolution, fps, quality, hdr, codec, encoder, bitrate_mbps or chapters.
+    /// Its check finds only silence and lists no frames. Takes no preset, resolution, fps, quality, hdr, codec, encoder,
+    /// bitrate_mbps or chapters.
     #[serde(default)]
     pub audio_only: bool,
     /// With audio_only: "project" (default) keeps the project's levels, "podcast" levels to -16 LUFS and "social" to

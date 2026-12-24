@@ -455,7 +455,7 @@ def ai_panel_chatgpt(r):
                   and {'get_guide', 'get_state', 'begin_run', 'end_run', 'use_tools'} <= {t['name'] for t in body['tools'][0]['tools']}
                   and body['tools'] == bodies[0]['tools'] and added(body) == ({'apply_edits'} if n > 0 else set())
                   for n, (request, body) in enumerate(zip(requests, bodies))), {'requests': len(bodies), 'server_errors': server.errors})
-        # The instructions are short: that there is a style, the guide's rules and its topics, then the style; no section.
+        # The instructions are short: that there is a style, the guide's rules and how to read its topics, then the style; no section.
         note, topics, style = 'This creator has their own editing style', 'get_guide(topics)', STYLE.split('\n\n')[1].strip()
         styled = lambda text: (all(part in text for part in (note, heading, topics, style))
                                and text.index(note) < text.index(heading) < text.index(topics) < text.index(style)

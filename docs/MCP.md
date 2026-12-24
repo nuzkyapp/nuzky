@@ -73,21 +73,22 @@ Nuzky's own editing guide, one topic at a time: the steps, numbers and edits an 
 <details>
 <summary>Full description, as agents read it</summary>
 
-Read Nuzky's editing guide by topic: the steps, numbers and exact edits for a kind of work. Read a topic before you first work on it, several in one call (topics: ["cut", "zoom"]); each comes back whole, so do not read one twice in a conversation. Without topics it gives the rules that hold for every request and the list of topics. Read-only, needs no run. Topics:
+Read Nuzky's editing guide by topic: the steps, numbers and exact edits. Read a topic before you first work on it, several in one call (topics: ["cut", "zoom"]), none twice in a conversation. Without topics: every request's rules and this list. Topics:
 - cut: a rough cut by words with captions and export, in one call
-- cut-steps: cutting by words, hearing cuts, captions and export one by one, when rough_cut does not fit
-- caption-looks: a caption look the user asks for, key words, the spoken word highlighted, moving or restyling captions
+- cut-steps: cutting, hearing cuts, captions and export one by one, when rough_cut does not fit
+- caption-looks: a caption look asked for, key words, the spoken word highlighted, moving or restyling captions
 - restore: bringing cuts back, another take of a sentence, cuts that feel more natural or tighter
 - translate: captions in a second language
 - capcut: get_state has imported, or a CapCut look to copy
 - footage: finding where something happens
 - clips: what a file holds: when recorded, frames, objects
 - cut-list: each cut's words and what is over it, cuts as JSON or in a file
-- reframe: wide footage on a vertical canvas, crop, mask, covered faces
+- reframe: wide footage on a vertical canvas, following someone or something, covered faces
+- masks: a picture cropped or in a shape
 - cover: a cover or YouTube thumbnail
 - reels: several reels from one recording
 - chapters: chapters or a YouTube description
-- timelines: get_state lists timelines, or a short or another format of the video beside it in the same project
+- timelines: get_state lists timelines, a short or another format in the same project
 - hooks: a file per recorded hook
 - moment: a part of the video as its own file
 - editors: the cut for Premiere Pro, Final Cut Pro or Resolve
@@ -101,7 +102,7 @@ Read Nuzky's editing guide by topic: the steps, numbers and exact edits for a ki
 - music: music, sound effects, better sound, a livelier video, a YouTube link
 - beats: cutting to the beat
 - headless: no app open, AGENT_ACCESS_OFF, APP_NOT_RUNNING, APP_CLOSED
-- voiceover: a script to read over the video, or a commentary a voice reads aloud
+- voiceover: a script to read over the video, or a voice that reads it aloud
 - edits: apply_edits, transforms, track order, undo and history, fonts
 - plugins: the user's plugins and effects
 - style: reading or changing how the creator edits
@@ -109,7 +110,13 @@ Read Nuzky's editing guide by topic: the steps, numbers and exact edits for a ki
 - ask: offering the user choices
 - copy: repeating clips, a copy as a layer, copying a look, other media in a clip
 - sound: what a recording needs: noise, echo, loudness, one ear; a WAV
-- look: log footage, LUT, a green or blue screen, a blurred or replaced background, an object to cut out
+- look: log footage, a LUT
+- background: a blurred or replaced background
+- green-screen: a green or blue screen
+- object: cutting or taking out an object
+- eye-contact: a speaker who reads a script
+- stabilize: shaky footage
+- enhance: small or soft footage
 - speed: a freeze frame, speed, slow motion, reverse
 - fit-length: cutting to a length the user names
 - asides: muttered self-talk, directions to the crew, notes to the editor
@@ -122,8 +129,9 @@ Read Nuzky's editing guide by topic: the steps, numbers and exact edits for a ki
 - sponsor-segue: a sponsor segment recorded apart
 - motion-graphics: the steps of a how-to, calm or branded too, and small graphics: a name, a source, a list, a chart, a quote, an end card
 - graphics-3d: graphics for a reel, a story, a creator, an explanation, its numbers too: what the video says as one 3D scene; first choice unless it should be calm; not for a how-to done on camera, unless asked for graphics or to show how it works
+- how-to-3d: a how-to on camera, in 3D when asked for
 - colour-fields: someone calmly explains a few ideas or calmly presents or reviews a product, as for a company site; no how-to; else only when the user or their style asks for colour fields
-- visual-plan: a richer or more dynamic edit: what the viewer sees through the whole video
+- visual-plan: a richer or more dynamic edit of the whole video
 
 </details>
 
@@ -655,13 +663,13 @@ The low-level tool: apply a batch of edits, all or none. Anything the other tool
 <details>
 <summary>Full description, as agents read it</summary>
 
-Atomically apply a batch of EditCmd JSON (camelCase fields and type tags; the edits parameter lists each edit's fields, get_guide(edits: [names]) what they mean) inside your run. Times are integer microseconds. Supply a unique request_id within this run; retry identical content with the same id while the run is open. Ended runs reject retries (INVALID_RUN); runs the user stopped return RUN_STOPPED. expected_revision rejects stale edits; expected_speech_layout_key rejects moved speech with SPEECH_CHANGED while allowing unrelated caption restyles. A rejected batch leaves the project and history unchanged. After a save failure the live edit stays; send the identical request again to save it, never applied twice. Result: created (in your edits' order) and changed [[id, track_id, startUs, durationUs, sourceInUs unless 0]]; moved, runs only shifted [[track_id, first id, its startUs, clips, shift]]; removed, clips gone unasked; set_by_nuzky [[values, ids]], what is not as you asked. The rest is as sent. Over 24 clips: created_on, changed_on, moved_on [[track_id, clips, from, to]]. A font this computer does not have gives a warning: that text is drawn in Inter.
+Atomically apply a batch of EditCmd JSON (camelCase fields and type tags; the edits parameter lists each edit's fields, get_guide(edits: [names]) what they mean) inside your run. Times are integer microseconds. Supply a unique request_id within this run; retry identical content with the same id while the run is open. Ended runs give INVALID_RUN, runs the user stopped RUN_STOPPED. expected_revision rejects stale edits; expected_speech_layout_key rejects moved speech with SPEECH_CHANGED while allowing unrelated caption restyles. A rejected batch changes nothing. After a save failure the live edit stays; the identical request saves it, never applied twice. Result: created (in your edits' order) and changed [[id, track_id, startUs, durationUs, sourceInUs unless 0]]; moved, runs only shifted [[track_id, first id, its startUs, clips, shift]]; removed, clips gone unasked; set_by_nuzky [[values, ids]], what is not as you asked. The rest is as sent. Over 24 clips: created_on, changed_on, moved_on [[track_id, clips, from, to]]. A font this computer does not have gives a warning: that text is drawn in Inter.
 
 Main track is magnetic and repacks after edits. A clip that addClip or duplicateClip puts on the main track before other main-track clips opens its time at that cut on every other track except the keepInPlace ones, so captions and overlays after it stay over their picture; one appended at its end, or moved onto the track with moveClip, changes nothing else. trimClip of a main-track clip opens or cuts the same time at the moved edge on those tracks, and deleteClips cuts its time from them, so captions over it go and later ones move with the picture; freezeFrame opens its time like addClip. rippleDeleteRanges removes the union of half-open timeline ranges from every track except keepTrackIds, then closes gaps; omit keepTrackIds to leave the tracks marked keepInPlace (music) alone; ranges refer to the timeline BEFORE this command. A generated caption loses the words heard inside the ranges: with words left on both sides it becomes two captions, with none left it goes. Source analysis times must first be mapped through sourceInUs, startUs and speed; on a clip with reverse or a ramp that map is not a straight line, so use the timeline times tools give (timeline_us, words, plugin data).
 
-addCaptions creates a new track; replaceCaptions replaces only the named captions track (a text track named Captions); other text never lands on a captions track automatically. To resize, recolour or move every caption use restyleTrack {trackId, style?, transform?}: one step that keeps ids, text, words, timing, animations and fields left out, instead of rebuilding them or updateClip per caption; clips with keyframes keep their transform and are listed in skipped. setThumbnail replaces the whole cover or thumbnail of its format, so send again what it should keep. A grade over several clips goes on the clips themselves with updateClip adjust, or on an adjustment layer already over just that time; addAdjustment only when the user asks for an adjustment layer. A transform's x and y move the centre from the canvas centre by fractions of its width and height, positive y down; scale 1 fits media inside the canvas and draws text at its style's canvas-pixel sizes; rotation is degrees clockwise.
+addCaptions creates a new track; replaceCaptions replaces only the named captions track (a text track named Captions); other text never lands on a captions track. To resize, recolour or move every caption use restyleTrack {trackId, style?, transform?}: one step that keeps ids, text, words, timing, animations and fields left out, instead of rebuilding them or updateClip per caption; clips with keyframes keep their transform and are listed in skipped. setThumbnail replaces the whole cover or thumbnail of its format, so send again what it should keep. A grade over several clips goes on the clips themselves with updateClip adjust, or on an adjustment layer already over just that time; addAdjustment only when the user asks for an adjustment layer. A transform's x and y move the centre from the canvas centre by fractions of its width and height, positive y down; scale 1 fits media inside the canvas and draws text at its style's canvas-pixel sizes; rotation is degrees clockwise.
 
-The guide gives the exact edit and its numbers for each kind of work; read its topic with get_guide before you first use one: edits (transforms, track order, moveClips, fonts), copy (pasteClips, duplicateAsLayer, pasteAttributes, replaceClip), speed (freezeFrame, speed, ramp, reverse), sound (cleanVoice, mono, duckDb, voiceEffect, room, equalizer), look (log, lut, background), layout (splitScreen, addAdjustment), transitions (setTransition, setAnimation, setLoop, setEffects, ease), broll (addOverlay, addPictureInPicture, addSticker), shapes (addShape, updateClip shapeStyle), titles (addText, setAnimation), caption-looks (markKeyWord, restyleTrack's fields), cover (setThumbnail, overlays), voiceover (setScript).
+Before you first use one of these, read its topic with get_guide: edits (transforms, track order, moveClips, fonts), copy (pasteClips, duplicateAsLayer, pasteAttributes, replaceClip), speed (freezeFrame, speed, ramp, reverse), sound (cleanVoice, mono, duckDb, voiceEffect, room, equalizer), look (log, lut), background, green-screen (chromaKey), masks (transform.crop, mask), object (cutout), stabilize, eye-contact, enhance, layout (splitScreen, addAdjustment), transitions (setTransition, setAnimation, setLoop, setEffects, ease), broll (addOverlay, addPictureInPicture, addSticker), shapes (addShape, updateClip shapeStyle), titles (addText, setAnimation), caption-looks (markKeyWord, restyleTrack's fields), cover (setThumbnail, overlays), voiceover (setScript).
 
 </details>
 
@@ -1377,7 +1385,7 @@ Find things in the video: repeated sentences, filler words, silences, loudness, 
 **Input**
 
 - `kind` (one of `"silences"`, `"loudness"`, `"scenes"`, `"fillers"`, `"retakes"`, `"emphasis"`, `"thumbnail_frames"`, `"covered_faces"`, `"beats"`, `"still"`; required)
-- `asset_id` (string; optional): Required for silences, loudness, scenes and beats; with fillers it reads that asset only. Omit for retakes, emphasis, thumbnail_frames, covered_faces and still.
+- `asset_id` (string; optional): The file, only for the kinds of one file.
 - `params` (object; optional)
 
   ```ts
@@ -1441,24 +1449,24 @@ Find things in the video: repeated sentences, filler words, silences, loudness, 
 <details>
 <summary>Full description, as agents read it</summary>
 
-Local analysis, by kind. The guide's topic named with each kind (get_guide) says how to use its result.
+Local analysis, by kind. The guide's topic named with a kind (get_guide) says what its result means and what to do with it.
 
 Of the whole timeline, without asset_id, answering at once with words numbered exactly as get_transcript (same transcript_key); TRANSCRIPT_MISSING while a heard clip is untranscribed:
-- retakes (topic cut): groups of attempts at one restarted sentence, also across clips and inside one sentence: sentences {from,to,start_us,end_us,text,complete}, keep (the best one), why, delete (the others); takes, takes_key: topic restore; fillers {from,to,text}: hesitation sounds recognition wrote ("ehm") and words such as "jakoby" or "like" set apart by a comma or a pause, only in Czech and English; unfinished {from,to,text}: words that trail off before a new sentence starts; review: near-repeats that differ in a negation, a number or a content word, and clauses broken off and begun again, with a reason, never deleted for you; suggested_delete: all group deletes, fillers and unfinished attempts merged into INCLUSIVE word ranges ready for edit_transcript delete. Read the groups against the text before deleting.
-- fillers (topic cut): fillers as in retakes and hesitations {after_word,start_us,end_us}: voice of at least 0.15 s between two words of one clip that recognition did not write, such as an "eee"; cut the ones you keep out with edit_transcript delete_hesitations.
-- emphasis (topic zoom): zooms {from,to,start_us,end_us,text,score,scale}, sentences for a punch-in scored by loudness against the median sentence, an exclamation and the opening hook; 1.2-8 s, three words or more, at least 5 s apart and about one per 12 s; scale 1.15-1.3 by score. Pass the chosen zooms to apply_zooms.
+- retakes (topic cut; takes and takes_key: topic restore): groups of attempts at one sentence, also inside one sentence: sentences {from,to,start_us,end_us,text,complete}, keep, why, delete (the others); fillers and unfinished {from,to,text}; review, with a reason; suggested_delete: INCLUSIVE word ranges ready for edit_transcript delete.
+- fillers (topic cut): fillers as in retakes and hesitations {after_word,start_us,end_us}, voice of at least 0.15 s between two words of one clip.
+- emphasis (topic zoom): zooms {from,to,start_us,end_us,text,score,scale}, sentences of 1.2-8 s and three words or more, loudness against the median sentence; scale 1.15-1.3 by score.
 AUDIO_NOT_READY names a job that prepares the sound of the files; wait with job action wait, then analyze again.
 
 Of the whole timeline, without asset_id, as a job (wait with job action wait):
-- covered_faces (topic reframe; read-only): covered [{clip_id, kind (caption, text, sticker or graphic), label, start_us, end_us, time_us, face, layer, suggestion}] in timeline time; face and layer are [x,y,w,h] canvas pixels; suggestion is null when no free place exists, otherwise {layer, edits} moves the element clear of eyes and mouth inside the Reels/TikTok safe area. Apply its edits only after the user agrees, with apply_edits inside a run. skipped gives the reason when the face models or ONNX Runtime are unavailable: explain it and continue editing.
-- thumbnail_frames (topic cover): candidates (6-8, best first, at least 2 s apart) {time_us, score, parts, faces, subject_box, crops} from the picture as exported without text tracks. parts are 0..1, higher is better: sharpness, exposure, and with a face eyes_open, mouth, facing, smile, framing_9x16 and framing_16x9; params.format "9:16" or "16:9" decides which framing counts (the canvas shape by default). Boxes are [x,y,w,h] canvas pixels. Look at the top ones with inspect_frames. VISION_UNAVAILABLE means covers cannot run on this computer; tell the user.
+- covered_faces (topic reframe; read-only): covered [{clip_id, kind (caption, text, sticker or graphic), label, start_us, end_us, time_us, face, layer, suggestion}] in timeline time; face and layer are [x,y,w,h] canvas pixels; suggestion {layer, edits}, null when no free place exists.
+- thumbnail_frames (topic cover): candidates {time_us, score, parts, faces, subject_box, crops}; parts are 0..1, higher is better; boxes are [x,y,w,h] canvas pixels. VISION_UNAVAILABLE where covers cannot run.
 - still (topic speed-through-waits): still [[start_us, end_us]], where the main track's videos do not change for 2 s or more, down to a line of small text.
 
 Of one file, with asset_id, as a job, in source microseconds:
 - silences: threshold_db, min_silence_us (400000), pad_us (120000).
 - loudness: window_us (100000, wider for media over ten hours; at most 360000 values), RMS dBFS per window plus integrated_lufs (null for silence) and true_peak_dbtp of the whole file.
 - scenes: threshold (0.18), min_gap_us (300000).
-- beats of a song (topic beats): bpm (folded into 78-160), confidence 0..1 (under 0.3 there is no steady beat to cut to), beats_us (those before steady_from_us continue its grid back through an intro), first_downbeat (index of the first beat that starts a 4/4 bar), steady_from_us, drops [{beat, at_us, rise_db}] and sections [{beat, at_us, level_db}]. To cut video to it use cut_to_beats, which places every cut on a frame.
+- beats of a song (topic beats): bpm (folded into 78-160), confidence 0..1 (under 0.3 there is no steady beat to cut to), beats_us (those before steady_from_us continue its grid back through an intro), first_downbeat (index of the first beat that starts a 4/4 bar), steady_from_us, drops [{beat, at_us, rise_db}] and sections [{beat, at_us, level_db}].
 - fillers: dictionary fillers and stutters in the file's stored words (Czech and English) and hesitations; transcribe first.
 
 </details>
@@ -2269,7 +2277,7 @@ Cut an object out of a clip by pointing at it in one frame.
 <details>
 <summary>Full description, as agents read it</summary>
 
-Cut an object such as a car, a dog or a product out of a video or image clip, as a job (topic look). Points on it in one frame select it and Nuzky follows it through the clip. First with dry_run: selection_path shows the selection in green. Then with run_id; the result says where to mark it again.
+Cut an object such as a car, a dog or a product out of a video or image clip, as a job (topic object). Points on it in one frame select it and Nuzky follows it through the clip. First with dry_run: selection_path shows the selection in green. Then with run_id; the result says where to mark it again.
 
 </details>
 
@@ -2316,7 +2324,7 @@ Make a small or soft clip twice as large and sharper. Compare one frame first; i
 <details>
 <summary>Full description, as agents read it</summary>
 
-Make a small or soft video or image clip twice as large and sharper, as a job (topic look). First with compare_at_us, which changes nothing: before_after_path, seconds, helps. Then with run_id, unless helps is false.
+Make a small or soft video or image clip twice as large and sharper, as a job (topic enhance). First with compare_at_us, which changes nothing: before_after_path, seconds, helps. Then with run_id, unless helps is false.
 
 </details>
 
@@ -3224,14 +3232,14 @@ Write the video, or only its sound, to a new file.
 **Input**
 
 - `path` (string; required)
-- `audio_only` (boolean; optional): true writes only the sound, as the timeline plays it and as long as it, 48 kHz stereo, in the format the path ends in: .wav (24-bit PCM) or .flac (24-bit lossless) to edit elsewhere, .m4a (AAC) or .mp3 at 192 kbps to share. Takes no preset, resolution, fps, quality, hdr, codec, encoder, bitrate_mbps or chapters.
+- `audio_only` (boolean; optional): true writes only the sound, as the timeline plays it and as long as it, 48 kHz stereo, in the format the path ends in: .wav (24-bit PCM) or .flac (24-bit lossless) to edit elsewhere, .m4a (AAC) or .mp3 at 192 kbps to share. Its check finds only silence and lists no frames. Takes no preset, resolution, fps, quality, hdr, codec, encoder, bitrate_mbps or chapters.
 - `bitrate_mbps` (number; optional): Average bit rate of the picture in megabits per second, 0.1 to 500, av1 up to 100, in place of quality, when the user names a bit rate or a file size (size in megabytes \* 8 / seconds, less 0.2 for the sound). Not with ProRes.
 - `chapters` (boolean; optional): Also write the chapters list beside the video as &lt;name&gt;.chapters.txt, timed on this file.
-- `codec` (one of `"h264"`, `"hevc"`, `"av1"`, `"prores_422"`, `"prores_4444"`; optional): The video's format, only when the user asks for one. "h264" (default) plays everywhere; "hevc" and "av1" are .mp4 for newer devices, smaller than h264 at the same quality with encoder "software"; "prores_422" is a large .mov for another editor, its flavour set by quality (high HQ, recommended 422, small LT); "prores_4444" is that with a transparent background: the canvas background is left out. ProRes needs a path ending in .mov and has PCM sound. Works with a preset, which then gives size, fps and loudness. Not with hdr, which is always HEVC. FORMAT_UNAVAILABLE says why this computer cannot write it.
+- `codec` (one of `"h264"`, `"hevc"`, `"av1"`, `"prores_422"`, `"prores_4444"`; optional): The video's format, only when the user asks for one. "h264" (default) plays everywhere; "hevc" and "av1" are .mp4 for newer devices, smaller than h264 at the same quality with encoder "software"; "prores_422" is a large .mov for another editor, its flavour set by quality (high HQ, recommended 422, small LT); "prores_4444" is that with a transparent background, for titles or a cut-out person: the canvas background is left out. ProRes needs a path ending in .mov and has PCM sound. Works with a preset, which then gives size, fps and loudness. Not with hdr, which is always HEVC. FORMAT_UNAVAILABLE says why this computer cannot write it.
 - `encoder` (one of `"hardware"`, `"software"`, `"auto"`; optional): "auto" (default): the hardware encoder for hevc, av1 and ProRes where the computer has one, software for h264 and hdr. "software" makes much smaller hevc and av1 files, slower. One that is missing or fails partway is replaced by software, which the result's warning says.
-- `fps` (integer; optional): Required without preset. YouTube and Shorts keep project fps when omitted, or accept up to 60; the other presets require 30 when given.
-- `hdr` (boolean; optional): true writes HDR: 10-bit HEVC in HLG BT.2020, as iPhones record HDR, keeping the brightness and colour of the HDR footage (clip_metadata hdr: true); SDR clips, text and captions sit at HDR reference white. Only for a video with HDR footage, which HDR_UNAVAILABLE says otherwise. Default false: H.264 in SDR, as the preview shows.
-- `leave_out_us` (array of arrays; optional): Timeline ranges [start_us, end_us) left out of this file only, cut as rippleDeleteRanges cuts them, such as the other hooks when exporting one variant per hook. The project does not change.
+- `fps` (integer; optional): 1 to 240, required without preset. YouTube and Shorts keep project fps when omitted, or accept up to 60; the other presets require 30 when given.
+- `hdr` (boolean; optional): true writes HDR: 10-bit HEVC in HLG BT.2020, as iPhones record HDR, keeping the brightness and colour of the HDR footage (clip_metadata hdr: true); SDR clips, text and captions sit at HDR reference white. Only when the user asks for HDR and the video has HDR footage, which HDR_UNAVAILABLE says otherwise; works with every preset. Default false: H.264 in SDR, as the preview shows.
+- `leave_out_us` (array of arrays; optional): Timeline ranges [start_us, end_us) left out of this file only, cut as rippleDeleteRanges cuts them, such as the other hooks when exporting one variant per hook: captions lose the words inside, later ones move with the picture, music kept in place stays.
 - `loudness` (one of `"project"`, `"podcast"`, `"social"`; optional): With audio_only: "project" (default) keeps the project's levels, "podcast" levels to -16 LUFS and "social" to -14 LUFS, both with true peak &lt;= -1 dBTP, or under it where more would change the balance of speech and music.
 - `preset` (one of `"reels"`, `"shorts"`, `"youtube_1080p"`, `"youtube_4k"`, `"instagram_feed"`, `"square"`; optional): "reels": 1080x1920, 30 fps, 9:16; "shorts": 1080x1920, project fps, 9:16; "youtube_1080p": 1920x1080, project fps, 16:9; "youtube_4k": 3840x2160, project fps, 16:9; "instagram_feed": 1080x1350, 30 fps, 4:5; "square": 1080x1080, 30 fps, 1:1. Each needs the listed canvas ratio and levels sound to -14 LUFS with true peak &lt;= -1 dBTP, or stays under it where more would bring quiet music up to loud speech. YouTube and Shorts keep project fps or the given fps, max 60; the others fix 30.
 - `quality` (one of `"high"`, `"recommended"`, `"small"`; optional): Defaults to recommended.
@@ -3277,7 +3285,7 @@ Write the video, or only its sound, to a new file.
 <details>
 <summary>Full description, as agents read it</summary>
 
-Start a LOCAL H.264/AAC export of an immutable snapshot; job reports its revision. codec (HEVC, AV1, ProRes, or prores_4444 with a transparent background), encoder and bitrate_mbps only when the user asks. hdr: true writes 10-bit HEVC in HLG BT.2020 instead, keeping the brightness and colour of HDR footage (clip_metadata hdr: true), with SDR clips and text at HDR reference white; only when the user asks for HDR and the video has HDR footage, else HDR_UNAVAILABLE says why; it works with every preset. Presets reels (Instagram Reels/TikTok), shorts, youtube_1080p, youtube_4k, instagram_feed and square set size and fps and need their canvas ratio, as preset lists. All presets write H.264 High, AAC 48 kHz stereo, sound levelled to -14 LUFS with true peak &lt;= -1 dBTP in the file (the project and preview keep their levels). Without a preset resolution (the SHORT side in pixels, 1080 gives 1080x1920 on a portrait canvas) and fps=1..240 are required. path must be new; a relative path goes to the user's Videos folder, or beside a project kept outside Nuzky's own folder. leave_out_us [[start_us,end_us],...] leaves those timeline ranges out of this file only, cut as rippleDeleteRanges cuts them (captions lose the words inside, later ones move with the picture, music kept in place stays); the project and its history do not change, duration_us is the file's, and check and inspect_frames(export_job_id) read the file as cut. Use it for one file per hook (see Hook variants in the guide). range_us [start_us,end_us] keeps only that part, as it plays there (see One moment in the guide); not with leave_out_us or chapters. audio_only: true writes only the sound, when the user wants it to edit elsewhere or as a podcast: the timeline as it plays (cuts, volumes, voice settings, ducking, music, sounds), exactly as long, in the format the path ends in (.wav, .flac, .m4a or .mp3, which need audio_only), at loudness project (default), podcast (-16 LUFS) or social (-14 LUFS). Its check finds only silence and lists no frames. Requires --allow-write. Job phases: finding_the_person (clips with a background, the first time, not for audio_only), measuring_loudness (preset or loudness only), exporting, exporting_again (from the start, after a hardware encoder failed), checking_export. The done job's result is {path, bytes, duration_us, preset, hdr, codec, encoder, audio_only, loudness, check}; tell the user its warning, as when a hardware encoder failed and software wrote the video. check holds what was measured in the file as it was written: findings [{kind, start_us, end_us, cause}] are stretches of black frames (black), a picture that stays the same for 0.5 s or more (frozen) and digital silence under -70 dBFS for 0.3 s or more (silent) that the project does not make on purpose; fades, transitions, images, freeze frames and pictures or pauses in the media files themselves are left out and counted by reason in explained. cause names what the project shows there: uncovered (nothing covers the canvas; no finding in prores_4444), transparent, held_last_frame (a clip runs on past its file's picture), image_over_video (a full-frame picture over a video, which may hide it), nothing_heard, past_source_end, unchecked (not compared with its file); null means nothing in the project explains it: a defect to fix. At most 20 findings, more_findings counts the rest. frame_time_us lists pages of up to 16 times of the file; look at every page with inspect_frames(export_job_id, times_us): the first and last frame of each finding and the frames on both sides of every cut of a video track, or with over 16 cuts of the riskiest and a sample (left_out has the rest). check {skipped: why} means the video is finished but was not checked, as when the job is cancelled while checking. When the face and person models are missing, keep waiting while the open app asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without tools that need them. Wait with job action wait until done before reporting success.
+Start a LOCAL export of an immutable snapshot, H.264/AAC unless a parameter says otherwise (HDR_UNAVAILABLE says why hdr cannot); job reports its revision. A preset (H.264 High, AAC 48 kHz stereo) levels the sound in the file only: the project and the preview keep their levels. path must be new; a relative path goes to the user's Videos folder, or beside a project kept outside Nuzky's own folder. leave_out_us (topic hooks) and range_us (topic moment) change only this file: duration_us, check and inspect_frames(export_job_id) are the file's, the project and its history stay. Requires --allow-write. Job phases: finding_the_person (clips with a background, the first time, not for audio_only; MODEL_DECLINED when the user refuses its model), measuring_loudness (preset or loudness only), exporting, exporting_again (from the start, after a hardware encoder failed), checking_export. The done job's result is {path, bytes, duration_us, preset, hdr, codec, encoder, audio_only, loudness, check}; tell the user its warning, as when a hardware encoder failed and software wrote the video. check holds what was measured in the file as it was written: findings [{kind, start_us, end_us, cause}] are stretches of black frames (black), a picture that stays the same for 0.5 s or more (frozen) and digital silence under -70 dBFS for 0.3 s or more (silent) that the project does not make on purpose; fades, transitions, images, freeze frames and pictures or pauses in the media files themselves are left out and counted by reason in explained. cause names what the project shows there: uncovered (nothing covers the canvas; no finding in prores_4444), transparent, held_last_frame (a clip runs on past its file's picture), image_over_video (a full-frame picture over a video, which may hide it), nothing_heard, past_source_end, unchecked (not compared with its file); null means nothing in the project explains it: a defect to fix. At most 20 findings, more_findings counts the rest. frame_time_us lists pages of up to 16 times of the file; look at every page with inspect_frames(export_job_id, times_us): the first and last frame of each finding and the frames on both sides of every cut of a video track, or with over 16 cuts of the riskiest and a sample (left_out has the rest). check {skipped: why} means the video is finished but was not checked, as when the job is cancelled while checking.
 
 </details>
 
