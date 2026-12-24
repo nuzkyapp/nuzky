@@ -1,7 +1,7 @@
 //! Codex as `codex exec --json`: the command and a parser of its events.
 
 use crate::event::{AgentEvent, ErrorCode, ToolStatus, web_search_input};
-use crate::turn::{SYSTEM, Step, TurnRequest};
+use crate::turn::{SYSTEM, Step, TOOL_LIMIT_S, TurnRequest};
 use crate::user_env::user_command;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -40,7 +40,8 @@ const DIRECT: &str = "features.code_mode.direct_only_tool_namespaces=[\"mcp__nuz
 const DEFERRED: &[&str] = &[
     "tool_output_token_limit=50000",
     "mcp_servers.nuzky.tool_input_schema_max_bytes=60000",
-    "features.code_mode.default_exec_yield_time_ms=60000",
+    // Over the longest wait for a job, which would else come back as a request a minute.
+    "features.code_mode.default_exec_yield_time_ms=270000",
 ];
 
 /// Set for `nuzky mcp` when the agent has Nuzky's instructions from the panel. Codex repeats those of the server with
@@ -62,7 +63,7 @@ give wait max_tokens 50000, or a long answer loses its middle. Print each answer
 answer.content) part.type === \"image\" ? image(part) : text(part.text), as a picture printed as text shows nothing. \
 get_state({}), get_transcript({}) and get_guide({topics: [\"cut\"]}) you can call as they are. Before you first call any \
 other tool, read its parameters, of all the tools you are about to use at once: text(ALL_TOOLS.filter(tool => \
-[\"begin_run\", \"end_run\"].includes(tool.name.replace(\"mcp__nuzky__\", \"\")))). The guide's topics name the tools for \
+[\"build_captions\", \"inspect_frames\"].includes(tool.name.replace(\"mcp__nuzky__\", \"\")))). The guide's topics name the tools for \
 each kind of work, so never print the whole list. Make calls that do not wait for each other's answers in one script.";
 
 /// Reads only what Codex itself needs and writes nothing, so image generation cannot take a user's file as a
@@ -166,10 +167,12 @@ pub(crate) fn command(req: &TurnRequest) -> Command {
     let mut settings: Vec<String> = OFF.iter().chain(tools).chain(sandbox).map(|s| s.to_string()).collect();
     settings.push(format!("mcp_servers.nuzky.command={}", string(&req.mcp.command.to_string_lossy())));
     settings.push(format!("mcp_servers.nuzky.args={}", Value::from(req.mcp.args.clone())));
-    settings.extend(req.mcp.env.iter().map(|(k, v)| format!("mcp_servers.nuzky.env.{k}={}", string(v))));
+    settings.extend(req.mcp.patient_env().map(|(k, v)| format!("mcp_servers.nuzky.env.{k}={}", string(&v))));
     if deferred {
         settings.push(format!("mcp_servers.nuzky.env.{INSTRUCTED_VAR}=\"1\""));
     }
+    // Codex gives a tool 60 s otherwise.
+    settings.push(format!("mcp_servers.nuzky.tool_timeout_sec={TOOL_LIMIT_S}"));
     settings.push("mcp_servers.nuzky.required=true".into());
     settings.push("mcp_servers.nuzky.default_tools_approval_mode=\"approve\"".into());
     let mut instructions = if LIMITS_READS { format!("{SYSTEM} {IMAGES}") } else { SYSTEM.to_owned() };

@@ -88,6 +88,10 @@
      "hopeful"
     ],
     "export": true,
+    "never": [
+     "you've just returned from cave",
+     "we and then we do other"
+    ],
     "once": [
      "so what we did i arrived there around",
      "and caves is one of those tools",

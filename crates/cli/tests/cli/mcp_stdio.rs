@@ -1079,6 +1079,7 @@ fn readonly_resources_prompts_and_clear_errors() {
     let text = rough["result"]["messages"][0]["content"]["text"].as_str().unwrap();
     assert!(
         text.contains("analyze(kind: \"retakes\")")
+            && text.contains("rough_cut once")
             && text.contains("preset \"reels\"")
             && text.contains("keep the call to action")
     );

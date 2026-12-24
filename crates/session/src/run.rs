@@ -58,6 +58,18 @@ impl ProjectSession {
         self.inner.lock().unwrap().owns_run(run_id)
     }
 
+    /// Whether the open run belongs to a message before the user's last one, whose changes are an undo step of their own.
+    pub fn run_of_an_earlier_message(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        let of = inner.run.as_ref().and_then(|run| run.message.as_ref());
+        of.is_some_and(|message| message.number < inner.message)
+    }
+
+    /// Whether the user stopped the run.
+    pub fn run_stopped(&self, run_id: &str) -> bool {
+        self.inner.lock().unwrap().stopped_runs.contains(run_id)
+    }
+
     /// A call from the client that owns the open run postpones its idle auto-keep. `tool`: the tool it calls, which
     /// the editor is told; none while it only waits for a job.
     pub fn touch_run(&self, tool: Option<&str>, owns: impl FnOnce(&str) -> bool) -> Result<()> {

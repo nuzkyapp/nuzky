@@ -580,7 +580,7 @@ elif 'cut' in message:
     for _ in range(3):
         call('get_state', {'clip_ids': [state['tracks'][0]['clips'][0][0]]})
     call('inspect_frames', {'times_us': [500_000, 1_500_000]})
-    call('end_run', {'run_id': run, 'action': 'keep'})
+    # As the panel's agents do: Nuzky keeps the run once this process is gone, so its end comes after the turn's.
     say(f"Hotovo. Video bylo {state['duration_us'] / 1e6:.1f} s, teď je o 2 s kratší a má dva titulky.")
 elif 'options' in message:
     say('Mám dvě verze úvodu.')
