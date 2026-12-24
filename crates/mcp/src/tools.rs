@@ -862,7 +862,7 @@ impl Backend {
             }
         };
         self.await_mattes(&project, state, &times)?;
-        let bytes = media::contact_sheet(&project, &times, args.width, args.safe_area, &self.host.cache_dir)?;
+        let sheets = media::contact_sheet(&project, &times, args.width, args.safe_area, &self.host.cache_dir)?;
         info["times_us"] = json!(times);
         let on_head = nuzky_engine::render::on_heads(&project, &self.host.cache_dir, &times);
         if !on_head.is_empty() {
@@ -876,10 +876,7 @@ impl Backend {
         if !stabilized.is_empty() {
             info["stabilized"] = json!(stabilized);
         }
-        Ok(CallToolResult::success(vec![
-            ContentBlock::text(info.to_string()),
-            ContentBlock::image(BASE64_STANDARD.encode(bytes), "image/png"),
-        ]))
+        Ok(with_sheets(&info, sheets))
     }
 
     /// A graphic over its footage, with what stills do not show: its findings, the contrast of each text against what
@@ -916,7 +913,7 @@ impl Backend {
         at.sort_unstable();
         at.dedup();
         self.await_mattes(&project, state, &[&times[..], &at].concat())?;
-        let bytes = media::contact_sheet(&project, &times, args.width, args.safe_area, &self.host.cache_dir)?;
+        let sheets = media::contact_sheet(&project, &times, args.width, args.safe_area, &self.host.cache_dir)?;
         let mut hidden = project.clone();
         if let Some(ClipContent::Graphic { scene, .. }) = hidden
             .tracks
@@ -945,10 +942,7 @@ impl Backend {
             "labels": "seconds.microseconds", "times_us": times, "clip_id": clip_id,
             "findings": seen.findings, "contrast": contrast, "motion": seen.motion,
             "on_head": nuzky_engine::render::on_heads(&project, &self.host.cache_dir, &times)});
-        Ok(CallToolResult::success(vec![
-            ContentBlock::text(info.to_string()),
-            ContentBlock::image(BASE64_STANDARD.encode(bytes), "image/png"),
-        ]))
+        Ok(with_sheets(&info, sheets))
     }
 
     /// Frames of the file an export of this client wrote, decoded from the file: the path comes from the job, never
@@ -976,16 +970,13 @@ impl Backend {
         );
         ensure!(job["result"]["audio_only"] != true, "NO_PICTURE: this export is the sound alone; it has no picture");
         let path = job["result"]["path"].as_str().context("The export job names no file")?;
-        let bytes = media::file_sheet(Path::new(path), times, args.width, &|| self.closed.load(Ordering::Acquire))?;
+        let sheets = media::file_sheet(Path::new(path), times, args.width, &|| self.closed.load(Ordering::Acquire))?;
         let mut info =
             json!({"export_job_id": job_id, "path": path, "times_us": times, "labels": "seconds.microseconds"});
         if let Some(timeline) = job["result"].get("timeline") {
             info["timeline"] = timeline.clone();
         }
-        Ok(CallToolResult::success(vec![
-            ContentBlock::text(info.to_string()),
-            ContentBlock::image(BASE64_STANDARD.encode(bytes), "image/png"),
-        ]))
+        Ok(with_sheets(&info, sheets))
     }
 
     fn waveform(&self, args: Waveform, state: &SessionState) -> Result<CallToolResult> {
@@ -1071,15 +1062,12 @@ impl Backend {
                 inputs::spread(part.range, if part.is_image() { 1 } else { count })
             }
         };
-        let bytes = inputs::frame_sheet(&part, &times, width)?;
+        let sheets = inputs::frame_sheet(&part, &times, width)?;
         let mut info = part.describe();
         info["times_us"] = json!(times);
         info["timeline_us"] = json!(times.iter().map(|t| part.timeline(*t)).collect::<Vec<_>>());
         info["labels"] = json!("file seconds.microseconds");
-        Ok(CallToolResult::success(vec![
-            ContentBlock::text(info.to_string()),
-            ContentBlock::image(BASE64_STANDARD.encode(bytes), "image/png"),
-        ]))
+        Ok(with_sheets(&info, sheets))
     }
 
     fn quiet_point(&self, args: QuietPoint, state: &SessionState) -> Result<Value> {
@@ -5155,6 +5143,11 @@ pub(crate) fn tool_error(backend: &Backend, message: String) -> CallToolResult {
     CallToolResult::structured_error(json!({
         "error": message, "revision": stamp.revision, "session_epoch": stamp.session_epoch,
     }))
+}
+
+fn with_sheets(info: &Value, sheets: Vec<Vec<u8>>) -> CallToolResult {
+    let pictures = sheets.into_iter().map(|png| ContentBlock::image(BASE64_STANDARD.encode(png), "image/png"));
+    CallToolResult::success(std::iter::once(ContentBlock::text(info.to_string())).chain(pictures).collect())
 }
 
 fn caption_stats(project: &Project) -> Value {
