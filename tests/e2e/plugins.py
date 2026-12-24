@@ -3,6 +3,7 @@ import shutil
 import time
 from pathlib import Path
 
+from e2e.caption_text import views
 from e2e.export_part import EXPORT, close_dialog
 from e2e.timelines import CHECK, CLICK, go, opened, pick
 from e2e.harness import FIXTURES, MACOS, ROOT, TRASH, Bridge, ffprobe, flow, press, wait, webdriver
@@ -254,14 +255,6 @@ def titles(p):
     return [c['content']['text'] for t in p['tracks'] for c in t['clips'] if c['content']['type'] == 'text']
 
 
-def sizes(r, name):
-    """A screenshot at the smallest window, 1024 x 640, then at 1440 x 900, where the flow goes on."""
-    for width, height, suffix in ((1024, 640, '-1024'), (1440, 900, '')):
-        resize(r, width, height)
-        time.sleep(1)
-        r.shot(f'{name}{suffix}')
-
-
 def saved_open(r):
     return json.loads(Path(r.s.run('return window.__nuzky.store.getState().snap.path')).read_text())
 
@@ -398,7 +391,7 @@ def plugin_autorun(r):
     r.check('the footer offers Cancel export, Skip Slow check and Hide, and × hides',
             {'Cancel export', 'Skip Slow check', 'Hide', 'Hide (export keeps running)'} <= set(buttons), buttons)
     r.check('the export has not started meanwhile', not r.s.run('return window.__nuzky.store.getState().exportJobId'))
-    sizes(r, 'autorun-export-waits')
+    views(r, 'autorun-export-waits', '')
     r.check('Cancel export is there to click', r.s.run(CLICK_IN_DIALOG, 'Cancel export'))
     r.check('Cancel export resolves without starting the export', wait(lambda: r.s.call('window.autorunExport') == {'ok': True, 'value': 'false'}, 10),
             r.s.call('window.autorunExport'))
@@ -667,7 +660,7 @@ def plugin_panel(r):
     first = r.s.run(PANEL)['actions'][0]
     r.check('its tooltip and its shortcut name Ctrl+Enter, Cmd+Enter on macOS',
             (first['title'], first['keys']) in (('Name after text (Ctrl+Enter)', 'Control+Enter'), ('Name after text (Cmd+Enter)', 'Meta+Enter')), first)
-    sizes(r, 'panel')
+    views(r, 'panel', '')
 
     before = project(r)
     saved_before = wait(lambda: (s := saved(r))['tracks'] == before['tracks'] and s, 5)

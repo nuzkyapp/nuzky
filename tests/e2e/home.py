@@ -7,6 +7,7 @@ import json, os, subprocess, time
 from pathlib import Path
 
 from e2e.harness import CLI, FIXTURES, LINUX, MACOS, TRASH, Bridge, changed_share, close_window, deny, flow, link_models, wait, webdriver
+from e2e.relink import ANSWER_FILE_DIALOG
 
 DAY = 86_400
 CARDS = """return [...document.querySelectorAll('[role=listbox][aria-label=Projects] [role=option][data-path]')].map((c) => ({
@@ -657,12 +658,6 @@ def launcher(r):
 
 FIRST_RUN_TEXT = "return document.querySelector('main')?.textContent ?? ''"
 OPEN_VIDEO = 'Open a video'
-# The native file dialog cannot be driven, so it answers with the given path. Tauri's `invoke` cannot be replaced, so
-# the answer comes from the fetch that carries the call to the app.
-ANSWER_FILE_DIALOG = """const fetch = window.fetch, picked = arguments[0];
-window.fetch = (url, init) => decodeURIComponent(String(url)).includes('plugin:dialog|open')
-  ? Promise.resolve(new Response(JSON.stringify([picked]), {headers: {'Content-Type': 'application/json', 'Tauri-Response': 'ok'}}))
-  : fetch(url, init);"""
 CLIPPED = """const pane = document.querySelector('main .overflow-y-auto'), p = pane.getBoundingClientRect();
 const out = [...pane.querySelectorAll('h2, button, p')].filter((el) => {
   const b = el.getBoundingClientRect(); return b.width && (b.left < p.left || b.right > p.right || el.scrollWidth > el.clientWidth + 1); }).map((el) => el.textContent);
@@ -703,7 +698,7 @@ def first_run(r):
     r.check('× closes Get set up', wait(lambda: not r.s.run(SETUP_OPEN), 5))
     r.check('back home, the first start still shows', wait(lambda: OPEN_VIDEO in text(), 5), text())
 
-    r.s.run(ANSWER_FILE_DIALOG, str(FIXTURES / 'talk.mp4'))
+    r.s.run(ANSWER_FILE_DIALOG, [str(FIXTURES / 'talk.mp4')])
     r.check('Open a video is a button', click(r, OPEN_VIDEO, 'main'))
     v = wait(lambda: view(r)['view'] == 'editor' and len(r.track()) == 1 and view(r), 15)
     assets = [a['name'] for a in r.state()['assets']]

@@ -1,9 +1,9 @@
 import json, subprocess, time
 
-from e2e.ai_panel import FAKE
+from e2e import ai_panel
 from e2e.caption_text import SECTION, reveal, views
 from e2e.corrections import generate_captions, tab
-from e2e.harness import CLI, FIXTURES, changed_share, export, flow, link_models, press, preview_crop, preview_rect, preview_redraw, wait, webdriver
+from e2e.harness import FIXTURES, changed_share, export, flow, link_models, press, preview_crop, preview_rect, preview_redraw, wait, webdriver
 
 TRACKS = 'return window.__nuzky.store.getState().snap.project.tracks'
 LANGUAGES = "return [...document.querySelectorAll('[role=radiogroup][aria-label=\"Captions to style\"] [role=radio]')]" \
@@ -16,10 +16,7 @@ def setup(r):
     if not (FIXTURES / 'czech-talk.mp4').exists():
         raise RuntimeError('tmp-test/czech-talk.mp4 is missing: run scripts/fixtures.sh')
     link_models(r, ('ggml-large-v3-turbo-q5_0.bin', 'ggml-silero-v5.1.2.bin'))
-    project = r.work / 'data/nuzky/projects/bilingual.nuzky'
-    subprocess.run([str(CLI), 'new', str(project), str(FIXTURES / 'czech-talk.mp4')], env=r.env, check=True, capture_output=True)
-    # The stand-in answers for Claude Code, so no flow spends anyone's subscription; Codex is missing on purpose.
-    r.env.update(NUZKY_AGENT_CLAUDE=str(FAKE), NUZKY_AGENT_CODEX=str(r.work / 'no-codex'), NUZKY_FAKE_AGENT_LOG=str(r.work / 'fake'))
+    ai_panel.setup(r, talk='czech-talk.mp4')
 
 
 def tracks(r):

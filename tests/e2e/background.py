@@ -6,13 +6,16 @@ import json, os, shutil, subprocess, time
 
 import numpy as np
 
-from e2e.harness import CLI, FIXTURES, MODELS, changed_share, comma_locale, export, flow, press, preview_crop, preview_rect, unfold, wait, webdriver
+from e2e.caption_text import views
+from e2e.harness import CLI, FIXTURES, MODELS, changed_share, comma_locale, export, flow, press, preview_crop, preview_rect, unfold, wait
 
 SOURCE = FIXTURES / 'talking-head.mov'
 JOB = "return window.__nuzky.store.getState().jobs[arguments[0]] ?? null"
 CLIP = "return window.__nuzky.store.getState().snap.project.tracks[0].clips[0]"
 ASSETS = "return window.__nuzky.store.getState().snap.project.assets"
 SECTION = "aside[aria-label=Inspector]"
+BACKGROUND = ("[...document.querySelectorAll('aside[aria-label=Inspector] h3')].find((h) => h.textContent === 'Background')"
+              ".closest('section').scrollIntoView({block: 'center'})")
 SIZE = (360, 640)
 # At 360 x 640: the room above the shoulders on both sides, and the middle of the face, clear of the edge as she moves.
 ROOM = [(slice(10, 190), slice(6, 60)), (slice(10, 140), slice(300, 354))]
@@ -45,18 +48,6 @@ def frame_of(screenshot, rect):
     h = w * 16 / 9
     left, top = (crop.width - w) / 2, (crop.height - h) / 2
     return np.asarray(crop.crop((round(left), round(top), round(left + w), round(top + h))).resize(SIZE), np.float32)
-
-
-def look(r, name):
-    """The Background section in view, at 1440 x 900 and at the smallest window, 1024 x 640."""
-    show = ("[...document.querySelectorAll('aside[aria-label=Inspector] h3')].find((h) => h.textContent === 'Background')"
-            ".closest('section').scrollIntoView({block: 'center'})")
-    for width, height, suffix in ((1024, 640, '-1024'), (1440, 900, '')):
-        webdriver('POST', r.s.path + '/window/rect', {'width': width, 'height': height})
-        wait(lambda: r.s.run('return window.innerWidth') == width, 5)
-        r.s.run(show)
-        time.sleep(1)
-        r.shot(name + suffix)
 
 
 def select(r, ids):
@@ -153,9 +144,9 @@ def background(r):
               "st.setState({jobs: {...st.getState().jobs, [id]: {...job, status: arguments[1], progress: arguments[2]}}});")
     r.s.run(replay, f'matte:{path}', 'running', 0.42)
     r.check('a running job shows its progress under the controls', wait(lambda: r.s.run(row) == 'Finding the person · 42%', 5), r.s.run(row))
-    look(r, 'inspector-finding')
+    views(r, 'inspector-finding', BACKGROUND)
     r.s.run(replay, f'matte:{path}', 'done', 1)
-    look(r, 'inspector-blur')
+    views(r, 'inspector-blur', BACKGROUND)
 
     # Green behind her: the corners are green in every frame, her face never, and the edge holds still where the
     # picture does.
