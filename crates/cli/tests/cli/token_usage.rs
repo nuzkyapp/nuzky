@@ -146,8 +146,10 @@ fn picture_problems(project: &Project, aspect: [u32; 2]) -> Vec<String> {
     }
     // Beside a still, as in a split screen, the video rightly takes a part of the frame.
     let shares = |clip: &Clip| {
-        let middle = clip.start_us + clip.duration_us / 2;
-        stills(project).iter().any(|[from, to]| (*from..*to).contains(&middle))
+        let near = 100_000;
+        stills(project)
+            .iter()
+            .any(|[from, to]| *from <= clip.start_us + near && clip.start_us + clip.duration_us <= *to + near)
     };
     let main = project.tracks.iter().find(|track| track.kind == TrackKind::Video);
     for clip in main.into_iter().flat_map(|track| &track.clips) {
