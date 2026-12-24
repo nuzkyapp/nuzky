@@ -649,7 +649,12 @@ impl Server {
             }
         }
         let ask = || self.target.clone().call(name.clone(), Value::Object(arguments.clone()));
+        let started = std::time::Instant::now();
         let mut result = ask().await;
+        if claude_code::asks(&context) {
+            let wait = |arguments| self.target.clone().call("job".into(), arguments);
+            result = claude_code::exported(&name, result, started, &context, wait).await;
+        }
         // Claude Code lets a tool take minutes, and each time it asks again costs a request of the whole conversation, so
         // the same outline is waited for here as long as it goes on; other clients give a tool about a minute.
         let patient = context.client_info().is_some_and(|client| client.name == "claude-code");

@@ -41,7 +41,8 @@ pub(crate) mod alone;
 pub(crate) mod panel;
 
 const PREVIEW_CHARS: usize = 400;
-/// How long rough_cut may take with the wait for its export: MCP clients commonly give a tool 60 s.
+/// How long rough_cut may take with the wait for its export when nobody said how long a tool may: MCP clients commonly
+/// give it 60 s.
 const WHOLE_CALL: std::time::Duration = std::time::Duration::from_secs(50);
 /// Things named that an edit put over others.
 const MAX_LIES_OVER: usize = 8;
@@ -290,11 +291,12 @@ impl Backend {
     }
 
     pub fn call(&self, name: &str, arguments: Value) -> Result<CallToolResult> {
+        let started = std::time::Instant::now();
         let result = match self.call_alone(name, &arguments)? {
             Some(result) => result,
             None => self.call_inner(name, arguments)?,
         };
-        let mut result = self.answered(name, result);
+        let mut result = self.answered(name, result, started);
         if let Some(mut answer) = result.structured_content.take() {
             let picture = self.first_frames(name, &answer);
             compact::spare(&mut answer);
@@ -312,26 +314,47 @@ impl Backend {
 
     /// A job a tool starts is waited for here up to `answer_within`, so a job that finishes by then comes back done with
     /// its result, as `job` gives it, and the agent spends no request of its own on waiting; a longer one comes back as it
-    /// runs then. Not recognition, which takes minutes and shows its progress, nor a plugin, which waits 10 s itself.
-    fn answered(&self, name: &str, result: CallToolResult) -> CallToolResult {
+    /// runs then. An export, which comes last and leaves nothing to do meanwhile, is waited for as long as `job` waits,
+    /// counted from the start of the `call`, and as there a message of the user ends the wait. Not recognition, which
+    /// takes minutes and shows its progress, nor a plugin, which waits 10 s itself.
+    fn answered(&self, name: &str, result: CallToolResult, call: std::time::Instant) -> CallToolResult {
         let Some(within) = self.answer_within else { return result };
-        let Some(started) = result.structured_content.as_ref().filter(|started| started["status"] == "running") else {
-            return result;
-        };
-        let Some(id) = started["job_id"].as_str().filter(|_| !matches!(name, "job" | "transcribe" | "run_plugin"))
+        let Some(mut answer) = result.structured_content.clone() else { return result };
+        let started = if name == "rough_cut" { &mut answer["export"] } else { &mut answer };
+        let Some(id) = started["job_id"]
+            .as_str()
+            .filter(|_| started["status"] == "running" && !matches!(name, "job" | "transcribe" | "run_plugin"))
         else {
             return result;
         };
-        let Ok(mut job) = self.host.jobs.wait_for(&self.client.id, id, within, &self.closed) else {
-            return result;
+        let (client, jobs) = (&self.client.id, &self.host.jobs);
+        let waited = match name {
+            "export_video" | "rough_cut" => {
+                let usual = if name == "rough_cut" { WHOLE_CALL } else { within };
+                let within = self.wait_within.unwrap_or(usual).saturating_sub(call.elapsed());
+                let waited = jobs.wait_or_message(client, id, within, &self.closed);
+                self.stay_open();
+                waited
+            }
+            _ => jobs.wait_for(client, id, within, &self.closed),
         };
+        let Ok(mut job) = waited else { return result };
         if let (Some(job), Some(started)) = (job.as_object_mut(), started.as_object()) {
             for (key, value) in started {
                 job.entry(key.clone()).or_insert_with(|| value.clone());
             }
         }
         compact::numbers(&mut job);
-        CallToolResult::structured(job)
+        *started = job;
+        CallToolResult::structured(answer)
+    }
+
+    /// A run stays open for five minutes without calls, counted from the end of a long wait.
+    fn stay_open(&self) {
+        let runs = self.runs.lock().unwrap().clone();
+        if let Err(error) = self.host.session.touch_run(None, |run| runs.contains(run)) {
+            log::warn!("Keeping the run open after a wait: {error:#}");
+        }
     }
 
     /// The call as a client gets it: a failure, or a panic, is the tool's error result.
@@ -546,6 +569,10 @@ impl Backend {
                 if unfiltered {
                     let project = self.media_project(&state.project);
                     value["untranscribed"] = json!(transcript::to_transcribe(&project, &self.host.transcripts));
+                    let exporting = self.host.jobs.running_of(&self.client.id, "export");
+                    if !exporting.is_empty() {
+                        value["exporting"] = json!(exporting);
+                    }
                     video_map::start(&self.host, &self.client.id, &project, state);
                 }
                 Ok(value)
@@ -840,9 +867,7 @@ impl Backend {
                         std::time::Duration::from_secs(timeout),
                         &self.closed,
                     )?;
-                    // A run stays open for five minutes without calls, counted from the end of a long wait.
-                    let runs = self.runs.lock().unwrap().clone();
-                    self.host.session.touch_run(None, |run| runs.contains(run))?;
+                    self.stay_open();
                     Ok(job)
                 } else {
                     self.host.jobs.get_for(Some(&self.client.id), &a.job_id, matches!(a.action, JobAction::Cancel))
@@ -3167,7 +3192,6 @@ impl Backend {
     /// The rough cut of the cut topic in one call, in a run of its own, so one undo step takes it back: cuts what the agent
     /// decided, reframes, captions and keeps the run, then exports. A step that fails discards the run.
     fn rough_cut(&self, args: RoughCut, state: &SessionState) -> Result<Value> {
-        let started = std::time::Instant::now();
         ensure!(!state.read_only, "READ_ONLY: restart with --allow-write");
         ensure!(state.open_run.is_none(), "RUN_ACTIVE: end your run first; rough_cut makes a run of its own");
         ensure!(args.path.is_some() == args.preset.is_some(), "INVALID_ARGUMENTS: give path and preset together");
@@ -3214,14 +3238,7 @@ impl Backend {
         } else if let Some(path) = &args.path {
             // The cut is kept by now, so a failed start of the export comes back beside it rather than instead of it.
             match self.export(parse(json!({"path": path, "preset": args.preset}))?, &self.host.session.state()?) {
-                Ok(mut job) => {
-                    // The whole call waits anyway, so the export of a short video comes back done.
-                    if let (Some(_), Some(id)) = (self.answer_within, job["job_id"].as_str().map(str::to_owned)) {
-                        let within = WHOLE_CALL.saturating_sub(started.elapsed());
-                        job = self.host.jobs.wait_for(&self.client.id, &id, within, &self.closed)?;
-                    }
-                    answer["export"] = job;
-                }
+                Ok(job) => answer["export"] = job,
                 Err(error) => answer["export_error"] = json!(format!("{error:#}")),
             }
         }
