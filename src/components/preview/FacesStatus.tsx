@@ -9,6 +9,7 @@ import { useFollow } from "../../lib/follow";
 import { useReframe } from "../../lib/reframe";
 import { AI_EDITING, undoAction, useAiLocked, useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
+import { openTimelineOf } from "../../lib/timelineViews";
 import { Button } from "../ui";
 
 /**
@@ -19,6 +20,7 @@ import { Button } from "../ui";
 export function FacesStatus() {
   const id = useFaces((s) => s.job);
   const found = useFaces((s) => s.found);
+  const on = useFaces((s) => s.on);
   const moved = useFaces((s) => s.moved);
   const job = useEditor((s) => (id ? s.jobs[id] : undefined));
   const snap = useEditor((s) => s.snap);
@@ -90,8 +92,8 @@ export function FacesStatus() {
       </div>
     );
   }
-  // Findings of another project are not shown in this one.
-  if (!found || found.sessionEpoch !== snap?.sessionEpoch) return null;
+  // Findings of another project or timeline are not shown in this one.
+  if (!found || found.sessionEpoch !== snap?.sessionEpoch || openTimelineOf(snap)?.id !== on) return null;
   const item = found.covered[found.at];
   const count = found.covered.length;
   // The time and kind first: in a narrow preview the label is what gets cut.

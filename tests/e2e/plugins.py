@@ -3,6 +3,8 @@ import shutil
 import time
 from pathlib import Path
 
+from e2e.export_part import EXPORT, close_dialog
+from e2e.timelines import CHECK, CLICK, go, opened, pick
 from e2e.harness import FIXTURES, MACOS, ROOT, TRASH, Bridge, ffprobe, flow, press, wait, webdriver
 
 EXAMPLE = ROOT / 'skills/nuzky-plugin/examples/remove-short-clips'
@@ -504,6 +506,25 @@ def plugin_autorun(r):
     time.sleep(2)
     r.check('the cancelled export never starts when that pass ends',
             not waited.exists() and not r.s.run('return window.__nuzky.store.getState().exportJobId'))
+
+    # Of several timelines each one exported gets the plugins, also those that are not open.
+    close_dialog(r)
+    dismiss_toasts(r)
+    turn_on(r, 'title-card', 'Run before export')
+    had = len(titles(project(r)))
+    r.s.run(CLICK, '[data-new-timeline]')
+    pick(r, 'Duplicate this one')
+    opened(r, 'Timeline 1 copy')
+    r.check('the export dialog opens', open_dialog(r))
+    r.s.run(CHECK, 'Timeline 1')
+    r.s.run('window.__nuzky.answerNextSave(arguments[0])', str(r.work / 'several.mp4'))
+    r.s.run(f'{EXPORT}.click()')
+    job = finished_export(r)
+    r.shot('autorun-several')
+    r.check('both timelines export', job and job['status'] == 'done', job)
+    close_dialog(r)
+    here, there = opened(r, 'Timeline 1 copy') and len(titles(project(r))), go(r, 'Timeline 1') and len(titles(project(r)))
+    r.check('each got its title, and the timeline open before is open again', here == there == had + 1, [had, here, there])
     r.check('no error toast', not r.errors(), r.errors())
 
 

@@ -84,6 +84,8 @@ struct Version {
     made: bool,
     /// Kept beside the project, which never was it (`keep_beside`).
     beside: bool,
+    /// The timeline a version kept beside the project is of; putting it in leaves the others as they are.
+    timeline: Option<String>,
     json: Arc<str>,
 }
 
@@ -155,6 +157,8 @@ struct LineOut<'a> {
     made: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     beside: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timeline: Option<&'a str>,
 }
 
 #[derive(Deserialize)]
@@ -171,6 +175,8 @@ struct Line<'a> {
     made: bool,
     #[serde(default)]
     beside: bool,
+    #[serde(default)]
+    timeline: Option<String>,
     #[serde(borrow, default)]
     project: Option<&'a RawValue>,
 }
@@ -194,6 +200,7 @@ fn line(version: &Version, with_project: bool) -> String {
         since: version.since.as_deref(),
         made: version.made,
         beside: version.beside,
+        timeline: version.timeline.as_deref(),
     };
     let mut line = serde_json::to_string(&meta).expect("plain fields serialize");
     if with_project {
@@ -435,6 +442,7 @@ impl History {
                 since: line.since,
                 made: line.made,
                 beside: line.beside,
+                timeline: line.timeline,
                 json,
             });
         }
@@ -473,7 +481,9 @@ impl History {
         let json = self.versions.iter().find(|v| v.hash == hash).map_or_else(|| Arc::from(json), |v| v.json.clone());
         let label = tip.label.chars().take(200).collect();
         let (at_ms, run_id, since) = (tip.at_ms, tip.run_id, tip.since);
-        self.versions.push(Version { index: self.next, hash, label, at_ms, run_id, since, made: false, beside, json });
+        let timeline = beside.then(|| project.open_timeline().0.to_owned());
+        let index = self.next;
+        self.versions.push(Version { index, hash, label, at_ms, run_id, since, made: false, beside, timeline, json });
         self.next += 1;
         self.evict();
         let version = self.versions.last().expect("just pushed");
@@ -600,6 +610,7 @@ pub fn keep_made(path: &Path, project: &Project, label: &str) -> Result<()> {
         since: None,
         made: true,
         beside: false,
+        timeline: None,
         json: Arc::from(json),
     };
     fs::write(storage::sidecar(path, HISTORY_SUFFIX), line(&version, true)).context("Keeping the first version")
@@ -742,8 +753,10 @@ impl ProjectSession {
     /// The project of a kept version, showing the timeline that restoring it would.
     pub fn kept(&self, target: &Target) -> Result<Project> {
         let inner = self.inner.lock().unwrap();
-        let mut project = inner.version(target)?.1;
-        project.show_change(&inner.editor.project);
+        let (version, mut project) = inner.version(target)?;
+        if version.timeline.is_none() {
+            project.show_change(&inner.editor.project);
+        }
         Ok(project)
     }
 
@@ -795,6 +808,17 @@ impl Inner {
             );
         }
         let project = with_moved_media(&version.json, opened.project, self.migrations)?;
+        let now = &self.editor.project;
+        let project = match &version.timeline {
+            Some(id) if project.has_timelines() || now.has_timelines() => {
+                now.with_timeline(id, &project).map_err(|_| {
+                    anyhow::anyhow!(
+                        "TIMELINE_GONE: The timeline this version was made for is no longer in the project. Undo its deletion, then use the version."
+                    )
+                })?
+            }
+            _ => project,
+        };
         Ok((version, project))
     }
 

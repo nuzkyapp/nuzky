@@ -1377,6 +1377,37 @@ fn script(text: &str) -> Vec<EditCmd> {
     vec![EditCmd::SetScript { text: text.into() }]
 }
 
+/// Agents made a version of the short video; the long one was worked on before the user put it in.
+#[test]
+fn a_version_agents_made_of_one_timeline_leaves_the_others_as_they_are() {
+    let long = nuzky_engine::timelines::FIRST_TIMELINE;
+    let f = Fixture::new();
+    let s = f.open();
+    let short = two_timelines(&s);
+    let look = Project { script: "neon".into(), ..s.state().unwrap().project };
+    let look = s.keep_beside(&look, "Version 1").unwrap().index;
+    s.open_timeline(long).unwrap();
+    s.edit(script("worked on since"), None, Expect::default()).unwrap();
+    drop(s);
+    let s = f.open();
+
+    let scripts = |p: &Project| [short.as_str(), long].map(|id| p.viewing(id).unwrap().script);
+    let kept = s.kept(&Target::Index(look)).unwrap();
+    assert_eq!(
+        (kept.open_timeline().0, scripts(&kept)),
+        (short.as_str(), ["neon", "worked on since"].map(String::from))
+    );
+    let run = s.begin_version_run("Version 1".into(), "user", look).unwrap().run_id;
+    s.replace_in_run(&run, kept).unwrap();
+    s.end_run(&run, EndAction::Keep).unwrap();
+    assert_eq!(scripts(&s.state().unwrap().project), ["neon", "worked on since"]);
+    s.undo().unwrap();
+    assert_eq!(scripts(&s.state().unwrap().project), ["", "worked on since"], "one undo takes the version alone back");
+
+    s.edit(vec![EditCmd::DeleteTimeline { timeline_id: short.clone() }], None, Expect::default()).unwrap();
+    assert!(s.kept(&Target::Index(look)).unwrap_err().to_string().starts_with("TIMELINE_GONE"));
+}
+
 /// Work that began on one timeline ends there after the user went to another, and going there is no undo step, no
 /// version and no reason to refuse the work.
 #[test]

@@ -6,15 +6,17 @@ import { edit, message, runJob, seek, sessionEpoch, useEngine } from '../engine'
 import { say } from '../Messages';
 import { allowVision } from '../models';
 import { onCellular } from '../settings';
-import type { Project } from '../types';
+import type { Project, Snapshot } from '../types';
 import { MAIN_TRACK, select, useEditor } from './state';
 import { sayWithUndo } from './styles';
 
 /** What the last face check found in the open project, and the finding that shows. */
 export const useFaces = create<{ found: (FaceCheck & { at: number }) | null }>(() => ({ found: null }));
 
+const openTimeline = (snapshot: Snapshot | null) => snapshot?.timelines.find((t) => t.open)?.id;
+
 useEngine.subscribe(({ snapshot: now }, { snapshot: before }) => {
-  if (now?.sessionEpoch !== before?.sessionEpoch) useFaces.setState({ found: null });
+  if (now?.sessionEpoch !== before?.sessionEpoch || openTimeline(now) !== openTimeline(before)) useFaces.setState({ found: null });
 });
 
 /** Why there is nothing to check, or null: only what is drawn over the video can cover a face. */
@@ -30,6 +32,7 @@ export async function checkFaces() {
   if (asking) return;
   asking = true;
   const epoch = sessionEpoch();
+  const on = openTimeline(useEngine.getState().snapshot);
   useFaces.setState({ found: null });
   try {
     if (!(await allowVision('reframe', await onCellular())) || epoch !== sessionEpoch()) return;
@@ -38,6 +41,12 @@ export async function checkFaces() {
     if (job.error) throw new Error(job.error);
     const found: FaceCheck = job.result;
     if (found.covered.length === 0) return say(NOTHING_COVERED);
+    const { snapshot } = useEngine.getState();
+    if (openTimeline(snapshot) !== on) {
+      const there = snapshot?.timelines.find((t) => t.id === on);
+      if (there) say(`Something covers a face on “${there.name}”. Open it and check it again to see where.`);
+      return;
+    }
     useFaces.setState({ found: { ...found, at: 0 } });
     // Someone who went on to another panel meanwhile keeps it; the bar over it takes them there.
     const { panel } = useEditor.getState();
