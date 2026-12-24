@@ -305,10 +305,28 @@ pub fn tool_reads(name: &str) -> Option<&'static str> {
     })
 }
 
+/// The tools the AI panel's Claude Code has from a conversation's first request; it loads each other one when the model
+/// asks for it. In a terminal it loads all of them so, as other work there needs none.
+const LOADED_FIRST: &[&str] = &[
+    "get_guide",
+    "get_state",
+    "inspect_frames",
+    "frame_sheet",
+    "get_transcript",
+    "analyze",
+    "job",
+    "rough_cut",
+    "suggest_options",
+];
+
 /// The tools as the AI panel's own agents get them.
 fn panel_catalog() -> Result<Vec<Tool>> {
     let mut tools = catalog()?;
     tools::panel::adapt(&mut tools);
+    for tool in &mut tools {
+        let first = LOADED_FIRST.contains(&tool.name.as_ref());
+        tool.meta.get_or_insert_default().0.insert("anthropic/alwaysLoad".into(), first.into());
+    }
     Ok(tools)
 }
 

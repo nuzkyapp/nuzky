@@ -58,7 +58,7 @@ if len(sys.argv) > 1 and sys.argv[1] == '--version':
             os.remove(os.environ['FAKE_AGENT_LAUNCHER'])
         else:
             os.chmod(sys.argv[0], 0o644)
-    print('codex-cli 0.162.1' if CODEX else '2.1.292 (Claude Code)')
+    print('codex-cli 0.162.1' if CODEX else '2.1.357 (Claude Code)')
     sys.exit(0)
 
 args = sys.argv[1:]
@@ -129,8 +129,8 @@ def emit(obj):
 
 
 # The flags that keep the agent to Nuzky's tools and its own web search; without any of them this is a bug in Nuzky.
-REQUIRED = {'-p': None, '--input-format': 'stream-json', '--output-format': 'stream-json', '--tools': 'WebSearch', '--strict-mcp-config': None,
-            '--permission-mode': 'dontAsk', '--allowedTools': 'mcp__nuzky,WebSearch', '--setting-sources': 'user',
+REQUIRED = {'-p': None, '--input-format': 'stream-json', '--output-format': 'stream-json', '--tools': 'WebSearch,ToolSearch', '--strict-mcp-config': None,
+            '--permission-mode': 'dontAsk', '--allowedTools': 'mcp__nuzky,WebSearch,ToolSearch', '--setting-sources': 'user',
             '--disable-slash-commands': None}
 if CODEX:
     settings = dict(a.split('=', 1) for i, a in enumerate(args) if i and args[i - 1] == '-c')
@@ -254,8 +254,8 @@ if CODEX:
     emit({'type': 'thread.started', 'thread_id': session})
     emit({'type': 'turn.started'})
 else:
-    emit({'type': 'system', 'subtype': 'init', 'session_id': session, 'tools': ['WebSearch', *tools], 'output_style': style,
-          'mcp_servers': [{'name': 'nuzky', 'status': 'connected'}], 'claude_code_version': '2.1.292'})
+    emit({'type': 'system', 'subtype': 'init', 'session_id': session, 'tools': ['WebSearch', 'ToolSearch', *tools], 'output_style': style,
+          'mcp_servers': [{'name': 'nuzky', 'status': 'connected'}], 'claude_code_version': '2.1.357'})
 calls = 0
 items = 0
 
