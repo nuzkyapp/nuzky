@@ -4,7 +4,7 @@ import { create } from "zustand";
 import { send, sendBlocked, useAgent } from "./agent";
 import { api, errorText, plainError } from "./api";
 import { useDock } from "./dock";
-import { PLUGIN_RUN, aiLocked, editClips, enqueue, stopAiRun, undoAction, useEditor, type Toast } from "./store";
+import { PLUGIN_RUN, aiLocked, editClips, editedAt, enqueue, stopAiRun, undoAction, useEditor, type Toast } from "./store";
 import { openTimeline } from "./timelines";
 import { openTimelineOf } from "./timelineViews";
 import { BUILT_IN_EFFECTS, type EffectKind, type EffectParam, type PluginEffect } from "./effects";
@@ -523,7 +523,7 @@ const names = (list: string[]) => (list.length < 2 ? list.join("") : `${list.sli
 /** What the plugin's script threw, as a person reads it: without the code, the place in plugin.js and a bare "Error: ". */
 export const readableError = (text: string) => plainDetail(text).replace(/^plugin\.js(?::\d+)*: /, "").replace(/^Error: /, "");
 
-/** How one plugin's run went. `from` is the revision it started on, so a pass knows its steps follow one another. */
+/** How one plugin's run went. `from` is the revision of the last change before it, so a pass knows its steps follow one another. */
 export type Ran = { plugin: Plugin } & (
   | { did: "changed"; message: string | null; snap: Snapshot; from: number | undefined }
   | { did: "nothing"; message: string | null }
@@ -555,7 +555,8 @@ async function execute(p: Plugin, values: PluginValues, selection: string[], tim
       out.skipped = true;
       return null;
     }
-    out.from = useEditor.getState().snap?.revision;
+    const { snap: before } = useEditor.getState();
+    out.from = before ? editedAt(before) : undefined;
     try {
       const done = await api.runPlugin(p.id, values, selection, timeUs, epoch ?? current, action, file);
       out.message = done.message;
@@ -670,7 +671,7 @@ function announce({ trigger, results, skipped }: PassReport) {
     toast({
       kind: last ? "success" : "info",
       text: ran.length === 1 ? ranText(ran[0], when) : `Plugins ran ${when}. ${ran.map(item).join(" ")}`,
-      action: last && together ? undoAction(last.snap, changed.length) : undefined,
+      action: last && together ? undoAction(last.snap, changed.length, true) : undefined,
     });
   }
   for (const r of results) if (r.did === "failed") toast(failureToast(r, when));

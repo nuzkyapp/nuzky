@@ -269,6 +269,7 @@ pub const COMMANDS: &[&str] = &[
     "template_preview",
     "template_view",
     "terminal_command",
+    "terminal_command_outlives",
     "thumbnail",
     "tile_frames",
     "tile_motion",
