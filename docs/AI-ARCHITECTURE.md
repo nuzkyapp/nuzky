@@ -201,7 +201,7 @@ In whole messages (three runs before and after, `scripts/token-usage.py`) the re
 
 ### Which tools a conversation gets
 
-Since 24 Dec 2026 the panel's own ChatGPT and Claude turns no longer add every tool the conversation names. The guide names many a tool only for a case that may never come, so the cut topic brought eight tools and 18,000 characters where a rough cut calls `analyze` and `rough_cut`.
+Since 24 Dec 2026 the panel's own ChatGPT and Claude turns no longer add every tool the conversation names. The guide names many a tool only for a case that may never come, so the cut topic brought eight tools of 19,700 characters where a rough cut calls `analyze` and `rough_cut`, 8,100 characters.
 
 - **By topic:** each topic of the guide lists the tools its work uses (`crates/mcp/src/guide.rs`), which `tool_list` gives as `_meta["nuzky/topics"]`. Reading a topic adds those; its text is not searched. Topics whose text names only edits, such as `speed` and `look`, now bring apply_edits, which they did not before.
 - **By name:** a tool named in the user's message, in another tool's answer or in a call is added as before, so `TRANSCRIPT_MISSING: transcribe …` brings transcribe.
