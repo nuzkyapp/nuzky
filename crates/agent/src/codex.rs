@@ -40,7 +40,8 @@ const DIRECT: &str = "features.code_mode.direct_only_tool_namespaces=[\"mcp__nuz
 const DEFERRED: &[&str] = &[
     "tool_output_token_limit=50000",
     "mcp_servers.nuzky.tool_input_schema_max_bytes=60000",
-    "features.code_mode.default_exec_yield_time_ms=60000",
+    // Over the longest wait for a job, which would else come back as a request a minute.
+    "features.code_mode.default_exec_yield_time_ms=270000",
 ];
 
 /// Set for `nuzky mcp` when the agent has Nuzky's instructions from the panel. Codex repeats those of the server with
@@ -62,7 +63,7 @@ give wait max_tokens 50000, or a long answer loses its middle. Print each answer
 answer.content) part.type === \"image\" ? image(part) : text(part.text), as a picture printed as text shows nothing. \
 get_state({}), get_transcript({}) and get_guide({topics: [\"cut\"]}) you can call as they are. Before you first call any \
 other tool, read its parameters, of all the tools you are about to use at once: text(ALL_TOOLS.filter(tool => \
-[\"begin_run\", \"end_run\"].includes(tool.name.replace(\"mcp__nuzky__\", \"\")))). The guide's topics name the tools for \
+[\"build_captions\", \"inspect_frames\"].includes(tool.name.replace(\"mcp__nuzky__\", \"\")))). The guide's topics name the tools for \
 each kind of work, so never print the whole list. Make calls that do not wait for each other's answers in one script.";
 
 /// Reads only what Codex itself needs and writes nothing, so image generation cannot take a user's file as a
