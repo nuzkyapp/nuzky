@@ -96,24 +96,11 @@ fn spoken(text: &str) -> String {
         .join(" ")
 }
 
-/// The words heard on the timeline as (start, end, text).
-fn words(backend: &Backend) -> Vec<(i64, i64, String)> {
-    let mut words = Vec::new();
-    let mut cursor = Value::Null;
-    loop {
-        let arguments = if cursor.is_null() { json!({}) } else { json!({"cursor": cursor}) };
-        let page = structured(backend, "get_transcript", arguments);
-        for word in page["words"].as_array().into_iter().flatten() {
-            let (Some(start), Some(end), Some(text)) = (word[1].as_i64(), word[2].as_i64(), word[3].as_str()) else {
-                panic!("get_transcript gives words in another shape: {word}")
-            };
-            words.push((start, end, text.to_owned()));
-        }
-        cursor = page["next_cursor"].clone();
-        if cursor.is_null() {
-            return words;
-        }
-    }
+/// The words heard on the timeline as (start, end, text), from the project itself: what get_transcript answers is among
+/// what a change of the tools' answers changes.
+fn words(host: &Host, project: &Project) -> Vec<(i64, i64, String)> {
+    let heard = nuzky_mcp::transcript::derive(project, &host.transcripts).unwrap();
+    heard.words.into_iter().map(|word| (word.start_us, word.end_us, word.text.trim().to_owned())).collect()
 }
 
 fn cut_words(backend: &Backend, duration: i64) -> Vec<String> {
@@ -121,8 +108,8 @@ fn cut_words(backend: &Backend, duration: i64) -> Vec<String> {
     let mut from = 0;
     loop {
         let page = structured(backend, "get_waveform", json!({"each_cut": true, "range_us": [from, duration]}));
-        for cut in page["cuts"].as_array().into_iter().flatten() {
-            if cut["split_words"].as_array().is_some_and(|split| !split.is_empty()) {
+        for cut in page["cuts"].as_array().expect("get_waveform lists cuts") {
+            if !cut["split_words"].as_array().expect("a cut lists split_words").is_empty() {
                 problems.push(format!("the cut at {} takes part of {}", cut["t_us"], cut["split_words"]));
             }
         }
@@ -422,7 +409,7 @@ fn one_message_to_an_agent() {
     let reader = Client { id: new_id(), access: Access::Write };
     let backend = Backend::shared(host.clone(), &path, reader).unwrap().answering_jobs();
     let (project, checks) = (&state.project, &spec.checks);
-    let words = words(&backend);
+    let words = words(&host, project);
     let mut problems = content_problems(project, &words, checks);
     if let Some(aspect) = checks.aspect {
         problems.extend(picture_problems(project, aspect));
