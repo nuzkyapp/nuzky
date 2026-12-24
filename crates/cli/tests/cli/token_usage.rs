@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use nuzky_agent::{AgentEvent, AgentId, ChatGptRequest, ClaudeRequest, McpServer, Turn, TurnRequest};
 use nuzky_core::agent_panel::{AgentPanel, PromptContext, for_claude, in_app_tools, message};
 use nuzky_engine::edit::new_id;
-use nuzky_engine::model::{AssetKind, Clip, ClipContent, Project, TrackKind};
+use nuzky_engine::model::{AssetKind, Clip, ClipContent, LetterCase, Project, TrackKind};
 use nuzky_mcp::{Access, Backend, Client, ipc::Listener};
 use nuzky_session::{Mode, ProjectSession, host::Host, transcripts::Record};
 use serde::Deserialize;
@@ -171,6 +171,18 @@ fn yellow(colour: &str) -> bool {
     matches!((part(1), part(3), part(5)), (Some(190..), Some(150..), Some(..=130)))
 }
 
+/// Whether the next caption begins a sentence; "..." is one broken off.
+fn ends_a_sentence(text: &str) -> bool {
+    let text = text.trim_end_matches(|c: char| c.is_whitespace() || "\"'”’)»]".contains(c));
+    text.ends_with(['.', '?', '!']) && !text.ends_with("..")
+}
+
+/// A first word in small letters; one such as "iPhone" is written so.
+fn begins_small(text: &str) -> bool {
+    let word = text.split(|c: char| !c.is_alphanumeric()).find(|word| !word.is_empty()).unwrap_or_default();
+    word.starts_with(char::is_lowercase) && !word.contains(char::is_uppercase)
+}
+
 fn caption_problems(project: &Project, words: &[(i64, i64, String)], checks: &Checks) -> Vec<String> {
     let mut problems = Vec::new();
     let clips: Vec<_> = project.tracks.iter().filter(|track| track.is_captions()).flat_map(|t| &t.clips).collect();
@@ -184,6 +196,23 @@ fn caption_problems(project: &Project, words: &[(i64, i64, String)], checks: &Ch
         .collect();
     if !uncaptioned.is_empty() {
         problems.push(format!("{} words without a caption: {}", uncaptioned.len(), uncaptioned.join(" ")));
+    }
+    for track in project.tracks.iter().filter(|track| track.is_captions()) {
+        let mut captions: Vec<_> = track
+            .clips
+            .iter()
+            .filter_map(|clip| match &clip.content {
+                ClipContent::Text { text, style, .. } => Some((clip.start_us, text, style.letter_case)),
+                _ => None,
+            })
+            .collect();
+        captions.sort_by_key(|caption| caption.0);
+        for (i, (at, text, case)) in captions.iter().enumerate() {
+            let begins = i == 0 || ends_a_sentence(captions[i - 1].1);
+            if begins && *case == LetterCase::None && begins_small(text) {
+                problems.push(format!("the caption {text:?} at {:.1} s begins small", *at as f64 / 1e6));
+            }
+        }
     }
     let texts = clips.iter().filter_map(|clip| match &clip.content {
         ClipContent::Text { text, style, .. } => Some((text, style)),
