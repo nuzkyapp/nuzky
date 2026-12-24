@@ -457,7 +457,11 @@ fn cli_request(
         .collect();
     env.push((nuzky_mcp::bridge::CONVERSATION_VAR.to_owned(), owner));
     let tools = match agent {
-        AgentId::Antigravity | AgentId::Opencode => nuzky_mcp::tool_list().map_err(err)?,
+        AgentId::Antigravity => {
+            env.push((nuzky_mcp::parts::LIMIT_VAR.to_owned(), nuzky_agent::ANTIGRAVITY_ANSWER_BYTES.to_string()));
+            nuzky_mcp::parts::tool_list().map_err(err)?
+        }
+        AgentId::Opencode => nuzky_mcp::tool_list().map_err(err)?,
         _ => Value::Null,
     };
     let instructions = match agent {

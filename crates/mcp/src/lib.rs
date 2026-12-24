@@ -29,6 +29,7 @@ mod offered;
 pub mod own_voices;
 mod pacing;
 mod params;
+pub mod parts;
 pub mod phone;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod plugin_data;
@@ -171,6 +172,8 @@ struct Server {
     tools: Arc<Vec<Tool>>,
     /// The part of them listed so far; none lists them all.
     offered: Option<Arc<offered::Offered>>,
+    /// Long answers, for a client that hands on only short ones.
+    parts: Option<Arc<parts::Parts>>,
 }
 
 /// Text results up to this many characters reach Claude Code's model; it keeps longer ones, and by default any
@@ -654,12 +657,25 @@ impl ServerHandler for Server {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let (name, peer) = (request.name.to_string(), context.peer.clone());
+        if let Some(parts) = &self.parts {
+            let arguments = Value::Object(request.arguments.clone().unwrap_or_default());
+            if name == parts::READ_MORE {
+                return Ok(parts.read(arguments).into());
+            }
+            if let Some(refused) = parts.refuse(&name, &arguments) {
+                return Ok(refused.into());
+            }
+        }
         let result = self.answer(request, context).await;
         if let Some(offered) = &self.offered {
             let answer = serde_json::to_value(&result.content).unwrap_or_default();
             offered.add(&self.tools, &name, &answer, &peer).await;
         }
-        Ok(result.into())
+        Ok(match &self.parts {
+            Some(parts) => parts.first(&name, result),
+            None => result,
+        }
+        .into())
     }
 
     async fn list_resources(
@@ -693,6 +709,10 @@ impl ServerHandler for Server {
                 ErrorData::invalid_params("No EDIT.md yet: Nuzky writes one as it learns from the creator's videos (Your style in the app, or nuzky style learn)", None)
             })?,
             _ => return Err(ErrorData::invalid_params("Unknown Nuzky resource", None)),
+        };
+        let text = match &self.parts {
+            Some(parts) => parts.resource(&request.uri, text),
+            None => text,
         };
         Ok(ReadResourceResult::new(vec![ResourceContents::text(text, request.uri)]).into())
     }

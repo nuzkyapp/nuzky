@@ -143,11 +143,16 @@ fn end_with_app(remote: Arc<crate::ipc::Remote>) -> Result<()> {
 
 fn serve(target: Target) -> Result<()> {
     let target = Arc::new(target);
-    let tools = if std::env::var_os(CONVERSATION_VAR).is_some() { panel_catalog()? } else { catalog()? };
+    let parts = crate::parts::Parts::from_env();
+    let mut tools = if std::env::var_os(CONVERSATION_VAR).is_some() { panel_catalog()? } else { catalog()? };
+    if parts.is_some() {
+        tools.push(crate::parts::tool()?);
+    }
     let server = Server {
         target: target.clone(),
         tools: Arc::new(tools),
         offered: crate::offered::Offered::of_the_conversation().map(Arc::new),
+        parts: parts.map(Arc::new),
     };
     let runtime =
         tokio::runtime::Builder::new_multi_thread().enable_all().build().context("MCP_FAILED: starting runtime")?;
