@@ -264,6 +264,8 @@ On 24 Dec 2026 the answers that were left got shorter too (`crates/mcp/src/findi
 
 Both models read the new answers as exactly as the old: the takes to keep and delete, what is wrong with each, a cut with its file, words and what lies over it, the loudest moment and the level of a part, the beat, the drops and the beats of a part, the edits that place B-roll, the looks to trust and how an export ended, 12 questions asked at least three times of each model in each form. The one slip after the change was a bracket too many around the right numbers, which 12 more tries did not repeat. Reading ten minutes of loudness took ChatGPT about 10,000 tokens of output before and under 1,000 after, and Opus 5.6 used up 16,000 without an answer before, where 1,600 now do.
 
+In whole messages, three short cuts before and three after in turns, the answers of `analyze` fell from 2,310 to 1,170 tokens a message with Claude in the panel and its input from 285,819 to 284,689, 0.4 %, in four requests each time. ChatGPT took four or five requests before and four to six after, as it looked at more or fewer frames, and 55,246 and 58,599 tokens; its runs of four requests took 42,489 and 41,932. All twelve passed their checks. What these answers save shows in long videos and in the work that asks for them, not in a short cut.
+
 ### Which tools a conversation gets
 
 Since 24 Dec 2026 the panel's own ChatGPT and Claude turns no longer add every tool the conversation names. The guide names many a tool only for a case that may never come, so the cut topic brought eight tools of 19,700 characters where a rough cut calls `analyze` and `rough_cut`, 8,100 characters.
