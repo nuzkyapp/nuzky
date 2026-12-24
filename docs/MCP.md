@@ -1268,7 +1268,7 @@ The models `transcribe` can use, with their size and how many words each gets wr
       "name": "Fast",
       "recommended": false,
       "size_mb": 141,
-      "times_quicker_than_most_accurate": 6,
+      "times_quicker_than_most_accurate": 3,
       "words_wrong_percent": {
         "cs": 74.9,
         "de": 25.2,
@@ -1289,7 +1289,7 @@ The models `transcribe` can use, with their size and how many words each gets wr
       "name": "Balanced",
       "recommended": false,
       "size_mb": 465,
-      "times_quicker_than_most_accurate": 3,
+      "times_quicker_than_most_accurate": 2,
       "words_wrong_percent": {
         "cs": 46.4,
         "de": 11.3,

@@ -84,5 +84,5 @@ wgpu-core-deps-windows-linux-android = { git = "https://github.com/nuzkyapp/wgpu
 wgpu-hal = { git = "https://github.com/nuzkyapp/wgpu", rev = "16923b98656308c7dcd34b35b41c52677ba19724" }
 wgpu-naga-bridge = { git = "https://github.com/nuzkyapp/wgpu", rev = "16923b98656308c7dcd34b35b41c52677ba19724" }
 wgpu-types = { git = "https://github.com/nuzkyapp/wgpu", rev = "16923b98656308c7dcd34b35b41c52677ba19724" }
-whisper-rs = { git = "https://github.com/nuzkyapp/whisper-rs", rev = "2da676180f70237d77874b93a50129a45ff061c5" }
-whisper-rs-sys = { git = "https://github.com/nuzkyapp/whisper-rs", rev = "2da676180f70237d77874b93a50129a45ff061c5" }
+whisper-rs = { git = "https://github.com/nuzkyapp/whisper-rs", rev = "a570901ab5dcc55d556ad4bd846e7c9c6b312611" }
+whisper-rs-sys = { git = "https://github.com/nuzkyapp/whisper-rs", rev = "a570901ab5dcc55d556ad4bd846e7c9c6b312611" }

@@ -7897,7 +7897,7 @@ dependencies = [
 [[package]]
 name = "whisper-rs"
 version = "0.16.0"
-source = "git+https://github.com/nuzkyapp/whisper-rs?rev=2da676180f70237d77874b93a50129a45ff061c5#2da676180f70237d77874b93a50129a45ff061c5"
+source = "git+https://github.com/nuzkyapp/whisper-rs?rev=a570901ab5dcc55d556ad4bd846e7c9c6b312611#a570901ab5dcc55d556ad4bd846e7c9c6b312611"
 dependencies = [
  "libc",
  "whisper-rs-sys",
@@ -7906,7 +7906,7 @@ dependencies = [
 [[package]]
 name = "whisper-rs-sys"
 version = "0.15.0"
-source = "git+https://github.com/nuzkyapp/whisper-rs?rev=2da676180f70237d77874b93a50129a45ff061c5#2da676180f70237d77874b93a50129a45ff061c5"
+source = "git+https://github.com/nuzkyapp/whisper-rs?rev=a570901ab5dcc55d556ad4bd846e7c9c6b312611#a570901ab5dcc55d556ad4bd846e7c9c6b312611"
 dependencies = [
  "bindgen 0.72.1",
  "cfg-if",

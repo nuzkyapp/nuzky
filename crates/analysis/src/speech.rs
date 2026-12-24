@@ -619,8 +619,9 @@ pub(crate) struct Mapping {
 }
 
 impl Mapping {
+    /// Where the word lies in the region. Its middle stays before the region's end, as words belong to regions by it.
     fn nearest(&self, start_us: i64, end_us: i64) -> Range {
-        let (from, to) = (sample_us(self.source_start), sample_us(self.source_start + self.len));
+        let (from, to) = (sample_us(self.source_start), sample_us(self.source_start + self.len) - 1);
         let place = |us: i64| (us - sample_us(self.compact_start) + from).clamp(from, to);
         Range { start_us: place(start_us), end_us: place(end_us) }
     }
