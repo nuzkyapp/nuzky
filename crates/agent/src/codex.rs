@@ -4,8 +4,10 @@ use crate::event::{AgentEvent, ErrorCode, ToolStatus, web_search_input};
 use crate::turn::{SYSTEM, Step, TurnRequest};
 use crate::user_env::user_command;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
+use std::sync::{LazyLock, Mutex};
 
 /// Everything that would give Codex a tool besides Nuzky's, its image generation and its web search. `-c` rather
 /// than `--disable`, since Codex refuses to start on a feature name it no longer knows but only warns about a setting.
@@ -26,10 +28,42 @@ const OFF: &[&str] = &[
     "features.goals=false",
     "features.browser_use=false",
     "features.computer_use=false",
-    // Current models call tools from JavaScript in `exec`, and Codex reports none of those calls;
-    // offered directly, every Nuzky call shows in the panel.
-    "features.code_mode.direct_only_tool_namespaces=[\"mcp__nuzky\"]",
 ];
+
+/// Every Nuzky tool in every request, for a Codex that does not report the calls its models make from JavaScript in
+/// `exec`, so they show in the panel.
+const DIRECT: &str = "features.code_mode.direct_only_tool_namespaces=[\"mcp__nuzky\"]";
+
+/// For a Codex that reports those calls: its models find Nuzky's tools from `exec` when they need them. An answer or a
+/// tool's parameters come whole, where Codex cuts the middle out of a long transcript and the fields out of
+/// apply_edits, and a script waits for a job as long as Nuzky's tools do.
+const DEFERRED: &[&str] = &[
+    "tool_output_token_limit=50000",
+    "mcp_servers.nuzky.tool_input_schema_max_bytes=60000",
+    "features.code_mode.default_exec_yield_time_ms=60000",
+];
+
+/// Set for `nuzky mcp` when the agent has Nuzky's instructions from the panel. Codex repeats those of the server with
+/// every tool its model looks up.
+pub const INSTRUCTED_VAR: &str = "NUZKY_INSTRUCTED";
+
+/// The first Codex that reports the calls made from `exec`, checked with a real model.
+const REPORTS_NESTED_CALLS: (u32, u32) = (0, 178);
+
+fn defers(version: Option<&str>) -> bool {
+    let mut parts = version.unwrap_or_default().split('.').map(|part| part.parse::<u32>().ok());
+    matches!((parts.next().flatten(), parts.next().flatten()),
+        (Some(major), Some(minor)) if (major, minor) >= REPORTS_NESTED_CALLS)
+}
+
+const FROM_EXEC: &str = "Nuzky's tools are in exec: the guide's get_state is tools.mcp__nuzky__get_state(arguments). \
+Begin every script with the line // @exec: {\"max_output_tokens\": 50000}, or a long answer loses its middle, and print \
+each answer with for (const part of answer.content) part.type === \"image\" ? image(part) : text(part.text), as a \
+picture printed as text shows nothing. Call get_state({}), get_transcript({}) and get_guide({topics: [\"cut\"]}) right \
+away. Before you first call any other tool, read its parameters, of all the tools you are about to use at once: \
+text(ALL_TOOLS.filter(tool => [\"begin_run\", \"end_run\"].includes(tool.name.replace(\"mcp__nuzky__\", \"\")))). The \
+guide's topics name the tools for each kind of work, so never print the whole list. Make calls that do not wait for \
+each other's answers in one script.";
 
 /// Reads only what Codex itself needs and writes nothing, so image generation cannot take a user's file as a
 /// reference and send it to OpenAI. The generation is offered only with a paid ChatGPT login. It saves the image under
@@ -49,6 +83,38 @@ const LIMITS_READS: bool = !cfg!(windows);
 
 const IMAGES: &str = "When the user asks for a picture that is not in the project, such as a background, a sticker or a \
 cover, you may make it with image_gen.imagegen. Then import the PNG at the path it gives with import_media and place it.";
+
+/// More than this does not fit a command line on Windows with the rest, so it goes with the message.
+const LONGEST_INSTRUCTIONS: usize = 18_000;
+
+/// Nuzky's instructions as each conversation last got them, by Codex's id of it. Codex keeps the developer instructions a
+/// conversation started with, so ones that changed since, as when the creator's style did, go with the next message.
+static TOLD: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
+
+/// What a conversation has to know besides `SYSTEM` when the tools do not come with every request.
+fn guidance(req: &TurnRequest) -> String {
+    format!("{FROM_EXEC}\n\n{}", req.mcp.instructions)
+}
+
+/// Whether a new conversation gets its guidance in the developer instructions.
+fn in_settings(req: &TurnRequest) -> bool {
+    !req.resume && req.mcp.instructions.len() <= LONGEST_INSTRUCTIONS && !crate::claude::by_cmd(&req.exe)
+}
+
+/// The message as Codex reads it on stdin, after Nuzky's instructions when the conversation does not have them as they
+/// are now. Called directly, the tools bring the instructions of their server with every request.
+pub(crate) fn message(req: &TurnRequest) -> String {
+    let told = req.resume && TOLD.lock().unwrap().get(&req.session) == Some(&req.mcp.instructions);
+    if !defers(req.version.as_deref()) || told || in_settings(req) {
+        return req.prompt.text.clone();
+    }
+    format!(
+        "<nuzky_instructions>\nNuzky's instructions as they are now, in place of any earlier ones.\n\n{}\n\
+         </nuzky_instructions>\n\n{}",
+        guidance(req),
+        req.prompt.text
+    )
+}
 
 /// A TOML string, which a JSON string also is.
 fn string(s: &str) -> String {
@@ -91,13 +157,21 @@ pub(crate) fn command(req: &TurnRequest) -> Command {
     // Codex still loads global AGENTS.md: neither ignore flag nor project_doc_max_bytes disables it.
     c.args(["--json", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check"]);
     let sandbox = if LIMITS_READS { MINIMAL_READS } else { READ_ONLY };
-    let mut settings: Vec<String> = OFF.iter().chain(sandbox).map(|s| s.to_string()).collect();
+    let deferred = defers(req.version.as_deref());
+    let tools = if deferred { DEFERRED } else { &[DIRECT] };
+    let mut settings: Vec<String> = OFF.iter().chain(tools).chain(sandbox).map(|s| s.to_string()).collect();
     settings.push(format!("mcp_servers.nuzky.command={}", string(&req.mcp.command.to_string_lossy())));
     settings.push(format!("mcp_servers.nuzky.args={}", Value::from(req.mcp.args.clone())));
     settings.extend(req.mcp.env.iter().map(|(k, v)| format!("mcp_servers.nuzky.env.{k}={}", string(v))));
+    if deferred {
+        settings.push(format!("mcp_servers.nuzky.env.{INSTRUCTED_VAR}=\"1\""));
+    }
     settings.push("mcp_servers.nuzky.required=true".into());
     settings.push("mcp_servers.nuzky.default_tools_approval_mode=\"approve\"".into());
-    let instructions = if LIMITS_READS { format!("{SYSTEM} {IMAGES}") } else { SYSTEM.to_owned() };
+    let mut instructions = if LIMITS_READS { format!("{SYSTEM} {IMAGES}") } else { SYSTEM.to_owned() };
+    if deferred && in_settings(req) {
+        instructions += &format!(" {}", guidance(req));
+    }
     settings.push(format!("developer_instructions={}", string(&instructions)));
     for setting in &settings {
         c.args(["-c", setting]);
@@ -149,6 +223,8 @@ pub(crate) struct Parser {
     thread: Option<String>,
     /// Whether Codex has kept the conversation: a turn that failed before anything happened cannot be resumed.
     kept: bool,
+    /// Nuzky's instructions the turn started with, until the conversation has them.
+    told: Option<String>,
 }
 
 fn code(message: &str) -> ErrorCode {
@@ -163,7 +239,12 @@ fn code(message: &str) -> ErrorCode {
 
 impl Parser {
     pub(crate) fn new(turn: u32) -> Parser {
-        Parser { turn, thread: None, kept: false }
+        Parser { turn, thread: None, kept: false, told: None }
+    }
+
+    /// Remembers the instructions a conversation that needs them from Nuzky got, once Codex has kept the turn.
+    pub(crate) fn telling(self, req: &TurnRequest) -> Parser {
+        Parser { told: defers(req.version.as_deref()).then(|| req.mcp.instructions.clone()), ..self }
     }
 
     /// The conversation the next message resumes, once Codex has kept it.
@@ -172,6 +253,16 @@ impl Parser {
     }
 
     pub(crate) fn line(&mut self, line: &str) -> Vec<Step> {
+        let steps = self.read(line);
+        if self.kept
+            && let (Some(thread), Some(told)) = (&self.thread, self.told.take())
+        {
+            TOLD.lock().unwrap().insert(thread.clone(), told);
+        }
+        steps
+    }
+
+    fn read(&mut self, line: &str) -> Vec<Step> {
         let Ok(v) = serde_json::from_str::<Value>(line) else { return Vec::new() };
         match v["type"].as_str() {
             Some("thread.started") => {
@@ -336,37 +427,46 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_command_gives_codex_only_nuzkys_tools_and_resumes_by_its_id() {
-        let req = TurnRequest {
+    fn request(version: &str) -> TurnRequest {
+        TurnRequest {
             agent: crate::AgentId::Codex,
             exe: "codex".into(),
-            version: None,
+            version: Some(version.into()),
             session: "01a12779-e1a0-7391-8130-1242bc8fb459".into(),
             resume: true,
             fork_of: None,
             model: None,
             effort: None,
-            prompt: Message { text: String::new(), images: vec!["/tmp/a b.jpg".into()] },
+            prompt: Message { text: "Cut it".into(), images: vec!["/tmp/a b.jpg".into()] },
             cwd: PathBuf::new(),
             mcp: McpServer {
                 command: "/opt/Nuzky \"app\"".into(),
                 args: vec!["mcp".into(), "--project".into(), "/home/u/a b.nuzky".into()],
                 env: vec![("XDG_RUNTIME_DIR".into(), "/run/user/1000".into())],
                 tools: serde_json::Value::Null,
-                instructions: String::new(),
+                instructions: "Read the guide.".into(),
             },
-        };
-        let args: Vec<String> = command(&req).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        }
+    }
+
+    fn args(req: &TurnRequest) -> Vec<String> {
+        command(req).get_args().map(|a| a.to_string_lossy().into_owned()).collect()
+    }
+
+    /// The setting as Codex parses it: TOML that reads back as what Nuzky meant.
+    fn setting(args: &[String], key: &str) -> Option<Value> {
+        let value = args.iter().find_map(|a| a.strip_prefix(&format!("{key}=")))?;
+        Some(serde_json::to_value(&toml::from_str::<toml::Table>(&format!("v = {value}")).unwrap()["v"]).unwrap())
+    }
+
+    #[test]
+    fn the_command_gives_codex_only_nuzkys_tools_and_resumes_by_its_id() {
+        let args = args(&request("0.177.0"));
         assert_eq!(args[..3], ["exec", "resume", "--json"]);
         assert_eq!(args[args.len() - 3..], ["--image=/tmp/a b.jpg", "01a12779-e1a0-7391-8130-1242bc8fb459", "-"]);
         assert!(args.contains(&"--ignore-user-config".into()) && args.contains(&"features.shell_tool=false".into()));
         assert_eq!(args.iter().any(|a| a.starts_with("sandbox_mode=")), cfg!(windows));
-        // Each setting is TOML that reads back as what Nuzky meant, as Codex parses it.
-        let setting = |key: &str| {
-            let value = args.iter().find_map(|a| a.strip_prefix(&format!("{key}="))).unwrap();
-            serde_json::to_value(&toml::from_str::<toml::Table>(&format!("v = {value}")).unwrap()["v"]).unwrap()
-        };
+        let setting = |key: &str| setting(&args, key).unwrap();
         assert_eq!(setting("mcp_servers.nuzky.command"), json!("/opt/Nuzky \"app\""));
         assert_eq!(setting("mcp_servers.nuzky.args"), json!(["mcp", "--project", "/home/u/a b.nuzky"]));
         assert_eq!(setting("mcp_servers.nuzky.env.XDG_RUNTIME_DIR"), json!("/run/user/1000"));
@@ -380,5 +480,38 @@ mod tests {
             assert_eq!(setting("default_permissions"), json!("nuzky"));
             assert_eq!(setting("permissions.nuzky.filesystem"), json!({":minimal": "read"}));
         }
+    }
+
+    #[test]
+    fn a_codex_that_reports_calls_from_exec_finds_the_tools_there_and_always_has_the_instructions_of_now() {
+        let direct = "features.code_mode.direct_only_tool_namespaces";
+        for old in [Some("0.177.4"), Some("nightly"), None] {
+            let req = TurnRequest { version: old.map(str::to_owned), ..request("") };
+            assert!(setting(&args(&req), direct).is_some(), "{old:?}");
+            assert_eq!(message(&req), "Cut it", "{old:?}");
+        }
+        let resumed = request("0.178.0");
+        let new = TurnRequest { resume: false, ..resumed.clone() };
+        assert_eq!(setting(&args(&new), direct), None);
+        let told = |req: &TurnRequest| {
+            let settings = setting(&args(req), "developer_instructions").unwrap();
+            let guidance = guidance(req);
+            (settings.as_str().unwrap().ends_with(&guidance), message(req).contains(&guidance))
+        };
+        assert_eq!(told(&new), (true, false));
+        // One begun before Nuzky started or on an older Codex.
+        assert_eq!(told(&resumed), (false, true));
+        let mut p = Parser::new(7).telling(&resumed);
+        p.line(r#"{"type":"thread.started","thread_id":"01a12779-e1a0-7391-8130-1242bc8fb459"}"#);
+        assert_eq!(told(&resumed), (false, true));
+        p.line(r#"{"type":"turn.completed"}"#);
+        assert_eq!(told(&resumed), (false, false));
+        let mut changed = resumed;
+        changed.mcp.instructions = "Read the guide. No captions.".into();
+        assert!(message(&changed).contains("No captions.") && message(&changed).ends_with("\n\nCut it"));
+        // What does not fit a command line goes with the first message.
+        let long = McpServer { instructions: "é".repeat(LONGEST_INSTRUCTIONS), ..new.mcp.clone() };
+        assert_eq!(told(&TurnRequest { mcp: long, ..new.clone() }), (false, true));
+        assert_eq!(told(&TurnRequest { exe: "codex.cmd".into(), ..new }), (false, true));
     }
 }
