@@ -1782,7 +1782,8 @@ impl Default for Transform {
 
 /// A layer's masks from the first to the last, each adding to what the ones before it show or taking away from it.
 /// Without any the whole layer shows; a first mask that takes away starts from the whole layer.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(try_from = "KeptMasks", into = "KeptMasks")]
 pub struct Masks(pub Vec<Mask>);
 
 impl std::ops::Deref for Masks {
@@ -1795,18 +1796,6 @@ impl std::ops::Deref for Masks {
 impl From<Mask> for Masks {
     fn from(mask: Mask) -> Self {
         Self(vec![mask])
-    }
-}
-
-impl Serialize for Masks {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        KeptMasks::from(self.clone()).serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for Masks {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        KeptMasks::deserialize(deserializer)?.try_into().map_err(serde::de::Error::custom)
     }
 }
 
@@ -2647,6 +2636,12 @@ impl Project {
 
     pub fn asset(&self, id: &str) -> Option<&Asset> {
         self.assets.iter().find(|a| a.id == id)
+    }
+
+    /// The file a media clip plays; `None` for the other kinds of clips.
+    pub fn clip_asset(&self, clip: &Clip) -> Option<&Asset> {
+        let ClipContent::Media { asset_id, .. } = &clip.content else { return None };
+        self.asset(asset_id)
     }
 
     /// The clips that wait for footage, one for each shot, in the order they play: the lowest of those on top of each

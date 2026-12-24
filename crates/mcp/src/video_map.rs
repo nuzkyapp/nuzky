@@ -151,8 +151,7 @@ pub(crate) fn needed(project: &Project) -> Vec<(Asset, Vec<i64>)> {
     let on_timeline = project.tracks.iter().filter(|t| t.kind != TrackKind::Audio && !t.hidden).flat_map(|t| &t.clips);
     let samples = if duration > 0 { sample_times(project, (0, duration)) } else { Vec::new() };
     for clip in on_timeline {
-        let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
-        let Some(asset) = project.asset(asset_id).filter(|a| shows_picture(a) && !unreadable(a)) else { continue };
+        let Some(asset) = project.clip_asset(clip).filter(|a| shows_picture(a) && !unreadable(a)) else { continue };
         let times: Vec<i64> = samples
             .iter()
             .filter(|&&t| clip.start_us <= t && t < clip.end_us())

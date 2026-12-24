@@ -146,13 +146,7 @@ pub fn music_clip<'a>(project: &'a Project, id: Option<&str>) -> Result<(&'a Tra
             }
         }
     };
-    let sound = match &clip.content {
-        ClipContent::Media { asset_id, .. } => project.asset(asset_id).is_some_and(nuzky_engine::audio::has_audio),
-        ClipContent::Text { .. }
-        | ClipContent::Adjustment { .. }
-        | ClipContent::Shape { .. }
-        | ClipContent::Graphic { .. } => false,
-    };
+    let sound = project.clip_asset(clip).is_some_and(nuzky_engine::audio::has_audio);
     ensure!(
         track.kind == TrackKind::Audio && sound,
         "INVALID_ARGUMENTS: music_clip_id must name a clip with sound on an audio track"

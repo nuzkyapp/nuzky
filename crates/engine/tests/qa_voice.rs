@@ -8,7 +8,7 @@ use nuzky_engine::{
     export::{ExportOptions, export},
     media::probe,
     model::*,
-    voice::{ensure_voice_pcm, voice_pcm_path},
+    voice::{ensure_voice_pcm, path_for},
 };
 use qa_support::*;
 use std::{path::Path, process::Command, sync::atomic::AtomicBool};
@@ -114,11 +114,11 @@ fn clean_voice_plays_and_exports_the_cleaned_cache_and_raw_without_it() {
     let raw = pcm(&raw_path);
     let at = |cache: &[f32], from: usize, frames: usize| cache[from * CHANNELS..(from + frames) * CHANNELS].to_vec();
     // Before the cleaned cache exists, a clip with Clean voice plays the original.
-    assert!(!voice_pcm_path(&cache, &asset).exists());
+    assert!(!path_for(&cache, &raw_path).exists());
     assert!(mix(&clean, SECOND / 2, 960) == at(&raw, SECOND / 2, 960), "silence while the cleaned sound is prepared");
 
     let voice_path = ensure_voice_pcm(&cache, &asset, Stem::Full, |_| Ok(())).unwrap();
-    assert_eq!(voice_path, voice_pcm_path(&cache, &asset));
+    assert_eq!(voice_path, path_for(&cache, &raw_path));
     assert_eq!(voice_path.parent(), Some(cache.join("voice").as_path()));
     let voice = pcm(&voice_path);
     assert_eq!(voice.len(), raw.len(), "the cleaned sound is as long as the raw");

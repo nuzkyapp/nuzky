@@ -257,8 +257,7 @@ pub fn missing_at(cache_dir: &Path, project: &Project, times: &[i64]) -> Vec<(As
     for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Video) {
         for (t, clip) in times.iter().flat_map(|&t| visible_clips(track, t).map(move |v| (t, v.clip))) {
             let marks = marks_of(clip);
-            let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
-            let Some(asset) = project.asset(asset_id).filter(|_| !marks.is_empty()) else { continue };
+            let Some(asset) = project.clip_asset(clip).filter(|_| !marks.is_empty()) else { continue };
             let at = shown_at(clip, asset, t);
             let Some((mark, backward)) = followed(marks, at) else { continue };
             let track = Track { mark: marks[mark].clone(), backward, to: chunk_of(at) };
@@ -543,8 +542,7 @@ fn seen_of(path: PathBuf) -> Option<SeenFrames> {
 /// The report of a clip with an object; `None` without one.
 pub fn report(cache_dir: &Path, project: &Project, clip: &Clip) -> Option<Report> {
     let marks = marks_of(clip);
-    let ClipContent::Media { asset_id, .. } = &clip.content else { return None };
-    let asset = project.asset(asset_id).filter(|_| !marks.is_empty())?;
+    let asset = project.clip_asset(clip).filter(|_| !marks.is_empty())?;
     let key = file_key(&asset.path);
     let step = (project.frame_duration_us().round() as i64).max(1);
     let mut report = Report::default();

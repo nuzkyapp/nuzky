@@ -7,14 +7,13 @@
 //! raw cache by clips with Clean voice on. It has the raw cache's length and every sound on the same
 //! sample, so cuts, crossfades, waveforms and word times do not move.
 
-use std::fs::File;
-use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use nnnoiseless::DenoiseState;
 
-use crate::audio::{Pcm, lock_cache, pcm_path, remove_older_versions, with_blocks};
+use crate::audio::{lock_cache, remove_older_versions, rewrite, with_blocks};
+use crate::loudness::Biquad;
 use crate::model::{Asset, CHANNELS, SAMPLE_RATE, Stem};
 use crate::stems::{ensure_stem, sources, stem_path};
 
@@ -48,13 +47,8 @@ const _: () = assert!(CHANNELS == 2, "the caches are stereo");
 /// Part of the progress bar the cache it reads takes when that is made first.
 const SOURCE_SHARE: f32 = 0.3;
 
-/// Where the cleaned sound of `asset` is cached: beside the raw cache's revision, with both versions in
-/// the name, so a change of the source, the extraction or the processing makes a new one.
-pub fn voice_pcm_path(cache_dir: &Path, asset: &Asset) -> PathBuf {
-    path_for(cache_dir, &pcm_path(cache_dir, asset))
-}
-
-/// The cleaned cache made from the cache at `source`: the raw one, a part of it, or the one without reverb.
+/// The cleaned cache made from the cache at `source`: the raw one, a part of it, or the one without reverb. Its name
+/// has both versions, so a change of the source, the extraction or the processing makes a new one.
 pub fn path_for(cache_dir: &Path, source: &Path) -> PathBuf {
     let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     cache_dir.join("voice").join(format!("{stem}.{VERSION}.f32"))
@@ -85,7 +79,7 @@ pub fn ensure_cleaned(
     let path = path_for(cache_dir, source);
     let _lock = lock_cache(&path, &mut |_| progress(0.0))?;
     if !path.exists() {
-        clean_file(source, &path, progress)?;
+        rewrite(source, &path, |samples, out| clean(samples, out, progress))?;
         let kinds = sources().map(|source| {
             let echo = with_blocks(format!("{source}.{}.{VERSION}", crate::dereverb::VERSION));
             [with_blocks(format!("{source}.{VERSION}")), echo].concat()
@@ -93,24 +87,6 @@ pub fn ensure_cleaned(
         remove_older_versions(&path, asset, &kinds.concat());
     }
     Ok(path)
-}
-
-fn clean_file(raw: &Path, out: &Path, progress: impl FnMut(f32) -> Result<()>) -> Result<()> {
-    let pcm = Pcm::open(raw).with_context(|| format!("Reading {}", raw.display()))?;
-    let tmp = out.with_file_name(format!(".nuzky-voice-{}.part", crate::edit::new_id()));
-    let file = File::options().write(true).create_new(true).open(&tmp)?;
-    let result = (|| {
-        let mut writer = BufWriter::with_capacity(1 << 20, file);
-        clean(pcm.samples(), |frames| Ok(writer.write_all(bytemuck::cast_slice(frames))?), progress)?;
-        writer.flush()?;
-        drop(writer);
-        std::fs::rename(&tmp, out)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        std::fs::remove_file(&tmp).ok();
-    }
-    result
 }
 
 /// Cleans interleaved stereo `input`, handing the result to `out` in order. The output has exactly
@@ -210,14 +186,6 @@ impl Channel {
     }
 }
 
-/// Transposed direct form II in f64, which an 80 Hz corner at 48 kHz needs for precision.
-#[derive(Clone, Copy)]
-struct Biquad {
-    b: [f64; 3],
-    a: [f64; 2],
-    z: [f64; 2],
-}
-
 impl Biquad {
     /// RBJ cookbook high-pass.
     fn high_pass(hz: f64, q: f64) -> Self {
@@ -227,13 +195,6 @@ impl Biquad {
         let a0 = 1.0 + alpha;
         let b = [(1.0 + cos) / 2.0, -(1.0 + cos), (1.0 + cos) / 2.0].map(|v| v / a0);
         Self { b, a: [-2.0 * cos / a0, (1.0 - alpha) / a0], z: [0.0; 2] }
-    }
-
-    fn run(&mut self, x: f64) -> f64 {
-        let y = self.b[0] * x + self.z[0];
-        self.z[0] = self.b[1] * x - self.a[0] * y + self.z[1];
-        self.z[1] = self.b[2] * x - self.a[1] * y;
-        y
     }
 }
 

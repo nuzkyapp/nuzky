@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use memmap2::Mmap;
 
 use crate::effects::transition_window;
@@ -80,6 +80,30 @@ impl Pcm {
     pub fn frames(&self) -> usize {
         self.samples().len() / CHANNELS
     }
+}
+
+/// Makes the cache `out` from the one at `raw`: `make` gets its samples and hands over what it writes in order. It
+/// appears whole by a rename, and nothing of it stays when `make` fails.
+pub(crate) fn rewrite(
+    raw: &Path,
+    out: &Path,
+    make: impl FnOnce(&[f32], &mut dyn FnMut(&[f32]) -> Result<()>) -> Result<()>,
+) -> Result<()> {
+    let pcm = Pcm::open(raw).with_context(|| format!("Reading {}", raw.display()))?;
+    let tmp = out.with_file_name(format!(".nuzky-sound-{}.part", crate::edit::new_id()));
+    let file = File::options().write(true).create_new(true).open(&tmp)?;
+    let result = (|| {
+        let mut writer = BufWriter::with_capacity(1 << 20, file);
+        make(pcm.samples(), &mut |frames| Ok(writer.write_all(bytemuck::cast_slice(frames))?))?;
+        writer.flush()?;
+        drop(writer);
+        std::fs::rename(&tmp, out)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        std::fs::remove_file(&tmp).ok();
+    }
+    result
 }
 
 pub fn has_audio(asset: &Asset) -> bool {
@@ -298,23 +322,20 @@ pub fn sound_only_in(cache_dir: &Path, asset: &Asset) -> Option<Mono> {
 }
 
 fn one_side(path: &Path) -> Result<Option<Mono>> {
-    let mut file = File::open(path)?;
-    let frames = file.metadata()?.len() as usize / (CHANNELS * 4);
+    let pcm = Pcm::open(path)?;
+    let frames = pcm.frames();
     let look = SIDE_LOOK.min(frames);
     let looks = if frames <= SIDE_LOOK * SIDE_LOOKS { frames.div_ceil(look.max(1)) } else { SIDE_LOOKS };
-    let mut buffer = vec![0f32; look * CHANNELS];
     let mut power = [0f64; CHANNELS];
     let mut counted = 0usize;
     for i in 0..looks {
         let first = if looks > 1 { (frames - look) * i / (looks - 1) } else { 0 };
-        file.seek(SeekFrom::Start((first * CHANNELS * 4) as u64))?;
-        let read = read_full(&mut file, bytemuck::cast_slice_mut(&mut buffer))? / 4 / CHANNELS;
-        for frame in buffer[..read * CHANNELS].as_chunks::<CHANNELS>().0 {
+        for frame in pcm.samples()[first * CHANNELS..(first + look) * CHANNELS].as_chunks::<CHANNELS>().0 {
             for (sum, s) in power.iter_mut().zip(frame) {
                 *sum += (*s as f64).powi(2);
             }
         }
-        counted += read;
+        counted += look;
     }
     let [left, right] = power.map(|p| p / counted.max(1) as f64);
     Ok(if left.max(right) < AUDIBLE_POWER {
@@ -685,21 +706,11 @@ impl Mixer {
         let Some(Prepared { path, pcm, wet, levels }) = self.prepared(asset, clip) else { return };
         let speed = *speed as f64;
         let samples = pcm.samples();
-        let origins: Vec<(f64, f64)> = clips
-            .iter()
-            .map(|clip| {
-                let ClipContent::Media { source_in_us, .. } = &clip.content else { unreachable!("clips of one sound") };
-                let samples = |us: i64| us as f64 * SAMPLE_RATE as f64 / 1_000_000.0;
-                (samples(*source_in_us), samples(clip.start_us))
-            })
-            .collect();
-        let speeds: Vec<f64> = clips
-            .iter()
-            .map(|clip| match &clip.content {
-                ClipContent::Media { speed, .. } => *speed as f64,
-                _ => 1.0,
-            })
-            .collect();
+        let timings: Vec<Timing> = clips.iter().filter_map(timing).collect();
+        let exact = |us: i64| us as f64 * SAMPLE_RATE as f64 / 1_000_000.0;
+        let origins: Vec<(f64, f64)> =
+            timings.iter().map(|(start, _, source_in, ..)| (exact(*source_in), exact(*start))).collect();
+        let speeds: Vec<f64> = timings.iter().map(|(_, _, _, speed, ..)| *speed as f64).collect();
         let starts: Vec<i64> = clips.iter().map(|clip| us_to_samples(clip.start_us)).collect();
         let of = |i: i64| starts.partition_point(|&s| s <= i).max(1) - 1;
         let final_piece = clips.len() - 1;
@@ -730,7 +741,7 @@ impl Mixer {
         let key = RackKey {
             effects: *effects,
             files: (path.clone(), wet.as_ref().map(|w| w.0.clone()), levels.is_some()),
-            clips: clips.iter().filter_map(timing).collect(),
+            clips: timings,
             settings: (*dereverb, *normalize, *leveler, *mono, *keep_pitch),
             crossfades: [incoming, outgoing],
         };
@@ -842,16 +853,12 @@ impl Mixer {
                 frames[(i - from) as usize] = resample.frame(&stretched, first, i - place).map(|s| s * gain);
             }
         };
-        let fades: Vec<(i64, i64, i64, i64)> = clips
-            .iter()
-            .map(|clip| {
-                let ClipContent::Media { fade_in_us, fade_out_us, .. } = &clip.content else { return (0, 0, 0, 0) };
-                let at = us_to_samples;
-                (at(clip.start_us), at(clip.end_us()), at(*fade_in_us), at(*fade_out_us))
-            })
-            .collect();
+        let at = |(start, length, .., fade_in, fade_out): &Timing| {
+            [*start, start + length, *fade_in, *fade_out].map(us_to_samples)
+        };
+        let fades: Vec<[i64; 4]> = key.clips.iter().map(at).collect();
         let fade = |i: i64| {
-            let (from, until, fade_in, fade_out) = fades[of(i)];
+            let [from, until, fade_in, fade_out] = fades[of(i)];
             gain_at(i, begin, finish, (EDGE_FADE, EDGE_FADE), windows[0], windows[1])
                 * fade_gain(i, from, until, fade_in, fade_out)
         };
@@ -1288,11 +1295,9 @@ fn gain_at(
     gain
 }
 
-/// Peak envelope for waveform drawing, `per_second` buckets of 0..=255.
-pub fn peaks(pcm: &Pcm, per_second: u32) -> Vec<u8> {
-    let samples = pcm.samples();
-    let bucket = (SAMPLE_RATE / per_second.max(1)) as usize * CHANNELS;
-    samples.chunks(bucket.max(CHANNELS)).map(|c| peak(loudest(0.0, c))).collect()
+/// The waveform peaks of interleaved stereo `samples`, `PEAKS_PER_SECOND` of 0..=255.
+pub fn peaks(samples: &[f32]) -> Vec<u8> {
+    samples.chunks(PEAK_FRAMES * CHANNELS).map(|c| peak(loudest(0.0, c))).collect()
 }
 
 fn loudest(from: f32, samples: &[f32]) -> f32 {
@@ -1397,19 +1402,9 @@ pub fn waveform_peaks(cache_dir: &Path, asset: &Asset, stem: Stem, from: usize, 
     if std::fs::metadata(&peaks).is_ok_and(|p| p.len() as usize == total) {
         return Ok((read_bytes(&peaks, from, to)?, true));
     }
-    let mut file = File::open(&pcm)?;
-    file.seek(SeekFrom::Start((from * PEAK_FRAMES * CHANNELS * 4) as u64))?;
-    let mut buffer = vec![0f32; 64 * PEAK_FRAMES * CHANNELS];
-    let mut out = Vec::with_capacity(to - from);
-    while out.len() < to - from {
-        let want = ((to - from - out.len()) * PEAK_FRAMES * CHANNELS).min(buffer.len());
-        let read = read_full(&mut file, bytemuck::cast_slice_mut(&mut buffer[..want]))? / 4 / CHANNELS * CHANNELS;
-        out.extend(buffer[..read].chunks(PEAK_FRAMES * CHANNELS).map(|c| peak(loudest(0.0, c))));
-        if read < want {
-            break;
-        }
-    }
-    Ok((out, true))
+    let pcm = Pcm::open(&pcm)?;
+    let end = (to * PEAK_FRAMES).min(pcm.frames());
+    Ok((self::peaks(&pcm.samples()[from * PEAK_FRAMES * CHANNELS..end * CHANNELS]), true))
 }
 
 /// All waveform peaks of `asset`'s sound from their file, once its cache is prepared. None before, and
@@ -1427,18 +1422,6 @@ fn read_bytes(path: &Path, from: usize, to: usize) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     file.take(to.saturating_sub(from) as u64).read_to_end(&mut out)?;
     Ok(out)
-}
-
-/// Fills `buffer` unless the file ends first; returns how much it read.
-fn read_full(file: &mut File, buffer: &mut [u8]) -> Result<usize> {
-    let mut read = 0;
-    while read < buffer.len() {
-        match file.read(&mut buffer[read..])? {
-            0 => break,
-            n => read += n,
-        }
-    }
-    Ok(read)
 }
 
 /// The header of a WAV file with `frames` samples of 16-bit mono PCM at `rate`.
@@ -2094,7 +2077,7 @@ mod tests {
             hum + if (1.52..1.74).contains(&t) { syllables(t) } else { 0.0 }
         });
         let raw = pcm_path(&cache.join("hum"), &hummed.assets[0]);
-        std::fs::write(peaks_for(&raw), peaks(&Pcm::open(&raw).unwrap(), PEAKS_PER_SECOND)).unwrap();
+        std::fs::write(peaks_for(&raw), peaks(Pcm::open(&raw).unwrap().samples())).unwrap();
         let cleaned: Vec<f32> = (0..96_000)
             .map(|n| n as f64 / 48_000.0)
             .flat_map(|t| [if (1.52..1.74).contains(&t) { syllables(t) } else { 0.0 }; CHANNELS])

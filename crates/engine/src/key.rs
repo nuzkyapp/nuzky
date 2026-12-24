@@ -217,10 +217,7 @@ fn look(cache_dir: &Path, clip: &Clip, asset: &Asset, t_us: i64) -> Result<Look>
 fn clip_of<'a>(project: &'a Project, clip_id: &str) -> Result<(&'a Clip, &'a Asset)> {
     let clip = project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == clip_id);
     let clip = clip.with_context(|| format!("Unknown clip {clip_id}"))?;
-    let asset = match &clip.content {
-        ClipContent::Media { asset_id, .. } => project.asset(asset_id).filter(|a| a.kind != AssetKind::Audio),
-        _ => None,
-    };
+    let asset = project.clip_asset(clip).filter(|a| a.kind != AssetKind::Audio);
     Ok((clip, asset.context("Only video and image clips have a screen to remove")?))
 }
 

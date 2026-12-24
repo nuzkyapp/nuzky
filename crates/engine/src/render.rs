@@ -406,8 +406,7 @@ fn stands_in(project: &Project, transform: &Transform, size: (f32, f32)) -> bool
 fn footage_hidden(project: &Project, over: &Clip, t_us: i64) -> bool {
     let below = project.tracks.iter().take_while(|t| !t.clips.iter().any(|c| c.id == over.id));
     below.filter(|t| t.id != crate::edit::MAIN_TRACK).flat_map(|t| visible_clips(t, t_us)).any(|shown| {
-        let ClipContent::Media { asset_id, .. } = &shown.clip.content else { return false };
-        let Some(asset) = project.asset(asset_id) else { return false };
+        let Some(asset) = project.clip_asset(shown.clip) else { return false };
         stands_in(project, &framing_at(shown.clip, t_us), fitted(project, asset))
     })
 }
@@ -638,8 +637,7 @@ fn full_hd_side(project: &Project, clip: &Clip, layer: &Layer, k: f32, max_side:
         let side = |axis: usize| (effect.shown[axis] as f32 * full / k).min(effect.whole_grid[axis] as f32);
         return side(0).max(side(1));
     }
-    let ClipContent::Media { asset_id, .. } = &clip.content else { return REFERENCE_SIDE as f32 };
-    let Some(asset) = project.asset(asset_id) else { return REFERENCE_SIDE as f32 };
+    let Some(asset) = project.clip_asset(clip) else { return REFERENCE_SIDE as f32 };
     let (w, h) = decode_resolution(project, clip, asset, full, max_side, 1.0, false);
     w.max(h) as f32
 }
@@ -1326,13 +1324,7 @@ impl Renderer {
             .tracks
             .iter()
             .flat_map(|t| &t.clips)
-            .filter_map(|c| match &c.content {
-                ClipContent::Media { asset_id, .. } => Some((c, project.asset(asset_id)?)),
-                ClipContent::Text { .. }
-                | ClipContent::Adjustment { .. }
-                | ClipContent::Shape { .. }
-                | ClipContent::Graphic { .. } => None,
-            })
+            .filter_map(|c| Some((c, project.clip_asset(c)?)))
             .flat_map(|(c, asset)| {
                 let copy = copies.as_mut().and_then(|copies| copies.find(project, c, asset));
                 [Some(asset.path.clone()), copy.map(|copy| copy.id())]
@@ -1429,12 +1421,8 @@ impl Renderer {
     fn prefetch(&mut self, project: &Project, t_us: i64, k: f32) {
         let reverse = self.reverse;
         for (clip, first) in project.tracks.iter().flat_map(|track| upcoming(track, t_us, reverse)) {
-            let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
-            let Some(asset) =
-                project.asset(asset_id).filter(|a| a.kind != AssetKind::Audio && a.width > 0 && a.height > 0)
-            else {
-                continue;
-            };
+            let pictured = |a: &&Asset| a.kind != AssetKind::Audio && a.width > 0 && a.height > 0;
+            let Some(asset) = project.clip_asset(clip).filter(pictured) else { continue };
             let steadied = self.camera(project, clip).map_or(1.0, |camera| camera.zoom());
             let copy = self.copy(project, clip, asset);
             let side = self.gpu.max_texture_dimension();
@@ -1544,8 +1532,7 @@ impl Renderer {
     ) -> Result<Option<(Image, Quad)>> {
         let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK);
         let Some(shown) = main.and_then(|main| visible_clips(main, t_us).next()) else { return Ok(None) };
-        let ClipContent::Media { asset_id, .. } = &shown.clip.content else { return Ok(None) };
-        let Some(asset) = project.asset(asset_id) else { return Ok(None) };
+        let Some(asset) = project.clip_asset(shown.clip) else { return Ok(None) };
         let mut clip = shown.clip.clone();
         if let ClipContent::Media { background, cutout, .. } = &mut clip.content {
             *background = Background::None;
@@ -2222,8 +2209,7 @@ fn person_top(
     let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK)?;
     let visible = visible_clips(main, t_us).next().filter(|v| v.transition.is_none())?;
     let clip = visible.clip;
-    let ClipContent::Media { asset_id, .. } = &clip.content else { return None };
-    let asset = project.asset(asset_id)?;
+    let asset = project.clip_asset(clip)?;
     let source_t = if asset.kind == AssetKind::Image { 0 } else { source_time(clip, t_us).min(asset.duration_us - 1) };
     let matte = mattes.alpha(&asset.path, source_t, source_t)?;
     let ((w, h), pixels) = crate::matte::upright_pixels((matte.width, matte.height), asset);
@@ -2342,8 +2328,7 @@ pub fn shots_over(project: &Project, cache_dir: &Path, ranges: &[(i64, i64)]) ->
 fn head_in(project: &Project, mattes: &mut Mattes, text: &mut TextRenderer, t_us: i64) -> Option<Option<Head>> {
     let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK)?;
     let visible = visible_clips(main, t_us).next()?;
-    let ClipContent::Media { asset_id, .. } = &visible.clip.content else { return None };
-    let asset = project.asset(asset_id)?;
+    let asset = project.clip_asset(visible.clip)?;
     let source_t =
         if asset.kind == AssetKind::Image { 0 } else { source_time(visible.clip, t_us).min(asset.duration_us - 1) };
     if mattes.nobody(&asset.path) {

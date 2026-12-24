@@ -719,9 +719,7 @@ impl ProjectSession {
             }
             for clip in project.tracks.iter().filter(|t| t.id == nuzky_engine::edit::MAIN_TRACK).flat_map(|t| &t.clips)
             {
-                if let nuzky_engine::model::ClipContent::Media { asset_id, .. } = &clip.content
-                    && let Some(asset) = project.asset(asset_id)
-                {
+                if let Some(asset) = project.clip_asset(clip) {
                     match assets.iter_mut().find(|a| a.id == asset.id) {
                         Some(known) => *known = asset.clone(),
                         None => assets.push(asset.clone()),

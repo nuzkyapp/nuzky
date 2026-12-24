@@ -12,15 +12,13 @@
 //! raw cache's length and every sound on the same sample. Clips mix it with the original by their
 //! Reduce echo share.
 
-use std::fs::File;
-use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use realfft::RealFftPlanner;
 use realfft::num_complex::Complex32;
 
-use crate::audio::{Pcm, lock_cache, remove_older_versions, with_blocks};
+use crate::audio::{lock_cache, remove_older_versions, rewrite, with_blocks};
 use crate::model::{Asset, CHANNELS, SAMPLE_RATE, Stem};
 use crate::stems::{ensure_stem, sources, stem_path};
 
@@ -78,28 +76,12 @@ pub fn ensure_dereverb_pcm(
     let path = path_for(cache_dir, &source);
     let _lock = lock_cache(&path, &mut |_| progress(source_share))?;
     if !path.exists() {
-        process_file(&source, &path, |p| progress(source_share + p * (1.0 - source_share)))?;
+        rewrite(&source, &path, |samples, out| {
+            dereverb(samples, out, |p| progress(source_share + p * (1.0 - source_share)))
+        })?;
         remove_older_versions(&path, asset, &sources().map(|s| with_blocks(format!("{s}.{VERSION}"))).concat());
     }
     Ok(path)
-}
-
-fn process_file(raw: &Path, out: &Path, progress: impl FnMut(f32) -> Result<()>) -> Result<()> {
-    let pcm = Pcm::open(raw).with_context(|| format!("Reading {}", raw.display()))?;
-    let tmp = out.with_file_name(format!(".nuzky-dereverb-{}.part", crate::edit::new_id()));
-    let file = File::options().write(true).create_new(true).open(&tmp)?;
-    let result = (|| {
-        let mut writer = BufWriter::with_capacity(1 << 20, file);
-        dereverb(pcm.samples(), |frames| Ok(writer.write_all(bytemuck::cast_slice(frames))?), progress)?;
-        writer.flush()?;
-        drop(writer);
-        std::fs::rename(&tmp, out)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        std::fs::remove_file(&tmp).ok();
-    }
-    result
 }
 
 /// Takes the reverb out of interleaved stereo `input`, handing the result to `out` in order. The

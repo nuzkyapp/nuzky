@@ -4297,8 +4297,7 @@ impl Backend {
         let wide: Vec<String> = main(&project)
             .into_iter()
             .filter(|clip| {
-                let ClipContent::Media { asset_id, .. } = &clip.content else { return false };
-                let bars = project.asset(asset_id).is_some_and(|a| {
+                let bars = project.clip_asset(clip).is_some_and(|a| {
                     a.kind == nuzky_engine::model::AssetKind::Video
                         && a.width as f64 / a.height.max(1) as f64 > 1.1 * width as f64 / height as f64
                 });

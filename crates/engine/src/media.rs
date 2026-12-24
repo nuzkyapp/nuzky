@@ -2086,7 +2086,7 @@ mod tests {
             extract_pcm_with_peaks(path, &out, &peaks, |_| Ok(())).unwrap();
             // Peaks written during the extraction are those of the finished samples, filled gaps and dropped
             // overlaps included.
-            let finished = crate::audio::peaks(&crate::audio::Pcm::open(&out).unwrap(), 50);
+            let finished = crate::audio::peaks(crate::audio::Pcm::open(&out).unwrap().samples());
             assert_eq!(std::fs::read(&peaks).unwrap(), finished, "{}", path.display());
             let samples: Vec<f32> = bytemuck::cast_slice(&std::fs::read(&out).unwrap()).to_vec();
             // Peak level between two times in seconds.

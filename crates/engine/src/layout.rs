@@ -34,13 +34,7 @@ pub fn targets<'a>(project: &'a Project, clip_ids: Option<&[String]>) -> Result<
         .filter(|(_, t)| t.kind == TrackKind::Video)
         .flat_map(|(ti, t)| t.clips.iter().map(move |c| (ti, c)))
         .collect();
-    let pictured = |clip: &'a Clip| match &clip.content {
-        ClipContent::Media { asset_id, .. } => project.asset(asset_id).filter(|a| a.kind != AssetKind::Audio),
-        ClipContent::Text { .. }
-        | ClipContent::Adjustment { .. }
-        | ClipContent::Shape { .. }
-        | ClipContent::Graphic { .. } => None,
-    };
+    let pictured = |clip: &'a Clip| project.clip_asset(clip).filter(|a| a.kind != AssetKind::Audio);
     let chosen: Vec<&Clip> = match clip_ids {
         Some(ids) => {
             for id in ids {

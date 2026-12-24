@@ -18,7 +18,7 @@ use ffmpeg_next as ff;
 use crate::audio::lock_cache;
 use crate::edit::MAIN_TRACK;
 use crate::effects::transition_window;
-use crate::matte::{CHUNK_US, WHOLE_CLIP, chunk_of, shown_chunks, shown_span, shown_until};
+use crate::matte::{CHUNK_US, WHOLE_CLIP, chunk_of, runs_of, shown_chunks, shown_span, shown_until, unmade};
 use crate::media::{Pieces, VideoDecoder, file_key, is_hdr, matrix, set_sws_colorspace, sws_colorspace};
 use crate::model::{Asset, AssetKind, Clip, ClipContent, Project};
 
@@ -106,15 +106,7 @@ pub fn needed(project: &Project) -> Vec<(Asset, BTreeSet<i64>)> {
 
 /// What `needed` asks for that is not made yet.
 pub fn missing(cache_dir: &Path, project: &Project) -> Vec<(Asset, BTreeSet<i64>)> {
-    needed(project)
-        .into_iter()
-        .filter_map(|(asset, chunks)| {
-            let key = file_key(&asset.path);
-            let left: BTreeSet<i64> =
-                chunks.into_iter().filter(|&c| !chunk_path(cache_dir, &key, c, asset.kind).exists()).collect();
-            (!left.is_empty()).then_some((asset, left))
-        })
-        .collect()
+    unmade(needed(project), |asset, key, c| chunk_path(cache_dir, key, c, asset.kind))
 }
 
 /// The first of `chunks` of `asset` that is not made yet, which a job making them works on.
@@ -251,13 +243,7 @@ pub fn prepare(
     }
     let total = pictures(asset, &todo.iter().copied().collect());
     let mut done = 0.0;
-    let mut runs: Vec<(i64, i64)> = Vec::new();
-    for c in todo {
-        match runs.last_mut() {
-            Some(run) if run.1 + 1 == c => run.1 = c,
-            _ => runs.push((c, c)),
-        }
-    }
+    let runs = runs_of(todo);
     let mut decoder = VideoDecoder::open(Path::new(&asset.path))?;
     for run in runs {
         copy_run(&into, &mut decoder, run, enhance, &mut |pictures| {

@@ -109,15 +109,28 @@ fn cut_out(project: &Project) -> impl Fn(&Clip) -> Vec<(i64, i64)> + '_ {
 /// The chunks of the main track's files that show in the parts of the timeline `ranges` and are not made yet.
 pub fn missing_in(cache_dir: &Path, project: &Project, ranges: &[(i64, i64)]) -> Vec<(Asset, BTreeSet<i64>)> {
     let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK);
-    let mut files = shown_chunks(project, |clip, _| {
+    let files = shown_chunks(project, |clip, _| {
         if main.is_some_and(|t| t.clips.iter().any(|c| c.id == clip.id)) { ranges.to_vec() } else { Vec::new() }
     });
-    for (asset, chunks) in &mut files {
+    unmade(files, |_, key, c| chunk_path(cache_dir, key, c))
+}
+
+/// `files` with only the chunks that are not at their `path` yet, without the files that have them all.
+pub(crate) fn unmade(
+    files: Vec<(Asset, BTreeSet<i64>)>,
+    path: impl Fn(&Asset, &str, i64) -> PathBuf,
+) -> Vec<(Asset, BTreeSet<i64>)> {
+    let left = files.into_iter().map(|(asset, mut chunks)| {
         let key = file_key(&asset.path);
-        chunks.retain(|&c| !chunk_path(cache_dir, &key, c).exists());
-    }
-    files.retain(|(_, chunks)| !chunks.is_empty());
-    files
+        chunks.retain(|&c| !path(&asset, &key, c).exists());
+        (asset, chunks)
+    });
+    left.filter(|(_, chunks)| !chunks.is_empty()).collect()
+}
+
+/// The first and last of each run of consecutive `chunks`, which decodes in one pass.
+pub(crate) fn runs_of(chunks: Vec<i64>) -> Vec<(i64, i64)> {
+    chunks.chunk_by(|a, b| a + 1 == *b).map(|run| (run[0], run[run.len() - 1])).collect()
 }
 
 /// When clip `i` of a track is last shown: the outgoing clip of a transition plays on past its end, the incoming one
@@ -146,8 +159,7 @@ pub(crate) fn shown_chunks(
     let mut files: Vec<(Asset, BTreeSet<i64>)> = Vec::new();
     for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Video && !t.hidden) {
         for (i, clip) in track.clips.iter().enumerate() {
-            let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
-            let Some(asset) = project.asset(asset_id).filter(|a| a.kind != AssetKind::Audio) else { continue };
+            let Some(asset) = project.clip_asset(clip).filter(|a| a.kind != AssetKind::Audio) else { continue };
             let parts = wants(clip, asset);
             if parts.is_empty() {
                 continue;
@@ -298,8 +310,7 @@ pub fn missing_at(cache_dir: &Path, project: &Project, times: &[i64]) -> Vec<Gla
     let mut files: Vec<Glance> = Vec::new();
     for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Video) {
         for (t, clip) in times.iter().flat_map(|&t| visible_clips(track, t).map(move |v| (t, v.clip))) {
-            let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
-            let Some(asset) = project.asset(asset_id).filter(|a| a.kind != AssetKind::Audio) else { continue };
+            let Some(asset) = project.clip_asset(clip).filter(|a| a.kind != AssetKind::Audio) else { continue };
             let within = |parts: Vec<(i64, i64)>| parts.iter().any(|&(from, to)| (from..to).contains(&t));
             if !within(cut_out(clip)) {
                 continue;
@@ -349,19 +360,11 @@ pub fn prepare_held(cache_dir: &Path, asset: &Asset, look: i64, subject: &mut Su
     let (upright, shown) = upright_pixels(size, asset);
     let middle = held_at_us(asset, look);
     let mut found = Vec::new();
-    let mut frame = None;
     if !decoder.is_image() {
         decoder.seek(middle)?;
     }
-    while let Some((t, next)) = decoder.next_frame()? {
-        if frame.is_some() && t > middle {
-            break;
-        }
-        frame = Some((t, next));
-        if decoder.is_image() {
-            break;
-        }
-    }
+    let [covering, next] = decoder.frame_covering(middle, [None, None])?;
+    let frame = covering.or(next);
     let mut mattes = Mattes::new(cache_dir.to_path_buf());
     let person = frame.as_ref().and_then(|(t, _)| mattes.alpha(&asset.path, middle, *t));
     if let (Some((t, frame)), Some(person)) = (frame, person) {
@@ -378,10 +381,7 @@ pub fn prepare_held(cache_dir: &Path, asset: &Asset, look: i64, subject: &mut Su
         for (&i, &a) in shown.iter().zip(&kept) {
             alpha[i] = a;
         }
-        let mut encoder = png::Encoder::new(&mut found, size.0, size.1);
-        encoder.set_color(png::ColorType::Grayscale);
-        encoder.set_compression(png::Compression::Fast);
-        encoder.write_header()?.write_image_data(&alpha).context("Encoding what a person holds")?;
+        found = encoded(&alpha, size)?;
     }
     let dir = path.parent().unwrap_or(cache_dir);
     std::fs::create_dir_all(dir).context("CACHE_UNAVAILABLE: writing what a person holds")?;
@@ -490,14 +490,7 @@ pub fn prepare(
     let source = Path::new(&asset.path);
     let mut decoder = VideoDecoder::open(source)?;
     let mut nobody = Nobody::until_seen(cache_dir, &key)?;
-    // Runs of consecutive chunks decode in one pass.
-    let mut runs: Vec<(i64, i64)> = Vec::new();
-    for c in todo {
-        match runs.last_mut() {
-            Some(run) if run.1 + 1 == c => run.1 = c,
-            _ => runs.push((c, c)),
-        }
-    }
+    let runs = runs_of(todo);
     let fps = if asset.fps > 0.0 { asset.fps.min(240.0) } else { 30.0 };
     let total = if decoder.is_image() {
         1.0

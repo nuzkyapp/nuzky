@@ -306,11 +306,7 @@ impl Project {
         if self.open_timeline().0 == id {
             return Ok(());
         }
-        let to = self
-            .timelines
-            .iter()
-            .position(|t| t.id == id)
-            .ok_or_else(|| anyhow!("UNKNOWN_TIMELINE: the project has no timeline {id}"))?;
+        let to = self.timeline_at(id)?;
         let content = self.take_content();
         if let Some(from) = self.timelines.iter_mut().find(|t| t.content.is_none()) {
             from.content = Some(Closed(Arc::new(content)));
@@ -519,10 +515,9 @@ impl Project {
         let name = name.map(|n| timeline_name(&n)).transpose()?.unwrap_or_else(|| self.free_name());
         let mut content = TimelineContent::empty(self.canvas.clone());
         content.caption_look = self.caption_look.clone();
-        let own = self.canvas.clone();
         self.insert_timeline(self.timelines.len(), name, content)?;
         match size {
-            Some((width, height)) => self.resize(width, height, &own),
+            Some((width, height)) => self.resize(width, height),
             None => Ok(()),
         }
     }
@@ -541,23 +536,15 @@ impl Project {
         };
         let mut content = self.viewing(id)?.take_content();
         renew_clip_ids(&mut content);
-        let own = content.canvas.clone();
         self.insert_timeline(at + 1, name, content)?;
         match size {
-            Some((width, height)) => self.resize(width, height, &own),
+            Some((width, height)) => self.resize(width, height),
             None => Ok(()),
         }
     }
 
-    fn resize(&mut self, width: u32, height: u32, from: &Canvas) -> Result<()> {
-        self.apply(EditCmd::SetCanvas {
-            width,
-            height,
-            background: Some(from.background.clone()),
-            background_blur: None,
-            fps: None,
-        })
-        .map(|_| ())
+    fn resize(&mut self, width: u32, height: u32) -> Result<()> {
+        self.apply(EditCmd::SetCanvas { width, height, background: None, background_blur: None, fps: None }).map(|_| ())
     }
 
     pub(crate) fn rename_timeline(&mut self, id: &str, name: &str) -> Result<()> {

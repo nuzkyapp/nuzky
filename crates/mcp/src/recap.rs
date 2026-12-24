@@ -21,15 +21,8 @@ pub fn raw_import(project: &Project, kept: &[Asset]) -> Result<Project> {
     raw.word_corrections = project.word_corrections.clone();
     let mut editor = Editor::new(raw);
     let on = |main: bool| {
-        project.tracks.iter().filter(move |t| (t.id == MAIN_TRACK) == main).flat_map(|t| &t.clips).filter_map(|c| {
-            match &c.content {
-                ClipContent::Media { asset_id, .. } => project.asset(asset_id),
-                ClipContent::Text { .. }
-                | ClipContent::Adjustment { .. }
-                | ClipContent::Shape { .. }
-                | ClipContent::Graphic { .. } => None,
-            }
-        })
+        let tracks = project.tracks.iter().filter(move |t| (t.id == MAIN_TRACK) == main);
+        tracks.flat_map(|t| &t.clips).filter_map(|c| project.clip_asset(c))
     };
     let elsewhere = |asset: &&Asset| !on(true).any(|a| a.id == asset.id) && on(false).any(|a| a.id == asset.id);
     let mut assets: Vec<Asset> = Vec::new();
