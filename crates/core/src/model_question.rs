@@ -283,46 +283,12 @@ impl Download {
             ModelKind::Speech => {
                 download_speech(self.model.as_deref().unwrap_or_default(), &self.cancel, progress).map(|_| ())
             }
-            ModelKind::Vision => nuzky_mcp::vision_models::download_models(
-                &self.vision,
-                false,
-                "Downloading face and person models",
-                &self.cancel,
-                progress,
-            )
-            .map_err(|error| download_failed(error, "face and person models")),
-            ModelKind::Scene => nuzky_mcp::vision_models::download_models(
-                &self.vision,
-                false,
-                "Downloading the scene model",
-                &self.cancel,
-                progress,
-            )
-            .map_err(|error| download_failed(error, "the scene model")),
-            ModelKind::Separation => nuzky_mcp::vision_models::download_models(
-                &self.vision,
-                false,
-                "Downloading the voice separation model",
-                &self.cancel,
-                progress,
-            )
-            .map_err(|error| download_failed(error, "the voice separation model")),
-            ModelKind::Enhance => nuzky_mcp::vision_models::download_models(
-                &self.vision,
-                false,
-                "Downloading the enhancing model",
-                &self.cancel,
-                progress,
-            )
-            .map_err(|error| download_failed(error, "the enhancing model")),
-            ModelKind::Object => nuzky_mcp::vision_models::download_models(
-                &self.vision,
-                false,
-                "Downloading the object model",
-                &self.cancel,
-                progress,
-            )
-            .map_err(|error| download_failed(error, "the object model")),
+            ModelKind::Vision | ModelKind::Scene | ModelKind::Separation | ModelKind::Enhance | ModelKind::Object => {
+                let what = self.kind.what();
+                let phase = format!("Downloading {what}");
+                nuzky_mcp::vision_models::download_models(&self.vision, false, &phase, &self.cancel, progress)
+                    .map_err(|error| download_failed(error, what.trim_start_matches("the ")))
+            }
             ModelKind::Voice => {
                 let voice = self.voice.as_ref().ok_or_else(|| anyhow::anyhow!("The question names no voice"))?;
                 nuzky_mcp::read_aloud::download(voice, &self.cancel, progress)
