@@ -4500,7 +4500,7 @@ pub(crate) fn captions_of(
     ensure!(!stopped(), "CANCELLED: job cancelled");
     let keys = nuzky_analysis::key_words(&derived.words, &energy);
     let (edit, _) = transcript::caption_edit_in(
-        &derived.words,
+        &derived.caption_words(),
         &keys,
         project,
         choices.look,
