@@ -116,48 +116,48 @@ Every request of an agent sends its tools and the whole conversation so far agai
 
 Up to 18 Dec 2026 the measurement was one message, "Udělej z toho hotové video: vystřihni pauzy a přeřeknutí, přidej titulky a vyexportuj to.", about the sample video, now the scenario short-cut, and its Claude was the turn the phone runs on an API key, not the Claude Code of the desktop panel.
 
-Measured on 24 Dec 2026, all the savings of that day together: before is the code of main 8a192ce01, with every change below up to 23 Dec 2026 in it, after is f11240e76. Three runs of every scenario on each side with each of these three agents, ChatGPT on gpt-6.3-astra and Claude on Opus 5.6, both at high effort, with the same messages, media and programs on the same computer. Thousands of input tokens a message, the mean and in brackets the lowest and highest run, then the requests:
+Measured on 24 Dec 2026, all the savings of that day together: before is the code of main 8a192ce01, with every change below up to 23 Dec 2026 in it, after is 487a81228. Three runs of every scenario on each side with each of these three agents, ChatGPT on gpt-6.3-astra and Claude on Opus 5.6, both at high effort, with the same messages, media and programs on the same computer. Thousands of input tokens a message, the mean and in brackets the lowest and highest run, then the requests:
 
 | Scenario | ChatGPT in the panel, before | after | Claude in the panel, before | after | Claude Code in a terminal, before | after |
 |---|---|---|---|---|---|---|
-| short-cut | 97 (97 to 97), 5 | 47 (42 to 57), 4.3 | 339 (290 to 365), 4.7 | 78 (60 to 87), 3.7 | 432 (289 to 504), 9.7 | 158 (157 to 158), 5 |
-| long-recording | 940 (783 to 1,092), 21.3 | 99 (97 to 102), 6 | 1,939 (1,526 to 2,298), 18.7 | 127 (99 to 141), 4 | 1,706 (1,294 to 2,379), 19.3 | 258 (171 to 384), 5.7 |
-| questions | 34 (34 to 34), 3 | 32 (32 to 32), 3 | 232 (221 to 251), 3 | 62 (62 to 63), 3 | 192 (175 to 221), 5 | 116 (115 to 117), 4 |
-| captions | 171 (142 to 186), 8.3 | 34 (34 to 34), 4 | 434 (432 to 435), 6 | 74 (73 to 74), 4 | 320 (286 to 351), 8.7 | 150 (137 to 174), 5.3 |
-| reel | 849 (710 to 1,117), 19.3 | 259 (248 to 280), 10 | 1,078 (978 to 1,199), 11 | 381 (327 to 490), 9 | 1,182 (1,164 to 1,203), 14.7 | 524 (458 to 596), 10 |
+| short-cut | 97 (97 to 97), 5 | 43 (43 to 43), 4 | 339 (290 to 365), 4.7 | 61 (61 to 61), 3 | 432 (289 to 504), 9.7 | 134 (122 to 159), 4.3 |
+| long-recording | 940 (783 to 1,092), 21.3 | 54 (48 to 65), 4.3 | 1,939 (1,526 to 2,298), 18.7 | 92 (69 to 104), 3.7 | 1,706 (1,294 to 2,379), 19.3 | 142 (129 to 168), 4.3 |
+| questions | 34 (34 to 34), 3 | 32 (31 to 32), 3 | 232 (221 to 251), 3 | 62 (62 to 63), 3 | 192 (175 to 221), 5 | 117 (115 to 119), 4 |
+| captions | 171 (142 to 186), 8.3 | 25 (25 to 25), 3 | 434 (432 to 435), 6 | 55 (55 to 55), 3 | 320 (286 to 351), 8.7 | 121 (108 to 147), 4.3 |
+| reel | 849 (710 to 1,117), 19.3 | 160 (151 to 177), 7 | 1,078 (978 to 1,199), 11 | 269 (224 to 303), 6.7 | 1,182 (1,164 to 1,203), 14.7 | 410 (325 to 569), 8 |
 
 The means of the five scenarios added up:
 
 | All five | ChatGPT in the panel, before | after | Claude in the panel, before | after | Claude Code in a terminal, before | after |
 |---|---|---|---|---|---|---|
-| Input, thousand tokens | 2,093 | 471 | 4,023 | 722 | 3,832 | 1,205 |
-| Of it from the cache | 1,919 | 392 | 3,827 | 617 | 3,507 | 1,012 |
-| Written to the cache | 0 | 0 | 196 | 106 | 325 | 193 |
-| Output, thousand tokens | 5.6 | 3.1 | 20.6 | 10.8 | 25.0 | 13.0 |
-| Price, in thousand plain input tokens | 297 | 114 | 539 | 217 | 707 | 357 |
-| Requests | 57 | 27 | 43 | 24 | 57 | 30 |
-| Seconds | 466 | 319 | 450 | 301 | 454 | 293 |
-| Passed | 12 of 15 | 15 of 15 | 8 of 15 | 14 of 15 | 10 of 15 | 13 of 15 |
+| Input, thousand tokens | 2,093 | 313 | 4,023 | 539 | 3,832 | 924 |
+| Of it from the cache | 1,919 | 250 | 3,827 | 439 | 3,507 | 748 |
+| Written to the cache | 0 | 0 | 196 | 100 | 325 | 176 |
+| Output, thousand tokens | 5.6 | 2.9 | 20.6 | 11.3 | 25.0 | 11.5 |
+| Price, in thousand plain input tokens | 297 | 90 | 539 | 203 | 707 | 315 |
+| Requests | 57 | 21 | 43 | 19 | 57 | 25 |
+| Seconds | 466 | 277 | 450 | 268 | 454 | 304 |
+| Passed | 12 of 15 | 15 of 15 | 8 of 15 | 15 of 15 | 10 of 15 | 14 of 15 |
 
-The price counts a token read from the cache as 0.05, written as 1.25 and of the output as 5 plain input tokens; OpenAI reports no writes, so ChatGPT's may be higher than this. The two sides were not run in turns: before ran from 14:07 to 15:37 and after from 18:35 to 19:07, with a load at the end of a run of 10, 13 and 13 before and 11, 13 and 8 after for the three agents on 12 cores, so the seconds say less than the tokens. No run was refused a request or waited for a limit. In every scenario each agent's runs after took less input than its lowest run before. In price the questions are within what the runs differ by, though every run of Claude after cost less than every one before. The reel of Claude in the panel had taken 276,000 tokens on fdc017744 that afternoon, before the last two changes: now all three runs look at their edits in a request of their own before they export, and one took three more to bring a title of three lines down to two.
+The price counts a token read from the cache as 0.05, written as 1.25 and of the output as 5 plain input tokens; OpenAI reports no writes, so ChatGPT's may be higher than this. The two sides were not run in turns: before ran from 14:07 to 15:37 and after from 22:04 to 22:39, with a load at the end of a run of 10, 13 and 13 before and 12, 10 and 12 after for the three agents on 12 cores, so the seconds say less than the tokens. No run was refused a request or waited for a limit. In every scenario each agent's runs after took less input, and cost less, than its lowest run before; only the price of the questions with Claude is still within what the runs differ by.
 
-Both sides were judged by the same checks, those of f11240e76. The 15 runs that failed before: in eleven a caption begins small where a cut dropped the first words of a sentence or recognition wrote it so, in four a sentence the speaker gave up stays ("And so we, and then we do other things"), in two "because in reality because of" stays, and one cut takes part of an "And"; three runs have two of these. The three after all keep the sentence given up, one long recording in the panel and two in a terminal. The 54 finished short cuts, long recordings and reels were also marked from 1 to 10 by two other Opus 5.6 at high effort, one of them for the long recordings, that did not know which was which, from frames, a new recognition of the finished sound and its measurements, as they cannot hear: the mean went from 7.8 to 9.0, from 7.0 to 7.8 and from 6.6 to 7.1. Of the nine means of an agent in a scenario one fell, the long recording in a terminal from 7.7 to 7.3, as the sentence given up stays in two of its runs instead of one, and one stayed, ChatGPT's long recording. One long recording before is a second export of the saved project with the agent's own preset, as the first was gone with its temporary folder. The marks also name a sentence no check looks for: "we lived there for, I slept there five nights" stays in 17 of the 18 long recordings.
+Both sides were judged by the same checks, those of 487a81228. The 15 runs that failed before: in eleven a caption begins small where a cut dropped the first words of a sentence or recognition wrote it so, in four a sentence the speaker gave up stays ("And so we, and then we do other things"), in two "because in reality because of" stays, and one cut takes part of an "And"; three runs have two of these. The one after, a long recording in a terminal, keeps the sentence given up. The 54 finished short cuts, long recordings and reels were also marked from 1 to 10 by another Opus 5.6 at high effort that did not know which was which, from frames, a new recognition of the finished sound and its measurements, as it cannot hear: the mean went from 8.6 to 9.0, from 6.3 to 8.2 and from 6.8 to 7.9. Of the nine means of an agent in a scenario none fell, and one, ChatGPT's short cut, stayed. One long recording before is a second export of the saved project with the agent's own preset, as the first was gone with its temporary folder. The marks also name two faults no check looks for: "we lived there for, I slept there five nights" stays in all nine long recordings before and six of nine after, and two reels before and one after end on a piece of the next word, about 30 ms long.
 
-The first request took 5,900 tokens before and 6,000 after for ChatGPT, 65,000 and 14,400 for Claude in the panel, 19,300 and 19,500 for Claude Code in a terminal, 12,800 and 10,400 for Claude on the phone, 39,800 and 9,200 for Codex and 63,100 and 10,100 for OpenCode. ChatGPT on the phone and Antigravity were not measured.
+The first request took 5,900 tokens before and 6,100 after for ChatGPT, 65,000 and 14,500 for Claude in the panel, 19,300 and 19,600 for Claude Code in a terminal, 12,800 and 10,500 for Claude on the phone, 39,800 and 9,200 for Codex and 63,100 and 10,200 for OpenCode. ChatGPT on the phone and Antigravity were not measured.
 
 What the input was made of, over all scenarios:
 
 |  | ChatGPT in the panel, before | after | Claude in the panel, before | after | Claude Code in a terminal, before | after |
 |---|---|---|---|---|---|---|
-| Tools | 49 % | 51 % | 66 % | 46 % | 47 % | 53 % |
-| Transcript | 14 % | 14 % | 9 % | 13 % | 12 % | 10 % |
+| Tools | 49 % | 54 % | 66 % | 49 % | 47 % | 54 % |
+| Transcript | 14 % | 12 % | 9 % | 10 % | 12 % | 6 % |
 | Guide | 15 % | 13 % | 5 % | 9 % | 7 % | 5 % |
-| Other answers of tools | 14 % | 7 % | 9 % | 7 % | 10 % | 4 % |
-| Pictures | 3 % | 4 % | 3 % | 6 % | 6 % | 3 % |
-| Instructions and the message, with Claude Code's own | 3 % | 7 % | 4 % | 13 % | 12 % | 20 % |
-| The agent's own output and reasoning | 3 % | 3 % | 5 % | 6 % | 7 % | 5 % |
+| Other answers of tools | 14 % | 6 % | 9 % | 7 % | 10 % | 4 % |
+| Pictures | 3 % | 4 % | 3 % | 5 % | 6 % | 5 % |
+| Instructions and the message, with Claude Code's own | 3 % | 9 % | 4 % | 15 % | 12 % | 22 % |
+| The agent's own output and reasoning | 3 % | 3 % | 5 % | 6 % | 7 % | 4 % |
 
-Requests that do nothing else cost much, as each carries the whole conversation. Waiting for a job, mostly an export, took 7, 7 and 13 % of the input before and 0, 0 and 2 % after, begin_run or end_run alone 11, 6 and 6 % and then 0, 0 and 7 %, export_video alone 5, 2 and 6 % and then 8, 7 and 2 %, and in a terminal looking up tools 4 % and then 9 %. How often an agent waits depends on how fast the computer exports, so compare versions in turns on the same one.
+Requests that do nothing else cost much, as each carries the whole conversation. Waiting for a job, mostly an export, took 7, 7 and 13 % of the input before, begin_run or end_run alone 11, 6 and 6 %, and after none did either. export_video alone took 5, 2 and 6 % and then 12, 8 and 3 %, and looking up tools 0, 0 and 4 % and then 0, 5 and 13 %. How often an agent waits depends on how fast the computer exports, so compare versions in turns on the same one.
 
 Measured on 16 Dec 2026 with the panel's ChatGPT turn on gpt-6.3-astra at high effort:
 
@@ -394,7 +394,7 @@ Later that day the finished runs showed what an agent still read and did not use
 
 The reel's runs overlap (284,000 to 351,000 before, 243,000 to 312,000 after), so its trials say more than its total. In a terminal Claude read all the words in only two of three runs before, and the third, which read sentences, took 116,630 tokens, as many as the runs after. A line about sentences in what Claude Code in a terminal gets first was left out: the guide's rules say it already, and without the line all three runs read sentences. An exact time inside a sentence costs Claude one request more (56,000 input tokens instead of 48,000, half the cost) and was the same to a tenth of a second. The first text of `caption-looks` had ChatGPT make existing captions again to mark the spoken word, which loses edits made by hand; it now names the style that does it.
 
-Those rules had a side effect, measured on the finished branch: sentences for captions and questions, but `get_transcript` to cut, read as every word for every cut. Claude had read the long recording by sentences in all twelve runs before and read every word in four of six after, 41,600 characters instead of 13,000. The rules now ask for sentences to cut a long video too. ChatGPT read all the sentences and then parts of them by words, as the guide told it to for the part it cuts, and to find the number of a misheard word; it sent the same seven cuts every time, six of them ranges the sentences or the analyses had given and one a word beside such a range. The guide now says that those ranges are what is cut, and a correction may name the first word of its sentence when `expected` is said once in it (`word_fixes`); any other wrong number is refused as before. ChatGPT, the phone's Claude and Claude Code, which run the calls of a step in order, are also told to look at an edit in the step that makes it (`IN_ORDER`). OpenCode runs them at once, so it is not told, nor are Codex and Antigravity CLI, whose order was not checked. Before (f11240e76) and after in turns, three runs each; the price as above:
+Those rules had a side effect, measured on f11240e76, the branch before its last change: sentences for captions and questions, but `get_transcript` to cut, read as every word for every cut. Claude had read the long recording by sentences in all twelve runs before and read every word in four of six after, 41,600 characters instead of 13,000. The rules now ask for sentences to cut a long video too. ChatGPT read all the sentences and then parts of them by words, as the guide told it to for the part it cuts, and to find the number of a misheard word; it sent the same seven cuts every time, six of them ranges the sentences or the analyses had given and one a word beside such a range. The guide now says that those ranges are what is cut, and a correction may name the first word of its sentence when `expected` is said once in it (`word_fixes`); any other wrong number is refused as before. ChatGPT, the phone's Claude and Claude Code, which run the calls of a step in order, are also told to look at an edit in the step that makes it (`IN_ORDER`). OpenCode runs them at once, so it is not told, nor are Codex and Antigravity CLI, whose order was not checked. Before (f11240e76) and after in turns, three runs each; the price as above:
 
 | | input | of it from the cache | written to the cache | output | requests | price | passed |
 |---|---|---|---|---|---|---|---|
