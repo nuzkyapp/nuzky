@@ -99,6 +99,11 @@ impl Backend {
         let through = self.unheard_cuts_through_words();
         if !through.is_empty() {
             answer["cuts_through_words"] = json!(through);
+            let mend = self.mends();
+            if !mend.is_empty() {
+                answer["mend"] = json!(mend);
+            }
+            self.kept.lock().unwrap().cut_a_word = true;
         }
         let answer = CallToolResult::structured(answer);
         alone.last = Some(Last {

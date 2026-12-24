@@ -67,6 +67,10 @@ pub(super) struct Kept {
     heard: bool,
     /// The cuts through words it was told of.
     told: HashSet<String>,
+    /// Claude Code in a terminal, which changes the project in runs of single calls or gives its name with a run.
+    pub(super) in_a_terminal: bool,
+    /// It was told of cuts through words since its last export.
+    pub(super) cut_a_word: bool,
     /// The exports whose first frames it has seen.
     seen: HashSet<String>,
 }
@@ -137,6 +141,10 @@ impl Backend {
     /// answer instead of the call when an export would hand on a cut through a word the agent has not heard of.
     pub(super) fn leave_run(&self, name: &str, arguments: &Value, state: &mut SessionState) -> Result<Option<Value>> {
         let waits = name == "job" && arguments["action"] == "wait";
+        if !self.of_the_panel() && HANDS_ON.contains(&name) {
+            let told = std::mem::take(&mut self.kept.lock().unwrap().cut_a_word);
+            return Ok(told.then(|| self.cuts_through_words()).and_then(|through| self.not_exported(through)));
+        }
         if !self.of_the_panel() || !(waits || AFTER_A_RUN.contains(&name)) {
             return Ok(None);
         }
@@ -153,11 +161,26 @@ impl Backend {
         if !HANDS_ON.contains(&name) || std::mem::replace(&mut self.kept.lock().unwrap().heard, true) {
             return Ok(None);
         }
-        let through = self.unheard_cuts_through_words();
-        Ok((!through.is_empty()).then(|| {
-            json!({"cuts_through_words": through,
-                "not_exported": "these cuts take part of a word, and a viewer hears it broken. Hear each with get_waveform and move its edge with an apply_edits trimClip so that each word of kept_words plays whole and any other split word not at all, then export; call this again at once only to export them as they are"})
-        }))
+        Ok(self.not_exported(self.unheard_cuts_through_words()))
+    }
+
+    /// The answer in place of an export that would hand on the cuts `through` words, if any.
+    fn not_exported(&self, through: Vec<Value>) -> Option<Value> {
+        if through.is_empty() {
+            return None;
+        }
+        let mend = self.mends();
+        let fix = if mend.is_empty() {
+            "Hear each with get_waveform and move its edge with an apply_edits trimClip so that each word of kept_words plays whole and any other split word not at all"
+        } else {
+            "Apply mend as the edits of an apply_edits, which leaves every word as the captions have it"
+        };
+        let mut answer = json!({"cuts_through_words": through,
+            "not_exported": format!("these cuts take part of a word, and a viewer hears it broken. {fix}, then export; call this again at once only to export them as they are")});
+        if !mend.is_empty() {
+            answer["mend"] = json!(mend);
+        }
+        Some(answer)
     }
 
     /// Whether Nuzky opened the run and no job, such as a reframe or a voice, has yet to write into it.
@@ -177,6 +200,7 @@ impl Backend {
     pub(super) fn heard_of(&self, through: &[Value]) {
         let mut kept = self.kept.lock().unwrap();
         kept.heard = true;
+        kept.cut_a_word = kept.in_a_terminal && !through.is_empty();
         kept.told.extend(through.iter().map(Value::to_string));
     }
 

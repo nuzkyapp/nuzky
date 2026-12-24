@@ -528,6 +528,7 @@ impl Backend {
 
     /// All the runs the AI panel's agent makes for one message are one undo step; another client's run is one by itself.
     fn begin_run(&self, label: String, agent: Option<String>) -> Result<nuzky_session::RunResult> {
+        self.kept.lock().unwrap().in_a_terminal |= agent.as_deref() == Some("claude-code");
         if self.host.jobs.in_conversation(&self.client.id) {
             self.host.session.begin_panel_run(label, agent, &self.client.id)
         } else {
@@ -3525,11 +3526,22 @@ impl Backend {
         sound
     }
 
+    /// The timeline as it is now and its words.
+    fn now_said(&self) -> Option<(Project, transcript::Derived)> {
+        let project = self.media_project(&self.host.session.state().ok()?.project);
+        let derived = transcript::derive(&project, &self.host.transcripts).ok()?;
+        Some((project, derived))
+    }
+
+    /// The trims after which no cut of the timeline takes part of a word.
+    fn mends(&self) -> Vec<EditCmd> {
+        let Some((project, derived)) = self.now_said() else { return Vec::new() };
+        foresight::mend(&project, &derived.sources, &derived.words, &foresight::picture_cuts(&project))
+    }
+
     /// The cuts of the timeline that take part of a word, with those words, as get_waveform(each_cut) gives them.
     fn cuts_through_words(&self) -> Vec<Value> {
-        let Ok(state) = self.host.session.state() else { return Vec::new() };
-        let project = self.media_project(&state.project);
-        let Ok(derived) = transcript::derive(&project, &self.host.transcripts) else { return Vec::new() };
+        let Some((project, derived)) = self.now_said() else { return Vec::new() };
         let mut cuts = waveform::split_words(&project, &derived.sources, &derived.words);
         cuts.retain(|cut| cut["split_words"].as_array().is_some_and(|words| !words.is_empty()));
         cuts
@@ -5741,6 +5753,18 @@ mod transcript_tests {
         assert_eq!(name(), "Mended");
         host.session.undo().unwrap();
         assert_eq!(name(), "terminal First");
+
+        // It cut into a word and heard of it, so the export waits once and says how to mend it.
+        let clip = project.tracks[0].clips[0].id.clone();
+        let trim = json!({"type": "trimClip", "clipId": clip, "startUs": 0, "durationUs": 4_750_000});
+        let edit = |edits: Value| json!({"run_id": "alone", "request_id": edits.to_string(), "edits": edits});
+        agent.call("apply_edits", edit(json!([trim]))).unwrap();
+        let hand_on = || agent.call("export_timeline", json!({"path": dir.join("cut.fcpxml")}));
+        let held = hand_on().unwrap().structured_content.unwrap();
+        assert!(!held["not_exported"].is_null() && !dir.join("cut.fcpxml").exists(), "{held}");
+        agent.call("apply_edits", edit(held["mend"].clone())).unwrap();
+        assert!(backend.cuts_through_words().is_empty());
+        assert!(hand_on().map_or(true, |done| done.structured_content.unwrap()["not_exported"].is_null()));
         drop((agent, backend, host));
         std::fs::remove_dir_all(dir).unwrap();
     }
