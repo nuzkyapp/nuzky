@@ -615,7 +615,7 @@ function fail(code: AgentErrorCode, message: string) {
   if (s.agent === "chatgpt" && (code === "NOT_SIGNED_IN" || code === "PLAN_UNAVAILABLE")) void checkChatGpt(false);
 }
 
-/** A team's last event waits for the news that the project is unlocked. */
+/** A turn's last event waits for the news that the project is unlocked. */
 let unlocking = false;
 
 /** Resolves once `panelRunEnded` has heard of the open run's end; news that got lost holds nothing up for long. */
@@ -636,8 +636,9 @@ function onEvent(e: AgentEvent) {
   const s = useAgent.getState();
   if (e.chat !== s.chat) return;
   if ((e.type === "done" || e.type === "error") && steering) return void steering.then(() => onEvent(e));
-  // The run that kept the project locked for a team ends a moment before its message, but says so on another way here.
-  if ((e.type === "done" || e.type === "error") && useEditor.getState().aiRun && s.sentTeam && !unlocking) {
+  // Nuzky keeps the agent's run as its turn ends, which says so on another way here: its card belongs to this message,
+  // and the next one is refused while a run is open.
+  if ((e.type === "done" || e.type === "error") && useEditor.getState().aiRun && !unlocking) {
     unlocking = true;
     return void lockGone().then(() => {
       onEvent(e);

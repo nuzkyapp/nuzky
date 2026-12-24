@@ -73,9 +73,9 @@ impl Known {
             Task::Translate { language } => vec![
                 Self::topic("translate"),
                 Ok(format!(
-                    "Begin with translate_captions(language: \"{language}\") and begin_run in one step. Go through every \
+                    "Begin with translate_captions(language: \"{language}\"). Go through every \
                      sentence of the translation for grammar and natural wording before you write it, so that one write \
-                     does. inspect_frames in the same run is then all the check it needs."
+                     does. inspect_frames is then all the check it needs."
                 )),
             ],
             Task::Chapters => vec![self.sentences(MOST_PAGES), Self::topic("chapters")],
