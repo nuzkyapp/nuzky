@@ -587,7 +587,7 @@
         {
           "name": "get_transcript",
           "summary": "What is said and shown, with the time of every word.",
-          "output": "`words` as `[number, start, end, text]`, `sentences`, `pauses`, a `map` of the picture and the `transcript_key`. A long video comes in pages; pass `next_cursor` for the next one.",
+          "output": "`words`: a string for each sentence with a line for each word, `number start-end text` in microseconds, `?` and the probability after the times of a word that was hard to hear, and `(pause N)` after a word before a silence. With `detail: \"sentences\"`, `sentences` instead, each `first-last start-end text`. Also a `map` of the picture and the `transcript_key`. A long video comes in pages; pass `next_cursor` for the next one.",
           "errors": ["SPEECH_CHANGED", "UNKNOWN_TIMELINE"],
           "arguments": {},
           "result": {
@@ -600,23 +600,11 @@
             "map": "Seconds of the timeline; places are left,top,width,height in % of the frame. free: nothing but background there and inside the Reels safe area. A letter is one view, with every time it shows. Times, p…",
             "names": [],
             "next_cursor": null,
-            "pauses": [{"after_word": 4, "gap_us": 430000}, {"after_word": 13, "gap_us": 560000}],
             "revision": 3,
-            "sentences": [
-              {"end_us": 1590000, "from": 0, "start_us": 5000, "text": "Welcome back to the channel.", "to": 4},
-              {
-                "end_us": 4580000,
-                "from": 5,
-                "start_us": 2020000,
-                "text": "Today we cut a short video on the laptop.",
-                "to": 13
-              },
-              "…"
-            ],
             "transcript_key": "TRANSCRIPT_KEY",
             "unavailable": [],
             "untranscribed": [],
-            "words": [[0, 5000, 510000, "Welcome"], [1, 545000, 740000, "back"], [2, 880000, 995000, "to"], "…"]
+            "words": ["0 5000-510000 Welcome\n1 545000-740000 back\n2 880000-995000 to\n…", "…"]
           }
         },
         {

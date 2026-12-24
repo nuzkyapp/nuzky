@@ -18,15 +18,6 @@ struct Client {
     dir: PathBuf,
     seq: u64,
 }
-/// Words of get_transcript by name; an agent reads them as [i, start_us, end_us, text], and p when it is low.
-fn with_named_words(tool: &str, mut result: Value) -> Value {
-    if tool == "get_transcript" {
-        for word in result.get_mut("words").and_then(Value::as_array_mut).into_iter().flatten() {
-            *word = json!({"i": word[0], "start_us": word[1], "end_us": word[2], "text": word[3], "p": word[4]});
-        }
-    }
-    result
-}
 
 impl Client {
     fn new(write: bool) -> Self {
@@ -142,7 +133,7 @@ impl Client {
         let result = self.rpc("tools/call", json!({"name":tool,"arguments":args}));
         assert!(result.get("error").is_none(), "{result}");
         assert_ne!(result["result"]["isError"], true, "{result}");
-        with_named_words(tool, result["result"]["structuredContent"].clone())
+        crate::transcript::by_name(tool, result["result"]["structuredContent"].clone())
     }
     /// The message of a call that must fail.
     fn error(&mut self, tool: &str, args: Value) -> String {
@@ -1604,7 +1595,7 @@ fn a_rough_cut_cuts_captions_and_exports_in_one_call_and_one_undo_step() {
     assert!(!cut["cuts"]["problems"].to_string().contains("takes part of"), "{cut}");
     let state = c.call("get_state", json!({}));
     assert!(state["open_run"].is_null(), "{state}");
-    let texts = c.call("get_transcript", json!({}))["sentences"][0]["text"].clone();
+    let texts = c.call("get_transcript", json!({"detail": "sentences"}))["sentences"][0]["text"].clone();
     assert_eq!(texts, "Kamera stojí pevně.", "{cut}");
     assert!(state["tracks"].as_array().unwrap().iter().any(|t| t["name"] == "Captions"), "{state}");
     let history = c.call("list_history", json!({}));

@@ -4,7 +4,7 @@ A wait where nobody speaks while the screen shows work going on, such as a build
 
 ### Which waits
 
-- Find them among the long `pauses` of get_transcript and in the time before the first word and after the last, before `edit_transcript`, which would shorten that silence like any pause. A recording without speech has no words: cut and speed it up by its picture alone (Without speech below). In a rough cut they come first, in the run the cut then uses, and get_transcript is read again after them.
+- Find them among the long `(pause N)` marks of get_transcript and in the time before the first word and after the last, before `edit_transcript`, which would shorten that silence like any pause. A recording without speech has no words: cut and speed it up by its picture alone (Without speech below). In a rough cut they come first, in the run the cut then uses, and get_transcript is read again after them.
 - Judge each by its frames, with `frame_sheet` or `inspect_frames(times_us)` spread over it, since `activity` barely moves when only text changes. Lines scrolling, a bar growing or a page filling in is work on screen. A screen that stays the same is better cut: leave it to edit_transcript.
 - Speed one up only when `get_state(range: …)` over it shows one main-track clip that plays its own sound or none, with nothing over it but text and music kept in place. Under detached sound, a voice-over, a webcam overlay or a sound effect, leave it to edit_transcript and tell the user which of those waits its dry run's ranges shorten and which stay, and why none plays fast.
 
