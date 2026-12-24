@@ -3,7 +3,7 @@
 //! shared with agents.
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use nuzky_engine::Project;
 use nuzky_engine::edit::EditCmd;
@@ -19,6 +19,7 @@ use crate::{AppState, CmdResult, Filmstrip, Snapshot, err};
 
 const PICTURE: &str = "youtube-picture";
 const SOUND: &str = "youtube-sound";
+static SERVER: OnceLock<Arc<PreviewServer>> = OnceLock::new();
 
 /// The download running, and the preview of the downloaded video with its picture, while the dialog is open.
 #[derive(Default)]
@@ -106,7 +107,7 @@ pub async fn youtube_video_fetch(app: AppHandle, id: String) -> CmdResult<VideoP
     if cancel.load(Ordering::Relaxed) {
         return Err("CANCELLED: the download stopped".into());
     }
-    let server = Arc::new(PreviewServer::start().map_err(err)?);
+    let server = PreviewServer::shared(&SERVER).map_err(err)?;
     let preview = VideoPreview {
         url: server.url.clone(),
         width: project.canvas.width,

@@ -5,7 +5,7 @@
 //! port, and only accepts the app's own origin with a per-launch secret path.
 
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -58,6 +58,20 @@ impl PreviewServer {
             }
         })?;
         Ok(Self { url: format!("ws://127.0.0.1:{port}/{token}"), slot })
+    }
+
+    /// The one server of a preview that opens again and again, as its accept thread never ends, without the last
+    /// frame of what it showed before.
+    pub fn shared(slot: &OnceLock<Arc<Self>>) -> anyhow::Result<Arc<Self>> {
+        let server = match slot.get() {
+            Some(server) => server.clone(),
+            None => {
+                let server = Arc::new(Self::start()?);
+                slot.get_or_init(|| server).clone()
+            }
+        };
+        server.clear();
+        Ok(server)
     }
 
     /// The newest frame with its number, which grows with every frame.
