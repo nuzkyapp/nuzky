@@ -216,6 +216,19 @@ What a request sends first has to stay the same for the provider's prompt cache 
 - **Claude** gets an added tool in a system message after the last answer, whose last block carries a `cache_control` mark of its own in that request: the mark on the whole request ends before it, and the next one would read the tools in full again. Its web search comes whole in a `tool_addition` block (`tool_definition`, the same beta), as Anthropic refuses its own tools with `defer_loading`.
 - **Claude's new chat** reads the tools and the instructions from the cache of a chat within the last five minutes, by a `cache_control` mark on `system`. A question outside a chat (`ask`) writes nothing to the cache, as nothing reads it again.
 
+Measured on 24 Dec 2026 with ChatGPT in the panel (gpt-6.3-astra, high), three runs of each scenario, against the baseline above, whose runs were on another computer. Every run passed its checks.
+
+| | input before | input after | tools a request, before and after | requests |
+|---|---:|---:|---:|---:|
+| Short cut | 97,226 | 73,520 (24 % less) | 12,700, 6,700 | 5.0, 5.3 |
+| Captions | 141,623 | 138,010 (3 % less) | 15,000, 14,000 | 7.0, 7.0 |
+| Reel with graphics | 640,307 | 521,818 (19 % less) | 20,500, 15,000 | 15.3, 15.0 |
+| Long recording | 1,046,858 | 1,023,034 (2 % less) | 18,200, 16,700 | 24.0, 23.7 |
+
+The long recording shows no saving: without the requests that only wait for its export it took 858,000 tokens instead of 832,000, well within what its runs differ by. The reel's runs differ by half in the baseline, so its tools a request say more than its total. Claude Opus 5.5 at medium effort, as the phone runs it, took 129,100 tokens for the short cut before and 100,200 after, two runs each of five requests; its first request went from 12,829 to 10,510 tokens on Opus 5.6, all of it the web search.
+
+The cache takes no tokens off, it makes them cheaper. A longer `tools` lost the whole prefix in 4 of 4 new chats on gpt-6.3-astra, while an added item kept it in 3 of 4, the fourth most likely on another account of the proxy. By OpenAI's rules above, applied to the requests of three runs each on one computer, the input cost as much as this many plain tokens: 66,200 before and 26,500 after for the short cut, 51,500 and 35,600 for captions, 216,000 and 82,500 for the reel. These are worked out, not reported: the proxy keeps a connection per chat, and the cached tokens it reports after a change of `tools` include some never sent before.
+
 ### What a client keeps
 
 Measured with Claude Code 2.1.332 started as the AI panel starts it (27 Nov 2026), and in its documentation: it cuts a server's instructions and the description of a tool it loads at the start at 4,096 characters, and it keeps a text result over 50,000 characters in a file and gives the model only a note, which an agent with only Nuzky's tools cannot read. The whole guide is about 81,000 characters and the panel's agents have no tool that reads MCP resources, so:
