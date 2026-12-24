@@ -24,6 +24,7 @@ mod limits;
 mod media;
 mod mix;
 pub mod model_download;
+mod offered;
 pub mod own_voices;
 mod pacing;
 mod params;
@@ -95,7 +96,7 @@ const STYLE_FIRST: &str = "This creator has their own editing style: their own r
 const ROUGH_CUT: &str = "Make a rough cut of this whole project for Instagram Reels and TikTok, then export it, following the steps of the guide below and the creator's style, when there is one; a template in get_state wins over the style in this project.\n\n1. get_state. Transcribe whatever is untranscribed and wait with job action wait until done.\n2. get_transcript, read every sentence; in a screen recording, play its waits fast first in a run, as the guide's speed-through-waits topic says, keep that run for step 3 and read get_transcript again. Then analyze(kind: \"retakes\"). Keep the attempt each group's keep names, the best one, and drop the filler words; check every group against the text and decide each review pair yourself. analyze(kind: \"fillers\") also lists hesitations recognition did not write; cut them with delete_hesitations. Add other slips and false starts you find. A closing call to action goes or stays as the creator's style says, else as the guide says.\n3. Plan with edit_transcript dry_run, then in one run, the one step 2 opened if it did: edit_transcript with the deletions, get_waveform(each_cut: true) to hear every cut, fixing any that takes part of a word or keeps a breath, build_captions, the zoom the creator's style asks for, if it zooms, inspect_frames with safe_area around cuts and captions, end_run keep.\n4. export_video with preset \"reels\" to a new .mp4 in the user's Videos folder (an absolute path), named after the project, and wait with job action wait until done. Read result.check: look at every page of check.frame_time_us with inspect_frames(export_job_id, times_us); a finding with cause null is a defect, so fix it in a new run and export again to a new path. A finding with cause unchecked was not compared with its file: judge it from its frames, as a still slide or screen is fine. Report the path, the duration, every finding the check kept except an unchecked one whose frames show still footage, and anything you were unsure about; when check is skipped, say the video is exported but its check did not complete.";
 
 /// Both covers from the best frame, with a hook from the transcript, in one run, so one prompt makes them.
-const THUMBNAIL: &str = "Make a 9:16 cover for Reels and TikTok (cover_9x16, 1080x1920) and a YouTube thumbnail (youtube_16x9, 1280x720) for this video, then export both, following the guide below.\n\n1. get_state. analyze(kind: \"thumbnail_frames\") and wait with job action wait; its parts score the framing for both formats. inspect_frames(times_us) the top 4-6 candidates on one contact sheet and choose a frame for each format, the same or two: eyes open, facing the camera, an expression that fits the hook, and for 16:9 room beside the person.\n2. The hook: get_transcript (transcribe first if needed) and write 2 to 5 words in the video's language that make someone want to watch: its main promise or surprise, from what is actually said, never invented. Uppercase reads best on a thumbnail.\n3. segment_subject(time_us) of each chosen frame and wait with job action wait: subject_box [x,y,w,h] in canvas pixels says where the person and their head are.\n4. In one run (begin_run), apply_edits with both setThumbnail edits in one batch. Text styles come from the presets below; when the creator's style below names fonts or colours, use those instead. Sizes are thumbnail pixels for the cover; on youtube_16x9 use about two thirds. Text transform x and y are fractions of the thumbnail from its centre, like clips.\n   - cover_9x16: frame {x:0,y:0,scale:1,rotation:0,opacity:1} on a 9:16 video. The hook in Big with behind: true, its middle a little above the top of the head (subject_box y), so the head covers the lower part of the letters; or Yellow box or Outlined in front, inside the Reels safe area.\n   - youtube_16x9 from a vertical video: background {picture: true, blur: 1, dim: 0.2, color: \"#000000\"} or a solid colour (picture: false), the frame at scale 1.2-1.6 with the person on the left or right third: frame x = (1/3 or 2/3) - 0.5 - (person centre x / canvas width - 0.5) * frame width / 1280, where the frame is canvas width * min(1280 / canvas width, 720 / canvas height) * scale thumbnail pixels wide; y moves the face up when the person is small. outline {color: \"#ffffff\", width: 10}. The hook big over the other two thirds, Outlined or Yellow box, wrapped onto two lines with style.maxWidth. On a 16:9 video use the frame as it is.\n   - A cover keeps its overlays, images such as the user's logo: setThumbnail replaces the whole cover, so send them again unless the wishes say otherwise. A logo or picture the user wants on the covers goes in overlays [{assetId, transform}] after import_media of its file, never into the video or a generated picture: as large as a square a fifth of the thumbnail's shorter side, a wide logo at most two fifths of it long, in the top right corner, on cover_9x16 inside the Reels safe area (a square logo: scale 0.2, x 0.21, y -0.3), on youtube_16x9 32 px from the corner (scale 0.2, x 0.42, y -0.36).\n5. inspect_thumbnail(format, safe_zones: true) for both. Keep faces, the hook and any logo out of the tints (Reels interface, the 3:4 profile grid, YouTube's duration badge), the hook readable at a glance, nothing important cut by an edge, text behind the person with hidden about 0.05-0.3. MASK_NOT_READY names a job: wait with job action wait, then inspect again. Fix it with another setThumbnail in the same run until both look right.\n6. end_run keep. export_thumbnail cover_9x16 to a new .png and youtube_16x9 to a new .jpg in the user's Pictures folder (absolute paths), named after the project; wait with job action wait for both until done and report the paths, the hook and anything you were unsure about.\n\nThumbnail text presets (assets/presets/thumbnails.json):\n";
+const THUMBNAIL: &str = "Make a 9:16 cover for Reels and TikTok (cover_9x16, 1080x1920) and a YouTube thumbnail (youtube_16x9, 1280x720) for this video, then export both, following the guide below.\n\n1. get_state. analyze(kind: \"thumbnail_frames\") and wait with job action wait; its parts score the framing for both formats. inspect_frames(times_us) the top 4-6 candidates in one call and choose a frame for each format, the same or two: eyes open, facing the camera, an expression that fits the hook, and for 16:9 room beside the person.\n2. The hook: get_transcript (transcribe first if needed) and write 2 to 5 words in the video's language that make someone want to watch: its main promise or surprise, from what is actually said, never invented. Uppercase reads best on a thumbnail.\n3. segment_subject(time_us) of each chosen frame and wait with job action wait: subject_box [x,y,w,h] in canvas pixels says where the person and their head are.\n4. In one run (begin_run), apply_edits with both setThumbnail edits in one batch. Text styles come from the presets below; when the creator's style below names fonts or colours, use those instead. Sizes are thumbnail pixels for the cover; on youtube_16x9 use about two thirds. Text transform x and y are fractions of the thumbnail from its centre, like clips.\n   - cover_9x16: frame {x:0,y:0,scale:1,rotation:0,opacity:1} on a 9:16 video. The hook in Big with behind: true, its middle a little above the top of the head (subject_box y), so the head covers the lower part of the letters; or Yellow box or Outlined in front, inside the Reels safe area.\n   - youtube_16x9 from a vertical video: background {picture: true, blur: 1, dim: 0.2, color: \"#000000\"} or a solid colour (picture: false), the frame at scale 1.2-1.6 with the person on the left or right third: frame x = (1/3 or 2/3) - 0.5 - (person centre x / canvas width - 0.5) * frame width / 1280, where the frame is canvas width * min(1280 / canvas width, 720 / canvas height) * scale thumbnail pixels wide; y moves the face up when the person is small. outline {color: \"#ffffff\", width: 10}. The hook big over the other two thirds, Outlined or Yellow box, wrapped onto two lines with style.maxWidth. On a 16:9 video use the frame as it is.\n   - A cover keeps its overlays, images such as the user's logo: setThumbnail replaces the whole cover, so send them again unless the wishes say otherwise. A logo or picture the user wants on the covers goes in overlays [{assetId, transform}] after import_media of its file, never into the video or a generated picture: as large as a square a fifth of the thumbnail's shorter side, a wide logo at most two fifths of it long, in the top right corner, on cover_9x16 inside the Reels safe area (a square logo: scale 0.2, x 0.21, y -0.3), on youtube_16x9 32 px from the corner (scale 0.2, x 0.42, y -0.36).\n5. inspect_thumbnail(format, safe_zones: true) for both. Keep faces, the hook and any logo out of the tints (Reels interface, the 3:4 profile grid, YouTube's duration badge), the hook readable at a glance, nothing important cut by an edge, text behind the person with hidden about 0.05-0.3. MASK_NOT_READY names a job: wait with job action wait, then inspect again. Fix it with another setThumbnail in the same run until both look right.\n6. end_run keep. export_thumbnail cover_9x16 to a new .png and youtube_16x9 to a new .jpg in the user's Pictures folder (absolute paths), named after the project; wait with job action wait for both until done and report the paths, the hook and anything you were unsure about.\n\nThumbnail text presets (assets/presets/thumbnails.json):\n";
 const THUMBNAIL_PRESETS: &str = include_str!("../../../assets/presets/thumbnails.json");
 
 /// The creator's EDIT.md, read anew each time so edits to it apply to the next request.
@@ -159,6 +160,8 @@ pub fn thumbnail_prompt(wishes: &str) -> String {
 struct Server {
     target: Arc<Target>,
     tools: Arc<Vec<Tool>>,
+    /// The part of them listed so far; none lists them all.
+    offered: Option<Arc<offered::Offered>>,
 }
 
 /// Text results up to this many characters reach Claude Code's model; it keeps longer ones, and by default any
@@ -219,8 +222,9 @@ fn tool<T: JsonSchema>(name: &'static str, description: &'static str) -> Result<
     Ok(Tool::new(name, description, object).with_annotations(annotations).with_meta(meta))
 }
 
-/// The tools the panel's own ChatGPT and Claude turns offer from a conversation's first request: what every request
-/// may need. They offer each other tool from the step after the conversation names it, as a guide topic does.
+/// The tools the panel's own ChatGPT and Claude turns and its OpenCode offer from a conversation's first request: what
+/// every request may need. The turns add any other tool with the guide topic whose work uses it or once it is named
+/// (`nuzky_agent::needed_tools`), OpenCode once an answer or a message names it (`offered`).
 const ALWAYS: &[&str] = &[
     "get_guide",
     "get_state",
@@ -238,12 +242,16 @@ const ALWAYS: &[&str] = &[
 ];
 
 /// Every tool as MCP's `tools/list` lists it, for the AI panel's ChatGPT and Claude agents, which call them
-/// without an MCP client; `_meta["nuzky/always"]` marks the tools they offer from the start.
+/// without an MCP client; `_meta["nuzky/always"]` marks the tools they offer from the start and `_meta["nuzky/topics"]`
+/// names the guide topics that bring each other one.
 pub fn tool_list() -> Result<Value> {
     let mut tools = serde_json::to_value(catalog()?)?;
     for tool in tools.as_array_mut().into_iter().flatten() {
-        if ALWAYS.contains(&tool["name"].as_str().unwrap_or_default()) {
+        let name = tool["name"].as_str().unwrap_or_default().to_owned();
+        if ALWAYS.contains(&name.as_str()) {
             tool["_meta"]["nuzky/always"] = Value::Bool(true);
+        } else {
+            tool["_meta"]["nuzky/topics"] = guide::topics_of(&name).into();
         }
     }
     Ok(tools)
@@ -325,7 +333,7 @@ fn catalog() -> Result<Vec<Tool>> {
         tool::<params::AddSticker>("add_sticker", &STICKER_DESCRIPTION)?,
         tool::<params::Inspect>(
             "inspect_frames",
-            "Render 1–16 timeline times_us as ONE PNG contact sheet with timestamp labels and revision. Or, instead of times_us, sample: \"changes\" picks the frames itself: in range_us=[start,end) (whole timeline by default) it looks at a candidate every 0.25 s (at most 120, further apart in a longer range; candidate_every_us), compares their perceptual hashes and keeps a frame only if it differs from each of the last four kept by more than min_change of 64 bits (default 16; gestures within one shot mostly stay below it, a cut to other footage is 30 or more), at most max_frames (1-16, default 16) per page. It returns times_us of the kept frames, skipped (candidates that looked like a kept frame) and next: pass it as cursor, with sample and without range_us or min_change, for the next page without repeats; null when the range is done. A static talking head gives one frame per shot. export_job_id, the job_id of a finished export_video you started, shows times_us of the exported file itself, decoded from the file rather than rendered from the timeline; only times_us (inside the file) and width go with it. width is per-frame pixels (96–1280; default 320). safe_area=true overlays translucent unsafe margins on vertical canvases to check captions and faces. clip_id of a motion graphic shows frames across the whole graphic over its footage instead, or at times_us, with its findings, contrast [{node, at, time_us, contrast, lowest}] of each text against what is behind it while it shows whole (WCAG ratio, the median and the lowest tenth of the pixels, its shadow not counted) and motion [{node, enter, settle, overshoot, peak_speed, peak_scale, peak_turn, peak_tilt, trim, reveal, value}] of each node that moves, with trim, reveal and value at each frame; only times_us, width and safe_area go with it. Clips with a background or eye contact need the person found or the eyes measured in their frames first: MATTE_NOT_READY names the job doing it; wait with job action wait, then inspect again. When the face and person models are missing, keep waiting while the open app asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without tools that need them. Missing media or times outside the timeline are errors.",
+            "Render 1–16 timeline times_us as one or two PNG contact sheets with timestamp labels and revision. Or, instead of times_us, sample: \"changes\" picks the frames itself: in range_us=[start,end) (whole timeline by default) it looks at a candidate every 0.25 s (at most 120, further apart in a longer range; candidate_every_us), compares their perceptual hashes and keeps a frame only if it differs from each of the last four kept by more than min_change of 64 bits (default 16; gestures within one shot mostly stay below it, a cut to other footage is 30 or more), at most max_frames (1-16, default 16) per page. It returns times_us of the kept frames, skipped (candidates that looked like a kept frame) and next: pass it as cursor, with sample and without range_us or min_change, for the next page without repeats; null when the range is done. A static talking head gives one frame per shot. export_job_id, the job_id of a finished export_video you started, shows times_us of the exported file itself, decoded from the file rather than rendered from the timeline; only times_us (inside the file) and width go with it. width is per-frame pixels (96–1280; default 320). safe_area=true overlays translucent unsafe margins on vertical canvases to check captions and faces. clip_id of a motion graphic shows frames across the whole graphic over its footage instead, or at times_us, with its findings, contrast [{node, at, time_us, contrast, lowest}] of each text against what is behind it while it shows whole (WCAG ratio, the median and the lowest tenth of the pixels, its shadow not counted) and motion [{node, enter, settle, overshoot, peak_speed, peak_scale, peak_turn, peak_tilt, trim, reveal, value}] of each node that moves, with trim, reveal and value at each frame; only times_us, width and safe_area go with it. Clips with a background or eye contact need the person found or the eyes measured in their frames first: MATTE_NOT_READY names the job doing it; wait with job action wait, then inspect again. When the face and person models are missing, keep waiting while the open app asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without tools that need them. Missing media or times outside the timeline are errors.",
         )?,
         tool::<params::Activity>(
             "activity",
@@ -377,7 +385,7 @@ fn catalog() -> Result<Vec<Tool>> {
         )?,
         tool::<params::GetTranscript>(
             "get_transcript",
-            "Read what the video says and shows: transcript_key, revision, map, words [i, start_us, end_us, text], with p after them only when recognition was unsure (under 0.6), sentences {from,to,start_us,end_us,text}, pauses {after_word,gap_us}, untranscribed asset ids, and unavailable [{asset_id, kind, reason}] for those whose words cannot show: kind missing (the file is gone; relink_media brings its words and corrections back), unreadable (the file or its transcript cannot be read, reason says why) or changed (words of it were corrected, but no transcript matches the file now; transcribing it again recognises it anew). Tell the user the reason; never transcribe a missing file. map says what the timeline shows as it is now, and files not used yet: each view with its faces, free places for text, faults and writing, what changes or where a hand reaches and when, smiles and the loudest sentences. i/from/to are global zero-based INCLUSIVE word indices valid for this transcript_key. Sentences split at phrase punctuation or gaps >=600000 us; pauses include gaps >=300000 us. Optional range_us=[start,end) filters results without renumbering. The result is a page of whole sentences, about 45000 characters at most: while next_cursor is not null, pass it as cursor, with the same range_us and detail, for the next page, and read every page before choosing cuts. Read long videos cheaply with detail: \"sentences\" and limit (1-500 sentences a page), and request full word-level detail only for the part you cut. Use word indices with edit_transcript; never map source times by hand. names lists how the user spells names they say, such as tools or brands, saved in the app (Settings › Models › Names); recognition made after a name was saved reads it as a hint, which makes the spelling likelier, never certain. A word that sounds like one of them but reads otherwise was probably misheard: check its sentence and fix it with correct_words; leave an ordinary word that only looks alike. names_error says why the user's saved names could not be read. cuts lists what cuts made from the transcript (edit_transcript, the user's Transcript panel) took out and can still bring back: {id, kind (retake, filler, hesitation, pause or manual), at_us (where it lies now, between the words around it), duration_us, text (the words it took)}; on a page, a cut comes with the sentence after it. Bring one back with apply_edits {\"type\":\"restoreSpeechCuts\",\"ids\":[...]} in a run.",
+            "Read what the video says and shows: transcript_key, revision, map, words: a string per sentence with a line per word, i start_us-end_us text (\"7 905000-1200000 laptop.\"), ?p after the times if recognition was unsure (under 0.6), (pause N) before N>=300000 us of silence, with its speed if sped up; untranscribed asset ids, and unavailable [{asset_id, kind, reason}] for those whose words cannot show: kind missing (the file is gone; relink_media brings its words and corrections back), unreadable (the file or its transcript cannot be read, reason says why) or changed (words of it were corrected, but no transcript matches the file now; transcribing it again recognises it anew). Tell the user the reason; never transcribe a missing file. map says what the timeline shows as it is now, and files not used yet: each view with its faces, free places for text, faults and writing, what changes or where a hand reaches and when, smiles and the loudest sentences. i/from/to are global zero-based INCLUSIVE word indices valid for this transcript_key. Sentences split at phrase punctuation or gaps >=600000 us. range_us=[start,end) gives the whole sentences in it, not renumbered. A page has at most about 45000 characters: while next_cursor is not null, pass it as cursor with the same range_us and detail, and read every page before choosing cuts. Read long videos cheaply with detail: \"sentences\" (sentences, each from-to start_us-end_us text, instead of words) and limit (1-500 a page), and words only for the part you cut. Use word indices with edit_transcript; never map source times by hand. names lists how the user spells names they say, such as tools or brands, saved in the app (Settings › Models › Names); recognition made after a name was saved reads it as a hint, which makes the spelling likelier, never certain. A word that sounds like one of them but reads otherwise was probably misheard: check its sentence and fix it with correct_words; leave an ordinary word that only looks alike. names_error says why the user's saved names could not be read. cuts lists what cuts made from the transcript (edit_transcript, the user's Transcript panel) took out and can still bring back: {id, kind (retake, filler, hesitation, pause or manual), at_us (where it lies now, between the words around it), duration_us, text (the words it took)}; on a page, a cut comes with the sentence after it. Bring one back with apply_edits {\"type\":\"restoreSpeechCuts\",\"ids\":[...]} in a run.",
         )?,
         tool::<params::GetCuts>(
             "get_cuts",
@@ -449,7 +457,7 @@ fn catalog() -> Result<Vec<Tool>> {
         )?,
         tool::<params::Export>(
             "export_video",
-            "Start a LOCAL H.264/AAC export of an immutable snapshot; job reports its revision. codec (HEVC, AV1, ProRes, or prores_4444 with a transparent background), encoder and bitrate_mbps only when the user asks. hdr: true writes 10-bit HEVC in HLG BT.2020 instead, keeping the brightness and colour of HDR footage (clip_metadata hdr: true), with SDR clips and text at HDR reference white; only when the user asks for HDR and the video has HDR footage, else HDR_UNAVAILABLE says why; it works with every preset. Presets reels (Instagram Reels/TikTok), shorts, youtube_1080p, youtube_4k, instagram_feed and square set size and fps and need their canvas ratio, as preset lists. All presets write H.264 High, AAC 48 kHz stereo, sound levelled to -14 LUFS with true peak <= -1 dBTP in the file (the project and preview keep their levels). Without a preset resolution (the SHORT side in pixels, 1080 gives 1080x1920 on a portrait canvas) and fps=1..240 are required. path must be new; a relative path goes to the user's Videos folder, or beside a project kept outside Nuzky's own folder. leave_out_us [[start_us,end_us],...] leaves those timeline ranges out of this file only, cut as rippleDeleteRanges cuts them (captions lose the words inside, later ones move with the picture, music kept in place stays); the project and its history do not change, duration_us is the file's, and check and inspect_frames(export_job_id) read the file as cut. Use it for one file per hook (see Hook variants in the guide). range_us [start_us,end_us] keeps only that part, as it plays there (see One moment in the guide); not with leave_out_us or chapters. audio_only: true writes only the sound, when the user wants it to edit elsewhere or as a podcast: the timeline as it plays (cuts, volumes, voice settings, ducking, music, sounds), exactly as long, in the format the path ends in (.wav, .flac, .m4a or .mp3, which need audio_only), at loudness project (default), podcast (-16 LUFS) or social (-14 LUFS). Its check finds only silence, frame_time_us is empty and inspect_frames has no picture to show. Requires --allow-write. Job phases: finding_the_person (clips with a background, the first time, not for audio_only), measuring_loudness (preset or loudness only), exporting, exporting_again (from the start, after a hardware encoder failed), checking_export. The done job's result is {path, bytes, duration_us, preset, hdr, codec, encoder, audio_only, loudness, check}; tell the user its warning, as when a hardware encoder failed and software wrote the video. check holds what was measured in the file as it was written: findings [{kind, start_us, end_us, cause}] are stretches of black frames (black), a picture that stays the same for 0.5 s or more (frozen) and digital silence under -70 dBFS for 0.3 s or more (silent) that the project does not make on purpose; fades, transitions, images, freeze frames and pictures or pauses in the media files themselves are left out and counted by reason in explained. cause names what the project shows there: uncovered (nothing covers the canvas; no finding in prores_4444), transparent, held_last_frame (a clip runs on past its file's picture), image_over_video (a full-frame picture over a video, which may hide it), nothing_heard, past_source_end, unchecked (not compared with its file); null means nothing in the project explains it: a defect to fix. At most 20 findings, more_findings counts the rest. frame_time_us lists pages of up to 16 frame times of the file to look at: the last frame before and the first after every cut of a video track, and the first and last frame of each finding; look at every page with inspect_frames(export_job_id, times_us). check {skipped: why} means the video is finished but was not checked, as when the job is cancelled while checking. When the face and person models are missing, keep waiting while the open app asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without tools that need them. Wait with job action wait until done before reporting success.",
+            "Start a LOCAL H.264/AAC export of an immutable snapshot; job reports its revision. codec (HEVC, AV1, ProRes, or prores_4444 with a transparent background), encoder and bitrate_mbps only when the user asks. hdr: true writes 10-bit HEVC in HLG BT.2020 instead, keeping the brightness and colour of HDR footage (clip_metadata hdr: true), with SDR clips and text at HDR reference white; only when the user asks for HDR and the video has HDR footage, else HDR_UNAVAILABLE says why; it works with every preset. Presets reels (Instagram Reels/TikTok), shorts, youtube_1080p, youtube_4k, instagram_feed and square set size and fps and need their canvas ratio, as preset lists. All presets write H.264 High, AAC 48 kHz stereo, sound levelled to -14 LUFS with true peak <= -1 dBTP in the file (the project and preview keep their levels). Without a preset resolution (the SHORT side in pixels, 1080 gives 1080x1920 on a portrait canvas) and fps=1..240 are required. path must be new; a relative path goes to the user's Videos folder, or beside a project kept outside Nuzky's own folder. leave_out_us [[start_us,end_us],...] leaves those timeline ranges out of this file only, cut as rippleDeleteRanges cuts them (captions lose the words inside, later ones move with the picture, music kept in place stays); the project and its history do not change, duration_us is the file's, and check and inspect_frames(export_job_id) read the file as cut. Use it for one file per hook (see Hook variants in the guide). range_us [start_us,end_us] keeps only that part, as it plays there (see One moment in the guide); not with leave_out_us or chapters. audio_only: true writes only the sound, when the user wants it to edit elsewhere or as a podcast: the timeline as it plays (cuts, volumes, voice settings, ducking, music, sounds), exactly as long, in the format the path ends in (.wav, .flac, .m4a or .mp3, which need audio_only), at loudness project (default), podcast (-16 LUFS) or social (-14 LUFS). Its check finds only silence and lists no frames. Requires --allow-write. Job phases: finding_the_person (clips with a background, the first time, not for audio_only), measuring_loudness (preset or loudness only), exporting, exporting_again (from the start, after a hardware encoder failed), checking_export. The done job's result is {path, bytes, duration_us, preset, hdr, codec, encoder, audio_only, loudness, check}; tell the user its warning, as when a hardware encoder failed and software wrote the video. check holds what was measured in the file as it was written: findings [{kind, start_us, end_us, cause}] are stretches of black frames (black), a picture that stays the same for 0.5 s or more (frozen) and digital silence under -70 dBFS for 0.3 s or more (silent) that the project does not make on purpose; fades, transitions, images, freeze frames and pictures or pauses in the media files themselves are left out and counted by reason in explained. cause names what the project shows there: uncovered (nothing covers the canvas; no finding in prores_4444), transparent, held_last_frame (a clip runs on past its file's picture), image_over_video (a full-frame picture over a video, which may hide it), nothing_heard, past_source_end, unchecked (not compared with its file); null means nothing in the project explains it: a defect to fix. At most 20 findings, more_findings counts the rest. frame_time_us lists pages of up to 16 times of the file; look at every page with inspect_frames(export_job_id, times_us): the first and last frame of each finding and the frames on both sides of every cut of a video track, or with over 16 cuts of the riskiest and a sample (left_out has the rest). check {skipped: why} means the video is finished but was not checked, as when the job is cancelled while checking. When the face and person models are missing, keep waiting while the open app asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without tools that need them. Wait with job action wait until done before reporting success.",
         )?,
         tool::<params::InspectThumbnail>(
             "inspect_thumbnail",
@@ -465,7 +473,7 @@ fn catalog() -> Result<Vec<Tool>> {
         )?,
         tool::<params::FrameSheet>(
             "frame_sheet",
-            "Look at one file's own picture as ONE PNG contact sheet: count frames (1-16, default 12) spread evenly over range_us, or exactly times_us, each labelled with its time in the file. clip_id shows the part of the file that clip plays, and gives timeline_us for each frame (null where the clip does not show it); asset_id shows a file of the project, also one not on the timeline, such as B-roll. range_us is in the file's own microseconds and may reach past the clip's edges, to see footage a trim hides. The picture is upright and mirrored as the file says, without the clip's framing, colour, effects or captions: inspect_frames shows the timeline as exported. width is each frame's width in pixels (96-1280, default 240). An image gives one frame. NO_PICTURE for a sound file, MEDIA_MISSING when the file is gone. Only reads.",
+            "Look at one file's own picture as PNG contact sheets: count frames (1-16, default 12) spread evenly over range_us, or exactly times_us, each labelled with its time in the file. clip_id shows the part of the file that clip plays, and gives timeline_us for each frame (null where the clip does not show it); asset_id shows a file of the project, also one not on the timeline, such as B-roll. range_us is in the file's own microseconds and may reach past the clip's edges, to see footage a trim hides. The picture is upright and mirrored as the file says, without the clip's framing, colour, effects or captions: inspect_frames shows the timeline as exported. width is each frame's width in pixels (96-1280, default 240). An image gives one frame. NO_PICTURE for a sound file, MEDIA_MISSING when the file is gone. Only reads.",
         )?,
         tool::<params::QuietPoint>(
             "quiet_point",
@@ -550,37 +558,11 @@ fn outline(result: &CallToolResult) -> Option<tools::Outline> {
     result.is_error?.then(|| serde_json::to_string(&result.content).ok())?.and_then(|text| tools::Outline::read(&text))
 }
 
-impl ServerHandler for Server {
-    fn get_info(&self) -> ServerConfig {
-        let config =
-            ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().enable_prompts().build())
-                .with_server_info(Implementation::new("nuzky", env!("CARGO_PKG_VERSION")));
-        match std::env::var_os(nuzky_agent::INSTRUCTED_VAR) {
-            Some(_) => config,
-            None => config.with_instructions(instructions()),
-        }
-    }
-
-    async fn list_tools(
-        &self,
-        _: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
-    ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(self.tools.as_ref().clone()))
-    }
-
-    fn get_tool(&self, name: &str) -> Option<Tool> {
-        self.tools.iter().find(|t| t.name == name).cloned()
-    }
-
-    async fn call_tool(
-        &self,
-        request: CallToolRequestParams,
-        context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, ErrorData> {
+impl Server {
+    async fn answer(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> CallToolResult {
         let mut arguments = request.arguments.unwrap_or_default();
         if request.name == "get_guide" {
-            return Ok(tools::guide(Value::Object(arguments)).into());
+            return tools::guide(Value::Object(arguments));
         }
         if request.name == "begin_run" {
             let client = context.client_info().map(|client| client.name);
@@ -610,6 +592,51 @@ impl ServerHandler for Server {
                 _ if moved.elapsed() > OUTLINE_STILL => break,
                 _ => {}
             }
+        }
+        result
+    }
+}
+
+impl ServerHandler for Server {
+    fn get_info(&self) -> ServerConfig {
+        let mut can = ServerCapabilities::builder().enable_tools().enable_resources().enable_prompts().build();
+        if self.offered.is_some()
+            && let Some(tools) = &mut can.tools
+        {
+            tools.list_changed = Some(true);
+        }
+        let config = ServerConfig::new(can).with_server_info(Implementation::new("nuzky", env!("CARGO_PKG_VERSION")));
+        match std::env::var_os(nuzky_agent::INSTRUCTED_VAR) {
+            Some(_) => config,
+            None => config.with_instructions(instructions()),
+        }
+    }
+
+    async fn list_tools(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        Ok(ListToolsResult::with_all_items(match &self.offered {
+            Some(offered) => offered.list(&self.tools),
+            None => self.tools.as_ref().clone(),
+        }))
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        self.tools.iter().find(|t| t.name == name).cloned()
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let (name, peer) = (request.name.to_string(), context.peer.clone());
+        let result = self.answer(request, context).await;
+        if let Some(offered) = &self.offered {
+            let answer = serde_json::to_value(&result.content).unwrap_or_default();
+            offered.add(&self.tools, &name, &answer, &peer).await;
         }
         Ok(result.into())
     }

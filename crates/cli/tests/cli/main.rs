@@ -8,6 +8,7 @@ mod reference;
 mod slow_decoding;
 mod timeline_export;
 mod token_usage;
+mod transcript;
 
 use std::path::PathBuf;
 
@@ -19,15 +20,11 @@ fn every_clip(state: &Value) -> Value {
     json!({"clip_ids": clips.map(|clip| clip["id"].clone()).collect::<Vec<_>>()})
 }
 
-/// The answers of the tools by name. An agent reads the words of get_transcript as [i, start_us, end_us, text], and p
-/// when it is low, and the clips of get_state as [id, startUs, durationUs, text or sourceInUs, other settings], with what
-/// many clips of a track share on the track.
-fn named(tool: &str, mut result: Value) -> Value {
-    if tool == "get_transcript" {
-        for word in result.get_mut("words").and_then(Value::as_array_mut).into_iter().flatten() {
-            *word = json!({"i": word[0], "start_us": word[1], "end_us": word[2], "text": word[3], "p": word[4]});
-        }
-    }
+/// The answers of the tools by name. An agent reads the clips of get_state as [id, startUs, durationUs, text or
+/// sourceInUs, other settings], with what many clips of a track share on the track, and get_transcript as
+/// `transcript::by_name` says.
+fn named(tool: &str, result: Value) -> Value {
+    let mut result = transcript::by_name(tool, result);
     if tool == "get_state" {
         for track in result["tracks"].as_array_mut().unwrap() {
             let text = track["kind"] == "text";

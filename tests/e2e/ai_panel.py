@@ -206,7 +206,7 @@ class ChatGptPanelServer:
                 'type': 'invalid_request_error', 'code': 'context_length_exceeded', 'param': 'input',
                 'message': 'Your input exceeds the context window of this model. Please adjust your input and try again.'}}], 0
         if 'lose the connection' in message:
-            if not any(item['type'] == 'function_call' and item['name'] == 'use_web_search' for item in items[last + 1:]):
+            if not any(item['type'] == 'function_call' and item['name'] == 'use_tools' for item in items[last + 1:]):
                 return self.turn_search_on(), 0
             if SEARCH_TOOL not in tools:
                 raise ValueError(f"the search was turned on, but the request has no OpenAI web search: {tools}")
@@ -247,14 +247,14 @@ class ChatGptPanelServer:
     @staticmethod
     def turn_search_on():
         return [{'type': 'response.output_item.done', 'item': {'type': 'function_call', 'id': 'item-on', 'call_id': 'call-on',
-                                                               'namespace': 'nuzky', 'name': 'use_web_search', 'arguments': '{}'}},
+                                                               'namespace': 'nuzky', 'name': 'use_tools', 'arguments': '{"names": ["web_search"]}'}},
                 {'type': 'response.completed', 'response': {'id': 'response-on'}}]
 
     @staticmethod
     def search(after, tools):
         """Turns the web search on, searches the web twice and reads the project, then answers once the searches came back
         as they went, with their ids."""
-        if not any(item['type'] == 'function_call' and item['name'] == 'use_web_search' for item in after):
+        if not any(item['type'] == 'function_call' and item['name'] == 'use_tools' for item in after):
             return ChatGptPanelServer.turn_search_on(), 0
         if SEARCH_TOOL not in tools:
             raise ValueError(f"the search was turned on, but the request has no OpenAI web search: {tools}")
@@ -441,16 +441,19 @@ def ai_panel_chatgpt(r):
         heading = next(line for line in guide.splitlines() if line.startswith('# '))
         requests = server.requests
         bodies = [request['body'] for request in requests]
-        check("all requests use the selected model, bearer token, preview fields, guide and namespaced Nuzky tools, apply_edits once the guide named it and no web search until ChatGPT turns it on",
+        # The first message of the conversation is Nuzky's own; a tool added later comes as an item of the conversation.
+        told = lambda body: body['input'][0]['content'][0]['text'] if body['input'][0].get('role') == 'developer' else ''
+        added = lambda body: {t['name'] for i in body['input'] if i['type'] == 'additional_tools' for space in i['tools'] for t in space['tools']}
+        check("all requests use the selected model, bearer token, preview fields, guide and namespaced Nuzky tools, apply_edits once the guide's topic brought it and no web search until ChatGPT asks for it",
               len(bodies) == 10 and not server.errors and all(
                   request['authorization'] == 'Bearer e2e-access' and body.get('model') == 'gpt-e2e-luna'
                   and body.get('reasoning') == {'effort': 'high'}
                   and body.get('store') is False and body.get('stream') is True and not unsupported.intersection(body)
-                  and 'You are the AI panel inside Nuzky' in body.get('instructions', '') and heading in body['instructions']
+                  and 'You are the AI panel inside Nuzky' in told(body) and heading in told(body)
                   and len(body.get('tools', [])) == 1 and body['tools'][0].get('type') == 'namespace'
                   and body['tools'][0].get('name') == 'nuzky' and all(t.get('type') == 'function' for t in body['tools'][0]['tools'])
-                  and {'get_guide', 'get_state', 'begin_run', 'end_run', 'use_web_search'} <= {t['name'] for t in body['tools'][0]['tools']}
-                  and ('apply_edits' in {t['name'] for t in body['tools'][0]['tools']}) == (n > 0)
+                  and {'get_guide', 'get_state', 'begin_run', 'end_run', 'use_tools'} <= {t['name'] for t in body['tools'][0]['tools']}
+                  and body['tools'] == bodies[0]['tools'] and added(body) == ({'apply_edits'} if n > 0 else set())
                   for n, (request, body) in enumerate(zip(requests, bodies))), {'requests': len(bodies), 'server_errors': server.errors})
         # The instructions are short: that there is a style, the guide's rules and its topics, then the style; no section.
         note, topics, style = 'This creator has their own editing style', 'get_guide(topics)', STYLE.split('\n\n')[1].strip()
@@ -458,8 +461,7 @@ def ai_panel_chatgpt(r):
                                and text.index(note) < text.index(heading) < text.index(topics) < text.index(style)
                                and '\n## ' not in text and len(text) < 6000)
         check("ChatGPT reads that the creator has a style, the guide's rules and topics and the style, and that it decides how to cut, caption and zoom",
-              all(styled(body.get('instructions', '')) and 'decides how you cut, caption and zoom' in body['instructions']
-                  for body in bodies), bodies[0].get('instructions', '')[:6000])
+              all(styled(told(body)) and 'decides how you cut, caption and zoom' in told(body) for body in bodies), told(bodies[0])[:6000])
         # The usage-limit message, the first after the split, carries the whole split before it.
         talk = bodies[6]['input']
         calls = [i for i in talk if i['type'] == 'function_call']

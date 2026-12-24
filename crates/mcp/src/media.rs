@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 const DEFAULT_WIDTH: u32 = 320;
 pub const MAX_FRAMES: usize = 16;
 const LABEL_HEIGHT: u32 = 24;
+const COLUMNS: usize = 4;
 use crate::limits::MAX_SHEET_PIXELS;
 
 pub fn check_media(project: &Project) -> Result<()> {
@@ -93,7 +94,7 @@ pub fn contact_sheet(
     width: Option<u32>,
     safe_area: bool,
     cache_dir: &Path,
-) -> Result<Vec<u8>> {
+) -> Result<Vec<Vec<u8>>> {
     ensure!(!times.is_empty() && times.len() <= MAX_FRAMES, "Provide 1..={MAX_FRAMES} frame times");
     ensure!(
         times.iter().all(|t| *t >= 0 && *t < project.duration_us()),
@@ -104,7 +105,7 @@ pub fn contact_sheet(
     ensure!((96..=1280).contains(&width), "Frame width must be 96..=1280 pixels");
     let height = (width as u64 * project.canvas.height as u64 / project.canvas.width as u64) as u32;
     let mut renderer = None;
-    sheet(times, width, height, |time| {
+    sheets(times, width, height, |time| {
         let renderer = match &mut renderer {
             Some(renderer) => renderer,
             None => {
@@ -145,7 +146,12 @@ const DECODE_ON_US: i64 = 2_000_000;
 
 /// The frames of the video file at `path` shown at `times`, decoded from the file itself, laid out as `contact_sheet`
 /// lays out the timeline. `cancelled` is checked on every decoded frame.
-pub fn file_sheet(path: &Path, times: &[i64], width: Option<u32>, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>> {
+pub fn file_sheet(
+    path: &Path,
+    times: &[i64],
+    width: Option<u32>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<Vec<u8>>> {
     ensure!(!times.is_empty() && times.len() <= MAX_FRAMES, "Provide 1..={MAX_FRAMES} frame times");
     let width = width.unwrap_or(DEFAULT_WIDTH);
     ensure!((96..=1280).contains(&width), "Frame width must be 96..=1280 pixels");
@@ -159,7 +165,7 @@ pub fn file_sheet(path: &Path, times: &[i64], width: Option<u32>, cancelled: &dy
     let (w, h) = decoder.source_size();
     let height = ((width as u64 * h as u64 / w.max(1) as u64) as u32).max(2);
     let (mut covering, mut next) = (None::<DecodedFrame>, None::<DecodedFrame>);
-    sheet(times, width, height, |time| {
+    sheets(times, width, height, |time| {
         let want = time + FRAME_SLACK_US;
         if !covering.as_ref().is_some_and(|(t, _)| *t <= want && want - *t <= DECODE_ON_US) {
             decoder.seek(want)?;
@@ -184,21 +190,31 @@ pub fn file_sheet(path: &Path, times: &[i64], width: Option<u32>, cancelled: &dy
     })
 }
 
-/// Lays out frames of `width` × `height`, four in a row, each labelled with its time, as one PNG. `frame` gives the
-/// straight RGBA of the frame at a time.
-pub(crate) fn sheet(
+/// Lays out frames of `width` × `height`, four in a row, each labelled with its time, as a PNG. A last row that is not
+/// full is a PNG of its own, as an agent pays for empty places as for frames. `frame` gives the straight RGBA of the
+/// frame at a time.
+pub(crate) fn sheets(
     times: &[i64],
     width: u32,
     height: u32,
     mut frame: impl FnMut(i64) -> Result<Vec<u8>>,
-) -> Result<Vec<u8>> {
-    let columns = (times.len() as u32).min(4);
-    let rows = (times.len() as u32).div_ceil(columns);
-    let (sheet_w, sheet_h) = (columns * width, rows * (height + LABEL_HEIGHT));
+) -> Result<Vec<Vec<u8>>> {
     ensure!(
-        sheet_w as u64 * sheet_h as u64 <= MAX_SHEET_PIXELS,
+        times.len() as u64 * width as u64 * (height + LABEL_HEIGHT) as u64 <= MAX_SHEET_PIXELS,
         "RESULT_TOO_LARGE: contact sheet exceeds transport budget; use a smaller width or fewer times"
     );
+    let (full, rest) = times.split_at(times.len() / COLUMNS * COLUMNS);
+    [full, rest]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .map(|part| sheet(part, width, height, &mut frame))
+        .collect()
+}
+
+fn sheet(times: &[i64], width: u32, height: u32, frame: &mut impl FnMut(i64) -> Result<Vec<u8>>) -> Result<Vec<u8>> {
+    let columns = times.len().min(COLUMNS) as u32;
+    let rows = (times.len() as u32).div_ceil(columns);
+    let (sheet_w, sheet_h) = (columns * width, rows * (height + LABEL_HEIGHT));
     let mut pixels = vec![0u8; sheet_w as usize * sheet_h as usize * 4];
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel[3] = 255;

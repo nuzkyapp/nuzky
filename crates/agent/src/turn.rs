@@ -18,7 +18,8 @@ pub struct McpServer {
     pub args: Vec<String>,
     /// Passed explicitly: an agent may give its MCP servers only a few variables of its own.
     pub env: Vec<(String, String)>,
-    /// Its tools as `tools/list` lists them, which Antigravity CLI gets in the agent's prompt.
+    /// Its tools as `tools/list` lists them, which Antigravity CLI gets in the agent's prompt, and OpenCode by the names
+    /// its messages mention.
     pub tools: serde_json::Value,
     /// What it tells an agent, which Antigravity CLI gets only from the agent's own prompt, and Claude Code, and Codex
     /// that finds the tools as it needs them, whole only so.
