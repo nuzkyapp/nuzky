@@ -116,6 +116,32 @@ Every request of an agent sends its tools and the whole conversation so far agai
 
 Up to 18 Dec 2026 the measurement was one message, "Udělej z toho hotové video: vystřihni pauzy a přeřeknutí, přidej titulky a vyexportuj to.", about the sample video, now the scenario short-cut, and its Claude was the turn the phone runs on an API key, not the Claude Code of the desktop panel.
 
+Baseline of 24 Dec 2026, before the savings that follow: the code of main 8a192ce01, three runs of every scenario with every agent, ChatGPT on gpt-6.3-astra and Claude on Opus 5.6, both at high effort. Thousands of input tokens a message, the mean and in brackets the lowest and highest run, then the requests:
+
+| Scenario | ChatGPT in the panel | Claude in the panel | Claude Code in a terminal |
+|---|---|---|---|
+| short-cut | 97 (97 to 97), 5 | 709 (599 to 765), 9 | 413 (291 to 604), 9 |
+| long-recording | 1,047 (975 to 1,166), 24 | 2,016 (1,498 to 2,608), 19 | 2,349 (1,859 to 3,272), 24 |
+| questions | 34 (34 to 35), 3 | 222 (221 to 222), 3 | 163 (128 to 181), 5 |
+| captions | 142 (142 to 142), 7 | 443 (423 to 472), 6 | 331 (288 to 352), 9 |
+| reel | 640 (570 to 768), 15 | 1,043 (925 to 1,218), 11 | 1,083 (1,022 to 1,133), 14 |
+
+All 45 results passed the checks of their scenario, two of them after a check that judged them wrongly was corrected. The cache held 92, 96 and 92 % of the input, and output was under 1 % of it. The first request took 5,900 tokens for ChatGPT, 65,000 for Claude in the panel, 19,300 for Claude Code in a terminal, 12,800 on the phone, 39,800 for Codex and 63,100 for OpenCode.
+
+What the input was made of, over all scenarios:
+
+| | ChatGPT | Claude in the panel | Claude Code in a terminal |
+|---|---|---|---|
+| Tools | 48 % | 67 % | 45 % |
+| Transcript | 15 % | 8 % | 12 % |
+| Guide | 13 % | 4 % | 6 % |
+| Other answers of tools | 15 % | 9 % | 12 % |
+| Pictures | 3 % | 3 % | 6 % |
+| Instructions and the message, with Claude Code's own | 3 % | 4 % | 11 % |
+| The agent's own output and reasoning | 3 % | 4 % | 8 % |
+
+Requests that do nothing else cost much, as each carries the whole conversation: waiting for an export took 11, 15 and 19 % of the input, begin_run or end_run alone 10, 9 and 9 %, export_video alone 5, 3 and 4 %, and in a terminal looking up tools 4 %. How often an agent waits depends on how fast the computer exports, so compare versions in turns on the same one. Three runs before and three after show a change of 1 % in ChatGPT's short cut, but only one of 30 % in its long recording, and of 41 and 84 % in those of Claude in the panel.
+
 Measured on 16 Dec 2026 with the panel's ChatGPT turn on gpt-6.3-astra at high effort:
 
 - OpenAI's models get a function's parameters with every `$ref` written out where it is used, so apply_edits' schema with `$defs` cost 52,000 tokens of each request, more than all the other tools together. Its `edits` go to every client as an array of objects whose description writes out each edit as compact type text, each type used in several places once under its name (`crates/mcp/src/schema_text.rs`), about 13,500 tokens; the server still checks every edit against the full types. All the tools went from 85,000 tokens a request to 42,000.
