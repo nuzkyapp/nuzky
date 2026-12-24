@@ -592,7 +592,7 @@ impl Backend {
                 *self.rejected.lock().unwrap() = Some(sent["edits"].clone());
                 let short = sent["edits"].to_string().contains("scene_omitted");
                 if let Some(edits) = sent.get_mut("edits") {
-                    crate::caption_styles::write_out(edits, &state.project.canvas)?;
+                    crate::caption_styles::write_out(edits, &state.project)?;
                 }
                 let mut a: Apply = parse(sent)?;
                 ensure!(

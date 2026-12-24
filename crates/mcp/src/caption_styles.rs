@@ -1,13 +1,15 @@
 //! The user's own caption styles (My styles), kept beside the projects for the app and agents, and the list of every
 //! text and caption style an agent can apply.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, ensure};
+use nuzky_engine::Project;
 use nuzky_engine::edit::{
     CaptionPreset, TextPreset, TextStylePatch, caption_preset, caption_presets, text_preset, text_presets,
 };
-use nuzky_engine::model::{Animation, Canvas, LetterCase, TextStyle};
+use nuzky_engine::model::{Animation, Canvas, ClipContent, LetterCase, TextStyle};
 use serde_json::{Value, json};
 
 use crate::params::{StyleKind, TextStyles};
@@ -208,34 +210,81 @@ fn find_for_text(name: &str) -> Result<CaptionPreset> {
     }
 }
 
-/// Writes out the style each addText and updateClip of apply_edits' `edits` names in `stylePreset`, sized for `canvas`,
-/// with what its own `style` changes of it. A new text also takes the animations it does not name itself.
-pub(crate) fn write_out(edits: &mut Value, canvas: &Canvas) -> Result<()> {
-    if let Some(sent) = edits.as_str().filter(|sent| sent.contains("stylePreset")) {
+/// Writes out the style each addText and updateClip of apply_edits' `edits` names in `stylePreset`, sized for the
+/// canvas, with what its own `style` changes of it. A new text also takes the animations it does not name itself. A
+/// `style` with only some fields and no name changes those of the text as it is.
+pub(crate) fn write_out(edits: &mut Value, project: &Project) -> Result<()> {
+    if let Some(sent) = edits.as_str().filter(|sent| sent.contains("stylePreset") || sent.contains("\"style\"")) {
         *edits = serde_json::from_str(sent).context("INVALID_ARGUMENTS: edits must be a JSON array of edits")?;
     }
+    let mut looks: HashMap<String, Value> = HashMap::new();
     for (i, edit) in edits.as_array_mut().into_iter().flatten().enumerate() {
         let new = edit["type"] == "addText";
         let takes_one = new || edit["type"] == "updateClip";
         let Some(edit) = edit.as_object_mut() else { continue };
-        let Some(name) = edit.remove("stylePreset").filter(|name| !name.is_null()) else { continue };
+        let clip_id = edit.get("clipId").and_then(Value::as_str).map(str::to_owned);
+        let Some(name) = edit.remove("stylePreset").filter(|name| !name.is_null()) else {
+            if takes_one && let Some(style) = edit.get_mut("style") {
+                complete(style, i, clip_id.as_deref(), &looks, project)?;
+                looks.extend(clip_id.map(|id| (id, style.clone())));
+            }
+            continue;
+        };
         ensure!(takes_one, "INVALID_ARGUMENTS: edits[{i}]: only addText and updateClip take a stylePreset");
         let name =
             name.as_str().with_context(|| format!("INVALID_ARGUMENTS: edits[{i}].stylePreset is a style's name"))?;
         let mut preset = find_for_text(name)?;
-        preset.style.scale_pixels(canvas.unit());
+        preset.style.scale_pixels(project.canvas.unit());
         if let Some(changes) = edit.remove("style") {
             let changes: Option<TextStylePatch> = serde_json::from_value(changes)
                 .with_context(|| format!("INVALID_ARGUMENTS: edits[{i}].style beside a stylePreset"))?;
             changes.unwrap_or_default().apply(&mut preset.style);
         }
         edit.insert("style".into(), json!(preset.style));
+        looks.extend(clip_id.map(|id| (id, json!(preset.style))));
         if new {
             for (slot, animation) in [("animIn", preset.anim_in), ("animOut", preset.anim_out)] {
                 edit.entry(slot).or_insert_with(|| json!(animation));
             }
         }
     }
+    Ok(())
+}
+
+/// Fills a `style` that lacks what every style has with the rest of its text's look: the one an earlier edit of the
+/// same call gave it (`looks`), else the one in the project.
+fn complete(
+    style: &mut Value,
+    i: usize,
+    clip_id: Option<&str>,
+    looks: &HashMap<String, Value>,
+    project: &Project,
+) -> Result<()> {
+    let whole = |style: &Value| style.get("fontSize").is_some() && style.get("color").is_some();
+    if !style.is_object() || whole(style) {
+        return Ok(());
+    }
+    let clip_id = clip_id.with_context(|| {
+        format!(
+            "INVALID_ARGUMENTS: edits[{i}].style of a new text needs fontSize and color; or name a stylePreset of \
+             text_styles and give in style only what to change of it"
+        )
+    })?;
+    let clips = project.tracks.iter().flat_map(|track| &track.clips);
+    let now = clips.filter(|clip| clip.id == clip_id).find_map(|clip| match &clip.content {
+        ClipContent::Text { style, .. } => Some(style.clone()),
+        _ => None,
+    });
+    let mut look = match looks.get(clip_id) {
+        Some(given) => serde_json::from_value(given.clone())?,
+        None => now.with_context(|| {
+            format!("INVALID_ARGUMENTS: edits[{i}].style is the look of a text, and there is no text {clip_id}")
+        })?,
+    };
+    let changes: TextStylePatch =
+        serde_json::from_value(style.take()).with_context(|| format!("INVALID_ARGUMENTS: edits[{i}].style"))?;
+    changes.apply(&mut look);
+    *style = json!(look);
     Ok(())
 }
 
