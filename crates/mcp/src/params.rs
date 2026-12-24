@@ -551,6 +551,8 @@ pub struct AnalysisParams {
     pub min_silence_us: Option<i64>,
     pub pad_us: Option<i64>,
     pub window_us: Option<i64>,
+    /// loudness, beats: a part of the file.
+    pub range_us: Option<[i64; 2]>,
     pub threshold: Option<f32>,
     pub min_gap_us: Option<i64>,
     /// thumbnail_frames: "9:16" (Reels, TikTok) or "16:9" (YouTube) framing counts in the score;
