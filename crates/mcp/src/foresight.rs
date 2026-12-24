@@ -331,6 +331,88 @@ pub fn settled(
         .collect()
 }
 
+/// How much sound around a cut tells whether it goes through the voice.
+const AROUND_US: i64 = 300_000;
+
+/// Whether the cut at block `at` of `levels`, the sound around it, goes through the voice.
+fn in_voice(levels: &[f64], at: usize) -> bool {
+    levels[at] > quiet_level(levels) && levels[at] > loud_level(levels) - VOICE_DB
+}
+
+/// What `ranges` cut once no pause among them is cut in the middle of a voice, such as an "uh" recognition did not
+/// write: the louder edge moves further into the pause until both sides meet in quiet, and `None` is a pause without
+/// room for that, which stays whole. A range that takes one of `words` or a hesitation of `gone` was chosen, so it is
+/// cut as asked.
+pub fn clear_of_voice(
+    project: &Project,
+    words: &[TimelineWord],
+    gone: &[TimeRange],
+    ranges: &[TimeRange],
+    cache: &Path,
+) -> Vec<Option<TimeRange>> {
+    if !sound_ready(project, cache) {
+        return ranges.iter().copied().map(Some).collect();
+    }
+    let end = project.duration_us();
+    let clips = project.tracks.iter().flat_map(|t| &t.clips).filter(|c| footage(c));
+    let edges: Vec<i64> = clips.flat_map(|c| [c.start_us, c.end_us()]).collect();
+    let mut speech = inputs::Speech::of(project, cache);
+    let mut clear = |r: TimeRange| {
+        let takes = |start: i64, end: i64| start < r.end_us && r.start_us < end;
+        let chosen =
+            words.iter().any(|w| takes(w.start_us, w.end_us)) || gone.iter().any(|g| takes(g.start_us, g.end_us));
+        if chosen || r.start_us <= 0 || r.end_us >= end {
+            return Some(r);
+        }
+        let from = (r.start_us - AROUND_US).max(0);
+        let Ok(power) = speech.power(from, (r.end_us + AROUND_US).min(end)) else { return Some(r) };
+        let block = |t: i64| (((t - from).max(0) / inputs::LEVEL_BLOCK_US) as usize).min(power.len());
+        let time = |i: usize| from + i as i64 * inputs::LEVEL_BLOCK_US;
+        let around = (AROUND_US / inputs::LEVEL_BLOCK_US) as usize;
+        let joined = |a: usize, b: usize| {
+            let (left, right) = (&power[a.saturating_sub(around)..a], &power[b..(b + around).min(power.len())]);
+            (inputs::levels(&[left, right].concat()), left.len())
+        };
+        let (first, last) = (block(r.start_us), block(r.end_us));
+        let (levels, at) = joined(first, last);
+        if first == 0 || last >= power.len() || !in_voice(&levels, at) {
+            return Some(r);
+        }
+        // No edge leaves its clip, or a sliver of it would stay beside the cut.
+        let furthest = edges.iter().copied().filter(|&e| e >= r.start_us).min().map_or(last, block).min(last);
+        let nearest = edges.iter().copied().filter(|&e| e <= r.end_us).max().map_or(first, block).max(first);
+        let moved = |a: usize, b: usize| TimeRange {
+            start_us: if a == first { r.start_us } else { time(a) },
+            end_us: if b == last { r.end_us } else { time(b) },
+        };
+        let (mut a, mut b, mut outside_voice) = (first, last, None);
+        loop {
+            let left = power[a.saturating_sub(2)..a].iter().sum::<f64>();
+            let right = power[b..(b + 2).min(power.len())].iter().sum::<f64>();
+            if left >= right && a < furthest {
+                a += 1;
+            } else if left < right && b > nearest {
+                b -= 1;
+            } else {
+                // The louder side ends where its clip does, so the pause already meets it there.
+                return Some(outside_voice.unwrap_or(moved(a, b)));
+            }
+            let range = moved(a, b);
+            if range.end_us - range.start_us < SHORTEST_CUT_US {
+                return outside_voice;
+            }
+            let (levels, at) = joined(a, b);
+            if levels[at] <= quiet_level(&levels) {
+                return Some(range);
+            }
+            if outside_voice.is_none() && !in_voice(&levels, at) {
+                outside_voice = Some(range);
+            }
+        }
+    };
+    ranges.iter().map(|r| clear(*r)).collect()
+}
+
 /// The cuts of `project` that take part of a word, with what fixes them, or have sound running through them.
 pub fn sound(
     project: &Project,
@@ -357,14 +439,14 @@ pub fn sound(
                 let fix = if kept.is_empty() { "trim it away".to_owned() } else { format!("keep {kept} whole") };
                 return Some((t, Some(format!("takes part of {split}; {fix}"))));
             }
-            let (from, to) = ((t - 300_000).max(0), (t + 300_000).min(project.duration_us()));
+            let (from, to) = ((t - AROUND_US).max(0), (t + AROUND_US).min(project.duration_us()));
             // Nothing is joined where the video starts or ends.
             if t <= 0 || t >= project.duration_us() {
                 return None;
             }
             let levels = ready.then(|| inputs::speech_levels(project, cache, from, to).ok()).flatten()?;
             let here = (((t - from) / inputs::LEVEL_BLOCK_US) as usize).min(levels.len().checked_sub(1)?);
-            (levels[here] > quiet_level(&levels) && levels[here] > loud_level(&levels) - VOICE_DB).then_some((t, None))
+            in_voice(&levels, here).then_some((t, None))
         })
         .collect()
 }

@@ -4044,6 +4044,10 @@ export type TranscriptPause = {
   startUs: number,
   endUs: number,
   gapUs: number,
+  /**
+   * How much of it Remove pauses takes out; 0 when a voice fills it, as it then stays unless the user picks it.
+   */
+  removesUs: number,
 };
 
 /**

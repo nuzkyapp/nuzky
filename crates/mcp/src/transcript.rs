@@ -1163,6 +1163,7 @@ pub(crate) fn speech_cut(
 }
 
 /// As `speech_cut`, keeping `margins` before and after a word beside a cut, which unlike `padding` limit no pause.
+/// `cuttable` leaves out the pauses that will stay whole, before the ones to cut are spread out.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paced_cut(
     project: &Project,
@@ -1173,6 +1174,7 @@ pub(crate) fn paced_cut(
     hesitations: &[Hesitation],
     padding: [Option<i64>; 2],
     margins: [i64; 2],
+    cuttable: &dyn Fn(Vec<TimeRange>) -> Vec<TimeRange>,
 ) -> Result<Vec<TimeRange>> {
     // Half of the longest pause kept lies on each side of its cut, and is no clip of its own beside a join.
     let longest = pause.map_or(0, |p| if p.by_meaning { p.keep_us * 2 } else { p.keep_us.max(p.sentence_us) });
@@ -1180,7 +1182,7 @@ pub(crate) fn paced_cut(
     let ranges = shaped_cut(project, derived, delete, keep, pause, hesitations, padding, shape)?.0;
     Ok(if pause.is_some_and(|p| p.by_meaning) {
         // Cuts made before count too, or cutting again would take what was left on purpose.
-        spread_out(&derived.words, hesitations, &speech_joins(project, derived), ranges)
+        spread_out(&derived.words, hesitations, &speech_joins(project, derived), cuttable(ranges))
     } else {
         ranges
     })
@@ -1385,6 +1387,8 @@ pub struct Pause {
     pub start_us: i64,
     pub end_us: i64,
     pub gap_us: i64,
+    /// How much of it Remove pauses takes out; 0 when a voice fills it, as it then stays unless the user picks it.
+    pub removes_us: i64,
 }
 
 /// What shortening every pause to `pause_us` cuts, in timeline order.
@@ -1407,7 +1411,7 @@ fn pauses_shaped(project: &Project, derived: &Derived, pause: PauseCut, shape: S
             let from =
                 derived.words.iter().map(|w| w.end_us).filter(|&t| t <= r.start_us).fold(span.start_us, i64::max);
             let to = derived.words.iter().map(|w| w.start_us).filter(|&t| t >= r.end_us).fold(span.end_us, i64::min);
-            Pause { start_us: r.start_us, end_us: r.end_us, gap_us: to - from }
+            Pause { start_us: r.start_us, end_us: r.end_us, gap_us: to - from, removes_us: r.end_us - r.start_us }
         })
         .collect())
 }
@@ -2754,7 +2758,12 @@ pub(crate) mod tests {
             "{found:?}"
         );
         // The take after the B-roll starts with 0.5 s of silence, not the 6.6 s since the last word.
-        assert!(found.contains(&Pause { start_us: 11_000_000, end_us: 11_350_000, gap_us: 500_000 }));
+        assert!(found.contains(&Pause {
+            start_us: 11_000_000,
+            end_us: 11_350_000,
+            gap_us: 500_000,
+            removes_us: 350_000
+        }));
         for ranges in [
             found.iter().map(|p| TimeRange { start_us: p.start_us, end_us: p.end_us }).collect(),
             edit_ranges(&project, &derived, Some(&[[4, 5]]), None, None, &[]).unwrap(),

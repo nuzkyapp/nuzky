@@ -2,7 +2,7 @@ import { COVER_FORMATS, frameGone, thumbnailOf } from "./coverParts";
 import { CAPTION_STYLES, canvasUnit, isLook } from "./presets";
 import { isCaptionTrack, mainClips } from "./project";
 import { isRecordedVoiceover } from "./soundPlace";
-import { speechBlocker } from "./transcript";
+import { removablePauses, speechBlocker } from "./transcript";
 import type { Clip, Project, TranscriptView } from "./types";
 
 // Which steps of a finished video a project has, for Project status on the computer and the phone, so nothing here may
@@ -26,7 +26,7 @@ export function speechStatus(project: Project, view: TranscriptView | null, erro
     view.retakes && counted(view.retakes, "retake"),
     view.fillers && counted(view.fillers, "filler word"),
     view.hesitations.length && counted(view.hesitations.length, "hesitation"),
-    view.pauses.length && counted(view.pauses.length, "pause"),
+    removablePauses(view).count && counted(removablePauses(view).count, "pause"),
   ].filter(Boolean);
   return left.length ? { detail: left.join(", "), next: "cleanUp" } : { detail: "Nothing left to cut", done: true };
 }

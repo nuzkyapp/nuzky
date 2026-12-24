@@ -12,7 +12,7 @@ mod cuts;
 pub mod editors;
 pub mod enhance;
 mod fonts;
-mod foresight;
+pub mod foresight;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod gallery_author;
 pub mod glossary;
