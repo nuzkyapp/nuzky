@@ -92,7 +92,6 @@ pub enum CaptionChange {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RevisionView {
-    pub revision: Revision,
     /// For Your style: EDIT.md in that revision and now; none without a style.
     pub text: Option<String>,
     pub now_text: Option<String>,
@@ -148,12 +147,11 @@ pub fn history(kind: &str) -> Result<Vec<Revision>> {
 /// A revision as the History dialog previews it.
 pub fn revision(kind: &str, revision: u64) -> Result<RevisionView> {
     let kind = self::kind(kind)?;
-    let (revision, body) = kept(kind, revision)?;
+    let (_, body) = kept(kind, revision)?;
     if kind == STYLE {
         let then: Shared = serde_json::from_value(body).context("NEWER_NUZKY: reading that version")?;
         let now = Store::default().shared()?;
         return Ok(RevisionView {
-            revision,
             text: then.text().map(str::to_owned),
             now_text: now.text().map(str::to_owned),
             caption_styles: vec![],
@@ -179,7 +177,7 @@ pub fn revision(kind: &str, revision: u64) -> Result<RevisionView> {
         now.iter().filter(|n| !then.iter().any(|t| key(t) == key(n))).map(|n| (n.name.clone(), CaptionChange::Goes)),
     );
     let same = changes.iter().all(|(_, change)| *change == CaptionChange::Same);
-    Ok(RevisionView { revision, text: None, now_text: None, caption_styles: changes, same, seen: fingerprint(&now) })
+    Ok(RevisionView { text: None, now_text: None, caption_styles: changes, same, seen: fingerprint(&now) })
 }
 
 /// Makes a revision the style or My caption styles again, as a change of this computer's, which then

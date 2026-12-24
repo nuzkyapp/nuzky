@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { AlertCircle, Check, ChevronDown, ChevronRight, FileText, History, MoreHorizontal, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
 import { systemKey } from "../../lib/keys";
-import { useEditor } from "../../lib/store";
 import { useAccount } from "../../lib/account";
 import { openHistory } from "../../lib/history";
-import { changeStyle, loadStyle, useStyle } from "../../lib/style";
+import { changeStyle, loadStyle, toastUndo, useStyle } from "../../lib/style";
 import { BY_YOU, LEVEL, REASON, RULE_STATE, changedRules, fromTemplate, momentClock, revertedText, ruleParts, seenIn, sourceText } from "../../lib/styleText";
 import { plural } from "../../lib/beatText";
 import { when } from "../../lib/time";
@@ -122,9 +121,6 @@ function useChanged(view: StyleView | null): Set<string> {
   return changed;
 }
 
-/** Puts back the version before a change the toast names. */
-const undoTo = (version: number) => ({ label: "Undo", run: () => void changeStyle({ type: "restore", index: version }) });
-
 function OwnRules({ view, changed }: { view: StyleView; changed: Set<string> }) {
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState<number | null>(null);
@@ -241,11 +237,6 @@ function OwnRules({ view, changed }: { view: StyleView; changed: Set<string> }) 
       )}
     </section>
   );
-}
-
-/** A toast for a change of the style, with Undo back to `version`. */
-function toastUndo(text: string, version: number) {
-  useEditor.getState().toast({ kind: "success", text, action: undoTo(version) });
 }
 
 function LearnedRules({ view, changed }: { view: StyleView; changed: Set<string> }) {

@@ -49,8 +49,6 @@ pub enum MicWarning {
 pub struct VoiceoverState {
     /// The microphone listened to, or null while it is closed.
     pub microphone: Option<String>,
-    /// Where on the timeline the take being recorded starts.
-    pub recording_from_us: Option<i64>,
     /// A take the project refused, as while the AI edits, kept until it is added or deleted.
     pub unsaved: bool,
 }
@@ -333,7 +331,6 @@ impl Recorder {
         let mic = self.mic.lock().unwrap();
         VoiceoverState {
             microphone: mic.as_ref().map(|m| m.name.clone()),
-            recording_from_us: mic.as_ref().and_then(|m| m.into.take.lock().unwrap().as_ref().map(|t| t.start_us)),
             unsaved: self.unsaved.lock().unwrap().is_some(),
         }
     }

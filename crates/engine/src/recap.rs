@@ -66,9 +66,7 @@ pub struct RecapWord {
 }
 
 /// What a recap counts, the same numbers the run summary gives.
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecapTotals {
     pub before_us: i64,
     pub after_us: i64,

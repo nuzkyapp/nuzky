@@ -1663,13 +1663,11 @@ function ModelList() {
 export function AiPanel({
   panelRef,
   className = "",
-  style,
   about = "project",
   onClose,
 }: {
   panelRef: React.RefObject<HTMLElement | null>;
   className?: string;
-  style?: React.CSSProperties;
   about?: AiAbout;
   onClose?: () => void;
 }) {
@@ -1702,7 +1700,6 @@ export function AiPanel({
       aria-label="AI"
       data-dock-slot={mode === "inspector" ? "inspector" : undefined}
       className={`pane flex flex-col overflow-hidden ${className}`}
-      style={style}
     >
       <header
         // The header's empty space moves the panel too; its buttons keep their clicks.
