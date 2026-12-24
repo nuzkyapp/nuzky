@@ -3203,6 +3203,10 @@ impl Backend {
         if args.path.is_some() && answer["sound"]["error"].is_string() {
             answer["export_error"] =
                 json!("NOT_EXPORTED: mix the sound with mix_sound in a run first, then export_video");
+        } else if args.path.is_some() && !answer["cuts"]["problems"].is_null() {
+            answer["export_error"] = json!(
+                "NOT_EXPORTED: hear the cuts in cuts.problems, fix those that sound wrong in a run, then export_video"
+            );
         } else if let Some(path) = &args.path {
             // The cut is kept by now, so a failed start of the export comes back beside it rather than instead of it.
             match self.export(parse(json!({"path": path, "preset": args.preset}))?, &self.host.session.state()?) {
