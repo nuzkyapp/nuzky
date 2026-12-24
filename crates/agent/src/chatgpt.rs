@@ -4,7 +4,7 @@
 //! docs/AI-ARCHITECTURE.md, "AI panel".
 
 use crate::event::{AgentEvent, ErrorCode, ToolStatus, web_search_input};
-use crate::offer::offered;
+use crate::offer::{MORE, always, given, more, needed, searches};
 use crate::turn::{Inbox, Message, SYSTEM, Turn};
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -32,11 +32,13 @@ const BACKOFF: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 /// Error answers are short; this keeps a broken one from filling memory.
 pub(crate) const MAX_ERROR_BYTES: u64 = 64 * 1024;
 const NAMESPACE: &str = "nuzky";
-/// A function of the turn's own beside Nuzky's tools: OpenAI's web search adds about 4,400 tokens to every request it
-/// goes with, so ChatGPT gets it only from the step after it calls this, for the rest of that message.
-const SEARCH: &str = "use_web_search";
+/// The input item that adds tools in the middle of a conversation.
+const ADDITION: &str = "additional_tools";
 /// What an MCP client has that this turn does not.
-const HERE: &str = "Nuzky's tools are the functions in the nuzky namespace. MCP resources and prompts are not available here: the guide's rules and the creator's style are below, get_guide gives the guide's topics, the parameters of apply_edits list every edit's fields and get_guide(edits) what they mean. You start with the tools every request needs; any other tool is yours from the step after a topic, a message or an answer names it, so read the guide's topic before you work on it, as the guide says. Your web search comes from the step after you call use_web_search.";
+const HERE: &str = "Nuzky's tools are the functions in the nuzky namespace. MCP resources and prompts are not available here: the guide's rules and the creator's style are below, get_guide gives the guide's topics, the parameters of apply_edits list every edit's fields and get_guide(edits) what they mean. You start with the tools every request needs, and reading a topic gives you the ones its work needs from your next step, so read the guide's topic before you work on it, as the guide says. Get any other tool a topic, a message or an answer names, and your web search, with use_tools.";
+/// What comes before instructions that differ from the ones the conversation began with.
+const CHANGED: &str =
+    "Your instructions changed, for example the creator's style. From here on these replace the earlier ones whole:";
 const LIMIT: &str = "You've reached a usage limit of your ChatGPT plan, or one set for Nuzky in ChatGPT's settings.";
 const NO_PLAN: &str = "ChatGPT hasn't allowed Nuzky to use your plan yet. Open ChatGPT account… and allow it.";
 const TOO_LONG: &str = "ChatGPT can read only so much of one chat, and this one is past it. Start a new chat with your message; this one stays here to read, and your edits stay in the project.";
@@ -99,10 +101,14 @@ impl Turn {
 fn run(req: &ChatGptRequest, stop: &Arc<AtomicBool>, inbox: &Waiting, emit: &mut dyn FnMut(AgentEvent)) -> AgentEvent {
     let before = req.history.lock().unwrap().clone();
     let mut items = before.clone();
+    // Without tools it is a question outside the panel, whose guide is all the model is told.
+    if !req.tools.is_null() {
+        instruct(&mut items, &format!("{SYSTEM}\n\n{HERE}\n\n{}", req.guide));
+    }
     let (mut end, answered) = match user(&req.prompt) {
         Ok(first) => {
             items.push(first);
-            converse(req, &mut items, before.len(), stop, inbox, emit)
+            converse(req, &mut items, stop, inbox, emit)
         }
         Err(error) => (failure(ErrorCode::AgentFailed, &format!("{error:#}")), false),
     };
@@ -140,39 +146,57 @@ fn user(message: &Message) -> Result<Value> {
     Ok(json!({"type": "message", "role": "user", "content": content}))
 }
 
+/// Puts the instructions into the conversation, where OpenAI caches them: a request's own `instructions` cost their full
+/// price every time. They come first and stay as they were; ones that changed since follow what was said, so that all
+/// before them still comes from the cache.
+fn instruct(items: &mut Vec<Value>, instructions: &str) {
+    let message =
+        |text: &str| json!({"type": "message", "role": "developer", "content": [{"type": "input_text", "text": text}]});
+    let last = items.iter().rfind(|item| item["type"] == "message" && item["role"] == "developer");
+    match last.map(|last| last["content"][0]["text"].as_str().unwrap_or_default()) {
+        None => items.insert(0, message(instructions)),
+        Some(last) if last.ends_with(instructions) => {}
+        Some(_) => items.push(message(&format!("{CHANGED}\n\n{instructions}"))),
+    }
+}
+
 /// Asks ChatGPT and runs the tools it calls until it answers without calling one. Also says whether
-/// ChatGPT completed any answer, which decides what the conversation keeps of this turn. `turn` is where this turn's
-/// items start.
+/// ChatGPT completed any answer, which decides what the conversation keeps of this turn.
 fn converse(
     req: &ChatGptRequest,
     items: &mut Vec<Value>,
-    turn: usize,
     stop: &Arc<AtomicBool>,
     inbox: &Waiting,
     emit: &mut dyn FnMut(AgentEvent),
 ) -> (AgentEvent, bool) {
     let http = http();
-    // Without tools it is a question outside the panel, whose guide is all the model is told.
     let question = req.tools.is_null();
-    let instructions = if question { req.guide.clone() } else { format!("{SYSTEM}\n\n{HERE}\n\n{}", req.guide) };
     let mut answered = false;
     for _ in 0..MAX_ROUNDS {
-        let mut tools = if question { Vec::new() } else { vec![namespace(&offered(&req.tools, items))] };
-        // Only in the message that turned it on, so a later message that needs no web does not pay for it.
-        if items[turn..].iter().any(|item| item["type"] == "function_call" && item["name"] == SEARCH) {
+        let mut tools = Vec::new();
+        if !question {
+            items.extend(addition(&req.tools, items));
+            let first: Vec<&Value> = req.tools.as_array().into_iter().flatten().filter(|tool| always(tool)).collect();
+            tools.push(namespace(first.into_iter().chain([&more("OpenAI")])));
+        }
+        // It works only from `tools`, which start the request, so turning it on costs one read of the whole conversation
+        // without the cache. It stays on, as turning it off again would cost another.
+        if searches(items) {
             // OpenAI's web search of its own index, as Codex sends it: no live page fetch.
             tools.push(json!({"type": "web_search", "external_web_access": false}));
         }
         let mut body = json!({
             "model": req.model,
-            "instructions": instructions,
-            "input": items,
+            "input": sent(&req.tools, items),
             "tools": tools,
             "store": false,
             "stream": true,
             // Nothing is stored, so the model's reasoning goes back to it with the history.
             "include": ["reasoning.encrypted_content"],
         });
+        if question {
+            body["instructions"] = json!(req.guide);
+        }
         if let Some(effort) = &req.effort {
             body["reasoning"] = json!({"effort": effort});
         }
@@ -429,9 +453,9 @@ fn run_call(req: &ChatGptRequest, call: &Value, stop: &AtomicBool, emit: &mut dy
     let id = call["call_id"].as_str().unwrap_or_default().to_owned();
     let name = call["name"].as_str().unwrap_or_default().to_owned();
     let arguments = serde_json::from_str::<Value>(call["arguments"].as_str().unwrap_or("{}"));
-    // Turning the search on is no step the panel shows; each search is one.
-    if name == SEARCH && call["namespace"].as_str().is_none_or(|namespace| namespace == NAMESPACE) {
-        return Some(Value::from("Your web search is on from your next step."));
+    // Getting tools is no step the panel shows; using them is.
+    if name == MORE && call["namespace"].as_str().is_none_or(|namespace| namespace == NAMESPACE) {
+        return Some(Value::from(given(&req.tools, &arguments.unwrap_or_default())));
     }
     emit(AgentEvent::Tool {
         id: id.clone(),
@@ -495,11 +519,35 @@ fn output(result: &Value) -> Value {
     if text.is_empty() { Value::from(result["structuredContent"].to_string()) } else { Value::from(text.join("\n")) }
 }
 
-/// Nuzky's MCP tools as function tools in one namespace, the form ChatGPT plan usage takes them in, with the function
-/// that turns the web search on.
-fn namespace(tools: &[Value]) -> Value {
-    let functions: Vec<Value> = tools
+/// The item that gives ChatGPT the tools the conversation has come to need since the last one, or None. The conversation
+/// keeps their names and each request writes them out (`sent`), so a saved chat goes on with the tools as they are now.
+fn addition(tools: &Value, items: &[Value]) -> Option<Value> {
+    let added: Vec<&Value> = items.iter().filter(|item| item["type"] == ADDITION).map(|item| &item["tools"]).collect();
+    let has = |name: &str| added.iter().filter_map(|names| names.as_array()).flatten().any(|added| added == name);
+    let names: Vec<&str> = needed(tools, items).into_iter().filter(|name| !has(name)).collect();
+    (!names.is_empty()).then(|| json!({"type": ADDITION, "role": "developer", "tools": names}))
+}
+
+/// The conversation as a request carries it: each addition of tools with their definitions, where it happened. What
+/// comes before it stays the same, so OpenAI's prompt cache still has it; a longer `tools` would start it over.
+fn sent(tools: &Value, items: &[Value]) -> Vec<Value> {
+    items
         .iter()
+        .filter_map(|item| {
+            if item["type"] != ADDITION {
+                return Some(item.clone());
+            }
+            let names = item["tools"].as_array()?;
+            let added: Vec<&Value> = tools.as_array()?.iter().filter(|tool| names.contains(&tool["name"])).collect();
+            (!added.is_empty())
+                .then(|| json!({"type": ADDITION, "role": "developer", "tools": [namespace(added.into_iter())]}))
+        })
+        .collect()
+}
+
+/// Nuzky's MCP tools as function tools in one namespace, the form ChatGPT plan usage takes them in.
+fn namespace<'a>(tools: impl Iterator<Item = &'a Value>) -> Value {
+    let functions: Vec<Value> = tools
         .map(|tool| {
             let mut parameters = tool["inputSchema"].clone();
             if let Some(schema) = parameters.as_object_mut() {
@@ -508,13 +556,6 @@ fn namespace(tools: &[Value]) -> Value {
             // Strict mode would make every optional argument required.
             json!({"type": "function", "name": tool["name"], "description": tool["description"], "parameters": parameters, "strict": false})
         })
-        .chain([json!({
-            "type": "function",
-            "name": SEARCH,
-            "description": "Turn on your web search, which runs on OpenAI's servers, when the request needs something the project lacks that only the web has, such as a brand's logo or its colours. You can search from your next step.",
-            "parameters": {"type": "object", "properties": {}},
-            "strict": false,
-        })])
         .collect();
     json!({"type": "namespace", "name": NAMESPACE, "description": "Nuzky's tools for editing the project open in the app.", "tools": functions})
 }

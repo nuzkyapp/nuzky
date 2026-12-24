@@ -218,7 +218,7 @@ fn tool<T: JsonSchema>(name: &'static str, description: &'static str) -> Result<
 }
 
 /// The tools the panel's own ChatGPT and Claude turns offer from a conversation's first request: what every request
-/// may need. They offer each other tool from the step after the conversation names it, as a guide topic does.
+/// may need. Any other tool comes with the guide topic whose work uses it, or once it is named (`nuzky_agent::needed_tools`).
 const ALWAYS: &[&str] = &[
     "get_guide",
     "get_state",
@@ -236,12 +236,16 @@ const ALWAYS: &[&str] = &[
 ];
 
 /// Every tool as MCP's `tools/list` lists it, for the AI panel's ChatGPT and Claude agents, which call them
-/// without an MCP client; `_meta["nuzky/always"]` marks the tools they offer from the start.
+/// without an MCP client; `_meta["nuzky/always"]` marks the tools they offer from the start and `_meta["nuzky/topics"]`
+/// names the guide topics that bring each other one.
 pub fn tool_list() -> Result<Value> {
     let mut tools = serde_json::to_value(catalog()?)?;
     for tool in tools.as_array_mut().into_iter().flatten() {
-        if ALWAYS.contains(&tool["name"].as_str().unwrap_or_default()) {
+        let name = tool["name"].as_str().unwrap_or_default().to_owned();
+        if ALWAYS.contains(&name.as_str()) {
             tool["_meta"]["nuzky/always"] = Value::Bool(true);
+        } else {
+            tool["_meta"]["nuzky/topics"] = guide::topics_of(&name).into();
         }
     }
     Ok(tools)

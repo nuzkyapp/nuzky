@@ -1412,8 +1412,8 @@ fn the_guide_is_read_by_topic_and_every_description_fits_a_client() {
 /// keeps the characters from growing back unnoticed, and keeps every tool the panel's own turns hold back reachable.
 #[test]
 fn the_tools_every_request_carries_stay_small() {
-    let tools = nuzky_mcp::tool_list().unwrap();
-    let tools = tools.as_array().unwrap();
+    let catalog = nuzky_mcp::tool_list().unwrap();
+    let tools = catalog.as_array().unwrap();
     let size = |tool: &Value| {
         ["name", "description", "inputSchema"].iter().map(|key| tool[*key].to_string().len()).sum::<usize>()
     };
@@ -1433,18 +1433,24 @@ fn the_tools_every_request_carries_stay_small() {
     let cut = &guide[guide.find("\n## Cut slips").unwrap()..];
     let cut = &cut[..cut[1..].find("\n## ").unwrap()];
     assert!(cut.len() <= 6_500, "the cut topic: {} characters", cut.len());
-    let topics = guide.split_once("\n## ").unwrap().1.to_owned()
-        + &std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/nuzky-edit"))
-            .unwrap()
-            .map(|file| file.unwrap().path())
-            .filter(|path| path.file_name().unwrap() != "SKILL.md" && path.extension().is_some_and(|x| x == "md"))
-            .map(|path| std::fs::read_to_string(path).unwrap())
-            .collect::<String>();
-    let words: std::collections::HashSet<&str> =
-        topics.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).collect();
-    for tool in tools.iter().filter(|tool| tool["_meta"]["nuzky/always"] != true) {
-        assert!(words.contains(tool["name"].as_str().unwrap()), "no topic names {}", tool["name"]);
-    }
+    // What each topic brings is what its text works with, and any tool, those only an answer names too, is there for the
+    // asking.
+    let asked = |arguments: Value, name: &str| {
+        let call = json!({"type": "function_call", "call_id": "1", "name": name, "arguments": arguments.to_string()});
+        nuzky_agent::needed_tools(&catalog, &[call])
+    };
+    let mut held: Vec<&str> =
+        tools.iter().filter_map(|tool| tool["name"].as_str()).filter(|name| !always.contains(name)).collect();
+    assert_eq!(asked(json!({"names": held}), "use_tools"), held);
+    let cut = asked(json!({"topics": ["cut"]}), "get_guide");
+    assert_eq!(cut, ["analyze", "rough_cut"]);
+    let with_cut: usize = tools.iter().filter(|tool| cut.contains(&tool["name"].as_str().unwrap())).map(size).sum();
+    assert!(with_cut <= 8_500, "the tools the cut topic brings: {with_cut} characters");
+    held.retain(|name| {
+        let tool = tools.iter().find(|tool| tool["name"] == *name).unwrap();
+        tool["_meta"]["nuzky/topics"].as_array().unwrap().is_empty()
+    });
+    assert_eq!(held, ["relink_media", "transcribe", "list_speech_models"], "tools no topic brings");
 }
 
 #[test]
