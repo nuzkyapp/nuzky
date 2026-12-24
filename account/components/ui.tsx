@@ -24,6 +24,15 @@ export function Logo() {
   );
 }
 
+export function Panel({ id, title, children }: { id?: string; title: string; children: ReactNode }) {
+  return (
+    <section id={id} className="flex min-w-0 flex-col gap-3 rounded-xl bg-white/5.5 p-4 shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)]">
+      <h2 className="text-[13px] font-semibold">{title}</h2>
+      {children}
+    </section>
+  );
+}
+
 export function Field({ label, hint, ...input }: { label: string; hint?: string } & InputHTMLAttributes<HTMLInputElement>) {
   return (
     <label className="flex flex-col gap-[5px]">
@@ -36,6 +45,26 @@ export function Field({ label, hint, ...input }: { label: string; hint?: string 
     </label>
   );
 }
+
+export const emailField = { label: "Email", type: "email", name: "email", autoComplete: "username", required: true, autoFocus: true };
+
+export const codeField = {
+  label: "Code",
+  name: "code",
+  inputMode: "numeric",
+  autoComplete: "one-time-code",
+  pattern: "[0-9]{6}",
+  required: true,
+  autoFocus: true,
+} as const;
+
+export const newPasswordField = {
+  type: "password",
+  autoComplete: "new-password",
+  required: true,
+  minLength: 10,
+  hint: "At least 10 characters.",
+};
 
 const buttonBase =
   "inline-flex h-10 pointer-coarse:h-12 w-full items-center justify-center gap-1.5 rounded-lg px-3.5 text-sm whitespace-nowrap active:brightness-90 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";

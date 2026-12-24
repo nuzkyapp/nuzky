@@ -3,7 +3,7 @@
 import { useState, type FormEvent } from "react";
 import { explain, post } from "@/lib/client";
 import { nextPage } from "@/lib/oauth-query";
-import { Field, Note, PrimaryButton, Problem, SecondaryButton } from "./ui";
+import { Field, newPasswordField, Note, PrimaryButton, Problem, SecondaryButton } from "./ui";
 
 export function PasswordForm({ email, hasPassword }: { email: string; hasPassword: boolean }) {
   const [current, setCurrent] = useState("");
@@ -44,16 +44,7 @@ export function PasswordForm({ email, hasPassword }: { email: string; hasPasswor
         ) : (
           <Note>Set a password to also sign in with your email address.</Note>
         )}
-        <Field
-          label="New password"
-          type="password"
-          autoComplete="new-password"
-          required
-          minLength={10}
-          hint="At least 10 characters."
-          value={next}
-          onChange={(e) => setNext(e.target.value)}
-        />
+        <Field label="New password" {...newPasswordField} value={next} onChange={(e) => setNext(e.target.value)} />
         {problem ? <Problem>{problem}</Problem> : null}
         {done ? <Note>{done}</Note> : null}
         <SecondaryButton type="submit">{hasPassword ? "Change password" : "Set password"}</SecondaryButton>

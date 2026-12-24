@@ -159,7 +159,7 @@ describe("Google", () => {
 
 describe("unconfirmed sign-ups", () => {
   test("disappear after their time, so the address is free again", async () => {
-    const short = await startStack({ unverifiedTtlSeconds: 1 });
+    const short = await startStack("--unverified-ttl-seconds", "1");
     try {
       const email = uniqueEmail("stale");
       const browser = new Browser(short.url);
