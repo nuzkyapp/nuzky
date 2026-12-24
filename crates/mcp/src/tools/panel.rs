@@ -31,7 +31,7 @@ static IN_A_RUN: LazyLock<HashSet<String>> = LazyLock::new(|| {
 
 const BEGIN_RUN: &str = "Open an editing run yourself, which you rarely need: a tool that changes the project opens one when you leave run_id out, or joins the one open, and Nuzky keeps it when you export, transcribe or finish answering. All you change for one message is one undo step anyway. A run you open here is yours to end.";
 const END_RUN: &str = "Keep or discard the open run now; leave run_id out for the one open. You rarely need keep: exporting and finishing your answer keep it. Call it in the same step as the last edit when you cut speech with apply_edits and do not export: keep lists cuts_through_words [{t_us, split_words, kept_words}] when a cut takes part of a word. Hear it with get_waveform and move that edge with an apply_edits trimClip so each word of kept_words plays whole and the other split words not at all. kept_words keep their middle, so get_transcript and the captions already have them and stay as they are. discard takes back what the open run changed.";
-const JOB: &str = "Read a job's progress and result, wait for it or cancel it. Leave timeout_s out: wait then answers when the job is done, when the user writes to you, or after a few minutes with the job still running; then call it again. elapsed_s and remaining_s are whole seconds; remaining_s is null until enough progress has been measured. Cancellation is cooperative after the current engine operation; completed assets remain stored when a later asset is cancelled.";
+const JOB: &str = "Read a job's progress and result, wait for it or cancel it. Leave timeout_s out: wait then answers when the job is done, when the user writes to you, or after a few minutes with the job still running; then call it again. elapsed_s and remaining_s are whole seconds; remaining_s comes once enough progress has been measured. Cancellation is cooperative after the current engine operation; completed assets remain stored when a later asset is cancelled.";
 const EXPORT: &str = "Here it first keeps the run Nuzky opened for you. When a cut takes part of a word it first answers not_exported with cuts_through_words instead: mend them as end_run says and call it again, or call it again at once to export them as they are. A done export comes with the picture of the first page of check.frame_time_us, so look only at the others.";
 const MIX: &str = "run_id \"open\" mixes without begin_run.";
 
@@ -206,32 +206,23 @@ impl Backend {
         self.wait_within.map_or((25, 30), |within| (within.as_secs(), within.as_secs().max(30)))
     }
 
-    /// Puts the first page of a finished export's frames beside its answer, which the agent would look at next.
-    pub(super) fn with_first_frames(&self, name: &str, result: CallToolResult) -> CallToolResult {
+    /// The first page of a finished export's frames, to go beside its answer, as the agent would look at it next.
+    pub(super) fn first_frames(&self, name: &str, answer: &Value) -> Option<ContentBlock> {
         if !self.of_the_panel() || !matches!(name, "export_video" | "rough_cut" | "job") {
-            return result;
+            return None;
         }
-        let Some(answer) = &result.structured_content else { return result };
         let job = if name == "rough_cut" { &answer["export"] } else { answer };
-        let (Some(id), Some(times)) =
-            (job["job_id"].as_str(), job["result"]["check"]["frame_time_us"][0].as_array().filter(|t| !t.is_empty()))
-        else {
-            return result;
-        };
+        let id = job["job_id"].as_str()?;
+        let times = job["result"]["check"]["frame_time_us"][0].as_array().filter(|times| !times.is_empty())?;
         if job["kind"] != "export" || job["owner"] != self.client.id.as_str() || job["status"] != "done" {
-            return result;
+            return None;
         }
         if !self.kept.lock().unwrap().seen.insert(id.to_owned()) {
-            return result;
+            return None;
         }
         let look = parse(json!({"export_job_id": id, "times_us": times, "width": self.frame_width}))
             .and_then(|look| self.inspect_export(id, &look));
-        let picture = look.ok().and_then(|look| look.content.into_iter().find(|part| part.as_image().is_some()));
-        let Some(picture) = picture else { return result };
-        let mut answer = answer.clone();
-        answer["frames"] = json!("the picture shows page 1 of check.frame_time_us, from the exported file");
-        // Structured content would hide the picture from clients that read only that.
-        CallToolResult::success(vec![ContentBlock::text(answer.to_string()), picture])
+        look.ok()?.content.into_iter().find(|part| part.as_image().is_some())
     }
 }
 

@@ -189,11 +189,12 @@ fn remote_disconnect_cancels_its_jobs_and_keeps_its_run() {
     let run = remote.call("begin_run".into(), json!({"label":"owner"})).unwrap().structured_content.unwrap();
     let job = remote.call("transcribe".into(), json!({"asset_ids":[]})).unwrap().structured_content.unwrap();
     assert_eq!(job["run_id"], run["run_id"]);
+    let owner = f.host.jobs.get(job["job_id"].as_str().unwrap(), false).unwrap()["owner"].clone();
     let (release, wait) = mpsc::channel();
     let held = f
         .host
         .start_job(
-            job["owner"].as_str().unwrap(),
+            owner.as_str().unwrap(),
             Some(run["run_id"].as_str().unwrap()),
             "test",
             f.host.session.state().unwrap().stamp,

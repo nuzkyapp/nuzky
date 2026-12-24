@@ -77,6 +77,16 @@ export const sameView = (a: TranscriptView, b: TranscriptView) =>
 /** What was said after the words a search found: it runs out in dots unless a sentence ends there. */
 export const quotedAfter = (after: string) => (/[.!?…]$/.test(after) ? after : `${after}…`);
 
+/** The pauses Remove pauses takes out and how long that is; one a voice fills stays unless the user picks it. */
+export function removablePauses(view: TranscriptView): { count: number; us: number } {
+  const removed = view.pauses.filter((p) => p.removesUs > 0);
+  return { count: removed.length, us: removed.reduce((sum, p) => sum + p.removesUs, 0) };
+}
+
+/** Why Remove pauses has nothing to do. */
+export const noPauses = (view: TranscriptView) =>
+  view.pauses.length > 0 ? "A voice fills the pauses that are left. Select one in the transcript to remove it" : `No pauses longer than ${formatDuration(view.tightness.pauseUs)}`;
+
 /** "2 retakes", "1 retake", or null for none. */
 export const count = (n: number, what: string) => (n > 0 ? `${n} ${what}${n === 1 ? "" : "s"}` : null);
 
@@ -132,7 +142,7 @@ export type Token =
   /** `original` is what recognition wrote, when the word was corrected. */
   | { kind: "word"; i: number; startUs: number; endUs: number; text: string; original?: string; take?: TakeRef }
   /** The part of a pause that removing it cuts; `i` is its place in the view's pauses. */
-  | { kind: "pause"; i: number; startUs: number; endUs: number; gapUs: number }
+  | { kind: "pause"; i: number; startUs: number; endUs: number; gapUs: number; removesUs: number }
   /** Voice between words that recognition did not write; `i` is the word before it. */
   | { kind: "hesitation"; i: number; startUs: number; endUs: number }
   /** A pause that plays `speed` times faster instead of being cut; `i` is its place in the view's sped pauses. */

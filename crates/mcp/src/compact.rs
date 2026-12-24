@@ -38,6 +38,25 @@ pub(crate) fn says_nothing(value: &Value) -> bool {
     value.is_null() || value.as_array().is_some_and(Vec::is_empty)
 }
 
+/// Takes out of an answer what no agent uses: the epoch of the session, whose client a job is of, which only Nuzky asks,
+/// and what a job has nothing to say about yet or says with its status.
+pub(crate) fn spare(answer: &mut Value) {
+    let Some(answer) = answer.as_object_mut() else { return };
+    answer.remove("session_epoch");
+    if answer.contains_key("job_id") && answer.remove("owner").is_some() {
+        let over = answer.get("status").is_some_and(|status| status != "running");
+        answer.retain(|field, value| match field.as_str() {
+            "phase" | "progress" if over => false,
+            "error" | "progress" | "remaining_s" | "result" | "run_id" => !value.is_null(),
+            "cancel_requested" => *value == json!(true),
+            _ => true,
+        });
+    }
+    if let Some(export) = answer.get_mut("export") {
+        spare(export);
+    }
+}
+
 /// What a clip has in `field` until something is set there.
 fn usual(field: &str) -> Option<Value> {
     Some(match field {
