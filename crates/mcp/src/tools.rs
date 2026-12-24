@@ -38,6 +38,7 @@ use crate::{
 };
 
 pub(crate) mod alone;
+pub(crate) mod frames;
 pub(crate) mod panel;
 
 const PREVIEW_CHARS: usize = 400;
@@ -298,16 +299,9 @@ impl Backend {
         };
         let mut result = self.answered(name, result, started);
         if let Some(mut answer) = result.structured_content.take() {
-            let picture = self.first_frames(name, &answer);
+            let pages = self.exported_frames(name, &answer);
             compact::spare(&mut answer);
-            result = match picture {
-                Some(picture) => {
-                    answer["frames"] = json!("the picture shows page 1 of check.frame_time_us, from the exported file");
-                    // Structured content would hide the picture from clients that read only that.
-                    CallToolResult::success(vec![ContentBlock::text(answer.to_string()), picture])
-                }
-                None => CallToolResult::structured(answer),
-            };
+            result = frames::beside(answer, pages, "");
         }
         Ok(crate::limits::tool_result(result))
     }
@@ -3170,7 +3164,7 @@ impl Backend {
         let project = self.media_project(&state.project);
         let derived = transcript::derive(&project, &self.host.transcripts)?;
         transcript::check_word_key(&state.project, &derived, &args.transcript_key)?;
-        let plan = transcript::plan_correction(&state.project, &derived, &word_fixes(&args.corrections))?;
+        let plan = transcript::plan_correction(&state.project, &derived, &word_fixes(&derived, &args.corrections))?;
         let mut preview = project;
         for edit in plan.edits.clone() {
             preview.apply(edit).context("EDIT_REJECTED: preview failed")?;
@@ -3207,7 +3201,7 @@ impl Backend {
         if !args.corrections.is_empty() {
             let derived = transcript::derive(&self.media_project(&state.project), &self.host.transcripts)?;
             transcript::check_key(&state.project, &derived, &args.transcript_key)?;
-            transcript::plan_correction(&state.project, &derived, &word_fixes(&args.corrections))?;
+            transcript::plan_correction(&state.project, &derived, &word_fixes(&derived, &args.corrections))?;
         }
         // The cut's hesitations and the check of its cuts read the sound; prepared before the run, which would otherwise
         // be kept on its own after two quiet minutes of a long file.
@@ -4651,8 +4645,18 @@ fn with_full_paths(project: &Project, dir: &Path) -> Project {
     project
 }
 
-fn word_fixes(corrections: &[WordFix]) -> Vec<(usize, String, Option<String>)> {
-    corrections.iter().map(|c| (c.i, c.text.clone(), c.expected.clone())).collect()
+/// An agent that read sentences knows a word's sentence, not its number: the number the sentence starts with means the
+/// word it expects there when that is said once in the sentence. Any other number means its own word alone.
+fn word_fixes(derived: &transcript::Derived, corrections: &[WordFix]) -> Vec<(usize, String, Option<String>)> {
+    let sentences = transcript::sentences(&derived.words);
+    let meant = |fix: &WordFix| {
+        let expected = fix.expected.as_deref()?.trim();
+        let reads = |i: &usize| derived.words[*i].text.trim() == expected;
+        let [from, to] = *sentences.iter().find(|[from, _]| *from == fix.i)?;
+        let mut said = (from..=to).filter(reads);
+        said.next().filter(|_| said.next().is_none())
+    };
+    corrections.iter().map(|c| (meant(c).unwrap_or(c.i), c.text.clone(), c.expected.clone())).collect()
 }
 
 /// The format of rough_cut that shows the whole picture instead of reframing it.

@@ -11,7 +11,7 @@ use rmcp::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::tools::alone;
+use crate::tools::{alone, frames};
 
 /// It takes the tools it wants by name before it has read what any of them does, so it is told here which. First, as it
 /// cuts instructions at 4,096 characters.
@@ -20,11 +20,14 @@ const START: &str = "Load Nuzky's tools in one search, only those you need now: 
 - for captions on a video you do not cut: build_captions
 - to answer a question about the footage: frame_sheet
 Load others once a topic of the guide or a step names them, in the same step as your other calls: rough_cut does what edit_transcript, reframe, build_captions and export_video do one by one, and get_state says whether anything needs transcribe. Export to a bare file name unless the user says where: it lands beside the project.
-When one change is all a message asks for, make it without run_id and without begin_run and end_run.
+When one call makes every change left, as the title and pictures after a rough_cut, send it without run_id, begin_run and end_run. Calls of one step run in the order you send them: put inspect_frames of what an edit changes after it in the same step, and end_run before export_video.
 
 ";
 const JOB: &str = "Read a job's progress and result, wait for it or cancel it. Leave timeout_s out: one wait then lasts until the job ends, so call it once. When it goes on in the background you get its answer once it is there; do not ask again meanwhile. It answers sooner when the open Nuzky app asks the user about a model (phase waiting_for_user): tell them, then wait again. Ending a wait leaves the job running; cancel it when the user wants it stopped. export_video and rough_cut wait for their export themselves; one the user interrupted goes on, and exporting of get_state has its job_id. Cancellation is cooperative after the current engine operation; completed assets remain stored when a later asset is cancelled.";
-const RUN_ID: &str = "Leave it out when this one change is all the message asks for: Nuzky keeps it at once as one undo step and answers its run_id. Only if that change then needs another for the same message, pass that run_id, and both are one undo step; every change has a request_id of its own. For several changes use begin_run and end_run.";
+const RUN_ID: &str = "Leave it out when this call makes all the changes a message asks for, or all that rough_cut left: Nuzky keeps it at once as one undo step and answers its run_id. Only if that change then needs another for the same message, pass that run_id, and both are one undo step; every change has a request_id of its own. For several changes use begin_run and end_run.";
+
+/// A call it moved to the background after two minutes brings its pictures as files, which the model has not seen.
+const AS_FILES: &str = "; if they came as saved files, Read those files now, before you answer";
 
 /// It ends a tool that takes longer when the user set this, in milliseconds; a server it starts sees it.
 const LIMIT_VAR: &str = "MCP_TOOL_TIMEOUT";
@@ -85,14 +88,14 @@ pub(crate) fn wait(tool: &str, arguments: &Map<String, Value>) -> Option<Duratio
     asked.then(|| longest(std::env::var(LIMIT_VAR).ok().as_deref())).flatten()
 }
 
-/// The answer of a tool that ends with an export once that export is done, so the agent spends no request on waiting.
-/// `started` is when the call began, which the user's limit counts from.
+/// The answer of a tool that ends with an export once that export is done, with its frames, so the agent spends no
+/// request on waiting or looking. `started` is when the call began, which the user's limit counts from.
 pub(crate) async fn exported<F: Future<Output = CallToolResult>>(
     tool: &str,
     result: CallToolResult,
     started: Instant,
     context: &RequestContext<RoleServer>,
-    ask: impl Fn(Value) -> F,
+    ask: impl Fn(&'static str, Value) -> F,
 ) -> CallToolResult {
     if !matches!(tool, "export_video" | "rough_cut") {
         return result;
@@ -104,12 +107,23 @@ pub(crate) async fn exported<F: Future<Output = CallToolResult>>(
         return result;
     };
     let wait = Map::from_iter([("job_id".into(), job["job_id"].clone()), ("action".into(), json!("wait"))]);
-    let Some(done) = wait_for(longest, &wait, context, ask).await.structured_content else { return result };
+    let Some(done) = wait_for(longest, &wait, context, |arguments| ask("job", arguments)).await.structured_content
+    else {
+        return result;
+    };
     if done["job_id"] != job["job_id"] {
         return result;
     }
+    let mut pages = Vec::new();
+    for look in frames::looks(&done, None) {
+        let looked = ask("inspect_frames", look).await;
+        if looked.is_error == Some(true) {
+            break;
+        }
+        pages.push(looked);
+    }
     *job = done;
-    crate::limits::tool_result(CallToolResult::structured(answer))
+    crate::limits::tool_result(frames::beside(answer, pages, AS_FILES))
 }
 
 /// The longest wait under the limit the user set; none when that leaves no more than any client gets.

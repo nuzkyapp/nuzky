@@ -56,6 +56,10 @@ your last look at it: it names the cuts that take part of a word. Answer briefly
 When the user has to decide something, call suggest_options as the last thing in your turn. The [Nuzky] lines at the end \
 of a message say what the user had selected when they sent it.";
 
+/// For the agents that run the calls of a step in turn. OpenCode runs them at once and could look before the edit.
+pub(crate) const IN_ORDER: &str = "Calls that need no answer of each other go together in one step and run in the \
+order you send them, so inspect_frames of what an edit changes goes in the same step, after the edit.";
+
 /// Whether the agent gets all of Nuzky's `instructions` with every message of the panel, the creator's style among them.
 /// OpenCode and an older Codex take them from the MCP server, and what they keep of them is theirs to decide.
 pub fn gets_whole(info: &AgentInfo, instructions: &str) -> bool {

@@ -5,7 +5,7 @@
 
 use crate::event::{AgentEvent, ErrorCode, ToolStatus, web_search_input};
 use crate::offer::{MORE, always, given, more, needed, searches};
-use crate::turn::{Inbox, Message, SYSTEM, Turn};
+use crate::turn::{IN_ORDER, Inbox, Message, SYSTEM, Turn};
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -103,7 +103,7 @@ fn run(req: &ChatGptRequest, stop: &Arc<AtomicBool>, inbox: &Waiting, emit: &mut
     let mut items = before.clone();
     // Without tools it is a question outside the panel, whose guide is all the model is told.
     if !req.tools.is_null() {
-        instruct(&mut items, &format!("{SYSTEM}\n\n{HERE}\n\n{}", req.guide));
+        instruct(&mut items, &format!("{SYSTEM}\n\n{HERE} {IN_ORDER}\n\n{}", req.guide));
     }
     let (mut end, answered) = match user(&req.prompt) {
         Ok(first) => {

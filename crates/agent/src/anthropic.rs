@@ -5,7 +5,7 @@
 use crate::chatgpt::{IDLE, MAX_ERROR_BYTES, MAX_ROUNDS, POLL, STOPPED, Tools, call_tool, pause, tool_error};
 use crate::event::{AgentEvent, ErrorCode, ToolStatus};
 use crate::offer::{MORE, WEB, always, given, more, needed, searches};
-use crate::turn::{Inbox, Message, SYSTEM, Turn};
+use crate::turn::{IN_ORDER, Inbox, Message, SYSTEM, Turn};
 use anyhow::Result;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
@@ -138,7 +138,7 @@ fn converse(
     let system = if question {
         json!(req.guide)
     } else {
-        let text = format!("{SYSTEM}\n\n{HERE}\n\n{}", req.guide);
+        let text = format!("{SYSTEM}\n\n{HERE} {IN_ORDER}\n\n{}", req.guide);
         json!([{"type": "text", "text": text, "cache_control": cache}])
     };
     let tools = if question { Vec::new() } else { deferred(&req.tools) };
