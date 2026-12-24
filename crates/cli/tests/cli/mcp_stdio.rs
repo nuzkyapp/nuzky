@@ -2377,7 +2377,7 @@ fn apply_motion_moves_clips_on_a_smooth_curve_and_skips_keyed_ones_over_stdio() 
     let refused =
         c.error("apply_edits", json!({"run_id":run,"request_id":"back","edits":curved(json!([1.2, 0, 0.5, 1]))}));
     assert!(refused.contains("x from 0 to 1 and y from -0.6 to 1.6"), "{refused}");
-    let overshoot = json!([0.25, 1.5, 0.5, 1.0]);
+    let overshoot = json!([0.25, 1.5, 0.5, 1]);
     c.call("apply_edits", json!({"run_id":run,"request_id":"curve","edits":curved(overshoot.clone())}));
     assert_eq!(clips(&mut c)[0]["keyframes"][0]["ease"], json!({"curve": overshoot}));
     c.call(
@@ -2916,8 +2916,11 @@ fn reels_are_proposed_and_made_beside_a_long_talk_over_stdio() {
     // Undo takes the made marks back, then the proposals; the reels' projects stay on disk.
     c.call("undo_run", json!({"run_id": run2}));
     assert_eq!(
-        serde_json::to_value(&c.call("get_state", json!({}))["reel_candidates"]).unwrap(),
-        json!(source.reel_candidates)
+        serde_json::from_value::<Vec<nuzky_engine::model::ReelCandidate>>(
+            c.call("get_state", json!({}))["reel_candidates"].clone()
+        )
+        .unwrap(),
+        source.reel_candidates
     );
     c.call("undo_run", json!({"run_id": run}));
     assert_eq!(c.call("get_state", json!({}))["reel_candidates"], json!([]));
@@ -3452,9 +3455,10 @@ fn cut_to_beats_recuts_the_main_track_on_frames_and_undoes_over_stdio() {
     apply["request_id"] = json!("cut");
     let applied = c.call("cut_to_beats", apply.clone());
     assert_eq!(applied["cut_us"], planned["cut_us"]);
-    // Without what every clip starts with, the unfiltered state holds a cut on every beat too.
+    // So many cuts would stay in the conversation for good, so the state only counts them and a range reads them.
     let whole = c.call("get_state", json!({}));
-    assert_eq!(whole["tracks"][0]["clips"].as_array().unwrap().len(), expected.len());
+    assert_eq!(whole["tracks"][0]["clips_omitted"], expected.len());
+    assert_eq!(whole["tracks"][0]["clips_between_us"], json!([0, end]));
     let after = c.call("get_state", json!({"range":{"startUs":0,"endUs":end}}));
     let main = after["tracks"][0]["clips"].as_array().unwrap();
     assert_eq!(
@@ -3655,7 +3659,7 @@ fn agents_read_when_where_frames_quiet_and_hum_of_a_clip_over_stdio() {
     assert_eq!(rows.len(), 3, "{meta}");
     assert_eq!(rows[0]["recorded_at"], "2024-05-12T14:03:22+02:00", "{meta}");
     assert_eq!(rows[0]["time_basis"], "local");
-    assert_eq!(rows[0]["location"], json!({"latitude": 50.0755, "longitude": 14.4378, "altitude_m": 250.0}));
+    assert_eq!(rows[0]["location"], json!({"latitude": 50.0755, "longitude": 14.4378, "altitude_m": 250}));
     assert_eq!(rows[0]["device"], "Apple iPhone 15 Pro");
     assert!(rows[1]["recorded_at"].is_null() && rows[1]["location"].is_null(), "{meta}");
 
@@ -3807,7 +3811,7 @@ fn an_agent_mixes_the_sound_of_a_whole_video_in_one_call() {
         tracks.flat_map(|track| track["clips"].as_array().unwrap().clone()).collect()
     };
     let loud = c.call("mix_sound", json!({"run_id":run,"voice":[],"music_under_db":-10,"duck_db":0}));
-    assert_eq!((&loud["music"]["under_db"], &loud["music"]["duck_db"]), (&json!(-10.0), &json!(0.0)), "{loud}");
+    assert_eq!((&loud["music"]["under_db"], &loud["music"]["duck_db"]), (&json!(-10), &json!(0)), "{loud}");
     let before = sounds(&mut c);
     let effects = json!([{"at_us":14_000_000,"sound":"pop"}]);
     let again = c.call("mix_sound", json!({"run_id":run,"auto_effects":10,"effects":effects}));
