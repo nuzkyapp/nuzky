@@ -11,7 +11,7 @@
           "errors": ["INVALID_ARGUMENTS"],
           "arguments": {"topics": ["cut"]},
           "result": {
-            "text": "## Cut slips and pauses, then caption\n\nTo cut a talking video, do steps 1 to 4, then `rough_cut` does the rest in one call: pass what you decided to cut, `format: \"9:16\"` when wide footage goes to Reels, TikTok or Shorts, `project_name`, `captions: false` when the user wants none, and, only when they want a file, a new `path` with the platform's `preset` (`reels` for Instagram Reels and TikTok, `shorts`, `youtube_1080p`, `instagram_feed`, `square`; each needs its canvas ratio). Then step 5. Images, graphics or zooms come after it, in your own run on the finished cut, then any sound asked for (…"
+            "text": "## Cut slips and pauses, then caption\n\nTo cut a talking video, do steps 1 to 4, then `rough_cut` does the rest in one call: pass what you decided to cut, `format` when the canvas has another shape (`\"9:16\"` for Reels, TikTok, Shorts, `\"16:9\"` for YouTube), `corrections`, `project_name`, `captions: false` when the user wants none, and, only when they want a file, a new `path` with the platform's `preset` (`reels` for Instagram Reels and TikTok, `shorts`, `youtube_1080p`, `instagram_feed`, `square`; each needs its canvas ratio). Then step 5. Images, graphics or zooms, in a reel too, come after i…"
           }
         },
         {
@@ -666,10 +666,10 @@
         },
         {
           "name": "rough_cut",
-          "summary": "A whole rough cut in one call: cut the words you name, shorten pauses, reframe, add captions and export.",
+          "summary": "A whole rough cut in one call: cut the words you name, shorten pauses, set the format, correct misheard words, add captions and export.",
           "changes": ["project", "files", "nuzky"],
           "output": "What was cut, the captions, cuts to check and the export's job.",
-          "errors": ["TRANSCRIPT_MISSING", "OUTPUT_EXISTS"],
+          "errors": ["TRANSCRIPT_MISSING", "WORD_MISMATCH", "FOOTAGE_FRAMED", "OUTPUT_EXISTS"],
           "arguments": {
             "transcript_key": "TRANSCRIPT_KEY",
             "delete": [[0, 6]],
@@ -1788,6 +1788,7 @@
     "EDIT_REJECTED": "An edit does not fit the project, such as one of an unknown clip. Nothing of the batch was applied.",
     "EMPTY_SHOTS": "The video has template shots without footage, so it does not export.",
     "EXPORT_NOT_DONE": "The export still runs or failed. Wait for its job.",
+    "FOOTAGE_FRAMED": "Footage was cropped or stacked to fill the canvas it has, so a wide one would not show it whole. The message says how to undo that.",
     "GALLERY_ASK_USER": "Only the person can install this plugin, in Plugins, Gallery.",
     "GALLERY_BUSY": "GitHub refuses more requests for now. Try again in a few minutes.",
     "GALLERY_FAILED": "The gallery answered with an error.",

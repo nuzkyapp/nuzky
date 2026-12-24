@@ -204,12 +204,12 @@ fn remote_disconnect_cancels_its_jobs_and_keeps_its_run() {
             },
         )
         .unwrap();
-    let request = Request {
-        id: 999,
-        tool: "job".into(),
-        args: json!({"job_id":held["job_id"], "action":"wait", "timeout_s":30}),
-    };
-    remote.writer.lock().unwrap().write_all(&wire::encode(&request).unwrap()).unwrap();
+    // The last two wait for a worker, and go with the connection as well.
+    for id in 900..900 + workers::MAX_IN_FLIGHT as u64 + 2 {
+        let request =
+            Request { id, tool: "job".into(), args: json!({"job_id":held["job_id"], "action":"wait", "timeout_s":30}) };
+        remote.writer.lock().unwrap().write_all(&wire::encode(&request).unwrap()).unwrap();
+    }
     std::thread::sleep(Duration::from_millis(50));
     drop(remote);
     // Well under the wait's 30 s, and well over a paused macOS runner.

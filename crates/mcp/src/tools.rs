@@ -18,9 +18,9 @@ use nuzky_engine::{
         export_again,
     },
     graphics,
-    layout::Layout,
+    layout::{self, Layout},
     media::{probe, unplayable_sound},
-    model::{ClipContent, CutKind, ReelStatus, Stem, Thumbnail, ThumbnailFormat},
+    model::{AssetKind, Canvas, Clip, ClipContent, CutKind, ReelStatus, Stem, Thumbnail, ThumbnailFormat, Transform},
     thumbnail::ImageKind,
 };
 use nuzky_session::{
@@ -3066,6 +3066,11 @@ impl Backend {
                 &words,
                 Some(args.run_id.as_deref()),
             )?;
+            if args.dry_run && !response["cuts"]["hide_jumps"].is_null() {
+                response["cuts"]["jumps"] = json!(
+                    "rough_cut with the same delete hides these itself; hide_jumps is only for a cut made step by step"
+                );
+            }
         }
         Ok(PreparedTranscriptEdit {
             arguments: serde_json::to_value(args)?,
@@ -3135,8 +3140,7 @@ impl Backend {
         let project = self.media_project(&state.project);
         let derived = transcript::derive(&project, &self.host.transcripts)?;
         transcript::check_word_key(&state.project, &derived, &args.transcript_key)?;
-        let fixes: Vec<_> = args.corrections.iter().map(|c| (c.i, c.text.clone(), c.expected.clone())).collect();
-        let plan = transcript::plan_correction(&state.project, &derived, &fixes)?;
+        let plan = transcript::plan_correction(&state.project, &derived, &word_fixes(&args.corrections))?;
         let mut preview = project;
         for edit in plan.edits.clone() {
             preview.apply(edit).context("EDIT_REJECTED: preview failed")?;
@@ -3168,6 +3172,14 @@ impl Backend {
         if let Some(path) = &args.path {
             ensure!(!self.export_path(path)?.exists(), "OUTPUT_EXISTS: choose a new export path");
         }
+        if args.format.as_deref() == Some(WIDE) {
+            check_unframed(&state.project)?;
+        }
+        if !args.corrections.is_empty() {
+            let derived = transcript::derive(&self.media_project(&state.project), &self.host.transcripts)?;
+            transcript::check_key(&state.project, &derived, &args.transcript_key)?;
+            transcript::plan_correction(&state.project, &derived, &word_fixes(&args.corrections))?;
+        }
         // The cut's hesitations and the check of its cuts read the sound; prepared before the run, which would otherwise
         // be kept on its own after two quiet minutes of a long file.
         let project = self.media_project(&state.project);
@@ -3191,6 +3203,10 @@ impl Backend {
         if args.path.is_some() && answer["sound"]["error"].is_string() {
             answer["export_error"] =
                 json!("NOT_EXPORTED: mix the sound with mix_sound in a run first, then export_video");
+        } else if args.path.is_some() && !answer["cuts"]["problems"].is_null() {
+            answer["export_error"] = json!(
+                "NOT_EXPORTED: hear the cuts in cuts.problems, fix those that sound wrong in a run, then export_video"
+            );
         } else if let Some(path) = &args.path {
             // The cut is kept by now, so a failed start of the export comes back beside it rather than instead of it.
             match self.export(parse(json!({"path": path, "preset": args.preset}))?, &self.host.session.state()?) {
@@ -3215,20 +3231,48 @@ impl Backend {
     }
 
     fn rough_cut_in(&self, run: &str, args: &RoughCut) -> Result<Value> {
-        let mut cut = json!({"run_id": run, "transcript_key": args.transcript_key, "pace": args.pace});
+        let mut before = self.host.session.state()?;
+        let format = args.format.as_deref().filter(|format| *format != WIDE);
+        // The length of the pauses, the captions and the look of the cuts go by the shape of the finished video.
+        let canvas = &before.project.canvas;
+        let (width, height) = wide(canvas);
+        if args.format.as_deref() == Some(WIDE) && (width, height) != (canvas.width, canvas.height) {
+            let widen = EditCmd::SetCanvas { width, height, background: None, background_blur: None, fps: None };
+            self.host.session.apply_edits(run, &new_id(), vec![widen], before.unchanged())?;
+            before = self.host.session.state()?;
+        }
+        let mut transcript_key = json!(args.transcript_key);
+        let mut corrected = Value::Null;
+        if !args.corrections.is_empty() {
+            let fixes = CorrectWords {
+                run_id: run.to_owned(),
+                request_id: None,
+                transcript_key: args.transcript_key.clone(),
+                corrections: args.corrections.clone(),
+            };
+            let done = self.correct_words(fixes, &before)?;
+            transcript_key = done["transcript_key"].clone();
+            corrected = json!({"words_corrected": done["words"].as_array().map_or(0, Vec::len)});
+            // Captions made anew show every correction.
+            if args.captions == Some(false) && !done["captions_kept"].is_null() {
+                corrected["captions_kept"] = done["captions_kept"].clone();
+                corrected["note"] = done["note"].clone();
+            }
+            before = self.host.session.state()?;
+        }
+        let mut cut = json!({"run_id": run, "transcript_key": transcript_key, "pace": args.pace});
         if !args.delete.is_empty() {
             cut["delete"] = json!(args.delete);
         }
         if !args.delete_hesitations.is_empty() {
             cut["delete_hesitations"] = json!(args.delete_hesitations);
         }
-        let before = self.host.session.state()?;
-        let cut = EditTranscript { reel: args.format.is_some(), ..parse(cut)? };
+        let cut = EditTranscript { reel: format.is_some(), ..parse(cut)? };
         // How the cuts look is foreseen once the picture is reframed.
         let cut = self.prepare_transcript_edit(&cut, &before, false)?;
         let cut = self.apply_transcript_edit(run, &new_id(), &cut)?;
         let mut reframed = Value::Null;
-        if let Some(format) = &args.format {
+        if let Some(format) = format {
             self.going()?;
             let state = self.host.session.state()?;
             let job = self.reframe(parse(json!({"run_id": run, "format": format}))?, &state)?;
@@ -3294,7 +3338,7 @@ impl Backend {
             Err(error) => cuts["picture_skipped"] = json!(format!("{error:#}")),
         }
         self.going()?;
-        Ok(json!({
+        let mut answer = json!({
             "sound": sound,
             "cut": {"duration_us": cut["duration_us"], "removed_us": cut["removed_us"], "preview_text": cut["preview_text"],
                     "cut_level": cut["cut_level"],
@@ -3302,7 +3346,11 @@ impl Backend {
             "reframe": reframed,
             "captions": captions,
             "cuts": cuts,
-        }))
+        });
+        if let (Some(answer), Value::Object(corrected)) = (answer.as_object_mut(), corrected) {
+            answer.extend(corrected);
+        }
+        Ok(answer)
     }
 
     /// How close a punch-in hides a jump: the creator's own zoom, or none when their style never zooms.
@@ -4511,6 +4559,41 @@ fn with_full_paths(project: &Project, dir: &Path) -> Project {
         asset.path = dir.join(&asset.path).to_string_lossy().into_owned();
     }
     project
+}
+
+fn word_fixes(corrections: &[WordFix]) -> Vec<(usize, String, Option<String>)> {
+    corrections.iter().map(|c| (c.i, c.text.clone(), c.expected.clone())).collect()
+}
+
+/// The format of rough_cut that shows the whole picture instead of reframing it.
+const WIDE: &str = "16:9";
+
+/// The width and height of a wide canvas with the short side `canvas` has.
+fn wide(canvas: &Canvas) -> (u32, u32) {
+    let height = canvas.width.min(canvas.height);
+    (2 * (height as f64 * 16.0 / 9.0 / 2.0).round() as u32, height)
+}
+
+/// Refuses to widen a canvas whose footage was cropped or doubled to fill the shape it has: it would stay so on the wide
+/// one, and only the user or the agent knows which of its zooms, masks and moves are to stay.
+fn check_unframed(project: &Project) -> Result<()> {
+    let canvas = &project.canvas;
+    let (width, height) = wide(canvas);
+    let framed = |clip: &Clip| {
+        let ClipContent::Media { asset_id, .. } = &clip.content else { return false };
+        project.asset(asset_id).filter(|asset| asset.kind != AssetKind::Audio).is_some_and(|asset| {
+            layout::fills(canvas, asset, &layout::base(clip)) && !layout::fills(canvas, asset, &Transform::default())
+                || !layout::stack_copies(project, std::slice::from_ref(&clip.id)).is_empty()
+        })
+    };
+    let clips = || project.tracks.iter().flat_map(|track| &track.clips).filter(|clip| !clip.layer);
+    ensure!(
+        (width, height) == (canvas.width, canvas.height) || !clips().any(framed),
+        "FOOTAGE_FRAMED: footage was cropped or stacked to fill the {}x{} canvas. Show it whole in a run of its own first, with apply_edits setLayout {{width: {width}, height: {height}, layout: \"fade\"}} and overlays by updateClip, then call rough_cut again",
+        canvas.width,
+        canvas.height
+    );
+    Ok(())
 }
 
 /// The name build_captions gives the project: the one asked for, only while the project has its first name.

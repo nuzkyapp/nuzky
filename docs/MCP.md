@@ -66,7 +66,7 @@ Nuzky's own editing guide, one topic at a time: the steps, numbers and edits an 
 
 ```json
 {
-  "text": "## Cut slips and pauses, then caption\n\nTo cut a talking video, do steps 1 to 4, then `rough_cut` does the rest in one call: pass what you decided to cut, `format: \"9:16\"` when wide footage goes to Reels, TikTok or Shorts, `project_name`, `captions: false` when the user wants none, and, only when they want a file, a new `path` with the platform's `preset` (`reels` for Instagram Reels and TikTok, `shorts`, `youtube_1080p`, `instagram_feed`, `square`; each needs its canvas ratio). Then step 5. Images, graphics or zooms come after it, in your own run on the finished cut, then any sound asked for (…"
+  "text": "## Cut slips and pauses, then caption\n\nTo cut a talking video, do steps 1 to 4, then `rough_cut` does the rest in one call: pass what you decided to cut, `format` when the canvas has another shape (`\"9:16\"` for Reels, TikTok, Shorts, `\"16:9\"` for YouTube), `corrections`, `project_name`, `captions: false` when the user wants none, and, only when they want a file, a new `path` with the platform's `preset` (`reels` for Instagram Reels and TikTok, `shorts`, `youtube_1080p`, `instagram_feed`, `square`; each needs its canvas ratio). Then step 5. Images, graphics or zooms, in a reel too, come after i…"
 }
 ```
 
@@ -1461,7 +1461,7 @@ Cut the video by words. Say what to delete or what to keep, or neither to only s
 <details>
 <summary>Full description, as agents read it</summary>
 
-Cut by INCLUSIVE zero-based word ranges [[from,to],...]. Requires the current get_transcript transcript_key (includes recognition contents) and run_id unless dry_run. Supply delete OR keep; omit both to shorten pauses only. pace is how the user wants it; shorten_pauses_us, a length they name, wins over it. Without both, the step the user chose in the Transcript panel, else the creator's style's (EDIT.md Settings, edit_transcript shorten_pauses_us), else the kind of video's, and each pause keeps what its place in the sentence asks for around that length. Removed passages take surrounding silence, kept passages retain 80 ms before and 120 ms after a boundary word, up to 250 ms more until the sound is quiet, and, unless shorten_pauses_us is given, up to 1 s after the last word (override with keep_before_word_us / keep_after_word_us or their EDIT.md Settings rows, 0-1000000 us); a pause inside one clip that would lose less than 250 ms stays whole. No boundary lands inside a word. One ripple edit respects tracks kept in place. dry_run=true changes nothing and needs no open run, so plan before begin_run. Returns duration_us {before,after}, removed_us, ranges (engine startUs/endUs), preview_text (first 400 characters), cuts {count, problems: only the cuts that will sound or look wrong, each with its fix, hide_jumps: zooms for apply_zooms that hide the speaker's jumps}, predicted/new transcript_key, revision, dry_run, from_style names shorten_pauses_us, keep_before_word_us and keep_after_word_us when the style gave them and style_warnings when EDIT.md could not be read or a Settings row could not be used, which then keeps the default. Apply using the ORIGINAL transcript_key after checking the dry run. SPEECH_CHANGED rejects stale speech; overlapping speech may be rejected. Every cut is kept with its kind (retake or filler as analyze retakes reads its words, hesitation or pause where it holds no words, else manual), so the user sees its words struck through and it can come back (get_transcript cuts).
+Cut by INCLUSIVE zero-based word ranges [[from,to],...]. Requires the current get_transcript transcript_key (includes recognition contents) and run_id unless dry_run. Supply delete OR keep; omit both to shorten pauses only. pace is how the user wants it; shorten_pauses_us, a length they name, wins over it. Without both, the step the user chose in the Transcript panel, else the creator's style's (EDIT.md Settings, edit_transcript shorten_pauses_us), else the kind of video's, and each pause keeps what its place in the sentence asks for around that length. Removed passages take surrounding silence, kept passages retain 80 ms before and 120 ms after a boundary word, up to 250 ms more until the sound is quiet, and, unless shorten_pauses_us is given, up to 1 s after the last word (override with keep_before_word_us / keep_after_word_us or their EDIT.md Settings rows, 0-1000000 us); a pause inside one clip that would lose less than 250 ms stays whole. No boundary lands inside a word. One ripple edit respects tracks kept in place. dry_run=true changes nothing and needs no open run, so plan before begin_run. Returns duration_us {before,after}, removed_us, ranges (engine startUs/endUs), preview_text (first 400 characters), cuts {count, problems: only the cuts that will sound or look wrong, each with its fix, hide_jumps: zooms for apply_zooms that hide the speaker's jumps, as rough_cut does}, predicted/new transcript_key, revision, dry_run, from_style names shorten_pauses_us, keep_before_word_us and keep_after_word_us when the style gave them and style_warnings when EDIT.md could not be read or a Settings row could not be used, which then keeps the default. Apply using the ORIGINAL transcript_key after checking the dry run. SPEECH_CHANGED rejects stale speech; overlapping speech may be rejected. Every cut is kept with its kind (retake or filler as analyze retakes reads its words, hesitation or pause where it holds no words, else manual), so the user sees its words struck through and it can come back (get_transcript cuts).
 
 </details>
 
@@ -1650,7 +1650,7 @@ Move the Transcript panel's slider from Natural to Aggressive, when the user ask
 
 ### rough_cut
 
-A whole rough cut in one call: cut the words you name, shorten pauses, reframe, add captions and export.
+A whole rough cut in one call: cut the words you name, shorten pauses, set the format, correct misheard words, add captions and export.
 
 **Access:** Changes the project and writes new files and changes Nuzky's own data on this computer.
 
@@ -1658,9 +1658,15 @@ A whole rough cut in one call: cut the words you name, shorten pauses, reframe, 
 
 - `transcript_key` (string; required): get_transcript's transcript_key; read the transcript and both analyses before deciding what goes.
 - `captions` (boolean; optional): Captions over the speech as build_captions makes them without arguments. Default true.
+- `corrections` (array of objects; optional): Misheard words to put right before the captions.
+
+  ```ts
+  {expected?: string, i: integer, text: string}[]
+  ```
+
 - `delete` (array of arrays; optional): INCLUSIVE word ranges to cut: the analysis's suggested_delete you kept and your own slips. Empty shortens the pauses only.
 - `delete_hesitations` (array of integers; optional): after_word of each hesitation from analyze fillers to cut.
-- `format` (string; optional): "9:16", "4:5" or "1:1": footage of another shape is reframed to it, following the speaker's face, before the captions. Left out, the canvas stays.
+- `format` (string; optional): "9:16", "4:5" or "1:1" reframes footage of another shape, following the speaker's face. "16:9" makes the canvas wide, for footage not framed for another shape before. Left out, the canvas stays.
 - `jumps` (one of `"hide"`, `"keep"`; optional): hide punches in where the speaker jumps; left out, the creator's style decides, else hide.
 - `pace` (one of `"fast"`, `"natural"`, `"calm"`; optional)
 - `path` (string; optional): A NEW file to export to once the run is kept, with preset; a relative path as in export_video.
@@ -1670,7 +1676,7 @@ A whole rough cut in one call: cut the words you name, shorten pauses, reframe, 
 
 **Output:** What was cut, the captions, cuts to check and the export's job.
 
-**Errors:** `OUTPUT_EXISTS`, `RUN_ACTIVE`, `TRANSCRIPT_MISSING`
+**Errors:** `FOOTAGE_FRAMED`, `OUTPUT_EXISTS`, `RUN_ACTIVE`, `TRANSCRIPT_MISSING`, `WORD_MISMATCH`
 
 **Example**
 
@@ -1717,7 +1723,7 @@ A whole rough cut in one call: cut the words you name, shorten pauses, reframe, 
 <details>
 <summary>Full description, as agents read it</summary>
 
-The whole rough cut of a talking video in one call, in a run of its own that one undo takes back, once you read get_transcript and analyze retakes and fillers and decided what goes: it cuts delete (INCLUSIVE word ranges: the suggested_delete you kept and your own slips) and delete_hesitations as edit_transcript does, shortening the pauses at pace; reframes footage of another shape to format ("9:16" for Reels, TikTok or Shorts), following the speaker's face; builds captions as build_captions does without arguments, naming the project with project_name; with sound, only when the user wants the sound worked on, also mixes it as mix_sound does; keeps the run; and exports to a NEW path with preset. It needs no open run (RUN_ACTIVE otherwise); a step that fails discards the whole run. It waits for the reframing, so it takes as long as that. Returns cut {duration_us {before, after}, removed_us, preview_text}, reframe, captions, cuts {count, jumps_hidden: clips punched in to hide the speaker's jumps, problems: only the cuts to hear and fix with an apply_edits trimClip in a new run, then export again, picture_skipped: why nobody looked at the picture, such as face models the user declined} and export, the export's job as job gives it, or export_error when it did not start (the cut is kept): once done, read result.check as export_video says and look at its frames; while it runs, wait with job action wait.
+The rough cut of a talking video in one call, in a run of its own that one undo takes back, once you read get_transcript and analyze retakes and fillers and decided what goes: it cuts delete and delete_hesitations as edit_transcript does, shortening the pauses at pace, and hides the speaker's jumps; corrects misheard words; brings the video to format ("9:16" for Reels, TikTok or Shorts, "16:9" for YouTube); builds captions as build_captions does without arguments; mixes the sound when asked to (sound); keeps the run; and exports to a NEW path with preset once no cut has a problem. It needs no open run (RUN_ACTIVE otherwise); a failing step discards the run. It takes as long as the reframing. Returns cut {duration_us {before, after}, removed_us, preview_text}, words_corrected, reframe, captions, cuts {count, jumps_hidden: clips punched in, problems: only the cuts to hear and fix with an apply_edits trimClip in a new run, then export_video, picture_skipped: why nobody looked at the picture, such as face models the user declined} and export, the export's job as job gives it, or export_error when it did not start (the cut is kept): once done, read result.check as export_video says and look at its frames; until then job action wait.
 
 </details>
 
@@ -3943,6 +3949,7 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `EDIT_REJECTED` | An edit does not fit the project, such as one of an unknown clip. Nothing of the batch was applied. |
 | `EMPTY_SHOTS` | The video has template shots without footage, so it does not export. |
 | `EXPORT_NOT_DONE` | The export still runs or failed. Wait for its job. |
+| `FOOTAGE_FRAMED` | Footage was cropped or stacked to fill the canvas it has, so a wide one would not show it whole. The message says how to undo that. |
 | `GALLERY_ASK_USER` | Only the person can install this plugin, in Plugins, Gallery. |
 | `GALLERY_BUSY` | GitHub refuses more requests for now. Try again in a few minutes. |
 | `GALLERY_FAILED` | The gallery answered with an error. |

@@ -1629,8 +1629,9 @@ fn recovery_tool_resolves_both_choices_over_stdio() {
     }
 }
 
-/// rough_cut does the cut topic's steps 5 to 9 in one call: it cuts what the agent decided, a filler and an "eee",
-/// captions what is left and keeps it all as one version, then hands over the export's job.
+/// rough_cut does the cut topic's steps 5 to 9 in one call: it widens the canvas for YouTube, corrects a misheard word,
+/// cuts what the agent decided, a filler and an "eee", captions what is left and keeps it all as one version, then
+/// hands over the export's job. A correction of another word than expected refuses it all.
 #[test]
 fn a_rough_cut_cuts_captions_and_exports_in_one_call_and_one_undo_step() {
     use nuzky_session::transcripts::{Record, TranscriptStore, VERSION};
@@ -1670,6 +1671,12 @@ fn a_rough_cut_cuts_captions_and_exports_in_one_call_and_one_undo_step() {
     let run = c.call("begin_run", json!({"label":"place"}))["run_id"].clone();
     let asset_id = c.call("import_media", json!({"run_id":run,"paths":[video]}))["asset_ids"][0].clone();
     c.call("apply_edits", json!({"run_id":run,"request_id":"place","edits":[{"type":"addClip","assetId":asset_id}]}));
+    let clip_id = main_clips(&mut c)[0]["id"].clone();
+    let framed = |scale: f64| {
+        let transform = json!({"x":0.0,"y":0.0,"scale":scale,"rotation":0.0,"opacity":1.0});
+        json!([{"type":"updateClip","clipId":clip_id,"transform":transform}])
+    };
+    c.call("apply_edits", json!({"run_id":run,"request_id":"fill","edits":framed(3.2)}));
     let state = c.call("get_state", json!({}));
     assert_eq!(state["untranscribed"], json!([asset_id]));
     let asset: nuzky_engine::model::Asset = serde_json::from_value(state["assets"][0].clone()).unwrap();
@@ -1690,13 +1697,22 @@ fn a_rough_cut_cuts_captions_and_exports_in_one_call_and_one_undo_step() {
     let busy = c.error("rough_cut", json!({"transcript_key":key}));
     assert!(busy.contains("RUN_ACTIVE"), "{busy}");
     c.call("end_run", json!({"run_id":run,"action":"keep"}));
+    let zoomed = c.error("rough_cut", json!({"transcript_key":key,"format":"16:9"}));
+    assert!(zoomed.contains("FOOTAGE_FRAMED"), "a wide video would keep the crop of the reel: {zoomed}");
+    let run = c.call("begin_run", json!({"label":"whole"}))["run_id"].clone();
+    c.call("apply_edits", json!({"run_id":run,"request_id":"whole","edits":framed(1.0)}));
+    c.call("end_run", json!({"run_id":run,"action":"keep"}));
     let versions = c.call("list_history", json!({}))["versions"].as_array().unwrap().len();
 
-    let cut = c.call(
-        "rough_cut",
-        json!({"transcript_key":key,"delete":[[1,1]],"delete_hesitations":[2],"project_name":"Kamera",
-               "path":"cut.mp4","preset":"reels"}),
-    );
+    let mut ask = json!({"transcript_key":key,"delete":[[1,1]],"delete_hesitations":[2],"project_name":"Kamera",
+        "format":"16:9","corrections":[{"i":2,"text":"stála","expected":"pevně."}],"path":"cut.mp4","preset":"youtube_1080p"});
+    let before = c.call("get_state", json!({}))["revision"].clone();
+    let refused = c.error("rough_cut", ask.clone());
+    assert!(refused.contains("WORD_MISMATCH"), "{refused}");
+    assert_eq!(c.call("get_state", json!({}))["revision"], before, "a wrong correction changes nothing");
+    ask["corrections"][0]["expected"] = json!("stojí");
+    let cut = c.call("rough_cut", ask);
+    assert_eq!(cut["words_corrected"], 1, "{cut}");
     let (before, after) =
         (cut["cut"]["duration_us"]["before"].as_i64().unwrap(), cut["cut"]["duration_us"]["after"].as_i64().unwrap());
     assert!(after < before - 400_000, "{cut}");
@@ -1705,7 +1721,9 @@ fn a_rough_cut_cuts_captions_and_exports_in_one_call_and_one_undo_step() {
     assert!(state["open_run"].is_null(), "{state}");
     assert_eq!(state["untranscribed"], json!([]));
     let texts = c.call("get_transcript", json!({"detail": "sentences"}))["sentences"][0]["text"].clone();
-    assert_eq!(texts, "Kamera stojí pevně.", "{cut}");
+    assert_eq!(texts, "Kamera stála pevně.", "{cut}");
+    assert!(cut["captions"]["captions"].to_string().contains("stála"), "{cut}");
+    assert_eq!((&state["canvas"]["width"], &state["canvas"]["height"]), (&json!(1920), &json!(1080)), "{state}");
     assert!(state["tracks"].as_array().unwrap().iter().any(|t| t["name"] == "Captions"), "{state}");
     let history = c.call("list_history", json!({}));
     assert_eq!(history["versions"].as_array().unwrap().len(), versions + 1, "{history}");
@@ -1770,6 +1788,13 @@ fn place_take(c: &mut Client, duration_us: i64, said: &[(&str, i64, i64)], run_i
     store.put(&asset, &record).unwrap();
     let edits = json!([{"type":"addAssets","assets":[asset]},{"type":"addClip","assetId":"take"}]);
     c.call("apply_edits", json!({"run_id":run_id,"request_id":"place","edits":edits}));
+}
+
+fn main_clips(c: &mut Client) -> Vec<Value> {
+    let ids = crate::every_clip(&c.call("get_state", json!({})));
+    let state = c.call("get_state", ids);
+    let main = state["tracks"].as_array().unwrap().iter().find(|t| t["id"] == "main").unwrap();
+    main["clips"].as_array().unwrap().clone()
 }
 
 /// Each caption clip's id, text, and whether its timed words still spell it, so karaoke highlights it.
