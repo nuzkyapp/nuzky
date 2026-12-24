@@ -8,7 +8,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use nuzky_agent::{AgentEvent, AgentId, ChatGptRequest, ClaudeRequest, McpServer, Turn, TurnRequest};
-use nuzky_core::agent_panel::{AgentPanel, PromptContext, in_app_tools, message};
+use nuzky_core::agent_panel::{AgentPanel, PromptContext, for_claude, in_app_tools, message};
 use nuzky_engine::edit::new_id;
 use nuzky_engine::model::{AssetKind, Clip, ClipContent, Project, TrackKind};
 use nuzky_mcp::{Access, Backend, Client, ipc::Listener};
@@ -344,7 +344,7 @@ fn in_panel(spec: &Spec, host: &Arc<Host>, project: &Path, steps: &mut Vec<Value
             tools,
             prompt,
             history: conversation.history,
-            run: in_app_tools(host.clone(), project, conversation.owner, None).unwrap(),
+            run: for_claude(in_app_tools(host.clone(), project, conversation.owner, None).unwrap()),
         };
         Turn::claude_api(request, emit)
     } else {

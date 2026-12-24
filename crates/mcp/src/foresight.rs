@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicBool;
 use anyhow::Result;
 use nuzky_engine::{
     Project,
+    check::{MOVED, OTHER_PICTURE},
     edit::{EditCmd, MAIN_TRACK, TimeRange},
     model::{Clip, ClipContent, Transform},
     speech::{TimelineWord, Word},
@@ -34,10 +35,6 @@ const ROOM_DB: f64 = 6.0;
 const VOICE_DB: f64 = 10.0;
 
 // Set on 108 pairs of frames that an editor's eye judged without seeing the numbers (docs/AI-ARCHITECTURE.md).
-/// With this share of the picture changed the camera or the place is another too, which reads as a new shot.
-const OTHER_PICTURE: f32 = 0.6;
-/// With this share the head may hold still, but the hands or the body jump.
-const MOVED: f32 = 0.13;
 /// The head jumps this share of the picture's width.
 const HEAD: f32 = 0.0175;
 
