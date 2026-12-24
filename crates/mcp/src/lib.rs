@@ -552,9 +552,13 @@ fn outline(result: &CallToolResult) -> Option<tools::Outline> {
 
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().enable_prompts().build())
-            .with_server_info(Implementation::new("nuzky", env!("CARGO_PKG_VERSION")))
-            .with_instructions(instructions())
+        let config =
+            ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().enable_prompts().build())
+                .with_server_info(Implementation::new("nuzky", env!("CARGO_PKG_VERSION")));
+        match std::env::var_os(nuzky_agent::INSTRUCTED_VAR) {
+            Some(_) => config,
+            None => config.with_instructions(instructions()),
+        }
     }
 
     async fn list_tools(

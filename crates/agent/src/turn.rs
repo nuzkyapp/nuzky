@@ -20,7 +20,8 @@ pub struct McpServer {
     pub env: Vec<(String, String)>,
     /// Its tools as `tools/list` lists them, which Antigravity CLI gets in the agent's prompt.
     pub tools: serde_json::Value,
-    /// What it tells an agent, which Antigravity CLI gets only from the agent's own prompt, and Claude Code whole only so.
+    /// What it tells an agent, which Antigravity CLI gets only from the agent's own prompt, and Claude Code, and Codex
+    /// that finds the tools as it needs them, whole only so.
     pub instructions: String,
 }
 
@@ -219,6 +220,7 @@ impl Turn {
                 bail!("Gemini can't see pictures in Nuzky's AI panel. Remove them and send again.")
             }
             AgentId::Antigravity => antigravity::message(&req.prompt.text),
+            AgentId::Codex => codex::message(&req),
             _ => req.prompt.text.clone(),
         };
         #[cfg(unix)]
@@ -302,7 +304,7 @@ impl Turn {
         let mut parser = match req.agent {
             AgentId::Claude => Parser::Claude(claude::Parser::default(), req.session),
             AgentId::Opencode => Parser::OpenCode(opencode::Parser::new(&req)),
-            AgentId::Codex => Parser::Codex(codex::Parser::new(pid)),
+            AgentId::Codex => Parser::Codex(codex::Parser::new(pid).telling(&req)),
             AgentId::Antigravity => Parser::Antigravity(antigravity::Parser::new(pid, &req)),
             AgentId::ChatGpt => unreachable!("refused above"),
         };

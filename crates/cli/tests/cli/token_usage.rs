@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 #[derive(Deserialize)]
 struct Spec {
-    /// chatgpt, claude-panel or claude-terminal; codex, opencode or claude-phone for their first request.
+    /// chatgpt, codex, opencode, claude-panel or claude-terminal, or claude-phone for its first request.
     agent: String,
     model: String,
     effort: String,
@@ -282,7 +282,7 @@ fn prepare(spec: &Spec) -> PathBuf {
 }
 
 /// The message in the AI panel, sent as src-tauri/src/agent_panel.rs sends it. Gives the answer and the turn's end.
-fn in_panel(spec: &Spec, host: &Arc<Host>, project: &Path) -> (String, String, bool) {
+fn in_panel(spec: &Spec, host: &Arc<Host>, project: &Path, steps: &mut Vec<Value>) -> (String, String, bool) {
     let panel = AgentPanel::default();
     let state = host.session.state().unwrap();
     let context: PromptContext = serde_json::from_value(json!({"selection": null, "playhead_us": 0})).unwrap();
@@ -354,7 +354,10 @@ fn in_panel(spec: &Spec, host: &Arc<Host>, project: &Path) -> (String, String, b
                     ],
                     tools: Value::Null,
                     // As agent_panel.rs does: the others read them from the MCP server.
-                    instructions: if agent == AgentId::Claude { nuzky_mcp::instructions() } else { String::new() },
+                    instructions: match agent {
+                        AgentId::Claude | AgentId::Codex => nuzky_mcp::instructions(),
+                        _ => String::new(),
+                    },
                 },
             },
             emit,
@@ -366,7 +369,12 @@ fn in_panel(spec: &Spec, host: &Arc<Host>, project: &Path) -> (String, String, b
     loop {
         match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(AgentEvent::Text { text }) => answer.push_str(&text),
-            Ok(AgentEvent::Tool { .. }) if !answer.is_empty() && !answer.ends_with('\n') => answer.push('\n'),
+            Ok(AgentEvent::Tool { id, name, status, .. }) => {
+                if !answer.is_empty() && !answer.ends_with('\n') {
+                    answer.push('\n');
+                }
+                steps.push(json!({"id": id, "tool": name, "status": status}));
+            }
             Ok(end @ AgentEvent::Done { stopped: false }) => return (answer, format!("{end:?}"), true),
             Ok(end @ (AgentEvent::Done { .. } | AgentEvent::Error { .. })) => {
                 return (answer, format!("{end:?}"), false);
@@ -433,8 +441,10 @@ fn one_message_to_an_agent() {
     let before = host.session.state().unwrap();
     let app = Listener::start(host.clone(), Arc::new(AtomicBool::new(true))).unwrap();
     let started = Instant::now();
+    // What the panel shows of the agent's work.
+    let mut steps = Vec::new();
     let (answer, end, done) =
-        if spec.agent == "claude-terminal" { in_terminal(&spec) } else { in_panel(&spec, &host, &path) };
+        if spec.agent == "claude-terminal" { in_terminal(&spec) } else { in_panel(&spec, &host, &path, &mut steps) };
     let seconds = started.elapsed().as_secs_f64();
     drop(app);
 
@@ -475,6 +485,7 @@ fn one_message_to_an_agent() {
         "end": end,
         "seconds": seconds,
         "answer": answer,
+        "steps": steps,
         "problems": problems,
         "revision": state.stamp.revision,
         "duration_s": project.duration_us() as f64 / 1e6,

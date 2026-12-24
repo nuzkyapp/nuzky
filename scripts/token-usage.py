@@ -4,13 +4,14 @@
     scripts/token-usage.py run --agent claude-panel --scenario short-cut --runs 3
     scripts/token-usage.py run --agent all --scenario all --runs 3
     scripts/token-usage.py run --agent chatgpt --scenario reel --runs 3 --checkout before=../main --checkout after=.
+    scripts/token-usage.py run <the same as before> --resume <measurement.json>    the runs a stopped measurement lacks
     scripts/token-usage.py table <measurement.json>...     the numbers as Markdown, before beside after
     scripts/token-usage.py blind <measurement.json>...     the finished videos and answers under numbers, key apart
     scripts/token-usage.py first-request                   how much every agent sends before it has done anything
 
 Scenarios, their messages and what the result has to be are in scripts/token-usage/scenarios.json. A run is one message
 on a project of its own, sent by the code the app sends it with: chatgpt is the AI panel's own ChatGPT turn,
-claude-panel is Claude Code as the panel starts it and claude-terminal is Claude Code in a terminal with Nuzky's MCP
+claude-panel, codex and opencode are Claude Code, Codex and OpenCode as the panel starts them and claude-terminal is Claude Code in a terminal with Nuzky's MCP
 server as Connect sets it up, with no other settings of the user's. Between the agent and its provider stands a proxy on
 this computer that passes everything on unchanged and reads what the provider reports, so every agent is counted the
 same way. What a provider does not report is null here and "not measured" in the table; nothing is estimated. What the
@@ -18,9 +19,9 @@ input is made of (input_by_part) is counted apart afterwards, by the provider to
 
 Input tokens always include cached ones: OpenAI counts them in input_tokens, Anthropic beside it, so for Claude the three
 numbers are added up. With several checkouts the runs alternate, so both see the same hour and the same load; an even
-number of runs lets each go first as often, which matters for what is read from cache. A run the
-provider refused for a limit waits and is done again; a run that did not finish for
-another reason stays out of the averages and counts as not passed.
+number of runs lets each go first as often, which matters for what is read from cache. A run the provider refused for a
+limit is tried again within ten minutes, however long the provider asks to wait; a run that did not finish for another
+reason stays out of the averages and counts as not passed.
 
 Each measurement gets a folder of its own in tmp-test/token-usage with measurement.json and, per run, the project, the
 export, the answer and every request without its pictures. Several can go on at once, on one computer or more.
@@ -33,7 +34,7 @@ Needs Claude Code for the Claude agents, FFmpeg and what scripts/fixtures.sh put
 144 MB of a public-domain NASA interview.
 """
 import argparse, collections, concurrent.futures, datetime, gzip, hashlib, http.client, http.server, json, math, os
-import platform, random, re, secrets, shutil, statistics, struct, subprocess, sys, threading, time, urllib.parse, urllib.request
+import platform, random, re, secrets, shutil, signal, statistics, struct, subprocess, sys, threading, time, urllib.parse, urllib.request
 import uuid, zlib
 from pathlib import Path
 
@@ -43,6 +44,10 @@ PLAN = json.loads((HERE / 'scenarios.json').read_text())
 OUT = ROOT / 'tmp-test' / 'token-usage'
 CACHE = Path(os.environ.get('NUZKY_DEPS') or Path.home() / '.cache' / 'nuzky' / 'deps') / 'token-usage'
 AGENTS = ('chatgpt', 'claude-panel', 'claude-terminal')
+# Measured when named: what the panel starts besides Claude Code, OpenCode on Claude.
+ALSO = ('codex', 'opencode')
+MODELS = PLAN['models'] | {'codex': PLAN['models']['chatgpt'],
+                           'opencode': {**PLAN['models']['claude-panel'], 'model': f"anthropic/{PLAN['models']['claude-panel']['model']}"}}
 LIMIT_STATUS = (429, 503, 529)
 WAIT_FOR_LIMIT_S = 600
 PRINT = threading.Lock()
@@ -353,6 +358,19 @@ def exchanges(folder):
     return list(calls.values())
 
 
+def codex_exchanges(home):
+    """The same from Codex's own record of the message: a script in its `exec` may call a tool and keep the answer."""
+    calls = []
+    for record in sorted((home / 'codex').rglob('rollout-*.jsonl')):
+        for line in record.read_text().splitlines():
+            item = (json.loads(line).get('payload') or {}).get('item') or {}
+            if item.get('type') == 'McpToolCall':
+                result = item.get('result') or {}
+                calls.append({'tool': item['tool'], 'arguments': json.dumps(item.get('arguments'), sort_keys=True), 'answer': result.get('content') or [],
+                              'failed': item.get('status') != 'completed' or bool(result.get('isError'))})
+    return calls
+
+
 def is_image(part):
     return part.get('type') in ('image', 'input_image')
 
@@ -553,13 +571,17 @@ def phone_note():
     return re.sub(r'\\\n\s*', '', here), re.findall(r'"([a-z_]+)"', left_out)
 
 
+def provider_of(agent):
+    return 'chatgpt' if agent in ('chatgpt', 'codex') else 'claude'
+
+
 def message(agent, checkout, folder, scenario, setting, timeout):
     """Sends one message and gives the harness's result with the proxy's requests."""
     home = folder / 'home'
     data = home / 'data' / 'nuzky'
     data.mkdir(parents=True)
     (data / 'models').symlink_to(checkout.models)
-    proxy = Proxy('chatgpt' if agent in ('chatgpt', 'codex') else 'claude', folder / 'requests')
+    proxy = Proxy(provider_of(agent), folder / 'requests')
     media = lambda name: {'path': str(place(folder, name)), 'transcript': transcript(name)}
     spec = {'agent': agent, **setting, 'api': proxy.address if proxy.name == 'chatgpt' else f'{proxy.address}/v1',
             'key': proxy.secret, 'dir': str(folder), 'timeline': [media(n) for n in scenario['timeline']],
@@ -655,25 +677,36 @@ def total(requests, key):
     return sum(values) if values and all(v is not None for v in values) else None
 
 
+def set_aside(folder, why):
+    """Keeps what an attempt that does not count left behind, under a name of its own."""
+    number = 1
+    while (aside := folder.with_name(f'{folder.name}-{why}-{number}')).exists():
+        number += 1
+    folder.rename(aside)
+
+
 def one_run(agent, checkout, folder, name, number, settings):
     scenario, setting = PLAN['scenarios'][name], settings[agent]
     tries = 0
+    if folder.exists():
+        set_aside(folder, 'interrupted')
     while True:
         folder.mkdir(parents=True)
         began = datetime.datetime.now().astimezone().isoformat(timespec='seconds')
         outcome, requests = message(agent, checkout, folder, scenario, setting, 3600)
         limits = [r for r in requests if r['refused']]
-        if outcome['done'] or not requests or not requests[-1]['refused'] or tries >= 40:
+        if outcome['done'] or not requests or not requests[-1]['refused']:
             break
         tries += 1
-        asked = max((int(r['retry_after']) for r in limits if (r['retry_after'] or '').isdigit()), default=0)
-        wait = min(max(asked, WAIT_FOR_LIMIT_S), 6 * 3600)
-        say(f'{agent} {name} {number}: the provider refused with {limits[-1]["status"]}; again in {wait // 60} min')
-        folder.rename(folder.with_name(f'{folder.name}-refused-{tries}'))
+        asked = max((int(r['retry_after']) for r in limits if (r['retry_after'] or '').isdigit()), default=WAIT_FOR_LIMIT_S)
+        # What the provider asks for can be hours after the limit is gone, as when others share the account.
+        wait = min(max(asked, 60), WAIT_FOR_LIMIT_S)
+        say(f'{agent} {name} {number}: the provider refused with {limits[-1]["status"]}; trying again in {wait / 60:.0f} min')
+        set_aside(folder, 'refused')
         time.sleep(wait)
     good = [r for r in requests if r['status'] == 200 and not r['refused']]
     counted = [r for r in good if r['input_tokens'] is not None]
-    calls = exchanges(folder / 'requests')
+    calls = codex_exchanges(folder / 'home') if agent == 'codex' else exchanges(folder / 'requests')
     problems, export = list(outcome['problems']), None
     if scenario['checks'].get('export'):
         export, more = finished_export(calls, folder, outcome['revision'], outcome.get('stills', []))
@@ -682,7 +715,7 @@ def one_run(agent, checkout, folder, name, number, settings):
         problems += wrong_answers(outcome['answer'], scenario['checks']['answers'])
     if not outcome['done']:
         problems.insert(0, f"the message did not finish: {outcome['end'][-400:]}")
-    parts = parts_of('chatgpt' if agent == 'chatgpt' else 'claude', folder / 'requests', counted) if counted and counted == good else None
+    parts = parts_of(provider_of(agent), folder / 'requests', counted) if counted and counted == good else None
     summed = sum(parts, collections.Counter()) if parts is not None else None
     if not export and scenario['checks'].get('captions') and outcome['done']:
         export = folder / 'shown.mp4'
@@ -699,7 +732,7 @@ def one_run(agent, checkout, folder, name, number, settings):
         **{key: total(good, key) for key in ('input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'output_tokens', 'reasoning_tokens')},
         'first_request': {key: first.get(key) for key in ('input_tokens', 'cache_read_tokens', 'cache_write_tokens')},
         'tool_calls': described(calls), 'input_by_part': dict(summed.most_common()) if summed is not None else None,
-        'problems': problems, 'passed': not problems, 'duration_s': outcome['duration_s'], 'answer': outcome['answer'], 'said': outcome['said'],
+        'problems': problems, 'passed': not problems, 'duration_s': outcome['duration_s'], 'steps': outcome.get('steps'), 'answer': outcome['answer'], 'said': outcome['said'],
         'video': str(export.relative_to(folder.parent)) if export and export.is_relative_to(folder.parent) else export and str(export),
         'folder': folder.name, 'limit_waits': tries,
         'per_request': [{k: v for k, v in r.items() if k != 'beta'} | {'parts': dict(parts[i]) if parts else None} for i, r in enumerate(good)],
@@ -724,26 +757,40 @@ def new_folder(out):
     return folder
 
 
+def resumed(before, now):
+    """The interrupted measurement to go on with, when the same command would measure the same again."""
+    for what in ('checkouts', 'settings', 'scenarios', 'media', 'tools'):
+        old, new = before[what], now[what]
+        if differs := [name for name in {*old, *new} if name not in old or name not in new or old[name] != new[name]]:
+            sys.exit(f"token-usage: the measurement to resume has other {what}: {', '.join(sorted(differs))}")
+    return before
+
+
 def measure(args):
     agents = AGENTS if args.agent == 'all' else args.agent.split(',')
     scenarios = list(PLAN['scenarios']) if args.scenario == 'all' else args.scenario.split(',')
-    if unknown := [a for a in agents if a not in AGENTS] + [s for s in scenarios if s not in PLAN['scenarios']]:
+    if unknown := [a for a in agents if a not in AGENTS + ALSO] + [s for s in scenarios if s not in PLAN['scenarios']]:
         sys.exit(f"token-usage: unknown {', '.join(unknown)}")
-    for name in {'chatgpt' if agent == 'chatgpt' else 'claude' for agent in agents}:
+    for name in {provider_of(agent) for agent in agents}:
         provider(name)
-    settings = {agent: {**PLAN['models'][agent], **({'model': args.model} if args.model else {}), **({'effort': args.effort} if args.effort else {})} for agent in agents}
+    settings = {agent: {**MODELS[agent], **({'model': args.model} if args.model else {}), **({'effort': args.effort} if args.effort else {})} for agent in agents}
     checkouts = [Checkout(*given.split('=', 1)).build() for given in args.checkout or [f'here={ROOT}']]
     for name in {n for s in scenarios for n in PLAN['scenarios'][s]['timeline'] + PLAN['scenarios'][s].get('unused', [])}:
         media_file(name)
-    folder = new_folder(args.out)
     report = {
         'kind': 'nuzky-token-usage', 'version': 1, 'began': datetime.datetime.now().astimezone().isoformat(timespec='seconds'),
         'computer': {'system': platform.platform(), 'machine': platform.machine(), 'cores': os.cpu_count()},
-        'tools': {tool: version(tool) for tool in ('claude', 'ffmpeg') if tool == 'claude' or shutil.which(tool)}, 'settings': settings,
-        'checkouts': {c.label: {'commit': c.commit, 'changed_files': c.changed} for c in checkouts},
+        'tools': {tool: version(tool) for tool in ('claude', 'codex', 'opencode', 'ffmpeg') if program(tool)}, 'settings': settings,
+        'checkouts': {c.label: {'commit': c.commit, 'code': c.code, 'changed_files': c.changed} for c in checkouts},
         'media': {n: sha256(media_file(n)) for n in ('sample', *MAKE) if any(n in PLAN['scenarios'][s]['timeline'] + PLAN['scenarios'][s].get('unused', []) for s in scenarios)},
         'scenarios': {s: PLAN['scenarios'][s] for s in scenarios}, 'runs': [],
     }
+    if args.resume:
+        folder = Path(args.resume).resolve().parent
+        report = resumed(json.loads(Path(args.resume).read_text()), report)
+    else:
+        folder = new_folder(args.out)
+    done = {(run['agent'], run['scenario'], run['checkout'], run['run']) for run in report['runs']}
     lock = threading.Lock()
 
     def lane(agent):
@@ -751,6 +798,8 @@ def measure(args):
             for scenario in scenarios:
                 order = checkouts if number % 2 else checkouts[::-1]
                 for checkout in order:
+                    if (agent, scenario, checkout.label, number) in done:
+                        continue
                     try:
                         run = one_run(agent, checkout, folder / f'{scenario}-{agent}-{checkout.label}-{number}', scenario, number, settings)
                     except Exception as error:
@@ -762,6 +811,8 @@ def measure(args):
                         part.write_text(json.dumps(report, indent=1, ensure_ascii=False))
                         part.replace(folder / 'measurement.json')
 
+    # Ctrl-C reaches the run's agent too, whose broken end must not be written down as a run that was done.
+    signal.signal(signal.SIGINT, lambda *_: os._exit(130))
     say(f'measuring into {folder}')
     with concurrent.futures.ThreadPoolExecutor(len(agents) if args.side_by_side else 1) as pool:
         for job in [pool.submit(lane, agent) for agent in agents]:
@@ -838,8 +889,7 @@ def first_request(args):
     checkout = Checkout('here', ROOT).build()
     folder = new_folder(args.out)
     scenario = {'timeline': ['sample'], 'prompt': 'Reply with the word ok. Use no tool.', 'checks': {}}
-    settings = PLAN['models'] | {'codex': PLAN['models']['chatgpt'], 'claude-phone': PLAN['models']['claude-panel'],
-                                  'opencode': {**PLAN['models']['claude-panel'], 'model': f"anthropic/{PLAN['models']['claude-panel']['model']}"}}
+    settings = MODELS | {'claude-phone': PLAN['models']['claude-panel']}
     wanted = [a for a in args.agent.split(',') if a not in ('codex', 'opencode') or program(a)]
     rows = []
     for agent in wanted:
@@ -851,7 +901,7 @@ def first_request(args):
             say(f"{agent}: {outcome['end'][-300:]}")
             rows.append({'agent': agent, 'input_tokens': None})
             continue
-        parts = parts_of('chatgpt' if agent in ('chatgpt', 'codex') else 'claude', folder / agent / 'requests', good[:1])
+        parts = parts_of(provider_of(agent), folder / agent / 'requests', good[:1])
         rows.append({'agent': agent, 'model': good[0]['model'], 'input_tokens': good[0]['input_tokens'], 'parts': parts and dict(parts[0])})
         say(rows[-1])
     listed = json.loads(subprocess.run([str(ROOT / 'scripts/isolated.sh'), sys.executable, __file__, '_server', str(folder / wanted[0] / 'Video.nuzky')],
@@ -889,11 +939,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(required=True)
     run = commands.add_parser('run')
-    run.add_argument('--agent', default='all', help=f"{', '.join(AGENTS)}, several with commas, or all")
+    run.add_argument('--agent', default='all', help=f"{', '.join(AGENTS + ALSO)}, several with commas, or all for the first three")
     run.add_argument('--scenario', default='all', help=f"{', '.join(PLAN['scenarios'])}, several with commas, or all")
     run.add_argument('--runs', type=int, default=3)
     run.add_argument('--checkout', action='append', metavar='LABEL=PATH', help='a checkout to measure; twice for before and after')
     run.add_argument('--side-by-side', action='store_true', help='the agents at once: faster, but a busy computer exports slower and an agent then asks more often whether it is done')
+    run.add_argument('--resume', metavar='MEASUREMENT.JSON', help='go on with a measurement that was stopped, given the same command: only the runs it lacks are done')
     run.add_argument('--model')
     run.add_argument('--effort')
     run.set_defaults(do=measure)

@@ -451,7 +451,7 @@ fn cli_request(
     env.push((nuzky_mcp::bridge::CONVERSATION_VAR.to_owned(), owner));
     let tools = if agent == AgentId::Antigravity { nuzky_mcp::tool_list().map_err(err)? } else { Value::Null };
     let instructions = match agent {
-        AgentId::Antigravity | AgentId::Claude => nuzky_mcp::instructions(),
+        AgentId::Antigravity | AgentId::Claude | AgentId::Codex => nuzky_mcp::instructions(),
         _ => String::new(),
     };
     Ok(TurnRequest {
