@@ -30,7 +30,6 @@ export const font = {
   medium: 'Inter_500Medium',
   semibold: 'Inter_600SemiBold',
   bold: 'Inter_700Bold',
-  extrabold: 'Inter_800ExtraBold',
   mono: 'JetBrainsMono_400Regular',
   monoMedium: 'JetBrainsMono_500Medium',
   monoSemibold: 'JetBrainsMono_600SemiBold',
@@ -50,11 +49,7 @@ export const LARGE_TEXT = 1.6;
 export const gallery = Platform.OS === 'android' ? 'Gallery' : 'Photos';
 
 export const type = StyleSheet.create({
-  sheetTitle: { fontFamily: font.semibold, fontSize: 17, color: color.fg },
-  panelTitle: { fontFamily: font.semibold, fontSize: 15, color: color.fg },
-  body: { fontFamily: font.regular, fontSize: 13, color: color.fg },
   muted: { fontFamily: font.regular, fontSize: 13, color: color.muted },
-  label: { fontFamily: font.medium, fontSize: 11, color: color.muted },
   timecode: { fontFamily: font.monoSemibold, fontSize: 13, color: color.fg },
   ruler: { fontFamily: font.monoMedium, fontSize: 10, color: color.muted },
   measure: { fontFamily: font.mono, fontSize: 12, color: color.muted },

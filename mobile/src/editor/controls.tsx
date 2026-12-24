@@ -1,4 +1,4 @@
-import type { LucideIcon } from 'lucide-react-native';
+import { TriangleAlert, type LucideIcon } from 'lucide-react-native';
 import { useEffect, useEffectEvent, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
@@ -72,15 +72,31 @@ export function Slide({
   );
 }
 
-/** A labelled switch for what every one of the clips has on or off. */
-export function Switch({ label, on, onChange }: { label: string; on: boolean[]; onChange: (on: boolean) => void }) {
+/** A labelled switch for what every one of the clips has on or off, with a value beside it. While the AI edits, pressing it
+ * says why it is off. */
+export function Switch({
+  label,
+  on,
+  detail,
+  warn,
+  onChange,
+}: {
+  label: string;
+  on: boolean[];
+  detail?: string;
+  /** The detail tells of a problem the switch solves. */
+  warn?: boolean;
+  onChange: (on: boolean) => void;
+}) {
   const lock = useLock();
   const all = on.every(Boolean);
   return (
     <View style={[styles.row, !!lock && styles.off]}>
       <Text style={styles.label}>{label}</Text>
+      {warn && <TriangleAlert size={14} color={color.warn} />}
+      {detail && <Text style={styles.mixed}>{detail}</Text>}
       {!all && on.some(Boolean) && <Text style={styles.mixed}>Mixed</Text>}
-      <Toggle label={label} value={all} disabled={!!lock} onChange={onChange} />
+      <Toggle label={detail ? `${label}, ${detail}` : label} value={all} reason={lock} onChange={onChange} />
     </View>
   );
 }
@@ -88,12 +104,15 @@ export function Switch({ label, on, onChange }: { label: string; on: boolean[]; 
 /** What a panel's head does at once, such as Reset; dimmed with `why` it cannot act now, which pressing it says. */
 export function HeadButton({
   label,
+  name = label,
   Icon,
   why,
   always,
   onPress,
 }: {
   label: string;
+  /** What a screen reader says instead of the label. */
+  name?: string;
   /** Shown in place of the label. */
   Icon?: LucideIcon;
   why?: string | null;
@@ -106,7 +125,7 @@ export function HeadButton({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={label}
+      accessibilityLabel={name}
       accessibilityHint={off ?? undefined}
       accessibilityState={{ disabled: !!off }}
       hitSlop={7}

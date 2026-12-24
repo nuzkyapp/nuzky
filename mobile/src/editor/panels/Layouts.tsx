@@ -1,6 +1,6 @@
 import { Plus } from 'lucide-react-native';
 import { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 
 import { byPart, partsOf, placeCmds, refusal, type SavedLayout } from '../../../../src/lib/layoutParts';
 import {
@@ -20,9 +20,10 @@ import { promptText, showActionSheet } from '../../ActionSheet';
 import { edit, fail, useEngine } from '../../engine';
 import { sayDone, sayWhy } from '../../Messages';
 import { setSettings, useSettings } from '../../settings';
-import { color, font } from '../../theme';
+import { color } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { undoOffer } from '../clipActions';
+import { HeadButton } from '../controls';
 import { PanelTabs, SideRow } from '../parts';
 import { useLock, type Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
@@ -120,22 +121,9 @@ export const canSplit = (project: Project, items: Item[]) =>
   items.length >= 2 && items.length <= 4 && items.every((item) => clipFacts(project, item).adjust);
 
 /** Moves each clip to the next part of the layout they are in. */
-export function SwapButton({ why, onPress }: { why: string | null; onPress: () => void }) {
-  const lock = useLock();
-  const off = lock ?? why;
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel="Move each clip to the next part"
-      accessibilityHint={off ?? undefined}
-      accessibilityState={{ disabled: !!off }}
-      hitSlop={7}
-      onPress={() => (off ? sayWhy(off) : onPress())}
-      style={[styles.swap, off && styles.off]}>
-      <Text style={styles.swapLabel}>Swap</Text>
-    </Pressable>
-  );
-}
+export const SwapButton = ({ why, onPress }: { why: string | null; onPress: () => void }) => (
+  <HeadButton label="Swap" name="Move each clip to the next part" why={why} onPress={onPress} />
+);
 
 /** How the picked clips share the frame: how each fills a vertical one, the split screens for this many, and the user's own. */
 export function SeveralLayout({ project, items }: { project: Project; items: Item[] }) {
@@ -209,7 +197,4 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  off: { opacity: 0.35 },
-  swap: { height: 30, paddingHorizontal: 12, borderRadius: 15, backgroundColor: color.raised, justifyContent: 'center' },
-  swapLabel: { color: color.accent, fontFamily: font.medium, fontSize: 12 },
 });

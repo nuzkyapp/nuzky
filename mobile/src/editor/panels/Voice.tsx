@@ -1,12 +1,11 @@
-import { TriangleAlert } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { result, edit, message, useEngine } from '../../engine';
-import { sayWhy } from '../../Messages';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
-import { Progress, Toggle } from '../../ui';
+import { Progress } from '../../ui';
+import { Switch } from '../controls';
 import { SliderRow } from '../parts';
 import { useLock, type Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
@@ -16,35 +15,6 @@ export const DEREVERB = 0.8;
 export const LEVELER = 0.5;
 
 const signedDb = (db: number) => `${db < -0.05 ? '−' : '+'}${Math.abs(db).toFixed(1)} dB`;
-
-/** A setting that is on or off, with a value beside the switch. While the AI edits, pressing it says why it is off. */
-export function SwitchRow({
-  label,
-  value,
-  detail,
-  warn,
-  lock,
-  onChange,
-}: {
-  label: string;
-  value: boolean;
-  detail?: string;
-  /** The detail tells of a problem the switch solves. */
-  warn?: boolean;
-  lock: string | null;
-  onChange: (on: boolean) => void;
-}) {
-  return (
-    <View style={[styles.row, !!lock && styles.off]}>
-      <Text numberOfLines={1} style={styles.label}>
-        {label}
-      </Text>
-      {warn && <TriangleAlert size={14} color={color.warn} />}
-      {detail && <Text style={styles.detail}>{detail}</Text>}
-      <Toggle label={detail ? `${label}, ${detail}` : label} value={value} onChange={(on) => (lock ? sayWhy(lock) : onChange(on))} />
-    </View>
-  );
-}
 
 /** The newest job of `kind` on a file, which the engine names `voice:<asset>:…`. */
 const useFileJob = (kind: string, assetId: string) =>
@@ -109,7 +79,7 @@ export function VoicePanel({ item }: { project: Project; item: Item }) {
     const value = c[field] ?? 0;
     return (
       <>
-        <SwitchRow label={label} value={value > 0} lock={lock} onChange={(on) => run({ [field]: on ? start : 0 })} />
+        <Switch label={label} on={[value > 0]} onChange={(on) => run({ [field]: on ? start : 0 })} />
         {value > 0 && (
           <SliderRow
             label={by}
@@ -126,7 +96,7 @@ export function VoicePanel({ item }: { project: Project; item: Item }) {
   };
   return (
     <ToolPanel title="Voice">
-      <SwitchRow label="Clean voice" value={c.cleanVoice} lock={lock} onChange={(on) => run({ cleanVoice: on })} />
+      <Switch label="Clean voice" on={[c.cleanVoice]} onChange={(on) => run({ cleanVoice: on })} />
       {c.cleanVoice && (
         <Preparing
           kind="voice"
@@ -147,11 +117,10 @@ export function VoicePanel({ item }: { project: Project; item: Item }) {
         />
       )}
       {strength('leveler', 'Even out volume', 'Even out by', LEVELER)}
-      <SwitchRow
+      <Switch
         label="Match loudness"
-        value={!!c.normalize}
+        on={[!!c.normalize]}
         detail={gain !== null ? signedDb(gain) : undefined}
-        lock={lock}
         onChange={(on) => run({ normalize: on })}
       />
       {(c.normalize || (c.leveler ?? 0) > 0) && (
@@ -168,11 +137,7 @@ export function VoicePanel({ item }: { project: Project; item: Item }) {
 }
 
 const styles = StyleSheet.create({
-  row: { minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 2 },
-  label: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 14 },
-  detail: { marginRight: 6, color: color.muted, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
   preparing: { gap: 6, height: 27, paddingLeft: 2 },
   line: { color: color.muted, fontFamily: font.regular, fontSize: 12, lineHeight: 17, fontVariant: ['tabular-nums'] },
   failed: { color: color.danger },
-  off: { opacity: 0.4 },
 });

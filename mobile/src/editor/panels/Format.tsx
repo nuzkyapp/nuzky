@@ -4,7 +4,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { create } from 'zustand';
 
 import { picturedClips, reframedText } from '../../../../src/lib/framing';
-import { canvasSize } from '../../../../src/lib/presets';
+import { FORMATS, canvasSize, formatLabel, sameRatio } from '../../../../src/lib/presets';
 import { FRAME_RATES, RESOLUTIONS, resolutionName } from '../../../../src/lib/exportOptions';
 import { call, edit, fail, latestJob, runJob, sessionEpoch, undo, useEngine } from '../../engine';
 import { allowVision } from '../../models';
@@ -26,25 +26,12 @@ import { LayoutTile } from './LayoutTile';
 
 type Size = { width: number; height: number };
 
-const FORMATS: { label: string; ratio: Size | null }[] = [
-  { label: '9:16', ratio: { width: 9, height: 16 } },
-  { label: '16:9', ratio: { width: 16, height: 9 } },
-  { label: '1:1', ratio: { width: 1, height: 1 } },
-  { label: '4:5', ratio: { width: 4, height: 5 } },
-  { label: 'Original', ratio: null },
-];
+const ORIGINAL = { label: 'Original', ratio: null };
+const SHAPES: { label: string; ratio: Size | null }[] = [...FORMATS.map((f) => ({ label: f.label, ratio: f })), ORIGINAL];
 
 /** The blur the desktop's Background starts with. */
 const BLUR = 0.5;
 const SPACE_COLORS = ['#000000', '#ffffff', '#1c1c1e', '#ffd400', '#ff453a', '#2997ff', '#30d158'];
-
-const sameRatio = (a: Size, b: Size) => a.width * b.height === a.height * b.width;
-
-/** A canvas of `ratio` whose shorter side is `short`, in even pixels as the engine keeps it. */
-function sized(ratio: Size, short: number): Size {
-  const even = (v: number) => 2 * Math.round((v * short) / Math.min(ratio.width, ratio.height) / 2);
-  return { width: even(ratio.width), height: even(ratio.height) };
-}
 
 /** The shape of the first picture on the main track, as it is shown. */
 function original(project: Project): Size | null {
@@ -53,9 +40,6 @@ function original(project: Project): Size | null {
   const asset = project.assets.find((a) => a.id === assetId && a.kind !== 'audio');
   return asset && asset.width > 0 && asset.height > 0 ? { width: asset.width, height: asset.height } : null;
 }
-
-export const formatLabel = (canvas: Size) =>
-  FORMATS.find((f) => f.ratio && sameRatio(f.ratio, canvas))?.label ?? `${canvas.width}×${canvas.height}`;
 
 /** How a wide picture fills a vertical frame: cut to keep the speaker's face in it, whole over a blurred copy, or twice, one above the other. */
 type Style = 'fill' | 'fade' | 'stack';
@@ -300,14 +284,14 @@ export function FormatTool({ project }: { project: Project }) {
   const { why } = usePlacing();
   const laid = useLaidNow(null);
   const { canvas } = project;
-  const was = useRef(formatLabel(canvas)).current;
+  const was = useRef(formatLabel(canvas.width, canvas.height)).current;
   const short = Math.min(canvas.width, canvas.height);
   const source = original(project);
-  const chosen = FORMATS.find((f) => f.ratio && sameRatio(f.ratio, canvas)) ?? (source && sameRatio(source, canvas) ? FORMATS[4] : null);
+  const chosen = SHAPES.find((f) => f.ratio && sameRatio(f.ratio, canvas)) ?? (source && sameRatio(source, canvas) ? ORIGINAL : null);
   const blur = canvas.backgroundBlur > 0;
 
   const choose = (ratio: Size | null) => {
-    const size = ratio ? sized(ratio, short) : source && sized(source, Math.min(short, Math.min(source.width, source.height)));
+    const size = ratio ? canvasSize(ratio, short) : source && canvasSize(source, Math.min(short, Math.min(source.width, source.height)));
     if (!size || (size.width === canvas.width && size.height === canvas.height)) return;
     if (laid && (laid.style === 'fill' || size.height > size.width)) layOut(laid.style, size, cellular);
     else edit([{ type: 'setCanvas', ...size }]).catch(fail);
@@ -324,7 +308,7 @@ export function FormatTool({ project }: { project: Project }) {
 
   const head = (
     <>
-      <PanelHead title="Format" detail={was === formatLabel(canvas) ? undefined : `Was ${was}`} />
+      <PanelHead title="Format" detail={was === formatLabel(canvas.width, canvas.height) ? undefined : `Was ${was}`} />
       <PanelTabs
         label="Format"
         value={tab}
@@ -352,7 +336,7 @@ export function FormatTool({ project }: { project: Project }) {
       <View pointerEvents={lock ? 'none' : 'auto'} style={[styles.body, lock && styles.off]}>
         <Dimmed why={why}>
           <View style={styles.row}>
-            {FORMATS.map((f) => {
+            {SHAPES.map((f) => {
               const on = f === chosen;
               const shape = f.ratio ?? source ?? { width: 3, height: 2 };
               const k = 32 / Math.max(shape.width, shape.height);

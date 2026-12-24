@@ -1,23 +1,21 @@
 import { useMemo, useState } from 'react';
-import { Image } from 'expo-image';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 
 import { transformAtPlayhead, transformEdits } from '../../../../src/lib/keyframes';
-import { sameStyle } from '../../../../src/lib/presets';
 import { clipFacts, resetEdits } from '../../../../src/lib/project';
 import { restyleClip, titleCmds, type StylePatch } from '../../../../src/lib/textStyle';
 import type { EditCmd, Transform } from '../../../../src/lib/types';
 import { fail, playhead } from '../../engine';
-import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { changeClips, type Change } from '../clipActions';
 import { HeadButton, Slide, Switch, useReadout } from '../controls';
-import { ChipRow, PanelTabs, SideRow } from '../parts';
+import { ChipRow, PanelTabs } from '../parts';
 import { itemsOf, useLock, type Item } from '../state';
-import { canvasUnit, changing, editNext, useDrawnTexts, usePresets, useSamples, type TextPreset } from '../styles';
+import { canvasUnit, changing, editNext, useDrawnTexts, type TextPreset } from '../styles';
 import { ToolPanel } from '../ToolPanel';
 import { LookPanels } from './Look';
 import { hasPace } from './Speed';
+import { StyleTiles } from './TextEdit';
 import { StyleControls } from './TextStyle';
 import { DEREVERB, LEVELER } from './Voice';
 import { DUCK_DB, MAX_DUCK_DB, MONO_FROM } from './Volume';
@@ -183,8 +181,6 @@ export const SeveralLook = ({ project, items }: Props) => <LookPanels project={p
 
 export function SeveralStyle({ project, items }: Props) {
   const lock = useLock();
-  const presets = usePresets()?.texts ?? null;
-  const samples = useSamples(presets && presets.map((p) => ['Aa', p.style]), 60);
   const [tab, setTab] = useState<'text' | 'style'>('text');
   const ids = idsOf(items).join();
   const clips = useMemo(() => items.map((i) => i.clip), [items]);
@@ -216,34 +212,7 @@ export function SeveralStyle({ project, items }: Props) {
       />
       <View pointerEvents={lock ? 'none' : 'auto'} style={[styles.body, lock && styles.off]}>
         {tab === 'text' && <StyleControls texts={texts} unit={unit} {...restyle} />}
-        {tab === 'style' && (
-          <SideRow>
-            {(reveal) =>
-              presets?.map((preset, i) => {
-                const on = texts.every((t) => sameStyle(preset.style, t.style, unit));
-                return (
-                  <Pressable
-                    key={preset.name}
-                    accessibilityRole="radio"
-                    accessibilityLabel={`Style ${preset.name}`}
-                    accessibilityState={{ selected: on }}
-                    onPress={() => pick(preset)}
-                    onLayout={on ? reveal : undefined}
-                    style={[styles.preset, on && styles.presetOn]}>
-                    {samples[i] ? (
-                      <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.sample} />
-                    ) : (
-                      <View style={styles.sample} />
-                    )}
-                    <Text numberOfLines={1} style={styles.presetName}>
-                      {preset.name}
-                    </Text>
-                  </Pressable>
-                );
-              })
-            }
-          </SideRow>
-        )}
+        {tab === 'style' && <StyleTiles looks={texts.map((t) => t.style)} unit={unit} onPick={pick} />}
       </View>
     </ToolPanel>
   );
@@ -252,19 +221,4 @@ export function SeveralStyle({ project, items }: Props) {
 const styles = StyleSheet.create({
   body: { gap: 10 },
   off: { opacity: 0.4 },
-  preset: {
-    height: 56,
-    minWidth: 64,
-    paddingHorizontal: 14,
-    borderRadius: 10,
-    borderWidth: 1.5,
-    borderColor: 'transparent',
-    backgroundColor: color.raised,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 2,
-  },
-  presetOn: { borderColor: color.accent },
-  sample: { width: 44, height: 24 },
-  presetName: { color: color.muted, fontFamily: font.regular, fontSize: 10, maxWidth: 80 },
 });

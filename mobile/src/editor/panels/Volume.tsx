@@ -5,10 +5,10 @@ import { result, edit, message, useEngine } from '../../engine';
 import { sayWhy } from '../../Messages';
 import type { Project } from '../../types';
 import { PanelTabs, SliderRow } from '../parts';
+import { Switch } from '../controls';
 import { useLock, type Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
 import { Slider } from './Slider';
-import { SwitchRow } from './Voice';
 
 const MAX = 2;
 export const DUCK_DB = 12;
@@ -73,7 +73,7 @@ export function VolumePanel({ item }: { project: Project; item: Item }) {
         onDone={(v) => round(v) !== saved && run({ volume: round(v) })}
         onStep={(v) => run({ volume: round(v) }, `volume:${item.clip.id}`)}
       />
-      <SwitchRow label="Quieter while someone speaks" value={duckDb > 0} lock={lock} onChange={(on) => run({ duckDb: on ? DUCK_DB : 0 })} />
+      <Switch label="Quieter while someone speaks" on={[duckDb > 0]} onChange={(on) => run({ duckDb: on ? DUCK_DB : 0 })} />
       {duckDb > 0 && (
         <SliderRow
           label="Lower by"
@@ -85,12 +85,11 @@ export function VolumePanel({ item }: { project: Project; item: Item }) {
           onDone={(v, key) => run({ duckDb: v }, key)}
         />
       )}
-      <SwitchRow
+      <Switch
         label="Mono"
-        value={mono !== 'off'}
+        on={[mono !== 'off']}
         detail={oneEar ? (onlyIn === 'left' ? 'Left side only' : 'Right side only') : undefined}
         warn={oneEar}
-        lock={lock}
         onChange={(on) => run({ mono: on ? (onlyIn ?? 'both') : 'off' })}
       />
       {mono !== 'off' && (

@@ -210,11 +210,14 @@ export function Row({ Icon, label, detail, value, onPress, disabled, toggle, rig
 
 export function Toggle({
   value,
+  reason,
   onChange,
   disabled,
   label,
 }: {
   value: boolean;
+  /** Why it is off now, which pressing it says. */
+  reason?: string | null;
   onChange: (v: boolean) => void;
   disabled?: boolean;
   label: string;
@@ -223,10 +226,11 @@ export function Toggle({
     <Pressable
       accessibilityRole="switch"
       accessibilityLabel={label}
-      accessibilityState={{ checked: value, disabled }}
+      accessibilityHint={reason ?? undefined}
+      accessibilityState={{ checked: value, disabled: disabled || !!reason }}
       disabled={disabled}
       hitSlop={8}
-      onPress={() => onChange(!value)}
+      onPress={() => (reason ? sayWhy(reason) : onChange(!value))}
       style={[styles.switch, value && styles.switchOn]}>
       <View style={[styles.knob, value && styles.knobOn]} />
     </Pressable>

@@ -43,6 +43,7 @@ import { sayWhy } from '../src/Messages';
 import { findLost, useFinding } from '../src/editor/missing';
 import { stopSound } from '../src/editor/panels/Sound';
 import { importAssets, pickFiles, removeAssets, removeLabel, selections, type Asset } from '../src/editor/panels/Media';
+import { loadPeaks, usePeaks } from '../src/editor/panels/Waveform';
 import { select, selected, useEditor, useLock } from '../src/editor/state';
 import { useOnline } from '../src/settings';
 import { color, font, liquidGlass, time } from '../src/theme';
@@ -645,7 +646,11 @@ const WAVE = 28;
 
 function Playback({ row, progress }: { row: Row; progress: number }) {
   const [width, setWidth] = useState(0);
-  const peaks = usePeaks(row.asset?.id);
+  const { id, path } = row.asset ?? {};
+  const peaks = usePeaks((s) => (path ? s[path]?.fine : undefined));
+  useEffect(() => {
+    if (id && path) loadPeaks(id, path);
+  }, [id, path]);
   const bars = Math.floor((width + PITCH - BAR) / PITCH);
   const level = (i: number) => {
     if (!peaks?.length) return 0;
@@ -685,30 +690,6 @@ function Playback({ row, progress }: { row: Row; progress: number }) {
       </View>
     </View>
   );
-}
-
-function usePeaks(assetId: string | undefined) {
-  const [peaks, setPeaks] = useState<number[] | null>(null);
-  useEffect(() => {
-    setPeaks(null);
-    if (!assetId) return;
-    let alive = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const load = () =>
-      call<{ peaks: number[]; complete: boolean }>('peaks', { assetId })
-        .then((p) => {
-          if (!alive) return;
-          setPeaks(p.peaks);
-          if (!p.complete) timer = setTimeout(load, 1000);
-        })
-        .catch(() => {});
-    load();
-    return () => {
-      alive = false;
-      clearTimeout(timer);
-    };
-  }, [assetId]);
-  return peaks;
 }
 
 const styles = StyleSheet.create({
