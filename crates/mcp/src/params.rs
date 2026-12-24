@@ -702,7 +702,7 @@ pub struct CorrectWords {
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WordFix {
-    /// get_transcript word index, or its sentence's first when expected is said once in the sentence.
+    /// get_transcript word index, or its sentence's first when expected is said once in it.
     pub i: usize,
     /// What the word should read, punctuation included: one line, at most 100 characters.
     pub text: String,

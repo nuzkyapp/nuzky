@@ -87,7 +87,7 @@ fn user() -> Value {
 }
 /// The instructions a conversation starts with, for `guide`.
 fn instructions(guide: &str) -> Value {
-    let text = format!("{SYSTEM}\n\n{HERE}\n\n{guide}");
+    let text = format!("{SYSTEM}\n\n{HERE} {IN_ORDER}\n\n{guide}");
     json!({"type": "message", "role": "developer", "content": [{"type": "input_text", "text": text}]})
 }
 fn message() -> Value {
