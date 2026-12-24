@@ -24,12 +24,14 @@ When one change is all a message asks for, make it without run_id and without be
 
 ";
 const JOB: &str = "Read a job's progress and result, wait for it or cancel it. Leave timeout_s out: one wait then lasts until the job ends, so call it once. When it goes on in the background you get its answer once it is there; do not ask again meanwhile. It answers sooner when the open Nuzky app asks the user about a model (phase waiting_for_user): tell them, then wait again. Ending a wait leaves the job running; cancel it when the user wants it stopped. Cancellation is cooperative after the current engine operation; completed assets remain stored when a later asset is cancelled.";
-const RUN_ID: &str = "Leave it out when this one change is all the message asks for: Nuzky keeps it at once as one undo step and answers its run_id. Only if that change then needs another for the same message, pass that run_id, and both are one undo step. For several changes use begin_run and end_run.";
+const RUN_ID: &str = "Leave it out when this one change is all the message asks for: Nuzky keeps it at once as one undo step and answers its run_id. Only if that change then needs another for the same message, pass that run_id, and both are one undo step; every change has a request_id of its own. For several changes use begin_run and end_run.";
 
 /// It ends a tool that takes longer when the user set this, in milliseconds; a server it starts sees it.
 const LIMIT_VAR: &str = "MCP_TOOL_TIMEOUT";
 /// Without that it waited 35 minutes, in the background after two when it runs in a terminal.
 const LONGEST_WAIT: Duration = Duration::from_secs(30 * 60);
+/// The least a wait lasts while the job runs, as for any client.
+const LEAST_WAIT: Duration = Duration::from_secs(25);
 /// How long the app is asked to wait at a time, so little is left waiting there when the user interrupts.
 const ONE_WAIT_S: u64 = 10;
 
@@ -59,10 +61,18 @@ pub(crate) fn adapt(tools: &mut [Tool]) {
     }
 }
 
-/// A change without a run gets one of its own.
-pub(crate) fn alone(tool: &str, arguments: &mut Map<String, Value>) {
-    if alone::TOOLS.contains(&tool) && arguments.get("run_id").is_none_or(Value::is_null) {
-        arguments.insert("run_id".into(), json!(alone::ALONE));
+/// A change without a run gets one of its own; a call that only reads, such as a dry run, needs none.
+pub(crate) fn alone(tool: &str, arguments: Map<String, Value>) -> Map<String, Value> {
+    let mut arguments = Value::Object(arguments);
+    if alone::TOOLS.contains(&tool)
+        && arguments["run_id"].is_null()
+        && !crate::rules::find(tool).is_some_and(|rules| rules.reads(&arguments))
+    {
+        arguments["run_id"] = json!(alone::ALONE);
+    }
+    match arguments {
+        Value::Object(arguments) => arguments,
+        _ => Map::new(),
     }
 }
 
@@ -78,7 +88,7 @@ pub(crate) fn wait(tool: &str, arguments: &Map<String, Value>) -> Option<Duratio
 fn longest(limit_ms: Option<&str>) -> Option<Duration> {
     let limit = limit_ms.and_then(|limit| limit.parse().ok()).filter(|limit| *limit > 0).map(Duration::from_millis);
     let longest = limit.map_or(LONGEST_WAIT, |limit| limit.saturating_sub(Duration::from_secs(10)).min(LONGEST_WAIT));
-    (longest > Duration::from_secs(25)).then_some(longest)
+    (longest > LEAST_WAIT).then_some(longest)
 }
 
 /// Waits until the job ends, the user interrupts, or it needs them, saying how far it is meanwhile.
@@ -95,8 +105,8 @@ pub(crate) async fn wait_for<F: Future<Output = CallToolResult>>(
         arguments.insert("timeout_s".into(), json!(left));
         let result = ask(Value::Object(arguments)).await;
         let job = result.structured_content.as_ref().unwrap_or(&Value::Null);
-        let goes_on =
-            job["status"] == "running" && job["cancel_requested"] != true && job["phase"] != "waiting_for_user";
+        let asks_the_user = job["phase"] == "waiting_for_user" && started.elapsed() >= LEAST_WAIT;
+        let goes_on = job["status"] == "running" && job["cancel_requested"] != true && !asks_the_user;
         if !goes_on || left < ONE_WAIT_S || context.ct.is_cancelled() {
             return result;
         }
@@ -116,6 +126,18 @@ mod tests {
         assert_eq!(longest(None), Some(LONGEST_WAIT));
         assert_eq!(longest(Some("120000")), Some(Duration::from_secs(110)));
         assert_eq!(longest(Some("30000")), None);
+    }
+
+    #[test]
+    fn only_a_call_that_changes_the_project_gets_a_run() {
+        let run_of = |tool: &str, arguments: Value| {
+            alone(tool, arguments.as_object().unwrap().clone()).remove("run_id").unwrap_or_default()
+        };
+        assert_eq!(run_of("edit_transcript", json!({"delete": []})), alone::ALONE);
+        assert_eq!(run_of("edit_transcript", json!({"dry_run": true})), Value::Null);
+        assert_eq!(run_of("translate_captions", json!({"language": "cs"})), Value::Null);
+        assert_eq!(run_of("build_captions", json!({"run_id": "mine"})), "mine");
+        assert_eq!(run_of("export_video", json!({})), Value::Null);
     }
 
     #[test]

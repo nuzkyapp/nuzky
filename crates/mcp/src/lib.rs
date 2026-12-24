@@ -604,7 +604,7 @@ impl Server {
         }
         let name = request.name.to_string();
         if claude_code::asks(&context) {
-            claude_code::alone(&name, &mut arguments);
+            arguments = claude_code::alone(&name, arguments);
             if let Some(longest) = claude_code::wait(&name, &arguments) {
                 let ask = |arguments| self.target.clone().call(name.clone(), arguments);
                 return claude_code::wait_for(longest, &arguments, &context, ask).await;
