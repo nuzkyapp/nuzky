@@ -959,14 +959,14 @@ fn look_times(project: &Project, measured: &Measured, found: &[Finding]) -> (Vec
         cuts,
         risky,
         how: "frame_time_us leaves these cuts out; the first risky of cuts_us may jump or flash. When the frames you saw show something wrong, or the user asks, look at more with inspect_frames(export_job_id, times_us): a time of cuts_us is the frame after the cut, 1000 less the one before it",
-        cuts_us: listed_first.into_iter().take(MAX_LEFT_OUT).map(time).collect(),
+        cuts_us: listed_first.into_iter().filter(|&at| at < last).take(MAX_LEFT_OUT).map(time).collect(),
     };
     (pages(listed), Some(left_out))
 }
 
 /// The `cuts`, each the first timeline frame after it, that look like a mistake, worst first: a flash of another
-/// picture beside the cut, then jumps within one shot, where the same file plays on at the same size, by how much of
-/// the picture they change. `first` is the file's first frame.
+/// picture beside the cut or between it and the next, then jumps within one shot, where the same file plays on at the
+/// same size, by how much of the picture they change. `first` is the file's first frame.
 fn risky_cuts(project: &Project, measured: &Measured, cuts: &BTreeSet<u64>, first: u64) -> Vec<(f32, u64)> {
     let fps = measured.fps;
     let changed = |frame: u64| {
@@ -999,9 +999,10 @@ fn risky_cuts(project: &Project, measured: &Measured, cuts: &BTreeSet<u64>, firs
     let mut risky: Vec<(f32, u64)> = cuts
         .iter()
         .filter_map(|&at| {
-            let flash = !blended.contains(&at)
-                && (at.saturating_sub(near)..=at + near)
-                    .any(|frame| !cuts.contains(&frame) && changed(frame) >= OTHER_PICTURE);
+            let within = (at.saturating_sub(near)..=at + near)
+                .any(|frame| !cuts.contains(&frame) && changed(frame) >= OTHER_PICTURE);
+            let between = changed(at) >= MOVED && cuts.range(at + 1..=at + near).any(|&next| changed(next) >= MOVED);
+            let flash = !blended.contains(&at) && (within || between);
             let jump = one_shot.contains(&at) && (STILL..OTHER_PICTURE).contains(&changed(at));
             (flash || jump).then(|| (if flash { 1.0 } else { changed(at) }, at))
         })
@@ -1103,6 +1104,20 @@ mod tests {
         let first = [20_200_000, 20_766_667, 39_966_667, 40_000_000, 69_966_667, 70_000_000, 91_966_667, 92_000_000];
         assert_eq!(frames[..8], first);
         assert!(left_out.cuts_us.iter().all(|t| !frames.contains(t)), "{left_out:?}");
+
+        // Three frames of the speaker between two pictures over them, at 55.5 s.
+        let mut covered = clips_of_one_file(111);
+        let mut overlay = covered.tracks[0].clone();
+        overlay.id = "overlay".into();
+        overlay.clips.truncate(2);
+        (overlay.clips[0].start_us, overlay.clips[0].duration_us) = (54_500_000, 1_000_000);
+        overlay.clips[1].start_us = 55_600_000;
+        covered.tracks.push(overlay);
+        let mut changed = vec![0.01; 111 * 30];
+        (changed[1665], changed[1668]) = (0.4, 0.4);
+        let measured = Measured { fps: 30, frames: 3330, duration_us: 111_000_000, changed, ..Measured::default() };
+        let (pages, _) = look_times(&covered, &measured, &[]);
+        assert_eq!(pages[0][..2], [55_466_667, 55_500_000], "the frame before the flash and the flash");
 
         let jumps: Vec<(usize, f32)> = (1..111).map(|cut| (cut * 30, 0.2 + cut as f32 / 1000.0)).collect();
         let (pages, left_out) = look(111, &jumps, &[]);
