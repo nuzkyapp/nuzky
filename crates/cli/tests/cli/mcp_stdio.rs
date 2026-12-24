@@ -18,15 +18,6 @@ struct Client {
     dir: PathBuf,
     seq: u64,
 }
-/// Words of get_transcript by name; an agent reads them as [i, start_us, end_us, text], and p when it is low.
-fn with_named_words(tool: &str, mut result: Value) -> Value {
-    if tool == "get_transcript" {
-        for word in result.get_mut("words").and_then(Value::as_array_mut).into_iter().flatten() {
-            *word = json!({"i": word[0], "start_us": word[1], "end_us": word[2], "text": word[3], "p": word[4]});
-        }
-    }
-    result
-}
 
 impl Client {
     fn new(write: bool) -> Self {
@@ -142,7 +133,7 @@ impl Client {
         let result = self.rpc("tools/call", json!({"name":tool,"arguments":args}));
         assert!(result.get("error").is_none(), "{result}");
         assert_ne!(result["result"]["isError"], true, "{result}");
-        with_named_words(tool, result["result"]["structuredContent"].clone())
+        crate::transcript::by_name(tool, result["result"]["structuredContent"].clone())
     }
     /// The message of a call that must fail.
     fn error(&mut self, tool: &str, args: Value) -> String {
@@ -1407,13 +1398,49 @@ fn the_guide_is_read_by_topic_and_every_description_fits_a_client() {
     c.finish();
 }
 
+/// OpenCode in the panel takes more tools as it works. Each of its messages has a server of its own, and one that lost
+/// the conversation's list must not leave the agent without a tool it has read about.
+#[test]
+fn tools_come_once_an_answer_names_them_and_stay_for_the_next_message_over_stdio() {
+    let dir = std::env::temp_dir().join(format!("nuzky-mcp-{}", new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let project = dir.join("project.nuzky");
+    std::fs::write(&project, serde_json::to_vec(&Project::new("Original")).unwrap()).unwrap();
+    let list = dir.join("offered");
+    std::fs::write(&list, "").unwrap();
+    let message = || Client::spawn_at_env(dir.clone(), &project, false, None, &[(nuzky_agent::OFFERED_VAR, &list)]);
+    let names = |c: &mut Client| -> Vec<String> {
+        let listed = c.rpc("tools/list", json!({}));
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        tools.iter().map(|tool| tool["name"].as_str().unwrap().to_owned()).collect()
+    };
+    let has = |names: &[String], name: &str| names.iter().any(|known| known == name);
+    let mut first = message();
+    assert_eq!(first.init["result"]["capabilities"]["tools"]["listChanged"], true);
+    let start = names(&mut first);
+    assert!(has(&start, "get_guide") && has(&start, "job") && !has(&start, "rough_cut"), "{start:?}");
+    first.rpc("tools/call", json!({"name": "get_guide", "arguments": {"topics": ["cut"]}}));
+    let more = names(&mut first);
+    assert!(has(&more, "rough_cut") && has(&more, "analyze") && !has(&more, "cut_to_beats"), "{more:?}");
+    first.finish();
+    first.dir = PathBuf::new();
+    let mut second = message();
+    assert_eq!(names(&mut second), more);
+    second.finish();
+    second.dir = PathBuf::new();
+    std::fs::remove_file(&list).unwrap();
+    let mut lost = message();
+    assert_eq!(names(&mut lost).len(), nuzky_mcp::tool_list().unwrap().as_array().unwrap().len());
+    lost.finish();
+}
+
 /// Every request of an agent sends its tools again, so their size decides most of what a message uses of the user's plan
 /// (docs/AI-ARCHITECTURE.md, What a request costs). scripts/token-usage.py measures the tokens of a whole message; this
 /// keeps the characters from growing back unnoticed, and keeps every tool the panel's own turns hold back reachable.
 #[test]
 fn the_tools_every_request_carries_stay_small() {
-    let tools = nuzky_mcp::tool_list().unwrap();
-    let tools = tools.as_array().unwrap();
+    let catalog = nuzky_mcp::tool_list().unwrap();
+    let tools = catalog.as_array().unwrap();
     let size = |tool: &Value| {
         ["name", "description", "inputSchema"].iter().map(|key| tool[*key].to_string().len()).sum::<usize>()
     };
@@ -1433,6 +1460,7 @@ fn the_tools_every_request_carries_stay_small() {
     let cut = &guide[guide.find("\n## Cut slips").unwrap()..];
     let cut = &cut[..cut[1..].find("\n## ").unwrap()];
     assert!(cut.len() <= 6_500, "the cut topic: {} characters", cut.len());
+    // OpenCode gets a tool once an answer names it, so some topic has to.
     let topics = guide.split_once("\n## ").unwrap().1.to_owned()
         + &std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/nuzky-edit"))
             .unwrap()
@@ -1442,9 +1470,26 @@ fn the_tools_every_request_carries_stay_small() {
             .collect::<String>();
     let words: std::collections::HashSet<&str> =
         topics.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).collect();
-    for tool in tools.iter().filter(|tool| tool["_meta"]["nuzky/always"] != true) {
-        assert!(words.contains(tool["name"].as_str().unwrap()), "no topic names {}", tool["name"]);
+    for name in tools.iter().filter_map(|tool| tool["name"].as_str()).filter(|name| !always.contains(name)) {
+        assert!(words.contains(name), "no topic names {name}");
     }
+    // The panel's own turns get a topic's tools with it and any other for the asking.
+    let asked = |arguments: Value, name: &str| {
+        let call = json!({"type": "function_call", "call_id": "1", "name": name, "arguments": arguments.to_string()});
+        nuzky_agent::needed_tools(&catalog, &[call])
+    };
+    let mut held: Vec<&str> =
+        tools.iter().filter_map(|tool| tool["name"].as_str()).filter(|name| !always.contains(name)).collect();
+    assert_eq!(asked(json!({"names": held}), "use_tools"), held);
+    let cut = asked(json!({"topics": ["cut"]}), "get_guide");
+    assert_eq!(cut, ["analyze", "rough_cut"]);
+    let with_cut: usize = tools.iter().filter(|tool| cut.contains(&tool["name"].as_str().unwrap())).map(size).sum();
+    assert!(with_cut <= 8_500, "the tools the cut topic brings: {with_cut} characters");
+    held.retain(|name| {
+        let tool = tools.iter().find(|tool| tool["name"] == *name).unwrap();
+        tool["_meta"]["nuzky/topics"].as_array().unwrap().is_empty()
+    });
+    assert_eq!(held, ["relink_media", "list_speech_models", "transcribe"], "tools no topic brings");
 }
 
 #[test]
@@ -1550,7 +1595,7 @@ fn a_rough_cut_cuts_captions_and_exports_in_one_call_and_one_undo_step() {
     assert!(!cut["cuts"]["problems"].to_string().contains("takes part of"), "{cut}");
     let state = c.call("get_state", json!({}));
     assert!(state["open_run"].is_null(), "{state}");
-    let texts = c.call("get_transcript", json!({}))["sentences"][0]["text"].clone();
+    let texts = c.call("get_transcript", json!({"detail": "sentences"}))["sentences"][0]["text"].clone();
     assert_eq!(texts, "Kamera stojí pevně.", "{cut}");
     assert!(state["tracks"].as_array().unwrap().iter().any(|t| t["name"] == "Captions"), "{state}");
     let history = c.call("list_history", json!({}));

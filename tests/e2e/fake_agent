@@ -487,7 +487,11 @@ elif message.startswith('translate the captions into english'):
     say(f"Hotovo: {made['caption_count']} anglických titulků pod českými.")
 elif 'work as reels' in message:
     transcript = call('get_transcript', {})
-    words = [dict(zip(('i', 'start_us', 'end_us', 'text'), word)) for word in transcript['words']]
+    words = []
+    for line in '\n'.join(transcript['words']).split('\n'):
+        i, span, text = line.split(' ', 2)
+        start, end = span.split('?')[0].split('-')
+        words.append({'i': int(i), 'start_us': int(start), 'end_us': int(end), 'text': text.split(' (pause ')[0]})
 
     def ends(i):
         return words[i]['text'].rstrip().endswith(('.', '!', '?', '…')) or i + 1 == len(words) \

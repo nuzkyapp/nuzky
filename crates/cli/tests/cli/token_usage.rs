@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use nuzky_agent::{AgentEvent, AgentId, ChatGptRequest, ClaudeRequest, McpServer, Message, Turn, TurnRequest};
-use nuzky_core::agent_panel::{AgentPanel, PromptContext, Reader, in_app_tools, message};
+use nuzky_core::agent_panel::{AgentPanel, PromptContext, Reader, for_claude, in_app_tools, message};
 use nuzky_core::team::{self, Team, TeamEvent};
 use nuzky_engine::edit::new_id;
 use nuzky_engine::model::{AssetKind, Clip, ClipContent, Project, TrackKind};
@@ -430,7 +430,7 @@ fn program(
             command: env!("CARGO_BIN_EXE_nuzky").into(),
             args: ["mcp", "--project", &path.to_string_lossy(), "--allow-write"].map(str::to_owned).into(),
             env: vec![("XDG_RUNTIME_DIR".into(), runtime), (nuzky_mcp::bridge::CONVERSATION_VAR.into(), owner)],
-            tools: Value::Null,
+            tools: if agent == AgentId::Opencode { nuzky_mcp::tool_list().unwrap() } else { Value::Null },
             // As agent_panel.rs does: the others read them from the MCP server.
             instructions: match agent {
                 AgentId::Claude | AgentId::Codex => nuzky_mcp::instructions(),
@@ -545,7 +545,7 @@ fn in_panel(spec: &Arc<Spec>, host: &Arc<Host>, project: &Path, steps: &mut Vec<
             tools,
             prompt,
             history: conversation.history,
-            run: in_app_tools(host.clone(), project, conversation.owner, None).unwrap(),
+            run: for_claude(in_app_tools(host.clone(), project, conversation.owner, None).unwrap()),
         };
         Turn::claude_api(request, emit)
     } else {

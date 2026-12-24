@@ -13,8 +13,8 @@ use nuzky_agent::{
 };
 use nuzky_chatgpt::ChatGpt;
 use nuzky_core::agent_panel::{
-    AgentPanel, PromptContext, Reader, forget_saved, in_app_tools, message, project_to_edit, validate_chat_id,
-    validate_model_effort,
+    AgentPanel, PromptContext, Reader, for_claude, forget_saved, in_app_tools, message, project_to_edit,
+    validate_chat_id, validate_model_effort,
 };
 use nuzky_core::team::{self, Team, TeamEvent};
 use nuzky_core::telemetry::AiTurn;
@@ -273,7 +273,7 @@ impl Using {
                 claude_key()?.context("NOT_SIGNED_IN: Add your Anthropic API key in Settings, AI for editing.")?;
             let api = anthropic().0;
             return Turn::claude_api(
-                ClaudeRequest { api, key, model, effort, guide, tools, prompt, history, run },
+                ClaudeRequest { api, key, model, effort, guide, tools, prompt, history, run: for_claude(run) },
                 emit,
             );
         }

@@ -231,13 +231,13 @@ pub fn quiet_point(project: &Project, cache: &Path, time_us: i64, within_us: i64
     }))
 }
 
-/// The frames of `part` at `times` of its file, as one labelled sheet, each `width` pixels wide.
-pub fn frame_sheet(part: &Part, times: &[i64], width: u32) -> Result<Vec<u8>> {
+/// The frames of `part` at `times` of its file, as labelled sheets, each `width` pixels wide.
+pub fn frame_sheet(part: &Part, times: &[i64], width: u32) -> Result<Vec<Vec<u8>>> {
     let asset = &part.asset;
     let long = (u64::from(width) * u64::from(asset.width.max(asset.height)) / u64::from(asset.width.max(1))) as u32;
     let mut source = nuzky_vision::source::Source::new(asset, long.max(16))?;
     let (w, h) = source.size();
-    crate::media::sheet(times, w, h, |t| Ok(source.frame(t)?.rgba))
+    crate::media::sheets(times, w, h, |t| Ok(source.frame(t)?.rgba))
 }
 
 /// Up to `max` times of `part` that look unlike each other, the first of each shot, spread over the whole part.

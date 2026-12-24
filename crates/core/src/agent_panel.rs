@@ -5,12 +5,14 @@
 
 use crate::attachments::{Attachment, AttachmentKind, model_image};
 use crate::team::Team;
+use anyhow::Context as _;
+use base64::{Engine as _, prelude::BASE64_STANDARD};
 use nuzky_agent::{AgentEvent, AgentId, Message, Tools, Turn, forget_thinking};
 use nuzky_mcp::known::{Known, Task};
 use nuzky_mcp::{Access, Backend, Client, phone::Phone};
 use nuzky_session::host::Host;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -208,6 +210,64 @@ pub fn in_app_tools(
         Some(phone) => backend.on_a_phone(phone),
         None => backend,
     })))
+}
+
+/// The longest side Claude sees of a picture; it scales a larger one down to this itself.
+const CLAUDE_SIDE: u32 = 2576;
+/// Under the 10 MB in base64 Anthropic takes of a picture.
+const CLAUDE_CHARS: usize = 9_500_000;
+
+struct ForClaude(Arc<dyn Tools>);
+
+impl Tools for ForClaude {
+    fn call(&self, name: &str, arguments: Value) -> Value {
+        let mut answer = self.0.call(name, arguments);
+        for part in answer["content"].as_array_mut().into_iter().flatten().filter(|part| part["type"] == "image") {
+            let Some(data) = part["data"].as_str() else { continue };
+            match smaller_picture(data) {
+                Ok(Some((mime, data))) => (part["mimeType"], part["data"]) = (json!(mime), json!(data)),
+                Ok(None) => {}
+                Err(error) => log::warn!("A picture goes to Claude at its full size: {error:#}"),
+            }
+        }
+        answer
+    }
+
+    fn end(&self) -> anyhow::Result<()> {
+        self.0.end()
+    }
+}
+
+/// `run` for a turn that sends its answers to Anthropic itself: Anthropic refuses a whole request
+/// over one picture of more than 10 MB, or of more than 3000 px a side among more than 20 pictures
+/// (https://platform.claude.com/docs/en/build-with-claude/vision#request-limits). Claude Code scales pictures itself.
+pub fn for_claude(run: Arc<dyn Tools>) -> Arc<dyn Tools> {
+    Arc::new(ForClaude(run))
+}
+
+/// The base64 PNG `data` as Anthropic takes it, with its type, or `None` when it is small enough as it is.
+fn smaller_picture(data: &str) -> anyhow::Result<Option<(&'static str, String)>> {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(BASE64_STANDARD.decode(data)?)).read_info()?;
+    let (width, height) = (reader.info().width, reader.info().height);
+    if width.max(height) <= CLAUDE_SIDE && data.len() <= CLAUDE_CHARS {
+        return Ok(None);
+    }
+    let mut rgba = vec![0; reader.output_buffer_size().context("The picture is too large")?];
+    let shown = reader.next_frame(&mut rgba)?;
+    anyhow::ensure!((shown.color_type, shown.bit_depth) == (png::ColorType::Rgba, png::BitDepth::Eight), "Not RGBA");
+    let small = nuzky_vision::frame::Frame { width, height, rgba }.fit(CLAUDE_SIDE);
+    let made = BASE64_STANDARD.encode(nuzky_engine::enhance::png(&small.rgba, small.width, small.height)?);
+    if made.len() <= CLAUDE_CHARS {
+        return Ok(Some(("image/png", made)));
+    }
+    for quality in [2, 4, 8, 16, 31] {
+        let made =
+            BASE64_STANDARD.encode(nuzky_engine::thumbnail::jpeg(&small.rgba, small.width, small.height, quality)?);
+        if made.len() <= CLAUDE_CHARS {
+            return Ok(Some(("image/jpeg", made)));
+        }
+    }
+    anyhow::bail!("The picture stays over 10 MB")
 }
 
 /// The project an agent may edit now: refused while another agent's run is open, saying the user can stop it
@@ -843,6 +903,26 @@ mod tests {
         for id in ["", "../chat", "a/b", "a\\b", "a.json", "é", &"a".repeat(65)] {
             assert!(validate_chat_id(id).unwrap_err().starts_with("INVALID_CHAT:"), "{id}");
         }
+    }
+
+    #[test]
+    fn a_picture_anthropic_would_refuse_reaches_claude_smaller() {
+        let picture = |w: u32, h: u32, value: fn(usize) -> u8| {
+            let rgba: Vec<u8> = (0..(w * h * 4) as usize).map(value).collect();
+            BASE64_STANDARD.encode(nuzky_engine::enhance::png(&rgba, w, h).unwrap())
+        };
+        assert_eq!(smaller_picture(&picture(1280, 2372, |_| 255)).unwrap(), None);
+        let (mime, data) = smaller_picture(&picture(5120, 1488, |_| 255)).unwrap().unwrap();
+        let bytes = BASE64_STANDARD.decode(data).unwrap();
+        let made = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().unwrap();
+        assert_eq!((mime, made.info().width, made.info().height), ("image/png", 2576, 749));
+        let noise = picture(2560, 1488, |i| match i % 4 {
+            3 => 255,
+            _ => ((i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32).pow(2).to_le_bytes()[3],
+        });
+        assert!(noise.len() > CLAUDE_CHARS, "{}", noise.len());
+        let (mime, data) = smaller_picture(&noise).unwrap().unwrap();
+        assert!(mime == "image/jpeg" && data.len() <= CLAUDE_CHARS, "{mime} {}", data.len());
     }
 
     #[test]
