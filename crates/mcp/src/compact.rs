@@ -91,15 +91,17 @@ fn flat(clip: Value) -> Option<Map<String, Value>> {
     Some(clip)
 }
 
-/// Takes the most common value of `field` out of the clips that have it. Where a value is shared, a clip that has the
-/// usual one keeps it, as that is what tells it apart.
+/// Takes the most common value of `field` out of the clips, where every clip has one: a shape beside pictures would
+/// otherwise seem to have their file. Where a value is shared, a clip that has the usual one keeps it, as that is what
+/// tells it apart.
 fn share(clips: &mut [Map<String, Value>], field: &str) -> Option<Value> {
     let mut counts: BTreeMap<String, (usize, &Value)> = BTreeMap::new();
     for value in clips.iter().filter_map(|clip| clip.get(field)) {
         counts.entry(value.to_string()).or_insert((0, value)).0 += 1;
     }
     let shared = counts.into_values().max_by_key(|(count, _)| *count).filter(|(count, _)| *count > 1);
-    let shared = shared.map(|(_, value)| value.clone()).filter(|value| !is_usual(field, value));
+    let all_have_one = clips.iter().all(|clip| clip.contains_key(field));
+    let shared = shared.map(|(_, value)| value.clone()).filter(|value| all_have_one && !is_usual(field, value));
     for clip in clips {
         let gone = clip.get(field).is_some_and(|value| match &shared {
             Some(shared) => value == shared,
