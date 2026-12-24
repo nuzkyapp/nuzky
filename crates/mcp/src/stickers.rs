@@ -208,14 +208,7 @@ pub(crate) fn render(svg: &[u8], px: u32) -> Result<Vec<u8>> {
             [p.red(), p.green(), p.blue(), p.alpha()]
         })
         .collect();
-    let mut bytes = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut bytes, w, h);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.write_header()?.write_image_data(&rgba)?;
-    }
-    Ok(bytes)
+    nuzky_engine::enhance::png(&rgba, w, h)
 }
 
 fn file_name(pick: Pick, svg: &[u8]) -> String {

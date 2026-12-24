@@ -223,11 +223,7 @@ pub fn draw(
     }
 
     let cuts = split_at(&cuts, &placed);
-    let mut png = Vec::new();
-    let mut encoder = png::Encoder::new(&mut png, width, HEIGHT);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.write_header().context("Writing PNG header")?.write_image_data(&pixels).context("Encoding waveform")?;
-    Ok((png, cuts))
+    Ok((nuzky_engine::enhance::png(&pixels, width, HEIGHT)?, cuts))
 }
 
 /// The stretches of the picture in order, and the time of each cut. At every edge of a heard clip in

@@ -103,12 +103,7 @@ pub fn remove(id: &str, cache: &Path) -> Result<()> {
     let keys: Vec<String> = said.iter().filter_map(key).collect();
     let played = files("pcm").into_iter().filter(|(name, _)| keys.iter().any(|key| name.contains(key)));
     for path in played.map(|(_, path)| path).chain(said.iter().cloned()).chain(paths(id)) {
-        match std::fs::remove_file(&path) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                return Err(error).with_context(|| format!("Removing {}", path.display()));
-            }
-            _ => {}
-        }
+        crate::read_aloud::remove_if_there(&path).with_context(|| format!("Removing {}", path.display()))?;
     }
     Ok(())
 }

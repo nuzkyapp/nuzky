@@ -4130,7 +4130,6 @@ dependencies = [
  "nuzky-preview",
  "nuzky-session",
  "nuzky-vision",
- "png 0.18.1",
  "serde",
  "serde_json",
  "zip",

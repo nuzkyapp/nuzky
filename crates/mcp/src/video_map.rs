@@ -1262,10 +1262,7 @@ fn faces(project: &Project, samples: &[&Sample]) -> Option<String> {
         }
     }
     let firsts = found.iter().filter(|(i, ..)| *i == 0).count();
-    if looked == 0 {
-        return None;
-    }
-    if firsts * 4 < looked {
+    if looked == 0 || firsts * 4 < looked {
         return None;
     }
     // Two people stay on their sides, whoever is larger at the moment.
@@ -1280,11 +1277,11 @@ fn faces(project: &Project, samples: &[&Sample]) -> Option<String> {
     };
     if several {
         let centre = |r: &[f32; 4]| (r[0] + r[2]) / 2.0;
-        let mut all: Vec<f32> = found.iter().map(|(_, r, _)| centre(r)).collect();
-        let lowest = all.iter().copied().fold(f32::MAX, f32::min);
-        let highest = all.iter().copied().fold(f32::MIN, f32::max);
+        let (lowest, highest) = found
+            .iter()
+            .map(|(_, r, _)| centre(r))
+            .fold((f32::MAX, f32::MIN), |(low, high), x| (low.min(x), high.max(x)));
         let middle = (lowest + highest) / 2.0;
-        all.clear();
         let (left, right): (Vec<_>, Vec<_>) = found.iter().partition(|(_, r, _)| centre(r) < middle);
         return Some(format!("faces {} and {}", place(left), place(right)));
     }

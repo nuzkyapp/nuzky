@@ -394,11 +394,7 @@ mod tests {
     /// A talk said as "Kamera musí stát." "Kamera musí stát pevně na stativu." "Celé to zabere deset minut.": words of
     /// 0.3 s, 0.1 s apart, sentences 0.9 s apart.
     fn talk() -> (Project, HashMap<String, Vec<Word>>) {
-        said(&["Kamera musí stát.", "Kamera musí stát pevně na stativu.", "Celé to zabere deset minut."])
-    }
-
-    /// `sentences` said one after another, as `talk` says them.
-    fn said(sentences: &[&str]) -> (Project, HashMap<String, Vec<Word>>) {
+        let sentences = ["Kamera musí stát.", "Kamera musí stát pevně na stativu.", "Celé to zabere deset minut."];
         let mut project = Project::new("takes");
         let asset = Asset {
             id: "talk".into(),
@@ -510,10 +506,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(choice.edits.as_slice(), [EditCmd::CutSpeech { .. }]), "nothing to bring back yet");
-        let mut short = project.clone();
-        for edit in choice.edits {
-            short.apply(edit).unwrap();
-        }
+        let short = apply(&project, choice.edits);
         let derived = derive(&short, &sources);
         assert_eq!(texts(&derived), "Kamera musí stát. Celé to zabere deset minut.");
         assert_eq!(choice.start_us, derived.words[0].start_us);
@@ -533,10 +526,7 @@ mod tests {
             matches!(choice.edits.as_slice(), [EditCmd::RestoreSpeechCuts { .. }, EditCmd::CutSpeech { .. }]),
             "the whole take comes back and the short one goes, as one edit"
         );
-        let mut whole = short.clone();
-        for edit in choice.edits {
-            whole.apply(edit).unwrap();
-        }
+        let whole = apply(&short, choice.edits);
         let derived = derive(&whole, &sources);
         assert_eq!(texts(&derived), "Kamera musí stát pevně na stativu. Celé to zabere deset minut.");
         assert_eq!(choice.start_us, derived.words[0].start_us);

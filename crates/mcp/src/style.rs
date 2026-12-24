@@ -1734,10 +1734,7 @@ fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
 fn write_style(path: &Path, text: Option<&str>) -> Result<()> {
     match text {
         Some(text) => write_whole(path, text.as_bytes()),
-        None => match fs::remove_file(path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).context("Removing EDIT.md"),
-            _ => Ok(()),
-        },
+        None => crate::read_aloud::remove_if_there(path).context("Removing EDIT.md"),
     }
 }
 

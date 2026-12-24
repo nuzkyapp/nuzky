@@ -50,7 +50,7 @@ pub struct Spoken {
     pub words: Vec<SpokenWord>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SpokenWord {
     /// As it is written, with its punctuation.
     pub text: String,

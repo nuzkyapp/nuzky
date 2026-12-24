@@ -1057,13 +1057,7 @@ pub fn poster_time(project: &Project) -> i64 {
 fn draw_frame(renderer: &mut Renderer, project: &Project) -> Result<Vec<u8>> {
     let (width, height) = poster_size(project.canvas.width, project.canvas.height);
     let rgba = renderer.render(project, poster_time(project), width, height, Wait::Exact, false)?;
-    let mut png = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut png, width, height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.write_header()?.write_image_data(&rgba)?;
-    }
-    Ok(png)
+    nuzky_engine::enhance::png(&rgba, width, height)
 }
 
 /// The cover at the size of a poster, drawn as its export draws it. A poster never makes the person's outlines or

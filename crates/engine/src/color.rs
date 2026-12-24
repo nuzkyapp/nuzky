@@ -206,11 +206,7 @@ pub fn missing_luts(project: &Project, dir: Option<&Path>) -> Vec<String> {
 /// What an export says when it went without LUTs `missing_luts` named.
 pub fn exported_without_luts(names: &[String]) -> String {
     let quoted: Vec<String> = names.iter().map(|n| format!("“{n}”")).collect();
-    let listed = match quoted.as_slice() {
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-        [] => String::new(),
-    };
+    let listed = crate::plugin_effects::listed(&quoted);
     let (lut, it) = if names.len() == 1 { ("LUT", "it isn't") } else { ("LUTs", "they aren't") };
     format!("Exported without the {lut} {listed}: {it} on this computer. Import the .cube file in Filters to use it.")
 }

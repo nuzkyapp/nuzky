@@ -72,7 +72,7 @@ fn known_dirs(home: Option<&Path>) -> Vec<PathBuf> {
     dirs
 }
 
-fn executable(path: &Path) -> bool {
+pub fn executable(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
