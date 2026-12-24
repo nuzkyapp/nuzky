@@ -5,7 +5,7 @@ restart says nothing."""
 import json, subprocess, time
 
 from e2e.diagnostics import log_text, restart
-from e2e.harness import FIXTURES, flow, link_models, wait
+from e2e.harness import FIXTURES, MACOS, flow, link_models, wait
 
 TOASTS = "return window.__nuzky.store.getState().toasts.map((t) => t.text)"
 CARD = "window.__nuzky.api.speechSetup('en').then((s) => JSON.stringify({gpu: s.gpu, failed: s.cardFailed}))"
@@ -41,7 +41,8 @@ def card(r):
 
 @flow('speech_card', 'After the graphics card ends Nuzky while it recognises speech, the next start says once that the processor does '
       'it now, captions finish there, and Settings › Models brings the card back; a card that fails without a crash falls back at once',
-      before=setup)
+      # Metal is not known to end Nuzky, so a Mac notes no such crash (crates/analysis/src/card.rs).
+      before=setup, manual=MACOS)
 def speech_card(r):
     r.import_media(FIXTURES / 'talk.mp4')
     r.add_clip('talk.mp4')

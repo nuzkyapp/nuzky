@@ -113,7 +113,8 @@ reel_speech() {
     if [ "$role" = hesitation ]; then
       # The halves trimmed of espeak's silence where they meet, 90 ms of quiet, 0.26 s of "eee" fading out, 90 ms.
       espeak-ng -v cs -s 150 -w "$dir/a.wav" "${phrase%% eee *}"
-      espeak-ng -v cs -s 150 -w "$dir/e.wav" eee
+      # A schwa, as people hesitate: recognition writes a clear Czech "eee" down as the word "je".
+      espeak-ng -v en-us -s 150 -w "$dir/e.wav" "[[@@@]]"
       espeak-ng -v cs -s 150 -w "$dir/b.wav" "${phrase#* eee }"
       ff -i "$dir/a.wav" -i "$dir/e.wav" -i "$dir/b.wav" -filter_complex \
         "[0]aresample=48000,areverse,silenceremove=start_periods=1:start_threshold=-50dB,areverse[a];
