@@ -194,6 +194,8 @@ pub struct Backend {
     answer_within: Option<std::time::Duration>,
     /// How long `job` waits for the panel's own agents whose tools may take that long.
     wait_within: Option<std::time::Duration>,
+    /// How wide the frames that come with a finished export are; inspect_frames' own width without it.
+    frame_width: Option<u32>,
     kept: Mutex<panel::Kept>,
     phone: Option<phone::Phone>,
 }
@@ -248,6 +250,7 @@ impl Backend {
             voice_refused: Arc::default(),
             answer_within: None,
             wait_within: None,
+            frame_width: None,
             kept: Mutex::default(),
             phone: None,
         })
@@ -5458,6 +5461,7 @@ mod transcript_tests {
             voice_refused: Arc::default(),
             answer_within: None,
             wait_within: None,
+            frame_width: None,
             kept: Mutex::default(),
             phone: None,
         };

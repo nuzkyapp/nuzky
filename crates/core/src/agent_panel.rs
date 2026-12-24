@@ -204,7 +204,10 @@ pub fn in_app_tools(
     phone: Option<Phone>,
 ) -> anyhow::Result<Arc<dyn Tools>> {
     let client = Client { id: owner, access: Access::Write };
-    let backend = Backend::shared(host, path, client)?.answering_jobs().waiting(Some(nuzky_agent::LONGEST_WAIT_S));
+    let backend = Backend::shared(host, path, client)?
+        .answering_jobs()
+        .waiting(Some(nuzky_agent::LONGEST_WAIT_S))
+        .with_small_frames();
     Ok(Arc::new(InApp(match phone {
         Some(phone) => backend.on_a_phone(phone),
         None => backend,

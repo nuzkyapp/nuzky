@@ -81,6 +81,12 @@ impl Backend {
         self
     }
 
+    /// Shows a finished export at the width ChatGPT asks for when it looks itself, half the tokens of the usual one.
+    pub fn with_small_frames(mut self) -> Self {
+        self.frame_width = Some(200);
+        self
+    }
+
     /// Gives a call that changes the project the run it is part of, opening one when none is.
     pub(super) fn enter_run(
         &self,
@@ -211,8 +217,8 @@ impl Backend {
         if !self.kept.lock().unwrap().seen.insert(id.to_owned()) {
             return result;
         }
-        let look =
-            parse(json!({"export_job_id": id, "times_us": times})).and_then(|look| self.inspect_export(id, &look));
+        let look = parse(json!({"export_job_id": id, "times_us": times, "width": self.frame_width}))
+            .and_then(|look| self.inspect_export(id, &look));
         let picture = look.ok().and_then(|look| look.content.into_iter().find(|part| part.as_image().is_some()));
         let Some(picture) = picture else { return result };
         let mut answer = answer.clone();
