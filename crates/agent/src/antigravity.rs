@@ -8,6 +8,8 @@ use crate::turn::{SYSTEM, Step, TurnRequest};
 use crate::user_env::user_command;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -27,7 +29,13 @@ const SEARCH: &str = "search_web";
 const CALL: &str = "call_mcp_tool";
 
 const CALLS: &str = "Call Nuzky's tools with call_mcp_tool: ServerName \"nuzky-panel\", ToolName one of the tools \
-under \"Nuzky's tools\" below, and Arguments as its Arguments schema says.";
+under \"Nuzky's tools\" below, and Arguments as its Arguments schema says. A long answer comes in parts: read all of \
+them with read_more, in one step, before you act on it.";
+
+/// The longest answer agy 1.6.3 hands its model. It keeps a longer one in a file and gives the model only its path,
+/// which the agent has no tool to open, so Nuzky's bridge splits answers to fit
+/// (docs/research/2026-12-24-gemini-long-answers.md).
+pub const ANSWER_BYTES: usize = 10_240;
 
 /// The custom agent the turn runs as, in its own workspace folder. `excludeDefaultComponents` drops agy's built-in
 /// tools and prompt, `inheritCustomizations: false` the user's rules, skills, plugins, hooks and MCP servers. agy offers
@@ -143,6 +151,78 @@ pub(crate) struct Parser {
     conversation: Option<String>,
     /// Whether agy has kept the message: a turn that failed before it did cannot be resumed.
     kept: bool,
+    log: Option<Log>,
+}
+
+/// agy's own record of the conversation, the only place that says what its model got for a call: its output names the
+/// call without the answer.
+struct Log {
+    path: PathBuf,
+    read: u64,
+    /// The steps it holds so far, each with whether the model got less than the whole answer. Calls made at once can
+    /// be in it before the output says that they finished.
+    steps: HashMap<u64, bool>,
+    /// Finished calls the record has not told about yet, by step.
+    waiting: Vec<(u64, String)>,
+}
+
+/// Whether agy gave its model a file's path in place of an answer, or only the start of one.
+fn kept_back(content: &str) -> bool {
+    let answer =
+        content.split_once("\nCompleted At: ").and_then(|(_, rest)| rest.split_once('\n')).map_or(content, |a| a.1);
+    // agy says first how long a slow call took.
+    let answer = answer.strip_prefix("Duration: ").and_then(|slow| slow.split_once('\n')).map_or(answer, |a| a.1);
+    answer.starts_with("The output was large and was saved to: ")
+        || answer.starts_with("The tool's output was truncated ")
+        || (answer.starts_with("[{\"uri\":") && answer.contains("[Resource offloaded to file:"))
+}
+
+impl Log {
+    fn new(conversation: &str) -> Option<Log> {
+        if conversation.is_empty() || !conversation.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return None;
+        }
+        let kept = std::env::home_dir()?.join(".gemini/antigravity-cli/brain").join(conversation);
+        Some(Log {
+            path: kept.join(".system_generated/logs/transcript.jsonl"),
+            read: 0,
+            steps: HashMap::new(),
+            waiting: Vec::new(),
+        })
+    }
+
+    /// The first finished call whose answer did not reach the model whole.
+    fn kept_back(&mut self) -> Option<String> {
+        if self.waiting.is_empty() {
+            return None;
+        }
+        // Without a record there is nothing to tell by.
+        let _ = self.read_on();
+        let found =
+            self.waiting.iter().find(|(step, _)| self.steps.get(step) == Some(&true)).map(|(_, tool)| tool.clone());
+        self.waiting.retain(|(step, _)| !self.steps.contains_key(step));
+        found
+    }
+
+    fn read_on(&mut self) -> Option<()> {
+        let mut file = std::fs::File::open(&self.path).ok()?;
+        file.seek(SeekFrom::Start(self.read)).ok()?;
+        let mut new = Vec::new();
+        file.read_to_end(&mut new).ok()?;
+        // The last line may be half written.
+        new.truncate(new.iter().rposition(|b| *b == b'\n')? + 1);
+        self.read += new.len() as u64;
+        for line in new.split(|b| *b == b'\n') {
+            let Ok(step) = serde_json::from_slice::<Value>(line) else { continue };
+            // A step can be there before it is done.
+            if let Some(index) = step["step_index"].as_u64()
+                && (step["status"] == "DONE" || step["status"] == "ERROR")
+            {
+                self.steps.insert(index, step["content"].as_str().is_some_and(kept_back));
+            }
+        }
+        Some(())
+    }
 }
 
 fn usage_limit(error: &str) -> bool {
@@ -153,11 +233,11 @@ impl Parser {
     pub(crate) fn new(pid: u32, req: &TurnRequest) -> Parser {
         let nuzky =
             req.mcp.tools.as_array().into_iter().flatten().filter_map(|t| t["name"].as_str()).map(str::to_owned);
-        Parser { pid, nuzky: nuzky.collect(), conversation: None, kept: false }
+        Parser { pid, nuzky: nuzky.collect(), conversation: None, kept: false, log: None }
     }
 
     pub(crate) fn for_question() -> Parser {
-        Parser { pid: 0, nuzky: Vec::new(), conversation: None, kept: false }
+        Parser { pid: 0, nuzky: Vec::new(), conversation: None, kept: false, log: None }
     }
 
     /// The conversation the next message resumes, once agy has kept it.
@@ -166,10 +246,30 @@ impl Parser {
     }
 
     pub(crate) fn line(&mut self, line: &str) -> Vec<Step> {
+        let mut steps = self.event(line);
+        if let Some(tool) = self.log.as_mut().and_then(Log::kept_back) {
+            let what = match tool.as_str() {
+                "get_transcript" => "transcript",
+                "get_guide" => "guide it works by",
+                "get_state" => "project state",
+                _ => "answer it asked Nuzky for",
+            };
+            let message = format!(
+                "Gemini didn't get the whole {what}, so Nuzky stopped it.\nAntigravity CLI kept Nuzky's answer to {tool} in a \
+                 file instead of giving it to the model, which would have gone on by a part of it. What it changed before \
+                 that can be undone. Update Nuzky, or choose another agent."
+            );
+            steps.insert(0, Step::Fail(ErrorCode::AgentFailed, message));
+        }
+        steps
+    }
+
+    fn event(&mut self, line: &str) -> Vec<Step> {
         let Ok(v) = serde_json::from_str::<Value>(line) else { return Vec::new() };
         match v["event"].as_str() {
             Some("init") => {
                 self.conversation = v["conversation_id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
+                self.log = self.conversation.as_deref().and_then(Log::new);
                 // Its tool list there is every built-in agy has, not what the agent offers, so only the agent tells.
                 if v["init"]["agent"] != AGENT {
                     return vec![Step::Fail(
@@ -191,7 +291,18 @@ impl Parser {
                         Some(text) => vec![Step::Event(AgentEvent::Text { text: text.to_owned() })],
                         None => Vec::new(),
                     },
-                    Some("tool") => self.tool(s).into_iter().collect(),
+                    Some("tool") => {
+                        let params = &s["tool_info"]["parameters"];
+                        if let Some(log) = &mut self.log
+                            && let Some(step) = s["step_index"].as_u64()
+                            && (s["state"] == "DONE" || s["state"] == "ERROR")
+                            && params["ServerName"] == SERVER
+                        {
+                            let what = params["ToolName"].as_str().or(params["Uri"].as_str());
+                            log.waiting.push((step, what.unwrap_or("tool").to_owned()));
+                        }
+                        self.tool(s).into_iter().collect()
+                    }
                     _ => Vec::new(),
                 }
             }
@@ -229,6 +340,10 @@ impl Parser {
             && nuzky
             && let Some(tool) = params["ToolName"].as_str()
         {
+            // The rest of an answer whose step the panel shows already.
+            if tool == "read_more" {
+                return None;
+            }
             (format!("nuzky.{tool}"), input(params["Arguments"].clone()))
         } else if raw == SEARCH {
             ("web_search".to_owned(), input(json!({"query": params["query"]})))
@@ -396,6 +511,48 @@ mod tests {
         }
         let other = INIT.replace("nuzky-panel", "default");
         assert_eq!(parse(&[&other]).0[0].as_ref().unwrap_err().0, ErrorCode::AgentFailed);
+    }
+
+    /// Lines of agy 1.6.3's record of a conversation, after answers of 10,241 and 4,000 bytes and a long resource.
+    #[test]
+    fn an_answer_agy_kept_from_the_model_stops_the_turn() {
+        let dir = std::env::temp_dir().join(format!("nuzky-agy-log-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("transcript.jsonl");
+        let step = |index: u32, answer: &str| {
+            let content =
+                format!("Created At: 2026-12-24T09:04:35+01:00\nCompleted At: 2026-12-24T09:04:35+01:00\n{answer}");
+            format!("{}\n", json!({"step_index": index, "type": "GENERIC", "status": "DONE", "content": content}))
+        };
+        let large = "The output was large and was saved to: file:///home/u/.gemini/antigravity-cli/brain/c/.system_generated/steps/2/output.txt";
+        let resource =
+            r#"[{"uri":"nuzky://guide","text":{"text":"[Resource offloaded to file:///home/u/resource_0.txt]"}}]"#;
+        let cut = "The tool's output was truncated due to being too long. You can find the full output in a file at file:///home/u/output.txt";
+        let slow = format!("Duration: 21s\n{large}");
+        let quoted = format!(r#"{{"words":["{large}"]}}"#);
+        for (answer, stops) in
+            [(large, true), (&slow, true), (resource, true), (cut, true), (quoted.as_str(), false), ("{}", false)]
+        {
+            std::fs::write(&path, "").unwrap();
+            let mut p = Parser::new(7, &request());
+            p.log = Some(Log { path: path.clone(), read: 0, steps: HashMap::new(), waiting: Vec::new() });
+            let shown = |steps: Vec<Step>| {
+                steps
+                    .into_iter()
+                    .any(|s| matches!(s, Step::Fail(_, m) if m.starts_with("Gemini didn't get the whole transcript")))
+            };
+            assert!(!shown(p.line(&call(2, "ACTIVE", SERVER, "get_transcript", "{}"))));
+            assert!(!shown(p.line(&call(2, "DONE", SERVER, "get_transcript", "{}"))));
+            std::fs::write(&path, step(1, "") + &step(2, answer)).unwrap();
+            assert_eq!(shown(p.line(&call(3, "ACTIVE", SERVER, "edit_transcript", "{}"))), stops, "{answer}");
+
+            // Two calls at once, both in the record when the first one's end comes.
+            let mut p = Parser::new(7, &request());
+            p.log = Some(Log { path: path.clone(), read: 0, steps: HashMap::new(), waiting: Vec::new() });
+            assert!(!shown(p.line(&call(1, "DONE", SERVER, "get_state", "{}"))));
+            assert_eq!(shown(p.line(&call(2, "DONE", SERVER, "get_transcript", "{}"))), stops, "{answer}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

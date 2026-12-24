@@ -26,6 +26,7 @@ pub mod model_download;
 pub mod own_voices;
 mod pacing;
 mod params;
+pub mod parts;
 pub mod phone;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod plugin_data;
@@ -157,6 +158,8 @@ pub fn thumbnail_prompt(wishes: &str) -> String {
 struct Server {
     target: Arc<Target>,
     tools: Arc<Vec<Tool>>,
+    /// Long answers, for a client that hands on only short ones.
+    parts: Option<Arc<parts::Parts>>,
 }
 
 /// Text results up to this many characters reach Claude Code's model; it keeps longer ones, and by default any
@@ -548,33 +551,11 @@ fn outline(result: &CallToolResult) -> Option<tools::Outline> {
     result.is_error?.then(|| serde_json::to_string(&result.content).ok())?.and_then(|text| tools::Outline::read(&text))
 }
 
-impl ServerHandler for Server {
-    fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().enable_prompts().build())
-            .with_server_info(Implementation::new("nuzky", env!("CARGO_PKG_VERSION")))
-            .with_instructions(instructions())
-    }
-
-    async fn list_tools(
-        &self,
-        _: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
-    ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(self.tools.as_ref().clone()))
-    }
-
-    fn get_tool(&self, name: &str) -> Option<Tool> {
-        self.tools.iter().find(|t| t.name == name).cloned()
-    }
-
-    async fn call_tool(
-        &self,
-        request: CallToolRequestParams,
-        context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, ErrorData> {
+impl Server {
+    async fn answer(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> CallToolResult {
         let mut arguments = request.arguments.unwrap_or_default();
         if request.name == "get_guide" {
-            return Ok(tools::guide(Value::Object(arguments)).into());
+            return tools::guide(Value::Object(arguments));
         }
         if request.name == "begin_run" {
             let client = context.client_info().map(|client| client.name);
@@ -605,7 +586,44 @@ impl ServerHandler for Server {
                 _ => {}
             }
         }
-        Ok(result.into())
+        result
+    }
+}
+
+impl ServerHandler for Server {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().enable_prompts().build())
+            .with_server_info(Implementation::new("nuzky", env!("CARGO_PKG_VERSION")))
+            .with_instructions(instructions())
+    }
+
+    async fn list_tools(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        Ok(ListToolsResult::with_all_items(self.tools.as_ref().clone()))
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        self.tools.iter().find(|t| t.name == name).cloned()
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let Some(parts) = &self.parts else { return Ok(self.answer(request, context).await.into()) };
+        let name = request.name.to_string();
+        let arguments = Value::Object(request.arguments.clone().unwrap_or_default());
+        if name == parts::READ_MORE {
+            return Ok(parts.read(arguments).into());
+        }
+        if let Some(refused) = parts.refuse(&name, &arguments) {
+            return Ok(refused.into());
+        }
+        Ok(parts.first(&name, self.answer(request, context).await).into())
     }
 
     async fn list_resources(
@@ -639,6 +657,10 @@ impl ServerHandler for Server {
                 ErrorData::invalid_params("No EDIT.md yet: Nuzky writes one as it learns from the creator's videos (Your style in the app, or nuzky style learn)", None)
             })?,
             _ => return Err(ErrorData::invalid_params("Unknown Nuzky resource", None)),
+        };
+        let text = match &self.parts {
+            Some(parts) => parts.resource(&request.uri, text),
+            None => text,
         };
         Ok(ReadResourceResult::new(vec![ResourceContents::text(text, request.uri)]).into())
     }
