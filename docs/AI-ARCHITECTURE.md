@@ -245,14 +245,16 @@ All 16 passed their checks. Every ChatGPT run after the change took less than ev
 
 On 24 Dec 2026 the answers that were left got shorter too (`crates/mcp/src/findings.rs`, `cuts::page`, `compact::spare`). What one leaves out it says, and it can be asked for; plugins, the app, the phone and the file `get_cuts` writes read the same findings whole. Tokens on gpt-6.3-astra (OpenAI's o200k tokenizer) and Claude Opus 5.6 (its token count), on the 75 s sample, the 7.5 min interview and made songs:
 
+On 24 Dec 2026 the answers that were left got shorter too (`crates/mcp/src/findings.rs`, `cuts::page`, `compact::spare`). What one leaves out it says, and it can be asked for; plugins, the app, the phone and the file `get_cuts` writes read the same findings whole. Tokens on gpt-6.3-astra (OpenAI's o200k tokenizer) and Claude Opus 5.6 (its token count), on the 61 s sample, the 7.5 min interview and made songs:
+
 | Answer | before | after |
 |---|---|---|
-| `analyze` retakes, 75 s; 7.5 min | 479 and 688; 1,378 and 1,898 | 218 and 328; 624 and 869 |
-| `analyze` loudness, 75 s; 10 min | 3,212 and 3,895; 30,125 and 36,194 | 758 and 1,129; 1,349 and 2,013 |
+| `analyze` retakes, 61 s; 7.5 min | 479 and 688; 1,378 and 1,898 | 218 and 328; 624 and 869 |
+| `analyze` loudness, 61 s; 10 min | 3,212 and 3,895; 30,125 and 36,194 | 758 and 1,129; 1,349 and 2,013 |
 | `analyze` beats, 4 min; 60 min | 2,279 and 2,442; 37,555 and 38,873 | 340 and 488; 3,534 and 4,835 |
-| `get_cuts`, 75 s; 48 cuts | 1,475 and 2,113; 6,447 and 8,861 | 994 and 1,257; 3,626 and 4,558 |
+| `get_cuts`, 61 s; 48 cuts | 1,475 and 2,113; 6,447 and 8,861 | 994 and 1,257; 3,626 and 4,558 |
 | `find_broll`, 7.5 min | 2,718 and 3,951 | 1,359 and 1,867 |
-| `track_object`, 112 looks | 5,031 and 6,647 | 3,378 and 4,165 |
+| `track_object`, 111 looks | 5,031 and 6,647 | 3,378 and 4,165 |
 | `job`, running | 92 and 135 | 31 and 50 |
 
 - **Sentences** of the retakes are lines like those of `get_transcript`, `from-to [incomplete, 1 filler] text`: their times are those of the words, and only what is wrong with one is said.
@@ -260,7 +262,7 @@ On 24 Dec 2026 the answers that were left got shorter too (`crates/mcp/src/findi
 - **Beats** past 64 are counted, and `range_us` lists those in a part of the song; `cut_to_beats` finds them itself.
 - **`session_epoch`** is out of every answer: no tool takes it, and the app's socket gives its own.
 
-Both models read the new answers as exactly as the old: the takes to keep and delete, what is wrong with each, a cut with its file, words and what lies over it, the loudest moment and the level of a part, the beat, the drops and the beats of a part, the edits that place B-roll, the looks to trust and how an export ended, 12 questions asked at least three times of each model in each form. The one slip after the change was a bracket too many around the right numbers, which 12 more tries did not repeat. Reading ten minutes of loudness took ChatGPT 10,300 tokens of output before and 960 after, and Opus 5.6 used up 16,000 without an answer before, where 1,600 now do.
+Both models read the new answers as exactly as the old: the takes to keep and delete, what is wrong with each, a cut with its file, words and what lies over it, the loudest moment and the level of a part, the beat, the drops and the beats of a part, the edits that place B-roll, the looks to trust and how an export ended, 12 questions asked at least three times of each model in each form. The one slip after the change was a bracket too many around the right numbers, which 12 more tries did not repeat. Reading ten minutes of loudness took ChatGPT about 10,000 tokens of output before and under 1,000 after, and Opus 5.6 used up 16,000 without an answer before, where 1,600 now do.
 
 ### Which tools a conversation gets
 
