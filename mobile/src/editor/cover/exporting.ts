@@ -5,6 +5,7 @@ import { coverFormat, needsPerson, thumbnailOf } from '../../../../src/lib/cover
 import { showActionSheet } from '../../ActionSheet';
 import { call, fileUri, latestJob, localPath, message, runJob, sessionEpoch, useEngine } from '../../engine';
 import { fileName, plainAddress } from '../../files';
+import { say } from '../../Messages';
 import { allowVision } from '../../models';
 import { onCellular } from '../../settings';
 import { fail } from '../controls';
@@ -60,6 +61,7 @@ async function exportCover(kind: 'png' | 'jpg') {
     if (left()) return;
     shown = true;
     useExport.setState({ done: { path, ...kept, meta: `${width} × ${height}  ·  ${fileSize(result.bytes, 1)}`, aspect: width / height } });
+    if (result.note) say(result.note);
   } finally {
     if (!shown && folder.exists) folder.delete();
     if (mine === turn) useExport.setState({ busy: false });

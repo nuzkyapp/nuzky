@@ -479,7 +479,7 @@ fn catalog() -> Result<Vec<Tool>> {
         )?,
         tool::<params::ExportThumbnail>(
             "export_thumbnail",
-            "Write the thumbnail of format at its full size to a NEW .png, .jpg or .jpeg file as a job (phases rendering, and while the mask of the person is made waiting_for_other_mask, loading_model, segmenting); wait with job action wait until done. JPEG keeps the best quality under 2 MB, YouTube's limit, so use .jpg for youtube_16x9. A relative path is as in export_video; OUTPUT_EXISTS when the file is there. Result: path, width, height, bytes and texts with hidden as inspect_thumbnail. When the face and person models are missing, keep waiting while the open app asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without tools that need them. Requires --allow-write.",
+            "Write the thumbnail of format at its full size to a NEW .png, .jpg or .jpeg file as a job (phases rendering, and while the mask of the person is made waiting_for_other_mask, loading_model, segmenting); wait with job action wait. JPEG stays under 2 MB, YouTube's limit, so use .jpg for youtube_16x9. A relative path is as in export_video; OUTPUT_EXISTS when the file is there. Result: path, width, height, bytes, texts with hidden as inspect_thumbnail, and any warning to tell the user. When the face and person models are missing, keep waiting while the open app asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without tools that need them. Requires --allow-write.",
         )?,
         tool::<params::ExportTimeline>(
             "export_timeline",

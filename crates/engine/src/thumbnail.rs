@@ -14,7 +14,10 @@ use ffmpeg_next as ff;
 use crate::gpu::{Draw, Image, Layer, Mask};
 use crate::media::{Transfer, init, set_sws_colorspace};
 use crate::model::{Adjust, AssetKind, Canvas, Clip, Crop, Project, Thumbnail, TrackKind, Transform, parse_color};
-use crate::render::{BACKGROUND_MAX_RADIUS, MAX_TEXT_SCALE, Quad, Renderer, WHOLE, Wait, quad, small_image, solid};
+use crate::render::{
+    BACKGROUND_MAX_RADIUS, MAX_TEXT_SCALE, Quad, Renderer, WHOLE, Wait, quad, settled, small_image, solid,
+    visible_clips,
+};
 
 /// The size and modification time of a file, which change when it is saved anew; empty when it cannot be read.
 pub fn file_version(path: &str) -> String {
@@ -42,8 +45,11 @@ pub fn picture(project: &Project) -> Project {
 /// What a saved cover says it was drawn without, if anything: the effects `names`, and the LUTs of the frame it shows.
 pub fn left_out(project: &Project, thumbnail: &Thumbnail, names: &[String]) -> Option<String> {
     let mut shown = picture(project);
-    let at = |clip: &crate::model::Clip| thumbnail.image.is_none() && clip.contains(thumbnail.time_us);
-    shown.tracks.iter_mut().for_each(|track| track.clips.retain(at));
+    let at = settled(&shown, thumbnail.time_us);
+    for track in &mut shown.tracks {
+        let seen = visible_clips(track, at).filter(|_| thumbnail.image.is_none());
+        track.clips = seen.map(|seen| seen.clip.clone()).collect();
+    }
     crate::plugin_effects::left_out(project, &shown, names)
 }
 

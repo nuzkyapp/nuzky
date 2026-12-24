@@ -104,7 +104,8 @@ const HOOK_US: i64 = 1_000_000;
 const FAST_MIN_US: i64 = 2_500_000;
 const FAST_MAX_US: i64 = 5_000_000;
 const LANDING_US: i64 = 1_600_000;
-const SAMPLE_MAX_US: i64 = 4_000_000;
+/// The finished cut plays at most this long.
+pub const SAMPLE_MAX_US: i64 = 4_000_000;
 const END_CARD_US: i64 = 1_500_000;
 /// A cut stays on screen this long when there is room, so it is seen while the recording races past it.
 const CUT_SCREEN_US: i64 = 400_000;

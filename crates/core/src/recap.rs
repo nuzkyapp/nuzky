@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use anyhow::{Result, ensure};
-use nuzky_engine::model::Project;
-use nuzky_engine::recap::{Recap, RecapOptions, RecapTotals};
+use nuzky_engine::edit::MAIN_TRACK;
+use nuzky_engine::model::{Project, Track};
+use nuzky_engine::recap::{Recap, RecapOptions, RecapTotals, SAMPLE_MAX_US};
 use nuzky_session::host::Host;
 use nuzky_session::summary::RunChange;
 use serde::Serialize;
@@ -171,9 +172,17 @@ pub fn render(
     let drawn_without = nuzky_engine::hold::again_after_hold(cancel, || {
         nuzky_engine::recap::render(&recap, cache, out, options, cancel, |p| report(p, Some("Rendering recap")))
     })?;
-    let tracks = [recap.after.tracks.as_slice(), &recap.before.tracks].concat();
-    let both = Project { tracks, ..recap.after };
-    Ok(nuzky_engine::plugin_effects::left_out(&both, &both, &drawn_without))
+    let both = |after: &[Track], before: &[Track]| Project { tracks: [after, before].concat(), ..recap.after.clone() };
+    // The recording shows its main track alone, and the finished cut only its start.
+    let mut start = recap.after.tracks.clone();
+    start.iter_mut().for_each(|track| track.clips.retain(|clip| clip.start_us < SAMPLE_MAX_US));
+    start.retain(|track| !track.hidden);
+    let recorded: Vec<Track> = recap.before.tracks.iter().filter(|track| track.id == MAIN_TRACK).cloned().collect();
+    Ok(nuzky_engine::plugin_effects::left_out(
+        &both(&recap.after.tracks, &recap.before.tracks),
+        &both(&start, &recorded),
+        &drawn_without,
+    ))
 }
 
 #[cfg(test)]
