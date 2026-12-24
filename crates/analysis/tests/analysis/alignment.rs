@@ -119,7 +119,7 @@ fn a_stop_ends_word_timing_within_seconds() -> Result<()> {
     let asked = std::sync::Mutex::new(None);
     let result = std::thread::scope(|scope| {
         scope.spawn(|| {
-            std::thread::sleep(std::time::Duration::from_millis(1500));
+            std::thread::sleep(std::time::Duration::from_millis(200));
             *asked.lock().unwrap() = Some(std::time::Instant::now());
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
         });
