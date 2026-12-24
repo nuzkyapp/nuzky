@@ -1408,6 +1408,18 @@ fn a_version_agents_made_of_one_timeline_leaves_the_others_as_they_are() {
     assert!(s.kept(&Target::Index(look)).unwrap_err().to_string().starts_with("TIMELINE_GONE"));
 }
 
+/// The project had one timeline when the version was made; its copy is the only one now.
+#[test]
+fn a_version_of_a_timeline_since_deleted_leaves_the_copy_made_of_it_alone() {
+    let long = nuzky_engine::timelines::FIRST_TIMELINE;
+    let f = Fixture::new();
+    let s = f.open();
+    let look = s.keep_beside(&s.state().unwrap().project, "Version 1").unwrap().index;
+    two_timelines(&s);
+    s.edit(vec![EditCmd::DeleteTimeline { timeline_id: long.into() }], None, Expect::default()).unwrap();
+    assert!(s.kept(&Target::Index(look)).unwrap_err().to_string().starts_with("TIMELINE_GONE"));
+}
+
 /// Work that began on one timeline ends there after the user went to another, and going there is no undo step, no
 /// version and no reason to refuse the work.
 #[test]

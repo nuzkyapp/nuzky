@@ -617,11 +617,15 @@ pub fn list() -> Value {
 }
 
 /// Plans and applies an edit on the project as it is now, again when it changed in between.
-pub fn with_newest<T>(session: &ProjectSession, mut edit: impl FnMut(&SessionState) -> Result<T>) -> Result<T> {
+pub fn with_newest<T>(
+    session: &ProjectSession,
+    on: &str,
+    mut edit: impl FnMut(&SessionState) -> Result<T>,
+) -> Result<T> {
     let mut tries = 0;
     loop {
         tries += 1;
-        match edit(&session.state()?) {
+        match edit(&session.state_on(on)?) {
             Err(error) if tries < 5 && format!("{error:#}").contains("STALE_REVISION") => {}
             done => return done,
         }

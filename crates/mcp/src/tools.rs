@@ -415,10 +415,19 @@ impl Backend {
         // one to mean.
         let after = if read || EXPORTS.contains(&name) { None } else { Some(self.host.session.state()?) };
         let project = after.as_ref().map_or(&state.project, |after| &after.project);
-        // A job was started on a timeline of its own, which its result names.
-        if name != "job"
-            && let Some(timeline) = timeline_meant(project)
-        {
+        let started =
+            object.get("job_id").and_then(Value::as_str).filter(|_| object.get("status") == Some(&json!("running")));
+        let timeline = match started {
+            // The job itself says which it was started on.
+            _ if name == "job" => None,
+            Some(id) => {
+                let timeline = timeline_meant(&state.project);
+                self.host.jobs.started_on(id, timeline.clone());
+                timeline
+            }
+            None => timeline_meant(project),
+        };
+        if let Some(timeline) = timeline {
             object.insert("timeline".into(), timeline);
         }
         for listed in object.get_mut("timelines").and_then(Value::as_array_mut).into_iter().flatten() {
@@ -2060,7 +2069,7 @@ impl Backend {
         let cache = self.host.cache_dir.clone();
         let (width, height) = enlarged((asset.width, asset.height));
         let run = run_id.clone().or_else(|| state.open_run.as_ref().map(|run| run.run_id.clone()));
-        let (there, timeline) = (state.same_timeline(), timeline_meant(&state.project));
+        let there = state.same_timeline();
         self.host.start_job(
             &self.client.id,
             run.as_deref(),
@@ -2075,12 +2084,8 @@ impl Backend {
                     let made = crate::enhance::look(&project, &cache, &args.clip_id, at_us, &cancel)?;
                     let path = media::before_after(&made, &cache)?;
                     let seconds = nuzky_vision::enhance::seconds(&cache, &left).ceil();
-                    let mut look = json!({"before_after_path": path, "width": width, "height": height, "seconds": seconds,
-                        "sharper": crate::enhance::hundredths(made.gain), "helps": made.gain >= HELPS});
-                    if let Some(timeline) = timeline {
-                        look["timeline"] = timeline;
-                    }
-                    return Ok(look);
+                    return Ok(json!({"before_after_path": path, "width": width, "height": height, "seconds": seconds,
+                        "sharper": crate::enhance::hundredths(made.gain), "helps": made.gain >= HELPS}));
                 }
                 let models = nuzky_analysis::models_dir();
                 for (asset, chunks) in &left {
@@ -2128,7 +2133,7 @@ impl Backend {
         let host = Arc::downgrade(&self.host);
         let cache = self.host.cache_dir.clone();
         let run = run_id.clone().or_else(|| state.open_run.as_ref().map(|run| run.run_id.clone()));
-        let (there, timeline) = (state.same_timeline(), timeline_meant(&state.project));
+        let there = state.same_timeline();
         let on = state.project.open_timeline().0.to_owned();
         self.host.start_job(&self.client.id, run.as_deref(), "object", state.stamp.clone(), move |cancel, progress| {
             vision_models::ensure(nuzky_vision::models::OBJECT, &refused, &cancel, &progress)?;
@@ -2137,9 +2142,6 @@ impl Backend {
             progress.set("selecting", None);
             let mark = mark_at((clip, asset), args.at_us, (&args.object, &args.not_object), &cache)?;
             let mut result = json!({"clip_id": args.clip_id, "at_us": args.at_us});
-            if let Some(timeline) = timeline {
-                result["timeline"] = timeline;
-            }
             if !mark.add.is_empty() {
                 let seen = look(asset, &mark, &models, &cancel);
                 // Following it, or nobody, keeps the model.
@@ -2208,6 +2210,7 @@ impl Backend {
         let (text, captions) = (args.text, args.captions);
         let (cache, transcripts) = (self.host.cache_dir.clone(), self.host.transcripts.clone());
         let (project_dir, run_id) = (self.project_dir.clone(), args.run_id.clone());
+        let on = state.project.open_timeline().0.to_owned();
         self.host.start_job(
             &self.client.id,
             Some(&args.run_id),
@@ -2221,7 +2224,7 @@ impl Backend {
                 })?;
                 let host = host.upgrade().context("APP_CLOSED: project is closed")?;
                 let asset = read_aloud::keep(&made, &text, &voice, &transcripts)?;
-                let applied = read_aloud::with_newest(&host.session, |state| {
+                let applied = read_aloud::with_newest(&host.session, &on, |state| {
                     let media = with_full_paths(&state.project, &project_dir);
                     let stores = (&transcripts, cache.as_path());
                     let edits = read_aloud::plan(&state.project, &media, &asset, &place, captions, stores, &cancel)?;
@@ -2229,7 +2232,7 @@ impl Backend {
                     host.session.apply_edits(&run_id, &new_id(), edits, expect)
                 })
                 .inspect_err(|_| drop(std::fs::remove_file(&asset.path)))?;
-                let mut answer = read_aloud::answer(&host.session.state()?.project, &asset, &transcripts)?;
+                let mut answer = read_aloud::answer(&host.session.state_on(&on)?.project, &asset, &transcripts)?;
                 answer["revision"] = json!(applied.stamp.revision);
                 Ok(answer)
             },

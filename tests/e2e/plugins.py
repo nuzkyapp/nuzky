@@ -511,7 +511,9 @@ def plugin_autorun(r):
     close_dialog(r)
     dismiss_toasts(r)
     turn_on(r, 'title-card', 'Run before export')
-    had = len(titles(project(r)))
+    cards = [c['id'] for t in project(r)['tracks'] for c in t['clips'] if c['content']['type'] == 'text']
+    if cards:
+        r.s.call('window.__nuzky.store.getState().edit(arguments[0])', {'type': 'deleteClips', 'clipIds': cards})
     r.s.run(CLICK, '[data-new-timeline]')
     pick(r, 'Duplicate this one')
     opened(r, 'Timeline 1 copy')
@@ -524,7 +526,7 @@ def plugin_autorun(r):
     r.check('both timelines export', job and job['status'] == 'done', job)
     close_dialog(r)
     here, there = opened(r, 'Timeline 1 copy') and len(titles(project(r))), go(r, 'Timeline 1') and len(titles(project(r)))
-    r.check('each got its title, and the timeline open before is open again', here == there == had + 1, [had, here, there])
+    r.check('each got its title, and the timeline open before is open again', here == there == 1, [here, there])
     r.check('no error toast', not r.errors(), r.errors())
 
 

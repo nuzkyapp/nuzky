@@ -810,7 +810,7 @@ impl Inner {
         let project = with_moved_media(&version.json, opened.project, self.migrations)?;
         let now = &self.editor.project;
         let project = match &version.timeline {
-            Some(id) if project.has_timelines() || now.has_timelines() => {
+            Some(id) if project.has_timelines() || now.has_timelines() || now.open_timeline().0 != id => {
                 now.with_timeline(id, &project).map_err(|_| {
                     anyhow::anyhow!(
                         "TIMELINE_GONE: The timeline this version was made for is no longer in the project. Undo its deletion, then use the version."

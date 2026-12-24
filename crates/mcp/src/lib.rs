@@ -290,7 +290,7 @@ fn catalog() -> Result<Vec<Tool>> {
         )?,
         tool::<params::UndoTo>(
             "undo_to",
-            "Restore a kept version from list_history by index or hash prefix (4+ hex digits) as ONE new undo step, so Undo in the app or undo_to the version before takes it back; versions after it stay listed, nothing is lost. Requires --allow-write and no open run (RUN_ACTIVE). The project then has exactly that version's hash. Saves before returning. changed is false and revision stays when the project already is that version. UNKNOWN_VERSION when no kept version matches or a prefix matches several.",
+            "Restore a kept version from list_history by index or hash prefix (4+ hex digits) as ONE new undo step, so Undo in the app or undo_to the version before takes it back; nothing is lost. Requires --allow-write and no open run (RUN_ACTIVE). The project then has that version's hash; one several agents made replaces its timeline alone. changed is false and revision stays when the project already is that version. UNKNOWN_VERSION when no kept version matches or a prefix matches several.",
         )?,
         tool::<params::Import>(
             "import_media",
