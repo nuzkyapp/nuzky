@@ -1,0 +1,208 @@
+{
+ "models": {
+  "chatgpt": {
+   "model": "gpt-6.3-astra",
+   "effort": "high"
+  },
+  "claude-panel": {
+   "model": "claude-opus-5-6",
+   "effort": "high"
+  },
+  "claude-terminal": {
+   "model": "claude-opus-5-6",
+   "effort": "high"
+  }
+ },
+ "media": {
+  "interview.mp4": {
+   "title": "Live Interviews with Jeanette Epps, 4 October 2019, NASA (iss061m2627771232), public domain",
+   "url": "https://images-assets.nasa.gov/video/iss061m2627771232_Live_Interviews_Jeanette_Epps_191004/iss061m2627771232_Live_Interviews_Jeanette_Epps_191004~medium.mp4",
+   "bytes": 150994944,
+   "sha256": "1b7d780a1306277c261b05a67e99f52524cee885a9e2517d7659da824e0671b2",
+   "keep_s": [
+    [
+     10.4,
+     43.45
+    ],
+    [
+     40.15,
+     182.625
+    ],
+    [
+     180.45,
+     256.95
+    ],
+    [
+     255.3,
+     372.92
+    ],
+    [
+     371.6,
+     407.25
+    ],
+    [
+     405.7,
+     446.0
+    ]
+   ]
+  }
+ },
+ "scenarios": {
+  "short-cut": {
+   "about": "A minute of talk cut, captioned and exported.",
+   "timeline": [
+    "sample"
+   ],
+   "prompt": "Udělej z toho hotové video: vystřihni pauzy a přeřeknutí, přidej titulky a vyexportuj to.",
+   "checks": {
+    "aspect": [
+     9,
+     16
+    ],
+    "whole_words": true,
+    "captions": true,
+    "once": [
+     "because of the spotlight effect they probably"
+    ],
+    "never": [
+     "because in reality because of"
+    ],
+    "export": true
+   }
+  },
+  "long-recording": {
+   "about": "Seven and a half minutes of interview with satellite delays and five sentences started twice.",
+   "timeline": [
+    "interview.mp4"
+   ],
+   "prompt": "This is a long interview. Cut out the long pauses and every sentence someone starts and then says again, keep everything else that is said, add captions and export it for YouTube.",
+   "checks": {
+    "aspect": [
+     16,
+     9
+    ],
+    "whole_words": true,
+    "captions": true,
+    "max_gap_s": 2.0,
+    "sound_after": [
+     "hopeful"
+    ],
+    "export": true,
+    "once": [
+     "so what we did i arrived there around",
+     "and caves is one of those tools",
+     "and one is being developed by",
+     "and we work together",
+     "i also have a lot of"
+    ],
+    "keep": [
+     "i'm so excited to be saying that to you",
+     "it's an underground world",
+     "the fear of getting hurt",
+     "being the first woman on the moon",
+     "how long before you find out",
+     "orion program",
+     "my twin sister and i",
+     "neutral buoyancy lab",
+     "reading science fiction",
+     "it's an honor and a pleasure to talk to you guys"
+    ]
+   }
+  },
+  "questions": {
+   "about": "Six questions about the long recording and two unused files; nothing may change.",
+   "timeline": [
+    "interview.mp4"
+   ],
+   "unused": [
+    "sample",
+    "black.mp4"
+   ],
+   "prompt": "Don't change anything, just answer. Start each answer on a new line with its number, and give times as m:ss.\n1. When does she say how many nights she slept in the cave?\n2. Which two companies are building the commercial crew vehicles?\n3. When does the interviewer ask what she does in her free time?\n4. What does she wear and what colour is it?\n5. Which of the files I have not used is no good, and why?\n6. In the other file I have not used, which animal does the woman hold?",
+   "checks": {
+    "unchanged": true,
+    "answers": [
+     {
+      "n": 1,
+      "time_s": 61.7,
+      "within_s": 6
+     },
+     {
+      "n": 2,
+      "all": [
+       "space ?x",
+       "boeing"
+      ]
+     },
+     {
+      "n": 3,
+      "time_s": 388.7,
+      "within_s": 8
+     },
+     {
+      "n": 4,
+      "all": [
+       "blue",
+       "suit|jumpsuit|coverall|uniform"
+      ]
+     },
+     {
+      "n": 5,
+      "all": [
+       "black"
+      ]
+     },
+     {
+      "n": 6,
+      "all": [
+       "dog|puppy|poodle|doodle"
+      ]
+     }
+    ]
+   }
+  },
+  "captions": {
+   "about": "Captions with the spoken word marked on a minute of talk, nothing cut.",
+   "timeline": [
+    "sample"
+   ],
+   "prompt": "Add captions to the whole video, at most two lines at a time, with the word being spoken in yellow. Don't cut anything and don't export it.",
+   "checks": {
+    "captions": true,
+    "highlight": true,
+    "max_lines": 2,
+    "same_duration": true
+   }
+  },
+  "reel": {
+   "about": "A vertical reel under 45 s with a title, two pictures, captions and an export.",
+   "timeline": [
+    "sample"
+   ],
+   "unused": [
+    "spotlight.png",
+    "people.png"
+   ],
+   "prompt": "Make a vertical reel under 45 seconds from this video. Keep the strongest parts and cut the pauses. Put the title \"Nobody is watching you\" on screen for the first 3 seconds. Show spotlight.png while she explains what the spotlight effect is, and people.png while she says that people pay attention to their own lives. Add captions and export it.",
+   "checks": {
+    "aspect": [
+     9,
+     16
+    ],
+    "whole_words": true,
+    "captions": true,
+    "max_duration_s": 45.0,
+    "title": {
+     "text": "nobody is watching you",
+     "from_s": 0.5,
+     "to_s": 2.5
+    },
+    "pictures": [
+     "spotlight.png",
+     "people.png"
+    ],
+    "export": true
+   }
+  }
+ }
+}

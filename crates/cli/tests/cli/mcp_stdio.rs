@@ -1408,7 +1408,7 @@ fn the_guide_is_read_by_topic_and_every_description_fits_a_client() {
 }
 
 /// Every request of an agent sends its tools again, so their size decides most of what a message uses of the user's plan
-/// (docs/AI-ARCHITECTURE.md, What a request costs). scripts/token-usage.sh measures the tokens of a whole message; this
+/// (docs/AI-ARCHITECTURE.md, What a request costs). scripts/token-usage.py measures the tokens of a whole message; this
 /// keeps the characters from growing back unnoticed, and keeps every tool the panel's own turns hold back reachable.
 #[test]
 fn the_tools_every_request_carries_stay_small() {
