@@ -71,9 +71,12 @@ impl Known {
     pub fn for_task(&self, task: &Task) -> String {
         let parts = match task {
             Task::Translate { language } => vec![
-                self.answer("translate_captions", json!({"language": language}))
-                    .map(|(text, _)| format!("translate_captions(language: \"{language}\") answers:\n{text}")),
                 Self::topic("translate"),
+                Ok(format!(
+                    "Begin with translate_captions(language: \"{language}\") and begin_run in one step. Go through every \
+                     sentence of the translation for grammar and natural wording before you write it, so that one write \
+                     does. inspect_frames in the same run is then all the check it needs."
+                )),
             ],
             Task::Chapters => vec![self.sentences(), Self::topic("chapters")],
             Task::Reels => vec![self.state(), self.sentences(), Self::topic("reels")],

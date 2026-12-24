@@ -281,6 +281,39 @@
     "captions": true,
     "same_duration": true
    }
+  },
+  "plugin-script": {
+   "about": "A suggestion of the empty Plugins tab.",
+   "timeline": [
+    "sample"
+   ],
+   "prompt": "Make a plugin that removes clips shorter than half a second",
+   "task": {
+    "type": "plugin"
+   },
+   "checks": {
+    "plugin": "script"
+   }
+  },
+  "plugin-buttons": {
+   "about": "A plugin with two buttons, typed in the panel.",
+   "timeline": [
+    "sample"
+   ],
+   "prompt": "Make a Nuzky plugin that puts a numbered label in the corner of every clip on the main track, with one button that adds the labels and another that removes them again. Let me choose the size and the colour.",
+   "checks": {
+    "plugin": "script"
+   }
+  },
+  "plugin-effect": {
+   "about": "A plugin with an effect, typed in the panel.",
+   "timeline": [
+    "sample"
+   ],
+   "prompt": "Make a Nuzky plugin with an effect that makes a clip look like an old security camera: a green tint, scanlines, a little noise and a slow bright bar rolling down. Put it on my video.",
+   "checks": {
+    "plugin": "effect"
+   }
   }
  }
 }

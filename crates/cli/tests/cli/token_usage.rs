@@ -82,6 +82,8 @@ struct Checks {
     chapters: bool,
     reels: bool,
     covers: bool,
+    /// The one plugin it made: "script", which has to do something to the project as it was, or "effect", on a clip.
+    plugin: Option<String>,
     pictures: Vec<Picture>,
 }
 
@@ -313,6 +315,34 @@ fn made_problems(before: &Project, project: &Project, checks: &Checks) -> Vec<St
     problems
 }
 
+/// What is wrong with the plugin the message asked for. Whether its first save passed is in the calls.
+fn plugin_problems(backend: &Backend, project: &Project, kind: &str) -> Vec<String> {
+    let all = structured(backend, "list_plugins", json!({}));
+    let [plugin] = all["plugins"].as_array().unwrap().as_slice() else {
+        return vec![format!("there are {} plugins", all["plugins"].as_array().unwrap().len())];
+    };
+    let mut problems = Vec::new();
+    if plugin["status"] != "ok" {
+        problems.push(format!("the plugin is broken: {}", plugin["error"]));
+    }
+    if kind == "effect" {
+        let clips = project.tracks.iter().flat_map(|track| &track.clips);
+        if !clips
+            .clone()
+            .any(|clip| serde_json::to_value(clip).unwrap()["effects"].as_array().is_some_and(|e| !e.is_empty()))
+        {
+            problems.push("no clip has the effect".into());
+        }
+    } else {
+        let run = backend.call("run_plugin", json!({"id": plugin["id"], "dry_run": true}));
+        match run.ok().and_then(|run| run.structured_content) {
+            Some(run) if run["valid"] == true => {}
+            run => problems.push(format!("the plugin does not run: {run:?}")),
+        }
+    }
+    problems
+}
+
 /// The project as the user has it before the message: the media on the main track, the files not used yet, and the
 /// words already recognised.
 fn prepare(spec: &Spec) -> PathBuf {
@@ -453,6 +483,8 @@ fn in_panel(spec: &Arc<Spec>, host: &Arc<Host>, project: &Path) -> (String, Stri
         };
         Team::new(ask, Box::new(desk)).unwrap()
     });
+    // The panel keeps the team, whose shell holds the first agent's last turn.
+    panel.set_team(team.clone());
     let (heard, owner, open): (_, _, Weak<Host>) = (panel.clone(), conversation.owner.clone(), Arc::downgrade(host));
     let emit = move |event: AgentEvent| {
         heard.on_event(&chat, &event);
@@ -601,6 +633,9 @@ fn one_message_to_an_agent() {
         problems.extend(cut_words(&backend, project.duration_us()));
     }
     problems.extend(made_problems(&before.project, project, checks));
+    if let Some(kind) = &checks.plugin {
+        problems.extend(plugin_problems(&backend, project, kind));
+    }
     if checks.same_duration && project.duration_us() != before.project.duration_us() {
         problems.push(format!("the video went from {} to {} us", before.project.duration_us(), project.duration_us()));
     }
