@@ -1,7 +1,7 @@
 //! Where new captions go: the usual place for the format unless it hides the speaker's eyes or mouth, text that is
-//! already in the picture or anything put over it, such as a title, a graphic or an emoji; then the nearest height that
-//! stays clear. All the captions share one place, as captions that jump around are harder to read than ones slightly
-//! off.
+//! already in the picture or anything put over it, such as a title, a graphic or an emoji, or lies half on the picture
+//! and half on the bar beside it; then the nearest height that stays clear. All the captions share one place, as
+//! captions that jump around are harder to read than ones slightly off.
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -37,6 +37,8 @@ const GAP: f32 = 0.015;
 /// What hiding something for the whole video costs beside moving the captions across the whole height.
 const FACE: f32 = 12.0;
 const TEXT: f32 = 6.0;
+/// Half on the picture and half on the bar under it, a caption reads worse than whole on either.
+const EDGE: f32 = 2.0;
 /// A chin may stay under a caption, but one a little lower is better: less than a jump over the whole face costs.
 const CHIN: f32 = 0.5;
 /// Above the middle, captions are where nobody looks for them.
@@ -125,6 +127,8 @@ pub fn caption_height(
                 for face in yunet.detect(&now, cancel)?.iter().map(|d| d.scaled(k)) {
                     hidden.extend([(eyes_to_mouth(&face), FACE), (face.rect, CHIN)]);
                 }
+                // Off its edge a caption goes further up the picture, where it could hide a mouth nobody looked for.
+                hidden.extend(picture_edges(&picture, t, text).into_iter().map(|r| (r, EDGE)));
             }
             hidden.extend(text_in(&now, &before).into_iter().map(|r| (r.map(|v| v * k), TEXT)));
             let bounds = layer_bounds(&captioned, t, text);
@@ -229,6 +233,37 @@ fn clearest(looks: &[Look], project: &Project) -> Option<f32> {
     (cost(usual) - best.0 > 0.05).then_some(best.1)
 }
 
+/// The upper and lower edges at `t` where a picture meets the plain background of the canvas, as a wide video has them on
+/// a vertical one. An edge over another layer, such as one of a split screen, is none, and neither is one over the blurred
+/// copy that fills the canvas.
+fn picture_edges(picture: &Project, t: i64, text: &mut TextRenderer) -> Vec<Rect> {
+    if picture.canvas.background_blur > 0.0 {
+        return Vec::new();
+    }
+    let height = picture.canvas.height as f32;
+    let media = |id: &str| {
+        let clips = picture.tracks.iter().flat_map(|t| &t.clips);
+        clips.filter(|c| c.id == id).any(|c| matches!(c.content, ClipContent::Media { .. }))
+    };
+    let layers: Vec<(bool, Rect)> = layer_bounds(picture, t, text)
+        .iter()
+        .filter(|(_, [a, b, ..], _)| (a[0] - b[0]).abs().min((a[1] - b[1]).abs()) < 1.0)
+        .map(|(id, shown, _)| (media(id), bbox(shown)))
+        .collect();
+    let covered = |x: f32, w: f32, y: f32| {
+        layers.iter().any(|(_, r)| r[0] <= x + 1.0 && x + w <= r[0] + r[2] + 1.0 && r[1] <= y && y <= r[1] + r[3])
+    };
+    let pictures = layers.iter().filter(|(media, _)| *media);
+    pictures
+        .flat_map(|&(_, [x, y, w, h])| [(x, w, y, y - EDGE_BESIDE), (x, w, y + h, y + h + EDGE_BESIDE)])
+        .filter(|&(x, w, _, beside)| 0.0 < beside && beside < height && !covered(x, w, beside))
+        .map(|(x, w, y, _)| [x, y, w, 0.0])
+        .collect()
+}
+
+/// How far beside an edge, in canvas pixels, the background shows; a thinner bar is not seen.
+const EDGE_BESIDE: f32 = 4.0;
+
 /// Lines of text burnt into the picture: rows of strong edges, close together, that stand still between `now` and
 /// `before`. A picture that stands still as a whole says nothing about which of its edges are letters, so there only
 /// rows much busier than the rest count.
@@ -305,6 +340,34 @@ mod tests {
         let moved = shifted(usual, [0.0, (y - caption_layout(&project.canvas).y) * 1080.0]);
         assert!(!overlap(moved, lower_third) && !overlap(moved, face), "{y}");
         assert!(y > 0.0, "still under the middle: {y}");
+    }
+
+    #[test]
+    fn captions_of_a_wide_video_on_a_vertical_canvas_leave_the_edge_of_its_picture() {
+        let mut project = Project::new("edge");
+        let asset = serde_json::json!({"id": "talk", "name": "talk", "path": "/tmp/talk.mp4", "kind": "video",
+            "durationUs": 5_000_000, "width": 1920, "height": 1080, "fps": 30.0, "hasAudio": true});
+        for edit in [
+            serde_json::json!({"type": "addAssets", "assets": [asset]}),
+            serde_json::json!({"type": "addClip", "assetId": "talk"}),
+        ] {
+            project.apply(serde_json::from_value(edit).unwrap()).unwrap();
+        }
+        let edges = |project: &Project| picture_edges(project, 1_000_000, &mut TextRenderer::new());
+        let [top, bottom] = edges(&project)[..] else { panic!("{:?}", edges(&project)) };
+        assert!((top[1] - 656.25).abs() < 1.0 && (bottom[1] - 1263.75).abs() < 1.0, "{top:?} {bottom:?}");
+        let with = |height: f32, hidden: &[(Rect, f32)]| {
+            let usual = [200.0, 1248.0 - height / 2.0, 680.0, height];
+            let y = clearest(&[look(usual, hidden)], &project).unwrap();
+            shifted(usual, [0.0, (y - caption_layout(&project.canvas).y) * 1920.0])
+        };
+        let on_picture = with(230.0, &[(bottom, EDGE)]);
+        assert!(on_picture[1] > top[1] && on_picture[1] + on_picture[3] < bottom[1], "{on_picture:?}");
+        let mouth = [400.0, 800.0, 300.0, 400.0];
+        let on_bar = with(90.0, &[(bottom, EDGE), (mouth, FACE)]);
+        assert!(on_bar[1] > bottom[1], "under the picture when the face fills it and there is room: {on_bar:?}");
+        project.canvas.background_blur = 0.5;
+        assert!(edges(&project).is_empty());
     }
 
     #[test]
