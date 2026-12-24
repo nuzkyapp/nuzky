@@ -285,8 +285,8 @@ export const api = {
   layerBounds: (tUs: number) => invoke<LayerBounds[]>("layer_bounds", { tUs: Math.round(tUs) }),
   /** What a recap of an AI run, or with null of everything cut since the import, would count and how long it is. */
   recapInfo: (runId: string | null, epoch: Epoch) => invoke<RecapInfo>("recap_info", { runId, expectedEpoch: epoch }),
-  startRecap: (out: string, runId: string | null, endCard: boolean, epoch: Epoch, replaceExisting: boolean) =>
-    invoke<string>("start_recap", { out, runId, endCard, replaceExisting, expectedEpoch: epoch }),
+  startRecap: (out: string, runId: string | null, endCard: boolean, epoch: Epoch, replaceExisting: boolean, replaceCredits: boolean) =>
+    invoke<string>("start_recap", { out, runId, endCard, replaceExisting, replaceCredits, expectedEpoch: epoch }),
   cancelJob: (id: string) => invoke<void>("cancel_job", { id }),
   speechModels: () => invoke<SpeechModel[]>("speech_models"),
   /** What Get set up needs to know to offer the models for `language`: the GPU, the word timing model, what is missing and the free space. */

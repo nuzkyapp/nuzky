@@ -643,7 +643,7 @@ export function ExportDialog() {
         }
       } else if (kind === "recap") {
         startedAt.current = Date.now();
-        useEditor.setState({ exportJobId: await api.startRecap(path, recapRun, endCard, epoch, replace) });
+        useEditor.setState({ exportJobId: await api.startRecap(path, recapRun, endCard, epoch, replace, credits) });
       } else {
         if (srt) started.captions = (await api.captionFiles(path)).map(fileName);
         const request = kind === "audio" ? soundOnly : { ...made, srt, chapters, range: span };

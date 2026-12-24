@@ -97,6 +97,8 @@ pub struct RecapOptions {
     /// A short card with nuzky.app at the end.
     pub end_card: bool,
     pub replace_existing: bool,
+    /// Writes over the credits file beside it, which is agreed to on its own.
+    pub replace_credits: bool,
 }
 
 const HOOK_US: i64 = 1_000_000;
@@ -293,7 +295,7 @@ pub fn render(
     // The finished cut plays its CC BY sounds and footage, so they are credited beside the recap as beside an export.
     let credits = crate::credits::credits(&recap.after);
     let credits_out = crate::credits::credits_path(out);
-    if credits.is_some() && credits_out.symlink_metadata().is_ok() {
+    if credits.is_some() && !options.replace_credits && credits_out.symlink_metadata().is_ok() {
         bail!("OUTPUT_EXISTS: {} already exists; choose a new file name", credits_out.display());
     }
     prepare_sound(&recap.after, cache_dir, cancel)?;
@@ -305,7 +307,7 @@ pub fn render(
         encode(recap, cache_dir, tmp, options.end_card, cancel, &mut progress)
     })?;
     if let Some(text) = credits {
-        write_text(&text, &credits_out, false).with_context(|| {
+        write_text(&text, &credits_out, options.replace_credits).with_context(|| {
             format!("The recap is saved, but its credits could not be written to {}", credits_out.display())
         })?;
     }
