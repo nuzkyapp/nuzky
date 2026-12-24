@@ -9,7 +9,7 @@ import { BY_YOU, LEVEL, REASON, RULE_STATE, changedRules, fromTemplate, momentCl
 import { plural } from "../../lib/beatText";
 import { when } from "../../lib/time";
 import type { StyleConfidence, StyleRule, StyleView, Suggestion } from "../../lib/types";
-import { Bars, Button, IconButton, Menu, type MenuEntry } from "../ui";
+import { Bars, Button, IconButton, Menu, trapTab, type MenuEntry } from "../ui";
 import { RewrittenCard } from "./RewrittenCard";
 import { SignInCard } from "./SignInCard";
 
@@ -419,6 +419,7 @@ function ResetDialog({ view, onClose }: { view: StyleView; onClose: () => void }
         aria-labelledby="reset-title"
         aria-describedby="reset-text"
         onKeyDown={(e) => {
+          trapTab(e);
           if (e.key !== "Escape") return;
           e.stopPropagation();
           onClose();
