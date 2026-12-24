@@ -339,6 +339,9 @@ pub fn settled(
 /// much of the pause a slow pace keeps.
 const BESIDE_US: i64 = 1_000_000;
 
+/// Pauses each thread listens to at least; an hour of talk has hundreds, and the Transcript panel waits for them.
+const LEAST_PER_THREAD: usize = 8;
+
 /// What `ranges` cut once no pause among them is cut in the middle of a voice, such as an "uh" recognition did not
 /// write: the louder edge moves further into the pause until both sides meet in quiet, or else clear of the voice, and
 /// `None` is a pause without room for that, which stays whole. A range that takes one of `words` or a hesitation of
@@ -363,9 +366,8 @@ pub fn clear_of_voice(
     let spans: Vec<(i64, i64)> =
         speaking.tracks.iter().flat_map(|t| &t.clips).map(|c| (c.start_us, c.end_us())).collect();
     let edges = || spans.iter().flat_map(|&(start, end)| [start, end]);
-    let mut speech = inputs::Speech::of(&speaking, cache);
     let level = |sound: &[f64]| 10.0 * (sound.iter().sum::<f64>() / sound.len() as f64).max(1e-12).log10();
-    let mut clear = |r: TimeRange| {
+    let clear = |speech: &mut inputs::Speech, r: TimeRange| {
         let takes = |start: i64, end: i64| start < r.end_us && r.start_us < end;
         if words.iter().any(|w| takes(w.start_us, w.end_us)) || gone.iter().any(|g| takes(g.start_us, g.end_us)) {
             return Some(r);
@@ -425,7 +427,16 @@ pub fn clear_of_voice(
             }
         }
     };
-    ranges.iter().map(|r| clear(*r)).collect()
+    let clear_all = |ranges: &[TimeRange]| -> Vec<Option<TimeRange>> {
+        let mut speech = inputs::Speech::of(&speaking, cache);
+        ranges.iter().map(|r| clear(&mut speech, *r)).collect()
+    };
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let share = ranges.len().div_ceil(threads).max(LEAST_PER_THREAD);
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = ranges.chunks(share).map(|part| scope.spawn(|| clear_all(part))).collect();
+        parts.into_iter().flat_map(|part| part.join().expect("listening to a pause panicked")).collect()
+    })
 }
 
 /// The cuts of `project` that take part of a word, with what fixes them, or have sound running through them.
