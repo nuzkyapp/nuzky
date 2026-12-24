@@ -1101,9 +1101,8 @@ fn render(project: &Project, out: &Path, options: ExportOptions) -> Result<()> {
     if let Some(note) = note {
         eprintln!("Warning: {note}");
     }
-    if !measured.drawn_without.is_empty() {
-        let issues = nuzky_engine::plugin_effects::issues(project);
-        eprintln!("Warning: {}", nuzky_engine::plugin_effects::exported_without(&measured.drawn_without, &issues));
+    if let Some(note) = nuzky_engine::plugin_effects::left_out(project, project, &measured.drawn_without) {
+        eprintln!("Warning: {note}");
     }
     warn_effects(project);
     Ok(())
@@ -1366,6 +1365,10 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
             let bytes = nuzky_engine::thumbnail::encode(&rendered, kind)?;
             // The output path was typed on purpose, as with any command-line tool.
             nuzky_engine::thumbnail::save(Path::new(out), &bytes, true, &cancel)?;
+            if let Some(note) = nuzky_engine::thumbnail::left_out(&project, thumbnail, renderer.effects_drawn_without())
+            {
+                eprintln!("Warning: {note}");
+            }
             let texts: Vec<_> = thumbnail
                 .texts
                 .iter()

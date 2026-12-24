@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use anyhow::{Result, ensure};
-use nuzky_engine::model::Project;
-use nuzky_engine::recap::{Recap, RecapOptions, RecapTotals};
+use nuzky_engine::edit::MAIN_TRACK;
+use nuzky_engine::model::{Project, Track};
+use nuzky_engine::recap::{Recap, RecapOptions, RecapTotals, SAMPLE_MAX_US};
 use nuzky_session::host::Host;
 use nuzky_session::summary::RunChange;
 use serde::Serialize;
@@ -133,16 +134,21 @@ pub fn info(host: &Host, run_id: Option<&str>) -> Result<RecapInfo> {
 }
 
 /// Checks that the recap written to `out` replaces none of the files of the projects it is made of nor of the
-/// project as it is `now`: a recap of an older run must not replace a file imported since, either.
+/// project as it is `now`: a recap of an older run must not replace a file imported since, either. Also that the credits
+/// it needs can go beside it, before it is rendered.
 pub fn check_sources(recap: &Recap, now: &Project, out: &Path) -> Result<()> {
     for project in [&recap.before, &recap.after, now] {
         nuzky_engine::export::check_source_path(project, out)?;
+    }
+    if nuzky_engine::credits::credits(&recap.after).is_some() {
+        crate::export::takes_files_beside(out).map_err(anyhow::Error::msg)?;
     }
     Ok(())
 }
 
 /// Writes the recap to `out` with its three sounds, once the person behind its clip backgrounds is found; `prepared`
-/// runs after finding them, also when that stopped partway, so the preview can use what was found.
+/// runs after finding them, also when that stopped partway, so the preview can use what was found. Answers what the
+/// recap says it was drawn without.
 pub fn render(
     mut recap: Recap,
     cache: &Path,
@@ -151,7 +157,7 @@ pub fn render(
     cancel: &AtomicBool,
     report: Report,
     prepared: &mut dyn FnMut(),
-) -> Result<()> {
+) -> Result<Option<String>> {
     nuzky_session::jobs::check_cancel(cancel)?;
     let sound = |id: &str| nuzky_mcp::sounds::asset(id, cache, || cancel.load(Ordering::Relaxed), |_| {});
     recap.swish = Some(sound("nuzky:swish-tiny")?);
@@ -163,9 +169,20 @@ pub fn render(
         done?;
     }
     crate::split::split_missing(&recap.after, cache, cancel, report)?;
-    nuzky_engine::hold::again_after_hold(cancel, || {
+    let drawn_without = nuzky_engine::hold::again_after_hold(cancel, || {
         nuzky_engine::recap::render(&recap, cache, out, options, cancel, |p| report(p, Some("Rendering recap")))
-    })
+    })?;
+    let both = |after: &[Track], before: &[Track]| Project { tracks: [after, before].concat(), ..recap.after.clone() };
+    // The recording shows its main track alone, and the finished cut only its start.
+    let mut start = recap.after.tracks.clone();
+    start.iter_mut().for_each(|track| track.clips.retain(|clip| clip.start_us < SAMPLE_MAX_US));
+    start.retain(|track| !track.hidden);
+    let recorded: Vec<Track> = recap.before.tracks.iter().filter(|track| track.id == MAIN_TRACK).cloned().collect();
+    Ok(nuzky_engine::plugin_effects::left_out(
+        &both(&recap.after.tracks, &recap.before.tracks),
+        &both(&start, &recorded),
+        &drawn_without,
+    ))
 }
 
 #[cfg(test)]

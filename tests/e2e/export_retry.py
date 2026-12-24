@@ -161,6 +161,26 @@ def export_retry(r):
             and seconds(part / 'part.mp4') == 10, [failed, gone, back, seconds(part / 'part.mp4'), r.s.run(DIALOG)])
     close_dialog(r)
 
+    # A cover that could not be saved: the other format is another file, so Retry goes with the format it was of.
+    cover = r.work / 'cover'
+    cover.mkdir()
+    (cover / 'talk cover.png').write_text('finished')
+    for format in ('cover_9x16', 'youtube_16x9'):
+        r.s.call('window.__nuzky.store.getState().edit(arguments[0])', {'type': 'setThumbnail', 'thumbnail': {'format': format, 'timeUs': 0}})
+    open_dialog(r)
+    r.s.run(SIDE, 'cover')
+    allow = deny(cover, 0o500)
+    save(r, cover / 'talk cover.png')
+    failed = wait(lambda: 'Retry' in r.s.run(OFFERED), 10)
+    allow()
+    r.check('the cover fails with Retry', failed, r.s.run(DIALOG))
+    r.s.run(SIDE, 'youtube_16x9')
+    gone = wait(lambda: 'Retry' not in r.s.run(OFFERED) and 'Export…' in r.s.run(OFFERED), 3)
+    r.shot('cover-another-format')
+    r.check('another format asks for a file of its own', gone and 'Export failed' not in r.s.run(DIALOG)
+            and (cover / 'talk cover.png').read_text() == 'finished', r.s.run(DIALOG))
+    close_dialog(r)
+
     # An agent's export writes only new files, of the project it was asked for, and leaves nothing to try again here.
     show(r.talk, 'Talk')
     agent = r.work / 'agent'

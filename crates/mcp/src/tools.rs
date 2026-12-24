@@ -3905,9 +3905,8 @@ impl Backend {
                     done["chapters_path"] = json!(path);
                 }
                 let mut warnings: Vec<String> = note.into_iter().collect();
-                if !measured.drawn_without.is_empty() {
-                    let issues = nuzky_engine::plugin_effects::issues(&project);
-                    warnings.push(nuzky_engine::plugin_effects::exported_without(&measured.drawn_without, &issues));
+                if !options.audio_only {
+                    warnings.extend(nuzky_engine::plugin_effects::left_out(&project, &project, &measured.drawn_without));
                 }
                 if !warnings.is_empty() {
                     done["warning"] = json!(warnings.join(" "));
@@ -4086,8 +4085,12 @@ impl Backend {
                     renderer.render_thumbnail(&project, &thumbnail, &frame, mask.as_deref(), args.format.size().0)?;
                 let bytes = nuzky_engine::thumbnail::encode(&rendered, kind)?;
                 nuzky_engine::thumbnail::save(&out, &bytes, false, &cancel)?;
-                Ok(json!({"path": out, "format": args.format, "width": rendered.width, "height": rendered.height,
-                    "bytes": bytes.len(), "texts": texts(&thumbnail, &rendered.hidden)}))
+                let mut done = json!({"path": out, "format": args.format, "width": rendered.width, "height": rendered.height,
+                    "bytes": bytes.len(), "texts": texts(&thumbnail, &rendered.hidden)});
+                if let Some(note) = nuzky_engine::thumbnail::left_out(&project, &thumbnail, renderer.effects_drawn_without()) {
+                    done["warning"] = json!(note);
+                }
+                Ok(done)
             },
         )
     }

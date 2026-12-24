@@ -134,7 +134,9 @@ fn export(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
     let export = CoverExport::prepare(open.project()?, args.read("format")?, path, false).map_err(Error::msg)?;
     let cache = cache.to_owned();
     jobs::spawn("cover-export", move |cancel, report| {
-        let (rendered, bytes) = export.run(&cache, cancel, &mut |p, phase| report(p, phase.unwrap_or_default()))?;
-        Ok(json!({ "path": export.out, "bytes": bytes, "width": rendered.width, "height": rendered.height }))
+        let written = export.run(&cache, cancel, &mut |p, phase| report(p, phase.unwrap_or_default()))?;
+        let (rendered, bytes) = (written.rendered, written.bytes);
+        Ok(json!({ "path": export.out, "bytes": bytes, "width": rendered.width, "height": rendered.height,
+            "note": written.note }))
     })
 }
