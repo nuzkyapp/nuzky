@@ -2733,17 +2733,9 @@ impl Backend {
         ensure!((1..=500).contains(&limit), "INVALID_ARGUMENTS: limit is 1 to 500");
         let derived = transcript::derive(&self.media_project(&state.project), &self.host.transcripts)?;
         let key = transcript::word_key(&state.project, &derived.words);
-        let mut result = transcript::summary(&derived, args.range_us)?;
         let sped = transcript::sped_pauses(&self.media_project(&state.project), &derived);
-        for pause in result["pauses"].as_array_mut().unwrap() {
-            let i = pause["after_word"].as_u64().unwrap() as usize;
-            let (from, to) = (derived.words[i].end_us, derived.words[i + 1].start_us);
-            if let Some(s) = sped.iter().find(|s| from <= s.start_us && s.end_us <= to) {
-                pause["sped_up"] = json!((f64::from(s.speed) * 100.0).round() / 100.0);
-            }
-        }
-        let full = !matches!(args.detail, Some(TranscriptDetail::Sentences));
-        transcript::compact_words(result["words"].as_array_mut().unwrap());
+        let every_word = !matches!(args.detail, Some(TranscriptDetail::Sentences));
+        let mut sentences = transcript::read_sentences(&derived, &sped, args.range_us, every_word)?;
         let project = self.media_project(&state.project);
         let map = args.cursor.is_none().then(|| {
             video_map::answer(&self.host, &self.client.id, &project, state, &derived, args.range_us, &self.closed)
@@ -2760,26 +2752,14 @@ impl Backend {
                     cursor_key == key,
                     "SPEECH_CHANGED: the transcript changed since this cursor; start again without cursor"
                 );
-                word as u64
+                word
             }
             None => 0,
         };
-        let index = |entry: &Value, field: &str| entry[field].as_u64().unwrap();
-        let word = |entry: &Value| entry.get(0).unwrap_or(&entry["after_word"]).as_u64().unwrap();
-        let mut sizes = std::collections::BTreeMap::new();
-        if full {
-            for field in ["words", "pauses"] {
-                for entry in result[field].as_array().unwrap() {
-                    *sizes.entry(word(entry)).or_insert(0) += entry.to_string().len() + 1;
-                }
-            }
-        }
-        let sentences = result["sentences"].as_array_mut().unwrap();
-        sentences.retain(|sentence| index(sentence, "from") >= from);
+        sentences.retain(|s| s.from >= from);
         let (mut fits, mut size) = (0, 0);
-        for sentence in sentences.iter() {
-            size += sentence.to_string().len() + 1;
-            size += sizes.range(index(sentence, "from")..=index(sentence, "to")).map(|(_, size)| size).sum::<usize>();
+        for sentence in &sentences {
+            size += json!(sentence.text).to_string().len() + 1;
             if fits > 0 && size > room {
                 break;
             }
@@ -2787,30 +2767,22 @@ impl Backend {
         }
         let paged = args.limit.is_some() || args.cursor.is_some();
         let count = if paged { fits.min(limit) } else { fits };
-        let next = sentences.get(count).map(|sentence| format!("{}.{}", sentence["from"], key));
+        let next = sentences.get(count).map(|s| format!("{}.{key}", s.from));
         // A cut belongs to the page of the sentence after it.
-        let time = |sentence: Option<&Value>| sentence.and_then(|s| s["start_us"].as_i64());
         let page = (
-            if args.cursor.is_some() { time(sentences.first()).unwrap_or(i64::MIN) } else { i64::MIN },
-            time(sentences.get(count)).unwrap_or(i64::MAX),
+            sentences.first().filter(|_| args.cursor.is_some()).map_or(i64::MIN, |s| s.start_us),
+            sentences.get(count).map_or(i64::MAX, |s| s.start_us),
         );
-        if paged || next.is_some() {
-            sentences.truncate(count);
-            let span =
-                sentences.first().zip(sentences.last()).map(|(first, last)| (index(first, "from"), index(last, "to")));
-            for field in ["words", "pauses"] {
-                result[field]
-                    .as_array_mut()
-                    .unwrap()
-                    .retain(|entry| span.is_some_and(|(a, b)| (a..=b).contains(&word(entry))));
-            }
-        }
-        result["next_cursor"] = json!(next);
-        if matches!(args.detail, Some(TranscriptDetail::Sentences)) {
-            let object = result.as_object_mut().unwrap();
-            object.remove("words");
-            object.remove("pauses");
-        }
+        sentences.truncate(count);
+        let unavailable: Vec<_> = derived
+            .unavailable
+            .iter()
+            .map(|u| json!({"asset_id": u.asset_id, "kind": u.kind, "reason": u.reason}))
+            .collect();
+        let mut result =
+            json!({"untranscribed": derived.untranscribed, "unavailable": unavailable, "next_cursor": next});
+        let said: Vec<_> = sentences.into_iter().map(|s| s.text).collect();
+        result[if every_word { "words" } else { "sentences" }] = json!(said);
         result["transcript_key"] = json!(key);
         let cuts: Vec<_> = transcript::cut_views(&state.project, &derived)
             .into_iter()
@@ -5556,7 +5528,10 @@ mod transcript_tests {
             backend.dispatch("edit_transcript", apply, &changed).unwrap_err().to_string().contains("SPEECH_CHANGED")
         );
         let transcript = backend.get_transcript(GetTranscript::default(), &changed).unwrap();
-        assert_eq!(transcript["words"].as_array().unwrap().len(), 5);
+        let lines = |words: &Value| -> usize {
+            words.as_array().unwrap().iter().map(|sentence| sentence.as_str().unwrap().lines().count()).sum()
+        };
+        assert_eq!(lines(&transcript["words"]), 5);
         backend.host.session.end_run(&run.run_id, nuzky_session::EndAction::Keep).unwrap();
         backend.host.session.undo_run(&run.run_id).unwrap();
         assert_eq!(backend.host.session.state().unwrap().project, project);
@@ -5684,7 +5659,9 @@ mod transcript_tests {
         let shown = caption(&backend);
         assert!(shown.contains("fixed") && !shown.contains("word3"), "{shown}");
         let after = call("get_transcript", json!({})).unwrap();
-        assert_eq!(after["words"][3][3], "fixed");
+        let said: Vec<_> =
+            after["words"].as_array().unwrap().iter().flat_map(|s| s.as_str().unwrap().lines()).collect();
+        assert!(said[3].starts_with("3 ") && said[3].contains(" fixed"), "{said:?}");
         assert_eq!(after["transcript_key"], fixed["transcript_key"]);
         // The old key numbers words that read differently now.
         let stale = json!({"run_id": run_id, "transcript_key": key, "corrections": [{"i": 4, "text": "x"}]});

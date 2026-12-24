@@ -1369,12 +1369,12 @@ What is said and shown, with the time of every word.
 **Input**
 
 - `cursor` (string; optional): next_cursor of the page before.
-- `detail` (one of `"full"`, `"sentences"`; optional): sentences leaves out words and pauses, to read a long video cheaply.
+- `detail` (one of `"full"`, `"sentences"`; optional): sentences leaves out the times of single words and the pauses, to read a long video cheaply.
 - `limit` (integer; optional): Sentences per page, 1-500 (100 with a cursor); a page also ends at about 45000 characters.
 - `range_us` (array of integers; optional): Half-open timeline interval; word indices remain global.
 - `timeline` (string; optional): Another timeline than the open one, by id or name.
 
-**Output:** `words` as `[number, start, end, text]`, `sentences`, `pauses`, a `map` of the picture and the `transcript_key`. A long video comes in pages; pass `next_cursor` for the next one.
+**Output:** `words`: a string for each sentence with a line for each word, `number start-end text` in microseconds, `?` and the probability after the times of a word that was hard to hear, and `(pause N)` after a word before a silence. With `detail: "sentences"`, `sentences` instead, each `first-last start-end text`. Also a `map` of the picture and the `transcript_key`. A long video comes in pages; pass `next_cursor` for the next one.
 
 **Errors:** `SPEECH_CHANGED`, `UNKNOWN_TIMELINE`
 
@@ -1395,36 +1395,18 @@ What is said and shown, with the time of every word.
   "map": "Seconds of the timeline; places are left,top,width,height in % of the frame. free: nothing but background there and inside the Reels safe area. A letter is one view, with every time it shows. Times, p…",
   "names": [],
   "next_cursor": null,
-  "pauses": [{"after_word": 4, "gap_us": 430000}, {"after_word": 13, "gap_us": 560000}],
   "revision": 3,
-  "sentences": [
-    {
-      "end_us": 1590000,
-      "from": 0,
-      "start_us": 5000,
-      "text": "Welcome back to the channel.",
-      "to": 4
-    },
-    {
-      "end_us": 4580000,
-      "from": 5,
-      "start_us": 2020000,
-      "text": "Today we cut a short video on the laptop.",
-      "to": 13
-    },
-    "…"
-  ],
   "transcript_key": "TRANSCRIPT_KEY",
   "unavailable": [],
   "untranscribed": [],
-  "words": [[0, 5000, 510000, "Welcome"], [1, 545000, 740000, "back"], [2, 880000, 995000, "to"], "…"]
+  "words": ["0 5000-510000 Welcome\n1 545000-740000 back\n2 880000-995000 to\n…", "…"]
 }
 ```
 
 <details>
 <summary>Full description, as agents read it</summary>
 
-Read what the video says and shows: transcript_key, revision, map, words [i, start_us, end_us, text], with p after them only when recognition was unsure (under 0.6), sentences {from,to,start_us,end_us,text}, pauses {after_word,gap_us}, untranscribed asset ids, and unavailable [{asset_id, kind, reason}] for those whose words cannot show: kind missing (the file is gone; relink_media brings its words and corrections back), unreadable (the file or its transcript cannot be read, reason says why) or changed (words of it were corrected, but no transcript matches the file now; transcribing it again recognises it anew). Tell the user the reason; never transcribe a missing file. map says what the timeline shows as it is now, and files not used yet: each view with its faces, free places for text, faults and writing, what changes or where a hand reaches and when, smiles and the loudest sentences. i/from/to are global zero-based INCLUSIVE word indices valid for this transcript_key. Sentences split at phrase punctuation or gaps &gt;=600000 us; pauses include gaps &gt;=300000 us. Optional range_us=[start,end) filters results without renumbering. The result is a page of whole sentences, about 45000 characters at most: while next_cursor is not null, pass it as cursor, with the same range_us and detail, for the next page, and read every page before choosing cuts. Read long videos cheaply with detail: "sentences" and limit (1-500 sentences a page), and request full word-level detail only for the part you cut. Use word indices with edit_transcript; never map source times by hand. names lists how the user spells names they say, such as tools or brands, saved in the app (Settings › Models › Names); recognition made after a name was saved reads it as a hint, which makes the spelling likelier, never certain. A word that sounds like one of them but reads otherwise was probably misheard: check its sentence and fix it with correct_words; leave an ordinary word that only looks alike. names_error says why the user's saved names could not be read. cuts lists what cuts made from the transcript (edit_transcript, the user's Transcript panel) took out and can still bring back: {id, kind (retake, filler, hesitation, pause or manual), at_us (where it lies now, between the words around it), duration_us, text (the words it took)}; on a page, a cut comes with the sentence after it. Bring one back with apply_edits {"type":"restoreSpeechCuts","ids":[...]} in a run.
+Read what the video says and shows: transcript_key, revision, map, words, untranscribed asset ids, and unavailable [{asset_id, kind, reason}] for those whose words cannot show: kind missing (the file is gone; relink_media brings its words and corrections back), unreadable (the file or its transcript cannot be read, reason says why) or changed (words of it were corrected, but no transcript matches the file now; transcribing it again recognises it anew). Tell the user the reason; never transcribe a missing file. map says what the timeline shows as it is now, and files not used yet: each view with its faces, free places for text, faults and writing, what changes or where a hand reaches and when, smiles and the loudest sentences. words holds one string per sentence with a line for each word, i start_us-end_us text, such as "7 905000-1200000 laptop.": ?p follows the times only when recognition was unsure (its probability, under 0.6), and (pause N) ends the line of a word before a silence of N us, 300000 or more, with its speed when it plays sped up. i is the global zero-based word index valid for this transcript_key; ranges of words are INCLUSIVE. Sentences split at phrase punctuation or gaps &gt;=600000 us. Optional range_us=[start,end) answers only the sentences in it, whole and without renumbering. The result is a page of whole sentences, about 45000 characters at most: while next_cursor is not null, pass it as cursor, with the same range_us and detail, for the next page, and read every page before choosing cuts. Read long videos cheaply with detail: "sentences" and limit (1-500 sentences a page), which gives sentences instead of words, each as from-to start_us-end_us text with its first and last word index, and request full word-level detail only for the part you cut. Use word indices with edit_transcript; never map source times by hand. names lists how the user spells names they say, such as tools or brands, saved in the app (Settings › Models › Names); recognition made after a name was saved reads it as a hint, which makes the spelling likelier, never certain. A word that sounds like one of them but reads otherwise was probably misheard: check its sentence and fix it with correct_words; leave an ordinary word that only looks alike. names_error says why the user's saved names could not be read. cuts lists what cuts made from the transcript (edit_transcript, the user's Transcript panel) took out and can still bring back: {id, kind (retake, filler, hesitation, pause or manual), at_us (where it lies now, between the words around it), duration_us, text (the words it took)}; on a page, a cut comes with the sentence after it. Bring one back with apply_edits {"type":"restoreSpeechCuts","ids":[...]} in a run.
 
 </details>
 

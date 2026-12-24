@@ -916,56 +916,64 @@ pub fn sentences(words: &[TimelineWord]) -> Vec<[usize; 2]> {
     sentences
 }
 
-pub fn summary(derived: &Derived, range: Option<[i64; 2]>) -> Result<Value> {
+/// The words as plugins read them in `ctx.words`.
+pub fn plugin_words(words: &[TimelineWord]) -> Vec<Value> {
+    let words = words.iter().enumerate();
+    words.map(|(i, w)| json!({"i":i,"start_us":w.start_us,"end_us":w.end_us,"text":w.text,"p":w.probability})).collect()
+}
+
+/// A sentence as an agent reads it.
+pub(crate) struct Sentence {
+    pub from: usize,
+    pub start_us: i64,
+    pub text: String,
+}
+
+/// The sentences in `range`. With `every_word` each word has a line of its own, `i start_us-end_us text`, so it is said
+/// once and beside its time, and a sentence also counts as in `range` for the pause after it; without, a sentence is
+/// `from-to start_us-end_us text`. Words that follow one another on one line made Claude take a neighbour's time.
+pub(crate) fn read_sentences(
+    derived: &Derived,
+    sped: &[SpedPause],
+    range: Option<[i64; 2]>,
+    every_word: bool,
+) -> Result<Vec<Sentence>> {
     if let Some([start, end]) = range {
         ensure!(start >= 0 && end > start, "INVALID_RANGE: expected [start_us,end_us)");
     }
-    let visible = |start, end| range.is_none_or(|[a, b]| start < b && end > a);
     let words = &derived.words;
-    let numbered: Vec<_> = words
-        .iter()
-        .enumerate()
-        .filter(|(_, w)| visible(w.start_us, w.end_us))
-        .map(|(i, w)| json!({"i":i,"start_us":w.start_us,"end_us":w.end_us,"text":w.text,"p":w.probability}))
-        .collect();
-    let sentences: Vec<_> = sentences(words)
-        .into_iter()
-        .filter(|&[from, to]| visible(words[from].start_us, words[to].end_us))
-        .map(|[from, to]| {
-            json!({"from":from,"to":to,"start_us":words[from].start_us,"end_us":words[to].end_us,
-            "text":words[from..=to].iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" ")})
-        })
-        .collect();
-    let pauses: Vec<_> = words
-        .windows(2)
-        .enumerate()
-        .filter_map(|(i, pair)| {
-            let gap = pair[1].start_us - pair[0].end_us;
-            (gap >= PAUSE_GAP_US && visible(pair[0].end_us, pair[1].start_us))
-                .then(|| json!({"after_word":i,"gap_us":gap}))
-        })
-        .collect();
-    let unavailable: Vec<_> = derived
-        .unavailable
-        .iter()
-        .map(|u| json!({"asset_id": u.asset_id, "kind": u.kind, "reason": u.reason}))
-        .collect();
-    Ok(
-        json!({"words":numbered,"sentences":sentences,"pauses":pauses,"untranscribed":derived.untranscribed,"unavailable":unavailable}),
-    )
-}
-
-/// The words of `summary` as an agent reads them: [i, start_us, end_us, text], with the probability after them only
-/// when recognition was unsure. An object a word took most of what a transcript costs an agent.
-pub(crate) fn compact_words(words: &mut [Value]) {
-    for word in words {
-        let mut row = vec![word["i"].take(), word["start_us"].take(), word["end_us"].take()];
-        row.push(json!(word["text"].as_str().unwrap_or_default().trim()));
-        if let Some(p) = word["p"].as_f64().filter(|p| *p < UNSURE) {
-            row.push(json!((p * 100.0).round() / 100.0));
+    let next_start = |i: usize| words.get(i + 1).map(|next| next.start_us);
+    let pause_end = |i: usize| next_start(i).filter(|next| next - words[i].end_us >= PAUSE_GAP_US);
+    let marked = |i: usize| {
+        let word = &words[i];
+        let mut text = format!("{i} {}-{}", word.start_us, word.end_us);
+        if f64::from(word.probability) < UNSURE {
+            text += &format!("?{:.2}", word.probability);
         }
-        *word = json!(row);
-    }
+        text = format!("{text} {}", word.text.trim());
+        if let Some(end) = pause_end(i) {
+            let fast = sped.iter().find(|s| word.end_us <= s.start_us && s.end_us <= end);
+            let speed = fast.map(|s| format!(", sped up {}x", (s.speed * 100.0).round() / 100.0)).unwrap_or_default();
+            text += &format!(" (pause {}{speed})", end - word.end_us);
+        }
+        text
+    };
+    let all = sentences(words).into_iter().map(|[from, to]| {
+        let (start_us, end_us) = (words[from].start_us, words[to].end_us);
+        let until = pause_end(to).filter(|_| every_word).unwrap_or(end_us);
+        let text = match every_word {
+            true => (from..=to).map(marked).collect::<Vec<_>>().join("\n"),
+            false => {
+                let said: Vec<_> = words[from..=to].iter().map(|w| w.text.trim()).collect();
+                format!("{from}-{to} {start_us}-{end_us} {}", said.join(" "))
+            }
+        };
+        (until, Sentence { from, start_us, text })
+    });
+    Ok(all
+        .filter(|(until, said)| range.is_none_or(|[a, b]| said.start_us < b && *until > a))
+        .map(|(_, said)| said)
+        .collect())
 }
 
 const UNSURE: f64 = 0.6;
@@ -2900,11 +2908,22 @@ pub(crate) mod tests {
         let words = map_words(&project, &sources);
         assert_eq!(words.len(), 5);
         assert_eq!(words[3].start_us, 3_250_000);
-        let data =
-            summary(&Derived { sources, words: words.clone(), ..Derived::default() }, Some([3_000_000, 5_000_000]))
-                .unwrap();
-        assert_eq!(data["words"][0]["i"], 3);
-        assert_eq!(data["words"][0]["text"], "word6");
+        let mut derived = Derived { sources, words: words.clone(), ..Derived::default() };
+        derived.words[3].probability = 0.41;
+        let read = |range, every_word| {
+            let sped = [SpedPause { start_us: 3_600_000, end_us: 3_700_000, speed: 4.0, was_us: 400_000 }];
+            read_sentences(&derived, &sped, Some(range), every_word).unwrap().into_iter().map(|s| s.text).collect()
+        };
+        let said: Vec<String> = read([3_000_000, 5_000_000], true);
+        assert_eq!(
+            said,
+            [
+                "2 2500000-2900000 word2. (pause 350000)",
+                "3 3250000-3450000?0.41 word6 (pause 300000, sped up 4x)\n4 3750000-3950000 word7"
+            ]
+        );
+        let whole: Vec<String> = read([3_000_000, 5_000_000], false);
+        assert_eq!(whole, ["3-4 3250000-3950000 word6 word7"]);
         let (edit, _) = caption_edit(
             &words,
             &[],

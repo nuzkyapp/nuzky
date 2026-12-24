@@ -896,9 +896,14 @@ class win32:
 
 
 def named_words(tool, result):
-    """get_transcript's words by name; an agent reads them as [i, start_us, end_us, text, p when it is low]."""
+    """get_transcript's words by name; an agent reads each as `i start_us-end_us?p text (pause N)` on its own line."""
     if tool == 'get_transcript' and 'words' in result:
-        result['words'] = [dict(zip(('i', 'start_us', 'end_us', 'text'), word)) for word in result['words']]
+        words = []
+        for line in '\n'.join(result['words']).split('\n') if result['words'] else []:
+            i, span, text = line.split(' ', 2)
+            start, end = span.split('?')[0].split('-')
+            words.append({'i': int(i), 'start_us': int(start), 'end_us': int(end), 'text': text.split(' (pause ')[0]})
+        result['words'] = words
     return result
 
 

@@ -159,9 +159,9 @@ fn quality(backend: &Backend, export: Option<&Value>, sample: bool) -> Vec<Strin
             problems.push(format!("clip {} shows the picture at scale {scale:.2}, not filling the frame", clip.id));
         }
     }
-    let transcript = structured(backend, "get_transcript", json!({}));
+    let transcript = crate::transcript::by_name("get_transcript", structured(backend, "get_transcript", json!({})));
     let words = transcript["words"].as_array().cloned().unwrap_or_default();
-    let text = words_of(&words.iter().filter_map(|w| w[3].as_str()).collect::<Vec<_>>().join(" "));
+    let text = words_of(&words.iter().filter_map(|w| w["text"].as_str()).collect::<Vec<_>>().join(" "));
     if sample && text.contains(RETAKE) {
         problems.push("the restarted sentence is still there".into());
     }
@@ -175,10 +175,10 @@ fn quality(backend: &Backend, export: Option<&Value>, sample: bool) -> Vec<Strin
     let uncaptioned: Vec<&str> = words
         .iter()
         .filter(|word| {
-            let middle = (word[1].as_i64().unwrap() + word[2].as_i64().unwrap()) / 2;
+            let middle = (word["start_us"].as_i64().unwrap() + word["end_us"].as_i64().unwrap()) / 2;
             !captions.iter().any(|(start, end)| (*start..*end).contains(&middle))
         })
-        .filter_map(|word| word[3].as_str())
+        .filter_map(|word| word["text"].as_str())
         .collect();
     if !uncaptioned.is_empty() {
         problems.push(format!("{} words without a caption: {}", uncaptioned.len(), uncaptioned.join(" ")));
@@ -318,7 +318,8 @@ fn a_rough_cut_of_the_sample_costs_this_many_tokens() {
     let answers = answers(&USAGE.lock().unwrap());
     let checker = Backend::shared(host.clone(), &project, Client { id: new_id(), access: Access::ReadOnly }).unwrap();
     let problems = quality(&checker, tools.export.lock().unwrap().as_ref(), video.is_none());
-    let sentences = structured(&checker, "get_transcript", json!({"detail": "sentences"}))["sentences"].clone();
+    let sentences = structured(&checker, "get_transcript", json!({"detail": "sentences"}));
+    let sentences = crate::transcript::by_name("get_transcript", sentences)["sentences"].clone();
     let said: Vec<&str> = sentences.as_array().into_iter().flatten().filter_map(|s| s["text"].as_str()).collect();
     let calls = tools.calls.lock().unwrap().clone();
     let input: u64 = answers.iter().map(|a| a.0).sum();

@@ -1082,7 +1082,7 @@ pub(crate) fn prepare(
             "TRANSCRIPT_MISSING: {} needs the words; transcribe the video first",
             manifest.name
         );
-        ctx["words"] = crate::transcript::summary(&derived, None)?["words"].take();
+        ctx["words"] = json!(crate::transcript::plugin_words(&derived.words));
         ctx["transcriptKey"] = json!(crate::transcript::word_key(&state.project, &derived.words));
     }
     Ok(Prepared { manifest, script, ctx, media, folder, dir, files: vec![], staged: HashMap::new(), reach })

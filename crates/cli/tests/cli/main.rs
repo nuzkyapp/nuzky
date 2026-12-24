@@ -8,3 +8,4 @@ mod reference;
 mod slow_decoding;
 mod timeline_export;
 mod token_usage;
+mod transcript;
