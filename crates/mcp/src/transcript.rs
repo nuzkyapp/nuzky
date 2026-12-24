@@ -1975,7 +1975,7 @@ pub fn caption_corrections(
                 .and_then(|range| matching.iter().find(|&&(start, _)| start == range.start));
             let Some(&(start, end)) = spoken.or(matching.get(before)).or(matching.last()) else { continue };
             found = true;
-            plan(&mut planned, clip, start, end, replaced(&shown[start..end], &made[index].text, text));
+            plan(&mut planned, clip, start, end, replaced(&shown[start..end], [&word.text, &made[index].text], text));
         }
         if !found {
             kept.extend(split_correction(&mut planned, captions().collect(), word, text));
@@ -2092,10 +2092,10 @@ fn tokens(text: &str) -> Vec<(usize, &str)> {
     found
 }
 
-/// A caption word that reads as Nuzky `made` it takes the correction as it is. One edited by hand
-/// keeps its own punctuation around the corrected word and its capital first letter.
-fn replaced(token: &str, made: &str, text: &str) -> String {
-    if token == made {
+/// A caption word that reads as Nuzky `made` it, as recognised or with the capital of a sentence, takes the correction as
+/// it is. One edited by hand keeps its own punctuation around the corrected word and its capital first letter.
+fn replaced(token: &str, made: [&str; 2], text: &str) -> String {
+    if made.contains(&token) {
         return text.to_owned();
     }
     let edge = |c: char| !c.is_alphanumeric();
