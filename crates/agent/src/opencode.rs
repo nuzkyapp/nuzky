@@ -4,13 +4,14 @@
 
 use crate::discover::{agent_path, finish};
 use crate::event::{AgentEvent, ErrorCode, ToolStatus};
+use crate::offer::{self, OFFERED_VAR};
 use crate::turn::{SYSTEM, Step, TurnRequest};
 use crate::user_env::user_command;
 use anyhow::Context as _;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -36,10 +37,38 @@ fn major(version: Option<&str>) -> Result<Major, String> {
     }
 }
 
+/// What the model is told when it starts with only the tools every request needs.
+const MORE_TOOLS: &str = "You start with the tools every request needs; any other Nuzky tool is yours from the step after \
+a topic of the guide or an answer names it, so read the guide's topic before you work on it.";
+
+/// The first OpenCode 1 and 2 checked to take tools a server adds in the middle of a message.
+const TAKES_MORE_TOOLS: [(u32, u32, u32); 2] = [(1, 18, 34), (2, 6, 6)];
+
+fn takes_more_tools(version: Option<&str>) -> bool {
+    let mut parts = version.unwrap_or_default().split('.').map(|part| part.parse::<u32>().ok());
+    let (Some(Some(major)), Some(Some(minor)), Some(Some(patch))) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    TAKES_MORE_TOOLS.iter().any(|first| first.0 == major && (major, minor, patch) >= *first)
+}
+
+/// The conversation's list of tools, for an OpenCode that takes more of them as it works.
+fn offered(req: &TurnRequest) -> Option<PathBuf> {
+    offer::list(req).filter(|_| takes_more_tools(req.version.as_deref()))
+}
+
+fn system(req: &TurnRequest) -> String {
+    if offered(req).is_some() { format!("{SYSTEM} {MORE_TOOLS}") } else { SYSTEM.to_owned() }
+}
+
 fn bridge(req: &TurnRequest) -> (Vec<String>, serde_json::Map<String, Value>) {
     let command =
         std::iter::once(req.mcp.command.to_string_lossy().into_owned()).chain(req.mcp.args.iter().cloned()).collect();
-    (command, req.mcp.env.iter().map(|(k, v)| (k.clone(), json!(v))).collect())
+    let mut env: serde_json::Map<_, _> = req.mcp.env.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+    if let Some(file) = offered(req) {
+        env.insert(OFFERED_VAR.into(), json!(file));
+    }
+    (command, env)
 }
 
 /// Everything Nuzky grants for the turn. It goes in `OPENCODE_CONFIG_CONTENT`, not in a file, so two windows'
@@ -57,7 +86,7 @@ fn config(req: &TurnRequest) -> Value {
         "mcp": {"nuzky": {"type": "local", "command": command, "enabled": true, "environment": environment}},
         // In place of OpenCode's own agents, whose prompts are about coding with its shell and files. An agent's
         // rules are read after every config's, ~/.opencode/opencode.json's included, which OpenCode always loads.
-        "agent": {AGENT: {"mode": "primary", "prompt": SYSTEM, "permission": permission}},
+        "agent": {AGENT: {"mode": "primary", "prompt": system(req), "permission": permission}},
         "permission": permission,
     })
 }
@@ -77,7 +106,7 @@ fn config_2(req: &TurnRequest) -> Value {
     // The last matching rule wins, and a wholly denied tool is not offered to the model. Only Nuzky's own agent may
     // call Nuzky's tools, and it is not the default one, which a conversation of the user's own would run as.
     config["agents"] = json!({AGENT: {
-        "mode": "primary", "system": SYSTEM, "permissions": [rule("*", "deny"), rule("nuzky_*", "allow")],
+        "mode": "primary", "system": system(req), "permissions": [rule("*", "deny"), rule("nuzky_*", "allow")],
     }});
     config
 }
@@ -215,6 +244,7 @@ pub(crate) fn command(req: &TurnRequest) -> anyhow::Result<Command> {
     if major == Major::Two && req.resume && gone(req) {
         anyhow::bail!("SESSION_GONE: OpenCode no longer has this chat.");
     }
+    offer::start(req, offered(req)).context("Preparing the AI panel's folder")?;
     let mut c = user_command(&req.exe);
     isolate(&mut c, &req.cwd, major);
     c.env("PATH", agent_path());
@@ -338,6 +368,8 @@ pub(crate) struct Parser {
     kept: bool,
     /// Whether OpenCode 2 has yet to show that the model got Nuzky's tools.
     unproven: bool,
+    /// The conversation's list of tools, which later turns find by the conversation OpenCode names.
+    list: Option<PathBuf>,
 }
 
 pub(crate) const SIGNED_OUT: &str = "OpenCode isn't signed in to a provider.";
@@ -384,11 +416,24 @@ fn code(error: &Value, message: &str) -> ErrorCode {
 
 impl Parser {
     pub(crate) fn new(req: &TurnRequest) -> Parser {
-        Parser { session: session(req), kept: false, unproven: major(req.version.as_deref()) == Ok(Major::Two) }
+        let parser = Parser {
+            session: session(req),
+            kept: false,
+            unproven: major(req.version.as_deref()) == Ok(Major::Two),
+            list: offered(req),
+        };
+        parser.remember_list();
+        parser
     }
 
     pub(crate) fn for_question() -> Parser {
-        Parser { session: None, kept: false, unproven: false }
+        Parser { session: None, kept: false, unproven: false, list: None }
+    }
+
+    fn remember_list(&self) {
+        if let (Some(session), Some(list)) = (&self.session, &self.list) {
+            offer::remember(session, list);
+        }
     }
 
     /// The conversation the next message resumes, once OpenCode has kept it.
@@ -409,8 +454,11 @@ impl Parser {
 
     pub(crate) fn line(&mut self, line: &str) -> Vec<Step> {
         let Ok(v) = serde_json::from_str::<Value>(line) else { return Vec::new() };
-        if let Some(session) = v["sessionID"].as_str().filter(|s| !s.is_empty()) {
+        if let Some(session) = v["sessionID"].as_str().filter(|s| !s.is_empty())
+            && self.session.as_deref() != Some(session)
+        {
             self.session = Some(session.to_owned());
+            self.remember_list();
         }
         match v["type"].as_str() {
             Some("text") => {
@@ -604,7 +652,9 @@ mod tests {
 
     #[test]
     fn opencode_2_gets_only_nuzkys_tools_a_private_server_and_an_id_of_nuzkys() {
-        let c = command(&request("2.6.6")).unwrap();
+        let folder = std::env::temp_dir().join(format!("nuzky-opencode-2-{}", std::process::id()));
+        let c = command(&TurnRequest { cwd: folder.clone(), ..request("2.6.6") }).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!(
             args(&c),
             [
@@ -627,12 +677,16 @@ mod tests {
             config["mcp"],
             json!({"servers": {"nuzky": {
                 "type": "local", "command": ["/opt/Nuzky app", "mcp", "--project", "/home/u/a b.nuzky"],
-                "environment": {"XDG_RUNTIME_DIR": "/run/user/1000"}, "codemode": false, "protocol": "legacy",
+                "environment": {
+                    "XDG_RUNTIME_DIR": "/run/user/1000",
+                    OFFERED_VAR: folder.join("offered-tools").join("6f1b1f0e-51ab"),
+                },
+                "codemode": false, "protocol": "legacy",
             }}})
         );
         assert_eq!(
             config["agents"],
-            json!({"nuzky-panel": {"mode": "primary", "system": SYSTEM,
+            json!({"nuzky-panel": {"mode": "primary", "system": format!("{SYSTEM} {MORE_TOOLS}"),
                 "permissions": [deny, {"action": "nuzky_*", "resource": "*", "effect": "allow"}]}})
         );
         // A conversation of the user's own, which a scheduled prompt could wake, must not get Nuzky's tools.
@@ -642,10 +696,44 @@ mod tests {
             let denied = json!({"action": action, "resource": "*", "effect": "deny"});
             assert!(config["policies"].as_array().unwrap().contains(&denied), "{action}");
         }
-        for folder in ["XDG_CONFIG_HOME", "OPENCODE_TEST_HOME", "PWD"] {
-            assert_eq!(env(&c, folder), Some(Some("/run/user/1000/nuzky-agent".into())), "{folder}");
+        for name in ["XDG_CONFIG_HOME", "OPENCODE_TEST_HOME", "PWD"] {
+            assert_eq!(env(&c, name), Some(folder.to_str().map(str::to_owned)), "{name}");
         }
         assert_eq!(env(&c, "OPENCODE_FLAGS"), Some(None));
+    }
+
+    #[test]
+    fn a_conversation_keeps_its_own_tools_and_one_nuzky_lost_track_of_gets_all() {
+        let folder = std::env::temp_dir().join(format!("nuzky-opencode-{}", std::process::id()));
+        let of = |version: &str, session: &str, resume: bool, text: &str| {
+            let mut req = TurnRequest { session: session.into(), resume, cwd: folder.clone(), ..request(version) };
+            req.prompt.text = text.into();
+            req.mcp.tools = json!([{"name": "analyze"}, {"name": "export_video"}, {"name": "zoom_on_clicks"}]);
+            offer::start(&req, offered(&req)).unwrap();
+            let config = if version.starts_with('2') { config_2(&req) } else { config(&req) };
+            assert_eq!(config.to_string().contains(MORE_TOOLS), offered(&req).is_some(), "{version}");
+            (Parser::new(&req), offered(&req))
+        };
+        let lines = |list: &Option<PathBuf>| std::fs::read_to_string(list.as_ref().unwrap()).unwrap();
+        for version in ["1.18.34", "1.20.0", "2.6.6"] {
+            let conversation = |n: u32| format!("ses_{n}{}", version.replace('.', ""));
+            let line = |n: u32| format!(r#"{{"type":"step_start","sessionID":"{}"}}"#, conversation(n));
+            let (mut parser, first) = of(version, "first", false, "Cut it");
+            assert_eq!(lines(&first), "", "{version}");
+            parser.line(&line(1));
+            std::fs::write(first.as_ref().unwrap(), "analyze\n").unwrap();
+            // Another chat of the same window has a list of its own, with what its message names.
+            let (mut parser, second) = of(version, "second", false, "Call export_video");
+            parser.line(&line(2));
+            assert_eq!(lines(&second), "export_video\n", "{version}");
+            let (_, again) = of(version, &conversation(1), true, "Now analyze, then zoom_on_clicks");
+            assert_eq!((lines(&again).as_str(), &again), ("analyze\nzoom_on_clicks\n", &first), "{version}");
+            assert_eq!(of(version, "ses_before_nuzky_started", true, "Go on").1, None, "{version}");
+        }
+        for version in ["1.18.33", "2.6.5", "2.6", "dev"] {
+            assert_eq!(of(version, "old", false, "Cut it").1, None, "{version}");
+        }
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

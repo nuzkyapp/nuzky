@@ -1407,6 +1407,42 @@ fn the_guide_is_read_by_topic_and_every_description_fits_a_client() {
     c.finish();
 }
 
+/// OpenCode in the panel takes more tools as it works. Each of its messages has a server of its own, and one that lost
+/// the conversation's list must not leave the agent without a tool it has read about.
+#[test]
+fn tools_come_once_an_answer_names_them_and_stay_for_the_next_message_over_stdio() {
+    let dir = std::env::temp_dir().join(format!("nuzky-mcp-{}", new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let project = dir.join("project.nuzky");
+    std::fs::write(&project, serde_json::to_vec(&Project::new("Original")).unwrap()).unwrap();
+    let list = dir.join("offered");
+    std::fs::write(&list, "").unwrap();
+    let message = || Client::spawn_at_env(dir.clone(), &project, false, None, &[(nuzky_agent::OFFERED_VAR, &list)]);
+    let names = |c: &mut Client| -> Vec<String> {
+        let listed = c.rpc("tools/list", json!({}));
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        tools.iter().map(|tool| tool["name"].as_str().unwrap().to_owned()).collect()
+    };
+    let has = |names: &[String], name: &str| names.iter().any(|known| known == name);
+    let mut first = message();
+    assert_eq!(first.init["result"]["capabilities"]["tools"]["listChanged"], true);
+    let start = names(&mut first);
+    assert!(has(&start, "get_guide") && has(&start, "job") && !has(&start, "rough_cut"), "{start:?}");
+    first.rpc("tools/call", json!({"name": "get_guide", "arguments": {"topics": ["cut"]}}));
+    let more = names(&mut first);
+    assert!(has(&more, "rough_cut") && has(&more, "analyze") && !has(&more, "cut_to_beats"), "{more:?}");
+    first.finish();
+    first.dir = PathBuf::new();
+    let mut second = message();
+    assert_eq!(names(&mut second), more);
+    second.finish();
+    second.dir = PathBuf::new();
+    std::fs::remove_file(&list).unwrap();
+    let mut lost = message();
+    assert_eq!(names(&mut lost).len(), nuzky_mcp::tool_list().unwrap().as_array().unwrap().len());
+    lost.finish();
+}
+
 /// Every request of an agent sends its tools again, so their size decides most of what a message uses of the user's plan
 /// (docs/AI-ARCHITECTURE.md, What a request costs). scripts/token-usage.py measures the tokens of a whole message; this
 /// keeps the characters from growing back unnoticed, and keeps every tool the panel's own turns hold back reachable.

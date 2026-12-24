@@ -449,7 +449,10 @@ fn cli_request(
         .filter_map(|var| std::env::var(var).ok().map(|value| (var.to_owned(), value)))
         .collect();
     env.push((nuzky_mcp::bridge::CONVERSATION_VAR.to_owned(), owner));
-    let tools = if agent == AgentId::Antigravity { nuzky_mcp::tool_list().map_err(err)? } else { Value::Null };
+    let tools = match agent {
+        AgentId::Antigravity | AgentId::Opencode => nuzky_mcp::tool_list().map_err(err)?,
+        _ => Value::Null,
+    };
     let instructions = match agent {
         AgentId::Antigravity | AgentId::Claude | AgentId::Codex => nuzky_mcp::instructions(),
         _ => String::new(),

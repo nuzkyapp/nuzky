@@ -369,8 +369,8 @@ fn in_panel(spec: &Spec, host: &Arc<Host>, project: &Path, steps: &mut Vec<Value
                         ("XDG_RUNTIME_DIR".into(), runtime),
                         (nuzky_mcp::bridge::CONVERSATION_VAR.into(), conversation.owner),
                     ],
-                    tools: Value::Null,
                     // As agent_panel.rs does: the others read them from the MCP server.
+                    tools: if agent == AgentId::Opencode { nuzky_mcp::tool_list().unwrap() } else { Value::Null },
                     instructions: match agent {
                         AgentId::Claude | AgentId::Codex => nuzky_mcp::instructions(),
                         _ => String::new(),
