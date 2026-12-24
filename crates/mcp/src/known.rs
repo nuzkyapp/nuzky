@@ -82,6 +82,7 @@ impl Known {
             Task::Reels => vec![self.state(), self.sentences(MOST_PAGES), Self::topic("reels")],
             Task::Plugin => vec![
                 self.state(),
+                Self::topic("plugins"),
                 self.answer("list_plugins", json!({"guide": true}))
                     .map(|(text, _)| format!("list_plugins(guide: true) answers:\n{text}")),
             ],

@@ -198,10 +198,13 @@ On 24 Dec 2026 the panel's buttons began to send what their work needs with the 
 | Translate captions, 61 s | 75,940 → 53,987 | 379,203 → 302,708 |
 | Suggest chapters, 7.5 min | 96,541 → 60,858 | 366,436 → 315,538 |
 | Find reels, 7.5 min | 136,873 → 97,735 | 453,796 → 411,553 |
+| Make a suggested plugin | 196,645 → 189,270 | 535,057 → 409,127 |
 | Make a thumbnail, with a style | 430,329 → 394,741 | 787,344 → 723,805 |
 | Three agents share captions and titles | | 2,852,019 → 2,486,197 |
 
-The runs of the last two vary by more than they save. What is certain there is that no agent reads the state it was sent: with three agents `get_state` was called 1.7 times instead of 6.7. A judge who did not know which was which gave the translations and the chapters after the change the same or a higher score with both agents.
+ChatGPT's plugins and the last two rows vary by more than they save. What is certain is that no agent reads again what it was sent: with three agents `get_state` was called 1.7 times instead of 6.7. A judge who did not know which was which gave the translations and the chapters after the change the same or a higher score with both agents.
+
+The guide to writing plugins in parts, the agent naming those it needs, was tried the same day and left out: over three kinds of plugins it saved ChatGPT 8 to 32 %, but Claude took a round more and 5 to 11 % more input, and 17 of 18 plugins passed at the first save instead of all 18.
 
 ### What a client keeps
 
