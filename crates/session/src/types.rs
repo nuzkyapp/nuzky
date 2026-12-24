@@ -91,7 +91,13 @@ pub struct EditResult {
     /// What an agent's batch left wrong in each graphic it added or changed; empty outside a run.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub graphics: Vec<GraphicFindings>,
+    /// What `apply_prepared` was asked to tell of the batch.
+    #[serde(skip)]
+    pub told: serde_json::Value,
 }
+
+/// Tells the agent that sent a batch what it did, from the project before and after it.
+pub type Tell<'a> = &'a dyn Fn(&Project, &Project, &EditOutcome) -> serde_json::Value;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct GraphicFindings {

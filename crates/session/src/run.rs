@@ -155,7 +155,7 @@ impl ProjectSession {
         expect: Expect,
     ) -> Result<EditResult> {
         let asked = serde_json::to_value(&cmds).context("Serializing edit request")?;
-        self.apply_prepared(run_id, request_id, asked, cmds, expect)
+        self.apply_prepared(run_id, request_id, asked, cmds, expect, None)
     }
 
     /// Whether this request of the run was applied before, so its edits need no preparing again.
@@ -164,7 +164,7 @@ impl ProjectSession {
     }
 
     /// `apply_edits` for edits that something was added to since the agent asked for them: a retry is known by `asked`,
-    /// the edits as they were sent.
+    /// the edits as they were sent. The result has what `tell` says of the batch, also for a retry.
     pub fn apply_prepared(
         &self,
         run_id: &str,
@@ -172,6 +172,7 @@ impl ProjectSession {
         asked: serde_json::Value,
         cmds: Vec<EditCmd>,
         expect: Expect,
+        tell: Option<Tell>,
     ) -> Result<EditResult> {
         let mut inner = self.inner.lock().unwrap();
         inner.writable()?;
@@ -197,7 +198,7 @@ impl ProjectSession {
         inner.check_expect(&expect)?;
         let origin = inner.run_origin()?;
         let cmds = inner.on_timeline(cmds, &expect);
-        let mut result = inner.apply(cmds, Some(run_key(run_id)), origin)?;
+        let mut result = inner.apply(cmds, Some(run_key(run_id)), origin, tell)?;
         let project = match &expect.timeline {
             Some(id) => &inner.editor.project.viewing(id)?,
             None => &inner.editor.project,

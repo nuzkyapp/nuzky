@@ -18,15 +18,6 @@ struct Client {
     dir: PathBuf,
     seq: u64,
 }
-/// Words of get_transcript by name; an agent reads them as [i, start_us, end_us, text], and p when it is low.
-fn with_named_words(tool: &str, mut result: Value) -> Value {
-    if tool == "get_transcript" {
-        for word in result.get_mut("words").and_then(Value::as_array_mut).into_iter().flatten() {
-            *word = json!({"i": word[0], "start_us": word[1], "end_us": word[2], "text": word[3], "p": word[4]});
-        }
-    }
-    result
-}
 
 impl Client {
     fn new(write: bool) -> Self {
@@ -142,7 +133,7 @@ impl Client {
         let result = self.rpc("tools/call", json!({"name":tool,"arguments":args}));
         assert!(result.get("error").is_none(), "{result}");
         assert_ne!(result["result"]["isError"], true, "{result}");
-        with_named_words(tool, result["result"]["structuredContent"].clone())
+        crate::named(tool, result["result"]["structuredContent"].clone())
     }
     /// The message of a call that must fail.
     fn error(&mut self, tool: &str, args: Value) -> String {
@@ -1620,7 +1611,8 @@ fn place_take(c: &mut Client, duration_us: i64, said: &[(&str, i64, i64)], run_i
 
 /// Each caption clip's id, text, and whether its timed words still spell it, so karaoke highlights it.
 fn caption_clips(c: &mut Client) -> Vec<(String, String, bool)> {
-    let state = c.call("get_state", json!({"range":{"startUs":0,"endUs":i64::MAX}}));
+    let ids = crate::every_clip(&c.call("get_state", json!({})));
+    let state = c.call("get_state", ids);
     let track = state["tracks"].as_array().unwrap().iter().find(|t| t["name"] == "Captions").unwrap().clone();
     track["clips"]
         .as_array()
@@ -1665,8 +1657,10 @@ fn captions_translate_into_a_track_of_their_own_over_stdio() {
     let made = c.call("translate_captions", write(&read["key"], &translations));
     assert_eq!(c.call("get_state", json!({}))["duration_us"], length, "the last translation ends with the video");
 
-    let tracks =
-        |c: &mut Client| c.call("get_state", json!({"range": {"startUs": 0, "endUs": i64::MAX}}))["tracks"].clone();
+    let tracks = |c: &mut Client| {
+        let ids = crate::every_clip(&c.call("get_state", json!({})));
+        c.call("get_state", ids)["tracks"].clone()
+    };
     let english =
         |tracks: &Value| tracks.as_array().unwrap().iter().find(|t| t["translation"] == "en").unwrap().clone();
     let state = tracks(&mut c);
@@ -2003,7 +1997,8 @@ fn transcribe_edit_and_caption_real_media_over_stdio() {
     );
     let karaoke = c.call("build_captions", json!({"run_id":run["run_id"],"style_preset":"karaoke"}));
     assert_eq!(karaoke["caption_count"], captions["caption_count"]);
-    let state = c.call("get_state", json!({"range":{"startUs":0,"endUs":i64::MAX}}));
+    let ids = crate::every_clip(&c.call("get_state", json!({})));
+    let state = c.call("get_state", ids);
     let track = state["tracks"].as_array().unwrap().iter().find(|t| t["name"] == "Captions").unwrap();
     for clip in track["clips"].as_array().unwrap() {
         let content = &clip["content"];
@@ -2530,7 +2525,7 @@ fn cover_tools_name_missing_models_and_never_download_them() {
     assert!(sine.unwrap().success());
     let sound = c.call("import_media", json!({"run_id":run,"paths":[wav]}))["asset_ids"][0].clone();
     let add = json!([{"type":"addClip","assetId":sound}]);
-    let placed = c.call("apply_edits", json!({"run_id":run,"request_id":"s","edits":add}))["select"][0].clone();
+    let placed = c.call("apply_edits", json!({"run_id":run,"request_id":"s","edits":add}))["created"][0][0].clone();
     let before = c.call("get_state", json!({}))["revision"].clone();
     let split = c.error("split_voice", json!({"run_id":run,"clip_ids":[placed]}));
     assert!(split.contains("MODEL_MISSING") && split.contains("nuzky vision-models separation"), "{split}");

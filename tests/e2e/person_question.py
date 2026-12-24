@@ -54,7 +54,7 @@ def person_question(r):
     picture = ask(bridge, 'inspect_frames', {'times_us': [1_500_000]})
     r.check('after Not now the picture says so at once', picture['error'] and 'MODEL_DECLINED' in picture['text'] and '3D scene' in picture['text'] and picture['seconds'] < 3, picture)
     flat = {**STAGE, 'three': {**STAGE['three'], 'objects': STAGE['three']['objects'][:1]}}
-    clip = answer['data']['select'][0]
+    clip = answer['data']['created'][0][0]
     change = ask(bridge, 'apply_edits', {'run_id': run, 'request_id': 'two', 'edits': [{'type': 'updateGraphic', 'clipId': clip, 'scene': flat}]})
     r.check('the agent takes the speaker out', not change['error'], change)
     picture = ask(bridge, 'inspect_frames', {'times_us': [1_500_000]})

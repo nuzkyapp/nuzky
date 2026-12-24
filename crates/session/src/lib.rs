@@ -333,7 +333,7 @@ impl ProjectSession {
         );
         inner.check_expect(&expect)?;
         let cmds = inner.on_timeline(cmds, &expect);
-        let result = inner.apply(cmds, coalesce, Origin::User)?;
+        let result = inner.apply(cmds, coalesce, Origin::User, None)?;
         inner.schedule()?;
         Ok(result)
     }
@@ -353,7 +353,7 @@ impl ProjectSession {
         let open = inner.editor.project.open_timeline().0.to_owned();
         inner.record();
         inner.editor.undo();
-        match inner.apply(cmds, None, Origin::User) {
+        match inner.apply(cmds, None, Origin::User, None) {
             Ok(result) => {
                 inner.schedule()?;
                 Ok(result)
@@ -521,7 +521,13 @@ impl Inner {
         cmds
     }
 
-    fn apply(&mut self, cmds: Vec<EditCmd>, coalesce: Option<String>, origin: Origin) -> Result<EditResult> {
+    fn apply(
+        &mut self,
+        cmds: Vec<EditCmd>,
+        coalesce: Option<String>,
+        origin: Origin,
+        tell: Option<Tell>,
+    ) -> Result<EditResult> {
         // An edit that starts a new undo step ends the one before, which becomes a version.
         let continues = coalesce.is_some() && self.editor.coalescing() == coalesce.as_deref();
         let keyed = coalesce.is_some();
@@ -541,6 +547,7 @@ impl Inner {
         .map_err(|error| anyhow::anyhow!("EDIT_REJECTED: {error:#}"))?;
         outcome.select.retain(|id| self.editor.project.all_tracks().any(|t| t.clips.iter().any(|c| &c.id == id)));
         let (changed, clips) = changes(&before, &self.editor.project, &outcome);
+        let told = tell.map(|tell| tell(&before, &self.editor.project, &outcome)).unwrap_or_default();
         if self.editor.project.same_as(&before) {
             if self.editor.project.open_timeline() != before.open_timeline() {
                 self.changed(origin);
@@ -561,7 +568,7 @@ impl Inner {
                 self.record();
             }
         }
-        Ok(EditResult { stamp: self.stamp(), outcome, changed, clips, graphics: Vec::new() })
+        Ok(EditResult { stamp: self.stamp(), outcome, changed, clips, graphics: Vec::new(), told })
     }
 
     fn schedule(&self) -> Result<()> {

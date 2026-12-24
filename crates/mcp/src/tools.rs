@@ -33,16 +33,13 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::{
-    activity, chapters, cuts, foresight, inputs, media, mix, pacing, params::*, phone, read_aloud, reels, transcript,
-    translate, video_map, vision_models, waveform,
+    activity, chapters, compact, cuts, foresight, inputs, media, mix, pacing, params::*, phone, read_aloud, reels,
+    transcript, translate, video_map, vision_models, waveform,
 };
 
 const PREVIEW_CHARS: usize = 400;
 /// How long rough_cut may take with the wait for its export: MCP clients commonly give a tool 60 s.
 const WHOLE_CALL: std::time::Duration = std::time::Duration::from_secs(50);
-/// apply_edits leaves out clips longer than this: restyling 117 captions once answered 64 thousand characters,
-/// more than the agent could read.
-const MAX_CLIPS_CHARS: usize = 8_000;
 /// Things named that an edit put over others.
 const MAX_LIES_OVER: usize = 8;
 
@@ -74,6 +71,9 @@ fn places(edits: &[EditCmd]) -> (Vec<String>, bool) {
 /// Claude Code keeps a text result over 50,000 characters in a file, which an agent with only Nuzky's tools cannot
 /// read, so the unfiltered state and a page of the transcript stay under it.
 const MAX_STATE_CHARS: usize = 45_000;
+/// The tracks of the unfiltered state keep to this, about 180 plain cuts: an agent reads it early and pays for it with
+/// every later request, while of a longer video it needs one part at a time.
+const MAX_TRACKS_CHARS: usize = 8_000;
 const MAX_TRANSCRIPT_CHARS: usize = 45_000;
 const MAX_CUTS_CHARS: usize = 45_000;
 /// An error of a batch that `added` edits were put before, telling the edit by its place in what the agent sent.
@@ -300,6 +300,7 @@ impl Backend {
                 job.entry(key.clone()).or_insert_with(|| value.clone());
             }
         }
+        compact::numbers(&mut job);
         CallToolResult::structured(job)
     }
 
@@ -430,6 +431,7 @@ impl Backend {
                 json!({"opened": shown.opened, "also": shown.also, "removed": shown.gone}),
             );
         }
+        compact::numbers(&mut value);
         Ok(CallToolResult::structured(value))
     }
 
@@ -469,14 +471,6 @@ impl Backend {
                 let unfiltered = args.range.is_none() && args.clip_ids.is_none();
                 let named = args.clip_ids.is_some();
                 let mut value = state_value(state, args)?;
-                if !named {
-                    let tracks = value["tracks"].as_array_mut().into_iter().flatten();
-                    tracks.flat_map(|track| track["clips"].as_array_mut().into_iter().flatten()).for_each(outline_3d);
-                }
-                if unfiltered {
-                    share_text_defaults(&mut value);
-                    compact_clips(&mut value);
-                }
                 // Files whose sound is prepared and was recorded on one side say which, so a clip of one can play it in
                 // both ears with mono.
                 if let Some(assets) = value["assets"].as_array_mut() {
@@ -486,8 +480,22 @@ impl Backend {
                         }
                     }
                 }
+                if !unfiltered {
+                    compact::keep_what_clips_need(&mut value);
+                }
+                compact::share_folder(&mut value);
+                if !named {
+                    let tracks = value["tracks"].as_array_mut().into_iter().flatten();
+                    for clip in tracks.flat_map(|track| track["clips"].as_array_mut().into_iter().flatten()) {
+                        outline_3d(clip);
+                        name_scene(clip);
+                    }
+                    compact::rows(&mut value);
+                    compact::numbers(&mut value);
+                    let clips = if unfiltered { MAX_TRACKS_CHARS } else { MAX_STATE_CHARS };
+                    compact::omit_clips_over(&mut value, clips, MAX_STATE_CHARS);
+                }
                 if unfiltered {
-                    omit_clips_over(&mut value, MAX_STATE_CHARS);
                     video_map::start(&self.host, &self.client.id, &self.media_project(&state.project), state);
                 }
                 Ok(value)
@@ -542,7 +550,12 @@ impl Backend {
                 let filled = fill.len();
                 let edits = fill.into_iter().chain(a.edits).collect();
                 let session = &self.host.session;
-                let applied = session.apply_prepared(&a.run_id, &a.request_id, sent, edits, expect).map_err(|error| {
+                let batch = sent.clone();
+                let tell = |before: &Project, after: &Project, outcome: &nuzky_engine::edit::EditOutcome| {
+                    crate::told::told(before, after, outcome, &batch, filled)
+                };
+                let applied = session.apply_prepared(&a.run_id, &a.request_id, sent, edits, expect, Some(&tell));
+                let applied = applied.map_err(|error| {
                     let why = as_sent(format!("{error:#}"), filled);
                     if why.contains("GRAPHIC_BROKEN") {
                         let others = self.broken_graphics(&asked, &why);
@@ -559,7 +572,17 @@ impl Backend {
                     placed.extend(applied.outcome.select.iter().cloned());
                 }
                 let lies_over = self.lies_over(&placed);
-                let mut result = serde_json::to_value(applied)?;
+                let mut result = serde_json::to_value(applied.stamp)?;
+                if let (Some(result), Value::Object(told)) = (result.as_object_mut(), applied.told) {
+                    result.extend(told);
+                }
+                for (field, given) in
+                    [("skipped", json!(applied.outcome.skipped)), ("graphics", json!(applied.graphics))]
+                {
+                    if !compact::says_nothing(&given) {
+                        result[field] = given;
+                    }
+                }
                 if filled > 0 {
                     result["filled"] =
                         json!("the wide footage left bars, so it now fills the frame and follows the face");
@@ -576,12 +599,6 @@ impl Backend {
                 {
                     result["preparing"] =
                         json!("the speaker's outline; inspect_frames waits for it, so do not wait first");
-                }
-                result["clips"].as_array_mut().into_iter().flatten().for_each(name_scene);
-                if result["clips"].to_string().len() > MAX_CLIPS_CHARS
-                    && let Some(clips) = result.as_object_mut().and_then(|r| r.remove("clips"))
-                {
-                    result["clips_omitted"] = json!(clips.as_array().map_or(0, Vec::len));
                 }
                 Ok(with_warnings(result, warnings))
             }
@@ -4815,90 +4832,6 @@ fn ids_in(value: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// Clips of the unfiltered state leave out what says nothing: a field that is null, an empty list and an Adjust
-/// of zeros. A reel's hundred captions are then a third shorter, and a beat cut's hundred clips fit the result.
-fn compact_clips(value: &mut Value) {
-    let says_nothing = |value: &Value| value.is_null() || value.as_array().is_some_and(Vec::is_empty);
-    let clips = value["tracks"].as_array_mut().into_iter().flatten().flat_map(|track| {
-        // Beside a shared one, a clip's own usual transform is what tells it apart.
-        let shared = track.get("shared_transform").is_some();
-        track["clips"].as_array_mut().into_iter().flatten().map(move |clip| (shared, clip))
-    });
-    for (shared, clip) in clips {
-        name_scene(clip);
-        let Some(clip) = clip.as_object_mut() else { continue };
-        clip.retain(|_, value| !says_nothing(value));
-        if let Some(content) = clip.get_mut("content").and_then(Value::as_object_mut) {
-            content.retain(|key, value| {
-                let neutral = key == "adjust"
-                    && value.as_object().is_some_and(|adjust| adjust.values().all(|v| v.as_f64() == Some(0.0)));
-                let usual = match key.as_str() {
-                    "cleanVoice" => *value == json!(false),
-                    "fadeInUs" | "fadeOutUs" => value.as_i64() == Some(0),
-                    "speed" => value.as_f64() == Some(1.0),
-                    "transform" => {
-                        !shared && *value == json!({"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0})
-                    }
-                    _ => false,
-                };
-                !says_nothing(value) && !neutral && !usual
-            });
-        }
-    }
-}
-
-/// While the state is longer than `max`, the track with the longest clips gives their count in `clips_omitted`
-/// instead, text tracks first, so a long video's state still answers; `get_state(range)` reads those clips.
-fn omit_clips_over(value: &mut Value, max: usize) {
-    while value.to_string().len() > max {
-        let longest = value["tracks"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-            .filter(|(_, track)| track["clips"].as_array().is_some_and(|clips| !clips.is_empty()))
-            .max_by_key(|(_, track)| (track["kind"] == "text", track["clips"].to_string().len()))
-            .map(|(index, _)| index);
-        let Some(index) = longest else { return };
-        let track = &mut value["tracks"][index];
-        track["clips_omitted"] = json!(track["clips"].as_array().map_or(0, Vec::len));
-        track["clips"] = json!([]);
-    }
-}
-
-/// Unfiltered state of a reel with karaoke captions overflows an agent's tool result, mostly through the same style
-/// and transform on every caption and their word times: each text track gives its most common style and transform
-/// once, and its clips keep theirs only where they differ and leave out their words.
-fn share_text_defaults(value: &mut Value) {
-    let Some(tracks) = value["tracks"].as_array_mut() else { return };
-    for track in tracks.iter_mut().filter(|t| t["kind"] == "text") {
-        for field in ["style", "transform"] {
-            let mut counts = std::collections::BTreeMap::new();
-            for clip in track["clips"].as_array().into_iter().flatten() {
-                let value = &clip["content"][field];
-                counts.entry(value.to_string()).or_insert_with(|| (0, value.clone())).0 += 1;
-            }
-            if let Some((count, shared)) = counts.into_values().max_by_key(|(count, _)| *count)
-                && count > 1
-            {
-                for content in
-                    track["clips"].as_array_mut().into_iter().flatten().filter_map(|c| c["content"].as_object_mut())
-                {
-                    if content.get(field) == Some(&shared) {
-                        content.remove(field);
-                    }
-                }
-                track[format!("shared_{field}")] = shared;
-            }
-        }
-        for content in track["clips"].as_array_mut().into_iter().flatten().filter_map(|c| c["content"].as_object_mut())
-        {
-            content.remove("words");
-        }
-        track["words_omitted"] = json!(true);
-    }
-}
-
 /// An hour in 10 ms windows; longer media needs wider windows so results stay bounded.
 const MAX_LOUDNESS_VALUES: i64 = 360_000;
 const MAX_LOUDNESS_WINDOW_US: i64 = 3_600_000_000;
@@ -5269,24 +5202,24 @@ mod tests {
         assert!(error.starts_with("INVALID_RUN") && error.contains("fix {}"), "{error}");
         assert_eq!(apply(json!({"request_id":"d","fix":{}})).unwrap()["created"].as_array().unwrap().len(), 1);
 
-        let clip = done["created"][1].as_str().unwrap();
+        let clip = done["created"][1][0].as_str().unwrap();
         let set = json!([{"type":"updateGraphic","clipId":clip,"set":{"#small.radius":0.4}}]);
         apply(json!({"request_id":"c","edits":set})).unwrap();
         let state = |arguments: Value| backend.call("get_state", arguments).unwrap().structured_content.unwrap();
         let shown = |state: &Value| -> Value {
             let mut clips = state["tracks"].as_array().unwrap().iter().flat_map(|t| t["clips"].as_array().unwrap());
-            clips.find(|c| c["id"] == *clip).unwrap().clone()
+            clips.find(|c| c[0] == *clip).unwrap()[4].clone()
         };
         for asked in [json!({}), json!({"range":[0, 1_000_000]})] {
             let state = state(asked);
-            let scene = &shown(&state)["content"]["scene"];
+            let scene = &shown(&state)["scene"];
             assert_eq!(scene["three.objects"], json!(["[0] sphere #ff0000", "#small sphere"]), "{scene}");
             assert_eq!((&scene["name"], &scene["object_count"]), (&json!("Balls"), &json!(2)));
             assert!(scene["scene_omitted"].as_str().unwrap().contains(clip), "it says how to read the whole: {scene}");
             assert!(!state.to_string().contains("radius"), "no object comes with what it is made of");
         }
-        let mut copy = shown(&state(json!({"range":[0, 1_000_000]})));
-        copy["id"] = json!("copy");
+        let short = shown(&state(json!({"range":[0, 1_000_000]})));
+        let copy = json!({"id": "copy", "startUs": 0, "durationUs": 3_000_000, "content": short});
         let paste = json!([{"type":"pasteClips","atUs":0,
             "clips":[{"clip":copy,"trackId":"x","trackKind":"video","keepInPlace":false}]}]);
         let refused = format!("{:#}", apply(json!({"request_id":"p","edits":paste})).unwrap_err());
@@ -5297,6 +5230,39 @@ mod tests {
             let whole = state(asked).to_string();
             assert!(whole.contains("\"radius\":0.4") && whole.contains("#00ff00"), "{whole}");
         }
+        drop(backend);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_batch_answers_with_what_is_not_as_it_was_sent() {
+        let dir = std::env::temp_dir().join(format!("told-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("project.nuzky");
+        std::fs::write(&path, serde_json::to_vec(&Project::new("told")).unwrap()).unwrap();
+        let backend = Backend::open(&path, true, dir.join("cache")).unwrap();
+        let run = backend.call("begin_run", json!({"label":"told"})).unwrap().structured_content.unwrap();
+        let apply = |request: &str, edits: Value| {
+            let batch = json!({"run_id":run["run_id"],"request_id":request,"edits":edits});
+            backend.call("apply_edits", batch).unwrap().structured_content.unwrap()
+        };
+        let text = |at: i64, text: &str| json!({"type":"addText","startUs":at,"text":text,"style":{"fontSize":90.3,"color":"#ffffff"}});
+        let made = apply("a", json!([text(8_000_000, "C"), text(0, "A"), text(4_000_000, "B")]));
+        let starts: Vec<&Value> = made["created"].as_array().unwrap().iter().map(|row| &row[2]).collect();
+        assert_eq!(starts, [&json!(8_000_000), &json!(0), &json!(4_000_000)], "in the order of the edits: {made}");
+        assert!(made["set_by_nuzky"].is_null(), "{made}");
+        let (a, b, track) = (&made["created"][1][0], &made["created"][2][0], &made["created"][1][1]);
+
+        let animate = |clip: &Value, long: i64| json!({"type":"setAnimation","clipId":clip,"slot":"in","animation":{"kind":"fade","durationUs":long}});
+        let set = apply("b", json!([animate(a, 40_000_000), animate(b, 500_000)]));
+        assert_eq!(set["changed_as_sent"], 1, "{set}");
+        assert_eq!(set["set_by_nuzky"], json!([[{"animIn":{"kind":"fade","durationUs":3_000_000}}, [a]]]));
+
+        let cut = json!([{"type":"rippleDeleteRanges","ranges":[{"startUs":3_200_000,"endUs":3_700_000}]}]);
+        let cut = apply("c", cut);
+        assert_eq!(cut["moved"], json!([[track, b, 3_500_000, 2, -500_000]]), "{cut}");
+        let gone = apply("d", json!([{"type":"deleteClips","clipIds":[a]}]));
+        assert_eq!((&gone["removed_as_sent"], &gone["removed"]), (&json!(1), &Value::Null), "{gone}");
         drop(backend);
         std::fs::remove_dir_all(dir).unwrap();
     }

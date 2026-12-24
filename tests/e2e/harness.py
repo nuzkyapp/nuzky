@@ -895,8 +895,11 @@ class win32:
             kernel32.CloseHandle(process)
 
 
-def named_words(tool, result):
-    """get_transcript's words by name; an agent reads them as [i, start_us, end_us, text, p when it is low]."""
+def named(tool, result):
+    """get_transcript's words by name; an agent reads them as [i, start_us, end_us, text, p when it is low]. The clips
+    apply_edits created by their id; an agent reads them as [id, track_id, startUs, durationUs, sourceInUs]."""
+    if tool == 'apply_edits':
+        result['created'] = [clip if isinstance(clip, str) else clip[0] for clip in result['created']]
     if tool == 'get_transcript' and 'words' in result:
         result['words'] = [dict(zip(('i', 'start_us', 'end_us', 'text'), word)) for word in result['words']]
     return result
@@ -937,7 +940,7 @@ class Bridge:
         response = self.rpc('tools/call', {'name': tool, 'arguments': arguments})
         if 'error' in response or response['result'].get('isError'):
             raise RuntimeError(f'{tool} failed: {response}')
-        return named_words(tool, response['result']['structuredContent'])
+        return named(tool, response['result']['structuredContent'])
 
     def close(self):
         self.process.stdin.close()

@@ -1134,6 +1134,9 @@ pub struct EditOutcome {
     /// Clips the edit left alone on purpose, such as clips with keyframes inside a zoom range.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
+    /// What each edit of the batch gave in `select`, in their order.
+    #[serde(skip)]
+    pub selected_by: Vec<Vec<String>>,
 }
 
 /// A template within what a project keeps: a name, up to 16 summaries of a line each and its text within the limit.
@@ -4804,6 +4807,7 @@ impl Editor {
                     why if why.starts_with("GRAPHIC_BROKEN") => error.context(format!("edits[{k}]")),
                     _ => error,
                 })?;
+                outcome.selected_by.push(step.select.clone());
                 outcome.select.extend(step.select);
                 outcome.skipped.extend(step.skipped.into_iter().filter(|id| skipped.insert(id.clone())));
             }

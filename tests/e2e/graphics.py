@@ -100,7 +100,7 @@ def graphics_flow(r):
     r.shot('graphic-none')
 
     done = agent_edits(r, 'Add a lower third', [{'type': 'addGraphic', 'startUs': 1_000_000, 'durationUs': 5_000_000, 'scene': LOWER_THIRD}])
-    added = done['select'][0]
+    added = done['created'][0]
     if not r.check('the app shows the agent\'s graphic at once', wait(lambda: any(c['id'] == added for c in graphics(r)), 5), done):
         return
     r.check('the timeline names it after its scene', wait(lambda: r.s.run(
@@ -194,7 +194,7 @@ def graphics_flow(r):
 
     done = agent_edits(r, 'Add a counter', [{'type': 'addGraphic', 'startUs': 1_000_000, 'durationUs': 5_000_000, 'scene': GUIDE_COUNTER,
                                              'cues': [{'name': 'twelve', 'timeUs': 1_500_000}]}])
-    counter = done['select'][0]
+    counter = done['created'][0]
     r.s.run('window.__nuzky.store.getState().select(arguments[0])', [counter])
     inputs = wait(lambda: fields(r), 5)
     r.check('the counter\'s number and words are fields, the number first',
@@ -249,7 +249,7 @@ def graphics_3d_flow(r):
     plain = preview(r)
 
     done = agent_edits(r, 'Add a dial', [{'type': 'addGraphic', 'startUs': 1_000_000, 'durationUs': 6_000_000, 'scene': DIAL}])
-    added = done['select'][0]
+    added = done['created'][0]
     r.check('the scene is as an agent meant it, without a finding', all(not g['findings'] for g in done['graphics']), done.get('graphics'))
     r.check('the preview draws the scene over the whole picture', wait(lambda: changed_share(plain, preview(r)) > 0.5, 20))
     time.sleep(2)
@@ -315,7 +315,7 @@ def graphics_3d_person_flow(r):
     r.add_clip(SAMPLE.name)
     r.seek(1_500_000)
     done = agent_edits(r, 'Put her on a stage', [{'type': 'addGraphic', 'startUs': 1_000_000, 'durationUs': 1_000_000, 'scene': STAGE}])
-    r.s.run('window.__nuzky.store.getState().select(arguments[0])', [done['select'][0]])
+    r.s.run('window.__nuzky.store.getState().select(arguments[0])', [done['created'][0]])
     r.check('a graphic without inputs has only its Transform tab', wait(lambda: tabs(r) == ['transform'], 5), tabs(r))
     r.check('the inspector says what it needs and how large it is',
             wait(lambda: 'Showing and exporting it needs the person models (204 MB)' in r.s.run(PANEL), 10), r.s.run(PANEL))
@@ -349,7 +349,7 @@ def colour_fields_flow(r):
     time.sleep(1)
     plain = preview(r)
     done = agent_edits(r, 'Show the sheets', [{'type': 'addGraphic', 'startUs': 1_000_000, 'durationUs': 7_000_000, 'scene': SHEETS}])
-    added = done['select'][0]
+    added = done['created'][0]
     r.check('the scene is as an agent meant it, without a finding', all(not g['findings'] for g in done['graphics']), done.get('graphics'))
     r.check('the preview shows the fields beside the video', wait(lambda: changed_share(plain, preview(r)) > 0.5, 20))
 
