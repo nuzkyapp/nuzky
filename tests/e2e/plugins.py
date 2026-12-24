@@ -527,6 +527,15 @@ def plugin_autorun(r):
     close_dialog(r)
     here, there = opened(r, 'Timeline 1 copy') and len(titles(project(r))), go(r, 'Timeline 1') and len(titles(project(r)))
     r.check('each got its title, and the timeline open before is open again', here == there == 1, [here, there])
+    go(r, 'Timeline 1 copy')
+    r.shot('autorun-several-toast')
+    undone = r.s.run(UNDO_IN_TOAST, 'before export')
+    said = wait(lambda: [t['text'] for t in r.state()['toasts'] if 'also changed' in t['text'] or 'so it opened' in t['text']], 5)
+    here = opened(r, 'Timeline 1 copy') and not titles(project(r))
+    r.shot('autorun-several-undone')
+    r.check('one Undo in the toast takes the title back on the open timeline, which stays open, and says what else it changed',
+            undone and here and said == ['It also changed “Timeline 1”.'], [undone, here, said])
+    r.check('and on the other one', go(r, 'Timeline 1') and not titles(project(r)), titles(project(r)))
     r.check('no error toast', not r.errors(), r.errors())
 
 

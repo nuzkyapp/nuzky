@@ -367,18 +367,23 @@ impl ProjectSession {
     }
 
     pub fn undo(&self) -> Result<Stamp> {
-        self.history(false)
+        self.undo_steps(1)
+    }
+
+    /// Takes back the newest `steps` at once.
+    pub fn undo_steps(&self, steps: usize) -> Result<Stamp> {
+        self.history(false, steps)
     }
 
     pub fn redo(&self) -> Result<Stamp> {
-        self.history(true)
+        self.history(true, 1)
     }
 
-    fn history(&self, redo: bool) -> Result<Stamp> {
+    fn history(&self, redo: bool, steps: usize) -> Result<Stamp> {
         let mut inner = self.inner.lock().unwrap();
         inner.user_editable()?;
         inner.record();
-        if let Some(shown) = if redo { inner.editor.redo() } else { inner.editor.undo() } {
+        if let Some(shown) = if redo { inner.editor.redo() } else { inner.editor.undo_steps(steps) } {
             inner.shown = Some((inner.editor.revision, shown));
             inner.changed(if redo { Origin::Redo } else { Origin::Undo });
             inner.history.tip = Some(Tip::user(if redo { "Redo" } else { "Undo" }));

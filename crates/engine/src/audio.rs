@@ -608,8 +608,9 @@ struct RackKey {
 struct Playing {
     rack: Rack,
     pitch: Option<Resample>,
-    /// The sound of a run played backwards or on a ramp whose pitch moves, from its first frame on, and its pieces.
-    retimed: Option<(Vec<f32>, Stretch)>,
+    /// The sound of a run played backwards or on a ramp whose pitch moves, as far as it is needed around where it
+    /// plays, and its pieces.
+    retimed: Option<(Vec<Frame>, Stretch)>,
 }
 
 impl Mixer {
@@ -792,11 +793,9 @@ impl Mixer {
             }
         };
         if retimed && pitch != 1.0 && playing.retimed.is_none() {
-            let mut whole = vec![[0f32; CHANNELS]; (finish - begin) as usize];
-            as_played(begin, &mut whole, self);
-            playing.retimed = Some((whole.into_flattened(), Stretch::new(0, 1.0 / pitch)));
+            playing.retimed = Some((Vec::new(), Stretch::new(0, 1.0 / pitch)));
         }
-        let Playing { rack, pitch: resample, retimed: whole } = &mut playing;
+        let Playing { rack, pitch: resample, retimed: around } = &mut playing;
         let mut plain = |from: i64, frames: &mut [Frame]| {
             let Some(resample) = resample else { return as_played(from, frames, self) };
             frames.fill([0.0; CHANNELS]);
@@ -804,13 +803,29 @@ impl Mixer {
             if a >= b {
                 return;
             }
-            let place = if whole.is_some() { begin } else { run.place };
+            let place = if around.is_some() { begin } else { run.place };
             let (first, past) = resample.needs(a - place, b - place);
-            let stretched: Vec<Frame> = match whole {
-                Some((whole, stretch)) => {
-                    stretch.reach(whole, first, past);
+            let stretched: Vec<Frame> = match around {
+                Some((around, stretch)) => {
                     let kept = (0, finish - begin);
-                    (first..past).map(|at| std::array::from_fn(|c| stretch.sample(whole, at, c, kept))).collect()
+                    let (from, to) = stretch.reads(first, past);
+                    let (from, to) = (from.clamp(kept.0, kept.1), to.clamp(kept.0, kept.1));
+                    let (known_from, known_to) = (stretch.offset, stretch.offset + around.len() as i64);
+                    if from < known_from || to > known_to {
+                        let mut wanted = vec![[0f32; CHANNELS]; (to - from) as usize];
+                        let known = known_from.clamp(from, to)..known_to.clamp(from, to);
+                        let (before, rest) = wanted.split_at_mut((known.start - from) as usize);
+                        let (same, after) = rest.split_at_mut((known.end - known.start) as usize);
+                        if !same.is_empty() {
+                            same.copy_from_slice(&around[(known.start - known_from) as usize..][..same.len()]);
+                        }
+                        as_played(begin + from, before, self);
+                        as_played(begin + known.end, after, self);
+                        (*around, stretch.offset) = (wanted, from);
+                    }
+                    let around = around.as_flattened();
+                    stretch.reach(around, first, past);
+                    (first..past).map(|at| std::array::from_fn(|c| stretch.sample(around, at, c, kept))).collect()
                 }
                 None => {
                     let slower = if keeps { speed / pitch } else { 1.0 / pitch };
@@ -823,7 +838,7 @@ impl Mixer {
                 }
             };
             for i in a..b {
-                let gain = if whole.is_some() { 1.0 } else { level(source(i)) };
+                let gain = if around.is_some() { 1.0 } else { level(source(i)) };
                 frames[(i - from) as usize] = resample.frame(&stretched, first, i - place).map(|s| s * gain);
             }
         };
@@ -1814,14 +1829,18 @@ mod tests {
     }
 
     /// A take as one asset whose samples `level(t)` gives, and a project playing it whole.
-    fn take(cache: &Path, mut level: impl FnMut(f64) -> f32) -> Project {
+    fn take(cache: &Path, level: impl FnMut(f64) -> f32) -> Project {
+        take_of(cache, 2, level)
+    }
+
+    fn take_of(cache: &Path, seconds: i64, mut level: impl FnMut(f64) -> f32) -> Project {
         use crate::edit::EditCmd;
         let asset = Asset {
             id: "take".into(),
             name: "take".into(),
             path: String::new(),
             kind: AssetKind::Video,
-            duration_us: 2_000_000,
+            duration_us: seconds * 1_000_000,
             width: 2,
             height: 2,
             fps: 30.0,
@@ -1833,7 +1852,7 @@ mod tests {
             empty_shot: false,
             speech: None,
         };
-        let samples: Vec<f32> = (0..96_000).flat_map(|n| [level(n as f64 / 48_000.0); CHANNELS]).collect();
+        let samples: Vec<f32> = (0..seconds * 48_000).flat_map(|n| [level(n as f64 / 48_000.0); CHANNELS]).collect();
         std::fs::write(pcm_path(cache, &asset), bytemuck::cast_slice(&samples)).unwrap();
         let mut project = Project::new("take");
         project.apply(EditCmd::AddAssets { assets: vec![asset] }).unwrap();
@@ -1952,6 +1971,37 @@ mod tests {
             assert!(most < 2e-3, "{voice} {how}: a split changed the sound by {most}");
         }
         std::fs::remove_dir_all(cache).unwrap();
+    }
+
+    /// A long clip played backwards with another pitch starts at once and holds only the sound around where it plays, not
+    /// a copy of the whole clip, and sounds the same from any place. A steady tone has no pause its pieces could start
+    /// over at.
+    #[test]
+    fn a_long_clip_backwards_with_another_pitch_holds_only_the_sound_around_where_it_plays() {
+        let cache = std::env::temp_dir().join(format!("nuzky-audio-long-reverse-{}", crate::edit::new_id()));
+        std::fs::create_dir_all(cache.join("pcm")).unwrap();
+        let tone = |t: f64| (0.2 + t as f32 * 1e-3) * (t * std::f64::consts::TAU * 440.0).sin() as f32;
+        let mut project = take_of(&cache, 100, tone);
+        change(&mut project, 0, serde_json::json!({"reverse": true, "voiceEffect": {"kind": "higher"}}));
+        let mut whole = vec![0.0; 100 * 48_000 * CHANNELS];
+        let held = |mixer: &Mixer| mixer.racks[0].1.retimed.as_ref().unwrap().0.len();
+        let mut mixer = Mixer::new(cache.clone());
+        let mut most = 0;
+        for (index, part) in whole.chunks_mut(1000 * CHANNELS).enumerate() {
+            mixer.mix(&project, index as i64 * 1000, part);
+            most = most.max(held(&mixer));
+        }
+        assert!(whole.iter().any(|s| s.abs() > 0.05), "silent");
+        for at in [97, 61, 34, 5] {
+            let mut part = vec![0.0; 48_000 * CHANNELS];
+            let mut mixer = Mixer::new(cache.clone());
+            mixer.mix(&project, at * 48_000, &mut part);
+            most = most.max(held(&mixer));
+            let from = at as usize * 48_000 * CHANNELS;
+            assert!(part[..] == whole[from..from + part.len()], "started at {at} s it sounds different");
+        }
+        std::fs::remove_dir_all(cache).unwrap();
+        assert!(most < 60 * 48_000, "{} s of the clip are held", most / 48_000);
     }
 
     /// A room rings on over the next clip and then falls silent, and holds nothing of what was cut away.
