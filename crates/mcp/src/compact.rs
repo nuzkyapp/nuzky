@@ -178,7 +178,7 @@ pub(crate) fn keep_what_clips_need(state: &mut Value) {
         }
     }
     if !omitted.is_empty() {
-        object.insert("omitted".into(), json!(format!("{}: read them without range", omitted.join(", "))));
+        object.insert("omitted".into(), json!(format!("{}: read them without range and clip_ids", omitted.join(", "))));
     }
 }
 

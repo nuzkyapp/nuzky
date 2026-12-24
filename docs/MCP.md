@@ -144,7 +144,7 @@ The project as it is now: its media, tracks and clips, canvas, open run and revi
 
 - `timeline` (string; optional): Another timeline than the open one, by id or name.
 
-**Output:** `assets`, `tracks` with their `clips`, `canvas`, `duration_us`, `revision`, `open_run`, `selection` and more. Long projects leave out the details of clips; ask for those with `clip_ids` or `range`. A project with several timelines also lists `timelines`, with which one is `open`.
+**Output:** `assets`, `tracks` with their `clips`, `canvas`, `duration_us`, `revision`, `open_run`, `selection` and more. A clip is a row of its `id`, `startUs`, `durationUs`, its `text` or `sourceInUs`, and its other settings where they are not the usual ones or the track's `shared_` ones. Long projects leave out the clips of a track; ask for those with `range`, and for whole clips with `clip_ids`. A project with several timelines also lists `timelines`, with which one is `open`.
 
 **Errors:** `UNKNOWN_TIMELINE`
 
@@ -159,18 +159,17 @@ The project as it is now: its media, tracks and clips, canvas, open run and revi
   "assets": [
     {
       "durationUs": 14200000,
-      "fps": 30.0,
+      "fps": 30,
       "hasAudio": true,
       "height": 1920,
       "id": "ASSET_ID",
       "kind": "video",
       "name": "talk.mp4",
       "path": "/Users/me/Movies/talk.mp4",
-      "rotation": 0,
       "width": 1080
     }
   ],
-  "canvas": {"background": "#000000", "backgroundBlur": 0.0, "fps": 30, "height": 1920, "width": 1080},
+  "canvas": {"background": "#000000", "backgroundBlur": 0, "fps": 30, "height": 1920, "width": 1080},
   "caption_stats": {"count": 0, "max_chars": 0, "max_words": 0},
   "duration_us": 14200000,
   "filtered": false,
@@ -188,19 +187,9 @@ The project as it is now: its media, tracks and clips, canvas, open run and revi
   "thumbnails": [],
   "tracks": [
     {
-      "clips": [
-        {
-          "content": {"assetId": "ASSET_ID", "sourceInUs": 0, "type": "media", "volume": 1.0},
-          "durationUs": 14200000,
-          "id": "CLIP_ID",
-          "startUs": 0
-        }
-      ],
-      "hidden": false,
+      "clips": [["CLIP_ID", 0, 14200000, 0, {"assetId": "ASSET_ID"}]],
       "id": "main",
-      "keepInPlace": false,
       "kind": "video",
-      "muted": false,
       "name": "Main"
     }
   ],
@@ -212,7 +201,7 @@ The project as it is now: its media, tracks and clips, canvas, open run and revi
 <details>
 <summary>Full description, as agents read it</summary>
 
-Read compact project assets (soundOnlyIn: "left" or "right" on a file whose prepared sound is on that side only; play it in both ears with updateClip mono), tracks and clips, thumbnails, reel_candidates (see propose_reels), imported (the CapCut draft the project was opened from and what did not come over; see the guide's Finish a draft from CapCut), timelines (only when the project has several: id, name, canvas, duration_us, clips and which is open; everything else here is of the open one, or of timeline; see the guide's timelines topic), unlinked (true when the user unlinked the tracks: trimClip, deleteClips, addClip, duplicateClip, freezeFrame and speed of main-track clips then change the main track alone; see the guide's edits topic), selection (empty headless), playhead (0 headless), timeline-layout speech_layout_key (for apply_edits), revision, session_epoch, open_run and recovery_checkpoint. Times are integer microseconds; ranges are [start,end). Without filters, text tracks put their most common style and transform in shared_style and shared_transform (clips keep overrides) and omit timed words with words_omitted: true; get_transcript gives speech words. Clips then leave out what is null, empty or as every clip starts (adjust, transform, fades, speed 1), and when the state would pass 45000 characters the tracks with the longest clips, text tracks first, give clips_omitted (their count) instead of clips: read those with range. Assets and script always come whole. Optional range or clip_ids returns full clips including style, transform and words; read every clip you need in one call, not one call per clip. A 3D scene comes whole only with clip_ids, else as the #ids and [places] of its objects for updateGraphic.set. duration_us, caption_stats (count, max_chars, max_words) and missing_fonts (font families of text clips and covers that this computer does not have, so that text is drawn in Inter) always describe the full timeline. Use caption_stats after manual text corrections. Media source out = sourceInUs + durationUs \* speed; speed 0 is a freeze frame, the frame at sourceInUs held for the whole clip without sound. reverse plays that part of the file from its end, sound included; ramp [{at, speed}] makes the speed move evenly between points along the clip (at 0 its start, 1 its end), and speed is then the ramp's average. The main track is magnetic: edits pack clips back-to-back from zero. Read the guide's topic with get_guide before editing.
+Read compact project assets (soundOnlyIn: "left" or "right" on a file whose prepared sound is on that side only; play it in both ears with updateClip mono), tracks and clips, thumbnails, reel_candidates (see propose_reels), imported (the CapCut draft the project was opened from and what did not come over; see the guide's Finish a draft from CapCut), timelines (only when the project has several: id, name, canvas, duration_us, clips and which is open; everything else here is of the open one, or of timeline; see the guide's timelines topic), unlinked (true when the user unlinked the tracks: trimClip, deleteClips, addClip, duplicateClip, freezeFrame and speed of main-track clips then change the main track alone; see the guide's edits topic), selection (empty headless), playhead (0 headless), timeline-layout speech_layout_key (for apply_edits), revision, session_epoch, open_run and recovery_checkpoint. Times are integer microseconds; ranges are [start,end). A clip is a row: [id, startUs, durationUs, text on a text track or sourceInUs elsewhere, other settings by updateClip's names]. A track's shared_style, shared_transform, shared_assetId and other shared_ fields hold for each of its clips whose row does not say otherwise. Left out is what is null, empty or as every clip and track starts (volume and speed 1, adjust and fades 0, transform centred at scale 1; not hidden, muted or keepInPlace) and, with words_omitted, the timed words of captions; get_transcript gives speech words. A file without path is assets_folder/name. When the tracks would pass 8000 characters, the tracks with the longest, text tracks first, give clips_omitted (how many) and clips_between_us instead: read the part you need with range, which gives the same rows and only the files they use. clip_ids gives clips whole, with style, words and a graphic's scene, as pasteClips and pasteAttributes take them; read every clip you need in one call, not one call per clip. Otherwise a 3D scene comes as the #ids and [places] of its objects for updateGraphic.set. Without a filter assets and script always come whole. duration_us, caption_stats (count, max_chars, max_words) and missing_fonts (font families of text clips and covers that this computer does not have, so that text is drawn in Inter) always describe the full timeline. Use caption_stats after manual text corrections. Media source out = sourceInUs + durationUs \* speed; speed 0 is a freeze frame, the frame at sourceInUs held for the whole clip without sound. reverse plays that part of the file from its end, sound included; ramp [{at, speed}] makes the speed move evenly between points along the clip (at 0 its start, 1 its end), and speed is then the ramp's average. The main track is magnetic: edits pack clips back-to-back from zero. Read the guide's topic with get_guide before editing.
 
 </details>
 
@@ -629,7 +618,7 @@ The low-level tool: apply a batch of edits, all or none. Anything the other tool
 - `expected_speech_layout_key` (string; optional)
 - `fix` (object; optional): Instead of edits, after a rejected batch: only what was wrong in it, by path (`edits[1].scene.three.fov`), and the rest is applied as sent.
 
-**Output:** The ids that were `created`, `changed` and `removed`, and those `clips` as they are now. In a project with several timelines, also the `timeline` open after them.
+**Output:** The clips that were `created` and `changed`, each as its id, track, `startUs`, `durationUs` and, unless 0, `sourceInUs`; where others only `moved`; and `set_by_nuzky`, the values that are not as they were sent. In a project with several timelines, also the `timeline` open after them.
 
 **Errors:** `EDIT_REJECTED`, `GRAPHIC_BROKEN`, `INVALID_ARGUMENTS`, `INVALID_RUN`, `REQUEST_CONFLICT`, `RUN_STOPPED`, `SCREEN_NOT_FOUND`, `SPEECH_CHANGED`, `STALE_REVISION`, `UNKNOWN_TIMELINE`
 
@@ -659,45 +648,13 @@ The low-level tool: apply a batch of edits, all or none. Anything the other tool
 ```
 
 ```json
-{
-  "changed": [],
-  "clips": [
-    {
-      "animIn": null,
-      "animOut": null,
-      "content": {
-        "style": {
-          "background": null,
-          "bold": true,
-          "color": "#ffffff",
-          "fontFamily": null,
-          "fontSize": 130.0,
-          "strokeColor": "#000000",
-          "strokeWidth": 0.0
-        },
-        "text": "Hello",
-        "transform": {"opacity": 1.0, "rotation": 0.0, "scale": 1.0, "x": 0.0, "y": 0.0},
-        "type": "text"
-      },
-      "durationUs": 3000000,
-      "id": "ID",
-      "keyframes": [],
-      "startUs": 0,
-      "track_id": "TRACK_ID",
-      "transitionIn": null
-    }
-  ],
-  "created": ["CLIP_ID"],
-  "removed": [],
-  "revision": 1,
-  "select": ["CLIP_ID"]
-}
+{"changed": [], "created": [["CLIP_ID", "TRACK_ID", 0, 3000000]], "revision": 1}
 ```
 
 <details>
 <summary>Full description, as agents read it</summary>
 
-Atomically apply a batch of EditCmd JSON (camelCase fields and type tags; the edits parameter lists each edit's fields, get_guide(edits: [names]) what they mean) inside your run. All times are integer microseconds. Supply a unique request_id within this run; retry identical content with the same id while the run is open. Ended runs reject retries with INVALID_RUN; runs stopped by the user return RUN_STOPPED. expected_revision rejects stale edits; expected_speech_layout_key rejects moved speech with SPEECH_CHANGED while allowing unrelated caption restyles. Rejected commands or validation leave the project and history unchanged. Successful batches are saved before returning. A save failure reports an error but keeps the live edit; retry the identical request to retry saving without applying it twice. Result contains created/changed/removed ids and, in clips, the created and changed clips in full with their actual times. When those would exceed 8000 characters, clips is left out and clips_omitted gives their count; read the ones you need with get_state(clip_ids). A font this computer does not have gives a warning, one per font: that text is drawn in Inter.
+Atomically apply a batch of EditCmd JSON (camelCase fields and type tags; the edits parameter lists each edit's fields, get_guide(edits: [names]) what they mean) inside your run. Times are integer microseconds. Supply a unique request_id within this run; retry identical content with the same id while the run is open. Ended runs reject retries (INVALID_RUN); runs the user stopped return RUN_STOPPED. expected_revision rejects stale edits; expected_speech_layout_key rejects moved speech with SPEECH_CHANGED while allowing unrelated caption restyles. A rejected batch leaves the project and history unchanged. After a save failure the live edit stays; send the identical request again to save it, never applied twice. Result: created (in your edits' order) and changed [[id, track_id, startUs, durationUs, sourceInUs unless 0]]; moved, runs only shifted [[track_id, first id, its startUs, clips, shift]]; removed, clips gone unasked; set_by_nuzky [[values, ids]], what is not as you asked. The rest is as sent. Over 24 clips: created_on, changed_on, moved_on [[track_id, clips, from, to]]. A font this computer does not have gives a warning: that text is drawn in Inter.
 
 Main track is magnetic and repacks after edits. A clip that addClip or duplicateClip puts on the main track before other main-track clips opens its time at that cut on every other track except the keepInPlace ones, so captions and overlays after it stay over their picture; one appended at its end, or moved onto the track with moveClip, changes nothing else. trimClip of a main-track clip opens or cuts the same time at the moved edge on those tracks, and deleteClips cuts its time from them, so captions over it go and later ones move with the picture; freezeFrame opens its time like addClip. rippleDeleteRanges removes the union of half-open timeline ranges from every track except keepTrackIds, then closes gaps; omit keepTrackIds to leave the tracks marked keepInPlace (music) alone; ranges refer to the timeline BEFORE this command. A generated caption loses the words heard inside the ranges: with words left on both sides it becomes two captions, with none left it goes. Source analysis times must first be mapped through sourceInUs, startUs and speed; on a clip with reverse or a ramp that map is not a straight line, so use the timeline times tools give (timeline_us, words, plugin data).
 
