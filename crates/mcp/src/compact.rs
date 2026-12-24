@@ -39,7 +39,7 @@ pub(crate) fn says_nothing(value: &Value) -> bool {
 }
 
 /// What a clip has in `field` until something is set there.
-pub(crate) fn usual(field: &str) -> Option<Value> {
+fn usual(field: &str) -> Option<Value> {
     Some(match field {
         "transform" => json!({"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}),
         "volume" | "speed" => json!(1.0),
@@ -49,7 +49,7 @@ pub(crate) fn usual(field: &str) -> Option<Value> {
     })
 }
 
-fn is_usual(field: &str, value: &Value) -> bool {
+pub(crate) fn is_usual(field: &str, value: &Value) -> bool {
     says_nothing(value)
         || usual(field).is_some_and(|usual| usual == *value)
         || field == "adjust" && value.as_object().is_some_and(|adjust| adjust.values().all(|v| v.as_f64() == Some(0.0)))
@@ -156,12 +156,24 @@ pub(crate) fn share_folder(state: &mut Value) {
     }
 }
 
+/// Every file a clip names: what it plays, the picture behind it and those in its graphic.
+fn files_of(clip: &Value, out: &mut std::collections::HashSet<String>) {
+    match clip {
+        Value::Object(map) => {
+            out.extend(map.get("assetId").and_then(Value::as_str).map(str::to_owned));
+            map.values().for_each(|value| files_of(value, out));
+        }
+        Value::Array(list) => list.iter().for_each(|value| files_of(value, out)),
+        _ => {}
+    }
+}
+
 /// What a read of only some clips leaves out of the project, as it is there without a filter: the files none of the clips
 /// play and what is about no clip.
 pub(crate) fn keep_what_clips_need(state: &mut Value) {
     let mut used = std::collections::HashSet::new();
     for clip in state["tracks"].as_array().into_iter().flatten().flat_map(|t| t["clips"].as_array()).flatten() {
-        used.extend(clip["content"]["assetId"].as_str().map(str::to_owned));
+        files_of(clip, &mut used);
     }
     let mut omitted = Vec::new();
     if let Some(assets) = state["assets"].as_array_mut() {

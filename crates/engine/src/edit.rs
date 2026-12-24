@@ -1134,9 +1134,9 @@ pub struct EditOutcome {
     /// Clips the edit left alone on purpose, such as clips with keyframes inside a zoom range.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
-    /// What each edit of the batch gave in `select`, in their order.
+    /// Which edit of the batch, by its place in it, made each clip of `created`.
     #[serde(skip)]
-    pub selected_by: Vec<Vec<String>>,
+    pub made_by: std::collections::HashMap<String, usize>,
 }
 
 /// A template within what a project keeps: a name, up to 16 summaries of a line each and its text within the limit.
@@ -4801,15 +4801,22 @@ impl Editor {
             let mut outcome = EditOutcome::default();
             // Each edit names every clip it left alone, so a long batch would repeat the same ids by the million.
             let mut skipped = std::collections::HashSet::new();
+            let mut seen: std::collections::HashSet<String> =
+                self.project.all_tracks().flat_map(|t| t.clips.iter().map(|c| c.id.clone())).collect();
             for (k, cmd) in cmds.into_iter().enumerate() {
                 let step = self.project.apply(cmd).map_err(|error| match error.to_string() {
                     // Whoever wrote the scene finds the place by its path in the batch.
                     why if why.starts_with("GRAPHIC_BROKEN") => error.context(format!("edits[{k}]")),
                     _ => error,
                 })?;
-                outcome.selected_by.push(step.select.clone());
                 outcome.select.extend(step.select);
                 outcome.skipped.extend(step.skipped.into_iter().filter(|id| skipped.insert(id.clone())));
+                for clip in self.project.all_tracks().flat_map(|t| &t.clips) {
+                    if !seen.contains(&clip.id) {
+                        seen.insert(clip.id.clone());
+                        outcome.made_by.insert(clip.id.clone(), k);
+                    }
+                }
             }
             check(&self.project)?;
             Ok(outcome)

@@ -530,6 +530,7 @@ impl Backend {
                     "NOT_ON_A_COPY: you work on your own copy of one timeline, so the project's timelines are not for you to change"
                 );
                 let sent = serde_json::to_value(&a.edits)?;
+                let batch = a.edits.clone();
                 let mut fill = Vec::new();
                 if !self.host.session.applied(&a.run_id, &a.request_id) {
                     self.find_screens(&mut a.edits)?;
@@ -550,7 +551,6 @@ impl Backend {
                 let filled = fill.len();
                 let edits = fill.into_iter().chain(a.edits).collect();
                 let session = &self.host.session;
-                let batch = sent.clone();
                 let tell = |before: &Project, after: &Project, outcome: &nuzky_engine::edit::EditOutcome| {
                     crate::told::told(before, after, outcome, &batch, filled)
                 };
@@ -5256,12 +5256,27 @@ mod tests {
         let animate = |clip: &Value, long: i64| json!({"type":"setAnimation","clipId":clip,"slot":"in","animation":{"kind":"fade","durationUs":long}});
         let set = apply("b", json!([animate(a, 40_000_000), animate(b, 500_000)]));
         assert_eq!(set["changed_as_sent"], 1, "{set}");
-        assert_eq!(set["set_by_nuzky"], json!([[{"animIn":{"kind":"fade","durationUs":3_000_000}}, [a]]]));
+        assert_eq!(set["set_by_nuzky"], json!([[{"animIn.durationUs":3_000_000}, [a]]]));
+
+        let again = apply("b2", json!([animate(a, 40_000_000)]));
+        assert_eq!(
+            again["set_by_nuzky"],
+            json!([[{"animIn.durationUs":3_000_000}, [a]]]),
+            "limited as before: {again}"
+        );
 
         let cut = json!([{"type":"rippleDeleteRanges","ranges":[{"startUs":3_200_000,"endUs":3_700_000}]}]);
         let cut = apply("c", cut);
         assert_eq!(cut["moved"], json!([[track, b, 3_500_000, 2, -500_000]]), "{cut}");
-        let gone = apply("d", json!([{"type":"deleteClips","clipIds":[a]}]));
+        let through = json!([{"type":"updateClip","clipId":b,"text":"B2","fadeInUs":500_000},
+            {"type":"rippleDeleteRanges","ranges":[{"startUs":3_400_000,"endUs":6_600_000}]}]);
+        let through = apply("d", through);
+        assert_eq!((&through["removed"], &through["removed_as_sent"]), (&json!([b]), &Value::Null), "{through}");
+        let ignored = apply("e", json!([{"type":"updateClip","clipId":a,"text":"A2","fadeInUs":500_000}]));
+        assert_eq!(ignored["set_by_nuzky"], json!([[{"fadeInUs":null}, [a]]]), "a text has no fade: {ignored}");
+        let off = apply("f", json!([{"type":"setAnimation","clipId":a,"slot":"in","animation":null}]));
+        assert_eq!((&off["changed_as_sent"], &off["set_by_nuzky"]), (&json!(1), &Value::Null), "{off}");
+        let gone = apply("g", json!([{"type":"deleteClips","clipIds":[a]}]));
         assert_eq!((&gone["removed_as_sent"], &gone["removed"]), (&json!(1), &Value::Null), "{gone}");
         drop(backend);
         std::fs::remove_dir_all(dir).unwrap();

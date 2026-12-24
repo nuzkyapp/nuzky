@@ -1,16 +1,17 @@
 //! What apply_edits tells the agent about its batch: where each clip is now, and every value that is not as the batch
-//! asked. What the agent sent and Nuzky took as it was is only counted.
+//! asked. Each clip is compared with what it would be had Nuzky done exactly as it was told, so a value it limited, chose
+//! or ignored comes out as a difference. What is as it was sent is only counted.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use nuzky_engine::{
     Project,
-    edit::EditOutcome,
+    edit::{AnimationSlot, EditCmd, EditOutcome},
     model::{Clip, ClipContent, Track},
 };
 use serde_json::{Map, Value, json};
 
-use crate::compact::{says_nothing, usual};
+use crate::compact::is_usual;
 
 /// More clips than this are given as how many and where on each track.
 const MAX_ROWS: usize = 24;
@@ -18,54 +19,335 @@ const MAX_ROWS: usize = 24;
 const MAX_CHARS: usize = 2_500;
 /// A part of a graphic's scene longer than this is named without its value.
 const MAX_SCENE_CHARS: usize = 300;
+/// How many clips a new one is compared with to find the one it came from.
+const MAX_ORIGINS: usize = 6;
 /// Fields that follow from others the answer gives, or that no agent sets.
 const NOT_TOLD: &[&str] =
     &["type", "id", "startUs", "durationUs", "sourceInUs", "sceneUs", "offsetUs", "words", "cues", "reading"];
+/// What a clip has beside its content.
+const OF_THE_CLIP: &[&str] = &[
+    "id",
+    "startUs",
+    "durationUs",
+    "animIn",
+    "animOut",
+    "animLoop",
+    "keyframes",
+    "transitionIn",
+    "effects",
+    "layer",
+    "reading",
+];
 
-/// The values one edit asks for.
-#[derive(Default)]
-struct Asked<'a> {
-    /// By where the clip keeps them, such as `style.color`.
-    at: HashMap<String, Vec<&'a Value>>,
-    /// By their name alone, for `updateGraphic.set`, whose paths are not the scene's.
-    named: HashMap<&'a str, Vec<&'a Value>>,
-    /// Lists and objects, which an edit may call otherwise than the clip does.
-    parts: Vec<&'a Value>,
+type Fields = Map<String, Value>;
+
+/// What an edit asks of a clip: a whole field, or parts of one that keeps the rest.
+enum Wish {
+    Whole(&'static str, Value),
+    Parts(&'static str, Value),
 }
 
-impl<'a> Asked<'a> {
-    fn of(edit: &'a Value) -> Self {
-        let mut asked = Self::default();
-        asked.read("", edit);
-        asked
-    }
+/// The fields of updateClip by the name the clip keeps them under.
+fn clip_field(name: &str) -> Option<&'static str> {
+    const NAMES: &[&str] = &[
+        "transform",
+        "volume",
+        "text",
+        "style",
+        "speed",
+        "keepPitch",
+        "reverse",
+        "ramp",
+        "adjust",
+        "fadeInUs",
+        "fadeOutUs",
+        "cleanVoice",
+        "dereverb",
+        "normalize",
+        "leveler",
+        "shape",
+        "duckDb",
+        "voiceEffect",
+        "equalizer",
+        "room",
+        "mono",
+        "background",
+        "eyeContact",
+        "stabilize",
+        "enhance",
+        "log",
+        "lut",
+        "chromaKey",
+        "cutout",
+    ];
+    if name == "shapeStyle" { Some("style") } else { NAMES.iter().copied().find(|known| *known == name) }
+}
 
-    fn read(&mut self, at: &str, value: &'a Value) {
-        match value {
-            Value::Object(map) => {
-                for (key, value) in map.iter().filter(|(_, value)| !value.is_null()) {
-                    // Inside these an edit carries clips as the project keeps them.
-                    let inside = match key.as_str() {
-                        "content" | "clip" | "clips" | "segments" => String::new(),
-                        "shapeStyle" => "style".into(),
-                        key if at.is_empty() => key.to_owned(),
-                        key => format!("{at}.{key}"),
-                    };
-                    self.at.entry(inside.clone()).or_default().push(value);
-                    self.named.entry(key.rsplit('.').next().unwrap_or(key)).or_default().push(value);
-                    if value.is_object() || value.is_array() {
-                        self.parts.push(value);
-                    }
-                    self.read(&inside, value);
-                }
-            }
-            Value::Array(list) => {
-                for (k, value) in list.iter().enumerate() {
-                    self.read(&if at.is_empty() { String::new() } else { format!("{at}[{k}]") }, value);
-                }
-            }
-            _ => {}
+fn value(of: &impl serde::Serialize) -> Value {
+    serde_json::to_value(of).unwrap_or_default()
+}
+
+/// What `edit` asks of `clip`; `made`: this edit put the clip there.
+fn wishes(edit: &EditCmd, track: &Track, clip: &Clip, made: bool) -> Vec<Wish> {
+    use Wish::{Parts, Whole};
+    let given = |field: &'static str, given: Option<Value>| given.map(|value| Whole(field, value));
+    match edit {
+        EditCmd::UpdateClip { clip_id, .. } if *clip_id == clip.id => {
+            let Value::Object(fields) = value(edit) else { return Vec::new() };
+            let sent = fields.into_iter().filter(|(_, value)| !value.is_null());
+            sent.filter_map(|(name, value)| Some(Whole(clip_field(&name)?, value))).collect()
         }
+        EditCmd::SetAnimation { clip_id, slot, animation } if *clip_id == clip.id => {
+            let field = if matches!(slot, AnimationSlot::In) { "animIn" } else { "animOut" };
+            vec![Whole(field, value(animation))]
+        }
+        EditCmd::SetLoop { clip_id, r#loop } if *clip_id == clip.id => vec![Whole("animLoop", value(r#loop))],
+        EditCmd::SetTransition { clip_id, transition } if *clip_id == clip.id => {
+            vec![Whole("transitionIn", value(transition))]
+        }
+        EditCmd::SetKeyframes { clip_id, keyframes } if *clip_id == clip.id => {
+            vec![Whole("keyframes", value(keyframes))]
+        }
+        EditCmd::SetEffects { clip_id, effects } if *clip_id == clip.id => vec![Whole("effects", value(effects))],
+        EditCmd::ReplaceClip { clip_id, asset_id, .. } if *clip_id == clip.id => {
+            vec![Whole("assetId", json!(asset_id))]
+        }
+        EditCmd::UpdateGraphic { clip_id, scene, values, .. } if *clip_id == clip.id => {
+            let values = values.as_ref().map(|values| Parts("values", value(values)));
+            given("scene", scene.clone()).into_iter().chain(values).collect()
+        }
+        EditCmd::RestyleTrack { track_id, style, transform } if *track_id == track.id && !made => {
+            let style = style.as_ref().map(|style| Parts("style", value(style)));
+            let transform = transform.as_ref().map(|transform| Parts("transform", without_null(value(transform))));
+            style.into_iter().chain(transform).collect()
+        }
+        EditCmd::AddClip { asset_id, .. }
+        | EditCmd::AddOverlay { asset_id, .. }
+        | EditCmd::AddPictureInPicture { asset_id, .. }
+            if made =>
+        {
+            vec![Whole("assetId", json!(asset_id))]
+        }
+        EditCmd::AddSticker { asset_id, transform, .. } if made => {
+            let place = given("transform", transform.as_ref().map(value));
+            [Whole("assetId", json!(asset_id))].into_iter().chain(place).collect()
+        }
+        EditCmd::AddText { text, style, .. } if made => vec![Whole("text", json!(text)), Whole("style", value(style))],
+        EditCmd::AddShape { kind, style, transform, .. } if made => [
+            given("kind", Some(value(kind))),
+            given("style", style.as_ref().map(value)),
+            given("transform", transform.as_ref().map(value)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+        EditCmd::AddGraphic { scene, values, transform, .. } if made => [
+            given("scene", Some(scene.clone())),
+            given("values", values.as_ref().map(value)),
+            given("transform", transform.as_ref().map(value)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+        EditCmd::AddAdjustment { adjust, effects, .. } if made => {
+            let effects = given("effects", effects.as_ref().map(value));
+            given("adjust", adjust.as_ref().map(value)).into_iter().chain(effects).collect()
+        }
+        EditCmd::AddCaptions { segments, style, anim_in, anim_out, transform, .. }
+        | EditCmd::ReplaceCaptions { segments, style, anim_in, anim_out, transform, .. }
+            if made =>
+        {
+            let said = match &clip.content {
+                ClipContent::Text { text, .. } => segments.iter().find(|segment| segment.text == *text),
+                _ => None,
+            };
+            let place = transform.as_ref().map(|transform| Parts("transform", without_null(value(transform))));
+            [Whole("style", value(style)), Whole("animIn", value(anim_in)), Whole("animOut", value(anim_out))]
+                .into_iter()
+                .chain(said.map(|segment| Whole("text", json!(segment.text))))
+                .chain(place)
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn without_null(mut patch: Value) -> Value {
+    if let Some(patch) = patch.as_object_mut() {
+        patch.retain(|_, value| !value.is_null());
+    }
+    patch
+}
+
+/// The clip's fields and its content's together, as the project saves them.
+fn flat(clip: &Clip) -> Fields {
+    let Value::Object(mut fields) = value(clip) else { return Map::new() };
+    if let Some(Value::Object(content)) = fields.remove("content") {
+        fields.extend(content);
+    }
+    if let Some(style) = fields.get_mut("style").and_then(Value::as_object_mut) {
+        style.remove("evenLines");
+    }
+    fields
+}
+
+/// `fields` as the project would save them: without what no such clip has and what is as it starts.
+fn saved(fields: Fields) -> Fields {
+    let (own, content): (Fields, Fields) =
+        fields.clone().into_iter().partition(|(name, _)| OF_THE_CLIP.contains(&name.as_str()));
+    let mut clip = own;
+    clip.insert("content".into(), Value::Object(content));
+    serde_json::from_value::<Clip>(Value::Object(clip)).map_or(fields, |clip| flat(&clip))
+}
+
+/// A clip like `clip` before anything is set on it.
+fn new_like(clip: &Clip) -> Fields {
+    let empty = |kind: &str| json!({"id": "", "startUs": 0, "durationUs": 0, "type": kind});
+    let mut fields = match &clip.content {
+        ClipContent::Media { .. } => json!({"assetId": "", "sourceInUs": 0}),
+        ClipContent::Text { .. } => json!({"text": "", "style": {"fontSize": 0.0, "color": ""}}),
+        ClipContent::Adjustment { .. } => json!({}),
+        ClipContent::Shape { kind, style, .. } => json!({"kind": kind, "style": style}),
+        ClipContent::Graphic { .. } => json!({"scene": {}, "sceneUs": 0}),
+    };
+    if let (Some(fields), Value::Object(shared)) =
+        (fields.as_object_mut(), empty(value(&clip.content)["type"].as_str().unwrap_or_default()))
+    {
+        fields.extend(shared);
+    }
+    let Value::Object(fields) = fields else { return Map::new() };
+    let mut fields = saved(fields);
+    if let ClipContent::Shape { .. } = &clip.content {
+        fields.remove("style");
+    }
+    fields
+}
+
+/// Whether a clip without `field` ignores `asked`: a video clip would keep it.
+fn ignored(field: &str, asked: &Value) -> bool {
+    let video = json!({"id": "", "startUs": 0, "durationUs": 0, "type": "media", "assetId": "", "sourceInUs": 0});
+    let Value::Object(mut video) = video else { return false };
+    if ["text", "style"].contains(&field) {
+        return true;
+    }
+    video.insert(field.to_owned(), asked.clone());
+    saved(video).get(field).is_some_and(|kept| !is_usual(field, kept) && *kept != json!(0.0) && *kept != json!(false))
+}
+
+/// Every value of `now` that differs from `then`, by its path; what is gone is null.
+fn differences(at: &str, then: &Value, now: &Value, out: &mut Fields) {
+    if then == now {
+        return;
+    }
+    match (then, now) {
+        (Value::Object(then), Value::Object(now)) => {
+            for key in then.keys().chain(now.keys().filter(|key| !then.contains_key(*key))) {
+                let at = if at.is_empty() { key.clone() } else { format!("{at}.{key}") };
+                differences(&at, then.get(key).unwrap_or(&Value::Null), now.get(key).unwrap_or(&Value::Null), out);
+            }
+        }
+        (Value::Array(then), Value::Array(now)) if then.len() == now.len() && now.iter().all(Value::is_object) => {
+            for (k, (then, now)) in then.iter().zip(now).enumerate() {
+                differences(&format!("{at}[{k}]"), then, now, out);
+            }
+        }
+        (_, now) => {
+            out.insert(at.to_owned(), now.clone());
+        }
+    }
+}
+
+/// What about `clip` is not as `edits` asked, had it been `then` before them.
+fn not_as_asked(then: Fields, track: &Track, clip: &Clip, edits: &[(&EditCmd, bool)]) -> Fields {
+    let mut then = then;
+    let mut asked = Vec::new();
+    for (edit, made) in edits {
+        for wish in wishes(edit, track, clip, *made) {
+            match wish {
+                Wish::Whole(field, value) => {
+                    asked.push(field);
+                    then.insert(field.into(), value);
+                }
+                Wish::Parts(field, parts) => {
+                    let whole = then.entry(field).or_insert_with(|| json!({}));
+                    if let (Some(whole), Value::Object(parts)) = (whole.as_object_mut(), parts) {
+                        whole.extend(parts);
+                    }
+                }
+            }
+        }
+    }
+    let sent = then.clone();
+    let then = saved(then);
+    let now = flat(clip);
+    let mut out = Map::new();
+    differences("", &Value::Object(then), &Value::Object(now.clone()), &mut out);
+    for field in asked {
+        if !now.contains_key(field)
+            && !out.contains_key(field)
+            && !sent[field].is_null()
+            && ignored(field, &sent[field])
+        {
+            out.insert(field.into(), Value::Null);
+        }
+    }
+    let as_source = |path: &str, value: &Value| {
+        edits.iter().any(|(edit, _)| match edit {
+            EditCmd::PasteAttributes { source, .. } => {
+                let pointer = format!("/{}", path.replace(['.', '['], "/").replace(']', ""));
+                Value::Object(flat(&source.clip)).pointer(&pointer).unwrap_or(&Value::Null) == value
+            }
+            EditCmd::UpdateGraphic { set: Some(set), .. } if path.starts_with("scene.") => {
+                let name = |path: &str| path.rsplit('.').next().map(str::to_owned);
+                set.iter().any(|(sent, given)| name(sent) == name(path) && given == value)
+            }
+            _ => false,
+        })
+    };
+    out.retain(|path, value| {
+        !NOT_TOLD.contains(&path.split(['.', '[']).next().unwrap_or(path)) && !as_source(path, value)
+    });
+    for (path, value) in &mut out {
+        if path.starts_with("scene") && value.to_string().len() > MAX_SCENE_CHARS {
+            *value = json!("set by Nuzky; read it with get_state(clip_ids)");
+        }
+    }
+    let gave_cues = edits.iter().any(|(edit, _)| {
+        matches!(edit, EditCmd::AddGraphic { cues: Some(_), .. } | EditCmd::UpdateGraphic { cues: Some(_), .. })
+    });
+    if let ClipContent::Graphic { cues, .. } = &clip.content
+        && gave_cues
+    {
+        let loose: Vec<&str> = cues.iter().filter(|cue| cue.asset_id.is_empty()).map(|cue| cue.name.as_str()).collect();
+        if !loose.is_empty() {
+            out.insert("cues".into(), json!(format!("nothing plays at {}, so no cut moves them", loose.join(", "))));
+        }
+    }
+    out
+}
+
+/// The clips a new one may have come from, as they were before the batch and are after it.
+fn origins<'a>(
+    before: &'a Project,
+    after: &'a Project,
+    track: &Track,
+    clip: &Clip,
+    edit: Option<&'a EditCmd>,
+    named: &HashSet<&str>,
+) -> Vec<&'a Clip> {
+    let clips = || before.tracks_beside(after).chain(after.tracks_beside(before));
+    let carried: Vec<&Clip> = match edit {
+        Some(EditCmd::PasteClips { clips, .. }) => clips.iter().map(|copied| &copied.clip).collect(),
+        Some(EditCmd::ReplaceMainClips { clips }) => clips.iter().collect(),
+        _ => Vec::new(),
+    };
+    let sources = clips().flat_map(|track| &track.clips).filter(|c| c.id != clip.id && named.contains(c.id.as_str()));
+    let wholes = clips().filter(|t| t.id == track.id).flat_map(|t| &t.clips);
+    let wholes = wholes.filter(|c| c.id != clip.id && part_of(c, clip));
+    let all: Vec<&Clip> = carried.into_iter().chain(sources).chain(wholes).collect();
+    match all.iter().find(|origin| origin.content == clip.content) {
+        Some(same) => vec![same],
+        None => all.into_iter().take(MAX_ORIGINS).collect(),
     }
 }
 
@@ -77,105 +359,6 @@ fn strings<'a>(value: &'a Value, out: &mut HashSet<&'a str>) {
         Value::Array(list) => list.iter().for_each(|value| strings(value, out)),
         Value::Object(map) => map.values().for_each(|value| strings(value, out)),
         _ => {}
-    }
-}
-
-fn flat(clip: &Clip) -> Value {
-    let mut clip = serde_json::to_value(clip).unwrap_or_default();
-    if let Some(content) = clip.as_object_mut().and_then(|clip| clip.remove("content"))
-        && let (Some(clip), Value::Object(content)) = (clip.as_object_mut(), content)
-    {
-        clip.extend(content);
-    }
-    if let Some(style) = clip["style"].as_object_mut() {
-        style.remove("evenLines");
-    }
-    clip
-}
-
-/// A clip as one is before anything is set on it.
-fn new_clip() -> Value {
-    let mut clip = json!({"type": "media", "adjust": nuzky_engine::model::Adjust::default()});
-    for field in ["transform", "volume", "speed", "cleanVoice", "fadeInUs", "fadeOutUs"] {
-        clip[field] = usual(field).unwrap_or_default();
-    }
-    clip
-}
-
-fn same(a: &Value, b: &Value) -> bool {
-    let nothing = |value: &Value| says_nothing(value) || *value == json!(false);
-    a == b || nothing(a) && nothing(b)
-}
-
-/// What a clip had: itself before the batch, or for a new one any of what it may have come from.
-enum Was<'a> {
-    Itself(&'a Value),
-    Any(Vec<&'a Value>),
-}
-
-impl<'a> Was<'a> {
-    fn values(&self) -> &[&'a Value] {
-        match self {
-            Was::Itself(value) => std::slice::from_ref(value),
-            Was::Any(values) => values,
-        }
-    }
-
-    fn inside<K: serde_json::value::Index + Copy>(&self, key: K) -> Was<'a> {
-        match self {
-            Was::Itself(value) => Was::Itself(&value[key]),
-            Was::Any(values) => Was::Any(values.iter().map(|value| &value[key]).collect()),
-        }
-    }
-}
-
-/// Puts in `out` each value of `now` that none of `asked` asks for and that differs from what the clip had in `was`, or
-/// that is not what was asked for there.
-fn unasked(at: &str, now: &Value, was: &Was, asked: &[&Asked], out: &mut Map<String, Value>) {
-    if NOT_TOLD.contains(&at) {
-        return;
-    }
-    let here: Vec<&Value> = asked.iter().filter_map(|asked| asked.at.get(at)).flatten().copied().collect();
-    let part = now.is_object() || now.is_array();
-    let elsewhere = asked.iter().any(|asked| {
-        part && asked.parts.contains(&now)
-            || at.starts_with("scene.")
-                && at.rsplit('.').next().and_then(|name| asked.named.get(name)).is_some_and(|sent| sent.contains(&now))
-    });
-    if here.contains(&now) || elsewhere || here.is_empty() && was.values().iter().any(|was| same(was, now)) {
-        return;
-    }
-    let beside: Vec<&Value> = was.values().iter().copied().chain(here.iter().copied()).collect();
-    match now {
-        Value::Object(map) if beside.iter().any(|value| value.is_object()) => {
-            for (key, value) in map {
-                let at = if at.is_empty() { key.clone() } else { format!("{at}.{key}") };
-                unasked(&at, value, &was.inside(key.as_str()), asked, out);
-            }
-            if let Was::Itself(was) = was {
-                for (key, value) in was.as_object().into_iter().flatten() {
-                    if !map.contains_key(key) && !same(value, &Value::Null) {
-                        let at = if at.is_empty() { key.clone() } else { format!("{at}.{key}") };
-                        unasked(&at, &Value::Null, &Was::Itself(value), asked, out);
-                    }
-                }
-            }
-        }
-        Value::Array(list)
-            if beside.iter().any(|value| {
-                value.as_array().is_some_and(|beside| beside.len() == list.len() && beside.iter().all(Value::is_object))
-            }) =>
-        {
-            for (k, value) in list.iter().enumerate() {
-                unasked(&format!("{at}[{k}]"), value, &was.inside(k), asked, out);
-            }
-        }
-        now if at.starts_with("scene") && now.to_string().len() > MAX_SCENE_CHARS => {
-            out.insert(at.to_owned(), json!("set by Nuzky; read it with get_state(clip_ids)"));
-        }
-        now => {
-            out.insert(at.to_owned(), now.clone());
-        }
     }
 }
 
@@ -228,24 +411,33 @@ fn on_tracks<'a>(clips: impl Iterator<Item = (&'a str, i64, i64)>) -> Value {
     json!(tracks)
 }
 
+/// Whether `edit` asked for `gone`, a clip of `track`, to go.
+fn asked_away(edit: &EditCmd, track: &Track, gone: &Clip) -> bool {
+    match edit {
+        EditCmd::DeleteClips { clip_ids } => clip_ids.contains(&gone.id),
+        EditCmd::ReplaceCaptions { track_id, .. } => *track_id == track.id,
+        _ => false,
+    }
+}
+
 /// `asked`: the batch as the agent sent it; `added` edits were put before it.
-pub(crate) fn told(before: &Project, after: &Project, outcome: &EditOutcome, asked: &Value, added: usize) -> Value {
-    let edits: Vec<Asked> = asked.as_array().into_iter().flatten().map(Asked::of).collect();
-    let mut names: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (k, edit) in asked.as_array().into_iter().flatten().enumerate() {
-        let mut said = HashSet::new();
-        strings(edit, &mut said);
-        said.into_iter().for_each(|name| names.entry(name).or_default().push(k));
+pub(crate) fn told(before: &Project, after: &Project, outcome: &EditOutcome, asked: &[EditCmd], added: usize) -> Value {
+    let sent: Vec<Value> = asked.iter().map(value).collect();
+    let names: Vec<HashSet<&str>> = sent
+        .iter()
+        .map(|edit| {
+            let mut said = HashSet::new();
+            strings(edit, &mut said);
+            said
+        })
+        .collect();
+    let mut by_name: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (k, said) in names.iter().enumerate() {
+        said.iter().for_each(|name| by_name.entry(name).or_default().push(k));
     }
-    let mut made: HashMap<&str, usize> = HashMap::new();
-    for (k, ids) in outcome.selected_by.iter().enumerate().skip(added) {
-        ids.iter().for_each(|id| {
-            made.entry(id).or_insert(k - added);
-        });
-    }
+    let made_by = |id: &str| outcome.made_by.get(id).and_then(|edit| edit.checked_sub(added));
     let old: HashMap<&str, (&Track, &Clip)> =
         before.tracks_beside(after).flat_map(|t| t.clips.iter().map(move |c| (c.id.as_str(), (t, c)))).collect();
-    let fresh = new_clip();
 
     let mut created: Vec<(usize, Value)> = Vec::new();
     let mut changed: Vec<Value> = Vec::new();
@@ -259,13 +451,20 @@ pub(crate) fn told(before: &Project, after: &Project, outcome: &EditOutcome, ask
             let went_on = std::mem::take(&mut goes_on);
             let id = clip.id.as_str();
             let was = old.get(id).copied();
-            if was.is_some_and(|(t, c)| t.id == track.id && c == clip) {
+            let named = by_name.get(id);
+            let same = was.is_some_and(|(t, c)| t.id == track.id && c == clip);
+            let mut about: Vec<usize> =
+                named.into_iter().chain(by_name.get(track.id.as_str())).flatten().copied().collect();
+            about.extend(made_by(id));
+            about.sort_unstable();
+            about.dedup();
+            if same && about.is_empty() {
                 continue;
             }
-            let by_name = names.get(id).map(Vec::as_slice).unwrap_or_default();
             if let Some((t, c)) = was
+                && !same
                 && t.id == track.id
-                && by_name.is_empty()
+                && named.is_none()
                 && *clip == (Clip { start_us: clip.start_us, ..c.clone() })
             {
                 let by = clip.start_us - c.start_us;
@@ -277,40 +476,30 @@ pub(crate) fn told(before: &Project, after: &Project, outcome: &EditOutcome, ask
                 shifted.push((track, clip));
                 continue;
             }
-            let mut about: Vec<usize> = by_name.to_vec();
-            about.extend(names.get(track.id.as_str()).into_iter().flatten());
-            about.extend(made.get(id));
-            if about.is_empty() && was.is_none() {
-                about = (0..edits.len()).collect();
-            }
-            let asks: Vec<&Asked> = about.iter().map(|k| &edits[*k]).collect();
-            let now = flat(clip);
-            let like: Vec<Value> = match was {
-                Some((_, c)) => vec![flat(c)],
+            let edits: Vec<(&EditCmd, bool)> = about.iter().map(|k| (&asked[*k], made_by(id) == Some(*k))).collect();
+            let values = match was {
+                Some((_, c)) => not_as_asked(flat(c), track, clip, &edits),
                 None => {
-                    // A piece, a copy or a frame of a clip has what that clip had.
-                    let named = old
-                        .iter()
-                        .filter(|(id, _)| names.get(*id).is_some_and(|by| by.iter().any(|k| about.contains(k))));
-                    let whole = before.tracks_beside(after).filter(|t| t.id == track.id).flat_map(|t| &t.clips);
-                    let whole = whole.filter(|c| part_of(c, clip)).take(1);
-                    named.map(|(_, (_, c))| *c).chain(whole).map(flat).chain([fresh.clone()]).collect()
+                    let edit = made_by(id);
+                    let none = HashSet::new();
+                    let from =
+                        origins(before, after, track, clip, edit.map(|k| &asked[k]), edit.map_or(&none, |k| &names[k]));
+                    let fields = from.into_iter().map(flat).chain([new_like(clip)]);
+                    let told = fields.map(|then| not_as_asked(then, track, clip, &edits));
+                    told.min_by_key(Map::len).unwrap_or_default()
                 }
             };
-            let had = if was.is_some() { Was::Itself(&like[0]) } else { Was::Any(like.iter().collect()) };
-            let mut values = Map::new();
-            unasked("", &now, &had, &asks, &mut values);
             let quiet = values.is_empty();
             if !quiet {
                 set.entry(json!(values).to_string()).or_insert_with(|| (values, Vec::new())).1.push((track, clip));
             }
             match was {
-                None => created.push((made.get(id).copied().unwrap_or(usize::MAX), row(track, clip))),
+                None => created.push((made_by(id).unwrap_or(usize::MAX), row(track, clip))),
                 Some((t, c)) => {
                     let place = |t: &Track, c: &Clip| (t.id.clone(), c.start_us, c.duration_us, source_in(c));
                     if place(t, c) != place(track, clip) {
                         changed.push(row(track, clip));
-                    } else if quiet {
+                    } else if quiet && !same {
                         as_sent += 1;
                     }
                 }
@@ -347,10 +536,13 @@ pub(crate) fn told(before: &Project, after: &Project, outcome: &EditOutcome, ask
     if as_sent > 0 {
         told["changed_as_sent"] = json!(as_sent);
     }
-    let (asked_gone, gone): (Vec<&String>, Vec<&String>) =
-        outcome.removed.iter().partition(|id| names.contains_key(id.as_str()));
-    if !gone.is_empty() {
-        told["removed"] = json!(gone);
+    let gone: Vec<(&Track, &Clip)> = outcome.removed.iter().filter_map(|id| old.get(id.as_str()).copied()).collect();
+    let (asked_gone, gone): (Vec<_>, Vec<_>) =
+        gone.into_iter().partition(|(track, clip)| asked.iter().any(|edit| asked_away(edit, track, clip)));
+    if gone.len() > MAX_ROWS {
+        told["removed_on"] = on_tracks(gone.iter().map(|(track, clip)| lies(track, clip)));
+    } else if !gone.is_empty() {
+        told["removed"] = json!(gone.iter().map(|(_, clip)| &clip.id).collect::<Vec<_>>());
     }
     if !asked_gone.is_empty() {
         told["removed_as_sent"] = json!(asked_gone.len());
