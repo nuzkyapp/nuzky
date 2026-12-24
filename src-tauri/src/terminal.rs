@@ -109,6 +109,12 @@ pub async fn terminal_command() -> CmdResult<Option<TerminalCommand>> {
     tauri::async_runtime::spawn_blocking(status).await.map_err(err)
 }
 
+/// Whether going back to a version without the command would leave one that opens its window.
+#[tauri::command]
+pub async fn terminal_command_outlives() -> CmdResult<bool> {
+    tauri::async_runtime::spawn_blocking(command::outlives_this_version).await.map_err(err)
+}
+
 #[tauri::command]
 pub async fn set_terminal_command(on: bool) -> CmdResult<Option<TerminalCommand>> {
     tauri::async_runtime::spawn_blocking(move || {

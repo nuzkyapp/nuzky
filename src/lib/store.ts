@@ -311,41 +311,37 @@ async function drain() {
   draining = false;
 }
 
+/** The revisions from `from` to `to` differ only in which timeline is open. */
+let onlyOpened = { epoch: "", from: 0, to: 0 };
+
+/** Notes that `after` is `before` with another timeline open, unless a change came between them. */
+export function notedOpening(before: Snapshot, after: Snapshot) {
+  const from = after.revision === before.revision + 1 ? editedAt(before) : after.revision;
+  onlyOpened = { epoch: after.sessionEpoch, from, to: after.revision };
+}
+
+/** The revision of the last change to `snap`, as opening another timeline makes a revision but changes nothing. */
+export const editedAt = ({ revision, sessionEpoch }: Snapshot) => (onlyOpened.epoch === sessionEpoch && onlyOpened.to === revision ? onlyOpened.from : revision);
+
 /**
  * Undo for a toast about the step that produced `snap`. It undoes only while that step is still
  * the newest one, so a later edit is never undone in its place, and the toast hides it once the
- * history moved on.
+ * history moved on, or with `fromAnyTimeline` only once something changed.
  */
-export function undoAction(snap: Snapshot, steps = 1): NonNullable<Toast["action"]> {
-  return { label: "Undo", valid: () => isNewest(snap), run: () => void undoStep(snap, steps) };
+export function undoAction(snap: Snapshot, steps = 1, fromAnyTimeline = false): NonNullable<Toast["action"]> {
+  const newest = () => isNewest(snap, fromAnyTimeline);
+  return { label: "Undo", valid: newest, run: () => void undoSteps(newest, steps) };
 }
 
-function isNewest({ revision, sessionEpoch }: Snapshot) {
+function isNewest({ revision, sessionEpoch }: Snapshot, fromAnyTimeline: boolean) {
   const now = useEditor.getState().snap;
-  return !!now && now.revision === revision && now.sessionEpoch === sessionEpoch && now.canUndo;
+  return !!now && (fromAnyTimeline ? editedAt(now) : now.revision) === revision && now.sessionEpoch === sessionEpoch && now.canUndo;
 }
 
-/**
- * Undoes the step that produced `snap` if it is still the newest, and with `steps` the ones right before it too;
- * resolves whether it did.
- */
-function undoStep(snap: Snapshot, steps = 1): Promise<boolean> {
-  if (aiLocked()) return Promise.resolve(false);
-  // Checked again when its turn in the queue comes, after any edit made before it.
-  return enqueue(async (epoch) => {
-    if (!isNewest(snap)) return null;
-    let done: Snapshot | null = null;
-    for (let i = 0; i < steps; i++) {
-      try {
-        done = await api.undo(epoch);
-      } catch (e) {
-        if (!done) throw e;
-        useEditor.getState().toast({ kind: "error", text: errorText(e) });
-        break;
-      }
-    }
-    return done;
-  }).then((done) => !!done);
+/** Undoes the newest steps, as many as `steps`, if `newest` still holds when their turn in the queue comes. */
+function undoSteps(newest: () => boolean, steps: number) {
+  if (aiLocked()) return;
+  void enqueue(async (epoch) => (newest() ? api.undo(epoch, steps) : null));
 }
 
 /** Undoes the step of the AI run `runId` while it is the newest one, so nothing else is ever undone in its place. */
