@@ -681,6 +681,7 @@ mod tests {
                 "type": "local", "command": ["/opt/Nuzky app", "mcp", "--project", "/home/u/a b.nuzky"],
                 "environment": {
                     "XDG_RUNTIME_DIR": "/run/user/1000",
+                    "NUZKY_WAIT_S": "240",
                     OFFERED_VAR: folder.join("offered-tools").join("6f1b1f0e-51ab"),
                 },
                 "codemode": false, "protocol": "legacy",
