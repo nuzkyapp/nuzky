@@ -2116,10 +2116,10 @@ fn transcribe_edit_and_caption_real_media_over_stdio() {
     loop {
         let status = c.call("job", json!({"job_id":job["job_id"],"action":"wait","timeout_s":1}));
         eprintln!("job progress: {status}");
-        let progress = status["progress"].as_f64().unwrap_or(0.0);
-        assert!(progress >= previous, "progress went backwards: {status}");
-        previous = progress;
         if status["status"] == "running" {
+            let progress = status["progress"].as_f64().unwrap_or(0.0);
+            assert!(progress >= previous, "progress went backwards: {status}");
+            previous = progress;
             recognising |= status["phase"] == "transcribing" && progress > 0.0 && progress < 0.5;
             measuring |= status["phase"] == "measuring_word_times" && progress > 0.5 && progress < 1.0;
             estimate |= status["remaining_s"].as_u64().is_some();

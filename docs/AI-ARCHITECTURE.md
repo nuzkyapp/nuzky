@@ -243,6 +243,25 @@ The reel, four runs before and four after in turns, input tokens and in brackets
 
 All 16 passed their checks. Every ChatGPT run after the change took less than every one before; one of Claude's four after the change cost as much as before, as it put the title on two lines afterwards. A fresh Claude Opus 5.6 rated the 16 reels without knowing which was which: 6.1 of 10 before and after, the titles 6.3 and 6.0, the pictures 6.4 and 6.3. Seven of eight titles had the same yellow box before and seven of eight after, so the shorter list made the choice neither better nor worse.
 
+On 24 Dec 2026 the answers that were left got shorter too (`crates/mcp/src/findings.rs`, `cuts::page`, `compact::spare`). What one leaves out it says, and it can be asked for; plugins, the app, the phone and the file `get_cuts` writes read the same findings whole. Tokens on gpt-6.3-astra (OpenAI's o200k tokenizer) and Claude Opus 5.6 (its token count), on the 75 s sample, the 7.5 min interview and made songs:
+
+| Answer | before | after |
+|---|---|---|
+| `analyze` retakes, 75 s; 7.5 min | 479 and 688; 1,378 and 1,898 | 218 and 328; 624 and 869 |
+| `analyze` loudness, 75 s; 10 min | 3,212 and 3,895; 30,125 and 36,194 | 758 and 1,129; 1,349 and 2,013 |
+| `analyze` beats, 4 min; 60 min | 2,279 and 2,442; 37,555 and 38,873 | 340 and 488; 3,534 and 4,835 |
+| `get_cuts`, 75 s; 48 cuts | 1,475 and 2,113; 6,447 and 8,861 | 994 and 1,257; 3,626 and 4,558 |
+| `find_broll`, 7.5 min | 2,718 and 3,951 | 1,359 and 1,867 |
+| `track_object`, 112 looks | 5,031 and 6,647 | 3,378 and 4,165 |
+| `job`, running | 92 and 135 | 31 and 50 |
+
+- **Sentences** of the retakes are lines like those of `get_transcript`, `from-to [incomplete, 1 filler] text`: their times are those of the words, and only what is wrong with one is said.
+- **Loudness** comes in whole dB in at most 600 windows, so an hour costs no more than ten minutes, with the five loudest tenths of a second, which a wide window evens out. `window_us` and `range_us` give shorter windows of a part, at most 3,000.
+- **Beats** past 64 are counted, and `range_us` lists those in a part of the song; `cut_to_beats` finds them itself.
+- **`session_epoch`** is out of every answer: no tool takes it, and the app's socket gives its own.
+
+Both models read the new answers as exactly as the old: the takes to keep and delete, what is wrong with each, a cut with its file, words and what lies over it, the loudest moment and the level of a part, the beat, the drops and the beats of a part, the edits that place B-roll, the looks to trust and how an export ended, 12 questions asked at least three times of each model in each form. The one slip after the change was a bracket too many around the right numbers, which 12 more tries did not repeat. Reading ten minutes of loudness took ChatGPT 10,300 tokens of output before and 960 after, and Opus 5.6 used up 16,000 without an answer before, where 1,600 now do.
+
 ### Which tools a conversation gets
 
 Since 24 Dec 2026 the panel's own ChatGPT and Claude turns no longer add every tool the conversation names. The guide names many a tool only for a case that may never come, so the cut topic brought eight tools of 19,700 characters where a rough cut calls `analyze` and `rough_cut`, 8,100 characters.

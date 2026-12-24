@@ -694,15 +694,10 @@
             "cuts": {"count": 6, "jumps_hidden": 4, "problems": ["sound runs through the cut at 33.76 s; hear it"]},
             "export": {
               "elapsed_s": 0,
-              "error": null,
               "job_id": "JOB_ID",
               "kind": "export",
               "phase": "starting",
-              "progress": null,
-              "remaining_s": null,
-              "result": null,
               "revision": 6,
-              "run_id": null,
               "status": "running"
             },
             "reframe": null,

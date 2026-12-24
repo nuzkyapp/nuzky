@@ -253,8 +253,8 @@ fn mcp_page(problems: &mut Vec<String>) -> String {
          The inputs, the access and the full descriptions come from the running program, so they are what an agent gets. \
          Every example was run against the real server. Ids and keys in them are replaced by names in capitals such as `CLIP_ID`, long numbers are \
          rounded and `\"…\"` stands for what was left out. A tool that starts a job answers with its `job_id` at once; its example shows the \
-         job once [`job`](#job) says it is done. `timeline` is not shown, which every answer \
-         about a project with several timelines has: the id and name of the one it is about.\n\n",
+         job once [`job`](#job) says it is done. `timeline`, the id and name of the timeline an \
+         answer is about, which every answer has in a project with several, is not shown.\n\n",
         tools.len()
     );
     out.push_str("## What a tool may touch\n\n| Access | Tools |\n| --- | --- |\n");
