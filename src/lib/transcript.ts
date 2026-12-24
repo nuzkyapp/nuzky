@@ -85,7 +85,7 @@ export function removablePauses(view: TranscriptView): { count: number; us: numb
 
 /** Why Remove pauses has nothing to do. */
 export const noPauses = (view: TranscriptView) =>
-  view.pauses.length > 0 ? "A voice fills the pauses that are left. Select one to remove it" : `No pauses longer than ${formatDuration(view.tightness.pauseUs)}`;
+  view.pauses.length > 0 ? "A voice fills the pauses that are left. Select one in the transcript to remove it" : `No pauses longer than ${formatDuration(view.tightness.pauseUs)}`;
 
 /** "2 retakes", "1 retake", or null for none. */
 export const count = (n: number, what: string) => (n > 0 ? `${n} ${what}${n === 1 ? "" : "s"}` : null);

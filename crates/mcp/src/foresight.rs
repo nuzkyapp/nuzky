@@ -1,7 +1,7 @@
 //! How each cut of a plan will look and sound, before it is made: only the cuts with a problem, each in a line of text
 //! with what fixes it, and the punch-ins that hide the jumps of a speaker cut in one shot.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
@@ -340,9 +340,10 @@ fn in_voice(levels: &[f64], at: usize) -> bool {
 }
 
 /// What `ranges` cut once no pause among them is cut in the middle of a voice, such as an "uh" recognition did not
-/// write: the louder edge moves further into the pause until both sides meet in quiet, and `None` is a pause without
-/// room for that, which stays whole. A range that takes one of `words` or a hesitation of `gone` was chosen, so it is
-/// cut as asked.
+/// write: the louder edge moves further into the pause until both sides meet in quiet, or else clear of the voice, and
+/// `None` is a pause without room for that, which stays whole. A range that takes one of `words` or a hesitation of
+/// `gone` was chosen, so it is cut as asked. Only the clips that say the words are heard, so music beside them is no
+/// voice.
 pub fn clear_of_voice(
     project: &Project,
     words: &[TimelineWord],
@@ -354,59 +355,69 @@ pub fn clear_of_voice(
         return ranges.iter().copied().map(Some).collect();
     }
     let end = project.duration_us();
-    let clips = project.tracks.iter().flat_map(|t| &t.clips).filter(|c| footage(c));
-    let edges: Vec<i64> = clips.flat_map(|c| [c.start_us, c.end_us()]).collect();
-    let mut speech = inputs::Speech::of(project, cache);
+    let speaks: HashSet<&str> = words.iter().map(|w| w.clip_id.as_str()).collect();
+    let mut speaking = project.clone();
+    for track in &mut speaking.tracks {
+        track.clips.retain(|c| speaks.contains(c.id.as_str()));
+    }
+    let edges: Vec<i64> =
+        speaking.tracks.iter().flat_map(|t| &t.clips).flat_map(|c| [c.start_us, c.end_us()]).collect();
+    let mut speech = inputs::Speech::of(&speaking, cache);
     let mut clear = |r: TimeRange| {
         let takes = |start: i64, end: i64| start < r.end_us && r.start_us < end;
         let chosen =
             words.iter().any(|w| takes(w.start_us, w.end_us)) || gone.iter().any(|g| takes(g.start_us, g.end_us));
-        if chosen || r.start_us <= 0 || r.end_us >= end {
+        if chosen {
             return Some(r);
         }
-        let from = (r.start_us - AROUND_US).max(0);
-        let Ok(power) = speech.power(from, (r.end_us + AROUND_US).min(end)) else { return Some(r) };
+        let (from, to) = ((r.start_us - AROUND_US).max(0), (r.end_us + AROUND_US).min(end));
+        let (Ok(before), Ok(after)) = (speech.power(from, r.start_us), speech.power(r.end_us, to)) else {
+            return Some(r);
+        };
+        if !in_voice(&inputs::levels(&[&before[..], &after[..]].concat()), before.len()) {
+            return Some(r);
+        }
+        let Ok(power) = speech.power(from, to) else { return Some(r) };
         let block = |t: i64| (((t - from).max(0) / inputs::LEVEL_BLOCK_US) as usize).min(power.len());
         let time = |i: usize| from + i as i64 * inputs::LEVEL_BLOCK_US;
         let around = (AROUND_US / inputs::LEVEL_BLOCK_US) as usize;
-        let joined = |a: usize, b: usize| {
-            let (left, right) = (&power[a.saturating_sub(around)..a], &power[b..(b + around).min(power.len())]);
-            (inputs::levels(&[left, right].concat()), left.len())
-        };
         let (first, last) = (block(r.start_us), block(r.end_us));
-        let (levels, at) = joined(first, last);
-        if first == 0 || last >= power.len() || !in_voice(&levels, at) {
-            return Some(r);
-        }
         // No edge leaves its clip, or a sliver of it would stay beside the cut.
         let furthest = edges.iter().copied().filter(|&e| e >= r.start_us).min().map_or(last, block).min(last);
         let nearest = edges.iter().copied().filter(|&e| e <= r.end_us).max().map_or(first, block).max(first);
-        let moved = |a: usize, b: usize| TimeRange {
-            start_us: if a == first { r.start_us } else { time(a) },
-            end_us: if b == last { r.end_us } else { time(b) },
-        };
         let (mut a, mut b, mut outside_voice) = (first, last, None);
         loop {
-            let left = power[a.saturating_sub(2)..a].iter().sum::<f64>();
-            let right = power[b..(b + 2).min(power.len())].iter().sum::<f64>();
-            if left >= right && a < furthest {
-                a += 1;
-            } else if left < right && b > nearest {
-                b -= 1;
-            } else {
-                // The louder side ends where its clip does, so the pause already meets it there.
-                return Some(outside_voice.unwrap_or(moved(a, b)));
-            }
-            let range = moved(a, b);
+            let range = TimeRange {
+                start_us: if a == first { r.start_us } else { time(a) },
+                end_us: if b == last { r.end_us } else { time(b) },
+            };
             if range.end_us - range.start_us < SHORTEST_CUT_US {
                 return outside_voice;
             }
-            let (levels, at) = joined(a, b);
-            if levels[at] <= quiet_level(&levels) {
+            let (left, right) = (&power[a.saturating_sub(around)..a], &power[b..(b + around).min(power.len())]);
+            let levels = inputs::levels(&[left, right].concat());
+            let beside = |sound: &[f64]| 10.0 * (sound.iter().sum::<f64>() / sound.len() as f64).max(1e-12).log10();
+            let ends = beside(&left[left.len().saturating_sub(2)..]);
+            let starts = beside(&right[..right.len().min(2)]);
+            let (left_moves, right_moves) = (a < furthest, b > nearest);
+            // A take that breaks off in its voice where its clip ends did so before, so only the other side counts.
+            let met = match (ends >= starts, left_moves, right_moves) {
+                (true, true, _) | (false, _, true) => levels[left.len()],
+                (true, false, _) => starts,
+                (false, _, false) => ends,
+            };
+            if met <= quiet_level(&levels) {
                 return Some(range);
             }
-            if outside_voice.is_none() && !in_voice(&levels, at) {
-                outside_voice = Some(range);
+            if met <= loud_level(&levels) - VOICE_DB {
+                outside_voice.get_or_insert(range);
+            }
+            if left_moves && (ends >= starts || !right_moves) {
+                a += 1;
+            } else if right_moves {
+                b -= 1;
+            } else {
+                return Some(outside_voice.unwrap_or(range));
             }
         }
     };

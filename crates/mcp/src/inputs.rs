@@ -163,6 +163,9 @@ pub const LEVEL_BLOCK_US: i64 = 5_000;
 /// Blocks of sound each level is measured over: 20 ms.
 const SMOOTH: usize = 4;
 
+/// Blocks mixed at a time, 10 s, so a long stretch takes little memory.
+const AT_ONCE: i64 = 2_000;
+
 /// The speech of a project as heard, to be read at many places.
 pub struct Speech {
     project: Project,
@@ -183,14 +186,18 @@ impl Speech {
         let first = us_to_samples(start);
         let frames = us_to_samples(end) - first;
         ensure!(frames >= LEVEL_BLOCK * SMOOTH as i64, "INVALID_RANGE: look at least 20 ms around time_us");
-        let mut mix = vec![0f32; frames as usize * CHANNELS];
-        self.mixer.mix(&self.project, first, &mut mix);
-        Ok(mix
-            .as_chunks::<{ LEVEL_BLOCK as usize * CHANNELS }>()
-            .0
-            .iter()
-            .map(|block| block.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / block.len() as f64)
-            .collect())
+        let mut power = Vec::with_capacity((frames / LEVEL_BLOCK) as usize);
+        let mut mix = vec![0f32; frames.min(LEVEL_BLOCK * AT_ONCE) as usize * CHANNELS];
+        while (power.len() as i64) < frames / LEVEL_BLOCK {
+            let done = power.len() as i64 * LEVEL_BLOCK;
+            mix.truncate((frames - done) as usize * CHANNELS);
+            self.mixer.mix(&self.project, first + done, &mut mix);
+            let blocks = mix.as_chunks::<{ LEVEL_BLOCK as usize * CHANNELS }>().0.iter();
+            power.extend(
+                blocks.map(|block| block.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / block.len() as f64),
+            );
+        }
+        Ok(power)
     }
 }
 

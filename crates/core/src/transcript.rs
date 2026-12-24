@@ -622,7 +622,8 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// An "uh" recognition did not write fills the second pause, starts the third and ends the fourth.
+    /// An "uh" recognition did not write fills the second pause, starts the third, where a song begins, and ends the
+    /// fourth.
     #[test]
     fn remove_pauses_leaves_a_voice_in_a_pause_whole_and_a_pause_the_user_picks_goes() {
         let (dir, host) = fixture();
@@ -635,6 +636,10 @@ mod tests {
         let pcm = nuzky_engine::audio::pcm_path(&host.cache_dir, &talk);
         std::fs::create_dir_all(pcm.parent().unwrap()).unwrap();
         std::fs::write(&pcm, samples.iter().flat_map(|s| s.to_ne_bytes()).collect::<Vec<u8>>()).unwrap();
+
+        let song = host.session.state().unwrap().project.tracks[1].clips[0].id.clone();
+        let trim = EditCmd::TrimClip { clip_id: song, start_us: 3_100_000, duration_us: 5_000_000, source_in_us: None };
+        host.session.edit(vec![trim], None, Expect::default()).unwrap();
 
         let shown = view_at(&host, PAUSES, None).unwrap();
         let removes: Vec<i64> = shown.pauses.iter().map(|p| p.removes_us).collect();
