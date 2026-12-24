@@ -19,7 +19,8 @@ input is made of (input_by_part) is counted apart afterwards, by the provider to
 Input tokens always include cached ones: OpenAI counts them in input_tokens, Anthropic beside it, so for Claude the three
 numbers are added up. With several checkouts the runs alternate, so both see the same hour and the same load; an even
 number of runs lets each go first as often, which matters for what is read from cache. A run the
-provider refused for a limit waits and is done again; a run that failed otherwise counts as it ended.
+provider refused for a limit waits and is done again; a run that did not finish for
+another reason stays out of the averages and counts as not passed.
 
 Each measurement gets a folder of its own in tmp-test/token-usage with measurement.json and, per run, the project, the
 export, the answer and every request without its pictures. Several can go on at once, on one computer or more.
@@ -503,8 +504,12 @@ class Checkout:
         built = [json.loads(line) for line in made.stdout.splitlines() if line.startswith('{')]
         self.harness = next(b['executable'] for b in built if b.get('executable') and b['target']['name'] == 'cli')
         git = lambda *args: subprocess.run(['git', *args], cwd=self.path, capture_output=True, text=True).stdout.strip()
-        self.commit, self.changed = git('rev-parse', 'HEAD'), git('status', '--porcelain', '--', 'crates', 'src-tauri', 'skills', 'src').splitlines()
-        self.code = self.commit[:9] + (f"+{hashlib.sha256(git('diff', 'HEAD', '--', 'crates', 'src-tauri', 'skills', 'src').encode()).hexdigest()[:6]}" if self.changed else '')
+        parts = ('crates', 'src-tauri', 'skills', 'src')
+        self.commit, self.changed = git('rev-parse', 'HEAD'), git('status', '--porcelain', '--untracked-files=all', '--', *parts).splitlines()
+        changes = hashlib.sha256(git('diff', 'HEAD', '--', *parts).encode())
+        for new in git('ls-files', '--others', '--exclude-standard', '--', *parts).splitlines():
+            changes.update(new.encode() + (self.path / new).read_bytes())
+        self.code = self.commit[:9] + (f'+{changes.hexdigest()[:6]}' if self.changed else '')
         self.models = self.path / 'tmp-test/xdg/data/nuzky/models'
         if not (self.models / 'yunet-2026may.onnx').is_file():
             sys.exit(f'token-usage: run scripts/fixtures.sh in {self.path} first')
@@ -531,8 +536,10 @@ def environment(agent, home, proxy):
 
 def opencode(home, proxy):
     """OpenCode as the panel starts it, on Claude; its config is the panel's own, so the address is added to that."""
+    # A model newer than the list built into OpenCode is not found until it has fetched the current one.
+    model = PLAN['models']['claude-panel']['model']
     add = ('import json,os;c=json.loads(os.environ.get("OPENCODE_CONFIG_CONTENT") or "{}");'
-           f'c["provider"]={{"anthropic":{{"options":{{"baseURL":"{proxy.address}/v1","apiKey":"{proxy.secret}"}}}}}};print(json.dumps(c))')
+           f'c["provider"]={{"anthropic":{{"models":{{"{model}":{{}}}},"options":{{"baseURL":"{proxy.address}/v1","apiKey":"{proxy.secret}"}}}}}};print(json.dumps(c))')
     wrapper = home / 'opencode.sh'
     wrapper.write_text(f"#!/bin/sh\nOPENCODE_CONFIG_CONTENT=$({sys.executable} -c '{add}') exec {program('opencode')} \"$@\"\n")
     wrapper.chmod(0o755)
