@@ -49,8 +49,8 @@ How many times quicker than Most accurate a model recognises, with loading it. I
   |---|---|---|---|
   | Graphics card: Czech, English, German | 3.2×, 3.3×, 4.1× | 1.6×, 1.4×, 2.1× | 6.7, 3.6, 6.7 s |
   | Processor: Czech, English, German | 5.8×, 3.4×, 8.9× | 3.0×, 2.3×, 4.0× | 18.4, 7.2, 18.9 s |
-- On an Apple M4 Pro, release build, four processor threads. Medians of five runs with the models taking turns, after one run that is not counted. All 90 runs finished.
-- Other work ran on the computer meanwhile. The graphics card hardly noticed; the processor runs of one model spread from 1.7 to five times, so the ratio of the quickest runs, the ones least disturbed, stands in brackets. It is nearly the same in all three languages, and the app's numbers for the processor come from it.
+- The first table: on an Apple M4 Pro, release build, four processor threads. Medians of five runs with the models taking turns, after one run that is not counted. All 90 runs finished.
+- Other work ran on the computer meanwhile. The graphics card hardly noticed; the processor runs of one model spread from 1.7 to five times, so the ratio of the quickest runs, the ones least disturbed, stands in brackets. It is nearly the same in all three languages, and the app's numbers for the processor came from it until 24 December.
 - The processor build is the same code told not to use Metal. Other graphics cards and processors were not measured, so on them the numbers say which model is quicker rather than exactly by how much.
 
 ## Again
