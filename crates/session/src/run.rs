@@ -24,11 +24,20 @@ pub(crate) struct Run {
     awake: Option<Box<dyn Send>>,
 }
 
-/// A message to the AI panel's agent: the conversation it belongs to and its number.
+/// A message to the AI panel's agent: the conversation it belongs to and its number. For an agent outside the panel, whose
+/// messages nobody counts, the run its changes began with, and no number.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Message {
     conversation: String,
-    number: u64,
+    number: Option<u64>,
+}
+
+/// What a run shares its undo step with.
+enum Answers<'a> {
+    /// The runs of this conversation for the message now, or for the one this version was made for.
+    Message(&'a str, Option<u64>),
+    /// This run and those that joined it.
+    Run(Option<&'a str>),
 }
 
 /// The runs that answered one message, joined into the newest undo step.
@@ -62,7 +71,7 @@ impl ProjectSession {
     pub fn run_of_an_earlier_message(&self) -> bool {
         let inner = self.inner.lock().unwrap();
         let of = inner.run.as_ref().and_then(|run| run.message.as_ref());
-        of.is_some_and(|message| message.number < inner.message)
+        of.and_then(|message| message.number).is_some_and(|number| number < inner.message)
     }
 
     /// Whether the user stopped the run.
@@ -92,16 +101,22 @@ impl ProjectSession {
         self.begin(label, agent, None)
     }
 
+    /// A run of an agent outside the panel, one undo step with the run `first` and those that joined it, unless
+    /// something came between them; without one it is the first itself.
+    pub fn begin_run_after(&self, label: String, first: Option<&str>) -> Result<RunResult> {
+        self.begin(label, None, Some(Answers::Run(first)))
+    }
+
     /// A run of the AI panel's agent in `conversation`. All it keeps for one message of the user is one undo step,
     /// however many runs it takes, unless the user edits between them.
     pub fn begin_panel_run(&self, label: String, agent: Option<String>, conversation: &str) -> Result<RunResult> {
-        self.begin(label, agent, Some((conversation, None)))
+        self.begin(label, agent, Some(Answers::Message(conversation, None)))
     }
 
     /// A run of the AI panel that puts in `version`, which `keep_beside` kept. It belongs to the message the version was
     /// made for, however many came since, so undoing it takes back nothing of a later one.
     pub fn begin_version_run(&self, label: String, conversation: &str, version: u64) -> Result<RunResult> {
-        self.begin(label, None, Some((conversation, Some(version))))
+        self.begin(label, None, Some(Answers::Message(conversation, Some(version))))
     }
 
     /// The user sent the AI panel's agent a message: what it changes from now on is an undo step of its own.
@@ -109,12 +124,7 @@ impl ProjectSession {
         self.inner.lock().unwrap().message += 1;
     }
 
-    fn begin(
-        &self,
-        label: String,
-        agent: Option<String>,
-        conversation: Option<(&str, Option<u64>)>,
-    ) -> Result<RunResult> {
+    fn begin(&self, label: String, agent: Option<String>, answers: Option<Answers>) -> Result<RunResult> {
         let awake = self.awake();
         let mut inner = self.inner.lock().unwrap();
         inner.expire()?;
@@ -140,18 +150,24 @@ impl ProjectSession {
             .checkpoint(serde_json::to_value(checkpoint).context("Serializing checkpoint")?)?;
         let info = RunInfo { run_id: run_id.clone(), label, agent };
         let before = inner.editor.project.clone();
-        let message = conversation.map(|(id, version)| {
+        let message = answers.map(|answers| {
+            let (id, version) = match answers {
+                Answers::Message(id, version) => (id, version),
+                Answers::Run(first) => {
+                    return Message { conversation: first.unwrap_or(&run_id).to_owned(), number: None };
+                }
+            };
             if let Some(message) = version.and_then(|version| inner.beside.get(&version)) {
                 return message.clone();
             }
             if let Some(version) = version {
                 // From an earlier visit: of no message of this one.
                 inner.message += 1;
-                let message = Message { conversation: id.to_owned(), number: inner.message };
+                let message = Message { conversation: id.to_owned(), number: Some(inner.message) };
                 inner.beside.insert(version, message.clone());
                 return message;
             }
-            Message { conversation: id.to_owned(), number: inner.message }
+            Message { conversation: id.to_owned(), number: Some(inner.message) }
         });
         inner.run = Some(Run { info: info.clone(), touched: Instant::now(), ending: None, before, message, awake });
         log::info!(target: "action", "ai run started");
@@ -302,7 +318,8 @@ impl ProjectSession {
     pub fn undo_message(&self) -> Result<()> {
         let mut inner = self.inner.lock().unwrap();
         inner.user_editable()?;
-        let Some(first) = inner.answer.as_ref().filter(|a| a.message.number == inner.message).map(|a| a.first.clone())
+        let Some(first) =
+            inner.answer.as_ref().filter(|a| a.message.number == Some(inner.message)).map(|a| a.first.clone())
         else {
             return Ok(());
         };

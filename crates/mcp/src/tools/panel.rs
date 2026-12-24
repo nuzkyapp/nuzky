@@ -1,6 +1,7 @@
 //! What the AI panel's own agents are spared, since each of their steps sends the whole conversation again: opening and
 //! ending runs, asking after a job every half minute and asking for the frames of an export. An MCP client gets none of
-//! it, as Nuzky does not know where its messages begin and end. See docs/AI-ARCHITECTURE.md, What a request costs.
+//! it, as Nuzky does not know where its messages begin and end; Claude Code in a terminal is spared what can be without
+//! knowing it (`alone`, `crate::claude_code`). See docs/AI-ARCHITECTURE.md, What a request costs.
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -152,8 +153,7 @@ impl Backend {
         if !HANDS_ON.contains(&name) || std::mem::replace(&mut self.kept.lock().unwrap().heard, true) {
             return Ok(None);
         }
-        let mut through = self.cuts_through_words();
-        self.kept.lock().unwrap().hear(&mut through);
+        let through = self.unheard_cuts_through_words();
         Ok((!through.is_empty()).then(|| {
             json!({"cuts_through_words": through,
                 "not_exported": "these cuts take part of a word. Hear each with get_waveform and mend it with an apply_edits trimClip as its kept_words say, then export; call this again at once only to export them as they are"})
@@ -178,6 +178,13 @@ impl Backend {
         let mut kept = self.kept.lock().unwrap();
         kept.heard = true;
         kept.told.extend(through.iter().map(Value::to_string));
+    }
+
+    /// The cuts through words the agent was not told of yet, which it then was.
+    pub(super) fn unheard_cuts_through_words(&self) -> Vec<Value> {
+        let mut through = self.cuts_through_words();
+        self.kept.lock().unwrap().hear(&mut through);
+        through
     }
 
     /// Whether the panel's agent ends a run without naming one while none is open.
@@ -240,7 +247,7 @@ impl Kept {
 }
 
 /// The name of a run Nuzky opens for `tool`, which the editor and the versions show: `build_captions` is "Build captions".
-fn label(tool: &str) -> String {
+pub(super) fn label(tool: &str) -> String {
     let words = tool.replace('_', " ");
     let (first, rest) = words.split_at(1);
     first.to_uppercase() + rest

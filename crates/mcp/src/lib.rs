@@ -6,6 +6,7 @@ pub mod broll;
 pub mod caption_choices;
 pub mod caption_styles;
 pub mod chapters;
+mod claude_code;
 mod compact;
 pub mod cut_level;
 mod cuts;
@@ -583,6 +584,12 @@ fn outline(result: &CallToolResult) -> Option<tools::Outline> {
 }
 
 impl Server {
+    fn instruct(&self, instructions: &mut Option<String>, context: &RequestContext<RoleServer>) {
+        if let Some(instructions) = instructions.as_mut().filter(|_| claude_code::asks(context)) {
+            *instructions = claude_code::instructions(instructions);
+        }
+    }
+
     async fn answer(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> CallToolResult {
         let mut arguments = request.arguments.unwrap_or_default();
         if request.name == "get_guide" {
@@ -596,6 +603,13 @@ impl Server {
             };
         }
         let name = request.name.to_string();
+        if claude_code::asks(&context) {
+            claude_code::alone(&name, &mut arguments);
+            if let Some(longest) = claude_code::wait(&name, &arguments) {
+                let ask = |arguments| self.target.clone().call(name.clone(), arguments);
+                return claude_code::wait_for(longest, &arguments, &context, ask).await;
+            }
+        }
         let ask = || self.target.clone().call(name.clone(), Value::Object(arguments.clone()));
         let mut result = ask().await;
         // Claude Code lets a tool take minutes, and each time it asks again costs a request of the whole conversation, so
@@ -636,15 +650,37 @@ impl ServerHandler for Server {
         }
     }
 
+    async fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<InitializeResult, ErrorData> {
+        context.peer.set_peer_info(request.clone());
+        let mut info = self.negotiate_initialize(&request)?;
+        self.instruct(&mut info.instructions, &context);
+        Ok(info)
+    }
+
+    async fn discover(&self, context: RequestContext<RoleServer>) -> Result<DiscoverResult, ErrorData> {
+        let versions = self.supported_protocol_versions().into_owned();
+        let mut found = DiscoverResult::from_server_info(versions, self.get_info());
+        self.instruct(&mut found.instructions, &context);
+        Ok(found)
+    }
+
     async fn list_tools(
         &self,
         _: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(match &self.offered {
+        let mut tools = match &self.offered {
             Some(offered) => offered.list(&self.tools),
             None => self.tools.as_ref().clone(),
-        }))
+        };
+        if claude_code::asks(&context) {
+            claude_code::adapt(&mut tools);
+        }
+        Ok(ListToolsResult::with_all_items(tools))
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
