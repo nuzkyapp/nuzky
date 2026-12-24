@@ -313,8 +313,8 @@ fn run(window: &impl Window, account: &Account) {
     set(&|s| s.syncing = true);
     match once(account, &dir) {
         Ok(None) => set(&|s| *s = SyncStatus::default()),
-        Ok(Some(changed)) => {
-            if changed.captions {
+        Ok(Some(captions_changed)) => {
+            if captions_changed {
                 window.captions_changed();
             }
             set(&|s| *s = SyncStatus { syncing: false, synced_ms: Some(now_ms()), error: None });
@@ -372,12 +372,8 @@ impl State {
     }
 }
 
-struct Changed {
-    captions: bool,
-}
-
-/// One sync of both documents; none when signed out.
-fn once(account: &Account, dir: &std::path::Path) -> Result<Option<Changed>> {
+/// One sync of both documents, and whether it changed My caption styles; none when signed out.
+fn once(account: &Account, dir: &std::path::Path) -> Result<Option<bool>> {
     let mut state = State::load(dir);
     let known = |state: &State| {
         let mut known = vec![];
@@ -401,7 +397,7 @@ fn once(account: &Account, dir: &std::path::Path) -> Result<Option<Changed>> {
     let captions = sync_captions(account, &documents.subject, &mut state.caption_styles, remote(CAPTIONS));
     state.save(dir)?;
     style?;
-    Ok(Some(Changed { captions: captions? }))
+    Ok(Some(captions?))
 }
 
 /// The document's body as this computer reads it: the one it kept when the revision is the same.

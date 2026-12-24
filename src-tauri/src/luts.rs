@@ -45,8 +45,6 @@ pub async fn remove_lut(app: AppHandle, id: String) -> CmdResult<()> {
     removed
 }
 
-/// The asset's thumbnail picture in each look, as PNG data URLs, `None` for a look whose LUT is not in the
-/// library; the tiles of the Filters tab show them beside the picture as recorded.
 #[tauri::command]
 pub async fn color_previews(
     app: AppHandle,

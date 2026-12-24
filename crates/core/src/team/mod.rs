@@ -97,7 +97,7 @@ pub fn use_look(host: &Arc<Host>, panel: &AgentPanel, version: u64) -> anyhow::R
     let project = host.session.kept(&target)?;
     let label = host.session.list_history(usize::MAX)?.versions.into_iter().find(|v| v.index == version);
     let label = label.map_or_else(|| format!("Version {version}"), |version| version.label);
-    let run = host.session.begin_version_run(label, &panel.owner(host), version)?.run_id;
+    let run = host.session.begin_version_run(label, &panel.job_owner(host), version)?.run_id;
     let replaced = host.session.replace_in_run(&run, project);
     host.session.end_run(&run, if replaced.is_ok() { EndAction::Keep } else { EndAction::Discard })?;
     replaced.map(drop)

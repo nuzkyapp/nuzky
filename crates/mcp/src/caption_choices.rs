@@ -87,16 +87,15 @@ fn words_in(text: &str) -> usize {
 }
 
 /// How much each new caption of `project` holds, with the limits asked for or those its captions have.
-pub fn grouping(project: &Project, max_words: Option<usize>, max_chars: Option<usize>) -> CaptionGrouping {
+pub fn grouping(project: &Project, max_words: Option<usize>) -> CaptionGrouping {
     let layout = caption_layout(&project.canvas);
     if max_words.is_none()
-        && max_chars.is_none()
         && let Some((words, chars)) = kept_limits(project)
     {
         let usual = CaptionGrouping::of(Some(words), None, layout);
         return CaptionGrouping { max_chars: usual.max_chars.max(chars), ..usual };
     }
-    CaptionGrouping::of(max_words, max_chars, layout)
+    CaptionGrouping::of(max_words, None, layout)
 }
 
 /// Whether captions sit where a layout put them, so made again they go where the layout of the canvas has them now. Those
@@ -152,7 +151,7 @@ pub(crate) fn choose(args: &Captions, project: &Project, from: &mut Defaults) ->
     }
     let asked = args.max_words.is_some() || args.max_chars.is_some();
     let mut grouping = if again && !asked && kept_limits(project).is_some() {
-        grouping(project, None, None)
+        grouping(project, None)
     } else {
         let words = args.max_words.or_else(|| from.max_words());
         CaptionGrouping::of(words, args.max_chars.or_else(|| from.max_chars()), caption_layout(canvas))

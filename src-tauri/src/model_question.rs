@@ -2,11 +2,9 @@
 //! shown in the window as `speech-model-question`, `vision-model-question` or `scene-model-question`, and the
 //! download the user's answer starts as a job.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 use nuzky_core::model_question::{ModelKind, Ui};
-use nuzky_session::jobs::Progress;
-use nuzky_vision::models::Model;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::AppState;
@@ -15,23 +13,12 @@ use crate::jobs::{Reporter, ensure_mattes, unregister};
 pub use nuzky_core::model_question::ModelQuestion;
 
 /// The window, where the questions show.
-struct Window<'a>(&'a AppHandle);
+pub struct Window<'a>(pub &'a AppHandle);
 
 impl Ui for Window<'_> {
     fn show(&self, kind: ModelKind, question: Option<&ModelQuestion>) {
         self.0.emit(kind.event(), question).ok();
     }
-}
-
-/// Blocks an agent's transcription job until the speech model is installed, asking the user first.
-pub fn ask_speech(app: &AppHandle, cancel: &AtomicBool, progress: &Progress) -> anyhow::Result<()> {
-    nuzky_core::model_question::ask_speech(&Window(app), cancel, progress)
-}
-
-/// Blocks an agent's job until the face and person models, or the scene model, it needs are installed, asking the
-/// user first.
-pub fn ask_vision(app: &AppHandle, needed: &[Model], cancel: &AtomicBool, progress: &Progress) -> anyhow::Result<()> {
-    nuzky_core::model_question::ask_vision(&Window(app), needed, cancel, progress)
 }
 
 /// The user's answer to question `id`: Download starts the download as a job with Stop; Not now tells the agents. For

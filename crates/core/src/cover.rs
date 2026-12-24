@@ -199,16 +199,11 @@ pub fn waiting_mattes(project: &Project, thumbnail: &Thumbnail, cache: &Path) ->
     missing.iter().chain(&eyes).chain(&motion).chain(&copies).map(|(_, chunks)| chunks.len()).sum::<usize>() + objects
 }
 
-/// Names of the missing files of the pictures shown at `t_us`.
-pub fn missing_at(project: &Project, t_us: i64) -> Vec<String> {
-    missing(project, Some(t_us))
-}
-
 /// Names of the missing files a cover is drawn from: its image, or the pictures at its frame, and the images on it.
 pub fn cover_missing(project: &Project, thumbnail: &Thumbnail) -> Vec<String> {
     let mut names = match thumbnail.image.as_deref().and_then(|id| project.asset(id)) {
         Some(image) => (!Path::new(&image.path).is_file()).then(|| image.name.clone()).into_iter().collect(),
-        None => missing_at(project, thumbnail.time_us),
+        None => missing(project, Some(thumbnail.time_us)),
     };
     for image in thumbnail.overlays.iter().filter_map(|o| project.asset(&o.asset_id)) {
         if !Path::new(&image.path).is_file() && !names.contains(&image.name) {
@@ -332,11 +327,6 @@ pub fn still_size(project: &Project) -> (u32, u32) {
     ((((w * k).round() as u32).max(16)) & !1, (((h * k).round() as u32).max(16)) & !1)
 }
 
-/// What masking the person in a cover's picture finds, as the `output` of its job.
-fn masked(mask: &nuzky_vision::Mask) -> serde_json::Value {
-    serde_json::json!({"person": mask.person, "found": mask.subject_box.is_some()})
-}
-
 /// What a cover's person is masked in: the timeline's frame at a time, or a project image the cover is made from.
 pub enum MaskOf {
     Frame(i64),
@@ -356,7 +346,7 @@ pub fn check_mask(project: &Project, of: &MaskOf) -> Result<(), String> {
             if !(0..project.duration_us()).contains(time_us) {
                 return Err("The cover's frame is past the end of the video. Choose its frame again.".into());
             }
-            if let Some(name) = missing_at(project, *time_us).first() {
+            if let Some(name) = missing(project, Some(*time_us)).first() {
                 return Err(format!("MEDIA_MISSING: {name}"));
             }
         }
@@ -366,7 +356,7 @@ pub fn check_mask(project: &Project, of: &MaskOf) -> Result<(), String> {
 
 /// Masks the person in the picture `of` into the cache, where `Covers::view` finds the mask, once the mask models
 /// are installed; for a frame with `mattes`, once the person behind the project's clip backgrounds is found,
-/// downloading the models it needs.
+/// downloading the models it needs. Returns what it finds, as the `output` of its job.
 pub fn mask(
     project: &Project,
     of: &MaskOf,
@@ -389,19 +379,7 @@ pub fn mask(
             nuzky_vision::segment_subject(project, *time_us, &models_dir(), cache, cancel, &mut mask_progress(report))?
         }
     };
-    Ok(masked(&mask))
-}
-
-/// Masks the person in the frame at `time_us` into the cache, for the best frame Pick for me found.
-pub fn mask_best(
-    project: &Project,
-    time_us: i64,
-    cache: &Path,
-    cancel: &AtomicBool,
-    report: Report,
-) -> anyhow::Result<()> {
-    nuzky_vision::segment_subject(project, time_us, &models_dir(), cache, cancel, &mut mask_progress(report))?;
-    Ok(())
+    Ok(serde_json::json!({"person": mask.person, "found": mask.subject_box.is_some()}))
 }
 
 /// A cover export checked before its job starts: the project as it is, its cover and the file it goes to.

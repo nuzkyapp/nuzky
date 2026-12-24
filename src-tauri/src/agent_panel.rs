@@ -618,10 +618,6 @@ pub async fn agent_use_look(
     .map_err(err)?
 }
 
-/// A message the user sends while the agent works on `turn`: "taken" in this turn, or "next" when the panel
-/// sends it as the next message once this turn ends. Codex reads one message per turn, so once it has kept
-/// this turn's it is "stopped" for it: its run ends first, as when its bridge disconnects, so the jobs it
-/// started go on.
 #[tauri::command]
 pub async fn agent_steer(
     app: AppHandle,
@@ -639,15 +635,11 @@ fn steer(app: &AppHandle, turn: &str, text: &str, context: &PromptContext) -> Cm
     app.state::<AgentPanel>().steer(&host, turn, &prompt)
 }
 
-/// Stops the agent: Nuzky ends the run first, so the editor unlocks at once whatever the agent does.
-/// A message still starting is stopped as soon as it runs. Its jobs stop too, also between turns,
-/// which is how a new conversation ends the old one's.
 #[tauri::command]
 pub fn agent_stop(state: State<'_, AppState>, panel: State<'_, AgentPanel>, turn: String) -> CmdResult<()> {
     panel.stop_turn(|| state.session.lock().unwrap().host.clone(), Some(&turn))
 }
 
-/// The conversation's jobs, for the panel to show between turns.
 #[tauri::command]
 pub fn agent_jobs(panel: State<'_, AgentPanel>) -> Vec<serde_json::Value> {
     panel.jobs()

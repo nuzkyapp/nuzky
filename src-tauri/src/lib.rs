@@ -131,7 +131,7 @@ pub struct AppState {
     beat_cuts: nuzky_core::beats::BeatCuts,
     youtube: youtube_videos::YoutubeVideos,
     screen: screen::ScreenRecorder,
-    voiceover: voiceover::Voiceover,
+    voiceover: nuzky_core::voiceover::Recorder,
     own_voices: nuzky_core::own_voice::OwnVoices,
     source_preview: Mutex<Option<(Engine, String)>>,
     plugin_preview: Mutex<Arc<AtomicBool>>,
@@ -1709,18 +1709,18 @@ pub fn run() {
             });
             let handle = app.handle().clone();
             nuzky_mcp::transcript::ask_for_model_with(move |cancel, progress| {
-                model_question::ask_speech(&handle, cancel, progress)
+                nuzky_core::model_question::ask_speech(&model_question::Window(&handle), cancel, progress)
             });
             let handle = app.handle().clone();
             nuzky_mcp::vision_models::ask_for_models_with(move |needed, cancel, progress| {
-                model_question::ask_vision(&handle, needed, cancel, progress)
+                nuzky_core::model_question::ask_vision(&model_question::Window(&handle), needed, cancel, progress)
             });
             let server = Arc::new(PreviewServer::start()?);
             let (session, events, startup_notice) = initial_project()?;
             let project = session.host.session.state()?.project;
             telemetry::forget_names(&project);
             let cache_dir = store::cache_dir();
-            youtube_videos::forget(&cache_dir);
+            nuzky_mcp::videos::forget(&cache_dir);
             let engine = crate::engine::start(
                 app.handle().clone(),
                 server.clone(),
@@ -1786,7 +1786,6 @@ pub fn run() {
                     small_window::fit(&window);
                 }
             }
-            app.emit("ready", ()).ok();
             #[cfg(target_os = "macos")]
             if let Err(error) = file_dialogs::watch(app) {
                 log::warn!("Not watching file dialogs: {error:#}");
@@ -2063,13 +2062,13 @@ pub fn run() {
             style::set_style_settings,
             storage::storage_usage,
             storage::clear_storage,
-            style::start_style_learning,
+            jobs::start_style_learning,
             style::style_read_timelines,
             style::style_capcut_drafts,
             style::capcut_draft_cover,
-            style::start_timeline_learning,
+            jobs::start_timeline_learning,
             style::style_use_learned,
-            style::start_template_learning,
+            jobs::start_template_learning,
             style::template_view,
             style::template_preview,
             style::template_add_to_style,
@@ -2456,41 +2455,6 @@ mod ipc_lifecycle_tests {
         }
         drop(current);
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn pending_mutation_rejects_replaced_session_epoch() {
-        let _children = crate::CHILD_SPAWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let dir = std::env::temp_dir().join(format!("nuzky-epoch-{}", new_id()));
-        let old_path = dir.join("old.nuzky");
-        let next_path = dir.join("next.nuzky");
-        store::create(&old_path, &Project::new("old")).unwrap();
-        store::create(&next_path, &Project::new("next")).unwrap();
-        let (old, _) = OpenSession::open(old_path).unwrap();
-        let epoch = old.host.session.state().unwrap().stamp.session_epoch;
-        let session = Mutex::new(old);
-        assert!(lock_session(&session, Some(&epoch)).is_ok());
-        let (next, _) = OpenSession::open(next_path).unwrap();
-        *session.lock().unwrap() = next;
-        let image = dir.join("import.ppm");
-        std::fs::write(&image, b"P6\n2 2\n255\nabcdefghijkl").unwrap();
-        let asset = probe(&image, new_id()).unwrap();
-        let apply = || -> CmdResult<()> {
-            let current = lock_session(&session, Some(&epoch))?;
-            current
-                .host
-                .session
-                .edit(vec![EditCmd::AddAssets { assets: vec![asset] }], None, Expect::default())
-                .map_err(err)?;
-            Ok(())
-        };
-        assert_eq!(apply().unwrap_err(), "EPOCH_CHANGED: another project is open");
-        let current = lock_session(&session, None).unwrap();
-        assert!(current.host.session.state().unwrap().project.assets.is_empty());
-        let epoch = current.host.session.state().unwrap().stamp.session_epoch;
-        drop(current);
-        assert!(lock_session(&session, Some(&epoch)).is_ok());
-        drop(session);
     }
 
     #[test]

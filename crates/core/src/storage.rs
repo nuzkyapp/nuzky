@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use nuzky_engine::model::{Asset, AssetKind};
 use nuzky_session::store;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// The prepared 48 kHz sound with its peaks, loudness blocks, voice and background, cleaned and
 /// echo-free versions, and downloaded sounds
@@ -24,7 +24,7 @@ const ENHANCED: &[&str] = &["enhanced"];
 const UNFINISHED_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub enum StorageGroupId {
     Sound,
@@ -43,8 +43,6 @@ pub struct StorageGroup {
     pub bytes: u64,
     /// Part of `bytes` that Clear keeps, as the open project uses it.
     pub kept_bytes: u64,
-    /// Nuzky makes the group again by itself, so Settings offers Clear; models and data are never cleared there.
-    pub clearable: bool,
     /// Why Clear cannot run now, as a sentence that says what to do.
     pub blocked: Option<String>,
     /// The folder, for Show in folder: the data folder and the models.
@@ -99,17 +97,6 @@ pub fn blocked(busy: &Busy) -> Blocked {
         blocked.extend([StorageGroupId::Youtube, StorageGroupId::Sound].map(|g| (g, reason.into())));
     }
     blocked
-}
-
-/// The group Settings names `group`, when Nuzky makes it again by itself and so clears it.
-pub fn clearable(group: &str) -> Result<StorageGroupId, String> {
-    match group {
-        "sound" => Ok(StorageGroupId::Sound),
-        "pictures" => Ok(StorageGroupId::Pictures),
-        "youtube" => Ok(StorageGroupId::Youtube),
-        "enhanced" => Ok(StorageGroupId::Enhanced),
-        _ => Err(format!("INVALID_INPUT: Nuzky doesn't clear {group:?}")),
-    }
 }
 
 /// `STORAGE_BUSY:` with what to wait for, when something uses `group` now.
@@ -239,7 +226,7 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
             "Nuzky to finish preparing the sound"
         }
         "proxy" => "the preview copy of your video",
-        "object" | "object-look" => "Nuzky to finish following the object",
+        "object" => "Nuzky to finish following the object",
         "matte" | "glance" | "cover-mask" | "cover-pick" => "Nuzky to finish finding the person",
         "eyes" => "Nuzky to finish measuring the eyes",
         "stabilize" => "Nuzky to finish measuring the camera's motion",
@@ -277,7 +264,7 @@ fn usage(cache: &Path, blocked: &[(StorageGroupId, String)], keep: &[String]) ->
     let reason = |id| blocked.iter().find(|(group, _)| *group == id).map(|(_, reason)| reason.clone());
     let cleared = |id, folders: &[&str]| {
         let (bytes, kept_bytes) = measure(cache, folders, keep);
-        StorageGroup { id, bytes, kept_bytes, clearable: true, blocked: reason(id), path: None }
+        StorageGroup { id, bytes, kept_bytes, blocked: reason(id), path: None }
     };
     // The folders themselves may be links (a moved Library folder); what is inside them is walked without following any.
     let real = |dir: PathBuf| dunce::canonicalize(&dir).unwrap_or(dir);
@@ -287,7 +274,6 @@ fn usage(cache: &Path, blocked: &[(StorageGroupId, String)], keep: &[String]) ->
         id,
         bytes,
         kept_bytes: 0,
-        clearable: false,
         blocked: None,
         path: Some(dir.to_string_lossy().into_owned()),
     };

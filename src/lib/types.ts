@@ -3021,10 +3021,6 @@ export type StorageGroup = {
    */
   keptBytes: number,
   /**
-   * Nuzky makes the group again by itself, so Settings offers Clear; models and data are never cleared there.
-   */
-  clearable: boolean,
-  /**
    * Why Clear cannot run now, as a sentence that says what to do.
    */
   blocked: string | null,
@@ -3894,7 +3890,6 @@ export type TileScene = {
   look: TileLook,
   atUs: number,
   maxWords?: number | null,
-  maxChars?: number | null,
   clipIds?: Array<string> | null,
 };
 

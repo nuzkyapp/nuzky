@@ -144,7 +144,6 @@ fn caption_request(args: &Args, open: &Open) -> Result<CaptionRequest> {
         anim_in: look.anim_in,
         anim_out: look.anim_out,
         max_words,
-        max_chars: None,
         clip_ids: args.read("clipIds")?,
     })
 }

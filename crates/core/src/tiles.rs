@@ -45,13 +45,7 @@ pub enum TileScene {
     /// at the one said at `at_us` or next; the sample video and its words when the project has no picture or no
     /// transcript.
     #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
-    Captions {
-        look: Box<TileLook>,
-        at_us: i64,
-        max_words: Option<u8>,
-        max_chars: Option<u8>,
-        clip_ids: Option<Vec<String>>,
-    },
+    Captions { look: Box<TileLook>, at_us: i64, max_words: Option<u8>, clip_ids: Option<Vec<String>> },
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -225,7 +219,7 @@ impl Worker {
                     TileScene::Edits { cmds, at_us, from_us, until_us } => {
                         edits_shot(&job.project, waiting, cmds, *at_us, (*from_us, *until_us))
                     }
-                    TileScene::Captions { look, at_us, max_words, max_chars, clip_ids } => {
+                    TileScene::Captions { look, at_us, max_words, clip_ids } => {
                         let words = words
                             .entry(clip_ids.clone())
                             .or_insert_with(|| {
@@ -235,7 +229,7 @@ impl Worker {
                             })
                             .as_ref();
                         words.context("no words").and_then(|words| {
-                            let grouping = crate::speech::grouping(&words.project, *max_words, *max_chars);
+                            let grouping = crate::speech::grouping(&words.project, *max_words);
                             captions_shot(words, look, *at_us, grouping, clip_ids.as_deref())
                         })
                     }
