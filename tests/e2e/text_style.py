@@ -242,7 +242,7 @@ def text_style(r):
     r.s.run('window.__nuzky.store.getState().select([])')
     time.sleep(1.5)
     r.shot('preview-shadow')
-    shown = frame(r.work / 'preview-shadow.png', rect)
+    shown = frame(r.work / 'preview-shadow.png', preview_rect(r))
     preview = ink(shown)
     # The preview draws the frame much smaller, so the soft shadow's edge fades sooner: compare at its size.
     from PIL import Image

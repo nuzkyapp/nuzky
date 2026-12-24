@@ -21,6 +21,18 @@ def captions(r):
     spoken = ['channel', 'video', 'laptop', 'clips', 'pauses', 'captions']
     found = [w for w in spoken if w in heard]
     r.check('captions contain the spoken words', len(found) >= 4, {'found': found, 'captions': texts[:8]})
+    # English speech with Czech chosen: what to do about it stays until it is read.
+    r.s.run("window.__nuzky.store.setState({toasts: []}); window.__nuzky.speech.setState({language: 'cs'})")
+    r.s.run("document.querySelector('[data-generate-captions]').click()")
+    advice = lambda: next((t['text'] for t in r.state()['toasts'] if 'choose Transcribe again' in t['text']), None)
+    given = wait(advice, 60)
+    time.sleep(6)
+    r.shot('captions-advice')
+    r.check('the advice about the language waits to be read', given and advice() == given, r.state()['toasts'])
+    r.s.run("window.__nuzky.speech.setState({language: 'en'})")
+    r.s.run("document.querySelector('[data-generate-captions]').click()")
+    r.check('and goes with the next captions', wait(lambda: not advice(), 60), r.state()['toasts'])
+    track = next(t for t in r.state()['tracks'] if t['kind'] == 'text')
     # Hiding and showing the captions track redraws the same moment, so the two pictures differ only by the caption.
     # Each is taken once the preview has redrawn, so a picture left from before the seek cannot pass for either.
     caption = max(track['clips'], key=lambda c: c['durationUs'])

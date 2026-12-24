@@ -201,6 +201,16 @@ function useShortcuts() {
   }, []);
 }
 
+let speechAdvice = 0;
+/** What a speech job made. A sentence after the count says what to do next, so its toast waits to be read, until the next one. */
+function toastSpeech(text: string) {
+  const { toast, dismissToast } = useEditor.getState();
+  dismissToast(speechAdvice);
+  const sticky = text.includes(". ");
+  toast({ kind: "success", text, sticky });
+  if (sticky) speechAdvice = useEditor.getState().toasts.at(-1)?.id ?? 0;
+}
+
 function onJob(job: JobEvent) {
   if (leftBehind(job)) return;
   const { toast, exportOpen, exportJobId } = useEditor.getState();
@@ -223,7 +233,7 @@ function onJob(job: JobEvent) {
   if (job.kind === "reels") onReelsJob(job);
   if (job.kind === "beats" && job.status === "done") onBeatsFound(job.id.slice("beats:".length));
   if (job.kind === "beats" && job.status === "failed") toast({ kind: "error", text: `The beat could not be found: ${plainError(job.message ?? "")}` });
-  if (job.kind === "captions" && job.status === "done") toast({ kind: "success", text: `Added ${job.output ?? "captions"}` });
+  if (job.kind === "captions" && job.status === "done") toastSpeech(`Added ${job.output ?? "captions"}`);
   // The dialog says what an export was drawn without; with it closed a toast does, unless one already names it.
   if (job.kind === "export" && job.status === "done" && job.message && !exportOpen) warnExported(job.message);
   // An effect the export gave up on is no longer only too slow for the preview.
@@ -231,7 +241,7 @@ function onJob(job: JobEvent) {
   // The panel shows the failure too, with Open logs folder. In another project the toast goes.
   const retry = { label: "Try again", run: () => retrySpeech(job.id), valid: () => canRetrySpeech(job.id) };
   if (job.kind === "captions" && job.status === "failed") toast({ kind: "error", text: `Captions failed: ${plainError(job.message ?? "")}`, action: retry });
-  if (job.kind === "transcript" && job.status === "done") toast({ kind: "success", text: `Transcript ready: ${job.output ?? "words"}` });
+  if (job.kind === "transcript" && job.status === "done") toastSpeech(`Transcript ready: ${job.output ?? "words"}`);
   if (job.kind === "transcript" && job.status === "failed") toast({ kind: "error", text: `Transcript failed: ${plainError(job.message ?? "")}`, action: retry });
   if (job.kind === "audio" && job.status === "failed") toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}` });
   // Get set up's download finishes its step, also when the step was skipped or Get set up closed meanwhile.

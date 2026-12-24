@@ -422,7 +422,10 @@ fn in_terminal(spec: &Spec) -> (String, String, bool) {
 #[test]
 #[ignore = "needs a model API; run scripts/token-usage.py"]
 fn one_message_to_an_agent() {
-    let spec = std::env::var("NUZKY_TOKENS_SPEC").expect("run scripts/token-usage.py");
+    let Ok(spec) = std::env::var("NUZKY_TOKENS_SPEC") else {
+        eprintln!("Skipped: scripts/check.sh runs every ignored test, and this one pays for a model");
+        return;
+    };
     let spec: Spec = serde_json::from_slice(&std::fs::read(spec).unwrap()).unwrap();
     let path = prepare(&spec);
     let session = ProjectSession::open(&path, Mode::Write, None).unwrap();
