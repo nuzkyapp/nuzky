@@ -224,12 +224,9 @@ export function Home() {
 
   const showMenu = (items: MenuEntry[], at: MenuState["at"], label: string, keyboard: boolean, target?: string) =>
     setMenu({ items, at, label, keyboard, target, back: document.activeElement instanceof HTMLElement ? document.activeElement : null });
-  const closeMenu = (chose: boolean) => {
-    const back = menu?.back;
+  const closeMenu = () => {
+    menu?.back?.focus();
     setMenu(null);
-    if (!chose) back?.focus();
-    // A chosen item may move focus on, as Rename and Duplicate do; otherwise it goes back, not to the page.
-    else requestAnimationFrame(() => (!document.activeElement || document.activeElement === document.body) && back?.focus());
   };
 
   const cardMenu = (p: LibraryProject): MenuEntry[] => {
