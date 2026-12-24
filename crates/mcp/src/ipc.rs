@@ -132,6 +132,9 @@ struct Hello {
     /// The AI panel's conversation, which owns the jobs this connection starts, so they outlive the turn.
     #[serde(default)]
     conversation: Option<String>,
+    /// How long the panel's agent lets a tool take, for its waits for a job.
+    #[serde(default)]
+    wait_s: Option<u64>,
     /// Only says it reached this app, for the check that an agent's own command attaches; it edits nothing.
     #[serde(default)]
     verify: Option<String>,
@@ -355,7 +358,7 @@ fn connection(
     let of_the_panel = conversation.is_some();
     let id = conversation.unwrap_or_else(new_id);
     let backend = Backend::shared(host, project, Client { id, access: hello.access })?;
-    let backend = Arc::new(if of_the_panel { backend.answering_jobs() } else { backend });
+    let backend = Arc::new(if of_the_panel { backend.answering_jobs().waiting(hello.wait_s) } else { backend });
     send(&mut stream, &json!({"ok":true,"session_epoch":backend.host.session.stamp().session_epoch}))?;
     // On the copy that reads: on Windows each copy of a socket keeps its own timeout.
     reader.get_ref().set_read_timeout(None)?;
@@ -444,6 +447,7 @@ fn handshake(
             access,
             current,
             conversation: std::env::var(crate::bridge::CONVERSATION_VAR).ok(),
+            wait_s: crate::bridge::wait_s(),
             verify,
         },
     )?;

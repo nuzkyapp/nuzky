@@ -58,6 +58,11 @@ impl ProjectSession {
         self.inner.lock().unwrap().owns_run(run_id)
     }
 
+    /// Whether the user stopped the run.
+    pub fn run_stopped(&self, run_id: &str) -> bool {
+        self.inner.lock().unwrap().stopped_runs.contains(run_id)
+    }
+
     /// A call from the client that owns the open run postpones its idle auto-keep. `tool`: the tool it calls, which
     /// the editor is told; none while it only waits for a job.
     pub fn touch_run(&self, tool: Option<&str>, owns: impl FnOnce(&str) -> bool) -> Result<()> {

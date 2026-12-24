@@ -1,7 +1,7 @@
 //! Codex as `codex exec --json`: the command and a parser of its events.
 
 use crate::event::{AgentEvent, ErrorCode, ToolStatus, web_search_input};
-use crate::turn::{SYSTEM, Step, TurnRequest};
+use crate::turn::{SYSTEM, Step, TOOL_LIMIT_S, TurnRequest};
 use crate::user_env::user_command;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -166,10 +166,12 @@ pub(crate) fn command(req: &TurnRequest) -> Command {
     let mut settings: Vec<String> = OFF.iter().chain(tools).chain(sandbox).map(|s| s.to_string()).collect();
     settings.push(format!("mcp_servers.nuzky.command={}", string(&req.mcp.command.to_string_lossy())));
     settings.push(format!("mcp_servers.nuzky.args={}", Value::from(req.mcp.args.clone())));
-    settings.extend(req.mcp.env.iter().map(|(k, v)| format!("mcp_servers.nuzky.env.{k}={}", string(v))));
+    settings.extend(req.mcp.patient_env().map(|(k, v)| format!("mcp_servers.nuzky.env.{k}={}", string(&v))));
     if deferred {
         settings.push(format!("mcp_servers.nuzky.env.{INSTRUCTED_VAR}=\"1\""));
     }
+    // Codex gives a tool 60 s otherwise.
+    settings.push(format!("mcp_servers.nuzky.tool_timeout_sec={TOOL_LIMIT_S}"));
     settings.push("mcp_servers.nuzky.required=true".into());
     settings.push("mcp_servers.nuzky.default_tools_approval_mode=\"approve\"".into());
     let mut instructions = if LIMITS_READS { format!("{SYSTEM} {IMAGES}") } else { SYSTEM.to_owned() };

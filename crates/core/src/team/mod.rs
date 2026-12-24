@@ -591,7 +591,7 @@ impl Team {
         let mut taken = false;
         for member in &work.members {
             taken |= match &member.started {
-                Some(started) => started.turn.steer(prompt),
+                Some(started) => started.turn.steer(prompt).then(|| member.host.jobs.message()).is_some(),
                 None => member.ended.is_none(),
             };
         }

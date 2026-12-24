@@ -227,7 +227,7 @@ fn access(note: &ToolNote) -> String {
 
 fn mcp_page(problems: &mut Vec<String>) -> String {
     let notes: McpNotes = notes("docs/reference/mcp.json");
-    let tools = nuzky_mcp::tool_list().unwrap();
+    let tools = nuzky_mcp::mcp_tool_list().unwrap();
     let tools = tools.as_array().unwrap();
     let entries: Vec<&ToolNote> = notes.groups.iter().flat_map(|group| &group.entries).collect();
     for tool in tools {

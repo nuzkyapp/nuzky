@@ -37,6 +37,8 @@ use crate::{
     translate, video_map, vision_models, waveform,
 };
 
+pub(crate) mod panel;
+
 const PREVIEW_CHARS: usize = 400;
 /// How long rough_cut may take with the wait for its export: MCP clients commonly give a tool 60 s.
 const WHOLE_CALL: std::time::Duration = std::time::Duration::from_secs(50);
@@ -190,6 +192,9 @@ pub struct Backend {
     /// panel's own agents, which have a Stop of their own; an MCP client gets the job at once, to cancel it if it wants,
     /// but the sound a tool needs is waited for up to 10 s for it too.
     answer_within: Option<std::time::Duration>,
+    /// How long `job` waits for the panel's own agents whose tools may take that long.
+    wait_within: Option<std::time::Duration>,
+    kept: Mutex<panel::Kept>,
     phone: Option<phone::Phone>,
 }
 
@@ -242,6 +247,8 @@ impl Backend {
             object_refused: Arc::default(),
             voice_refused: Arc::default(),
             answer_within: None,
+            wait_within: None,
+            kept: Mutex::default(),
             phone: None,
         })
     }
@@ -257,7 +264,7 @@ impl Backend {
         if let Some(run) = self.host.session.state()?.open_run
             && runs.contains(&run.run_id)
         {
-            self.host.session.end_run(&run.run_id, nuzky_session::EndAction::Keep)?;
+            self.keep_at_the_end(&run.run_id)?;
         }
         Ok(())
     }
@@ -277,7 +284,8 @@ impl Backend {
     }
 
     pub fn call(&self, name: &str, arguments: Value) -> Result<CallToolResult> {
-        self.call_inner(name, arguments).map(|result| crate::limits::tool_result(self.answered(name, result)))
+        let result = self.answered(name, self.call_inner(name, arguments)?);
+        Ok(crate::limits::tool_result(self.with_first_frames(name, result)))
     }
 
     /// A job a tool starts is waited for here up to `answer_within`, so a job that finishes by then comes back done with
@@ -345,6 +353,14 @@ impl Backend {
         };
         owned?;
         let mut state = self.host.session.state()?;
+        if let Some(mut answer) = self.leave_run(name, &arguments, &mut state)? {
+            answer["revision"] = json!(state.stamp.revision);
+            answer["session_epoch"] = json!(state.stamp.session_epoch);
+            return Ok(CallToolResult::structured(answer));
+        }
+        if let Some(runs) = &mut runs {
+            self.enter_run(name, &mut arguments, &mut state, runs)?;
+        }
         // Reads hold no run lock, so they look up whose run it is for the moment of this check.
         let mine = |run: &str| match &runs {
             Some(runs) => runs.contains(run),
@@ -598,16 +614,20 @@ impl Backend {
                 Ok(with_warnings(result, warnings))
             }
             "end_run" => {
-                let a: End = parse(arguments)?;
-                let (action, keep) = match a.action {
-                    EndAction::Keep => (nuzky_session::EndAction::Keep, true),
-                    EndAction::Discard => (nuzky_session::EndAction::Discard, false),
-                };
-                if keep && let Err(error) = self.lay_out_round_speakers(&a.run_id) {
-                    log::warn!("Colour fields keep their usual place for the speaker: {error:#}");
+                if self.nothing_to_end(&arguments) {
+                    return Ok(json!({"ended": false, "why": "no run is open; what you changed is kept"}));
                 }
-                let mut result = serde_json::to_value(self.host.session.end_run(&a.run_id, action)?)?;
-                let through = if keep { self.cuts_through_words() } else { Vec::new() };
+                let a: End = parse(arguments)?;
+                let ended = match a.action {
+                    EndAction::Keep => self.keep_run(&a.run_id)?,
+                    EndAction::Discard => self.host.session.end_run(&a.run_id, nuzky_session::EndAction::Discard)?,
+                };
+                let mut result = serde_json::to_value(ended)?;
+                let through = match a.action {
+                    EndAction::Keep => self.cuts_through_words(),
+                    EndAction::Discard => Vec::new(),
+                };
+                self.heard_of(&through);
                 if !through.is_empty() {
                     result["cuts_through_words"] = json!(through);
                 }
@@ -772,14 +792,19 @@ impl Backend {
             "job" => {
                 let a: Job = parse(arguments)?;
                 if matches!(a.action, JobAction::Wait) {
-                    let timeout = a.timeout_s.unwrap_or(25);
-                    ensure!(timeout <= 30, "INVALID_ARGUMENTS: timeout_s is at most 30");
-                    self.host.jobs.wait_for(
+                    let (usual, longest) = self.job_wait();
+                    let timeout = a.timeout_s.unwrap_or(usual);
+                    ensure!(timeout <= longest, "INVALID_ARGUMENTS: timeout_s is at most {longest}");
+                    let job = self.host.jobs.wait_or_message(
                         &self.client.id,
                         &a.job_id,
                         std::time::Duration::from_secs(timeout),
                         &self.closed,
-                    )
+                    )?;
+                    // A run stays open for five minutes without calls, counted from the end of a long wait.
+                    let runs = self.runs.lock().unwrap().clone();
+                    self.host.session.touch_run(None, |run| runs.contains(run))?;
+                    Ok(job)
                 } else {
                     self.host.jobs.get_for(Some(&self.client.id), &a.job_id, matches!(a.action, JobAction::Cancel))
                 }
@@ -5432,6 +5457,8 @@ mod transcript_tests {
             object_refused: Arc::default(),
             voice_refused: Arc::default(),
             answer_within: None,
+            wait_within: None,
+            kept: Mutex::default(),
             phone: None,
         };
         (dir, backend, project)
@@ -5471,6 +5498,46 @@ mod transcript_tests {
             json!([{"t_us": 4_750_000, "split_words": ["word4"], "kept_words": ["word4"]}])
         );
         drop(backend);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The panel's agent sends no run_id: its edits are one undo step, an export waits until it heard of a word cut
+    /// through and leaves the editor free, and nothing starts over after Stop.
+    #[test]
+    fn nuzky_opens_and_keeps_the_runs_of_the_panels_agent() {
+        let (dir, backend, project) = fixture();
+        let host = backend.host.clone();
+        host.jobs.begin_conversation("chat");
+        let client = || Client { id: "chat".into(), access: Access::Write };
+        let agent = Backend::shared(host.clone(), &dir.join("project.nuzky"), client()).unwrap().answering_jobs();
+        let call = |name: &str, arguments: Value| agent.call(name, arguments).map(|a| a.structured_content.unwrap());
+        let open = || host.session.state().unwrap().open_run.is_some();
+        let rename = |name: &str| json!({"request_id": name, "edits": [{"type": "renameProject", "name": name}]});
+        call("apply_edits", rename("First")).unwrap();
+        let trim =
+            json!({"type": "trimClip", "clipId": project.tracks[0].clips[0].id, "startUs": 0, "durationUs": 4_700_000});
+        call("apply_edits", json!({"request_id": "trim", "edits": [trim]})).unwrap();
+        assert!(open());
+        let export = json!({"path": dir.join("cut.fcpxml")});
+        let refused = call("export_timeline", export.clone()).unwrap();
+        assert_eq!(refused["cuts_through_words"][0]["split_words"], json!(["word4"]), "{refused}");
+        assert!(!open() && !dir.join("cut.fcpxml").exists());
+        let again = call("export_timeline", export);
+        assert!(again.as_ref().map_or(true, |done| done["not_exported"].is_null()), "{again:?}");
+        call("apply_edits", rename("Second")).unwrap();
+        assert_eq!(call("end_run", json!({"action": "keep"})).unwrap()["cuts_through_words"][0]["t_us"], 4_700_000);
+        assert_eq!(call("end_run", json!({"action": "keep"})).unwrap()["ended"], false);
+        host.session.undo().unwrap();
+        assert!(host.session.state().unwrap().project.same_as(&project), "one Undo takes back the whole message");
+
+        call("apply_edits", rename("Third")).unwrap();
+        host.stop_run().unwrap();
+        let late = format!("{:#}", call("apply_edits", rename("Late")).unwrap_err());
+        assert!(late.starts_with("RUN_STOPPED") && !open(), "{late}");
+        let terminal = Client { id: "terminal".into(), access: Access::Write };
+        let terminal = Backend::shared(host.clone(), &dir.join("project.nuzky"), terminal).unwrap();
+        assert!(terminal.call("apply_edits", rename("Terminal")).is_err() && !open());
+        drop((agent, terminal, backend, host));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

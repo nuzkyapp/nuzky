@@ -204,7 +204,7 @@ pub fn in_app_tools(
     phone: Option<Phone>,
 ) -> anyhow::Result<Arc<dyn Tools>> {
     let client = Client { id: owner, access: Access::Write };
-    let backend = Backend::shared(host, path, client)?.answering_jobs();
+    let backend = Backend::shared(host, path, client)?.answering_jobs().waiting(Some(nuzky_agent::LONGEST_WAIT_S));
     Ok(Arc::new(InApp(match phone {
         Some(phone) => backend.on_a_phone(phone),
         None => backend,
@@ -561,6 +561,8 @@ impl AgentPanel {
             Some((_, started)) => {
                 if started.steer(prompt) {
                     host.session.new_message();
+                    // The agent reads it once the call it is on answers, which a wait for a job else does minutes later.
+                    host.jobs.message();
                     return Ok("taken");
                 }
                 started.resumable()

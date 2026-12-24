@@ -93,7 +93,9 @@ fn config(req: &TurnRequest) -> Value {
 
 /// The same for OpenCode 2.
 fn config_2(req: &TurnRequest) -> Value {
-    let (command, environment) = bridge(req);
+    let (command, mut environment) = bridge(req);
+    // OpenCode 2 lets a tool take hours; how long OpenCode 1 does is not documented.
+    environment.extend(req.mcp.patient_env().map(|(k, v)| (k, json!(v))));
     let rule = |action: &str, effect: &str| json!({"action": action, "resource": "*", "effect": effect});
     let mut config = own_config_2();
     // Without `codemode: false` the tools would be reachable only from Code Mode's `execute`, which is denied.

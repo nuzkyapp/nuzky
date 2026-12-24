@@ -35,7 +35,7 @@ pub use event::{AgentEvent, ErrorCode, ToolStatus};
 pub use flatpak::{Sandbox, hidden, on_host, one_file_only, runtime_dir, sandbox, videos};
 pub use offer::{OFFERED_VAR, named as tools_named, needed as needed_tools};
 pub use opencode::models as opencode_models;
-pub use turn::{McpServer, Message, Turn, TurnRequest};
+pub use turn::{LONGEST_WAIT_S, McpServer, Message, Turn, TurnRequest, WAIT_VAR};
 #[cfg(target_os = "linux")]
 pub use user_env::in_appimage;
 pub use user_env::{user_command, user_var};
