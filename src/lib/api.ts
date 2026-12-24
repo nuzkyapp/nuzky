@@ -654,6 +654,7 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
         ? "The model that recognises speech isn't downloaded. Download it in Settings › Models."
       : "The face and person models are not installed. Pick for me downloads them.",
   VOICES_UNAVAILABLE: (detail) => detail,
+  TIMELINE_GONE: (detail) => detail,
   UNKNOWN_VOICE: "This Nuzky doesn't have that voice. Pick another one.",
   VOICE_NOT_HERE: (detail) => detail,
   VOICE_LOST: (detail) => detail,

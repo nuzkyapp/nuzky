@@ -637,7 +637,7 @@ export function ExportDialog() {
     useEditor.setState({ exportJobId: null });
     try {
       if (files) {
-        if (await runBeforeExport()) {
+        if (await runBeforeExport(files.flatMap((f) => f.timelineId ?? []))) {
           useEditor.setState({ exportJobId: await api.startExports(files, epoch, replace, credits, replaceCaptions, replaceChapters) });
           startedAt.current = Date.now();
         }

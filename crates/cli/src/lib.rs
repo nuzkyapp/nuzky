@@ -903,8 +903,7 @@ fn curve(path: &Path, clip_id: &str, keyframe: &str, ease: &str) -> Result<()> {
 /// Prints the masks of a video or image clip in the project file, or gives it others.
 fn clip_masks(path: &Path, clip_id: &str, masks: Option<&str>) -> Result<()> {
     let mode = if masks.is_some() { nuzky_session::Mode::Write } else { nuzky_session::Mode::ReadOnly };
-    let session = nuzky_session::ProjectSession::open(path, mode, None)
-        .with_context(|| format!("Cannot open {}; close it in Nuzky first", path.display()))?;
+    let session = open_to_edit(path, mode)?;
     let project = session.state()?.project;
     let clip = project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == clip_id);
     let clip = clip.with_context(|| format!("Unknown clip {clip_id}"))?;

@@ -415,7 +415,19 @@ impl Backend {
         // one to mean.
         let after = if read || EXPORTS.contains(&name) { None } else { Some(self.host.session.state()?) };
         let project = after.as_ref().map_or(&state.project, |after| &after.project);
-        if let Some(timeline) = timeline_meant(project) {
+        let started =
+            object.get("job_id").and_then(Value::as_str).filter(|_| object.get("status") == Some(&json!("running")));
+        let timeline = match started {
+            // The job itself says which it was started on.
+            _ if name == "job" => None,
+            Some(id) => {
+                let timeline = timeline_meant(&state.project);
+                self.host.jobs.started_on(id, timeline.clone());
+                timeline
+            }
+            None => timeline_meant(project),
+        };
+        if let Some(timeline) = timeline {
             object.insert("timeline".into(), timeline);
         }
         for listed in object.get_mut("timelines").and_then(Value::as_array_mut).into_iter().flatten() {
@@ -1877,7 +1889,7 @@ impl Backend {
         let refused = self.vision_refused.clone();
         let host = Arc::downgrade(&self.host);
         let cache = self.host.cache_dir.clone();
-        let revision = state.stamp.revision;
+        let unchanged = state.unchanged();
         let run_id = args.run_id.clone();
         self.host.start_job(
             &self.client.id,
@@ -1897,15 +1909,8 @@ impl Backend {
                 )?;
                 check_cancel(&cancel)?;
                 let host = host.upgrade().context("APP_CLOSED: project is closed")?;
-                let applied = host
-                    .session
-                    .apply_edits(
-                        &run_id,
-                        &new_id(),
-                        result.commands,
-                        Expect { revision: Some(revision), ..Expect::default() },
-                    )
-                    .map_err(|error| {
+                let applied =
+                    host.session.apply_edits(&run_id, &new_id(), result.commands, unchanged).map_err(|error| {
                         if error.to_string().starts_with("STALE_REVISION") {
                             anyhow!("STALE_REVISION: The project changed while following the face. Call reframe again.")
                         } else {
@@ -1928,7 +1933,7 @@ impl Backend {
     ) -> Result<Value> {
         let clips = nuzky_engine::layout::placed(&state.project, args.clip_ids.as_deref(), layout)?;
         let host = Arc::downgrade(&self.host);
-        let revision = state.stamp.revision;
+        let unchanged = state.unchanged();
         let run_id = args.run_id.clone();
         self.host.start_job(&self.client.id, Some(&args.run_id), "reframe", state.stamp.clone(), move |_, _| {
             let host = host.upgrade().context("APP_CLOSED: project is closed")?;
@@ -1936,7 +1941,7 @@ impl Backend {
                 &run_id,
                 &new_id(),
                 vec![EditCmd::SetLayout { width, height, clip_ids: args.clip_ids, layout }],
-                Expect { revision: Some(revision), ..Expect::default() },
+                unchanged,
             )?;
             Ok(json!({"format":args.format, "width":width, "height":height, "layout":layout, "clips":clips,
                 "revision":applied.stamp.revision}))
@@ -1950,7 +1955,7 @@ impl Backend {
         let project = self.media_project(&state.project);
         let host = Arc::downgrade(&self.host);
         let cache = self.host.cache_dir.clone();
-        let revision = state.stamp.revision;
+        let unchanged = state.unchanged();
         let run_id = args.run_id.clone();
         self.host.start_job(
             &self.client.id,
@@ -1969,15 +1974,8 @@ impl Backend {
                 )?;
                 check_cancel(&cancel)?;
                 let host = host.upgrade().context("APP_CLOSED: project is closed")?;
-                let applied = host
-                    .session
-                    .apply_edits(
-                        &run_id,
-                        &new_id(),
-                        followed.commands,
-                        Expect { revision: Some(revision), ..Expect::default() },
-                    )
-                    .map_err(|error| {
+                let applied =
+                    host.session.apply_edits(&run_id, &new_id(), followed.commands, unchanged).map_err(|error| {
                         if error.to_string().starts_with("STALE_REVISION") {
                             anyhow!("STALE_REVISION: The project changed while following. Call follow_object again.")
                         } else {
@@ -2018,6 +2016,7 @@ impl Backend {
         let host = Arc::downgrade(&self.host);
         let cache = self.host.cache_dir.clone();
         let run_id = args.run_id.clone();
+        let there = state.same_timeline();
         self.host.start_job(
             &self.client.id,
             Some(&args.run_id),
@@ -2033,7 +2032,7 @@ impl Backend {
                 }
                 check_cancel(&cancel)?;
                 let host = host.upgrade().context("APP_CLOSED: project is closed")?;
-                let applied = host.session.apply_edits(&run_id, &new_id(), commands, Expect::default())?;
+                let applied = host.session.apply_edits(&run_id, &new_id(), commands, there)?;
                 let made = applied.outcome.select.as_chunks::<2>().0;
                 let clips: Vec<Value> = args
                     .clip_ids
@@ -2070,6 +2069,7 @@ impl Backend {
         let cache = self.host.cache_dir.clone();
         let (width, height) = enlarged((asset.width, asset.height));
         let run = run_id.clone().or_else(|| state.open_run.as_ref().map(|run| run.run_id.clone()));
+        let there = state.same_timeline();
         self.host.start_job(
             &self.client.id,
             run.as_deref(),
@@ -2099,7 +2099,7 @@ impl Backend {
                 let on = json!({"type": "updateClip", "clipId": args.clip_id, "enhance": true});
                 let run_id = run_id.unwrap_or_default();
                 let edit = vec![serde_json::from_value(on)?];
-                let applied = host.session.apply_edits(&run_id, &new_id(), edit, Expect::default())?;
+                let applied = host.session.apply_edits(&run_id, &new_id(), edit, there)?;
                 Ok(json!({"clip_id": args.clip_id, "width": width, "height": height, "sharper": sharper.map(crate::enhance::hundredths),
                     "helps": sharper.map(|gain| gain >= HELPS), "revision": applied.stamp.revision}))
             },
@@ -2133,6 +2133,8 @@ impl Backend {
         let host = Arc::downgrade(&self.host);
         let cache = self.host.cache_dir.clone();
         let run = run_id.clone().or_else(|| state.open_run.as_ref().map(|run| run.run_id.clone()));
+        let there = state.same_timeline();
+        let on = state.project.open_timeline().0.to_owned();
         self.host.start_job(&self.client.id, run.as_deref(), "object", state.stamp.clone(), move |cancel, progress| {
             vision_models::ensure(nuzky_vision::models::OBJECT, &refused, &cancel, &progress)?;
             let models = nuzky_analysis::models_dir();
@@ -2153,7 +2155,7 @@ impl Backend {
             check_cancel(&cancel)?;
             let host = host.upgrade().context("APP_CLOSED: project is closed")?;
             // Marked meanwhile elsewhere, as by the user, the clip keeps those marks.
-            let now = host.session.state()?.project;
+            let now = host.session.state_on(&on)?.project;
             let (now, _) = clip_of(&now, &args.clip_id)?;
             let mut cutout = with_mark(cutout_of(now), mark, near_us(asset));
             if let (Cutout::Object { remove, .. }, Some(mode)) = (&mut cutout, args.mode) {
@@ -2162,9 +2164,9 @@ impl Backend {
             ensure!(cutout.valid(), "NO_OBJECT: mark the object in one frame before saying where it is gone");
             let edit = json!({"type": "updateClip", "clipId": args.clip_id, "cutout": cutout});
             let edit = vec![serde_json::from_value(edit)?];
-            let applied = host.session.apply_edits(&run_id, &new_id(), edit, Expect::default())?;
+            let applied = host.session.apply_edits(&run_id, &new_id(), edit, there)?;
             result["revision"] = json!(applied.stamp.revision);
-            let after = host.session.state()?.project;
+            let after = host.session.state_on(&on)?.project;
             for (asset, tracks) in nuzky_engine::object::missing(&cache, &only(&after, &args.clip_id)) {
                 prepare_file(&asset, &tracks, &cache, &models, &cancel, &mut |p| progress.set("following", Some(p)))?;
             }
@@ -2208,6 +2210,7 @@ impl Backend {
         let (text, captions) = (args.text, args.captions);
         let (cache, transcripts) = (self.host.cache_dir.clone(), self.host.transcripts.clone());
         let (project_dir, run_id) = (self.project_dir.clone(), args.run_id.clone());
+        let on = state.project.open_timeline().0.to_owned();
         self.host.start_job(
             &self.client.id,
             Some(&args.run_id),
@@ -2221,7 +2224,7 @@ impl Backend {
                 })?;
                 let host = host.upgrade().context("APP_CLOSED: project is closed")?;
                 let asset = read_aloud::keep(&made, &text, &voice, &transcripts)?;
-                let applied = read_aloud::with_newest(&host.session, |state| {
+                let applied = read_aloud::with_newest(&host.session, &on, |state| {
                     let media = with_full_paths(&state.project, &project_dir);
                     let stores = (&transcripts, cache.as_path());
                     let edits = read_aloud::plan(&state.project, &media, &asset, &place, captions, stores, &cancel)?;
@@ -2229,7 +2232,7 @@ impl Backend {
                     host.session.apply_edits(&run_id, &new_id(), edits, expect)
                 })
                 .inspect_err(|_| drop(std::fs::remove_file(&asset.path)))?;
-                let mut answer = read_aloud::answer(&host.session.state()?.project, &asset, &transcripts)?;
+                let mut answer = read_aloud::answer(&host.session.state_on(&on)?.project, &asset, &transcripts)?;
                 answer["revision"] = json!(applied.stamp.revision);
                 Ok(answer)
             },
@@ -3844,8 +3847,10 @@ impl Backend {
         // What the creator's cut teaches, checked against the project as exported. This state may
         // hide another client's open run, so the session is asked too.
         let run_open = state.open_run.is_some() || self.host.session.state()?.open_run.is_some();
-        // A file that leaves part of the timeline out is not the creator's cut.
-        let moment = match args.leave_out_us.is_empty() && args.range_us.is_none() {
+        // A file that leaves part of the timeline out is not the creator's cut, and the AI's runs are known only of the
+        // open timeline.
+        let shown = state.project.open_timeline().0 == self.host.session.timeline().0;
+        let moment = match shown && args.leave_out_us.is_empty() && args.range_us.is_none() {
             true => crate::style::moment(&self.host.session, state.project.clone(), run_open, false),
             false => Ok(None),
         };

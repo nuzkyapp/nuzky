@@ -143,7 +143,8 @@ impl Project {
         // A transcript cut may bring back a piece that shows it.
         let cut = self.speech_cuts.iter().flat_map(|c| &c.tracks).flat_map(|t| &t.track.clips);
         let used = self.tracks.iter().flat_map(|t| &t.clips).chain(cut);
-        if !used.into_iter().any(|c| matches!(&c.content, ClipContent::Media { asset_id, .. } if asset_id == empty)) {
+        let shown = |c: &Clip| matches!(&c.content, ClipContent::Media { asset_id, .. } if asset_id == empty);
+        if !used.into_iter().any(shown) && !self.used_on_closed(empty) {
             self.assets.retain(|a| a.id != *empty);
         }
         Ok(())
@@ -239,6 +240,24 @@ mod tests {
             source_in_us: at,
         })?;
         Ok(project.tracks[0].clips[0].clone())
+    }
+
+    /// Filling a shot on a copy of the timeline once took its picture from the first one, whose project then never opened.
+    #[test]
+    fn a_shot_another_timeline_still_waits_for_keeps_its_place() {
+        let footage = picture("a.mp4", AssetKind::Video, (1080, 1920), 5_000_000);
+        let (mut project, _) = project((1080, 1920), Transform::default(), &footage);
+        let first = project.open_timeline().0.to_owned();
+        let empty = project.assets[0].id.clone();
+        let copy = EditCmd::DuplicateTimeline { timeline_id: first.clone(), name: None, width: None, height: None };
+        project.apply(copy).unwrap();
+        let clip = project.tracks[0].clips[0].id.clone();
+        fill(&mut project, &clip, &footage, None).unwrap();
+        assert!(project.asset(&empty).is_some(), "the first timeline still shows it");
+        project.open(&first).unwrap();
+        let clip = project.tracks[0].clips[0].id.clone();
+        fill(&mut project, &clip, &footage, None).unwrap();
+        assert!(project.asset(&empty).is_none(), "nothing shows it any more");
     }
 
     /// What the picture shows on the canvas, as left, top, right and bottom shares of it.

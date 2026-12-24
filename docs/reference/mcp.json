@@ -326,7 +326,7 @@
           "summary": "Go back to a kept version. That is a new undo step, so nothing is lost.",
           "changes": ["project"],
           "output": "Whether it `changed` and which version was `restored`. `timelines_changed` is as in `undo_run`.",
-          "errors": ["RUN_ACTIVE", "UNKNOWN_VERSION"],
+          "errors": ["RUN_ACTIVE", "TIMELINE_GONE", "UNKNOWN_VERSION"],
           "arguments": {"index": 1},
           "result": {
             "changed": true,
@@ -2039,6 +2039,7 @@
     "TEMPLATE_NOT_READY": "The measuring still runs or failed. Wait for its job.",
     "TEXT_TOO_LONG": "A voice reads at most 60,000 characters at once.",
     "THUMBNAIL_MISSING": "The project has no cover of this format. Set it with `apply_edits` and `setThumbnail`.",
+    "TIMELINE_GONE": "The timeline this version was made for is no longer in the project.",
     "TIMELINE_NOT_OPEN": "The tool works on the open timeline and `timeline` named another. Open it first with an `openTimeline` edit in your run.",
     "TOOL_FAILED": "Something else went wrong. The message says what.",
     "TOO_LARGE": "The picture is too large to download.",
