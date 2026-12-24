@@ -1,134 +1,101 @@
-//! What one AI message costs: the AI panel's own ChatGPT or Claude turn cuts, captions and exports the sample video
-//! with the real tools, every request's usage is counted, and the result is checked as docs/AI-ARCHITECTURE.md (What a
-//! request costs) checks it. It needs a model API, so it is ignored by default: run it with scripts/token-usage.sh,
-//! which can also take a video of your own with its transcript and your own message.
+//! One message to an AI agent on a project of its own, started as the app starts it, for scripts/token-usage.py, which
+//! counts what the message costs. It needs a model API, so it is ignored by default. The script's spec, a JSON file
+//! named by `NUZKY_TOKENS_SPEC`, says the agent, the media, the message and what the result has to be; the answer, the
+//! facts of the edited project and what is wrong with it go to `result.json` in the spec's folder.
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use nuzky_agent::{AgentEvent, ChatGptRequest, ClaudeRequest, Message, Tools, Turn};
-use nuzky_engine::{
-    edit::new_id,
-    model::{ClipContent, TrackKind},
-};
-use nuzky_mcp::{Access, Backend, Client};
+use nuzky_agent::{AgentEvent, AgentId, ChatGptRequest, ClaudeRequest, McpServer, Turn, TurnRequest};
+use nuzky_core::agent_panel::{AgentPanel, PromptContext, in_app_tools, message};
+use nuzky_engine::edit::new_id;
+use nuzky_engine::model::{AssetKind, ClipContent, Project, TrackKind};
+use nuzky_mcp::{Access, Backend, Client, ipc::Listener};
+use nuzky_session::{Mode, ProjectSession, host::Host, transcripts::Record};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
-const PROMPT: &str = "Udělej z toho hotové video: vystřihni pauzy a přeřeknutí, přidej titulky a vyexportuj to.";
-/// The sample's restarted sentence; the cut keeps only its second attempt.
-const RETAKE: &str = "because in reality because of the spotlight effect";
-
-static USAGE: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-/// Keeps the usage lines the turns log for each answer.
-struct Capture;
-
-impl log::Log for Capture {
-    fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.target().starts_with("nuzky_agent")
-    }
-
-    fn log(&self, record: &log::Record) {
-        let line = record.args().to_string();
-        if record.target().starts_with("nuzky_agent") && line.contains("usage") {
-            USAGE.lock().unwrap().push(line);
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-/// The tools as the panel runs them, counting what each call gives back.
-struct Recorded {
-    backend: Backend,
-    calls: Mutex<Vec<(String, usize, usize)>>,
-    log: Mutex<Vec<String>>,
-    export: Mutex<Option<Value>>,
-}
-
-impl Tools for Recorded {
-    fn call(&self, name: &str, arguments: Value) -> Value {
-        let asked: String = arguments.to_string().chars().take(300).collect();
-        self.log.lock().unwrap().push(format!("{name} {asked}"));
-        let result = serde_json::to_value(self.backend.answer(name, arguments)).unwrap_or_default();
-        let content = result["content"].as_array().cloned().unwrap_or_default();
-        let text: usize = content.iter().filter_map(|part| part["text"].as_str()).map(str::len).sum();
-        let images = content.iter().filter(|part| part["type"] == "image").count();
-        self.calls.lock().unwrap().push((name.to_owned(), text, images));
-        let done = &result["structuredContent"];
-        // export_video, or rough_cut under export, answers with the finished job when it finished in time, else job does.
-        for job in [done, &done["export"]] {
-            if job["kind"] == "export" && job["status"] == "done" {
-                *self.export.lock().unwrap() = Some(job.clone());
-            }
-        }
-        result
-    }
-
-    fn end(&self) -> anyhow::Result<()> {
-        self.backend.disconnect()
-    }
-}
-
-struct Setting {
+#[derive(Deserialize)]
+struct Spec {
+    /// chatgpt, claude-panel or claude-terminal; codex, opencode or claude-phone for their first request.
     agent: String,
-    api: String,
-    key: String,
     model: String,
-    effort: Option<String>,
+    effort: String,
+    /// The Responses API for ChatGPT; Claude Code reads its own address from the environment.
+    api: String,
+    /// What the script's proxy knows this run by; the provider's key stays with the script.
+    key: String,
+    dir: PathBuf,
+    timeline: Vec<Media>,
+    unused: Vec<Media>,
+    prompt: String,
+    checks: Checks,
+    timeout_s: u64,
+    /// What crates/mobile/src/ai.rs adds to the guide and leaves out of the tools.
+    #[serde(default)]
+    guide_note: String,
+    #[serde(default)]
+    left_out: Vec<String>,
 }
 
-impl Setting {
-    fn from_env() -> Self {
-        let var = |name: &str| {
-            std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set; see scripts/token-usage.sh"))
-        };
-        let agent = var("NUZKY_TOKENS_AGENT");
-        assert!(agent == "chatgpt" || agent == "claude", "NUZKY_TOKENS_AGENT is chatgpt or claude");
-        let effort = std::env::var("NUZKY_TOKENS_EFFORT").unwrap_or_else(|_| "high".into());
-        Setting {
-            agent,
-            api: var("NUZKY_TOKENS_API").trim_end_matches('/').to_owned(),
-            key: var("NUZKY_TOKENS_KEY"),
-            model: var("NUZKY_TOKENS_MODEL"),
-            effort: (!effort.is_empty()).then_some(effort),
-        }
-    }
+#[derive(Deserialize)]
+struct Media {
+    path: PathBuf,
+    /// The words recognised in it, with any fingerprint.
+    transcript: Option<Record>,
 }
 
-/// A project of the video on the main track: the sample, or `NUZKY_TOKENS_VIDEO`, used where it lies.
-fn project_of(dir: &Path, video: Option<&Path>) -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let video = match video {
-        Some(video) => dunce::canonicalize(video).unwrap(),
-        None => {
-            let copy = dir.join("spotlight-effect.mp4");
-            std::fs::copy(root.join("assets/sample/spotlight-effect.mp4"), &copy).unwrap();
-            copy
-        }
-    };
-    let project = dir.join("Sample.nuzky");
-    let made =
-        std::process::Command::new(env!("CARGO_BIN_EXE_nuzky")).arg("new").arg(&project).arg(&video).output().unwrap();
-    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
-    project
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Checks {
+    aspect: Option<[u32; 2]>,
+    whole_words: bool,
+    captions: bool,
+    /// The spoken word in yellow.
+    yellow_word: bool,
+    max_lines: Option<usize>,
+    once: Vec<String>,
+    never: Vec<String>,
+    keep: Vec<String>,
+    max_gap_s: Option<f64>,
+    /// Words with a sound after them that is no word, which may keep their pause.
+    sound_after: Vec<String>,
+    max_duration_s: Option<f64>,
+    same_duration: bool,
+    unchanged: bool,
+    title: Option<Title>,
+    pictures: Vec<Picture>,
+}
+
+#[derive(Deserialize)]
+struct Picture {
+    name: String,
+    /// What is said while it shows.
+    over: String,
+}
+
+#[derive(Deserialize)]
+struct Title {
+    text: String,
+    from_s: f64,
+    to_s: f64,
+}
+
+fn us(seconds: f64) -> i64 {
+    (seconds * 1e6) as i64
 }
 
 fn structured(backend: &Backend, tool: &str, arguments: Value) -> Value {
     let result = backend.call(tool, arguments).unwrap_or_else(|error| panic!("{tool}: {error:#}"));
     assert_ne!(result.is_error, Some(true), "{tool}: {result:?}");
-    match result.structured_content {
-        Some(value) => value,
-        None => result
-            .content
-            .iter()
-            .find_map(|part| part.as_text().and_then(|text| serde_json::from_str(&text.text).ok()))
-            .unwrap_or_else(|| panic!("{tool} gave no JSON")),
-    }
+    result.structured_content.unwrap_or_else(|| {
+        let text = result.content.iter().find_map(|part| part.as_text().map(|text| text.text.as_str()));
+        serde_json::from_str(text.unwrap_or_default()).unwrap_or_else(|_| panic!("{tool} gave no JSON"))
+    })
 }
 
-fn words_of(text: &str) -> String {
+fn spoken(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_alphanumeric() || c == '\'' { c.to_ascii_lowercase() } else { ' ' })
         .collect::<String>()
@@ -137,221 +104,378 @@ fn words_of(text: &str) -> String {
         .join(" ")
 }
 
-/// What the docs check after a rough cut: no word cut through, the restarted sentence cut (the sample's only), captions
-/// over all the speech, a 9:16 picture and an export whose check found nothing.
-fn quality(backend: &Backend, export: Option<&Value>, sample: bool) -> Vec<String> {
+/// The words heard on the timeline as (start, end, text), from the project itself: what get_transcript answers is among
+/// what a change of the tools' answers changes.
+fn words(host: &Host, project: &Project) -> Vec<(i64, i64, String)> {
+    let heard = nuzky_mcp::transcript::derive(project, &host.transcripts).unwrap();
+    heard.words.into_iter().map(|word| (word.start_us, word.end_us, word.text.trim().to_owned())).collect()
+}
+
+fn cut_words(backend: &Backend, duration: i64) -> Vec<String> {
     let mut problems = Vec::new();
-    let state = backend.host.session.state().unwrap();
-    let canvas = &state.project.canvas;
-    if canvas.width * 16 != canvas.height * 9 {
-        problems.push(format!("canvas is {}x{}, not 9:16", canvas.width, canvas.height));
-    }
-    // Reframed, the picture fills the vertical frame, or fits it over a blurred copy of itself.
-    let main = state.project.tracks.iter().find(|track| track.kind == TrackKind::Video);
-    for clip in main.into_iter().flat_map(|track| &track.clips) {
-        let ClipContent::Media { asset_id, transform, .. } = &clip.content else { continue };
-        let Some(asset) = state.project.assets.iter().find(|asset| &asset.id == asset_id) else { continue };
-        let (w, h) = (f64::from(asset.width), f64::from(asset.height));
-        let (cw, ch) = (f64::from(canvas.width), f64::from(canvas.height));
-        let fills = (cw / w).max(ch / h) / (cw / w).min(ch / h);
-        let scale = f64::from(transform.scale);
-        if scale < fills * 0.99 && canvas.background_blur <= 0.0 {
-            problems.push(format!("clip {} shows the picture at scale {scale:.2}, not filling the frame", clip.id));
-        }
-    }
-    let transcript = structured(backend, "get_transcript", json!({}));
-    let words = transcript["words"].as_array().cloned().unwrap_or_default();
-    let text = words_of(&words.iter().filter_map(|w| w[3].as_str()).collect::<Vec<_>>().join(" "));
-    if sample && text.contains(RETAKE) {
-        problems.push("the restarted sentence is still there".into());
-    }
-    let captions: Vec<(i64, i64)> = state
-        .project
-        .tracks
-        .iter()
-        .filter(|track| track.kind == TrackKind::Text && track.name == "Captions")
-        .flat_map(|track| track.clips.iter().map(|clip| (clip.start_us, clip.start_us + clip.duration_us)))
-        .collect();
-    let uncaptioned: Vec<&str> = words
-        .iter()
-        .filter(|word| {
-            let middle = (word[1].as_i64().unwrap() + word[2].as_i64().unwrap()) / 2;
-            !captions.iter().any(|(start, end)| (*start..*end).contains(&middle))
-        })
-        .filter_map(|word| word[3].as_str())
-        .collect();
-    if !uncaptioned.is_empty() {
-        problems.push(format!("{} words without a caption: {}", uncaptioned.len(), uncaptioned.join(" ")));
-    }
     let mut from = 0;
     loop {
-        let duration = state.project.duration_us();
         let page = structured(backend, "get_waveform", json!({"each_cut": true, "range_us": [from, duration]}));
-        for cut in page["cuts"].as_array().into_iter().flatten() {
-            if cut["split_words"].as_array().is_some_and(|split| !split.is_empty()) {
+        for cut in page["cuts"].as_array().expect("get_waveform lists cuts") {
+            if !cut["split_words"].as_array().expect("a cut lists split_words").is_empty() {
                 problems.push(format!("the cut at {} takes part of {}", cut["t_us"], cut["split_words"]));
             }
         }
         match page["next_from_us"].as_i64() {
             Some(next) => from = next,
-            None => break,
+            None => return problems,
         }
     }
-    match export {
-        None => problems.push("nothing was exported".into()),
-        Some(job) if job["revision"].as_u64() != Some(state.stamp.revision) => problems.push(format!(
-            "the last finished export is of revision {}, the project is at {}",
-            job["revision"], state.stamp.revision
-        )),
-        Some(job) => {
-            let result = &job["result"];
-            if !Path::new(result["path"].as_str().unwrap_or_default()).is_file() {
-                problems.push(format!("the export {} is not there", result["path"]));
-            }
-            let check = &result["check"];
-            if check.get("skipped").is_some() {
-                problems.push(format!("the export's check was skipped: {}", check["skipped"]));
-            }
-            for finding in check["findings"].as_array().into_iter().flatten() {
-                if finding["cause"].is_null() {
-                    problems.push(format!("the export's check found {finding}"));
-                }
-            }
+}
+
+fn picture_problems(project: &Project, aspect: [u32; 2]) -> Vec<String> {
+    let canvas = &project.canvas;
+    let mut problems = Vec::new();
+    if canvas.width * aspect[1] != canvas.height * aspect[0] {
+        problems.push(format!("canvas is {}x{}, not {}:{}", canvas.width, canvas.height, aspect[0], aspect[1]));
+    }
+    let main = project.tracks.iter().find(|track| track.kind == TrackKind::Video);
+    for clip in main.into_iter().flat_map(|track| &track.clips) {
+        let ClipContent::Media { asset_id, transform, .. } = &clip.content else { continue };
+        let Some(asset) = project.assets.iter().find(|asset| &asset.id == asset_id) else { continue };
+        let across = f64::from(canvas.width) / f64::from(asset.width);
+        let down = f64::from(canvas.height) / f64::from(asset.height);
+        let fills = across.max(down) / across.min(down);
+        let scale = f64::from(transform.scale);
+        if scale < fills * 0.99 && canvas.background_blur <= 0.0 {
+            problems.push(format!("clip {} shows the picture at scale {scale:.2}, not filling the frame", clip.id));
         }
     }
     problems
 }
 
-/// Each answer's input tokens, cached ones included, cached tokens and output tokens, from the usage lines its turn
-/// logged: ChatGPT logs one per answer, Claude its input at the start and its output at the end.
-fn answers(lines: &[String]) -> Vec<(u64, u64, u64)> {
-    let mut answers: Vec<(u64, u64, u64)> = Vec::new();
-    for line in lines {
-        let Some(usage) = line.find('{').and_then(|at| serde_json::from_str::<Value>(&line[at..]).ok()) else {
-            continue;
-        };
-        let n = |key: &str| usage[key].as_u64().unwrap_or(0);
-        if line.starts_with("ChatGPT usage") {
-            let cached = usage["input_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0);
-            answers.push((n("input_tokens"), cached, n("output_tokens")));
-        } else if line.contains("usage at start") {
-            let cached = n("cache_read_input_tokens");
-            answers.push((n("input_tokens") + n("cache_creation_input_tokens") + cached, cached, 0));
-        } else if line.contains("usage at end")
-            && let Some(last) = answers.last_mut()
-        {
-            last.2 = n("output_tokens");
-        }
-    }
-    answers
+fn yellow(colour: &str) -> bool {
+    let part = |at: usize| colour.get(at..at + 2).and_then(|hex| u8::from_str_radix(hex, 16).ok());
+    matches!((part(1), part(3), part(5)), (Some(190..), Some(150..), Some(..=130)))
 }
 
-#[test]
-#[ignore = "needs a model API; run scripts/token-usage.sh"]
-fn a_rough_cut_of_the_sample_costs_this_many_tokens() {
-    let setting = Setting::from_env();
-    log::set_logger(&Capture).unwrap();
-    log::set_max_level(log::LevelFilter::Info);
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tmp-test/token-usage");
-    let dir = root.join(format!("{}-{}", setting.agent, new_id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let video = std::env::var_os("NUZKY_TOKENS_VIDEO").map(PathBuf::from);
-    let project = project_of(&dir, video.as_deref());
-    let backend = Backend::open(&project, true, dir.join("cache")).unwrap().answering_jobs();
-    let host = backend.host.clone();
-    let asset = host.session.state().unwrap().project.assets[0].clone();
-    let transcript = match std::env::var_os("NUZKY_TOKENS_TRANSCRIPT") {
-        Some(path) => serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap(),
-        None => nuzky_mcp::sample::transcript(),
+fn caption_problems(project: &Project, words: &[(i64, i64, String)], checks: &Checks) -> Vec<String> {
+    let mut problems = Vec::new();
+    let clips: Vec<_> = project.tracks.iter().filter(|track| track.is_captions()).flat_map(|t| &t.clips).collect();
+    let uncaptioned: Vec<&str> = words
+        .iter()
+        .filter(|(start, end, _)| {
+            let middle = (start + end) / 2;
+            !clips.iter().any(|clip| (clip.start_us..clip.start_us + clip.duration_us).contains(&middle))
+        })
+        .map(|word| word.2.as_str())
+        .collect();
+    if !uncaptioned.is_empty() {
+        problems.push(format!("{} words without a caption: {}", uncaptioned.len(), uncaptioned.join(" ")));
+    }
+    let texts = clips.iter().filter_map(|clip| match &clip.content {
+        ClipContent::Text { text, style, .. } => Some((text, style)),
+        _ => None,
+    });
+    for (text, style) in texts {
+        if checks.yellow_word && !style.highlight.as_deref().is_some_and(yellow) {
+            problems.push(format!("the caption {text:?} marks the spoken word with {:?}", style.highlight));
+        }
+        if let Some(most) = checks.max_lines
+            && (text.lines().count() > most || style.max_lines.is_none_or(|lines| usize::from(lines) > most))
+        {
+            problems.push(format!("the caption {text:?} may take more than {most} lines"));
+        }
+    }
+    problems
+}
+
+/// From when to when the phrase is said.
+fn said_at(words: &[(i64, i64, String)], phrase: &str) -> Option<(i64, i64)> {
+    let length = phrase.split_whitespace().count();
+    let said = |part: &&[(i64, i64, String)]| {
+        spoken(&part.iter().map(|word| word.2.as_str()).collect::<Vec<_>>().join(" ")) == phrase
     };
-    host.transcripts.put(&asset, &transcript).unwrap();
-    let prompt = std::env::var_os("NUZKY_TOKENS_PROMPT")
-        .map(|path| std::fs::read_to_string(path).unwrap())
-        .unwrap_or_else(|| PROMPT.to_owned());
-    let tools =
-        Arc::new(Recorded { backend, calls: Mutex::default(), log: Mutex::default(), export: Mutex::default() });
-    let run: Arc<dyn Tools> = tools.clone();
+    words.windows(length).find(said).map(|part| (part[0].0, part[length - 1].1))
+}
+
+fn content_problems(project: &Project, words: &[(i64, i64, String)], checks: &Checks) -> Vec<String> {
+    let mut problems = Vec::new();
+    let said = spoken(&words.iter().map(|word| word.2.as_str()).collect::<Vec<_>>().join(" "));
+    for phrase in &checks.once {
+        match said.matches(phrase.as_str()).count() {
+            1 => {}
+            0 => problems.push(format!("{phrase:?} is gone")),
+            times => problems.push(format!("{phrase:?} is still said {times} times")),
+        }
+    }
+    problems.extend(checks.never.iter().filter(|p| said.contains(p.as_str())).map(|p| format!("{p:?} is still there")));
+    problems.extend(checks.keep.iter().filter(|p| !said.contains(p.as_str())).map(|p| format!("{p:?} is gone")));
+    if let Some(most) = checks.max_gap_s {
+        let long = |pair: &&[(i64, i64, String)]| {
+            pair[1].0 - pair[0].1 > us(most) && !checks.sound_after.contains(&spoken(&pair[0].2))
+        };
+        for pair in words.windows(2).filter(long) {
+            let (at, gap) = (pair[0].1 as f64 / 1e6, (pair[1].0 - pair[0].1) as f64 / 1e6);
+            problems.push(format!("a pause of {gap:.1} s is left at {at:.1} s"));
+        }
+    }
+    let duration = project.duration_us();
+    if let Some(most) = checks.max_duration_s
+        && duration > us(most)
+    {
+        problems.push(format!("the video is {:.1} s long, over {most} s", duration as f64 / 1e6));
+    }
+    if let Some(title) = &checks.title {
+        let (from, to) = (us(title.from_s), us(title.to_s));
+        let shown = project.tracks.iter().filter(|track| !track.is_captions()).flat_map(|t| &t.clips).any(|clip| {
+            matches!(&clip.content, ClipContent::Text { text, .. } if spoken(text).contains(&title.text))
+                && clip.start_us <= from
+                && clip.start_us + clip.duration_us >= to
+        });
+        if !shown {
+            problems
+                .push(format!("the title {:?} is not on screen from {} to {} s", title.text, title.from_s, title.to_s));
+        }
+    }
+    for picture in &checks.pictures {
+        let Some((from, to)) = said_at(words, &picture.over) else {
+            problems.push(format!("{:?} is not said, so {} cannot show over it", picture.over, picture.name));
+            continue;
+        };
+        let named = |path: &str| Path::new(path).file_name().is_some_and(|name| *name == *picture.name);
+        let asset = project.assets.iter().find(|asset| named(&asset.path));
+        let shown = project.tracks.iter().flat_map(|track| &track.clips).any(|clip| {
+            matches!(&clip.content, ClipContent::Media { asset_id, .. } if asset.is_some_and(|a| &a.id == asset_id))
+                && clip.duration_us >= 1_000_000
+                && clip.start_us < to
+                && clip.start_us + clip.duration_us > from
+        });
+        if !shown {
+            problems.push(format!("{} is not shown over {:?}", picture.name, picture.over));
+        }
+    }
+    problems
+}
+
+/// The project as the user has it before the message: the media on the main track, the files not used yet, and the
+/// words already recognised.
+fn prepare(spec: &Spec) -> PathBuf {
+    let project = spec.dir.join("Video.nuzky");
+    let media = spec.timeline.iter().map(|media| &media.path);
+    let made = std::process::Command::new(env!("CARGO_BIN_EXE_nuzky")).arg("new").arg(&project).args(media).output();
+    let made = made.unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let backend = Backend::open(&project, true, spec.dir.join("cache")).unwrap();
+    if !spec.unused.is_empty() {
+        let run = structured(&backend, "begin_run", json!({"label": "Import"}))["run_id"].clone();
+        let paths: Vec<_> = spec.unused.iter().map(|media| &media.path).collect();
+        structured(&backend, "import_media", json!({"run_id": run, "paths": paths}));
+        structured(&backend, "end_run", json!({"run_id": run, "action": "keep"}));
+    }
+    let assets = backend.host.session.state().unwrap().project.assets;
+    for media in spec.timeline.iter().chain(&spec.unused) {
+        let Some(mut record) = media.transcript.clone() else { continue };
+        let name = media.path.file_name().unwrap();
+        let asset = assets.iter().find(|asset| Path::new(&asset.path).file_name() == Some(name)).unwrap();
+        record.fingerprint = backend.host.transcripts.fingerprint(asset).unwrap();
+        record.duration_us = asset.duration_us;
+        backend.host.transcripts.put(asset, &record).unwrap();
+    }
+    backend.disconnect().unwrap();
+    project
+}
+
+/// The message in the AI panel, sent as src-tauri/src/agent_panel.rs sends it. Gives the answer and the turn's end.
+fn in_panel(spec: &Spec, host: &Arc<Host>, project: &Path) -> (String, String, bool) {
+    let panel = AgentPanel::default();
+    let state = host.session.state().unwrap();
+    let context: PromptContext = serde_json::from_value(json!({"selection": null, "playhead_us": 0})).unwrap();
+    let prompt = message(&spec.dir.join("cache"), &spec.prompt, &context, &state.project).unwrap();
+    let chatgpt = spec.agent == "chatgpt";
+    let phone = spec.agent == "claude-phone";
+    let agent = match spec.agent.as_str() {
+        "chatgpt" => AgentId::ChatGpt,
+        "codex" => AgentId::Codex,
+        "opencode" => AgentId::Opencode,
+        _ => AgentId::Claude,
+    };
+    let conversation = panel.conversation(host, project, &new_id(), agent, Some(&spec.model), chatgpt || phone);
     let (tx, rx) = mpsc::channel();
     let emit = move |event: AgentEvent| {
-        if matches!(event, AgentEvent::Done { .. } | AgentEvent::Error { .. }) {
-            let _ = tx.send(event);
-        }
+        let _ = tx.send(event);
     };
-    let started = Instant::now();
-    let catalog = nuzky_mcp::tool_list().unwrap();
-    let history = Arc::default();
-    let _turn = if setting.agent == "chatgpt" {
-        let key = setting.key.clone();
-        Turn::chatgpt(
-            ChatGptRequest {
-                api: setting.api.clone(),
-                model: setting.model.clone(),
-                effort: setting.effort.clone(),
-                guide: nuzky_mcp::instructions(),
-                tools: catalog,
-                prompt: Message::from(prompt.as_str()),
-                history,
-                token: Arc::new(move |_| Ok(key.clone())),
-                run,
-            },
-            emit,
-        )
+    let (model, effort) = (spec.model.clone(), Some(spec.effort.clone()));
+    let turn = if chatgpt {
+        let key = spec.key.clone();
+        let request = ChatGptRequest {
+            api: spec.api.clone(),
+            model,
+            effort,
+            guide: nuzky_mcp::instructions(),
+            tools: nuzky_mcp::tool_list().unwrap(),
+            prompt,
+            history: conversation.history,
+            token: Arc::new(move |_| Ok(key.clone())),
+            run: in_app_tools(host.clone(), project, conversation.owner, None).unwrap(),
+        };
+        Turn::chatgpt(request, emit)
+    } else if phone {
+        let mut tools = nuzky_mcp::tool_list().unwrap();
+        tools.as_array_mut().unwrap().retain(|tool| !spec.left_out.iter().any(|name| tool["name"] == **name));
+        let request = ClaudeRequest {
+            api: spec.api.clone(),
+            key: spec.key.clone(),
+            model,
+            effort,
+            guide: format!("{}\n\n{}", nuzky_mcp::instructions(), spec.guide_note),
+            tools,
+            prompt,
+            history: conversation.history,
+            run: in_app_tools(host.clone(), project, conversation.owner, None).unwrap(),
+        };
+        Turn::claude_api(request, emit)
     } else {
-        Turn::claude_api(
-            ClaudeRequest {
-                api: setting.api.clone(),
-                key: setting.key.clone(),
-                model: setting.model.clone(),
-                effort: setting.effort.clone(),
-                guide: nuzky_mcp::instructions(),
-                tools: catalog,
-                prompt: Message::from(prompt.as_str()),
-                history,
-                run,
+        let found = nuzky_agent::find(agent);
+        let runtime = std::env::var("XDG_RUNTIME_DIR").expect("scripts/isolated.sh sets XDG_RUNTIME_DIR");
+        Turn::start(
+            TurnRequest {
+                agent,
+                exe: found.path.expect("Claude Code is not installed"),
+                version: found.version,
+                session: conversation.session,
+                resume: false,
+                fork_of: None,
+                model: Some(model),
+                effort,
+                prompt,
+                cwd: Path::new(&runtime).join("nuzky-agent"),
+                mcp: McpServer {
+                    command: env!("CARGO_BIN_EXE_nuzky").into(),
+                    args: ["mcp", "--project", &project.to_string_lossy(), "--allow-write"].map(str::to_owned).into(),
+                    env: vec![
+                        ("XDG_RUNTIME_DIR".into(), runtime),
+                        (nuzky_mcp::bridge::CONVERSATION_VAR.into(), conversation.owner),
+                    ],
+                    tools: Value::Null,
+                    // As agent_panel.rs does: the others read them from the MCP server.
+                    instructions: if agent == AgentId::Claude { nuzky_mcp::instructions() } else { String::new() },
+                },
             },
             emit,
         )
     }
     .unwrap();
-    let end = rx.recv_timeout(Duration::from_secs(60 * 60)).expect("the turn did not end within an hour");
-    let seconds = started.elapsed().as_secs();
-    let answers = answers(&USAGE.lock().unwrap());
-    let checker = Backend::shared(host.clone(), &project, Client { id: new_id(), access: Access::ReadOnly }).unwrap();
-    let problems = quality(&checker, tools.export.lock().unwrap().as_ref(), video.is_none());
-    let sentences = structured(&checker, "get_transcript", json!({"detail": "sentences"}))["sentences"].clone();
-    let said: Vec<&str> = sentences.as_array().into_iter().flatten().filter_map(|s| s["text"].as_str()).collect();
-    let calls = tools.calls.lock().unwrap().clone();
-    let input: u64 = answers.iter().map(|a| a.0).sum();
-    let cached: u64 = answers.iter().map(|a| a.1).sum();
-    let output: u64 = answers.iter().map(|a| a.2).sum();
-    let mut by_tool: Vec<(String, usize, usize, usize)> = Vec::new();
-    for (name, text, images) in &calls {
-        match by_tool.iter_mut().find(|row| &row.0 == name) {
-            Some(row) => (row.1, row.2, row.3) = (row.1 + 1, row.2 + text, row.3 + images),
-            None => by_tool.push((name.clone(), 1, *text, *images)),
+    let deadline = Instant::now() + Duration::from_secs(spec.timeout_s);
+    let mut answer = String::new();
+    loop {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(AgentEvent::Text { text }) => answer.push_str(&text),
+            Ok(AgentEvent::Tool { .. }) if !answer.is_empty() && !answer.ends_with('\n') => answer.push('\n'),
+            Ok(end @ AgentEvent::Done { stopped: false }) => return (answer, format!("{end:?}"), true),
+            Ok(end @ (AgentEvent::Done { .. } | AgentEvent::Error { .. })) => {
+                return (answer, format!("{end:?}"), false);
+            }
+            Ok(_) => {}
+            Err(_) => {
+                turn.end();
+                return (answer, format!("not done in {} s", spec.timeout_s), false);
+            }
         }
     }
-    let report = json!({
-        "agent": setting.agent,
-        "model": setting.model,
-        "effort": setting.effort,
-        "end": format!("{end:?}"),
+}
+
+/// The message in a terminal, to Claude Code set up as Connect sets it up. A step that is not Nuzky's would ask the
+/// user, so it is refused, as `claude -p` does.
+fn in_terminal(spec: &Spec) -> (String, String, bool) {
+    let settings = std::env::var("CLAUDE_CONFIG_DIR").expect("scripts/token-usage.py sets CLAUDE_CONFIG_DIR");
+    let server = json!({"command": env!("CARGO_BIN_EXE_nuzky"), "args": ["mcp", "--current", "--allow-write"]});
+    std::fs::write(Path::new(&settings).join(".claude.json"), json!({"mcpServers": {"nuzky": server}}).to_string())
+        .unwrap();
+    // Outside the home folder and any repository, whose CLAUDE.md files Claude Code would read.
+    let runtime = std::env::var("XDG_RUNTIME_DIR").expect("scripts/isolated.sh sets XDG_RUNTIME_DIR");
+    let folder = Path::new(&runtime).join("terminal");
+    std::fs::create_dir_all(&folder).unwrap();
+    let log = spec.dir.join("claude.jsonl");
+    let exe = nuzky_agent::find(AgentId::Claude).path.expect("Claude Code is not installed");
+    let mut child = std::process::Command::new(exe)
+        .args(["-p", "--output-format", "stream-json", "--verbose", "--allowedTools", "mcp__nuzky"])
+        .args(["--model", &spec.model, "--effort", &spec.effort, "--", &spec.prompt])
+        .current_dir(folder)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::fs::File::create(&log).unwrap())
+        .stderr(std::fs::File::create(spec.dir.join("claude.err")).unwrap())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(spec.timeout_s);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            break child.wait().unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let lines = std::fs::read_to_string(log).unwrap();
+    let last = lines.lines().rev().find_map(|line| serde_json::from_str::<Value>(line).ok()).unwrap_or_default();
+    let done = status.success() && last["type"] == "result" && last["is_error"] == false;
+    (last["result"].as_str().unwrap_or_default().to_owned(), format!("{status}, {}", last["subtype"]), done)
+}
+
+#[test]
+#[ignore = "needs a model API; run scripts/token-usage.py"]
+fn one_message_to_an_agent() {
+    let spec = std::env::var("NUZKY_TOKENS_SPEC").expect("run scripts/token-usage.py");
+    let spec: Spec = serde_json::from_slice(&std::fs::read(spec).unwrap()).unwrap();
+    let path = prepare(&spec);
+    let session = ProjectSession::open(&path, Mode::Write, None).unwrap();
+    let host = Arc::new(Host::new(session, spec.dir.join("cache")).unwrap());
+    let before = host.session.state().unwrap();
+    let app = Listener::start(host.clone(), Arc::new(AtomicBool::new(true))).unwrap();
+    let started = Instant::now();
+    let (answer, end, done) =
+        if spec.agent == "claude-terminal" { in_terminal(&spec) } else { in_panel(&spec, &host, &path) };
+    let seconds = started.elapsed().as_secs_f64();
+    drop(app);
+
+    let state = host.session.state().unwrap();
+    let reader = Client { id: new_id(), access: Access::Write };
+    let backend = Backend::shared(host.clone(), &path, reader).unwrap().answering_jobs();
+    let (project, checks) = (&state.project, &spec.checks);
+    let words = words(&host, project);
+    let mut problems = content_problems(project, &words, checks);
+    if let Some(aspect) = checks.aspect {
+        problems.extend(picture_problems(project, aspect));
+    }
+    if checks.captions {
+        problems.extend(caption_problems(project, &words, checks));
+    }
+    if checks.whole_words {
+        problems.extend(cut_words(&backend, project.duration_us()));
+    }
+    if checks.same_duration && project.duration_us() != before.project.duration_us() {
+        problems.push(format!("the video went from {} to {} us", before.project.duration_us(), project.duration_us()));
+    }
+    if checks.unchanged && serde_json::to_value(project).unwrap() != serde_json::to_value(&before.project).unwrap() {
+        problems.push("the project changed".into());
+    }
+    if state.open_run.is_some() {
+        problems.push("the agent left its run open".into());
+    }
+    // Export's check calls a still picture over the whole frame frozen, which is what the message asked for.
+    let still = |id: &str| project.assets.iter().any(|asset| asset.id == id && asset.kind == AssetKind::Image);
+    let clips = project.tracks.iter().flat_map(|track| &track.clips);
+    let stills: Vec<[i64; 2]> = clips
+        .filter(|clip| matches!(&clip.content, ClipContent::Media { asset_id, .. } if still(asset_id)))
+        .map(|clip| [clip.start_us, clip.start_us + clip.duration_us])
+        .collect();
+    let result = json!({
+        "done": done,
+        "stills": stills,
+        "end": end,
         "seconds": seconds,
-        "requests": answers.len(),
-        "input_tokens": input,
-        "cached_tokens": cached,
-        "output_tokens": output,
-        "first_request_input_tokens": answers.first().map(|a| a.0),
-        "per_request_input_tokens": answers.iter().map(|a| a.0).collect::<Vec<_>>(),
-        "tool_calls": by_tool.iter().map(|(name, count, text, images)| json!({"tool": name, "calls": count, "text_chars": text, "images": images})).collect::<Vec<_>>(),
+        "answer": answer,
         "problems": problems,
-        "duration_us": host.session.state().unwrap().project.duration_us(),
-        "text": said.join(" "),
-        "calls": tools.log.lock().unwrap().clone(),
+        "revision": state.stamp.revision,
+        "duration_s": project.duration_us() as f64 / 1e6,
+        "said": words.iter().map(|word| word.2.as_str()).collect::<Vec<_>>().join(" "),
     });
-    std::fs::write(dir.join("report.json"), serde_json::to_string_pretty(&report).unwrap()).unwrap();
-    println!("{}", serde_json::to_string_pretty(&report).unwrap());
-    assert!(matches!(end, AgentEvent::Done { stopped: false }), "the turn ended with {end:?}");
-    assert!(!answers.is_empty(), "no usage was logged");
-    assert!(problems.is_empty(), "the cut is not as good: {problems:#?}");
+    std::fs::write(spec.dir.join("result.json"), serde_json::to_string_pretty(&result).unwrap()).unwrap();
 }
