@@ -2,6 +2,7 @@ import { ChevronLeft, ChevronRight, X, type LucideIcon } from 'lucide-react-nati
 import { Children, Fragment, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View, useWindowDimensions, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 
+import { amount } from './errors';
 import { Glass } from './Glass';
 import { sayWhy } from './Messages';
 import { FIXED_TEXT, LARGE_TEXT, color, font } from './theme';
@@ -341,8 +342,7 @@ export function Progress({ value }: { value: number }) {
   );
 }
 
-export const megabytes = (bytes: number) =>
-  bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)}\u00a0GB` : `${Math.round(bytes / 1024 ** 2)}\u00a0MB`;
+export { amount as megabytes };
 
 const styles = StyleSheet.create({
   screenTitle: { flexShrink: 1, color: color.fg, fontFamily: font.bold, fontSize: 28, letterSpacing: -0.4 },
