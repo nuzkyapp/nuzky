@@ -648,6 +648,10 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
       ? "The background needs the person model. Download it in the clip's Background section."
       : detail.startsWith("object model")
         ? "Cutting out an object needs its model. Download it in the clip's Cut out object section."
+      : /^the (voice|model a voice)/.test(detail)
+        ? "This voice isn't downloaded. Download it in Voiceover › Read aloud."
+      : detail.includes("ggml-")
+        ? "The model that recognises speech isn't downloaded. Download it in Settings › Models."
       : "The face and person models are not installed. Pick for me downloads them.",
   VOICES_UNAVAILABLE: (detail) => detail,
   UNKNOWN_VOICE: "This Nuzky doesn't have that voice. Pick another one.",

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
 import { loadVoices, pickVoice, toggleSample, voiceJob } from "./readAloud";
+import { useSettings } from "./settings";
 import { stopPreview } from "./sounds";
 import { useEditor } from "./store";
 import type { JobEvent, OwnVoiceSetup, OwnVoiceText, VoiceInfo } from "./types";
@@ -51,8 +52,18 @@ async function prepare() {
   return true;
 }
 
-/** What a voice of one's own needs, for the list of voices and Settings. */
-export const loadOwnSetup = async () => useOwnVoice.setState({ setup: await api.ownVoiceSetup() });
+/** What a voice of one's own needs, for the list of voices and Settings. The microphone closes once something of it is gone. */
+export async function loadOwnSetup() {
+  useOwnVoice.setState({ setup: await api.ownVoiceSetup() });
+  const { phase, mode } = useVoiceover.getState();
+  if (phase !== "closed" && mode === "own") await listenOrDownload();
+}
+
+// Settings removes models under the open panel.
+useSettings.subscribe((now, was) => {
+  const { phase, mode } = useVoiceover.getState();
+  if (was.open && !now.open && phase !== "closed" && mode === "own") void loadOwnSetup();
+});
 
 /** Opens it in the voiceover panel, with the microphone once what it needs is here. */
 export async function openOwnVoice() {
@@ -164,7 +175,7 @@ export async function onOwnDownload(job: JobEvent) {
 
 // The recording ends with the microphone, and with the panel.
 useVoiceover.subscribe((now, was) => {
-  const lost = now.phase === "closed" || now.mode !== "own" || (now.error && !was.error);
+  const lost = now.phase === "closed" || now.mode !== "own" || (now.error && !was.error) || !now.microphone;
   if (lost && useOwnVoice.getState().recording) discardOwnVoice();
 });
 

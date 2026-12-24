@@ -67,6 +67,19 @@ def left_behind(r):
     return [str(p) for place in ('data', 'cache') for p in (r.work / place).rglob('*') if p.is_file() and ('own-' in p.name or p.name.startswith(('voiceover-', 'sound-preview')))]
 
 
+def model_removed(r, models):
+    """Removes the model in Settings under the open panel, which then has nothing to listen for."""
+    r.s.call("window.__nuzky.openSettings('models')")
+    remove = '[data-own-voice-model] button'
+    there = 'return !!document.querySelector(arguments[0])'
+    wait(lambda: r.s.run(there, remove), 10)
+    r.s.run('document.querySelector(arguments[0]).click()', remove)
+    r.check('Settings removes its model', wait(lambda: not (models / MODEL).exists(), 10) and wait(lambda: not r.s.run(there, remove), 5),
+            r.s.run("return document.querySelector('[role=dialog][data-settings]').innerText"))
+    heard = lambda: r.s.call('window.__nuzky.api.voiceoverState().then((s) => s.microphone)')['value']
+    r.check('which closes the microphone', wait(lambda: heard() is None, 5), heard())
+
+
 @flow('own-voice', "A voice of one's own: the microphone stays closed until the models are here, another text than the one shown makes no voice, "
       'and with the real models the text shown becomes one that reads aloud, also for an agent, and can be deleted', before=setup)
 def own_voice(r):
@@ -116,6 +129,7 @@ def own_voice(r):
         r.shot('own-voice-small')
     resize(r, 1440, 900)
     if not REAL:
+        model_removed(r, models)
         return
 
     record(r, said(r, shown.replace('\n', ' ')))
@@ -162,7 +176,9 @@ def own_voice(r):
     r.s.run("document.querySelector('[data-own-voice-row] button[aria-label$=\"for good\"]').click()")
     r.check('deleted, nothing of the voice is left', wait(lambda: not voices(r), 10) and not [p for p in left_behind(r) if voice in p or 'sound-preview' in p], left_behind(r))
     r.check('and the speech on the timeline stays', len(speech(r)) == 2, speech(r))
-    remove = '[data-own-voice-model] button'
-    r.s.run("document.querySelector(arguments[0]).click()", remove)
-    r.check('and its model is removed too', wait(lambda: not (models / MODEL).exists(), 10) and wait(lambda: not r.s.run('return !!document.querySelector(arguments[0])', remove), 5),
-            r.s.run("return document.querySelector('[role=dialog][data-settings]').innerText"))
+    r.key('Escape')
+    wait(lambda: not r.s.run("return !!document.querySelector('[data-settings]')"), 5)
+    show_voices(r, 'English')
+    click(r, '[data-own-voice-open]')
+    wait(lambda: voiceover()[2], 10)
+    model_removed(r, models)
