@@ -28,8 +28,9 @@ const RUN_ID: &str = "Leave it out when this one change is all the message asks 
 
 /// It ends a tool that takes longer when the user set this, in milliseconds; a server it starts sees it.
 const LIMIT_VAR: &str = "MCP_TOOL_TIMEOUT";
-/// Without that it waited 35 minutes, in the background after two when it runs in a terminal.
-const LONGEST_WAIT: Duration = Duration::from_secs(30 * 60);
+/// Without that it waits as long as the tool goes on, in the background after two minutes when it runs in a terminal, but
+/// ends one it heard nothing from for 30 minutes, and a job may not know how far it is.
+const LONGEST_WAIT: Duration = Duration::from_secs(25 * 60);
 /// The least a wait lasts while the job runs, as for any client.
 const LEAST_WAIT: Duration = Duration::from_secs(25);
 /// How long the app is asked to wait at a time, so little is left waiting there when the user interrupts.
