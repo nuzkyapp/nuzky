@@ -525,10 +525,10 @@ The low-level tool: apply a batch of edits, all or none. Anything the other tool
   {type: "addAssets", assets: ({credit?: {author: string, id: string, license: "cc0" | "by", licenseUrl: string, licenseVersion: string, source: string, title: string, url?: string}, durationUs: integer, emptyShot?: boolean, fps: number, hasAudio: boolean, height: integer, id: string, kind: "video" | "audio" | "image", mirror?: boolean, name: string, part?: {endUs: integer, startUs: integer}, path: string, rotation?: integer, speech?: {text: string, voice: string}, width: integer})[]}
   {type: "removeAsset", assetId: string}
   {type: "addClip", assetId: string, startUs?: integer, trackId?: string}
-  {type: "addPictureInPicture", assetId: string, durationUs?: integer, startUs: integer}
-  {type: "addOverlay", assetId: string, durationUs?: integer, startUs: integer}
+  {type: "addPictureInPicture", animIn?: Animation, animOut?: Animation, assetId: string, durationUs?: integer, startUs: integer, transform?: Transform}
+  {type: "addOverlay", animIn?: Animation, animOut?: Animation, assetId: string, durationUs?: integer, startUs: integer, transform?: Transform}
   {type: "addSticker", assetId: string, durationUs?: integer, startUs: integer, transform?: Transform}
-  {type: "addText", startUs: integer, style: TextStyle, text: string}
+  {type: "addText", animIn?: Animation, animOut?: Animation, durationUs?: integer, startUs: integer, style?: TextStyle, stylePreset?: string, text: string, transform?: Transform}
   {type: "addShape", durationUs?: integer, kind: ShapeKind, startUs: integer, style?: ShapeStyle, transform?: Transform}
   {type: "addGraphic", cues?: Cue[], durationUs?: integer, scene: any, startUs: integer, transform?: Transform, values?: {[key: string]: GraphicValue}}
   {type: "updateGraphic", clipId: string, cues?: Cue[], scene?: any, set?: object, values?: {[key: string]: GraphicValue}}
@@ -541,7 +541,7 @@ The low-level tool: apply a batch of edits, all or none. Anything the other tool
   {type: "splitClip", atUs: integer, clipId: string}
   {type: "freezeFrame", atUs: integer, clipId: string, durationUs?: integer}
   {type: "deleteClips", clipIds: string[]}
-  {type: "updateClip", adjust?: Adjust, background?: Background, chromaKey?: ChromaKey, cleanVoice?: boolean, clipId: string, cutout?: Cutout, dereverb?: number, duckDb?: number, enhance?: boolean, equalizer?: Equalizer, eyeContact?: boolean, fadeInUs?: integer, fadeOutUs?: integer, keepPitch?: boolean, leveler?: number, log?: LogProfile, lut?: Lut, mono?: Mono, normalize?: boolean, ramp?: SpeedPoint[], reverse?: boolean, room?: Room, shape?: Shape, shapeStyle?: ShapeStyle, speed?: number, stabilize?: Stabilize, style?: TextStyle, text?: string, transform?: Transform, voiceEffect?: VoiceEffect, volume?: number}
+  {type: "updateClip", adjust?: Adjust, background?: Background, chromaKey?: ChromaKey, cleanVoice?: boolean, clipId: string, cutout?: Cutout, dereverb?: number, duckDb?: number, enhance?: boolean, equalizer?: Equalizer, eyeContact?: boolean, fadeInUs?: integer, fadeOutUs?: integer, keepPitch?: boolean, leveler?: number, log?: LogProfile, lut?: Lut, mono?: Mono, normalize?: boolean, ramp?: SpeedPoint[], reverse?: boolean, room?: Room, shape?: Shape, shapeStyle?: ShapeStyle, speed?: number, stabilize?: Stabilize, style?: TextStyle, stylePreset?: string, text?: string, transform?: Transform, voiceEffect?: VoiceEffect, volume?: number}
   {type: "setAnimation", animation?: Animation, clipId: string, slot: "in" | "out"}
   {type: "setLoop", clipId: string, loop?: LoopAnimation}
   {type: "setTransition", clipId: string, transition?: Transition}
@@ -637,17 +637,11 @@ The low-level tool: apply a batch of edits, all or none. Anything the other tool
 {"name": "apply_edits", "arguments": {
   "edits": [
     {
+      "durationUs": 2500000,
       "startUs": 0,
-      "style": {
-        "background": null,
-        "bold": true,
-        "color": "#ffffff",
-        "fontFamily": null,
-        "fontSize": 130.0,
-        "strokeColor": "#000000",
-        "strokeWidth": 0.0
-      },
+      "stylePreset": "Rise",
       "text": "Hello",
+      "transform": {"opacity": 1, "rotation": 0, "scale": 1, "x": 0, "y": -0.2},
       "type": "addText"
     }
   ],
@@ -657,7 +651,7 @@ The low-level tool: apply a batch of edits, all or none. Anything the other tool
 ```
 
 ```json
-{"changed": [], "created": [["CLIP_ID", "TRACK_ID", 0, 3000000]], "revision": 1}
+{"changed": [], "created": [["CLIP_ID", "TRACK_ID", 0, 2500000]], "revision": 1}
 ```
 
 <details>
@@ -667,9 +661,9 @@ Atomically apply a batch of EditCmd JSON (camelCase fields and type tags; the ed
 
 Main track is magnetic and repacks after edits. A clip that addClip or duplicateClip puts on the main track before other main-track clips opens its time at that cut on every other track except the keepInPlace ones, so captions and overlays after it stay over their picture; one appended at its end, or moved onto the track with moveClip, changes nothing else. trimClip of a main-track clip opens or cuts the same time at the moved edge on those tracks, and deleteClips cuts its time from them, so captions over it go and later ones move with the picture; freezeFrame opens its time like addClip. rippleDeleteRanges removes the union of half-open timeline ranges from every track except keepTrackIds, then closes gaps; omit keepTrackIds to leave the tracks marked keepInPlace (music) alone; ranges refer to the timeline BEFORE this command. A generated caption loses the words heard inside the ranges: with words left on both sides it becomes two captions, with none left it goes. Source analysis times must first be mapped through sourceInUs, startUs and speed; on a clip with reverse or a ramp that map is not a straight line, so use the timeline times tools give (timeline_us, words, plugin data).
 
-addCaptions creates a new track; replaceCaptions replaces only the named captions track (a text track named Captions); other text never lands on a captions track. To resize, recolour or move every caption use restyleTrack {trackId, style?, transform?}: one step that keeps ids, text, words, timing, animations and fields left out, instead of rebuilding them or updateClip per caption; clips with keyframes keep their transform and are listed in skipped. setThumbnail replaces the whole cover or thumbnail of its format, so send again what it should keep. A grade over several clips goes on the clips themselves with updateClip adjust, or on an adjustment layer already over just that time; addAdjustment only when the user asks for an adjustment layer. A transform's x and y move the centre from the canvas centre by fractions of its width and height, positive y down; scale 1 fits media inside the canvas and draws text at its style's canvas-pixel sizes; rotation is degrees clockwise.
+addCaptions creates a new track; replaceCaptions replaces only the named captions track (a text track named Captions); other text never lands on a captions track. To resize, recolour or move every caption use restyleTrack {trackId, style?, transform?}: one step that keeps ids, text, words, timing, animations and fields left out, instead of rebuilding them or updateClip per caption; clips with keyframes keep their transform and are listed in skipped. setThumbnail replaces the whole cover or thumbnail of its format, so send again what it should keep. A grade over several clips goes on the clips themselves with updateClip adjust, or on an adjustment layer already over just that time; addAdjustment only when the user asks for an adjustment layer. A transform's x and y move the centre from the canvas centre by fractions of its width and height, positive y down; scale 1 fits media inside the canvas and draws text at its style's canvas-pixel sizes; rotation is degrees clockwise. addText, addPictureInPicture and addOverlay take transform, animIn and animOut: put a thing in at its place, size and movement at once, not in a second batch.
 
-Before you first use one of these, read its topic with get_guide: edits (transforms, track order, moveClips, fonts), copy (pasteClips, duplicateAsLayer, pasteAttributes, replaceClip), speed (freezeFrame, speed, ramp, reverse), sound (cleanVoice, mono, duckDb, voiceEffect, room, equalizer), look (log, lut), background, green-screen (chromaKey), masks (transform.crop, mask), object (cutout), stabilize, eye-contact, enhance, layout (splitScreen, addAdjustment), transitions (setTransition, setAnimation, setLoop, setEffects, ease), broll (addOverlay, addPictureInPicture, addSticker), shapes (addShape, updateClip shapeStyle), titles (addText, setAnimation), caption-looks (markKeyWord, restyleTrack's fields), cover (setThumbnail, overlays), voiceover (setScript).
+Before you first use one of these, read its topic with get_guide: edits (transforms, track order, moveClips, fonts), copy (pasteClips, duplicateAsLayer, pasteAttributes, replaceClip), speed (freezeFrame, speed, ramp, reverse), sound (cleanVoice, mono, duckDb, voiceEffect, room, equalizer), look (log, lut), background, green-screen (chromaKey), masks (transform.crop, mask), object (cutout), stabilize, eye-contact, enhance, layout (splitScreen, addAdjustment), transitions (setTransition, setAnimation, setLoop, setEffects, ease), broll (addOverlay, addPictureInPicture, addSticker), shapes (addShape, updateClip shapeStyle), titles (addText, stylePreset), caption-looks (markKeyWord, restyleTrack's fields), cover (setThumbnail, overlays), voiceover (setScript).
 
 </details>
 
@@ -1920,92 +1914,49 @@ Captions in another language as a captions track of their own, for a video in tw
 
 ### text_styles
 
-The looks for titles and captions that the app offers, sized for this project.
+The looks for titles and captions that the app offers, by name and in a few words, sized for this project.
 
 **Access:** Only reads.
 
-**Input:** none.
+**Input**
 
-**Output:** `titles`, `captions` and the person's own `my_styles`. A `style` can go into `apply_edits` as it is.
+- `kind` (one of `"titles"`, `"captions"`; optional): What they are for; both when left out.
+- `names` (array of strings; optional): Give these whole, field by field, instead of the list.
+
+**Output:** `titles` in the Text tab's groups, `captions`, or both without `kind`, and the person's own `my_styles` when they have any. A name goes into `stylePreset` of an addText or into `style_preset` of build_captions. With `names`, `styles` holds those styles whole instead.
 
 **Example**
 
 ```json
-{"name": "text_styles", "arguments": {}}
+{"name": "text_styles", "arguments": {"kind": "titles"}}
 ```
 
 ```json
 {
-  "captions": [
-    {
-      "name": "Nuzky",
-      "style": {
-        "background": null,
-        "bold": true,
-        "color": "#ffffff",
-        "fontFamily": null,
-        "fontSize": 80.0,
-        "fontWeight": 800,
-        "keywords": {"color": "#ffd60a", "pick": "emphasis"},
-        "shadow": {"angle": -90.0, "blur": 30.0, "color": "#000000", "distance": 4.0, "opacity": 0.7},
-        "strokeColor": "#000000",
-        "strokeWidth": 5.0
-      }
+  "titles": {
+    "Animated": {
+      "Gentle": "Lexend 400 84 #ffffff, soft shadow #000000, in fade, out fade",
+      "Pop": "Montserrat 900 110 #ffffff, outline #000000, in pop",
+      "Punch in": "Anton 130 #ffe14d, capitals, outline #000000, in zoomIn",
+      "Rise": "Poppins bold 96 #ffffff, soft shadow #000000, in slideUp, out fade",
+      "Typed": "Roboto 500 72 #ffffff, box #000000a6, in typewriter"
     },
-    {
-      "name": "Reel",
-      "style": {
-        "background": null,
-        "bold": false,
-        "color": "#ffffff",
-        "fontFamily": null,
-        "fontSize": 95.0,
-        "strokeColor": "#000000",
-        "strokeWidth": 7.5
-      }
-    },
-    "…"
-  ],
-  "my_styles": [],
-  "revision": 8,
-  "titles": [
-    {
-      "group": "Basic",
-      "name": "Classic",
-      "style": {
-        "background": null,
-        "bold": true,
-        "color": "#ffffff",
-        "fontFamily": null,
-        "fontSize": 84.0,
-        "strokeColor": "#000000",
-        "strokeWidth": 7.0
-      },
-      "text": "Your text"
-    },
-    {
-      "group": "Basic",
-      "name": "Title",
-      "style": {
-        "background": null,
-        "bold": true,
-        "color": "#ffffff",
-        "fontFamily": null,
-        "fontSize": 130.0,
-        "strokeColor": "#000000",
-        "strokeWidth": 0.0
-      },
-      "text": "BIG TITLE"
-    },
-    "…"
-  ]
+    "Box": {
+      "Blue": "Poppins bold 76 #ffffff, box #2563ebee",
+      "Dark": "Inter bold 72 #ffffff, box #000000cc",
+      "Highlight": "Inter bold 84 #111111, box #ffd400ee",
+      "Label": "Inter bold 72 #111111, box #ffffffee",
+      "Pill": "Poppins bold 68 #ffffff, pill #000000b3",
+      "Red": "Montserrat 800 76 #ffffff, capitals, box #e11d48ee"
+    }
+  }
 }
 ```
 
 <details>
 <summary>Full description, as agents read it</summary>
 
-List the looks the app's Text and Captions tabs offer, so a title or captions look finished the way the user asks ("neon", "in a red box", "with a shadow", "like a poster"). titles: the Text tab's styles in its groups (Basic, Outline, Shadow, Glow, Box, Bold, Animated), each {name, group, text, style, animIn?, animOut?}; captions: the caption styles {name, style, animIn?, animOut?}; my_styles: the user's own saved caption styles (my_styles_error says why they could not be read). Sizes are already scaled to this project's canvas, so use a style as given. A title: apply_edits {"type":"addText","startUs":…,"text":…,"style":&lt;style&gt;}, or {"type":"updateClip","clipId":…,"style":&lt;style&gt;} for a text that exists (keep its maxWidth), then {"type":"setAnimation","clipId":…,"slot":"in","animation":&lt;animIn or null&gt;} and the same for "out" with animOut, as the app's tile does; addText's result names the new clip in select. Captions: build_captions or translate_captions style_preset with the caption style's name, which also sets its font, animations and key words. Nothing changes; no run needed.
+The looks of the app's Text and Captions tabs by name, each in a few words with its size on this canvas. kind titles: for a title, hook or label, in the Text tab's groups; captions: for build_captions style_preset; my_styles, the user's own, come with both (my_styles_error says why they could not be read). Choose what fits the video and the words, and name it: apply_edits {"type":"addText","stylePreset":"Poster",…} brings its font, sizes and animations. names gives those styles field by field instead, for an edit that takes a whole style, such as a text of setThumbnail. Nothing changes; no run needed.
 
 </details>
 

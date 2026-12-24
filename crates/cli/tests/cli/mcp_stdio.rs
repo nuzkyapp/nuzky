@@ -723,7 +723,9 @@ fn a_title_goes_in_by_style_name_placed_and_moving() {
         title("Rise", json!({"animOut": null})),
     ]);
     let made = c.call("apply_edits", json!({"run_id": run, "request_id": "add", "edits": edits}));
-    let state = c.call("get_state", json!({"clip_ids": made["created"]}));
+    assert!(made["set_by_nuzky"].is_null(), "what was asked for came back as changed: {made}");
+    let ids: Vec<&Value> = made["created"].as_array().unwrap().iter().map(|row| &row[0]).collect();
+    let state = c.call("get_state", json!({"clip_ids": ids}));
     let clips: Vec<&Value> =
         state["tracks"].as_array().unwrap().iter().flat_map(|t| t["clips"].as_array().unwrap()).collect();
     let of = |color: &str| *clips.iter().find(|clip| clip["content"]["style"]["color"] == color).unwrap();
