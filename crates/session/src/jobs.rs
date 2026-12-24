@@ -374,6 +374,17 @@ impl Jobs {
             .map(|s| s.id.clone())
     }
 
+    /// The running jobs of `kind` that `owner` started.
+    pub fn running_of(&self, owner: &str, kind: &str) -> Vec<String> {
+        let entries = self.entries.lock().unwrap();
+        entries
+            .values()
+            .map(|state| state.lock().unwrap())
+            .filter(|s| s.status == "running" && s.kind == kind && s.owner == owner)
+            .map(|s| s.id.clone())
+            .collect()
+    }
+
     /// Whether a job of the run still works, which may have yet to write what it made into it.
     pub fn works_in(&self, run_id: &str) -> bool {
         let entries = self.entries.lock().unwrap();

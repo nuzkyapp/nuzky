@@ -667,6 +667,8 @@ pub struct Derived {
     pub originals: HashMap<(String, i64, String), String>,
     /// The language recognised in each heard file.
     pub languages: HashMap<String, String>,
+    /// Some heard file's word times are recognition's estimates, not measured in its sound.
+    pub estimated: bool,
 }
 
 impl Derived {
@@ -697,6 +699,7 @@ impl Derived {
             unavailable: Vec::new(),
             originals,
             languages: HashMap::new(),
+            estimated: false,
         }
     }
 
@@ -758,6 +761,7 @@ pub fn derive(project: &Project, store: &TranscriptStore) -> Result<Derived> {
     let mut languages = HashMap::new();
     let mut untranscribed = Vec::new();
     let mut unavailable = Vec::new();
+    let mut estimated = false;
     let heard = heard_assets(project);
     // A cut may have taken every clip of a file; the words it took still read struck through.
     let cut = cut_assets(project);
@@ -773,6 +777,7 @@ pub fn derive(project: &Project, store: &TranscriptStore) -> Result<Derived> {
             Some(record) => {
                 if plays {
                     languages.insert(asset.id.clone(), record.language);
+                    estimated |= record.alignment.is_none();
                 }
                 sources.insert(asset.id.clone(), record.words);
             }
@@ -786,7 +791,7 @@ pub fn derive(project: &Project, store: &TranscriptStore) -> Result<Derived> {
             None => {}
         }
     }
-    Ok(Derived { languages, unavailable, ..Derived::new(project, sources, untranscribed) })
+    Ok(Derived { languages, unavailable, estimated, ..Derived::new(project, sources, untranscribed) })
 }
 
 /// The heard files `transcribe` has yet to read; one whose file or transcript cannot be read is not among them.

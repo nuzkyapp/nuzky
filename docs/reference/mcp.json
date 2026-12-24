@@ -679,29 +679,29 @@
           },
           "result": {
             "captions": {
-              "caption_count": 34,
-              "captions": "Today I will show you | how to make a short | video at home. | You need three things: | a phone, | a window in 10 minutes. | First, | the light. | Stand so that you face | the window, | never with the…",
-              "revision": 6
+              "caption_count": 41,
+              "captions": "It's pretty likely | that the people | who you think | are judging you | or that are perceiving | you are potentially | not actually wondering | why you are alone | at all.…",
+              "revision": 2
             },
             "cut": {
-              "cut_level": 3,
-              "duration_us": {"after": 37573333, "before": 43133333},
+              "cut_level": null,
+              "duration_us": {"after": 54966667, "before": 61366667},
               "from_style": null,
-              "preview_text": "Today I will show you how to make a short video at home. You need three things: a phone, a window in 10 minutes. First, the light. Stand so that you face the window, never with the window behind you.…",
-              "removed_us": 5560000,
+              "preview_text": "it's pretty likely that the people who you think are judging you or that are perceiving you are potentially not actually wondering why you are alone at all.…",
+              "removed_us": 6400000,
               "style_warnings": null
             },
-            "cuts": {"count": 6, "jumps_hidden": 4, "problems": ["sound runs through the cut at 33.76 s; hear it"]},
+            "cuts": {"count": 6},
             "export": {
               "elapsed_s": 0,
               "job_id": "JOB_ID",
               "kind": "export",
               "phase": "starting",
-              "revision": 6,
+              "revision": 2,
               "status": "running"
             },
             "reframe": null,
-            "revision": 3,
+            "revision": 0,
             "sound": null
           }
         }

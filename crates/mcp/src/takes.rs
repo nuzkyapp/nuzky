@@ -288,6 +288,7 @@ pub fn choose(
         unavailable: derived.unavailable.clone(),
         originals: derived.originals.clone(),
         languages: derived.languages.clone(),
+        estimated: derived.estimated,
     };
     let after = recording(&restored, &derived_after);
     // Recognition writes a word with the space before it; the words a cut took read trimmed.

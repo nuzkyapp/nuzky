@@ -41,7 +41,8 @@ pub(crate) mod alone;
 pub(crate) mod panel;
 
 const PREVIEW_CHARS: usize = 400;
-/// How long rough_cut may take with the wait for its export: MCP clients commonly give a tool 60 s.
+/// How long rough_cut may take with the wait for its export when nobody said how long a tool may: MCP clients commonly
+/// give it 60 s.
 const WHOLE_CALL: std::time::Duration = std::time::Duration::from_secs(50);
 /// Things named that an edit put over others.
 const MAX_LIES_OVER: usize = 8;
@@ -290,11 +291,12 @@ impl Backend {
     }
 
     pub fn call(&self, name: &str, arguments: Value) -> Result<CallToolResult> {
+        let started = std::time::Instant::now();
         let result = match self.call_alone(name, &arguments)? {
             Some(result) => result,
             None => self.call_inner(name, arguments)?,
         };
-        let mut result = self.answered(name, result);
+        let mut result = self.answered(name, result, started);
         if let Some(mut answer) = result.structured_content.take() {
             let picture = self.first_frames(name, &answer);
             compact::spare(&mut answer);
@@ -312,26 +314,47 @@ impl Backend {
 
     /// A job a tool starts is waited for here up to `answer_within`, so a job that finishes by then comes back done with
     /// its result, as `job` gives it, and the agent spends no request of its own on waiting; a longer one comes back as it
-    /// runs then. Not recognition, which takes minutes and shows its progress, nor a plugin, which waits 10 s itself.
-    fn answered(&self, name: &str, result: CallToolResult) -> CallToolResult {
+    /// runs then. An export, which comes last and leaves nothing to do meanwhile, is waited for as long as `job` waits,
+    /// counted from the start of the `call`, and as there a message of the user ends the wait. Not recognition, which
+    /// takes minutes and shows its progress, nor a plugin, which waits 10 s itself.
+    fn answered(&self, name: &str, result: CallToolResult, call: std::time::Instant) -> CallToolResult {
         let Some(within) = self.answer_within else { return result };
-        let Some(started) = result.structured_content.as_ref().filter(|started| started["status"] == "running") else {
-            return result;
-        };
-        let Some(id) = started["job_id"].as_str().filter(|_| !matches!(name, "job" | "transcribe" | "run_plugin"))
+        let Some(mut answer) = result.structured_content.clone() else { return result };
+        let started = if name == "rough_cut" { &mut answer["export"] } else { &mut answer };
+        let Some(id) = started["job_id"]
+            .as_str()
+            .filter(|_| started["status"] == "running" && !matches!(name, "job" | "transcribe" | "run_plugin"))
         else {
             return result;
         };
-        let Ok(mut job) = self.host.jobs.wait_for(&self.client.id, id, within, &self.closed) else {
-            return result;
+        let (client, jobs) = (&self.client.id, &self.host.jobs);
+        let waited = match name {
+            "export_video" | "rough_cut" => {
+                let usual = if name == "rough_cut" { WHOLE_CALL } else { within };
+                let within = self.wait_within.unwrap_or(usual).saturating_sub(call.elapsed());
+                let waited = jobs.wait_or_message(client, id, within, &self.closed);
+                self.stay_open();
+                waited
+            }
+            _ => jobs.wait_for(client, id, within, &self.closed),
         };
+        let Ok(mut job) = waited else { return result };
         if let (Some(job), Some(started)) = (job.as_object_mut(), started.as_object()) {
             for (key, value) in started {
                 job.entry(key.clone()).or_insert_with(|| value.clone());
             }
         }
         compact::numbers(&mut job);
-        CallToolResult::structured(job)
+        *started = job;
+        CallToolResult::structured(answer)
+    }
+
+    /// A run stays open for five minutes without calls, counted from the end of a long wait.
+    fn stay_open(&self) {
+        let runs = self.runs.lock().unwrap().clone();
+        if let Err(error) = self.host.session.touch_run(None, |run| runs.contains(run)) {
+            log::warn!("Keeping the run open after a wait: {error:#}");
+        }
     }
 
     /// The call as a client gets it: a failure, or a panic, is the tool's error result.
@@ -505,6 +528,9 @@ impl Backend {
 
     /// All the runs the AI panel's agent makes for one message are one undo step; another client's run is one by itself.
     fn begin_run(&self, label: String, agent: Option<String>) -> Result<nuzky_session::RunResult> {
+        if agent.as_deref() == Some("claude-code") {
+            self.before_a_change();
+        }
         if self.host.jobs.in_conversation(&self.client.id) {
             self.host.session.begin_panel_run(label, agent, &self.client.id)
         } else {
@@ -546,6 +572,10 @@ impl Backend {
                 if unfiltered {
                     let project = self.media_project(&state.project);
                     value["untranscribed"] = json!(transcript::to_transcribe(&project, &self.host.transcripts));
+                    let exporting = self.host.jobs.running_of(&self.client.id, "export");
+                    if !exporting.is_empty() {
+                        value["exporting"] = json!(exporting);
+                    }
                     video_map::start(&self.host, &self.client.id, &project, state);
                 }
                 Ok(value)
@@ -840,9 +870,7 @@ impl Backend {
                         std::time::Duration::from_secs(timeout),
                         &self.closed,
                     )?;
-                    // A run stays open for five minutes without calls, counted from the end of a long wait.
-                    let runs = self.runs.lock().unwrap().clone();
-                    self.host.session.touch_run(None, |run| runs.contains(run))?;
+                    self.stay_open();
                     Ok(job)
                 } else {
                     self.host.jobs.get_for(Some(&self.client.id), &a.job_id, matches!(a.action, JobAction::Cancel))
@@ -3004,11 +3032,13 @@ impl Backend {
         let clear = |ranges: &[TimeRange]| {
             foresight::clear_of_voice(&media, &derived.words, &gone, ranges, &self.host.cache_dir)
         };
+        let delete =
+            args.delete.as_deref().map(|d| foresight::in_quiet(&media, &derived.words, d, &self.host.cache_dir));
         // Pauses that speed up are left to the second edit; the jump a short cut makes does not apply to them.
         let ranges = transcript::paced_cut(
             &state.project,
             &derived,
-            args.delete.as_deref(),
+            delete.as_deref(),
             args.keep.as_deref(),
             speed.is_none().then_some(pauses),
             &hesitations,
@@ -3165,7 +3195,6 @@ impl Backend {
     /// The rough cut of the cut topic in one call, in a run of its own, so one undo step takes it back: cuts what the agent
     /// decided, reframes, captions and keeps the run, then exports. A step that fails discards the run.
     fn rough_cut(&self, args: RoughCut, state: &SessionState) -> Result<Value> {
-        let started = std::time::Instant::now();
         ensure!(!state.read_only, "READ_ONLY: restart with --allow-write");
         ensure!(state.open_run.is_none(), "RUN_ACTIVE: end your run first; rough_cut makes a run of its own");
         ensure!(args.path.is_some() == args.preset.is_some(), "INVALID_ARGUMENTS: give path and preset together");
@@ -3204,20 +3233,15 @@ impl Backend {
             answer["export_error"] =
                 json!("NOT_EXPORTED: mix the sound with mix_sound in a run first, then export_video");
         } else if args.path.is_some() && !answer["cuts"]["problems"].is_null() {
-            answer["export_error"] = json!(
-                "NOT_EXPORTED: hear the cuts in cuts.problems, fix those that sound wrong in a run, then export_video"
-            );
+            answer["export_error"] = json!(if answer["cuts"]["mend"].is_null() {
+                "NOT_EXPORTED: hear the cuts in cuts.problems with get_waveform, fix those that sound wrong with trimClip in a run (cuts.beside has their clips), then export_video"
+            } else {
+                "NOT_EXPORTED: apply cuts.mend as the edits of an apply_edits in a run, which leaves every word as the captions have it, then export_video"
+            });
         } else if let Some(path) = &args.path {
             // The cut is kept by now, so a failed start of the export comes back beside it rather than instead of it.
             match self.export(parse(json!({"path": path, "preset": args.preset}))?, &self.host.session.state()?) {
-                Ok(mut job) => {
-                    // The whole call waits anyway, so the export of a short video comes back done.
-                    if let (Some(_), Some(id)) = (self.answer_within, job["job_id"].as_str().map(str::to_owned)) {
-                        let within = WHOLE_CALL.saturating_sub(started.elapsed());
-                        job = self.host.jobs.wait_for(&self.client.id, &id, within, &self.closed)?;
-                    }
-                    answer["export"] = job;
-                }
+                Ok(job) => answer["export"] = job,
                 Err(error) => answer["export_error"] = json!(format!("{error:#}")),
             }
         }
@@ -3331,6 +3355,9 @@ impl Backend {
         let project = self.media_project(&self.host.session.state()?.project);
         let derived = transcript::derive(&project, &self.host.transcripts)?;
         let mut cuts = self.foresee(&before.project, &project, &derived, &derived.words, None)?;
+        if !cuts["problems"].is_null() {
+            self.what_mends(&mut cuts, &before.project, &project, &derived)?;
+        }
         match hidden {
             Ok(0) => {}
             Ok(hidden) => cuts["jumps_hidden"] = json!(hidden),
@@ -3351,6 +3378,41 @@ impl Backend {
             answer.extend(corrected);
         }
         Ok(answer)
+    }
+
+    /// Puts beside the problems of `cuts` what an agent needs to fix them in one step: the edits that leave every word
+    /// whole when they mend them all, else the clips to trim.
+    fn what_mends(
+        &self,
+        cuts: &mut Value,
+        before: &Project,
+        project: &Project,
+        derived: &transcript::Derived,
+    ) -> Result<()> {
+        let heard = self.heard(before, project, derived, &derived.words);
+        let times = |wrong: fn(&foresight::Heard) -> bool| -> Vec<i64> {
+            heard.iter().filter(|(_, heard)| wrong(heard)).map(|(t, _)| *t).collect()
+        };
+        let split = times(|heard| matches!(heard, foresight::Heard::Split(_)));
+        let mend = foresight::mend(project, &derived.sources, &derived.words, &split);
+        if !mend.is_empty() {
+            let mut mended = project.clone();
+            for edit in mend.clone() {
+                mended.apply(edit)?;
+            }
+            let after = transcript::Derived {
+                words: nuzky_engine::speech::map_words(&mended, &derived.sources),
+                sources: derived.sources.clone(),
+                estimated: derived.estimated,
+                ..Default::default()
+            };
+            if self.foresee(before, &mended, &after, &after.words, None)?["problems"].is_null() {
+                cuts["mend"] = json!(mend);
+                return Ok(());
+            }
+        }
+        cuts["beside"] = json!(foresight::beside(project, &times(|heard| *heard != foresight::Heard::RunTogether)));
+        Ok(())
     }
 
     /// How close a punch-in hides a jump: the creator's own zoom, or none when their style never zooms.
@@ -3432,11 +3494,7 @@ impl Backend {
         words: &[nuzky_engine::speech::TimelineWord],
         picture: Option<Option<&str>>,
     ) -> Result<Value> {
-        let mut sound = foresight::sound(project, &derived.sources, words, &self.host.cache_dir);
-        let places = project.speech_cuts.iter().zip(project.speech_cut_places());
-        let pauses: Vec<i64> =
-            places.filter(|(cut, _)| cut.kind == CutKind::Pause).filter_map(|(_, place)| place).collect();
-        sound.retain(|(t, what)| what.is_some() || !pauses.contains(t));
+        let sound = self.heard(before, project, derived, words);
         let joins = picture.map_or(Ok(Vec::new()), |run| self.picture(project, run));
         self.going()?;
         let new = foresight::new_cuts(before, project);
@@ -3448,11 +3506,43 @@ impl Backend {
         Ok(answer)
     }
 
+    /// The cuts whose sound an agent has to know of.
+    fn heard(
+        &self,
+        before: &Project,
+        project: &Project,
+        derived: &transcript::Derived,
+        words: &[nuzky_engine::speech::TimelineWord],
+    ) -> Vec<(i64, foresight::Heard)> {
+        let mut sound = foresight::sound(project, &derived.sources, words, &self.host.cache_dir, derived.estimated);
+        let places = project.speech_cuts.iter().zip(project.speech_cut_places());
+        let pauses: Vec<i64> =
+            places.filter(|(cut, _)| cut.kind == CutKind::Pause).filter_map(|(_, place)| place).collect();
+        let (new, picture) = (foresight::new_cuts(before, project), foresight::picture_cuts(project));
+        sound.retain(|(t, heard)| {
+            (matches!(heard, foresight::Heard::Split(_)) || !pauses.contains(t))
+                && (new.contains(t) || !picture.contains(t))
+        });
+        sound
+    }
+
+    /// The timeline as it is now and its words.
+    fn now_said(&self) -> Option<(Project, transcript::Derived)> {
+        let project = self.media_project(&self.host.session.state().ok()?.project);
+        let derived = transcript::derive(&project, &self.host.transcripts).ok()?;
+        Some((project, derived))
+    }
+
+    /// The trims after which none of `through`, cuts as `cuts_through_words` gives them, takes part of a word.
+    fn mends(&self, through: &[Value]) -> Vec<EditCmd> {
+        let Some((project, derived)) = self.now_said() else { return Vec::new() };
+        let times: Vec<i64> = through.iter().filter_map(|cut| cut["t_us"].as_i64()).collect();
+        foresight::mend(&project, &derived.sources, &derived.words, &times)
+    }
+
     /// The cuts of the timeline that take part of a word, with those words, as get_waveform(each_cut) gives them.
     fn cuts_through_words(&self) -> Vec<Value> {
-        let Ok(state) = self.host.session.state() else { return Vec::new() };
-        let project = self.media_project(&state.project);
-        let Ok(derived) = transcript::derive(&project, &self.host.transcripts) else { return Vec::new() };
+        let Some((project, derived)) = self.now_said() else { return Vec::new() };
         let mut cuts = waveform::split_words(&project, &derived.sources, &derived.words);
         cuts.retain(|cut| cut["split_words"].as_array().is_some_and(|words| !words.is_empty()));
         cuts
@@ -5664,6 +5754,18 @@ mod transcript_tests {
         assert_eq!(name(), "Mended");
         host.session.undo().unwrap();
         assert_eq!(name(), "terminal First");
+
+        // It cut into a word and heard of it, so the export waits once and says how to mend it.
+        let clip = project.tracks[0].clips[0].id.clone();
+        let trim = json!({"type": "trimClip", "clipId": clip, "startUs": 0, "durationUs": 4_750_000});
+        let edit = |edits: Value| json!({"run_id": "alone", "request_id": edits.to_string(), "edits": edits});
+        agent.call("apply_edits", edit(json!([trim]))).unwrap();
+        let hand_on = || agent.call("export_timeline", json!({"path": dir.join("cut.fcpxml")}));
+        let held = hand_on().unwrap().structured_content.unwrap();
+        assert!(!held["not_exported"].is_null() && !dir.join("cut.fcpxml").exists(), "{held}");
+        agent.call("apply_edits", edit(held["mend"].clone())).unwrap();
+        assert!(backend.cuts_through_words().is_empty());
+        assert!(hand_on().map_or(true, |done| done.structured_content.unwrap()["not_exported"].is_null()));
         drop((agent, backend, host));
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -32,7 +32,7 @@ static IN_A_RUN: LazyLock<HashSet<String>> = LazyLock::new(|| {
 const BEGIN_RUN: &str = "Open an editing run yourself, which you rarely need: a tool that changes the project opens one when you leave run_id out, or joins the one open, and Nuzky keeps it when you export, transcribe or finish answering. All you change for one message is one undo step anyway. A run you open here is yours to end.";
 const END_RUN: &str = "Keep or discard the open run now; leave run_id out for the one open. You rarely need keep: exporting and finishing your answer keep it. Call it in the same step as the last edit when you cut speech with apply_edits and do not export: keep lists cuts_through_words [{t_us, split_words, kept_words}] when a cut takes part of a word. Hear it with get_waveform and move that edge with an apply_edits trimClip so each word of kept_words plays whole and the other split words not at all. kept_words keep their middle, so get_transcript and the captions already have them and stay as they are. discard takes back what the open run changed.";
 const JOB: &str = "Read a job's progress and result, wait for it or cancel it. Leave timeout_s out: wait then answers when the job is done, when the user writes to you, or after a few minutes with the job still running; then call it again. elapsed_s and remaining_s are whole seconds; remaining_s comes once enough progress has been measured. Cancellation is cooperative after the current engine operation; completed assets remain stored when a later asset is cancelled.";
-const EXPORT: &str = "Here it first keeps the run Nuzky opened for you. When a cut takes part of a word it first answers not_exported with cuts_through_words instead: mend them as end_run says and call it again, or call it again at once to export them as they are. A done export comes with the picture of the first page of check.frame_time_us, so look only at the others.";
+const EXPORT: &str = "Here it answers once the export is done; call job only when it comes back running. It first keeps the run Nuzky opened for you. When a cut takes part of a word it first answers not_exported with cuts_through_words instead: mend them as end_run says and call it again, or call it again at once to export them as they are. A done export comes with the picture of the first page of check.frame_time_us, so look only at the others.";
 const MIX: &str = "run_id \"open\" mixes without begin_run.";
 
 /// The catalogue as the panel's agents get it: no run_id is required, and the tools say what Nuzky does for them.
@@ -67,6 +67,10 @@ pub(super) struct Kept {
     heard: bool,
     /// The cuts through words it was told of.
     told: HashSet<String>,
+    /// The cuts through words that were there before Claude Code in a terminal began its change, by their words.
+    before: Option<Vec<Value>>,
+    /// Those its changes made since its last export, by their words.
+    made: Vec<Value>,
     /// The exports whose first frames it has seen.
     seen: HashSet<String>,
 }
@@ -137,6 +141,15 @@ impl Backend {
     /// answer instead of the call when an export would hand on a cut through a word the agent has not heard of.
     pub(super) fn leave_run(&self, name: &str, arguments: &Value, state: &mut SessionState) -> Result<Option<Value>> {
         let waits = name == "job" && arguments["action"] == "wait";
+        if !self.of_the_panel() && HANDS_ON.contains(&name) {
+            let made = std::mem::take(&mut self.kept.lock().unwrap().made);
+            if made.is_empty() {
+                return Ok(None);
+            }
+            let mut through = self.cuts_through_words();
+            through.retain(|cut| made.contains(&words_of(cut)));
+            return Ok(self.not_exported(through));
+        }
         if !self.of_the_panel() || !(waits || AFTER_A_RUN.contains(&name)) {
             return Ok(None);
         }
@@ -153,11 +166,26 @@ impl Backend {
         if !HANDS_ON.contains(&name) || std::mem::replace(&mut self.kept.lock().unwrap().heard, true) {
             return Ok(None);
         }
-        let through = self.unheard_cuts_through_words();
-        Ok((!through.is_empty()).then(|| {
-            json!({"cuts_through_words": through,
-                "not_exported": "these cuts take part of a word, and a viewer hears it broken. Hear each with get_waveform and move its edge with an apply_edits trimClip so that each word of kept_words plays whole and any other split word not at all, then export; call this again at once only to export them as they are"})
-        }))
+        Ok(self.not_exported(self.unheard_cuts_through_words()))
+    }
+
+    /// The answer in place of an export that would hand on the cuts `through` words, if any.
+    fn not_exported(&self, through: Vec<Value>) -> Option<Value> {
+        if through.is_empty() {
+            return None;
+        }
+        let mend = self.mends(&through);
+        let fix = if mend.is_empty() {
+            "Hear each with get_waveform and move its edge with an apply_edits trimClip so that each word of kept_words plays whole and any other split word not at all"
+        } else {
+            "Apply mend as the edits of an apply_edits, which leaves every word as the captions have it"
+        };
+        let mut answer = json!({"cuts_through_words": through,
+            "not_exported": format!("these cuts take part of a word, and a viewer hears it broken. {fix}, then export; call this again at once only to export them as they are")});
+        if !mend.is_empty() {
+            answer["mend"] = json!(mend);
+        }
+        Some(answer)
     }
 
     /// Whether Nuzky opened the run and no job, such as a reframe or a voice, has yet to write into it.
@@ -178,6 +206,32 @@ impl Backend {
         let mut kept = self.kept.lock().unwrap();
         kept.heard = true;
         kept.told.extend(through.iter().map(Value::to_string));
+        drop(kept);
+        self.cut_since(through);
+    }
+
+    /// Notes the cuts through words there are before a change of Claude Code in a terminal: those are the user's own.
+    pub(super) fn before_a_change(&self) {
+        if !self.of_the_panel() {
+            let before = self.cuts_through_words().iter().map(words_of).collect();
+            self.kept.lock().unwrap().before = Some(before);
+        }
+    }
+
+    /// Those of `through` that its change made, which an export is then held for once.
+    pub(super) fn cut_since(&self, through: &[Value]) -> Vec<Value> {
+        let mut kept = self.kept.lock().unwrap();
+        let Some(mut before) = kept.before.take() else { return Vec::new() };
+        let new = |cut: &&Value| match before.iter().position(|words| *words == words_of(cut)) {
+            Some(i) => {
+                before.swap_remove(i);
+                false
+            }
+            None => true,
+        };
+        let made: Vec<Value> = through.iter().filter(new).cloned().collect();
+        kept.made.extend(made.iter().map(words_of));
+        made
     }
 
     /// The cuts through words the agent was not told of yet, which it then was.
@@ -224,6 +278,11 @@ impl Backend {
             .and_then(|look| self.inspect_export(id, &look));
         look.ok()?.content.into_iter().find(|part| part.as_image().is_some())
     }
+}
+
+/// A cut through words without its time, which other changes move.
+fn words_of(cut: &Value) -> Value {
+    json!([cut["split_words"], cut["kept_words"]])
 }
 
 fn names_a_run(arguments: &Value) -> bool {

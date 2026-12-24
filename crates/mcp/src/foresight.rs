@@ -11,7 +11,7 @@ use nuzky_engine::{
     check::{MOVED, OTHER_PICTURE},
     edit::{EditCmd, MAIN_TRACK, TimeRange},
     model::{Clip, ClipContent, Transform},
-    speech::{TimelineWord, Word},
+    speech::{TimelineWord, Word, is_heard, map_words},
 };
 use nuzky_vision::joins::Join;
 use serde_json::{Value, json};
@@ -185,23 +185,34 @@ pub fn hide_jumps(project: &Project, joins: &[Join], new: &[i64], scale: f64) ->
 /// zooms.
 pub fn forecast(
     project: &Project,
-    sound: Vec<(i64, Option<String>)>,
+    sound: Vec<(i64, Heard)>,
     joins: &[Join],
     new: &[i64],
     words: &[TimelineWord],
     punch: Option<f64>,
 ) -> Value {
     let picture = picture_cuts(project);
-    let sound: Vec<_> = sound.into_iter().filter(|(t, _)| new.contains(t) || !picture.contains(t)).collect();
-    let running: Vec<String> = sound.iter().filter(|(_, what)| what.is_none()).map(|(t, _)| seconds(*t)).collect();
-    let mut problems: Vec<String> =
-        sound.into_iter().filter_map(|(t, what)| Some(format!("{} s {}", seconds(t), what?))).collect();
+    let times = |kind: Heard| -> Vec<String> {
+        sound.iter().filter(|(_, heard)| *heard == kind).map(|(t, _)| seconds(*t)).collect()
+    };
+    let (running, together) = (times(Heard::Voice), times(Heard::RunTogether));
+    let split = |(t, heard): &(i64, Heard)| match heard {
+        Heard::Split(fix) => Some(format!("{} s {fix}", seconds(*t))),
+        Heard::Voice | Heard::RunTogether => None,
+    };
+    let mut problems: Vec<String> = sound.iter().filter_map(split).collect();
     if !running.is_empty() {
         problems.push(format!("sound runs through the cut at {} s; hear it", running.join(", ")));
     }
     let jumps: Vec<String> =
         joins.iter().filter(|j| planned(project, j, new) == Look::Jump).map(|j| seconds(j.t_us)).collect();
     let mut answer = json!({"count": new.len()});
+    if !together.is_empty() {
+        answer["run_together"] = json!(format!(
+            "at {} s the speaker runs the words on both sides of the cut into each other, so no quieter place leaves the same words; each kept word plays whole, so these cuts are done",
+            together.join(", ")
+        ));
+    }
     if !joins.is_empty() && joins.len() < picture.len() {
         answer["looked_at_first"] = json!(joins.len());
     }
@@ -335,6 +346,71 @@ pub fn settled(
         .collect()
 }
 
+/// Whether `level` is a voice beside `levels`, rather than only not silent.
+fn in_voice(level: f64, levels: &[f64]) -> bool {
+    level > quiet_level(levels) && level > loud_level(levels) - VOICE_DB
+}
+
+/// `delete` with each range that would cut through a voice moved along the words to where the same text goes between two
+/// quiet moments: of "And one is, and one is" either "And one is" or "one is, and" can go, and what is left reads the
+/// same. A range without such a place stays, and ranges that touch are one cut, so they move as one.
+pub fn in_quiet(project: &Project, words: &[TimelineWord], delete: &[[usize; 2]], cache: &Path) -> Vec<[usize; 2]> {
+    let unknown = delete.iter().any(|&[from, to]| from > to || to >= words.len());
+    if unknown || !sound_ready(project, cache) {
+        return delete.to_vec();
+    }
+    let mut sorted = delete.to_vec();
+    sorted.sort_unstable();
+    let mut moved: Vec<[usize; 2]> = Vec::new();
+    for [from, to] in sorted {
+        match moved.last_mut() {
+            Some(last) if from <= last[1] + 1 => last[1] = last[1].max(to),
+            _ => moved.push([from, to]),
+        }
+    }
+    let end = project.duration_us();
+    let mut speech = inputs::Speech::of(project, cache);
+    // Whether a voice fills all of the gap before the word `i`, so no edge there lies in quiet.
+    let mut voiced = |i: usize| {
+        let (Some(before), Some(after)) = (i.checked_sub(1).and_then(|b| words.get(b)), words.get(i)) else {
+            return false;
+        };
+        if before.clip_id != after.clip_id {
+            return false;
+        }
+        let (a, b) = (before.end_us.min(after.start_us), after.start_us.max(before.end_us));
+        let from = (a - BESIDE_US).max(0);
+        let Ok(power) = speech.power(from, (b + BESIDE_US).min(end)) else { return false };
+        let levels = inputs::levels(&power);
+        let block = |t: i64| ((t - from) / inputs::LEVEL_BLOCK_US) as usize;
+        let quietest = levels[block(a).min(levels.len())..(block(b) + 1).min(levels.len())]
+            .iter()
+            .copied()
+            .fold(f64::INFINITY, f64::min);
+        quietest.is_finite() && in_voice(quietest, &levels)
+    };
+    let same = |a: usize, b: usize| {
+        words.get(a).zip(words.get(b)).is_some_and(|(a, b)| a.clip_id == b.clip_id && a.text.trim() == b.text.trim())
+    };
+    let mut clear = |[from, to]: [usize; 2]| !voiced(from) && !voiced(to + 1);
+    for i in 0..moved.len() {
+        let [from, to] = moved[i];
+        if clear([from, to]) {
+            continue;
+        }
+        // Up to words that go anyway: beside them the two would be one cut, and past them other words would be left.
+        let free = |&[a, b]: &[usize; 2]| moved.iter().enumerate().all(|(j, &[c, d])| j == i || d + 1 < a || b + 1 < c);
+        let earlier = (1..=from).map(|k| [from - k, to - k]).take_while(|r| same(r[0], r[1] + 1) && free(r));
+        let later = (1..words.len() - to).map(|k| [from + k, to + k]).take_while(|r| same(r[0] - 1, r[1]) && free(r));
+        let mut places: Vec<_> = earlier.chain(later).collect();
+        places.sort_by_key(|r| r[0].abs_diff(from));
+        if let Some(place) = places.into_iter().find(|&r| clear(r)) {
+            moved[i] = place;
+        }
+    }
+    moved
+}
+
 /// How much sound on each side of a pause says how loud the speech and the room are: enough to hold a word, however
 /// much of the pause a slow pace keeps.
 const BESIDE_US: i64 = 1_000_000;
@@ -439,13 +515,52 @@ pub fn clear_of_voice(
     })
 }
 
-/// The cuts of `project` that take part of a word, with what fixes them, or have sound running through them.
+/// What is wrong with the sound of a cut.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Heard {
+    /// It takes part of a word; what fixes it.
+    Split(String),
+    /// A voice runs through it that no word accounts for, such as an "uh" recognition did not write.
+    Voice,
+    /// Its voice is two words said without a pause, cut between them.
+    RunTogether,
+}
+
+/// Two words this close were said without a pause.
+const NO_PAUSE_US: i64 = 50_000;
+
+/// Whether the clips that meet at `t` stop and start between two words said without a pause; only the sides in
+/// `loud`, before and after the cut, count.
+fn between_joined_words(project: &Project, sources: &HashMap<String, Vec<Word>>, t: i64, loud: [bool; 2]) -> bool {
+    let joined = |asset: &str, at: i64| {
+        sources.get(asset).is_some_and(|said| {
+            said.windows(2).any(|pair| {
+                pair[1].start_us - pair[0].end_us <= NO_PAUSE_US
+                    && (at - pair[0].end_us).abs().min((at - pair[1].start_us).abs()) <= NO_PAUSE_US
+            })
+        })
+    };
+    let mut clips =
+        project.tracks.iter().flat_map(|track| track.clips.iter().filter(|clip| is_heard(project, track, clip)));
+    clips.all(|clip| {
+        let ends = loud[0] && clip.end_us() == t;
+        let starts = loud[1] && clip.start_us == t;
+        !(ends || starts)
+            || (!nuzky_engine::retime::is_retimed(clip)
+                && (!ends || plays(clip, true).is_some_and(|(asset, at)| joined(&asset, at)))
+                && (!starts || plays(clip, false).is_some_and(|(asset, at)| joined(&asset, at))))
+    })
+}
+
+/// The cuts of `project` that take part of a word or have a voice running through them. `estimated` word times do not
+/// say where one word stops and the next begins.
 pub fn sound(
     project: &Project,
     sources: &HashMap<String, Vec<Word>>,
     words: &[TimelineWord],
     cache: &Path,
-) -> Vec<(i64, Option<String>)> {
+    estimated: bool,
+) -> Vec<(i64, Heard)> {
     let listed = |v: &Value| {
         v.as_array()
             .into_iter()
@@ -463,7 +578,7 @@ pub fn sound(
             let (split, kept) = (listed(&cut["split_words"]), listed(&cut["kept_words"]));
             if !split.is_empty() {
                 let fix = if kept.is_empty() { "trim it away".to_owned() } else { format!("keep {kept} whole") };
-                return Some((t, Some(format!("takes part of {split}; {fix}"))));
+                return Some((t, Heard::Split(format!("takes part of {split}; {fix}"))));
             }
             let (from, to) = ((t - 300_000).max(0), (t + 300_000).min(project.duration_us()));
             // Nothing is joined where the video starts or ends.
@@ -472,9 +587,115 @@ pub fn sound(
             }
             let levels = ready.then(|| inputs::speech_levels(project, cache, from, to).ok()).flatten()?;
             let here = (((t - from) / inputs::LEVEL_BLOCK_US) as usize).min(levels.len().checked_sub(1)?);
-            (levels[here] > quiet_level(&levels) && levels[here] > loud_level(&levels) - VOICE_DB).then_some((t, None))
+            if !in_voice(levels[here], &levels) {
+                return None;
+            }
+            let loud = [here.saturating_sub(2), here + 2].map(|i| levels.get(i).is_some_and(|l| in_voice(*l, &levels)));
+            let joined = !estimated && loud.contains(&true) && between_joined_words(project, sources, t, loud);
+            Some((t, if joined { Heard::RunTogether } else { Heard::Voice }))
         })
         .collect()
+}
+
+/// The heard clips on both sides of each of `cuts`, in the fields a trimClip of them takes.
+pub fn beside(project: &Project, cuts: &[i64]) -> Vec<Value> {
+    let clips: Vec<&Clip> = project
+        .tracks
+        .iter()
+        .flat_map(|track| track.clips.iter().filter(|clip| is_heard(project, track, clip)))
+        .filter(|clip| cuts.iter().any(|t| clip.end_us() == *t || clip.start_us == *t))
+        .collect();
+    let fields = |clip: &&Clip| {
+        json!({"clipId": clip.id, "startUs": clip.start_us, "durationUs": clip.duration_us,
+            "sourceInUs": plays(clip, false).map(|(_, from)| from)})
+    };
+    clips.iter().map(fields).collect()
+}
+
+/// The trims after which none of the cuts at `times` takes part of a word: a word among `words` plays whole and any
+/// other goes, so the words and their captions stay as they are. In the order to apply them; a cut no trim mends has none.
+pub fn mend(
+    project: &Project,
+    sources: &HashMap<String, Vec<Word>>,
+    words: &[TimelineWord],
+    times: &[i64],
+) -> Vec<EditCmd> {
+    let split = |project: &Project, words: &[TimelineWord]| -> Vec<i64> {
+        let cuts = waveform::split_words(project, sources, words);
+        let split = cuts.iter().filter(|cut| cut["split_words"].as_array().is_some_and(|words| !words.is_empty()));
+        split.filter_map(|cut| cut["t_us"].as_i64()).collect()
+    };
+    let same = |after: &[TimelineWord]| {
+        let said = |words: &[TimelineWord]| -> Vec<_> {
+            words.iter().map(|w| (w.asset_id.clone(), w.source_start_us)).collect()
+        };
+        said(after) == said(words)
+    };
+    let (mut mended, mut edits) = (project.clone(), Vec::new());
+    let mut left = split(project, words);
+    // From the last, so a trim moves none of the cuts still to mend.
+    for t in left.clone().into_iter().rev().filter(|t| times.contains(t)) {
+        let trims = whole_words(&mended, sources, words, t);
+        let mut tried = mended.clone();
+        if trims.is_empty() || trims.iter().any(|trim| tried.apply(trim.clone()).is_err()) {
+            continue;
+        }
+        let after = map_words(&tried, sources);
+        let still = split(&tried, &after);
+        if same(&after) && still.len() < left.len() {
+            (mended, left) = (tried, still);
+            edits.extend(trims);
+        }
+    }
+    edits
+}
+
+/// The trims that move the edges at `t` out of the words they lie in, with the silence a cut keeps beside a word.
+fn whole_words(
+    project: &Project,
+    sources: &HashMap<String, Vec<Word>>,
+    words: &[TimelineWord],
+    t: i64,
+) -> Vec<EditCmd> {
+    let mut trims = Vec::new();
+    for clip in project.tracks.iter().flat_map(|track| track.clips.iter().filter(|c| is_heard(project, track, c))) {
+        let ClipContent::Media { asset_id, source_in_us, speed, .. } = &clip.content else { continue };
+        let Some(said) = sources.get(asset_id).filter(|_| !nuzky_engine::retime::is_retimed(clip)) else { continue };
+        let speed = f64::from(*speed);
+        let out = source_in_us + (clip.duration_us as f64 * speed).round() as i64;
+        let crossed = |at: i64| said.iter().position(|w| w.start_us < at && at < w.end_us);
+        let kept = |i: usize| {
+            words
+                .iter()
+                .any(|w| w.clip_id == clip.id && w.asset_id == *asset_id && w.source_start_us == said[i].start_us)
+        };
+        let trim = |start_us: i64, duration_us: i64, source_in_us: Option<i64>| EditCmd::TrimClip {
+            clip_id: clip.id.clone(),
+            start_us,
+            duration_us,
+            source_in_us,
+        };
+        if clip.start_us == t
+            && let Some(i) = crossed(*source_in_us)
+        {
+            let first = if kept(i) { i } else { i + 1 };
+            let before = first.checked_sub(1).map_or(0, |b| said[b].end_us);
+            let Some(word) = said.get(first).filter(|word| word.start_us < out) else { continue };
+            let from = (word.start_us - crate::transcript::BEFORE_WORD_US).max(before).min(word.start_us);
+            let later = ((from - source_in_us) as f64 / speed).round() as i64;
+            trims.insert(0, trim(t + later, clip.duration_us - later, Some(from)));
+        }
+        if clip.end_us() == t
+            && let Some(i) = crossed(out)
+        {
+            let Some(last) = (if kept(i) { Some(i) } else { i.checked_sub(1) }) else { continue };
+            let after = said.get(last + 1).map_or(i64::MAX, |next| next.start_us);
+            let to = (said[last].end_us + crate::transcript::AFTER_WORD_US).min(after).max(said[last].end_us);
+            let longer = ((to - out) as f64 / speed).round() as i64;
+            trims.push(trim(clip.start_us, clip.duration_us + longer, None));
+        }
+    }
+    trims
 }
 
 /// The picture of at most this many cuts is looked at, about 20 s of work, so a client never gives up on an hour's cut;
@@ -548,7 +769,7 @@ mod tests {
             })
             .collect();
         assert_eq!(scales[..6], [1.0, 1.15, 1.15, 1.0, 1.15, 1.0]);
-        let answer = forecast(&project, vec![(1_000_000, None)], &joins, &times, &words, Some(PUNCH));
+        let answer = forecast(&project, vec![(1_000_000, Heard::Voice)], &joins, &times, &words, Some(PUNCH));
         assert_eq!(answer["hide_jumps"].as_array().unwrap().len(), 2, "{answer}");
         assert_eq!(answer["problems"].as_array().unwrap().len(), 2, "{answer}");
     }
@@ -566,5 +787,66 @@ mod tests {
         let ClipContent::Media { transform, .. } = &mut zoomed.tracks[0].clips[1].content else { panic!() };
         transform.scale = 1.2;
         assert_eq!(planned(&zoomed, &joins[0], &times), Look::Shot);
+    }
+
+    /// "And one, And one so … we" with a pause after the first "one" and after "so".
+    #[test]
+    fn a_cut_moves_to_quiet_words_run_together_are_no_problem_and_a_split_word_comes_with_its_trims() {
+        let (mut project, _) = crate::transcript::tests::fixture();
+        project.assets[0].id = "run-together".into();
+        let ClipContent::Media { asset_id, .. } = &mut project.tracks[0].clips[0].content else { panic!() };
+        *asset_id = "run-together".into();
+        let said = [("And", 500, 900), ("one", 900, 1_300), ("And", 1_800, 2_200), ("one", 2_200, 2_600)];
+        let said = said.into_iter().chain([("so", 2_600, 3_000), ("we", 3_500, 3_900)]);
+        let words: Vec<Word> = said
+            .map(|(text, from, to)| Word {
+                start_us: from * 1_000,
+                end_us: to * 1_000,
+                text: text.into(),
+                probability: 0.9,
+            })
+            .collect();
+        let channels = nuzky_engine::model::CHANNELS;
+        let mut samples = vec![0f32; 10 * 48_000 * channels];
+        for word in &words {
+            let at = |us: i64| (us * 48 / 1_000) as usize * channels;
+            samples[at(word.start_us)..at(word.end_us)].fill(0.1);
+        }
+        let cache = std::env::temp_dir().join(format!("nuzky-run-together-{}", std::process::id()));
+        let pcm = nuzky_engine::audio::pcm_path(&cache, &project.assets[0]);
+        std::fs::create_dir_all(pcm.parent().unwrap()).unwrap();
+        std::fs::write(&pcm, samples.iter().flat_map(|s| s.to_ne_bytes()).collect::<Vec<u8>>()).unwrap();
+        let sources = HashMap::from([("run-together".to_owned(), words)]);
+        let listed = map_words(&project, &sources);
+
+        assert_eq!(in_quiet(&project, &listed, &[[1, 2]], &cache), [[0, 1]], "the same words are left");
+        assert_eq!(in_quiet(&project, &listed, &[[4, 4]], &cache), [[4, 4]], "no other place leaves them");
+        assert_eq!(in_quiet(&project, &listed, &[[1, 1], [0, 0]], &cache), [[0, 1]], "ranges that touch are one cut");
+        let heard = |from: i64, to: i64, estimated: bool| {
+            let mut cut = project.clone();
+            let edit = json!({"type": "rippleDeleteRanges", "ranges": [{"startUs": from, "endUs": to}]});
+            cut.apply(serde_json::from_value(edit).unwrap()).unwrap();
+            sound(&cut, &sources, &map_words(&cut, &sources), &cache, estimated)
+        };
+        assert_eq!(heard(2_600_000, 3_400_000, false), [(2_600_000, Heard::RunTogether)]);
+        assert_eq!(heard(2_600_000, 3_400_000, true), [(2_600_000, Heard::Voice)]);
+        assert_eq!(heard(1_300_000, 1_800_000, false), []);
+
+        let mut split = project.clone();
+        let id = split.tracks[0].clips[0].id.clone();
+        for (start, duration, source) in [(600_000, 9_400_000, Some(600_000)), (0, 3_200_000, None)] {
+            let trim =
+                EditCmd::TrimClip { clip_id: id.clone(), start_us: start, duration_us: duration, source_in_us: source };
+            split.apply(trim).unwrap();
+        }
+        let left = map_words(&split, &sources);
+        let parts = |project: &Project| sound(project, &sources, &map_words(project, &sources), &cache, false).len();
+        assert_eq!(parts(&split), 2, "the first word lost its start and the last its end");
+        for edit in mend(&split, &sources, &left, &[0, 3_200_000]) {
+            split.apply(edit).unwrap();
+        }
+        assert_eq!(parts(&split), 0);
+        assert_eq!(map_words(&split, &sources).len(), left.len());
+        std::fs::remove_dir_all(cache).unwrap();
     }
 }
