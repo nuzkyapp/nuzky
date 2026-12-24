@@ -469,14 +469,16 @@ pub fn export_again(
             Err(error) => error,
         };
         let in_mp4 = !options.hdr && matches!(options.codec, VideoCodec::Hevc | VideoCodec::Av1);
-        if !hardware || error.downcast_ref::<VideoEncoderFailed>().is_none() || !(target.software().is_some() || in_mp4)
+        if !hardware
+            || error.downcast_ref::<VideoEncoderFailed>().is_none()
+            || !(target.codec.software().is_some() || in_mp4)
         {
             return Err(error);
         }
         log::warn!("The {} encoder failed partway: {error:#}", codec.name());
         target.failed(codec);
         again = true;
-        note = Some(if target.software().is_some() {
+        note = Some(if target.codec.software().is_some() {
             options.encoder = EncoderChoice::Software;
             "The hardware encoder failed, so the video was encoded in software. It is complete.".into()
         } else {
@@ -663,7 +665,9 @@ pub fn check_options(project: &Project, options: &ExportOptions) -> Result<()> {
         if !matches!(options.codec, VideoCodec::H264 | VideoCodec::Hevc) {
             bail!("HDR goes out as HEVC; leave the codec out or set it to hevc");
         }
-        check_hdr(project)?;
+        if let Some(why) = hdr_unavailable(project) {
+            bail!("HDR_UNAVAILABLE: {why} Export in SDR.");
+        }
     }
     if let Some(bitrate) = options.bitrate {
         if options.codec.is_prores() {
@@ -748,13 +752,6 @@ pub fn hdr_unavailable(project: &Project) -> Option<&'static str> {
         Some("No clip in this video was filmed in HDR.")
     } else {
         None
-    }
-}
-
-fn check_hdr(project: &Project) -> Result<()> {
-    match hdr_unavailable(project) {
-        Some(why) => bail!("HDR_UNAVAILABLE: {why} Export in SDR."),
-        None => Ok(()),
     }
 }
 
@@ -856,9 +853,7 @@ fn publish_with(
     cancel: &AtomicBool,
     link: impl Fn(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<()> {
-    if cancel.load(Ordering::Relaxed) {
-        bail!("CANCELLED: export cancelled");
-    }
+    check_cancel(cancel)?;
     let cannot_write = |error: std::io::Error| anyhow!(error).context(format!("Cannot write {}", out.display()));
     if replace_existing {
         return replace(tmp, out, HELD_PATIENCE)

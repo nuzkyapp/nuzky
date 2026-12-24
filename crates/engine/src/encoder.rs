@@ -58,7 +58,8 @@ impl VideoCodec {
         self == Self::Prores4444
     }
 
-    fn software(self) -> Option<ff::Codec> {
+    /// The software encoder, for a video its hardware encoder failed on.
+    pub(crate) fn software(self) -> Option<ff::Codec> {
         let name = match self {
             Self::H264 => "libx264",
             Self::Hevc => "libx265",
@@ -142,11 +143,6 @@ impl Target {
         }
     }
 
-    /// The software encoder, for a video its hardware encoder failed on.
-    pub(crate) fn software(&self) -> Option<ff::Codec> {
-        self.codec.software()
-    }
-
     /// The first hardware encoder that opens for this video.
     pub(crate) fn hardware(&self) -> Option<ff::Codec> {
         init();
@@ -193,7 +189,7 @@ impl Target {
         FormatOffer {
             codec: self.codec,
             hardware: self.hardware().is_some(),
-            software: self.software().is_some(),
+            software: self.codec.software().is_some(),
             unavailable: self.unavailable(),
         }
     }

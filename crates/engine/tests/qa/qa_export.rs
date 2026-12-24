@@ -621,10 +621,6 @@ fn atoms(path: &Path) -> Vec<String> {
     found
 }
 
-fn reels_project(path: &Path, seconds: u32) -> Project {
-    project(path, seconds as i64 * 1_000_000)
-}
-
 /// Checks the delivery format; returns the integrated loudness and true peak.
 fn check_delivery_file(out: &Path, seconds: f64, width: u32, height: u32, fps: u32) -> (f64, f64) {
     let j = info(out);
@@ -685,7 +681,7 @@ fn reels_preset_writes_the_platform_format_at_minus_14_lufs() {
         let out = d.join(format!("{name}-reel.mp4"));
         let started = Instant::now();
         let mut phases = Vec::new();
-        export(&reels_project(&input, 6), &d.join("cache"), &out, &reels(), &AtomicBool::new(false), |p| {
+        export(&project(&input, 6_000_000), &d.join("cache"), &out, &reels(), &AtomicBool::new(false), |p| {
             if phases.last() != Some(&p.phase) {
                 phases.push(p.phase);
             }
@@ -711,7 +707,8 @@ fn an_export_without_a_preset_keeps_the_levels_and_holds_the_peaks() {
         let input = d.join(format!("{name}.mkv"));
         talking_head(&input, 4, level, (108, 192), 30);
         let out = d.join(format!("{name}.mp4"));
-        export(&reels_project(&input, 4), &d.join("cache"), &out, &options(), &AtomicBool::new(false), |_| {}).unwrap();
+        export(&project(&input, 4_000_000), &d.join("cache"), &out, &options(), &AtomicBool::new(false), |_| {})
+            .unwrap();
         let ((was, over), (lufs, peak)) = (ebur128(&input), ebur128(&out));
         eprintln!("QA plain {name}: source {was} LUFS {over} dBTP, export {lufs} LUFS {peak} dBTP");
         assert!((-0.2..=most_lower).contains(&(was - lufs)) && peak < 0.0, "{name}: {lufs} LUFS, {peak} dBTP");
@@ -732,7 +729,7 @@ fn reels_loudness_passes_stop_within_a_second_of_cancel() {
     let cancel = AtomicBool::new(false);
     let mut asked: Option<Instant> = None;
     let mut seen = Vec::new();
-    let result = export(&reels_project(&input, 60), &d.join("cache"), &out, &reels(), &cancel, |p| {
+    let result = export(&project(&input, 60_000_000), &d.join("cache"), &out, &reels(), &cancel, |p| {
         seen.push((p.phase, p.fraction));
         // A pass reports every second of sound: stop in the middle of the second pass, the
         // first one through the limiter.

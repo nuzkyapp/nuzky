@@ -1,6 +1,4 @@
-//! Shapes are drawn by the renderer at the output's own resolution: an edge is as sharp in a 4K frame as in a 1080p
-//! one, an outline is as wide on the picture at any resolution and however far the shape is scaled, fills, lines and
-//! arrows take their colours, and the export shows what the preview does.
+//! The export draws shapes as the preview does.
 use crate::qa_support::*;
 use nuzky_engine::{
     Renderer, Wait,

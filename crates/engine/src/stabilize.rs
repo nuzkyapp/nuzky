@@ -16,7 +16,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 
 use crate::audio::lock_cache;
 use crate::effects::source_time;
@@ -73,14 +73,6 @@ pub fn missing(cache_dir: &Path, project: &Project) -> Vec<(Asset, BTreeSet<i64>
             (!left.is_empty()).then_some((asset, left))
         })
         .collect()
-}
-
-/// Fails when a stabilized clip shows a frame whose camera motion is not measured yet, naming the file.
-pub fn check(cache_dir: &Path, project: &Project) -> Result<()> {
-    if let Some((asset, _)) = missing(cache_dir, project).first() {
-        bail!("MOTION_MISSING: the camera motion in {} is not measured yet", asset.name);
-    }
-    Ok(())
 }
 
 /// A chunk being measured.

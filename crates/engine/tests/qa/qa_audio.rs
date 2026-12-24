@@ -19,7 +19,7 @@ fn pcm_rates_layouts_length_level_and_reference_samples() {
             let expr = std::iter::repeat_n("0.25*sin(2*PI*440*t)", channels).collect::<Vec<_>>().join("|");
             ff(&["-f", "lavfi", "-i", &format!("aevalsrc={expr}:s={rate}:d=1"), "-c:a", "pcm_f32le"], &source);
             let out = d.join(format!("tone-{rate}-{channels}.f32"));
-            let frames = extract_pcm(&source, &out, |_| Ok(())).unwrap();
+            let frames = extract_pcm(&source, &out, &out.with_extension("peaks"), |_| Ok(())).unwrap();
             let samples = pcm(&out);
             let mut cmd = Command::new("ffmpeg");
             cmd.args(["-v", "error", "-i"]).arg(&source);
@@ -72,7 +72,7 @@ fn aac_priming_and_nonzero_container_origin_preserve_alignment() {
             &source,
         );
         let out = d.join(format!("offset-{offset}.f32"));
-        let n = extract_pcm(&source, &out, |_| Ok(())).unwrap();
+        let n = extract_pcm(&source, &out, &out.with_extension("peaks"), |_| Ok(())).unwrap();
         let samples = pcm(&out);
         let onset = samples.as_chunks::<2>().0.iter().position(|s| s[0].abs() > 0.02).unwrap();
         // The container's origin can include the encoder priming packet at nonzero offset.
@@ -162,7 +162,7 @@ fn broken_audio_offset_is_rejected_without_writing_silence() {
     );
     let out = d.join("broken.pcm");
     let _ = std::fs::remove_file(&out);
-    let error = extract_pcm(&source, &out, |_| Ok(())).unwrap_err();
+    let error = extract_pcm(&source, &out, &out.with_extension("peaks"), |_| Ok(())).unwrap_err();
     assert!(error.to_string().contains("timestamps look broken"), "{error}");
     assert!(!out.exists());
     let leftovers =
@@ -262,7 +262,7 @@ fn iphone_spatial_audio_plays_the_stereo_track_beside_it() {
     assert!(!asset.has_audio, "a video whose only sound cannot play opens without sound");
     let why = unplayable_sound(&only).unwrap().expect("the reason it has no sound");
     assert!(why.contains("Apple spatial audio"), "{why}");
-    let error = extract_pcm(&only, &d.join("spatial-only.f32"), |_| Ok(())).unwrap_err();
+    let error = extract_pcm(&only, &d.join("spatial-only.f32"), &d.join("spatial-only.peaks"), |_| Ok(())).unwrap_err();
     assert!(error.to_string().contains("Apple spatial audio"), "{error}");
     let out = d.join("spatial-only.mp4");
     export(&project(&only, 2_000_000), &cache, &out, &options, &AtomicBool::new(false), |_| {}).unwrap();

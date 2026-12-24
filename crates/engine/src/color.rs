@@ -454,11 +454,6 @@ impl Conversion {
     }
 }
 
-/// A picture recorded in `log`, 0..1 RGB as decoded, in normal colour for an SDR screen.
-pub fn convert(log: LogProfile, rgb: [f32; 3]) -> [f32; 3] {
-    Conversion::new(log).map_or(rgb, |c| c.apply(rgb))
-}
-
 /// What the compositor's `log_to_display` needs of a profile: its curve sampled over the 0..1 signal, and the
 /// matrix from its primaries to BT.2020, as rows. A 3D LUT of the whole conversion would bend saturated blues by
 /// up to 14 levels between its points at 65 per side; the curve alone, a smooth function of one channel, keeps

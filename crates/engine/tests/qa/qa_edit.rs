@@ -176,17 +176,13 @@ fn invariants(p: &Project) -> Result<(), String> {
 }
 #[test]
 fn seeded_edit_sequences_preserve_invariants_and_history() {
-    seeded_sequences(true);
-}
-fn seeded_sequences(with_speed: bool) {
     let mut failures = Vec::new();
     for seed in [0x12345678, 0xCAFEBABE, 0xF00DFACE, 0xBADC0DE] {
         let mut rng = Rng(seed);
         let mut e = editor();
         let mut history = Vec::new();
         for step in 0..120 {
-            let clips: Vec<_> =
-                e.project.tracks.iter().flat_map(|t| t.clips.iter().map(|c| (t.id.clone(), c.clone()))).collect();
+            let clips: Vec<_> = e.project.tracks.iter().flat_map(|t| t.clips.clone()).collect();
             let cmd = if clips.is_empty() || rng.next().is_multiple_of(7) {
                 EditCmd::AddClip {
                     asset_id: if rng.next().is_multiple_of(2) { "a" } else { "b" }.into(),
@@ -194,8 +190,8 @@ fn seeded_sequences(with_speed: bool) {
                     track_id: None,
                 }
             } else {
-                let (track, c) = &clips[rng.next() as usize % clips.len()];
-                match rng.next() % if with_speed { 6 } else { 5 } {
+                let c = &clips[rng.next() as usize % clips.len()];
+                match rng.next() % 6 {
                     0 => EditCmd::MoveClip {
                         clip_id: c.id.clone(),
                         track_id: if rng.next().is_multiple_of(2) { Some("main".into()) } else { None },
@@ -211,10 +207,7 @@ fn seeded_sequences(with_speed: bool) {
                     2 => EditCmd::SplitClip { clip_id: c.id.clone(), at_us: c.start_us + c.duration_us / 2 },
                     3 => EditCmd::DuplicateClip { clip_id: c.id.clone() },
                     4 => EditCmd::DeleteClips { clip_ids: vec![c.id.clone()] },
-                    _ => {
-                        let _ = track;
-                        update_speed(&c.id, [0.5, 1.0, 2.0, 4.0][rng.next() as usize % 4])
-                    }
+                    _ => update_speed(&c.id, [0.5, 1.0, 2.0, 4.0][rng.next() as usize % 4]),
                 }
             };
             let before = e.project.clone();
@@ -233,8 +226,7 @@ fn seeded_sequences(with_speed: bool) {
                 assert_eq!(e.project, after);
             }
             if let Err(error) = invariants(&e.project) {
-                std::fs::write(dir("edit-traces").join(format!("seed-{seed:x}-{with_speed}.txt")), history.join("\n"))
-                    .unwrap();
+                std::fs::write(dir("edit-traces").join(format!("seed-{seed:x}.txt")), history.join("\n")).unwrap();
                 failures.push(format!("seed={seed:#x} step={step}: {error}"));
                 break;
             }

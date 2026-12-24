@@ -383,20 +383,16 @@ impl Parser<'_> {
     }
 
     fn binary(&mut self, level: usize) -> Result<(), String> {
-        const LEVELS: [&[(&str, Op)]; 5] = [
+        const LEVELS: [&[(&str, Op)]; 4] = [
             &[("||", Op::Or), ("&&", Op::And)],
             &[("<=", Op::Le), (">=", Op::Ge), ("==", Op::Eq), ("!=", Op::Ne), ("<", Op::Lt), (">", Op::Gt)],
             &[("+", Op::Add), ("-", Op::Sub)],
             &[("*", Op::Mul), ("/", Op::Div), ("%", Op::Rem)],
-            &[],
         ];
-        let Some(tokens) = LEVELS.get(level).filter(|l| !l.is_empty()) else { return self.unary() };
+        let Some(tokens) = LEVELS.get(level) else { return self.unary() };
         self.binary(level + 1)?;
         'more: loop {
             for (token, op) in tokens.iter() {
-                if *token == "*" && self.rest().starts_with("**") {
-                    continue;
-                }
                 if self.take(token) {
                     self.binary(level + 1)?;
                     self.emit(*op)?;
@@ -460,7 +456,7 @@ impl Parser<'_> {
             return Err(format!("unexpected \"{first}\""));
         }
         let len = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
-        let name = rest[..len].trim_start_matches("Math.").to_owned();
+        let name = rest[..len].to_owned();
         self.at += len;
         if name == "Math" && self.take(".") {
             return self.atom();

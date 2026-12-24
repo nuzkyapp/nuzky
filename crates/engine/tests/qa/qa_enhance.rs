@@ -4,6 +4,7 @@ use nuzky_engine::{
     edit::TimeRange,
     enhance::{self, Made, enlarged},
     export::{ExportOptions, export},
+    matte,
     media::probe,
     model::*,
 };
@@ -89,7 +90,7 @@ fn an_enhanced_phone_clip_shows_its_copy_frame_for_frame_once_all_of_it_is_made(
     assert!(mae(&frame(&mut renderer, &project, 500_000), &frame(&mut renderer, &recorded, 500_000)) < 0.5);
 
     enhance::prepare(&cache, asset, chunks, &mut inverted, &mut |_| Ok(())).unwrap();
-    enhance::check(&cache, &project).unwrap();
+    matte::check(&cache, &project).unwrap();
     assert_eq!(enhance::gain(&cache, &project, "c"), Some(2.0));
     // Forwards over both joins, then jumps into the files, just before, at and just after where they begin.
     let steps = (0..100).map(|i| 200_000 + i * 33_000);

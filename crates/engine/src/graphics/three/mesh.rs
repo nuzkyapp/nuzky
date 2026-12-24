@@ -314,7 +314,7 @@ pub fn plane(w: f32, h: f32) -> Mesh {
 }
 
 /// A grid of `cols` by `rows` cells over a surface of (u, v) in 0..1.
-fn grid(cols: usize, rows: usize, part: f32, at: impl Fn(f32, f32) -> P3) -> Mesh {
+pub fn grid(cols: usize, rows: usize, part: f32, at: impl Fn(f32, f32) -> P3) -> Mesh {
     let mut points = Vec::with_capacity((cols + 1) * (rows + 1));
     for y in 0..=rows {
         for x in 0..=cols {
@@ -366,11 +366,6 @@ fn grid(cols: usize, rows: usize, part: f32, at: impl Fn(f32, f32) -> P3) -> Mes
         }
     }
     Mesh::new(vertices, indices)
-}
-
-/// A surface from a formula, seen from both sides.
-pub fn surface(cols: usize, rows: usize, at: impl Fn(f32, f32) -> P3) -> Mesh {
-    grid(cols, rows, FACE, at)
 }
 
 pub fn torus(radius: f32, tube: f32) -> Mesh {

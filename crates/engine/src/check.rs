@@ -78,12 +78,8 @@ fn grid_size(w: u32, h: u32) -> (usize, usize) {
     if w >= h { (GRID_LONG, GRID_SHORT) } else { (GRID_SHORT, GRID_LONG) }
 }
 
-/// The average colour of each cell of `w` × `h` straight RGBA, read at a few points of every cell, as RGBA.
-fn grid(pixels: &[u8], w: u32, h: u32) -> Vec<u8> {
-    grid_of(pixels, w, h, false)
-}
-
-/// `grid` of 8-bit RGBA, or of 16-bit little-endian RGBA when `deep`, read by the high byte of each channel.
+/// The average colour of each cell of `w` × `h` straight RGBA, read at a few points of every cell, as RGBA. When `deep`
+/// the pixels are 16-bit little-endian, read by the high byte of each channel.
 fn grid_of(pixels: &[u8], w: u32, h: u32, deep: bool) -> Vec<u8> {
     let (texel, channel, high) = if deep { (8, 2, 1) } else { (4, 1, 0) };
     let (gw, gh) = grid_size(w, h);
@@ -668,7 +664,7 @@ fn look_at_picture(path: &Path, from: i64, to: i64, need: Need, cancelled: &dyn 
         let (gw, gh) = grid_size(frame.width(), frame.height());
         let (w, h) = ((gw * CELL_SAMPLES) as u32, (gh * CELL_SAMPLES) as u32);
         let rgba = decoder.convert(frame, t, w, h)?;
-        let cells = grid(&rgba.data, rgba.width, rgba.height);
+        let cells = grid_of(&rgba.data, rgba.width, rgba.height, false);
         Ok(match need {
             Need::Dark => {
                 seen.dark &= dark_share(&cells) >= SOURCE_BLACK_SHARE;

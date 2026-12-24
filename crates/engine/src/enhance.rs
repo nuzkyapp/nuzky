@@ -123,14 +123,6 @@ pub fn next_chunk(cache_dir: &Path, asset: &Asset, chunks: &BTreeSet<i64>) -> Op
     chunks.iter().copied().find(|&c| !chunk_path(cache_dir, &key, c, asset.kind).exists())
 }
 
-/// Fails when an enhanced clip shows a part of its file that is not enhanced yet, naming the file.
-pub fn check(cache_dir: &Path, project: &Project) -> Result<()> {
-    if let Some((asset, _)) = missing(cache_dir, project).first() {
-        bail!("ENHANCE_MISSING: {} is not enhanced yet", asset.name);
-    }
-    Ok(())
-}
-
 /// The project with only the clips `clip_ids`, enhanced: what enhancing them would need.
 pub fn only(project: &Project, clip_ids: &[String]) -> Project {
     let mut own = project.clone();

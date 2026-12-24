@@ -422,12 +422,6 @@ pub struct Frame {
     pub detail: f32,
 }
 
-impl Frame {
-    pub fn triangles(&self) -> usize {
-        self.batches.iter().map(|b| b.mesh.indices.len() / 3 * b.count as usize).sum()
-    }
-}
-
 /// The picture of the person cut out of the main footage, as a material names it.
 pub const PERSON: &str = "@person";
 /// How much wider and higher than the frame that picture is.
@@ -945,7 +939,7 @@ fn studio() -> Vec<SoftBox> {
 }
 
 fn formula(at: &[Num; 3], cells: usize, vars: &Vars) -> Mesh {
-    mesh::surface(cells, cells, |u, v| {
+    mesh::grid(cells, cells, mesh::FACE, |u, v| {
         let vars = Vars { u: u as f64, v: v as f64, ..*vars };
         [at[0].at(&vars), at[1].at(&vars), at[2].at(&vars)]
     })
