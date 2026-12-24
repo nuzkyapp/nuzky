@@ -528,7 +528,9 @@ impl Backend {
 
     /// All the runs the AI panel's agent makes for one message are one undo step; another client's run is one by itself.
     fn begin_run(&self, label: String, agent: Option<String>) -> Result<nuzky_session::RunResult> {
-        self.kept.lock().unwrap().in_a_terminal |= agent.as_deref() == Some("claude-code");
+        if agent.as_deref() == Some("claude-code") {
+            self.before_a_change();
+        }
         if self.host.jobs.in_conversation(&self.client.id) {
             self.host.session.begin_panel_run(label, agent, &self.client.id)
         } else {
@@ -3387,8 +3389,12 @@ impl Backend {
         project: &Project,
         derived: &transcript::Derived,
     ) -> Result<()> {
-        let new = foresight::new_cuts(before, project);
-        let mend = foresight::mend(project, &derived.sources, &derived.words, &new);
+        let heard = self.heard(before, project, derived, &derived.words);
+        let times = |wrong: fn(&foresight::Heard) -> bool| -> Vec<i64> {
+            heard.iter().filter(|(_, heard)| wrong(heard)).map(|(t, _)| *t).collect()
+        };
+        let split = times(|heard| matches!(heard, foresight::Heard::Split(_)));
+        let mend = foresight::mend(project, &derived.sources, &derived.words, &split);
         if !mend.is_empty() {
             let mut mended = project.clone();
             for edit in mend.clone() {
@@ -3405,13 +3411,7 @@ impl Backend {
                 return Ok(());
             }
         }
-        let wrong: Vec<i64> = self
-            .heard(before, project, derived, &derived.words)
-            .into_iter()
-            .filter(|(_, heard)| *heard != foresight::Heard::RunTogether)
-            .map(|(t, _)| t)
-            .collect();
-        cuts["beside"] = json!(foresight::beside(project, &wrong));
+        cuts["beside"] = json!(foresight::beside(project, &times(|heard| *heard != foresight::Heard::RunTogether)));
         Ok(())
     }
 
@@ -3533,10 +3533,11 @@ impl Backend {
         Some((project, derived))
     }
 
-    /// The trims after which no cut of the timeline takes part of a word.
-    fn mends(&self) -> Vec<EditCmd> {
+    /// The trims after which none of `through`, cuts as `cuts_through_words` gives them, takes part of a word.
+    fn mends(&self, through: &[Value]) -> Vec<EditCmd> {
         let Some((project, derived)) = self.now_said() else { return Vec::new() };
-        foresight::mend(&project, &derived.sources, &derived.words, &foresight::picture_cuts(&project))
+        let times: Vec<i64> = through.iter().filter_map(|cut| cut["t_us"].as_i64()).collect();
+        foresight::mend(&project, &derived.sources, &derived.words, &times)
     }
 
     /// The cuts of the timeline that take part of a word, with those words, as get_waveform(each_cut) gives them.

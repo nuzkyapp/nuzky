@@ -584,7 +584,7 @@ pub fn sound(
                 return None;
             }
             let loud = [here.saturating_sub(2), here + 2].map(|i| levels.get(i).is_some_and(|l| in_voice(*l, &levels)));
-            let joined = !estimated && between_joined_words(project, sources, t, loud);
+            let joined = !estimated && loud.contains(&true) && between_joined_words(project, sources, t, loud);
             Some((t, if joined { Heard::RunTogether } else { Heard::Voice }))
         })
         .collect()
@@ -605,13 +605,13 @@ pub fn beside(project: &Project, cuts: &[i64]) -> Vec<Value> {
     clips.iter().map(fields).collect()
 }
 
-/// The trims after which none of the `new` cuts that take part of a word does: a word among `words` plays whole and any
+/// The trims after which none of the cuts at `times` takes part of a word: a word among `words` plays whole and any
 /// other goes, so the words and their captions stay as they are. In the order to apply them; a cut no trim mends has none.
 pub fn mend(
     project: &Project,
     sources: &HashMap<String, Vec<Word>>,
     words: &[TimelineWord],
-    new: &[i64],
+    times: &[i64],
 ) -> Vec<EditCmd> {
     let split = |project: &Project, words: &[TimelineWord]| -> Vec<i64> {
         let cuts = waveform::split_words(project, sources, words);
@@ -624,11 +624,10 @@ pub fn mend(
         };
         said(after) == said(words)
     };
-    let picture = picture_cuts(project);
     let (mut mended, mut edits) = (project.clone(), Vec::new());
     let mut left = split(project, words);
     // From the last, so a trim moves none of the cuts still to mend.
-    for t in left.clone().into_iter().rev().filter(|t| new.contains(t) || !picture.contains(t)) {
+    for t in left.clone().into_iter().rev().filter(|t| times.contains(t)) {
         let trims = whole_words(&mended, sources, words, t);
         let mut tried = mended.clone();
         if trims.is_empty() || trims.iter().any(|trim| tried.apply(trim.clone()).is_err()) {
@@ -835,7 +834,7 @@ mod tests {
         let left = map_words(&split, &sources);
         let parts = |project: &Project| sound(project, &sources, &map_words(project, &sources), &cache, false).len();
         assert_eq!(parts(&split), 2, "the first word lost its start and the last its end");
-        for edit in mend(&split, &sources, &left, &[]) {
+        for edit in mend(&split, &sources, &left, &[0, 3_200_000]) {
             split.apply(edit).unwrap();
         }
         assert_eq!(parts(&split), 0);

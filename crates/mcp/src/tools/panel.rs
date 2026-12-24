@@ -67,10 +67,10 @@ pub(super) struct Kept {
     heard: bool,
     /// The cuts through words it was told of.
     told: HashSet<String>,
-    /// Claude Code in a terminal, which changes the project in runs of single calls or gives its name with a run.
-    pub(super) in_a_terminal: bool,
-    /// It was told of cuts through words since its last export.
-    pub(super) cut_a_word: bool,
+    /// The cuts through words that were there before Claude Code in a terminal began its change, by their words.
+    before: Option<Vec<Value>>,
+    /// Those its changes made since its last export, by their words.
+    made: Vec<Value>,
     /// The exports whose first frames it has seen.
     seen: HashSet<String>,
 }
@@ -142,8 +142,13 @@ impl Backend {
     pub(super) fn leave_run(&self, name: &str, arguments: &Value, state: &mut SessionState) -> Result<Option<Value>> {
         let waits = name == "job" && arguments["action"] == "wait";
         if !self.of_the_panel() && HANDS_ON.contains(&name) {
-            let told = std::mem::take(&mut self.kept.lock().unwrap().cut_a_word);
-            return Ok(told.then(|| self.cuts_through_words()).and_then(|through| self.not_exported(through)));
+            let made = std::mem::take(&mut self.kept.lock().unwrap().made);
+            if made.is_empty() {
+                return Ok(None);
+            }
+            let mut through = self.cuts_through_words();
+            through.retain(|cut| made.contains(&words_of(cut)));
+            return Ok(self.not_exported(through));
         }
         if !self.of_the_panel() || !(waits || AFTER_A_RUN.contains(&name)) {
             return Ok(None);
@@ -169,7 +174,7 @@ impl Backend {
         if through.is_empty() {
             return None;
         }
-        let mend = self.mends();
+        let mend = self.mends(&through);
         let fix = if mend.is_empty() {
             "Hear each with get_waveform and move its edge with an apply_edits trimClip so that each word of kept_words plays whole and any other split word not at all"
         } else {
@@ -200,8 +205,33 @@ impl Backend {
     pub(super) fn heard_of(&self, through: &[Value]) {
         let mut kept = self.kept.lock().unwrap();
         kept.heard = true;
-        kept.cut_a_word = kept.in_a_terminal && !through.is_empty();
         kept.told.extend(through.iter().map(Value::to_string));
+        drop(kept);
+        self.cut_since(through);
+    }
+
+    /// Notes the cuts through words there are before a change of Claude Code in a terminal: those are the user's own.
+    pub(super) fn before_a_change(&self) {
+        if !self.of_the_panel() {
+            let before = self.cuts_through_words().iter().map(words_of).collect();
+            self.kept.lock().unwrap().before = Some(before);
+        }
+    }
+
+    /// Those of `through` that its change made, which an export is then held for once.
+    pub(super) fn cut_since(&self, through: &[Value]) -> Vec<Value> {
+        let mut kept = self.kept.lock().unwrap();
+        let Some(mut before) = kept.before.take() else { return Vec::new() };
+        let new = |cut: &&Value| match before.iter().position(|words| *words == words_of(cut)) {
+            Some(i) => {
+                before.swap_remove(i);
+                false
+            }
+            None => true,
+        };
+        let made: Vec<Value> = through.iter().filter(new).cloned().collect();
+        kept.made.extend(made.iter().map(words_of));
+        made
     }
 
     /// The cuts through words the agent was not told of yet, which it then was.
@@ -248,6 +278,11 @@ impl Backend {
             .and_then(|look| self.inspect_export(id, &look));
         look.ok()?.content.into_iter().find(|part| part.as_image().is_some())
     }
+}
+
+/// A cut through words without its time, which other changes move.
+fn words_of(cut: &Value) -> Value {
+    json!([cut["split_words"], cut["kept_words"]])
 }
 
 fn names_a_run(arguments: &Value) -> bool {

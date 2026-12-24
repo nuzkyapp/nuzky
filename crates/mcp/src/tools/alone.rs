@@ -84,6 +84,7 @@ impl Backend {
         let stopped = |(run, of): (&String, &String)| first.as_ref() == Some(of) && self.host.session.run_stopped(run);
         ensure!(!alone.first.iter().any(stopped), "RUN_STOPPED: run was stopped by the user");
 
+        self.before_a_change();
         let run = self.host.session.begin_run_after(panel::label(name), first.as_deref())?.run_id;
         let mut open = Open { backend: self, run: &run, kept: false };
         self.runs.lock().unwrap().insert(run.clone());
@@ -99,11 +100,10 @@ impl Backend {
         let through = self.unheard_cuts_through_words();
         if !through.is_empty() {
             answer["cuts_through_words"] = json!(through);
-            let mend = self.mends();
+            let mend = self.mends(&self.cut_since(&through));
             if !mend.is_empty() {
                 answer["mend"] = json!(mend);
             }
-            self.kept.lock().unwrap().cut_a_word = true;
         }
         let answer = CallToolResult::structured(answer);
         alone.last = Some(Last {
