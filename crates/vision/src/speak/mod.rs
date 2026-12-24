@@ -112,7 +112,7 @@ pub fn speak(
         Engine::Moss { .. } => Breath { fill: 220, longest: 260 },
         // Given more than a sentence at once, it hurries, leaves out the pauses and hums
         // (docs/research/2026-12-24-voices-in-the-app.md).
-        Engine::Ming(_) => Breath { fill: 0, longest: 160 },
+        Engine::Ming(_) => Breath { fill: 12, longest: 160 },
         _ => Breath { fill: 90, longest: 280 },
     };
     let mut pieces = pieces(text, voice.language, breath);

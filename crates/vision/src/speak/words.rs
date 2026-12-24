@@ -43,15 +43,28 @@ fn is_mark(c: char) -> bool {
 /// Czech abbreviations a name or a number follows, so the dot after them ends no sentence.
 const CZECH_SHORT: &str = "dr ing mgr bc prof doc judr mudr phdr např tj tzv mj ul nám č čp str sv tel max min cca resp popř příp vč hl obr kap čl odst r s o a";
 
-/// Whether the sentence goes on after the dot `before` ends with: in Czech in a date, such as 24. 12. 2026, and after an
-/// abbreviation.
+/// The same in English, where a name follows, and those only a number does.
+const ENGLISH_SHORT: &str = "mr mrs ms dr prof st mt ft gen sen rep gov lt col sgt capt rev hon vs";
+const ENGLISH_BEFORE_NUMBER: &str = "no nos vol fig p pp ch sec art approx est";
+
+/// Whether the sentence goes on after the dot `before` ends with: after an abbreviation, in Czech in a date, such as 24.
+/// 12. 2026, and in English after an initial, as in J. Smith or U.S. Army.
 fn goes_on(before: &str, after: &str, language: &str) -> bool {
-    let Some(word) = before.trim_end().strip_suffix('.').filter(|_| language == "cs") else { return false };
+    let Some(word) = before.trim_end().strip_suffix('.') else { return false };
     let word = word.rsplit(|c: char| c.is_whitespace() || matches!(c, '(' | '.')).next().unwrap_or(word);
-    let number = (1..=2).contains(&word.len()) && word.chars().all(|c| c.is_ascii_digit());
-    let word = word.to_lowercase();
-    (number && after.trim_start().starts_with(|c: char| c.is_ascii_digit()))
-        || CZECH_SHORT.split(' ').any(|s| s == word)
+    let to_number = after.trim_start().starts_with(|c: char| c.is_ascii_digit());
+    let among = |known: &str| known.split(' ').any(|s| s == word.to_lowercase());
+    match language {
+        "cs" => {
+            let number = (1..=2).contains(&word.len()) && word.chars().all(|c| c.is_ascii_digit());
+            (number && to_number) || among(CZECH_SHORT)
+        }
+        "en" => {
+            let initial = word.len() == 1 && word != "I" && word.chars().all(|c| c.is_ascii_alphabetic());
+            initial || among(ENGLISH_SHORT) || (to_number && among(ENGLISH_BEFORE_NUMBER))
+        }
+        _ => false,
+    }
 }
 
 /// The sentences of `text` in `language`, short ones together.
@@ -265,6 +278,13 @@ mod tests {
         let read: Vec<(&str, bool)> =
             pieces(&text, "en", Breath { fill: 90, longest: 280 }).iter().map(|p| (p.text, p.ends_paragraph)).collect();
         assert_eq!(read, [(long, false), ("We came at five!", true), ("Bye", true)]);
+        // A person's own voice gets a sentence at a time, and none is torn at a name or a number.
+        let sentences =
+            ["Yes. I met Dr. J. Smith of the U.S. Army.", "It was tip No. 5.", "He said no.", "So do I.", "We left."];
+        let text = sentences.join(" ");
+        let alone: Vec<&str> =
+            pieces(&text, "en", Breath { fill: 6, longest: 160 }).iter().map(|piece| piece.text.trim()).collect();
+        assert_eq!(alone, sentences);
         std::fs::remove_dir_all(data).ok();
     }
 }
