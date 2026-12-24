@@ -193,18 +193,18 @@ On 23 Dec 2026 `add_speech` came as one more tool of about 1,100 characters, its
 
 The captions took one call in the same request as before in every run. What moves the Czech numbers is how often the agent adjusts the pictures: an earlier run of the same change exported and corrected the video twice on its own and took 2.35 M.
 
-On 24 Dec 2026 the panel's buttons began to send what their work needs with the message (What a button knows, below) and a team's agents the state of their project as they start. Input tokens of one message, before and after, with `scripts/token-usage.py`, gpt-6.3-astra and Claude Opus 5.6 on high, 3 to 5 runs each:
+On 24 Dec 2026 the panel's buttons began to send what their work needs with the message (What a button knows, below) and a team's agents the state of their project as they start. Input tokens of one message, before and after, with `scripts/token-usage.py`, gpt-6.3-astra and Claude Opus 5.6 on high, three runs each. The first three rows were measured again with the shorter transcripts and the tools by topic above, the others before them:
 
 | | ChatGPT | Claude Code |
 |---|---|---|
-| Translate captions, 61 s | 75,940 → 53,987 | 379,203 → 302,708 |
-| Suggest chapters, 7.5 min | 96,541 → 60,858 | 366,436 → 315,538 |
+| Translate captions, 61 s | 76,643 → 56,323 | 456,289 → 276,059 |
+| Suggest chapters, 7.5 min | 61,330 → 58,257 | 353,744 → 283,748 |
+| Make a suggested plugin | 229,091 → 191,183 | 533,823 → 465,794 |
 | Find reels, 7.5 min | 136,873 → 97,735 | 453,796 → 411,553 |
-| Make a suggested plugin | 196,645 → 189,270 | 535,057 → 409,127 |
 | Make a thumbnail, with a style | 430,329 → 394,741 | 787,344 → 723,805 |
 | Three agents share captions and titles | | 2,852,019 → 2,486,197 |
 
-ChatGPT's plugins and the last two rows vary by more than they save. What is certain is that no agent reads again what it was sent: with three agents `get_state` was called 1.7 times instead of 6.7. A judge who did not know which was which gave the translations and the chapters after the change the same or a higher score with both agents.
+The last two rows, ChatGPT's chapters and Claude's plugins vary by more than they save. What is certain is that no agent reads again what it was sent: with three agents `get_state` was called 1.7 times instead of 6.7. A judge who did not know which was which gave the translations and the chapters after the change the same or a higher score with both agents.
 
 The guide to writing plugins in parts, the agent naming those it needs, was tried the same day and left out: over three kinds of plugins it saved ChatGPT 8 to 32 %, but Claude took a round more and 5 to 11 % more input, and 17 of 18 plugins passed at the first save instead of all 18.
 
