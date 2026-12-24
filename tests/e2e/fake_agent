@@ -279,8 +279,20 @@ def say(text):
     emit({'type': 'assistant', 'parent_tool_use_id': None, 'message': {'content': [{'type': 'text', 'text': text}]}})
 
 
+def answer(result, text):
+    """The tool's structured result, or the JSON its first text block holds: with `text`, as inspect_image answers, and when a
+    picture comes beside it, as with a finished export."""
+    if not text and 'structuredContent' in result:
+        return result['structuredContent']
+    try:
+        return json.loads(result['content'][0]['text'])
+    except (KeyError, IndexError, ValueError):
+        if text:
+            raise
+        return {}
+
+
 def call(tool, arguments, text=False):
-    """The tool's structured result, or with `text` the JSON its first text block holds, as inspect_image answers."""
     if CODEX:
         item = {'id': item_id(), 'type': 'mcp_tool_call', 'server': 'nuzky', 'tool': tool,
                 'arguments': arguments, 'result': None, 'error': None, 'status': 'in_progress'}
@@ -291,7 +303,7 @@ def call(tool, arguments, text=False):
         emit({'type': 'item.completed', 'item': item})
         if result.get('isError'):
             raise RuntimeError(result['content'][0]['text'])
-        return json.loads(result['content'][0]['text']) if text else result.get('structuredContent', {})
+        return answer(result, text)
     global calls
     calls += 1
     # Claude's ids are unique across turns; a question in a later turn is a new one.
@@ -305,7 +317,7 @@ def call(tool, arguments, text=False):
           'message': {'content': [{'type': 'tool_result', 'tool_use_id': tid, 'is_error': bool(result.get('isError'))}]}})
     if result.get('isError'):
         raise RuntimeError(result['content'][0]['text'])
-    return json.loads(result['content'][0]['text']) if text else result.get('structuredContent', {})
+    return answer(result, text)
 
 
 def unprefixed(tool):
