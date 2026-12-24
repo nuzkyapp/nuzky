@@ -284,6 +284,26 @@ Claude Opus 5.6 at high effort in a terminal, before and after in turns, four ru
 
 Only in the reel do the runs before and after overlap (720,000 to 1,072,000 against 595,000 to 757,000). The captions and the short cuts are the same videos as before, and all 12 shorter runs after passed. None of the three long recordings after passed, and one of three before: two keep the sentence the speaker gave up, all three have a caption that begins small where recognition wrote it so, and one cut takes part of an "And". All of this came before too: of 49 long recordings of Claude in the panel, 24 kept that sentence, 34 had that caption and 5 that cut.
 
+On 24 Dec 2026 `rough_cut` took over what agents still did around it. ChatGPT cut the long recording step by step, without `rough_cut`, in every run, and Claude opened a run to make the canvas wide first:
+
+- `format: "16:9"` makes the canvas wide in the same run, and `corrections` puts misheard words right before the captions. A wrong correction, and footage cropped or stacked to fill another shape, are refused before anything changes. Undoing such a crop inside `rough_cut` was tried and left out: each version lost framing, masks or fades somebody had set.
+- It does not export while `cuts.problems` names a cut to hear. The first version exported at once, so ChatGPT trimmed those cuts and exported a second time in all six runs, which took one to two minutes more than cutting step by step. A dry run names the same cuts, but only a cut that is made can be trimmed.
+- A fifth call at the same time waits instead of failing (Processes, above).
+
+The long recording, three runs before and three after in turns, input tokens and in brackets the lowest and highest run:
+
+| | ChatGPT before | after | Claude in the panel before | after |
+|---|---|---|---|---|
+| Input tokens | 603,000 (537,000 to 645,000) | 438,000 (375,000 to 480,000) | 1,019,000 (949,000 to 1,124,000) | 862,000 (840,000 to 902,000) |
+| Of it from the cache | 560,000 | 401,000 | 986,000 | 788,000 |
+| Output tokens | 1,868 | 1,646 | 6,856 | 6,670 |
+| Requests | 17 | 14.3 | 12.3 | 10.3 |
+| Seconds | 194 | 180 | 253 | 171 |
+| Exports started, by run | 1, 1, 1 | 1, 1, 1 | 2, 3, 2 | 1, 1, 1 |
+| Runs without `rough_cut` | 3 of 3 | 0 of 3 | 0 of 3 | 0 of 3 |
+
+Every run after took less input than every run before. ChatGPT passed 2 of 3 before and 3 of 3 after, Claude none before and 1 of 3 after, on the checks it failed before too. The reel, measured without the held export, took ChatGPT 22 % less with runs that overlap and Claude the same; no reel went around `rough_cut` before or after, so what the guide now says about jumps is not shown to save anything.
+
 ### Which tools a conversation gets
 
 Since 24 Dec 2026 the panel's own ChatGPT and Claude turns no longer add every tool the conversation names. The guide names many a tool only for a case that may never come, so the cut topic brought eight tools of 19,700 characters where a rough cut calls `analyze` and `rough_cut`, 8,100 characters.
