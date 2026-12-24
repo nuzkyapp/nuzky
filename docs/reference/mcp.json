@@ -17,25 +17,24 @@
         {
           "name": "get_state",
           "summary": "The project as it is now: its media, tracks and clips, canvas, open run and revision. Read it before the first edit and whenever a call says something changed.",
-          "output": "`assets`, `tracks` with their `clips`, `canvas`, `duration_us`, `revision`, `open_run`, `selection` and more. Long projects leave out the details of clips; ask for those with `clip_ids` or `range`. A project with several timelines also lists `timelines`, with which one is `open`.",
+          "output": "`assets`, `tracks` with their `clips`, `canvas`, `duration_us`, `revision`, `open_run`, `selection` and more. A clip is a row of its `id`, `startUs`, `durationUs`, its `text` or `sourceInUs`, and its other settings where they are not the usual ones or the track's `shared_` ones. Long projects leave out the clips of a track; ask for those with `range`, and for whole clips with `clip_ids`. `untranscribed` lists the heard files whose speech is not transcribed yet. A project with several timelines also lists `timelines`, with which one is `open`.",
           "errors": ["UNKNOWN_TIMELINE"],
           "arguments": {},
           "result": {
             "assets": [
               {
                 "durationUs": 14200000,
-                "fps": 30.0,
+                "fps": 30,
                 "hasAudio": true,
                 "height": 1920,
                 "id": "ASSET_ID",
                 "kind": "video",
                 "name": "talk.mp4",
                 "path": "/Users/me/Movies/talk.mp4",
-                "rotation": 0,
                 "width": 1080
               }
             ],
-            "canvas": {"background": "#000000", "backgroundBlur": 0.0, "fps": 30, "height": 1920, "width": 1080},
+            "canvas": {"background": "#000000", "backgroundBlur": 0, "fps": 30, "height": 1920, "width": 1080},
             "caption_stats": {"count": 0, "max_chars": 0, "max_words": 0},
             "duration_us": 14200000,
             "filtered": false,
@@ -53,24 +52,15 @@
             "thumbnails": [],
             "tracks": [
               {
-                "clips": [
-                  {
-                    "content": {"assetId": "ASSET_ID", "sourceInUs": 0, "type": "media", "volume": 1.0},
-                    "durationUs": 14200000,
-                    "id": "CLIP_ID",
-                    "startUs": 0
-                  }
-                ],
-                "hidden": false,
+                "clips": [["CLIP_ID", 0, 14200000, 0, {"assetId": "ASSET_ID"}]],
                 "id": "main",
-                "keepInPlace": false,
                 "kind": "video",
-                "muted": false,
                 "name": "Main"
               }
             ],
             "undo_run_id": null,
-            "unlinked": false
+            "unlinked": false,
+            "untranscribed": ["ASSET_ID"]
           }
         },
         {
@@ -222,7 +212,7 @@
           "name": "apply_edits",
           "summary": "The low-level tool: apply a batch of edits, all or none. Anything the other tools do not cover is done with it, from adding a title to moving a clip.",
           "changes": ["project"],
-          "output": "The ids that were `created`, `changed` and `removed`, and those `clips` as they are now. In a project with several timelines, also the `timeline` open after them.",
+          "output": "The clips that were `created` and `changed`, each as its id, track, `startUs`, `durationUs` and, unless 0, `sourceInUs`; where others only `moved`; and `set_by_nuzky` and `canvas_set_by_nuzky`, the values that are not as they were sent. In a project with several timelines, also the `timeline` open after them.",
           "errors": [
             "INVALID_ARGUMENTS",
             "INVALID_RUN",
@@ -253,39 +243,7 @@
               }
             ]
           },
-          "result": {
-            "changed": [],
-            "clips": [
-              {
-                "animIn": null,
-                "animOut": null,
-                "content": {
-                  "style": {
-                    "background": null,
-                    "bold": true,
-                    "color": "#ffffff",
-                    "fontFamily": null,
-                    "fontSize": 130.0,
-                    "strokeColor": "#000000",
-                    "strokeWidth": 0.0
-                  },
-                  "text": "Hello",
-                  "transform": {"opacity": 1.0, "rotation": 0.0, "scale": 1.0, "x": 0.0, "y": 0.0},
-                  "type": "text"
-                },
-                "durationUs": 3000000,
-                "id": "ID",
-                "keyframes": [],
-                "startUs": 0,
-                "track_id": "TRACK_ID",
-                "transitionIn": null
-              }
-            ],
-            "created": ["CLIP_ID"],
-            "removed": [],
-            "revision": 1,
-            "select": ["CLIP_ID"]
-          }
+          "result": {"changed": [], "created": [["CLIP_ID", "TRACK_ID", 0, 3000000]], "revision": 1}
         },
         {
           "name": "end_run",

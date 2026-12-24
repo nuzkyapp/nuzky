@@ -236,7 +236,7 @@ class ChatGptPanelServer:
                 arguments = {'run_id': outputs[2]['run_id']}
                 if count == 3:
                     clip = next(t['clips'][0] for t in outputs[1]['tracks'] if t['id'] == 'main')
-                    arguments.update(request_id='e2e-split', edits=[{'type': 'splitClip', 'clipId': clip['id'], 'atUs': 2_000_000}])
+                    arguments.update(request_id='e2e-split', edits=[{'type': 'splitClip', 'clipId': clip[0], 'atUs': 2_000_000}])
                 else:
                     arguments['action'] = 'keep'
             events.append({'type': 'response.output_item.done', 'item': {'type': 'function_call', 'id': f'item-{count}',

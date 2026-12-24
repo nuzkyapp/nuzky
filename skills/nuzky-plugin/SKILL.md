@@ -9,7 +9,7 @@ A plugin is a small JavaScript file that reads the project and returns edits, or
 
 ## What a plugin can and cannot do
 
-- It reads: the project as `get_state` gives it, the clips the user selected, the playhead, the values of its inputs and, when it asks for them, the words of the transcript and the silences, loudness and beats Nuzky finds in the sound.
+- It reads: the project, with its clips as `get_state(clip_ids)` gives them, the clips the user selected, the playhead, the values of its inputs and, when it asks for them, the words of the transcript and the silences, loudness and beats Nuzky finds in the sound.
 - It returns edits, the same EditCmd JSON as `apply_edits`. Nuzky applies them as ONE batch: all of them or none. The user undoes them in one step.
 - After its edits it may ask for three of Nuzky's own tools: captions, zooms and motion (Nuzky's tools below). They join the same batch and the same undo step.
 - Without full access it cannot read or write files, reach the network or start processes. With `"fullAccess": true` it can, through `nuzky.fs`, `nuzky.fetch` and `nuzky.exec` (Full access below), once the user allowed it. Either way it cannot use timers or import modules: there is no `require`, `import`, `setTimeout` or `process`. `Math`, `Date`, `JSON`, strings, arrays and regular expressions work. `run` must return its result, not a Promise.
@@ -97,7 +97,7 @@ function run(ctx) {
 
 - `api`: 3.
 - `preview`: true while Nuzky shows what the plugin would do, as `run_plugin` with `dry_run` does; false when it really runs. A plugin with full access returns before it touches a file, the network or a program while it is true.
-- `project`: what `get_state` answers: `canvas`, `assets`, `tracks` (bottom to top; `tracks[0]` is the main track, id `"main"`), each with `clips` `{id, startUs, durationUs, content, animIn, animOut, keyframes, transitionIn}`, `duration_us`, `thumbnails`, `selection`, `playhead_us`. `content.type` is `"media"` (`assetId`, `sourceInUs`, `speed`, `volume`, `transform`…) or `"text"` (`text`, `style`, `transform`).
+- `project`: the project whole, with every clip as `get_state(clip_ids)` gives it, not the rows `get_state` answers by itself: `canvas`, `assets`, `tracks` (bottom to top; `tracks[0]` is the main track, id `"main"`), each with `clips` `{id, startUs, durationUs, content, animIn, animOut, keyframes, transitionIn}`, `duration_us`, `thumbnails`, `selection`, `playhead_us`. `content.type` is `"media"` (`assetId`, `sourceInUs`, `speed`, `volume`, `transform`…) or `"text"` (`text`, `style`, `transform`).
 - `inputs`: every input's value by id, checked against the manifest; those the user did not set have their default.
 - `action`: the `id` of the button pressed, `"run"` for a plugin without `actions`.
 - `selection`: ids of the clips the user selected, maybe none.
@@ -381,7 +381,7 @@ Three whole examples beside this guide: `examples/rain-on-glass` (an effect), `e
 
 ## Try it
 
-1. Read `get_state` so you know the project the plugin will meet, and write the plugin for any project, not only this one.
+1. Read `get_state`, and a few of its clips with `clip_ids`, so you know the project the plugin will meet, and write the plugin for any project, not only this one.
 2. `save_plugin(manifest, script, readme, files)`. PLUGIN_BROKEN names the field of plugin.json, or the line and column of plugin.js (`plugin.js:3:1: SyntaxError: …`). Fix it and save again.
 3. `run_plugin(id, inputs, dry_run: true)` changes nothing. Check `edits`, `adds`, `tools`, `message`, `logs` and `items`; `valid: false` with `error` says which edit or tool call would fail. Give `action` to try another of its buttons. Try the inputs the user will use, and an edge such as no selection.
 4. `begin_run`, then `run_plugin(id, inputs, run_id)`. Its edits join your run. A long run answers with a job: wait with `job` action `wait`. A plugin that needs silences, loudness or beats first prepares the sound of each file Nuzky has not prepared yet, as part of that job.

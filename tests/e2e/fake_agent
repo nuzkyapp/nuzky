@@ -355,7 +355,7 @@ def team():
         call('apply_edits', {'run_id': run, 'request_id': 'cut', 'edits': [
             {'type': 'rippleDeleteRanges', 'ranges': [{'startUs': 1_000_000, 'endUs': 3_000_000}]}]})
         call('end_run', {'run_id': run, 'action': 'keep'})
-        end = clips[-1]['startUs'] + clips[-1]['durationUs'] - 2_000_000
+        end = clips[-1][1] + clips[-1][2] - 2_000_000
         n, looks = int(number[1]), number[2] == 'versions'
         if 'end slowly' in message:
             (LOG / 'end-slowly').touch()
@@ -393,7 +393,7 @@ def team():
             run = call('begin_run', {'label': 'Finish'})['run_id']
             call('apply_edits', {'run_id': run, 'request_id': 'last', 'edits': [{'type': 'addText', 'startUs': 500_000, 'text': 'Last', 'style': {'fontFamily': 'Anton', 'fontSize': 90, 'color': '#ffffff'}}]})
             time.sleep(120)
-        texts = [c['content']['text'] for t in call('get_state', {})['tracks'] for c in t['clips'] if c['content']['type'] == 'text']
+        texts = [text for t in call('get_state', {})['tracks'] if t['kind'] == 'text' for _, _, _, text, *_ in t['clips']]
         say(f'Video má {len(texts)} titulky v jednom stylu.')
         return True
     return False
@@ -578,7 +578,7 @@ elif 'cut' in message:
         {'startUs': 0, 'endUs': 1_000_000, 'text': 'Dneska vám'}, {'startUs': 1_000_000, 'endUs': 2_000_000, 'text': 'ukážu jak'}]}]})
     # The same tool three times in a row, as an agent reading clip after clip calls it.
     for _ in range(3):
-        call('get_state', {'clip_ids': [state['tracks'][0]['clips'][0]['id']]})
+        call('get_state', {'clip_ids': [state['tracks'][0]['clips'][0][0]]})
     call('inspect_frames', {'times_us': [500_000, 1_500_000]})
     # As the panel's agents do: Nuzky keeps the run once this process is gone, so its end comes after the turn's.
     say(f"Hotovo. Video bylo {state['duration_us'] / 1e6:.1f} s, teď je o 2 s kratší a má dva titulky.")
@@ -604,7 +604,7 @@ elif 'as a table' in message:
 elif 'steer me' in message and not CODEX:
     clip = call('get_state', {})['tracks'][0]['clips'][0]
     run = call('begin_run', {'label': 'Steerable edit'})['run_id']
-    call('apply_edits', {'run_id': run, 'request_id': 'split', 'edits': [{'type': 'splitClip', 'clipId': clip['id'], 'atUs': 2_000_000}]})
+    call('apply_edits', {'run_id': run, 'request_id': 'split', 'edits': [{'type': 'splitClip', 'clipId': clip[0], 'atUs': 2_000_000}]})
     say('Pracuju. Napiš mi, co dál.')
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
@@ -621,15 +621,15 @@ elif 'steer me' in message and not CODEX:
         say(f'Beru v potaz: {text}')
         if 'split' in text.lower():
             clip = next(c for t in state['tracks'] for c in t['clips']
-                        if c['startUs'] < 4_000_000 < c['startUs'] + c['durationUs'])
+                        if c[1] < 4_000_000 < c[1] + c[2])
             call('apply_edits', {'run_id': run, 'request_id': 'steered-split', 'edits': [
-                {'type': 'splitClip', 'clipId': clip['id'], 'atUs': 4_000_000}]})
+                {'type': 'splitClip', 'clipId': clip[0], 'atUs': 4_000_000}]})
         break
     call('end_run', {'run_id': run, 'action': 'keep'})
 elif 'slow' in message or 'steer me' in message:
     clip = call('get_state', {})['tracks'][0]['clips'][0]
     run = call('begin_run', {'label': 'Slow edit'})['run_id']
-    call('apply_edits', {'run_id': run, 'request_id': 'split', 'edits': [{'type': 'splitClip', 'clipId': clip['id'], 'atUs': 2_000_000}]})
+    call('apply_edits', {'run_id': run, 'request_id': 'split', 'edits': [{'type': 'splitClip', 'clipId': clip[0], 'atUs': 2_000_000}]})
     say('Pracuju na dalších střizích…')
     for _ in range(600):
         time.sleep(0.1)

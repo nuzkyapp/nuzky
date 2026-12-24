@@ -738,6 +738,13 @@ pub fn derive(project: &Project, store: &TranscriptStore) -> Result<Derived> {
     Ok(Derived { languages, unavailable, ..Derived::new(project, sources, untranscribed) })
 }
 
+/// The heard files `transcribe` has yet to read; one whose file or transcript cannot be read is not among them.
+pub(crate) fn to_transcribe(project: &Project, store: &TranscriptStore) -> Vec<String> {
+    let heard = heard_assets(project);
+    let new = |asset: &&Asset| heard.contains(&asset.id) && matches!(store.get(asset), Ok(None));
+    project.assets.iter().filter(new).map(|asset| asset.id.clone()).collect()
+}
+
 /// The heard media clips transcript cuts took out, with the track each was on.
 fn cut_clips(cut: &SpeechCut) -> impl Iterator<Item = (&Track, &Clip)> {
     cut.tracks.iter().flat_map(|t| t.track.clips.iter().map(move |c| (&t.track, c)))
