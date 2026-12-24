@@ -95,38 +95,28 @@ fn installed(
     let found = find(agent);
     let exe = found.path.with_context(|| format!("NOT_INSTALLED: {} is not installed", agent.name()))?;
     std::fs::create_dir_all(cwd).context("Creating the AI's folder")?;
-    let mut read: Box<Read> = match agent {
+    let (mut read, mut command, input, workspace): (Box<Read>, Command, String, Option<PathBuf>) = match agent {
         AgentId::Claude => {
             let mut parser = claude::Answer::default();
-            Box::new(move |line| parser.line(line))
+            let (command, input) = claude::question(&exe, model, system, text);
+            (Box::new(move |line| parser.line(line)), command, input, None)
         }
         AgentId::Codex => {
             let mut parser = codex::Parser::new(0);
-            Box::new(move |line| parser.line(line))
+            (Box::new(move |line| parser.line(line)), codex::question(&exe, model, system), text.to_owned(), None)
         }
         AgentId::Opencode => {
             let mut parser = opencode::Parser::for_question();
-            Box::new(move |line| parser.line(line))
+            let command = opencode::question(&exe, found.version.as_deref(), cwd, model, system)?;
+            (Box::new(move |line| parser.line(line)), command, text.to_owned(), None)
         }
         AgentId::Antigravity => {
             let mut parser = antigravity::Parser::for_question();
-            Box::new(move |line| parser.line(line))
+            let workspace = antigravity::question_workspace(cwd, system)?;
+            let (command, input) = (antigravity::question(&exe, model), antigravity::message(text));
+            (Box::new(move |line| parser.line(line)), command, input, Some(workspace))
         }
         AgentId::ChatGpt => bail!("ChatGPT runs in Nuzky, not as a process"),
-    };
-    let (mut command, input, workspace): (Command, String, Option<PathBuf>) = match agent {
-        AgentId::Codex => (codex::question(&exe, model, system), text.to_owned(), None),
-        AgentId::Opencode => {
-            (opencode::question(&exe, found.version.as_deref(), cwd, model, system)?, text.to_owned(), None)
-        }
-        AgentId::Antigravity => {
-            let workspace = antigravity::question_workspace(cwd, system)?;
-            (antigravity::question(&exe, model), antigravity::message(text), Some(workspace))
-        }
-        _ => {
-            let (command, input) = claude::question(&exe, model, system, text);
-            (command, input, None)
-        }
     };
     command.current_dir(workspace.as_deref().unwrap_or(cwd));
     drop_parent_session(&mut command);

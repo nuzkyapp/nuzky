@@ -32,11 +32,6 @@ pub(super) const HEARD_AT: u32 = 16_000;
 const TRIES: u32 = 4;
 /// Of the words of a piece, the share that may still be missing after that. With more it is no longer the text.
 const MISSING: f32 = 0.34;
-/// A text of fewer letters is said after a sentence that is cut off then: alone, "Dobrou chuť!" was lost four times of
-/// four.
-const SHORT: usize = 40;
-const LEAD: [(&str, &str); 2] =
-    [("cs", "Tak dobře, poslouchejte, prosím, tohle."), ("en", "All right, please listen to this now.")];
 /// The longest pause that stays, in seconds, and what a longer one becomes: after a sentence, after another mark, and
 /// between words with none.
 const PAUSES: [(f64, f64); 3] = [(0.75, 0.5), (0.5, 0.3), (0.35, 0.15)];
@@ -280,14 +275,7 @@ pub(super) fn read(
     };
     let reader = Letters::new(language);
     // A person's own voice says a word alone too.
-    let lead = LEAD.iter().filter(|_| voice.natural()).find(|(known, _)| *known == language).map(|(_, lead)| *lead);
-    let long = |text: Text| {
-        let letters = text.text.chars().filter(|c| c.is_alphanumeric()).count();
-        match lead {
-            Some(lead) if (1..SHORT).contains(&letters) => text.after(lead),
-            _ => text,
-        }
-    };
+    let long = |text: Text| if voice.natural() { text.long_enough(language) } else { text };
     let texts: Vec<Text> = pieces.iter().map(|piece| long(reader.read(piece.text))).collect();
     // Loading the model takes a while, and nothing says how far it is.
     let mut share = Share::new(pieces, 0.05, 1.0, progress);

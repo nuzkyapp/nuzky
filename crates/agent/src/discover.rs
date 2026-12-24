@@ -408,22 +408,17 @@ pub enum SignIn {
 }
 
 pub fn signed_in(id: AgentId, path: &Path) -> SignIn {
-    let args: &[&str] = match id {
-        AgentId::Claude => &["auth", "status", "--json"],
-        AgentId::Codex => &["login", "status"],
-        AgentId::Opencode | AgentId::ChatGpt | AgentId::Antigravity => return SignIn::Unknown,
-    };
-    let Ok(Some(output)) = run(path, args, &[], None, Duration::from_secs(5)) else { return SignIn::Unknown };
+    let asked = |args: &[&str]| run(path, args, &[], None, Duration::from_secs(5)).ok().flatten();
     let logged_in = match id {
-        AgentId::Claude => serde_json::from_slice::<serde_json::Value>(&output.stdout)
-            .ok()
+        AgentId::Claude => asked(&["auth", "status", "--json"])
+            .and_then(|output| serde_json::from_slice::<serde_json::Value>(&output.stdout).ok())
             .and_then(|value| value["loggedIn"].as_bool()),
-        AgentId::Codex => match output.status.code() {
+        AgentId::Codex => match asked(&["login", "status"]).and_then(|output| output.status.code()) {
             Some(0) => Some(true),
             Some(1) => Some(false),
             _ => None,
         },
-        AgentId::ChatGpt | AgentId::Antigravity | AgentId::Opencode => None,
+        AgentId::Opencode | AgentId::ChatGpt | AgentId::Antigravity => None,
     };
     match logged_in {
         Some(true) => SignIn::SignedIn,

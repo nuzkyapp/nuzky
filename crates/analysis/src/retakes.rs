@@ -708,18 +708,12 @@ fn relate(earlier: &Sentence, later: &Sentence, words: &[TimelineWord], min_word
     let reasons: Vec<String> = found
         .meaning
         .iter()
-        .map(|&(s, l, what)| {
+        .copied()
+        .chain(found.swapped.iter().map(|&(s, l)| (Some(s), Some(l), "word")))
+        .map(|(s, l, what)| {
             let (e, l) = if flipped { (said(long, l), said(short, s)) } else { (said(short, s), said(long, l)) };
             format!("a {what} differs: the earlier says {e}, the later {l}")
         })
-        .chain(found.swapped.iter().map(|&(s, l)| {
-            let (e, l) = if flipped {
-                (said(long, Some(l)), said(short, Some(s)))
-            } else {
-                (said(short, Some(s)), said(long, Some(l)))
-            };
-            format!("a word differs: the earlier says {e}, the later {l}")
-        }))
         .chain(lost.iter().map(|&k| format!("only the earlier says {}", said(earlier, Some(k)))))
         .collect();
     Relation::Differs(reasons.join("; "))
@@ -877,23 +871,8 @@ fn alike(a: &str, b: &str) -> bool {
         4..=6 => 1,
         _ => 2,
     };
-    distance(a, b) <= allowed
-}
-
-/// Levenshtein distance in letters.
-fn distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, x) in a.chars().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, &y) in b.iter().enumerate() {
-            let next = (diagonal + usize::from(x != y)).min(row[j] + 1).min(row[j + 1] + 1);
-            diagonal = row[j + 1];
-            row[j + 1] = next;
-        }
-    }
-    row[b.len()]
+    let letters = |word: &str| word.chars().collect::<Vec<_>>();
+    crate::distance(&letters(a), &letters(b)) <= allowed
 }
 
 fn attempts(members: &[usize], sentences: &[Sentence], words: &[TimelineWord], filler: &[bool]) -> Vec<Attempt> {

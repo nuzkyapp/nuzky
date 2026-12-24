@@ -263,16 +263,13 @@ pub fn look(
 }
 
 /// Says in words what `asset` shows, reads the writing in it and saves both.
+#[derive(Default)]
 pub struct Teller {
     florence: Option<Florence>,
     source: Option<(String, Source)>,
 }
 
 impl Teller {
-    pub fn new() -> Self {
-        Self { florence: None, source: None }
-    }
-
     pub fn tell(
         &mut self,
         asset: &Asset,
@@ -338,12 +335,6 @@ fn held_thing(about: &str) -> Option<String> {
     let named =
         words.last().is_some_and(|w| !["object", "objects", "something", "hand", "hands", "it", ""].contains(w));
     named.then(|| words.join(" "))
-}
-
-impl Default for Teller {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 fn see(frame: &Frame, next: Option<&Frame>, models: &mut Models, cancel: &AtomicBool) -> Result<Look> {

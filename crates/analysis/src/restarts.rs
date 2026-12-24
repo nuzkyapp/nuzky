@@ -8,7 +8,7 @@ use crate::{
     AlignModel, Aligner, Heard, Transcript, Word,
     audio::{open_pcm, speech_rate},
     boundaries::refine_words,
-    speech,
+    distance, speech,
 };
 
 /// Measures a fresh transcript, retrying only VAD regions with speech missing from Whisper's text. `early` holds what
@@ -168,20 +168,6 @@ fn number(word: &str) -> bool {
     .any(|part| word.contains(part))
 }
 
-fn distance(a: &str, b: &str) -> usize {
-    let mut row: Vec<_> = (0..=b.len()).collect();
-    for (i, a) in a.bytes().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, b) in b.bytes().enumerate() {
-            let old = row[j + 1];
-            row[j + 1] = (old + 1).min(row[j] + 1).min(diagonal + usize::from(a != b));
-            diagonal = old;
-        }
-    }
-    row[b.len()]
-}
-
 /// A digit can cover several spoken number words; split and joined CTC spellings are not omissions.
 fn mismatch(words: &[Word], heard: &[Word]) -> (f64, Vec<Range<usize>>) {
     let words: Vec<_> = words.iter().map(|w| normalise(&w.text)).filter(|w| !w.is_empty()).collect();
@@ -202,7 +188,7 @@ fn mismatch(words: &[Word], heard: &[Word]) -> (f64, Vec<Range<usize>>) {
                 let sub = if w == "#" {
                     if number(h) { 0.2 } else { 1.0 }
                 } else {
-                    distance(w, h) as f64 / w.len().max(h.len()).max(1) as f64
+                    distance(w.as_bytes(), h.as_bytes()) as f64 / w.len().max(h.len()).max(1) as f64
                 };
                 offer(i + 1, j + 1, sub, b'M');
             }
@@ -216,7 +202,7 @@ fn mismatch(words: &[Word], heard: &[Word]) -> (f64, Vec<Range<usize>>) {
             // A piece that is the word itself is that word, not half of a split spelling: otherwise "tak" + "a" of a
             // restarted "a tak a tak" would pass for one "tak".
             if i < n && j + 1 < m && words[i] != "#" && heard[j] != words[i] && heard[j + 1] != words[i] {
-                let joined = distance(&words[i], &(heard[j].clone() + &heard[j + 1]));
+                let joined = distance(words[i].as_bytes(), (heard[j].clone() + &heard[j + 1]).as_bytes());
                 offer(i + 1, j + 2, joined as f64 / words[i].len() as f64 + 0.05, b'S');
             }
             if i + 1 < n
@@ -226,7 +212,7 @@ fn mismatch(words: &[Word], heard: &[Word]) -> (f64, Vec<Range<usize>>) {
                 && words[i] != heard[j]
                 && words[i + 1] != heard[j]
             {
-                let joined = distance(&(words[i].clone() + &words[i + 1]), &heard[j]);
+                let joined = distance((words[i].clone() + &words[i + 1]).as_bytes(), heard[j].as_bytes());
                 offer(i + 2, j + 1, joined as f64 / heard[j].len().max(1) as f64 + 0.05, b'J');
             }
         }

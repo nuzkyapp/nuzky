@@ -3,7 +3,7 @@
 use std::{path::Path, process::Command};
 
 use anyhow::{Context, Result, ensure};
-use nuzky_analysis::{AudioSource, VAD_MODEL, Word, transcribe_by_region};
+use nuzky_analysis::{AudioSource, VAD_MODEL, Word, distance, transcribe_by_region};
 use nuzky_engine::media::probe;
 
 const RATE: usize = 16_000;
@@ -135,18 +135,4 @@ fn write(file: &Path, sound: &[f32]) -> Result<()> {
 fn spelled(text: &str) -> Vec<String> {
     let letters = |word: &str| word.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
     text.split_whitespace().map(letters).filter(|word: &String| !word.is_empty()).collect()
-}
-
-/// Fewest words to replace, add or leave out to turn one text into the other.
-fn distance(said: &[String], heard: &[String]) -> usize {
-    let mut row: Vec<usize> = (0..=heard.len()).collect();
-    for (i, a) in said.iter().enumerate() {
-        let mut diagonal = std::mem::replace(&mut row[0], i + 1);
-        for (j, b) in heard.iter().enumerate() {
-            let above = row[j + 1];
-            row[j + 1] = (above + 1).min(row[j] + 1).min(diagonal + usize::from(a != b));
-            diagonal = above;
-        }
-    }
-    row[heard.len()]
 }
