@@ -107,8 +107,8 @@
         },
         {
           "name": "frame_sheet",
-          "summary": "See a file's own picture as one contact sheet, without the edits made to it. Works for media that is not on the timeline too.",
-          "output": "A line of JSON with the times shown, and one PNG.",
+          "summary": "See a file's own picture as a contact sheet, without the edits made to it. Works for media that is not on the timeline too.",
+          "output": "A line of JSON with the times shown, and a PNG with four frames a row. A last row that is not full is a second PNG.",
           "errors": ["MEDIA_MISSING", "NO_PICTURE", "UNKNOWN_ASSET", "UNKNOWN_CLIP"],
           "arguments": {"asset_id": "ASSET_ID", "count": 4},
           "result": {
@@ -1251,7 +1251,7 @@
         {
           "name": "inspect_frames",
           "summary": "See frames of the timeline as they will be exported, or of a finished export.",
-          "output": "A line of JSON with the times, and one PNG with all the frames.",
+          "output": "A line of JSON with the times, and a PNG with four frames a row. A last row that is not full is a second PNG.",
           "errors": ["INVALID_RANGE", "EXPORT_NOT_DONE", "UNKNOWN_TIMELINE"],
           "arguments": {"times_us": [500000, 2000000], "width": 320},
           "result": {"text": {"labels": "seconds.microseconds", "revision": 8, "times_us": [500000, 2000000]}, "image": "PNG"}
