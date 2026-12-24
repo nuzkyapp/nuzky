@@ -195,8 +195,11 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
       onPointerOver={(e) => {
         // Only another item of this menu closes the submenu: not its padding on the way there, nor the submenu, whose
         // events reach here through React's tree.
-        const item = (e.target as Element).closest("[role=menuitem]");
-        if (transitions && item && item !== transitionItem.current && ref.current?.contains(item)) setTransitions(null);
+        const item = (e.target as Element).closest<HTMLElement>("[role=menuitem]");
+        if (!item || !ref.current?.contains(item)) return;
+        if (item !== transitionItem.current) setTransitions(null);
+        if (item !== timelineItem.current) setTimelineMenu(null);
+        if ((transitions && item !== transitionItem.current) || (timelineMenu && item !== timelineItem.current)) item.focus({ preventScroll: true });
       }}
       onContextMenu={(e) => e.preventDefault()}
       className="overlay menu-in fixed z-[110] w-56 rounded-xl p-1"
