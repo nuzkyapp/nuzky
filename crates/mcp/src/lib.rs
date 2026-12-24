@@ -23,6 +23,7 @@ mod limits;
 mod media;
 mod mix;
 pub mod model_download;
+mod offered;
 pub mod own_voices;
 mod pacing;
 mod params;
@@ -157,6 +158,8 @@ pub fn thumbnail_prompt(wishes: &str) -> String {
 struct Server {
     target: Arc<Target>,
     tools: Arc<Vec<Tool>>,
+    /// The part of them listed so far; none lists them all.
+    offered: Option<Arc<offered::Offered>>,
 }
 
 /// Text results up to this many characters reach Claude Code's model; it keeps longer ones, and by default any
@@ -217,8 +220,9 @@ fn tool<T: JsonSchema>(name: &'static str, description: &'static str) -> Result<
     Ok(Tool::new(name, description, object).with_annotations(annotations).with_meta(meta))
 }
 
-/// The tools the panel's own ChatGPT and Claude turns offer from a conversation's first request: what every request
-/// may need. They offer each other tool from the step after the conversation names it, as a guide topic does.
+/// The tools the panel's own ChatGPT and Claude turns and its OpenCode offer from a conversation's first request: what
+/// every request may need. They offer each other tool from the step after the conversation names it, as a guide topic
+/// does.
 const ALWAYS: &[&str] = &[
     "get_guide",
     "get_state",
@@ -548,37 +552,11 @@ fn outline(result: &CallToolResult) -> Option<tools::Outline> {
     result.is_error?.then(|| serde_json::to_string(&result.content).ok())?.and_then(|text| tools::Outline::read(&text))
 }
 
-impl ServerHandler for Server {
-    fn get_info(&self) -> ServerConfig {
-        let config =
-            ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().enable_prompts().build())
-                .with_server_info(Implementation::new("nuzky", env!("CARGO_PKG_VERSION")));
-        match std::env::var_os(nuzky_agent::INSTRUCTED_VAR) {
-            Some(_) => config,
-            None => config.with_instructions(instructions()),
-        }
-    }
-
-    async fn list_tools(
-        &self,
-        _: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
-    ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(self.tools.as_ref().clone()))
-    }
-
-    fn get_tool(&self, name: &str) -> Option<Tool> {
-        self.tools.iter().find(|t| t.name == name).cloned()
-    }
-
-    async fn call_tool(
-        &self,
-        request: CallToolRequestParams,
-        context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, ErrorData> {
+impl Server {
+    async fn answer(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> CallToolResult {
         let mut arguments = request.arguments.unwrap_or_default();
         if request.name == "get_guide" {
-            return Ok(tools::guide(Value::Object(arguments)).into());
+            return tools::guide(Value::Object(arguments));
         }
         if request.name == "begin_run" {
             let client = context.client_info().map(|client| client.name);
@@ -608,6 +586,51 @@ impl ServerHandler for Server {
                 _ if moved.elapsed() > OUTLINE_STILL => break,
                 _ => {}
             }
+        }
+        result
+    }
+}
+
+impl ServerHandler for Server {
+    fn get_info(&self) -> ServerConfig {
+        let mut can = ServerCapabilities::builder().enable_tools().enable_resources().enable_prompts().build();
+        if self.offered.is_some()
+            && let Some(tools) = &mut can.tools
+        {
+            tools.list_changed = Some(true);
+        }
+        let config = ServerConfig::new(can).with_server_info(Implementation::new("nuzky", env!("CARGO_PKG_VERSION")));
+        match std::env::var_os(nuzky_agent::INSTRUCTED_VAR) {
+            Some(_) => config,
+            None => config.with_instructions(instructions()),
+        }
+    }
+
+    async fn list_tools(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        Ok(ListToolsResult::with_all_items(match &self.offered {
+            Some(offered) => offered.list(&self.tools),
+            None => self.tools.as_ref().clone(),
+        }))
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        self.tools.iter().find(|t| t.name == name).cloned()
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let (name, peer) = (request.name.to_string(), context.peer.clone());
+        let result = self.answer(request, context).await;
+        if let Some(offered) = &self.offered {
+            let answer = serde_json::to_value(&result.content).unwrap_or_default();
+            offered.add(&self.tools, &name, &answer, &peer).await;
         }
         Ok(result.into())
     }
