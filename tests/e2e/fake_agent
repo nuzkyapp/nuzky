@@ -41,7 +41,8 @@ bridges.jsonl, and each message Claude got while working to steered.jsonl; sessi
 With $NUZKY_FAKE_AGENT_LOG/vanish, `--version` takes this executable's execute bit away (on Windows its .cmd), so the
 turn cannot start.
 `auth status` (Claude) and `login status` (Codex) answer as the real ones, signed out with FAKE_AGENT_SIGNED_OUT=1.
-With FAKE_AGENT_OLD=1, Claude is a version that does not know `--no-session-persistence`, so it names no models.
+With FAKE_AGENT_OLD=1, Claude is a version that does not know `--no-session-persistence`, so it names no models;
+it does not say either how long it lets a tool take, so an export still running comes back after 20 s.
 """
 import base64, json, os, re, signal, struct, subprocess, sys, threading, queue, time, tomllib, uuid
 from pathlib import Path
@@ -216,6 +217,9 @@ if resume and not (sessions / goes_on).exists():
 class Mcp:
     def __init__(self, server):
         env = dict(os.environ, **server.get('env', {}))
+        # As an agent that does not say how long it lets a tool take: an export still running comes back after 20 s.
+        if os.environ.get('FAKE_AGENT_OLD') == '1':
+            env.pop('NUZKY_WAIT_S', None)
         self.p = subprocess.Popen([server['command'], *server['args']], env=env, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=open(LOG / 'bridge.log', 'a'), text=True)
         with open(LOG / 'bridges.jsonl', 'a') as f:

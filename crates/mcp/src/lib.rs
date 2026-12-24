@@ -480,7 +480,7 @@ fn catalog() -> Result<Vec<Tool>> {
         )?,
         tool::<params::RoughCut>(
             "rough_cut",
-            "The rough cut of a talking video in one call, in a run of its own that one undo takes back, once you read get_transcript and analyze retakes and fillers and decided what goes: it cuts delete and delete_hesitations as edit_transcript does, shortening the pauses at pace, and hides the speaker's jumps; corrects misheard words; brings the video to format (\"9:16\" for Reels, TikTok or Shorts, \"16:9\" for YouTube); builds captions as build_captions does without arguments; mixes the sound when asked to (sound); keeps the run; and exports to a NEW path with preset once no cut has a problem. It needs no open run (RUN_ACTIVE otherwise); a failing step discards the run. It takes as long as the reframing. Returns cut {duration_us {before, after}, removed_us, preview_text}, words_corrected, reframe, captions, cuts {count, jumps_hidden: clips punched in, problems: only the cuts to hear and fix with an apply_edits trimClip in a new run, then export_video, picture_skipped: why nobody looked at the picture, such as face models the user declined} and export, the export's job as job gives it, or export_error when it did not start (the cut is kept): once done, read result.check as export_video says and look at its frames; until then job action wait.",
+            "The rough cut of a talking video in one call, in a run of its own that one undo takes back, once you read get_transcript and analyze retakes and fillers and decided what goes: it cuts delete and delete_hesitations as edit_transcript does, shortening the pauses at pace, and hides the speaker's jumps; corrects misheard words; brings the video to format (\"9:16\" for Reels, TikTok or Shorts, \"16:9\" for YouTube); builds captions as build_captions does without arguments; mixes the sound when asked to (sound); keeps the run; and exports to a NEW path with preset once no cut has a problem. It needs no open run (RUN_ACTIVE otherwise); a failing step discards the run. Returns cut {duration_us {before, after}, removed_us, preview_text}, words_corrected, reframe, captions, cuts {count, jumps_hidden: clips punched in, problems: cuts to fix in a run before export_video: apply mend, or trim the clips of beside, run_together: cuts that are done, picture_skipped: why nobody saw the picture} and export, the export's job as job gives it, or export_error when it did not start (the cut is kept): job action wait while it runs, then read result.check as export_video says.",
         )?,
         tool::<params::TranslateCaptions>(
             "translate_captions",
@@ -649,7 +649,12 @@ impl Server {
             }
         }
         let ask = || self.target.clone().call(name.clone(), Value::Object(arguments.clone()));
+        let started = std::time::Instant::now();
         let mut result = ask().await;
+        if claude_code::asks(&context) {
+            let wait = |arguments| self.target.clone().call("job".into(), arguments);
+            result = claude_code::exported(&name, result, started, &context, wait).await;
+        }
         // Claude Code lets a tool take minutes, and each time it asks again costs a request of the whole conversation, so
         // the same outline is waited for here as long as it goes on; other clients give a tool about a minute.
         let patient = context.client_info().is_some_and(|client| client.name == "claude-code");
