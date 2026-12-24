@@ -53,7 +53,7 @@ Ming hurries when it gets more than a sentence at once, leaves out the pauses, a
 | Two sentences | 3.29 and 3.24 | 0.6 and 1.1 s | 0.038 and 0.012 |
 | **One sentence** | 3.03 and 3.09 | 1.8 and 3.0 s | 0.000 |
 
-So it reads sentence by sentence, unlike MOSS, which gets up to 260 characters.
+In the app, reading that way made the two donors more alike themselves as well, 0.83 and 0.68 by ECAPA instead of 0.75 and 0.57, on a slightly shorter text. So it reads sentence by sentence, unlike MOSS, which gets up to 260 characters.
 
 ## Is it one person
 
