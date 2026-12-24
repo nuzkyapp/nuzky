@@ -18,7 +18,7 @@ use nuzky_engine::Project;
 use nuzky_engine::edit::{EditCmd, MAIN_TRACK, TemplateTimeline, new_id, stays_in_place};
 use nuzky_engine::export::frame_time_us;
 use nuzky_engine::model::{
-    Asset, AssetKind, Background, CaptionLook, Clip, ClipContent, Stabilize, Stem, Track, TrackKind, same_time,
+    Asset, AssetKind, Background, Clip, ClipContent, Stabilize, Stem, Track, TrackKind, same_time,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -886,21 +886,6 @@ fn on_beat(project: &Project, beats: &Beats) -> Result<Vec<EditCmd>> {
         out.clear();
     }
     Ok(out)
-}
-
-/// The look of the captions of `project` with `look` for none yet, for a template's own caption style.
-pub(crate) fn caption_look(
-    preset: &nuzky_engine::edit::CaptionPreset,
-    y: f32,
-    max_words: Option<usize>,
-) -> CaptionLook {
-    CaptionLook {
-        style: preset.style.clone(),
-        anim_in: preset.anim_in,
-        anim_out: preset.anim_out,
-        transform: nuzky_engine::model::Transform { y, ..Default::default() },
-        max_words,
-    }
 }
 
 #[cfg(test)]

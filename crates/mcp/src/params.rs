@@ -1101,8 +1101,3 @@ fn given<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(from: D) -> Resu
 pub fn default_look() -> CaptionPreset {
     nuzky_engine::edit::caption_presets()[0].clone()
 }
-
-#[cfg(test)]
-pub fn default_style() -> nuzky_engine::model::TextStyle {
-    default_look().style
-}

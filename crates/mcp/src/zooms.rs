@@ -99,7 +99,7 @@ mod tests {
     /// would take for B-roll and never shorten. Every pause stays as long as it was.
     #[test]
     fn zooms_at_the_edges_of_a_take_reach_the_cut_and_keep_every_pause() {
-        use crate::transcript::{Derived, pauses};
+        use crate::transcript::{Derived, Tightness, tight_pauses};
         let (mut project, sources) = crate::transcript::tests::fixture();
         let derived = |project: &Project| Derived::new(project, sources.clone(), vec![]);
         let before = derived(&project);
@@ -110,7 +110,11 @@ mod tests {
             [(0, 2_050_000), (6_350_000, 10_000_000)]
         );
         let gaps = |project: &Project, derived: &Derived| {
-            pauses(project, derived, 500_000).unwrap().iter().map(|p| p.gap_us).collect::<Vec<_>>()
+            tight_pauses(project, derived, Tightness::pauses(500_000))
+                .unwrap()
+                .iter()
+                .map(|p| p.gap_us)
+                .collect::<Vec<_>>()
         };
         let kept = gaps(&project, &before);
         project.apply(nuzky_engine::edit::EditCmd::ZoomRanges { ranges: found }).unwrap();
