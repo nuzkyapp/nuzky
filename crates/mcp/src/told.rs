@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use nuzky_engine::{
     Project,
     edit::{AnimationSlot, EditCmd, EditOutcome},
+    graphics::scene,
     model::{Clip, ClipContent, Track},
 };
 use serde_json::{Map, Value, json};
@@ -41,10 +42,11 @@ const OF_THE_CLIP: &[&str] = &[
 
 type Fields = Map<String, Value>;
 
-/// What an edit asks of a clip: a whole field, or parts of one that keeps the rest.
+/// What an edit asks of a clip: a whole field, parts of one that keeps the rest, or places in a graphic's scene.
 enum Wish {
     Whole(&'static str, Value),
     Parts(&'static str, Value),
+    Places(BTreeMap<String, Value>),
 }
 
 /// The fields of updateClip by the name the clip keeps them under.
@@ -88,13 +90,16 @@ fn value(of: &impl serde::Serialize) -> Value {
 }
 
 /// What `edit` asks of `clip`; `made`: this edit put the clip there.
-fn wishes(edit: &EditCmd, track: &Track, clip: &Clip, made: bool) -> Vec<Wish> {
+fn wishes(edit: &EditCmd, clip: &Clip, made: bool) -> Vec<Wish> {
     use Wish::{Parts, Whole};
     let given = |field: &'static str, given: Option<Value>| given.map(|value| Whole(field, value));
     match edit {
         EditCmd::UpdateClip { clip_id, .. } if *clip_id == clip.id => {
             let Value::Object(fields) = value(edit) else { return Vec::new() };
             let sent = fields.into_iter().filter(|(_, value)| !value.is_null());
+            // A shape without corners, border and shadow is how one is taken off.
+            let plain = value(&nuzky_engine::model::Shape::default());
+            let sent = sent.map(|(name, value)| if value == plain { (name, Value::Null) } else { (name, value) });
             sent.filter_map(|(name, value)| Some(Whole(clip_field(&name)?, value))).collect()
         }
         EditCmd::SetAnimation { clip_id, slot, animation } if *clip_id == clip.id => {
@@ -106,17 +111,21 @@ fn wishes(edit: &EditCmd, track: &Track, clip: &Clip, made: bool) -> Vec<Wish> {
             vec![Whole("transitionIn", value(transition))]
         }
         EditCmd::SetKeyframes { clip_id, keyframes } if *clip_id == clip.id => {
-            vec![Whole("keyframes", value(keyframes))]
+            let mut keyframes = keyframes.clone();
+            keyframes.sort_by_key(|key| key.t_us);
+            keyframes.dedup_by_key(|key| key.t_us);
+            vec![Whole("keyframes", value(&keyframes))]
         }
         EditCmd::SetEffects { clip_id, effects } if *clip_id == clip.id => vec![Whole("effects", value(effects))],
         EditCmd::ReplaceClip { clip_id, asset_id, .. } if *clip_id == clip.id => {
             vec![Whole("assetId", json!(asset_id))]
         }
-        EditCmd::UpdateGraphic { clip_id, scene, values, .. } if *clip_id == clip.id => {
+        EditCmd::UpdateGraphic { clip_id, scene, set, values, .. } if *clip_id == clip.id => {
+            let places = set.clone().map(Wish::Places);
             let values = values.as_ref().map(|values| Parts("values", value(values)));
-            given("scene", scene.clone()).into_iter().chain(values).collect()
+            given("scene", scene.clone()).into_iter().chain(places).chain(values).collect()
         }
-        EditCmd::RestyleTrack { track_id, style, transform } if *track_id == track.id && !made => {
+        EditCmd::RestyleTrack { style, transform, .. } => {
             let style = style.as_ref().map(|style| Parts("style", value(style)));
             let transform = transform.as_ref().map(|transform| Parts("transform", without_null(value(transform))));
             style.into_iter().chain(transform).collect()
@@ -258,11 +267,11 @@ fn differences(at: &str, then: &Value, now: &Value, out: &mut Fields) {
 }
 
 /// What about `clip` is not as `edits` asked, had it been `then` before them.
-fn not_as_asked(then: Fields, track: &Track, clip: &Clip, edits: &[(&EditCmd, bool)]) -> Fields {
+fn not_as_asked(then: Fields, clip: &Clip, edits: &[(&EditCmd, bool)]) -> Fields {
     let mut then = then;
     let mut asked = Vec::new();
     for (edit, made) in edits {
-        for wish in wishes(edit, track, clip, *made) {
+        for wish in wishes(edit, clip, *made) {
             match wish {
                 Wish::Whole(field, value) => {
                     asked.push(field);
@@ -272,6 +281,12 @@ fn not_as_asked(then: Fields, track: &Track, clip: &Clip, edits: &[(&EditCmd, bo
                     let whole = then.entry(field).or_insert_with(|| json!({}));
                     if let (Some(whole), Value::Object(parts)) = (whole.as_object_mut(), parts) {
                         whole.extend(parts);
+                    }
+                }
+                Wish::Places(places) => {
+                    for (path, value) in places {
+                        // The engine refused the whole batch if a path were wrong.
+                        let _ = scene::set(then.entry("scene").or_insert_with(|| json!({})), &path, value);
                     }
                 }
             }
@@ -296,10 +311,6 @@ fn not_as_asked(then: Fields, track: &Track, clip: &Clip, edits: &[(&EditCmd, bo
             EditCmd::PasteAttributes { source, .. } => {
                 let pointer = format!("/{}", path.replace(['.', '['], "/").replace(']', ""));
                 Value::Object(flat(&source.clip)).pointer(&pointer).unwrap_or(&Value::Null) == value
-            }
-            EditCmd::UpdateGraphic { set: Some(set), .. } if path.starts_with("scene.") => {
-                let name = |path: &str| path.rsplit('.').next().map(str::to_owned);
-                set.iter().any(|(sent, given)| name(sent) == name(path) && given == value)
             }
             _ => false,
         })
@@ -326,7 +337,8 @@ fn not_as_asked(then: Fields, track: &Track, clip: &Clip, edits: &[(&EditCmd, bo
     out
 }
 
-/// The clips a new one may have come from, as they were before the batch and are after it.
+/// The clips a new one may have come from, as they were before the batch and are after it: never one made beside it,
+/// which would hide what Nuzky chose for both, and none for an edit that puts something new there.
 fn origins<'a>(
     before: &'a Project,
     after: &'a Project,
@@ -334,21 +346,36 @@ fn origins<'a>(
     clip: &Clip,
     edit: Option<&'a EditCmd>,
     named: &HashSet<&str>,
+    made: &HashMap<String, usize>,
 ) -> Vec<&'a Clip> {
     let clips = || before.tracks_beside(after).chain(after.tracks_beside(before));
+    if let Some(
+        EditCmd::AddClip { .. }
+        | EditCmd::AddOverlay { .. }
+        | EditCmd::AddPictureInPicture { .. }
+        | EditCmd::AddSticker { .. }
+        | EditCmd::AddText { .. }
+        | EditCmd::AddShape { .. }
+        | EditCmd::AddGraphic { .. }
+        | EditCmd::AddAdjustment { .. }
+        | EditCmd::AddCaptions { .. }
+        | EditCmd::ReplaceCaptions { .. },
+    ) = edit
+    {
+        return Vec::new();
+    }
     let carried: Vec<&Clip> = match edit {
         Some(EditCmd::PasteClips { clips, .. }) => clips.iter().map(|copied| &copied.clip).collect(),
         Some(EditCmd::ReplaceMainClips { clips }) => clips.iter().collect(),
         _ => Vec::new(),
     };
-    let sources = clips().flat_map(|track| &track.clips).filter(|c| c.id != clip.id && named.contains(c.id.as_str()));
+    let sources =
+        clips().flat_map(|track| &track.clips).filter(|c| !made.contains_key(&c.id) && named.contains(c.id.as_str()));
     let wholes = clips().filter(|t| t.id == track.id).flat_map(|t| &t.clips);
-    let wholes = wholes.filter(|c| c.id != clip.id && part_of(c, clip));
+    let wholes = wholes.filter(|c| !made.contains_key(&c.id) && part_of(c, clip));
     let all: Vec<&Clip> = carried.into_iter().chain(sources).chain(wholes).collect();
-    match all.iter().find(|origin| origin.content == clip.content) {
-        Some(same) => vec![same],
-        None => all.into_iter().take(MAX_ORIGINS).collect(),
-    }
+    let mut same = all.iter().copied().filter(|origin| origin.content == clip.content).peekable();
+    if same.peek().is_some() { same.take(MAX_ORIGINS).collect() } else { all.into_iter().take(MAX_ORIGINS).collect() }
 }
 
 fn strings<'a>(value: &'a Value, out: &mut HashSet<&'a str>) {
@@ -415,9 +442,36 @@ fn on_tracks<'a>(clips: impl Iterator<Item = (&'a str, i64, i64)>) -> Value {
 fn asked_away(edit: &EditCmd, track: &Track, gone: &Clip) -> bool {
     match edit {
         EditCmd::DeleteClips { clip_ids } => clip_ids.contains(&gone.id),
-        EditCmd::ReplaceCaptions { track_id, .. } => *track_id == track.id,
+        EditCmd::ReplaceCaptions { track_id, ranges, .. } => {
+            let within = |at: i64| {
+                ranges.as_ref().is_none_or(|ranges| ranges.iter().any(|r| (r.start_us..r.end_us).contains(&at)))
+            };
+            *track_id == track.id && within(gone.start_us)
+        }
         _ => false,
     }
+}
+
+/// Whether `edit` says where the clip `id` goes or how long it is, so the answer says where it is even when a limit
+/// left it as it was.
+fn places(edit: &EditCmd, id: &str) -> bool {
+    match edit {
+        EditCmd::TrimClip { clip_id, .. }
+        | EditCmd::MoveClip { clip_id, .. }
+        | EditCmd::ReplaceClip { clip_id, .. } => clip_id == id,
+        EditCmd::MoveClips { clip_ids, .. } => clip_ids.iter().any(|named| named == id),
+        _ => false,
+    }
+}
+
+/// The canvas as it is, when the batch asked for another.
+fn canvas_not_as_asked(after: &Project, asked: &[EditCmd]) -> Option<Value> {
+    let set = asked.iter().rev().find(|edit| matches!(edit, EditCmd::SetCanvas { .. }))?;
+    let (set, canvas) = (value(set), value(&after.canvas));
+    let fields = ["width", "height", "background", "backgroundBlur", "fps"];
+    let limited = fields.iter().filter(|field| !set[**field].is_null() && set[**field] != canvas[**field]);
+    let limited: Fields = limited.map(|field| ((*field).to_owned(), canvas[*field].clone())).collect();
+    (!limited.is_empty()).then_some(Value::Object(limited))
 }
 
 /// `asked`: the batch as the agent sent it; `added` edits were put before it.
@@ -439,6 +493,15 @@ pub(crate) fn told(before: &Project, after: &Project, outcome: &EditOutcome, ask
     let old: HashMap<&str, (&Track, &Clip)> =
         before.tracks_beside(after).flat_map(|t| t.clips.iter().map(move |c| (c.id.as_str(), (t, c)))).collect();
 
+    let restyles: Vec<(usize, &str)> = asked
+        .iter()
+        .enumerate()
+        .filter_map(|(k, edit)| match edit {
+            EditCmd::RestyleTrack { track_id, .. } => Some((k, track_id.as_str())),
+            _ => None,
+        })
+        .collect();
+
     let mut created: Vec<(usize, Value)> = Vec::new();
     let mut changed: Vec<Value> = Vec::new();
     let mut shifted: Vec<(&Track, &Clip)> = Vec::new();
@@ -453,9 +516,19 @@ pub(crate) fn told(before: &Project, after: &Project, outcome: &EditOutcome, ask
             let was = old.get(id).copied();
             let named = by_name.get(id);
             let same = was.is_some_and(|(t, c)| t.id == track.id && c == clip);
-            let mut about: Vec<usize> =
-                named.into_iter().chain(by_name.get(track.id.as_str())).flatten().copied().collect();
-            about.extend(made_by(id));
+            let made = made_by(id);
+            let mut about: Vec<usize> = named.into_iter().flatten().copied().collect();
+            about.extend(
+                restyles
+                    .iter()
+                    .filter(|(k, styled)| match (was, made) {
+                        (Some((t, _)), _) => t.id == *styled,
+                        (None, Some(made)) => made < *k && track.id == *styled,
+                        (None, None) => false,
+                    })
+                    .map(|(k, _)| *k),
+            );
+            about.extend(made);
             about.sort_unstable();
             about.dedup();
             if same && about.is_empty() {
@@ -476,16 +549,23 @@ pub(crate) fn told(before: &Project, after: &Project, outcome: &EditOutcome, ask
                 shifted.push((track, clip));
                 continue;
             }
-            let edits: Vec<(&EditCmd, bool)> = about.iter().map(|k| (&asked[*k], made_by(id) == Some(*k))).collect();
+            let edits: Vec<(&EditCmd, bool)> = about.iter().map(|k| (&asked[*k], made == Some(*k))).collect();
             let values = match was {
-                Some((_, c)) => not_as_asked(flat(c), track, clip, &edits),
+                Some((_, c)) => not_as_asked(flat(c), clip, &edits),
                 None => {
-                    let edit = made_by(id);
+                    let edit = made;
                     let none = HashSet::new();
-                    let from =
-                        origins(before, after, track, clip, edit.map(|k| &asked[k]), edit.map_or(&none, |k| &names[k]));
+                    let from = origins(
+                        before,
+                        after,
+                        track,
+                        clip,
+                        edit.map(|k| &asked[k]),
+                        edit.map_or(&none, |k| &names[k]),
+                        &outcome.made_by,
+                    );
                     let fields = from.into_iter().map(flat).chain([new_like(clip)]);
-                    let told = fields.map(|then| not_as_asked(then, track, clip, &edits));
+                    let told = fields.map(|then| not_as_asked(then, clip, &edits));
                     told.min_by_key(Map::len).unwrap_or_default()
                 }
             };
@@ -494,10 +574,10 @@ pub(crate) fn told(before: &Project, after: &Project, outcome: &EditOutcome, ask
                 set.entry(json!(values).to_string()).or_insert_with(|| (values, Vec::new())).1.push((track, clip));
             }
             match was {
-                None => created.push((made_by(id).unwrap_or(usize::MAX), row(track, clip))),
+                None => created.push((made.unwrap_or(usize::MAX), row(track, clip))),
                 Some((t, c)) => {
                     let place = |t: &Track, c: &Clip| (t.id.clone(), c.start_us, c.duration_us, source_in(c));
-                    if place(t, c) != place(track, clip) {
+                    if place(t, c) != place(track, clip) || edits.iter().any(|(edit, _)| places(edit, id)) {
                         changed.push(row(track, clip));
                     } else if quiet && !same {
                         as_sent += 1;
@@ -567,6 +647,9 @@ pub(crate) fn told(before: &Project, after: &Project, outcome: &EditOutcome, ask
             Some(group)
         })
         .collect();
+    if let Some(canvas) = canvas_not_as_asked(after, asked) {
+        told["canvas_set_by_nuzky"] = canvas;
+    }
     if !set.is_empty() {
         told["set_by_nuzky"] = json!(set);
     }
