@@ -211,7 +211,7 @@
           "name": "apply_edits",
           "summary": "The low-level tool: apply a batch of edits, all or none. Anything the other tools do not cover is done with it, from adding a title to moving a clip.",
           "changes": ["project"],
-          "output": "The clips that were `created` and `changed`, each as its id, track, `startUs`, `durationUs` and, unless 0, `sourceInUs`; where others only `moved`; and `set_by_nuzky`, the values that are not as they were sent. In a project with several timelines, also the `timeline` open after them.",
+          "output": "The clips that were `created` and `changed`, each as its id, track, `startUs`, `durationUs` and, unless 0, `sourceInUs`; where others only `moved`; and `set_by_nuzky` and `canvas_set_by_nuzky`, the values that are not as they were sent. In a project with several timelines, also the `timeline` open after them.",
           "errors": [
             "INVALID_ARGUMENTS",
             "INVALID_RUN",

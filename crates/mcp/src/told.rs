@@ -113,7 +113,6 @@ fn wishes(edit: &EditCmd, clip: &Clip, made: bool) -> Vec<Wish> {
         EditCmd::SetKeyframes { clip_id, keyframes } if *clip_id == clip.id => {
             let mut keyframes = keyframes.clone();
             keyframes.sort_by_key(|key| key.t_us);
-            keyframes.dedup_by_key(|key| key.t_us);
             vec![Whole("keyframes", value(&keyframes))]
         }
         EditCmd::SetEffects { clip_id, effects } if *clip_id == clip.id => vec![Whole("effects", value(effects))],
@@ -337,6 +336,37 @@ fn not_as_asked(then: Fields, clip: &Clip, edits: &[(&EditCmd, bool)]) -> Fields
     out
 }
 
+/// Whether `edit` puts something new on the timeline, rather than a piece or a copy of what is there.
+fn puts_new(edit: &EditCmd) -> bool {
+    matches!(
+        edit,
+        EditCmd::AddClip { .. }
+            | EditCmd::AddOverlay { .. }
+            | EditCmd::AddPictureInPicture { .. }
+            | EditCmd::AddSticker { .. }
+            | EditCmd::AddText { .. }
+            | EditCmd::AddShape { .. }
+            | EditCmd::AddGraphic { .. }
+            | EditCmd::AddAdjustment { .. }
+            | EditCmd::AddCaptions { .. }
+            | EditCmd::ReplaceCaptions { .. }
+    )
+}
+
+/// Whether both show the same thing, as the pieces of one clip do.
+fn alike(a: &Clip, b: &Clip) -> bool {
+    match (&a.content, &b.content) {
+        (ClipContent::Media { asset_id: a, .. }, ClipContent::Media { asset_id: b, .. }) => a == b,
+        (ClipContent::Text { style: a, .. }, ClipContent::Text { style: b, .. }) => a == b,
+        (ClipContent::Shape { kind: a, style: x, .. }, ClipContent::Shape { kind: b, style: y, .. }) => {
+            a == b && x == y
+        }
+        (ClipContent::Graphic { scene: a, .. }, ClipContent::Graphic { scene: b, .. }) => a == b,
+        (ClipContent::Adjustment { adjust: a, .. }, ClipContent::Adjustment { adjust: b, .. }) => a == b,
+        _ => false,
+    }
+}
+
 /// The clips a new one may have come from, as they were before the batch and are after it: never one made beside it,
 /// which would hide what Nuzky chose for both, and none for an edit that puts something new there.
 fn origins<'a>(
@@ -349,19 +379,7 @@ fn origins<'a>(
     made: &HashMap<String, usize>,
 ) -> Vec<&'a Clip> {
     let clips = || before.tracks_beside(after).chain(after.tracks_beside(before));
-    if let Some(
-        EditCmd::AddClip { .. }
-        | EditCmd::AddOverlay { .. }
-        | EditCmd::AddPictureInPicture { .. }
-        | EditCmd::AddSticker { .. }
-        | EditCmd::AddText { .. }
-        | EditCmd::AddShape { .. }
-        | EditCmd::AddGraphic { .. }
-        | EditCmd::AddAdjustment { .. }
-        | EditCmd::AddCaptions { .. }
-        | EditCmd::ReplaceCaptions { .. },
-    ) = edit
-    {
+    if edit.is_some_and(puts_new) {
         return Vec::new();
     }
     let carried: Vec<&Clip> = match edit {
@@ -466,6 +484,10 @@ fn places(edit: &EditCmd, id: &str) -> bool {
 
 /// The canvas as it is, when the batch asked for another.
 fn canvas_not_as_asked(after: &Project, asked: &[EditCmd]) -> Option<Value> {
+    // Another timeline, which the batch may have opened since, has a canvas of its own.
+    if asked.iter().any(crate::tools::on_timelines) {
+        return None;
+    }
     let set = asked.iter().rev().find(|edit| matches!(edit, EditCmd::SetCanvas { .. }))?;
     let (set, canvas) = (value(set), value(&after.canvas));
     let fields = ["width", "height", "background", "backgroundBlur", "fps"];
@@ -549,7 +571,7 @@ pub(crate) fn told(before: &Project, after: &Project, outcome: &EditOutcome, ask
                 shifted.push((track, clip));
                 continue;
             }
-            let edits: Vec<(&EditCmd, bool)> = about.iter().map(|k| (&asked[*k], made == Some(*k))).collect();
+            let mut edits: Vec<(&EditCmd, bool)> = about.iter().map(|k| (&asked[*k], made == Some(*k))).collect();
             let values = match was {
                 Some((_, c)) => not_as_asked(flat(c), clip, &edits),
                 None => {
@@ -564,7 +586,20 @@ pub(crate) fn told(before: &Project, after: &Project, outcome: &EditOutcome, ask
                         edit.map_or(&none, |k| &names[k]),
                         &outcome.made_by,
                     );
-                    let fields = from.into_iter().map(flat).chain([new_like(clip)]);
+                    // A piece of a clip the batch itself put there is as the edit that put it there asked.
+                    if from.is_empty()
+                        && let Some(cut) = edit.filter(|k| !puts_new(&asked[*k]))
+                    {
+                        let beside = track.clips.iter().filter(|other| other.id != clip.id && alike(other, clip));
+                        let put = beside.filter_map(|other| made_by(&other.id));
+                        let put = put.filter(|k| *k < cut && puts_new(&asked[*k])).max();
+                        edits.extend(put.map(|k| (&asked[k], true)));
+                    }
+                    let mut fields: Vec<Fields> = from.into_iter().map(flat).collect();
+                    if fields.is_empty() {
+                        fields.push(new_like(clip));
+                    }
+                    let fields = fields.into_iter();
                     let told = fields.map(|then| not_as_asked(then, clip, &edits));
                     told.min_by_key(Map::len).unwrap_or_default()
                 }
