@@ -45,6 +45,9 @@ export interface ChatSummary<Agent extends string = string> {
   updatedMs: number;
 }
 
+/** What a button asks the agent for, so Nuzky sends what that work needs with the message (`Task` in crates/mcp/src/known.rs). */
+export type AiTask = { type: "translate"; language: string } | { type: "chapters" | "reels" | "plugin" };
+
 export interface PromptContext {
   /** Selected clips at send time, or null when the user removed the chip or nothing is selected. */
   selection: string[] | null;
@@ -54,6 +57,7 @@ export interface PromptContext {
   style: boolean;
   /** Make a thumbnail: the agent gets the MCP prompt `thumbnail`, with the text as the user's wishes. */
   thumbnail: boolean;
+  task?: AiTask;
   attachments: Attachment[];
 }
 

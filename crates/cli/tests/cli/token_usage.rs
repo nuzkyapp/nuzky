@@ -4,14 +4,15 @@
 //! facts of the edited project and what is wrong with it go to `result.json` in the spec's folder.
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant};
 
-use nuzky_agent::{AgentEvent, AgentId, ChatGptRequest, ClaudeRequest, McpServer, Turn, TurnRequest};
-use nuzky_core::agent_panel::{AgentPanel, PromptContext, for_claude, in_app_tools, message};
+use nuzky_agent::{AgentEvent, AgentId, ChatGptRequest, ClaudeRequest, McpServer, Message, Turn, TurnRequest};
+use nuzky_core::agent_panel::{AgentPanel, PromptContext, Reader, for_claude, in_app_tools, message};
+use nuzky_core::team::{self, Team, TeamEvent};
 use nuzky_engine::edit::new_id;
 use nuzky_engine::model::{AssetKind, Clip, ClipContent, LetterCase, Project, TrackKind};
-use nuzky_mcp::{Access, Backend, Client, ipc::Listener};
+use nuzky_mcp::{Access, Backend, Client, ipc::Listener, known::Known};
 use nuzky_session::{Mode, ProjectSession, host::Host, transcripts::Record};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -30,6 +31,17 @@ struct Spec {
     timeline: Vec<Media>,
     unused: Vec<Media>,
     prompt: String,
+    /// The button of Nuzky's that sends the message, as the panel names it, or `thumbnail`.
+    #[serde(default)]
+    task: Value,
+    /// Several agents on the message.
+    team: Option<team::Ask>,
+    /// The speech is captioned before the message.
+    #[serde(default)]
+    captioned: bool,
+    /// The creator's EDIT.md.
+    #[serde(default)]
+    style: String,
     checks: Checks,
     timeout_s: u64,
     /// What crates/mobile/src/ai.rs adds to the guide and leaves out of the tools.
@@ -65,6 +77,13 @@ struct Checks {
     same_duration: bool,
     unchanged: bool,
     title: Option<Title>,
+    /// The captions in this language cover those of the speech, which stay.
+    translated: Option<String>,
+    chapters: bool,
+    reels: bool,
+    covers: bool,
+    /// The one plugin it made: "script", which has to do something to the project as it was, or "effect", on a clip.
+    plugin: Option<String>,
     pictures: Vec<Picture>,
 }
 
@@ -299,6 +318,77 @@ fn content_problems(project: &Project, words: &[(i64, i64, String)], checks: &Ch
     problems
 }
 
+/// What the captions track of the speech, or of its translation into `language`, says: [start, end, text].
+fn captions(project: &Project, language: Option<&str>) -> Vec<(i64, i64, String)> {
+    let track = project.tracks.iter().filter(|track| track.is_captions() && track.translation.as_deref() == language);
+    let mut said: Vec<_> = track
+        .flat_map(|track| &track.clips)
+        .filter_map(|clip| match &clip.content {
+            ClipContent::Text { text, .. } => Some((clip.start_us, clip.start_us + clip.duration_us, text.clone())),
+            _ => None,
+        })
+        .collect();
+    said.sort();
+    said
+}
+
+/// What is wrong with what a button asked for.
+fn made_problems(before: &Project, project: &Project, checks: &Checks) -> Vec<String> {
+    let mut problems = Vec::new();
+    if let Some(language) = checks.translated.as_deref() {
+        let (speech, translated) = (captions(project, None), captions(project, Some(language)));
+        if speech != captions(before, None) {
+            problems.push("the captions of the speech changed".into());
+        }
+        let bare: Vec<_> = speech
+            .iter()
+            .filter(|(from, to, _)| !translated.iter().any(|(start, end, _)| start < to && from < end))
+            .map(|caption| caption.2.as_str())
+            .collect();
+        if !bare.is_empty() {
+            problems.push(format!("not translated: {}", bare.join(" / ")));
+        }
+    }
+    if checks.chapters && project.chapters.len() < 3 {
+        problems.push(format!("there are {} chapters", project.chapters.len()));
+    }
+    if checks.reels && project.reel_candidates.is_empty() {
+        problems.push("no reel was proposed".into());
+    }
+    if checks.covers && project.thumbnails.len() < 2 {
+        problems.push(format!("there are {} covers", project.thumbnails.len()));
+    }
+    problems
+}
+
+/// What is wrong with the plugin the message asked for. Whether its first save passed is in the calls.
+fn plugin_problems(backend: &Backend, project: &Project, kind: &str) -> Vec<String> {
+    let all = structured(backend, "list_plugins", json!({}));
+    let [plugin] = all["plugins"].as_array().unwrap().as_slice() else {
+        return vec![format!("there are {} plugins", all["plugins"].as_array().unwrap().len())];
+    };
+    let mut problems = Vec::new();
+    if plugin["status"] != "ok" {
+        problems.push(format!("the plugin is broken: {}", plugin["error"]));
+    }
+    if kind == "effect" {
+        let clips = project.tracks.iter().flat_map(|track| &track.clips);
+        if !clips
+            .clone()
+            .any(|clip| serde_json::to_value(clip).unwrap()["effects"].as_array().is_some_and(|e| !e.is_empty()))
+        {
+            problems.push("no clip has the effect".into());
+        }
+    } else {
+        let run = backend.call("run_plugin", json!({"id": plugin["id"], "dry_run": true}));
+        match run.ok().and_then(|run| run.structured_content) {
+            Some(run) if run["valid"] == true => {}
+            run => problems.push(format!("the plugin does not run: {run:?}")),
+        }
+    }
+    problems
+}
+
 /// The project as the user has it before the message: the media on the main track, the files not used yet, and the
 /// words already recognised.
 fn prepare(spec: &Spec) -> PathBuf {
@@ -323,16 +413,101 @@ fn prepare(spec: &Spec) -> PathBuf {
         record.duration_us = asset.duration_us;
         backend.host.transcripts.put(asset, &record).unwrap();
     }
+    if spec.captioned {
+        let run = structured(&backend, "begin_run", json!({"label": "Captions"}))["run_id"].clone();
+        structured(&backend, "build_captions", json!({"run_id": run}));
+        structured(&backend, "end_run", json!({"run_id": run, "action": "keep"}));
+    }
     backend.disconnect().unwrap();
     project
 }
 
-/// The message in the AI panel, sent as src-tauri/src/agent_panel.rs sends it. Gives the answer and the turn's end.
-fn in_panel(spec: &Spec, host: &Arc<Host>, project: &Path, steps: &mut Vec<Value>) -> (String, String, bool) {
-    let panel = AgentPanel::default();
+/// The message as the panel gives it to the agent.
+fn asked(spec: &Spec, host: &Arc<Host>, project: &Path, owner: &str) -> Message {
+    let thumbnail = spec.task == "thumbnail";
+    let task = if thumbnail { &Value::Null } else { &spec.task };
+    let context = json!({"selection": null, "playheadUs": 0, "thumbnail": thumbnail, "task": task});
+    let context: PromptContext = serde_json::from_value(context).unwrap();
+    let reader = Reader { known: Some(Known::new(host, project, owner).unwrap()), styled: true };
     let state = host.session.state().unwrap();
-    let context: PromptContext = serde_json::from_value(json!({"selection": null, "playhead_us": 0})).unwrap();
-    let prompt = message(&spec.dir.join("cache"), &spec.prompt, &context, &state.project).unwrap();
+    message(&spec.dir.join("cache"), &spec.prompt, &context, &state.project, &reader).unwrap()
+}
+
+/// How the panel starts Claude Code, or another agent that runs as a program, on the project at `path`.
+fn program(
+    spec: &Spec,
+    agent: AgentId,
+    path: &Path,
+    owner: String,
+    (session, resume, fork_of): (String, bool, Option<String>),
+    prompt: Message,
+) -> TurnRequest {
+    let found = nuzky_agent::find(agent);
+    let runtime = std::env::var("XDG_RUNTIME_DIR").expect("scripts/isolated.sh sets XDG_RUNTIME_DIR");
+    TurnRequest {
+        agent,
+        exe: found.path.expect("Claude Code is not installed"),
+        version: found.version,
+        session,
+        resume,
+        fork_of,
+        model: Some(spec.model.clone()),
+        effort: Some(spec.effort.clone()),
+        prompt,
+        cwd: Path::new(&runtime).join("nuzky-agent"),
+        mcp: McpServer {
+            command: env!("CARGO_BIN_EXE_nuzky").into(),
+            args: ["mcp", "--project", &path.to_string_lossy(), "--allow-write"].map(str::to_owned).into(),
+            env: vec![("XDG_RUNTIME_DIR".into(), runtime), (nuzky_mcp::bridge::CONVERSATION_VAR.into(), owner)],
+            tools: if agent == AgentId::Opencode { nuzky_mcp::tool_list().unwrap() } else { Value::Null },
+            // As agent_panel.rs does: the others read them from the MCP server.
+            instructions: match agent {
+                AgentId::Claude => nuzky_mcp::instructions(),
+                AgentId::Codex => nuzky_mcp::instructions_with_topics(),
+                _ => String::new(),
+            },
+        },
+    }
+}
+
+/// Several agents as `Desk` in src-tauri/src/agent_panel.rs runs them.
+struct Desk {
+    spec: Arc<Spec>,
+    panel: Arc<AgentPanel>,
+    path: PathBuf,
+    chat: String,
+    owner: String,
+    said: Mutex<mpsc::Sender<AgentEvent>>,
+    last: Mutex<Option<Turn>>,
+}
+
+impl team::Shell for Desk {
+    fn start(&self, start: team::Start, emit: Box<dyn FnMut(AgentEvent) + Send>) -> Result<team::Started, String> {
+        let listener = Listener::for_copy(start.host).unwrap();
+        let conversation = (start.session, false, Some(start.fork_of));
+        let request = program(&self.spec, AgentId::Claude, &start.project, start.owner, conversation, start.prompt);
+        Ok(team::Started { turn: Turn::start(request, emit).unwrap(), with: Some(Box::new(listener)) })
+    }
+
+    fn go_on(&self, prompt: Message) -> Result<(), String> {
+        let now = self.panel.conversation_now(&self.chat, &self.owner).unwrap();
+        let conversation = (now.session, now.resumable, None);
+        let request = program(&self.spec, AgentId::Claude, &self.path, now.owner, conversation, prompt);
+        let said = self.said.lock().unwrap().clone();
+        *self.last.lock().unwrap() = Some(Turn::start(request, move |event| drop(said.send(event))).unwrap());
+        Ok(())
+    }
+
+    fn emit(&self, _: TeamEvent) {}
+
+    fn end(&self, event: AgentEvent) {
+        self.said.lock().unwrap().send(event).ok();
+    }
+}
+
+/// The message in the AI panel, sent as src-tauri/src/agent_panel.rs sends it. Gives the answer and the turn's end.
+fn in_panel(spec: &Arc<Spec>, host: &Arc<Host>, project: &Path, steps: &mut Vec<Value>) -> (String, String, bool) {
+    let panel = Arc::new(AgentPanel::default());
     let chatgpt = spec.agent == "chatgpt";
     let phone = spec.agent == "claude-phone";
     let agent = match spec.agent.as_str() {
@@ -341,10 +516,37 @@ fn in_panel(spec: &Spec, host: &Arc<Host>, project: &Path, steps: &mut Vec<Value
         "opencode" => AgentId::Opencode,
         _ => AgentId::Claude,
     };
-    let conversation = panel.conversation(host, project, &new_id(), agent, Some(&spec.model), chatgpt || phone);
+    let chat = new_id();
+    let conversation = panel.conversation(host, project, &chat, agent, Some(&spec.model), chatgpt || phone);
+    let mut prompt = asked(spec, host, project, &conversation.owner);
     let (tx, rx) = mpsc::channel();
+    let team = spec.team.map(|ask| {
+        prompt.text.push_str(&format!("\n\n{}", team::plan::first_prompt(ask)));
+        let desk = Desk {
+            spec: spec.clone(),
+            panel: panel.clone(),
+            path: project.to_owned(),
+            chat: chat.clone(),
+            owner: conversation.owner.clone(),
+            said: Mutex::new(tx.clone()),
+            last: Mutex::default(),
+        };
+        Team::new(ask, Box::new(desk)).unwrap()
+    });
+    // The panel keeps the team, whose shell holds the first agent's last turn.
+    panel.set_team(team.clone());
+    let (heard, owner, open): (_, _, Weak<Host>) = (panel.clone(), conversation.owner.clone(), Arc::downgrade(host));
     let emit = move |event: AgentEvent| {
-        let _ = tx.send(event);
+        heard.on_event(&chat, &event);
+        let Some(team) = &team else { return drop(tx.send(event)) };
+        let copies = |plan| {
+            let first = heard.conversation_now(&chat, &owner).unwrap().session;
+            let (team, host, owner) = (team.clone(), open.upgrade().unwrap(), owner.clone());
+            std::thread::spawn(move || team.work(host, owner, first, plan));
+        };
+        for event in team.see(event, copies) {
+            tx.send(event).ok();
+        }
     };
     let (model, effort) = (spec.model.clone(), Some(spec.effort.clone()));
     let turn = if chatgpt {
@@ -377,36 +579,8 @@ fn in_panel(spec: &Spec, host: &Arc<Host>, project: &Path, steps: &mut Vec<Value
         };
         Turn::claude_api(request, emit)
     } else {
-        let found = nuzky_agent::find(agent);
-        let runtime = std::env::var("XDG_RUNTIME_DIR").expect("scripts/isolated.sh sets XDG_RUNTIME_DIR");
         Turn::start(
-            TurnRequest {
-                agent,
-                exe: found.path.expect("Claude Code is not installed"),
-                version: found.version,
-                session: conversation.session,
-                resume: false,
-                fork_of: None,
-                model: Some(model),
-                effort,
-                prompt,
-                cwd: Path::new(&runtime).join("nuzky-agent"),
-                mcp: McpServer {
-                    command: env!("CARGO_BIN_EXE_nuzky").into(),
-                    args: ["mcp", "--project", &project.to_string_lossy(), "--allow-write"].map(str::to_owned).into(),
-                    env: vec![
-                        ("XDG_RUNTIME_DIR".into(), runtime),
-                        (nuzky_mcp::bridge::CONVERSATION_VAR.into(), conversation.owner),
-                    ],
-                    // As agent_panel.rs does: the others read them from the MCP server.
-                    tools: if agent == AgentId::Opencode { nuzky_mcp::tool_list().unwrap() } else { Value::Null },
-                    instructions: match agent {
-                        AgentId::Claude => nuzky_mcp::instructions(),
-                        AgentId::Codex => nuzky_mcp::instructions_with_topics(),
-                        _ => String::new(),
-                    },
-                },
-            },
+            program(spec, agent, project, conversation.owner, (conversation.session, false, None), prompt),
             emit,
         )
     }
@@ -481,7 +655,14 @@ fn one_message_to_an_agent() {
         eprintln!("Skipped: scripts/check.sh runs every ignored test, and this one pays for a model");
         return;
     };
-    let spec: Spec = serde_json::from_slice(&std::fs::read(spec).unwrap()).unwrap();
+    let spec: Arc<Spec> = Arc::new(serde_json::from_slice(&std::fs::read(spec).unwrap()).unwrap());
+    // Plugins run in Nuzky itself, which this is not.
+    nuzky_mcp::plugins::use_sandbox_program(env!("CARGO_BIN_EXE_nuzky").into());
+    if !spec.style.is_empty() {
+        let file = nuzky_analysis::style::style_path();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, &spec.style).unwrap();
+    }
     let path = prepare(&spec);
     let session = ProjectSession::open(&path, Mode::Write, None).unwrap();
     let host = Arc::new(Host::new(session, spec.dir.join("cache")).unwrap());
@@ -510,6 +691,10 @@ fn one_message_to_an_agent() {
     if checks.whole_words {
         problems.extend(cut_words(&backend, project.duration_us()));
     }
+    problems.extend(made_problems(&before.project, project, checks));
+    if let Some(kind) = &checks.plugin {
+        problems.extend(plugin_problems(&backend, project, kind));
+    }
     if checks.same_duration && project.duration_us() != before.project.duration_us() {
         problems.push(format!("the video went from {} to {} us", before.project.duration_us(), project.duration_us()));
     }
@@ -529,6 +714,13 @@ fn one_message_to_an_agent() {
         "problems": problems,
         "revision": state.stamp.revision,
         "duration_s": project.duration_us() as f64 / 1e6,
+        "made": {
+            "captions": captions(project, None),
+            "translation": checks.translated.as_deref().map(|language| captions(project, Some(language))),
+            "chapters": nuzky_mcp::chapters::list(project, &nuzky_mcp::transcript::derive(project, &host.transcripts).unwrap()),
+            "reels": project.reel_candidates,
+            "covers": project.thumbnails,
+        },
         "said": words.iter().map(|word| word.2.as_str()).collect::<Vec<_>>().join(" "),
     });
     std::fs::write(spec.dir.join("result.json"), serde_json::to_string_pretty(&result).unwrap()).unwrap();

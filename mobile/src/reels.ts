@@ -212,7 +212,7 @@ export async function findMoments(): Promise<{ found: number; why: string | null
   set({ phase: 'finding' });
   let said: string | null;
   try {
-    said = await request(prompt.trim(), ['Find moments', topic.trim()].filter(Boolean).join(': '));
+    said = await request(prompt.trim(), { title: ['Find moments', topic.trim()].filter(Boolean).join(': '), task: { type: 'reels' } });
   } finally {
     set({ phase: 'idle' });
   }

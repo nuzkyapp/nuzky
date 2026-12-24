@@ -35,6 +35,11 @@ pub(crate) fn by_cmd(exe: &std::path::Path) -> bool {
     exe.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
 }
 
+/// Whether Claude Code at `exe` gets all of `instructions`, rather than their start.
+pub(crate) fn whole(exe: &std::path::Path, instructions: &str) -> bool {
+    !by_cmd(exe) && instructions.len() <= LONGEST_INSTRUCTIONS
+}
+
 pub(crate) fn command(req: &TurnRequest) -> Command {
     // There the instructions come from the MCP server alone, which start with the creator's own rules.
     let system = if by_cmd(&req.exe) { SYSTEM.to_owned() } else { system(&req.mcp.instructions) };

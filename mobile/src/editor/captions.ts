@@ -167,7 +167,7 @@ export async function translateCaptions(language: string) {
     if (epoch !== sessionEpoch()) return;
     followProject(epoch ?? null);
     openPanel('ai');
-    await send({ text: `Translate the captions into ${languageName(language)}.` });
+    await send({ text: `Translate the captions into ${languageName(language)}.`, task: { type: 'translate', language } });
   } catch (e) {
     fail(e);
   }

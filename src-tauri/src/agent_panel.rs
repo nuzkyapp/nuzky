@@ -9,6 +9,7 @@ use nuzky_core::agent_panel::{
     self as shared, ChatSummary, OpenedChat, PromptContext, project_to_edit, validate_chat_id, validate_model_effort,
 };
 use nuzky_core::team::{self, Team, TeamEvent};
+use nuzky_mcp::known::Known;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -330,7 +331,13 @@ fn send(
     };
     let opened = host.clone();
     let conversation = panel.conversation(&host, &path, &chat, agent, model.as_deref(), agent == AgentId::ChatGpt);
-    let mut prompt = shared::message(&store::cache_dir(), text, context, &project)?;
+    let reader = shared::Reader {
+        known: Known::new(&host, &path, &conversation.owner).ok(),
+        styled: context.thumbnail
+            && (agent == AgentId::ChatGpt
+                || nuzky_agent::gets_whole(&nuzky_agent::find(agent), &nuzky_mcp::instructions())),
+    };
+    let mut prompt = shared::message(&store::cache_dir(), text, context, &project, &reader)?;
     let team = match team {
         Some(ask) if agent == AgentId::Claude => {
             prompt.text.push_str(&format!("\n\n{}", team::plan::first_prompt(ask)));
@@ -634,7 +641,7 @@ pub async fn agent_steer(
 fn steer(app: &AppHandle, turn: &str, text: &str, context: &PromptContext) -> CmdResult<&'static str> {
     let host = app.state::<AppState>().session.lock().unwrap().host.clone();
     let project = host.session.state().map_err(err)?.project;
-    let prompt = shared::message(&store::cache_dir(), text, context, &project)?;
+    let prompt = shared::message(&store::cache_dir(), text, context, &project, &shared::Reader::default())?;
     app.state::<AgentPanel>().steer(&host, turn, &prompt)
 }
 

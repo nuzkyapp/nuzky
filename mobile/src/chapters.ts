@@ -18,7 +18,7 @@ export async function suggestChapters() {
   try {
     if (!useSettings.getState().aiModel) await loadModels();
     followProject(epoch ?? null);
-    const said = await request(FIND_CHAPTERS);
+    const said = await request(FIND_CHAPTERS, { task: { type: 'chapters' } });
     if (said !== null && epoch === sessionEpoch() && chapters() === before)
       useEngine.setState({ error: said || 'The AI found no chapters in this video.' });
   } catch (e) {

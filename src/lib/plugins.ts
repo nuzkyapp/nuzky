@@ -888,7 +888,7 @@ export const makeEffectWithAi = () => openAi("Make a Nuzky plugin with an effect
 export function askAi(text: string) {
   if (sendBlocked()) return openAi(text);
   openAi();
-  void send(text, "project");
+  void send(text, "project", undefined, { type: "plugin" });
 }
 
 export const changeWithAi = (p: Plugin) => openAi(`Change the Nuzky plugin “${p.name}” (${p.id}) so that `);

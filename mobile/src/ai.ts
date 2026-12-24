@@ -13,6 +13,7 @@ import {
   settled,
   toolName,
   withCall,
+  type AiTask,
   type Attachment,
   type ChatSummary,
   type Choice,
@@ -92,8 +93,8 @@ export type AiFile = {
 };
 
 /** What the user sends: their words, what they attached, and whether it asks for covers, with the words as wishes. `title`
- * names the chat it starts where Nuzky wrote the words. */
-export type Message = { text: string; attachments?: Attachment[]; cover?: boolean; title?: string };
+ * names the chat it starts where Nuzky wrote the words, and `task` says which button asks. */
+export type Message = { text: string; attachments?: Attachment[]; cover?: boolean; title?: string; task?: AiTask };
 
 export type ChatItem =
   /** `at`: when it was sent, in ms. */
@@ -557,7 +558,7 @@ export function chosenClips(
 }
 
 /** What a message carries, as the chips show it; `typed`: what the user took out in the field, or put in, counts. */
-function contextNow(about: AiAbout, { attachments = [], cover = false }: Message, typed: boolean): PromptContext {
+function contextNow(about: AiAbout, { attachments = [], cover = false, task }: Message, typed: boolean): PromptContext {
   if (about === 'style') return { selection: null, playheadUs: null, frame: false, style: true, thumbnail: false, attachments };
   const s = useAi.getState();
   const { snapshot, transport } = useEngine.getState();
@@ -568,6 +569,7 @@ function contextNow(about: AiAbout, { attachments = [], cover = false }: Message
     frame: typed && s.frame,
     style: false,
     thumbnail: cover,
+    ...(task ? { task } : {}),
     attachments,
   };
 }
@@ -714,8 +716,8 @@ const giveBack = (s: AiState, unanswered: Message[]) => ({
  * Sends a request and waits until the AI has answered it; resolves to its last words, as its own, or its error, empty when
  * it said nothing, and null when it was stopped or never sent.
  */
-export async function request(text: string, title?: string): Promise<string | null> {
-  if (!(await send({ text, title }))) return null;
+export async function request(text: string, about: Pick<Message, 'title' | 'task'>): Promise<string | null> {
+  if (!(await send({ text, ...about }))) return null;
   await new Promise<void>((resolve) => {
     if (!useAi.getState().turn) return resolve();
     const unsubscribe = useAi.subscribe((s) => {
@@ -799,7 +801,7 @@ function fail(code: AiError, text: string) {
   items = items.slice(0, from);
   const back = unanswered.length > 0 || !s.next ? unanswered : [s.next];
   const first = unanswered.length > 0 ? undefined : items.findLast((it) => it.kind === 'user');
-  const retry = first && { text: first.text, attachments: first.attachments, cover: first.cover };
+  const retry = first && { text: first.text, attachments: first.attachments, cover: first.cover, task: first.task };
   set({
     items: [...items, { kind: 'error', code, message: text, retry }],
     ...giveBack(s, back),

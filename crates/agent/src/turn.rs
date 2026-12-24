@@ -1,4 +1,4 @@
-use crate::discover::AgentId;
+use crate::discover::{AgentId, AgentInfo};
 use crate::event::{AgentEvent, ErrorCode};
 use crate::flatpak::Scope;
 use crate::{antigravity, claude, codex, opencode};
@@ -55,6 +55,17 @@ once. Only when you cut or trim speech outside rough_cut and do not export, call
 your last look at it: it names the cuts that take part of a word. Answer briefly in the user's language and say what you changed. \
 When the user has to decide something, call suggest_options as the last thing in your turn. The [Nuzky] lines at the end \
 of a message say what the user had selected when they sent it.";
+
+/// Whether the agent gets all of Nuzky's `instructions` with every message of the panel, the creator's style among them.
+/// OpenCode and an older Codex take them from the MCP server, and what they keep of them is theirs to decide.
+pub fn gets_whole(info: &AgentInfo, instructions: &str) -> bool {
+    match info.id {
+        AgentId::ChatGpt | AgentId::Antigravity => true,
+        AgentId::Claude => info.path.as_deref().is_some_and(|exe| claude::whole(exe, instructions)),
+        AgentId::Codex => codex::defers(info.version.as_deref()),
+        AgentId::Opencode => false,
+    }
+}
 
 /// What the user sends: their words, and the pictures they attached as JPEG files Nuzky prepared.
 #[derive(Clone, Debug, Default)]

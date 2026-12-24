@@ -4486,7 +4486,7 @@ impl Backend {
         wrong.collect()
     }
 
-    fn media_project(&self, project: &Project) -> Project {
+    pub(crate) fn media_project(&self, project: &Project) -> Project {
         with_full_paths(project, &self.project_dir)
     }
 }

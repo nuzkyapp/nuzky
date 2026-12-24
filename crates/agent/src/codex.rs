@@ -51,7 +51,7 @@ pub const INSTRUCTED_VAR: &str = "NUZKY_INSTRUCTED";
 /// The first Codex that reports the calls made from `exec`, checked with a real model.
 const REPORTS_NESTED_CALLS: (u32, u32) = (0, 178);
 
-fn defers(version: Option<&str>) -> bool {
+pub(crate) fn defers(version: Option<&str>) -> bool {
     let mut parts = version.unwrap_or_default().split('.').map(|part| part.parse::<u32>().ok());
     matches!((parts.next().flatten(), parts.next().flatten()),
         (Some(major), Some(minor)) if (major, minor) >= REPORTS_NESTED_CALLS)
