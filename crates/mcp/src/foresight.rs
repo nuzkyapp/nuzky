@@ -266,11 +266,15 @@ fn sound_ready(project: &Project, cache: &Path) -> bool {
         .all(|a| nuzky_engine::audio::pcm_path(cache, a).exists())
 }
 
-/// How loud the speech among `levels` is.
-fn loud_level(levels: &[f64]) -> f64 {
+fn percentile(levels: &[f64], percent: usize) -> f64 {
     let mut sorted = levels.to_vec();
     sorted.sort_by(f64::total_cmp);
-    sorted.get(sorted.len().saturating_sub(1) * 95 / 100).copied().unwrap_or(0.0)
+    sorted.get(sorted.len().saturating_sub(1) * percent / 100).copied().unwrap_or(0.0)
+}
+
+/// How loud the speech among `levels` is.
+fn loud_level(levels: &[f64]) -> f64 {
+    percentile(levels, 95)
 }
 
 /// The loudest level that is quiet beside `levels`.
@@ -331,13 +335,9 @@ pub fn settled(
         .collect()
 }
 
-/// How much sound around a cut tells whether it goes through the voice.
-const AROUND_US: i64 = 300_000;
-
-/// Whether the cut at block `at` of `levels`, the sound around it, goes through the voice.
-fn in_voice(levels: &[f64], at: usize) -> bool {
-    levels[at] > quiet_level(levels) && levels[at] > loud_level(levels) - VOICE_DB
-}
+/// How much sound on each side of a pause says how loud the speech and the room are: enough to hold a word, however
+/// much of the pause a slow pace keeps.
+const BESIDE_US: i64 = 1_000_000;
 
 /// What `ranges` cut once no pause among them is cut in the middle of a voice, such as an "uh" recognition did not
 /// write: the louder edge moves further into the pause until both sides meet in quiet, or else clear of the voice, and
@@ -360,31 +360,39 @@ pub fn clear_of_voice(
     for track in &mut speaking.tracks {
         track.clips.retain(|c| speaks.contains(c.id.as_str()));
     }
-    let edges: Vec<i64> =
-        speaking.tracks.iter().flat_map(|t| &t.clips).flat_map(|c| [c.start_us, c.end_us()]).collect();
+    let spans: Vec<(i64, i64)> =
+        speaking.tracks.iter().flat_map(|t| &t.clips).map(|c| (c.start_us, c.end_us())).collect();
+    let edges = || spans.iter().flat_map(|&(start, end)| [start, end]);
     let mut speech = inputs::Speech::of(&speaking, cache);
+    let level = |sound: &[f64]| 10.0 * (sound.iter().sum::<f64>() / sound.len() as f64).max(1e-12).log10();
     let mut clear = |r: TimeRange| {
         let takes = |start: i64, end: i64| start < r.end_us && r.start_us < end;
-        let chosen =
-            words.iter().any(|w| takes(w.start_us, w.end_us)) || gone.iter().any(|g| takes(g.start_us, g.end_us));
-        if chosen {
+        if words.iter().any(|w| takes(w.start_us, w.end_us)) || gone.iter().any(|g| takes(g.start_us, g.end_us)) {
             return Some(r);
         }
-        let (from, to) = ((r.start_us - AROUND_US).max(0), (r.end_us + AROUND_US).min(end));
+        let (from, to) = ((r.start_us - BESIDE_US).max(0), (r.end_us + BESIDE_US).min(end));
         let (Ok(before), Ok(after)) = (speech.power(from, r.start_us), speech.power(r.end_us, to)) else {
             return Some(r);
         };
-        if !in_voice(&inputs::levels(&[&before[..], &after[..]].concat()), before.len()) {
+        // Where no clip speaks there is no room to hear either, only the silence of the mix.
+        let heard = |power: &[f64], from: i64| -> Vec<f64> {
+            let times = (0..).map(|i| from + i * inputs::LEVEL_BLOCK_US);
+            let speaks = |t: i64| spans.iter().any(|&(start, end)| start <= t && t < end);
+            inputs::levels(&power.iter().zip(times).filter(|&(_, t)| speaks(t)).map(|(p, _)| *p).collect::<Vec<_>>())
+        };
+        let beside = [heard(&before, from), heard(&after, r.end_us)].concat();
+        let quiet = (loud_level(&beside) - QUIET_DB).max(percentile(&beside, 10) + ROOM_DB);
+        let outside = quiet.max(loud_level(&beside) - VOICE_DB);
+        if beside.is_empty() || level(&[&before[before.len() - 2..], &after[..2]].concat()) <= outside {
             return Some(r);
         }
         let Ok(power) = speech.power(from, to) else { return Some(r) };
         let block = |t: i64| (((t - from).max(0) / inputs::LEVEL_BLOCK_US) as usize).min(power.len());
         let time = |i: usize| from + i as i64 * inputs::LEVEL_BLOCK_US;
-        let around = (AROUND_US / inputs::LEVEL_BLOCK_US) as usize;
         let (first, last) = (block(r.start_us), block(r.end_us));
         // No edge leaves its clip, or a sliver of it would stay beside the cut.
-        let furthest = edges.iter().copied().filter(|&e| e >= r.start_us).min().map_or(last, block).min(last);
-        let nearest = edges.iter().copied().filter(|&e| e <= r.end_us).max().map_or(first, block).max(first);
+        let furthest = edges().filter(|&e| e >= r.start_us).min().map_or(last, block).min(last);
+        let nearest = edges().filter(|&e| e <= r.end_us).max().map_or(first, block).max(first);
         let (mut a, mut b, mut outside_voice) = (first, last, None);
         loop {
             let range = TimeRange {
@@ -394,22 +402,18 @@ pub fn clear_of_voice(
             if range.end_us - range.start_us < SHORTEST_CUT_US {
                 return outside_voice;
             }
-            let (left, right) = (&power[a.saturating_sub(around)..a], &power[b..(b + around).min(power.len())]);
-            let levels = inputs::levels(&[left, right].concat());
-            let beside = |sound: &[f64]| 10.0 * (sound.iter().sum::<f64>() / sound.len() as f64).max(1e-12).log10();
-            let ends = beside(&left[left.len().saturating_sub(2)..]);
-            let starts = beside(&right[..right.len().min(2)]);
+            let (ends, starts) = (level(&power[a - 2..a]), level(&power[b..b + 2]));
             let (left_moves, right_moves) = (a < furthest, b > nearest);
             // A take that breaks off in its voice where its clip ends did so before, so only the other side counts.
             let met = match (ends >= starts, left_moves, right_moves) {
-                (true, true, _) | (false, _, true) => levels[left.len()],
+                (true, true, _) | (false, _, true) => level(&[&power[a - 2..a], &power[b..b + 2]].concat()),
                 (true, false, _) => starts,
                 (false, _, false) => ends,
             };
-            if met <= quiet_level(&levels) {
+            if met <= quiet {
                 return Some(range);
             }
-            if met <= loud_level(&levels) - VOICE_DB {
+            if met <= outside {
                 outside_voice.get_or_insert(range);
             }
             if left_moves && (ends >= starts || !right_moves) {
@@ -450,14 +454,14 @@ pub fn sound(
                 let fix = if kept.is_empty() { "trim it away".to_owned() } else { format!("keep {kept} whole") };
                 return Some((t, Some(format!("takes part of {split}; {fix}"))));
             }
-            let (from, to) = ((t - AROUND_US).max(0), (t + AROUND_US).min(project.duration_us()));
+            let (from, to) = ((t - 300_000).max(0), (t + 300_000).min(project.duration_us()));
             // Nothing is joined where the video starts or ends.
             if t <= 0 || t >= project.duration_us() {
                 return None;
             }
             let levels = ready.then(|| inputs::speech_levels(project, cache, from, to).ok()).flatten()?;
             let here = (((t - from) / inputs::LEVEL_BLOCK_US) as usize).min(levels.len().checked_sub(1)?);
-            in_voice(&levels, here).then_some((t, None))
+            (levels[here] > quiet_level(&levels) && levels[here] > loud_level(&levels) - VOICE_DB).then_some((t, None))
         })
         .collect()
 }

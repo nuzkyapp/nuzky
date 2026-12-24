@@ -623,12 +623,12 @@ mod tests {
     }
 
     /// An "uh" recognition did not write fills the second pause, starts the third, where a song begins, and ends the
-    /// fourth.
+    /// fourth. The room is never silent, and an end card follows the talk.
     #[test]
     fn remove_pauses_leaves_a_voice_in_a_pause_whole_and_a_pause_the_user_picks_goes() {
         let (dir, host) = fixture();
         let talk = host.session.state().unwrap().project.assets[0].clone();
-        let mut samples = vec![0f32; 10 * 48_000 * nuzky_engine::model::CHANNELS];
+        let mut samples = vec![0.002f32; 10 * 48_000 * nuzky_engine::model::CHANNELS];
         let words = (0..8).map(|i| (500 + i * 1_000, 900 + i * 1_000));
         for (from, to) in words.chain([(1_900, 2_500), (2_900, 3_150), (4_250, 4_500)]) {
             samples[from * 48 * nuzky_engine::model::CHANNELS..to * 48 * nuzky_engine::model::CHANNELS].fill(0.1);
@@ -639,8 +639,15 @@ mod tests {
 
         let song = host.session.state().unwrap().project.tracks[1].clips[0].id.clone();
         let trim = EditCmd::TrimClip { clip_id: song, start_us: 3_100_000, duration_us: 5_000_000, source_in_us: None };
-        host.session.edit(vec![trim], None, Expect::default()).unwrap();
+        let card = nuzky_engine::model::Asset { has_audio: false, ..file(&dir, "card", AssetKind::Image) };
+        let cards = vec![
+            EditCmd::AddAssets { assets: vec![card] },
+            EditCmd::AddClip { asset_id: "card".into(), start_us: None, track_id: None },
+        ];
+        host.session.edit([vec![trim], cards].concat(), None, Expect::default()).unwrap();
 
+        let slow = view_at(&host, Tightness { after_word_us: 400_000, ..PAUSES }, None).unwrap();
+        assert_eq!(slow.pauses.last().unwrap().removes_us, 1_800_000);
         let shown = view_at(&host, PAUSES, None).unwrap();
         let removes: Vec<i64> = shown.pauses.iter().map(|p| p.removes_us).collect();
         assert_eq!(
