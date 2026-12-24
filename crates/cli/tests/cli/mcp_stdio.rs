@@ -1450,7 +1450,7 @@ fn the_tools_every_request_carries_stay_small() {
         let tool = tools.iter().find(|tool| tool["name"] == *name).unwrap();
         tool["_meta"]["nuzky/topics"].as_array().unwrap().is_empty()
     });
-    assert_eq!(held, ["relink_media", "transcribe", "list_speech_models"], "tools no topic brings");
+    assert_eq!(held, ["relink_media", "list_speech_models", "transcribe"], "tools no topic brings");
 }
 
 #[test]
