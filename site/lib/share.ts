@@ -10,6 +10,6 @@ const image = (src: string) => ({ url: src, width: 2400, height: 1260, alt });
 export function shareMetadata(path: string, title: string, description: string, type: "article" | "website" = "article"): Metadata {
   return {
     openGraph: { title, description, url: url + path, siteName: "Nuzky", type, locale: "en_US", images: [image("/opengraph-image.jpg")] },
-    twitter: { card: "summary_large_image", title, description, images: [image("/twitter-image.jpg")] },
+    twitter: { card: "summary_large_image", title, description },
   };
 }

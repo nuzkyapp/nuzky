@@ -1,18 +1,16 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Check } from "lucide-react";
-import { EditorMock, MOCK_H, MOCK_W } from "./EditorMock";
 import { FaqList } from "./Faq";
-import { Fit } from "./Fit";
 import { Footer } from "./Footer";
-import { HeroDownload } from "./GetNuzky";
-import { JsonLd } from "./JsonLd";
+import { JsonLd, breadcrumbs, faqPage } from "./JsonLd";
 import { Nav } from "./Nav";
+import { PageHeader } from "./PageHeader";
 import { SectionHeading } from "./SectionHeading";
 import { comparisons } from "@/lib/comparisons";
 import { guide, guides } from "@/lib/guides";
 import { shareMetadata } from "@/lib/share";
-import { getRelease, url } from "@/lib/site";
+import { url } from "@/lib/site";
 
 export function guideMetadata(path: string): Metadata {
   const g = guide(path);
@@ -39,24 +37,14 @@ const structuredData = (path: string) => {
         isPartOf: { "@id": `${url}/#website` },
         about: { "@id": `${url}/#app` },
       },
-      {
-        "@type": "BreadcrumbList",
-        itemListElement: [
-          { "@type": "ListItem", position: 1, name: "Nuzky", item: url },
-          { "@type": "ListItem", position: 2, name: g.name, item: url + path },
-        ],
-      },
-      {
-        "@type": "FAQPage",
-        mainEntity: g.faq.map(({ q, a }) => ({ "@type": "Question", name: q, acceptedAnswer: { "@type": "Answer", text: a } })),
-      },
+      breadcrumbs(path, g.name),
+      faqPage(g.faq),
     ],
   };
 };
 
-export async function GuidePage({ path }: { path: string }) {
+export function GuidePage({ path }: { path: string }) {
   const g = guide(path);
-  const release = await getRelease();
   const others = [...guides.filter((o) => o.path !== path), ...comparisons];
   return (
     <>
@@ -64,22 +52,7 @@ export async function GuidePage({ path }: { path: string }) {
       <Nav base="/" />
       <main>
         <div className="mx-auto w-full max-w-[1240px] px-5">
-          <header className="flex flex-col items-center pt-16 text-center sm:pt-24">
-            <h1 className="heading-xl">
-              {g.heading[0]}
-              <br />
-              <span className="text-subtle">{g.heading[1]}</span>
-            </h1>
-            <p className="mt-7 max-w-[720px] text-[17px] text-muted sm:text-[20px]">{g.intro}</p>
-            <div className="mt-10 w-full">
-              <HeroDownload release={release} base="/" />
-            </div>
-            <Fit width={MOCK_W} height={MOCK_H} className="mt-10 sm:mt-12">
-              <div className="relative size-full rounded-[14px] shadow-[0_50px_140px_rgb(0_0_0/0.9),0_0_0_1px_rgb(255_255_255/0.08)]">
-                <EditorMock focus={g.focus} />
-              </div>
-            </Fit>
-          </header>
+          <PageHeader heading={g.heading} intro={g.intro} focus={g.focus} />
 
           <section className="pt-28 sm:pt-[150px]">
             <SectionHeading center first={g.stepsHeading[0]} second={g.stepsHeading[1]} />

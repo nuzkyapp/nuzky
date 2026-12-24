@@ -10,13 +10,7 @@ ARCHIVE="$ROOT/ffmpeg-$VERSION.tar.xz"
 JOBS="$(sysctl -n hw.ncpu)"
 
 mkdir -p "$ROOT/build"
-if [ ! -f "$ARCHIVE" ]; then
-  curl --fail --location --connect-timeout 15 --max-time 120 --retry 2 \
-    "https://ffmpeg.org/releases/ffmpeg-$VERSION.tar.xz" --output "$ARCHIVE.part"
-  echo "$SHA256  $ARCHIVE.part" | shasum -a 256 --check
-  mv "$ARCHIVE.part" "$ARCHIVE"
-fi
-echo "$SHA256  $ARCHIVE" | shasum -a 256 --check
+bash scripts/fetch-archive.sh "https://ffmpeg.org/releases/ffmpeg-$VERSION.tar.xz" "$SHA256" "$ARCHIVE"
 
 for SLICE in ios-arm64 ios-arm64-simulator; do
   PREFIX="$ROOT/$SLICE"
