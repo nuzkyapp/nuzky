@@ -1715,16 +1715,8 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
-/// Writes beside the target first, so a reader never sees half a file.
 fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
-    let name = path.file_name().context("A style file needs a name")?.to_string_lossy();
-    let tmp = path.with_file_name(format!(".{name}.{}.part", std::process::id()));
-    fs::write(&tmp, bytes)
-        .and_then(|()| fs::rename(&tmp, path))
-        .inspect_err(|_| {
-            let _ = fs::remove_file(&tmp);
-        })
-        .with_context(|| format!("Cannot write {}", path.display()))
+    nuzky_engine::replace::write_whole(path, bytes).with_context(|| format!("Cannot write {}", path.display()))
 }
 
 fn write_style(path: &Path, text: Option<&str>) -> Result<()> {

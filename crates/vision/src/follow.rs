@@ -13,7 +13,7 @@ use nuzky_engine::{
     Project, Renderer, Wait,
     edit::EditCmd,
     effects::framing_at,
-    model::{AssetKind, ClipContent, Ease, Keyframe, TrackKind, Transform},
+    model::{Ease, Keyframe, Transform},
 };
 
 use crate::frame::Frame;
@@ -50,21 +50,7 @@ pub fn follow(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Followed> {
-    let clip = project
-        .tracks
-        .iter()
-        .filter(|t| t.kind == TrackKind::Video)
-        .flat_map(|t| &t.clips)
-        .find(|c| c.id == clip_id)
-        .with_context(|| format!("CLIP_NOT_FOUND: {clip_id}"))?;
-    let asset = match &clip.content {
-        ClipContent::Media { asset_id, .. } => project.asset(asset_id).filter(|a| a.kind == AssetKind::Video),
-        ClipContent::Text { .. }
-        | ClipContent::Adjustment { .. }
-        | ClipContent::Shape { .. }
-        | ClipContent::Graphic { .. } => None,
-    }
-    .with_context(|| format!("INVALID_ARGUMENTS: {clip_id} is not a video clip; only a video's picture moves"))?;
+    let (clip, asset) = crate::clicks::video_clip(project, clip_id)?;
     ensure!(clip.contains(at_us), "INVALID_RANGE: at_us must be inside the clip, {}..{}", clip.start_us, clip.end_us());
     // Only the part of the box on the picture counts.
     let [x, y] = [region[0].max(0.0), region[1].max(0.0)];

@@ -411,17 +411,6 @@ impl CoverExport {
     ) -> Result<Self, String> {
         let kind = ImageKind::of(&out).ok_or("Save the cover as a .png or .jpg file.")?;
         crate::export::check_destination(&out, replace_existing)?;
-        Self::checked(project, format, out, kind, replace_existing)
-    }
-
-    /// The checks of `prepare` that read the project, for a shell that checked the file first.
-    pub fn checked(
-        project: Project,
-        format: ThumbnailFormat,
-        out: PathBuf,
-        kind: ImageKind,
-        replace_existing: bool,
-    ) -> Result<Self, String> {
         let thumbnail = project.thumbnail(format).cloned().ok_or("Make the cover first.")?;
         nuzky_engine::export::check_source_path(&project, &out).map_err(|e| format!("{e:#}"))?;
         if let Some(name) = cover_missing(&project, &thumbnail).first() {

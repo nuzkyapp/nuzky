@@ -195,12 +195,7 @@ fn save(cache_dir: &Path, asset: &Asset, found: Looks) -> Result<()> {
     all.said.extend(found.said);
     let dir = path.parent().context("No looks directory")?;
     std::fs::create_dir_all(dir).context("CACHE_UNAVAILABLE: creating the looks cache")?;
-    let tmp = dir.join(format!(".{}.part", nuzky_engine::edit::new_id()));
-    let written = std::fs::write(&tmp, serde_json::to_vec(&all)?).and_then(|()| std::fs::rename(&tmp, &path));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written.context("CACHE_UNAVAILABLE: saving looks")
+    nuzky_engine::replace::write_whole(&path, serde_json::to_vec(&all)?).context("CACHE_UNAVAILABLE: saving looks")
 }
 
 /// Those of `times` not looked at yet with what `eyes` can see.

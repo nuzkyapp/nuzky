@@ -131,18 +131,9 @@ pub fn off(project: &Project) -> Project {
     only(project, &[])
 }
 
-/// The project with only the clips that show around `t_us` enhanced, for one frame of it. A transition shows a clip up to
-/// this long before its start and past its end.
+/// The project with only the clips that the frame at `t_us` shows enhanced.
 pub fn around(project: &Project, t_us: i64) -> Project {
-    const NEAR_US: i64 = 3_000_000;
-    let mut own = project.clone();
-    for clip in own.tracks.iter_mut().flat_map(|t| &mut t.clips) {
-        let near = clip.start_us - NEAR_US <= t_us && t_us < clip.end_us() + NEAR_US;
-        if let ClipContent::Media { enhance, .. } = &mut clip.content {
-            *enhance &= near;
-        }
-    }
-    own
+    within(project, t_us, crate::render::settled(project, t_us))
 }
 
 /// The project with only the clips enhanced that show at some moment from `from_us` to `to_us`, both included.

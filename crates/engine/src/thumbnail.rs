@@ -545,14 +545,7 @@ pub fn jpeg(rgba: &[u8], w: u32, h: u32, quality: i32) -> Result<Vec<u8>> {
 /// Writes `bytes` beside `out` as a `.nuzky-part-*` file and moves it into place, refusing an existing file
 /// unless `replace_existing`.
 pub fn save(out: &Path, bytes: &[u8], replace_existing: bool, cancel: &AtomicBool) -> Result<()> {
-    let tmp = out.with_file_name(format!(
-        ".nuzky-part-{}.{}",
-        uuid::Uuid::new_v4(),
-        match ImageKind::of(out) {
-            Some(ImageKind::Jpeg) => "jpg",
-            _ => "png",
-        }
-    ));
+    let tmp = out.with_file_name(format!(".nuzky-part-{}.part", uuid::Uuid::new_v4()));
     let result = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

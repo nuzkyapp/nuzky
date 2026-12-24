@@ -379,13 +379,13 @@ pub fn export(
     remove_abandoned_parts(out);
     prepare_sound(project, cache_dir, cancel)?;
     let measured = if let Some(format) = sound {
-        write_beside_as(out, format.ext(), options.replace_existing, cancel, |tmp| {
+        write_beside(out, format.ext(), options.replace_existing, cancel, |tmp| {
             write_sound(project, cache_dir, tmp, format, options.audio_loudness, cancel, &mut progress, span)
         })?
     } else {
         // A clip with a background needs its person outlines made first (`nuzky_vision::matte::prepare`).
         crate::matte::check(cache_dir, &waited_for(project, options)?)?;
-        write_beside_as(out, options.video_codec().ext(), options.replace_existing, cancel, |tmp| {
+        write_beside(out, options.video_codec().ext(), options.replace_existing, cancel, |tmp| {
             encode(project, cache_dir, tmp, options, cancel, &mut progress, span)
         })?
     };
@@ -537,19 +537,9 @@ pub(crate) fn prepare_sound(project: &Project, cache_dir: &Path, cancel: &Atomic
     Ok(())
 }
 
-/// Writes `out` through a temporary `.nuzky-part-*` file beside it, so rename stays on the same filesystem and
-/// nothing half written ever has its name.
+/// Writes `out` through a temporary `.nuzky-part-*` file beside it with the extension `ext`, so rename stays on the same
+/// filesystem and nothing half written ever has its name.
 pub(crate) fn write_beside<T>(
-    out: &Path,
-    replace_existing: bool,
-    cancel: &AtomicBool,
-    write: impl FnOnce(&Path) -> Result<T>,
-) -> Result<T> {
-    write_beside_as(out, "mp4", replace_existing, cancel, write)
-}
-
-/// `write_beside` for a file of another kind, which the temporary file's extension `ext` names.
-fn write_beside_as<T>(
     out: &Path,
     ext: &str,
     replace_existing: bool,
@@ -632,13 +622,9 @@ pub fn heard_clips(project: &Project) -> impl Iterator<Item = &Clip> {
 
 /// Writes `text` to `out` through a temporary file beside it, replacing a file there only with `replace_existing`.
 pub fn write_text(text: &str, out: &Path, replace_existing: bool) -> Result<()> {
-    let tmp = out.with_file_name(format!(".nuzky-part-{}.txt", uuid::Uuid::new_v4()));
-    std::fs::write(&tmp, text).with_context(|| format!("Cannot write {}", tmp.display()))?;
-    let result = publish(&tmp, out, replace_existing, &AtomicBool::new(false));
-    if result.is_err() {
-        std::fs::remove_file(&tmp).ok();
-    }
-    result
+    write_beside(out, "txt", replace_existing, &AtomicBool::new(false), |tmp| {
+        std::fs::write(tmp, text).with_context(|| format!("Cannot write {}", tmp.display()))
+    })
 }
 
 pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<()> {

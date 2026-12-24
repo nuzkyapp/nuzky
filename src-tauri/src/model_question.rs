@@ -32,7 +32,7 @@ pub fn answer_model_question(app: AppHandle, id: String, download: bool, model: 
     let (job_id, model_kind) = (download.job_id.clone(), download.kind);
     let worker_app = app.clone();
     let spawned = std::thread::Builder::new().name("model-question".into()).spawn(move || {
-        let (kind, label) = download.job();
+        let (kind, label) = download.kind.job();
         let mut rep = Reporter::new(&worker_app, &download.job_id, kind, label.into());
         let result = download.run(&mut |p, phase| rep.progress(p, phase));
         let failed = result.as_ref().err().map(|error| format!("{error:#}"));

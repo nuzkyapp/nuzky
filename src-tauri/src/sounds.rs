@@ -26,6 +26,8 @@ impl Sounds {
     }
 }
 
+const EVENT: &str = "sound-progress";
+
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct Progress<'a> {
@@ -33,12 +35,12 @@ struct Progress<'a> {
     progress: f32,
 }
 
-fn progress<'a>(app: &'a AppHandle, id: &'a str) -> impl FnMut(f32) + 'a {
+pub(crate) fn progress<'a>(app: &'a AppHandle, event: &'a str, id: &'a str) -> impl FnMut(f32) + 'a {
     let mut last = -1.0f32;
     move |p| {
         if p - last >= 0.02 || p >= 1.0 {
             last = p;
-            app.emit("sound-progress", Progress { id, progress: p }).ok();
+            app.emit(event, Progress { id, progress: p }).ok();
         }
     }
 }
@@ -86,7 +88,7 @@ pub async fn install_ytdlp(app: AppHandle) -> CmdResult<()> {
         downloads.insert(ID.into(), cancel.clone());
     }
     let app2 = app.clone();
-    let result = blocking(move || nuzky_mcp::youtube::install(&cancel, progress(&app2, ID))).await;
+    let result = blocking(move || nuzky_mcp::youtube::install(&cancel, progress(&app2, EVENT, ID))).await;
     state.sounds.downloads.lock().unwrap().remove(ID);
     result
 }
@@ -116,7 +118,7 @@ pub struct PreviewStarted {
 pub async fn sound_preview(app: AppHandle, id: String) -> CmdResult<PreviewStarted> {
     let (app2, id2) = (app.clone(), id.clone());
     play(app, id, move |cache, stop| {
-        Ok(sounds::fetch(&id2, cache, || stop.load(Ordering::Relaxed), progress(&app2, &id2))?.0)
+        Ok(sounds::fetch(&id2, cache, || stop.load(Ordering::Relaxed), progress(&app2, EVENT, &id2))?.0)
     })
     .await
 }
@@ -195,9 +197,10 @@ pub async fn sound_add(
                 return Err("BUSY: this sound is already being added".into());
             }
             let (cache, app2, id2) = (state.cache_dir.clone(), app.clone(), id.clone());
-            let result =
-                blocking(move || sounds::asset(&id2, &cache, || cancel.load(Ordering::Relaxed), progress(&app2, &id2)))
-                    .await;
+            let result = blocking(move || {
+                sounds::asset(&id2, &cache, || cancel.load(Ordering::Relaxed), progress(&app2, EVENT, &id2))
+            })
+            .await;
             state.sounds.downloads.lock().unwrap().remove(&id);
             Some(result?)
         }

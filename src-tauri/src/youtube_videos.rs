@@ -10,10 +10,11 @@ use nuzky_engine::model::{Asset, Part};
 use nuzky_mcp::videos::{self, Video};
 use nuzky_session::Expect;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::engine::{Engine, Msg};
 use crate::preview_server::PreviewServer;
+use crate::sounds::{blocking, progress};
 use crate::{AppState, CmdResult, Filmstrip, Snapshot, err};
 
 const PICTURE: &str = "youtube-picture";
@@ -36,17 +37,6 @@ impl YoutubeVideos {
             && self.preview.lock().unwrap().is_none()
             && self.adding.lock().unwrap().is_empty()
     }
-}
-
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-struct Progress<'a> {
-    id: &'a str,
-    progress: f32,
-}
-
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> CmdResult<T> {
-    tauri::async_runtime::spawn_blocking(work).await.map_err(err)?.map_err(err)
 }
 
 /// The video a YouTube link points at: title, channel and length.
@@ -78,13 +68,7 @@ pub async fn youtube_video_fetch(app: AppHandle, id: String) -> CmdResult<VideoP
     state.youtube.preview.lock().unwrap().take();
     let (cache, app2, stop) = (state.cache_dir.clone(), app.clone(), cancel.clone());
     let result = blocking(move || {
-        let mut last = -1.0f32;
-        let download = videos::fetch(&id, &cache, &stop, |p| {
-            if p - last >= 0.01 || p >= 1.0 {
-                last = p;
-                app2.emit("youtube-video-progress", Progress { id: &id, progress: p }).ok();
-            }
-        })?;
+        let download = videos::fetch(&id, &cache, &stop, progress(&app2, "youtube-video-progress", &id))?;
         let picture = nuzky_engine::media::probe(&download.picture, PICTURE.into())?;
         let sound = nuzky_engine::media::probe(&download.sound, SOUND.into())?;
         nuzky_engine::audio::ensure_pcm(&cache, &sound, |_| nuzky_session::jobs::check_cancel(&stop))?;

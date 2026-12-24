@@ -51,13 +51,6 @@ pub enum Sides {
     One(NumSpec),
 }
 
-#[derive(Deserialize, Clone, Debug)]
-#[serde(untagged)]
-pub enum Size {
-    One(NumSpec),
-    Each(Vec<NumSpec>),
-}
-
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum Front {
@@ -249,7 +242,7 @@ pub struct ObjectSpec {
     /// bottom as shares of the frame.
     pub keep: Option<[f32; 4]>,
 
-    pub size: Option<Size>,
+    pub size: Option<Sides>,
     pub depth: Option<NumSpec>,
     pub bevel: Option<NumSpec>,
     pub radius: Option<NumSpec>,

@@ -244,11 +244,5 @@ fn write_png(path: &Path, (width, height): (u32, u32), alpha: &[u8]) -> Result<(
     let mut encoder = png::Encoder::new(&mut bytes, width, height);
     encoder.set_color(png::ColorType::Grayscale);
     encoder.write_header()?.write_image_data(alpha).context("Encoding the mask")?;
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = dir.join(format!(".{name}.{}.part", nuzky_engine::edit::new_id()));
-    let result = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result.context("Writing the mask")
+    nuzky_engine::replace::write_whole(path, &bytes).context("Writing the mask")
 }

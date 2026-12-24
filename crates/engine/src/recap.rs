@@ -299,7 +299,7 @@ pub fn render(
         ensure_pcm(cache_dir, asset, |_| check_cancel(cancel))?;
     }
     crate::matte::check(cache_dir, &recap.after)?;
-    let drawn_without = write_beside(out, options.replace_existing, cancel, |tmp| {
+    let drawn_without = write_beside(out, "mp4", options.replace_existing, cancel, |tmp| {
         encode(recap, cache_dir, tmp, options.end_card, cancel, &mut progress)
     })?;
     if let Some(text) = credits {

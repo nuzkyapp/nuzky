@@ -1,4 +1,5 @@
-//! Replacing a file on Windows, which refuses while another program holds it open without sharing its deletion.
+//! Writing a file whole, and replacing one on Windows, which refuses while another program holds it open without
+//! sharing its deletion.
 
 use std::io::{Error, Result};
 use std::path::Path;
@@ -18,6 +19,15 @@ pub fn replace(from: &Path, to: &Path, patience: Duration) -> Result<()> {
 /// Removes the file at `path` with the same patience.
 pub fn remove(path: &Path, patience: Duration) -> Result<()> {
     once_let_go(patience, || std::fs::remove_file(path))
+}
+
+/// Writes a file beside `path` and renames it into place, so a reader never sees half of it, a failure leaves nothing
+/// behind and a hard link to the old file keeps its contents.
+pub fn write_whole(path: &Path, bytes: impl AsRef<[u8]>) -> Result<()> {
+    let part = path.with_file_name(format!(".nuzky-part-{}.part", crate::edit::new_id()));
+    std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, path)).inspect_err(|_| {
+        std::fs::remove_file(&part).ok();
+    })
 }
 
 fn once_let_go(patience: Duration, change: impl Fn() -> Result<()>) -> Result<()> {

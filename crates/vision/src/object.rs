@@ -451,12 +451,8 @@ impl Trail {
                 put(&frame.tokens);
             }
         }
-        let part = path.with_extension(format!("{}.part", nuzky_engine::edit::new_id()));
-        let written = std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, path));
-        if written.is_err() {
-            std::fs::remove_file(&part).ok();
-        }
-        written.context("CACHE_UNAVAILABLE: writing what the model remembers of an object")
+        nuzky_engine::replace::write_whole(path, bytes)
+            .context("CACHE_UNAVAILABLE: writing what the model remembers of an object")
     }
 
     /// `None` when there is none or it is damaged, so the track starts at its mark again.

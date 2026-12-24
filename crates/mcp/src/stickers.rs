@@ -211,18 +211,8 @@ fn picture(pick: Pick, dir: &Path) -> Result<PathBuf> {
         let png = render(svg, 1024)?;
         std::fs::create_dir_all(dir)
             .with_context(|| format!("Could not create the sticker library {}", dir.display()))?;
-        let tmp = dir.join(format!(".nuzky-part-{}", new_id()));
-        let result = (|| -> Result<()> {
-            let mut file = std::fs::File::create(&tmp)?;
-            file.write_all(&png)?;
-            file.sync_all()?;
-            if !path.exists() {
-                std::fs::rename(&tmp, &path)?;
-            }
-            Ok(())
-        })();
-        std::fs::remove_file(&tmp).ok();
-        result.with_context(|| format!("Could not save the sticker's picture in {}", dir.display()))?;
+        crate::sounds::publish(&path, |file| Ok(file.write_all(&png)?))
+            .with_context(|| format!("Could not save the sticker's picture in {}", dir.display()))?;
     }
     dunce::canonicalize(path).context("Resolving sticker PNG")
 }

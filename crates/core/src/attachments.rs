@@ -94,8 +94,6 @@ pub fn model_image(cache: &Path, path: &Path) -> anyhow::Result<PathBuf> {
         .ok_or_else(|| anyhow::anyhow!("No picture"))?;
     let bytes = nuzky_engine::thumbnail::encode_rgba(&rgba, width, height, ImageKind::Jpeg)?;
     std::fs::create_dir_all(out.parent().unwrap())?;
-    let part = out.with_extension(format!("part-{}", uuid::Uuid::new_v4()));
-    std::fs::write(&part, bytes)?;
-    std::fs::rename(&part, &out)?;
+    nuzky_engine::replace::write_whole(&out, bytes)?;
     Ok(out)
 }
