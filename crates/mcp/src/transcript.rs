@@ -651,6 +651,10 @@ impl UnavailableTranscript {
     }
 }
 
+/// Silence in the file after which a finished sentence is not gone on with, though recognition wrote on in small letters,
+/// as it does when someone else answers.
+const NEW_SENTENCE_PAUSE_US: i64 = 1_000_000;
+
 #[derive(Default)]
 pub struct Derived {
     /// The words of each heard file, as the project's corrections read them.
@@ -701,9 +705,10 @@ impl Derived {
         self.originals.get(&(word.asset_id.clone(), word.source_start_us, word.text.clone())).map(String::as_str)
     }
 
-    /// The words as captions show them: one that opens a sentence only because a cut took the words before it, or that
-    /// opens the video, gets a capital. A corrected word keeps the form it was given, and one that goes on from the word
-    /// before it in the file keeps the form recognised, so what follows "např." stays small.
+    /// The words as captions show them: one that opens a sentence only because a cut took the words before it, that
+    /// opens the video, or that follows a finished sentence and a long pause in the file, gets a capital. A corrected
+    /// word keeps the form it was given, and any other that goes on from the word before it in the file keeps the form
+    /// recognised, so what follows "např." stays small.
     pub fn caption_words(&self) -> Vec<TimelineWord> {
         let language = Language::of(self.words.iter().map(|w| w.text.as_str()));
         let goes_on = |i: usize| {
@@ -718,9 +723,18 @@ impl Derived {
                     })
             })
         };
+        let after_pause = |i: usize| {
+            let word = &self.words[i];
+            let said = self.sources.get(&word.asset_id).into_iter().flatten();
+            said.filter(|w| w.start_us < word.source_start_us && !w.text.trim().is_empty())
+                .max_by_key(|w| w.start_us)
+                .is_some_and(|before| {
+                    word.source_start_us - before.end_us >= NEW_SENTENCE_PAUSE_US && finishes(&before.text, language)
+                })
+        };
         let opens = |i: usize| match i.checked_sub(1) {
             None => true,
-            Some(before) => finishes(&self.words[before].text, language) && !goes_on(i),
+            Some(before) => finishes(&self.words[before].text, language) && (!goes_on(i) || after_pause(i)),
         };
         let mut words = self.words.clone();
         for (i, word) in words.iter_mut().enumerate() {
@@ -3405,7 +3419,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_caption_whose_sentence_lost_its_start_to_a_cut_opens_with_a_capital() {
-        // `[…]` is cut out; each word takes half a second.
+        // `[…]` is cut out; each word takes half a second, as does each `~` of silence.
         let shown = |said: &str, corrected: Option<(&str, &str)>| {
             let (mut project, mut sources) = fixture();
             let (mut words, mut cuts, mut cut) = (Vec::new(), Vec::new(), false);
@@ -3417,6 +3431,9 @@ pub(crate) mod tests {
                 }
                 cut &= !token.ends_with(']');
                 let text = token.trim_matches(['[', ']']).to_owned();
+                if text == "~" {
+                    continue;
+                }
                 words.push(Word { start_us: start_us + 50_000, end_us: start_us + 450_000, text, probability: 1.0 });
             }
             sources.insert("talk".into(), words);
@@ -3447,12 +3464,18 @@ pub(crate) mod tests {
             ("They left [the room] because of the light", "They left because of the light"),
             ("I saw Dr. [uh] what is it, e.g. the light", "I saw Dr. what is it, e.g. the light"),
             ("Je to např. [tady] že to je 3. [no] ledna", "Je to např. že to je 3. ledna"),
+            ("I'm just hopeful. [~ ~ ~] how long is it", "I'm just hopeful. How long is it"),
+            ("Tak jo. ~ ~ ~ jak to jde", "Tak jo. Jak to jde"),
+            ("They left. [~] because of the light [~ ~ ~] and it", "They left. because of the light and it"),
+            ("It is Dr. [~ ~ ~] what. ~ ~ ~ iPhone", "It is Dr. what. iPhone"),
+            ("Je to např. [~ ~ ~] že to je 3. ~ ~ ~ ledna", "Je to např. že to je 3. ledna"),
         ] {
             assert_eq!(shown(said, None), captions);
         }
-        let said = "They left. [Because] because of the light";
-        assert_eq!(shown(said, Some(("because", "cause"))), "They left. cause of the light");
-        assert_eq!(shown(said, Some(("because", "because,"))), "They left. because, of the light");
+        for said in ["They left. [Because] because of the light", "They left. [~ ~ ~] because of the light"] {
+            assert_eq!(shown(said, Some(("because", "cause"))), "They left. cause of the light");
+            assert_eq!(shown(said, Some(("because", "because,"))), "They left. because, of the light");
+        }
     }
 
     #[test]
