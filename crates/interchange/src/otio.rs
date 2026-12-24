@@ -1,7 +1,7 @@
 //! OpenTimelineIO's own JSON (.otio), read with serde alone: Timeline.1, Stack.1, Track.1, Clip.1 and
-//! Clip.2, Gap.1, Transition.1, RationalTime.1, TimeRange.1, ExternalReference.1, Marker.1 and
-//! Marker.2, and the time warps LinearTimeWarp.1 and FreezeFrame.1. OTIO has no standard for framing,
-//! volume or titles; a clip from a GeneratorReference with a `text` parameter is the only text read.
+//! Clip.2, Gap.1, Transition.1, RationalTime.1, TimeRange.1, ExternalReference.1, and the time warps
+//! LinearTimeWarp.1 and FreezeFrame.1. OTIO has no standard for framing, volume or titles; a clip from a
+//! GeneratorReference with a `text` parameter is the only text read.
 //! Nuzky writes the same objects, and keeps what OTIO has no standard for under `metadata.nuzky`, which
 //! it reads back: the frame size, volume, sound fades, framing, its own transitions and muted tracks.
 
@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 
 use crate::rate::Rate;
 use crate::{
-    ImportedTimeline, Keyframe, Marker, MediaClip, Placed, Read, Tally, Tally as Unread, TextClip, Track, TrackKind,
-    Transform, Transition, TransitionKind, Written, local_path, placed,
+    ImportedTimeline, Keyframe, MediaClip, Placed, Read, Tally, Tally as Unread, TextClip, Track, TrackKind, Transform,
+    Transition, TransitionKind, Written, local_path, placed,
 };
 
 /// Times further from zero than this, eleven days, are no timeline's.
@@ -143,17 +143,6 @@ struct OtioTransition {
 }
 
 #[derive(Deserialize)]
-struct OtioMarker {
-    #[serde(default)]
-    name: Option<String>,
-    marked_range: TimeRange,
-    #[serde(default)]
-    color: Option<String>,
-    #[serde(default)]
-    comment: Option<String>,
-}
-
-#[derive(Deserialize)]
 struct Effect {
     #[serde(default)]
     time_scalar: Option<f64>,
@@ -265,7 +254,7 @@ pub fn read(bytes: &[u8], folder: &Path) -> Result<Read> {
         unread.add("The timeline's own in and out points");
     }
     effects(&stack.effects, &mut unread);
-    markers(&stack.markers, 0, 0, 1.0, &mut out.markers, &mut unread);
+    markers(&stack.markers, &mut unread);
     for child in &stack.children {
         match schema(child) {
             "Track" => {
@@ -312,7 +301,7 @@ fn track(value: &Value, folder: &Path, out: &mut ImportedTimeline, unread: &mut 
         unread.add("A track's own in and out points");
     }
     effects(&track.effects, unread);
-    markers(&track.markers, 0, 0, 1.0, &mut out.markers, unread);
+    markers(&track.markers, unread);
     // A track turned off is not in the cut: its picture is not seen, its sound not heard.
     let off = !track.enabled;
     let mut read = Track {
@@ -330,8 +319,8 @@ fn track(value: &Value, folder: &Path, out: &mut ImportedTimeline, unread: &mut 
             "Clip" => {
                 let clip: Clip = parse(child)?;
                 let name = clip.name.clone().unwrap_or_default();
-                let duration = clip_item(clip, start_us, folder, &mut read, &mut out.markers, unread)
-                    .with_context(|| format!("clip {name}"))?;
+                let duration =
+                    clip_item(clip, start_us, folder, &mut read, unread).with_context(|| format!("clip {name}"))?;
                 if let Some(t) = transition.take() {
                     match read.clips.last_mut().filter(|c| c.start_us == start_us) {
                         Some(clip) => clip.transition_in = Some(t),
@@ -395,14 +384,7 @@ fn length(value: &Value) -> Result<i64> {
 }
 
 /// Reads a clip that starts at `start_us` and returns how long it lasts on the track.
-fn clip_item(
-    clip: Clip,
-    start_us: i64,
-    folder: &Path,
-    track: &mut Track,
-    markers_out: &mut Vec<Marker>,
-    unread: &mut Unread,
-) -> Result<i64> {
+fn clip_item(clip: Clip, start_us: i64, folder: &Path, track: &mut Track, unread: &mut Unread) -> Result<i64> {
     let name = clip.name.unwrap_or_default();
     let kept = kept(&clip.metadata);
     let key = clip.active_media_reference_key.as_deref().unwrap_or("DEFAULT_MEDIA");
@@ -424,7 +406,7 @@ fn clip_item(
         }
     }
     ensure!(speed.is_finite(), "its speed is {speed}");
-    markers(&clip.markers, start_us, source_start, speed, markers_out, unread);
+    markers(&clip.markers, unread);
     let Some(media_reference) = parsed else {
         unread.add("A clip without media");
         return Ok(duration_us);
@@ -510,26 +492,8 @@ fn effects(effects: &[Value], unread: &mut Unread) {
     }
 }
 
-/// Markers of an item whose time `item_start` shows at `start_us` on the timeline, played at `speed`.
-fn markers(values: &[Value], start_us: i64, item_start: i64, speed: f64, out: &mut Vec<Marker>, unread: &mut Unread) {
-    for value in values {
-        let read = || -> Result<Marker> {
-            let marker: OtioMarker = parse(value)?;
-            let (at, duration) = marker.marked_range.us()?;
-            let scale = if speed > 0.0 { speed } else { f64::INFINITY };
-            Ok(Marker {
-                name: marker.name.unwrap_or_default(),
-                start_us: start_us + ((at - item_start) as f64 / scale).round() as i64,
-                duration_us: (duration as f64 / scale).round() as i64,
-                color: marker.color.unwrap_or_default(),
-                comment: marker.comment.unwrap_or_default(),
-            })
-        };
-        match read() {
-            Ok(marker) => out.push(marker),
-            Err(_) => unread.add("A marker"),
-        }
-    }
+fn markers(markers: &[Value], unread: &mut Unread) {
+    markers.iter().for_each(|_| unread.add("A marker"));
 }
 
 /// The timeline as OpenTimelineIO's JSON, on its frames. Picture and sound go on tracks of their own, as
@@ -799,6 +763,8 @@ mod tests {
         held["effects"] = json!([{"OTIO_SCHEMA": "FreezeFrame.1", "effect_name": "FreezeFrame", "time_scalar": 0.0}]);
         let mut back = clip("back", "/m/a.mov", 0.0, 24.0, 24.0);
         back["effects"] = json!([{"OTIO_SCHEMA": "LinearTimeWarp.1", "time_scalar": -1.0}]);
+        fast["markers"] =
+            json!([{"OTIO_SCHEMA": "Marker.2", "name": "Cut here", "marked_range": range(0.0, 1.0, 24.0)}]);
         let read =
             read_value(timeline(vec![track("Video", vec![fast, held, back, clip("d", "/m/a.mov", 0.0, 24.0, 24.0)])]))
                 .unwrap();
@@ -814,7 +780,7 @@ mod tests {
             ],
             "the clip played backwards is left out and still takes its time"
         );
-        assert_eq!(read.unread, ["A clip played backwards: back"]);
+        assert_eq!(read.unread, ["A clip played backwards: back", "A marker"]);
     }
 
     #[test]

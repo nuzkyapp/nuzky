@@ -201,7 +201,6 @@ pub struct ImportedTimeline {
     pub size: Option<(u32, u32)>,
     /// Bottom to top: the lowest video track is the main one, those above lie over it.
     pub tracks: Vec<Track>,
-    pub markers: Vec<Marker>,
     /// The files its clips play, for writing it; empty when read.
     pub media: Vec<Media>,
 }
@@ -364,15 +363,6 @@ pub struct TextShadow {
     pub distance: f32,
     /// -180 to 180 degrees counterclockwise from the right: -45 falls down and to the right.
     pub angle: f32,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Marker {
-    pub name: String,
-    pub start_us: i64,
-    pub duration_us: i64,
-    pub color: String,
-    pub comment: String,
 }
 
 /// A timeline file as read: the timeline, and one line for each kind of thing in it that was not read.
@@ -583,7 +573,6 @@ pub(crate) fn sample() -> ImportedTimeline {
             track("Overlay", TrackKind::Video, vec![clip("/m/broll.mov", 1_000_000, 1_000_000, 0, 1.0), photo]),
             track("Music", TrackKind::Audio, vec![song]),
         ],
-        markers: Vec::new(),
         media: vec![
             media("/m/talk.mov", 60_000_000, Some(29.97), Some((1920, 1080)), false, 2, 0),
             media("/m/broll.mov", 10_000_000, Some(30.0), Some((1080, 1920)), false, 0, 0),
