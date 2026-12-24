@@ -3004,11 +3004,13 @@ impl Backend {
         let clear = |ranges: &[TimeRange]| {
             foresight::clear_of_voice(&media, &derived.words, &gone, ranges, &self.host.cache_dir)
         };
+        let delete =
+            args.delete.as_deref().map(|d| foresight::in_quiet(&media, &derived.words, d, &self.host.cache_dir));
         // Pauses that speed up are left to the second edit; the jump a short cut makes does not apply to them.
         let ranges = transcript::paced_cut(
             &state.project,
             &derived,
-            args.delete.as_deref(),
+            delete.as_deref(),
             args.keep.as_deref(),
             speed.is_none().then_some(pauses),
             &hesitations,
@@ -3204,9 +3206,11 @@ impl Backend {
             answer["export_error"] =
                 json!("NOT_EXPORTED: mix the sound with mix_sound in a run first, then export_video");
         } else if args.path.is_some() && !answer["cuts"]["problems"].is_null() {
-            answer["export_error"] = json!(
-                "NOT_EXPORTED: hear the cuts in cuts.problems, fix those that sound wrong in a run, then export_video"
-            );
+            answer["export_error"] = json!(if answer["cuts"]["mend"].is_null() {
+                "NOT_EXPORTED: hear the cuts in cuts.problems with get_waveform, fix those that sound wrong with trimClip in a run (cuts.beside has their clips), then export_video"
+            } else {
+                "NOT_EXPORTED: apply cuts.mend as the edits of an apply_edits in a run, which leaves every word as the captions have it, then export_video"
+            });
         } else if let Some(path) = &args.path {
             // The cut is kept by now, so a failed start of the export comes back beside it rather than instead of it.
             match self.export(parse(json!({"path": path, "preset": args.preset}))?, &self.host.session.state()?) {
@@ -3331,6 +3335,9 @@ impl Backend {
         let project = self.media_project(&self.host.session.state()?.project);
         let derived = transcript::derive(&project, &self.host.transcripts)?;
         let mut cuts = self.foresee(&before.project, &project, &derived, &derived.words, None)?;
+        if !cuts["problems"].is_null() {
+            self.what_mends(&mut cuts, &before.project, &project, &derived)?;
+        }
         match hidden {
             Ok(0) => {}
             Ok(hidden) => cuts["jumps_hidden"] = json!(hidden),
@@ -3351,6 +3358,43 @@ impl Backend {
             answer.extend(corrected);
         }
         Ok(answer)
+    }
+
+    /// Puts beside the problems of `cuts` what an agent needs to fix them in one step: the edits that leave every word
+    /// whole when they mend them all, else the clips to trim.
+    fn what_mends(
+        &self,
+        cuts: &mut Value,
+        before: &Project,
+        project: &Project,
+        derived: &transcript::Derived,
+    ) -> Result<()> {
+        let new = foresight::new_cuts(before, project);
+        let mend = foresight::mend(project, &derived.sources, &derived.words, &new);
+        if !mend.is_empty() {
+            let mut mended = project.clone();
+            for edit in mend.clone() {
+                mended.apply(edit)?;
+            }
+            let after = transcript::Derived {
+                words: nuzky_engine::speech::map_words(&mended, &derived.sources),
+                sources: derived.sources.clone(),
+                estimated: derived.estimated,
+                ..Default::default()
+            };
+            if self.foresee(before, &mended, &after, &after.words, None)?["problems"].is_null() {
+                cuts["mend"] = json!(mend);
+                return Ok(());
+            }
+        }
+        let wrong: Vec<i64> = self
+            .heard(before, project, derived, &derived.words)
+            .into_iter()
+            .filter(|(_, heard)| *heard != foresight::Heard::RunTogether)
+            .map(|(t, _)| t)
+            .collect();
+        cuts["beside"] = json!(foresight::beside(project, &wrong));
+        Ok(())
     }
 
     /// How close a punch-in hides a jump: the creator's own zoom, or none when their style never zooms.
@@ -3432,11 +3476,7 @@ impl Backend {
         words: &[nuzky_engine::speech::TimelineWord],
         picture: Option<Option<&str>>,
     ) -> Result<Value> {
-        let mut sound = foresight::sound(project, &derived.sources, words, &self.host.cache_dir);
-        let places = project.speech_cuts.iter().zip(project.speech_cut_places());
-        let pauses: Vec<i64> =
-            places.filter(|(cut, _)| cut.kind == CutKind::Pause).filter_map(|(_, place)| place).collect();
-        sound.retain(|(t, what)| what.is_some() || !pauses.contains(t));
+        let sound = self.heard(before, project, derived, words);
         let joins = picture.map_or(Ok(Vec::new()), |run| self.picture(project, run));
         self.going()?;
         let new = foresight::new_cuts(before, project);
@@ -3446,6 +3486,26 @@ impl Backend {
             answer["picture_skipped"] = json!(format!("{error:#}"));
         }
         Ok(answer)
+    }
+
+    /// The cuts whose sound an agent has to know of.
+    fn heard(
+        &self,
+        before: &Project,
+        project: &Project,
+        derived: &transcript::Derived,
+        words: &[nuzky_engine::speech::TimelineWord],
+    ) -> Vec<(i64, foresight::Heard)> {
+        let mut sound = foresight::sound(project, &derived.sources, words, &self.host.cache_dir, derived.estimated);
+        let places = project.speech_cuts.iter().zip(project.speech_cut_places());
+        let pauses: Vec<i64> =
+            places.filter(|(cut, _)| cut.kind == CutKind::Pause).filter_map(|(_, place)| place).collect();
+        let (new, picture) = (foresight::new_cuts(before, project), foresight::picture_cuts(project));
+        sound.retain(|(t, heard)| {
+            (matches!(heard, foresight::Heard::Split(_)) || !pauses.contains(t))
+                && (new.contains(t) || !picture.contains(t))
+        });
+        sound
     }
 
     /// The cuts of the timeline that take part of a word, with those words, as get_waveform(each_cut) gives them.
