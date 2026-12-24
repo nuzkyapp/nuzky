@@ -136,14 +136,14 @@ def telemetry(r):
     r.check('usage counts actions by name', any('pause' in e['data']['actions'] for e in events(r, 'usage')), events(r, 'usage'))
     r.check('no AI conversation goes while it is off', not events(r, 'aiChat'))
 
-    locked = r.work / 'locked'
-    locked.mkdir()
+    # Nuzky may not write to its models folder, so getting the speech model fails at once and nothing goes online.
+    locked = r.work / 'data/nuzky/models'
+    locked.mkdir(parents=True, exist_ok=True)
     allow = deny(locked, 0o500)
-    r.s.call('window.__nuzky.api.startExport(arguments[0], arguments[1], arguments[2], arguments[3])', str(locked / f'{NAME} final.mp4'),
-             {'resolution': 720, 'fps': 30, 'quality': 'small'}, r.state()['epoch'], False)
-    failed = lambda: [e['data'] for e in events(r, 'job') if e['data']['kind'] == 'export' and e['data']['status'] == 'failed']
-    r.check("a failed export arrives with its error, the last actions and the files' formats",
-            wait(failed, 60) and failed()[0]['error'] and 'job export started' in failed()[0]['actions']
+    r.s.call("window.__nuzky.api.startTranscript('small', 'en', false, arguments[0])", r.state()['epoch'])
+    failed = lambda: [e['data'] for e in events(r, 'job') if e['data']['kind'] == 'transcript' and e['data']['status'] == 'failed']
+    r.check("a failed job arrives with its error, the last actions and the files' formats",
+            wait(failed, 60) and failed()[0]['error'] and 'job transcript started' in failed()[0]['actions']
             and any(line.startswith('File 1 (video') for line in failed()[0]['files']), failed()[:1])
     allow()
 

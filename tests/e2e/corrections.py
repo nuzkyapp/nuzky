@@ -220,10 +220,12 @@ def corrections(r):
     tab(r, 'transcript')
     r.check('the transcript shows the words', wait(lambda: len(shown(r)) > 10, 30), shown(r))
     words = shown(r)
-    wrong = misheard([w['text'] for w in words])
-    if not r.check('recognition misheard a word to correct', wrong, [w['text'] for w in words]):
-        return
-    (index, word, right), *rest = wrong
+    texts = [w['text'] for w in words]
+    # Where recognition heard everything right, the person changes words all the same.
+    wrong = misheard(texts)
+    changed = lambda word: word.rstrip('.,!?;:…') + 'x' + word[len(word.rstrip('.,!?;:…')):]
+    spare = [(i, w, changed(w)) for i, w in enumerate(texts) if len(w) > 4 and w.isascii() and texts.count(w) == 1 and i not in {x[0] for x in wrong}]
+    (index, word, right), *rest = wrong + spare
     target = words[index]['t']
     caption = caption_with(r, word)
     if not r.check(f'a caption shows the misheard "{word}"', caption, caption_texts(r)):
