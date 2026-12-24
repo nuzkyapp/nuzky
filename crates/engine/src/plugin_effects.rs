@@ -1453,6 +1453,18 @@ pub fn exported_without(names: &[String], issues: &[EffectIssue]) -> String {
     format!("Exported without {}: {why}.", listed(&all))
 }
 
+/// What an export of `project` says it was drawn without, if anything: the effects `names` and the LUTs of what it has
+/// `shown` that are not here.
+pub fn left_out(project: &Project, shown: &Project, names: &[String]) -> Option<String> {
+    let luts = crate::color::missing_luts(shown, crate::color::luts_dir().as_deref());
+    let said = [
+        (!names.is_empty()).then(|| exported_without(names, &issues(project))),
+        (!luts.is_empty()).then(|| crate::color::exported_without_luts(&luts)),
+    ];
+    let said: Vec<String> = said.into_iter().flatten().collect();
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
 /// "VHS, Glitch and Grain".
 fn listed(names: &[&String]) -> String {
     match names {

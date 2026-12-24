@@ -141,8 +141,8 @@ fn recap(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
         let duration_us = nuzky_engine::recap::duration_us(&recap, options.end_card);
         let _encoder = encoder(cancel, report)?;
         let report = &mut |p, phase: Option<&str>| report(p, phase.unwrap_or_default());
-        nuzky_core::recap::render(recap, &cache, &out, &options, cancel, report, &mut || {})?;
-        Ok(json!({ "path": out, "bytes": std::fs::metadata(&out)?.len(), "durationUs": duration_us }))
+        let note = nuzky_core::recap::render(recap, &cache, &out, &options, cancel, report, &mut || {})?;
+        Ok(json!({ "path": out, "bytes": std::fs::metadata(&out)?.len(), "durationUs": duration_us, "note": note }))
     })
 }
 

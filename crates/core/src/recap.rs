@@ -133,16 +133,21 @@ pub fn info(host: &Host, run_id: Option<&str>) -> Result<RecapInfo> {
 }
 
 /// Checks that the recap written to `out` replaces none of the files of the projects it is made of nor of the
-/// project as it is `now`: a recap of an older run must not replace a file imported since, either.
+/// project as it is `now`: a recap of an older run must not replace a file imported since, either. Also that the credits
+/// it needs can go beside it, before it is rendered.
 pub fn check_sources(recap: &Recap, now: &Project, out: &Path) -> Result<()> {
     for project in [&recap.before, &recap.after, now] {
         nuzky_engine::export::check_source_path(project, out)?;
+    }
+    if nuzky_engine::credits::credits(&recap.after).is_some() {
+        crate::export::takes_files_beside(out).map_err(anyhow::Error::msg)?;
     }
     Ok(())
 }
 
 /// Writes the recap to `out` with its three sounds, once the person behind its clip backgrounds is found; `prepared`
-/// runs after finding them, also when that stopped partway, so the preview can use what was found.
+/// runs after finding them, also when that stopped partway, so the preview can use what was found. Answers what the
+/// recap says it was drawn without.
 pub fn render(
     mut recap: Recap,
     cache: &Path,
@@ -151,7 +156,7 @@ pub fn render(
     cancel: &AtomicBool,
     report: Report,
     prepared: &mut dyn FnMut(),
-) -> Result<()> {
+) -> Result<Option<String>> {
     nuzky_session::jobs::check_cancel(cancel)?;
     let sound = |id: &str| nuzky_mcp::sounds::asset(id, cache, || cancel.load(Ordering::Relaxed), |_| {});
     recap.swish = Some(sound("nuzky:swish-tiny")?);
@@ -163,9 +168,12 @@ pub fn render(
         done?;
     }
     crate::split::split_missing(&recap.after, cache, cancel, report)?;
-    nuzky_engine::hold::again_after_hold(cancel, || {
+    let drawn_without = nuzky_engine::hold::again_after_hold(cancel, || {
         nuzky_engine::recap::render(&recap, cache, out, options, cancel, |p| report(p, Some("Rendering recap")))
-    })
+    })?;
+    let tracks = [recap.after.tracks.as_slice(), &recap.before.tracks].concat();
+    let both = Project { tracks, ..recap.after };
+    Ok(nuzky_engine::plugin_effects::left_out(&both, &both, &drawn_without))
 }
 
 #[cfg(test)]

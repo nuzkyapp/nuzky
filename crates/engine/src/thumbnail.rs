@@ -39,6 +39,14 @@ pub fn picture(project: &Project) -> Project {
     picture
 }
 
+/// What a saved cover says it was drawn without, if anything: the effects `names`, and the LUTs of the frame it shows.
+pub fn left_out(project: &Project, thumbnail: &Thumbnail, names: &[String]) -> Option<String> {
+    let mut shown = picture(project);
+    let at = |clip: &crate::model::Clip| thumbnail.image.is_none() && clip.contains(thumbnail.time_us);
+    shown.tracks.iter_mut().for_each(|track| track.clips.retain(at));
+    crate::plugin_effects::left_out(project, &shown, names)
+}
+
 pub struct RenderedThumbnail {
     pub width: u32,
     pub height: u32,
