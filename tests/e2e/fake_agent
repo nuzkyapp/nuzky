@@ -41,7 +41,8 @@ bridges.jsonl, and each message Claude got while working to steered.jsonl; sessi
 With $NUZKY_FAKE_AGENT_LOG/vanish, `--version` takes this executable's execute bit away (on Windows its .cmd), so the
 turn cannot start.
 `auth status` (Claude) and `login status` (Codex) answer as the real ones, signed out with FAKE_AGENT_SIGNED_OUT=1.
-With FAKE_AGENT_OLD=1, Claude is a version that does not know `--no-session-persistence`, so it names no models.
+With FAKE_AGENT_OLD=1, Claude is a version that does not know `--no-session-persistence`, so it names no models;
+it does not say either how long it lets a tool take, so an export still running comes back after 20 s.
 """
 import base64, json, os, re, signal, struct, subprocess, sys, threading, queue, time, tomllib, uuid
 from pathlib import Path

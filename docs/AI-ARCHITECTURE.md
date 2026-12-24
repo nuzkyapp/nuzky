@@ -307,6 +307,21 @@ The long recording, three runs before and three after in turns, input tokens and
 
 Every run after took less input than every run before. ChatGPT passed 2 of 3 before and 3 of 3 after, Claude none before and 1 of 3 after, on the checks it failed before too. The reel, measured without the held export, took ChatGPT 22 % less with runs that overlap and Claude the same; no reel went around `rough_cut` before or after, so what the guide now says about jumps is not shown to save anything.
 
+Later that day the cuts between words run together stopped holding the export, and the export began to be waited for within its call (Foreseeing cuts, below, and Waiting, above). The long recording, three runs each in turns, before (702707176), with the cuts alone, and with both; the mean, and in brackets the lowest and highest run:
+
+| | ChatGPT before | cuts | cuts and waiting | Claude in the panel before | cuts | cuts and waiting | Claude Code in a terminal before | cuts | cuts and waiting |
+|---|---|---|---|---|---|---|---|---|---|
+| Input, thousand tokens | 448 (429 to 478) | 121 (119 to 124) | 99 (96 to 102) | 537 (258 to 911) | 146 (126 to 182) | 99 (98 to 99) | 930 (745 to 1,293) | 275 (216 to 308) | 228 (177 to 330) |
+| Of it from the cache | 410 | 102 | 80 | 473 | 113 | 80 | 854 | 228 | 179 |
+| Written to the cache | 0 | 0 | 0 | 64 | 32 | 18 | 76 | 47 | 49 |
+| Output tokens | 1,728 | 1,083 | 1,015 | 6,524 | 3,717 | 3,327 | 7,350 | 4,538 | 4,408 |
+| Requests | 14.3 | 7 | 6 | 10 | 5 | 4 | 14.7 | 6.7 | 5.7 |
+| Price, in thousand plain input tokens | 68 | 30 | 28 | 136 | 64 | 44 | 175 | 93 | 93 |
+| Exports, by run | 1, 1, 1 | 1, 1, 1 | 1, 1, 1 | 1, 1, 2 | 1, 1, 1 | 1, 1, 1 | 1, 1, 1 | 1, 1, 1 | 1, 1, 1 |
+| Passed | 3 of 3 | 3 of 3 | 3 of 3 | 1 of 3 | 2 of 3 | 3 of 3 | 1 of 3 | 2 of 3 | 2 of 3 |
+
+The price counts a token read from the cache as 0.05, written as 1.25 and of the output as 5 plain input tokens. Waiting took one request out of every run; in the terminal its price does not show it, as one run looked at more frames and at captions the others left alone. One short cut and one reel of each agent cost the same as before, but for the terminal's short cut, which lost its wait (193,000 to 158,000). Every run that failed kept "And so we, and then we do". Before, one run in the panel and one in a terminal had cut it and brought it back because of the report; after, none did, and where it stayed the agent had not named it. The finished files were recognised again: no word was missing at any cut, before or after.
+
 ### Which tools a conversation gets
 
 Since 24 Dec 2026 the panel's own ChatGPT and Claude turns no longer add every tool the conversation names. The guide names many a tool only for a case that may never come, so the cut topic brought eight tools of 19,700 characters where a rough cut calls `analyze` and `rough_cut`, 8,100 characters.
