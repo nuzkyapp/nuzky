@@ -1,19 +1,15 @@
-import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { SoundSettings } from '../../src/lib/types';
 import { call, message, useEngine } from '../src/engine';
-import { color, font, liquidGlass } from '../src/theme';
-import { Button, Group, Row, SheetHeader } from '../src/ui';
+import { color, font } from '../src/theme';
+import { Button, FitSheet, Group, Row } from '../src/ui';
 
 const KEYS = 'https://freesound.org/apiv2/apply/';
 
 /** Where the sound library searches: Openverse, or for effects Freesound with the user's own key. */
 export default function SoundSources() {
-  const router = useRouter();
-  const insets = useSafeAreaInsets();
   const [settings, setSettings] = useState<SoundSettings | null>(null);
   const [key, setKey] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -35,9 +31,7 @@ export default function SoundSources() {
   };
 
   return (
-    <View style={{ paddingBottom: liquidGlass ? 0 : insets.bottom + 16 }}>
-      <View style={[styles.backdrop, { bottom: -insets.bottom }]} />
-      <SheetHeader title="Where to search" grabber={false} onClose={() => router.back()} />
+    <FitSheet title="Where to search">
       <View style={styles.content}>
         <Text style={styles.body}>
           Openverse finds music and sounds from Freesound and Wikimedia Commons, only under CC0 and CC BY. Searching sends only what you
@@ -89,13 +83,12 @@ export default function SoundSources() {
           </Pressable>
         )}
       </View>
-    </View>
+    </FitSheet>
   );
 }
 
 const styles = StyleSheet.create({
   content: { paddingHorizontal: 16, gap: 12 },
-  backdrop: { position: 'absolute', top: 0, left: 0, right: 0, backgroundColor: color.panel },
   body: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18, paddingHorizontal: 4 },
   card: { marginVertical: 4 },
   row: { backgroundColor: color.raised },

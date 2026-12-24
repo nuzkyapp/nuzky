@@ -8,11 +8,10 @@ import { NO_FACE, candidateReason, lastCoverFrame } from '../../../../src/lib/co
 import { DEFAULT_TRANSFORM } from '../../../../src/lib/presets';
 import type { Thumbnail } from '../../../../src/lib/types';
 import { makeCover } from '../../ai';
-import { call, latestJob, result, useEngine } from '../../engine';
+import { call, fail, latestJob, result, useEngine } from '../../engine';
 import { FIXED_TEXT, color, font, time, timecode } from '../../theme';
 import type { Job, Project } from '../../types';
 import { Button } from '../../ui';
-import { fail } from '../controls';
 import { Action, PanelTabs } from '../parts';
 import { useLock } from '../state';
 import { PlaceSliders } from './Place';

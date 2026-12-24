@@ -1,10 +1,12 @@
 import { ChevronLeft, ChevronRight, X, type LucideIcon } from 'lucide-react-native';
 import { Children, Fragment, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View, useWindowDimensions, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useRouter } from 'expo-router';
 
 import { Glass } from './Glass';
 import { sayWhy } from './Messages';
-import { FIXED_TEXT, LARGE_TEXT, color, font } from './theme';
+import { FIXED_TEXT, LARGE_TEXT, color, font, liquidGlass } from './theme';
 
 export function ScreenTitle({ children, large }: { children: string; large?: boolean }) {
   return (
@@ -119,6 +121,19 @@ export function SheetHeader({
           <X size={16} color={color.muted} />
         </Pressable>
       </View>
+    </View>
+  );
+}
+
+/** A sheet as tall as `children`, with its title and Close, on the panel's colour down to the screen's edge. */
+export function FitSheet({ title, children }: { title: string; children: ReactNode }) {
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  return (
+    <View style={{ paddingBottom: liquidGlass ? 0 : insets.bottom + 16 }}>
+      <View style={[styles.sheetBackdrop, { bottom: -insets.bottom }]} />
+      <SheetHeader title={title} grabber={false} onClose={() => router.back()} />
+      {children}
     </View>
   );
 }
@@ -355,6 +370,7 @@ const styles = StyleSheet.create({
   navTitles: { flex: 1, alignItems: 'center', gap: 1 },
   navTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
   navSubtitle: { color: color.muted, fontFamily: font.medium, fontSize: 12 },
+  sheetBackdrop: { position: 'absolute', top: 0, left: 0, right: 0, backgroundColor: color.panel },
   sheetHeader: { paddingTop: 8, paddingRight: 16, paddingBottom: 12, paddingLeft: 20, gap: 10 },
   grabberRow: { alignItems: 'center' },
   grabber: { width: 36, height: 5, borderRadius: 3, backgroundColor: '#ffffff40' },

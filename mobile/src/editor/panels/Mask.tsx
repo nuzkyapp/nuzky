@@ -24,9 +24,10 @@ import {
 } from '../../../../src/lib/mask';
 import { maskCorners } from '../../../../src/lib/maskShape';
 import type { EditCmd, Mask, MaskKind } from '../../../../src/lib/types';
+import { fail } from '../../engine';
 import type { Clip, Project } from '../../types';
 import { changeClips } from '../clipActions';
-import { HeadButton, Slide, Switch, Tiles, fail, useReadout, type Tile } from '../controls';
+import { HeadButton, Slide, Switch, Tiles, useReadout, type Tile } from '../controls';
 import { ChipRow, PanelTabs } from '../parts';
 import type { Item } from '../state';
 import { ToolPanel } from '../ToolPanel';

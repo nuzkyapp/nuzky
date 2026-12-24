@@ -209,35 +209,28 @@ export function EditTool({ project }: { project: Project }) {
           },
         ];
 
+  const entries = [
+    { title: 'Transcript', detail: 'Cut by deleting words', Icon: TextCursorInput, onPress: () => openTranscript('words') },
+    { title: 'Format', detail: formatName(project), Icon: Proportions, onPress: () => openPanel('format') },
+  ];
   return (
     <ToolPanel title="Edit" detail={said ?? 'Whole video'} dock>
       <View style={styles.entries}>
-        <Pressable accessibilityRole="button" onPress={() => openTranscript('words')} style={styles.entry}>
-          <View style={styles.entryIcon}>
-            <TextCursorInput size={18} color={color.accent} />
-          </View>
-          <View style={styles.entryText}>
-            <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.entryTitle}>
-              Transcript
-            </Text>
-            <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.entryDetail}>
-              Cut by deleting words
-            </Text>
-          </View>
-        </Pressable>
-        <Pressable accessibilityRole="button" onPress={() => openPanel('format')} style={styles.entry}>
-          <View style={styles.entryIcon}>
-            <Proportions size={18} color={color.accent} />
-          </View>
-          <View style={styles.entryText}>
-            <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.entryTitle}>
-              Format
-            </Text>
-            <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.entryDetail}>
-              {formatName(project)}
-            </Text>
-          </View>
-        </Pressable>
+        {entries.map(({ title, detail, Icon, onPress }) => (
+          <Pressable key={title} accessibilityRole="button" onPress={onPress} style={styles.entry}>
+            <View style={styles.entryIcon}>
+              <Icon size={18} color={color.accent} />
+            </View>
+            <View style={styles.entryText}>
+              <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.entryTitle}>
+                {title}
+              </Text>
+              <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.entryDetail}>
+                {detail}
+              </Text>
+            </View>
+          </Pressable>
+        ))}
       </View>
       <PanelTabs
         label="Edit"

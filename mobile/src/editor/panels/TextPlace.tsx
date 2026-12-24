@@ -5,7 +5,7 @@ import { ownTransform, transformAtPlayhead } from '../../../../src/lib/keyframes
 import { allClips, findClip, transformEdit } from '../../../../src/lib/project';
 import type { Animation, AnimationKind, Clip, Project, Transform } from '../../../../src/lib/types';
 import { message, useEngine } from '../../engine';
-import { Action, Chip, ChipRow, SideRow, SliderChoice, SliderRow } from '../parts';
+import { Action, Chip, ChipRow, LockNote, SideRow, SliderChoice, SliderRow } from '../parts';
 import { passEntry } from '../steps';
 import { ANIMATIONS, ANIMATION_US, changing, distinct, editNext, type Change } from '../styles';
 
@@ -16,7 +16,7 @@ export type Place = Pick<Transform, (typeof PLACE)[number]>;
 const placeOf = (t: Transform): Place => ({ x: t.x, y: t.y, scale: t.scale, rotation: t.rotation, opacity: t.opacity });
 
 /** Where a text is at the playhead. */
-export const usePlace = (clip: Clip): Place => {
+const usePlace = (clip: Clip): Place => {
   const moving = clip.keyframes.length > 0;
   const timeUs = useEngine((s) => (moving ? (s.transport.playing ? Math.floor(s.transport.tUs / 1e5) * 1e5 : s.transport.tUs) : 0));
   return placeOf(moving ? transformAtPlayhead(clip, timeUs) : ownTransform(clip));
@@ -27,14 +27,14 @@ export const usePlaces = (clips: Clip[]) =>
   useMemo(() => distinct(clips.filter((c) => c.keyframes.length === 0).map((c) => placeOf(ownTransform(c)))), [clips]);
 
 /** Moves one text; one with keyframes gets a keyframe at the playhead. */
-export const placingClip = (clipId: string): Change<Partial<Place>> =>
+const placingClip = (clipId: string): Change<Partial<Place>> =>
   changing((project: Project, patch: Partial<Place>, timeUs) => {
     const clip = findClip(project, clipId)?.clip;
     return clip ? [transformEdit(clip, project, timeUs, patch)] : [];
   });
 
 /** Why a text with keyframes cannot move now: away from it there is no moment to move it at. */
-export const useKeyedWhy = (clip: Clip) =>
+const useKeyedWhy = (clip: Clip) =>
   useEngine((s) => {
     const t = s.transport.tUs - clip.startUs;
     return clip.keyframes.length === 0 || (t >= 0 && t < clip.durationUs) ? null : 'Move the playhead over this text to place it.';
@@ -89,6 +89,19 @@ export function PlaceRows({
           slider('Opacity', 'opacity', 100, [0, 100], ' %'),
         ]}
       />
+    </>
+  );
+}
+
+/** Where one text sits; `home` is where Reset puts it. */
+export function ClipPlace({ clip, presets, home }: { clip: Clip; presets: { label: string; y: number }[]; home: Place }) {
+  const place = usePlace(clip);
+  const change = useMemo(() => placingClip(clip.id), [clip.id]);
+  const why = useKeyedWhy(clip);
+  return (
+    <>
+      <PlaceRows places={[place]} presets={presets} home={home} disabled={!!why} {...change} />
+      <LockNote reason={why} />
     </>
   );
 }

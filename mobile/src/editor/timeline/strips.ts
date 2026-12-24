@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 
-import { runJob, useEngine } from '../../engine';
+import { runJob, sessionEpoch, useEngine } from '../../engine';
 import type { Project } from '../../types';
 
 type Asset = Project['assets'][number];
@@ -13,8 +13,6 @@ export const useStrips = create<Record<string, Strip | null>>(() => ({}));
 
 let asked = new Set<string>();
 let line = Promise.resolve();
-
-const epochNow = () => useEngine.getState().snapshot?.sessionEpoch;
 
 /** Has the pictures made again when the timeline next shows them, as after the cache they lay in was cleared. */
 export function forgetStrips() {
@@ -31,11 +29,11 @@ export function loadStrip(asset: Asset) {
   const { id, path } = asset;
   if (asked.has(path)) return;
   asked.add(path);
-  const epoch = epochNow();
+  const epoch = sessionEpoch();
   line = line.then(async () => {
-    if (epochNow() !== epoch) return;
+    if (sessionEpoch() !== epoch) return;
     const job = await runJob('filmstrip', { assetId: id }).catch(() => null);
-    if (epochNow() !== epoch) return;
+    if (sessionEpoch() !== epoch) return;
     const strip: Strip | null = job?.result ?? null;
     useStrips.setState({ [path]: strip && { ...strip, pictures: strip.pictures.map((picture) => `file://${picture}`) } });
   });

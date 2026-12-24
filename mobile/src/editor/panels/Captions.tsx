@@ -10,7 +10,7 @@ import { loadStatus } from '../../ai';
 import { saveCaptions } from '../../captionFiles';
 import { useSpeechDownload } from '../../components/SpeechDownload';
 import { SpeechProgress, WaitingForModel } from '../../components/SpeechRun';
-import { edit, latestJob, message, result, useEngine } from '../../engine';
+import { edit, fail, latestJob, result, useEngine } from '../../engine';
 import { sayWhy } from '../../Messages';
 import { SPEECH_CHOICES, choiceLabel, chooseLanguage } from '../../models';
 import { useOnline, useSettings } from '../../settings';
@@ -110,8 +110,6 @@ export const CAPTION_TOOLS: ItemTool[] = [
     run: async ({ clip }) => captionClips([clip.id]),
   },
 ];
-
-const fail = (e: unknown) => useEngine.setState({ error: message(e) });
 
 const makeCaptions = (captions: CaptionRequest) => startSpeech({ captions }).catch((e) => useEngine.setState({ error: speechMessage(e) }));
 

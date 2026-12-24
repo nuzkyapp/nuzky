@@ -5,10 +5,9 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 
 import { MAX_OVERLAYS, overlayPlace } from '../../../../src/lib/coverParts';
 import type { Thumbnail } from '../../../../src/lib/types';
-import { fileUri, sessionEpoch, useEngine } from '../../engine';
+import { fail, fileUri, sessionEpoch, useEngine } from '../../engine';
 import { FIXED_TEXT, color, font } from '../../theme';
 import type { Project } from '../../types';
-import { fail } from '../controls';
 import { pickFiles, pickPicture, picking, type Asset } from '../panels/Media';
 import { Action, SideRow } from '../parts';
 import { PlaceSliders } from './Place';

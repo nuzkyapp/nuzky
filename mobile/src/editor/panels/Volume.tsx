@@ -11,10 +11,10 @@ import { Slider } from './Slider';
 import { SwitchRow } from './Voice';
 
 const MAX = 2;
-const DUCK_DB = 12;
-const MAX_DUCK_DB = 40;
+export const DUCK_DB = 12;
+export const MAX_DUCK_DB = 40;
 
-const MONO_FROM: { id: Exclude<Mono, 'off'>; label: string }[] = [
+export const MONO_FROM: { id: Exclude<Mono, 'off'>; label: string }[] = [
   { id: 'both', label: 'Both sides' },
   { id: 'left', label: 'Left' },
   { id: 'right', label: 'Right' },

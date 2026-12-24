@@ -42,7 +42,7 @@ import {
 } from 'react-native';
 
 import { askAi } from '../ai';
-import { edit, message, useEngine } from '../engine';
+import { edit, message, playhead, useEngine } from '../engine';
 import { sayWhy } from '../Messages';
 import { FIXED_TEXT, color, font, liquidGlass } from '../theme';
 import type { Clip, Project } from '../types';
@@ -92,7 +92,8 @@ export type ItemTool = {
   id: string;
   label: string;
   Icon: LucideIcon;
-  kinds: ClipKind[];
+  /** The kinds of items it is for; without them, all. */
+  kinds?: ClipKind[];
   danger?: boolean;
   /** Whether the tool fits this item, beyond its kind. */
   when?: (item: Item, project: Project) => boolean;
@@ -128,8 +129,6 @@ const isVideo = ({ clip }: Item, project: Project) => {
   const content = media(clip);
   return !!content && content.speed > 0 && project.assets.find((a) => a.id === content.assetId)?.kind === 'video';
 };
-
-const playhead = () => useEngine.getState().transport.tUs;
 
 /** Whether the playhead is inside the clip, at least `marginUs` from its edges. */
 const usePlayheadIn = (clip: Clip, marginUs: number) =>
@@ -167,7 +166,6 @@ export const ITEM_TOOLS: ItemTool[] = [
     id: 'split',
     label: 'Split',
     Icon: Scissors,
-    kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
     useWhy: ({ clip }) => (usePlayheadIn(clip, 0) ? null : 'Move the playhead inside the clip to split it.'),
     run: async ({ clip }) => {
       await edit([{ type: 'splitClip', clipId: clip.id, atUs: playhead() }]);
@@ -177,7 +175,6 @@ export const ITEM_TOOLS: ItemTool[] = [
     id: 'ask',
     label: 'Ask AI',
     Icon: WandSparkles,
-    kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
     always: true,
     run: async () => askAi(),
   },
@@ -185,7 +182,6 @@ export const ITEM_TOOLS: ItemTool[] = [
     id: 'deleteLeft',
     label: 'Delete left',
     Icon: PanelLeftClose,
-    kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
     useWhy: useSideWhy,
     run: ({ clip }, project) => deleteSide(project, 'left', clip),
   },
@@ -193,7 +189,6 @@ export const ITEM_TOOLS: ItemTool[] = [
     id: 'deleteRight',
     label: 'Delete right',
     Icon: PanelRightClose,
-    kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
     useWhy: useSideWhy,
     run: ({ clip }, project) => deleteSide(project, 'right', clip),
   },
@@ -229,7 +224,6 @@ export const ITEM_TOOLS: ItemTool[] = [
     id: 'duplicate',
     label: 'Duplicate',
     Icon: Copy,
-    kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
     run: ({ clip }) => duplicateClips([clip.id]),
   },
   { id: 'layer', label: 'Duplicate as layer', Icon: Layers2, kinds: ['video', 'overlay'], run: ({ clip }) => duplicateAsLayer([clip.id]) },
@@ -237,7 +231,6 @@ export const ITEM_TOOLS: ItemTool[] = [
     id: 'copy',
     label: 'Copy',
     Icon: ClipboardCopy,
-    kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
     always: true,
     run: async ({ clip }) => copyClips([clip.id]),
   },
@@ -245,7 +238,6 @@ export const ITEM_TOOLS: ItemTool[] = [
     id: 'pasteLook',
     label: 'Paste look',
     Icon: Paintbrush,
-    kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
     when: ({ clip }, project) => lookBlocker(project, [clip.id]) === null,
     run: ({ clip }) => pasteLook([clip.id]),
   },
@@ -253,7 +245,6 @@ export const ITEM_TOOLS: ItemTool[] = [
     id: 'track',
     label: 'Track',
     Icon: Rows3,
-    kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
     useOn: ({ track }) => track.hidden || track.muted,
     Panel: TrackPanel,
   },
@@ -263,7 +254,6 @@ export const ITEM_TOOLS: ItemTool[] = [
     label: 'Delete',
     Icon: Trash2,
     danger: true,
-    kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
     run: async ({ clip }) => {
       await edit([{ type: 'deleteClips', clipIds: [clip.id] }]);
       select(null);
@@ -318,10 +308,7 @@ const ORDER = [
   'pasteLook',
   'track',
 ];
-const rank = (tool: ItemTool) => {
-  const at = ORDER.indexOf(tool.id);
-  return at < 0 ? ORDER.indexOf('deleteLeft') - 0.5 : at;
-};
+const rank = (tool: ItemTool) => ORDER.indexOf(tool.id);
 
 /** How many tools fit whole in a row `room` wide, and what each of them gets more to fill it; 0 while all fit or their
  * widths are not known. */
@@ -360,7 +347,7 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
   const [room, setRoom] = useState(0);
   const [labels, setLabels] = useState<Record<string, number>>({});
   const more = useMoreTools();
-  const fits = ITEM_TOOLS.filter((tool) => tool.kinds.includes(item.kind) && (tool.when?.(item, project) ?? true));
+  const fits = ITEM_TOOLS.filter((tool) => (tool.kinds?.includes(item.kind) ?? true) && (tool.when?.(item, project) ?? true));
   const tools = fits.filter((t) => t.id !== 'delete').sort((a, b) => rank(a) - rank(b));
   const remove = fits.find((t) => t.id === 'delete');
   const toolWidth = Math.max(52, (width - 2 * EDGE - BACK - 2) / 6);

@@ -1,5 +1,5 @@
 import { alongMask, alongQuad, maskHalf, sidesOf, type Pt } from "./hit";
-import { masksOf, ownTransform, withMasks } from "./keyframes";
+import { masksOf, transformEdits, withMasks } from "./keyframes";
 import { LIMITS } from "./limits";
 import { maskCorners } from "./maskShape";
 import type { Asset, Clip, EditCmd, Mask, MaskKind, MaskMode, Transform } from "./types";
@@ -33,12 +33,7 @@ export function newMask(kind: MaskKind, asset: Asset): Mask {
  * Gives the clip's own transform and every keyframe the masks `change` makes of theirs, so which masks there are, their
  * shapes and what they do are the same through the whole clip while their place, size, turn and feather can move.
  */
-function everywhere(clip: Clip, change: (masks: Mask[]) => Mask[]): EditCmd[] {
-  const set = (t: Transform): Transform => ({ ...t, ...withMasks(change(masksOf(t))) });
-  const cmds: EditCmd[] = [{ type: "updateClip", clipId: clip.id, transform: set(ownTransform(clip)) }];
-  if (clip.keyframes.length > 0) cmds.push({ type: "setKeyframes", clipId: clip.id, keyframes: clip.keyframes.map((k) => ({ ...k, transform: set(k.transform) })) });
-  return cmds;
-}
+const everywhere = (clip: Clip, change: (masks: Mask[]) => Mask[]) => transformEdits(clip, (t) => ({ ...t, ...withMasks(change(masksOf(t))) }));
 
 export const addMask = (clip: Clip, mask: Mask) => everywhere(clip, (all) => [...all, mask]);
 export const removeMask = (clip: Clip, index: number) => everywhere(clip, (all) => all.filter((_, i) => i !== index));

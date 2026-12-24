@@ -8,7 +8,7 @@ import { SPEECH_LANGUAGES, languageName, speaks } from '../../../src/lib/transcr
 import { listen } from '../../modules/nuzky-engine';
 import { showActionSheet } from '../ActionSheet';
 import { aiReady, followProject, loadModels, send, useAi } from '../ai';
-import { call, edit, message, result, sessionEpoch, useEngine } from '../engine';
+import { call, edit, fail, message, result, sessionEpoch, useEngine } from '../engine';
 import { say } from '../Messages';
 import { useSettings } from '../settings';
 import type { Clip, Project, Track } from '../types';
@@ -139,8 +139,6 @@ export function useCaptionFacts(project: Project): CaptionFacts {
     return facts.epoch === epoch ? { ...facts, uncaptioned: facts.uncaptioned.filter((id) => here.has(id)) } : NO_FACTS;
   }, [facts, epoch, project]);
 }
-
-const fail = (e: unknown) => useEngine.setState({ error: message(e) });
 
 /** Why the AI cannot be asked now, or null; without an AI it can be set up instead. */
 export function useAiWhy(online: boolean) {

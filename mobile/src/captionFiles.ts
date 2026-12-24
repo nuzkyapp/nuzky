@@ -3,7 +3,7 @@ import { Platform, Share } from 'react-native';
 
 import { share } from '../modules/nuzky-engine';
 import { showActionSheet } from './ActionSheet';
-import { fileUri, message, result, sessionEpoch, useEngine } from './engine';
+import { fail, fileUri, result, sessionEpoch } from './engine';
 import { fileName, fill, freeName, saveFile, saveToFolder } from './files';
 import { say } from './Messages';
 
@@ -31,7 +31,6 @@ let making = false;
 export async function saveCaptions(project: string) {
   if (making) return;
   making = true;
-  const fail = (e: unknown) => useEngine.setState({ error: message(e) });
   const epoch = sessionEpoch();
   try {
     const files = await result<string[]>('captionFiles', { name: fileName(project), epoch });

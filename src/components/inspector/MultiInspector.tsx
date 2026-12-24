@@ -1,6 +1,6 @@
 import { useShallow } from "zustand/react/shallow";
 import { Copy, Layers, Repeat2, RotateCcw, Trash2 } from "lucide-react";
-import { cropAndMasks, ownTransform } from "../../lib/keyframes";
+import { cropAndMasks, transformEdits } from "../../lib/keyframes";
 import { ADJUST_ROWS, DEFAULT_TRANSFORM, NO_ADJUST, SPEED_PRESETS, sameAdjust } from "../../lib/presets";
 import { UNDER_ALL, corner, cornerUnder, isPip, placedIn, rotated, splitsFor, topDown, type Cell, type Split } from "../../lib/splitScreen";
 import { captionPlace, clipFacts, deleteSelection, duplicateSelection, editClips, findClip, isCaptionTrack, patched, readoutTime, textScale, transformAtPlayhead, useCanvasUnit, useEditor, useTextScales, type StylePatch } from "../../lib/store";
@@ -50,11 +50,7 @@ function TransformRows({ found, coalesce }: { found: Found[]; coalesce: string }
   const set = (patch: Partial<Transform>, key: string) =>
     editClips(
       ids,
-      (clip): EditCmd[] => {
-        const cmds: EditCmd[] = [{ type: "updateClip", clipId: clip.id, transform: { ...ownTransform(clip), ...patch } }];
-        if (clip.keyframes.length > 0) cmds.push({ type: "setKeyframes", clipId: clip.id, keyframes: clip.keyframes.map((k) => ({ ...k, transform: { ...k.transform, ...patch } })) });
-        return cmds;
-      },
+      (clip) => transformEdits(clip, (t) => ({ ...t, ...patch })),
       `${coalesce}:${key}`,
     );
   const reset = () =>

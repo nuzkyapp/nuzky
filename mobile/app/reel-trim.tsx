@@ -21,13 +21,13 @@ import { ENDING_US, REEL_LIMIT_US, candidateOf, keptByCrop, moved, pictureAspect
 import { formatDuration } from '../../src/lib/time';
 import { tokenAt, type Token } from '../../src/lib/transcript';
 import type { ReelCandidate, TakeGroup } from '../../src/lib/types';
-import { Action, Actions, Note } from '../src/editor/parts';
+import { Action, Actions, Note, Timecode } from '../src/editor/parts';
 import { Words, type WordAction } from '../src/editor/panels/Words';
 import { Preview, call, message, sameProject, seek, useEngine } from '../src/engine';
 import { say } from '../src/Messages';
 import { setBounds, setStatus, stepMoment, useMomentSteps, useReels, useReelsLock } from '../src/reels';
 import { useSettings } from '../src/settings';
-import { color, font, time, timecode, type } from '../src/theme';
+import { color, font, time, type } from '../src/theme';
 import { useTranscript } from '../src/transcript';
 import type { Project } from '../src/types';
 import { Button, GlassButton, NavBar } from '../src/ui';
@@ -265,12 +265,6 @@ function Stage({ project, c, startUs, endUs }: { project: Project; c: ReelCandid
       </View>
     </>
   );
-}
-
-/** The playhead's time, which changes every frame, on its own so the screen around it does not redraw. */
-function Timecode() {
-  const tUs = useEngine((s) => s.transport.tUs);
-  return <>{timecode(tUs)}</>;
 }
 
 function Round({

@@ -2,7 +2,7 @@ import { ZoomIn } from 'lucide-react-native';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { acceptSnapshot, call, edit, message, seek, useEngine } from '../../engine';
+import { acceptSnapshot, call, edit, message, playhead, seek, sessionEpoch, useEngine } from '../../engine';
 import { sayWhy } from '../../Messages';
 import { color, font, time } from '../../theme';
 import { readTranscript } from '../../transcript';
@@ -19,8 +19,6 @@ const SCALES = [1.1, 1.25, 1.5];
 const EDGE_US = 150_000;
 
 const label = (scale: number) => `${scale.toFixed(2).replace(/0$/, '')}×`;
-const playhead = () => Math.round(useEngine.getState().transport.tUs);
-const epoch = () => useEngine.getState().snapshot?.sessionEpoch;
 
 /** Where the sentence at `atUs` ends, a little after its last word, or null without words there. */
 async function sentenceEnd(atUs: number) {
@@ -60,16 +58,16 @@ export function ZoomTool({ project }: { project: Project }) {
     }
   };
   const suggest = async () => {
-    const asked = epoch();
+    const asked = sessionEpoch();
     const next = await call<Suggestions>('suggestZooms');
-    if (asked !== epoch()) return;
+    if (asked !== sessionEpoch()) return;
     if (next.zooms.length === 0) return 'No sentence stands out enough for a zoom';
     setSkipped([]);
     setFound({ ...next, epoch: asked });
   };
   const chosen = found?.zooms.filter((_, i) => !skipped.includes(i)) ?? [];
   const apply = async () => {
-    if (!found || found.epoch !== epoch()) return setFound(null);
+    if (!found || found.epoch !== sessionEpoch()) return setFound(null);
     const done = await call<{ snapshot: Snapshot; changed: boolean; skipped: number }>('applyZooms', {
       key: found.key,
       zooms: chosen.map(({ from, to, scale }) => ({ from, to, scale })),

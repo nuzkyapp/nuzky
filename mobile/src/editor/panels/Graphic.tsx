@@ -4,13 +4,12 @@ import { Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-n
 
 import { LARGEST_INPUT, graphicInputs, graphicName, inputLabel, personModels, readInput, type GraphicInput } from '../../../../src/lib/graphics';
 import type { EditCmd, GraphicValue } from '../../../../src/lib/types';
-import { edit, latestJob, message, sessionEpoch, useEngine } from '../../engine';
+import { edit, fail, latestJob, message, sessionEpoch, useEngine } from '../../engine';
 import { getVision, refreshVision, useModels } from '../../models';
 import { useOnline } from '../../settings';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { megabytes } from '../../ui';
-import { fail } from '../controls';
 import { KeyboardRoom, Note } from '../parts';
 import { endEdits, showEdits } from '../previewEdits';
 import { GRAPHIC_EDIT, useLock, type Item } from '../state';

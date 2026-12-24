@@ -3,7 +3,7 @@ import { useEffect, useEffectEvent, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 
-import { message, useEngine } from '../engine';
+import { fail, useEngine } from '../engine';
 import { sayWhy } from '../Messages';
 import { FIXED_TEXT, color, font } from '../theme';
 import type { Clip } from '../types';
@@ -15,11 +15,6 @@ import { useLock } from './state';
 import { showClips } from './steps';
 
 /** The rows and buttons of the panels that change one clip or several, each change one undo step. */
-
-export const fail = (e: unknown) => useEngine.setState({ error: message(e) });
-
-/** The playhead's moment, for an edit made there. */
-export const playhead = () => useEngine.getState().transport.tUs;
 
 /** What `read` tells of the playhead's moment, as plain values; while the video plays it is read ten times a second. */
 export const useReadout = <T,>(read: (tUs: number) => T) =>

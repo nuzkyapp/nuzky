@@ -2,7 +2,6 @@ import { useRouter } from 'expo-router';
 import { ChevronDown, Circle, CircleCheck } from 'lucide-react-native';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Alert, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { showActionSheet } from '../src/ActionSheet';
 import { ChatGptMark, ClaudeMark } from '../src/components/AiMarks';
@@ -25,15 +24,14 @@ import {
 import { message, useEngine } from '../src/engine';
 import { say } from '../src/Messages';
 import { useOnline, useSettings } from '../src/settings';
-import { color, font, liquidGlass } from '../src/theme';
-import { Segmented, SheetHeader } from '../src/ui';
+import { color, font } from '../src/theme';
+import { FitSheet, Segmented } from '../src/ui';
 import { EFFORTS, effortLabel } from '../../src/lib/efforts';
 
 const CHATGPT_USAGE = 'https://chatgpt.com/settings/usage';
 
 export default function AiPicker() {
   const router = useRouter();
-  const insets = useSafeAreaInsets();
   const status = useAi((s) => s.status);
   const claude = useAi((s) => s.claude);
   const models = useAi((s) => s.models);
@@ -112,9 +110,7 @@ export default function AiPicker() {
             : 'Sign in when you are online';
 
   return (
-    <View style={{ paddingBottom: liquidGlass ? 0 : insets.bottom + 16 }}>
-      <View style={[styles.backdrop, { bottom: -insets.bottom }]} />
-      <SheetHeader title="Who edits for you" grabber={false} onClose={() => router.back()} />
+    <FitSheet title="Who edits for you">
       <View style={styles.content}>
         <Text style={styles.body}>
           What you ask, the pictures you attach, the transcript and the frames the AI checks go to Anthropic for Claude or to OpenAI for
@@ -178,7 +174,7 @@ export default function AiPicker() {
           </View>
         )}
       </View>
-    </View>
+    </FitSheet>
   );
 }
 
@@ -227,7 +223,6 @@ function Option({
 
 const styles = StyleSheet.create({
   content: { paddingHorizontal: 16, gap: 12 },
-  backdrop: { position: 'absolute', top: 0, left: 0, right: 0, backgroundColor: color.panel },
   body: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18, paddingHorizontal: 4, paddingBottom: 4 },
   option: {
     flexDirection: 'row',

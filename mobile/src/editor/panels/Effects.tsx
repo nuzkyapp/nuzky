@@ -15,17 +15,16 @@ import {
 } from '../../../../src/lib/effects';
 import { hitScene } from '../../../../src/lib/tileScenes';
 import type { Effect, EffectValue } from '../../../../src/lib/types';
-import { edit, isOpen, message, useEngine } from '../../engine';
+import { edit, fail, message, useEngine } from '../../engine';
 import { sayWhy } from '../../Messages';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { Toggle } from '../../ui';
-import { changeClips, showChange, type Change } from '../clipActions';
+import { changeClips, selectMade, showChange, type Change } from '../clipActions';
 import { useIssues } from '../looks';
-import { fail } from '../controls';
 import { ColorRow, LockNote, Note, PanelFrame, PanelHead, PanelTabs, SliderRow } from '../parts';
 import { endEdits } from '../previewEdits';
-import { itemsOf, openPanel, select, useLock, type Item } from '../state';
+import { useLock, type Item } from '../state';
 import { TileRow, type Scene, type Tile } from '../Tiles';
 import { pictureOnly, useMainItem, useMoment, useRested } from './Look';
 
@@ -88,10 +87,7 @@ async function addHit(effect: Effect) {
   const { snapshot, transport } = useEngine.getState();
   if (!snapshot) return;
   const done = await edit([hitEdit(snapshot.project, effect, transport.tUs)]);
-  const [added] = isOpen(done) ? itemsOf(done.project, done.select) : [];
-  if (!added) return;
-  select({ trackId: added.track.id, clipId: added.clip.id });
-  openPanel(EFFECTS_TOOL);
+  selectMade(done, EFFECTS_TOOL);
 }
 
 /** The effects of the selected video, picture or adjustment layer. */

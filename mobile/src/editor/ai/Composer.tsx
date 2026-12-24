@@ -33,7 +33,7 @@ import { jobTitle } from '../../../../src/lib/agentSteps';
 import { MODE_NAMES } from '../../../../src/lib/agentTeam';
 import { showActionSheet } from '../../ActionSheet';
 import { CUT_LIKE, MAKE_COVER, attach, chosenClips, detach, providerName, send, steer, stop, teamBlocked, useAi, type AiAbout } from '../../ai';
-import { message, useEngine } from '../../engine';
+import { fail as tell, message, useEngine } from '../../engine';
 import { say } from '../../Messages';
 import { useReducedMotion } from '../../phone';
 import { useSettings } from '../../settings';
@@ -44,8 +44,6 @@ import type { Job } from '../../types';
 import { useEditor, useLock } from '../state';
 import { useAsking } from './Questions';
 import { atWork, teamAtWork } from './Team';
-
-const tell = (e: unknown) => useEngine.setState({ error: message(e) });
 
 /** Something that goes with the message, with × to leave it out. */
 function Chip({

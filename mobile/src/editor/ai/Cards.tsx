@@ -23,7 +23,6 @@ import Svg, { Circle } from 'react-native-svg';
 import { grouped, rowDetail, type RunChange, type Step } from '../../../../src/lib/agentSteps';
 import { findClip } from '../../../../src/lib/project';
 import {
-  AI_EDITING,
   NAMES,
   WAIT,
   answer,
@@ -44,19 +43,17 @@ import {
 } from '../../ai';
 import { ChatGptMark } from '../../components/AiMarks';
 import { copyCredits } from '../../credits';
-import { call, fileUri, message, seek, useEngine } from '../../engine';
+import { call, fail as tell, fileUri, seek, useEngine } from '../../engine';
 import { say } from '../../Messages';
 import { useReducedMotion } from '../../phone';
 import { useSettings } from '../../settings';
 import { color, font, gallery, time } from '../../theme';
 import { addToPhotos, creditsOf, photosError, post, saveToFiles } from '../ExportDone';
-import { select, useEditor } from '../state';
+import { select, useEditor, useLock } from '../state';
 import { madeName, madeSize, openMade } from './made';
 
 const CHATGPT_USAGE = 'https://chatgpt.com/settings/usage';
 const CLAUDE_CONSOLE = 'https://platform.claude.com';
-
-const tell = (e: unknown) => useEngine.setState({ error: message(e) });
 
 const signInAgain = () => signIn().then((why) => why && useEngine.setState({ error: why }), tell);
 
@@ -266,35 +263,31 @@ export function Changes({ changes, past, undone }: { changes: RunChange[]; past:
   );
 }
 
-/** What a run of the AI changed, from comparing the project before and after it, with Undo for all of it. `past`: from an
- * earlier visit, which Undo cannot take back any more; Versions can. */
-export function RunCard({ item, past }: { item: Extract<ChatItem, { kind: 'run' }>; past: boolean }) {
-  const newest = useEngine((s) => s.snapshot?.undoRun === item.runId);
-  const lock = useEngine((s) => (s.snapshot?.openRunLabel ? AI_EDITING : null));
+/** Takes back all that a run changed, while nothing newer is on top of it. */
+export function UndoRun({ runId }: { runId: string }) {
+  const newest = useEngine((s) => s.snapshot?.undoRun === runId);
+  const lock = useLock();
   const [undoing, setUndoing] = useState(false);
   const undo = async () => {
     if (undoing) return;
     setUndoing(true);
-    await undoRun(item.runId).catch(tell);
+    await undoRun(runId).catch(tell);
     setUndoing(false);
   };
+  const reason = lock ?? (newest ? null : 'Later changes are on top of this. Undo them first.');
+  return <CardButton label="Undo" Icon={Undo2} busy={undoing} reason={reason} onPress={undo} />;
+}
+
+/** What a run of the AI changed, from comparing the project before and after it, with Undo for all of it. `past`: from an
+ * earlier visit, which Undo cannot take back any more; Versions can. */
+export function RunCard({ item, past }: { item: Extract<ChatItem, { kind: 'run' }>; past: boolean }) {
   const Icon = item.undone ? Undo2 : item.stopped ? CircleStop : Check;
   const label = item.undone ? `Undone: ${item.label}` : item.stopped ? `Stopped: ${item.label}` : item.label;
   return (
     <Card
       icon={<Icon size={16} color={item.undone || item.stopped ? color.muted : color.ok} strokeWidth={2.5} />}
       title={label}
-      right={
-        item.changed && !item.undone && !past ? (
-          <CardButton
-            label="Undo"
-            Icon={Undo2}
-            busy={undoing}
-            reason={lock ?? (newest ? null : 'Later changes are on top of this. Undo them first.')}
-            onPress={undo}
-          />
-        ) : undefined
-      }>
+      right={item.changed && !item.undone && !past ? <UndoRun runId={item.runId} /> : undefined}>
       {item.changes.length > 0 ? (
         <Changes changes={item.changes} past={past} undone={item.undone} />
       ) : (
