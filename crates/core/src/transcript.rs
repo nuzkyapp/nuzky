@@ -1,7 +1,7 @@
 //! The Transcript panel. Words belong to media files and are placed through the clips that play
 //! them, so every edit keeps them right; cuts are planned exactly as for agents.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use nuzky_engine::{
@@ -10,6 +10,7 @@ use nuzky_engine::{
     edit::{EditCmd, TimeRange, merge_ranges},
     model::{CutKind, MAX_CORRECTION_CHARS},
 };
+use nuzky_mcp::foresight;
 use nuzky_mcp::takes::{self, TakeGroup};
 use nuzky_mcp::transcript::{self, CutView, Derived, Hesitation, Pause, SpedPause, Tightness};
 use nuzky_session::{host::Host, transcripts::TranscriptStore};
@@ -98,16 +99,22 @@ fn view_at(host: &Host, tightness: Tightness, speed: PauseSpeed) -> Result<Trans
     let project = host.session.state()?.project;
     let derived = transcript::derive(&project, &host.transcripts)?;
     // Without words, or with voices overlapping so that no pause can be cut, there are none to show.
-    let pauses = transcript::tight_pauses(&project, &derived, tightness).unwrap_or_default();
+    let mut pauses = transcript::tight_pauses(&project, &derived, tightness).unwrap_or_default();
+    if speed.is_none() {
+        let cut = foresight::clear_of_voice(&project, &derived.words, &[], &spans(&pauses), &host.cache_dir);
+        for (pause, cut) in pauses.iter_mut().zip(cut) {
+            pause.removes_us = cut.map_or(0, |r| r.end_us - r.start_us);
+        }
+    }
     let hesitations = transcript::hesitations(&project, &derived, &host.cache_dir);
     let rough = match derived.untranscribed.is_empty() && !derived.words.is_empty() {
         false => Ok(Rough::default()),
-        true => {
-            rough_cut(&project, &derived, tightness, &hesitations, speed).or_else(|e| match e.to_string().as_str() {
+        true => rough_cut(&project, &derived, tightness, &hesitations, speed, &host.cache_dir).or_else(|e| {
+            match e.to_string().as_str() {
                 NOTHING => Ok(Rough::default()),
                 _ => Err(e),
-            })
-        }
+            }
+        }),
     };
     let takes = takes::takes(&project, &derived);
     let found = nuzky_analysis::retakes(&derived.words, &derived.languages);
@@ -155,18 +162,26 @@ fn view_at(host: &Host, tightness: Tightness, speed: PauseSpeed) -> Result<Trans
     })
 }
 
+fn spans(pauses: &[Pause]) -> Vec<TimeRange> {
+    pauses.iter().map(|p| TimeRange { start_us: p.start_us, end_us: p.end_us }).collect()
+}
+
 /// What "Remove retakes and pauses" cuts: what the retake analysis suggests deleting, as for agents, the
-/// `hesitations` and every pause longer than the pause length of `tightness`.
+/// `hesitations` and every pause longer than the pause length of `tightness`, none in the middle of a voice.
 pub fn retake_ranges(
     project: &Project,
     derived: &Derived,
     tightness: Tightness,
     hesitations: &[Hesitation],
+    cache_dir: &Path,
 ) -> Result<Vec<TimeRange>> {
     // An untranscribed clip could hold the attempt worth keeping.
     ensure!(derived.untranscribed.is_empty(), "TRANSCRIPT_MISSING: transcribe every heard clip first");
     let delete = nuzky_analysis::retakes(&derived.words, &derived.languages).suggested_delete;
-    transcript::tight_ranges(project, derived, Some(delete.as_slice()), tightness, true, hesitations)
+    let ranges = transcript::tight_ranges(project, derived, Some(delete.as_slice()), tightness, true, hesitations)?;
+    let gone: Vec<_> = hesitations.iter().map(|h| TimeRange { start_us: h.start_us, end_us: h.end_us }).collect();
+    let cut = foresight::clear_of_voice(project, &derived.words, &gone, &ranges, cache_dir);
+    Ok(cut.into_iter().flatten().collect())
 }
 
 /// Keeps take `take` of group `group` and cuts the others at `tightness`, as one user edit; while pauses are sped up
@@ -208,10 +223,11 @@ fn rough_cut(
     tightness: Tightness,
     hesitations: &[Hesitation],
     speed: PauseSpeed,
+    cache_dir: &Path,
 ) -> Result<Rough> {
     let kinds = transcript::word_kinds(derived);
     let Some(speed) = speed else {
-        let ranges = retake_ranges(project, derived, tightness, hesitations)?;
+        let ranges = retake_ranges(project, derived, tightness, hesitations, cache_dir)?;
         let (cuts, removed_us, plan) = planned(project, derived, ranges, hesitations, &kinds)?;
         return Ok(Rough { start_us: plan.ranges[0].start_us, edits: vec![plan.edit], cuts, pauses: 0, removed_us });
     };
@@ -231,8 +247,7 @@ fn rough_cut(
     let (cut, derived) = (&after.0, after.1.as_ref().unwrap_or(derived));
     let pauses = transcript::tight_pauses(cut, derived, tightness)?;
     if !pauses.is_empty() {
-        let ranges = pauses.iter().map(|p| TimeRange { start_us: p.start_us, end_us: p.end_us }).collect();
-        let sped = transcript::plan_speed_up(cut, derived, ranges, speed)?;
+        let sped = transcript::plan_speed_up(cut, derived, spans(&pauses), speed)?;
         if rough.edits.is_empty() {
             rough.start_us = sped.ranges[0].start_us;
         }
@@ -261,7 +276,7 @@ pub fn cut(
         Ok((edited.outcome.select, start_us, removed_us))
     };
     if let Target::Retakes = target {
-        let rough = rough_cut(&state.project, &derived, tightness, &found, speed)?;
+        let rough = rough_cut(&state.project, &derived, tightness, &found, speed, &host.cache_dir)?;
         return apply(rough.edits, rough.start_us, rough.removed_us);
     }
     // Words the user deletes are their own cut.
@@ -273,17 +288,21 @@ pub fn cut(
         }
         Target::Pauses { only, sped, .. } => {
             let pauses = transcript::tight_pauses(&state.project, &derived, tightness)?;
-            let picked = match only {
+            let every = spans(&pauses);
+            let picked: Vec<TimeRange> = match only {
                 Some(only) => only
                     .iter()
-                    .map(|&i| pauses.get(i).context("INVALID_PAUSE: no such pause"))
-                    .collect::<Result<Vec<_>>>()?,
-                None => pauses.iter().collect(),
+                    .map(|&i| every.get(i).copied().context("INVALID_PAUSE: no such pause"))
+                    .collect::<Result<_>>()?,
+                None if speed.is_some() => every,
+                None => foresight::clear_of_voice(&state.project, &derived.words, &[], &every, &host.cache_dir)
+                    .into_iter()
+                    .flatten()
+                    .collect(),
             };
-            let picked = picked.into_iter().map(|p| TimeRange { start_us: p.start_us, end_us: p.end_us });
             if let Some(speed) = speed {
                 ensure!(sounds.is_empty() && sped.is_empty(), "INVALID_PAUSE: only pauses speed up");
-                let plan = transcript::plan_speed_up(&state.project, &derived, picked.collect(), speed)?;
+                let plan = transcript::plan_speed_up(&state.project, &derived, picked, speed)?;
                 return apply(vec![plan.edit], plan.ranges[0].start_us, plan.saved_us);
             }
             let fast = transcript::sped_pauses(&state.project, &derived);
@@ -296,7 +315,7 @@ pub fn cut(
                 true => Vec::new(),
                 false => transcript::tight_ranges(&state.project, &derived, None, tightness, false, &sounds)?,
             };
-            merge_ranges(picked.chain(sped).chain(around).collect())
+            merge_ranges(picked.into_iter().chain(sped).chain(around).collect())
         }
         Target::Retakes => unreachable!(),
     };
@@ -600,6 +619,51 @@ mod tests {
         assert_eq!(after, [before[0] - tightened, before[1] - tightened, 10_000_000]);
         assert!(view_at(&host, PAUSES, None).unwrap().pauses.is_empty());
         drop(host);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An "uh" recognition did not write fills the second pause, starts the third, where a song begins, and ends the
+    /// fourth. The room is never silent, and an end card follows the talk.
+    #[test]
+    fn remove_pauses_leaves_a_voice_in_a_pause_whole_and_a_pause_the_user_picks_goes() {
+        let (dir, host) = fixture();
+        let talk = host.session.state().unwrap().project.assets[0].clone();
+        let mut samples = vec![0.002f32; 10 * 48_000 * nuzky_engine::model::CHANNELS];
+        let words = (0..8).map(|i| (500 + i * 1_000, 900 + i * 1_000));
+        for (from, to) in words.chain([(1_900, 2_500), (2_900, 3_150), (4_250, 4_500)]) {
+            samples[from * 48 * nuzky_engine::model::CHANNELS..to * 48 * nuzky_engine::model::CHANNELS].fill(0.1);
+        }
+        let pcm = nuzky_engine::audio::pcm_path(&host.cache_dir, &talk);
+        std::fs::create_dir_all(pcm.parent().unwrap()).unwrap();
+        std::fs::write(&pcm, samples.iter().flat_map(|s| s.to_ne_bytes()).collect::<Vec<u8>>()).unwrap();
+
+        let song = host.session.state().unwrap().project.tracks[1].clips[0].id.clone();
+        let trim = EditCmd::TrimClip { clip_id: song, start_us: 3_100_000, duration_us: 5_000_000, source_in_us: None };
+        let card = nuzky_engine::model::Asset { has_audio: false, ..file(&dir, "card", AssetKind::Image) };
+        let cards = vec![
+            EditCmd::AddAssets { assets: vec![card] },
+            EditCmd::AddClip { asset_id: "card".into(), start_us: None, track_id: None },
+        ];
+        host.session.edit([vec![trim], cards].concat(), None, Expect::default()).unwrap();
+
+        let slow = view_at(&host, Tightness { after_word_us: 400_000, ..PAUSES }, None).unwrap();
+        assert_eq!(slow.pauses.last().unwrap().removes_us, 1_800_000);
+        let shown = view_at(&host, PAUSES, None).unwrap();
+        let removes: Vec<i64> = shown.pauses.iter().map(|p| p.removes_us).collect();
+        assert_eq!(
+            shown.pauses.iter().map(|p| p.start_us).collect::<Vec<_>>()[1..4],
+            [1_050_000, 2_050_000, 3_050_000]
+        );
+        assert_eq!((removes[1], removes[2]), (300_000, 0));
+        assert!(removes[3..5].iter().all(|us| (150_000..200_000).contains(us)), "{removes:?}");
+        assert_eq!(shown.rough_cut_us, removes.iter().sum::<i64>());
+
+        let pauses = |only| Target::Pauses { only, hesitations: vec![], sped: vec![] };
+        let (_, _, removed_us) = cut(&host, &shown.key, pauses(None), PAUSES, None).unwrap();
+        assert_eq!(removed_us, removes.iter().sum::<i64>());
+        host.session.undo().unwrap();
+        let (_, _, removed_us) = cut(&host, &shown.key, pauses(Some(vec![2])), PAUSES, None).unwrap();
+        assert_eq!(removed_us, 300_000);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

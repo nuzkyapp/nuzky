@@ -20,7 +20,7 @@ use nuzky_engine::{
     graphics,
     layout::Layout,
     media::{probe, unplayable_sound},
-    model::{ClipContent, ReelStatus, Stem, Thumbnail, ThumbnailFormat},
+    model::{ClipContent, CutKind, ReelStatus, Stem, Thumbnail, ThumbnailFormat},
     thumbnail::ImageKind,
 };
 use nuzky_session::{
@@ -2996,6 +2996,11 @@ impl Backend {
             speed.is_none_or(|s| s.is_finite() && s > 1.0 && s <= 10.0),
             "INVALID_ARGUMENTS: speed_up_pauses is more than 1 and at most 10"
         );
+        let gone: Vec<_> = hesitations.iter().map(|h| TimeRange { start_us: h.start_us, end_us: h.end_us }).collect();
+        let media = self.media_project(&state.project);
+        let clear = |ranges: &[TimeRange]| {
+            foresight::clear_of_voice(&media, &derived.words, &gone, ranges, &self.host.cache_dir)
+        };
         // Pauses that speed up are left to the second edit; the jump a short cut makes does not apply to them.
         let ranges = transcript::paced_cut(
             &state.project,
@@ -3006,10 +3011,10 @@ impl Backend {
             &hesitations,
             [keep_before, keep_after],
             margins,
+            &|ranges| ranges.iter().zip(clear(&ranges)).filter_map(|(r, cut)| cut.map(|_| *r)).collect(),
         )?;
-        let gone: Vec<_> = hesitations.iter().map(|h| TimeRange { start_us: h.start_us, end_us: h.end_us }).collect();
-        let media = self.media_project(&state.project);
         let ranges = foresight::settled(&media, &derived.words, &gone, ranges, &self.host.cache_dir);
+        let ranges: Vec<_> = clear(&ranges).into_iter().flatten().collect();
         let mut edits = Vec::new();
         let (mut project, mut words, mut cut_ranges) = (state.project.clone(), derived.words.clone(), Vec::new());
         if !ranges.is_empty() || speed.is_none() {
@@ -3366,7 +3371,8 @@ impl Backend {
 
     /// How the cuts of `project`, made from `before`, will sound and, with `picture`, look, which
     /// keeps the run it names, if any, going. Its sound is that of
-    /// `derived`'s files and its words are `words`.
+    /// `derived`'s files and its words are `words`. A pause Nuzky shortened was heard as it was planned
+    /// (`foresight::clear_of_voice`), so nobody is asked to hear it again.
     fn foresee(
         &self,
         before: &Project,
@@ -3375,7 +3381,11 @@ impl Backend {
         words: &[nuzky_engine::speech::TimelineWord],
         picture: Option<Option<&str>>,
     ) -> Result<Value> {
-        let sound = foresight::sound(project, &derived.sources, words, &self.host.cache_dir);
+        let mut sound = foresight::sound(project, &derived.sources, words, &self.host.cache_dir);
+        let places = project.speech_cuts.iter().zip(project.speech_cut_places());
+        let pauses: Vec<i64> =
+            places.filter(|(cut, _)| cut.kind == CutKind::Pause).filter_map(|(_, place)| place).collect();
+        sound.retain(|(t, what)| what.is_some() || !pauses.contains(t));
         let joins = picture.map_or(Ok(Vec::new()), |run| self.picture(project, run));
         self.going()?;
         let new = foresight::new_cuts(before, project);
@@ -5644,6 +5654,39 @@ mod transcript_tests {
         drop(backend);
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    /// A voice that recognition did not write fills the pause after the second word.
+    #[test]
+    fn an_agent_hears_of_a_voice_only_in_a_cut_it_chose() {
+        let (dir, backend, project) = fixture();
+        let mut samples = vec![0f32; 10 * 48_000 * nuzky_engine::model::CHANNELS];
+        for (from, to) in (0..8).map(|i| (500 + i * 1_000, 900 + i * 1_000)).chain([(1_900, 2_500)]) {
+            samples[from * 48 * nuzky_engine::model::CHANNELS..to * 48 * nuzky_engine::model::CHANNELS].fill(0.1);
+        }
+        let pcm = nuzky_engine::audio::pcm_path(&backend.host.cache_dir, &project.assets[0]);
+        std::fs::create_dir_all(pcm.parent().unwrap()).unwrap();
+        std::fs::write(&pcm, samples.iter().flat_map(|s| s.to_ne_bytes()).collect::<Vec<u8>>()).unwrap();
+        let state = backend.host.session.state().unwrap();
+        let key = backend.get_transcript(GetTranscript::default(), &state).unwrap()["transcript_key"].clone();
+        let plan = |more: Value| {
+            let mut args = json!({"transcript_key": key, "shorten_pauses_us": 300_000, "dry_run": true});
+            args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            backend.dispatch("edit_transcript", args, &state).unwrap()
+        };
+        let heard = |plan: &Value| plan["cuts"].to_string().contains("sound runs through");
+        let paused = plan(json!({}));
+        let cut = |plan: &Value, t: i64| {
+            let holds = |r: &Value| r["startUs"].as_i64().unwrap() <= t && t < r["endUs"].as_i64().unwrap();
+            plan["ranges"].as_array().unwrap().iter().any(holds)
+        };
+        assert!(cut(&paused, 1_200_000) && !cut(&paused, 2_200_000), "{paused}");
+        assert!(!heard(&paused), "{paused}");
+        let chosen = plan(json!({"delete": [[2, 2]]}));
+        assert!(cut(&chosen, 2_600_000) && heard(&chosen), "{chosen}");
+        drop(backend);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn transcript_request_id_retries_failed_save_without_cutting_again() {
         let (dir, backend, before) = fixture();

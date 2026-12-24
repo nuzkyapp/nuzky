@@ -163,6 +163,7 @@ fn edit(host: &Host, run_id: &str, samples: &[Asset], breath: Duration) -> Resul
         &derived,
         transcript::Tightness::pauses(PAUSE_US),
         &hesitations,
+        &host.cache_dir,
     )?;
     if !ranges.is_empty() {
         let cut = transcript::plan_cut(&state.project, &derived, ranges)?;

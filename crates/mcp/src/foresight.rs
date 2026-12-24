@@ -1,7 +1,7 @@
 //! How each cut of a plan will look and sound, before it is made: only the cuts with a problem, each in a line of text
 //! with what fixes it, and the punch-ins that hide the jumps of a speaker cut in one shot.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
@@ -266,11 +266,15 @@ fn sound_ready(project: &Project, cache: &Path) -> bool {
         .all(|a| nuzky_engine::audio::pcm_path(cache, a).exists())
 }
 
-/// How loud the speech among `levels` is.
-fn loud_level(levels: &[f64]) -> f64 {
+fn percentile(levels: &[f64], percent: usize) -> f64 {
     let mut sorted = levels.to_vec();
     sorted.sort_by(f64::total_cmp);
-    sorted.get(sorted.len().saturating_sub(1) * 95 / 100).copied().unwrap_or(0.0)
+    sorted.get(sorted.len().saturating_sub(1) * percent / 100).copied().unwrap_or(0.0)
+}
+
+/// How loud the speech among `levels` is.
+fn loud_level(levels: &[f64]) -> f64 {
+    percentile(levels, 95)
 }
 
 /// The loudest level that is quiet beside `levels`.
@@ -329,6 +333,110 @@ pub fn settled(
             if moved.end_us - moved.start_us >= SHORTEST_CUT_US { moved } else { r }
         })
         .collect()
+}
+
+/// How much sound on each side of a pause says how loud the speech and the room are: enough to hold a word, however
+/// much of the pause a slow pace keeps.
+const BESIDE_US: i64 = 1_000_000;
+
+/// Pauses each thread listens to at least; an hour of talk has hundreds, and the Transcript panel waits for them.
+const LEAST_PER_THREAD: usize = 8;
+
+/// What `ranges` cut once no pause among them is cut in the middle of a voice, such as an "uh" recognition did not
+/// write: the louder edge moves further into the pause until both sides meet in quiet, or else clear of the voice, and
+/// `None` is a pause without room for that, which stays whole. A range that takes one of `words` or a hesitation of
+/// `gone` was chosen, so it is cut as asked. Only the clips that say the words are heard, so music beside them is no
+/// voice.
+pub fn clear_of_voice(
+    project: &Project,
+    words: &[TimelineWord],
+    gone: &[TimeRange],
+    ranges: &[TimeRange],
+    cache: &Path,
+) -> Vec<Option<TimeRange>> {
+    if !sound_ready(project, cache) {
+        return ranges.iter().copied().map(Some).collect();
+    }
+    let end = project.duration_us();
+    let speaks: HashSet<&str> = words.iter().map(|w| w.clip_id.as_str()).collect();
+    let mut speaking = project.clone();
+    for track in &mut speaking.tracks {
+        track.clips.retain(|c| speaks.contains(c.id.as_str()));
+    }
+    let spans: Vec<(i64, i64)> =
+        speaking.tracks.iter().flat_map(|t| &t.clips).map(|c| (c.start_us, c.end_us())).collect();
+    let edges = || spans.iter().flat_map(|&(start, end)| [start, end]);
+    let level = |sound: &[f64]| 10.0 * (sound.iter().sum::<f64>() / sound.len() as f64).max(1e-12).log10();
+    let clear = |speech: &mut inputs::Speech, r: TimeRange| {
+        let takes = |start: i64, end: i64| start < r.end_us && r.start_us < end;
+        if words.iter().any(|w| takes(w.start_us, w.end_us)) || gone.iter().any(|g| takes(g.start_us, g.end_us)) {
+            return Some(r);
+        }
+        let (from, to) = ((r.start_us - BESIDE_US).max(0), (r.end_us + BESIDE_US).min(end));
+        let (Ok(before), Ok(after)) = (speech.power(from, r.start_us), speech.power(r.end_us, to)) else {
+            return Some(r);
+        };
+        // Where no clip speaks there is no room to hear either, only the silence of the mix.
+        let heard = |power: &[f64], from: i64| -> Vec<f64> {
+            let times = (0..).map(|i| from + i * inputs::LEVEL_BLOCK_US);
+            let speaks = |t: i64| spans.iter().any(|&(start, end)| start <= t && t < end);
+            inputs::levels(&power.iter().zip(times).filter(|&(_, t)| speaks(t)).map(|(p, _)| *p).collect::<Vec<_>>())
+        };
+        let beside = [heard(&before, from), heard(&after, r.end_us)].concat();
+        let quiet = (loud_level(&beside) - QUIET_DB).max(percentile(&beside, 10) + ROOM_DB);
+        let outside = quiet.max(loud_level(&beside) - VOICE_DB);
+        if beside.is_empty() || level(&[&before[before.len() - 2..], &after[..2]].concat()) <= outside {
+            return Some(r);
+        }
+        let Ok(power) = speech.power(from, to) else { return Some(r) };
+        let block = |t: i64| (((t - from).max(0) / inputs::LEVEL_BLOCK_US) as usize).min(power.len());
+        let time = |i: usize| from + i as i64 * inputs::LEVEL_BLOCK_US;
+        let (first, last) = (block(r.start_us), block(r.end_us));
+        // No edge leaves its clip, or a sliver of it would stay beside the cut.
+        let furthest = edges().filter(|&e| e >= r.start_us).min().map_or(last, block).min(last);
+        let nearest = edges().filter(|&e| e <= r.end_us).max().map_or(first, block).max(first);
+        let (mut a, mut b, mut outside_voice) = (first, last, None);
+        loop {
+            let range = TimeRange {
+                start_us: if a == first { r.start_us } else { time(a) },
+                end_us: if b == last { r.end_us } else { time(b) },
+            };
+            if range.end_us - range.start_us < SHORTEST_CUT_US {
+                return outside_voice;
+            }
+            let (ends, starts) = (level(&power[a - 2..a]), level(&power[b..b + 2]));
+            let (left_moves, right_moves) = (a < furthest, b > nearest);
+            // A take that breaks off in its voice where its clip ends did so before, so only the other side counts.
+            let met = match (ends >= starts, left_moves, right_moves) {
+                (true, true, _) | (false, _, true) => level(&[&power[a - 2..a], &power[b..b + 2]].concat()),
+                (true, false, _) => starts,
+                (false, _, false) => ends,
+            };
+            if met <= quiet {
+                return Some(range);
+            }
+            if met <= outside {
+                outside_voice.get_or_insert(range);
+            }
+            if left_moves && (ends >= starts || !right_moves) {
+                a += 1;
+            } else if right_moves {
+                b -= 1;
+            } else {
+                return Some(outside_voice.unwrap_or(range));
+            }
+        }
+    };
+    let clear_all = |ranges: &[TimeRange]| -> Vec<Option<TimeRange>> {
+        let mut speech = inputs::Speech::of(&speaking, cache);
+        ranges.iter().map(|r| clear(&mut speech, *r)).collect()
+    };
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let share = ranges.len().div_ceil(threads).max(LEAST_PER_THREAD);
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = ranges.chunks(share).map(|part| scope.spawn(|| clear_all(part))).collect();
+        parts.into_iter().flat_map(|part| part.join().expect("listening to a pause panicked")).collect()
+    })
 }
 
 /// The cuts of `project` that take part of a word, with what fixes them, or have sound running through them.

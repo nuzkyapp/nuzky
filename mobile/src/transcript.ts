@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { create } from 'zustand';
 
 import { formatDuration } from '../../src/lib/time';
-import { DEFAULT_CUT_LEVEL, count, retakeParts, sameView } from '../../src/lib/transcript';
+import { DEFAULT_CUT_LEVEL, count, removablePauses, retakeParts, sameView } from '../../src/lib/transcript';
 import type { ChapterList } from '../../src/lib/types';
 import { acceptSnapshot, result, call, message, seek, sessionEpoch, useEngine } from './engine';
 import { useSettings } from './settings';
@@ -125,7 +125,7 @@ export const cutPauses = (view: TranscriptView, only: number[], hesitations: num
 export async function removePauses(view: TranscriptView) {
   const speed = view.pauseSpeed ?? null;
   const done = await change<Edited>('removePauses', { key: view.key, level: view.level, only: null, speed });
-  const pauses = count(view.pauses.length, 'pause');
+  const pauses = count(removablePauses(view).count, 'pause');
   const length = formatDuration(done.removedUs);
   return speed ? `Sped up ${pauses} ${speed}x (${length} shorter)` : `Removed ${pauses} (${length})`;
 }
@@ -133,7 +133,7 @@ export async function removePauses(view: TranscriptView) {
 /** Cuts every retake, filler word, hesitation and pause of the view as one undo step; resolves to what that did. */
 export async function removeRetakes(view: TranscriptView) {
   const done = await change<Edited>('removeRetakes', { key: view.key, level: view.level, speed: view.pauseSpeed ?? null });
-  return `${retakeParts(view, view.pauses.length) ?? 'Removed pauses'} (${formatDuration(done.removedUs)})`;
+  return `${retakeParts(view, removablePauses(view).count) ?? 'Removed pauses'} (${formatDuration(done.removedUs)})`;
 }
 
 /** Keeps take `take` of the view's take group `group` and cuts the others; resolves to what that did. */
