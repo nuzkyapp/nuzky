@@ -353,10 +353,20 @@ fn in_voice(level: f64, levels: &[f64]) -> bool {
 
 /// `delete` with each range that would cut through a voice moved along the words to where the same text goes between two
 /// quiet moments: of "And one is, and one is" either "And one is" or "one is, and" can go, and what is left reads the
-/// same. A range without such a place stays.
+/// same. A range without such a place stays, and ranges that touch are one cut, so they move as one.
 pub fn in_quiet(project: &Project, words: &[TimelineWord], delete: &[[usize; 2]], cache: &Path) -> Vec<[usize; 2]> {
-    if !sound_ready(project, cache) {
+    let unknown = delete.iter().any(|&[from, to]| from > to || to >= words.len());
+    if unknown || !sound_ready(project, cache) {
         return delete.to_vec();
+    }
+    let mut sorted = delete.to_vec();
+    sorted.sort_unstable();
+    let mut moved: Vec<[usize; 2]> = Vec::new();
+    for [from, to] in sorted {
+        match moved.last_mut() {
+            Some(last) if from <= last[1] + 1 => last[1] = last[1].max(to),
+            _ => moved.push([from, to]),
+        }
     }
     let end = project.duration_us();
     let mut speech = inputs::Speech::of(project, cache);
@@ -383,19 +393,16 @@ pub fn in_quiet(project: &Project, words: &[TimelineWord], delete: &[[usize; 2]]
         words.get(a).zip(words.get(b)).is_some_and(|(a, b)| a.clip_id == b.clip_id && a.text.trim() == b.text.trim())
     };
     let mut clear = |[from, to]: [usize; 2]| !voiced(from) && !voiced(to + 1);
-    let mut moved = delete.to_vec();
     for i in 0..moved.len() {
         let [from, to] = moved[i];
-        if from > to || to >= words.len() || clear([from, to]) {
+        if clear([from, to]) {
             continue;
         }
-        // Not into words that go anyway, nor right beside them, where the two would be one cut.
-        let free = |[a, b]: [usize; 2]| {
-            moved.iter().enumerate().all(|(j, &[c, d])| j == i || d.saturating_add(1) < a || b + 1 < c)
-        };
-        let earlier = (1..=from).map(|k| [from - k, to - k]).take_while(|r| same(r[0], r[1] + 1));
-        let later = (1..words.len() - to).map(|k| [from + k, to + k]).take_while(|r| same(r[0] - 1, r[1]));
-        let mut places: Vec<_> = earlier.chain(later).filter(|&r| free(r)).collect();
+        // Up to words that go anyway: beside them the two would be one cut, and past them other words would be left.
+        let free = |&[a, b]: &[usize; 2]| moved.iter().enumerate().all(|(j, &[c, d])| j == i || d + 1 < a || b + 1 < c);
+        let earlier = (1..=from).map(|k| [from - k, to - k]).take_while(|r| same(r[0], r[1] + 1) && free(r));
+        let later = (1..words.len() - to).map(|k| [from + k, to + k]).take_while(|r| same(r[0] - 1, r[1]) && free(r));
+        let mut places: Vec<_> = earlier.chain(later).collect();
         places.sort_by_key(|r| r[0].abs_diff(from));
         if let Some(place) = places.into_iter().find(|&r| clear(r)) {
             moved[i] = place;
@@ -814,6 +821,7 @@ mod tests {
 
         assert_eq!(in_quiet(&project, &listed, &[[1, 2]], &cache), [[0, 1]], "the same words are left");
         assert_eq!(in_quiet(&project, &listed, &[[4, 4]], &cache), [[4, 4]], "no other place leaves them");
+        assert_eq!(in_quiet(&project, &listed, &[[1, 1], [0, 0]], &cache), [[0, 1]], "ranges that touch are one cut");
         let heard = |from: i64, to: i64, estimated: bool| {
             let mut cut = project.clone();
             let edit = json!({"type": "rippleDeleteRanges", "ranges": [{"startUs": from, "endUs": to}]});
