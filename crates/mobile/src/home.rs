@@ -374,7 +374,8 @@ pub fn in_front(on: bool) {
 }
 
 /// Runs once as the app starts, before anything reads settings or adds media.
-pub fn start(library: &Library) {
+pub fn start(library: &Library, cache: &Path) {
+    crate::work::forget_frames(cache);
     *MEDIA_AT_START.lock().unwrap() = trash::owned(&store::data_dir());
     if let Err(error) = follow_data_dir(library) {
         log::warn!("moving the collections: {error:#}");

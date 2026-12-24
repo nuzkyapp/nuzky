@@ -351,7 +351,7 @@ fn setup(data: PathBuf, cache: PathBuf, phone: &str) -> Result<Value> {
     let mut app = APP.lock().unwrap();
     if app.is_none() {
         let library = std::sync::Arc::new(work::library(cache.clone()));
-        home::start(&library);
+        home::start(&library, &cache);
         *app = Some(App { cache, open: None, library });
         account::start();
     }

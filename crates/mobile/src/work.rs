@@ -307,6 +307,16 @@ pub fn frame(project: Project, t_us: i64, (width, height): (u32, u32), cache: &P
     Ok(json!(path))
 }
 
+/// Deletes the pictures `frame` drew before the app started, which nothing shows any more. The first frames of media stay,
+/// as the editor asks for them again by name.
+pub fn forget_frames(cache: &Path) {
+    for file in std::fs::read_dir(cache.join("frames")).into_iter().flatten().flatten() {
+        if !file.file_name().to_string_lossy().starts_with("asset-") {
+            std::fs::remove_file(file.path()).ok();
+        }
+    }
+}
+
 const MOMENTS: i64 = 8;
 const MOMENT_SIDE: u32 = 320;
 
