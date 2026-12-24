@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, ensure};
-use nuzky_analysis::{AudioSource, CaptionGrouping, HESITATION_US, Language, Wrap, group_words};
+use nuzky_analysis::{AudioSource, CaptionGrouping, HESITATION_US, Language, Wrap, capitalised, finishes, group_words};
 use nuzky_engine::{
     Project,
     audio::prepared_peaks,
@@ -699,6 +699,43 @@ impl Derived {
     /// What `word` was recognised as, when the user corrected it.
     pub fn original(&self, word: &TimelineWord) -> Option<&str> {
         self.originals.get(&(word.asset_id.clone(), word.source_start_us, word.text.clone())).map(String::as_str)
+    }
+
+    /// The words as captions show them: one that opens a sentence only because a cut took the words before it, or that
+    /// opens the video, gets a capital. A corrected word keeps the form it was given, and one that goes on from the word
+    /// before it in the file keeps the form recognised, so what follows "např." stays small.
+    pub fn caption_words(&self) -> Vec<TimelineWord> {
+        let language = Language::of(self.words.iter().map(|w| w.text.as_str()));
+        let goes_on = |i: usize| {
+            let word = &self.words[i];
+            let before = self.words[..i].iter().rev().find(|w| w.asset_id == word.asset_id);
+            before.is_some_and(|before| {
+                before.source_start_us <= word.source_start_us
+                    && !self.sources.get(&word.asset_id).into_iter().flatten().any(|w| {
+                        before.source_start_us < w.start_us
+                            && w.start_us < word.source_start_us
+                            && !w.text.trim().is_empty()
+                    })
+            })
+        };
+        let opens = |i: usize| match i.checked_sub(1) {
+            None => true,
+            Some(before) => finishes(&self.words[before].text, language) && !goes_on(i),
+        };
+        let mut words = self.words.clone();
+        for (i, word) in words.iter_mut().enumerate() {
+            // Turkish has a capital of its own for "i".
+            let dotted = word.text.starts_with('i')
+                && self.languages.get(&word.asset_id).is_some_and(|l| matches!(l.as_str(), "tr" | "az"));
+            if let Some(text) = capitalised(&word.text)
+                && !dotted
+                && self.original(word).is_none()
+                && opens(i)
+            {
+                word.text = text;
+            }
+        }
+        words
     }
 }
 
@@ -1916,6 +1953,7 @@ pub fn caption_corrections(
     // Per clip: its text and the replacements by byte range, both from the text before any change.
     let mut planned: Vec<Replacements> = Vec::new();
     let mut kept: Vec<String> = Vec::new();
+    let made = derived.caption_words();
     for &(index, text) in changes {
         let Some(word) = derived.words.get(index) else { continue };
         let wanted = comparable(&word.text);
@@ -1947,7 +1985,7 @@ pub fn caption_corrections(
                 .and_then(|range| matching.iter().find(|&&(start, _)| start == range.start));
             let Some(&(start, end)) = spoken.or(matching.get(before)).or(matching.last()) else { continue };
             found = true;
-            plan(&mut planned, clip, start, end, replaced(&shown[start..end], &word.text, text));
+            plan(&mut planned, clip, start, end, replaced(&shown[start..end], [&word.text, &made[index].text], text));
         }
         if !found {
             kept.extend(split_correction(&mut planned, captions().collect(), word, text));
@@ -2064,10 +2102,10 @@ fn tokens(text: &str) -> Vec<(usize, &str)> {
     found
 }
 
-/// A caption word that reads as recognised takes the correction as it is. One edited by hand
-/// keeps its own punctuation around the corrected word and its capital first letter.
-fn replaced(token: &str, recognised: &str, text: &str) -> String {
-    if token == recognised {
+/// A caption word that reads as Nuzky `made` it, as recognised or with the capital of a sentence, takes the correction as
+/// it is. One edited by hand keeps its own punctuation around the corrected word and its capital first letter.
+fn replaced(token: &str, made: [&str; 2], text: &str) -> String {
+    if made.contains(&token) {
         return text.to_owned();
     }
     let edge = |c: char| !c.is_alphanumeric();
@@ -2466,8 +2504,15 @@ pub fn prepare_captions(
 ) -> Result<(EditCmd, usize)> {
     let energy = nuzky_analysis::prepared_word_energy(&view.project, &derived.words, &derived.sources, cache)?;
     let keys = nuzky_analysis::key_words(&derived.words, &energy);
-    let (mut edit, count) =
-        caption_edit_in(&derived.words, &keys, &view.project, look, grouping, ranges, TransformPatch::default())?;
+    let (mut edit, count) = caption_edit_in(
+        &derived.caption_words(),
+        &keys,
+        &view.project,
+        look,
+        grouping,
+        ranges,
+        TransformPatch::default(),
+    )?;
     keep_clear(&mut edit, &view.project, false, cancel);
     Ok((edit, count))
 }
@@ -3347,6 +3392,58 @@ pub(crate) mod tests {
         for id in [open, first] {
             assert_eq!(caption_texts(&project.viewing(&id).unwrap()), ["fixed word4 word5."]);
         }
+    }
+
+    #[test]
+    fn a_caption_whose_sentence_lost_its_start_to_a_cut_opens_with_a_capital() {
+        // `[…]` is cut out; each word takes half a second.
+        let shown = |said: &str, corrected: Option<(&str, &str)>| {
+            let (mut project, mut sources) = fixture();
+            let (mut words, mut cuts, mut cut) = (Vec::new(), Vec::new(), false);
+            for (i, token) in said.split_whitespace().enumerate() {
+                let start_us = i as i64 * 500_000;
+                cut |= token.starts_with('[');
+                if cut {
+                    cuts.push(TimeRange { start_us, end_us: start_us + 500_000 });
+                }
+                cut &= !token.ends_with(']');
+                let text = token.trim_matches(['[', ']']).to_owned();
+                words.push(Word { start_us: start_us + 50_000, end_us: start_us + 450_000, text, probability: 1.0 });
+            }
+            sources.insert("talk".into(), words);
+            project.apply(EditCmd::RippleDeleteRanges { ranges: cuts, keep_track_ids: None }).unwrap();
+            let grouping = CaptionGrouping { max_words: 3, max_chars: 100, ..CaptionGrouping::default() };
+            let build = |project: &mut Project| {
+                let derived = Derived::new(project, sources.clone(), vec![]);
+                let look = crate::params::default_look();
+                let edit = caption_edit(&derived.caption_words(), &[], project, look, grouping).unwrap().0;
+                project.apply(edit).unwrap();
+                caption_texts(project).join(" ")
+            };
+            let made = build(&mut project);
+            let Some((from, to)) = corrected else { return made };
+            let words = Derived::new(&project, sources.clone(), vec![]).words;
+            let at = words.iter().position(|w| w.text == from).expect("the transcript keeps the word as recognised");
+            correct(&mut project, &sources, &[(at, to)]).unwrap();
+            let corrected = caption_texts(&project).join(" ");
+            assert_eq!(build(&mut project), corrected, "made again");
+            corrected
+        };
+        for (said, captions) in [
+            ("They left. [Because in reality,] because of the light", "They left. Because of the light"),
+            ("[So] what is it about? [And] it is the light", "What is it about? It is the light"),
+            ("Tak jo. [Protože v podstatě] že to jde", "Tak jo. Že to jde"),
+            ("[No a] úplně to stačí! [Takže] řekni mi to", "Úplně to stačí! Řekni mi to"),
+            ("[So] iPhone is the one. [And] iOS is not", "iPhone is the one. iOS is not"),
+            ("They left [the room] because of the light", "They left because of the light"),
+            ("I saw Dr. [uh] what is it, e.g. the light", "I saw Dr. what is it, e.g. the light"),
+            ("Je to např. [tady] že to je 3. [no] ledna", "Je to např. že to je 3. ledna"),
+        ] {
+            assert_eq!(shown(said, None), captions);
+        }
+        let said = "They left. [Because] because of the light";
+        assert_eq!(shown(said, Some(("because", "cause"))), "They left. cause of the light");
+        assert_eq!(shown(said, Some(("because", "because,"))), "They left. because, of the light");
     }
 
     #[test]

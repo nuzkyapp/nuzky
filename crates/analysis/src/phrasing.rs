@@ -167,7 +167,7 @@ fn closes(text: &str) -> bool {
     ends_sentence(text) || ends_clause(text) && !DASHES.contains(&text.trim())
 }
 
-fn closed(text: &str) -> &str {
+pub(crate) fn closed(text: &str) -> &str {
     text.trim_end().trim_end_matches(['"', '\'', '”', '“', '’', '»', '«', ')', ']'])
 }
 
