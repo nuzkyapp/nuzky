@@ -994,11 +994,17 @@ export type EditCmd = {
   assetId: string,
   startUs: number,
   durationUs?: number | null,
+  transform?: Transform | null,
+  animIn?: Animation | null,
+  animOut?: Animation | null,
 } | {
   "type": "addOverlay",
   assetId: string,
   startUs: number,
   durationUs?: number | null,
+  transform?: Transform | null,
+  animIn?: Animation | null,
+  animOut?: Animation | null,
 } | {
   "type": "addSticker",
   assetId: string,
@@ -1008,8 +1014,12 @@ export type EditCmd = {
 } | {
   "type": "addText",
   startUs: number,
+  durationUs?: number | null,
   text: string,
   style: TextStyle,
+  transform?: Transform | null,
+  animIn?: Animation | null,
+  animOut?: Animation | null,
 } | {
   "type": "addShape",
   startUs: number,

@@ -59,6 +59,10 @@ impl App {
                     max_lines: None,
                     even_lines: false,
                 },
+                duration_us: None,
+                transform: None,
+                anim_in: None,
+                anim_out: None,
             })
             .unwrap();
         std::fs::write(&path, serde_json::to_vec(&project).unwrap()).unwrap();

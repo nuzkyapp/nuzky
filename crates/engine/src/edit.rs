@@ -298,20 +298,34 @@ pub enum EditCmd {
     },
     /// Puts a video or image in a small window with rounded corners and a soft shadow in the top right
     /// corner, inside the Reels and TikTok safe area on vertical videos, on an overlay track above the
-    /// main track. `duration_us` defaults to the whole video, or 3 s of an image.
+    /// main track. `duration_us` defaults to the whole video, or 3 s of an image. `transform` puts it elsewhere or in
+    /// another size, still with the corners and shadow.
     #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
     AddPictureInPicture {
         asset_id: String,
         start_us: i64,
         duration_us: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transform: Option<Transform>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anim_in: Option<Animation>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anim_out: Option<Animation>,
     },
     /// Puts a video or image over the whole picture, filling the canvas when it is at least as large as the
     /// canvas both ways and fitted to it otherwise, on an overlay track above the main track. `duration_us` defaults to the whole video, or 3 s of an image.
+    /// `transform` puts it elsewhere or in another size.
     #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
     AddOverlay {
         asset_id: String,
         start_us: i64,
         duration_us: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transform: Option<Transform>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anim_in: Option<Animation>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anim_out: Option<Animation>,
     },
     #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
     AddSticker {
@@ -320,10 +334,21 @@ pub enum EditCmd {
         duration_us: Option<i64>,
         transform: Option<Transform>,
     },
+    /// Adds a text from `start_us` for `duration_us` (3 s by default) on a text track free then, in the middle of the
+    /// picture without `transform`.
+    #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
     AddText {
         start_us: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_us: Option<i64>,
         text: String,
         style: TextStyle,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transform: Option<Transform>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anim_in: Option<Animation>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anim_out: Option<Animation>,
     },
     /// Adds a shape from `start_us` for `duration_us` (3 s by default) on the first video track above the main track
     /// that is free then, else on a new one above the others. Without `style` it is a red outline 12 px wide on a
@@ -1279,6 +1304,20 @@ fn source_span(asset: &Asset) -> (i64, i64) {
     }
 }
 
+impl Clip {
+    /// `animation` no longer than the clip. A clip shorter than a frame, as after a lower frame rate was chosen, takes
+    /// one as long as it.
+    fn fitted(&self, animation: Animation, min: i64) -> Animation {
+        let duration_us = animation.duration_us.clamp(min.min(self.duration_us), self.duration_us);
+        Animation { duration_us, ..animation }
+    }
+
+    fn moving(self, anim_in: Option<Animation>, anim_out: Option<Animation>, min: i64) -> Self {
+        let [anim_in, anim_out] = [anim_in, anim_out].map(|animation| animation.map(|a| self.fitted(a, min)));
+        Self { anim_in, anim_out, ..self }
+    }
+}
+
 fn overlay_duration(asset: &Asset, duration_us: Option<i64>, min: i64) -> i64 {
     let (source_in, length) = source_span(asset);
     match (asset.kind, duration_us) {
@@ -2131,18 +2170,8 @@ impl Project {
         Ok(out)
     }
 
-    fn add_overlay(
-        &mut self,
-        asset: &Asset,
-        start_us: i64,
-        duration: i64,
-        transform: Transform,
-        shape: Option<Shape>,
-        out: &mut EditOutcome,
-    ) {
-        let start = start_us.max(0);
-        let clip = Clip::new(new_id(), start, duration, media(asset, transform, shape));
-        let track = self.free_track(TrackKind::Video, start, start + duration, false);
+    fn add_overlay(&mut self, clip: Clip, out: &mut EditOutcome) {
+        let track = self.free_track(TrackKind::Video, clip.start_us, clip.end_us(), false);
         out.select.push(clip.id.clone());
         self.tracks[track].clips.push(clip);
     }
@@ -2292,7 +2321,7 @@ impl Project {
                     self.tracks[target].clips.push(Clip { start_us: start, ..clip });
                 }
             }
-            EditCmd::AddPictureInPicture { asset_id, start_us, duration_us } => {
+            EditCmd::AddPictureInPicture { asset_id, start_us, duration_us, transform, anim_in, anim_out } => {
                 let asset = self.asset(&asset_id).ok_or_else(|| anyhow!("Unknown media"))?.clone();
                 ensure!(
                     asset.kind != AssetKind::Audio && asset.width > 0 && asset.height > 0,
@@ -2300,23 +2329,20 @@ impl Project {
                 );
                 let duration = overlay_duration(&asset, duration_us, min);
                 let shape = Shape { radius: PIP_RADIUS, shadow: PIP_SHADOW, ..Shape::default() };
-                self.add_overlay(
-                    &asset,
-                    start_us,
-                    duration,
-                    picture_in_picture(&self.canvas, &asset),
-                    Some(shape),
-                    out,
-                );
+                let transform = transform.unwrap_or_else(|| picture_in_picture(&self.canvas, &asset));
+                let clip = Clip::new(new_id(), start_us.max(0), duration, media(&asset, transform, Some(shape)));
+                self.add_overlay(clip.moving(anim_in, anim_out, min), out);
             }
-            EditCmd::AddOverlay { asset_id, start_us, duration_us } => {
+            EditCmd::AddOverlay { asset_id, start_us, duration_us, transform, anim_in, anim_out } => {
                 let asset = self.asset(&asset_id).ok_or_else(|| anyhow!("Unknown media"))?.clone();
                 ensure!(
                     asset.kind != AssetKind::Audio && asset.width > 0 && asset.height > 0,
                     "Only a video or an image can go over the video"
                 );
                 let duration = overlay_duration(&asset, duration_us, min);
-                self.add_overlay(&asset, start_us, duration, overlay_transform(&self.canvas, &asset), None, out);
+                let transform = transform.unwrap_or_else(|| overlay_transform(&self.canvas, &asset));
+                let clip = Clip::new(new_id(), start_us.max(0), duration, media(&asset, transform, None));
+                self.add_overlay(clip.moving(anim_in, anim_out, min), out);
             }
             EditCmd::AddSticker { asset_id, start_us, duration_us, transform } => {
                 let asset = self.asset(&asset_id).ok_or_else(|| anyhow!("Unknown media"))?.clone();
@@ -2339,21 +2365,13 @@ impl Project {
                 out.select.push(clip.id.clone());
                 self.tracks[track].clips.push(clip);
             }
-            EditCmd::AddText { start_us, text, style } => {
+            EditCmd::AddText { start_us, duration_us, text, style, transform, anim_in, anim_out } => {
                 let start = start_us.max(0);
-                let t = self.free_track(TrackKind::Text, start, start + TEXT_DURATION_US, false);
-                let clip = Clip::new(
-                    new_id(),
-                    start,
-                    TEXT_DURATION_US,
-                    ClipContent::Text {
-                        text,
-                        style,
-                        // Centred like CapCut; captions sit lower, so a hook title and captions do not collide.
-                        transform: Transform::default(),
-                        words: Vec::new(),
-                    },
-                );
+                let duration = duration_us.unwrap_or(TEXT_DURATION_US).max(min);
+                let t = self.free_track(TrackKind::Text, start, start + duration, false);
+                let transform = transform.unwrap_or_default();
+                let content = ClipContent::Text { text, style, transform, words: Vec::new() };
+                let clip = Clip::new(new_id(), start, duration, content).moving(anim_in, anim_out, min);
                 out.select.push(clip.id.clone());
                 self.tracks[t].clips.push(clip);
             }
@@ -3349,10 +3367,7 @@ impl Project {
                     animation.is_none() || !matches!(clip.content, ClipContent::Graphic { .. }),
                     "A graphic moves by its scene's enter and exit"
                 );
-                // A clip shorter than a frame, as after a lower frame rate was chosen, takes an animation as long as it.
-                let fit = min.min(clip.duration_us);
-                let animation =
-                    animation.map(|a| Animation { duration_us: a.duration_us.clamp(fit, clip.duration_us), ..a });
+                let animation = animation.map(|a| clip.fitted(a, min));
                 match slot {
                     AnimationSlot::In => clip.anim_in = animation,
                     AnimationSlot::Out => clip.anim_out = animation,
@@ -5089,7 +5104,15 @@ mod tests {
         let music = add(&mut p, EditCmd::AddClip { asset_id: "m".into(), start_us: Some(0), track_id: None });
         let style: TextStyle =
             serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
-        let text = |start_us| EditCmd::AddText { start_us, text: "Hi".into(), style: style.clone() };
+        let text = |start_us| EditCmd::AddText {
+            start_us,
+            text: "Hi".into(),
+            style: style.clone(),
+            duration_us: None,
+            transform: None,
+            anim_in: None,
+            anim_out: None,
+        };
         let title = add(&mut p, text(6_000_000));
         let starts = |p: &Project| {
             [&title, &music].map(|id| p.find_clip(id).map(|(ti, ci)| p.tracks[ti].clips[ci].start_us).unwrap())
@@ -5113,7 +5136,17 @@ mod tests {
         p.apply(EditCmd::DuplicateClip { clip_id: first }).unwrap();
         assert_eq!((starts(&p), end_start(&p)), ([14_000_000, 0], 19_000_000));
         // A picture in picture dragged down onto the main track keeps its detached sound under it.
-        let pip = add(&mut p, EditCmd::AddPictureInPicture { asset_id: "b".into(), start_us: 0, duration_us: None });
+        let pip = add(
+            &mut p,
+            EditCmd::AddPictureInPicture {
+                asset_id: "b".into(),
+                start_us: 0,
+                duration_us: None,
+                transform: None,
+                anim_in: None,
+                anim_out: None,
+            },
+        );
         let sound = add(&mut p, EditCmd::DetachAudio { clip_id: pip.clone() });
         let down = EditCmd::MoveClip { clip_id: pip, track_id: Some(MAIN_TRACK.into()), start_us: 0, new_track: None };
         p.apply(down).unwrap();
@@ -5353,7 +5386,18 @@ mod tests {
             add(&mut p, EditCmd::AddClip { asset_id: "m".into(), start_us: Some(0), track_id: None });
             let style: TextStyle =
                 serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
-            add(&mut p, EditCmd::AddText { start_us: 5_500_000, text: "Hi".into(), style });
+            add(
+                &mut p,
+                EditCmd::AddText {
+                    start_us: 5_500_000,
+                    text: "Hi".into(),
+                    style,
+                    duration_us: None,
+                    transform: None,
+                    anim_in: None,
+                    anim_out: None,
+                },
+            );
             p.apply(EditCmd::LinkTracks { linked }).unwrap();
             (p, first)
         };
@@ -5436,7 +5480,18 @@ mod tests {
         p.apply(change(&clip, "speed", 2.0.into())).unwrap();
         let style: TextStyle =
             serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
-        let title = add(&mut p, EditCmd::AddText { start_us: 2_000_000, text: "Hi".into(), style });
+        let title = add(
+            &mut p,
+            EditCmd::AddText {
+                start_us: 2_000_000,
+                text: "Hi".into(),
+                style,
+                duration_us: None,
+                transform: None,
+                anim_in: None,
+                anim_out: None,
+            },
+        );
         let freeze = |at_us| EditCmd::FreezeFrame { clip_id: clip.clone(), at_us, duration_us: None };
         // At 1 s of a clip at 2x the picture is 2 s into the file.
         let still = add(&mut p, freeze(1_000_000));
@@ -5476,7 +5531,17 @@ mod tests {
         p.apply(EditCmd::SplitClip { clip_id: still.clone(), at_us: 6_000_000 }).unwrap();
         assert_eq!(source(&p, &p.tracks[0].clips[3].id.clone()), (2_000_000 + NEAR_US, 0.0, 0.0));
         // On an overlay track it pushes the rest of its clip along, also when stretched.
-        let pip = add(&mut p, EditCmd::AddPictureInPicture { asset_id: "b".into(), start_us: 0, duration_us: None });
+        let pip = add(
+            &mut p,
+            EditCmd::AddPictureInPicture {
+                asset_id: "b".into(),
+                start_us: 0,
+                duration_us: None,
+                transform: None,
+                anim_in: None,
+                anim_out: None,
+            },
+        );
         let overlay = |p: &Project| {
             let ti = p.find_clip(&pip).unwrap().0;
             p.tracks[ti].clips.iter().map(|c| (c.start_us / 1000, c.duration_us / 1000)).collect::<Vec<_>>()
@@ -5582,7 +5647,17 @@ mod tests {
         let mut ids = Vec::new();
         for start_us in [4_000_000, 10_000_000, 22_000_000, 10_000_000] {
             ids.push(
-                p.apply(EditCmd::AddText { start_us, text: "Hi".into(), style: style.clone() }).unwrap().select[0]
+                p.apply(EditCmd::AddText {
+                    start_us,
+                    text: "Hi".into(),
+                    style: style.clone(),
+                    duration_us: None,
+                    transform: None,
+                    anim_in: None,
+                    anim_out: None,
+                })
+                .unwrap()
+                .select[0]
                     .clone(),
             );
         }
@@ -5641,7 +5716,18 @@ mod tests {
         let music = add(&mut p, EditCmd::AddClip { asset_id: "m".into(), start_us: Some(0), track_id: None });
         let style: TextStyle =
             serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
-        let title = add(&mut p, EditCmd::AddText { start_us: 9_000_000, text: "Hi".into(), style });
+        let title = add(
+            &mut p,
+            EditCmd::AddText {
+                start_us: 9_000_000,
+                text: "Hi".into(),
+                style,
+                duration_us: None,
+                transform: None,
+                anim_in: None,
+                anim_out: None,
+            },
+        );
         let at = |p: &Project, id: &str| {
             let (ti, ci) = p.find_clip(id).unwrap();
             (p.tracks[ti].id.clone(), p.tracks[ti].clips[ci].start_us)
@@ -5670,7 +5756,14 @@ mod tests {
         );
         let other = add(
             &mut editor.project,
-            EditCmd::AddOverlay { asset_id: "b".into(), start_us: 7_000_000, duration_us: None },
+            EditCmd::AddOverlay {
+                asset_id: "b".into(),
+                start_us: 7_000_000,
+                duration_us: None,
+                transform: None,
+                anim_in: None,
+                anim_out: None,
+            },
         );
         assert_eq!(at(&editor.project, &other).0, layer);
         let tracks = editor.project.tracks.len();
@@ -5764,7 +5857,16 @@ mod tests {
         let style: TextStyle =
             serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
         for (start_us, text) in [(1_000_000, "over a"), (6_000_000, "over b")] {
-            p.apply(EditCmd::AddText { start_us, text: text.into(), style: style.clone() }).unwrap();
+            p.apply(EditCmd::AddText {
+                start_us,
+                text: text.into(),
+                style: style.clone(),
+                duration_us: None,
+                transform: None,
+                anim_in: None,
+                anim_out: None,
+            })
+            .unwrap();
         }
         let music = 5_000_000;
         p.apply(EditCmd::AddClip { asset_id: "m".into(), start_us: Some(music), track_id: None }).unwrap();
@@ -5824,8 +5926,19 @@ mod tests {
             translation: None,
         })
         .unwrap();
-        let title =
-            p.apply(EditCmd::AddText { start_us: 2_500_000, text: "title".into(), style }).unwrap().select[0].clone();
+        let title = p
+            .apply(EditCmd::AddText {
+                start_us: 2_500_000,
+                text: "title".into(),
+                style,
+                duration_us: None,
+                transform: None,
+                anim_in: None,
+                anim_out: None,
+            })
+            .unwrap()
+            .select[0]
+            .clone();
         let key = |t_us| Keyframe { t_us, transform: Transform::default(), ease: Default::default() };
         p.apply(EditCmd::SetKeyframes { clip_id: title.clone(), keyframes: vec![key(0), key(1_000_000)] }).unwrap();
         // Sound cut with the picture, as detached sound is.
@@ -5922,12 +6035,30 @@ mod tests {
         .unwrap();
         // A title across a's end with motion on both sides of it, b-roll over a, a's sound detached and music kept
         // in place.
-        let across = add(&mut p, EditCmd::AddText { start_us: 4_000_000, text: "across".into(), style });
+        let across = add(
+            &mut p,
+            EditCmd::AddText {
+                start_us: 4_000_000,
+                text: "across".into(),
+                style,
+                duration_us: None,
+                transform: None,
+                anim_in: None,
+                anim_out: None,
+            },
+        );
         let key = |t_us| Keyframe { t_us, transform: Transform::default(), ease: Default::default() };
         p.apply(EditCmd::SetKeyframes { clip_id: across.clone(), keyframes: vec![key(0), key(2_000_000)] }).unwrap();
         let broll = add(
             &mut p,
-            EditCmd::AddOverlay { asset_id: "b".into(), start_us: 1_000_000, duration_us: Some(2_000_000) },
+            EditCmd::AddOverlay {
+                asset_id: "b".into(),
+                start_us: 1_000_000,
+                duration_us: Some(2_000_000),
+                transform: None,
+                anim_in: None,
+                anim_out: None,
+            },
         );
         let sound = add(&mut p, EditCmd::DetachAudio { clip_id: a.clone() });
         let music = add(&mut p, EditCmd::AddClip { asset_id: "m".into(), start_us: Some(5_000_000), track_id: None });
@@ -6104,8 +6235,17 @@ mod tests {
         // B-roll on a ramp from 1x to 4x over a clip twice as fast and back keeps its file and its shape.
         let mut p = project();
         let a = add(&mut p, EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None });
-        let broll =
-            add(&mut p, EditCmd::AddOverlay { asset_id: "b".into(), start_us: 500_000, duration_us: Some(1_000_000) });
+        let broll = add(
+            &mut p,
+            EditCmd::AddOverlay {
+                asset_id: "b".into(),
+                start_us: 500_000,
+                duration_us: Some(1_000_000),
+                transform: None,
+                anim_in: None,
+                anim_out: None,
+            },
+        );
         let ramp = serde_json::json!([point(0.0, 1.0), point(1.0, 4.0)]);
         p.apply(cmd(serde_json::json!({"type": "updateClip", "clipId": broll, "ramp": ramp}))).unwrap();
         let played = |p: &Project| {
@@ -6658,7 +6798,16 @@ mod tests {
         assert_eq!(p.tracks.iter().filter(|t| t.name == "Captions").count(), 2);
         // A title added where a captions track is free still gets its own track, so replacing
         // the captions never removes it.
-        p.apply(EditCmd::AddText { start_us: 5_000_000, text: "Title".into(), style: style.clone() }).unwrap();
+        p.apply(EditCmd::AddText {
+            start_us: 5_000_000,
+            text: "Title".into(),
+            style: style.clone(),
+            duration_us: None,
+            transform: None,
+            anim_in: None,
+            anim_out: None,
+        })
+        .unwrap();
         let titles = p.tracks.iter().find(|t| t.kind == TrackKind::Text && !t.is_captions()).unwrap().id.clone();
         let replace = EditCmd::ReplaceCaptions {
             track_id: titles.clone(),
@@ -6834,7 +6983,16 @@ mod tests {
             max_lines: None,
             even_lines: false,
         };
-        p.apply(EditCmd::AddText { start_us: 2_000_000, text: "hi".into(), style }).unwrap();
+        p.apply(EditCmd::AddText {
+            start_us: 2_000_000,
+            text: "hi".into(),
+            style,
+            duration_us: None,
+            transform: None,
+            anim_in: None,
+            anim_out: None,
+        })
+        .unwrap();
         let music = p.tracks.iter().find(|t| t.kind == TrackKind::Audio).unwrap().id.clone();
         let ranges = vec![
             TimeRange { start_us: 3_000_000, end_us: 3_500_000 },
@@ -7266,7 +7424,16 @@ mod tests {
             max_lines: None,
             even_lines: false,
         };
-        p.apply(EditCmd::AddText { start_us: 500_000, text: "Title".into(), style }).unwrap();
+        p.apply(EditCmd::AddText {
+            start_us: 500_000,
+            text: "Title".into(),
+            style,
+            duration_us: None,
+            transform: None,
+            anim_in: None,
+            anim_out: None,
+        })
+        .unwrap();
         let first = p.tracks[0].clips[0].id.clone();
         let framed = Transform { x: 0.1, y: -0.05, scale: 1.1, rotation: 5.0, ..Transform::default() };
         p.apply(changes(&first, serde_json::json!({"transform": framed}))).unwrap();
@@ -7361,8 +7528,19 @@ mod tests {
         p.apply(EditCmd::SetTransition { clip_id: b.clone(), transition: Some(dissolve.clone()) }).unwrap();
         let style: TextStyle =
             serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
-        let title =
-            p.apply(EditCmd::AddText { start_us: 1_000_000, text: "Hook".into(), style }).unwrap().select[0].clone();
+        let title = p
+            .apply(EditCmd::AddText {
+                start_us: 1_000_000,
+                text: "Hook".into(),
+                style,
+                duration_us: None,
+                transform: None,
+                anim_in: None,
+                anim_out: None,
+            })
+            .unwrap()
+            .select[0]
+            .clone();
         let text_track = p.tracks[1].id.clone();
 
         // The take and its title, pasted at 6.4 s: the take goes in at the cut at 5 s and the title keeps its 1 s from it.
@@ -7411,7 +7589,16 @@ mod tests {
             "fontSize": 95.0, "strokeWidth": 7.5, "maxWidth": 800.0, "color": "#ffffff"
         }))
         .unwrap();
-        p.apply(EditCmd::AddText { start_us: 0, text: "Title".into(), style }).unwrap();
+        p.apply(EditCmd::AddText {
+            start_us: 0,
+            text: "Title".into(),
+            style,
+            duration_us: None,
+            transform: None,
+            anim_in: None,
+            anim_out: None,
+        })
+        .unwrap();
         for (width, height, k) in [(2160, 3840, 2.0), (3840, 2160, 2.0), (1080, 1920, 1.0)] {
             p.apply(EditCmd::SetCanvas { width, height, background: None, background_blur: None, fps: None }).unwrap();
             let ClipContent::Text { style, .. } = &p.tracks[1].clips[0].content else { panic!() };
@@ -7460,11 +7647,29 @@ mod tests {
         let add = |p: &mut Project, cmd| p.apply(cmd).unwrap().select[0].clone();
         let first = add(&mut p, EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None });
         let second = add(&mut p, EditCmd::AddClip { asset_id: "b".into(), start_us: None, track_id: None });
-        let pip_cmd = EditCmd::AddPictureInPicture { asset_id: "b".into(), start_us: 1_000_000, duration_us: None };
+        let pip_cmd = EditCmd::AddPictureInPicture {
+            asset_id: "b".into(),
+            start_us: 1_000_000,
+            duration_us: None,
+            transform: None,
+            anim_in: None,
+            anim_out: None,
+        };
         let pip = add(&mut p, pip_cmd);
         let style: TextStyle =
             serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
-        let title = add(&mut p, EditCmd::AddText { start_us: 0, text: "Hi".into(), style });
+        let title = add(
+            &mut p,
+            EditCmd::AddText {
+                start_us: 0,
+                text: "Hi".into(),
+                style,
+                duration_us: None,
+                transform: None,
+                anim_in: None,
+                anim_out: None,
+            },
+        );
         let before = p.clone();
         assert!(p.apply(EditCmd::DuplicateAsLayer { clip_ids: vec![first.clone(), title] }).is_err());
         assert_eq!(p, before);

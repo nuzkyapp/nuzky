@@ -230,20 +230,20 @@
               {
                 "type": "addText",
                 "startUs": 0,
+                "durationUs": 2500000,
                 "text": "Hello",
-                "style": {
-                  "background": null,
-                  "bold": true,
-                  "color": "#ffffff",
-                  "fontFamily": null,
-                  "fontSize": 130.0,
-                  "strokeColor": "#000000",
-                  "strokeWidth": 0.0
-                }
+                "stylePreset": "Rise",
+                "transform": {"x": 0, "y": -0.2, "scale": 1, "rotation": 0, "opacity": 1}
               }
             ]
           },
-          "result": {"changed": [], "created": [["CLIP_ID", "TRACK_ID", 0, 3000000]], "revision": 1}
+          "result": {
+            "changed": [],
+            "created": [
+              ["CLIP_ID", "TRACK_ID", 0, 2500000]
+            ],
+            "revision": 1
+          }
         },
         {
           "name": "end_run",
@@ -800,73 +800,29 @@
         },
         {
           "name": "text_styles",
-          "summary": "The looks for titles and captions that the app offers, sized for this project.",
-          "output": "`titles`, `captions` and the person's own `my_styles`. A `style` can go into `apply_edits` as it is.",
-          "arguments": {},
+          "summary": "The looks for titles and captions that the app offers, by name and in a few words, sized for this project.",
+          "output": "`titles` in the Text tab's groups, `captions`, or both without `kind`, and the person's own `my_styles` when they have any. A name goes into `stylePreset` of an addText or into `style_preset` of build_captions. With `names`, `styles` holds those styles whole instead.",
+          "arguments": {
+            "kind": "titles"
+          },
           "result": {
-            "captions": [
-              {
-                "name": "Nuzky",
-                "style": {
-                  "background": null,
-                  "bold": true,
-                  "color": "#ffffff",
-                  "fontFamily": null,
-                  "fontSize": 80.0,
-                  "fontWeight": 800,
-                  "keywords": {"color": "#ffd60a", "pick": "emphasis"},
-                  "shadow": {"angle": -90.0, "blur": 30.0, "color": "#000000", "distance": 4.0, "opacity": 0.7},
-                  "strokeColor": "#000000",
-                  "strokeWidth": 5.0
-                }
+            "titles": {
+              "Animated": {
+                "Gentle": "Lexend 400 84 #ffffff, soft shadow #000000, in fade, out fade",
+                "Pop": "Montserrat 900 110 #ffffff, outline #000000, in pop",
+                "Punch in": "Anton 130 #ffe14d, capitals, outline #000000, in zoomIn",
+                "Rise": "Poppins bold 96 #ffffff, soft shadow #000000, in slideUp, out fade",
+                "Typed": "Roboto 500 72 #ffffff, box #000000a6, in typewriter"
               },
-              {
-                "name": "Reel",
-                "style": {
-                  "background": null,
-                  "bold": false,
-                  "color": "#ffffff",
-                  "fontFamily": null,
-                  "fontSize": 95.0,
-                  "strokeColor": "#000000",
-                  "strokeWidth": 7.5
-                }
-              },
-              "…"
-            ],
-            "my_styles": [],
-            "revision": 8,
-            "titles": [
-              {
-                "group": "Basic",
-                "name": "Classic",
-                "style": {
-                  "background": null,
-                  "bold": true,
-                  "color": "#ffffff",
-                  "fontFamily": null,
-                  "fontSize": 84.0,
-                  "strokeColor": "#000000",
-                  "strokeWidth": 7.0
-                },
-                "text": "Your text"
-              },
-              {
-                "group": "Basic",
-                "name": "Title",
-                "style": {
-                  "background": null,
-                  "bold": true,
-                  "color": "#ffffff",
-                  "fontFamily": null,
-                  "fontSize": 130.0,
-                  "strokeColor": "#000000",
-                  "strokeWidth": 0.0
-                },
-                "text": "BIG TITLE"
-              },
-              "…"
-            ]
+              "Box": {
+                "Blue": "Poppins bold 76 #ffffff, box #2563ebee",
+                "Dark": "Inter bold 72 #ffffff, box #000000cc",
+                "Highlight": "Inter bold 84 #111111, box #ffd400ee",
+                "Label": "Inter bold 72 #111111, box #ffffffee",
+                "Pill": "Poppins bold 68 #ffffff, pill #000000b3",
+                "Red": "Montserrat 800 76 #ffffff, capitals, box #e11d48ee"
+              }
+            }
           }
         }
       ]
