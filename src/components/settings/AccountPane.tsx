@@ -24,16 +24,27 @@ export function GoogleButton({ size = "h-10 w-[236px] text-[14px]" }: { size?: s
   );
 }
 
-function Waiting() {
+/** The row while the browser signs in; `main` gives Cancel the focus of the main action. */
+export function Waiting({ text = "Continue in your browser…", height = "h-10 w-full", main = true, onCancel }: { text?: string; height?: string; main?: boolean; onCancel: () => void }) {
   return (
-    <div role="status" className="flex h-10 w-full items-center gap-2.5 text-[13px] text-fg">
+    <div role="status" className={`flex ${height} items-center gap-2.5 text-[13px] text-fg`}>
       <Loader2 size={16} className="shrink-0 animate-spin text-accent" />
-      <span className="flex-1">Continue in your browser…</span>
-      <Button pill data-autofocus onClick={cancelSignIn}>
+      <span className="flex-1">{text}</span>
+      <Button pill data-autofocus={main || undefined} onClick={onCancel}>
         Cancel
       </Button>
     </div>
   );
+}
+
+/** The main action takes the keyboard once it shows, and again when the state `shown` names changes it, while the keyboard is in the box or nowhere else. */
+export function useMainAction(shown: string) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const at = document.activeElement;
+    if (at && (at === document.body || box.current?.contains(at) || at.matches("[data-settings-body]"))) box.current?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+  }, [shown]);
+  return box;
 }
 
 function SignedOut({ email }: { email: string | null }) {
@@ -48,7 +59,7 @@ function SignedOut({ email }: { email: string | null }) {
           </p>
         </div>
         {waiting ? (
-          <Waiting />
+          <Waiting onCancel={cancelSignIn} />
         ) : (
           <>
             <GoogleButton />
@@ -166,14 +177,7 @@ export function AccountPane() {
     if (!useAccount.getState().action) void check();
   }, []);
 
-  // The main action takes the keyboard once it shows, and again when the state changes it, while the keyboard is here.
-  const pane = useRef<HTMLDivElement>(null);
-  const shown = `${checking && !status ? "checking" : status?.state}:${action}`;
-  useEffect(() => {
-    const at = document.activeElement;
-    if (at && (at === document.body || pane.current?.contains(at) || at.matches("[data-settings-body]")))
-      pane.current?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
-  }, [shown]);
+  const pane = useMainAction(`${checking && !status ? "checking" : status?.state}:${action}`);
 
   const notice = status?.state === "signedOut" ? status.notice : null;
   return (
