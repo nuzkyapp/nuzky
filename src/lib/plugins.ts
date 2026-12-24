@@ -253,8 +253,8 @@ export function listenPlugins() {
 
 /**
  * An effect on the project's clips, or with `transition` one between them, that this computer draws without: not
- * installed, `newer` as only a newer Nuzky has it, or broken. With `installed` it is drawn, by another version of its
- * plugin than the project was made with.
+ * installed, `newer` as only a newer Nuzky has it, or broken. With `slow` only the preview goes without it. With
+ * `installed` it is drawn, by another version of its plugin than the project was made with.
  */
 export interface EffectIssue {
   plugin: string;
@@ -264,6 +264,7 @@ export interface EffectIssue {
   transition: boolean;
   newer: boolean;
   broken: string | null;
+  slow: string | null;
   installed: string | null;
   clipIds: string[];
   message: string;
@@ -272,10 +273,10 @@ export interface EffectIssue {
 /** `toasted`: the toast that names each effect, by `issueKey`, so each is said once per project. */
 export const useEffectIssues = create<{ issues: EffectIssue[]; epoch: string | null; toasted: Record<string, number> }>(() => ({ issues: [], epoch: null, toasted: {} }));
 
-const issueKey = (i: EffectIssue) => `${i.installed ? `version ${i.version}` : i.broken ? "broken" : "missing"}:${i.plugin}/${i.effect}`;
+const issueKey = (i: EffectIssue) => `${i.installed ? `version ${i.version}` : i.broken ? "broken" : i.slow ? "slow" : "missing"}:${i.plugin}/${i.effect}`;
 
 /** Not on this computer at all, so the gallery may have it. */
-export const isMissing = (i: EffectIssue) => !i.broken && !i.newer && !i.installed;
+export const isMissing = (i: EffectIssue) => !i.broken && !i.slow && !i.newer && !i.installed;
 
 /**
  * Changes when a plugin's files change or an effect of the project stops or starts drawing, so a picture drawn with
@@ -302,16 +303,18 @@ export function acceptVersion({ plugin, effect, version, installed, transition, 
 /** What an effect's row in the inspector says about it. */
 export function issueRow(i: EffectIssue) {
   if (i.installed) return `This project was made with version ${i.version}. Version ${i.installed} is installed, so it may look different.`;
+  if (i.slow) return "It's too slow for the preview on this computer, so the preview goes without it. An export still has it.";
   const without = i.transition ? "this cut has a plain transition instead" : "the clip is drawn without it";
   if (i.newer) return `It needs a newer Nuzky, so ${without}. Update Nuzky to see it.`;
   return i.broken ? `It has an error, so ${without}.` : `It isn't installed on this computer, so ${without}.`;
 }
 
-/** The warning about effects the video plays without, all missing, all of a newer Nuzky or all broken. */
+/** The warning about effects the video plays without, all for the same reason. */
 export function drawnWithout(issues: EffectIssue[]) {
   const one = issues.length === 1;
   const who = names(issues.map((i) => i.name));
   if (issues[0].newer) return `${who} ${one ? "needs" : "need"} a newer Nuzky, so the video plays and exports without ${one ? "it" : "them"}. Update Nuzky to see ${one ? "it" : "them"}.`;
+  if (issues[0].slow) return `${who} ${one ? "is" : "are"} too slow for the preview on this computer, so the preview plays without ${one ? "it" : "them"}. An export still has ${one ? "it" : "them"}.`;
   return issues[0].broken
     ? `${who} ${one ? "has an error" : "have errors"}, so the video plays without ${one ? "it" : "them"}.`
     : `${who} ${one ? "isn't" : "aren't"} installed on this computer, so the video plays and exports without ${one ? "it" : "them"}.`;
@@ -351,6 +354,7 @@ function announceIssues(issues: EffectIssue[]) {
   const missing = fresh.filter(isMissing);
   warn(missing, { label: "Get from gallery", run: () => void import("./sharedLooks").then((gallery) => gallery.getMissing(missing)) });
   warn(fresh.filter((i) => i.newer));
+  warn(fresh.filter((i) => i.slow));
   warn(broken, { label: "Fix with AI", run: () => fixEffectsWithAi(broken) });
   for (const i of fresh.filter((i) => i.installed)) {
     useEditor.getState().toast({ kind: "info", text: i.message });
@@ -363,7 +367,7 @@ function announceIssues(issues: EffectIssue[]) {
 export function warnExported(text: string) {
   const { toasts, toast } = useEditor.getState();
   const { issues, toasted } = useEffectIssues.getState();
-  if (issues.length > 0 && issues.every((i) => toasts.some((t) => t.id === toasted[issueKey(i)]))) return;
+  if (issues.length > 0 && issues.every((i) => !i.slow && toasts.some((t) => t.id === toasted[issueKey(i)]))) return;
   toast({ kind: "warning", text });
 }
 

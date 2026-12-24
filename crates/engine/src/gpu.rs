@@ -1218,6 +1218,8 @@ pub struct Gpu {
     /// Draws effects where the output does not show them too, for a test that nothing of them is missed.
     #[cfg(test)]
     unseen_too: bool,
+    /// A frame came out of this device, so its shaders are built.
+    pub drew: bool,
     /// Output x left of which layers draw without their adjustments, for the preview's before and after; 0 for none.
     pub compare: f32,
     /// Errors wgpu reported outside an error scope during the frame, which by default would panic.
@@ -1623,6 +1625,7 @@ impl Gpu {
             quick,
             #[cfg(test)]
             unseen_too: false,
+            drew: false,
             compare: 0.0,
             errors,
             lost,
@@ -2504,6 +2507,7 @@ impl Gpu {
             }
         }
         target.readback.unmap();
+        self.drew = true;
         if self.hdr {
             half_to_u16(&mut out);
         }

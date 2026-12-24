@@ -322,7 +322,7 @@ What Nuzky refuses, so no effect can stall or crash the preview:
 - Names that start with `nuzky_`, and a struct named `Pixel`: they are Nuzky's. Of its functions, call only the five helpers above.
 - A file over 16 KB.
 
-An effect that passes and still takes the GPU longer than 2 s in the preview (10 s in an export) is dropped for the rest of the session, and the clip is drawn without it. Whole-frame effects, such as one over every clip at once, and wide blurs are out of reach.
+An effect that passes and still takes the GPU longer than 2 s for a frame of the preview is left out of the preview and of `inspect_frames` for the rest of the session; an export waits for it and has it. Whole-frame effects, such as one over every clip at once, and wide blurs are out of reach.
 
 The VHS example (`examples/vhs` beside this guide):
 
@@ -353,7 +353,7 @@ Save the effects with the manifest: `save_plugin(manifest, effects: {"vhs": "<th
 {"type": "setEffects", "clipId": "clip-1", "effects": [{"plugin": "vhs", "effect": "vhs", "name": "VHS", "version": "1.0.0", "params": {"amount": 0.8, "lines": true, "tint": "#FFC890"}}]}
 ```
 
-`setEffects` replaces the clip's effects, at most four, drawn in order; an empty list removes them. `inspect_frames` shows the result; `get_state` lists in `effect_issues` an effect the project is drawn without, with why.
+`setEffects` replaces the clip's effects, at most four, drawn in order; an empty list removes them. `inspect_frames` shows the result; `get_state` lists in `effect_issues` an effect the project is drawn without, with why, also one that only the preview goes without.
 
 ### Transitions and colours
 

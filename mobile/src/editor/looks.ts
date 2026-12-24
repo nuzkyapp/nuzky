@@ -6,7 +6,7 @@ import { create } from 'zustand';
 
 import { lutEdit, lutOf, lookOf, type LutInfo } from '../../../src/lib/looks';
 import { perProject } from '../../../src/lib/project';
-import { call, localPath, message, result, sessionEpoch, useEngine } from '../engine';
+import { call, latestJob, localPath, message, result, sessionEpoch, useEngine } from '../engine';
 import { say } from '../Messages';
 import { changeClips } from './clipActions';
 
@@ -64,9 +64,18 @@ export function removeLut({ id, name }: LutInfo) {
 
 /**
  * An effect on the project's clips that this phone draws without: a plugin's, with `newer` one of Nuzky's own that only a
- * newer Nuzky has, or with `broken` one that failed to draw. A transition is one too: its cut has a plain one instead.
+ * newer Nuzky has, or with `broken` one that failed to draw. With `slow` only the preview goes without it. A transition
+ * is one too: its cut has a plain one instead.
  */
-type EffectIssue = { plugin: string; effect: string; name: string; newer: boolean; broken: string | null; clipIds: string[] };
+type EffectIssue = {
+  plugin: string;
+  effect: string;
+  name: string;
+  newer: boolean;
+  broken: string | null;
+  slow: string | null;
+  clipIds: string[];
+};
 
 /** What the open project is drawn without here. */
 export const useIssues = create<{ effects: EffectIssue[]; luts: string[] }>(() => ({ effects: [], luts: [] }));
@@ -110,6 +119,8 @@ export function useLookIssues() {
   const used = useEngine((s) => (s.snapshot ? looksUsed(s.snapshot.project) : ''));
   const skipped = useEngine((s) => s.skipped);
   const luts = useLuts((s) => s.list);
+  // An effect an export gave up on is no longer only too slow for the preview.
+  const exported = useEngine((s) => latestJob('export')(s)?.done);
   useEffect(() => {
     if (!epoch) return;
     let live = true;
@@ -120,7 +131,7 @@ export function useLookIssues() {
         if (told.epoch !== epoch) told = { epoch, names: new Set() };
         const fresh = (kind: string, names: string[]) =>
           names.filter((name) => !told.names.has(`${kind} ${name}`) && told.names.add(`${kind} ${name}`));
-        const missing = issues.effects.filter((e) => !e.broken && !e.newer).map((e) => e.name);
+        const missing = issues.effects.filter((e) => !e.broken && !e.slow && !e.newer).map((e) => e.name);
         const newer = issues.effects.filter((e) => e.newer).map((e) => e.name);
         const broken = issues.effects.filter((e) => e.broken).map((e) => e.name);
         const without = {
@@ -129,12 +140,17 @@ export function useLookIssues() {
           broken: fresh('broken', broken),
           luts: fresh('lut', issues.luts),
         };
-        const text = withoutText(without, 'the video plays and exports');
+        const slow = fresh('slow', issues.effects.filter((e) => e.slow).map((e) => e.name));
+        const [are, them] = slow.length === 1 ? ['is', 'it'] : ['are', 'them'];
+        const text = [
+          withoutText(without, 'the video plays and exports'),
+          ...(slow.length === 0 ? [] : [`${listed(slow)} ${are} too slow for the preview on this phone, so the preview plays without ${them}. An export still has ${them}.`]),
+        ].filter(Boolean).join(' ');
         if (text) say(text, without.luts.length > 0 ? { label: 'Import LUT', run: () => importLut([]) } : null);
       })
       .catch(() => {});
     return () => {
       live = false;
     };
-  }, [epoch, used, skipped, luts]);
+  }, [epoch, used, skipped, luts, exported]);
 }

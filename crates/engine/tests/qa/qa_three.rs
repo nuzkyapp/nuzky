@@ -6,9 +6,6 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 const LENGTH_US: i64 = 4_000_000;
-/// These tests check the picture, not the time it takes: Windows without a graphics card draws `busy` at 540×960 for
-/// 48 s when nothing else runs.
-const PATIENCE: Duration = Duration::from_secs(600);
 
 fn project(background: &str, scene: Value) -> Project {
     let mut p = Project::new("Three");
@@ -44,10 +41,11 @@ fn busy() -> Value {
             {"type": "sphere", "radius": 1.5, "position": [0, -4, 1], "glass": 1, "roughness": 0.05}]}})
 }
 
+/// A renderer that waits as an export does: Windows without a graphics card draws `busy` at 540×960 for 48 s when
+/// nothing else runs.
 fn renderer(hdr: bool) -> Renderer {
     let mut renderer = Renderer::with_range(hdr).unwrap();
-    renderer.set_frame_limit(PATIENCE);
-    renderer.set_gpu_timeout(PATIENCE);
+    renderer.wait_for_effects();
     renderer
 }
 
@@ -155,14 +153,16 @@ fn a_scene_too_slow_to_play_is_still_whole_in_a_still() {
     let scene = json!({"name": "Broken 3D", "three": {"objects": [{"type": "sphere", "radius": 4, "color": "#ff0000"}]},
         "artboard": {"anchor": "center"}, "root": {"type": "box", "w": 200, "h": 200, "fill": "#00ff00"}});
     let p = project("#000000", scene);
-    let mut renderer = renderer(false);
+    let mut renderer = Renderer::new().unwrap();
     renderer.set_gpu_timeout(Duration::from_millis(200));
-    let both = renderer.render(&p, 500_000, 540, 960, Wait::Exact, false).unwrap();
-    assert!(mean(&both, 540, (150, 480, 160, 490))[0] > 60.0);
+    // Whole 3D frames may take a computer without a graphics card longer than the minute the preview gives them.
+    renderer.set_export_limits(Duration::from_secs(600), Duration::from_secs(600));
+    let both = renderer.render(&p, 500_000, 270, 480, Wait::Exact, false).unwrap();
+    assert!(mean(&both, 270, (75, 240, 80, 245))[0] > 60.0);
     renderer.hang_gpu(1);
-    let played = renderer.render(&p, 500_000, 540, 960, Wait::Ready, true).unwrap();
-    assert_eq!(mean(&played, 540, (150, 480, 160, 490)), [0.0; 3], "the frame that hung plays without the 3D part");
-    let after = renderer.render(&p, 500_000, 540, 960, Wait::Exact, false).unwrap();
-    assert!(mean(&after, 540, (150, 480, 160, 490))[0] > 60.0, "a paused frame and an export have it");
+    let played = renderer.render(&p, 500_000, 270, 480, Wait::Ready, true).unwrap();
+    assert_eq!(mean(&played, 270, (75, 240, 80, 245)), [0.0; 3], "the frame that hung plays without the 3D part");
+    let after = renderer.render(&p, 500_000, 270, 480, Wait::Exact, false).unwrap();
+    assert!(mean(&after, 270, (75, 240, 80, 245))[0] > 60.0, "a paused frame and an export have it");
     assert!(renderer.skipped_effects().is_empty());
 }

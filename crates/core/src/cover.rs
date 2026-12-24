@@ -456,6 +456,7 @@ impl CoverExport {
         report(0.0, Some("Rendering"));
         let mut renderer = Renderer::new().context("Starting the cover renderer")?;
         renderer.use_mattes(cache.to_path_buf(), Pending::Fail);
+        renderer.wait_for_effects();
         let frame = renderer.thumbnail_frame_until(project, thumbnail, cancel)?;
         let mask = if thumbnail.needs_mask() {
             nuzky_mcp::vision_models::download_models(

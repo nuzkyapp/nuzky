@@ -1173,6 +1173,7 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
             prepare_mattes(&nuzky_engine::enhance::around(&project, t))?;
             let mut renderer = Renderer::new()?;
             renderer.use_mattes(cache_dir(), Pending::Fail);
+            renderer.wait_for_effects();
             let start = Instant::now();
             let rgba = renderer.render(&project, t, width, height, Wait::Exact, false)?;
             for (clip, why) in nuzky_engine::graphics::issues(&project) {
@@ -1336,6 +1337,7 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
             }
             let mut renderer = Renderer::new()?;
             renderer.use_mattes(cache_dir(), Pending::Fail);
+            renderer.wait_for_effects();
             let frame = renderer.thumbnail_frame(&project, thumbnail)?;
             let cancel = AtomicBool::new(false);
             let mask = if thumbnail.needs_mask() {

@@ -4045,7 +4045,8 @@ impl Backend {
                 progress.set("rendering", None);
                 let mut renderer = Renderer::new().context("Starting frame renderer")?;
                 renderer.use_mattes(cache.clone(), Pending::Fail);
-                let frame = renderer.thumbnail_frame(&project, &thumbnail)?;
+                renderer.wait_for_effects();
+                let frame = renderer.thumbnail_frame_until(&project, &thumbnail, &cancel)?;
                 let mask = match thumbnail.needs_mask() {
                     false => None,
                     true => Some(

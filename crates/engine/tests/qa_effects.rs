@@ -111,7 +111,6 @@ fn preview_export_frame_and_cover_show_the_same_effect() {
     let mut preview = Renderer::new().unwrap();
     preview.use_proxies(d.join("cache"));
     preview.use_mattes(d.join("cache"), Pending::Original);
-    preview.set_gpu_timeout(Duration::from_secs(2));
     let shown = preview.render(&p, t, w, h, Wait::Exact, false).unwrap();
     assert!(mae(&shown, &saved) < 0.5, "preview and saved frame differ: MAE {}", mae(&shown, &saved));
 
@@ -155,10 +154,11 @@ fn a_missing_plugin_draws_the_clip_without_its_effect_and_says_so() {
     assert_eq!(issues[0].sentence(), "Scanlines is not installed on this computer, so the clip is drawn without it.");
 }
 
-/// A driver that hangs on a shader or crashes ends the device; the frame is drawn again without the effect, and no
-/// renderer in the process draws that effect again.
+/// A driver that hangs on a shader or crashes ends the device; the preview draws the frame again without the effect, and
+/// so does every other picture nobody keeps. An export still draws it, also when the GPU fails on it once; only what fails
+/// twice there is left out, and the export says so.
 #[test]
-fn a_lost_device_or_a_timeout_marks_the_effect_broken_and_draws_without_it() {
+fn an_effect_the_preview_gave_up_on_is_still_exported() {
     if !available() {
         return;
     }
@@ -183,15 +183,36 @@ fn a_lost_device_or_a_timeout_marks_the_effect_broken_and_draws_without_it() {
         let after = renderer.render(&p, 0, w, h, Wait::Exact, false).unwrap();
         assert_eq!(after, without, "{plugin}: the frame is drawn without the effect");
         assert_eq!(renderer.skipped_effects(), ["Scanlines"], "{plugin}");
-        let Lookup::Broken(why) = plugin_effects::lookup(&data().join("plugins"), plugin, "scanlines") else {
-            panic!("{plugin}: the effect is not marked broken")
-        };
+        let state = || plugin_effects::lookup(&data().join("plugins"), plugin, "scanlines");
+        let Lookup::Slow(_, why) = state() else { panic!("{plugin}: the effect is not left to the export") };
         assert!(why.contains(if lose { "stopped" } else { "longer than" }), "{plugin}: {why}");
         renderer.set_gpu_timeout(Duration::from_secs(10));
         assert_eq!(renderer.render(&p, 0, w, h, Wait::Exact, false).unwrap(), without, "{plugin}: the next frame");
         let mut other = Renderer::new().unwrap();
         assert_eq!(other.render(&p, 0, w, h, Wait::Exact, false).unwrap(), without, "{plugin}: another renderer");
-        assert!(plugin_effects::issues(&p)[0].sentence().starts_with("Scanlines has an error"), "{plugin}");
+        assert!(plugin_effects::issues(&p)[0].sentence().starts_with("Scanlines is too slow"), "{plugin}");
+
+        let out = d.join(format!("{plugin}.mp4"));
+        let options =
+            ExportOptions { preset: "ultrafast".into(), crf: 4, replace_existing: true, ..Default::default() };
+        let measured = export(&p, &d.join("cache"), &out, &options, &AtomicBool::new(false), |_| {}).unwrap();
+        assert!(measured.drawn_without.is_empty(), "{plugin}: the export has the effect");
+        assert!(mae(&raw(&out, &[])[..drawn.len()], &drawn) < 4.0, "{plugin}: the export has the effect");
+
+        let mut exporting = Renderer::new().unwrap();
+        exporting.wait_for_effects();
+        if lose {
+            exporting.lose_gpu();
+        } else {
+            exporting.set_export_limits(Duration::from_millis(200), Duration::from_secs(600));
+            exporting.hang_gpu(1);
+        }
+        assert_eq!(exporting.render(&p, 0, w, h, Wait::Exact, true).unwrap(), drawn, "{plugin}: drawn once more");
+        exporting.set_export_limits(Duration::from_millis(200), Duration::from_millis(200));
+        exporting.hang_gpu(2);
+        assert_eq!(exporting.render(&p, 0, w, h, Wait::Exact, true).unwrap(), without, "{plugin}: given up on");
+        assert_eq!(exporting.effects_drawn_without(), ["Scanlines"], "{plugin}: the export says so");
+        assert!(matches!(state(), Lookup::Broken(_)), "{plugin}: broken for the next export");
     }
 }
 
@@ -248,7 +269,6 @@ fn a_smaller_preview_shows_what_the_export_shows() {
     let mut preview = Renderer::new().unwrap();
     preview.use_proxies(d.join("cache"));
     preview.use_mattes(d.join("cache"), Pending::Original);
-    preview.set_gpu_timeout(Duration::from_secs(2));
     let shown = preview.render(&p, t, 32, 32, Wait::Exact, false).unwrap();
     let error = mae(&shown, &half(&exported, 64, 64));
     eprintln!("QA effects: half-size preview MAE {error:.2}");
@@ -277,8 +297,8 @@ fn a_gpu_that_never_finishes_ends_the_frame_within_seconds() {
     // Three devices open on the way, which takes Windows without a graphics card ten seconds each on a busy computer.
     let result = rx.recv_timeout(Duration::from_secs(120)).expect("the frame never ended");
     let error = result.expect_err("a GPU that never finishes draws no frame");
-    assert!(error.contains("longer than 2 s"), "{error}");
-    assert!(matches!(plugin_effects::lookup(&data().join("plugins"), "never-ends", "scanlines"), Lookup::Broken(_)));
+    assert!(error.contains("longer than 10 s"), "{error}");
+    assert!(matches!(plugin_effects::lookup(&data().join("plugins"), "never-ends", "scanlines"), Lookup::Slow(..)));
 }
 
 /// A plugin's transition starts on the outgoing clip and ends on the incoming one, the same in a smaller preview and the
@@ -351,7 +371,7 @@ fn a_plugin_transition_draws_between_two_clips_and_leaves_a_plain_one_without_it
     stuck.hang_gpu(1);
     let without = stuck.render(&swept, 400_000, w, h, Wait::Exact, false).unwrap();
     assert!(mae(&without, &dissolved) < 1.0, "a transition that hangs leaves the plain one");
-    assert!(plugin_effects::issues(&swept)[0].sentence().starts_with("Sweep has an error, so its cut has a plain"));
+    assert!(plugin_effects::issues(&swept)[0].sentence().starts_with("Sweep is too slow for the preview"));
 
     std::fs::remove_dir_all(&folder).unwrap();
     assert!(mae(&draw(&swept, 400_000, w, h), &dissolved) < 0.01, "without the plugin the cut dissolves");

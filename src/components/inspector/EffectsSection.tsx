@@ -63,7 +63,7 @@ export function EffectsSection({ clip }: { clip: Clip }) {
             {issue ? (
               <IssueRow issue={issue} />
             ) : null}
-            {(!issue || issue.installed) &&
+            {(!issue || issue.installed || issue.slow) &&
               def?.params.map((param) => (
                 <Control
                   key={param.id}

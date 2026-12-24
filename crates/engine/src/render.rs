@@ -28,7 +28,7 @@ use crate::model::{
     spoken_word,
 };
 use crate::object::{Objects, Shown};
-use crate::plugin_effects::{self, Lookup};
+use crate::plugin_effects::{self, Loaded, Lookup};
 use crate::retime::NEAR_US;
 use crate::stabilize::{Cameras, Found as Camera};
 use crate::text::{TextRenderer, TextStats};
@@ -158,6 +158,8 @@ pub struct Renderer {
     frame_limit: Duration,
     /// How long the GPU took to draw the last frame, its textures brought to it and the picture back included.
     drawing: Duration,
+    again_limit: Duration,
+    waits: bool,
     /// The device still holds a frame that was stopped. A new one takes seconds to make, which a cancelled export
     /// should not wait for, so the next frame makes it.
     stale_gpu: bool,
@@ -207,8 +209,12 @@ const THREE_SLOW: Duration = Duration::from_millis(24);
 const THREE_QUICK: Duration = Duration::from_millis(9);
 /// How long a frame without effects may take on the GPU before the device counts as stuck.
 const FRAME_LIMIT: Duration = Duration::from_secs(60);
-/// The least a frame drawn again without effects may take, on a new device that uploads its textures anew.
-const RETRY_LIMIT: Duration = Duration::from_secs(2);
+/// How long an export waits for a frame that took longer than that, drawn again on a new device. Without a graphics
+/// card a 3D scene takes minutes at full size.
+const EXPORT_LIMIT: Duration = Duration::from_secs(600);
+/// The least the first frame on a new device may take, which builds its shaders and uploads every texture, maybe while
+/// the device before it is still busy: up to 3 s on Windows without a graphics card, however small the frame.
+const FIRST_LIMIT: Duration = Duration::from_secs(10);
 /// The longest side of the grid a clip's effects draw on.
 const MAX_EFFECT_SIDE: u32 = 4096;
 
@@ -731,6 +737,8 @@ impl Renderer {
             gpu_timeout: Duration::from_secs(10),
             frame_limit: FRAME_LIMIT,
             drawing: Duration::ZERO,
+            again_limit: EXPORT_LIMIT,
+            waits: false,
             stale_gpu: false,
             frame_effects: Vec::new(),
             skipped: Vec::new(),
@@ -781,15 +789,21 @@ impl Renderer {
         self.lut_files.clear();
     }
 
-    /// How long a frame with plugin effects may take on the GPU before they count as broken: 10 s unless set.
+    /// How long a frame with plugin effects may take on the GPU before it is drawn without them: 10 s unless set.
     pub fn set_gpu_timeout(&mut self, timeout: Duration) {
         self.gpu_timeout = timeout;
     }
 
-    /// Lets a test draw a whole 3D scene on a computer without a graphics card, however long it takes.
+    /// For pictures the user keeps, such as an export: waits for a slow GPU, draws a frame it failed on once more, and
+    /// tries the effects that were too slow for the preview.
+    pub fn wait_for_effects(&mut self) {
+        self.waits = true;
+    }
+
+    /// Lets a test see an export give up on a frame: how long it may take, and how long when it is drawn once more.
     #[doc(hidden)]
-    pub fn set_frame_limit(&mut self, limit: Duration) {
-        self.frame_limit = limit;
+    pub fn set_export_limits(&mut self, first: Duration, again: Duration) {
+        (self.frame_limit, self.again_limit) = (first, again);
     }
 
     /// The effects the last frame was drawn without, missing or broken, by name.
@@ -860,8 +874,7 @@ impl Renderer {
         let own = clip.effects.iter().take(MAX_CLIP_EFFECTS).map(|effect| (effect, false));
         for (effect, transition) in own.chain(transition.iter().map(|effect| (effect, true))) {
             let name = plugin_effects::display_name(effect);
-            let found = plugin_effects::find_for(self.plugins.as_deref(), effect, false);
-            let Some(Lookup::Ready(loaded)) = found else {
+            let Some(loaded) = self.drawable_effect(effect, false) else {
                 self.skip(name);
                 continue;
             };
@@ -890,6 +903,14 @@ impl Renderer {
         passes
     }
 
+    fn drawable_effect(&self, effect: &Effect, transition: bool) -> Option<Arc<Loaded>> {
+        match plugin_effects::find_for(self.plugins.as_deref(), effect, transition)? {
+            Lookup::Ready(loaded) => Some(loaded),
+            Lookup::Slow(loaded, _) if self.waits => Some(loaded),
+            _ => None,
+        }
+    }
+
     /// The plugin's transition over the cut at `t_us`, when it draws on this computer; without one the cut has the
     /// plain transition beside it.
     fn look_pass(&mut self, project: &Project, track: &Track, t_us: i64) -> Option<LookPass> {
@@ -899,7 +920,7 @@ impl Renderer {
             return None;
         }
         let name = plugin_effects::display_name(look);
-        let Some(Lookup::Ready(loaded)) = plugin_effects::find_for(self.plugins.as_deref(), look, true) else {
+        let Some(loaded) = self.drawable_effect(look, true) else {
             self.skip(name);
             return None;
         };
@@ -923,7 +944,8 @@ impl Renderer {
     }
 
     /// Draws the frame, failing within the frame's limit or soon after `stop`. When the GPU fails on it the device is
-    /// replaced, and a frame with effects marks them broken for every renderer and is drawn again without them.
+    /// replaced, and a frame with effects is drawn again without them, as every renderer then does. An export first
+    /// draws the whole frame once more, and only what it gives up on is broken for the next export too.
     fn composite(
         &mut self,
         w: u32,
@@ -935,10 +957,14 @@ impl Renderer {
         let effects = !self.frame_effects.is_empty();
         // A whole 3D frame of an export may take a phone seconds and is no sign of a shader that never ends.
         let whole_three = !self.three_live && draws.iter().any(holds_three);
-        let limit = if effects && !whole_three { self.gpu_timeout } else { self.frame_limit };
+        let limit = match effects && !whole_three && !self.waits {
+            true if self.gpu.drew => self.gpu_timeout,
+            true => self.gpu_timeout.max(FIRST_LIMIT),
+            false => self.frame_limit,
+        };
         self.gpu.compare = self.compare.map_or(0.0, |split| split * w as f32);
         let started = Instant::now();
-        let error = match self.gpu.render_within(w, h, background, draws, Some(limit), stop) {
+        let mut error = match self.gpu.render_within(w, h, background, draws, Some(limit), stop) {
             Err(error) if error.downcast_ref::<GpuFault>().is_some() => error,
             done => {
                 if self.three_live {
@@ -957,11 +983,28 @@ impl Renderer {
             return Err(error);
         }
         self.renew_gpu()?;
+        // A driver that restarted took the device from whatever was drawing.
+        let lost = matches!(error.downcast_ref(), Some(GpuFault::Lost(_)));
+        if self.waits || (whole_three && lost) {
+            log::warn!("Drawing a frame once more: {error:#}");
+            if self.waits && matches!(error.downcast_ref(), Some(GpuFault::Timeout(_))) {
+                self.frame_limit = self.again_limit;
+            }
+            match self.gpu.render_within(w, h, background, draws, Some(self.frame_limit), stop) {
+                Err(again) if matches!(again.downcast_ref(), Some(GpuFault::Stopped)) => {
+                    self.stale_gpu = true;
+                    return Err(again);
+                }
+                Err(again) if again.downcast_ref::<GpuFault>().is_some() => error = again,
+                done => return done,
+            }
+            self.renew_gpu()?;
+        }
         if !effects {
             return Err(error);
         }
         log::error!("Drawing a frame failed on the GPU: {error:#}");
-        let spare = self.gpu_timeout.max(RETRY_LIMIT);
+        let spare = if self.waits { FRAME_LIMIT } else { self.gpu_timeout.max(FIRST_LIMIT) };
         if self.three_live {
             // Too slow to play is not broken: only this renderer plays without the scene.
             if self.three_level == 0 {
@@ -975,21 +1018,14 @@ impl Renderer {
             if !failed || self.frame_effects.is_empty() {
                 return without;
             }
-        } else if whole_three && matches!(error.downcast_ref(), Some(GpuFault::Lost(_))) {
-            // A driver that restarted took the device from whatever was drawing.
-            let again = self.gpu.render_within(w, h, background, draws, Some(limit), stop);
-            match again.as_ref().err().and_then(|error| error.downcast_ref()) {
-                None => return again,
-                Some(GpuFault::Stopped) => {
-                    self.stale_gpu = true;
-                    return again;
-                }
-                Some(_) => {}
-            }
-            self.renew_gpu()?;
         }
         for (key, name, file) in std::mem::take(&mut self.frame_effects) {
-            plugin_effects::mark_broken(key, &format!("{file}: {error}"));
+            let why = format!("{file}: {error}");
+            if self.waits || matches!(error.downcast_ref(), Some(GpuFault::Error(_))) {
+                plugin_effects::mark_broken(key, &why);
+            } else {
+                plugin_effects::mark_slow(key, &why);
+            }
             self.skip(name);
         }
         each_layer(draws, &mut |layer| {
@@ -1721,8 +1757,10 @@ impl Renderer {
                     };
                     (frame.detail, frame.shadow_side) = (detail, shadow_side);
                     let rests = live && resting;
-                    let ready = match plugin_effects::broken(key) {
-                        Some(why) => Err(why),
+                    let stopped =
+                        plugin_effects::broken(key).or_else(|| plugin_effects::slow(key).filter(|_| !self.waits));
+                    let ready = match &stopped {
+                        Some(_) => Err(String::new()),
                         None if rests => Err(String::new()),
                         None => self.gpu.prepare_three(&frame),
                     };
@@ -1735,6 +1773,8 @@ impl Renderer {
                         Err(why) => {
                             if !why.is_empty() {
                                 plugin_effects::mark_broken(key, &why);
+                            }
+                            if !why.is_empty() || stopped.is_some() {
                                 self.skip(name);
                             }
                             // The flat part still says what the graphic is about.
