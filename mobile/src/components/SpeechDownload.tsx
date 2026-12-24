@@ -83,12 +83,10 @@ export function Stopped({
   );
 }
 
-/** Shows that the captions model stopped downloading, and continues it where it stopped. */
 export function DownloadStopped() {
   const { error, done, total } = useSpeechDownload();
   const { cellular } = useOnline();
-  const dismissed = useModels((s) => s.download === null);
-  if (!error || dismissed) return null;
+  if (!error) return null;
   return (
     <Stopped
       what="captions model"

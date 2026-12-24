@@ -297,12 +297,6 @@ pub fn report(host: Option<&Host>, cache: &Path) -> diagnostics::Report {
     diagnostics::report(&diagnostics::about(VERSION, &computer()), &project, cache)
 }
 
-#[cfg(windows)]
-fn memory_gb() -> Option<u64> {
-    None
-}
-
-#[cfg(not(windows))]
 fn memory_gb() -> Option<u64> {
     crate::platform::memory().map(|bytes| bytes.div_ceil(1 << 30))
 }

@@ -18,9 +18,9 @@ use crate::args::{Area, Args};
 use crate::look::TEXT;
 use crate::open::Open;
 use crate::words::reading;
-use crate::{App, jobs, vision};
+use crate::{jobs, vision};
 
-pub const AREA: Area = Area { free, app, project };
+pub const AREA: Area = Area { free, app: |_, _, _| None, project };
 
 /// How many emoji a search finds, as on the desktop.
 const FOUND: usize = 200;
@@ -37,10 +37,6 @@ fn free(method: &str, args: &Args) -> Option<Result<Value>> {
         "searchStickers" => args.text("query").map(|query| json!(stickers::search(&query, FOUND))),
         _ => return None,
     })
-}
-
-fn app(_: &str, _: &Args, _: &mut App) -> Option<Result<Value>> {
-    None
 }
 
 fn project(method: &str, args: &Args, open: &Open, cache: &Path) -> Option<Result<Value>> {

@@ -406,11 +406,6 @@ pub fn stop(host: &Arc<Host>, turn: Option<&str>) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// Whether the AI works on a message.
-pub fn working() -> bool {
-    PANEL.working()
-}
-
 /// `stop` for the open project, as the system asks while Nuzky is in the background.
 pub fn stop_open(turn: &str) -> Result<Value> {
     crate::with_open(|open, _| open.host.clone()).map_or(Ok(Value::Null), |host| stop(&host, Some(turn)))

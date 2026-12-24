@@ -71,7 +71,6 @@ import { GRAPHIC_EDIT, TEXT_EDIT, openPanel, select, useEditor, useEditorWidth, 
 import { VOICEOVER } from './voiceover';
 
 export type { Item } from './state';
-export { ToolPanel } from './ToolPanel';
 
 /** A tool in the dock: its panel opens in the dock's place, or it `open`s a sheet. A `hidden` one opens from another
  * panel or the timeline; a `full` one takes the timeline's place too. */

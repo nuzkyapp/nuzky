@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use anyhow::{Error, Result, bail};
-use nuzky_analysis::{ALIGN_MODELS, VAD_MODEL, align_model, models_dir, use_gpu};
+use nuzky_analysis::{ALIGN_MODELS, VAD_MODEL, align_model, models_dir};
 use nuzky_core::broll;
 use nuzky_core::speech::{self, CaptionRequest, PHRASE_MAX_WORDS, SpeechRequest};
 use nuzky_core::transcript::{self, PauseSpeed, Target};
@@ -90,7 +90,6 @@ fn models(language: &str) -> Value {
     let kept = |file: &Path, size: u64| size - missing_model_bytes(file, size);
     let sizes = |file: &str, size: u64| json!({ "bytes": size, "installed": kept(&dir.join(file), size) == size });
     json!({
-        "gpu": use_gpu(),
         "models": MODELS.iter().map(|(id, label, integrity)| {
             let kept = kept(&model_path(id), integrity.size);
             json!({

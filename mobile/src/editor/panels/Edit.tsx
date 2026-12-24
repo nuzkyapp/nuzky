@@ -271,7 +271,7 @@ export function EditTool({ project }: { project: Project }) {
   );
 }
 
-/** What is selected and how long it is, with a red action: Delete for clips, Cut for words. */
+/** What is selected and how long it is, with a red action such as Cut. */
 export function SelectionBar({
   title,
   detail,
@@ -280,7 +280,6 @@ export function SelectionBar({
   why,
   Icon,
   onAction,
-  onDone,
 }: {
   title: string;
   detail?: string;
@@ -291,7 +290,6 @@ export function SelectionBar({
   why?: string | null;
   Icon: LucideIcon;
   onAction: () => void;
-  onDone?: () => void;
 }) {
   const insets = useSafeAreaInsets();
   const lock = useLock();
@@ -313,11 +311,6 @@ export function SelectionBar({
           style={[styles.delete, off && styles.off]}>
           <Icon size={16} color={color.danger} />
           <Text style={styles.deleteLabel}>{action}</Text>
-        </Pressable>
-      )}
-      {onDone && (
-        <Pressable accessibilityRole="button" onPress={onDone} style={styles.check}>
-          <Text style={styles.checkLabel}>Done</Text>
         </Pressable>
       )}
     </View>
@@ -365,8 +358,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#ff453a26',
   },
   deleteLabel: { color: color.danger, fontFamily: font.semibold, fontSize: 13 },
-  check: { height: 40, borderRadius: 20, paddingHorizontal: 14, justifyContent: 'center', backgroundColor: color.raised },
-  checkLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },
 });
 
 const formatName = ({ canvas }: Project) => {

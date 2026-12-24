@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, X, type LucideIcon } from 'lucide-react-native';
+import { ChevronRight, X, type LucideIcon } from 'lucide-react-native';
 import { Children, Fragment, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View, useWindowDimensions, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 
@@ -6,20 +6,11 @@ import { Glass } from './Glass';
 import { sayWhy } from './Messages';
 import { FIXED_TEXT, LARGE_TEXT, color, font } from './theme';
 
-export function ScreenTitle({ children, large }: { children: string; large?: boolean }) {
+export function ScreenTitle({ children }: { children: string }) {
   return (
-    <Text maxFontSizeMultiplier={LARGE_TEXT} style={[styles.screenTitle, large && styles.screenTitleLarge]}>
+    <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.screenTitle}>
       {children}
     </Text>
-  );
-}
-
-export function BackLink({ label, onPress }: { label: string; onPress: () => void }) {
-  return (
-    <Pressable accessibilityRole="button" accessibilityLabel={`Back to ${label}`} onPress={onPress} hitSlop={10} style={styles.back}>
-      <ChevronLeft size={22} color={color.accent} />
-      <Text style={styles.backLabel}>{label}</Text>
-    </Pressable>
   );
 }
 
@@ -127,12 +118,10 @@ export function Group({
   title,
   children,
   style,
-  dividers = true,
 }: {
   title?: string;
   children: ReactNode;
   style?: StyleProp<ViewStyle>;
-  dividers?: boolean;
 }) {
   const rows = Children.toArray(children).filter(Boolean);
   return (
@@ -141,7 +130,7 @@ export function Group({
       <View style={styles.rows}>
         {rows.map((row, i) => (
           <Fragment key={i}>
-            {i > 0 && dividers && <View style={styles.divider} />}
+            {i > 0 && <View style={styles.divider} />}
             {row}
           </Fragment>
         ))}
@@ -209,13 +198,11 @@ export function Toggle({
   onChange,
   disabled,
   label,
-  large,
 }: {
   value: boolean;
   onChange: (v: boolean) => void;
   disabled?: boolean;
   label: string;
-  large?: boolean;
 }) {
   return (
     <Pressable
@@ -225,8 +212,8 @@ export function Toggle({
       disabled={disabled}
       hitSlop={8}
       onPress={() => onChange(!value)}
-      style={[styles.switch, large && styles.switchLarge, value && styles.switchOn]}>
-      <View style={[styles.knob, large && styles.knobLarge, value && styles.knobOn]} />
+      style={[styles.switch, value && styles.switchOn]}>
+      <View style={[styles.knob, value && styles.knobOn]} />
     </Pressable>
   );
 }
@@ -345,10 +332,7 @@ export const megabytes = (bytes: number) =>
   bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)}\u00a0GB` : `${Math.round(bytes / 1024 ** 2)}\u00a0MB`;
 
 const styles = StyleSheet.create({
-  screenTitle: { flexShrink: 1, color: color.fg, fontFamily: font.bold, fontSize: 28, letterSpacing: -0.4 },
-  screenTitleLarge: { fontSize: 34, letterSpacing: -0.8 },
-  back: { flexDirection: 'row', alignItems: 'center', gap: 2, alignSelf: 'flex-start', marginLeft: -6 },
-  backLabel: { color: color.accent, fontFamily: font.regular, fontSize: 17 },
+  screenTitle: { flexShrink: 1, color: color.fg, fontFamily: font.bold, fontSize: 34, letterSpacing: -0.8 },
   navBar: { minHeight: 52, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 8 },
   navSide: { minWidth: 44, flexDirection: 'row', alignItems: 'center' },
   navRight: { justifyContent: 'flex-end' },
@@ -376,10 +360,8 @@ const styles = StyleSheet.create({
   rowValueUnder: { maxWidth: '100%' },
   dimmed: { opacity: 0.4 },
   switch: { width: 44, height: 26, borderRadius: 13, padding: 2, backgroundColor: color.raised, justifyContent: 'center' },
-  switchLarge: { width: 51, height: 31, borderRadius: 16 },
   switchOn: { backgroundColor: color.ok },
   knob: { width: 22, height: 22, borderRadius: 11, backgroundColor: '#fff' },
-  knobLarge: { width: 27, height: 27, borderRadius: 14 },
   knobOn: { alignSelf: 'flex-end' },
   segmented: { flexDirection: 'row', backgroundColor: color.well, borderRadius: 12, padding: 3, gap: 2 },
   segment: {

@@ -44,10 +44,6 @@ pub fn probe(paths: Vec<String>) -> Value {
     json!({ "assets": assets, "failed": failed, "silent": silent })
 }
 
-pub fn built_in() -> Value {
-    json!(sounds::built_in(""))
-}
-
 /// One page of Openverse results for `query`, which is all that leaves the phone.
 pub fn search(query: String, kind: Kind, page: u32) -> Result<Value> {
     jobs::spawn("soundSearch", move |_, _| Ok(json!(sounds::search(&query, kind, None, page)?)))

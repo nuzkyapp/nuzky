@@ -25,12 +25,12 @@ pub const AREA: Area = Area { free, app, project };
 
 fn free(method: &str, args: &Args) -> Option<Result<Value>> {
     Some(match method {
-        "stickerThumbs" => {
-            args.read::<Vec<String>>("keys").and_then(|keys| Ok(sticker_thumbs(&keys, args.int("px")? as u32)))
-        }
+        "stickerThumbs" => args
+            .read::<Vec<String>>("keys")
+            .and_then(|keys| Ok(json!(stickers::thumbnails(&keys, args.int("px")? as u32)))),
         "presets" => Ok(presets()),
         "fonts" => Ok(fonts()),
-        "stickers" => Ok(sticker_catalog()),
+        "stickers" => Ok(json!(stickers::catalog())),
         _ => return None,
     })
 }
@@ -131,15 +131,6 @@ fn word_range(text: &str, n: usize) -> Option<std::ops::Range<usize>> {
     let word = text.split_whitespace().nth(n)?;
     let start = word.as_ptr() as usize - text.as_ptr() as usize;
     Some(start..start + word.len())
-}
-
-/// The sticker catalogue without what only the engine reads.
-fn sticker_catalog() -> Value {
-    json!(stickers::catalog())
-}
-
-fn sticker_thumbs(keys: &[String], px: u32) -> Value {
-    json!(stickers::thumbnails(keys, px))
 }
 
 /// The edits that add the sticker `key` at `start_us`, with its picture as a new file of the project when it has none.

@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
-use anyhow::{Error, Result, anyhow, ensure};
+use anyhow::{Error, Result, ensure};
 use nuzky_core::beats::{self, BeatCuts, Rhythm};
 use nuzky_core::voiceover::Recorder;
 use nuzky_engine::edit::EditCmd;
@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use crate::args::{Area, Args};
 use crate::media::{self, Target};
 use crate::open::Open;
-use crate::{emit, jobs};
+use crate::{emit, jobs, said};
 
 pub const AREA: Area = Area { free, app: |_, _, _| None, project };
 
@@ -116,15 +116,11 @@ fn another(lost: &Asset, picked: &Asset) -> bool {
     timed || (lost.kind != AssetKind::Audio && (shape(lost) - shape(picked)).abs() > 0.02 * shape(lost))
 }
 
-fn said(error: Error) -> Error {
-    anyhow!(beats::explain(error))
-}
-
 /// Finds the beat of the song under `clipId` as a job, or answers null when it is known. Asked again while it listens,
 /// it answers the same job.
 fn find_beats(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
     static FINDING: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
-    let asset = beats::song(&open.project()?, &args.text("clipId")?).map_err(said)?;
+    let asset = beats::song(&open.project()?, &args.text("clipId")?).map_err(said(beats::explain))?;
     if BEATS.beats(cache, &asset).is_some() {
         return Ok(Value::Null);
     }
@@ -152,7 +148,7 @@ fn find_beats(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
 /// What each rhythm would cut, or null while the song's beat is not known. A job, as it plans three cuts.
 fn beat_plans(args: &Args, open: &Open, _: &Path) -> Result<Value> {
     let (host, clip) = (open.host.clone(), args.text("clipId")?);
-    jobs::spawn("beatPlans", move |_, _| Ok(json!(beats::plans(&BEATS, &host, &clip).map_err(said)?)))
+    jobs::spawn("beatPlans", move |_, _| Ok(json!(beats::plans(&BEATS, &host, &clip).map_err(said(beats::explain))?)))
 }
 
 fn cut_to_beat(args: &Args, open: &Open, _: &Path) -> Result<Value> {
@@ -160,7 +156,7 @@ fn cut_to_beat(args: &Args, open: &Open, _: &Path) -> Result<Value> {
     let (rhythm, keep): (Rhythm, bool) = (args.read("rhythm")?, args.flag("keepVideoSound"));
     jobs::spawn("cutToBeat", move |_, _| {
         ensure!(crate::is_open(&host), "EPOCH_CHANGED: another project is open now");
-        let cut = beats::cut(&BEATS, &host, &clip, rhythm, keep).map_err(said)?;
+        let cut = beats::cut(&BEATS, &host, &clip, rhythm, keep).map_err(said(beats::explain))?;
         Ok(json!({
             "snapshot": host.session.snapshot(vec![clip], None)?,
             "clips": cut.clips, "repeated": cut.repeated, "captionsRemoved": cut.captions_removed,

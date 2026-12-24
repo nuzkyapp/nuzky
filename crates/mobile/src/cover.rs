@@ -11,22 +11,13 @@ use nuzky_engine::model::{Thumbnail, ThumbnailFormat};
 use nuzky_vision::models;
 use serde_json::{Value, json};
 
-use crate::App;
 use crate::args::{Area, Args};
 use crate::jobs;
 use crate::open::Open;
 use crate::vision;
 use crate::work::write_png;
 
-pub const AREA: Area = Area { free, app, project };
-
-fn free(_: &str, _: &Args) -> Option<Result<Value>> {
-    None
-}
-
-fn app(_: &str, _: &Args, _: &mut App) -> Option<Result<Value>> {
-    None
-}
+pub const AREA: Area = Area { free: |_, _| None, app: |_, _, _| None, project };
 
 fn project(method: &str, args: &Args, open: &Open, cache: &Path) -> Option<Result<Value>> {
     let work = match method {

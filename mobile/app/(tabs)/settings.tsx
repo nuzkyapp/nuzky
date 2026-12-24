@@ -122,7 +122,7 @@ export default function Settings() {
     <SafeAreaView edges={['top']} style={styles.screen}>
       <ScrollView contentInsetAdjustmentBehavior="never" contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 96 }]}>
         <View style={styles.titleRow}>
-          <ScreenTitle large>Settings</ScreenTitle>
+          <ScreenTitle>Settings</ScreenTitle>
         </View>
         {!online && (
           <View style={styles.offline}>

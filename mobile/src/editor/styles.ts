@@ -97,9 +97,6 @@ export function useSamples(items: [string, TextStyle][] | null, px: number, spok
 /** How long an animation lasts when it is turned on. */
 export const ANIMATION_US = 500_000;
 
-/** Draws `project` in the preview while a control moves, before its edit; without one, the project as it is. */
-export const peek = (project?: Project) => call('peek', { project: project ?? null }).catch(() => {});
-
 const fail = (e: unknown) => useEngine.setState({ error: message(e) });
 
 let last: Promise<unknown> = Promise.resolve();

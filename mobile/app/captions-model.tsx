@@ -12,7 +12,6 @@ import {
   SPEECH_CHOICES,
   choiceBytes,
   chooseLanguage,
-  chooseSpeech,
   downloadSpeech,
   missingBytes,
   refreshModels,
@@ -20,7 +19,7 @@ import {
   useModels,
 } from '../src/models';
 import { deleteName, loadNames, renameName, saveName, useNames } from '../src/names';
-import { useOnline, useSettings } from '../src/settings';
+import { setSettings, useOnline, useSettings } from '../src/settings';
 import { color, font } from '../src/theme';
 import type { SpeechModels } from '../src/types';
 import { Button, GlassButton, Group, NavBar, Row, megabytes } from '../src/ui';
@@ -114,7 +113,7 @@ export default function CaptionsModel() {
                   accessibilityState={{ selected: on, disabled: running || !!lacks }}
                   accessibilityLabel={[choice.label, detail, facts].filter(Boolean).join(', ')}
                   disabled={running}
-                  onPress={() => (lacks ? sayWhy(`${lacks}.`) : chooseSpeech({ speechModel: choice.id }))}
+                  onPress={() => (lacks ? sayWhy(`${lacks}.`) : setSettings({ speechModel: choice.id }))}
                   style={styles.pick}>
                   <View style={[styles.radio, on && styles.radioOn]}>{on && <Check size={12} color={color.accent} strokeWidth={3} />}</View>
                   <View style={styles.choiceText}>
@@ -155,7 +154,7 @@ export default function CaptionsModel() {
             disabled={running || (!timing && speechLanguage !== 'auto')}
             toggle={{
               value: exactTiming && (!!timing || speechLanguage === 'auto'),
-              onChange: (value) => chooseSpeech({ exactTiming: value }),
+              onChange: (value) => setSettings({ exactTiming: value }),
             }}
           />
         </Group>
