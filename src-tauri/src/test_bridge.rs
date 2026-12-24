@@ -237,8 +237,10 @@ fn handle(app: &tauri::AppHandle, method: &str, path: &str, body: &Value) -> Res
         ("GET", "window") => return Ok(json!(*CURRENT.lock().unwrap())),
         ("POST", "window") => {
             let label = body["handle"].as_str().context("no handle")?;
-            ensure!(app.get_webview_window(label).is_some(), "no window {label}");
+            let window = app.get_webview_window(label).with_context(|| format!("no window {label}"))?;
             *CURRENT.lock().unwrap() = label.to_owned();
+            // A window just opened answers once its page has loaded.
+            evaluate(&window, "1", Instant::now() + Duration::from_secs(60))?;
             return Ok(Value::Null);
         }
         _ => {}
@@ -290,6 +292,13 @@ fn handle(app: &tauri::AppHandle, method: &str, path: &str, body: &Value) -> Res
             Ok(Value::Null)
         }
         ("POST", "nuzky/keys") => keys(&window, serde_json::from_value(body["keys"].clone())?),
+        // As macOS tells the app once a window has left full screen, which a run never enters.
+        ("POST", "nuzky/left-full-screen") => on_main(&window, |_, ns_window| {
+            let center: *mut AnyObject = unsafe { msg_send![class!(NSNotificationCenter), defaultCenter] };
+            let left = NSString::from_str("NSWindowDidExitFullScreenNotification");
+            let _: () = unsafe { msg_send![center, postNotificationName: &*left, object: ns_window] };
+            Ok(Value::Null)
+        }),
         ("POST", "nuzky/pointer") => pointer(&window, body),
         ("POST", "nuzky/swipe") => swipe(&window, body),
         ("POST", "nuzky/pinch") => pinch(&window, body),

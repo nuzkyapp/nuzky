@@ -315,8 +315,7 @@ impl ProjectSession {
         inner.record();
         let revision = inner.editor.revision;
         if inner.editor.open(timeline_id)? {
-            let first = if inner.only_opened.1 == revision { inner.only_opened.0 } else { revision };
-            inner.only_opened = (first, inner.editor.revision);
+            inner.only_opened_since(revision);
             inner.ui = UiContext::default();
             inner.changed(Origin::Opened);
             inner.schedule()?;
@@ -368,18 +367,23 @@ impl ProjectSession {
     }
 
     pub fn undo(&self) -> Result<Stamp> {
-        self.history(false)
+        self.undo_steps(1)
+    }
+
+    /// Takes back the newest `steps` at once.
+    pub fn undo_steps(&self, steps: usize) -> Result<Stamp> {
+        self.history(false, steps)
     }
 
     pub fn redo(&self) -> Result<Stamp> {
-        self.history(true)
+        self.history(true, 1)
     }
 
-    fn history(&self, redo: bool) -> Result<Stamp> {
+    fn history(&self, redo: bool, steps: usize) -> Result<Stamp> {
         let mut inner = self.inner.lock().unwrap();
         inner.user_editable()?;
         inner.record();
-        if let Some(shown) = if redo { inner.editor.redo() } else { inner.editor.undo() } {
+        if let Some(shown) = if redo { inner.editor.redo() } else { inner.editor.undo_steps(steps) } {
             inner.shown = Some((inner.editor.revision, shown));
             inner.changed(if redo { Origin::Redo } else { Origin::Undo });
             inner.history.tip = Some(Tip::user(if redo { "Redo" } else { "Undo" }));
@@ -484,6 +488,12 @@ impl Inner {
         Ok(())
     }
 
+    /// The project differs from what it was at `revision` only in which timeline is open.
+    fn only_opened_since(&mut self, revision: u64) {
+        let first = if self.only_opened.1 == revision { self.only_opened.0 } else { revision };
+        self.only_opened = (first, self.editor.revision);
+    }
+
     fn user_editable(&mut self) -> Result<()> {
         self.expire()?;
         self.writable()?;
@@ -534,6 +544,7 @@ impl Inner {
         };
         let action = (!continues).then(|| history::action(&cmds));
         let before = self.editor.project.clone();
+        let revision = self.editor.revision;
         let mut outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.editor.apply_batch_checked(cmds, coalesce, |project| validate_since(project, &before))
         }))
@@ -543,6 +554,7 @@ impl Inner {
         let (changed, clips) = changes(&before, &self.editor.project, &outcome);
         if self.editor.project.same_as(&before) {
             if self.editor.project.open_timeline() != before.open_timeline() {
+                self.only_opened_since(revision);
                 self.changed(origin);
             }
         } else {

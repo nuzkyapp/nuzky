@@ -3,7 +3,7 @@ but the first one open, as after a driver update: moving the playhead brings the
 export works, and the log names the adapter that did not open and the one used instead."""
 import subprocess
 
-from e2e.harness import CLI, export, flow, preview_brightness, wait
+from e2e.harness import CLI, MACOS, export, flow, preview_brightness, wait
 
 ALERT = "return document.querySelector('section[aria-label=Preview] [role=alert]')?.textContent ?? ''"
 
@@ -29,12 +29,15 @@ def graphics_fallback(r):
     said = wait(lambda: r.s.run(ALERT))
     r.shot('no-adapter')
     r.check('the preview says what to do', said and 'Update the graphics driver' in said and 'move the playhead' in said, said)
-    r.refused.write_text('1')
+    # A Mac has one adapter, which has to open itself.
+    r.refused.write_text('0' if MACOS else '1')
     r.seek(1_000_000)
     r.check('moving the playhead brings the preview back', wait(lambda: r.s.run(ALERT) == ''), r.s.run(ALERT))
     bright = wait(lambda: (r.shot('second-adapter'), preview_brightness(r, r.work / 'second-adapter.png', 0.5))[1] > 40, 10)
     r.check('the picture is drawn again', bright)
     r.check('the export works on the other adapter', export(r, 'out.mp4').stat().st_size > 10_000)
+    if MACOS:
+        return
     log = log_text(r)
     r.check('the log names the adapter that did not open and the one used instead',
             'did not open' in log and 'instead' in log, [l for l in log.splitlines() if 'GPU' in l][-6:])

@@ -3,6 +3,8 @@ import shutil
 import time
 from pathlib import Path
 
+from e2e.export_part import EXPORT, close_dialog
+from e2e.timelines import CHECK, CLICK, go, opened, pick
 from e2e.harness import FIXTURES, MACOS, ROOT, TRASH, Bridge, ffprobe, flow, press, wait, webdriver
 
 EXAMPLE = ROOT / 'skills/nuzky-plugin/examples/remove-short-clips'
@@ -504,6 +506,36 @@ def plugin_autorun(r):
     time.sleep(2)
     r.check('the cancelled export never starts when that pass ends',
             not waited.exists() and not r.s.run('return window.__nuzky.store.getState().exportJobId'))
+
+    # Of several timelines each one exported gets the plugins, also those that are not open.
+    close_dialog(r)
+    dismiss_toasts(r)
+    turn_on(r, 'title-card', 'Run before export')
+    cards = [c['id'] for t in project(r)['tracks'] for c in t['clips'] if c['content']['type'] == 'text']
+    if cards:
+        r.s.call('window.__nuzky.store.getState().edit(arguments[0])', {'type': 'deleteClips', 'clipIds': cards})
+    r.s.run(CLICK, '[data-new-timeline]')
+    pick(r, 'Duplicate this one')
+    opened(r, 'Timeline 1 copy')
+    r.check('the export dialog opens', open_dialog(r))
+    r.s.run(CHECK, 'Timeline 1')
+    r.s.run('window.__nuzky.answerNextSave(arguments[0])', str(r.work / 'several.mp4'))
+    r.s.run(f'{EXPORT}.click()')
+    job = finished_export(r)
+    r.shot('autorun-several')
+    r.check('both timelines export', job and job['status'] == 'done', job)
+    close_dialog(r)
+    here, there = opened(r, 'Timeline 1 copy') and len(titles(project(r))), go(r, 'Timeline 1') and len(titles(project(r)))
+    r.check('each got its title, and the timeline open before is open again', here == there == 1, [here, there])
+    go(r, 'Timeline 1 copy')
+    r.shot('autorun-several-toast')
+    undone = r.s.run(UNDO_IN_TOAST, 'before export')
+    said = wait(lambda: [t['text'] for t in r.state()['toasts'] if 'also changed' in t['text'] or 'so it opened' in t['text']], 5)
+    here = opened(r, 'Timeline 1 copy') and not titles(project(r))
+    r.shot('autorun-several-undone')
+    r.check('one Undo in the toast takes the title back on the open timeline, which stays open, and says what else it changed',
+            undone and here and said == ['It also changed “Timeline 1”.'], [undone, here, said])
+    r.check('and on the other one', go(r, 'Timeline 1') and not titles(project(r)), titles(project(r)))
     r.check('no error toast', not r.errors(), r.errors())
 
 

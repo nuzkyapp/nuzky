@@ -290,7 +290,7 @@ fn catalog() -> Result<Vec<Tool>> {
         )?,
         tool::<params::UndoTo>(
             "undo_to",
-            "Restore a kept version from list_history by index or hash prefix (4+ hex digits) as ONE new undo step, so Undo in the app or undo_to the version before takes it back; versions after it stay listed, nothing is lost. Requires --allow-write and no open run (RUN_ACTIVE). The project then has exactly that version's hash. Saves before returning. changed is false and revision stays when the project already is that version. UNKNOWN_VERSION when no kept version matches or a prefix matches several.",
+            "Restore a kept version from list_history by index or hash prefix (4+ hex digits) as ONE new undo step, so Undo in the app or undo_to the version before takes it back; nothing is lost. Requires --allow-write and no open run (RUN_ACTIVE). The project then has that version's hash; one several agents made replaces its timeline alone. changed is false and revision stays when the project already is that version. UNKNOWN_VERSION when no kept version matches or a prefix matches several.",
         )?,
         tool::<params::Import>(
             "import_media",
@@ -479,7 +479,7 @@ fn catalog() -> Result<Vec<Tool>> {
         )?,
         tool::<params::ExportThumbnail>(
             "export_thumbnail",
-            "Write the thumbnail of format at its full size to a NEW .png, .jpg or .jpeg file as a job (phases rendering, and while the mask of the person is made waiting_for_other_mask, loading_model, segmenting); wait with job action wait until done. JPEG keeps the best quality under 2 MB, YouTube's limit, so use .jpg for youtube_16x9. A relative path is as in export_video; OUTPUT_EXISTS when the file is there. Result: path, width, height, bytes and texts with hidden as inspect_thumbnail. When the face and person models are missing, keep waiting while the open app asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without tools that need them. Requires --allow-write.",
+            "Write the thumbnail of format at its full size to a NEW .png, .jpg or .jpeg file as a job (phases rendering, and while the mask of the person is made waiting_for_other_mask, loading_model, segmenting); wait with job action wait. JPEG stays under 2 MB, YouTube's limit, so use .jpg for youtube_16x9. A relative path is as in export_video; OUTPUT_EXISTS when the file is there. Result: path, width, height, bytes, texts with hidden as inspect_thumbnail, and any warning to tell the user. When the face and person models are missing, keep waiting while the open app asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without tools that need them. Requires --allow-write.",
         )?,
         tool::<params::ExportTimeline>(
             "export_timeline",
@@ -550,9 +550,13 @@ fn outline(result: &CallToolResult) -> Option<tools::Outline> {
 
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().enable_prompts().build())
-            .with_server_info(Implementation::new("nuzky", env!("CARGO_PKG_VERSION")))
-            .with_instructions(instructions())
+        let config =
+            ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().enable_prompts().build())
+                .with_server_info(Implementation::new("nuzky", env!("CARGO_PKG_VERSION")));
+        match std::env::var_os(nuzky_agent::INSTRUCTED_VAR) {
+            Some(_) => config,
+            None => config.with_instructions(instructions()),
+        }
     }
 
     async fn list_tools(

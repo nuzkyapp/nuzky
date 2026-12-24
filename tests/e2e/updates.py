@@ -847,6 +847,13 @@ CONFIRM = "[...document.querySelectorAll('[data-go-back] button')].at(-1).click(
 SAVED = "return JSON.parse(localStorage.getItem('nuzky.updates'))"
 
 
+def serve_with_command(r):
+    serve_releases(r)
+    # The nuzky command goes to a folder of this run, never where the user's own terminal looks.
+    (r.work / 'bin').mkdir()
+    r.env['NUZKY_COMMAND_DIRS'] = str(r.work / 'bin')
+
+
 def choose_earlier(r):
     r.s.run('window.__nuzky.store.setState({toasts: []})')
     from_row(r, GO_BACK)
@@ -854,7 +861,7 @@ def choose_earlier(r):
 
 
 @flow('go_back', 'the updates menu goes back to one of the last three versions, only with a valid signature, and is not offered an update at once',
-      before=serve_releases, home=True)
+      before=serve_with_command, home=True)
 def go_back(r):
     server = r.updates
     try:
@@ -889,6 +896,23 @@ def go_back(r):
         press('Escape')
         r.check('Esc closes it with nothing asked or downloaded, and the keyboard is back on the version row',
                 wait(lambda: not r.s.run(DIALOG) and row(r).get('focused'), 3) and not server.earlier_requests, (row(r), server.earlier_requests))
+
+        r.check('without the nuzky command in the terminal it says nothing of it', 'nuzky command' not in dialog['text'], dialog)
+        first = lambda version: f"Remove the nuzky command in Settings › General first, as it would only open Nuzky {version}'s window."
+        r.s.call('window.__nuzky.api.setTerminalCommand(true)')
+        r.check('with it there, it says to remove it first, as that version would open its window', first(three[0]) in choose_earlier(r).get('text', ''), r.s.run(DIALOG))
+        webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
+        wait(lambda: r.s.run('return window.innerWidth') == 1024, 5)
+        time.sleep(0.5)
+        r.check('which still fits a 1024 x 640 window', (r.s.run(DIALOG) or {}).get('fits'), r.s.run(DIALOG))
+        r.shot('go-back-command')
+        webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
+        r.s.run("window.__nuzky.updates.setState((s) => ({choosing: {...s.choosing, versions: [{version: '0.1.22-alpha', date: null}, ...s.choosing.versions]}}))")
+        r.s.run("document.querySelector(`[data-go-back] input[value='0.1.22-alpha']`).click()")
+        r.check('and nothing for a version that has the command',
+                wait(lambda: (d := r.s.run(DIALOG)) and d['chosen'] == '0.1.22-alpha' and 'nuzky command' not in d['text'], 3), r.s.run(DIALOG))
+        press('Escape')
+        r.s.call('window.__nuzky.api.setTerminalCommand(false)')
 
         def go(to=target):
             choose_earlier(r)

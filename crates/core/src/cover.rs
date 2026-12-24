@@ -415,6 +415,14 @@ pub struct CoverExport {
     pub replace_existing: bool,
 }
 
+/// A cover as it was written.
+pub struct WrittenCover {
+    pub rendered: RenderedThumbnail,
+    pub bytes: usize,
+    /// What it was drawn without, as the finished export says it.
+    pub note: Option<String>,
+}
+
 impl CoverExport {
     /// Checks the export of the cover of `format` to `out`: a `.png` or `.jpg` file that does not replace an existing
     /// one without `replace_existing`, nor one of the project's files, and every file the cover is drawn from there.
@@ -445,9 +453,8 @@ impl CoverExport {
         Ok(Self { project, thumbnail, format, out, kind, replace_existing })
     }
 
-    /// Writes the cover at its full size, downloading the mask models first when it cuts the person out; answers it
-    /// as it was drawn and the bytes written.
-    pub fn run(&self, cache: &Path, cancel: &AtomicBool, report: Report) -> anyhow::Result<(RenderedThumbnail, usize)> {
+    /// Writes the cover at its full size, downloading the mask models first when it cuts the person out.
+    pub fn run(&self, cache: &Path, cancel: &AtomicBool, report: Report) -> anyhow::Result<WrittenCover> {
         let (project, thumbnail) = (&self.project, &self.thumbnail);
         if thumbnail.image.is_none() {
             let around = nuzky_engine::enhance::around(project, thumbnail.time_us);
@@ -484,6 +491,7 @@ impl CoverExport {
         let rendered = renderer.render_thumbnail(project, thumbnail, &frame, mask.as_deref(), self.format.size().0)?;
         let bytes = nuzky_engine::thumbnail::encode(&rendered, self.kind)?;
         nuzky_engine::thumbnail::save(&self.out, &bytes, self.replace_existing, cancel)?;
-        Ok((rendered, bytes.len()))
+        let note = nuzky_engine::thumbnail::left_out(project, thumbnail, renderer.effects_drawn_without());
+        Ok(WrittenCover { rendered, bytes: bytes.len(), note })
     }
 }

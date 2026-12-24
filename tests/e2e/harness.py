@@ -420,6 +420,10 @@ def run_flow(name):
         r.s = Session()
         if not wait(lambda: r.s.run('return !!window.__nuzky?.store.getState().snap', retries=3), 60):
             raise RuntimeError('the app did not load a project')
+        if MACOS:
+            # The menu bar and the Dock of a small display leave the window shorter than the flows count on.
+            webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
+            wait(lambda: r.s.run('return window.innerHeight') == 900, 5)
         if not body.first_launch:
             # Nuzky's keys stay; it is not asked which editor's to use.
             r.s.run('window.__nuzky.keysQuestion.setState({due: false})')

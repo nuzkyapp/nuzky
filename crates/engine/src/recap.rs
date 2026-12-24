@@ -104,7 +104,8 @@ const HOOK_US: i64 = 1_000_000;
 const FAST_MIN_US: i64 = 2_500_000;
 const FAST_MAX_US: i64 = 5_000_000;
 const LANDING_US: i64 = 1_600_000;
-const SAMPLE_MAX_US: i64 = 4_000_000;
+/// The finished cut plays at most this long.
+pub const SAMPLE_MAX_US: i64 = 4_000_000;
 const END_CARD_US: i64 = 1_500_000;
 /// A cut stays on screen this long when there is room, so it is seen while the recording races past it.
 const CUT_SCREEN_US: i64 = 400_000;
@@ -277,7 +278,8 @@ pub fn duration_text(us: i64) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
 
-/// Writes the recap to `out` through a temporary `.nuzky-part-*` beside it, as export does.
+/// Writes the recap to `out` through a temporary `.nuzky-part-*` beside it, as export does. Answers the effects it was
+/// drawn without, by name.
 pub fn render(
     recap: &Recap,
     cache_dir: &Path,
@@ -285,7 +287,7 @@ pub fn render(
     options: &RecapOptions,
     cancel: &AtomicBool,
     mut progress: impl FnMut(f32),
-) -> Result<()> {
+) -> Result<Vec<String>> {
     init();
     ensure!(
         recap.before.duration_us() > 0 && recap.after.duration_us() > 0,
@@ -304,15 +306,15 @@ pub fn render(
         ensure_pcm(cache_dir, asset, |_| check_cancel(cancel))?;
     }
     crate::matte::check(cache_dir, &recap.after)?;
-    write_beside(out, options.replace_existing, cancel, |tmp| {
+    let drawn_without = write_beside(out, options.replace_existing, cancel, |tmp| {
         encode(recap, cache_dir, tmp, options.end_card, cancel, &mut progress)
     })?;
-    match credits {
-        Some(text) => write_text(&text, &credits_out, false).with_context(|| {
+    if let Some(text) = credits {
+        write_text(&text, &credits_out, false).with_context(|| {
             format!("The recap is saved, but its credits could not be written to {}", credits_out.display())
-        }),
-        None => Ok(()),
+        })?;
     }
+    Ok(drawn_without)
 }
 
 const WIDTH: u32 = 1080;
@@ -389,7 +391,7 @@ fn encode(
     end_card: bool,
     cancel: &AtomicBool,
     progress: &mut impl FnMut(f32),
-) -> Result<()> {
+) -> Result<Vec<String>> {
     let sections = sections(recap, end_card);
     let total: i64 = sections.iter().sum();
     let frames = frame_count(total, FPS);
@@ -407,7 +409,8 @@ fn encode(
         mp4.sound_until(until, |pos, mix| sound.fill(pos, mix))?;
         progress((i + 1) as f32 / frames.max(1) as f32);
     }
-    mp4.finish()
+    mp4.finish()?;
+    Ok(painter.renderer.effects_drawn_without().to_vec())
 }
 
 /// The recording as the recap plays it fast: the main track as it was, without the person cut out, the eyes

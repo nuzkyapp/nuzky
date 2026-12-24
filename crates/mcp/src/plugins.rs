@@ -1315,7 +1315,7 @@ fn tool_names(output: &Output) -> Vec<&str> {
 fn apply(
     host: &Host,
     run_id: &str,
-    revision: u64,
+    expect: Expect,
     (output, after): Checked,
     files: &[Asset],
     staged: &mut HashMap<String, plugin_files::Staged>,
@@ -1343,7 +1343,6 @@ fn apply(
     let tools: Vec<String> = tool_names(&output).into_iter().map(str::to_owned).collect();
     if count > 0 {
         let before = host.session.state()?.project;
-        let expect = Expect { revision: Some(revision), ..Expect::default() };
         let edits = add.into_iter().chain(output.edits).chain(output.planned).collect();
         host.session.apply_edits(run_id, &new_id(), edits, expect)?;
         // Edits that leave the project as it was make no undo step.
@@ -1373,7 +1372,7 @@ pub(crate) fn start(
 ) -> Result<Value> {
     let weak = Arc::downgrade(host);
     let project = state.project.clone();
-    let revision = state.stamp.revision;
+    let expect = state.unchanged();
     let run_id = run.clone().unwrap_or_default();
     let cache = host.cache_dir.clone();
     let reach = plugin_tools::Reach::new(host, &prepared.manifest, &prepared.dir, &state.project);
@@ -1390,10 +1389,9 @@ pub(crate) fn start(
         let Prepared { files, staged, .. } = &mut prepared;
         match mode {
             Mode::DryRun => Ok(dry(checked?, files).0),
-            Mode::Apply => apply(&host, &run_id, revision, checked?, files, staged, &cancel),
+            Mode::Apply => apply(&host, &run_id, expect, checked?, files, staged, &cancel),
             Mode::App => {
-                let result =
-                    checked.and_then(|checked| apply(&host, &run_id, revision, checked, files, staged, &cancel));
+                let result = checked.and_then(|checked| apply(&host, &run_id, expect, checked, files, staged, &cancel));
                 match &result {
                     Ok(_) => {
                         host.session.end_run(&run_id, EndAction::Keep)?;

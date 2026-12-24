@@ -2481,6 +2481,21 @@ fn follow_object_keeps_a_crossing_pattern_in_a_vertical_frame_and_undoes_with_th
     assert!(keys.len() >= 2 && done["result"]["keyframes"] == keys.len(), "{done} {followed}");
     let xs: Vec<f64> = keys.iter().map(|k| k["transform"]["x"].as_f64().unwrap()).collect();
     assert!(xs.first() > xs.last(), "the picture moves left as the pattern moves right: {xs:?}");
+
+    // The agent goes to another timeline before the job ends: the clip is still placed on its own.
+    let first = "timeline-1";
+    let open = |c: &mut Client, id: &str, to: &str| {
+        let edits = json!([{"type":"openTimeline","timelineId":to}]);
+        c.call("apply_edits", json!({"run_id":run,"request_id":id,"edits":edits}))
+    };
+    let copy = json!([{"type":"duplicateTimeline","timelineId":first,"name":"Short"}]);
+    c.call("apply_edits", json!({"run_id":run,"request_id":"copy","edits":copy}));
+    let short = c.call("get_state", json!({}))["timeline"]["id"].as_str().unwrap().to_owned();
+    open(&mut c, "back", first);
+    let job = c.call("follow_object", json!({"run_id":run,"clip_id":clip,"at_us":1_000_000,"box":at_one}));
+    open(&mut c, "away", &short);
+    let done = wait_job(&mut c, &job, Duration::from_secs(60), |_| false);
+    assert_eq!(done["status"], "done", "{done}");
     c.call("end_run", json!({"run_id":run,"action":"keep"}));
     c.call("undo_run", json!({"run_id":run}));
     assert_eq!(std::fs::read(c.dir.join("project.nuzky")).unwrap(), before);
