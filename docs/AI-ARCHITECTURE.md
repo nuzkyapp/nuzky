@@ -352,7 +352,7 @@ Later that day the finished runs showed what an agent still read and did not use
 
 | | input | of it from the cache | output | requests | cost |
 |---|---|---|---|---|---|
-| ChatGPT, captions | 69,847 to 34,433 (51 % less) | 53,061 to 29,650 | 226 to 207 | 4 to 4 | 64 % less |
+| ChatGPT, captions | 69,901 to 33,982 (51 % less) | 53,145 to 29,716 | 223 to 199 | 4 to 4 | 67 % less |
 | ChatGPT, questions | 34,597 to 31,741 (8 % less) | 25,400 to 24,058 | 281 to 308 | 3 to 3 | 12 % less |
 | ChatGPT, short cut | 60,732 to 42,205 (31 % less) | 50,747 to 33,776 | 501 to 423 | 5 to 4 | 19 % less |
 | ChatGPT, reel | 318,453 to 281,683 (12 % less) | 286,242 to 250,402 | 1,366 to 1,272 | 12.3 to 10.7 | 6 % less |
