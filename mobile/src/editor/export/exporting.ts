@@ -234,11 +234,12 @@ export const exportRecap = () =>
     await askPhotos();
     const { recapEndCard: endCard } = useSettings.getState();
     const args = { path: `${newFolder()}/${plainAddress(fileName(project.name))} recap.mp4`, runId: get().run, endCard };
-    const made = await run<Pick<Written, 'path' | 'bytes' | 'durationUs'>>('exportRecap', args, epoch);
+    const made = await run<Pick<Written, 'path' | 'bytes' | 'durationUs'> & { note: string | null }>('exportRecap', args, epoch);
     if (!made) return;
     const { path, bytes, durationUs } = made;
     const meta = ['1080 × 1920', time(durationUs), fileSize(bytes, 1)].join('  ·  ');
     await finish({ path, meta, aspect: 9 / 16, durationUs }, project, epoch, 'recap');
+    if (made.note) say(made.note);
   });
 
 type TimelineFiles = { texts: string[]; media: { path: string; name: string }[]; mediaDir: string };

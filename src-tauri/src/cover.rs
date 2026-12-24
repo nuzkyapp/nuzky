@@ -186,7 +186,8 @@ pub fn start_cover_export(
     let cache = app.state::<AppState>().cache_dir.clone();
     let name = export.out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     spawn(&app, "cover-export", format!("Exporting {name}"), "A cover is already being exported", move |cancel, rep| {
-        export.run(&cache, cancel, &mut |p, phase| rep.progress(p, phase))?;
+        let written = export.run(&cache, cancel, &mut |p, phase| rep.progress(p, phase))?;
+        rep.note(written.note);
         Ok(Some(export.out.to_string_lossy().into_owned()))
     })
 }

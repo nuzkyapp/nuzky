@@ -199,6 +199,7 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
       const meta = [`${job.result.width} × ${job.result.height}`, fileSize(job.result.bytes, 1)].join(DOT);
       const aspect = job.result.width / job.result.height;
       setMade((m) => ({ ...m, [next]: { state: 'done', path: job.result.path, meta, aspect } }));
+      if (job.result.note) say(job.result.note);
     } catch (e) {
       setMade((m) => ({ ...m, [next]: { state: 'failed', error: photosError(e) } }));
     }

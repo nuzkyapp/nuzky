@@ -54,6 +54,14 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
   const cover = thumbnailOf(project, format);
   const f = coverFormat(format);
 
+  /** Another format or file type is another file: the question or failure of the export before goes with it, as Retry would write the new one under its name. */
+  const forgetLast = () => {
+    setError(null);
+    setExists(null);
+    last.current = null;
+    if (jobId && !running) useCover.setState({ exportJob: null });
+  };
+
   // The line under the title: what the file will be.
   const time = cover?.timeUs;
   useEffect(() => {
@@ -105,6 +113,7 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
                 label="Cover format"
                 value={format}
                 onChange={(id) => {
+                  forgetLast();
                   setFormat(id);
                   setKind(loadKind(id));
                 }}
@@ -120,6 +129,7 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
             label="File type"
             value={kind}
             onChange={(id) => {
+              forgetLast();
               setKind(id);
               saveKind(format, id);
             }}
@@ -152,6 +162,7 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
             <span className="break-all">{job.output && savedTo(job.output)}</span>
           </div>
         )}
+        {done && job.message && <Notice kind="warn">{job.message}</Notice>}
         {replacing && (
           <Notice kind="warn" className="break-all">
             {fileName(replacing)} already exists. Replace it?

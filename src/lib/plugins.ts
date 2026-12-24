@@ -5,6 +5,8 @@ import { send, sendBlocked, useAgent } from "./agent";
 import { api, errorText, plainError } from "./api";
 import { useDock } from "./dock";
 import { PLUGIN_RUN, aiLocked, editClips, enqueue, stopAiRun, undoAction, useEditor, type Toast } from "./store";
+import { openTimeline } from "./timelines";
+import { openTimelineOf } from "./timelineViews";
 import { BUILT_IN_EFFECTS, type EffectKind, type EffectParam, type PluginEffect } from "./effects";
 import type { Effect, Project, Snapshot } from "./types";
 import { TRASH } from "./system";
@@ -682,6 +684,11 @@ interface Pass {
   cancelled: boolean;
   /** Ends the export's wait for passes before it at once. */
   stop?: () => void;
+  /** What it did on the timelines before this one, and whether another follows, so one report tells of them all. */
+  before?: Pick<PassReport, "results" | "skipped">;
+  more?: boolean;
+  /** The timeline its plugins are for; one that could not be opened gets none. */
+  on?: string;
 }
 
 /** One pass at a time, so an export starts from what the plugins after an import finished, never from half of it. */
@@ -732,7 +739,7 @@ export function runAutomatically(trigger: Trigger, pass: Pass = { trigger, epoch
 
 async function runPass(pass: Pass): Promise<PassReport> {
   const { trigger } = pass;
-  let report: PassReport = { trigger, results: [], skipped: null, cancelled: false, done: false };
+  let report: PassReport = { trigger, results: pass.before?.results ?? [], skipped: pass.before?.skipped ?? null, cancelled: false, done: false };
   const publish = (patch: Partial<PassReport>) => {
     report = { ...report, ...patch };
     if (trigger === "export") usePlugins.setState({ report });
@@ -752,8 +759,9 @@ async function runPass(pass: Pass): Promise<PassReport> {
       // A plugin run that has ended may not have said so yet; the backend refuses a run while another is open.
       const agent = !!aiRun && !aiRun.startsWith(PLUGIN_RUN);
       const elsewhere = snap?.sessionEpoch !== pass.epoch;
-      if (agent || elsewhere || usePlugins.getState().running) {
-        const reason = elsewhere ? "another project is open" : agent ? "the AI is editing" : "another plugin is running";
+      const away = !!pass.on && openTimelineOf(snap)?.id !== pass.on;
+      if (agent || elsewhere || away || usePlugins.getState().running) {
+        const reason = elsewhere ? "another project is open" : agent ? "the AI is editing" : away ? "their timeline could not be opened" : "another plugin is running";
         publish({ skipped: { names: chosen.slice(i).map((c) => c.name), all: i === 0, reason } });
         break;
       }
@@ -765,7 +773,8 @@ async function runPass(pass: Pass): Promise<PassReport> {
   } finally {
     usePlugins.setState({ pass: null, step: null });
   }
-  publish({ cancelled: pass.cancelled, done: true });
+  publish({ cancelled: pass.cancelled, done: !pass.more || pass.cancelled });
+  if (!report.done) return report;
   if (trigger === "import" || !useEditor.getState().exportOpen) {
     if (trigger === "export") usePlugins.setState({ report: null });
     announce(report);
@@ -802,8 +811,21 @@ const exportKey = (config: unknown) => {
   return snap && JSON.stringify([snap.sessionEpoch, snap.revision, config]);
 };
 
-/** Runs the plugins the user turned on for export, and resolves whether the export may start. */
-export async function runBeforeExport() {
+/** Opens the timeline for the pass, once the plugin that ran before has let go of the project. */
+async function goTo(timeline: string, epoch: string | undefined) {
+  const held = () => !!useEditor.getState().aiRun?.startsWith(PLUGIN_RUN);
+  for (let i = 0; held() && i < 100; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+  const { snap } = useEditor.getState();
+  if (snap?.sessionEpoch === epoch && openTimelineOf(snap)?.id !== timeline) await openTimeline(timeline);
+}
+
+/**
+ * Runs the plugins the user turned on for export on each of the `timelines` it writes, without them on the open one, and
+ * resolves whether the export may start; the timeline open at first is open again by then.
+ */
+export async function runBeforeExport(timelines?: string[]) {
+  const from = openTimelineOf(useEditor.getState().snap)?.id ?? "";
+  const on = timelines ?? [from];
   const pass: Pass = { trigger: "export", epoch: useEditor.getState().snap?.sessionEpoch, cancelled: false };
   const stopped = new Promise<null>((resolve) => (pass.stop = () => resolve(null)));
   exporting = pass;
@@ -816,12 +838,26 @@ export async function runBeforeExport() {
     // A pass after an import finishes first, so the export has all its changes.
     await Promise.race([passes, stopped]);
     if (pass.cancelled) return cancelled();
-    const config = exportConfig();
+    await goTo(from, pass.epoch);
+    const config = [on, exportConfig()];
     if (exportReady !== null && exportReady === exportKey(config)) return true;
-    const report = await Promise.race([runAutomatically("export", pass), stopped]);
-    if (pass.cancelled) return cancelled();
+    let skipped = false;
+    for (const [i, timeline] of on.entries()) {
+      if (usePlugins.getState().auto.export.length === 0) break;
+      await goTo(timeline, pass.epoch);
+      pass.on = timeline;
+      pass.more = i < on.length - 1;
+      const report = await Promise.race([runAutomatically("export", pass), stopped]);
+      if (pass.cancelled) {
+        void goTo(from, pass.epoch);
+        return cancelled();
+      }
+      pass.before = report ?? undefined;
+      skipped ||= !!report?.skipped;
+    }
+    await goTo(from, pass.epoch);
     // Plugins the AI kept from running get their turn at the next export; one turned on meanwhile, at the next.
-    exportReady = report?.skipped ? null : exportKey(config);
+    exportReady = skipped ? null : exportKey(config);
     return true;
   } finally {
     if (exporting === pass) {

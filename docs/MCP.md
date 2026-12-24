@@ -833,7 +833,7 @@ Go back to a kept version. That is a new undo step, so nothing is lost.
 
 **Output:** Whether it `changed` and which version was `restored`. `timelines_changed` is as in `undo_run`.
 
-**Errors:** `RUN_ACTIVE`, `UNKNOWN_VERSION`
+**Errors:** `RUN_ACTIVE`, `TIMELINE_GONE`, `UNKNOWN_VERSION`
 
 **Example**
 
@@ -858,7 +858,7 @@ Go back to a kept version. That is a new undo step, so nothing is lost.
 <details>
 <summary>Full description, as agents read it</summary>
 
-Restore a kept version from list_history by index or hash prefix (4+ hex digits) as ONE new undo step, so Undo in the app or undo_to the version before takes it back; versions after it stay listed, nothing is lost. Requires --allow-write and no open run (RUN_ACTIVE). The project then has exactly that version's hash. Saves before returning. changed is false and revision stays when the project already is that version. UNKNOWN_VERSION when no kept version matches or a prefix matches several.
+Restore a kept version from list_history by index or hash prefix (4+ hex digits) as ONE new undo step, so Undo in the app or undo_to the version before takes it back; nothing is lost. Requires --allow-write and no open run (RUN_ACTIVE). The project then has that version's hash; one several agents made replaces its timeline alone. changed is false and revision stays when the project already is that version. UNKNOWN_VERSION when no kept version matches or a prefix matches several.
 
 </details>
 
@@ -3053,7 +3053,7 @@ Write the cover or YouTube thumbnail as an image.
 <details>
 <summary>Full description, as agents read it</summary>
 
-Write the thumbnail of format at its full size to a NEW .png, .jpg or .jpeg file as a job (phases rendering, and while the mask of the person is made waiting_for_other_mask, loading_model, segmenting); wait with job action wait until done. JPEG keeps the best quality under 2 MB, YouTube's limit, so use .jpg for youtube_16x9. A relative path is as in export_video; OUTPUT_EXISTS when the file is there. Result: path, width, height, bytes and texts with hidden as inspect_thumbnail. When the face and person models are missing, keep waiting while the open app asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without tools that need them. Requires --allow-write.
+Write the thumbnail of format at its full size to a NEW .png, .jpg or .jpeg file as a job (phases rendering, and while the mask of the person is made waiting_for_other_mask, loading_model, segmenting); wait with job action wait. JPEG stays under 2 MB, YouTube's limit, so use .jpg for youtube_16x9. A relative path is as in export_video; OUTPUT_EXISTS when the file is there. Result: path, width, height, bytes, texts with hidden as inspect_thumbnail, and any warning to tell the user. When the face and person models are missing, keep waiting while the open app asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without tools that need them. Requires --allow-write.
 
 </details>
 
@@ -4202,6 +4202,7 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `TEMPLATE_NOT_READY` | The measuring still runs or failed. Wait for its job. |
 | `TEXT_TOO_LONG` | A voice reads at most 60,000 characters at once. |
 | `THUMBNAIL_MISSING` | The project has no cover of this format. Set it with `apply_edits` and `setThumbnail`. |
+| `TIMELINE_GONE` | The timeline this version was made for is no longer in the project. |
 | `TIMELINE_NOT_OPEN` | The tool works on the open timeline and `timeline` named another. Open it first with an `openTimeline` edit in your run. |
 | `TOOL_FAILED` | Something else went wrong. The message says what. |
 | `TOO_LARGE` | The picture is too large to download. |
