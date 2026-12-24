@@ -55,6 +55,8 @@ pub fn model_path(id: &str) -> PathBuf {
     models_dir().join(format!("ggml-{id}.bin"))
 }
 
+/// What is left to download of the model at `path`, in bytes. One downloaded to its last byte but not checked yet, as
+/// when Stop came just then, still lacks something, so the download goes on and checks it.
 pub fn missing_model_bytes(path: &Path, size: u64) -> u64 {
     if std::fs::metadata(path).is_ok_and(|file| file.is_file() && file.len() == size) {
         return 0;
@@ -63,7 +65,7 @@ pub fn missing_model_bytes(path: &Path, size: u64) -> u64 {
     part.push(".part");
     let fetched =
         std::fs::metadata(part).ok().filter(|file| file.is_file() && file.len() <= size).map_or(0, |file| file.len());
-    size - fetched
+    (size - fetched).max(1)
 }
 
 /// Downloads speech model `id` and the voice activity detector when they are missing, each checked against its
@@ -2488,6 +2490,19 @@ pub fn spoken_language(derived: &Derived) -> Option<String> {
 pub(crate) mod tests {
     use super::*;
     use nuzky_engine::model::{Asset, AssetKind};
+
+    /// Stop in the moment a download is checked left a voice that looked downloaded and could not read.
+    #[test]
+    fn a_model_downloaded_whole_but_not_checked_is_still_missing() {
+        let folder = std::env::temp_dir().join(format!("nuzky-unchecked-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let model = folder.join("model.gguf");
+        std::fs::write(folder.join("model.gguf.part"), [0; 100]).unwrap();
+        assert_eq!(missing_model_bytes(&model, 100), 1);
+        std::fs::rename(folder.join("model.gguf.part"), &model).unwrap();
+        assert_eq!(missing_model_bytes(&model, 100), 0);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn only_cuts_of_the_speaker_keep_pauses_apart() {

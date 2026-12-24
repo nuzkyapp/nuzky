@@ -795,17 +795,28 @@ mod tests {
         rests();
         engine.muted.store(true, std::sync::atomic::Ordering::Relaxed);
         engine.send(Msg::Play);
-        std::thread::sleep(Duration::from_millis(1500));
+        // Counted in frames, not in time: a busy computer's sleeps last longer, and so does each frame.
+        let shows = |simpler: usize| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while shown.0.lock().unwrap().iter().filter(|(height, ..)| *height < 960).count() < simpler {
+                assert!(
+                    Instant::now() < deadline,
+                    "{simpler} simpler frames did not come: {:?}",
+                    shown.0.lock().unwrap()
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        shows(8);
         engine.send(Msg::Pause);
         let played = rests().into_iter().filter(|(_, playing, _)| *playing).collect::<Vec<_>>();
-        assert!(played.len() > 10 && played.last().unwrap().0 < 960, "{} frames played", played.len());
+        assert!(played.last().unwrap().0 < 960, "the last frame played whole");
 
-        for _ in 0..5 {
+        for answered in 1..=5 {
             engine.send(Msg::Project(project.clone()));
-            std::thread::sleep(Duration::from_millis(60));
+            shows(answered);
         }
-        let edited = rests();
-        assert!(edited.len() > 3 && edited[0].0 < 960, "{} frames answered 5 edits", edited.len());
+        assert!(rests()[0].0 < 960, "the first edit waited for a whole frame");
     }
 
     /// Fails to draw as many frames as it is told to.

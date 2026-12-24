@@ -95,7 +95,7 @@ export async function setVoiceoverMode(mode: VoiceoverMode, listens = mode !== "
     useVoiceover.setState({ mode });
     return openVoiceover();
   }
-  if (was.mode === mode && (mode !== "own" || listens === !!was.microphone)) return;
+  if (was.mode === mode && (mode !== "own" || listens === (was.phase === "opening" || !!was.microphone))) return;
   if (listens) {
     useVoiceover.setState({ mode });
     // Between recording and a voice of one's own the microphone stays open; opening it again answers its name.

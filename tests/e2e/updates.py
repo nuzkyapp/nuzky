@@ -988,8 +988,8 @@ def go_back(r):
 
 
 def toast_layout(r):
-    """Toasts with a short action keep it beside the text, as before; two actions sit under the text, clear of Dismiss;
-    Tab reaches actions before Dismiss."""
+    """Over a library narrower than a toast a long text keeps its width, so its action sits under it, clear of Dismiss, as
+    two always do; Tab reaches actions before Dismiss."""
     for width, height in ((1440, 900), (1024, 640)):
         webdriver('POST', r.s.path + '/window/rect', {'width': width, 'height': height})
         wait(lambda: r.s.run('return window.innerWidth') == width, 5)
@@ -1001,9 +1001,9 @@ def toast_layout(r):
         time.sleep(0.5)
         place = r.s.run("""const t = document.querySelector('[data-toast]'), text = t.querySelector('span').getBoundingClientRect();
                            const b = [...t.querySelectorAll('button')].find((b) => b.textContent === 'Details').getBoundingClientRect();
-                           return {beside: b.left >= text.right && b.top < text.bottom, buttons: [...t.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') ?? b.textContent)}""")
-        r.check(f'at {width} x {height} a failed export keeps Details beside its text, then Dismiss',
-                place == {'beside': True, 'buttons': ['Details', 'Dismiss']}, place)
+                           return {under: b.top >= text.bottom, buttons: [...t.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') ?? b.textContent)}""")
+        r.check(f'at {width} x {height} a failed export has Details under its text, then Dismiss',
+                place == {'under': True, 'buttons': ['Details', 'Dismiss']}, place)
         gap = r.s.run("""const t = document.querySelectorAll('[data-toast]')[1], b = (l) => [...t.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent) === l).getBoundingClientRect();
                          return Math.round(b('Try again').top - b('Dismiss').bottom)""")
         r.check(f'at {width} x {height} two actions sit under the text, clear of Dismiss', gap is not None and gap >= 2, gap)
