@@ -1,4 +1,4 @@
-"""The levels of music and speech in an exported file, for the flows that hear Lower under speech."""
+"""The level of a tone in an exported file, and what the flows that listen to one share."""
 import array, math, subprocess
 
 from e2e.harness import FIXTURES
@@ -26,8 +26,3 @@ def tone_levels(samples):
             s1, s2 = x + coeff * s1 - s2, s1
         out.append(10 * math.log10(4 * (s1 * s1 + s2 * s2 - coeff * s1 * s2) / WINDOW ** 2 + 1e-12))
     return out
-
-
-def speech_levels(samples):
-    return [10 * math.log10(sum(x * x for x in samples[i:i + WINDOW]) / WINDOW + 1e-12)
-            for i in range(0, len(samples) - WINDOW + 1, WINDOW)]

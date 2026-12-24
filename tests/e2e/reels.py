@@ -167,11 +167,6 @@ def trim(r):
     r.check('Shift-click on a word before the reel starts it there', word and longer and shorter and longer['durationUs'] > shorter['durationUs'],
             [word, now()])
     r.check('a trimmed reel stays checked', now()['status'] == 'picked', now())
-    # How long measuring a trim takes on this three-minute talk, which the length waits for.
-    took = r.s.call(f"""(async () => {{ const t = []; for (let i = 0; i < 5; i++) {{ const s = performance.now();
-        await window.__nuzky.api.reelBounds(arguments[0], {c['from']}, {c['to']} - i); t.push(performance.now() - s); }}
-        return t.map((x) => x.toFixed(1)).join(' '); }})()""", c['id'])
-    print(f"  measuring a trim took {took.get('value')} ms", flush=True)
     r.shot('trimmed')
 
 

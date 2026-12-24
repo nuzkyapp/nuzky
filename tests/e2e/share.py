@@ -121,14 +121,11 @@ return !f.hidden && f.complete && f.naturalWidth > 0 && document.querySelectorAl
 def on_phone(r, url, page):
     phone = Phone(r)
     try:
-        began = time.monotonic()
         phone.open(url)
         loaded = wait(lambda: phone.run(LOADED), 30, step=0.05)
-        took = time.monotonic() - began
         timing = phone.run("""return performance.getEntriesByType('resource').concat(performance.getEntriesByType('navigation'))
             .map((e) => [e.name.replace(location.origin, ''), Math.round(e.startTime), Math.round(e.duration), e.encodedBodySize])""")
         r.check('the page opens on a phone with the preview and the clips', loaded, timing)
-        print(f'  phone page ready in {took:.2f} s: {timing}', flush=True)
         wait(lambda: phone.run(THUMBS) >= 2, 10)
         fetched = phone.run(THUMBS)
         # Each seek publishes a new state and a new frame, as playing does several times a second.

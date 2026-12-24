@@ -510,11 +510,9 @@ def launcher(r):
     r.s.run(MAXIMIZED)
     r.s.run('document.activeElement?.blur()')
     r.key('k', ctrlKey=True)
-    r.check('Ctrl+K opens the launcher with the open project and the recent ones',
-            wait(lambda: r.s.run("return [...document.querySelectorAll('#launcher-list [role=option]')].map((o) => o.textContent)"), 5))
     options = wait(lambda: len(r.s.run("return [...document.querySelectorAll('#launcher-list [role=option]')]")) == 4
                    and r.s.run("return [...document.querySelectorAll('#launcher-list [role=option]')].map((o) => o.textContent)"), 10)
-    r.check('Continue, the two other projects and All projects', options and 'Talk to camera' in options[0] and 'Morning reel' in options[1]
+    r.check('Ctrl+K opens the launcher with Continue, the two other projects and All projects', options and 'Talk to camera' in options[0] and 'Morning reel' in options[1]
             and 'All projects' in options[3], options)
     r.check('the launcher offers empty projects by name',
             'Empty project' in (r.s.run("return document.querySelector('[role=dialog][aria-label=Projects]').textContent") or ''))
