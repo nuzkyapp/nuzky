@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use nuzky_agent::{AgentEvent, AgentId, ChatGptRequest, ClaudeRequest, McpServer, Turn, TurnRequest};
 use nuzky_core::agent_panel::{AgentPanel, PromptContext, in_app_tools, message};
 use nuzky_engine::edit::new_id;
-use nuzky_engine::model::{ClipContent, Project, TrackKind};
+use nuzky_engine::model::{AssetKind, ClipContent, Project, TrackKind};
 use nuzky_mcp::{Access, Backend, Client, ipc::Listener};
 use nuzky_session::{Mode, ProjectSession, host::Host, transcripts::Record};
 use serde::Deserialize;
@@ -52,7 +52,8 @@ struct Checks {
     aspect: Option<[u32; 2]>,
     whole_words: bool,
     captions: bool,
-    highlight: bool,
+    /// The spoken word in yellow.
+    yellow_word: bool,
     max_lines: Option<usize>,
     once: Vec<String>,
     never: Vec<String>,
@@ -64,7 +65,14 @@ struct Checks {
     same_duration: bool,
     unchanged: bool,
     title: Option<Title>,
-    pictures: Vec<String>,
+    pictures: Vec<Picture>,
+}
+
+#[derive(Deserialize)]
+struct Picture {
+    name: String,
+    /// What is said while it shows.
+    over: String,
 }
 
 #[derive(Deserialize)]
@@ -141,6 +149,11 @@ fn picture_problems(project: &Project, aspect: [u32; 2]) -> Vec<String> {
     problems
 }
 
+fn yellow(colour: &str) -> bool {
+    let part = |at: usize| colour.get(at..at + 2).and_then(|hex| u8::from_str_radix(hex, 16).ok());
+    matches!((part(1), part(3), part(5)), (Some(190..), Some(150..), Some(..=130)))
+}
+
 fn caption_problems(project: &Project, words: &[(i64, i64, String)], checks: &Checks) -> Vec<String> {
     let mut problems = Vec::new();
     let clips: Vec<_> = project.tracks.iter().filter(|track| track.is_captions()).flat_map(|t| &t.clips).collect();
@@ -160,16 +173,25 @@ fn caption_problems(project: &Project, words: &[(i64, i64, String)], checks: &Ch
         _ => None,
     });
     for (text, style) in texts {
-        if checks.highlight && style.highlight.is_none() {
-            problems.push(format!("the caption {text:?} does not mark the spoken word"));
+        if checks.yellow_word && !style.highlight.as_deref().is_some_and(yellow) {
+            problems.push(format!("the caption {text:?} marks the spoken word with {:?}", style.highlight));
         }
         if let Some(most) = checks.max_lines
-            && (text.lines().count() > most || style.max_lines.is_some_and(|lines| lines as usize > most))
+            && (text.lines().count() > most || style.max_lines.is_none_or(|lines| usize::from(lines) > most))
         {
             problems.push(format!("the caption {text:?} may take more than {most} lines"));
         }
     }
     problems
+}
+
+/// From when to when the phrase is said.
+fn said_at(words: &[(i64, i64, String)], phrase: &str) -> Option<(i64, i64)> {
+    let length = phrase.split_whitespace().count();
+    let said = |part: &&[(i64, i64, String)]| {
+        spoken(&part.iter().map(|word| word.2.as_str()).collect::<Vec<_>>().join(" ")) == phrase
+    };
+    words.windows(length).find(said).map(|part| (part[0].0, part[length - 1].1))
 }
 
 fn content_problems(project: &Project, words: &[(i64, i64, String)], checks: &Checks) -> Vec<String> {
@@ -211,15 +233,21 @@ fn content_problems(project: &Project, words: &[(i64, i64, String)], checks: &Ch
                 .push(format!("the title {:?} is not on screen from {} to {} s", title.text, title.from_s, title.to_s));
         }
     }
-    for name in &checks.pictures {
-        let asset =
-            project.assets.iter().find(|asset| Path::new(&asset.path).file_name().is_some_and(|n| *n == **name));
+    for picture in &checks.pictures {
+        let Some((from, to)) = said_at(words, &picture.over) else {
+            problems.push(format!("{:?} is not said, so {} cannot show over it", picture.over, picture.name));
+            continue;
+        };
+        let named = |path: &str| Path::new(path).file_name().is_some_and(|name| *name == *picture.name);
+        let asset = project.assets.iter().find(|asset| named(&asset.path));
         let shown = project.tracks.iter().flat_map(|track| &track.clips).any(|clip| {
             matches!(&clip.content, ClipContent::Media { asset_id, .. } if asset.is_some_and(|a| &a.id == asset_id))
                 && clip.duration_us >= 1_000_000
+                && clip.start_us < to
+                && clip.start_us + clip.duration_us > from
         });
         if !shown {
-            problems.push(format!("{name} is not shown for a second or more"));
+            problems.push(format!("{} is not shown over {:?}", picture.name, picture.over));
         }
     }
     problems
@@ -359,7 +387,9 @@ fn in_terminal(spec: &Spec) -> (String, String, bool) {
     let server = json!({"command": env!("CARGO_BIN_EXE_nuzky"), "args": ["mcp", "--current", "--allow-write"]});
     std::fs::write(Path::new(&settings).join(".claude.json"), json!({"mcpServers": {"nuzky": server}}).to_string())
         .unwrap();
-    let folder = spec.dir.join("terminal");
+    // Outside the home folder and any repository, whose CLAUDE.md files Claude Code would read.
+    let runtime = std::env::var("XDG_RUNTIME_DIR").expect("scripts/isolated.sh sets XDG_RUNTIME_DIR");
+    let folder = Path::new(&runtime).join("terminal");
     std::fs::create_dir_all(&folder).unwrap();
     let log = spec.dir.join("claude.jsonl");
     let exe = nuzky_agent::find(AgentId::Claude).path.expect("Claude Code is not installed");
@@ -429,8 +459,16 @@ fn one_message_to_an_agent() {
     if state.open_run.is_some() {
         problems.push("the agent left its run open".into());
     }
+    // Export's check calls a still picture over the whole frame frozen, which is what the message asked for.
+    let still = |id: &str| project.assets.iter().any(|asset| asset.id == id && asset.kind == AssetKind::Image);
+    let clips = project.tracks.iter().flat_map(|track| &track.clips);
+    let stills: Vec<[i64; 2]> = clips
+        .filter(|clip| matches!(&clip.content, ClipContent::Media { asset_id, .. } if still(asset_id)))
+        .map(|clip| [clip.start_us, clip.start_us + clip.duration_us])
+        .collect();
     let result = json!({
         "done": done,
+        "stills": stills,
         "end": end,
         "seconds": seconds,
         "answer": answer,

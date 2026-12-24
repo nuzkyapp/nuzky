@@ -169,9 +169,9 @@
    "prompt": "Add captions to the whole video, at most two lines at a time, with the word being spoken in yellow. Don't cut anything and don't export it.",
    "checks": {
     "captions": true,
-    "highlight": true,
     "max_lines": 2,
-    "same_duration": true
+    "same_duration": true,
+    "yellow_word": true
    }
   },
   "reel": {
@@ -198,8 +198,14 @@
      "to_s": 2.5
     },
     "pictures": [
-     "spotlight.png",
-     "people.png"
+     {
+      "name": "spotlight.png",
+      "over": "the spotlight effect is this idea"
+     },
+     {
+      "name": "people.png",
+      "over": "paying attention to their own lives"
+     }
     ],
     "export": true
    }

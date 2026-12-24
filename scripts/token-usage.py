@@ -5,7 +5,7 @@
     scripts/token-usage.py run --agent all --scenario all --runs 3
     scripts/token-usage.py run --agent chatgpt --scenario reel --runs 3 --checkout before=../main --checkout after=.
     scripts/token-usage.py table <measurement.json>...     the numbers as Markdown, before beside after
-    scripts/token-usage.py blind <measurement.json>...     the finished videos and answers under letters, key apart
+    scripts/token-usage.py blind <measurement.json>...     the finished videos and answers under numbers, key apart
     scripts/token-usage.py first-request                   how much every agent sends before it has done anything
 
 Scenarios, their messages and what the result has to be are in scripts/token-usage/scenarios.json. A run is one message
@@ -17,7 +17,8 @@ same way. What a provider does not report is null here and "not measured" in the
 input is made of (input_by_part) is counted apart afterwards, by the provider too, and is not part of the numbers.
 
 Input tokens always include cached ones: OpenAI counts them in input_tokens, Anthropic beside it, so for Claude the three
-numbers are added up. With several checkouts the runs alternate, so both see the same hour and the same load. A run the
+numbers are added up. With several checkouts the runs alternate, so both see the same hour and the same load; an even
+number of runs lets each go first as often, which matters for what is read from cache. A run the
 provider refused for a limit waits and is done again; a run that failed otherwise counts as it ended.
 
 Each measurement gets a folder of its own in tmp-test/token-usage with measurement.json and, per run, the project, the
@@ -174,23 +175,28 @@ def signed(name, key):
 
 
 def usage_of(text):
-    """The usage in an answer, in this script's terms, from its server-sent events or its JSON."""
+    """The usage in an answer, in this script's terms, from its server-sent events or its JSON; None when the answer broke
+    off, as its numbers are then not the final ones. Also whether it says a limit was reached."""
     events = [line[5:].strip() for line in text.splitlines() if line.startswith('data:')] or [text]
-    merged, model, stop = None, None, None
+    merged, model, stop, whole, limited = None, None, None, events == [text], False
     for event in events:
         try:
             event = json.loads(event)
         except ValueError:
             continue
         kind, answer = event.get('type'), event.get('response') or event.get('message') or event
+        answer = answer if isinstance(answer, dict) else event
+        whole = whole or kind in ('response.completed', 'response.incomplete', 'message_stop')
+        if kind in ('error', 'response.failed'):
+            limited = limited or bool(re.search(r'rate_limit|usage_limit|insufficient_quota|overloaded', json.dumps(answer.get('error') or event)))
         if kind in ('response.completed', 'response.incomplete', 'message_start', 'message', 'message_delta') or 'usage' in event:
             model = answer.get('model') or model
             stop = (event.get('delta') or {}).get('stop_reason') or answer.get('status') or stop
             found = event.get('usage') or answer.get('usage')
             if found:
                 merged = {**(merged or {}), **{k: v for k, v in found.items() if v is not None}}
-    if merged is None:
-        return None, model, stop
+    if merged is None or not whole:
+        return None, model, stop, limited
     if 'input_tokens_details' in merged or 'cache_read_input_tokens' not in merged:
         inside, out = merged.get('input_tokens_details') or {}, merged.get('output_tokens_details') or {}
         usage = {'input_tokens': merged.get('input_tokens'), 'cache_read_tokens': inside.get('cached_tokens'),
@@ -201,7 +207,7 @@ def usage_of(text):
         usage = {'input_tokens': merged['input_tokens'] + read + write, 'cache_read_tokens': read,
                  'cache_write_tokens': write, 'output_tokens': merged.get('output_tokens'),
                  'reasoning_tokens': (merged.get('output_tokens_details') or {}).get('thinking_tokens')}
-    return usage, model, stop
+    return usage, model, stop, limited
 
 
 def offered_tools(body):
@@ -212,7 +218,7 @@ def offered_tools(body):
 
 class Proxy(http.server.ThreadingHTTPServer):
     """Passes one run's requests on to the provider as they came, with the key, and keeps what the provider reports."""
-    daemon_threads = True
+    daemon_threads = False
 
     def __init__(self, name, folder):
         super().__init__(('127.0.0.1', 0), Handler)
@@ -298,11 +304,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def note(self, body, answer, text, started, first):
         body = json.loads(body)
-        usage, model, stop = usage_of(text)
+        usage, model, stop, limited = usage_of(text)
         with self.server.lock:
             self.server.count = number = getattr(self.server, 'count', 0) + 1
         self.server.keep(number, body, {
             'number': number, 'status': answer.status, 'model': model or body.get('model'), 'stop': stop,
+            'refused': answer.status in LIMIT_STATUS or limited,
             'effort': (body.get('reasoning') or body.get('output_config') or {}).get('effort'),
             'side': not offered_tools(body), 'started': started, 'seconds': round(time.time() - started, 2),
             'first_byte_s': first and round(first - started, 2), 'retry_after': answer.getheader('retry-after'),
@@ -485,7 +492,8 @@ class Checkout:
         self.label, self.path = label, Path(path).resolve()
 
     def build(self):
-        if not (self.path / 'crates/cli/tests/cli/token_usage.rs').is_file():
+        harness = self.path / 'crates/cli/tests/cli/token_usage.rs'
+        if not harness.is_file() or 'NUZKY_TOKENS_SPEC' not in harness.read_text():
             sys.exit(f'token-usage: {self.path} has no measuring harness; bring it up to date first')
         say(f'building {self.label}')
         made = subprocess.run(['cargo', 'test', '--workspace', '--locked', '--test', 'cli', '--no-run', '--message-format=json'],
@@ -496,6 +504,7 @@ class Checkout:
         self.harness = next(b['executable'] for b in built if b.get('executable') and b['target']['name'] == 'cli')
         git = lambda *args: subprocess.run(['git', *args], cwd=self.path, capture_output=True, text=True).stdout.strip()
         self.commit, self.changed = git('rev-parse', 'HEAD'), git('status', '--porcelain', '--', 'crates', 'src-tauri', 'skills', 'src').splitlines()
+        self.code = self.commit[:9] + (f"+{hashlib.sha256(git('diff', 'HEAD', '--', 'crates', 'src-tauri', 'skills', 'src').encode()).hexdigest()[:6]}" if self.changed else '')
         self.models = self.path / 'tmp-test/xdg/data/nuzky/models'
         if not (self.models / 'yunet-2026may.onnx').is_file():
             sys.exit(f'token-usage: run scripts/fixtures.sh in {self.path} first')
@@ -507,6 +516,10 @@ def environment(agent, home, proxy):
     kept = ('PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'LANG', 'LC_ALL', 'TERM', 'CARGO_HOME', 'RUSTUP_HOME',
             'NUZKY_DEPS', 'LD_LIBRARY_PATH', 'SSL_CERT_FILE')
     env = {name: os.environ[name] for name in kept if name in os.environ} | {'NUZKY_ISOLATED_DIR': str(home)}
+    if sys.platform != 'darwin':
+        # On macOS scripts/isolated.sh gives a home of its own.
+        env['HOME'] = str(home / 'user')
+        (home / 'user').mkdir(parents=True, exist_ok=True)
     if agent in ('claude-panel', 'claude-terminal'):
         config = home / 'claude'
         config.mkdir(parents=True)
@@ -547,8 +560,8 @@ def message(agent, checkout, folder, scenario, setting, timeout):
             'checks': scenario['checks'], 'timeout_s': timeout}
     if agent == 'claude-phone':
         spec['guide_note'], spec['left_out'] = phone_note()
-    (folder / 'spec.json').write_text(json.dumps(spec, indent=1, ensure_ascii=False))
-    env = environment(agent, home, proxy) | {'NUZKY_TOKENS_SPEC': str(folder / 'spec.json')}
+    (home / 'spec.json').write_text(json.dumps(spec, indent=1, ensure_ascii=False))
+    env = environment(agent, home, proxy) | {'NUZKY_TOKENS_SPEC': str(home / 'spec.json')}
     if agent in ('codex', 'opencode'):
         env |= (codex if agent == 'codex' else opencode)(home, proxy)
     with open(folder / 'harness.log', 'w') as log:
@@ -588,7 +601,7 @@ def codex(home, proxy):
     return {'CODEX_HOME': str(config), 'NUZKY_AGENT_CODEX': str(wrapper)}
 
 
-def finished_export(calls, folder, revision):
+def finished_export(calls, folder, revision, stills):
     """What is wrong with the export the agent made last, by Nuzky's own check of the file."""
     jobs = []
     for call in calls:
@@ -611,12 +624,13 @@ def finished_export(calls, folder, revision):
     check = job['result'].get('check') or {}
     if check.get('skipped'):
         problems.append(f"the export's check was skipped: {check['skipped']}")
-    problems += [f'the export\'s check found {json.dumps(f)}' for f in check.get('findings') or [] if f.get('cause') is None]
+    problems += [f'the export\'s check found {json.dumps(f)}' for f in check.get('findings') or [] if f.get('cause') is None
+                 and not (f.get('kind') == 'frozen' and any(a - 300_000 <= f['start_us'] and f['end_us'] <= b + 300_000 for a, b in stills))]
     return made, problems
 
 
 def wrong_answers(text, expected):
-    lines = {int(n): said for n, said in re.findall(r'(?ms)^\W*(\d)[.):]\W*(.*?)(?=^\W*\d[.):]|\Z)', text)}
+    lines = {int(n): said for n, said in re.findall(r'(?ms)^\W*(\d)[.):](?!\d)\W*(.*?)(?=^\W*\d[.):](?!\d)|\Z)', text)}
     problems = []
     for want in expected:
         said = lines.get(want['n'], '').lower()
@@ -641,8 +655,8 @@ def one_run(agent, checkout, folder, name, number, settings):
         folder.mkdir(parents=True)
         began = datetime.datetime.now().astimezone().isoformat(timespec='seconds')
         outcome, requests = message(agent, checkout, folder, scenario, setting, 3600)
-        limits = [r for r in requests if r['status'] in LIMIT_STATUS]
-        if outcome['done'] or not limits or tries >= 40:
+        limits = [r for r in requests if r['refused']]
+        if outcome['done'] or not requests or not requests[-1]['refused'] or tries >= 40:
             break
         tries += 1
         asked = max((int(r['retry_after']) for r in limits if (r['retry_after'] or '').isdigit()), default=0)
@@ -650,26 +664,29 @@ def one_run(agent, checkout, folder, name, number, settings):
         say(f'{agent} {name} {number}: the provider refused with {limits[-1]["status"]}; again in {wait // 60} min')
         folder.rename(folder.with_name(f'{folder.name}-refused-{tries}'))
         time.sleep(wait)
-    good = [r for r in requests if r['status'] == 200 and r['input_tokens'] is not None]
+    good = [r for r in requests if r['status'] == 200 and not r['refused']]
+    counted = [r for r in good if r['input_tokens'] is not None]
     calls = exchanges(folder / 'requests')
     problems, export = list(outcome['problems']), None
     if scenario['checks'].get('export'):
-        export, more = finished_export(calls, folder, outcome['revision'])
+        export, more = finished_export(calls, folder, outcome['revision'], outcome.get('stills', []))
         problems += more
     if scenario['checks'].get('answers'):
         problems += wrong_answers(outcome['answer'], scenario['checks']['answers'])
     if not outcome['done']:
         problems.insert(0, f"the message did not finish: {outcome['end'][-400:]}")
-    parts = parts_of('chatgpt' if agent == 'chatgpt' else 'claude', folder / 'requests', good) if good else None
+    parts = parts_of('chatgpt' if agent == 'chatgpt' else 'claude', folder / 'requests', counted) if counted and counted == good else None
     summed = sum(parts, collections.Counter()) if parts is not None else None
     if not export and scenario['checks'].get('captions') and outcome['done']:
         export = folder / 'shown.mp4'
         subprocess.run([str(checkout.path / 'scripts/isolated.sh'), str(checkout.path / 'target/debug/nuzky'), 'render', str(folder / 'Video.nuzky'), str(export)],
                        env=environment('chatgpt', folder / 'home', None), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         export = export if export.is_file() else None
+    if export and export.is_relative_to(folder / 'home'):
+        export = Path(shutil.copy(export, folder))
     first = good[0] if good else {}
     run = {
-        'scenario': name, 'agent': agent, 'checkout': checkout.label, 'commit': checkout.commit, 'run': number, 'began': began,
+        'scenario': name, 'agent': agent, 'checkout': checkout.label, 'code': checkout.code, 'run': number, 'began': began,
         'model': sorted({r['model'] for r in good}), 'effort': setting['effort'], 'done': outcome['done'], 'end': outcome['end'][-400:],
         'seconds': outcome['seconds'], 'load': [round(n, 1) for n in os.getloadavg()] if hasattr(os, 'getloadavg') else None, 'requests': len(good), 'refused_requests': len(requests) - len(good), 'side_requests': sum(r['side'] for r in good),
         **{key: total(good, key) for key in ('input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'output_tokens', 'reasoning_tokens')},
@@ -691,7 +708,7 @@ def one_run(agent, checkout, folder, name, number, settings):
 
 def version(tool):
     found = program(tool)
-    return found and subprocess.run([found, '--version'], capture_output=True, text=True).stdout.strip()
+    return found and subprocess.run([found, '-version' if tool == 'ffmpeg' else '--version'], capture_output=True, text=True).stdout.partition('\n')[0]
 
 
 def new_folder(out):
@@ -766,13 +783,15 @@ def table(reports):
     cells = collections.OrderedDict()
     for report in reports:
         for run in report['runs']:
-            cells.setdefault((run['scenario'], run['agent'], run['checkout']), []).append(run)
-    lines = ['| scenario | agent | code | runs | ' + ' | '.join(title for _, title in COLUMNS)
-             + ' | tool calls | answers, chars | input spread | smallest visible difference | passed |', '|---|---|---|---|' + '---:|' * (len(COLUMNS) + 5)]
-    for (scenario, agent, checkout), runs in sorted(cells.items()):
+            code = f"{run['checkout']} {run['code']}"
+            cells.setdefault((run['scenario'], run['agent'], f"{', '.join(run['model'])} {run['effort']}", code), []).append(run)
+    lines = ['| scenario | agent | model | code | runs | ' + ' | '.join(title for _, title in COLUMNS)
+             + ' | tool calls | answers, chars | input spread | smallest visible difference | passed |', '|---|---|---|---|---|' + '---:|' * (len(COLUMNS) + 5)]
+    for (scenario, agent, model, code), everything in sorted(cells.items()):
+        runs = [run for run in everything if run['done']]
         def mean(values):
-            return 'not measured' if any(v is None for v in values) else f'{statistics.mean(values):,.0f}'
-        row = [scenario, agent, checkout, str(len(runs)), *(mean([run[key] for run in runs]) for key, _ in COLUMNS),
+            return 'not measured' if not values or any(v is None for v in values) else f'{statistics.mean(values):,.0f}'
+        row = [scenario, agent, model, code, f'{len(runs)}' + (f', {len(everything) - len(runs)} not finished' if len(everything) > len(runs) else ''), *(mean([run[key] for run in runs]) for key, _ in COLUMNS),
                mean([len(run['tool_calls']) for run in runs]), mean([sum(c['answer_chars'] for c in run['tool_calls']) for run in runs])]
         inputs = [run['input_tokens'] for run in runs]
         if len(inputs) > 1 and None not in inputs:
@@ -780,7 +799,7 @@ def table(reports):
             row += [f'{min(inputs):,} to {max(inputs):,}', f'{smallest_difference(inputs) / middle:.0%}']
         else:
             row += ['one run', 'one run']
-        lines.append('| ' + ' | '.join([*row, f"{sum(run['passed'] for run in runs)} of {len(runs)}"]) + ' |')
+        lines.append('| ' + ' | '.join([*row, f"{sum(run['passed'] for run in everything)} of {len(everything)}"]) + ' |')
     return '\n'.join(lines)
 
 
@@ -800,7 +819,10 @@ def blind(args):
             key[f'{scenario}/{name}'] = {'folder': str(root / run['folder']), **{k: run[k] for k in ('agent', 'checkout', 'run')}}
             if run['video']:
                 shutil.copyfile(root / run['video'], folder / scenario / f'{name}.mp4')
-            (folder / scenario / f'{name}.txt').write_text(run['answer'] + '\n')
+            told = run['answer']
+            for name_of_run in (root / run['folder'], run['folder'], Path(run['video'] or 'video.mp4').stem):
+                told = told.replace(str(name_of_run), 'video').replace(urllib.parse.quote(str(name_of_run)), 'video')
+            (folder / scenario / f'{name}.txt').write_text(told + '\n')
     (folder / 'key.json').write_text(json.dumps(key, indent=1))
     print(f'{folder}\nLook at the videos and answers first; key.json says which is which.')
 
