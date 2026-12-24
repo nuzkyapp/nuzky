@@ -64,8 +64,6 @@ pub struct Person {
     /// The file with the model itself saying a sentence in the voice, mono samples of 32 bits at 44.1 kHz. What it
     /// reads goes on from there.
     pub clip: PathBuf,
-    /// How alike the voice was, 1 at the most, when it was tried with that clip.
-    pub alike: f32,
 }
 
 /// The conditions a model's authors set for everyone who uses it.

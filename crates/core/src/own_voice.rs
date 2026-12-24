@@ -12,6 +12,7 @@ use nuzky_analysis::models_dir;
 use nuzky_engine::edit::new_id;
 use nuzky_engine::model::OWN_VOICE;
 use nuzky_engine::speech::Word;
+use nuzky_mcp::read_aloud::Reading;
 use nuzky_mcp::transcript::{self, VAD_INTEGRITY, missing_model_bytes, model_path};
 use nuzky_mcp::{own_voices, read_aloud, speech_models, vision_models};
 use nuzky_vision::models::Model;
@@ -160,17 +161,23 @@ pub fn make(
     report: Report,
 ) -> anyhow::Result<Voice> {
     nuzky_vision::runtime::require()?;
-    report(0.0, Some("Checking what you said"));
+    let report = std::cell::RefCell::new(report);
+    let show = |part: f32, phase: &'static str| report.borrow_mut()(part, Some(phase));
+    const CHECKING: &str = "Checking what you said";
+    const OTHER_VOICE: &str = "Waiting for another natural voice to finish";
+    show(0.0, CHECKING);
     let sound = speak::resampled(&sample.sound, sample.rate, RATE);
     ensure!(
         sound.len() > 3 * RATE as usize && sound.iter().any(|value| value.abs() > 0.01),
         "NOTHING_HEARD: Nuzky did not hear you read. Check the microphone and read the text again."
     );
-    let words = transcript::words_said(speech_models::trusted(LANGUAGE), &sound, LANGUAGE, cancel)?;
+    let words = transcript::words_said(speech_models::trusted(LANGUAGE), &sound, LANGUAGE, cancel, |waiting| {
+        show(0.0, if waiting { "Waiting for another transcription" } else { CHECKING });
+    })?;
     drop(sound);
     let (start, agreed) = said(text, &words)?;
     check_cancelled(cancel)?;
-    report(0.2, Some("Making your voice"));
+    show(0.2, "Making your voice");
     let at = |us: i64| ((us.max(0) as u64 * u64::from(sample.rate) / 1_000_000) as usize).min(sample.sound.len());
     let (from, to) = (at(start), at(words.last().map_or(0, |word| word.end_us) + 200_000));
     let middle = at(agreed).clamp(from, to);
@@ -182,24 +189,31 @@ pub fn make(
         text: &text.reads,
         same: SAME_PERSON,
     };
-    let report = std::cell::RefCell::new(report);
-    let show = |part: f32, phase: &'static str| report.borrow_mut()(part, Some(phase));
-    let waits = || show(0.2, "Waiting for another natural voice to finish");
-    let made = own_voices::one_speaks(cancel, waits, || {
-        speak::make_person(&recording, &models_dir(), cancel, &mut |part| show(0.2 + 0.6 * part, "Making your voice"))
-    })?;
+    let made = own_voices::one_speaks(
+        cancel,
+        || show(0.2, OTHER_VOICE),
+        || {
+            speak::make_person(&recording, &models_dir(), cancel, &mut |part| {
+                show(0.2 + 0.6 * part, "Making your voice")
+            })
+        },
+    )?;
     drop(sample);
     check_cancelled(cancel)?;
-    show(0.8, "Trying it out");
+    const TRYING: &str = "Trying it out";
+    show(0.8, TRYING);
     // Its sample is there at once, and a voice that cannot speak does not stay.
     let id = format!("{OWN_VOICE}{}", new_id());
     let tried = own_voices::keep(id.clone(), name(), made).and_then(|voice| {
-        read_aloud::sample(&voice, cache, cancel)?;
+        read_aloud::make(voice.sample_text(), &voice, cache, cancel, &mut |now| match now {
+            Reading::Waiting => show(0.8, OTHER_VOICE),
+            Reading::At(part) => show(0.8 + 0.2 * part, TRYING),
+        })?;
         check_cancelled(cancel)?;
         Ok(voice)
     });
     tried.inspect_err(|_| {
-        own_voices::remove(&id, &cache.join("speech")).ok();
+        own_voices::remove(&id, cache).ok();
     })
 }
 

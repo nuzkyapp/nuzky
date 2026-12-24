@@ -31,7 +31,7 @@ The recording must not be kept. Tried on six donors of Kyutai's [voice donations
 | One clip the model said in the voice | 0.39 | two donors lost |
 | One clip, the most alike of four, with the numbers | 0.54 | one donor lost |
 
-The clips that sound most like the person are not the ones it reads best from. So each of five clips is tried: the model says a sentence from it, and the one whose sentence is most like the person stays. A piece that is 0.1 less alike than that sentence is said again. On four of the donors, with the two that were lost before among them:
+The clips that sound most like the person are not the ones it reads best from. So each of five clips is tried: the model says a sentence from it, and the one whose sentence is most like the person stays. A sentence read later that is under 0.35 lost the voice and is said again: sentences of one to three seconds were 0.42 to 0.64 alike, and four tries of the same one differed by 0.1 at the most, so a higher bar would only take time. On four of the donors, with the two that were lost before among them:
 
 | | From the recording | From the clip chosen this way |
 |---|---|---|
@@ -42,6 +42,18 @@ The clips that sound most like the person are not the ones it reads best from. S
 | Mean | 0.56 | 0.68 |
 
 Making a voice takes 45 to 60 s, and nearly two minutes on a busy computer. Nuzky keeps the 192 numbers and that clip.
+
+## One sentence at a time
+
+Ming hurries when it gets more than a sentence at once, leaves out the pauses, and a hum grows under the voice. The same 46 words, two donors:
+
+| Given at once | Words a second | Quiet inside the pieces | Loudness of the quietest moments, of the loudest |
+|---|---|---|---|
+| All 230 characters | 3.65 and 3.48 | 0.4 and 0.5 s | 0.147 and 0.029 |
+| Two sentences | 3.29 and 3.24 | 0.6 and 1.1 s | 0.038 and 0.012 |
+| **One sentence** | 3.03 and 3.09 | 1.8 and 3.0 s | 0.000 |
+
+So it reads sentence by sentence, unlike MOSS, which gets up to 260 characters.
 
 ## Is it one person
 

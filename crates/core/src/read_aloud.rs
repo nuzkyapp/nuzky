@@ -125,7 +125,7 @@ fn while_idle(jobs: &Jobs, others: Vec<&str>, remove: impl FnOnce() -> anyhow::R
     let running = jobs.lock().unwrap();
     for busy in running.keys().map(|id| kind(id)).chain(others) {
         anyhow::ensure!(busy != "voice-model", "MODEL_IN_USE: Wait for the voice to download, then remove it.");
-        anyhow::ensure!(busy != "own-voice", "MODEL_IN_USE: Wait until your voice is made, then remove this one.");
+        anyhow::ensure!(busy != "own-voice", "MODEL_IN_USE: Wait until your voice is made, then try again.");
         anyhow::ensure!(busy != "speech", "MODEL_IN_USE: Wait until the text is read aloud, then remove the voice.");
     }
     remove()

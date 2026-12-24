@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { Info, Square, TriangleAlert } from "lucide-react";
 import { api } from "../../lib/api";
-import { discardOwnVoice, downloadOwnVoice, makeOwnVoice, OWN_DOWNLOAD, ownVoiceKeys, recordOwnVoice, useOwnVoice } from "../../lib/ownVoice";
+import { buttonsChanged, discardOwnVoice, downloadOwnVoice, makeOwnVoice, OWN_DOWNLOAD, ownVoiceKeys, recordOwnVoice, tooSoon, useOwnVoice } from "../../lib/ownVoice";
 import { useEditor } from "../../lib/store";
 import { useVoiceover } from "../../lib/voiceover";
 import { formatBytes } from "../settings/parts";
@@ -39,11 +39,12 @@ function Text({ reading }: { reading: boolean }) {
  * and Nuzky checks that they said it. It never touches the project, so it works while the AI edits too.
  */
 export function OwnVoice() {
-  const { setup, recording, job, failed } = useOwnVoice();
+  const { setup, recording, starting, job, failed } = useOwnVoice();
   const { phase, microphone } = useVoiceover();
   const making = useEditor((s) => (job ? s.jobs[job] : undefined));
   const download = useEditor((s) => s.jobs[OWN_DOWNLOAD]);
   const downloading = download?.status === "running";
+  const busy = starting || !!job;
   const missing = !!setup && setup.downloadMb > 0;
   const started = !!setup && missing && setup.modelMb > 0;
 
@@ -58,7 +59,8 @@ export function OwnVoice() {
   const held = useRef(false);
   useEffect(() => {
     if (!recording && held.current && document.activeElement === document.body) footer.current?.querySelector<HTMLElement>("button")?.focus();
-  }, [recording, job, missing, downloading]);
+    buttonsChanged();
+  }, [recording, busy, missing, downloading]);
   useToastsAbove(footer);
 
   const wait = phase === "opening" ? "Opening the microphone…" : !microphone ? "Nuzky could not open the microphone" : null;
@@ -75,20 +77,23 @@ export function OwnVoice() {
             <p className="text-[13px] leading-[18px] text-fg">
               Read a short text in English, and Nuzky reads English aloud in a computer voice that sounds like you. The recording is not saved, and the voice stays on this computer.
             </p>
-            {!missing && !job && !setup?.notHere && (
+            {!missing && !busy && !setup?.notHere && (
               <div className="mt-4 shrink-0">
                 <Microphone reading={false} />
               </div>
             )}
             <p className="mt-4 mb-2 text-[12px] leading-4 text-muted">
-              {missing || job || setup?.notHere ? "This is the text to read." : "Read this close to the microphone, in a quiet room."} The first sentence is your consent.
+              {missing || busy || setup?.notHere ? "This is the text to read." : "Read this close to the microphone, in a quiet room."} The first sentence is your consent.
             </p>
             <Text reading={false} />
           </div>
         )}
 
-        <div ref={footer} className="shrink-0 pt-3 pb-3.5" onClickCapture={() => (held.current = !!footer.current?.contains(document.activeElement))}>
-          {failed && !recording && !job && !downloading && (
+        <div ref={footer} className="shrink-0 pt-3 pb-3.5" onClickCapture={(e) => {
+            if (tooSoon()) return e.stopPropagation();
+            held.current = !!footer.current?.contains(document.activeElement);
+          }}>
+          {failed && !recording && !busy && !downloading && (
             <p role="alert" data-own-voice-error className="mb-2 flex items-start gap-1.5 text-[12px] leading-4 text-fg">
               <TriangleAlert size={14} className="mt-px shrink-0 text-danger" />
               <span>{failed}</span>
@@ -112,8 +117,8 @@ export function OwnVoice() {
                 Discard
               </Button>
             </div>
-          ) : job ? (
-            <Working phase={making?.phase ?? "Checking what you said"} note="It takes a minute or two. You can go on editing meanwhile." progress={making?.progress ?? 0} onStop={() => void api.cancelJob(job)} />
+          ) : busy ? (
+            <Working phase={making?.phase ?? "Checking what you said"} note="It takes a minute or two. You can go on editing meanwhile." progress={making?.progress ?? 0} onStop={() => job && void api.cancelJob(job)} />
           ) : downloading ? (
             <Working phase={download.phase ?? "Downloading the voice model"} note="You can go on editing meanwhile." progress={download.progress} onStop={() => void api.cancelJob(OWN_DOWNLOAD)} />
           ) : missing ? (

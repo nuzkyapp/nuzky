@@ -22,7 +22,7 @@ import { ReadAloud } from "./ReadAloud";
 import { ScriptField } from "./ScriptField";
 
 /** How long the take is, as its clip on the timeline says it. */
-export function TakeLength() {
+function TakeLength() {
   const length = useMicLevel((s) => formatDuration(s.level?.recordedUs ?? 0));
   return <span className="tabular text-[13px] text-muted">{length}</span>;
 }

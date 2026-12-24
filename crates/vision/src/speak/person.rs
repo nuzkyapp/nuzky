@@ -26,27 +26,27 @@ const TRIED: &str = "It was a quiet morning, and nobody in the house was awake y
 const SAID: f32 = 3.0;
 /// What is less alike the person than this is not their voice: of the voices of two people, 99 of 100 are less alike.
 const LEAST: f32 = 0.55;
-/// How much less alike than when it was tried a piece may be before it is said again.
-const LESS: f32 = 0.1;
+/// What it reads that is less alike than this lost the voice, and is said again. Short sentences of the right voice were
+/// 0.42 to 0.64 alike, and saying one again changed little.
+const LOST: f32 = 0.35;
 
 /// What speaks in the voice, with the clip in memory.
 pub(super) struct Kept {
     numbers: Vec<f32>,
     written: String,
     clip: Sound,
-    alike: f32,
 }
 
 impl Kept {
     pub fn open(person: &Person) -> Result<Self> {
         let bytes = std::fs::read(&person.clip).with_context(|| format!("Reading {}", person.clip.display()))?;
         let samples = bytes.as_chunks::<4>().0.iter().map(|bytes| f32::from_le_bytes(*bytes)).collect();
-        Ok(Self::of(&person.numbers, Sound { samples, rate: CLIP_RATE }, person.alike))
+        Ok(Self::of(&person.numbers, Sound { samples, rate: CLIP_RATE }))
     }
 
-    fn of(numbers: &[f32], clip: Sound, alike: f32) -> Self {
+    fn of(numbers: &[f32], clip: Sound) -> Self {
         let written = numbers.iter().map(f32::to_string).collect::<Vec<_>>().join(",");
-        Self { numbers: numbers.to_vec(), written, clip, alike }
+        Self { numbers: numbers.to_vec(), written, clip }
     }
 
     /// Says `text` once, with how alike the person it sounds.
@@ -69,7 +69,7 @@ impl Kept {
         Ok((said.sound, alike))
     }
 
-    /// The same, and whether it sounds less like them than it can.
+    /// The same, and whether it no longer sounds like them.
     pub fn say(
         &self,
         speaker: &mut Speaker,
@@ -79,7 +79,7 @@ impl Kept {
         cancel: &AtomicBool,
     ) -> Result<(Sound, bool)> {
         let (sound, alike) = self.heard(speaker, text, language, seed, cancel)?;
-        Ok((sound, alike < self.alike - LESS))
+        Ok((sound, alike < LOST))
     }
 }
 
@@ -100,7 +100,6 @@ pub struct Recording<'a> {
 pub struct Made {
     pub numbers: Vec<f32>,
     pub clip: Vec<f32>,
-    pub alike: f32,
 }
 
 /// Makes the voice of whoever is heard in `recording`; `models` is the folder with `MING`.
@@ -118,25 +117,25 @@ pub fn make(recording: &Recording, models: &Path, cancel: &AtomicBool, progress:
         alike(&first, &person) >= recording.same,
         "OTHER_PERSON: The first sentence and the rest do not sound like the same person. One person has to read all of it, without other voices around."
     );
-    let mut best: Option<Kept> = None;
+    let mut best: Option<(f32, Kept)> = None;
     for seed in 1..=CLIPS {
         check_cancel(cancel)?;
         let options = [("reference_text", recording.text), ("seed", &seed.to_string())];
         let said = speaker.say(CLIP_TEXT, "en", &options, Some(&read), cancel)?.sound;
         if said.samples.len() as f32 >= SAID * said.rate as f32 {
             ensure!(said.rate == CLIP_RATE, "The voice speaks at {} samples a second", said.rate);
-            let mut kept = Kept::of(&person, said, 0.0);
-            kept.alike = kept.heard(&mut speaker, TRIED, "en", "7", cancel)?.1;
-            if best.as_ref().is_none_or(|best| kept.alike > best.alike) {
-                best = Some(kept);
+            let kept = Kept::of(&person, said);
+            let alike = kept.heard(&mut speaker, TRIED, "en", "7", cancel)?.1;
+            if best.as_ref().is_none_or(|(most, _)| alike > *most) {
+                best = Some((alike, kept));
             }
         }
         progress(seed as f32 / CLIPS as f32);
     }
-    let best = best.filter(|best| best.alike >= LEAST).context(
+    let (_, best) = best.filter(|(alike, _)| *alike >= LEAST).context(
         "NOT_ALIKE: The computer voice did not come out like you. Read the text again, close to the microphone and in a quiet room.",
     )?;
-    Ok(Made { numbers: person, clip: best.clip.samples, alike: best.alike })
+    Ok(Made { numbers: person, clip: best.clip.samples })
 }
 
 fn numbers(text: &str) -> Result<Vec<f32>> {

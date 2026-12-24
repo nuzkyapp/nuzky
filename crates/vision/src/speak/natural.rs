@@ -279,7 +279,8 @@ pub(super) fn read(
         _ => bail!("{} is no voice of nuzky-speaker", voice.id),
     };
     let reader = Letters::new(language);
-    let lead = LEAD.iter().find(|(known, _)| *known == language).map(|(_, lead)| *lead);
+    // A person's own voice says a word alone too.
+    let lead = LEAD.iter().filter(|_| voice.natural()).find(|(known, _)| *known == language).map(|(_, lead)| *lead);
     let long = |text: Text| {
         let letters = text.text.chars().filter(|c| c.is_alphanumeric()).count();
         match lead {

@@ -7,7 +7,7 @@ import { api, errorText, plainError } from "./lib/api";
 import { setLimits } from "./lib/limits";
 import { onFacesJob } from "./lib/faces";
 import { onReframeJob } from "./lib/reframe";
-import { OWN_DOWNLOAD, onOwnDownload, onOwnVoiceJob } from "./lib/ownVoice";
+import { loadOwnSetup, OWN_DOWNLOAD, onOwnDownload, onOwnVoiceJob } from "./lib/ownVoice";
 import { onSpeechJob, onVoiceJob } from "./lib/readAloud";
 import { onSplitSoundJob } from "./lib/splitSound";
 import { onFollowJob } from "./lib/follow";
@@ -212,7 +212,10 @@ function onJob(job: JobEvent) {
   if (job.kind === "split-sound") onSplitSoundJob(job);
   if (job.kind === "speech") onSpeechJob(job);
   if (job.id === OWN_DOWNLOAD) void onOwnDownload(job);
-  else if (job.kind === "voice-model") void onVoiceJob(job);
+  else if (job.kind === "voice-model") {
+    void onVoiceJob(job);
+    if (job.status !== "running") void loadOwnSetup();
+  }
   if (job.kind === "own-voice") void onOwnVoiceJob(job);
   if (job.id.startsWith("split:") && job.status === "done") useEditor.getState().reloadWaveform(job.id.slice("split:".length));
   if (job.kind === "reels") onReelsJob(job);

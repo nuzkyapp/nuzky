@@ -53,7 +53,8 @@ def record(r, length):
     time.sleep(3)
     r.shot('own-voice-recording')
     time.sleep(max(0, length - 2.5))
-    click(r, '[data-own-voice-stop]')
+    # The second click of a double one falls on what took the button's place.
+    r.s.run("document.querySelector('[data-own-voice-stop]').click(); requestAnimationFrame(() => document.querySelector('[data-own-voice] button:last-of-type')?.click())")
 
 
 def voices(r):
@@ -63,7 +64,7 @@ def voices(r):
 
 def left_behind(r):
     """Files with the sample or the voice in them, wherever Nuzky writes."""
-    return [str(p) for place in ('data', 'cache') for p in (r.work / place).rglob('*') if p.is_file() and ('own-' in p.name or p.name.startswith('voiceover-'))]
+    return [str(p) for place in ('data', 'cache') for p in (r.work / place).rglob('*') if p.is_file() and ('own-' in p.name or p.name.startswith(('voiceover-', 'sound-preview')))]
 
 
 @flow('own-voice', "A voice of one's own: the microphone stays closed until the models are here, another text than the one shown makes no voice, "
@@ -122,12 +123,14 @@ def own_voice(r):
     time.sleep(1)
     r.shot('own-voice-making')
     made = wait(lambda: voices(r), 240)
-    picked = wait(lambda: voiceover()[1] == 'read' and 'computer voice made from your recording' in panel(r)['text'], 20)
+    picked = wait(lambda: voiceover()[1] == 'read' and 'computer voice made from your recording' in panel(r)['text'], 120)
     r.check('the text shown becomes a voice, picked and named a computer voice', made and picked and voiceover()[2] is None, [panel(r), voiceover()])
     r.shot('own-voice-made')
     voice = made[0].stem
     r.check('the recording is in no file', all(voice in path for path in left_behind(r)), left_behind(r))
 
+    click(r, '[data-voiceover] [data-voice-sample]')
+    r.check('it is heard', wait(lambda: any('sound-preview' in path for path in left_behind(r)), 20), left_behind(r))
     write(r, '[data-voiceover-script]', TEXT)
     wait(lambda: panel(r)['add'] != 'true', 5)
     r.s.run("document.querySelector('[data-voiceover] input[type=checkbox]').click()")
@@ -157,7 +160,7 @@ def own_voice(r):
     wait(lambda: 'for good' in r.s.run("return document.querySelector('[data-own-voice-row]').innerText"), 5)
     r.shot('own-voice-delete')
     r.s.run("document.querySelector('[data-own-voice-row] button[aria-label$=\"for good\"]').click()")
-    r.check('deleted, nothing of the voice is left', wait(lambda: not voices(r), 10) and not [p for p in left_behind(r) if voice in p], left_behind(r))
+    r.check('deleted, nothing of the voice is left', wait(lambda: not voices(r), 10) and not [p for p in left_behind(r) if voice in p or 'sound-preview' in p], left_behind(r))
     r.check('and the speech on the timeline stays', len(speech(r)) == 2, speech(r))
     remove = '[data-own-voice-model] button'
     r.s.run("document.querySelector(arguments[0]).click()", remove)

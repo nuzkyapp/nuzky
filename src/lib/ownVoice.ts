@@ -14,6 +14,8 @@ export const useOwnVoice = create<{
   text: OwnVoiceText | null;
   setup: OwnVoiceSetup | null;
   recording: boolean;
+  /** Between the end of the recording and the id of the job. */
+  starting: boolean;
   /** The job that makes the voice. */
   job: string | null;
   /** Why the last recording did not become a voice, or the download did not end. */
@@ -22,9 +24,15 @@ export const useOwnVoice = create<{
   text: null,
   setup: null,
   recording: false,
+  starting: false,
   job: null,
   failed: null,
 }));
+
+/** When what the panel's buttons do last changed. Each takes the place of the one before, so the second click of a double one would do what nobody asked for. */
+let changedAt = 0;
+export const buttonsChanged = () => (changedAt = performance.now());
+export const tooSoon = () => performance.now() - changedAt < 500;
 
 const failed = (e: unknown) => useOwnVoice.setState({ failed: plainError(errorText(e)) });
 
@@ -59,10 +67,10 @@ export async function openOwnVoice() {
   }
 }
 
-/** The microphone opens only once everything the voice needs is here. */
+/** The microphone opens only once everything the voice needs is here, and not while one is made. */
 const listenOrDownload = () => {
-  const { setup } = useOwnVoice.getState();
-  return setVoiceoverMode("own", !!setup && setup.downloadMb === 0 && !setup.notHere);
+  const { setup, starting, job } = useOwnVoice.getState();
+  return setVoiceoverMode("own", !!setup && setup.downloadMb === 0 && !setup.notHere && !starting && !job);
 };
 
 export function leaveOwnVoice() {
@@ -77,9 +85,9 @@ export async function downloadOwnVoice() {
 }
 
 export async function recordOwnVoice() {
-  const { recording, job } = useOwnVoice.getState();
+  const { recording, starting, job } = useOwnVoice.getState();
   const { phase, microphone } = useVoiceover.getState();
-  if (recording || job || phase !== "ready" || !microphone) return;
+  if (recording || starting || job || phase !== "ready" || !microphone) return;
   stopPreview();
   // The microphone would hear the video from the speakers.
   if (useEditor.getState().playing) void api.pause();
@@ -100,14 +108,17 @@ export function discardOwnVoice() {
 /** Ends the recording and has a voice made of it. */
 export async function makeOwnVoice() {
   if (!useOwnVoice.getState().recording) return;
-  useOwnVoice.setState({ recording: false });
+  useOwnVoice.setState({ recording: false, starting: true });
   try {
     const job = await api.startOwnVoice();
-    useOwnVoice.setState({ job });
+    useOwnVoice.setState({ starting: false, job });
+    // Nothing more is to be heard.
+    if (useVoiceover.getState().mode === "own") void listenOrDownload();
     // A job that ended at once may have done so before its id came back.
     const ended = useEditor.getState().jobs[job];
     if (ended && ended.status !== "running") void onOwnVoiceJob(ended);
   } catch (e) {
+    useOwnVoice.setState({ starting: false });
     failed(e);
   }
 }
@@ -123,6 +134,7 @@ export async function onOwnVoiceJob(job: JobEvent) {
     if (shown) useOwnVoice.setState({ failed: why });
     else toast({ kind: "error", text: `Your voice was not made: ${why}` });
   }
+  if (shown && job.status !== "done") void listenOrDownload();
   if (job.status !== "done" || !job.output) return;
   const voice = JSON.parse(job.output) as VoiceInfo;
   await loadVoices();
@@ -162,7 +174,7 @@ export function ownVoiceKeys(e: KeyboardEvent) {
   if (e.key === "Tab" || (e.key === "Enter" && onButton)) return;
   e.preventDefault();
   e.stopPropagation();
-  if (e.repeat) return;
+  if (e.repeat || tooSoon()) return;
   if (e.key === " ") void makeOwnVoice();
   else if (e.key === "Escape") discardOwnVoice();
   else scrollReading(e.key);

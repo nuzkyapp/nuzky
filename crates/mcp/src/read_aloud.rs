@@ -215,7 +215,7 @@ pub fn sharing(voice: &Voice) -> impl Iterator<Item = &'static Voice> {
 /// voice it deletes the voice and the sounds kept from listening to it, and leaves the model and the speech in projects.
 pub fn remove(voice: &Voice, cache: &Path) -> Result<()> {
     if voice.is_own() {
-        return own_voices::remove(&voice.id, &cache.join("speech"));
+        return own_voices::remove(&voice.id, cache);
     }
     remove_models(sharing(voice).flat_map(Voice::models), voice.apart())
 }
@@ -334,7 +334,7 @@ pub fn make(
     write_whole(&path, &sound)?;
     write_whole(&times, &serde_json::to_vec(&words)?)?;
     if voice.is_own() && own_voices::find(&voice.id).is_none() {
-        own_voices::remove(&voice.id, &folder)?;
+        own_voices::remove(&voice.id, cache)?;
         bail!("UNKNOWN_VOICE: {} was deleted meanwhile", voice.name);
     }
     Ok(Made { path, words })

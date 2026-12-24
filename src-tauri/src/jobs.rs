@@ -52,7 +52,8 @@ pub(crate) struct Reporter {
 
 /// Work the person may leave the computer to, which keeps it awake until the job ends. Speech recognition downloads its
 /// model within its own job.
-const KEEPS_AWAKE: [&str; 7] = ["export", "captions", "transcript", "split-sound", "enhance", "object", "speech"];
+const KEEPS_AWAKE: [&str; 8] =
+    ["export", "captions", "transcript", "split-sound", "enhance", "object", "speech", "own-voice"];
 
 impl Reporter {
     pub(crate) fn new(app: &AppHandle, id: &str, kind: &'static str, label: String) -> Self {

@@ -25,7 +25,6 @@ struct Kept {
     /// When it was made, in milliseconds since 1970.
     made_at: u64,
     numbers: Vec<f32>,
-    alike: f32,
 }
 
 fn folder() -> PathBuf {
@@ -44,7 +43,7 @@ fn read(path: &Path) -> Option<(u64, Voice)> {
         .ok()?;
     let [_, clip] = paths(&id);
     let whole = kept.version == VERSION && kept.numbers.len() == 192 && clip.is_file();
-    let voice = Voice::own(id, kept.name, Person { numbers: kept.numbers, clip, alike: kept.alike });
+    let voice = Voice::own(id, kept.name, Person { numbers: kept.numbers, clip });
     (whole && voice.is_own()).then_some((kept.made_at, voice))
 }
 
@@ -70,11 +69,11 @@ pub fn keep(id: String, name: String, made: Made) -> Result<Voice> {
     let [path, clip] = paths(&id);
     let bytes: Vec<u8> = made.clip.iter().flat_map(|sample| sample.to_le_bytes()).collect();
     write_whole(&clip, &bytes)?;
-    let (numbers, alike) = (made.numbers, made.alike);
-    let kept = Kept { version: VERSION, name, made_at: now.map_or(0, |now| now.as_millis() as u64), numbers, alike };
+    let made_at = now.map_or(0, |now| now.as_millis() as u64);
+    let kept = Kept { version: VERSION, name, made_at, numbers: made.numbers };
     // Written last, so a voice that is there is whole.
     write_whole(&path, &serde_json::to_vec(&kept)?)?;
-    Ok(Voice::own(id, kept.name, Person { numbers: kept.numbers, clip, alike }))
+    Ok(Voice::own(id, kept.name, Person { numbers: kept.numbers, clip }))
 }
 
 /// Runs `make`, which speaks with nuzky-speaker, once no other voice of it speaks on this computer; `waits` hears that
@@ -89,12 +88,18 @@ pub fn one_speaks<T>(cancel: &AtomicBool, mut waits: impl FnMut(), make: impl Fn
     make()
 }
 
-/// Deletes the voice and what it said that is still in the cache folder `speech`.
-pub fn remove(id: &str, speech: &Path) -> Result<()> {
-    let said = std::fs::read_dir(speech).into_iter().flatten().flatten().map(|file| file.path());
+/// Deletes the voice and what it said that is still in the folder `cache`, also as playing it left it there.
+pub fn remove(id: &str, cache: &Path) -> Result<()> {
+    let files = |folder: &str| {
+        let files = std::fs::read_dir(cache.join(folder)).into_iter().flatten().flatten();
+        files.map(|file| (file.file_name().to_string_lossy().into_owned(), file.path())).collect::<Vec<_>>()
+    };
     let own = format!("{id}-");
-    let said = said.filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(&own)));
-    for path in said.chain(paths(id)) {
+    let said: Vec<PathBuf> =
+        files("speech").into_iter().filter(|(name, _)| name.starts_with(&own)).map(|(_, path)| path).collect();
+    let keys: Vec<String> = said.iter().map(|path| nuzky_engine::media::file_key(&path.to_string_lossy())).collect();
+    let played = files("pcm").into_iter().filter(|(name, _)| keys.iter().any(|key| name.contains(key)));
+    for path in played.map(|(_, path)| path).chain(said.iter().cloned()).chain(paths(id)) {
         match std::fs::remove_file(&path) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                 return Err(error).with_context(|| format!("Removing {}", path.display()));
