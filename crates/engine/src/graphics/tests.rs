@@ -205,13 +205,16 @@ fn a_scene_this_nuzky_cannot_draw_is_refused_by_an_edit_and_kept_in_a_project() 
 
 /// The scenes of the guide's examples, in order.
 fn guide_examples() -> Vec<Value> {
-    include_str!("../../../../skills/nuzky-edit/motion-graphics.md")
-        .replace("\r\n", "\n")
-        .split("```json\n")
-        .skip(1)
-        .filter_map(|block| serde_json::from_str::<Value>(block.split("\n```").next()?).ok())
-        .filter(|scene| scene.get("root").is_some() || scene.get("three").is_some())
-        .collect()
+    concat!(
+        include_str!("../../../../skills/nuzky-edit/motion-graphics.md"),
+        include_str!("../../../../skills/nuzky-edit/how-to-3d.md")
+    )
+    .replace("\r\n", "\n")
+    .split("```json\n")
+    .skip(1)
+    .filter_map(|block| serde_json::from_str::<Value>(block.split("\n```").next()?).ok())
+    .filter(|scene| scene.get("root").is_some() || scene.get("three").is_some())
+    .collect()
 }
 
 /// The counter example's cue on the word said at timeline time `time_us`.
@@ -233,7 +236,7 @@ fn the_guide_examples_and_a_lower_third_have_no_findings_and_mistakes_each_have_
     for (scene, cues) in [
         (examples[0].clone(), None),
         (examples[1].clone(), Some(vec![twelve(7_120_000)])),
-        (examples[3].clone(), Some(vec![said])),
+        (examples[2].clone(), Some(vec![said])),
     ] {
         let id = add(&mut p, scene, 6_500_000, 5_000_000, cues);
         assert_eq!(check::findings(&p, clip(&p, &id)), vec![]);
@@ -248,7 +251,7 @@ fn the_guide_examples_and_a_lower_third_have_no_findings_and_mistakes_each_have_
         at_us: 0,
         time_us: Some(at),
     });
-    let id = add(&mut vertical, examples[2].clone(), 6_500_000, 6_000_000, Some(steps.into()));
+    let id = add(&mut vertical, examples[3].clone(), 6_500_000, 6_000_000, Some(steps.into()));
     assert_eq!(check::findings(&vertical, clip(&vertical, &id)), vec![]);
 
     let mut cut = examples[0].clone();

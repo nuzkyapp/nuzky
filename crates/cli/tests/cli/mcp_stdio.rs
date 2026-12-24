@@ -1454,12 +1454,29 @@ fn the_tools_every_request_carries_stay_small() {
     for name in ["get_guide", "get_state", "begin_run", "end_run", "get_transcript", "job"] {
         assert!(always.contains(&name), "{name} is not offered from the start: {always:?}");
     }
-    assert!(all <= 154_900, "every tool: {all} characters");
+    assert!(all <= 152_200, "every tool: {all} characters");
     assert!(first <= 36_000, "the tools offered from the start: {first} characters");
     let guide = include_str!("../../../../skills/nuzky-edit/SKILL.md");
-    let cut = &guide[guide.find("\n## Cut slips").unwrap()..];
-    let cut = &cut[..cut[1..].find("\n## ").unwrap()];
-    assert!(cut.len() <= 6_500, "the cut topic: {} characters", cut.len());
+    let graphics = include_str!("../../../../skills/nuzky-edit/motion-graphics.md").len();
+    assert!(graphics <= 22_900, "the motion-graphics topic: {graphics} characters");
+    for (heading, most) in [
+        ("Cut slips and pauses, then caption", 6_500),
+        ("Wide footage for a reel", 3_700),
+        ("Crop a picture or show it in a shape", 2_900),
+        ("Log footage and LUTs", 1_100),
+        ("Blur or replace what is behind a person", 750),
+        ("Green and blue screens", 1_400),
+        ("Keep or take out one object", 1_800),
+    ] {
+        let topic = &guide[guide.find(&format!("\n## {heading}\n")).unwrap()..];
+        let topic = &topic[..topic[1..].find("\n## ").unwrap()];
+        assert!(topic.len() <= most, "the topic {heading:?}: {} characters", topic.len());
+        // OpenCode offers a tool once an answer names it.
+        assert!(
+            !topic.contains("updateClip") || topic.contains("apply_edits"),
+            "{heading:?} does not name apply_edits"
+        );
+    }
     // OpenCode gets a tool once an answer names it, so some topic has to.
     let topics = guide.split_once("\n## ").unwrap().1.to_owned()
         + &std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/nuzky-edit"))
