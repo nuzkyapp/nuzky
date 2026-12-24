@@ -1693,29 +1693,29 @@ A whole rough cut in one call: cut the words you name, shorten pauses, set the f
 ```json
 {
   "captions": {
-    "caption_count": 34,
-    "captions": "Today I will show you | how to make a short | video at home. | You need three things: | a phone, | a window in 10 minutes. | First, | the light. | Stand so that you face | the window, | never with the…",
-    "revision": 6
+    "caption_count": 41,
+    "captions": "It's pretty likely | that the people | who you think | are judging you | or that are perceiving | you are potentially | not actually wondering | why you are alone | at all.…",
+    "revision": 2
   },
   "cut": {
-    "cut_level": 3,
-    "duration_us": {"after": 37573333, "before": 43133333},
+    "cut_level": null,
+    "duration_us": {"after": 54966667, "before": 61366667},
     "from_style": null,
-    "preview_text": "Today I will show you how to make a short video at home. You need three things: a phone, a window in 10 minutes. First, the light. Stand so that you face the window, never with the window behind you.…",
-    "removed_us": 5560000,
+    "preview_text": "it's pretty likely that the people who you think are judging you or that are perceiving you are potentially not actually wondering why you are alone at all.…",
+    "removed_us": 6400000,
     "style_warnings": null
   },
-  "cuts": {"count": 6, "jumps_hidden": 4, "problems": ["sound runs through the cut at 33.76 s; hear it"]},
+  "cuts": {"count": 6},
   "export": {
     "elapsed_s": 0,
     "job_id": "JOB_ID",
     "kind": "export",
     "phase": "starting",
-    "revision": 6,
+    "revision": 2,
     "status": "running"
   },
   "reframe": null,
-  "revision": 3,
+  "revision": 0,
   "sound": null
 }
 ```
@@ -1723,7 +1723,7 @@ A whole rough cut in one call: cut the words you name, shorten pauses, set the f
 <details>
 <summary>Full description, as agents read it</summary>
 
-The rough cut of a talking video in one call, in a run of its own that one undo takes back, once you read get_transcript and analyze retakes and fillers and decided what goes: it cuts delete and delete_hesitations as edit_transcript does, shortening the pauses at pace, and hides the speaker's jumps; corrects misheard words; brings the video to format ("9:16" for Reels, TikTok or Shorts, "16:9" for YouTube); builds captions as build_captions does without arguments; mixes the sound when asked to (sound); keeps the run; and exports to a NEW path with preset once no cut has a problem. It needs no open run (RUN_ACTIVE otherwise); a failing step discards the run. It takes as long as the reframing. Returns cut {duration_us {before, after}, removed_us, preview_text}, words_corrected, reframe, captions, cuts {count, jumps_hidden: clips punched in, problems: only the cuts to hear and fix with an apply_edits trimClip in a new run, then export_video, picture_skipped: why nobody looked at the picture, such as face models the user declined} and export, the export's job as job gives it, or export_error when it did not start (the cut is kept): once done, read result.check as export_video says and look at its frames; until then job action wait.
+The rough cut of a talking video in one call, in a run of its own that one undo takes back, once you read get_transcript and analyze retakes and fillers and decided what goes: it cuts delete and delete_hesitations as edit_transcript does, shortening the pauses at pace, and hides the speaker's jumps; corrects misheard words; brings the video to format ("9:16" for Reels, TikTok or Shorts, "16:9" for YouTube); builds captions as build_captions does without arguments; mixes the sound when asked to (sound); keeps the run; and exports to a NEW path with preset once no cut has a problem. It needs no open run (RUN_ACTIVE otherwise); a failing step discards the run. Returns cut {duration_us {before, after}, removed_us, preview_text}, words_corrected, reframe, captions, cuts {count, jumps_hidden: clips punched in, problems: cuts to fix in a run before export_video: apply mend, or trim the clips of beside, run_together: cuts that are done, picture_skipped: why nobody saw the picture} and export, the export's job as job gives it, or export_error when it did not start (the cut is kept): job action wait while it runs, then read result.check as export_video says.
 
 </details>
 
