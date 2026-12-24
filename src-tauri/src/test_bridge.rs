@@ -194,17 +194,6 @@ pub fn keep_away(window: &WebviewWindow) -> Result<()> {
     Ok(())
 }
 
-/// Moves a file to the Trash of the home the UI flows gave the app, or `None` outside the flows.
-pub fn trash(path: &std::path::Path) -> Option<Result<()>> {
-    token()?;
-    let moved = (|| {
-        let trash = std::path::PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?).join(".Trash");
-        std::fs::create_dir_all(&trash)?;
-        Ok(std::fs::rename(path, trash.join(path.file_name().context("the path has no file name")?))?)
-    })();
-    Some(moved)
-}
-
 /// One JSON request per line, `{"token", "method", "path", "body"}`, answered by `{"value"}` or `{"error"}`.
 fn connection(stream: UnixStream, app: &tauri::AppHandle, token: &str) -> Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);

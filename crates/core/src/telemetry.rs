@@ -127,30 +127,13 @@ pub fn init(version: String) {
     if uuid::Uuid::parse_str(&settings.install).is_err() {
         settings.install = new_install();
     }
-    *state() = Some(State {
-        dir,
-        settings,
-        version,
-        system: String::new(),
-        events: Vec::new(),
-        actions: VecDeque::new(),
-        usage: BTreeMap::new(),
-        errors: 0,
-        last_error: String::new(),
-        started: false,
-        booted: false,
-        stamp: 0,
-        unreadable,
-    });
+    *state() = Some(State { dir, settings, version, unreadable, ..State::default() });
 }
 
-/// Starts sending once the app knows its version. `computer` tells what the app knows of the computer.
-pub fn start(version: String, computer: impl Fn() -> Computer + Send + 'static) {
+/// Starts sending. `computer` tells what the app knows of the computer.
+pub fn start(computer: impl Fn() -> Computer + Send + 'static) {
     let system = crate::feedback::system();
-    with(|s| {
-        s.version = version;
-        s.system = system;
-    });
+    with(|s| s.system = system);
     let (first, every) = rounds();
     std::thread::Builder::new()
         .name("telemetry".into())

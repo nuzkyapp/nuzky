@@ -361,12 +361,6 @@ pub struct ExportFile {
     options: ExportRequest,
 }
 
-impl ExportFile {
-    pub fn open(path: String, options: ExportRequest) -> Self {
-        Self { timeline_id: None, path, options }
-    }
-}
-
 /// `request`, chosen for other timelines than the open one, as the one it is for can have it: HDR needs its footage and a
 /// chapters file its chapters.
 fn suited(host: &Host, timeline_id: Option<&str>, request: ExportRequest) -> Result<ExportRequest, String> {

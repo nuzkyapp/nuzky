@@ -23,10 +23,10 @@ enum Start {
 }
 
 #[derive(Serialize, Clone)]
-struct PanelEvent<'a> {
+struct PanelEvent<'a, E> {
     chat: &'a str,
     #[serde(flatten)]
-    event: &'a AgentEvent,
+    event: &'a E,
 }
 
 /// An empty folder of Nuzky's own outside the home folder, so no CLAUDE.md, AGENTS.md or
@@ -115,7 +115,7 @@ pub async fn agent_models(agent: AgentId) -> CmdResult<Vec<AgentModel>> {
             if !output.status.success() {
                 return Err(failed.into());
             }
-            codex_models(&output.stdout).map_err(|_| failed.into())
+            nuzky_chatgpt::listed_models(&output.stdout, true).map_err(|_| failed.into())
         }
         AgentId::Opencode => {
             let info = nuzky_agent::find(agent);
@@ -233,43 +233,6 @@ fn claude_models(stdout: &[u8]) -> Option<Vec<AgentModel>> {
             })
             .collect(),
     )
-}
-
-fn codex_models(bytes: &[u8]) -> serde_json::Result<Vec<AgentModel>> {
-    #[derive(Deserialize)]
-    struct Level {
-        effort: String,
-    }
-    #[derive(Deserialize)]
-    struct Entry {
-        slug: String,
-        display_name: String,
-        visibility: String,
-        priority: i64,
-        #[serde(default)]
-        supported_reasoning_levels: Vec<Level>,
-        default_reasoning_level: Option<String>,
-    }
-    #[derive(Deserialize)]
-    struct Catalog {
-        models: Vec<Entry>,
-    }
-    let mut models = serde_json::from_slice::<Catalog>(bytes)?.models;
-    models.retain(|m| m.visibility == "list");
-    models.sort_by_key(|m| m.priority);
-    Ok(models
-        .into_iter()
-        .map(|m| {
-            let efforts: Vec<String> = m
-                .supported_reasoning_levels
-                .into_iter()
-                .map(|level| level.effort)
-                .filter(|effort| nuzky_chatgpt::EFFORTS.contains(&effort.as_str()))
-                .collect();
-            let default_effort = m.default_reasoning_level.filter(|effort| efforts.contains(effort));
-            AgentModel { slug: m.slug, display_name: m.display_name, efforts, default_effort }
-        })
-        .collect())
 }
 
 /// Sends a message in the chat the UI named, under the id it gave the message; the answer arrives
@@ -506,13 +469,6 @@ struct Desk {
     stops: u64,
 }
 
-#[derive(Serialize, Clone)]
-struct DeskEvent<'a> {
-    chat: &'a str,
-    #[serde(flatten)]
-    event: &'a TeamEvent,
-}
-
 impl team::Shell for Desk {
     fn start(&self, start: team::Start, emit: Box<dyn FnMut(AgentEvent) + Send>) -> Result<team::Started, String> {
         let listener = nuzky_mcp::ipc::Listener::for_copy(start.host).map_err(err)?;
@@ -547,7 +503,7 @@ impl team::Shell for Desk {
     }
 
     fn emit(&self, event: TeamEvent) {
-        self.app.emit("agent", DeskEvent { chat: &self.chat, event: &event }).ok();
+        self.app.emit("agent", PanelEvent { chat: &self.chat, event: &event }).ok();
     }
 
     fn end(&self, event: AgentEvent) {

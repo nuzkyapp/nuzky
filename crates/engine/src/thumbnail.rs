@@ -487,12 +487,16 @@ fn hidden_share(layer: &Layer, coverage: &[f32], (w, h): (u32, u32)) -> f32 {
 
 /// PNG, or JPEG at the best quality that stays under `MAX_JPEG_BYTES`.
 pub fn encode(rendered: &RenderedThumbnail, kind: ImageKind) -> Result<Vec<u8>> {
-    let (w, h) = (rendered.width, rendered.height);
+    encode_rgba(&rendered.rgba, rendered.width, rendered.height, kind)
+}
+
+/// `encode` for plain pixels.
+pub fn encode_rgba(rgba: &[u8], w: u32, h: u32, kind: ImageKind) -> Result<Vec<u8>> {
     match kind {
-        ImageKind::Png => crate::enhance::png(&rendered.rgba, w, h),
+        ImageKind::Png => crate::enhance::png(rgba, w, h),
         ImageKind::Jpeg => {
             for quality in [2, 3, 4, 6, 9, 13, 20, 31] {
-                let bytes = jpeg(&rendered.rgba, w, h, quality)?;
+                let bytes = jpeg(rgba, w, h, quality)?;
                 if bytes.len() <= MAX_JPEG_BYTES {
                     return Ok(bytes);
                 }

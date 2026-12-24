@@ -8,7 +8,7 @@ use base64::Engine as _;
 use nuzky_core::cover::{CoverExport, MaskOf};
 use nuzky_engine::edit::new_id;
 use nuzky_engine::model::{Project, Thumbnail, ThumbnailFormat};
-use nuzky_engine::thumbnail::{ImageKind, RenderedThumbnail};
+use nuzky_engine::thumbnail::ImageKind;
 use nuzky_vision::models;
 use tauri::{AppHandle, Manager};
 
@@ -37,12 +37,7 @@ pub async fn cover_view(
         let state = app.state::<AppState>();
         let mut covers = state.covers.lock().unwrap();
         let (view, rgba) = covers.view(&project, format, width, refresh_mask, &state.cache_dir).map_err(err)?;
-        let info = serde_json::to_vec(&view).map_err(err)?;
-        let mut bytes = Vec::with_capacity(4 + info.len() + rgba.len());
-        bytes.extend((info.len() as u32).to_le_bytes());
-        bytes.extend(info);
-        bytes.extend(rgba);
-        Ok(tauri::ipc::Response::new(bytes))
+        crate::packed(&view, &rgba)
     })
     .await
     .map_err(err)?
@@ -126,16 +121,7 @@ pub fn start_cover_pick(app: AppHandle, format: ThumbnailFormat, expected_epoch:
 }
 
 fn jpeg_url(width: u32, height: u32, rgba: Vec<u8>) -> anyhow::Result<String> {
-    let rendered = RenderedThumbnail {
-        width,
-        height,
-        rgba,
-        hidden: Vec::new(),
-        bounds: Vec::new(),
-        frame_bounds: [[[0.0; 2]; 4]; 2],
-        overlay_bounds: Vec::new(),
-    };
-    let bytes = nuzky_engine::thumbnail::encode(&rendered, ImageKind::Jpeg)?;
+    let bytes = nuzky_engine::thumbnail::encode_rgba(&rgba, width, height, ImageKind::Jpeg)?;
     Ok(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 

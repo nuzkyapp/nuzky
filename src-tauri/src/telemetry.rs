@@ -12,9 +12,8 @@ pub fn init() {
     core::init(format!("{} ({})", env!("CARGO_PKG_VERSION"), env!("NUZKY_COMMIT")));
 }
 
-/// Starts sending once the app knows its version.
-pub fn start(app: &AppHandle) {
-    core::start(format!("{} ({})", app.package_info().version, env!("NUZKY_COMMIT")), diagnostics::computer);
+pub fn start() {
+    core::start(diagnostics::computer);
 }
 
 /// A job that ended. A failed one adds the project's file formats.

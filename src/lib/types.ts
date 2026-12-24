@@ -1703,7 +1703,7 @@ export type HeardWords = {
 };
 
 /**
- * The project an undo or redo step would restore, for the timeline to show before the click.
+ * The project an undo or redo step would restore and what the step was called.
  */
 export type HistoryPeek = {
   label: string,
@@ -1715,6 +1715,9 @@ export type HistoryPeek = {
    * The revision the step was read at; it describes undo or redo only while the project is still there.
    */
   revision: number,
+  /**
+   * With the timeline open that the step would show.
+   */
   project: Project,
   /**
    * The timelines it would go to or change besides the open one.
@@ -3912,19 +3915,19 @@ export type TimeRange = {
 export type TimelineExport = {
   path: string,
   /**
-   * The captions beside it, one `.srt` per language.
+   * The captions beside it, one file per language.
    */
   captions: Array<string>,
   /**
-   * What the other editor does not get, once per kind; media missing from this computer first.
+   * What the other editor does not get, once per kind with how often; missing media first.
    */
   leftOut: Array<string>,
 };
 
 /**
- * The editor the timeline is for, by the file it reads.
+ * The files other editors read a timeline from.
  */
-export type TimelineFormat = "xml" | "fcpxml" | "otio";
+export type TimelineFormat = "otio" | "fcpxml" | "xml";
 
 /**
  * A timeline as a list of them shows it.

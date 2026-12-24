@@ -35,7 +35,7 @@ pub fn start() {
         }
     });
     sync::start(Shell, account);
-    telemetry::start(VERSION.into(), home::computer);
+    telemetry::start(home::computer);
 }
 
 /// The user left Nuzky or came back.

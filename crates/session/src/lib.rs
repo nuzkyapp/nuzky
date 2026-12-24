@@ -106,12 +106,17 @@ struct Inner {
 }
 
 /// The project an undo or redo step would restore and what the step was called.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HistoryPeek {
     pub label: String,
     /// The step is a whole AI run.
     pub ai: bool,
+    /// The revision the step was read at; it describes undo or redo only while the project is still there.
     pub revision: u64,
     /// With the timeline open that the step would show.
+    #[serde(serialize_with = "snapshot_project")]
     pub project: Project,
     /// The timelines it would go to or change besides the open one.
     pub shown: Shown,

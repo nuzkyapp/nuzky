@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
 
 pub mod capcut;
 pub mod fcpxml;
@@ -22,13 +23,17 @@ const MAX_FILE: u64 = 64 << 20;
 const READ_BACK_US: f64 = 10.0;
 
 /// The files other editors read a timeline from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "TimelineFormat"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Format {
     /// OpenTimelineIO's own JSON (.otio): DaVinci Resolve, Premiere Pro 26.5 and later, Kdenlive, and Nuzky.
     Otio,
     /// Final Cut Pro XML 1.10 (.fcpxml): Final Cut Pro and DaVinci Resolve.
     Fcpxml,
     /// Final Cut Pro 7 XML (.xml), which Premiere Pro reads in every version.
+    #[serde(rename = "xml")]
     Xmeml,
 }
 

@@ -422,15 +422,7 @@ fn motion_times(project: &Project, from_us: i64, until_us: i64) -> Vec<i64> {
 /// The key names the project after `cmds`, not the edits: once one tile of a list is chosen, the others would leave the
 /// project as they would have before, so their pictures stay.
 fn edits_shot(base: &Project, waiting: usize, cmds: &[EditCmd], at_us: i64, window: (i64, i64)) -> Result<Shot> {
-    let mut project = base.clone();
-    let applied = catch_unwind(AssertUnwindSafe(|| {
-        cmds.iter().cloned().try_for_each(|cmd| project.apply(cmd).map(drop))?;
-        nuzky_session::validate(&project)
-    }));
-    match applied {
-        Ok(result) => result?,
-        Err(_) => bail!("the edits failed"),
-    }
+    let project = crate::timeline::with_edits(base, cmds.to_vec())?;
     let effects = nuzky_engine::plugin_effects::stamp(&project);
     let key = hash(&(waiting, serde_json::to_vec(&project)?, effects, at_us, window));
     let at_us = on_frame(&project, at_us);

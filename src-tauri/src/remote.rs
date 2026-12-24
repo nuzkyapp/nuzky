@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use nuzky_core::diagnostics::MEDIA_EXTENSIONS;
-use nuzky_engine::thumbnail::{ImageKind, RenderedThumbnail};
+use nuzky_engine::thumbnail::ImageKind;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -551,16 +551,7 @@ fn frame(share: &Share) -> Response {
         let jpeg = latest.and_then(|f| {
             let at = |i: usize| u32::from_le_bytes(f[i..i + 4].try_into().unwrap());
             let (width, height) = (at(4), at(8));
-            let rendered = RenderedThumbnail {
-                width,
-                height,
-                rgba: f[HEADER_LEN..].to_vec(),
-                hidden: Vec::new(),
-                bounds: Vec::new(),
-                frame_bounds: [[[0.0; 2]; 4]; 2],
-                overlay_bounds: Vec::new(),
-            };
-            nuzky_engine::thumbnail::encode(&rendered, ImageKind::Jpeg)
+            nuzky_engine::thumbnail::encode_rgba(&f[HEADER_LEN..], width, height, ImageKind::Jpeg)
                 .inspect_err(|e| log::warn!("Could not encode the shared preview frame: {e:#}"))
                 .ok()
         });

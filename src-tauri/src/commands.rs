@@ -212,7 +212,6 @@ pub const COMMANDS: &[&str] = &[
     "start_cover_export",
     "start_cover_mask",
     "start_cover_pick",
-    "start_export",
     "start_exports",
     "start_face_check",
     "start_follow",
