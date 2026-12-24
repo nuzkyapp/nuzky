@@ -198,7 +198,7 @@ pub struct Exported {
 }
 
 /// Fails where Flatpak lets Nuzky write only the file the user named: a file beside it would vanish unseen.
-fn takes_files_beside(out: &Path) -> Result<(), String> {
+pub fn takes_files_beside(out: &Path) -> Result<(), String> {
     if nuzky_agent::one_file_only(out) {
         return Err(
             "FLATPAK_FOLDER: Flatpak lets Nuzky save only the file you named there, not the captions, chapters or \

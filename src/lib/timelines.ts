@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { api } from "./api";
 import { canvasSize, formatLabel } from "./presets";
+import { facesStay } from "./faces";
 import { reframe } from "./reframe";
 import { aiLocked, enqueue, openExport, undoAction, useEditor } from "./store";
 import { leaveTimeline, openTimelineOf, viewOf } from "./timelineViews";
@@ -31,7 +32,10 @@ export function openTimeline(id: string): Promise<Snapshot | null> {
   if (openTimelineOf(useEditor.getState().snap)?.id === id || !free()) return Promise.resolve(null);
   return enqueue(async (epoch) => {
     const { snap } = useEditor.getState();
-    return snap ? api.openTimeline(id, viewOf(snap.path, id)?.timeUs ?? 0, epoch) : null;
+    if (!snap) return null;
+    const there = await api.openTimeline(id, viewOf(snap.path, id)?.timeUs ?? 0, epoch);
+    facesStay(snap, there);
+    return there;
   });
 }
 

@@ -2,17 +2,22 @@ import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
 import { aiLocked, currentEpoch, useEditor, whenIdle } from "./store";
 import { NOTHING_COVERED, describes, moveOffFaces, type FaceCheck } from "./covered";
+import { openTimelineOf } from "./timelineViews";
 import type { JobEvent, Snapshot } from "./types";
 
 interface FacesState {
   job: string | null;
+  /** The timeline the last check looks at or looked at. */
+  on: string | undefined;
+  /** The revision that shows what the running check looks at: it stays with it while only other timelines are opened. */
+  at: number | null;
   /** What the last check found, for the revision it looked at, and the one shown. */
-  found: (FaceCheck & { at: number }) | null;
+  found: (FaceCheck & { at: number; unseen?: boolean }) | null;
   /** The step that moved them, offered for Undo while it is the newest. */
   moved: { snap: Snapshot; text: string } | null;
 }
 
-export const useFaces = create<FacesState>(() => ({ job: null, found: null, moved: null }));
+export const useFaces = create<FacesState>(() => ({ job: null, on: undefined, at: null, found: null, moved: null }));
 
 // Another project opened: the face check of the one before stopped with it (`jobs::stop_project_work`).
 useEditor.subscribe((s, prev) => {
@@ -22,7 +27,8 @@ useEditor.subscribe((s, prev) => {
 export async function checkFaces() {
   if (aiLocked() || useFaces.getState().job) return;
   await whenIdle();
-  useFaces.setState({ found: null, moved: null });
+  const { snap } = useEditor.getState();
+  useFaces.setState({ on: openTimelineOf(snap)?.id, at: snap?.revision ?? null, found: null, moved: null });
   try {
     const id = await api.startFaceCheck(currentEpoch());
     useFaces.setState({ job: id });
@@ -43,8 +49,12 @@ export function onFacesJob(job: JobEvent) {
     if (snap?.sessionEpoch !== out.sessionEpoch) return;
     if (out.covered.length === 0) toast({ kind: "success", text: NOTHING_COVERED });
     else {
-      useFaces.setState({ found: { ...out, at: 0 } });
-      show(0);
+      const { on, at } = useFaces.getState();
+      const here = openTimelineOf(snap)?.id === on;
+      useFaces.setState({ found: { ...out, revision: at ?? out.revision, at: 0, unseen: !here } });
+      if (here) return show(0);
+      const there = snap?.timelines.find((t) => t.id === on);
+      if (there) toast({ kind: "info", text: `Something covers a face on “${there.name}”. Open it to see where.` });
     }
   }
   if (job.status === "failed") {
@@ -56,12 +66,22 @@ export function onFacesJob(job: JobEvent) {
   }
 }
 
+/** The user went to another timeline, from the snapshot `before` to `now`: nothing a check found has changed by that. */
+export function facesStay(before: Snapshot, now: Snapshot) {
+  const { job, at, found, on } = useFaces.getState();
+  const same = (revision: number | null) => (revision === before.revision ? now.revision : revision);
+  if (job) useFaces.setState({ at: same(at) });
+  if (!found || found.sessionEpoch !== now.sessionEpoch) return;
+  useFaces.setState({ found: { ...found, revision: same(found.revision) ?? found.revision } });
+  if (found.unseen && openTimelineOf(now)?.id === on) setTimeout(() => show(0));
+}
+
 /** Selects the finding `at` and puts the playhead where it was seen over the face, the time the chip shows. */
 export function show(at: number) {
   const found = useFaces.getState().found;
   const item = found?.covered[at];
   if (!found || !item) return;
-  useFaces.setState({ found: { ...found, at } });
+  useFaces.setState({ found: { ...found, at, unseen: false } });
   const { select, seek } = useEditor.getState();
   select([item.clip_id]);
   seek(item.time_us);

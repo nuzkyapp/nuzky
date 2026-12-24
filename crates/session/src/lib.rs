@@ -315,8 +315,7 @@ impl ProjectSession {
         inner.record();
         let revision = inner.editor.revision;
         if inner.editor.open(timeline_id)? {
-            let first = if inner.only_opened.1 == revision { inner.only_opened.0 } else { revision };
-            inner.only_opened = (first, inner.editor.revision);
+            inner.only_opened_since(revision);
             inner.ui = UiContext::default();
             inner.changed(Origin::Opened);
             inner.schedule()?;
@@ -484,6 +483,12 @@ impl Inner {
         Ok(())
     }
 
+    /// The project differs from what it was at `revision` only in which timeline is open.
+    fn only_opened_since(&mut self, revision: u64) {
+        let first = if self.only_opened.1 == revision { self.only_opened.0 } else { revision };
+        self.only_opened = (first, self.editor.revision);
+    }
+
     fn user_editable(&mut self) -> Result<()> {
         self.expire()?;
         self.writable()?;
@@ -540,6 +545,7 @@ impl Inner {
         };
         let action = (!continues).then(|| history::action(&cmds));
         let before = self.editor.project.clone();
+        let revision = self.editor.revision;
         let mut outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.editor.apply_batch_checked(cmds, coalesce, |project| validate_since(project, &before))
         }))
@@ -550,6 +556,7 @@ impl Inner {
         let told = tell.map(|tell| tell(&before, &self.editor.project, &outcome)).unwrap_or_default();
         if self.editor.project.same_as(&before) {
             if self.editor.project.open_timeline() != before.open_timeline() {
+                self.only_opened_since(revision);
                 self.changed(origin);
             }
         } else {

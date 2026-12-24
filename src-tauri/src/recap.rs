@@ -74,7 +74,11 @@ pub async fn start_recap(
             )
         }))
         .unwrap_or_else(|p| Err(crashed(&p)));
-        rep.finish(result.map(|_| Some(out.to_string_lossy().into_owned())), cancel.load(Ordering::Relaxed));
+        let result = result.map(|note| {
+            rep.note(note);
+            Some(out.to_string_lossy().into_owned())
+        });
+        rep.finish(result, cancel.load(Ordering::Relaxed));
         unregister(&worker, &job_id);
     });
     if let Err(error) = spawned {

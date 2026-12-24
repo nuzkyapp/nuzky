@@ -349,6 +349,20 @@ impl Project {
         project
     }
 
+    /// This project with its timeline `id` as `made` has it, open, and the media `made` brings. The other timelines and
+    /// everything the timelines share stay as they are here.
+    pub fn with_timeline(&self, id: &str, made: &Project) -> Result<Project> {
+        let mut project = self.viewing(id)?;
+        project.put_content(made.viewing(id)?.take_content());
+        for asset in &made.assets {
+            if project.asset(&asset.id).is_none() {
+                project.assets.push(asset.clone());
+            }
+        }
+        project.version = project.format();
+        Ok(project)
+    }
+
     /// The project as it is kept to compare: with its first timeline open, whichever the user has open.
     pub fn settled(&self) -> Cow<'_, Project> {
         match self.timelines.first() {

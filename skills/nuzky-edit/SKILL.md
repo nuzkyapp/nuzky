@@ -159,7 +159,7 @@ One timeline is open: the app shows it, and every tool works on it unless told o
 4. To only look, pass `timeline` (an id or a name) to get_state, get_transcript, get_cuts, get_chapters, inspect_frames or inspect_thumbnail. Any other tool answers TIMELINE_NOT_OPEN: open it in your run first. Clip ids belong to one timeline.
 5. To export several, call `export_video` once for each with `timeline`, each to its own new file named after it.
 
-`renameTimeline`, `moveTimeline` and `deleteTimeline` do what they say; delete one only when the user asks. removeAsset takes the media out of every timeline, so check that no other uses it. Undo, `undo_run` and `undo_to` cover the whole project: `timelines_changed` in their result names the timelines they opened, changed or removed. `export_timeline` and `save_template` take one timeline and name the others in `left_out`. When the user wants several reels found in a long recording, propose_reels and make_reels still make each a project of its own.
+`renameTimeline`, `moveTimeline` and `deleteTimeline` do what they say; delete one only when the user asks. removeAsset takes the media out of every timeline, so check that no other uses it. Undo, `undo_run` and `undo_to` cover the whole project (a version several agents made covers its timeline): `timelines_changed` in their result names the timelines they opened, changed or removed. `export_timeline` and `save_template` take one timeline and name the others in `left_out`. When the user wants several reels found in a long recording, propose_reels and make_reels still make each a project of its own.
 
 ## Hook variants
 

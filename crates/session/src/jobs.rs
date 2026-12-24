@@ -32,6 +32,8 @@ pub struct JobState {
     pub run_id: Option<String>,
     pub kind: &'static str,
     pub stamp: Stamp,
+    /// The timeline it was started on, in a project with several.
+    pub timeline: Option<Value>,
     pub status: &'static str,
     pub progress: Option<f32>,
     pub phase: &'static str,
@@ -56,11 +58,15 @@ impl JobState {
             (elapsed >= 5.0 && progress - initial >= 0.03)
                 .then(|| (elapsed * f64::from(1.0 - progress) / f64::from(progress - initial)) as u64)
         });
-        json!({"job_id": self.id, "kind": self.kind, "revision": self.stamp.revision,
+        let mut job = json!({"job_id": self.id, "kind": self.kind, "revision": self.stamp.revision,
             "session_epoch": self.stamp.session_epoch, "status": self.status,
             "progress": self.progress, "phase": self.phase, "cancel_requested": self.cancel.load(Ordering::Relaxed),
             "elapsed_s": now.duration_since(self.started).as_secs(), "remaining_s": remaining,
-            "owner": self.owner, "run_id": self.run_id, "error": self.error})
+            "owner": self.owner, "run_id": self.run_id, "error": self.error});
+        if let Some(timeline) = &self.timeline {
+            job["timeline"] = timeline.clone();
+        }
+        job
     }
 
     fn json(&self) -> Value {
@@ -190,6 +196,7 @@ impl Jobs {
             run_id: run_id.map(str::to_owned),
             kind,
             stamp,
+            timeline: None,
             status: "running",
             progress: None,
             phase: "starting",
@@ -267,6 +274,13 @@ impl Jobs {
             let _ = worker.join();
         }
         Ok(response)
+    }
+
+    /// Says which timeline the job `id` was started on, for every answer about it.
+    pub fn started_on(&self, id: &str, timeline: Option<Value>) {
+        if let Some(job) = self.entries.lock().unwrap().get(id) {
+            job.lock().unwrap().timeline = timeline;
+        }
     }
 
     pub fn get(&self, id: &str, cancel: bool) -> Result<Value> {
