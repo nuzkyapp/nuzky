@@ -17,7 +17,7 @@
         {
           "name": "get_state",
           "summary": "The project as it is now: its media, tracks and clips, canvas, open run and revision. Read it before the first edit and whenever a call says something changed.",
-          "output": "`assets`, `tracks` with their `clips`, `canvas`, `duration_us`, `revision`, `open_run`, `selection` and more. A clip is a row of its `id`, `startUs`, `durationUs`, its `text` or `sourceInUs`, and its other settings where they are not the usual ones or the track's `shared_` ones. Long projects leave out the clips of a track; ask for those with `range`, and for whole clips with `clip_ids`. A project with several timelines also lists `timelines`, with which one is `open`.",
+          "output": "`assets`, `tracks` with their `clips`, `canvas`, `duration_us`, `revision`, `open_run`, `selection` and more. A clip is a row of its `id`, `startUs`, `durationUs`, its `text` or `sourceInUs`, and its other settings where they are not the usual ones or the track's `shared_` ones. Long projects leave out the clips of a track; ask for those with `range`, and for whole clips with `clip_ids`. `untranscribed` lists the heard files whose speech is not transcribed yet. A project with several timelines also lists `timelines`, with which one is `open`.",
           "errors": ["UNKNOWN_TIMELINE"],
           "arguments": {},
           "result": {
@@ -59,7 +59,8 @@
               }
             ],
             "undo_run_id": null,
-            "unlinked": false
+            "unlinked": false,
+            "untranscribed": ["ASSET_ID"]
           }
         },
         {

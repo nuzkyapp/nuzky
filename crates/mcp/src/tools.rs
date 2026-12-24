@@ -508,7 +508,9 @@ impl Backend {
                     compact::omit_clips_over(&mut value, clips, MAX_STATE_CHARS);
                 }
                 if unfiltered {
-                    video_map::start(&self.host, &self.client.id, &self.media_project(&state.project), state);
+                    let project = self.media_project(&state.project);
+                    value["untranscribed"] = json!(transcript::to_transcribe(&project, &self.host.transcripts));
+                    video_map::start(&self.host, &self.client.id, &project, state);
                 }
                 Ok(value)
             }

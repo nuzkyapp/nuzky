@@ -1563,8 +1563,9 @@ fn a_rough_cut_cuts_captions_and_exports_in_one_call_and_one_undo_step() {
     let run = c.call("begin_run", json!({"label":"place"}))["run_id"].clone();
     let asset_id = c.call("import_media", json!({"run_id":run,"paths":[video]}))["asset_ids"][0].clone();
     c.call("apply_edits", json!({"run_id":run,"request_id":"place","edits":[{"type":"addClip","assetId":asset_id}]}));
-    let asset: nuzky_engine::model::Asset =
-        serde_json::from_value(c.call("get_state", json!({}))["assets"][0].clone()).unwrap();
+    let state = c.call("get_state", json!({}));
+    assert_eq!(state["untranscribed"], json!([asset_id]));
+    let asset: nuzky_engine::model::Asset = serde_json::from_value(state["assets"][0].clone()).unwrap();
     let store = TranscriptStore::at(c.dir.join("data/nuzky/transcripts")).unwrap();
     let record = Record {
         version: VERSION,
@@ -1595,6 +1596,7 @@ fn a_rough_cut_cuts_captions_and_exports_in_one_call_and_one_undo_step() {
     assert!(!cut["cuts"]["problems"].to_string().contains("takes part of"), "{cut}");
     let state = c.call("get_state", json!({}));
     assert!(state["open_run"].is_null(), "{state}");
+    assert_eq!(state["untranscribed"], json!([]));
     let texts = c.call("get_transcript", json!({"detail": "sentences"}))["sentences"][0]["text"].clone();
     assert_eq!(texts, "Kamera stojí pevně.", "{cut}");
     assert!(state["tracks"].as_array().unwrap().iter().any(|t| t["name"] == "Captions"), "{state}");
