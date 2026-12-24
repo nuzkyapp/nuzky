@@ -4,13 +4,13 @@ import { checkFaces, useFaces } from "../../lib/faces";
 import { useFollow } from "../../lib/follow";
 import { useReframe } from "../../lib/reframe";
 import { isLook, scaleStyle } from "../../lib/presets";
-import { translateBlocked, translateCaptions, useAgent } from "../../lib/agent";
+import { translateCaptions } from "../../lib/agent";
 import { PHRASE_WORDS, startSpeech, useSpeech } from "../../lib/speech";
 import { type CaptionLook, builtInStyles, forTrack } from "../../lib/textStyle";
 import { languageName, speaks, speechBlocker } from "../../lib/transcript";
 import { MAIN_TRACK, isCaptionTrack, isSpeechCaptionTrack, presetOver, useCanvasUnit, useEditor } from "../../lib/store";
 import type { CaptionPreset, Clip, Track } from "../../lib/types";
-import { CaptionLanguages, useSpeechLanguage } from "./CaptionLanguages";
+import { CaptionLanguages, useSpeechLanguage, useTranslateBlocked } from "./CaptionLanguages";
 import { MyStyles, StyleTile, useGenerateSource, useMyStyles, type Tile } from "../inspector/CaptionStyles";
 import { showCaptionText } from "../inspector/Inspector";
 import { showInspector } from "../../lib/dock";
@@ -279,9 +279,7 @@ function editStyle(track: Track) {
 
 /** Translates the speech captions again into the language of the translation picked, replacing it. */
 function TranslateAgain({ language }: { language: string }) {
-  useAgent((s) => s.status);
-  useAgent((s) => s.agent);
-  const blocked = translateBlocked();
+  const blocked = useTranslateBlocked();
   const name = languageName(language);
   return (
     <>
