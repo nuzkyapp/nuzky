@@ -585,7 +585,7 @@ pub struct Transcribe {
 pub struct GetTranscript {
     /// Half-open timeline interval; word indices remain global.
     pub range_us: Option<[i64; 2]>,
-    /// sentences leaves out the times of single words and the pauses, to read a long video cheaply.
+    /// sentences instead of words, to read a long video cheaply.
     pub detail: Option<TranscriptDetail>,
     /// Sentences per page, 1-500 (100 with a cursor); a page also ends at about 45000 characters.
     pub limit: Option<usize>,
