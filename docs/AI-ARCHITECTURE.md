@@ -241,6 +241,8 @@ The reel, four runs before and four after in turns, input tokens and in brackets
 | Of the input, the answers of text_styles | 51,000 | 6,300 | 74,000 | 9,000 |
 | Runs that moved what they had just added without a look | 4 of 4 | 0 of 4 | 4 of 4 | 0 of 4 |
 
+All 16 passed their checks. Every ChatGPT run after the change took less than every one before; one of Claude's four after the change cost as much as before, as it put the title on two lines afterwards. A fresh Claude Opus 5.6 rated the 16 reels without knowing which was which: 6.1 of 10 before and after, the titles 6.3 and 6.0, the pictures 6.4 and 6.3. Seven of eight titles had the same yellow box before and seven of eight after, so the shorter list made the choice neither better nor worse.
+
 ### Which tools a conversation gets
 
 Since 24 Dec 2026 the panel's own ChatGPT and Claude turns no longer add every tool the conversation names. The guide names many a tool only for a case that may never come, so the cut topic brought eight tools of 19,700 characters where a rough cut calls `analyze` and `rough_cut`, 8,100 characters.
