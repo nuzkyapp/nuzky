@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result};
+use nuzky_engine::media;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 use nuzky_vision::speak::Made;
 use nuzky_vision::speak::{Person, Voice};
@@ -97,7 +98,9 @@ pub fn remove(id: &str, cache: &Path) -> Result<()> {
     let own = format!("{id}-");
     let said: Vec<PathBuf> =
         files("speech").into_iter().filter(|(name, _)| name.starts_with(&own)).map(|(_, path)| path).collect();
-    let keys: Vec<String> = said.iter().map(|path| nuzky_engine::media::file_key(&path.to_string_lossy())).collect();
+    // Named as `media::probe` names the source of a sound that is played.
+    let key = |path: &PathBuf| media::file_key(&media::real_path(path).ok()?.to_string_lossy()).into();
+    let keys: Vec<String> = said.iter().filter_map(key).collect();
     let played = files("pcm").into_iter().filter(|(name, _)| keys.iter().any(|key| name.contains(key)));
     for path in played.map(|(_, path)| path).chain(said.iter().cloned()).chain(paths(id)) {
         match std::fs::remove_file(&path) {
