@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::anim::EASES;
@@ -116,7 +116,7 @@ pub enum Pivot {
     Frac([f32; 2]),
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(untagged)]
 pub enum SpanSpec {
     Plain(String),
@@ -132,7 +132,7 @@ impl SpanSpec {
     }
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct StyledSpan {
     pub text: String,
@@ -576,8 +576,8 @@ pub fn apply_values(
 }
 
 /// `text` split into spans that keep the old spans' looks on their words, found in order, with the rest plain.
-fn respan(old: &[SpanSpec], text: &str) -> (Vec<Value>, Vec<Option<usize>>) {
-    let mut spans: Vec<Value> = Vec::new();
+fn respan(old: &[SpanSpec], text: &str) -> (Vec<SpanSpec>, Vec<Option<usize>>) {
+    let mut spans = Vec::new();
     let mut moved = Vec::with_capacity(old.len());
     let mut cursor = 0;
     for span in old {
@@ -588,26 +588,14 @@ fn respan(old: &[SpanSpec], text: &str) -> (Vec<Value>, Vec<Option<usize>>) {
             continue;
         };
         if at > cursor {
-            spans.push(Value::String(text[cursor..at].to_owned()));
+            spans.push(SpanSpec::Plain(text[cursor..at].to_owned()));
         }
         moved.push(Some(spans.len()));
-        spans.push(match span {
-            SpanSpec::Plain(t) => Value::String(t.clone()),
-            SpanSpec::Styled(s) => {
-                let mut styled = serde_json::Map::from_iter([("text".to_owned(), Value::String(s.text.clone()))]);
-                if let Some(color) = &s.color {
-                    styled.insert("color".into(), Value::String(color.clone()));
-                }
-                if let Some(weight) = s.weight {
-                    styled.insert("weight".into(), weight.into());
-                }
-                Value::Object(styled)
-            }
-        });
+        spans.push(span.clone());
         cursor = at + words.len();
     }
     if cursor < text.len() || spans.is_empty() {
-        spans.push(Value::String(text[cursor..].to_owned()));
+        spans.push(SpanSpec::Plain(text[cursor..].to_owned()));
     }
     (spans, moved)
 }

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::graphics::anim::{Clock, Track, ease};
+use crate::graphics::anim::{Clock, EASES, Track, ease};
 
 /// What an expression can read, besides the scene's cues.
 #[derive(Clone, Copy, Debug, Default)]
@@ -30,17 +30,6 @@ pub struct Vars {
 }
 
 const NAMES: [&str; 14] = ["t", "end", "i", "n", "I", "px", "py", "pz", "pw", "ph", "u", "v", "pi", "tau"];
-const EASES: [(&str, &str); 9] = [
-    ("linear", "linear"),
-    ("in", "in"),
-    ("out", "out"),
-    ("inOut", "inOut"),
-    ("outQuint", "outQuint"),
-    ("outExpo", "outExpo"),
-    ("outBack", "outBack"),
-    ("spring", "spring"),
-    ("hold", "hold"),
-];
 const FUNCTIONS: [(&str, usize, usize); 29] = [
     ("sin", 1, 1),
     ("cos", 1, 1),
@@ -196,7 +185,7 @@ impl Expr {
                     let args = args as usize;
                     let given = &stack[top - args..top];
                     let dur = given.get(1).copied().unwrap_or(0.6).max(1e-4);
-                    let value = ease(EASES[f as usize].1, (vars.t - given[0]) / dur);
+                    let value = ease(EASES[f as usize], (vars.t - given[0]) / dur);
                     top -= args;
                     stack[top] = value;
                     top += 1;
@@ -516,7 +505,7 @@ impl Parser<'_> {
                 }
             }
         }
-        if let Some(ease) = EASES.iter().position(|e| e.0 == name) {
+        if let Some(ease) = EASES.iter().position(|e| *e == name) {
             if !(1..=2).contains(&count) {
                 return Err(format!("{name}(at, seconds) takes one or two values"));
             }
@@ -524,7 +513,7 @@ impl Parser<'_> {
             return self.emit(Op::Ease(ease as u8, count as u8));
         }
         let Some(k) = FUNCTIONS.iter().position(|f| f.0 == name) else {
-            let known: Vec<&str> = FUNCTIONS.iter().map(|f| f.0).chain(EASES.iter().map(|e| e.0)).collect();
+            let known: Vec<&str> = FUNCTIONS.iter().map(|f| f.0).chain(EASES.iter().copied()).collect();
             return Err(format!("unknown function \"{name}\" (functions: {})", known.join(", ")));
         };
         let (_, least, most) = FUNCTIONS[k];
@@ -606,7 +595,7 @@ pub fn shift_times(text: &str, shift: &impl Fn(f64) -> f64) -> String {
         out.push_str(name);
         at += len;
         let open = text[at..].len() - text[at..].trim_start().len();
-        if !EASES.iter().any(|e| e.0 == name) || !text[at + open..].starts_with('(') {
+        if !EASES.contains(&name) || !text[at + open..].starts_with('(') {
             continue;
         }
         out.push_str(&text[at..at + open + 1]);

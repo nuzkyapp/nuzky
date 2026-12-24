@@ -113,7 +113,7 @@ fn luminance(c: Rgb) -> f32 {
     0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
 }
 
-fn contrast(a: Rgb, b: Rgb) -> f32 {
+pub(super) fn contrast(a: Rgb, b: Rgb) -> f32 {
     let (a, b) = (luminance(a), luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
@@ -291,7 +291,7 @@ fn fit(fonts: &mut Fonts, text: &str, fit: &Fit) -> Words {
     Words { lines, size: laid.size, cut: laid.cut }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Cell {
     rect: Rect,
     color: Rgb,
@@ -1063,7 +1063,7 @@ impl Maker<'_> {
         times: &[Option<f64>],
         path: &str,
     ) -> Result<Beat, String> {
-        let ([w, h], u) = (self.canvas, self.u());
+        let [w, h] = self.canvas;
         let base = match &spec.color {
             None => self.palette.dark,
             Some(name) => self
@@ -1188,10 +1188,8 @@ impl Maker<'_> {
                 cell.rect[3] = edge;
             }
             // The room's edge alone cuts the video off, so a beam opens to the sides before the fields come down.
-            beat.video = quad([-PAST, -PAST, w + PAST, h + PAST]);
-            (beat.room, beat.aim) = (edge, self.beside(edge, over));
-            if share == Some(1.0) {
-                (beat.video, beat.room, beat.aim) = (quad([-PAST, -PAST, w + PAST, h + PAST]), -PAST, None);
+            if share != Some(1.0) {
+                (beat.room, beat.aim) = (edge, self.beside(edge, over));
             }
         } else {
             let wide = ((1.0 - share.unwrap_or(0.568)) * w).round();
@@ -1209,7 +1207,6 @@ impl Maker<'_> {
                 cover,
             });
         }
-        let _ = u;
         Ok(beat)
     }
 
@@ -1279,21 +1276,15 @@ impl Maker<'_> {
         let (columns, rows) = grid(cells, wide > high);
         let numbers = cells.iter().any(|c| c.value.is_some());
         let drawn = cells.iter().any(|c| c.draw.is_some());
-        let each = u * if drawn {
+        let sizes = if drawn {
             [150.0, 240.0]
         } else if numbers {
             [120.0, 190.0]
         } else {
             [84.0, 132.0]
-        }[1];
-        let each = if cells.len() == 1 { each * 1.7 } else { each };
-        let least = u * if drawn {
-            150.0
-        } else if numbers {
-            120.0
-        } else {
-            84.0
         };
+        let [least, each] = sizes.map(|size| u * size);
+        let each = if cells.len() == 1 { each * 1.7 } else { each };
         let inner = bottom - first;
         let wanted = match (cells.is_empty(), title.is_some()) {
             (true, _) => 0.0,
@@ -1356,17 +1347,7 @@ impl Maker<'_> {
                 // The things get a field of their own under the words.
                 let p = &self.palette;
                 beat.ground = if beat.base == p.main || beat.base == p.accent { p.dark } else { p.main };
-                beat.cells = vec![Cell {
-                    rect: beat.stage,
-                    color: beat.ground,
-                    value: None,
-                    share: None,
-                    words: None,
-                    text: String::new(),
-                    draw: None,
-                    place: [0.0; 3],
-                    at: None,
-                }];
+                beat.cells = vec![Cell { rect: beat.stage, color: beat.ground, ..Default::default() }];
             }
             return Ok(bottom);
         }
@@ -1420,17 +1401,7 @@ impl Maker<'_> {
             let pad = [if columns == 1 { if self.tall() { 60.0 } else { 64.0 } } else { 26.0 } * u, 22.0 * u];
             let inside = [rect[2] - rect[0] - 2.0 * pad[0], rect[3] - rect[1] - 2.0 * pad[1]];
             let text = spec.text.clone().unwrap_or_default();
-            let mut cell = Cell {
-                rect,
-                color,
-                value: None,
-                share,
-                words: None,
-                text: text.clone(),
-                draw,
-                place: [0.0; 3],
-                at: times[k],
-            };
+            let mut cell = Cell { rect, color, share, text: text.clone(), draw, at: times[k], ..Default::default() };
             let mut room = inside;
             let mut from = [rect[0] + pad[0], rect[1] + pad[1]];
             if let Some(value) = spec.value {
@@ -2042,16 +2013,20 @@ impl Built {
         ink: &mut Ink,
         over: &mut Pixmap,
     ) {
+        let alike = |a: &Beat, b: &Beat| {
+            a.cells.len() == b.cells.len()
+                && a.cells.iter().zip(&b.cells).all(|(a, b)| a.text == b.text && a.color == b.color)
+        };
         for (k, beat) in self.beats.iter().enumerate() {
             if beat.cells.is_empty() || (k > 0 && self.beats[k - 1].cell_key == beat.cell_key) {
                 continue;
             }
-            let leaves = self.beats[k + 1..].iter().find(|b| b.cell_key != beat.cell_key).map(|b| b.start);
+            let next = self.beats[k + 1..].iter().find(|b| b.cell_key != beat.cell_key);
+            let leaves = next.map(|b| b.start);
             // The same cells with other numbers go on from the ones before.
-            let before = (k > 0).then(|| &self.beats[k - 1].cells).filter(|were| {
-                were.len() == beat.cells.len()
-                    && were.iter().zip(&beat.cells).all(|(a, b)| a.text == b.text && a.color == b.color)
-            });
+            let before = (k > 0).then(|| &self.beats[k - 1]).filter(|b| alike(b, beat)).map(|b| &b.cells);
+            // Handed over to the next beat's cell of the same words.
+            let handed = next.is_some_and(|next| t >= next.start && alike(next, beat));
             let columns = beat.cells.iter().filter(|c| (c.rect[1] - beat.cells[0].rect[1]).abs() < 1.0).count();
             for (n, cell) in beat.cells.iter().enumerate() {
                 let late = (n / columns.max(1)) as f64 * 0.12 + (n % columns.max(1)) as f64 * 0.07;
@@ -2062,18 +2037,6 @@ impl Built {
                 // The last hundredths of the way take long, and a gap at the edge reads as a mistake.
                 let open = (open * 1.03).min(1.0);
                 let gone = leaves.map_or(0.0, |leaves| moving(t, leaves + late, MOVE_S));
-                // Handed over to the next beat's cell of the same words.
-                let handed = leaves.is_some_and(|leaves| {
-                    t >= leaves
-                        && self.beats[k + 1..].iter().find(|b| b.cell_key != beat.cell_key).is_some_and(|next| {
-                            next.cells.len() == beat.cells.len()
-                                && next
-                                    .cells
-                                    .iter()
-                                    .zip(&beat.cells)
-                                    .all(|(a, b)| a.text == b.text && a.color == b.color)
-                        })
-                });
                 if handed || (continued.is_some() && t < beat.start) || open <= 0.0 || gone >= 1.0 {
                     continue;
                 }
@@ -2279,11 +2242,9 @@ impl Built {
                 } else {
                     there.into_iter().filter(|x| x.2 > 0.0).map(|(a, b, s)| (a, b, s / whole)).collect()
                 };
-                let count = most;
                 let lands = self.beats[first].start + (LEAD_S - 0.3).max(0.0) + rank as f64 * 0.05;
-                let vars =
-                    Vars { t, end: self.end, i: i as f64, n: count as f64, copy: i as f64, ..Default::default() };
-                let gap = (0.09f64).min(0.6 / count as f64);
+                let vars = Vars { t, end: self.end, i: i as f64, n: most as f64, copy: i as f64, ..Default::default() };
+                let gap = (0.09f64).min(0.6 / most as f64);
                 let on = rising(t, lands + i as f64 * gap, 0.9);
                 let off = moving(t, leaves + i as f64 * gap * 0.3, 0.45);
                 if on <= 0.0 || off >= 1.0 {

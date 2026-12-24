@@ -20,12 +20,12 @@ use crate::export::{
 };
 use crate::gpu::{Draw, Image, Layer, Mask};
 use crate::loudness::{Limiter, db_to_gain};
-use crate::media::{Transfer, init};
+use crate::media::init;
 use crate::model::{
     Adjust, Asset, BOX_RADIUS, Background, CHANNELS, Canvas, Clip, ClipContent, Project, TextAlign, TextStyle, Track,
     TrackKind, Transform, parse_color,
 };
-use crate::render::{Pending, Renderer, WHOLE, Wait, layer_bounds};
+use crate::render::{Pending, Renderer, WHOLE, Wait, layer_bounds, solid};
 use crate::text::TextRenderer;
 
 /// What a recap shows. `cuts` and `words` are on the timeline of `before`.
@@ -486,29 +486,7 @@ fn style(size: f32, color: &str, bold: bool, stroke: f32) -> TextStyle {
 }
 
 fn layer(image: Image, [x, y, w, h]: [f32; 4]) -> Layer {
-    Layer {
-        image,
-        corners: [[x, y], [x + w, y], [x + w, y + h], [x, y + h]],
-        uv_rotation: 0,
-        mirror: false,
-        warp: None,
-        opacity: 1.0,
-        adjust: Adjust::default(),
-        blur: 0.0,
-        clip: None,
-        reveal: None,
-        transfer: Transfer::Sdr,
-        mask: None,
-        shape_masks: Default::default(),
-        matte: None,
-        key: None,
-        effects: Vec::new(),
-        color: Default::default(),
-        vector: None,
-        person: None,
-        fields: None,
-        three: None,
-    }
+    Layer { corners: [[x, y], [x + w, y], [x + w, y + h], [x, y + h]], ..solid(&image, 0, 0) }
 }
 
 /// A box of `color`, its corners rounded by `radius` pixels.
@@ -516,14 +494,7 @@ fn rect(x: f32, y: f32, w: f32, h: f32, color: &str, radius: f32) -> Draw {
     let pixel = parse_color(color).map(|c| (c * 255.0).round() as u8).to_vec();
     let mut rect = layer(Image::new(1, 1, Arc::new(pixel)), [x, y, w, h]);
     if radius > 0.0 {
-        rect.mask = Some(Mask {
-            rect: WHOLE,
-            radius: (2.0 * radius / w.min(h)).min(1.0),
-            border: 0.0,
-            border_color: [0.0; 4],
-            shadow: 0.0,
-            shadow_blur: 0.0,
-        });
+        rect.mask = Some(Mask::plain(WHOLE, (2.0 * radius / w.min(h)).min(1.0)));
     }
     Draw::Layer(rect)
 }
@@ -602,14 +573,7 @@ fn scrim(top: f32, bottom: f32, opacity: f32) -> Draw {
 fn outline(x: f32, y: f32, w: f32, h: f32, width: f32, color: &str) -> Draw {
     let mut draw = rect(x + width, y + width, w - 2.0 * width, h - 2.0 * width, "#00000000", 0.0);
     if let Draw::Layer(layer) = &mut draw {
-        layer.mask = Some(Mask {
-            rect: WHOLE,
-            radius: 1.0,
-            border: width,
-            border_color: parse_color(color),
-            shadow: 0.0,
-            shadow_blur: 0.0,
-        });
+        layer.mask = Some(Mask { border: width, border_color: parse_color(color), ..Mask::plain(WHOLE, 1.0) });
     }
     draw
 }
@@ -769,14 +733,7 @@ impl<'a> Painter<'a> {
         let mut picture = layer(image, [(WIDTH as f32 - dw) / 2.0, (HEIGHT as f32 - dh) / 2.0, dw, dh]);
         picture.adjust = Adjust { exposure: exposure - 0.8 * back, saturation: -0.4 * back, ..Adjust::default() };
         if back > 0.0 {
-            picture.mask = Some(Mask {
-                rect: WHOLE,
-                radius: (56.0 * back / (dw.min(dh) / 2.0)).min(1.0),
-                border: 0.0,
-                border_color: [0.0; 4],
-                shadow: 0.0,
-                shadow_blur: 0.0,
-            });
+            picture.mask = Some(Mask::plain(WHOLE, (56.0 * back / (dw.min(dh) / 2.0)).min(1.0)));
         }
         Ok(Draw::Layer(picture))
     }

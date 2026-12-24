@@ -417,22 +417,49 @@ fn pipeline(
     })
 }
 
-fn texture(
+/// A texture that is drawn into and then read.
+const DRAWN: wgpu::TextureUsages = wgpu::TextureUsages::RENDER_ATTACHMENT.union(wgpu::TextureUsages::TEXTURE_BINDING);
+/// A texture that is written from the CPU and then read.
+const WRITTEN: wgpu::TextureUsages = wgpu::TextureUsages::COPY_DST.union(wgpu::TextureUsages::TEXTURE_BINDING);
+
+fn texture_of(
     device: &wgpu::Device,
-    (width, height): (u32, u32),
+    [width, height, layers]: [u32; 3],
+    levels: u32,
     samples: u32,
     format: wgpu::TextureFormat,
+    usage: wgpu::TextureUsages,
 ) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("three"),
-        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-        mip_level_count: 1,
+        label: Some("drawn"),
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: layers },
+        mip_level_count: levels,
         sample_count: samples,
         dimension: wgpu::TextureDimension::D2,
         format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage,
         view_formats: &[],
     })
+}
+
+/// A texture of `size` to draw into and then read.
+pub(crate) fn texture(device: &wgpu::Device, (w, h): (u32, u32), format: wgpu::TextureFormat) -> wgpu::Texture {
+    texture_of(device, [w, h, 1], 1, 1, format, DRAWN)
+}
+
+/// The texture `slot` of `pool`, whose slots are used from 0 upwards, made anew when its size is not `size`.
+pub(crate) fn pooled(
+    pool: &mut Vec<wgpu::Texture>,
+    slot: usize,
+    device: &wgpu::Device,
+    size: (u32, u32),
+    format: wgpu::TextureFormat,
+) -> wgpu::Texture {
+    if pool.get(slot).is_none_or(|t| (t.width(), t.height()) != size) {
+        let made = texture(device, size, format);
+        if slot == pool.len() { pool.push(made) } else { pool[slot] = made }
+    }
+    pool[slot].clone()
 }
 
 /// Where a layer lies in the frame, 0..1 of it: its corner, and its right and down edges.
@@ -593,21 +620,8 @@ impl Three {
         for pass in [Pass::Solid, Pass::Clear, Pass::Glass] {
             bodies.insert((pass, 0), body_pipeline(device, &globals, &picture, &scene, pass));
         }
-        let blank = device.create_texture_with_data(
-            queue,
-            &wgpu::TextureDescriptor {
-                label: Some("three blank"),
-                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            &[0, 0, 0, 0],
-        );
+        let blank = texture_of(device, [1; 3], 1, 1, wgpu::TextureFormat::Rgba8Unorm, WRITTEN);
+        write(queue, &blank, 0, 1, 1, &[0; 4]);
         Three {
             planes: pipeline(device, &[&globals], &scene, ["nuzky_plane_vs", "nuzky_plane_fs"], &[], over, Some(false)),
             lens: pipeline(device, &[&globals, &depth], &scene, ["nuzky_whole_vs", "nuzky_lens"], &[], sum, None),
@@ -643,16 +657,7 @@ impl Three {
                 ..Default::default()
             }),
             shadows: None,
-            around: device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("three around"),
-                size: wgpu::Extent3d { width: AROUND_SIDE, height: AROUND_SIDE, depth_or_array_layers: 1 },
-                mip_level_count: AROUND_LEVELS,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: COLOR,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            }),
+            around: texture_of(device, [AROUND_SIDE, AROUND_SIDE, 1], AROUND_LEVELS, 1, COLOR, DRAWN),
             blank: blank.create_view(&Default::default()),
             targets: Vec::new(),
             outputs: Vec::new(),
@@ -695,16 +700,7 @@ impl Three {
         let maps = 1 + frame.lights.iter().filter(|l| l.shadow).count() as u32;
         let side = frame.shadow_side;
         if self.shadows.as_ref().is_none_or(|([layers, was], _)| *layers < maps || *was != side) {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("three shadows"),
-                size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: maps.max(2) },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: DEPTH,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
+            let texture = texture_of(device, [side, side, maps.max(2)], 1, 1, DEPTH, DRAWN);
             self.shadows = Some(([maps.max(2), side], texture));
         }
         for batch in &frame.batches {
@@ -950,16 +946,8 @@ impl Three {
             self.whole(encoder, &self.passes.up, &group, &targets.up[level]);
         }
         let overlay = frame.overlay.as_ref().map(|(image, rect)| {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("three overlay"),
-                size: wgpu::Extent3d { width: image.width, height: image.height, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
+            let size = [image.width, image.height, 1];
+            let texture = texture_of(device, size, 1, 1, wgpu::TextureFormat::Rgba8Unorm, WRITTEN);
             write(queue, &texture, 0, image.width, image.height, &image.data);
             (texture.create_view(&Default::default()), *rect)
         });
@@ -1178,16 +1166,7 @@ impl Three {
 
     fn output(&mut self, device: &wgpu::Device, on: &Canvas) -> wgpu::Texture {
         let size = (on.size.0.max(1), on.size.1.max(1));
-        if self.outputs.get(on.slot).is_none_or(|t| (t.width(), t.height()) != size) {
-            let made = texture(device, size, 1, COLOR);
-            if on.slot < self.outputs.len() {
-                self.outputs[on.slot] = made;
-            } else {
-                self.outputs.push(made);
-                return self.outputs[self.outputs.len() - 1].clone();
-            }
-        }
-        self.outputs[on.slot].clone()
+        pooled(&mut self.outputs, on.slot, device, size, COLOR)
     }
 
     fn target(&mut self, size: (u32, u32), device: &wgpu::Device) -> usize {
@@ -1198,7 +1177,9 @@ impl Three {
         if self.targets.len() >= 2 {
             self.targets.remove(0);
         }
-        let make = |size, samples, format| texture(device, size, samples, format).create_view(&Default::default());
+        let make = |(w, h), samples, format| {
+            texture_of(device, [w, h, 1], 1, samples, format, DRAWN).create_view(&Default::default())
+        };
         let mut down = Vec::new();
         let mut side = [size.0, size.1];
         let levels = (size.0.min(size.1) as f32 / 1080.0).log2().round() + GLOW_LEVELS as f32;
@@ -1255,16 +1236,8 @@ impl Three {
                     l.width() == (first.width() >> k).max(1) && l.height() == (first.height() >> k).max(1)
                 };
                 let levels = picture.levels.iter().enumerate().take_while(|(k, l)| fits(*k, l)).count();
-                let texture = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("three picture"),
-                    size: wgpu::Extent3d { width: first.width(), height: first.height(), depth_or_array_layers: 1 },
-                    mip_level_count: levels as u32,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                    view_formats: &[],
-                });
+                let size = [first.width(), first.height(), 1];
+                let texture = texture_of(device, size, levels as u32, 1, wgpu::TextureFormat::Rgba8Unorm, WRITTEN);
                 for (k, level) in picture.levels.iter().take(levels).enumerate() {
                     write(queue, &texture, k as u32, level.width(), level.height(), level.data());
                 }

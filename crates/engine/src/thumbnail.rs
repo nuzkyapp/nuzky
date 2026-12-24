@@ -12,8 +12,8 @@ use ff::util::{color, format::Pixel, frame};
 use ffmpeg_next as ff;
 
 use crate::gpu::{Draw, Image, Layer, Mask};
-use crate::media::{Transfer, init, set_sws_colorspace};
-use crate::model::{Adjust, AssetKind, Canvas, Clip, Crop, Project, Thumbnail, TrackKind, Transform, parse_color};
+use crate::media::{init, set_sws_colorspace};
+use crate::model::{AssetKind, Canvas, Clip, Crop, Project, Thumbnail, TrackKind, Transform, parse_color};
 use crate::render::{
     BACKGROUND_MAX_RADIUS, MAX_TEXT_SCALE, Quad, Renderer, WHOLE, Wait, quad, settled, small_image, solid,
     visible_clips,
@@ -305,37 +305,8 @@ fn step(image: &Image, size: (f32, f32)) -> usize {
 
 /// An image drawn on `corners`, showing the part `rect` (left, top, right and bottom in 0..1) of it.
 fn layer(image: Image, corners: Quad, opacity: f32, rect: [f32; 4]) -> Layer {
-    let mask = (rect != WHOLE).then_some(Mask {
-        rect,
-        radius: 0.0,
-        border: 0.0,
-        border_color: [0.0; 4],
-        shadow: 0.0,
-        shadow_blur: 0.0,
-    });
-    Layer {
-        image,
-        corners,
-        uv_rotation: 0,
-        mirror: false,
-        warp: None,
-        opacity,
-        adjust: Adjust::default(),
-        blur: 0.0,
-        clip: None,
-        reveal: None,
-        transfer: Transfer::Sdr,
-        mask,
-        shape_masks: Default::default(),
-        matte: None,
-        key: None,
-        effects: Vec::new(),
-        color: Default::default(),
-        vector: None,
-        person: None,
-        fields: None,
-        three: None,
-    }
+    let mask = (rect != WHOLE).then_some(Mask::plain(rect, 0.0));
+    Layer { corners, opacity, mask, ..solid(&image, 0, 0) }
 }
 
 /// Averages `step` × `step` blocks; the GPU's bilinear filter then only has to shrink by less than two. Colour is

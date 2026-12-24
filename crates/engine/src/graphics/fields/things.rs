@@ -575,6 +575,16 @@ pub fn eye(e: &Eye, world: Transform, target: &mut Pixmap) {
     let lx = |k: f32| x - w / 2.0 + w * k;
     let (upper, lower) = (|k: f32| y - 4.0 * h * k * (1.0 - k), |k: f32| y + 4.0 * h * k * (1.0 - k));
     let rnd = |n: f32| ((n * 127.1 + 311.7).sin() * 43758.547).rem_euclid(1.0);
+    let almond = |p: &mut PathBuilder| {
+        p.move_to(x - w / 2.0, y);
+        p.quad_to(x, y - h * 2.0, x + w / 2.0, y);
+        p.quad_to(x, y + h * 2.0, x - w / 2.0, y);
+        p.close();
+    };
+    let mut path = PathBuilder::new();
+    almond(&mut path);
+    let (Some(path), Some(mut mask)) = (path.finish(), Mask::new(target.width(), target.height())) else { return };
+    mask.fill_path(&path, FillRule::Winding, true, world);
     let mut fill = |build: &dyn Fn(&mut PathBuilder), color: Rgb, alpha: f32, mask: Option<&Mask>| {
         let mut path = PathBuilder::new();
         build(&mut path);
@@ -600,27 +610,9 @@ pub fn eye(e: &Eye, world: Transform, target: &mut Pixmap) {
             None,
         );
     }
-    let almond = |p: &mut PathBuilder| {
-        p.move_to(x - w / 2.0, y);
-        p.quad_to(x, y - h * 2.0, x + w / 2.0, y);
-        p.quad_to(x, y + h * 2.0, x - w / 2.0, y);
-        p.close();
-    };
     fill(&almond, e.white, 1.0, None);
-    let mut path = PathBuilder::new();
-    almond(&mut path);
-    let (Some(path), Some(mut mask)) = (path.finish(), Mask::new(target.width(), target.height())) else { return };
-    mask.fill_path(&path, FillRule::Winding, true, world);
-    let mut fill = |build: &dyn Fn(&mut PathBuilder), color: Rgb, alpha: f32| {
-        let mut path = PathBuilder::new();
-        build(&mut path);
-        let Some(path) = path.finish() else { return };
-        let mut paint = solid(color);
-        paint.shader.apply_opacity(alpha);
-        target.fill_path(&path, &paint, FillRule::EvenOdd, world, Some(&mask));
-    };
     let (ix, iy, r) = (x + e.look[0] * w * 0.2, y + e.look[1] * w * 0.09, w * 0.205);
-    fill(&|p| p.push_circle(ix, iy, r), e.iris, 1.0);
+    fill(&|p| p.push_circle(ix, iy, r), e.iris, 1.0, Some(&mask));
     fill(
         &|p| {
             p.push_circle(ix, iy, r);
@@ -628,6 +620,7 @@ pub fn eye(e: &Eye, world: Transform, target: &mut Pixmap) {
         },
         e.pupil,
         0.3,
+        Some(&mask),
     );
     for i in 0..30 {
         let n = i as f32;
@@ -642,11 +635,12 @@ pub fn eye(e: &Eye, world: Transform, target: &mut Pixmap) {
             },
             e.pupil,
             0.42,
+            Some(&mask),
         );
     }
-    fill(&|p| p.push_circle(ix, iy, w * 0.098), e.pupil, 1.0);
-    fill(&|p| p.push_circle(ix + w * 0.052, iy - w * 0.056, w * 0.03), [1.0; 3], 1.0);
-    fill(&|p| p.push_circle(ix - w * 0.05, iy + w * 0.055, w * 0.012), [1.0; 3], 0.55);
+    fill(&|p| p.push_circle(ix, iy, w * 0.098), e.pupil, 1.0, Some(&mask));
+    fill(&|p| p.push_circle(ix + w * 0.052, iy - w * 0.056, w * 0.03), [1.0; 3], 1.0, Some(&mask));
+    fill(&|p| p.push_circle(ix - w * 0.05, iy + w * 0.055, w * 0.012), [1.0; 3], 0.55, Some(&mask));
     let mut cover = |open: f32, color: Rgb, alpha: f32| {
         fill(
             &|p| {
@@ -662,6 +656,7 @@ pub fn eye(e: &Eye, world: Transform, target: &mut Pixmap) {
             },
             color,
             alpha,
+            Some(&mask),
         );
     };
     let open = 0.9 * e.open;
