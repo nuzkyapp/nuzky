@@ -304,7 +304,8 @@ fn every_request_begins_with_the_one_before_it() {
         assert_eq!(input(i)[..input(i - 1).len()], input(i - 1)[..], "request {i}");
         assert_eq!(requests[i]["tools"][0], requests[0]["tools"][0], "request {i}");
     }
-    let added = input(1).last().unwrap();
+    let added = &input(1)[input(1).len() - 2];
+    assert_eq!(input(1).last().unwrap()["type"], "function_call_output", "the cache reaches up to it");
     assert_eq!((&added["type"], &added["role"]), (&json!("additional_tools"), &json!("developer")));
     assert_eq!(added["tools"][0]["name"], "nuzky");
     assert_eq!(added["tools"][0]["tools"][0]["name"], "reframe");

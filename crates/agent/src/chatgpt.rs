@@ -175,7 +175,9 @@ fn converse(
     for _ in 0..MAX_ROUNDS {
         let mut tools = Vec::new();
         if !question {
-            items.extend(addition(&req.tools, items));
+            if let Some(addition) = addition(&req.tools, items) {
+                items.insert(unsent(items), addition);
+            }
             let first: Vec<&Value> = req.tools.as_array().into_iter().flatten().filter(|tool| always(tool)).collect();
             tools.push(namespace(first.into_iter().chain([&more("OpenAI")])));
         }
@@ -528,6 +530,13 @@ fn addition(tools: &Value, items: &[Value]) -> Option<Value> {
     (!names.is_empty()).then(|| json!({"type": ADDITION, "role": "developer", "tools": names}))
 }
 
+/// Where the answers and messages begin that the next request sends for the first time. An addition goes before them, as
+/// OpenAI's cache reaches up to the last of them: after it, the tools would be read in full once more.
+fn unsent(items: &[Value]) -> usize {
+    let new = |item: &Value| item["type"] == "function_call_output" || item["role"] == "user";
+    items.iter().rposition(|item| !new(item)).map_or(0, |last| last + 1)
+}
+
 /// The conversation as a request carries it: each addition of tools with their definitions, where it happened. What
 /// comes before it stays the same, so OpenAI's prompt cache still has it; a longer `tools` would start it over.
 fn sent(tools: &Value, items: &[Value]) -> Vec<Value> {
@@ -538,7 +547,8 @@ fn sent(tools: &Value, items: &[Value]) -> Vec<Value> {
                 return Some(item.clone());
             }
             let names = item["tools"].as_array()?;
-            let added: Vec<&Value> = tools.as_array()?.iter().filter(|tool| names.contains(&tool["name"])).collect();
+            let added: Vec<&Value> =
+                tools.as_array()?.iter().filter(|tool| !always(tool) && names.contains(&tool["name"])).collect();
             (!added.is_empty())
                 .then(|| json!({"type": ADDITION, "role": "developer", "tools": [namespace(added.into_iter())]}))
         })

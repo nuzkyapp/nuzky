@@ -146,7 +146,14 @@ fn converse(
     for _ in 0..MAX_ROUNDS {
         let addition = addition(&req.tools, messages);
         let mut sent = messages.clone();
-        sent.extend(addition.clone());
+        // Marked here only: the mark on the whole request ends before a system message, so the added tools would be read in
+        // full once more.
+        sent.extend(addition.clone().map(|mut addition| {
+            if let Some(last) = addition["content"].as_array_mut().and_then(|blocks| blocks.last_mut()) {
+                last["cache_control"] = cache.clone();
+            }
+            addition
+        }));
         let mut body = json!({
             "model": req.model,
             "max_tokens": MAX_TOKENS,
