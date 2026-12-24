@@ -61,7 +61,8 @@ try {
   }
   const sign = ['--force', '--timestamp', '--sign', signing.identity, ...(keychain ? ['--keychain', keychain] : [])];
   const frameworks = path.join(app, 'Contents/Frameworks');
-  for (const name of readdirSync(frameworks).filter((name) => name.endsWith('.dylib'))) {
+  // The libraries, and nuzky-speaker, a program of its own: Apple notarizes nothing with a part signed otherwise.
+  for (const name of readdirSync(frameworks)) {
     run('codesign', [...sign, '--options', 'runtime', path.join(frameworks, name)]);
   }
   // The hardened runtime lets the app use the microphone, for voiceovers, only with this entitlement.

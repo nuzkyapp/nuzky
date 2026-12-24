@@ -31,12 +31,13 @@ export function VoicesSection() {
 function VoiceRow({ voices }: { voices: VoiceInfo[] }) {
   const [voice] = voices;
   const names = LIST.format(voices.map((v) => v.name));
-  const job = useEditor((s) => s.jobs[voiceJob(voice.id)]);
-  const running = job?.status === "running";
-  const notDownloaded = useReadAloud((s) => s.notDownloaded[voice.id]);
+  // Any of them may be the one that downloads what they share.
+  const job = useEditor((s) => voices.map((v) => s.jobs[voiceJob(v.id)]).find((j) => j?.status === "running"));
+  const running = !!job;
+  const notDownloaded = useReadAloud((s) => s.notDownloaded[voice.model]);
   const [kept, setKept] = useState<string | null>(null);
   const here = voices.some((v) => v.downloadMb === 0);
-  const started = !here && voice.downloadMb < voice.sizeMb;
+  const started = !here && voice.started;
   const [got, whole] = [voice.sizeMb - voice.downloadMb, voice.sizeMb].map((mb) => formatBytes(mb * 1e6));
   const state = here ? "" : started ? `, ${got} downloaded` : voice.optional ? ", not downloaded" : ", downloaded when one first reads";
   const remove = async () => {
@@ -47,6 +48,7 @@ function VoiceRow({ voices }: { voices: VoiceInfo[] }) {
       setKept(plainError(errorText(e)));
     }
   };
+  const refused = !here && !started ? voice.notHere : null;
   const error = running ? null : (kept ?? (here ? null : notDownloaded));
   return (
     <div className="flex flex-col gap-2 border-t border-white/[.06] px-3.5 py-2.5 first:border-t-0">
@@ -54,7 +56,8 @@ function VoiceRow({ voices }: { voices: VoiceInfo[] }) {
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="text-[13px] font-medium text-fg">{names}</span>
           <span className="tabular text-[12px] text-muted">
-            {voice.speaks.split(" (")[0]} · {whole}
+            {voice.natural && "Natural, "}
+            {LIST.format([...new Set(voices.map((v) => v.speaks.split(" (")[0]))])} · {whole}
             {state}
           </span>
         </div>
@@ -65,7 +68,7 @@ function VoiceRow({ voices }: { voices: VoiceInfo[] }) {
           </Button>
         ) : (
           <>
-            {!here && voice.optional && (
+            {!here && voice.optional && !voice.notHere && (
               <Button className="h-7 text-[12px]" aria-label={`${started ? "Continue downloading" : "Download"} ${names}`} onClick={() => (setKept(null), askForVoice(voice))}>
                 {started ? "Continue" : "Download…"}
               </Button>
@@ -78,6 +81,7 @@ function VoiceRow({ voices }: { voices: VoiceInfo[] }) {
           </>
         )}
       </div>
+      {refused && <p className="text-[12px] leading-4 text-muted">{refused}</p>}
       {running && <ProgressBar value={job.progress} label={`Downloading ${names}`} />}
       {error && (
         <p role="alert" className="flex gap-1.5 text-[12px] text-fg">

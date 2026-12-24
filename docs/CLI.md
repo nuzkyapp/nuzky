@@ -586,13 +586,14 @@ The voices that can read a text aloud.
 nuzky voices
 ```
 
-the voices of read-aloud with their languages, as JSON
+the voices of read-aloud as JSON: their languages, what each downloads and takes\
+and whether it runs on this computer
 
 **Not settled yet:** Added after Nuzky 0.1.21. The voices can change.
 
 **Writes:** Nothing.
 
-**Output:** JSON on the standard output: each voice with its `id`, language, size and whether it is `downloaded`.
+**Output:** JSON on the standard output: each voice with its `id`, language, size, whether it is `downloaded`, whether it is `natural`, the memory it takes and, when it cannot run on this computer, why in `not_here`.
 
 **Errors:** None.
 
@@ -633,7 +634,7 @@ downloads the model of a voice; one with terms of use prints them and is downloa
 
 **Output:** Progress on the standard error, and the terms of a voice that has them.
 
-**Errors:** The voice has terms and `--agree-to-terms` is missing, or there is no room on the disk.
+**Errors:** The voice cannot run on this computer, it has terms and `--agree-to-terms` is missing, or there is no room on the disk.
 
 **Example**
 
@@ -750,7 +751,7 @@ nuzky read-aloud <project.json> <text | @file | -> --voice <voice id> [--at <sec
 
 a voice reads the text, that of a file or of the standard input aloud on this computer; the speech goes on an audio\
 track at &lt;seconds&gt;, 0 by default, with captions of its words when asked for, and the project is saved, which must\
-not be open in Nuzky; downloads an English voice first, a Czech one has to be downloaded with nuzky voices
+not be open in Nuzky; downloads a light English voice first, the others have to be downloaded with nuzky voices
 
 ```text
 nuzky read-aloud <project.json> <text | @file | -> --clip <clip id> [--voice <voice id>] [--captions]

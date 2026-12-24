@@ -1,0 +1,129 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 42ea8ce..dd12646 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -4368,3 +4368,8 @@ if (ENGINE_BUILD_EXAMPLES)
+         target_link_libraries(model_spec_download_demo PRIVATE OpenMP::OpenMP_CXX)
+     endif()
+ endif()
++
++add_executable(nuzky-speaker app/speaker.cpp src/capi/audiocpp.cpp)
++target_link_libraries(nuzky-speaker PRIVATE engine_runtime ggml cjson_vendor)
++target_include_directories(nuzky-speaker PRIVATE include)
++target_compile_definitions(nuzky-speaker PRIVATE AUDIOCPP_VERSION_STRING="${AUDIOCPP_VERSION}")
+diff --git a/model_specs/moss_tts_local.json b/model_specs/moss_tts_local.json
+index 63a629e..118ed67 100644
+--- a/model_specs/moss_tts_local.json
++++ b/model_specs/moss_tts_local.json
+@@ -46,6 +46,19 @@
+   ],
+   "options": {
+     "request": [
++      {
++        "name": "reference_codes",
++        "type": "string",
++        "description": "Codes of a reference voice, frame after frame, in place of its recording.",
++        "required": false
++      },
++      {
++        "name": "return_reference_codes",
++        "type": "bool",
++        "description": "Answer the codes of the reference voice as text.",
++        "required": false,
++        "default": false
++      },
+       {
+         "name": "max_tokens",
+         "type": "int",
+diff --git a/src/models/moss/moss_tts_local/backbone.cpp b/src/models/moss/moss_tts_local/backbone.cpp
+index e3b6724..e658016 100644
+--- a/src/models/moss/moss_tts_local/backbone.cpp
++++ b/src/models/moss/moss_tts_local/backbone.cpp
+@@ -67,6 +67,7 @@ void validate_weight_storage_type(assets::TensorStorageType storage_type) {
+         case assets::TensorStorageType::F16:
+         case assets::TensorStorageType::BF16:
+         case assets::TensorStorageType::Q8_0:
++        case assets::TensorStorageType::Q4_K:
+             return;
+         default:
+             throw std::runtime_error(
+diff --git a/src/models/moss/moss_tts_local/session.cpp b/src/models/moss/moss_tts_local/session.cpp
+index 76dad70..cafef4c 100644
+--- a/src/models/moss/moss_tts_local/session.cpp
++++ b/src/models/moss/moss_tts_local/session.cpp
+@@ -227,6 +227,33 @@ MossGenerationOptions generation_options_from_request(const runtime::TaskRequest
+     return options;
+ }
+ 
++// Reference codes a caller kept instead of the recording: the numbers of each frame one after another, between commas.
++std::vector<std::vector<int32_t>> parse_reference_codes(const std::string & text, int64_t num_codebooks) {
++    std::vector<std::vector<int32_t>> codes(static_cast<size_t>(num_codebooks));
++    size_t at = 0;
++    size_t count = 0;
++    while (at < text.size()) {
++        size_t used = 0;
++        codes[count % codes.size()].push_back(std::stoi(text.substr(at, 12), &used));
++        ++count;
++        at += used + 1;
++    }
++    if (count == 0 || count % codes.size() != 0) {
++        throw runtime::InvalidRequestError("MOSS-TTS-Local reference_codes must hold whole frames");
++    }
++    return codes;
++}
++
++std::string format_reference_codes(const std::vector<std::vector<int32_t>> & codes) {
++    std::string text;
++    for (size_t frame = 0; !codes.empty() && frame < codes.front().size(); ++frame) {
++        for (const auto & codebook : codes) {
++            text += (text.empty() ? "" : ",") + std::to_string(codebook[frame]);
++        }
++    }
++    return text;
++}
++
+ }  // namespace
+ 
+ MossTTSLocalSession::MossTTSLocalSession(
+@@ -255,6 +282,8 @@ MossTTSLocalSession::MossTTSLocalSession(
+             kEncoderGraphArenaBytes,
+             kCodecGraphArenaBytes,
+             true,
++            // As the package holds them: widened to F32, the decoder alone took 4 GB.
++            engine::assets::TensorStorageType::Native,
+         });
+     generator_ = std::make_unique<MossGenerator>(
+         assets_,
+@@ -302,8 +331,9 @@ runtime::TaskResult MossTTSLocalSession::run(const runtime::TaskRequest & reques
+     if (!request.text_input.has_value() || request.text_input->text.empty()) {
+         throw std::runtime_error("MOSS-TTS-Local requires text input");
+     }
+-    const bool has_reference = request.voice.has_value() && request.voice->speaker.has_value() &&
+-        request.voice->speaker->audio.has_value();
++    const auto kept_codes = runtime::find_option(request.options, {"reference_codes"});
++    const bool has_reference = kept_codes.has_value() || (request.voice.has_value() &&
++        request.voice->speaker.has_value() && request.voice->speaker->audio.has_value());
+ 
+     std::optional<std::string> language;
+     const std::string & language_tag = request.text_input->language;
+@@ -330,7 +360,9 @@ runtime::TaskResult MossTTSLocalSession::run(const runtime::TaskRequest & reques
+     double codec_decode_ms = 0.0;
+     double interleave_ms = 0.0;
+     std::vector<std::vector<int32_t>> reference_codes;
+-    if (has_reference) {
++    if (kept_codes.has_value()) {
++        reference_codes = parse_reference_codes(std::string(*kept_codes), assets_->config.num_codebooks);
++    } else if (has_reference) {
+         const auto & reference_audio = *request.voice->speaker->audio;
+         const ReferenceAudioCacheKey reference_key{
+             reference_audio_cache_hash(reference_audio),
+@@ -488,6 +520,9 @@ runtime::TaskResult MossTTSLocalSession::run(const runtime::TaskRequest & reques
+ 
+     runtime::TaskResult result;
+     result.audio_output = std::move(merged_audio);
++    if (runtime::find_option(request.options, {"return_reference_codes"}).has_value()) {
++        result.text_output = runtime::Transcript{format_reference_codes(reference_codes), ""};
++    }
+     return result;
+ }
+ 

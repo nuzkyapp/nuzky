@@ -10,6 +10,8 @@ pub struct Voice {
     pub language: &'static str,
     /// The language and accent as people read them.
     pub speaks: &'static str,
+    /// "Woman" or "Man", as it sounds.
+    pub sounds: &'static str,
     /// How it speaks.
     pub engine: Engine,
     /// It is downloaded only once the person chose it and said yes, not along the way as they first use it.
@@ -38,6 +40,13 @@ pub enum Engine {
     Supertonic {
         style: Model,
     },
+    /// MOSS-TTS Local, the natural voices.
+    Moss {
+        /// What messages call its download, as all of these share one model.
+        label: &'static str,
+        /// What makes the voice: the codes of a few seconds of it, frame after frame.
+        codes: &'static str,
+    },
 }
 
 /// The conditions a model's authors set for everyone who uses it.
@@ -52,21 +61,45 @@ pub struct Terms {
     pub forbidden: &'static [&'static str],
 }
 
+/// The memory a computer needs for the natural voices, in bytes: they take 7 GB while they read, and the system, the
+/// app and a browser want theirs.
+pub const NATURAL_NEEDS: u64 = 16_000_000_000;
+
 impl Voice {
+    /// Whether it sounds like a person speaking, from a model too large for some computers.
+    pub fn natural(&self) -> bool {
+        matches!(self.engine, Engine::Moss { .. })
+    }
+
+    /// The memory it takes while it reads a minute of speech, in megabytes, as measured on a Mac.
+    pub fn memory_mb(&self) -> u32 {
+        match self.engine {
+            Engine::Kokoro { .. } => 600,
+            Engine::Supertonic { .. } => 900,
+            Engine::Zonos { .. } => 1_200,
+            Engine::Moss { .. } => 7_000,
+        }
+    }
+
     /// The files it needs.
     pub fn models(&self) -> Vec<Model> {
         match self.engine {
             Engine::Kokoro { style, .. } => vec![KOKORO, style],
             Engine::Zonos { .. } => vec![ZONOS, ZONOS_SOUND],
             Engine::Supertonic { style } => [SUPERTONIC.as_slice(), &[style]].concat(),
+            Engine::Moss { label, .. } => vec![Model { label, ..MOSS }],
         }
     }
 
     /// What it says to be heard before it is downloaded.
     pub fn sample_text(&self) -> &'static str {
         match self.language {
-            "cs" => "Ahoj. Takhle budu znít ve vašem videu.",
-            _ => "Hi there. This is how I would sound in your video.",
+            "cs" => {
+                "Stříhat tohle video trvalo tři týdny. A upřímně? Málem skončilo v koši. Pak stačilo změnit jednu věc."
+            }
+            _ => {
+                "Editing this video took three weeks. And honestly? It almost ended up in the trash. Then I changed one thing."
+            }
         }
     }
 }
@@ -98,6 +131,16 @@ pub const ZONOS_SOUND: Model = Model {
     url: "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/8843977b1f3340c2bd8d7082692809ad5189e33c/gguf/zac-keep2.gguf",
     size: 452_325_440,
     sha256: "834e5b70b88294afc3c702a478487e0664dcc6b574c16fc6167d72444aabeafd",
+};
+
+/// MOSS-TTS Local 1.5 with 4.5 billion parameters and its decoder by OpenMOSS, Apache-2.0, in 8 bits as audio.cpp packs
+/// them, run by nuzky-speaker (`natural`).
+pub const MOSS: Model = Model {
+    file: "moss-tts-local-v1.5-q8_0.gguf",
+    label: "natural voices",
+    url: "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/11e3c47bb075d56ca5ecce2a71efd10a912188a9/MOSS-TTS-Local-v1.5-GGUF/moss-tts-local-v1.5-q8_0.gguf",
+    size: 7_512_224_256,
+    sha256: "d465210814e60cc09224b33bf272bde519c871dda76997a8c17aed4878d1ba9a",
 };
 
 /// Supertonic 3 by Supertone, OpenRAIL-M (`SUPERTONIC_TERMS`): how long a text takes, the text, the codes, the sound and
@@ -160,14 +203,129 @@ pub const SUPERTONIC_TERMS: Terms = Terms {
     ],
 };
 
-/// Those that sound natural enough: a mean of at least 4 of 5 from a model that predicts how people rate a voice
-/// (docs/research/2026-12-23-read-aloud.md). A voice in another language also needs `language::unspoken` to let its texts through.
+/// The natural voices, then the light ones, which sound more like a computer (docs/research/2026-12-23-natural-voices.md).
+/// A voice in another language also needs `language::unspoken` to let its texts through.
 pub const VOICES: &[Voice] = &[
+    // Phones have neither the memory nor the program for them.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    Voice {
+        id: "en-owen",
+        name: "Owen",
+        language: "en",
+        speaks: "English",
+        sounds: "Man",
+        engine: Engine::Moss { label: "voice Owen", codes: include_str!("../../../../assets/voices/en-owen.codes") },
+        optional: true,
+        caution: None,
+        terms: None,
+        sample: include_bytes!("../../../../assets/voices/en-owen.ogg"),
+    },
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    Voice {
+        id: "en-grace",
+        name: "Grace",
+        language: "en",
+        speaks: "English",
+        sounds: "Woman",
+        engine: Engine::Moss { label: "voice Grace", codes: include_str!("../../../../assets/voices/en-grace.codes") },
+        optional: true,
+        caution: None,
+        terms: None,
+        sample: include_bytes!("../../../../assets/voices/en-grace.ogg"),
+    },
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    Voice {
+        id: "en-miles",
+        name: "Miles",
+        language: "en",
+        speaks: "English",
+        sounds: "Man",
+        engine: Engine::Moss { label: "voice Miles", codes: include_str!("../../../../assets/voices/en-miles.codes") },
+        optional: true,
+        caution: None,
+        terms: None,
+        sample: include_bytes!("../../../../assets/voices/en-miles.ogg"),
+    },
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    Voice {
+        id: "en-nora",
+        name: "Nora",
+        language: "en",
+        speaks: "English",
+        sounds: "Woman",
+        engine: Engine::Moss { label: "voice Nora", codes: include_str!("../../../../assets/voices/en-nora.codes") },
+        optional: true,
+        caution: None,
+        terms: None,
+        sample: include_bytes!("../../../../assets/voices/en-nora.ogg"),
+    },
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    Voice {
+        id: "cs-jakub",
+        name: "Jakub",
+        language: "cs",
+        speaks: "Czech",
+        sounds: "Man",
+        engine: Engine::Moss { label: "voice Jakub", codes: include_str!("../../../../assets/voices/cs-jakub.codes") },
+        optional: true,
+        caution: None,
+        terms: None,
+        sample: include_bytes!("../../../../assets/voices/cs-jakub.ogg"),
+    },
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    Voice {
+        id: "cs-eliska",
+        name: "Eliška",
+        language: "cs",
+        speaks: "Czech",
+        sounds: "Woman",
+        engine: Engine::Moss {
+            label: "voice Eliška",
+            codes: include_str!("../../../../assets/voices/cs-eliska.codes"),
+        },
+        optional: true,
+        caution: None,
+        terms: None,
+        sample: include_bytes!("../../../../assets/voices/cs-eliska.ogg"),
+    },
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    Voice {
+        id: "cs-ondrej",
+        name: "Ondřej",
+        language: "cs",
+        speaks: "Czech",
+        sounds: "Man",
+        engine: Engine::Moss {
+            label: "voice Ondřej",
+            codes: include_str!("../../../../assets/voices/cs-ondrej.codes"),
+        },
+        optional: true,
+        caution: None,
+        terms: None,
+        sample: include_bytes!("../../../../assets/voices/cs-ondrej.ogg"),
+    },
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    Voice {
+        id: "cs-tereza",
+        name: "Tereza",
+        language: "cs",
+        speaks: "Czech",
+        sounds: "Woman",
+        engine: Engine::Moss {
+            label: "voice Tereza",
+            codes: include_str!("../../../../assets/voices/cs-tereza.codes"),
+        },
+        optional: true,
+        caution: None,
+        terms: None,
+        sample: include_bytes!("../../../../assets/voices/cs-tereza.ogg"),
+    },
     Voice {
         id: "en-heart",
         name: "Heart",
         language: "en",
         speaks: "English (US)",
+        sounds: "Woman",
         engine: Engine::Kokoro {
             reads: "en-us",
             style: Model {
@@ -188,6 +346,7 @@ pub const VOICES: &[Voice] = &[
         name: "Michael",
         language: "en",
         speaks: "English (US)",
+        sounds: "Man",
         engine: Engine::Kokoro {
             reads: "en-us",
             style: Model {
@@ -208,6 +367,7 @@ pub const VOICES: &[Voice] = &[
         name: "Emma",
         language: "en",
         speaks: "English (UK)",
+        sounds: "Woman",
         engine: Engine::Kokoro {
             reads: "en-gb",
             style: Model {
@@ -230,6 +390,7 @@ pub const VOICES: &[Voice] = &[
         name: "Klára",
         language: "cs",
         speaks: "Czech",
+        sounds: "Woman",
         engine: Engine::Zonos { voice: include_bytes!("../../../../assets/voices/cs-klara.f32") },
         optional: true,
         caution: Some(
@@ -244,6 +405,7 @@ pub const VOICES: &[Voice] = &[
         name: "Marek",
         language: "cs",
         speaks: "Czech",
+        sounds: "Man",
         engine: Engine::Supertonic {
             style: Model {
                 file: "voice-cs-marek.json",
@@ -267,7 +429,7 @@ pub fn voice(id: &str) -> Option<&'static Voice> {
     VOICES.iter().find(|voice| voice.id == id)
 }
 
-/// The voice these are the files of.
+/// The voice these are the files of, with what else it may need after its own.
 pub fn voice_of(models: &[Model]) -> Option<&'static Voice> {
-    VOICES.iter().find(|voice| voice.models() == models)
+    VOICES.iter().find(|voice| models.starts_with(&voice.models()))
 }

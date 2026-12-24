@@ -12,8 +12,8 @@ use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
 use super::chance::Chance;
-use super::czech::Said;
 use super::follow::{self, Reading};
+use super::letters::Said;
 use crate::nets::{cancellable, check_cancel, ort_error};
 
 pub const RATE: u32 = 44_100;

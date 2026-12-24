@@ -14,7 +14,7 @@ import { VoiceDetails } from "./VoiceTerms";
 
 const ofSize = (mb: number | null) => (mb === null ? "" : ` of ${formatBytes(mb * 1e6)}`);
 
-export const questionTitle = (kind: ModelKind, asked: ModelQuestion | null) => (asked?.voice ? `Download the voice ${asked.voice.name}?` : MODEL_QUESTION[kind].title);
+export const questionTitle = (kind: ModelKind, asked: ModelQuestion | null) => (asked?.voice?.natural ? "Download the natural voices?" : asked?.voice ? `Download the voice ${asked.voice.name}?` : MODEL_QUESTION[kind].title);
 
 /** What an agent's question says: of a voice, whose it is and what it is to read. */
 const questionText = (kind: ModelKind, asked: ModelQuestion & { spoken?: string }) =>
@@ -125,8 +125,8 @@ export function VoiceDialog() {
   const text = asking && {
     key: asking.id,
     voice: asking,
-    title: `Download the voice ${asking.name}?`,
-    text: `${asking.name} reads ${asking.speaks} on this computer, so your text stays here. It is a one-time download of ${formatBytes(asking.downloadMb * 1e6)}, and Settings › Models removes it again.`,
+    title: asking.natural ? "Download the natural voices?" : `Download the voice ${asking.name}?`,
+    text: `${asking.natural ? `${asking.name} and the other natural voices read` : `${asking.name} reads ${asking.speaks}`} on this computer, so your text stays here. It is a one-time download of ${formatBytes(asking.downloadMb * 1e6)}, and Settings › Models removes ${asking.natural ? "them" : "it"} again.`,
   };
   return <DownloadDialog name="choose-voice" asked={text} onAnswer={answerVoice} />;
 }

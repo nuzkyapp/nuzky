@@ -114,13 +114,14 @@ const USAGE: &str = "Usage:
   nuzky speech-models download <model id> [<language>]
       downloads a model and what recognising the language needs beside it; one that was stopped goes on
   nuzky speech-models remove <model id>   deletes a downloaded model; transcripts and captions made with it stay
-  nuzky voices                            the voices of read-aloud with their languages, as JSON
+  nuzky voices                            the voices of read-aloud as JSON: their languages, what each downloads and takes
+                                          and whether it runs on this computer
   nuzky voices download <voice id> [--agree-to-terms]
       downloads the model of a voice; one with terms of use prints them and is downloaded only with --agree-to-terms
   nuzky read-aloud <project.json> <text | @file | -> --voice <voice id> [--at <seconds>] [--captions]
       a voice reads the text, that of a file or of the standard input aloud on this computer; the speech goes on an audio
       track at <seconds>, 0 by default, with captions of its words when asked for, and the project is saved, which must
-      not be open in Nuzky; downloads an English voice first, a Czech one has to be downloaded with nuzky voices
+      not be open in Nuzky; downloads a light English voice first, the others have to be downloaded with nuzky voices
   nuzky read-aloud <project.json> <text | @file | -> --clip <clip id> [--voice <voice id>] [--captions]
       reads the changed text in place of a clip read aloud before; its captions follow the new words
   nuzky thumbnail-frames <project.json> [--format 9:16|16:9]
@@ -549,6 +550,7 @@ fn download_speech_model(model: &str, language: &str) -> Result<()> {
 fn download_voice(id: &str, agree: bool) -> Result<()> {
     use nuzky_mcp::read_aloud;
     let voice = read_aloud::voice(id)?;
+    read_aloud::require_here(voice)?;
     if let Some(caution) = voice.caution {
         eprintln!("{caution}");
     }
@@ -566,7 +568,7 @@ fn download_voice(id: &str, agree: bool) -> Result<()> {
     }
     nuzky_mcp::model_download::check_room(read_aloud::left(voice))
         .map_err(|e| anyhow::anyhow!("There is not enough free space for the voice; free up more: {e}"))?;
-    install_models(&voice.models())
+    install_models(&read_aloud::files(voice))
 }
 
 /// Reads a text aloud into the project file, as one step, and prints the clip with the times of its words as JSON.
@@ -601,13 +603,18 @@ fn read_aloud(path: &Path, text: &str, rest: &[&str]) -> Result<()> {
     };
     let voice = voice.context("Name a voice with --voice; `nuzky voices` lists them")?;
     read_aloud::check_text(&text, voice)?;
+    read_aloud::require_here(voice)?;
     if voice.optional {
-        nuzky_vision::models::require(&voice.models(), &nuzky_analysis::models_dir())?;
+        nuzky_vision::models::require(&read_aloud::files(voice), &nuzky_analysis::models_dir())?;
     }
     install_models(&voice.models())?;
     let (cache, cancel, start) = (cache_dir(), AtomicBool::new(false), Instant::now());
     let mut shown = 0;
-    let made = read_aloud::make(&text, voice, &cache, &cancel, &mut |done| {
+    let made = read_aloud::make(&text, voice, &cache, &cancel, &mut |now| {
+        let done = match now {
+            read_aloud::Reading::Waiting => return eprintln!("Waiting for another natural voice to finish"),
+            read_aloud::Reading::At(done) => done,
+        };
         let pct = (done * 100.0) as u32;
         if pct >= shown + 10 {
             shown = pct;

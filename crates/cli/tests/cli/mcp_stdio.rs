@@ -2550,7 +2550,7 @@ fn cover_tools_name_missing_models_and_never_download_them() {
     let voice = c.error("add_speech", speech);
     assert!(voice.contains("MODEL_MISSING") && voice.contains("nuzky voices download en-heart"), "{voice}");
     let unknown = c.error("add_speech", json!({"run_id":run,"text":"Hello.","voice":"cs-jirka"}));
-    assert!(unknown.contains("UNKNOWN_VOICE") && unknown.contains("en-heart (English (US))"), "{unknown}");
+    assert!(unknown.contains("UNKNOWN_VOICE") && unknown.contains("en-heart (English (US), woman, light"), "{unknown}");
     let czech = json!({"run_id":run,"text":"Ahoj, dneska vám ukážu novou věc.","voice":"en-heart","start_us":0});
     let czech = c.error("add_speech", czech);
     assert!(czech.contains("LANGUAGE_NOT_SPOKEN") && czech.contains("cs-klara (Czech)"), "{czech}");

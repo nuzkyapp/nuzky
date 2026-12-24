@@ -106,6 +106,7 @@ const OWN_PROGRAMS = {
   'crates/mcp/src/plugins.rs': "Nuzky's own plugin sandbox, which needs the libraries Nuzky was started with",
   'crates/mcp/src/youtube.rs': 'ditto on macOS and taskkill on Windows',
   'crates/preview/examples/preview_stacks.rs': 'ffmpeg, for the media of a benchmark no package has',
+  'crates/vision/src/speak/natural.rs': "nuzky-speaker, Nuzky's own program for the natural voices, only on macOS so far",
   'src-tauri/src/chatgpt.rs': "the UI flows' stand-in browser in debug builds",
   'src-tauri/src/screen.rs': 'screencapture and open on macOS',
   'src-tauri/src/voiceover.rs': 'open on macOS',

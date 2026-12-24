@@ -1228,7 +1228,7 @@
           "changes": ["project", "nuzky"],
           "unstable": "Added after Nuzky 0.1.21. The voices and their names can change.",
           "output": "A job. Its result says when the speech ends and what it talks over.",
-          "errors": ["UNKNOWN_VOICE", "TEXT_TOO_LONG", "NOTHING_TO_SAY", "MODEL_MISSING"],
+          "errors": ["UNKNOWN_VOICE", "VOICE_NOT_HERE", "VOICE_LOST", "VOICE_STOPPED", "TEXT_TOO_LONG", "NOTHING_TO_SAY", "MODEL_MISSING"],
           "arguments": {
             "run_id": "RUN_ID",
             "text": "Thanks for watching.",
@@ -2056,6 +2056,9 @@
     "UNKNOWN_TRACK": "This is not a caption track of the speech.",
     "UNKNOWN_VERSION": "This version is not kept.",
     "UNKNOWN_VOICE": "There is no such voice. The message lists them.",
+    "VOICE_LOST": "A natural voice could not say a sentence even when it tried again. Write that sentence in other words.",
+    "VOICE_NOT_HERE": "The voice does not run on this computer. The message says why; use another one.",
+    "VOICE_STOPPED": "The voice ended before it was done, mostly for want of memory.",
     "UNREADABLE": "Nuzky cannot read the video.",
     "VISION_UNAVAILABLE": "The models for faces and people cannot run on this computer.",
     "WORD_MISMATCH": "A word reads otherwise than you expected, so nothing was corrected. Read the transcript again.",

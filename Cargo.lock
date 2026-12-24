@@ -4182,6 +4182,7 @@ dependencies = [
  "dunce",
  "espeak-ng",
  "gemm",
+ "libc",
  "log",
  "nuzky-engine",
  "ort",

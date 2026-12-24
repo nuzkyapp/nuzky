@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, bail};
 use nuzky_analysis::{ALIGN_MODELS, VAD_MODEL, models_dir};
+use nuzky_vision::speak::Voice;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -250,7 +251,7 @@ pub fn remove(id: &str) -> Result<()> {
 
 /// The lock file at `path`, held until dropped, or an error with `busy` while another process holds it. A lock that
 /// cannot be opened, as before anything was downloaded, holds nothing up.
-fn held(path: &Path, busy: &'static str) -> Result<Option<std::fs::File>> {
+pub(crate) fn held(path: &Path, busy: &'static str) -> Result<Option<std::fs::File>> {
     let options = std::fs::File::options().read(true).write(true).create(true).truncate(false).open(path);
     let Ok(lock) = options else { return Ok(None) };
     match lock.try_lock() {
@@ -261,27 +262,39 @@ fn held(path: &Path, busy: &'static str) -> Result<Option<std::fs::File>> {
 }
 
 /// Removes speech model `id` and its partial downloads from `dir`. Once no speech model is left, the voice detector
-/// and the word timing models go too: only recognition uses them, and it downloads them again when needed.
+/// and the word timing models go too: recognition downloads them again when needed.
 fn remove_files(dir: &Path, id: &str) -> std::io::Result<()> {
-    let remove = |file: &str| -> std::io::Result<()> {
-        let partial = format!("{file}.");
-        for entry in std::fs::read_dir(dir)?.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let ours = name == file || (name.starts_with(&partial) && name.ends_with(".part"));
-            if ours && entry.file_type()?.is_file() {
-                std::fs::remove_file(entry.path())?;
-            }
-        }
-        Ok(())
-    };
     if !dir.is_dir() {
         return Ok(());
     }
-    remove(&format!("ggml-{id}.bin"))?;
-    if MODELS.iter().all(|(id, ..)| !dir.join(format!("ggml-{id}.bin")).exists()) {
-        remove(VAD_MODEL)?;
-        for model in ALIGN_MODELS {
-            remove(model.file)?;
+    remove_file(dir, &format!("ggml-{id}.bin"))?;
+    if !any_speech(dir) {
+        remove_file(dir, VAD_MODEL)?;
+    }
+    remove_unneeded_timing(dir)
+}
+
+fn any_speech(dir: &Path) -> bool {
+    MODELS.iter().any(|(id, ..)| dir.join(format!("ggml-{id}.bin")).exists())
+}
+
+/// Removes the word timing models once neither recognition nor a natural voice of Read aloud has a model that uses them.
+pub fn remove_unneeded_timing(dir: &Path) -> std::io::Result<()> {
+    let natural = nuzky_vision::speak::VOICES.iter().filter(|voice| voice.natural());
+    if any_speech(dir) || natural.flat_map(Voice::models).any(|model| model.path(dir).exists()) {
+        return Ok(());
+    }
+    ALIGN_MODELS.iter().try_for_each(|model| remove_file(dir, model.file))
+}
+
+/// Removes `file` from `dir` with what was downloaded of it.
+fn remove_file(dir: &Path, file: &str) -> std::io::Result<()> {
+    let partial = format!("{file}.");
+    for entry in std::fs::read_dir(dir)?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let ours = name == file || (name.starts_with(&partial) && name.ends_with(".part"));
+        if ours && entry.file_type()?.is_file() {
+            std::fs::remove_file(entry.path())?;
         }
     }
     Ok(())
@@ -299,7 +312,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = |name: &str| std::fs::write(dir.join(name), b"model").unwrap();
         let align = ALIGN_MODELS[0].file;
-        for name in ["ggml-base.bin", "ggml-small.bin", "ggml-base.bin.part", VAD_MODEL, align, "person.onnx"] {
+        let voice = nuzky_vision::speak::voice("cs-jakub").unwrap().models()[0].file;
+        for name in ["ggml-base.bin", "ggml-small.bin", "ggml-base.bin.part", VAD_MODEL, align, "person.onnx", voice] {
             file(name);
         }
         let there = |name: &str| dir.join(name).exists();
@@ -310,7 +324,11 @@ mod tests {
         assert!(there(VAD_MODEL) && there(align), "the other model still needs the helpers");
 
         remove_files(&dir, BALANCED).unwrap();
-        assert!(!there("ggml-small.bin") && !there(VAD_MODEL) && !there(align), "nothing needs the helpers any more");
+        assert!(!there("ggml-small.bin") && !there(VAD_MODEL), "nothing needs the voice detector any more");
+        assert!(there(align), "a natural voice still listens to itself with it");
+        std::fs::remove_file(dir.join(voice)).unwrap();
+        remove_unneeded_timing(&dir).unwrap();
+        assert!(!there(align));
         assert!(there("person.onnx"));
         std::fs::remove_dir_all(&dir).unwrap();
     }

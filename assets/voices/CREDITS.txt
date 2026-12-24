@@ -1,9 +1,17 @@
 The voices of Read aloud
 ========================
 
-The voices of Read aloud are made with the models below, which are downloaded on request: the English one when a voice
-is first used, the Czech ones only when somebody chooses them. All of them allow commercial use of what a voice says.
+The voices of Read aloud are made with the models below, which are downloaded on request: the light English one when a
+voice is first used, the others only when somebody chooses them. All of them allow commercial use of what a voice says.
 The samples beside this file are the voices saying one sentence each.
+
+Grace, Nora, Owen, Miles, Eliška, Tereza, Jakub and Ondřej: MOSS-TTS Local 1.5 and MOSS Audio Tokenizer v2 by OpenMOSS,
+Apache License 2.0, https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5, in 8 bits as packed by
+audio.cpp, https://huggingface.co/audio-cpp/audio.cpp-gguf. The licence asks nothing of the videos. The voices belong to
+no person: in December 2026 the model spoke without any recording to follow, each time as somebody else, and the .codes
+files hold a few seconds of eight of those voices as the model's own numbers. The model runs in nuzky-speaker, made from
+audio.cpp by ShugoAI, https://github.com/0xShug0/audio.cpp, Apache License 2.0; its licences are in
+licenses/nuzky-speaker of the Mac app.
 
 Heart, Michael and Emma: Kokoro v1.0 by hexgrad, Apache License 2.0, https://huggingface.co/hexgrad/Kokoro-82M,
 exported to ONNX by onnx-community. Its training data includes SIWIS (https://datashare.ed.ac.uk/handle/10283/2353,
@@ -20,5 +28,5 @@ License. Whoever uses this voice agrees to its terms before it is downloaded: to
 published, that a computer made it, and never to use it for the purposes its Attachment A forbids.
 
 Pronunciation of English: the rules and dictionaries of eSpeak NG, https://github.com/espeak-ng/espeak-ng, in the Rust
-port https://github.com/eugenehp/espeak-ng-rs, both GPL-3.0-or-later. Czech numbers, dates and amounts in words:
+port https://github.com/eugenehp/espeak-ng-rs, both GPL-3.0-or-later. Numbers, dates and amounts in words:
 zyphra-textnorm by Zyphra, MIT or Apache License 2.0.

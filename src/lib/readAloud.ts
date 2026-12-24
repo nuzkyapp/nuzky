@@ -27,7 +27,7 @@ export const useReadAloud = create<{
   voices: VoiceInfo[] | null;
   /** Why no voice can speak on this computer. */
   unavailable: string | null;
-  /** The voice picked last, for new speech. */
+  /** The voice picked last, for new speech; empty until one is. */
   voice: string;
   /** Also make captions of the words. */
   captions: boolean;
@@ -39,7 +39,7 @@ export const useReadAloud = create<{
   drafts: Record<string, Draft>;
   /** The voice whose download waits for the person's yes. */
   asking: VoiceInfo | null;
-  /** Why the last download of a voice failed, by voice. */
+  /** Why the last download of voices failed, by the model they share. */
   notDownloaded: Record<string, string>;
 }>(() => ({
   voices: null,
@@ -63,7 +63,7 @@ export async function loadVoices() {
   try {
     const voices = await api.voices();
     const { voice } = useReadAloud.getState();
-    useReadAloud.setState({ voices, unavailable: null, voice: voices.some((v) => v.id === voice) ? voice : (voices[0]?.id ?? "") });
+    useReadAloud.setState({ voices, unavailable: null, voice: voices.some((v) => v.id === voice) ? voice : "" });
   } catch (e) {
     useReadAloud.setState({ unavailable: plainError(errorText(e)) });
   }
@@ -175,16 +175,17 @@ function stopSample() {
   if (useSounds.getState().preview?.id.startsWith(sampleOf(""))) stopPreview();
 }
 
-/** Has a voice say its sample, which comes with Nuzky. */
+/** Has a voice say its sample, which comes with Nuzky, or stops it. */
 export function toggleSample(voice: VoiceInfo) {
   const plays = sampleOf(voice.id);
+  if (useSounds.getState().preview?.id === plays) return stopPreview();
   void previewSound(plays, () => api.voiceSample(voice.id, plays));
 }
 
 /** Asks before a voice is downloaded; one stopped partway was agreed to already, so it goes on at once. */
 export function askForVoice(voice: VoiceInfo) {
   const agreed = !voice.terms || voice.terms.agreed;
-  if (agreed && voice.downloadMb < voice.sizeMb) void downloadVoice(voice);
+  if (agreed && voice.started) void downloadVoice(voice);
   else useReadAloud.setState({ asking: voice });
 }
 
@@ -196,38 +197,47 @@ export function answerVoice(download: boolean) {
 }
 
 async function downloadVoice(voice: VoiceInfo) {
-  const { [voice.id]: _, ...notDownloaded } = useReadAloud.getState().notDownloaded;
+  const { [voice.model]: _, ...notDownloaded } = useReadAloud.getState().notDownloaded;
   useReadAloud.setState({ notDownloaded });
   try {
     if (voice.terms) await api.agreeToVoiceTerms(voice.id);
     await api.startVoiceDownload(voice.id);
   } catch (e) {
-    useReadAloud.setState((s) => ({ notDownloaded: { ...s.notDownloaded, [voice.id]: plainError(errorText(e)) } }));
+    useReadAloud.setState((s) => ({ notDownloaded: { ...s.notDownloaded, [voice.model]: plainError(errorText(e)) } }));
   }
 }
 
-/** Whether the voiceover panel shows how far the job that downloads a voice is: an optional one, while nothing is read. */
+/** The job that downloads the voice, also when another one that shares its model was asked for. */
+export const voiceDownload = (jobs: Record<string, JobEvent>, voices: VoiceInfo[] | null, voice: VoiceInfo | undefined) =>
+  voices?.filter((v) => v.model === voice?.model).map((v) => jobs[voiceJob(v.id)]).find((j) => j?.status === "running");
+
+/** Whether the voiceover panel shows how far the job that downloads a voice is: one the picked voice still waits for, while nothing is read. */
 export function voiceShown(job: string) {
   const { phase, mode } = useVoiceover.getState();
   const { snap, selection, view } = useEditor.getState();
   const { voice, voices, drafts, job: reading } = useReadAloud.getState();
   const edited = selectedSpeech(snap?.project, selection);
-  const picked = edited ? (drafts[edited.clip.id]?.voice ?? edited.speech.voice) : voice;
-  return view === "editor" && phase !== "closed" && mode === "read" && !reading && job === voiceJob(picked) && !!voices?.find((v) => v.id === picked)?.optional;
+  const id = edited ? (drafts[edited.clip.id]?.voice ?? edited.speech.voice) : voice;
+  const picked = voices?.find((v) => v.id === id);
+  const waits = !!picked?.optional && picked.downloadMb > 0 && !picked.notHere;
+  return view === "editor" && phase !== "closed" && mode === "read" && !reading && waits && !!voices?.some((v) => job === voiceJob(v.id) && v.model === picked.model);
 }
 
 export async function onVoiceJob(job: JobEvent) {
   if (job.status === "running") return;
   const id = job.id.slice(voiceJob("").length);
+  // Once it is downloaded, the panel no longer waits for it.
+  const shown = voiceShown(job.id) || paneShown("models");
   await loadVoices();
   const { toast } = useEditor.getState();
-  const name = useReadAloud.getState().voices?.find((v) => v.id === id)?.name ?? "";
+  const voice = useReadAloud.getState().voices?.find((v) => v.id === id);
+  const [subject, is, was] = voice?.natural ? ["The natural voices", "are", "were"] : [`The voice ${voice?.name ?? ""}`, "is", "was"];
   if (job.status === "failed") {
     const why = plainError(job.message ?? "");
-    useReadAloud.setState((s) => ({ notDownloaded: { ...s.notDownloaded, [id]: why } }));
-    if (!voiceShown(job.id) && !paneShown("models")) toast({ kind: "error", text: `The voice ${name} was not downloaded: ${why}` });
+    if (voice) useReadAloud.setState((s) => ({ notDownloaded: { ...s.notDownloaded, [voice.model]: why } }));
+    if (!shown) toast({ kind: "error", text: `${subject} ${was} not downloaded: ${why}` });
   }
-  if (job.status === "done" && !voiceShown(job.id) && !paneShown("models")) toast({ kind: "success", text: `The voice ${name} is downloaded and can read aloud` });
+  if (job.status === "done" && !shown) toast({ kind: "success", text: `${subject} ${is} downloaded and can read aloud` });
 }
 
 export function onSpeechJob(job: JobEvent) {

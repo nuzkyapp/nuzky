@@ -2193,10 +2193,11 @@ impl Backend {
         let voice = match (&args.voice, before.transpose()?) {
             (Some(id), _) => read_aloud::voice(id)?,
             (None, Some((.., speech))) => read_aloud::voice(&speech.voice)?,
-            (None, None) => anyhow::bail!("INVALID_ARGUMENTS: new speech needs a voice"),
+            (None, None) => anyhow::bail!("INVALID_ARGUMENTS: new speech needs a voice. {}", read_aloud::choice()),
         };
         read_aloud::check_text(&args.text, voice)?;
-        vision_models::check(&voice.models(), &self.voice_refused)?;
+        read_aloud::require_here(voice)?;
+        vision_models::check(&read_aloud::files(voice), &self.voice_refused)?;
         let refused = self.voice_refused.clone();
         let host = Arc::downgrade(&self.host);
         let (text, captions) = (args.text, args.captions);
@@ -2208,9 +2209,10 @@ impl Backend {
             "speech",
             state.stamp.clone(),
             move |cancel, progress| {
-                vision_models::ensure(&voice.models(), &refused, &cancel, &progress)?;
-                let made = read_aloud::make(&text, voice, &cache, &cancel, &mut |part| {
-                    progress.set("reading_aloud", Some(part));
+                vision_models::ensure(&read_aloud::files(voice), &refused, &cancel, &progress)?;
+                let made = read_aloud::make(&text, voice, &cache, &cancel, &mut |now| match now {
+                    read_aloud::Reading::Waiting => progress.set("waiting_for_another_voice", None),
+                    read_aloud::Reading::At(part) => progress.set("reading_aloud", Some(part)),
                 })?;
                 let host = host.upgrade().context("APP_CLOSED: project is closed")?;
                 let asset = read_aloud::keep(&made, &text, voice, &transcripts)?;
