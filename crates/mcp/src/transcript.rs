@@ -206,8 +206,8 @@ pub fn cut_level(level: u8) -> Result<Tightness> {
 }
 
 /// The word closes a sentence: it ends in . ! ? or …, perhaps inside quotes or brackets.
-fn ends_sentence(text: &str) -> bool {
-    text.trim_end().trim_end_matches(['"', '”', '»', ')']).ends_with(['.', '!', '?', '…'])
+pub(crate) fn ends_sentence(text: &str) -> bool {
+    text.trim_end().trim_end_matches(['"', '\'', '”', '“', '’', '»', '«', ')', ']']).ends_with(['.', '!', '?', '…'])
 }
 
 pub fn models(model: &str) -> Result<(PathBuf, PathBuf)> {
