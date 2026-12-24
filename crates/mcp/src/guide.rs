@@ -42,7 +42,7 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic(
         "captions",
         "Captions on the speech",
-        "captions without a cut, any look, spoken word marked",
+        "new captions, no cut, any look, spoken word marked",
         &["build_captions"],
     ),
     topic(

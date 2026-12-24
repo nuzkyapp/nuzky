@@ -76,7 +76,7 @@ Nuzky's own editing guide, one topic at a time: the steps, numbers and edits an 
 Read Nuzky's editing guide by topic: the steps, numbers and exact edits. Read a topic before you first work on it, several in one call (topics: ["cut", "zoom"]), none twice in a conversation. Without topics: every request's rules and this list. Topics:
 - cut: a rough cut by words with captions and export, in one call
 - cut-steps: cutting and exporting step by step, when rough_cut does not fit
-- captions: captions without a cut, any look, spoken word marked
+- captions: new captions, no cut, any look, spoken word marked
 - caption-looks: restyling existing captions, marking key words
 - restore: bringing cuts back, another take of a sentence, cuts that feel more natural or tighter
 - translate: captions in a second language
