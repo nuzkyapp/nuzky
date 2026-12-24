@@ -949,7 +949,7 @@ impl Steady {
         let steady = rate > 0.0 && rate.is_finite() && (average / rate - 1.0).abs() < 1e-3;
         let start = Some(stream.start_time()).filter(|&start| start != ff::ffi::AV_NOPTS_VALUE)?;
         (steady && stream.time_base() == ff::Rational(1, 1000))
-            .then(|| Self { start_us: start as f64 * Self::TICK_US, frame_us: 1e6 / rate })
+            .then_some(Self { start_us: start as f64 * Self::TICK_US, frame_us: 1e6 / rate })
     }
 
     /// The time of the frame the file has at `at`, or `at` itself where no frame of the rate is that near.

@@ -153,8 +153,8 @@ impl<'a> Retime<'a> {
 
 /// The source time to show at timeline time `t_us`, for a media clip: its frame (`Retime::frame_at`).
 pub fn source_time(clip: &Clip, t_us: i64) -> i64 {
-    Retime::of(clip).map_or_else(
-        || match clip.content {
+    Retime::of(clip).map_or(
+        match clip.content {
             ClipContent::Media { source_in_us, .. } => source_in_us,
             ClipContent::Text { .. }
             | ClipContent::Adjustment { .. }
