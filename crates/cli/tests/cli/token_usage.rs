@@ -609,6 +609,8 @@ fn one_message_to_an_agent() {
         return;
     };
     let spec: Arc<Spec> = Arc::new(serde_json::from_slice(&std::fs::read(spec).unwrap()).unwrap());
+    // Plugins run in Nuzky itself, which this is not.
+    nuzky_mcp::plugins::use_sandbox_program(env!("CARGO_BIN_EXE_nuzky").into());
     if !spec.style.is_empty() {
         let file = nuzky_analysis::style::style_path();
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();

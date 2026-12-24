@@ -333,8 +333,9 @@ fn send(
     let conversation = panel.conversation(&host, &path, &chat, agent, model.as_deref(), agent == AgentId::ChatGpt);
     let reader = shared::Reader {
         known: Known::new(&host, &path, &conversation.owner).ok(),
-        styled: agent == AgentId::ChatGpt
-            || nuzky_agent::gets_whole(&nuzky_agent::find(agent), &nuzky_mcp::instructions()),
+        styled: context.thumbnail
+            && (agent == AgentId::ChatGpt
+                || nuzky_agent::gets_whole(&nuzky_agent::find(agent), &nuzky_mcp::instructions())),
     };
     let mut prompt = shared::message(&store::cache_dir(), text, context, &project, &reader)?;
     let team = match team {
