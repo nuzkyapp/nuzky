@@ -564,7 +564,8 @@ def message(agent, checkout, folder, scenario, setting, timeout):
     spec = {'agent': agent, **setting, 'api': proxy.address if proxy.name == 'chatgpt' else f'{proxy.address}/v1',
             'key': proxy.secret, 'dir': str(folder), 'timeline': [media(n) for n in scenario['timeline']],
             'unused': [media(n) for n in scenario.get('unused', [])], 'prompt': scenario['prompt'],
-            'checks': scenario['checks'], 'timeout_s': timeout}
+            'checks': scenario['checks'], 'timeout_s': timeout,
+            **{key: scenario[key] for key in ('task', 'team', 'captioned', 'style') if key in scenario}}
     if agent == 'claude-phone':
         spec['guide_note'], spec['left_out'] = phone_note()
     (home / 'spec.json').write_text(json.dumps(spec, indent=1, ensure_ascii=False))
@@ -699,7 +700,7 @@ def one_run(agent, checkout, folder, name, number, settings):
         **{key: total(good, key) for key in ('input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'output_tokens', 'reasoning_tokens')},
         'first_request': {key: first.get(key) for key in ('input_tokens', 'cache_read_tokens', 'cache_write_tokens')},
         'tool_calls': described(calls), 'input_by_part': dict(summed.most_common()) if summed is not None else None,
-        'problems': problems, 'passed': not problems, 'duration_s': outcome['duration_s'], 'answer': outcome['answer'], 'said': outcome['said'],
+        'problems': problems, 'passed': not problems, 'duration_s': outcome['duration_s'], 'answer': outcome['answer'], 'said': outcome['said'], 'made': outcome.get('made'),
         'video': str(export.relative_to(folder.parent)) if export and export.is_relative_to(folder.parent) else export and str(export),
         'folder': folder.name, 'limit_waits': tries,
         'per_request': [{k: v for k, v in r.items() if k != 'beta'} | {'parts': dict(parts[i]) if parts else None} for i, r in enumerate(good)],
@@ -829,6 +830,8 @@ def blind(args):
             told = run['answer']
             for name_of_run in (root / run['folder'], run['folder'], Path(run['video'] or 'video.mp4').stem):
                 told = told.replace(str(name_of_run), 'video').replace(urllib.parse.quote(str(name_of_run)), 'video')
+            made = {key: value for key, value in (run.get('made') or {}).items() if key in ('translation', 'chapters', 'reels') and value}
+            told += ('\n\n' + json.dumps(made, indent=1, ensure_ascii=False)) if made and PLAN['scenarios'][scenario].get('task') else ''
             (folder / scenario / f'{name}.txt').write_text(told + '\n')
     (folder / 'key.json').write_text(json.dumps(key, indent=1))
     print(f'{folder}\nLook at the videos and answers first; key.json says which is which.')

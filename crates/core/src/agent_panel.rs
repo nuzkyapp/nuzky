@@ -6,6 +6,7 @@
 use crate::attachments::{Attachment, AttachmentKind, model_image};
 use crate::team::Team;
 use nuzky_agent::{AgentEvent, AgentId, Message, Tools, Turn, forget_thinking};
+use nuzky_mcp::known::{Known, Task};
 use nuzky_mcp::{Access, Backend, Client, phone::Phone};
 use nuzky_session::host::Host;
 use serde::{Deserialize, Serialize};
@@ -646,6 +647,9 @@ pub struct PromptContext {
     /// Make a thumbnail in the AI panel: the agent gets the MCP prompt `thumbnail` instead of the label.
     #[serde(default)]
     pub thumbnail: bool,
+    /// What a button of Nuzky's asks for, so what the agent needs for it goes with the message.
+    #[serde(default)]
+    pub task: Option<Task>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
 }
@@ -655,13 +659,21 @@ fn timecode(us: i64) -> String {
     format!("{:02}:{:05.2}", (s / 60.0).floor() as i64, s % 60.0)
 }
 
+/// What the agent that gets a message has already, and what the message can bring it.
+#[derive(Default)]
+pub struct Reader {
+    pub known: Option<Known>,
+    /// The agent has all of `nuzky_mcp::instructions`, the creator's style among them.
+    pub styled: bool,
+}
+
 /// The message as the agent gets it: the user's words, then what they had selected.
-fn prompt(text: &str, context: &PromptContext, project: &nuzky_engine::Project) -> String {
+fn prompt(text: &str, context: &PromptContext, project: &nuzky_engine::Project, reader: &Reader) -> String {
     use nuzky_engine::model::{ClipContent, TrackKind};
     let thumbnail;
     let text = if context.thumbnail {
         // What the user typed beside Make a thumbnail are their wishes.
-        thumbnail = nuzky_mcp::thumbnail_prompt(if text.trim().is_empty() { "none" } else { text });
+        thumbnail = nuzky_mcp::thumbnail_prompt(if text.trim().is_empty() { "none" } else { text }, reader.styled);
         thumbnail.as_str()
     } else {
         text
@@ -790,6 +802,9 @@ fn prompt(text: &str, context: &PromptContext, project: &nuzky_engine::Project) 
             ),
         });
     }
+    let task = if context.thumbnail { Some(&Task::Thumbnail) } else { context.task.as_ref() };
+    let known = task.zip(reader.known.as_ref()).map(|(task, known)| known.for_task(task));
+    lines.extend(known.filter(|known| !known.is_empty()));
     if lines.is_empty() { text.to_owned() } else { format!("{text}\n\n{}", lines.join("\n")) }
 }
 
@@ -799,6 +814,7 @@ pub fn message(
     text: &str,
     context: &PromptContext,
     project: &nuzky_engine::Project,
+    reader: &Reader,
 ) -> Result<Message, String> {
     let images = context
         .attachments
@@ -811,7 +827,7 @@ pub fn message(
             })
         })
         .collect::<Result<_, String>>()?;
-    Ok(Message { text: prompt(text, context, project), images })
+    Ok(Message { text: prompt(text, context, project, reader), images })
 }
 
 #[cfg(test)]
@@ -866,9 +882,10 @@ mod tests {
             frame: true,
             style: false,
             thumbnail: false,
+            task: None,
             attachments: Vec::new(),
         };
-        let text = prompt("Zkrať to", &context, &project);
+        let text = prompt("Zkrať to", &context, &project, &Reader::default());
         assert!(text.starts_with("Zkrať to\n\n[Nuzky] Playhead: 00:07.20 (7200000 µs)."), "{text}");
         assert!(text.contains("inspect_frames at 7200000 µs"));
         let none = PromptContext {
@@ -877,16 +894,17 @@ mod tests {
             frame: true,
             style: false,
             thumbnail: false,
+            task: None,
             attachments: Vec::new(),
         };
-        assert_eq!(prompt("Ahoj", &none, &project), "Ahoj");
+        assert_eq!(prompt("Ahoj", &none, &project, &Reader::default()), "Ahoj");
         let mut templated = project.clone();
         templated.template = Some(nuzky_engine::model::ProjectTemplate {
             name: "reel.mp4".into(),
             summaries: vec!["A new shot every 1.6 s".into()],
             text: "# Template: reel.mp4\n".into(),
         });
-        let text = prompt("Sestříhej to", &none, &templated);
+        let text = prompt("Sestříhej to", &none, &templated, &Reader::default());
         assert!(text.contains("cut like \"reel.mp4\"") && text.contains("get_state's template"), "{text}");
         use serde_json::{from_value, json};
         let mut selected = Project::new("selection");
@@ -903,7 +921,7 @@ mod tests {
         ]))
         .unwrap();
         let selection: PromptContext = from_value(json!({"selection":["song-clip"]})).unwrap();
-        let text = prompt("Zkrať to", &selection, &selected);
+        let text = prompt("Zkrať to", &selection, &selected, &Reader::default());
         assert!(text.contains("covering 00:00.00–01:24.10 (0–84100000 µs)"), "{text}");
         assert!(text.contains("song-clip (\"My song\", audio track)"), "{text}");
         let attachment = |path: &str, kind| Attachment { path: path.into(), kind, name: String::new(), preview: None };
@@ -914,7 +932,7 @@ mod tests {
             ],
             ..none
         };
-        let text = prompt("", &attached, &project);
+        let text = prompt("", &attached, &project, &Reader::default());
         assert!(
             text.contains("picture /a/shot.png; you see it with this message. To put it in the video or on a cover")
                 && text.contains("video /a/clip.mov. To see or use it, add it to the project with import_media"),
@@ -926,28 +944,29 @@ mod tests {
             frame: false,
             style: true,
             thumbnail: false,
+            task: None,
             attachments: Vec::new(),
         };
-        let text = prompt("Nestříhej mi rozloučení", &style, &project);
+        let text = prompt("Nestříhej mi rozloučení", &style, &project, &Reader::default());
         assert!(
             text.starts_with("Nestříhej mi rozloučení\n\n[Nuzky] The user writes from the Your style page")
                 && text.contains("change_style"),
             "{text}"
         );
         let thumbnail = PromptContext { thumbnail: true, playhead_us: Some(0), style: false, ..style };
-        let text = prompt("", &thumbnail, &project);
+        let text = prompt("", &thumbnail, &project, &Reader::default());
         assert!(text.starts_with("Make a 9:16 cover") && text.contains("export_thumbnail"), "{text}");
         assert!(
             text.contains("wishes, which win over the steps: none") && text.contains("[Nuzky] Playhead: 00:00.00"),
             "{text}"
         );
-        let text = prompt("Hook: I QUIT SUGAR", &thumbnail, &project);
+        let text = prompt("Hook: I QUIT SUGAR", &thumbnail, &project, &Reader::default());
         assert!(text.contains("wishes, which win over the steps: Hook: I QUIT SUGAR"), "{text}");
         let mut covered = Project::new("t");
         covered
             .thumbnails
             .push(serde_json::from_value(serde_json::json!({"format": "cover_9x16", "timeUs": 10_620_000})).unwrap());
-        let text = prompt("", &thumbnail, &covered);
+        let text = prompt("", &thumbnail, &covered, &Reader::default());
         assert!(
             text.contains("[Nuzky] The project's cover_9x16 already uses the frame at 00:10.62 (10620000 µs)"),
             "{text}"
@@ -961,7 +980,7 @@ mod tests {
             asset_id: "logo".into(),
             transform: nuzky_engine::model::Transform::default(),
         }];
-        let text = prompt("", &thumbnail, &covered);
+        let text = prompt("", &thumbnail, &covered, &Reader::default());
         assert!(
             text.contains("[Nuzky] The project's cover_9x16 has the images logo.png (logo) over it: keep them"),
             "{text}"

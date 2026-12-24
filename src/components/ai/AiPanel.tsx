@@ -73,7 +73,7 @@ import {
 } from "../../lib/agent";
 import { useSandbox } from "../../lib/system";
 import { Command } from "../setup/agentConnect";
-import { grouped, replies, rowDetail } from "../../lib/agentSteps";
+import { grouped, replies, rowDetail, type AiTask } from "../../lib/agentSteps";
 import { openTemplate, stopUsing } from "../../lib/template";
 import { FILL_WITH_AI } from "../../lib/templates";
 import { emptyShots } from "../../lib/shots";
@@ -514,7 +514,7 @@ function RunCard({ item, past }: { item: Extract<ChatItem, { kind: "run" }>; pas
 }
 
 /** `last`: the conversation ends with it, so its way on takes focus when it has only one. */
-function ErrorNotice({ code, message, retryText, retryAttachments, last = false }: { code: AgentErrorCode; message: string; retryText?: string; retryAttachments?: Attachment[]; last?: boolean }) {
+function ErrorNotice({ code, message, retryText, retryAttachments, retryTask, last = false }: { code: AgentErrorCode; message: string; retryText?: string; retryAttachments?: Attachment[]; retryTask?: AiTask; last?: boolean }) {
   const actions = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (last && code === "SESSION_GONE") actions.current?.querySelector("button")?.focus();
@@ -526,7 +526,7 @@ function ErrorNotice({ code, message, retryText, retryAttachments, last = false 
   const allowPrograms = useSandbox((s) => s.allowPrograms);
   const other = agents?.find((a) => a.id !== agent && a.path)?.id ?? (agent !== "chatgpt" && chatgptReady ? "chatgpt" : undefined);
   const retry = (
-    <Button className="h-7 px-2.5 text-[12px]" onClick={() => void (retryText !== undefined ? send(retryText, undefined, retryAttachments ?? []) : send())}>
+    <Button className="h-7 px-2.5 text-[12px]" onClick={() => void (retryText !== undefined ? send(retryText, undefined, retryAttachments ?? [], retryTask) : send())}>
       Try again
     </Button>
   );
@@ -845,7 +845,7 @@ export function Item({ item, collapsed, past, last }: { item: ChatItem; collapse
         </div>
       );
     case "error":
-      return <ErrorNotice code={item.code} message={item.message} retryText={item.retry} retryAttachments={item.retryAttachments} last={last} />;
+      return <ErrorNotice code={item.code} message={item.message} retryText={item.retry} retryAttachments={item.retryAttachments} retryTask={item.retryTask} last={last} />;
   }
 }
 

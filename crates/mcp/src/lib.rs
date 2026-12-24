@@ -19,6 +19,7 @@ mod guide;
 pub mod import;
 mod inputs;
 pub mod ipc;
+pub mod known;
 mod limits;
 mod media;
 mod mix;
@@ -145,12 +146,15 @@ fn briefing(topics: &[&str]) -> String {
     after_style(&guide::sections(topics))
 }
 
-/// The `thumbnail` prompt as an agent gets it, from MCP or from the app's AI panel.
-pub fn thumbnail_prompt(wishes: &str) -> String {
-    format!(
-        "{THUMBNAIL}{THUMBNAIL_PRESETS}\nThe user's wishes, which win over the steps: {wishes}\n\n{}",
+/// The `thumbnail` prompt as an agent gets it, from MCP or from the app's AI panel. `styled` says it has `instructions`
+/// whole, so only the creator's rules for covers, which those leave to the guide's topic, come with it.
+pub fn thumbnail_prompt(wishes: &str, styled: bool) -> String {
+    let briefing = if styled {
+        guide::with_covers(&["cover".to_owned()], guide::sections(&["cover"]), style_for_agent().as_ref())
+    } else {
         briefing(&["cover"])
-    )
+    };
+    format!("{THUMBNAIL}{THUMBNAIL_PRESETS}\nThe user's wishes, which win over the steps: {wishes}\n\n{briefing}")
 }
 
 #[derive(Clone)]
@@ -695,7 +699,11 @@ impl ServerHandler for Server {
             .into());
         }
         if request.name == "thumbnail" {
-            return Ok(GetPromptResult::new(vec![PromptMessage::new_text(Role::User, thumbnail_prompt(wishes))]).into());
+            return Ok(GetPromptResult::new(vec![PromptMessage::new_text(
+                Role::User,
+                thumbnail_prompt(wishes, false),
+            )])
+            .into());
         }
         if request.name != "edit_selected" {
             return Err(ErrorData::invalid_params("Unknown prompt", None));

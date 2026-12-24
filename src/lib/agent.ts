@@ -7,13 +7,13 @@ import { forgetChatGptModels, loadModels as loadAgentModels, resolved, useModels
 import { downloadModels, loadModels, useCover } from "./cover";
 import { useDock } from "./dock";
 import { languageName } from "./transcript";
-import { HIDDEN, OFFER, chatTitle, describeContext, jobTitle, offered, settled, toolName, withCall, type Attachment, type ChatSummary as Summary, type Choice, type PromptContext, type RunChange, type Step } from "./agentSteps";
+import { HIDDEN, OFFER, chatTitle, describeContext, jobTitle, offered, settled, toolName, withCall, type AiTask, type Attachment, type ChatSummary as Summary, type Choice, type PromptContext, type RunChange, type Step } from "./agentSteps";
 import { isTeamEvent, teamContext, withTeam, withTeamsEnded, type LooksItem, type TeamAsk, type TeamEvent, type TeamItem, type TeamMode } from "./agentTeam";
 import { useEditor } from "./store";
 import { useSandbox } from "./system";
 import type { Snapshot } from "./types";
 
-export type { Attachment, Choice, PromptContext, RunChange, Step } from "./agentSteps";
+export type { AiTask, Attachment, Choice, PromptContext, RunChange, Step } from "./agentSteps";
 
 /**
  * An agent the panel can run: the user's own installed Claude Code, Codex, OpenCode or Gemini (Google's Antigravity CLI, `antigravity`), or ChatGPT
@@ -64,7 +64,7 @@ export interface AgentJob {
 
 export type ChatItem =
   /** `at`: when it was sent, in ms. */
-  | { kind: "user"; text: string; context: string | null; at?: number; attachments?: Attachment[] }
+  | { kind: "user"; text: string; context: string | null; at?: number; attachments?: Attachment[]; task?: AiTask }
   /** `ended`: a tool call the panel does not show came after it, so the agent's next words are a new message. */
   | { kind: "agent"; text: string; ended?: boolean }
   | { kind: "steps"; steps: Step[] }
@@ -86,7 +86,7 @@ export type ChatItem =
   | TeamItem
   | LooksItem
   /** `retry`: the message that failed after the agent had begun answering, for Try again, with what was attached to it. */
-  | { kind: "error"; code: AgentErrorCode; message: string; retry?: string; retryAttachments?: Attachment[] };
+  | { kind: "error"; code: AgentErrorCode; message: string; retry?: string; retryAttachments?: Attachment[]; retryTask?: AiTask };
 
 /** A chat this project keeps, as the list of past chats shows it. */
 export type ChatSummary = Summary<AgentId>;
@@ -455,18 +455,18 @@ export function translateBlocked(): string | null {
 export function translateCaptions(language: string) {
   if (translateBlocked()) return;
   useDock.setState({ open: true });
-  void send(`Translate the captions into ${languageName(language)}.`, "project", []);
+  void send(`Translate the captions into ${languageName(language)}.`, "project", [], { type: "translate", language });
   // After send, which starts the turn; it ends when the turn does.
   if (useAgent.getState().status === "working") useAgent.setState({ translating: language });
 }
 
-/** `attachments`: what goes with it; by default the draft's, when it sends the draft. */
-export async function send(text = useAgent.getState().draft.trim(), about: AiAbout = useAgent.getState().about, attachments?: Attachment[]) {
+/** `attachments`: what goes with it; by default the draft's, when it sends the draft. `task`: the button that asks. */
+export async function send(text = useAgent.getState().draft.trim(), about: AiAbout = useAgent.getState().about, attachments?: Attachment[], task?: AiTask) {
   const s = useAgent.getState();
   const fromDraft = text === s.draft.trim();
   const attached = attachments ?? (fromDraft ? s.attachments : []);
   if ((!text && !attached.length && !(s.thumbnail && about === "project")) || sendBlocked()) return;
-  const context = promptContext(about, attached);
+  const context = { ...promptContext(about, attached), ...(task ? { task } : {}) };
   const thumbnailOnly = !text && context.thumbnail;
   // A cover, or a talk about the style, is one agent's work.
   const team = s.agentCount > 1 && !teamBlocked(s.agent) && about === "project" && !context.thumbnail ? { agents: s.agentCount, mode: s.teamMode } : null;
@@ -475,7 +475,7 @@ export async function send(text = useAgent.getState().draft.trim(), about: AiAbo
     // Earlier problems are over once a new message goes; their Try again would send this one.
     items: [
       ...(s.demoItems ? [] : s.items.filter((i) => i.kind !== "error")),
-      { kind: "user", text: thumbnailOnly ? "Make a thumbnail" : text, context: under || null, at: Date.now(), ...(attached.length ? { attachments: attached } : {}) },
+      { kind: "user", text: thumbnailOnly ? "Make a thumbnail" : text, context: under || null, at: Date.now(), ...(attached.length ? { attachments: attached } : {}), ...(task ? { task } : {}) },
     ],
     agentCount: 1,
     sentTeam: team,
@@ -591,6 +591,7 @@ function fail(code: AgentErrorCode, message: string) {
   let attachments = s.attachments;
   let retry: string | undefined;
   let retryAttachments: Attachment[] | undefined;
+  let retryTask: AiTask | undefined;
   const last = items[items.length - 1];
   // A message waiting for the next turn goes back to the field; it is the last one shown when nothing came after it.
   if (s.next && last?.kind !== "user") {
@@ -607,8 +608,9 @@ function fail(code: AgentErrorCode, message: string) {
     const asked = [...items].reverse().find((i) => i.kind === "user");
     retry = asked?.kind === "user" ? asked.text : undefined;
     retryAttachments = asked?.kind === "user" ? asked.attachments : undefined;
+    retryTask = asked?.kind === "user" ? asked.task : undefined;
   }
-  useAgent.setState({ items: [...items, { kind: "error", code, message, retry, retryAttachments }], draft, attachments, status: "idle", next: null, translating: null });
+  useAgent.setState({ items: [...items, { kind: "error", code, message, retry, retryAttachments, retryTask }], draft, attachments, status: "idle", next: null, translating: null });
   // The sign-in ended or lost the plan meanwhile: the panel stops saying it uses the plan.
   if (s.agent === "chatgpt" && (code === "NOT_SIGNED_IN" || code === "PLAN_UNAVAILABLE")) void checkChatGpt(false);
 }

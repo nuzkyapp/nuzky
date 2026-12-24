@@ -13,11 +13,12 @@ use nuzky_agent::{
 };
 use nuzky_chatgpt::ChatGpt;
 use nuzky_core::agent_panel::{
-    AgentPanel, PromptContext, forget_saved, in_app_tools, message, project_to_edit, validate_chat_id,
+    AgentPanel, PromptContext, Reader, forget_saved, in_app_tools, message, project_to_edit, validate_chat_id,
     validate_model_effort,
 };
 use nuzky_core::team::{self, Team, TeamEvent};
 use nuzky_core::telemetry::AiTurn;
+use nuzky_mcp::known::Known;
 use nuzky_oauth::{Entry, Vault};
 use nuzky_session::host::Host;
 use serde_json::{Value, json};
@@ -189,7 +190,8 @@ pub fn send(host: &Arc<Host>, path: &Path, cache: &Path, send: Send) -> Result<V
     if let Some(list) = tools.as_array_mut() {
         list.retain(|tool| !LEFT_OUT.contains(&tool["name"].as_str().unwrap_or_default()));
     }
-    let mut prompt = message(cache, &send.text, &send.context, &project).map_err(anyhow::Error::msg)?;
+    let reader = Reader { known: Known::new(host, path, &conversation.owner).ok(), styled: true };
+    let mut prompt = message(cache, &send.text, &send.context, &project, &reader).map_err(anyhow::Error::msg)?;
     let run = in_app_tools(host.clone(), path, conversation.owner.clone(), Some(assistant::phone(cache)))?;
     let using = Using { agent, model: send.model.clone(), effort: send.effort, guide, tools };
     let team = match send.team {

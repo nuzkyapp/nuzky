@@ -50,7 +50,7 @@ export function suggestChapters() {
   if (suggestBlocked(projectDuration(snap.project))) return;
   useDock.setState({ open: true });
   useChapters.setState({ finding: true });
-  void send(FIND_CHAPTERS, "project");
+  void send(FIND_CHAPTERS, "project", undefined, { type: "chapters" });
 }
 
 useEditor.subscribe(function showSuggestedChapters(s, prev) {
