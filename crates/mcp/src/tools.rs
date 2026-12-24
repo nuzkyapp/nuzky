@@ -4480,15 +4480,16 @@ pub(crate) fn caption_plan(
         derived.untranscribed.iter().all(|id| needed.as_ref().is_some_and(|needed| !needed.contains(id))),
         "TRANSCRIPT_MISSING: transcribe all heard assets before captions"
     );
-    captions_of(args, project, media, &derived, scope.as_deref(), cache, stopped)
+    captions_of(args, project, media, (&derived, &derived.caption_words()), scope.as_deref(), cache, stopped)
 }
 
-/// `caption_plan` from the words `derived` has that start in `scope`, whatever else is heard there.
+/// `caption_plan` from the words `derived` has that start in `scope`, whatever else is heard there. `shown` are the same
+/// words as captions show them, which depends on what is said before them.
 pub(crate) fn captions_of(
     args: &Captions,
     project: &Project,
     media: &Project,
-    derived: &transcript::Derived,
+    (derived, shown): (&transcript::Derived, &[nuzky_engine::speech::TimelineWord]),
     scope: Option<&[TimeRange]>,
     cache: &Path,
     stopped: &dyn Fn() -> bool,
@@ -4499,15 +4500,8 @@ pub(crate) fn captions_of(
     let energy = nuzky_analysis::prepared_word_energy(media, &derived.words, &derived.sources, cache)?;
     ensure!(!stopped(), "CANCELLED: job cancelled");
     let keys = nuzky_analysis::key_words(&derived.words, &energy);
-    let (edit, _) = transcript::caption_edit_in(
-        &derived.caption_words(),
-        &keys,
-        project,
-        choices.look,
-        choices.grouping,
-        scope,
-        choices.place,
-    )?;
+    let (edit, _) =
+        transcript::caption_edit_in(shown, &keys, project, choices.look, choices.grouping, scope, choices.place)?;
     Ok((edit, from))
 }
 

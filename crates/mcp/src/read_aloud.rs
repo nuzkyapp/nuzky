@@ -11,7 +11,7 @@ use nuzky_analysis::{AlignModel, Aligner, Followed};
 use nuzky_engine::Project;
 use nuzky_engine::edit::{EditCmd, TimeRange, new_id};
 use nuzky_engine::model::{Asset, AssetKind, Clip, ClipContent, MAX_SCRIPT_CHARS, Speech, Track, TrackKind};
-use nuzky_engine::speech::Word;
+use nuzky_engine::speech::{TimelineWord, Word};
 use nuzky_session::jobs::check_cancel;
 use nuzky_session::transcripts::{Record, Segment, TranscriptStore, VERSION};
 use nuzky_session::{ProjectSession, SessionState};
@@ -517,7 +517,7 @@ pub fn plan(
     // Captions past the end of the picture would make the video longer, all black.
     let span = TimeRange { start_us: clip.start_us, end_us: picture_end(project).map_or(end, |last| last.min(end)) };
     let scope = if captions { vec![span] } else { free_of_others(project, span, &old) };
-    let said = said_by(&after_media, &clip_id, stores.0)?;
+    let (said, shown) = said_by(&after_media, &clip_id, stores.0)?;
     let captioned = |range: &TimeRange| said.words.iter().any(|w| (range.start_us..range.end_us).contains(&w.start_us));
     if scope.iter().any(captioned) {
         // Its captions that start outside of it, as after it was moved, make way for the new ones too.
@@ -529,7 +529,7 @@ pub fn plan(
         let args = Captions::over(vec![clip_id]);
         let cache = stores.1;
         let (mut edit, _) =
-            crate::tools::captions_of(&args, &after, &after_media, &said, Some(&replaced), cache, &stopped)?;
+            crate::tools::captions_of(&args, &after, &after_media, (&said, &shown), Some(&replaced), cache, &stopped)?;
         crate::transcript::keep_clear(&mut edit, &after_media, false, cancel);
         commands.push(edit);
     } else if !old.is_empty() {
@@ -563,8 +563,8 @@ fn free_of_others(project: &Project, span: TimeRange, own: &[(i64, String)]) -> 
     free
 }
 
-/// The words the clip `id` says, muted or not.
-fn said_by(media: &Project, id: &str, transcripts: &TranscriptStore) -> Result<Derived> {
+/// The words the clip `id` says, muted or not, and how captions show them after what is said before it.
+fn said_by(media: &Project, id: &str, transcripts: &TranscriptStore) -> Result<(Derived, Vec<TimelineWord>)> {
     let mut heard = media.clone();
     for track in &mut heard.tracks {
         let Some(clip) = track.clips.iter_mut().find(|c| c.id == id) else { continue };
@@ -574,8 +574,10 @@ fn said_by(media: &Project, id: &str, transcripts: &TranscriptStore) -> Result<D
         }
     }
     let mut said = crate::transcript::derive(&heard, transcripts)?;
+    let mut shown = said.caption_words();
+    shown.retain(|word| word.clip_id == id);
     said.words.retain(|word| word.clip_id == id);
-    Ok(said)
+    Ok((said, shown))
 }
 
 /// What agents and the command line hear of speech on the timeline: its clip, how long it is and when its words are said.
@@ -719,7 +721,7 @@ mod tests {
         read(&mut project, &longer, Place::Instead(a.clone()), false);
         let after = texts(&project);
         assert!(second.iter().all(|caption| after.contains(caption)), "{second:?} in {after:?}");
-        assert!(after[0].1.starts_with("another") && !after.iter().any(|(_, text)| text.contains("one")), "{after:?}");
+        assert!(after[0].1.starts_with("Another") && !after.iter().any(|(_, text)| text.contains("One")), "{after:?}");
 
         // Sped up and moved far since, and one written anew, its captions stand where they were and are still its own.
         let faster = serde_json::json!({"type": "updateClip", "clipId": a, "speed": 1.25});
@@ -780,7 +782,8 @@ mod tests {
         let mut said = crate::transcript::derive(&pieces, &store).unwrap();
         said.words.retain(|w| w.start_us < 7_000_000);
         let args = Captions::over(pieces.tracks[1].clips.iter().map(|c| c.id.clone()).collect());
-        let made = crate::tools::captions_of(&args, &pieces, &pieces, &said, None, &dir, &|| false).unwrap().0;
+        let made =
+            crate::tools::captions_of(&args, &pieces, &pieces, (&said, &said.words), None, &dir, &|| false).unwrap().0;
         pieces.apply(made).unwrap();
         assert!(texts(&pieces).len() > 1);
         let right = pieces.tracks[1].clips.iter().find(|c| c.id != left).unwrap().id.clone();
@@ -794,7 +797,7 @@ mod tests {
         for (id, new) in [(left, "llllllllllll"), (right, "mmmmmmmmmmmmm")] {
             let mut whole = pieces.clone();
             read(&mut whole, &speech(&dir, &store, new, "new"), Place::Instead(id), false);
-            assert_eq!(texts(&whole), [(1_000_000, "new".to_owned())]);
+            assert_eq!(texts(&whole), [(1_000_000, "New".to_owned())]);
         }
 
         let mut video = Project { tracks: project.tracks[..1].to_vec(), ..project.clone() };

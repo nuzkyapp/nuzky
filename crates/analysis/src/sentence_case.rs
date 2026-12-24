@@ -28,8 +28,8 @@ pub fn finishes(text: &str, language: Language) -> bool {
 }
 
 /// `text` with a capital first letter; None when it has one, starts with a digit or is written its own way ("iPhone",
-/// "npm.js"). `language` is the code of the speech, as Turkish has a capital of its own for "i".
-pub fn capitalised(text: &str, language: Option<&str>) -> Option<String> {
+/// "npm.js").
+pub fn capitalised(text: &str) -> Option<String> {
     let at = text.find(char::is_alphanumeric)?;
     let first = text[at..].chars().next()?;
     let rest = &text[at + first.len_utf8()..];
@@ -40,9 +40,5 @@ pub fn capitalised(text: &str, language: Option<&str>) -> Option<String> {
     if !first.is_lowercase() || own_way || georgian {
         return None;
     }
-    let capital = match (first, language) {
-        ('i', Some("tr" | "az")) => "İ".to_owned(),
-        _ => first.to_uppercase().collect(),
-    };
-    Some(format!("{}{capital}{rest}", &text[..at]))
+    Some(format!("{}{}{rest}", &text[..at], first.to_uppercase()))
 }

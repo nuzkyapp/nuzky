@@ -724,8 +724,11 @@ impl Derived {
         };
         let mut words = self.words.clone();
         for (i, word) in words.iter_mut().enumerate() {
-            let spoken = self.languages.get(&word.asset_id).map(String::as_str);
-            if let Some(text) = capitalised(&word.text, spoken)
+            // Turkish has a capital of its own for "i".
+            let dotted = word.text.starts_with('i')
+                && self.languages.get(&word.asset_id).is_some_and(|l| matches!(l.as_str(), "tr" | "az"));
+            if let Some(text) = capitalised(&word.text)
+                && !dotted
                 && self.original(word).is_none()
                 && opens(i)
             {
@@ -3386,7 +3389,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_caption_whose_sentence_lost_its_start_to_a_cut_opens_with_a_capital() {
-        // `[…]` is cut out; each word takes a second.
+        // `[…]` is cut out; each word takes half a second.
         let shown = |said: &str, corrected: Option<(&str, &str)>| {
             let (mut project, mut sources) = fixture();
             let (mut words, mut cuts, mut cut) = (Vec::new(), Vec::new(), false);
