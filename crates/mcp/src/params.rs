@@ -186,7 +186,18 @@ pub struct GetStyle {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct TextStyles {}
+pub struct TextStyles {
+    /// What they are for; both when left out.
+    pub kind: Option<StyleKind>,
+    /// Give these whole, field by field, instead of the list.
+    pub names: Option<Vec<String>>,
+}
+#[derive(Clone, Copy, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum StyleKind {
+    Titles,
+    Captions,
+}
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetChapters {}

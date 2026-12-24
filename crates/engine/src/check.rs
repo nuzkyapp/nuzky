@@ -1081,6 +1081,10 @@ mod tests {
                 start_us: 90_500_000,
                 text: "Title".into(),
                 style: serde_json::from_str(r##"{"fontSize":60,"color":"#ffffff"}"##).unwrap(),
+                duration_us: None,
+                transform: None,
+                anim_in: None,
+                anim_out: None,
             };
             project.apply(title).unwrap();
             let frames = clips as u64 * 30;

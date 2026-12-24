@@ -8,7 +8,7 @@ use nuzky_engine::{
     Project,
     edit::{AnimationSlot, EditCmd, EditOutcome},
     graphics::scene,
-    model::{Clip, ClipContent, Track},
+    model::{Animation, Clip, ClipContent, Track, Transform},
 };
 use serde_json::{Map, Value, json};
 
@@ -129,18 +129,21 @@ fn wishes(edit: &EditCmd, clip: &Clip, made: bool) -> Vec<Wish> {
             let transform = transform.as_ref().map(|transform| Parts("transform", without_null(value(transform))));
             style.into_iter().chain(transform).collect()
         }
-        EditCmd::AddClip { asset_id, .. }
-        | EditCmd::AddOverlay { asset_id, .. }
-        | EditCmd::AddPictureInPicture { asset_id, .. }
+        EditCmd::AddClip { asset_id, .. } if made => vec![Whole("assetId", json!(asset_id))],
+        EditCmd::AddOverlay { asset_id, transform, anim_in, anim_out, .. }
+        | EditCmd::AddPictureInPicture { asset_id, transform, anim_in, anim_out, .. }
             if made =>
         {
-            vec![Whole("assetId", json!(asset_id))]
+            [Whole("assetId", json!(asset_id))].into_iter().chain(placed(transform, anim_in, anim_out)).collect()
         }
         EditCmd::AddSticker { asset_id, transform, .. } if made => {
             let place = given("transform", transform.as_ref().map(value));
             [Whole("assetId", json!(asset_id))].into_iter().chain(place).collect()
         }
-        EditCmd::AddText { text, style, .. } if made => vec![Whole("text", json!(text)), Whole("style", value(style))],
+        EditCmd::AddText { text, style, transform, anim_in, anim_out, .. } if made => {
+            let text = [Whole("text", json!(text)), Whole("style", value(style))];
+            text.into_iter().chain(placed(transform, anim_in, anim_out)).collect()
+        }
         EditCmd::AddShape { kind, style, transform, .. } if made => [
             given("kind", Some(value(kind))),
             given("style", style.as_ref().map(value)),
@@ -178,6 +181,20 @@ fn wishes(edit: &EditCmd, clip: &Clip, made: bool) -> Vec<Wish> {
         }
         _ => Vec::new(),
     }
+}
+
+/// Where a new clip goes and how it moves, of what its edit gave.
+fn placed(
+    transform: &Option<Transform>,
+    anim_in: &Option<Animation>,
+    anim_out: &Option<Animation>,
+) -> impl Iterator<Item = Wish> {
+    let fields = [
+        ("transform", transform.as_ref().map(value)),
+        ("animIn", anim_in.as_ref().map(value)),
+        ("animOut", anim_out.as_ref().map(value)),
+    ];
+    fields.into_iter().filter_map(|(field, value)| Some(Wish::Whole(field, value?)))
 }
 
 fn without_null(mut patch: Value) -> Value {

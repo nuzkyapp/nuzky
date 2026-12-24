@@ -321,7 +321,22 @@ fn a_plugin_cannot_blow_up_the_project_or_write_through_a_link() {
     let f = project();
     let long = "x".repeat(1 << 20);
     let style = serde_json::from_value(json!({"fontSize": 60.0, "color": "#FFFFFF"})).unwrap();
-    f.host.session.edit(vec![EditCmd::AddText { start_us: 0, text: long, style }], None, Expect::default()).unwrap();
+    f.host
+        .session
+        .edit(
+            vec![EditCmd::AddText {
+                start_us: 0,
+                text: long,
+                style,
+                duration_us: None,
+                transform: None,
+                anim_in: None,
+                anim_out: None,
+            }],
+            None,
+            Expect::default(),
+        )
+        .unwrap();
     let copies =
         json!({"nuzkyPlugin": 1, "id": "copies", "name": "Copies", "description": "Copies the text", "version": "1"});
     let script = "function run(ctx) {\n  const id = ctx.project.tracks[1].clips[0].id;\n  \

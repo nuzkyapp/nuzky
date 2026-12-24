@@ -546,10 +546,13 @@ impl Backend {
                 Ok(serde_json::to_value(self.host.session.resolve_recovery(action)?)?)
             }
             "apply_edits" => {
-                let sent = self.fixed(arguments)?;
+                let mut sent = self.fixed(arguments)?;
                 // Kept until the batch is applied, whatever refuses it.
                 *self.rejected.lock().unwrap() = Some(sent["edits"].clone());
                 let short = sent["edits"].to_string().contains("scene_omitted");
+                if let Some(edits) = sent.get_mut("edits") {
+                    crate::caption_styles::write_out(edits, &state.project.canvas)?;
+                }
                 let mut a: Apply = parse(sent)?;
                 ensure!(
                     !short || !has_key(&serde_json::to_value(&a.edits)?, "scene_omitted"),
@@ -711,10 +714,7 @@ impl Backend {
                 let a: SetCutLevel = parse(arguments)?;
                 Ok(json!({"cut_level": crate::cut_level::set(a.level)?}))
             }
-            "text_styles" => {
-                let _: TextStyles = parse(arguments)?;
-                crate::caption_styles::text_styles(&state.project.canvas)
-            }
+            "text_styles" => crate::caption_styles::text_styles(&parse(arguments)?, &state.project.canvas),
             #[cfg(any(target_os = "ios", target_os = "android"))]
             "list_plugins" | "plugin_gallery" | "save_plugin" | "run_plugin" => {
                 anyhow::bail!("PLUGINS_UNAVAILABLE: plugins do not run on this device")
