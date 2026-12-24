@@ -55,7 +55,7 @@ pub(crate) const HIGH_PASS: Biquad =
 pub(crate) fn gated(blocks: &[f64]) -> Option<f64> {
     let mean = |blocks: &mut dyn Iterator<Item = f64>| {
         let (sum, count) = blocks.fold((0.0, 0usize), |(s, n), z| (s + z, n + 1));
-        (count > 0).then(|| sum / count as f64)
+        (count > 0).then_some(sum / count as f64)
     };
     let loud = || blocks.iter().copied().filter(|&z| z > 0.0 && lufs(z) > ABSOLUTE_GATE_LUFS);
     let relative = lufs(mean(&mut loud())?) + RELATIVE_GATE_LU;
