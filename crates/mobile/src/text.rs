@@ -130,7 +130,7 @@ fn face_check(args: &Args, open: &Open) -> Result<Value> {
     nuzky_vision::runtime::require()?;
     let view = open.host.session.state()?;
     jobs::spawn("faces", move |cancel, report| {
-        vision::get(REFRAME, cancel, report)?;
+        vision::get(REFRAME, vision::FACES, cancel, report)?;
         let report = &mut |p, phase: Option<&str>| report(p, phase.unwrap_or_default());
         let covered = nuzky_core::vision::face_check(&view.project, cancel, report)?;
         Ok(json!({ "covered": covered, "revision": view.stamp.revision, "sessionEpoch": view.stamp.session_epoch }))
