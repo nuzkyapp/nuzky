@@ -156,7 +156,7 @@ impl Backend {
         let through = self.unheard_cuts_through_words();
         Ok((!through.is_empty()).then(|| {
             json!({"cuts_through_words": through,
-                "not_exported": "these cuts take part of a word. Hear each with get_waveform and mend it with an apply_edits trimClip as its kept_words say, then export; call this again at once only to export them as they are"})
+                "not_exported": "these cuts take part of a word, and a viewer hears it broken. Hear each with get_waveform and move its edge with an apply_edits trimClip so that each word of kept_words plays whole and any other split word not at all, then export; call this again at once only to export them as they are"})
         }))
     }
 
