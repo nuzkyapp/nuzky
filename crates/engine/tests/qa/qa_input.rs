@@ -32,9 +32,6 @@ fn assert_untouched(listener: &TcpListener) {
 
 #[test]
 fn media_opens_never_reach_the_network_or_follow_playlists() {
-    if !available() {
-        return;
-    }
     let d = dir("no-network");
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();

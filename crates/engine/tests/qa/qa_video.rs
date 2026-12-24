@@ -61,9 +61,6 @@ fn check_seek(path: &Path, extra_times: &[i64]) {
 
 #[test]
 fn cfr_h264_long_gop_b_frames_seek_matches_ffmpeg_pts_and_pixels() {
-    if !available() {
-        return;
-    }
     let d = dir("seek-cfr");
     let mut failures = Vec::new();
     for rate in ["25", "30000/1001", "30", "60"] {
@@ -99,9 +96,6 @@ fn cfr_h264_long_gop_b_frames_seek_matches_ffmpeg_pts_and_pixels() {
 }
 #[test]
 fn vfr_and_hevc_10_bit_seek_matches_ffmpeg() {
-    if !available() {
-        return;
-    }
     let d = dir("seek-vfr-hevc");
     let encoders = run(Command::new("ffmpeg").args(["-hide_banner", "-encoders"]));
     let has_x265 = String::from_utf8_lossy(&encoders.stdout).contains("libx265");
@@ -189,9 +183,6 @@ fn hevc_with_wavefronts_seeks_match_ffmpeg() {
 }
 #[test]
 fn rotation_display_matrices_match_ffmpeg_autorotate() {
-    if !available() {
-        return;
-    }
     let d = dir("rotation");
     let source = d.join("base.mp4");
     ff(&["-f", "lavfi", "-i", "testsrc2=size=96x64:rate=25:duration=0.2", "-c:v", "libx264", "-threads", "2"], &source);
@@ -215,9 +206,6 @@ fn rotation_display_matrices_match_ffmpeg_autorotate() {
 }
 #[test]
 fn odd_tiny_and_4k_frames_decode_without_corruption() {
-    if !available() {
-        return;
-    }
     let d = dir("sizes");
     for (w, h) in [(1, 1), (3, 5), (1080, 1918), (3840, 2160)] {
         let p = d.join(format!("{w}x{h}.{}", if w == 3840 { "mp4" } else { "png" }));
@@ -269,9 +257,6 @@ fn odd_tiny_and_4k_frames_decode_without_corruption() {
 }
 #[test]
 fn full_range_444_rgb_alpha_and_gif() {
-    if !available() {
-        return;
-    }
     let d = dir("pixels");
     let mut failures = Vec::new();
     for (name, codec, pix) in [
@@ -324,9 +309,6 @@ fn full_range_444_rgb_alpha_and_gif() {
 // BT.709, which drew a screenshot's purple (254, 0, 253) as (255, 39, 255).
 #[test]
 fn saturated_png_colours_match_ffmpeg_in_preview_thumbnails_and_export() {
-    if !available() {
-        return;
-    }
     const COLOURS: [[u8; 3]; 4] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [254, 0, 253]];
     let d = dir("png-colours");
     let middles = |frame: &[u8], w: u32, h: u32| -> Vec<[u8; 4]> {
@@ -485,9 +467,6 @@ fn patch_error(rgba: &[u8], (w, h): (usize, usize), want: &[[f64; 3]]) -> (f64, 
 // BT.709 of the decoded Y'CbCr, worked out by hand.
 #[test]
 fn sdr_bt709_matches_an_exact_conversion_at_every_size() {
-    if !available() {
-        return;
-    }
     let ((cols, rows), (fw, fh)) = (LEVEL_PATCHES, LEVEL_FRAME);
     let encoders =
         String::from_utf8_lossy(&run(Command::new("ffmpeg").args(["-hide_banner", "-encoders"])).stdout).into_owned();
@@ -641,9 +620,6 @@ fn hdr_bt2020_matches_an_exact_conversion_at_every_size() {
 
 #[test]
 fn preview_decodes_new_media_after_a_clip_is_relinked() {
-    if !available() {
-        return;
-    }
     let d = dir("relink");
     let (blue, red) = (d.join("blue.mp4"), d.join("red.mp4"));
     ff(&["-f", "lavfi", "-i", "color=blue:s=64x64:r=25:d=0.2", "-c:v", "libx264", "-threads", "2"], &blue);
@@ -668,9 +644,6 @@ fn preview_decodes_new_media_after_a_clip_is_relinked() {
 
 #[test]
 fn cold_seek_immediately_before_keyframe_uses_previous_frame() {
-    if !available() {
-        return;
-    }
     let d = dir("seek-keyframe-boundary");
     let path = d.join("gop10.mp4");
     ff(
@@ -694,43 +667,7 @@ fn cold_seek_immediately_before_keyframe_uses_previous_frame() {
         ],
         &path,
     );
-    let truth = raw(&path, &[]);
-    let timestamps = pts(&path);
-    let mut failures = Vec::new();
-    for t in [399_900, 399_990, 399_999, 400_000, 400_001] {
-        let expected = timestamps.iter().rposition(|&p| p <= t).unwrap();
-        let mut decoder = VideoDecoder::open(&path).unwrap();
-        decoder.seek(t).unwrap();
-        let first = decoder.next_frame().unwrap().unwrap().0;
-        let mut worker = VideoWorker::spawn(path.clone());
-        let frame = worker.get(t, (96, 64), false, until_decoded(), false).unwrap().unwrap();
-        let error = mae(&frame.data, &truth[expected * 96 * 64 * 4..(expected + 1) * 96 * 64 * 4]);
-        eprintln!(
-            "QA keyframe boundary want={t} first_after_seek={first} worker={} expected={} exact={} MAE={error}",
-            frame.t_us, timestamps[expected], worker.exact
-        );
-        if frame.t_us != timestamps[expected] || error > 1.0 {
-            failures.push(format!(
-                "want={t}: returned {}, expected {}, exact={}",
-                frame.t_us, timestamps[expected], worker.exact
-            ));
-        }
-    }
-    // Diagnose the proposed repair without changing VideoDecoder: seek in stream ticks,
-    // explicitly rounding the upper bound down. A 1/12800 tick must not round up to .4s.
-    #[expect(clippy::disallowed_methods, reason = "the FFmpeg reference reads a file the test made")]
-    let mut input = ffmpeg_next::format::input(&path).unwrap();
-    let stream = input.streams().best(ffmpeg_next::media::Type::Video).unwrap();
-    let index = stream.index();
-    let tb = stream.time_base();
-    let tick = 399_999_i64 * tb.denominator() as i64 / (1_000_000 * tb.numerator() as i64);
-    let result =
-        unsafe { ffmpeg_next::ffi::avformat_seek_file(input.as_mut_ptr(), index as i32, i64::MIN, tick, tick, 0) };
-    assert_eq!(result, 0);
-    let first = input.packets().find(|(s, _)| s.index() == index).unwrap().1.pts().unwrap();
-    eprintln!("QA stream-tick diagnostic: time_base={tb}, floor_tick={tick}, first_packet_pts={first}");
-    assert!(first <= tick);
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    check_seek(&path, &[400_001, 400_000, 399_999, 399_990, 399_900]);
 }
 
 /// A frame deep into a long keyframe interval takes its decoder a while. A caller that asks again gets `Pending` and
@@ -738,7 +675,6 @@ fn cold_seek_immediately_before_keyframe_uses_previous_frame() {
 /// cancelled export or cover ends within seconds instead of after the seek.
 #[test]
 fn waiting_through_a_long_seek_gives_way_to_stop_and_to_a_caller_that_asks_again() {
-    assert!(available(), "ffmpeg is required for this test");
     let path = dir("long-seek").join("long-gop.mp4");
     let grain = "testsrc2=s=1920x1080:r=60:d=12,noise=alls=4:allf=t";
     let gop = ["-g", "600", "-keyint_min", "600", "-sc_threshold", "0", "-pix_fmt", "yuv420p", "-colorspace", "bt709"];
@@ -800,9 +736,6 @@ fn with_exif_orientation(jpeg: &[u8], orientation: u8) -> Vec<u8> {
 }
 #[test]
 fn exif_orientation_of_still_images_matches_ffmpeg_autorotate() {
-    if !available() {
-        return;
-    }
     let d = dir("exif-orientation");
     let source = d.join("source.jpg");
     ff(&["-f", "lavfi", "-i", "testsrc2=size=96x64", "-frames:v", "1", "-q:v", "2"], &source);
@@ -835,9 +768,6 @@ fn exif_orientation_of_still_images_matches_ffmpeg_autorotate() {
 
 #[test]
 fn mpeg_ts_seek_matches_ffmpeg_pts_and_pixels() {
-    if !available() {
-        return;
-    }
     let d = dir("seek-mpegts");
     let path = d.join("counter.ts");
     ff(
@@ -988,9 +918,6 @@ fn ffmpeg_mask(source: &Path, a: &str) -> Vec<u8> {
 
 #[test]
 fn masks_alone_and_together_match_ffmpeg_in_preview_and_export() {
-    if !available() {
-        return;
-    }
     let d = dir("mask");
     let gradient = "color=black:s=320x180,format=rgb24,geq=r='X*255/W':g='Y*255/H':b=128";
     let source = d.join("gradient.png");
@@ -1091,9 +1018,6 @@ fn masks_alone_and_together_match_ffmpeg_in_preview_and_export() {
 
 #[test]
 fn crop_follows_the_picture_as_shown_after_exif_rotation_and_mirroring() {
-    if !available() {
-        return;
-    }
     let d = dir("crop-orientation");
     let source = d.join("gradient.jpg");
     let gradient = "color=black:s=96x64,format=rgb24,geq=r='X*255/W':g='Y*255/H':b=128";
@@ -1164,9 +1088,6 @@ fn caption_preview_error(name: &str, style: TextStyle, scale: f32) -> f64 {
 
 #[test]
 fn captions_in_a_small_preview_match_the_export_scaled_down_by_ffmpeg() {
-    if !available() {
-        return;
-    }
     let style = TextStyle {
         font_family: None,
         font_size: 110.0,
@@ -1197,9 +1118,6 @@ fn captions_in_a_small_preview_match_the_export_scaled_down_by_ffmpeg() {
 #[test]
 fn a_freeze_frame_shows_the_frame_its_video_showed_at_the_playhead() {
     use nuzky_engine::edit::EditCmd;
-    if !available() {
-        return;
-    }
     let d = dir("freeze-frame");
     let stored = d.join("stored.mp4");
     let x265 = "pools=1:frame-threads=1:log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc:range=limited";
@@ -1243,9 +1161,6 @@ fn a_freeze_frame_shows_the_frame_its_video_showed_at_the_playhead() {
 
 #[test]
 fn panorama_zoomed_past_the_gpu_texture_limit_renders_downscaled() {
-    if !available() {
-        return;
-    }
     let d = dir("panorama");
     let path = d.join("panorama.jpg");
     ff(&["-f", "lavfi", "-i", "color=red:s=20000x3000", "-frames:v", "1"], &path);

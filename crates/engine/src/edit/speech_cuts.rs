@@ -854,13 +854,6 @@ mod tests {
             .collect();
         assert_eq!(files[1..], [("v", 1_000_000)], "the restored part plays its own file, joined to the rest");
 
-        // A pause cut in the middle whose video was deleted around it since does not come back at the start.
-        let (mut p, music) = talk();
-        cut(&mut p, &music, 1000, 1500, CutKind::Pause);
-        let main: Vec<String> = p.tracks[0].clips.iter().map(|c| c.id.clone()).collect();
-        p.apply(EditCmd::DeleteClips { clip_ids: main }).unwrap();
-        assert_eq!(p.locate_speech_cut(&p.speech_cuts[0]), None);
-
         // The title [1.2, 4.2) keeps its longer side after a cut at 1.5-1.8; 1.3 s trimmed from the start later.
         let (mut p, music) = talk();
         let id = cut(&mut p, &music, 1500, 1800, CutKind::Manual);

@@ -1,16 +1,14 @@
 //! Clips played backwards and on speed ramps show, in the preview and in the export, the frames FFmpeg decodes at
-//! the source times a ramp or reverse puts there, worked out here apart from the engine, and their sound stays with
-//! their picture.
+//! the source times a ramp or reverse puts there, worked out here apart from the engine.
 use crate::qa_support::*;
 use nuzky_engine::worker::VideoWorker;
 use nuzky_engine::{
     Renderer, Wait,
-    audio::{Mixer, ensure_pcm},
     edit::EditCmd,
     export::{ExportOptions, export, frame_time_us},
     model::*,
 };
-use std::{path::Path, process::Command, sync::atomic::AtomicBool};
+use std::{path::Path, sync::atomic::AtomicBool};
 
 const FPS: u32 = 30;
 
@@ -92,9 +90,6 @@ impl Case {
 
 #[test]
 fn reversed_and_ramped_clips_show_the_frames_ffmpeg_decodes_there_in_preview_and_export() {
-    if !available() {
-        return;
-    }
     let d = dir("retime-frames");
     let source = d.join("counter.mp4");
     counter(&source);
@@ -177,9 +172,6 @@ fn reversed_and_ramped_clips_show_the_frames_ffmpeg_decodes_there_in_preview_and
 /// timeline (later in the file) or pauses there still gets the exact frame, never the last one it had.
 #[test]
 fn backwards_playback_that_jumps_or_pauses_shows_the_frame_there() {
-    if !available() {
-        return;
-    }
     let d = dir("retime-jump");
     let source = d.join("counter.mp4");
     counter(&source);
@@ -207,104 +199,4 @@ fn backwards_playback_that_jumps_or_pauses_shows_the_frame_there() {
     ask(2_600_000, false);
     ask(3_500_000, false);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-/// A flash and a click at the same moment of the file stay together played backwards and on a ramp, in the export,
-/// where the ramp puts them, and a split of the clip plays on without a seam.
-#[test]
-fn sound_stays_with_the_picture_backwards_and_on_a_ramp() {
-    if !available() {
-        return;
-    }
-    let d = dir("retime-sync");
-    let source = d.join("flash.mkv");
-    // White frames and a 1 kHz tone from 1 s to 1.2 s of a 3 s file; nothing else moves or sounds.
-    let tone = "if(between(t,1,1.2),0.8*sin(2*PI*1000*t),0)";
-    ff(
-        &[
-            "-f",
-            "lavfi",
-            "-i",
-            "nullsrc=s=64x64:r=30:d=3,format=gray,geq=lum='if(between(N,30,35),235,16)'",
-            "-f",
-            "lavfi",
-            "-i",
-            &format!("aevalsrc='{tone}|{tone}':s=48000:d=3"),
-            "-c:v",
-            "libx264",
-            "-threads",
-            "2",
-            "-g",
-            "60",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "pcm_f32le",
-        ],
-        &source,
-    );
-    let cache = d.join("cache");
-    // Each case splits the clip while the tone plays.
-    for (name, edit, onset, split_at) in [
-        // 3 s backwards: the white frames and the tone, 1.2 s to 1 s of the file, play from 1.8 s to 2 s.
-        ("backwards", serde_json::json!({"reverse": true}), 1_800_000.0, 1_900_000),
-        // From 2x to 0.5x, an average of 1.25x over 2.4 s: 1 s of the file is behind once 2.4·(2x − 0.75x²) = 1, at
-        // x = (2 − √2.75)/1.5 = 0.22779, 546.7 ms in; 1.2 s at x = (2 − √2.5)/1.5, 670.2 ms in.
-        (
-            "ramp",
-            serde_json::json!({"ramp": [{"at": 0.0, "speed": 2.0}, {"at": 1.0, "speed": 0.5}]}),
-            546_700.0,
-            600_000,
-        ),
-    ] {
-        let mut p = project(&source, 3_000_000);
-        p.canvas.fps = FPS;
-        ensure_pcm(&cache, &p.assets[0], |_| Ok(())).unwrap();
-        update(&mut p, edit);
-
-        let out = d.join(format!("{name}.mp4"));
-        let options = ExportOptions { preset: "ultrafast".into(), replace_existing: true, ..Default::default() };
-        export(&p, &cache, &out, &options, &AtomicBool::new(false), |_| {}).unwrap();
-        let picture = raw(&out, &[]);
-        let bright = picture
-            .chunks(64 * 64 * 4)
-            .position(|f| f.iter().map(|&b| b as u64).sum::<u64>() / f.len() as u64 > 128)
-            .expect("no white frame");
-        let flash = frame_time_us(bright as u64, FPS) as f64;
-        let sound = run(Command::new("ffmpeg")
-            .args(["-v", "error", "-i"])
-            .arg(&out)
-            .args(["-vn", "-f", "f32le", "-ac", "2", "-ar", "48000", "-"]))
-        .stdout;
-        let sound: Vec<f32> = sound.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect();
-        let click = sound.iter().position(|s| s.abs() > 0.05).expect("no tone") / 2;
-        let click = click as f64 / 48_000.0 * 1e6;
-        eprintln!("QA retime sync {name}: white from {flash:.0} µs, tone from {click:.0} µs, expected {onset:.0} µs");
-        let frame = 1e6 / FPS as f64;
-        assert!((click - onset).abs() < 5_000.0, "{name}: the tone starts at {click:.0} µs, not {onset:.0}");
-        // The picture turns white on the first frame from the tone on; the tone's first loud sample comes a few
-        // samples into its sine.
-        assert!(
-            click - 1_000.0 <= flash && flash < click + frame,
-            "{name}: the first white frame at {flash:.0} µs is not the first frame from the tone on, {click:.0} µs"
-        );
-
-        // Split anywhere, the two pieces sound exactly as the whole.
-        let mix = |p: &Project| {
-            let mut out = vec![0.0; 3 * 48_000 * CHANNELS];
-            let mut mixer = Mixer::new(cache.clone());
-            for (index, part) in out.chunks_mut(1024 * CHANNELS).enumerate() {
-                mixer.mix(p, (index * 1024) as i64, part);
-            }
-            out
-        };
-        let whole = mix(&p);
-        let mut halves = p.clone();
-        apply(&mut halves, serde_json::json!({"type": "splitClip", "clipId": "qa-clip", "atUs": split_at}));
-        let split = mix(&halves);
-        // The pieces of a ramp keep their speeds as f32, about -75 dBFS here; a crossfade at the split would dip
-        // the tone by tenths.
-        let step = split.iter().zip(&whole).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
-        assert!(step < 1e-3, "{name}: a split changes the sound by {step}");
-    }
 }

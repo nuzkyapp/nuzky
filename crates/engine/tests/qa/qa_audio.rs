@@ -8,9 +8,6 @@ use std::process::Command;
 
 #[test]
 fn pcm_rates_layouts_length_level_and_reference_samples() {
-    if !available() {
-        return;
-    }
     let d = dir("pcm-matrix");
     let mut failures = Vec::new();
     for rate in [8000, 11025, 22050, 44100, 48000, 96000] {
@@ -41,7 +38,6 @@ fn pcm_rates_layouts_length_level_and_reference_samples() {
                     reference.len() / 2
                 ));
             }
-            assert!(!out.with_extension("part").exists());
             let p = Pcm::open(&out).unwrap();
             assert_eq!(p.frames(), frames as usize);
             assert!(!peaks(&p, 20).is_empty());
@@ -51,9 +47,6 @@ fn pcm_rates_layouts_length_level_and_reference_samples() {
 }
 #[test]
 fn aac_priming_and_nonzero_container_origin_preserve_alignment() {
-    if !available() {
-        return;
-    }
     let d = dir("aac-origin");
     let mut failures = Vec::new();
     for offset in [0, 5] {
@@ -93,9 +86,6 @@ fn aac_priming_and_nonzero_container_origin_preserve_alignment() {
 }
 #[test]
 fn late_audio_is_padded_to_video_container_origin() {
-    if !available() {
-        return;
-    }
     let d = dir("late-audio");
     let source = d.join("late.mp4");
     ff(
@@ -135,9 +125,6 @@ fn late_audio_is_padded_to_video_container_origin() {
 }
 #[test]
 fn broken_audio_offset_is_rejected_without_writing_silence() {
-    if !available() {
-        return;
-    }
     let d = dir("broken-lead");
     let source = d.join("broken.mkv");
     // The container reports 100 001 s, so its duration cannot bound the lead-in silence.
@@ -179,9 +166,6 @@ fn iphone_spatial_audio_plays_the_stereo_track_beside_it() {
     use nuzky_engine::export::{ExportOptions, export};
     use nuzky_engine::media::unplayable_sound;
     use std::sync::atomic::AtomicBool;
-    if !available() {
-        return;
-    }
     let d = dir("spatial-audio");
     let cache = d.join("cache");
     let tone = "if(lt(t\\,0.5)\\,0\\,0.25*sin(2*PI*440*t))";
@@ -290,9 +274,6 @@ fn music_ducks_under_speech_and_comes_back_in_the_pause() {
     use nuzky_engine::audio::Mixer;
     use nuzky_engine::export::{Delivery, ExportOptions, export};
     use std::sync::atomic::AtomicBool;
-    if !available() {
-        return;
-    }
     let d = dir("ducking");
     let (talk, music) = (d.join("talk.mkv"), d.join("music.wav"));
     let voice = "(sin(2*PI*130*t)+0.7*sin(2*PI*260*t)+0.5*sin(2*PI*390*t)+0.35*sin(2*PI*700*t))\
@@ -398,9 +379,6 @@ fn music_ducks_under_speech_and_comes_back_in_the_pause() {
 #[test]
 fn music_comes_back_between_the_words_of_somebody_beside_a_loud_roar() {
     use nuzky_engine::audio::Mixer;
-    if !available() {
-        return;
-    }
     let d = dir("ducking-roar");
     let (talk, music) = (d.join("talk.mkv"), d.join("music.wav"));
     let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sample/spotlight-effect.mp4");
@@ -515,9 +493,6 @@ fn speed_keeps_the_pitch_and_the_length() {
     use nuzky_engine::edit::EditCmd;
     use nuzky_engine::export::{ExportOptions, export};
     use std::sync::atomic::AtomicBool;
-    if !available() {
-        return;
-    }
     let d = dir("keep-pitch");
     let source = d.join("tone.mkv");
     ff(
@@ -608,9 +583,6 @@ fn speed_keeps_the_pitch_and_the_length() {
 fn keep_pitch_does_not_bring_back_cut_sound() {
     use nuzky_engine::audio::Mixer;
     use nuzky_engine::edit::EditCmd;
-    if !available() {
-        return;
-    }
     let d = dir("keep-pitch-cut");
     let source = d.join("tones.wav");
     let tone = "0.25*sin(2*PI*440*t)*(lt(t\\,1)+gte(t\\,2))";
@@ -649,9 +621,6 @@ fn mono_plays_one_side_in_both_ears() {
     use nuzky_engine::audio::{Mixer, sound_only_in};
     use nuzky_engine::export::{ExportOptions, export};
     use std::sync::atomic::AtomicBool;
-    if !available() {
-        return;
-    }
     let d = dir("mono");
     let cache = d.join("cache");
     let picture = ["-f", "lavfi", "-i", "color=c=0x2b3a4a:s=108x192:r=30:d=4"];

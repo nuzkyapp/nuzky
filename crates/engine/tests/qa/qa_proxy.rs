@@ -104,9 +104,6 @@ fn frames(path: &Path) -> Vec<u8> {
 
 #[test]
 fn proxy_keeps_the_frame_times_colours_and_orientation_and_export_never_reads_it() {
-    if !available() {
-        return;
-    }
     let d = dir("proxy");
     let Some(clip) = phone_clip(&d) else { return };
     let project = project(&clip, 2_700_000);
@@ -175,9 +172,6 @@ fn proxy_keeps_the_frame_times_colours_and_orientation_and_export_never_reads_it
 /// The 8-bit video phones record beside HDR: H.264 and HEVC at a variable frame rate, turned upright, with B-frames.
 #[test]
 fn proxy_of_8_bit_phone_video_has_the_pictures_ffmpeg_decodes() {
-    if !available() {
-        return;
-    }
     let d = dir("proxy-8-bit");
     let cache = d.join("cache");
     std::fs::remove_dir_all(&cache).ok();

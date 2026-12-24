@@ -189,9 +189,6 @@ fn options() -> ExportOptions {
 /// without reverb, Reduce by mixes it with the original, and every sound stays on its sample.
 #[test]
 fn reduce_echo_takes_the_tail_out_and_keeps_every_sound_on_its_sample() {
-    if !available() {
-        return;
-    }
     let d = dir(&format!("level-echo-{}", nuzky_engine::edit::new_id()));
     let (dry, phrases) = speech(&[0.3; 8], 0.7);
     let source = d.join("room.wav");
@@ -260,9 +257,6 @@ fn reduce_echo_takes_the_tail_out_and_keeps_every_sound_on_its_sample() {
 /// Two takes 10 dB apart: with Match loudness both play and export within 1 LU of each other, at -16 LUFS.
 #[test]
 fn match_loudness_brings_takes_10_db_apart_within_1_lu() {
-    if !available() {
-        return;
-    }
     let d = dir(&format!("level-match-{}", nuzky_engine::edit::new_id()));
     let (loud, quiet) = (d.join("loud.wav"), d.join("quiet.wav"));
     let (voice, _) = speech(&[0.5, 0.45, 0.5, 0.4, 0.5, 0.45], 0.3);
@@ -306,9 +300,6 @@ fn match_loudness_brings_takes_10_db_apart_within_1_lu() {
 /// with every processed cache and measurement of its file at hand.
 #[test]
 fn a_project_from_before_plays_bit_for_bit_as_before() {
-    if !available() {
-        return;
-    }
     let d = dir(&format!("level-old-{}", nuzky_engine::edit::new_id()));
     let source = d.join("take.wav");
     let (voice, _) = speech(&[0.4, 0.2, 0.4], 0.3);
@@ -339,9 +330,6 @@ fn a_project_from_before_plays_bit_for_bit_as_before() {
 /// every chain, stays, with its measured blocks and locks.
 #[test]
 fn cleaning_up_after_a_new_cache_keeps_every_current_file() {
-    if !available() {
-        return;
-    }
     let d = dir(&format!("level-cleanup-{}", nuzky_engine::edit::new_id()));
     let source = d.join("take.wav");
     let (voice, _) = speech(&[0.3, 0.2], 0.3);

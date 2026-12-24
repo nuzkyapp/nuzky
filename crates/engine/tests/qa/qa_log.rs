@@ -107,9 +107,6 @@ fn worst(a: &[u8], b: &[u8]) -> i32 {
 
 #[test]
 fn apple_log_shows_normal_colour_in_the_preview_and_export_renderer() {
-    if !available() {
-        return;
-    }
     let dir = dir("log-apple");
     let video = log_video(&dir);
     let project = project(&video, 1_000_000);

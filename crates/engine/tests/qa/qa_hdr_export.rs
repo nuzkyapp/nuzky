@@ -196,9 +196,6 @@ fn hdr_export_keeps_the_light_of_hlg_and_pq_and_puts_sdr_at_reference_white() {
 
 #[test]
 fn hdr_export_refuses_a_video_without_hdr_footage() {
-    if !available() {
-        return;
-    }
     let d = dir("hdr-export-sdr");
     let mut p = project(&sdr_clip(&d), 500_000);
     // The sound of a phone's HDR clip kept on an audio track after its picture was replaced shows no HDR.

@@ -5,7 +5,6 @@ use nuzky_engine::capture::capture;
 /// time is UTC. Nuzky reads them as ffprobe does.
 #[test]
 fn phone_video_tells_when_and_where_it_was_recorded() {
-    assert!(available(), "ffmpeg is required for this test");
     let d = dir("capture-phone");
     let iphone = d.join("iphone.mov");
     ff(

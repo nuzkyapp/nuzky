@@ -153,9 +153,6 @@ fn check_pair(d: &Path, video: &Path, audio: &Path) {
 
 #[test]
 fn join_copies_h264_and_aac_and_keeps_a_part_in_sync() {
-    if !available() {
-        return;
-    }
     let d = dir("join-h264");
     let vcodec = ["-c:v", "libx264", "-preset", "veryfast", "-bf", "3", "-sc_threshold", "0", "-crf", "12"];
     let (video, audio) = sources(&d, "video.mp4", "audio.m4a", &vcodec, &["-c:a", "aac", "-b:a", "192k"]);
