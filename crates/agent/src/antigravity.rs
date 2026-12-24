@@ -8,6 +8,7 @@ use crate::turn::{SYSTEM, Step, TurnRequest};
 use crate::user_env::user_command;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -158,6 +159,9 @@ pub(crate) struct Parser {
 struct Log {
     path: PathBuf,
     read: u64,
+    /// The steps it holds so far, each with whether the model got less than the whole answer. Calls made at once can
+    /// be in it before the output says that they finished.
+    steps: HashMap<u64, bool>,
     /// Finished calls the record has not told about yet, by step.
     waiting: Vec<(u64, String)>,
 }
@@ -179,7 +183,12 @@ impl Log {
             return None;
         }
         let kept = std::env::home_dir()?.join(".gemini/antigravity-cli/brain").join(conversation);
-        Some(Log { path: kept.join(".system_generated/logs/transcript.jsonl"), read: 0, waiting: Vec::new() })
+        Some(Log {
+            path: kept.join(".system_generated/logs/transcript.jsonl"),
+            read: 0,
+            steps: HashMap::new(),
+            waiting: Vec::new(),
+        })
     }
 
     /// The first finished call whose answer did not reach the model whole.
@@ -187,6 +196,15 @@ impl Log {
         if self.waiting.is_empty() {
             return None;
         }
+        // Without a record there is nothing to tell by.
+        let _ = self.read_on();
+        let found =
+            self.waiting.iter().find(|(step, _)| self.steps.get(step) == Some(&true)).map(|(_, tool)| tool.clone());
+        self.waiting.retain(|(step, _)| !self.steps.contains_key(step));
+        found
+    }
+
+    fn read_on(&mut self) -> Option<()> {
         let mut file = std::fs::File::open(&self.path).ok()?;
         file.seek(SeekFrom::Start(self.read)).ok()?;
         let mut new = Vec::new();
@@ -196,16 +214,14 @@ impl Log {
         self.read += new.len() as u64;
         for line in new.split(|b| *b == b'\n') {
             let Ok(step) = serde_json::from_slice::<Value>(line) else { continue };
-            let Some(i) = self.waiting.iter().position(|(index, _)| step["step_index"] == *index) else { continue };
             // A step can be there before it is done.
-            if step["status"] == "DONE" || step["status"] == "ERROR" {
-                let (_, tool) = self.waiting.remove(i);
-                if step["content"].as_str().is_some_and(kept_back) {
-                    return Some(tool);
-                }
+            if let Some(index) = step["step_index"].as_u64()
+                && (step["status"] == "DONE" || step["status"] == "ERROR")
+            {
+                self.steps.insert(index, step["content"].as_str().is_some_and(kept_back));
             }
         }
-        None
+        Some(())
     }
 }
 
@@ -519,7 +535,7 @@ mod tests {
         {
             std::fs::write(&path, "").unwrap();
             let mut p = Parser::new(7, &request());
-            p.log = Some(Log { path: path.clone(), read: 0, waiting: Vec::new() });
+            p.log = Some(Log { path: path.clone(), read: 0, steps: HashMap::new(), waiting: Vec::new() });
             let shown = |steps: Vec<Step>| {
                 steps
                     .into_iter()
@@ -529,6 +545,12 @@ mod tests {
             assert!(!shown(p.line(&call(2, "DONE", SERVER, "get_transcript", "{}"))));
             std::fs::write(&path, step(1, "") + &step(2, answer)).unwrap();
             assert_eq!(shown(p.line(&call(3, "ACTIVE", SERVER, "edit_transcript", "{}"))), stops, "{answer}");
+
+            // Two calls at once, both in the record when the first one's end comes.
+            let mut p = Parser::new(7, &request());
+            p.log = Some(Log { path: path.clone(), read: 0, steps: HashMap::new(), waiting: Vec::new() });
+            assert!(!shown(p.line(&call(1, "DONE", SERVER, "get_state", "{}"))));
+            assert_eq!(shown(p.line(&call(2, "DONE", SERVER, "get_transcript", "{}"))), stops, "{answer}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

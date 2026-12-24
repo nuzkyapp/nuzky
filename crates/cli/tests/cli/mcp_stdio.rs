@@ -1407,9 +1407,6 @@ fn the_guide_is_read_by_topic_and_every_description_fits_a_client() {
     c.finish();
 }
 
-/// Every request of an agent sends its tools again, so their size decides most of what a message uses of the user's plan
-/// (docs/AI-ARCHITECTURE.md, What a request costs). scripts/token-usage.sh measures the tokens of a whole message; this
-/// keeps the characters from growing back unnoticed, and keeps every tool the panel's own turns hold back reachable.
 /// The text an agent gets for a call.
 fn said(c: &mut Client, tool: &str, args: Value) -> String {
     let result = c.rpc("tools/call", json!({"name":tool,"arguments":args}));
@@ -1451,10 +1448,13 @@ fn a_client_of_short_answers_reads_a_long_transcript_whole_before_it_edits() {
     assert!(tools.contains("read_more"));
 
     let project = c.dir.join("project.nuzky");
-    let mut other = Client::spawn_at(std::mem::take(&mut c.dir), &project, false, None);
+    let mut other = Client::spawn_at(std::mem::take(&mut c.dir), &project, false, Some(None));
     assert!(!other.rpc("tools/list", json!({}))["result"]["tools"].to_string().contains("read_more"));
 }
 
+/// Every request of an agent sends its tools again, so their size decides most of what a message uses of the user's plan
+/// (docs/AI-ARCHITECTURE.md, What a request costs). scripts/token-usage.sh measures the tokens of a whole message; this
+/// keeps the characters from growing back unnoticed, and keeps every tool the panel's own turns hold back reachable.
 #[test]
 fn the_tools_every_request_carries_stay_small() {
     let tools = nuzky_mcp::tool_list().unwrap();
