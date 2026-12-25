@@ -4,7 +4,7 @@ Use current stable Rust (minimum 1.94, which `candle-core` needs for its NEON co
 
 ## Worktree dependency builds
 
-Run `bash scripts/seed-target.sh` first in every new checkout. It clones the built dependencies of the most recently built worktree with the same build profiles, which takes seconds and almost no disk space, so the first build compiles only the Nuzky crates. On macOS it also writes `.cargo/config.toml` with the path of Homebrew's FFmpeg 8, because cargo compiles the FFmpeg bindings and everything above them again whenever `PKG_CONFIG_PATH` changes between two commands. `scripts/setup-linux-deps.sh`, `scripts/check.sh` and `scripts/repro.py` run it too. Reuse requires the same toolchain, features and native build environment as the donor.
+Run `bash scripts/seed-target.sh` first in every new checkout. It clones the built dependencies of the most recently built worktree with the same build profiles, passing over those that hold only part of a build, which takes seconds and almost no disk space, so the first build compiles only the Nuzky crates. On macOS it also writes `.cargo/config.toml` with the path of Homebrew's FFmpeg 8, because cargo compiles the FFmpeg bindings and everything above them again whenever `PKG_CONFIG_PATH` changes between two commands. `scripts/setup-linux-deps.sh`, `scripts/check.sh` and `scripts/repro.py` run it too. Reuse requires the same toolchain, features and native build environment as the donor.
 
 ## Development build profile
 

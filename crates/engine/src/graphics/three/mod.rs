@@ -916,7 +916,9 @@ impl Maker<'_> {
     fn plane(&self, spec: &Option<PlaneSpec>) -> Result<Option<Plane>, String> {
         let full = match spec {
             None => return Ok(None),
-            Some(PlaneSpec::At(at)) => spec::PlaneFull { at: at.clone(), ..Default::default() },
+            Some(PlaneSpec::At(at)) => {
+                spec::PlaneFull { at: at.clone(), color: None, shadow: None, size: None, roughness: None }
+            }
             Some(PlaneSpec::Full(full)) => full.clone(),
         };
         Ok(Some(Plane {

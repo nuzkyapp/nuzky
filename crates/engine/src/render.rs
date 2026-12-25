@@ -871,16 +871,7 @@ impl Renderer {
         let mut passes = Vec::new();
         let own = clip.effects.iter().take(MAX_CLIP_EFFECTS).map(|effect| (effect, false));
         for (effect, transition) in own.chain(transition.iter().map(|effect| (effect, true))) {
-            let name = plugin_effects::display_name(effect);
-            let Some(loaded) = self.drawable_effect(effect, false) else {
-                self.skip(name);
-                continue;
-            };
-            if let Err(why) = self.gpu.prepare_effect(loaded.key, &loaded.shader) {
-                plugin_effects::mark_broken(loaded.key, &format!("effects/{}.wgsl: {why}", effect.effect));
-                self.skip(name);
-                continue;
-            }
+            let Some(loaded) = self.drawable_effect(effect, false) else { continue };
             passes.push(EffectPass {
                 key: loaded.key,
                 size: [size.0, size.1],
@@ -894,19 +885,31 @@ impl Renderer {
                 params: loaded.def.pack(&effect.params),
                 transition,
             });
-            self.frame_effects.push((loaded.key, name, format!("effects/{}.wgsl", effect.effect)));
             self.effect_work.passes += 1.0;
             self.effect_work.texels += texels_each;
         }
         passes
     }
 
-    fn drawable_effect(&self, effect: &Effect, transition: bool) -> Option<Arc<Loaded>> {
-        match plugin_effects::find_for(self.plugins.as_deref(), effect, transition)? {
-            Lookup::Ready(loaded) => Some(loaded),
-            Lookup::Slow(loaded, _) if self.waits => Some(loaded),
-            _ => None,
+    /// The effect as one of the frame's; one that does not draw on this computer is skipped.
+    fn drawable_effect(&mut self, effect: &Effect, transition: bool) -> Option<Arc<Loaded>> {
+        let name = plugin_effects::display_name(effect);
+        let loaded = match plugin_effects::find_for(self.plugins.as_deref(), effect, transition) {
+            Some(Lookup::Ready(loaded)) => loaded,
+            Some(Lookup::Slow(loaded, _)) if self.waits => loaded,
+            _ => {
+                self.skip(name);
+                return None;
+            }
+        };
+        let file = format!("effects/{}.wgsl", effect.effect);
+        if let Err(why) = self.gpu.prepare_effect(loaded.key, &loaded.shader) {
+            plugin_effects::mark_broken(loaded.key, &format!("{file}: {why}"));
+            self.skip(name);
+            return None;
         }
+        self.frame_effects.push((loaded.key, name, file));
+        Some(loaded)
     }
 
     /// The plugin's transition over the cut at `t_us`, when it draws on this computer; without one the cut has the
@@ -917,18 +920,7 @@ impl Renderer {
         if [before, clip].iter().any(|c| matches!(c.content, ClipContent::Graphic { .. })) {
             return None;
         }
-        let name = plugin_effects::display_name(look);
-        let Some(loaded) = self.drawable_effect(look, true) else {
-            self.skip(name);
-            return None;
-        };
-        let file = format!("effects/{}.wgsl", look.effect);
-        if let Err(why) = self.gpu.prepare_effect(loaded.key, &loaded.shader) {
-            plugin_effects::mark_broken(loaded.key, &format!("{file}: {why}"));
-            self.skip(name);
-            return None;
-        }
-        self.frame_effects.push((loaded.key, name, file));
+        let loaded = self.drawable_effect(look, true)?;
         let duration = transition.duration_us as f32 / 1e6;
         Some(LookPass {
             key: loaded.key,
@@ -954,7 +946,7 @@ impl Renderer {
     ) -> Result<Vec<u8>> {
         let effects = !self.frame_effects.is_empty();
         // A whole 3D frame of an export may take a phone seconds and is no sign of a shader that never ends.
-        let whole_three = !self.three_live && draws.iter().any(holds_three);
+        let whole_three = !self.three_live && draws.iter().flat_map(layers_of).any(|layer| layer.three.is_some());
         let limit = match effects && !whole_three && !self.waits {
             true if self.gpu.drew => self.gpu_timeout,
             true => self.gpu_timeout.max(FIRST_LIMIT),
@@ -1286,26 +1278,15 @@ impl Renderer {
         self.blurred.retain(|key, _| blur_used.contains(key));
         let behind_used: Vec<(usize, usize)> = draws
             .iter()
-            .flat_map(|draw| match draw {
-                Draw::Layer(layer) | Draw::Adjustment(layer) => vec![layer],
-                Draw::Transition(pair) => pair.iter().collect(),
-                Draw::Look { sides, .. } => sides.iter().flatten().collect(),
-            })
+            .flat_map(layers_of)
             .filter_map(|layer| {
                 let matte = layer.matte.as_ref().filter(|m| matches!(m.fill, Fill::Footage(_)))?;
                 Some((Arc::as_ptr(&layer.image.data) as usize, Arc::as_ptr(&matte.alpha.as_ref()?.data) as usize))
             })
             .collect();
         self.behind.retain(|key, _| behind_used.contains(&(key.0, key.1)));
-        let drawn: HashSet<usize> = draws
-            .iter()
-            .flat_map(|draw| match draw {
-                Draw::Layer(layer) | Draw::Adjustment(layer) => vec![layer],
-                Draw::Transition(pair) => pair.iter().collect(),
-                Draw::Look { sides, .. } => sides.iter().flatten().collect(),
-            })
-            .map(|layer| Arc::as_ptr(&layer.image.data) as usize)
-            .collect();
+        let drawn: HashSet<usize> =
+            draws.iter().flat_map(layers_of).map(|layer| Arc::as_ptr(&layer.image.data) as usize).collect();
         self.eye_fixed.retain(|_, [_, fixed]| drawn.contains(&(Arc::as_ptr(&fixed.data) as usize)));
         let started = Instant::now();
         let frame = self.composite(out_w, out_h, parse_color(&canvas.background), &mut draws, stop);
@@ -1380,14 +1361,7 @@ impl Renderer {
             y: (0.5 - (rect[1] + rect[3]) / 2.0) * size.1 / h as f32,
             ..Transform::default()
         };
-        let mask = (rect != WHOLE).then_some(Mask {
-            rect,
-            radius: 0.0,
-            border: 0.0,
-            border_color: [0.0; 4],
-            shadow: 0.0,
-            shadow_blur: 0.0,
-        });
+        let mask = (rect != WHOLE).then_some(Mask::plain(rect, 0.0));
         Layer {
             image,
             corners: quad(&offset, size, w as f32, h as f32, 1.0),
@@ -2374,11 +2348,11 @@ fn each_layer(draws: &mut [Draw], change: &mut dyn FnMut(&mut Layer)) {
     }
 }
 
-fn holds_three(draw: &Draw) -> bool {
+fn layers_of(draw: &Draw) -> Vec<&Layer> {
     match draw {
-        Draw::Layer(layer) | Draw::Adjustment(layer) => layer.three.is_some(),
-        Draw::Transition(pair) => pair.iter().any(|layer| layer.three.is_some()),
-        Draw::Look { sides, .. } => sides.iter().flatten().any(|layer| layer.three.is_some()),
+        Draw::Layer(layer) | Draw::Adjustment(layer) => vec![layer],
+        Draw::Transition(pair) => pair.iter().collect(),
+        Draw::Look { sides, .. } => sides.iter().flatten().collect(),
     }
 }
 

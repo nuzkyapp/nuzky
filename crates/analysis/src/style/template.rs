@@ -1157,6 +1157,10 @@ mod tests {
         assert_eq!(template.numbers.under_voice_db, Some(18.0));
         let zoom = template.rules.iter().find(|r| r.title == "Zoom").unwrap();
         assert_eq!(zoom.settings, [("Punch in".to_owned(), "1.20x, 8.0 per minute".to_owned())]);
+        for rule in &template.rules {
+            let split = super::super::form::split(&rule.title, &rule.text, &rule.settings);
+            assert_eq!(split, None, "what a template says to do stays as written");
+        }
         let pauses = template.rules.iter().find(|r| r.title == "Pauses").unwrap();
         assert_eq!(pauses.settings, [("edit_transcript shorten_pauses_us".to_owned(), "350000".to_owned())]);
         assert!(template.unmeasured.iter().any(|u| u.title == "Captions"));

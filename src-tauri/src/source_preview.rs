@@ -9,7 +9,6 @@ use crate::preview_server::PreviewServer;
 use crate::youtube_videos::VideoPreview;
 use crate::{AppState, CmdResult, err};
 
-/// Its accept thread never ends, so every opening after a close shares the first one.
 static SERVER: OnceLock<Arc<PreviewServer>> = OnceLock::new();
 
 /// Opens an asset in its own preview, reusing the engine when switching media.
@@ -32,15 +31,7 @@ pub async fn source_preview_open(app: AppHandle, asset_id: String) -> CmdResult<
         engine.send(Msg::Seek(0));
         preview.url = url.clone();
     } else {
-        let server = match SERVER.get() {
-            Some(server) => server.clone(),
-            None => {
-                let server = Arc::new(PreviewServer::start().map_err(err)?);
-                SERVER.get_or_init(|| server).clone()
-            }
-        };
-        // The previous media item's last frame would show under this one's name until its first frame.
-        server.clear();
+        let server = PreviewServer::shared(&SERVER).map_err(err)?;
         preview.url = server.url.clone();
         let engine = crate::engine::start_other(
             app.clone(),

@@ -101,7 +101,7 @@ function useShortcuts() {
         togglePanel();
         return;
       }
-      if (action === "projects" && !typed && !document.querySelector("dialog[open]")) {
+      if (action === "projects" && !typed && !document.querySelector("dialog[open], [aria-modal='true']")) {
         e.preventDefault();
         useEditor.setState({ launcherOpen: true });
         return;

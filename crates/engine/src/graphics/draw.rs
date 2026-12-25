@@ -105,11 +105,8 @@ pub(super) fn map_rect(r: [f32; 4], tf: Transform) -> [f32; 4] {
     o
 }
 
-fn union(a: Option<[f32; 4]>, b: [f32; 4]) -> Option<[f32; 4]> {
-    Some(match a {
-        None => b,
-        Some(a) => [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])],
-    })
+pub(super) fn hull(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
 }
 
 pub(super) fn intersect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
@@ -370,7 +367,8 @@ impl Painter<'_> {
             if let Some((ltf, _)) = local(c, t, grow::nth(&shifts, i))
                 && let Some(cb) = self.bounds(c, t, world.pre_concat(ltf))
             {
-                acc = union(acc, depth::spread(c, t, world.pre_concat(ltf), cb));
+                let own = depth::spread(c, t, world.pre_concat(ltf), cb);
+                acc = Some(acc.map_or(own, |a| hull(a, own)));
             }
         }
         acc

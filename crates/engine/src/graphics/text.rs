@@ -246,20 +246,11 @@ fn finish(
     let cap = cap_height(fonts, &buf) * size;
     let text = joined(&runs);
     let starts: Vec<usize> = LineIter::new(&text).map(|(r, _)| r.start).collect();
-    let mut word_ranges: Vec<(usize, usize)> = Vec::new();
-    let mut in_word: Option<usize> = None;
-    for (i, ch) in text.char_indices() {
-        if ch.is_whitespace() {
-            if let Some(s) = in_word.take() {
-                word_ranges.push((s, i));
-            }
-        } else if in_word.is_none() {
-            in_word = Some(i);
-        }
-    }
-    if let Some(s) = in_word {
-        word_ranges.push((s, text.len()));
-    }
+    let word_range = |word: &str| {
+        let start = word.as_ptr() as usize - text.as_ptr() as usize;
+        (start, start + word.len())
+    };
+    let word_ranges: Vec<(usize, usize)> = text.split_whitespace().map(word_range).collect();
     let word_of = |b: usize| {
         word_ranges.iter().position(|&(s, e)| b >= s && b < e).unwrap_or(word_ranges.len().saturating_sub(1))
     };

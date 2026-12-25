@@ -26,7 +26,7 @@ impl Client {
     fn with_checkpoint(write: bool, checkpoint: Option<Project>) -> Self {
         Self::start(write, checkpoint, None)
     }
-    /// `style` is this client's own data directory with that EDIT.md, or `Some(None)` for none at all.
+    /// `style` is the EDIT.md in this client's own data directory.
     fn with_style(style: Option<&str>) -> Self {
         Self::start(false, None, Some(style))
     }
@@ -76,19 +76,16 @@ impl Client {
         style: Option<Option<&str>>,
         env: &[(&str, &std::path::Path)],
     ) -> Self {
+        let data = dir.join("data/nuzky");
+        std::fs::create_dir_all(&data).unwrap();
+        if let Some(Some(text)) = style {
+            std::fs::write(data.join("EDIT.md"), text).unwrap();
+        }
         let mut command = Command::new(binary);
-        command.envs(env.iter().copied());
+        command.env("NUZKY_DATA_DIR", data).envs(env.iter().copied());
         command.arg("mcp").arg("--project").arg(project).arg("--cache").arg(dir.join("cache"));
         if write {
             command.arg("--allow-write");
-        }
-        if let Some(style) = style {
-            let data = dir.join("data/nuzky");
-            std::fs::create_dir_all(&data).unwrap();
-            if let Some(text) = style {
-                std::fs::write(data.join("EDIT.md"), text).unwrap();
-            }
-            command.env("NUZKY_DATA_DIR", data);
         }
         let mut child = command
             .stdin(Stdio::piped())
@@ -2056,7 +2053,12 @@ fn emphasis_suggests_and_apply_zooms_punches_in_as_one_undo_over_stdio() {
 #[ignore = "Requires tmp-test/speech.wav and installed small, Silero and English word timing models; run with scripts/isolated.sh"]
 fn transcribe_edit_and_caption_real_media_over_stdio() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut c = Client::new(true);
+    let dir = std::env::temp_dir().join(format!("nuzky-mcp-{}", new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let project = dir.join("project.nuzky");
+    std::fs::write(&project, serde_json::to_vec(&Project::new("Original")).unwrap()).unwrap();
+    let models = nuzky_analysis::models_dir();
+    let mut c = Client::spawn_at_env(dir, &project, true, None, &[("NUZKY_DATA_DIR", models.parent().unwrap())]);
     let media = c.dir.join("long-speech.mp4");
     assert!(
         Command::new("ffmpeg")

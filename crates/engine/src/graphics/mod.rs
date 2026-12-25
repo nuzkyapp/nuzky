@@ -544,8 +544,8 @@ pub fn picture(project: &Project, clip: &Clip, t_us: i64, scale: f32) -> Option<
     Some(image)
 }
 
-/// Turns tiny-skia's premultiplied pixels into the straight alpha layers hold, in place; most are clear or opaque.
-fn straight_alpha(rgba: &mut [u8]) {
+/// Turns premultiplied pixels into the straight alpha layers and ProRes files hold, in place; most are clear or opaque.
+pub(crate) fn straight_alpha(rgba: &mut [u8]) {
     for px in rgba.as_chunks_mut::<4>().0 {
         let a = px[3];
         if a != 0 && a != 255 {

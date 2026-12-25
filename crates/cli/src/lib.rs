@@ -932,7 +932,8 @@ fn clip_masks(path: &Path, clip_id: &str, masks: Option<&str>) -> Result<()> {
 /// Enhances one clip in the project file, shows its original again, or only compares one of its pictures.
 fn enhance(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
     use nuzky_engine::enhance::{HELPS, enlarged, gain, missing, only};
-    let session = open_to_edit(path, nuzky_session::Mode::Write)?;
+    let mode = if let ["--compare", ..] = rest { nuzky_session::Mode::ReadOnly } else { nuzky_session::Mode::Write };
+    let session = open_to_edit(path, mode)?;
     let set = |on: bool| serde_json::json!({"type": "updateClip", "clipId": clip_id, "enhance": on});
     let mut after = session.state()?.project;
     let on = !matches!(rest, ["off"]);

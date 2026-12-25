@@ -1081,19 +1081,21 @@ fn build(
             let cpath = |i: usize| format!("{path}.children[{i}]");
             let cross = align_frac(spec.align.as_deref(), 0.0).map_err(err)?;
             let gaps = gap * n_flow.saturating_sub(1) as f32;
+            let child = |ctx: &mut Ctx, i: usize, avail: f32, forced_w: Option<f32>, forced_h: Option<f32>| {
+                build(ctx, child_specs[i], cpath(i), depth + 1, avail, forced_w, forced_h, inherit_for(i))
+            };
+            let (justify, between) = match spec.justify.as_deref() {
+                Some("center") => (0.5, false),
+                Some("end") => (1.0, false),
+                Some("between") => (0.0, true),
+                _ => (0.0, false),
+            };
+            let spread =
+                |room: f32| (room * justify, if between && n_flow > 1 { room / (n_flow - 1) as f32 } else { 0.0 });
             match kind.as_str() {
                 "stack" | "plate" => {
                     for &i in flow.iter().filter(|&&i| !flags[i].0) {
-                        built[i] = Some(build(
-                            ctx,
-                            child_specs[i],
-                            cpath(i),
-                            depth + 1,
-                            inner_avail,
-                            None,
-                            None,
-                            inherit_for(i),
-                        )?);
+                        built[i] = Some(child(ctx, i, inner_avail, None, None)?);
                     }
                     let content_w = built.iter().flatten().map(|n| n.w).fold(0.0f32, f32::max);
                     let inner_w = match outer_w {
@@ -1102,25 +1104,11 @@ fn build(
                         None => inner_avail,
                     };
                     for &i in flow.iter().filter(|&&i| flags[i].0) {
-                        built[i] = Some(build(
-                            ctx,
-                            child_specs[i],
-                            cpath(i),
-                            depth + 1,
-                            inner_w,
-                            Some(inner_w),
-                            None,
-                            inherit_for(i),
-                        )?);
+                        built[i] = Some(child(ctx, i, inner_w, Some(inner_w), None)?);
                     }
                     let total: f32 = flow.iter().filter_map(|&i| built[i].as_ref()).map(|n| n.h).sum::<f32>() + gaps;
                     let inner_h = outer_h.map_or(total, |oh| oh - pad[0] - pad[2]);
-                    let (mut cursor, extra) = match spec.justify.as_deref() {
-                        Some("center") => ((inner_h - total) / 2.0, 0.0),
-                        Some("end") => (inner_h - total, 0.0),
-                        Some("between") if n_flow > 1 => (0.0, (inner_h - total) / (n_flow - 1) as f32),
-                        _ => (0.0, 0.0),
-                    };
+                    let (mut cursor, extra) = spread(inner_h - total);
                     for &i in &flow {
                         if let Some(n) = built[i].as_mut() {
                             n.x = pad[3] + cross * (inner_w - n.w);
@@ -1143,7 +1131,7 @@ fn build(
                     let mut used = 0.0;
                     for &i in &items {
                         let a = (room - used).max(1.0);
-                        let n = build(ctx, child_specs[i], cpath(i), depth + 1, a, None, None, inherit_for(i))?;
+                        let n = child(ctx, i, a, None, None)?;
                         used += n.w;
                         built[i] = Some(n);
                     }
@@ -1160,16 +1148,7 @@ fn build(
                     let inner_h_fixed = outer_h.map(|oh| oh - pad[0] - pad[2]);
                     for &i in flow.iter().filter(|&&i| !flags[i].0 && flags[i].1) {
                         let fh = Some(inner_h_fixed.unwrap_or(content_h0));
-                        let n = build(
-                            ctx,
-                            child_specs[i],
-                            cpath(i),
-                            depth + 1,
-                            inner_avail - used,
-                            None,
-                            fh,
-                            inherit_for(i),
-                        )?;
+                        let n = child(ctx, i, inner_avail - used, None, fh)?;
                         used += n.w;
                         built[i] = Some(n);
                     }
@@ -1179,28 +1158,14 @@ fn build(
                         let rem = (inner_w_total.unwrap_or(inner_avail) - used - gaps).max(1.0) / n_fill as f32;
                         for &i in flow.iter().filter(|&&i| flags[i].0) {
                             let fh = flags[i].1.then_some(inner_h_fixed.unwrap_or(content_h0));
-                            built[i] = Some(build(
-                                ctx,
-                                child_specs[i],
-                                cpath(i),
-                                depth + 1,
-                                rem,
-                                Some(rem),
-                                fh,
-                                inherit_for(i),
-                            )?);
+                            built[i] = Some(child(ctx, i, rem, Some(rem), fh)?);
                         }
                     }
                     let total: f32 = flow.iter().filter_map(|&i| built[i].as_ref()).map(|n| n.w).sum::<f32>() + gaps;
                     let inner_w = inner_w_total.unwrap_or(total);
                     let content_h = flow.iter().filter_map(|&i| built[i].as_ref()).map(|n| n.h).fold(0.0f32, f32::max);
                     let inner_h = inner_h_fixed.unwrap_or(content_h);
-                    let (mut cursor, extra) = match spec.justify.as_deref() {
-                        Some("center") => ((inner_w - total) / 2.0, 0.0),
-                        Some("end") => (inner_w - total, 0.0),
-                        Some("between") if n_flow > 1 => (0.0, (inner_w - total) / (n_flow - 1) as f32),
-                        _ => (0.0, 0.0),
-                    };
+                    let (mut cursor, extra) = spread(inner_w - total);
                     for &i in &flow {
                         if let Some(n) = built[i].as_mut() {
                             n.x = pad[3] + cursor;
@@ -1213,16 +1178,7 @@ fn build(
                 }
                 _ => {
                     for &i in flow.iter().filter(|&&i| !flags[i].0 && !flags[i].1) {
-                        built[i] = Some(build(
-                            ctx,
-                            child_specs[i],
-                            cpath(i),
-                            depth + 1,
-                            inner_avail,
-                            None,
-                            None,
-                            inherit_for(i),
-                        )?);
+                        built[i] = Some(child(ctx, i, inner_avail, None, None)?);
                     }
                     let fit = |side: fn(&LNode) -> f32| built.iter().flatten().map(side).fold(0.0f32, f32::max);
                     let mut inner_w = outer_w.map(|ow| ow - pad[1] - pad[3]).unwrap_or_else(|| fit(|n| n.w));
@@ -1230,7 +1186,7 @@ fn build(
                     for &i in flow.iter().filter(|&&i| flags[i].0 || flags[i].1) {
                         let fw = flags[i].0.then_some(inner_w);
                         let fh = flags[i].1.then_some(inner_h);
-                        let node = build(ctx, child_specs[i], cpath(i), depth + 1, inner_w, fw, fh, inherit_for(i))?;
+                        let node = child(ctx, i, inner_w, fw, fh)?;
                         // What fills one side has a size of its own on the other, as a picture's follows its proportions,
                         // and the group holds it: a clipped card around a picture would otherwise be empty.
                         if outer_h.is_none() && !flags[i].1 {
@@ -1254,8 +1210,7 @@ fn build(
             }
             for (i, f) in flags.iter().enumerate() {
                 if f.2 {
-                    built[i] =
-                        Some(build(ctx, child_specs[i], cpath(i), depth + 1, inner_avail, None, None, inherit_for(i))?);
+                    built[i] = Some(child(ctx, i, inner_avail, None, None)?);
                 }
             }
             ctx.on_plate = was_on_plate;
@@ -1279,12 +1234,6 @@ fn build(
                 .then(|| ShapeData::new(rounded_rect(w, h, radius), bg_fill, stroke, dash, true));
             let grows = spec.grow == Some(true);
             if grows {
-                let (justify, between) = match spec.justify.as_deref() {
-                    Some("center") => (0.5, false),
-                    Some("end") => (1.0, false),
-                    Some("between") => (0.0, true),
-                    _ => (0.0, false),
-                };
                 let axis = match kind.as_str() {
                     "stack" | "plate" => Axis::Down,
                     "row" => Axis::Across,

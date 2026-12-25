@@ -431,7 +431,8 @@ fn edits_shot(base: &Project, waiting: usize, cmds: &[EditCmd], at_us: i64, wind
         Ok(result) => result?,
         Err(_) => bail!("the edits failed"),
     }
-    let key = hash(&(waiting, serde_json::to_vec(&project)?, at_us, window));
+    let effects = nuzky_engine::plugin_effects::stamp(&project);
+    let key = hash(&(waiting, serde_json::to_vec(&project)?, effects, at_us, window));
     let at_us = on_frame(&project, at_us);
     Ok(Shot { project, at_us, from_us: window.0, until_us: window.1, key })
 }

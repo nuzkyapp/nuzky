@@ -576,11 +576,15 @@ pub(crate) fn files_in(folder: &Path, prefix: &str, depth: usize, found: &mut BT
     Some(())
 }
 
+/// Files that Finder and Windows Explorer leave in a folder someone only looked at.
+const LEFT_BY_FILE_MANAGERS: [&str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"];
+
 /// Whether the folder holds exactly the files Nuzky installed there.
 fn unchanged(folder: &Path, had: &Provenance) -> bool {
     let mut found = BTreeMap::new();
-    files_in(folder, "", 1, &mut found).is_some()
-        && found.keys().eq(had.files.keys())
+    let read = files_in(folder, "", 1, &mut found).is_some();
+    found.retain(|_, path| !LEFT_BY_FILE_MANAGERS.iter().any(|left| path.ends_with(left)));
+    read && found.keys().eq(had.files.keys())
         && found.iter().all(|(name, path)| sha256(path).as_ref() == had.files.get(name))
 }
 
@@ -1168,6 +1172,8 @@ mod tests {
         assert_eq!(left.len(), 2, "{left:?}");
         let entry = &entries(&gallery, &home.plugins())[0];
         assert_eq!((entry.state, entry.installed_version.as_deref()), (State::Installed, Some("1.0.0")));
+        std::fs::write(home.plugins().join("beep/.DS_Store"), b"Finder").unwrap();
+        assert_eq!(entries(&gallery, &home.plugins())[0].state, State::Installed, "looking at the folder is no edit");
         let error = home.install(&gallery, "beep", None).unwrap_err();
         assert!(error.to_string().starts_with("GALLERY_INSTALLED"), "{error:#}");
     }

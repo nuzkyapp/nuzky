@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use wgpu::util::DeviceExt;
 
 use crate::color::{LogConversion, Lut3d};
-use crate::graphics::three::draw::{Canvas, Place, Three};
+use crate::graphics::three::draw::{Canvas, Place, Three, pooled, texture};
 use crate::key::{KEY_WGSL, Key};
 use crate::media::Transfer;
 use crate::model::{self, Adjust, MAX_MASKS};
@@ -1061,6 +1061,11 @@ pub struct Mask {
 }
 
 impl Mask {
+    /// The part `rect` with corners rounded by `radius`, without a border or shadow.
+    pub(crate) fn plain(rect: [f32; 4], radius: f32) -> Self {
+        Self { rect, radius, border: 0.0, border_color: [0.0; 4], shadow: 0.0, shadow_blur: 0.0 }
+    }
+
     /// How far the border and shadow reach past the visible part, plus a pixel of edge smoothing.
     fn reach(&self) -> f32 {
         let shadow = if self.shadow > 0.0 { self.shadow_blur * SHADOW_OFFSET + self.shadow_blur } else { 0.0 };
@@ -1177,11 +1182,13 @@ struct Target {
     padded_row: u32,
 }
 
-struct TransitionTarget {
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
-    uniform: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
+/// What the frame being drawn has so far: its commands, the images it uses and how many textures of each pool.
+struct Drawing {
+    encoder: wgpu::CommandEncoder,
+    used: Vec<usize>,
+    adjusted: usize,
+    effects: usize,
+    keys: usize,
 }
 
 pub struct Gpu {
@@ -1189,8 +1196,7 @@ pub struct Gpu {
     queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
     additive: wgpu::RenderPipeline,
-    transitions: Vec<TransitionTarget>,
-    /// The picture below each adjustment layer of a frame.
+    /// The pictures drawn on the way to a frame: below each adjustment layer, of a transition and of a person.
     adjusted: Vec<wgpu::Texture>,
     layout: wgpu::BindGroupLayout,
     effect_layout: wgpu::BindGroupLayout,
@@ -1254,13 +1260,14 @@ struct EffectTargets {
 /// How often a wait for the GPU looks at its cancel.
 const WAIT_SLICE: Duration = Duration::from_millis(25);
 
-/// A pipeline drawing a whole texture through `module`'s `vs` and `fs`, replacing what was there.
+/// A pipeline drawing through `module`'s `vs` and `fs`, replacing what was there unless `blend` mixes with it.
 fn whole_texture_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     module: &wgpu::ShaderModule,
     [vs, fs]: [&str; 2],
     format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
 ) -> wgpu::RenderPipeline {
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(fs),
@@ -1283,11 +1290,45 @@ fn whole_texture_pipeline(
             module,
             entry_point: Some(fs),
             compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
         }),
         multiview_mask: None,
         cache: None,
     })
+}
+
+pub(crate) fn uniform_entry() -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding: 0,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+pub(crate) fn uniform_buffer(device: &wgpu::Device, queue: &wgpu::Queue, contents: &[u8]) -> wgpu::Buffer {
+    filled_buffer(device, queue, wgpu::BufferUsages::UNIFORM, contents)
+}
+
+/// Written through the queue: a buffer mapped at creation panics in wgpu on a lost device.
+pub(crate) fn filled_buffer(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    usage: wgpu::BufferUsages,
+    contents: &[u8],
+) -> wgpu::Buffer {
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: contents.len() as u64,
+        usage: usage | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    queue.write_buffer(&buffer, 0, contents);
+    buffer
 }
 
 fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
@@ -1497,16 +1538,7 @@ impl Gpu {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("layer"),
             entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
+                uniform_entry(),
                 texture_entry(1),
                 texture_entry(2),
                 texture_entry(3),
@@ -1514,41 +1546,8 @@ impl Gpu {
                 texture_entry_of(5, wgpu::TextureViewDimension::D3),
             ],
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("compositor"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let make_pipeline = |blend| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("compositor"),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleStrip,
-                    ..Default::default()
-                },
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: frame_format,
-                        blend: Some(blend),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
+        let make_pipeline =
+            |blend| whole_texture_pipeline(&device, &layout, &shader, ["vs", "fs"], frame_format, Some(blend));
         let pipeline = make_pipeline(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
         let component = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::One,
@@ -1558,31 +1557,18 @@ impl Gpu {
         let additive = make_pipeline(wgpu::BlendState { color: component, alpha: component });
         let effect_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("effect"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                texture_entry(1),
-                texture_entry(2),
-            ],
+            entries: &[uniform_entry(), texture_entry(1), texture_entry(2)],
         });
         let shrink_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("shrink"),
             source: wgpu::ShaderSource::Wgsl(SHRINK.into()),
         });
-        let shrink = whole_texture_pipeline(&device, &effect_layout, &shrink_module, ["vs", "fs"], frame_format);
+        let shrink = whole_texture_pipeline(&device, &effect_layout, &shrink_module, ["vs", "fs"], frame_format, None);
         let key_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("key"),
             source: wgpu::ShaderSource::Wgsl(format!("{KEY_WGSL}{HDR_WGSL}").into()),
         });
-        let key = whole_texture_pipeline(&device, &effect_layout, &key_module, ["vs", "fs"], frame_format);
+        let key = whole_texture_pipeline(&device, &effect_layout, &key_module, ["vs", "fs"], frame_format, None);
         let blank = device.create_texture_with_data(
             &queue,
             &wgpu::TextureDescriptor {
@@ -1609,7 +1595,6 @@ impl Gpu {
             queue,
             pipeline,
             additive,
-            transitions: Vec::new(),
             look: None,
             adjusted: Vec::new(),
             layout,
@@ -1709,31 +1694,20 @@ impl Gpu {
         {
             bail!("Cannot draw a {}×{} layer (GPU limit {max} px)", image.width, image.height);
         }
-        let size = wgpu::Extent3d { width: image.width, height: image.height, depth_or_array_layers: 1 };
-        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("layer"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: image.texels.format(),
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
+        let tex = self.device.create_texture_with_data(
+            &self.queue,
+            &wgpu::TextureDescriptor {
+                label: Some("layer"),
+                size: wgpu::Extent3d { width: image.width, height: image.height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: image.texels.format(),
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
             },
+            wgpu::util::TextureDataOrder::LayerMajor,
             &image.data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(image.width * image.texels.bytes() as u32),
-                rows_per_image: None,
-            },
-            size,
         );
         self.textures.insert(key, (image.data.clone(), tex.clone()));
         Ok(tex)
@@ -1872,20 +1846,8 @@ impl Gpu {
             }),
             cuts,
         };
-        let buffer = self.uniform_buffer("layer", bytemuck::bytes_of(&uniform));
+        let buffer = uniform_buffer(&self.device, &self.queue, bytemuck::bytes_of(&uniform));
         self.bind_group(&buffer, textures.map(|t| t.create_view(&Default::default())))
-    }
-
-    /// Written through the queue: a buffer mapped at creation panics in wgpu on a lost device.
-    fn uniform_buffer(&self, label: &str, contents: &[u8]) -> wgpu::Buffer {
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(label),
-            size: contents.len() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        self.queue.write_buffer(&buffer, 0, contents);
-        buffer
     }
 
     fn bind_group(&self, buffer: &wgpu::Buffer, views: [wgpu::TextureView; 5]) -> wgpu::BindGroup {
@@ -1918,17 +1880,14 @@ impl Gpu {
 
     /// The textures a layer draws from, keeping each one's image for the next frame. Its effects draw into the
     /// next pair of effect textures, whose last one it then draws from; `output` is the size of what it draws into.
-    #[allow(clippy::too_many_arguments)]
     fn layer_textures(
         &mut self,
+        drawing: &mut Drawing,
         layer: &Layer,
         picture: Option<&wgpu::Texture>,
-        used: &mut Vec<usize>,
-        encoder: &mut wgpu::CommandEncoder,
-        effect_slots: &mut usize,
-        key_slots: &mut usize,
         output: (u32, u32),
     ) -> Result<[wgpu::Texture; 5]> {
+        let Drawing { encoder, used, effects, keys, .. } = drawing;
         let mut images = [picture.is_none().then_some(&layer.image), None, None];
         if let Some(matte) = &layer.matte {
             images[1] = matte.alpha.as_ref();
@@ -1945,12 +1904,12 @@ impl Gpu {
             }
         }
         if let Some(key) = &layer.key {
-            textures[0] = self.draw_key(encoder, key, layer.transfer, &textures[0], *key_slots);
-            *key_slots += 1;
+            textures[0] = self.draw_key(encoder, key, layer.transfer, &textures[0], *keys);
+            *keys += 1;
         }
         if !layer.effects.is_empty() {
-            textures[0] = self.draw_effects(encoder, layer, textures[0].clone(), *effect_slots, output)?;
-            *effect_slots += 1;
+            textures[0] = self.draw_effects(encoder, layer, textures[0].clone(), *effects, output)?;
+            *effects += 1;
         }
         let log = match &layer.color.log {
             Some(log) => {
@@ -1968,6 +1927,19 @@ impl Gpu {
         };
         let [image, matte, fill] = textures;
         Ok([image, matte, fill, log, lut])
+    }
+
+    /// The layer with its textures, ready to draw into a picture `w` × `h`.
+    fn layer_group(
+        &mut self,
+        drawing: &mut Drawing,
+        layer: &Layer,
+        picture: Option<&wgpu::Texture>,
+        (w, h): (u32, u32),
+        premult: bool,
+    ) -> Result<wgpu::BindGroup> {
+        let textures = self.layer_textures(drawing, layer, picture, (w, h))?;
+        Ok(self.bind(layer, textures.each_ref(), w, h, premult))
     }
 
     /// How the picture the layer draws from encodes light: a key draws HDR footage as the frame does.
@@ -1996,26 +1968,11 @@ impl Gpu {
         slot: usize,
     ) -> wgpu::Texture {
         let (width, height) = (image.width(), image.height());
-        if self.keyed.get(slot).is_none_or(|t| (t.width(), t.height()) != (width, height)) {
-            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("key"),
-                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.frame_format(),
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
-            if slot == self.keyed.len() {
-                self.keyed.push(texture);
-            } else {
-                self.keyed[slot] = texture;
-            }
-        }
-        let target = self.keyed[slot].clone();
+        let format = self.frame_format();
+        let target = pooled(&mut self.keyed, slot, &self.device, (width, height), format);
         let uniform = key.uniform(transfer as u8 as f32, self.hdr);
-        self.whole_texture_pass(encoder, &self.key, bytemuck::bytes_of(&uniform), image, &target, (width, height));
+        let (inputs, part) = ([image, &self.blank], [0, 0, width, height]);
+        self.part_pass(encoder, &self.key, bytemuck::bytes_of(&uniform), inputs, &target, (width, height), part);
         target
     }
 
@@ -2034,7 +1991,8 @@ impl Gpu {
             source: wgpu::ShaderSource::Wgsl(shader.into()),
         });
         let entries = ["nuzky_vs", "nuzky_fs"];
-        let pipeline = whole_texture_pipeline(&self.device, &self.effect_layout, &module, entries, self.frame_format());
+        let pipeline =
+            whole_texture_pipeline(&self.device, &self.effect_layout, &module, entries, self.frame_format(), None);
         let errors = [validation.pop(), memory.pop(), internal.pop()].map(pollster::block_on);
         if let Some(error) = errors.into_iter().flatten().next() {
             return Err(format!("the GPU cannot build it: {error}"));
@@ -2097,8 +2055,7 @@ impl Gpu {
         if !level || !rows.contains(&corner[1]) {
             return cut;
         }
-        let whole = self.adjusted_target(*index, cut.width(), cut.height());
-        *index += 1;
+        let whole = self.adjusted_target(index, cut.width(), cut.height());
         let format = self.frame_format();
         let crown = self.crown.get_or_insert_with(|| crate::graphics::three::crown::Crown::new(&self.device, format));
         crown.draw((&self.device, &self.queue), encoder, &cut, &whole, corner[1]);
@@ -2156,18 +2113,7 @@ impl Gpu {
         let shown = layer.texture_size();
         let shrunk = (shown != (w, h)).then_some(shown);
         let format = self.frame_format();
-        let make = |(width, height): (u32, u32)| {
-            self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("effect"),
-                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-        };
+        let make = |size| texture(&self.device, size, format);
         let size = |texture: &wgpu::Texture| (texture.width(), texture.height());
         let targets = match self.effect_targets.get(slot) {
             Some(targets) if size(&targets.passes[0]) == (w, h) => EffectTargets {
@@ -2266,16 +2212,7 @@ impl Gpu {
         }
         let target = match self.look.take().filter(|t| (t.width(), t.height()) == (w, h)) {
             Some(target) => target,
-            None => self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("look"),
-                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.frame_format(),
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            }),
+            None => texture(&self.device, (w, h), self.frame_format()),
         };
         let pipeline = self.effect_pipelines.get(&pass.key).context("A transition was drawn before it was prepared")?;
         let transfer = if self.hdr { Transfer::Hlg } else { Transfer::Sdr };
@@ -2290,38 +2227,13 @@ impl Gpu {
             frame: [0.0, 0.0, 1.0, 1.0],
             params: std::array::from_fn(|row| std::array::from_fn(|column| p[row * 4 + column])),
         };
-        self.two_texture_pass(encoder, pipeline, bytemuck::bytes_of(&uniform), sides, &target, (w, h));
+        self.part_pass(encoder, pipeline, bytemuck::bytes_of(&uniform), sides, &target, (w, h), [0, 0, w, h]);
         self.look = Some(target.clone());
         Ok(target)
     }
 
-    /// Draws the top-left `width` × `height` of `target` with `pipeline` from `input` and a uniform of `contents`,
-    /// clearing the rest.
-    fn whole_texture_pass(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        pipeline: &wgpu::RenderPipeline,
-        contents: &[u8],
-        input: &wgpu::Texture,
-        target: &wgpu::Texture,
-        size: (u32, u32),
-    ) {
-        self.two_texture_pass(encoder, pipeline, contents, [input, &self.blank], target, size);
-    }
-
-    fn two_texture_pass(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        pipeline: &wgpu::RenderPipeline,
-        contents: &[u8],
-        inputs: [&wgpu::Texture; 2],
-        target: &wgpu::Texture,
-        (width, height): (u32, u32),
-    ) {
-        self.part_pass(encoder, pipeline, contents, inputs, target, (width, height), [0, 0, width, height]);
-    }
-
-    /// `two_texture_pass` that draws only the `part` of it: left, top, width and height.
+    /// Draws the top-left `width` × `height` of `target` with `pipeline` from `inputs` and a uniform of `contents`,
+    /// clearing the rest. Only the `part` of it is drawn: left, top, width and height.
     #[allow(clippy::too_many_arguments)]
     fn part_pass(
         &self,
@@ -2335,7 +2247,7 @@ impl Gpu {
     ) {
         #[cfg(test)]
         let [left, top, across, down] = if self.unseen_too { [0, 0, width, height] } else { [left, top, across, down] };
-        let buffer = self.uniform_buffer("effect", contents);
+        let buffer = uniform_buffer(&self.device, &self.queue, contents);
         let [input, next] = inputs.map(|input| input.create_view(&Default::default()));
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("effect"),
@@ -2370,26 +2282,11 @@ impl Gpu {
         pass.draw(0..4, 0..1);
     }
 
-    /// The texture the picture below the frame's adjustment layer number `index` is drawn into.
-    fn adjusted_target(&mut self, index: usize, w: u32, h: u32) -> wgpu::Texture {
-        if self.adjusted.get(index).is_none_or(|t| (t.width(), t.height()) != (w, h)) {
-            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("adjusted"),
-                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.frame_format(),
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
-            if index == self.adjusted.len() {
-                self.adjusted.push(texture);
-            } else {
-                self.adjusted[index] = texture;
-            }
-        }
-        self.adjusted[index].clone()
+    /// The frame's next texture for a picture drawn on the way to it, as the one below an adjustment layer.
+    fn adjusted_target(&mut self, index: &mut usize, w: u32, h: u32) -> wgpu::Texture {
+        let format = self.frame_format();
+        *index += 1;
+        pooled(&mut self.adjusted, *index - 1, &self.device, (w, h), format)
     }
 
     /// Ends the device as a crashed driver would, for tests of what happens then.
@@ -2523,15 +2420,14 @@ impl Gpu {
         layers: &[Draw],
     ) -> Result<(wgpu::CommandEncoder, bool)> {
         let background = Self::output_color(background, self.hdr);
-        let mut used = Vec::new();
         let mut bind_groups = Vec::new();
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        let mut transition_index = 0;
-        let mut adjusted_index = 0;
-        let mut effect_slots = 0;
-        let mut key_slots = 0;
+        let encoder = self.device.create_command_encoder(&Default::default());
+        let mut drawing = Drawing { encoder, used: Vec::new(), adjusted: 0, effects: 0, keys: 0 };
         let mut three_slots = 0;
         let mut looks = false;
+        // A picture drawn on the way is in the frames' colour: HLG in an HDR export.
+        let transfer = if self.hdr { Transfer::Hlg } else { Transfer::Sdr };
+        let plain = Layer { transfer, ..crate::render::solid(&Image::new(1, 1, Arc::new(vec![0; 4])), w, h) };
         for draw in layers {
             // A 3D scene mirrors and bends the frame below it, so that is drawn first.
             let scenes = match draw {
@@ -2541,42 +2437,27 @@ impl Gpu {
             };
             let mut drawn = [None, None];
             if scenes.iter().any(|layer| layer.three.is_some() || layer.fields.is_some()) {
-                let below = self.adjusted_target(adjusted_index, w, h);
-                adjusted_index += 1;
+                let below = self.adjusted_target(&mut drawing.adjusted, w, h);
                 let view = below.create_view(&Default::default());
-                self.draw_pass(&mut encoder, &view, background, &bind_groups, false);
+                self.draw_pass(&mut drawing.encoder, &view, background, &bind_groups, false);
                 bind_groups.clear();
-                let blank = Image::new(1, 1, Arc::new(vec![0; 4]));
-                let transfer = if self.hdr { Transfer::Hlg } else { Transfer::Sdr };
-                let plain = Layer { transfer, ..crate::render::solid(&blank, w, h) };
-                let textures =
-                    self.layer_textures(&plain, Some(&below), &mut used, &mut encoder, &mut 0, &mut 0, (w, h))?;
-                bind_groups.push(self.bind(&plain, textures.each_ref(), w, h, true));
+                bind_groups.push(self.layer_group(&mut drawing, &plain, Some(&below), (w, h), true)?);
                 for (layer, drawn) in scenes.iter().zip(&mut drawn) {
                     if let Some(frame) = &layer.fields {
                         let person = match layer.person.as_deref() {
                             Some(person) => {
-                                let textures = self.layer_textures(
-                                    person,
-                                    None,
-                                    &mut used,
-                                    &mut encoder,
-                                    &mut effect_slots,
-                                    &mut key_slots,
-                                    (w, h),
-                                )?;
-                                let group = self.bind(person, textures.each_ref(), w, h, false);
-                                let cut = self.adjusted_target(adjusted_index, w, h);
-                                adjusted_index += 1;
+                                let group = self.layer_group(&mut drawing, person, None, (w, h), false)?;
+                                let cut = self.adjusted_target(&mut drawing.adjusted, w, h);
                                 let view = cut.create_view(&Default::default());
-                                self.draw_pass(&mut encoder, &view, [0.0; 4], &[group], false);
-                                Some(self.crowned(&mut encoder, person, cut, &mut adjusted_index, 1.0..h as f32))
+                                self.draw_pass(&mut drawing.encoder, &view, [0.0; 4], &[group], false);
+                                let rows = 1.0..h as f32;
+                                Some(self.crowned(&mut drawing.encoder, person, cut, &mut drawing.adjusted, rows))
                             }
                             None => None,
                         };
-                        let shown = self.adjusted_target(adjusted_index, w, h);
-                        adjusted_index += 1;
-                        self.draw_fields(&mut encoder, frame, &below, person.as_ref(), &shown, &mut used)?;
+                        let shown = self.adjusted_target(&mut drawing.adjusted, w, h);
+                        let Drawing { encoder, used, .. } = &mut drawing;
+                        self.draw_fields(encoder, frame, &below, person.as_ref(), &shown, used)?;
                         *drawn = Some(shown);
                         continue;
                     }
@@ -2591,27 +2472,18 @@ impl Gpu {
                     let aside = [w as f32 * (room - 1.0) / 2.0, h as f32 * (room - 1.0) / 2.0];
                     let mut moved = shown.clone();
                     moved.corners = shown.corners.map(|c| [(c[0] + aside[0]) * fits, (c[1] + aside[1]) * fits]);
-                    let person = self.adjusted_target(adjusted_index, pw, ph);
-                    adjusted_index += 1;
-                    let textures = self.layer_textures(
-                        &moved,
-                        below_too,
-                        &mut used,
-                        &mut encoder,
-                        &mut effect_slots,
-                        &mut key_slots,
-                        (pw, ph),
-                    )?;
-                    let group = self.bind(&moved, textures.each_ref(), pw, ph, below_too.is_some());
+                    let person = self.adjusted_target(&mut drawing.adjusted, pw, ph);
+                    let group = self.layer_group(&mut drawing, &moved, below_too, (pw, ph), below_too.is_some())?;
                     let view = person.create_view(&Default::default());
-                    self.draw_pass(&mut encoder, &view, [0.0; 4], &[group], false);
+                    self.draw_pass(&mut drawing.encoder, &view, [0.0; 4], &[group], false);
                     let person = if layer.person.is_some() {
-                        self.crowned(&mut encoder, &moved, person, &mut adjusted_index, 1.0..ph as f32)
+                        let rows = 1.0..ph as f32;
+                        self.crowned(&mut drawing.encoder, &moved, person, &mut drawing.adjusted, rows)
                     } else {
                         person
                     };
                     *drawn = Some(self.draw_three(
-                        &mut encoder,
+                        &mut drawing.encoder,
                         layer,
                         frame,
                         Some(&below),
@@ -2625,172 +2497,53 @@ impl Gpu {
             }
             match draw {
                 Draw::Layer(layer) => {
-                    let hdr = Layer { transfer: if self.hdr { Transfer::Hlg } else { Transfer::Sdr }, ..layer.clone() };
+                    let hdr = Layer { transfer, ..layer.clone() };
                     let layer = if layer.fields.is_some() { &hdr } else { layer };
-                    let textures = self.layer_textures(
-                        layer,
-                        drawn[0].as_ref(),
-                        &mut used,
-                        &mut encoder,
-                        &mut effect_slots,
-                        &mut key_slots,
-                        (w, h),
-                    )?;
-                    bind_groups.push(self.bind(layer, textures.each_ref(), w, h, false));
+                    bind_groups.push(self.layer_group(&mut drawing, layer, drawn[0].as_ref(), (w, h), false)?);
                 }
                 Draw::Adjustment(layer) => {
                     // The picture below is in the frames' colour: HLG in an HDR export.
                     let layer =
                         &Layer { transfer: if self.hdr { Transfer::Hlg } else { layer.transfer }, ..layer.clone() };
-                    let below = self.adjusted_target(adjusted_index, w, h);
-                    adjusted_index += 1;
+                    let below = self.adjusted_target(&mut drawing.adjusted, w, h);
                     let view = below.create_view(&Default::default());
-                    self.draw_pass(&mut encoder, &view, background, &bind_groups, false);
+                    self.draw_pass(&mut drawing.encoder, &view, background, &bind_groups, false);
                     bind_groups.clear();
                     if layer.opacity < 1.0 {
-                        let plain = Layer {
-                            effects: Vec::new(),
-                            transfer: layer.transfer,
-                            ..crate::render::solid(&layer.image, w, h)
-                        };
-                        let textures =
-                            self.layer_textures(&plain, Some(&below), &mut used, &mut encoder, &mut 0, &mut 0, (w, h))?;
-                        bind_groups.push(self.bind(&plain, textures.each_ref(), w, h, true));
+                        let plain = Layer { transfer: layer.transfer, ..plain.clone() };
+                        bind_groups.push(self.layer_group(&mut drawing, &plain, Some(&below), (w, h), true)?);
                     }
-                    let textures = self.layer_textures(
-                        layer,
-                        Some(&below),
-                        &mut used,
-                        &mut encoder,
-                        &mut effect_slots,
-                        &mut 0,
-                        (w, h),
-                    )?;
-                    bind_groups.push(self.bind(layer, textures.each_ref(), w, h, true));
+                    bind_groups.push(self.layer_group(&mut drawing, layer, Some(&below), (w, h), true)?);
                 }
                 Draw::Look { sides, pass } => {
                     let mut pictures = Vec::new();
                     for side in sides {
                         let mut groups = Vec::new();
                         for layer in side {
-                            let textures = self.layer_textures(
-                                layer,
-                                None,
-                                &mut used,
-                                &mut encoder,
-                                &mut effect_slots,
-                                &mut key_slots,
-                                (w, h),
-                            )?;
-                            groups.push(self.bind(layer, textures.each_ref(), w, h, false));
+                            groups.push(self.layer_group(&mut drawing, layer, None, (w, h), false)?);
                         }
-                        let picture = self.adjusted_target(adjusted_index, w, h);
-                        adjusted_index += 1;
-                        self.draw_pass(
-                            &mut encoder,
-                            &picture.create_view(&Default::default()),
-                            [0.0; 4],
-                            &groups,
-                            false,
-                        );
+                        let picture = self.adjusted_target(&mut drawing.adjusted, w, h);
+                        let view = picture.create_view(&Default::default());
+                        self.draw_pass(&mut drawing.encoder, &view, [0.0; 4], &groups, false);
                         pictures.push(picture);
                     }
-                    let shown = self.draw_look(&mut encoder, pass, [&pictures[0], &pictures[1]], (w, h))?;
+                    let shown = self.draw_look(&mut drawing.encoder, pass, [&pictures[0], &pictures[1]], (w, h))?;
                     looks = true;
-                    let blank = Image::new(1, 1, Arc::new(vec![0; 4]));
-                    let transfer = if self.hdr { Transfer::Hlg } else { Transfer::Sdr };
-                    let plain = Layer { transfer, ..crate::render::solid(&blank, w, h) };
-                    let textures =
-                        self.layer_textures(&plain, Some(&shown), &mut used, &mut encoder, &mut 0, &mut 0, (w, h))?;
-                    bind_groups.push(self.bind(&plain, textures.each_ref(), w, h, false));
+                    bind_groups.push(self.layer_group(&mut drawing, &plain, Some(&shown), (w, h), false)?);
                 }
                 Draw::Transition(pair) => {
                     let mut groups = Vec::new();
                     for (layer, drawn) in pair.iter().zip(&drawn) {
-                        let textures = self.layer_textures(
-                            layer,
-                            drawn.as_ref(),
-                            &mut used,
-                            &mut encoder,
-                            &mut effect_slots,
-                            &mut key_slots,
-                            (w, h),
-                        )?;
-                        groups.push(self.bind(layer, textures.each_ref(), w, h, false));
+                        groups.push(self.layer_group(&mut drawing, layer, drawn.as_ref(), (w, h), false)?);
                     }
-                    if self.transitions.get(transition_index).map(|t| (t.texture.width(), t.texture.height()))
-                        != Some((w, h))
-                    {
-                        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                            label: Some("transition"),
-                            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-                            mip_level_count: 1,
-                            sample_count: 1,
-                            dimension: wgpu::TextureDimension::D2,
-                            format: self.frame_format(),
-                            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                            view_formats: &[],
-                        });
-                        let view = texture.create_view(&Default::default());
-                        let uniform = self.device.create_buffer(&wgpu::BufferDescriptor {
-                            label: Some("transition"),
-                            size: std::mem::size_of::<LayerUniform>() as u64,
-                            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                            mapped_at_creation: false,
-                        });
-                        let blank = || self.blank.create_view(&Default::default());
-                        let curve = self.blank_curve.create_view(&Default::default());
-                        let lut = self.blank_lut.create_view(&Default::default());
-                        let bind_group = self.bind_group(&uniform, [view.clone(), blank(), blank(), curve, lut]);
-                        let target = TransitionTarget { texture, view, uniform, bind_group };
-                        if transition_index == self.transitions.len() {
-                            self.transitions.push(target);
-                        } else {
-                            self.transitions[transition_index] = target;
-                        }
-                    }
-                    let target = &self.transitions[transition_index];
-                    transition_index += 1;
-                    self.draw_pass(&mut encoder, &target.view, [0.0; 4], &groups, true);
-                    let uniform = LayerUniform {
-                        corners: [
-                            [-1.0, 1.0, 0.0, 0.0],
-                            [1.0, 1.0, 1.0, 0.0],
-                            [-1.0, -1.0, 0.0, 1.0],
-                            [1.0, -1.0, 1.0, 1.0],
-                        ],
-                        local: [[0.0; 4]; 4],
-                        recorded: [[0.0; 4]; 4],
-                        // Its layers drew it in the frames' colour already: HLG stays HLG.
-                        opacity: if self.hdr {
-                            [1.0, Transfer::Hlg as u8 as f32, 0.0, 1.0]
-                        } else {
-                            [1.0, 0.0, 0.0, 0.0]
-                        },
-                        adjust: [0.0; 4],
-                        effects: [0.0, 0.0, 1.0, 0.0],
-                        grading: [0.0; 4],
-                        clip: [0.0, 0.0, w as f32, h as f32],
-                        mask: [0.0; 4],
-                        border: [0.0; 4],
-                        shadow: [0.0; 4],
-                        matte: [0.0; 4],
-                        fill: [0.0; 4],
-                        color: [0.0; 4],
-                        log_rows: [[0.0; 4]; 3],
-                        cutout: [0.0; 4],
-                        vector: [0.0; 4],
-                        vector_half: [0.0; 4],
-                        vector_fill: [0.0; 4],
-                        vector_stroke: [0.0; 4],
-                        reveal: [0.0; 4],
-                        cuts: bytemuck::Zeroable::zeroed(),
-                    };
-                    self.queue.write_buffer(&target.uniform, 0, bytemuck::bytes_of(&uniform));
-                    bind_groups.push(target.bind_group.clone());
+                    let picture = self.adjusted_target(&mut drawing.adjusted, w, h);
+                    let view = picture.create_view(&Default::default());
+                    self.draw_pass(&mut drawing.encoder, &view, [0.0; 4], &groups, true);
+                    bind_groups.push(self.layer_group(&mut drawing, &plain, Some(&picture), (w, h), true)?);
                 }
             }
         }
+        let Drawing { mut encoder, used, keys: key_slots, effects: effect_slots, .. } = drawing;
         self.textures.retain(|k, _| used.contains(k));
         self.keyed.truncate(key_slots);
         self.curves.retain(|k, _| used.contains(k));
@@ -3050,8 +2803,6 @@ mod tests {
         }
     }
 
-    /// Preview keeps drawing while an export or an agent's contact sheet starts its own renderer.
-    /// The Vulkan loader freed driver records under the drawing threads and crashed the process.
     /// With an effect the picture comes out of it SDR, while the blurred footage behind the person is still HLG: it is
     /// tone mapped on its own, as it is without the effect.
     #[test]
@@ -3064,27 +2815,9 @@ mod tests {
         // Nobody in the matte, so all that shows is the footage.
         let matte = Matte { alpha: Some(grey(0, 0)), fill: Fill::Footage(grey(150, 255)) };
         let mut layer = Layer {
-            image: grey(200, 255),
-            corners: [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]],
-            uv_rotation: 0,
-            mirror: false,
-            warp: None,
-            opacity: 1.0,
-            adjust: Adjust::default(),
-            blur: 0.0,
-            clip: None,
-            reveal: None,
             transfer: Transfer::Hlg,
-            mask: None,
-            shape_masks: Default::default(),
-            key: None,
             matte: Some(Box::new(matte)),
-            effects: Vec::new(),
-            color: Default::default(),
-            vector: None,
-            person: None,
-            fields: None,
-            three: None,
+            ..crate::render::solid(&grey(200, 255), 2, 2)
         };
         let without = gpu.render(2, 2, [0.0, 0.0, 0.0, 1.0], &[Draw::Layer(layer.clone())]).unwrap();
         assert!(without[0] < 140, "the footage is tone mapped: {:?}", &without[..4]);
@@ -3105,33 +2838,13 @@ mod tests {
         assert!(with.iter().zip(&without).all(|(a, b)| a.abs_diff(*b) <= 1), "{:?} vs {:?}", &with[..4], &without[..4]);
     }
 
+    /// Preview keeps drawing while an export or an agent's contact sheet starts its own renderer.
+    /// The Vulkan loader freed driver records under the drawing threads and crashed the process.
     #[test]
     fn renderers_start_and_stop_while_others_draw() {
         use std::sync::atomic::{AtomicBool, Ordering};
         let draw = |gpu: &mut Gpu| {
-            let layer = Layer {
-                image: Image::new(1, 1, Arc::new(vec![80, 100, 120, 255])),
-                corners: [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]],
-                uv_rotation: 0,
-                mirror: false,
-                warp: None,
-                opacity: 1.0,
-                adjust: Adjust::default(),
-                blur: 0.0,
-                clip: None,
-                reveal: None,
-                transfer: Transfer::Sdr,
-                mask: None,
-                shape_masks: Default::default(),
-                matte: None,
-                key: None,
-                effects: Vec::new(),
-                color: Default::default(),
-                vector: None,
-                person: None,
-                fields: None,
-                three: None,
-            };
+            let layer = crate::render::solid(&Image::new(1, 1, Arc::new(vec![80, 100, 120, 255])), 4, 4);
             assert_eq!(gpu.render(1, 1, [0.0; 4], &[Draw::Layer(layer)]).unwrap(), [80, 100, 120, 255]);
         };
         let done = AtomicBool::new(false);

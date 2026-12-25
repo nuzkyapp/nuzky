@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { create } from "zustand";
 import { api } from "./api";
+import { useEffectsVersion } from "./plugins";
 import { currentEpoch, useEditor } from "./store";
 import type { TileFrame, TileRequest, TileScene } from "./types";
 
@@ -201,7 +202,8 @@ export function useTilePicture(ref: RefObject<HTMLElement | null>, source: TileS
   // Work done in the background, such as a person found by the background's job or a cover's, can change a frame
   // without an edit: each job that ends asks again, and a frame nothing changed for comes back kept at once.
   const ended = useEditor((s) => Object.values(s.jobs).filter((j) => j.status !== "running").length);
-  const shot = source && width ? { key: `${source.key}|${width}|${ended}`, request: () => ({ scene: whole(source.scene()), width }) } : null;
+  const effects = useEffectsVersion();
+  const shot = source && width ? { key: `${source.key}|${width}|${ended}|${effects}`, request: () => ({ scene: whole(source.scene()), width }) } : null;
   return { still: useTileStill(shot, epoch), motion: useTileMotion(shot, playing) };
 }
 

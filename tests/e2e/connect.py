@@ -61,7 +61,7 @@ def server_of(text):
 
 @flow('connect', 'Connect an agent outside Nuzky (in the AI panel) opens Settings › AI, which writes only the nuzky entry into Claude Code, Codex and Gemini settings, '
       'after a backup, a copy gives other agents the same server, and Agent access lets the agent edit the open project live',
-      before=home)
+      before=home, alone=not LINUX)
 def connect(r):
     folder = r.work / 'home'
     # On macOS the copies land on the person's own clipboard; their text goes back at the end.
