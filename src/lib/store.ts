@@ -502,6 +502,21 @@ function revokePreviews(thumbs: (string | null)[], strips: (Filmstrip | null)[])
   for (const url of [...thumbs, ...strips.map((f) => f?.url ?? null)]) if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
 }
 
+/** Each thumbnail decodes a file of its own, so hundreds at once would take gigabytes of memory. */
+const THUMBS_AT_ONCE = 4;
+let drawing = 0;
+const undrawn: (() => Promise<void>)[] = [];
+
+function drawNext() {
+  while (drawing < THUMBS_AT_ONCE && undrawn.length > 0) {
+    drawing++;
+    void undrawn.shift()!().finally(() => {
+      drawing--;
+      drawNext();
+    });
+  }
+}
+
 /** Loads a picture of an asset once per project and file, null when there is none; one that arrives after another project opened is dropped. */
 function loadPicture<T>(kind: "thumbs" | "filmstrips", assetId: string, ask: () => Promise<T | null>) {
   const epoch = currentEpoch();
@@ -509,10 +524,18 @@ function loadPicture<T>(kind: "thumbs" | "filmstrips", assetId: string, ask: () 
   const key = `${kind}:${epoch}:${assetId}:${path}`;
   if (assetId in useEditor.getState()[kind] || pending.has(key)) return;
   pending.add(key);
-  const keep = (picture: T | null) => currentEpoch() === epoch && assetPath(assetId) === path && useEditor.setState((s) => ({ [kind]: { ...s[kind], [assetId]: picture } }) as Partial<EditorState>);
-  ask()
-    .then(keep, () => keep(null))
-    .finally(() => pending.delete(key));
+  const wanted = () => currentEpoch() === epoch && assetPath(assetId) === path;
+  const load = async () => {
+    try {
+      const picture = wanted() ? await ask().catch(() => null) : null;
+      if (wanted()) useEditor.setState((s) => ({ [kind]: { ...s[kind], [assetId]: picture } }) as Partial<EditorState>);
+    } finally {
+      pending.delete(key);
+    }
+  };
+  if (kind === "filmstrips") return void load();
+  undrawn.push(load);
+  drawNext();
 }
 
 export const useEditor = create<EditorState>((set, get) => ({
