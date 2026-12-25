@@ -3,7 +3,7 @@ use nuzky_engine::{media::probe, model::*, worker::Patience};
 use std::{
     path::{Path, PathBuf},
     process::{Command, Output},
-    sync::atomic::AtomicBool,
+    sync::{OnceLock, atomic::AtomicBool},
 };
 
 /// `VideoWorker::get` waits for the exact frame as long as decoding goes on.
@@ -53,7 +53,24 @@ pub const SWS_FLAGS: &str = if cfg!(any(target_arch = "x86", target_arch = "x86_
 } else {
     "bilinear+full_chroma_int"
 };
+/// The H.264 and HEVC decoders say that chroma samples lie on the left. From FFmpeg 9.1 on, `scale` shifts them for it on
+/// the way to RGBA; earlier versions and the engine do not.
+const CHROMA_UNPLACED: &str = "setparams=chroma_location=unspecified";
+fn ffmpeg_places_chroma() -> bool {
+    static PLACES: OnceLock<bool> = OnceLock::new();
+    *PLACES.get_or_init(|| {
+        let help = run(Command::new("ffmpeg").args(["-hide_banner", "-h", "filter=setparams"])).stdout;
+        String::from_utf8_lossy(&help).contains("chroma_location")
+    })
+}
 pub fn raw(path: &Path, extra: &[&str]) -> Vec<u8> {
+    let mut extra: Vec<String> = extra.iter().map(|arg| arg.to_string()).collect();
+    if ffmpeg_places_chroma() && !extra.iter().any(|arg| arg == "-filter_complex") {
+        match extra.iter().position(|arg| arg == "-vf") {
+            Some(at) => extra[at + 1].insert_str(0, &format!("{CHROMA_UNPLACED},")),
+            None => extra.extend(["-vf".into(), CHROMA_UNPLACED.into()]),
+        }
+    }
     run(Command::new("ffmpeg")
         .args(["-v", "error", "-threads", "2", "-filter_threads", "1", "-i"])
         .arg(path)
