@@ -46,7 +46,7 @@ Neither endpoint needs an account or a token. Both take only `Content-Type: appl
 
 ## Sync
 
-The app keeps one JSON document per kind in the account: `style` (EDIT.md and what learning knows of its rules) and `caption-styles` (`{"styles": […]}`). Both endpoints take the app's access token as `Authorization: Bearer`, which must be the `nuzky-desktop` client's with the `nuzky` scope, and answer `401` with `WWW-Authenticate` otherwise. They share a limit of 120 requests a minute per address.
+The app keeps one JSON document per kind in the account: `style` (EDIT.md and what learning knows of its rules) and `caption-styles` (`{"styles": […]}`). Both endpoints take the app's access token as `Authorization: Bearer`, which must be the `nuzky-desktop` client's with the `nuzky` scope, and answer `401` with `WWW-Authenticate` otherwise. Together with the history below they share a limit of 120 requests a minute per address.
 
 | | Path |
 |---|---|
@@ -65,7 +65,7 @@ Every stored revision is kept with its origin for 90 days, at most 500 of each d
 - Password reset by code gives the same answer whether or not the address has an account, then signs in and continues to the app. It signs out the other browsers.
 - Google accounts count as confirmed from Google's `email_verified`. When the owner of an address signs in with Google while someone has signed up with that address and never confirmed it, the unconfirmed password and its sessions are removed before Google is linked, so the person who typed the password cannot get in. Accounts that are still unconfirmed after 24 hours and have only a password are deleted.
 - Passwords are hashed with argon2id (19 MiB, 2 passes, 1 lane), need at least 10 characters and are checked against Have I Been Pwned (only the first 5 characters of the SHA-1 leave the server).
-- Rate limits are stored in SQLite and keyed by the client address that Caddy puts in `X-Forwarded-For`: 5 password sign-ins per minute, 3 code checks per minute, and better-auth's defaults elsewhere.
+- Rate limits are stored in SQLite and keyed by the client address that Caddy puts in `X-Forwarded-For`: 5 password sign-ins per minute, 3 code checks per minute, and better-auth's defaults elsewhere. The sync endpoints' limit is counted in memory, so a sync check that finds nothing new writes nothing to the database.
 - Every browser POST must carry this server's `Origin`; only `/oauth2/token` and `/oauth2/revoke` accept requests without one. Every other better-auth endpoint answers 404, including dynamic client registration.
 - Telemetry is kept in its own `telemetry.db` beside `account.db` and is not backed up. A row holds the SHA-256 of the install id, never the id, with the kind, the time, the version, the system and the event's data, and nothing ties it to an account. No address, header or cookie is stored, the per-address limit is counted in memory only, and Caddy does not log `/api/telemetry*`. Rows are deleted 90 days after they arrived.
 - `/admin` shows the telemetry of the last 7 or 30 days to a browser signed in with an address in `ADMIN_EMAILS`. Everyone else gets a 404.
