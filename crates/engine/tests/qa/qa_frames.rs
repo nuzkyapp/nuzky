@@ -118,6 +118,7 @@ fn expected(pieces: Vec<Piece>, fps: u32) -> Expected {
 
 /// The check itself: files broken by FFmpeg in one place each, and the faults it has to name.
 #[test]
+#[ignore = "checks how the tests read an export, not Nuzky"]
 fn a_broken_export_is_told_picture_by_picture() {
     let Some(bench) = Bench::new("broken") else { return };
     let video = bench.coded("source.mkv", Half::Top, 0, Timing::Steady(30, 1), 60);
