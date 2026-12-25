@@ -1297,6 +1297,40 @@ fn whole_texture_pipeline(
     })
 }
 
+pub(crate) fn uniform_entry() -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding: 0,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+pub(crate) fn uniform_buffer(device: &wgpu::Device, queue: &wgpu::Queue, contents: &[u8]) -> wgpu::Buffer {
+    filled_buffer(device, queue, wgpu::BufferUsages::UNIFORM, contents)
+}
+
+/// Written through the queue: a buffer mapped at creation panics in wgpu on a lost device.
+pub(crate) fn filled_buffer(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    usage: wgpu::BufferUsages,
+    contents: &[u8],
+) -> wgpu::Buffer {
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: contents.len() as u64,
+        usage: usage | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    queue.write_buffer(&buffer, 0, contents);
+    buffer
+}
+
 fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     texture_entry_of(binding, wgpu::TextureViewDimension::D2)
 }
@@ -1504,16 +1538,7 @@ impl Gpu {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("layer"),
             entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
+                uniform_entry(),
                 texture_entry(1),
                 texture_entry(2),
                 texture_entry(3),
@@ -1532,20 +1557,7 @@ impl Gpu {
         let additive = make_pipeline(wgpu::BlendState { color: component, alpha: component });
         let effect_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("effect"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                texture_entry(1),
-                texture_entry(2),
-            ],
+            entries: &[uniform_entry(), texture_entry(1), texture_entry(2)],
         });
         let shrink_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("shrink"),
@@ -1834,20 +1846,8 @@ impl Gpu {
             }),
             cuts,
         };
-        let buffer = self.uniform_buffer("layer", bytemuck::bytes_of(&uniform));
+        let buffer = uniform_buffer(&self.device, &self.queue, bytemuck::bytes_of(&uniform));
         self.bind_group(&buffer, textures.map(|t| t.create_view(&Default::default())))
-    }
-
-    /// Written through the queue: a buffer mapped at creation panics in wgpu on a lost device.
-    fn uniform_buffer(&self, label: &str, contents: &[u8]) -> wgpu::Buffer {
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(label),
-            size: contents.len() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        self.queue.write_buffer(&buffer, 0, contents);
-        buffer
     }
 
     fn bind_group(&self, buffer: &wgpu::Buffer, views: [wgpu::TextureView; 5]) -> wgpu::BindGroup {
@@ -2247,7 +2247,7 @@ impl Gpu {
     ) {
         #[cfg(test)]
         let [left, top, across, down] = if self.unseen_too { [0, 0, width, height] } else { [left, top, across, down] };
-        let buffer = self.uniform_buffer("effect", contents);
+        let buffer = uniform_buffer(&self.device, &self.queue, contents);
         let [input, next] = inputs.map(|input| input.create_view(&Default::default()));
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("effect"),

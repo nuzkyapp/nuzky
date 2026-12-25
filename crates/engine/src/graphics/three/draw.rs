@@ -4,10 +4,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use wgpu::util::DeviceExt;
-
 use super::mesh::{Mesh, P3, Vertex, add, dot, length, mul, sub, unit};
 use super::{Catcher, Eye, Frame, Instance, LampKind, Layering, MAX_BOXES, MAX_LIGHTS, across};
+use crate::gpu::{filled_buffer, uniform_buffer, uniform_entry};
 use crate::graphics::image::Picture;
 
 const SCENE: &str = include_str!("three.wgsl");
@@ -337,19 +336,6 @@ fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
             sample_type: wgpu::TextureSampleType::Float { filterable: true },
             view_dimension: wgpu::TextureViewDimension::D2,
             multisampled: false,
-        },
-        count: None,
-    }
-}
-
-fn uniform_entry() -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding: 0,
-        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
-            has_dynamic_offset: false,
-            min_binding_size: None,
         },
         count: None,
     }
@@ -704,7 +690,7 @@ impl Three {
             self.shadows = Some(([maps.max(2), side], texture));
         }
         for batch in &frame.batches {
-            self.body(device, &batch.mesh);
+            self.body(device, queue, &batch.mesh);
         }
         for picture in frame.pictures.values() {
             self.picture_view(device, queue, picture);
@@ -736,14 +722,7 @@ impl Three {
         let targets = &self.targets[t];
         let instances = (!frame.instances.is_empty()).then(|| {
             let bytes = bytemuck::cast_slice(&frame.instances);
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("three instances"),
-                size: bytes.len() as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            queue.write_buffer(&buffer, 0, bytes);
-            buffer
+            filled_buffer(device, queue, wgpu::BufferUsages::VERTEX, bytes)
         });
         let pictures: HashMap<&String, wgpu::BindGroup> = frame
             .pictures
@@ -777,7 +756,7 @@ impl Three {
                 queue.submit([so_far.finish()]);
             }
             let (globals, casters) = self.sample(on, frame, size, s, n);
-            let uniform = uniform(device, queue, bytemuck::bytes_of(&globals));
+            let uniform = uniform_buffer(device, queue, bytemuck::bytes_of(&globals));
             let group = |solid: &wgpu::TextureView| {
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("three"),
@@ -807,7 +786,7 @@ impl Three {
                     ..Default::default()
                 });
                 let contents = Caster { vp, shutter: [globals.eye[3], 0.0, 0.0, 0.0] };
-                let buffer = self::uniform(device, queue, bytemuck::bytes_of(&contents));
+                let buffer = uniform_buffer(device, queue, bytemuck::bytes_of(&contents));
                 let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("three shadow"),
                     layout: &self.caster,
@@ -1026,7 +1005,7 @@ impl Three {
         contents: &PostUniform,
         [one, two, three, over]: [&wgpu::TextureView; 4],
     ) -> wgpu::BindGroup {
-        let buffer = uniform(device, queue, bytemuck::bytes_of(contents));
+        let buffer = uniform_buffer(device, queue, bytemuck::bytes_of(contents));
         let view = |binding, view| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) };
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("three post"),
@@ -1202,25 +1181,21 @@ impl Three {
         self.targets.len() - 1
     }
 
-    fn body(&mut self, device: &wgpu::Device, mesh: &Arc<Mesh>) {
+    fn body(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, mesh: &Arc<Mesh>) {
         let clock = self.clock;
         self.meshes
             .entry(mesh.id)
-            .or_insert_with(|| {
-                let make = |contents: &[u8], usage| {
-                    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("three body"),
-                        contents,
-                        usage,
-                    })
-                };
-                Body {
-                    vertices: make(bytemuck::cast_slice(&mesh.vertices), wgpu::BufferUsages::VERTEX),
-                    indices: make(bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX),
-                    count: mesh.indices.len() as u32,
-                    used: clock,
-                    fleeting: mesh.fleeting,
-                }
+            .or_insert_with(|| Body {
+                vertices: filled_buffer(
+                    device,
+                    queue,
+                    wgpu::BufferUsages::VERTEX,
+                    bytemuck::cast_slice(&mesh.vertices),
+                ),
+                indices: filled_buffer(device, queue, wgpu::BufferUsages::INDEX, bytemuck::cast_slice(&mesh.indices)),
+                count: mesh.indices.len() as u32,
+                used: clock,
+                fleeting: mesh.fleeting,
             })
             .used = clock;
     }
@@ -1259,17 +1234,6 @@ fn write(queue: &wgpu::Queue, texture: &wgpu::Texture, level: u32, width: u32, h
         wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: None },
         wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
     );
-}
-
-fn uniform(device: &wgpu::Device, queue: &wgpu::Queue, contents: &[u8]) -> wgpu::Buffer {
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("three"),
-        size: contents.len() as u64,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    queue.write_buffer(&buffer, 0, contents);
-    buffer
 }
 
 fn body_pipeline(
