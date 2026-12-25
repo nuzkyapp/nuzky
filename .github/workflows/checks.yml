@@ -1,8 +1,9 @@
 name: Checks
 
 # Lint, types, both builds, Rust tests, dependency audits and the checks without AVX on Linux for every
-# non-draft pull request and push to main. Public-repository runners are free. scripts/check.sh adds
-# the full tests with media and models and the UI flows locally before a release.
+# non-draft pull request and for main, where of the merges that come during a run only the newest is checked.
+# Public-repository runners are free. scripts/check.sh adds the full tests with media and models and the UI flows
+# locally before a release.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -11,9 +12,9 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event_name == 'push' && github.ref || github.run_id }}
   # On main a run finishes, or a row of merges would leave none to save the build cache the pull requests start from.
-  # Of the merges that come meanwhile, only the newest waits.
+  # A run on request has a group of its own, so it neither waits nor takes the place of a merge.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
